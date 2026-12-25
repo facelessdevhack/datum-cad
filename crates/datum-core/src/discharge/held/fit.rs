@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     copies, deliverable_frames, is_connected, leaf_members, made_from, moves, moves_of, ways_in,
-    At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Step, Sure, Told, Wanted,
+    At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Step, Sure, Told,
 };
 use crate::ir::{Design, Shape, ShapeId, ShapeKind};
 
@@ -114,8 +114,9 @@ pub(super) fn frames_in(design: &Design, member: ShapeId) -> Frames {
     let root = Root {
         shape: member,
         connected: BTreeSet::new(),
+        joints: Vec::new(),
     };
-    deliverable_frames(design, std::iter::once(&root), &[], &Wanted::default())
+    deliverable_frames(design, std::iter::once(&root), &[])
 }
 
 /// The `design` with the shape `id` once more, moved as the `body` that is made with it has it, and that copy.
@@ -146,8 +147,7 @@ impl Held {
         frames: &Frames,
         fit @ (pocket, part): (ShapeId, ShapeId),
     ) -> Option<Result<Told, NotHeld>> {
-        // (One that is only the same by construction is measured by itself.)
-        self.frame(frames, pocket).filter(|x| x.from.is_empty())?;
+        self.frame(frames, pocket)?;
         let root = self.root(root).next()?;
         let there = self.frame(frames, part);
         if there.is_none_or(|x| x.seat.is_some() || !x.is_material()) {
@@ -156,8 +156,9 @@ impl Held {
         let group = Root {
             shape: group_with(design, root.shape, &[pocket, part]),
             connected: root.connected.clone(),
+            joints: Vec::new(),
         };
-        let frames = &deliverable_frames(design, std::iter::once(&group), &[], &self.wanted);
+        let frames = &deliverable_frames(design, std::iter::once(&group), &[]);
         let told = || {
             let mut stand = Vec::new();
             let (mut sure, mut pairs) = (Sure::Exactly, 1);
@@ -207,6 +208,7 @@ impl Held {
         let body = Root {
             shape: member,
             connected: group.connected.clone(),
+            joints: Vec::new(),
         };
         // (All there are of it in the body, and not the one that its name means.)
         let ways = ways_in(design, &body, &[]).remove(&of).unwrap_or_default();

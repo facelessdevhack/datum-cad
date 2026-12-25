@@ -4,14 +4,16 @@
 //! that cannot be told ([`NotHeld`]). A measurement has no other way to a shape. It says
 //!
 //! - all of the emitted shape, where the operand is in it with all its material ([`Kept::Whole`]: a member, a
-//!   piece of a `fuse`, a slice that is cut out of one of these to measure it, [`add_pieces`]), or is the tool of a
-//!   `cut` ([`Kept::Tool`]: a hole is where the tool stood);
+//!   piece of a `fuse`), or is the tool of a `cut` ([`Kept::Tool`]: a hole is where the tool stood);
 //! - something, where the operand is a body that something is cut from on the way ([`Kept::Part`]). What is
 //!   emitted is a part of it, so only what is so the more the less there is of it is proven ([`Sure`]);
 //! - nothing, where the emitted shape was made from it in another way ([`Kept::Changed`]), and for a copy that
 //!   nobody emits.
 //!
 //! And a part that a deliverable moves away from the other operand is not measured where it was built.
+//!
+//! What a design cuts out of its parts only to measure it, and never emits, has a list of its own of what is told
+//! ([`measuring`]).
 //!
 //! The part that a pocket is made for is where each deliverable has it, by itself: one that has the pocket and not
 //! the part has the part seated in its pocket, where it puts the pocket; one that has the part has it where it puts
@@ -25,12 +27,14 @@ use crate::assembly::{leaf_members, parts_of};
 use crate::geom::MemberTransforms;
 use crate::ir::{
     Design, ManufacturingResolver, Metric, Obligation, ObligationPredicate, PartManufacturing,
-    Shape, ShapeId, ShapeKind, ThreadKind,
+    Shape, ShapeId, ShapeKind,
 };
 
 mod fit;
+mod measuring;
 pub(super) use fit::moved_with;
 use fit::{frames_in, is_material_of};
+use measuring::{cut_out, is_joint, Amiss, CutOut};
 
 /// The detail of an obligation whose two operands the emitted deliverable moves differently.
 const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and each is measured where it was before that: not measured; left indeterminate, never reported where they are not";
@@ -55,9 +59,6 @@ enum Kept {
     Part,
     /// None. It is the tool of a `cut`, and the room that it takes is empty.
     Tool,
-    /// A piece of several members that do not stand to each other as they were built, or of a part that is only
-    /// seated there ([`add_pieces`]).
-    Apart,
     /// Something that was made from it in another way (rounded, hollowed out, …).
     Changed,
     /// None, and the tool was made from it in another way.
@@ -89,9 +90,6 @@ pub(super) struct Frame {
     seat: Option<ShapeId>,
     /// How others of the deliverables have it seated, where some have it themselves.
     also: Option<Box<Frame>>,
-    /// The shapes of the deliverable that it is a piece of, or the same as, where it is none of them itself
-    /// ([`add_pieces`]).
-    pub from: BTreeSet<ShapeId>,
 }
 
 /// The `move`s, `rotate`s and `mirror`s above a shape that stands there.
@@ -127,11 +125,6 @@ impl Frame {
         !matches!(self.kept, Kept::Tool | Kept::ChangedTool)
     }
 
-    /// Whether there is material of it as it is: all of it, or a part.
-    fn is_as_it_is(&self) -> bool {
-        matches!(self.kept, Kept::Whole | Kept::Part)
-    }
-
     /// All of these ways to hold one shape together: at one place, or at several.
     fn all<'w>(mut ways: impl Iterator<Item = &'w Frame>) -> Option<Frame> {
         let mut all = ways.next()?.clone();
@@ -150,7 +143,6 @@ impl Frame {
             }
             all.member &= way.member;
             all.placed &= way.placed;
-            all.from.extend(&way.from);
         }
         Some(all)
     }
@@ -189,7 +181,6 @@ impl Frame {
             .or_else(|| all(&|way| moved && matches!(way.kept, Kept::Whole | Kept::Part)))
             .or_else(|| all(&is(Kept::Changed)))
             .or_else(|| all(&is(Kept::Part)))
-            .or_else(|| all(&is(Kept::Apart)))
             .or_else(|| all(&at_home(Kept::Tool)))
             .or_else(|| all(&is(Kept::Tool)))
             .or_else(|| all(&is(Kept::ChangedTool)))
@@ -226,8 +217,11 @@ fn made_from(shape: &Shape) -> &[ShapeId] {
 /// An emitted deliverable.
 struct Root {
     shape: ShapeId,
-    /// The members that connectors put somewhere else in it (not known of a mechanism).
+    /// The members that connectors put somewhere else in it, or at an angle that nothing tells, and those that a spring
+    /// bends.
     connected: BTreeSet<ShapeId>,
+    /// The two members of each printed screw and each joint.
+    joints: Vec<[ShapeId; 2]>,
 }
 
 /// So many ways to hold one shape are told apart; of more only that it stands at several places
@@ -259,7 +253,6 @@ fn ways_in(design: &Design, root: &Root, but: &[ShapeId]) -> BTreeMap<ShapeId, V
         further: false,
         seat: None,
         also: None,
-        from: BTreeSet::new(),
     };
     let mut here: BTreeMap<ShapeId, Vec<Frame>> = BTreeMap::new();
     let mut open: Vec<(ShapeId, Frame)> = vec![(root.shape, member)];
@@ -319,167 +312,6 @@ fn seat_parts(design: &Design, here: &mut BTreeMap<ShapeId, Vec<Frame>>, but: &[
     }
 }
 
-/// The leaf members of the operands that the obligations of a design ask for.
-#[derive(Default)]
-struct Wanted {
-    /// Those that are looked for among the shapes of a deliverable, and among what is cut out of these.
-    leaves: BTreeSet<ShapeId>,
-    /// Those that no deliverable has like that. They are looked for among the shapes that are the same by construction
-    /// as well, such as a part function that is called once more with the same numbers. (So the parts of a machine in
-    /// one pose are not looked for in another one.)
-    lost: BTreeSet<ShapeId>,
-    /// Equal numbers for shapes that are the same by construction, where there are lost ones.
-    same: Vec<Option<usize>>,
-}
-
-impl Wanted {
-    fn new(design: &Design) -> Wanted {
-        let predicates = design.obligations.iter();
-        let predicates = predicates.filter_map(|o| o.predicate.as_ref());
-        let leaves = predicates.flat_map(|pred| parts_of(design, &[pred.a, pred.b]));
-        Wanted {
-            leaves: leaves.collect(),
-            ..Wanted::default()
-        }
-    }
-
-    /// Put aside those that the deliverables with these `frames` have nothing to do with. Whether there are any.
-    fn put_aside(&mut self, design: &Design, frames: &Frames) -> bool {
-        let kept = |id: &ShapeId| frames.get(id).map(|frame| frame.kept);
-        let is_lost = |id: &ShapeId| matches!(kept(id), None | Some(Kept::Apart));
-        self.lost = self.leaves.iter().copied().filter(is_lost).collect();
-        self.leaves.retain(|id| !self.lost.contains(id));
-        if !self.lost.is_empty() {
-            let canon = crate::joint::Canon::new(design);
-            let ids = (0..design.shapes.len()).map(ShapeId);
-            self.same = ids.map(|id| canon.id(id)).collect();
-        }
-        !self.lost.is_empty()
-    }
-}
-
-/// Add to the shapes that a deliverable holds (`here`) the pieces of them that are `wanted`: what is cut out of one of
-/// them, or of several, to measure it is all there, where that one is. These members of it are `connected`.
-fn add_pieces(
-    design: &Design,
-    connected: &BTreeSet<ShapeId>,
-    here: &mut BTreeMap<ShapeId, Vec<Frame>>,
-    wanted: &Wanted,
-) {
-    let mut found: Vec<(ShapeId, Vec<Frame>)> = Vec::new();
-    for (leaves, with_twins) in [(&wanted.leaves, false), (&wanted.lost, true)] {
-        let is_missing = |id: &&ShapeId| {
-            here.get(id)
-                .is_none_or(|ways| !ways.iter().any(Frame::is_as_it_is))
-        };
-        let missing: Vec<ShapeId> = leaves.iter().filter(is_missing).copied().collect();
-        let mut twins: BTreeMap<usize, Vec<ShapeId>> = BTreeMap::new();
-        for &id in here.keys().filter(|_| with_twins && !missing.is_empty()) {
-            if let Some(&Some(same)) = wanted.same.get(id.0) {
-                twins.entry(same).or_default().push(id);
-            }
-        }
-        let twins_of = |id: ShapeId| {
-            let same = wanted.same.get(id.0).copied().flatten();
-            let twins = same.and_then(|same| twins.get(&same)).into_iter().flatten();
-            twins.filter(|of| !is_joined_by(design, **of, connected))
-        };
-        let mut pieces: BTreeMap<ShapeId, Vec<Frame>> = BTreeMap::new();
-        for id in missing {
-            let mut below = BTreeSet::new();
-            any_below(design, id, |shape| !below.insert(shape));
-            // (The inputs of a shape come before it.)
-            for x in below {
-                if let Some(shape) = design.shapes.get(x.0).filter(|_| !pieces.contains_key(&x)) {
-                    let mut ways: Vec<Frame> = ways_of_piece(here, x).collect();
-                    if !ways.iter().any(Frame::is_as_it_is) {
-                        ways.extend(twins_of(x).flat_map(|&of| ways_of_piece(here, of)));
-                    }
-                    if !ways.iter().any(Frame::is_as_it_is) {
-                        ways.extend(cut_out_of(shape, &pieces));
-                    }
-                    let mut known = Vec::new();
-                    for mut way in ways {
-                        add_way(&mut known, &mut way);
-                    }
-                    pieces.insert(x, known);
-                }
-            }
-            let mut ways = pieces.get(&id).cloned().unwrap_or_default();
-            // (A plain box of the same size is a body of its own, unless it is in the same place.)
-            let is_plain = |shape: &Shape| {
-                let kind = &shape.kind;
-                shape.inputs.is_empty() && !matches!(kind, ShapeKind::ImportedSolid { .. })
-            };
-            if with_twins && design.shapes.get(id.0).is_some_and(is_plain) {
-                ways.retain(|way| way.place.as_ref().is_some_and(Vec::is_empty));
-            }
-            found.push((id, ways));
-        }
-    }
-    // (What is there in another way stays that, if it is no piece as it is.)
-    found.retain(|(id, ways)| {
-        ways.iter().any(Frame::is_as_it_is) || !ways.is_empty() && !here.contains_key(id)
-    });
-    here.extend(found);
-}
-
-/// The ways to hold the shape `of` in a deliverable (`here`) as those of a piece of it.
-fn ways_of_piece(
-    here: &BTreeMap<ShapeId, Vec<Frame>>,
-    of: ShapeId,
-) -> impl Iterator<Item = Frame> + '_ {
-    let ways = here.get(&of).into_iter().flatten();
-    ways.map(move |way| Frame {
-        kept: way.seat.map_or(way.kept, |_| Kept::Apart),
-        member: false,
-        placed: false,
-        seat: None,
-        from: BTreeSet::from([of]),
-        ..way.clone()
-    })
-}
-
-/// The ways in which a deliverable holds what is cut out of its shapes, given those of the inputs.
-fn cut_out_of(shape: &Shape, pieces: &BTreeMap<ShapeId, Vec<Frame>>) -> Vec<Frame> {
-    let of = |input: &ShapeId| pieces.get(input).map_or(&[][..], |ways| ways);
-    let inputs = shape.inputs.iter();
-    match shape.kind {
-        ShapeKind::Cut | ShapeKind::CutOpt => inputs.take(1).flat_map(of).cloned().collect(),
-        ShapeKind::Intersect => inputs.flat_map(of).cloned().collect(),
-        // Of several members, where they stand to each other as they were built.
-        ShapeKind::Union | ShapeKind::Fuse => {
-            let each = inputs.filter_map(|input| Frame::of(of(input)));
-            let each: Vec<Frame> = each.filter(Frame::is_material).collect();
-            let are_all = each.len() == shape.inputs.len();
-            // (With one that is not in the deliverable it is no piece of that.)
-            let all = Frame::all(each.iter()).filter(|all| are_all || !all.is_home());
-            let all = all.map(|all| Frame {
-                kept: match all.kept {
-                    kept if are_all && all.place.is_some() => kept,
-                    Kept::Whole | Kept::Apart => Kept::Apart,
-                    _ => Kept::Changed,
-                },
-                ..all
-            });
-            all.into_iter().collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Whether connectors put something in the shape somewhere else, where these members are `connected`.
-fn is_joined_by(design: &Design, id: ShapeId, connected: &BTreeSet<ShapeId>) -> bool {
-    !connected.is_empty()
-        && any_below(design, id, |shape| {
-            let shape = design.shapes.get(shape.0);
-            shape.is_some_and(|shape| {
-                matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse)
-                    && shape.inputs.iter().any(|x| connected.contains(x))
-            })
-        })
-}
-
 /// The part that the shape is a pocket for, if it is one.
 fn part_of_pocket(design: &Design, pocket: ShapeId) -> Option<ShapeId> {
     let shape = design.shapes.get(pocket.0)?;
@@ -487,29 +319,21 @@ fn part_of_pocket(design: &Design, pocket: ShapeId) -> Option<ShapeId> {
     shape.inputs.get(1).copied().filter(|_| is_pocket)
 }
 
-/// How the deliverables `roots` together hold the shapes they are made from ([`ways_in`]), and the pieces of them that
-/// are `wanted`.
+/// How the deliverables `roots` together hold the shapes they are made from ([`ways_in`]).
 fn deliverable_frames<'r>(
     design: &Design,
     roots: impl Iterator<Item = &'r Root>,
     but: &[ShapeId],
-    wanted: &Wanted,
 ) -> Frames {
     let mut all: BTreeMap<ShapeId, Vec<Frame>> = BTreeMap::new();
-    let mut connected = BTreeSet::new();
     for root in roots {
-        let mut here = ways_in(design, root, but);
-        add_pieces(design, &root.connected, &mut here, wanted);
-        connected.extend(&root.connected);
-        for (id, ways) in here {
+        for (id, ways) in ways_in(design, root, but) {
             let known = all.entry(id).or_default();
             for mut way in ways {
                 add_way(known, &mut way);
             }
         }
     }
-    // (One of several members that are in different deliverables.)
-    add_pieces(design, &connected, &mut all, wanted);
     let frames = all.into_iter();
     frames
         .filter_map(|(id, ways)| Some((id, Frame::of(&ways)?)))
@@ -522,7 +346,7 @@ fn one_down(shape: &Shape, i: usize, way: &Frame, root: &Root) -> Frame {
     let input = shape.inputs.get(i);
     let is_group = !shape.grouped().is_empty();
     way.kept = match (&shape.kind, way.kept) {
-        (_, kept @ (Kept::Apart | Kept::Changed | Kept::ChangedTool)) => kept,
+        (_, kept @ (Kept::Changed | Kept::ChangedTool)) => kept,
         (ShapeKind::Fuse, kept) => kept,
         (_, kept) if is_group => kept,
         (ShapeKind::Cut | ShapeKind::CutOpt, Kept::Whole | Kept::Part) if i > 0 => Kept::Tool,
@@ -680,6 +504,12 @@ pub(super) enum NotHeld {
     Nowhere(ShapeId),
     /// This operand is made of another material there than by itself, so its mass says nothing.
     MadeOtherwise(ShapeId),
+    /// The operand `of` is cut out of this `part`, which keeps it from being told.
+    Source {
+        of: ShapeId,
+        part: ShapeId,
+        why: Amiss,
+    },
 }
 
 /// How a piece of an operand stands in a deliverable.
@@ -717,7 +547,8 @@ pub(super) struct Held {
     free: bool,
     /// The parts that the design has a pocket for.
     fitted: BTreeSet<ShapeId>,
-    wanted: Wanted,
+    /// The operands that no deliverable has material of itself, and what they are cut out of.
+    cut_out: BTreeMap<ShapeId, CutOut>,
     /// The members that connectors move where a shape is lowered by itself.
     moved: BTreeSet<ShapeId>,
     /// Whether every shape stays where it was built, so that all deliverables have it at one place, but for
@@ -738,34 +569,30 @@ impl Held {
         let mut scoped = Cow::Borrowed(design);
         let mut connected_in = |root: Option<ShapeId>| {
             if !connected && !mechanism {
-                return BTreeSet::new();
+                return Default::default();
             }
             if crate::history::assembly_root(&scoped) != root {
                 scoped.to_mut().scope_root = root;
             }
-            let mut moved = turned(&scoped, root);
+            let (mut moved, joints) = turned(&scoped, root);
             moved.extend(MemberTransforms::new(&scoped, root, false).moved());
-            moved
+            (moved, joints)
         };
-        let own_root = crate::history::assembly_root(design);
-        let moved = connected_in(own_root);
-        let roots = roots.into_iter().map(|shape| Root {
-            shape,
-            connected: match Some(shape) == own_root {
-                true => moved.clone(),
-                false => connected_in(Some(shape)),
-            },
-        });
-        let roots: Vec<Root> = roots.collect();
-        let mut wanted = Wanted::new(design);
-        let mut all = deliverable_frames(design, roots.iter(), &[], &wanted);
-        if wanted.put_aside(design, &all) {
-            all = deliverable_frames(design, roots.iter(), &[], &wanted);
-        }
+        let root = |shape| {
+            let (connected, joints) = connected_in(Some(shape));
+            Root {
+                shape,
+                connected,
+                joints,
+            }
+        };
+        let roots: Vec<Root> = roots.into_iter().map(root).collect();
+        let (moved, _) = connected_in(crate::history::assembly_root(design));
+        let all = deliverable_frames(design, roots.iter(), &[]);
         Held {
+            cut_out: cut_out(design, &all),
             all,
             roots,
-            wanted,
             moved,
             free: mechanism || crate::geom::design_is_unplaced(design),
             fitted: (0..design.shapes.len())
@@ -778,7 +605,7 @@ impl Held {
 
     /// How the deliverable `root` holds the shapes that it is made from.
     pub fn frames(&self, design: &Design, root: Option<ShapeId>) -> Frames {
-        deliverable_frames(design, self.root(root), &[], &self.wanted)
+        deliverable_frames(design, self.root(root), &[])
     }
 
     fn root(&self, shape: Option<ShapeId>) -> impl Iterator<Item = &Root> {
@@ -811,7 +638,7 @@ impl Held {
             Some(Kept::Whole) => true,
             Some(Kept::Part) => !leaves.iter().all(whole),
             Some(Kept::Tool) => !leaves.iter().any(|&leaf| self.is_material(leaf)),
-            None | Some(Kept::Apart | Kept::Changed | Kept::ChangedTool) => false,
+            None | Some(Kept::Changed | Kept::ChangedTool) => false,
         };
         match as_such {
             true => vec![id],
@@ -824,6 +651,7 @@ impl Held {
         let pieces = self.pieces(design, frames, id);
         let mut held = pieces.iter().filter_map(|&piece| self.frame(frames, piece));
         held.any(|frame| frame.kept != Kept::ChangedTool)
+            || pieces.iter().any(|&id| self.has_source_of(frames, id))
     }
 
     /// How the deliverables `roots`, with these `frames`, hold the operands beside each other. A shape that
@@ -849,7 +677,7 @@ impl Held {
         let but: Vec<ShapeId> = all.iter().copied().filter(of_another).collect();
         let mut frames = match but.is_empty() {
             true => Cow::Borrowed(frames),
-            false => Cow::Owned(deliverable_frames(design, roots, &but, &self.wanted)),
+            false => Cow::Owned(deliverable_frames(design, roots, &but)),
         };
         for &part in all.intersection(&self.fitted) {
             if frames.get(&part).is_some_and(|frame| frame.seat.is_none()) {
@@ -889,7 +717,7 @@ impl Held {
     /// something it is made from itself. (A copy of a part that is only seated somewhere is a body of its own.)
     fn is_unrelated(&self, design: &Design, id: ShapeId) -> bool {
         let is_seated = |shape| self.is_seated(shape) && shape != id;
-        !any_below(design, id, |shape| {
+        !self.has_source_of(&self.all, id) && !any_below(design, id, |shape| {
             self.all.contains_key(&shape) && !is_seated(shape)
         })
     }
@@ -914,7 +742,7 @@ impl Held {
         of: ShapeId,
     ) -> Result<Stand<'f>, NotHeld> {
         match self.frame(frames, shape) {
-            Some(frame) if matches!(frame.kept, Kept::Whole | Kept::Part | Kept::Tool) => {
+            Some(frame) if !matches!(frame.kept, Kept::Changed | Kept::ChangedTool) => {
                 Ok(self.held(design, frame, shape, of))
             }
             None if self.is_free(design, shape) => Ok(Stand {
@@ -931,6 +759,18 @@ impl Held {
             None if self.is_unrelated(design, shape) => Err(NotHeld::Nowhere(of)),
             _ => Err(NotHeld::NotAsItIs(of)),
         }
+    }
+
+    /// [`Self::stand`] of a piece of the operand `of` of an obligation, which may be a measuring shape.
+    fn piece<'f>(
+        &'f self,
+        design: &Design,
+        (root, frames): (Option<ShapeId>, &'f Frames),
+        pred: &ObligationPredicate,
+        (piece, of): (ShapeId, ShapeId),
+    ) -> Result<Stand<'f>, NotHeld> {
+        let told = self.measuring(design, (root, frames), pred, (piece, of));
+        told.unwrap_or_else(|| self.stand(design, frames, piece, of))
     }
 
     /// [`Self::stand`] of a piece that a deliverable holds like this.
@@ -969,18 +809,7 @@ impl Held {
             return Err(NotHeld::Apart);
         };
         let mut loose = stand.iter().filter(|s| s.loose);
-        let in_question = |x: &&Root| root.is_none_or(|root| x.shape == root);
-        let unknown = |s: &&Stand<'_>| {
-            let is_joined = |by: &BTreeSet<ShapeId>| is_joined_by(design, s.piece.shape, by);
-            let mut roots = self.roots.iter().filter(in_question);
-            // (A `union` by itself is put together by its own connectors.)
-            let by_itself = || MemberTransforms::of_unions(design, Some(s.piece.shape));
-            let own = is_union(design, s.piece.shape).then(by_itself);
-            is_joined(&self.moved)
-                || own.is_some_and(|own| own.map_or(true, |own| is_joined(&own.moved().collect())))
-                || roots.any(|root| is_joined(&root.connected))
-                || is_less_on_view(design, s.piece.shape)
-        };
+        let unknown = |s: &&Stand<'_>| self.mechanism || has_loose_members(design, s.piece.shape);
         if let Some(s) = loose.clone().find(unknown) {
             return Err(NotHeld::Piece(s.piece.of));
         }
@@ -1034,7 +863,7 @@ impl Held {
         let mut stand = Vec::new();
         for id in operands(pred) {
             for shape in self.pieces(design, frames, id) {
-                stand.push(self.stand(design, frames, shape, id)?);
+                stand.push(self.piece(design, (root, frames), pred, (shape, id))?);
             }
         }
         let told = self.together(design, root, &stand)?;
@@ -1066,6 +895,7 @@ impl Held {
             let before = there.len();
             for shape in self.pieces(design, frames, id) {
                 match self.frame(frames, shape).map(|frame| frame.kept) {
+                    None if self.has_source_of(frames, shape) => held = true,
                     None if self.is_free(design, shape) => {}
                     None | Some(Kept::ChangedTool) => {
                         partly = true;
@@ -1076,7 +906,7 @@ impl Held {
                     }
                     Some(_) => held = true,
                 }
-                let stand = self.stand(design, frames, shape, id);
+                let stand = self.piece(design, (root, frames), pred, (shape, id));
                 all.extend(stand.as_ref().map(|stand| stand.piece));
                 there.push((shape, stand));
             }
@@ -1113,9 +943,12 @@ impl Held {
         pred: &ObligationPredicate,
     ) -> Vec<Result<Told, NotHeld>> {
         if let Some(fit @ (pocket, _)) = design.fit_pair(pred.a, pred.b) {
-            // (No deliverable has this pocket.)
-            let stand = self.stand(design, &self.all, pocket, pocket);
-            return vec![stand.map(|_| self.seated(design, pocket, fit))];
+            // (No deliverable has this pocket. One that a second call has made is like the first one.)
+            let stand = match self.has_source_of(&self.all, pocket) {
+                true => Ok(()),
+                false => (self.stand(design, &self.all, pocket, pocket)).map(|_| ()),
+            };
+            return vec![stand.map(|()| self.seated(design, pocket, fit))];
         }
         let mut all = self.beside(design, self.roots.iter(), &self.all, pred);
         let told = |frames: &Frames| {
@@ -1166,23 +999,19 @@ impl Held {
             let own = resolver.part(piece.shape);
             let made = self.emitted_of(design, &roots, piece.shape, resolver);
             let mut materials = made.iter().filter_map(|part| part.material);
-            if own
-                .material
-                .is_some_and(|own| materials.any(|made| own != made))
-            {
+            if (own.material).is_some_and(|own| materials.any(|made| own != made)) {
                 return Err(NotHeld::MadeOtherwise(pred.a));
             }
             let made = if made.is_empty() { vec![own] } else { made };
             let infill = made.iter().filter_map(sparse_infill).reduce(f64::min);
-            told.infill
-                .extend(infill.map(|infill| (piece.shape, infill)));
+            (told.infill).extend(infill.map(|infill| (piece.shape, infill)));
         }
         Ok(told)
     }
 
-    /// How the parts are made that the deliverables `roots` have of this `piece`: itself, or where it is no member of
-    /// any of them, the members that have material of it, or of what it is a piece of. (One of those that has no
-    /// material of its own is of that of the piece.)
+    /// How the parts are made that the deliverables `roots` have of this `piece`: itself, or where it is no member of any
+    /// of them, the members that have material of it, or of what it is cut out of. (One of those that has no material
+    /// of its own is of that of the piece.)
     fn emitted_of(
         &self,
         design: &Design,
@@ -1191,15 +1020,11 @@ impl Held {
         resolver: &ManufacturingResolver<'_>,
     ) -> Vec<PartManufacturing> {
         let mut members = parts_of(design, roots);
-        let from = self.all.get(&piece).map(|frame| &frame.from);
-        let from = from.filter(|from| !from.is_empty()).cloned();
-        let from = from.unwrap_or_else(|| BTreeSet::from([piece]));
+        let mut of = self.cut_out_of(piece);
+        of.push(piece);
         match members.contains(&piece) {
             true => members = vec![piece],
-            false => members.retain(|&member| {
-                let mut from = from.iter();
-                from.any(|&of| is_material_of(design, member, of))
-            }),
+            false => members.retain(|&x| of.iter().any(|&id| is_material_of(design, x, id))),
         }
         members.iter().map(|&x| resolver.part(x)).collect()
     }
@@ -1208,8 +1033,8 @@ impl Held {
     /// one by one that can be built (`all`: every one can) and their frames. It is the same wherever the operand
     /// stands. Of one that is not emitted as such every member has to be, and what those of one body share, which
     /// counts once, is known where they stand to each other as they are measured. Where one deliverable has them
-    /// all, that is what is asked for; else each as any of them has it. The volume of a shape that nobody emits is
-    /// told of that shape ([`Sure::Alone`]).
+    /// all, that is what is asked for; else each as any of them has it. The volume of a shape that no deliverable has
+    /// anything of is told of that shape ([`Sure::Alone`]).
     fn volume(
         &self,
         design: &Design,
@@ -1221,7 +1046,7 @@ impl Held {
         let roots = || each.iter().flat_map(|(root, _)| self.root(*root));
         let frames = match all {
             true => Cow::Borrowed(&self.all),
-            false => Cow::Owned(deliverable_frames(design, roots(), &[], &self.wanted)),
+            false => Cow::Owned(deliverable_frames(design, roots(), &[])),
         };
         let all = &*self.beside(design, roots(), &frames, pred);
         let told = |sure, apart| {
@@ -1235,97 +1060,67 @@ impl Held {
                 pieces: leaves.map(|shape| Piece { of: id, shape, at }).collect(),
             }
         };
-        let is_alone = |piece| pred.metric == Metric::Volume && self.is_nobodys(design, piece);
+        let mut leaves = leaf_members(design, id).into_iter();
+        if pred.metric == Metric::Volume && leaves.all(|leaf| self.is_nobodys(design, leaf)) {
+            return Ok(told(Sure::Alone(id), false));
+        }
+        let anywhere = |piece| {
+            let told = self.measuring_in_any(design, each, all, pred, (piece, id));
+            told.unwrap_or_else(|| self.emitted(design, (None, all), pred, (piece, id)))
+        };
         if self.pieces(design, all, id) == [id] {
-            let sure = match is_alone(id) {
-                true => Sure::Alone(id),
-                false => sure(&[self.emitted(design, all, id, id)?]),
-            };
-            return Ok(told(sure, false));
+            return Ok(told(sure(&[anywhere(id)?]), false));
         }
         let bodies = bodies(design, &[id]);
-        let is_apart = |frames: &Frames| {
+        let is_apart = |root, frames: &Frames| {
             let mut bodies = bodies.iter();
-            bodies.any(|body| !self.is_one_body(design, frames, body, id))
+            bodies.any(|body| !self.is_one_body(design, (root, frames), pred, body))
         };
-        let mut apart = is_apart(all);
+        let mut apart = is_apart(None, all);
         let mut stand = Vec::new();
-        let mut leaves = bodies.iter().flatten();
-        for &piece in leaves.clone().filter(|&&piece| !is_alone(piece)) {
-            stand.push(self.emitted(design, all, piece, id)?);
+        for &piece in bodies.iter().flatten() {
+            stand.push(anywhere(piece)?);
         }
         let mut at_once: Option<Sure> = None;
         for (root, frames) in each {
             let frames = &*self.beside(design, self.root(*root), frames, pred);
-            apart |= is_apart(frames);
+            apart |= is_apart(*root, frames);
             let pieces = bodies.iter().flatten();
-            let stand = pieces.map(|&piece| self.emitted(design, frames, piece, id));
+            let there = (*root, frames);
+            let stand = pieces.map(|&piece| self.emitted(design, there, pred, (piece, id)));
             let stand: Result<Vec<_>, NotHeld> = stand.collect();
             if let (Ok(stand), None | Some(Sure::ForLess(_))) = (stand, at_once) {
                 at_once = Some(sure(&stand));
             }
         }
-        let sure = match at_once.unwrap_or_else(|| sure(&stand)) {
-            Sure::Exactly if leaves.any(|&piece| is_alone(piece)) => Sure::Alone(id),
-            sure => sure,
-        };
-        Ok(told(sure, apart))
+        Ok(told(at_once.unwrap_or_else(|| sure(&stand)), apart))
     }
 
-    /// Whether no deliverable has the shape, or something that is made from it: none has anything to do with it, or only
-    /// the pocket that this part is seated in, or with some of what it is cut out of.
-    fn is_nobodys(&self, design: &Design, piece: ShapeId) -> bool {
-        let made_from_it = |root: &Root| any_below(design, root.shape, |shape| shape == piece);
-        let is_guest = self.is_seated(piece) && !self.roots.iter().any(made_from_it);
-        let kept = self.all.get(&piece).map(|frame| frame.kept);
-        is_guest || matches!(kept, None | Some(Kept::Apart)) && !self.is_copy(design, piece)
-    }
-
-    /// Whether the shape is a copy of something that a deliverable has to do with, which is moved, rounded or hollowed
-    /// out, or a piece of such a copy or of a blank.
-    fn is_copy(&self, design: &Design, id: ShapeId) -> bool {
-        let mut open = vec![id];
-        let mut seen = BTreeSet::new();
-        while let Some(id) = open.pop() {
-            let kept = self.all.get(&id).map(|frame| frame.kept);
-            if kept == Some(Kept::Whole) || self.is_unrelated(design, id) || !seen.insert(id) {
-                continue;
-            }
-            let inputs = design.shapes.get(id.0).map(|shape| match shape.kind {
-                ShapeKind::Cut | ShapeKind::CutOpt => shape.inputs.get(..1).unwrap_or_default(),
-                ShapeKind::Intersect | ShapeKind::Union | ShapeKind::Fuse => &shape.inputs[..],
-                _ => &[],
-            });
-            match inputs {
-                Some(inputs @ [_, ..]) if matches!(kept, None | Some(Kept::Apart)) => {
-                    open.extend(inputs);
-                }
-                _ => return true,
-            }
-        }
-        false
-    }
-
-    /// [`Self::stand`] of a piece whose volume is asked for: no body of its own, which nobody emits.
+    /// [`Self::piece`] whose volume is asked for: no body of its own, which nobody emits.
     fn emitted<'f>(
         &'f self,
         design: &Design,
-        frames: &'f Frames,
-        piece: ShapeId,
-        of: ShapeId,
+        there: (Option<ShapeId>, &'f Frames),
+        pred: &ObligationPredicate,
+        (piece, of): (ShapeId, ShapeId),
     ) -> Result<Stand<'f>, NotHeld> {
         match self.is_nobodys(design, piece) {
             true => Err(NotHeld::Nowhere(of)),
-            false => self.stand(design, frames, piece, of),
+            false => self.piece(design, there, pred, (piece, of)),
         }
     }
 
-    /// Whether those of the members of a `body` that a deliverable with these `frames` holds stand to each other
-    /// as they are measured. (Where connectors put the members of a deliverable the measurement asks itself.)
-    fn is_one_body(&self, design: &Design, frames: &Frames, body: &[ShapeId], of: ShapeId) -> bool {
-        let there = body.iter();
-        let there = there.filter_map(|&piece| self.emitted(design, frames, piece, of).ok());
-        let there: Vec<Stand<'_>> = there.collect();
+    /// Whether those of the members of a `body` that a deliverable has stand to each other as they are measured. (Where
+    /// connectors put the members of a deliverable the measurement asks itself.)
+    fn is_one_body(
+        &self,
+        design: &Design,
+        there: (Option<ShapeId>, &Frames),
+        pred: &ObligationPredicate,
+        body: &[ShapeId],
+    ) -> bool {
+        let stand = |&piece| self.emitted(design, there, pred, (piece, pred.a)).ok();
+        let there: Vec<Stand<'_>> = body.iter().filter_map(stand).collect();
         let Some((first, others)) = there.split_first() else {
             return true;
         };
@@ -1333,7 +1128,7 @@ impl Held {
         let mut others = others.iter();
         others.all(|s| match members {
             true => s.is_moved_like(first),
-            false => !self.mechanism && s.place.is_some() && s.place == first.place,
+            false => s.place.is_some() && s.place == first.place,
         })
     }
 
@@ -1348,19 +1143,17 @@ impl Held {
         let operand = |id| operand(obligation, pred, id);
         match why {
             NotHeld::Apart => {
-                let moved = |id: &ShapeId| !self.all.get(id).is_some_and(Frame::is_home);
+                let is_home = |id| self.all.get(&id).is_some_and(Frame::is_home);
+                // (A measuring shape is told only where it was built.)
+                let moved = |id: &ShapeId| !is_home(*id) && !self.has_source_of(&self.all, *id);
                 let ids = operands(pred).into_iter();
                 let instead = ids.filter(|id| pred.a == pred.b || moved(id));
                 let elsewhere = |id| self.is_free(design, id) || self.is_seated(id);
-                let is_piece = |id| self.all.get(&id).is_some_and(|x| !x.from.is_empty());
                 let instead = instead.map(|id| match elsewhere(id) {
                     true => format!("{} after it is put into the deliverable, too", operand(id)),
                     false => {
                         let emitted = self.emitted_instead(design, &operand(id), id);
-                        match is_piece(id) {
-                            true => format!("{} after it is cut out of {emitted}", operand(id)),
-                            false => format!("{emitted} instead of {}", operand(id)),
-                        }
+                        format!("{emitted} instead of {}", operand(id))
                     }
                 });
                 let instead: Vec<String> = instead.collect();
@@ -1372,6 +1165,9 @@ impl Held {
                     true => what.to_string(),
                     false => format!("{what} (name {})", instead.join(" and ")),
                 }
+            }
+            NotHeld::Source { of, part, why } => {
+                self.explain_source(design, (&operand(of), of), part, why)
             }
             NotHeld::NoCommonPose if pred.a == pred.b => NO_COMMON_POSE_OF_ONE.to_string(),
             NotHeld::NoCommonPose => NO_COMMON_POSE.to_string(),
@@ -1549,43 +1345,25 @@ fn name_of(design: &Design, shape: ShapeId) -> Option<String> {
     in_assembly.or_else(in_union).or_else(of_part)
 }
 
-/// The members of the deliverable `root` whose angle nothing tells (that turn in a `screw`), and those that a spring
-/// bends.
-fn turned(design: &Design, root: Option<ShapeId>) -> BTreeSet<ShapeId> {
+/// The members of the deliverable `root` whose angle nothing tells (that turn in a `screw`) and those that a spring
+/// bends, and the two of each printed screw and each joint.
+fn turned(design: &Design, root: Option<ShapeId>) -> (BTreeSet<ShapeId>, Vec<[ShapeId; 2]>) {
     let graph = crate::assembly::build_graph(design);
+    let part = |member: usize| Some(graph.parts.get(member)?.shape);
     let screwed = crate::mechanism::screwed_members(design, &graph).into_iter();
-    let screwed = screwed.filter_map(|(member, ..)| Some(graph.parts.get(member)?.shape));
-    let members = root.map_or_else(Vec::new, |root| leaf_members(design, root));
-    let is_spring = |shape| design.printed_leaves.contains_key(&shape);
-    let bent = members
-        .into_iter()
-        .filter(|_| !design.printed_leaves.is_empty());
-    let bent = bent.filter(|&member| any_below(design, member, is_spring));
-    screwed.chain(bent).collect()
-}
-
-/// Whether the shape may have less material on the check view of a mechanism than it really has: the cutter of a
-/// printed thread is narrower there, and the thread that something is cut with wider.
-fn is_less_on_view(design: &Design, id: ShapeId) -> bool {
-    let mut open = vec![(id, true)];
-    let mut seen = BTreeSet::new();
-    while let Some((id, is_kept)) = open.pop().filter(|_| design.check_view) {
-        let thread = design.threads.iter().find(|thread| thread.shape == id);
-        if let Some(thread) = thread {
-            if is_kept != (thread.kind == ThreadKind::Screw) {
-                return true;
-            }
-        } else if let Some(shape) = design
-            .shapes
-            .get(id.0)
-            .filter(|_| seen.insert((id, is_kept)))
-        {
-            let is_cut = matches!(shape.kind, ShapeKind::Cut | ShapeKind::CutOpt);
-            let inputs = shape.inputs.iter().enumerate();
-            open.extend(inputs.map(|(i, &x)| (x, is_kept != (is_cut && i > 0))));
-        }
+    let mut turned: BTreeSet<ShapeId> = screwed.filter_map(|(member, ..)| part(member)).collect();
+    if !design.printed_leaves.is_empty() {
+        let is_spring = |shape| design.printed_leaves.contains_key(&shape);
+        let mut members = root.map_or_else(Vec::new, |root| leaf_members(design, root));
+        members.retain(|&member| any_below(design, member, is_spring));
+        turned.extend(members);
     }
-    false
+    let joints = graph.edges.iter().filter(|edge| {
+        let connector = design.connectors.get(edge.connector);
+        connector.is_some_and(|connector| is_joint(connector.kind))
+    });
+    let joints = joints.filter_map(|edge| Some([part(edge.a)?, part(edge.b)?]));
+    (turned, joints.collect())
 }
 
 /// Whether connectors may put something in the shape somewhere else when it is lowered by itself: it has

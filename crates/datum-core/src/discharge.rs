@@ -1160,11 +1160,14 @@ impl Poses {
         backend: &mut impl GeometryBackend,
     ) -> ObligationResult {
         let mut result = self.pose_by_pose(design, obligation, pred, backend);
-        let copied = |pose: &Pose| {
-            pose.frames.contains_key(&pred.a)
-                && pose.frames.contains_key(&pred.b)
-                && (is_copied(design, pose, pred.a, pred.b)
-                    || is_copied(design, pose, pred.b, pred.a))
+        // (Of a piece there are as many as of the part that it is cut out of.)
+        let part = |pose: &Pose, id: ShapeId| {
+            let of = self.held.cut_out_of(id).into_iter();
+            of.chain([id]).find(|id| pose.frames.contains_key(id))
+        };
+        let copied = |pose: &Pose| match (part(pose, pred.a), part(pose, pred.b)) {
+            (Some(a), Some(b)) => is_copied(design, pose, a, b) || is_copied(design, pose, b, a),
+            _ => false,
         };
         if result.status == Status::Pass && self.poses.iter().any(copied) {
             result.detail += COPIED;
@@ -1205,7 +1208,7 @@ impl Poses {
         }
         // One solid part by itself is the same in every deliverable that holds it as it is, unless connectors may put
         // something in it somewhere else.
-        if pred.a == pred.b && !is_union(design, pred.a) {
+        if pred.a == pred.b && !is_union(design, pred.a) && !self.held.is_of_several(pred.a) {
             let known = |sure: fn(&Sure) -> bool| {
                 let mut each = each.iter();
                 let built = |i: usize| self.poses[i].error.is_none();
@@ -1785,8 +1788,6 @@ fn is_copied(design: &Design, pose: &Pose, id: ShapeId, other: ShapeId) -> bool 
     let Some(frame) = pose.frames.get(&id) else {
         return false;
     };
-    // (Of a piece there are as many as of the part that it is cut out of.)
-    let id = frame.from.first().copied().unwrap_or(id);
     let mut open: Vec<(ShapeId, bool)> = pose.root.into_iter().map(|root| (root, false)).collect();
     let mut seen = std::collections::BTreeSet::new();
     while let Some((at, moved)) = open.pop() {
