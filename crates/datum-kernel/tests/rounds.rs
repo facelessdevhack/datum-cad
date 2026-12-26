@@ -106,3 +106,73 @@ fn an_edge_that_only_a_wider_tolerance_rounds_is_rounded() {
         assert!((gone - 6.0516).abs() < 0.006, "{gone} mm³");
     }
 }
+
+/// Half a cone (#283). The ball touches the slanting face beside the plane across the edge, so a round with circles in
+/// that plane is not the ball's, and the corners became free surfaces 0.8 mm off.
+#[test]
+fn the_rounds_and_corners_of_half_a_cone_are_those_of_the_ball() {
+    const R: f64 = 6.0;
+    let mut c = new_ctx(DIGESTS);
+    let cone = c.pin_mut().cone(30.0, 15.0, 20.0).unwrap();
+    let half = c.pin_mut().box3(100.0, 100.0, 100.0).unwrap();
+    let half = c.pin_mut().translate(half, 0.0, -50.0, -50.0).unwrap();
+    let solid = c.pin_mut().cut(cone, half).unwrap();
+    let round = c.pin_mut().fillet(solid, R).unwrap();
+    // V + S r + M r² + 4/3 π r³ of the body whose faces are moved in by 6 mm, by Simpson's rule.
+    let volume = c.volume(round).unwrap();
+    assert!((volume - 12860.202035).abs() < 1e-3, "{volume} mm³");
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    (c.pin_mut()
+        .triangulate(round, 0.01, &mut points, &mut triangles))
+    .unwrap();
+    // Where the ball stands in a corner: 6 mm from the cut, from the slanting face and from the ground or the top.
+    for (z, up) in [(R, -1.0), (20.0 - R, 1.0)] {
+        let q = 30.0 - 0.75 * z - 1.25 * R;
+        let middle = [-R, (q * q - R * R).sqrt(), z];
+        let slant = [middle[0] / q * 0.8, middle[1] / q * 0.8, 0.6];
+        // The directions of the corner have positive parts along the three normals (1 0 0), (0 0 up) and `slant`.
+        let mut seen = 0;
+        for p in points.as_chunks::<3>().0 {
+            let v = [0, 1, 2].map(|i| p[i] - middle[i]);
+            let along = v[1] / slant[1];
+            let parts = [
+                v[0] - along * slant[0],
+                (v[2] - along * slant[2]) * up,
+                along,
+            ];
+            let far = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if parts.iter().all(|x| *x > 0.01) && far < 1.5 * R {
+                seen += 1;
+                assert!((far - R).abs() < 1e-5, "{p:?} is {far} mm from {middle:?}");
+            }
+        }
+        assert!(seen > 50, "only {seen} points in the corner at {z}");
+    }
+}
+
+/// The rim of half a ball with a slanting cut. The ball's round overlaps itself there, and the check of the kernel does
+/// not see it: the edges have a tolerance of half a millimetre. OpenCASCADE's circles make a body with triangles.
+#[test]
+fn a_round_that_comes_back_has_triangles() {
+    let mut c = new_ctx(DIGESTS);
+    let ball = c.pin_mut().sphere(2.0 * 42.685).unwrap();
+    let above = |c: &mut datum_kernel::OcctCtx, z: f64| {
+        let block = c.box3(400.0, 400.0, 400.0).unwrap();
+        c.translate(block, -200.0, -200.0, z).unwrap()
+    };
+    let block = above(c.pin_mut().get_mut(), 0.0);
+    let solid = c.pin_mut().cut(ball, block).unwrap();
+    let block = above(c.pin_mut().get_mut(), 29.459);
+    let block = c.pin_mut().rotate(block, 0.0, 1.0, 0.0, 1.602).unwrap();
+    let solid = c.pin_mut().cut(solid, block).unwrap();
+    let ring = c.pin_mut().cylinder(2.0 * 42.685 + 0.02, 0.02).unwrap();
+    let hole = c.pin_mut().cylinder(2.0 * 42.685 - 0.02, 0.02).unwrap();
+    let ring = c.pin_mut().cut(ring, hole).unwrap();
+    let ring = c.pin_mut().translate(ring, 0.0, 0.0, -0.01).unwrap();
+    let round = c.pin_mut().round_in(solid, ring, 11.3689, false).unwrap();
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    (c.pin_mut()
+        .triangulate(round, 0.01, &mut points, &mut triangles))
+    .unwrap();
+    assert!(triangles.len() > 1000, "{} corners", triangles.len());
+}
