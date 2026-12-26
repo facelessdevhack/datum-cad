@@ -273,18 +273,17 @@ pub(crate) fn seen_crossing(
     if volume > NOTHING_SHARED {
         return Ok(None);
     }
-    // (With the box around each. A face that bounds no solid shares nothing.)
+    // (A face that bounds no solid shares nothing.)
     let solids = |s: &Shape| -> Answer<Vec<_>> {
         let pieces = kept.pieces(&kept.of(s)?)?;
-        let solids = pieces.into_iter().filter_map(|piece| piece.body.ok());
-        solids.map(|s| Ok((wide_box(&s.shape)?, s))).collect()
+        Ok(pieces.into_iter().filter_map(|p| p.body.ok()).collect())
     };
     let (xs, ys) = (solids(a)?, solids(b)?);
-    for (around_x, x) in &xs {
+    for x in &xs {
         work::tick();
-        for (around_y, y) in &ys {
+        for y in &ys {
             work::tick();
-            if !around_y.is_out(around_x) {
+            if x.common_box(y)?.is_some() {
                 if let Some(place) = where_they_cross(x, y)? {
                     return Ok(Some(place));
                 }

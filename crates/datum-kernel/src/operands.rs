@@ -37,6 +37,8 @@ pub(crate) struct Operand {
     /// Which points lie in it, if it is a solid.
     side: Mutex<Option<SolidClassifier>>,
     volume: OnceLock<Integral>,
+    /// The box around it.
+    around: OnceLock<BndBox>,
     /// Its centre of mass, where that lies well inside.
     centre: OnceLock<Option<Deep>>,
     /// Points between opposite faces ([`Operand::across`]).
@@ -109,6 +111,43 @@ pub(crate) struct Placed {
     place: Location,
 }
 
+/// The room that the boxes around two solids have in common.
+pub(crate) struct Common([[f64; 2]; 3]);
+
+impl Common {
+    pub fn holds(&self, p: &Pnt) -> bool {
+        let at = [p.x(), p.y(), p.z()];
+        (0..3).all(|k| self.0[k][0] <= at[k] && at[k] <= self.0[k][1])
+    }
+}
+
+impl Placed {
+    /// What its box has in common with that of `other`, where a ball of the radius [`NEAR_A_WALL`] has room in that.
+    /// Nothing that the two share is larger where there is none.
+    pub fn common_box(&self, other: &Placed) -> Answer<Option<Common>> {
+        let corners = |s: &Placed| -> Answer<Option<[[f64; 2]; 3]>> {
+            let around = match s.known.around.get() {
+                Some(around) => around,
+                None => {
+                    let _aside = occt_parallel::work::Aside::begin();
+                    let around = wide_box(&s.known.shape)?;
+                    s.known.around.get_or_init(|| around)
+                }
+            };
+            let placed = around.transformed(s.place.transformation()).get().ok();
+            Ok(placed.map(|(x, y, z, u, v, w)| [[x, u], [y, v], [z, w]]))
+        };
+        let (Some(a), Some(b)) = (corners(self)?, corners(other)?) else {
+            return Ok(None);
+        };
+        let common = [0, 1, 2].map(|k| [a[k][0].max(b[k][0]), a[k][1].min(b[k][1])]);
+        let wide = common
+            .iter()
+            .all(|[low, high]| high - low > 2.0 * NEAR_A_WALL);
+        Ok(wide.then_some(Common(common)))
+    }
+}
+
 /// How far (mm) a point may be off a face to lie on it.
 const ON_A_FACE: f64 = 1e-7;
 
@@ -132,6 +171,7 @@ impl Operand {
             side: Mutex::new(None),
             corners,
             volume: OnceLock::new(),
+            around: OnceLock::new(),
             centre: OnceLock::new(),
             across: OnceLock::new(),
             faces: Mutex::new(Vec::new()),

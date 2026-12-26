@@ -11,7 +11,6 @@ use occt_gp::Pnt;
 use occt_parallel::work;
 use occt_topo::Shape;
 
-use crate::bounds::wide_box;
 use crate::error::Answer;
 use crate::operands::{Operands, Placed, NEAR_A_WALL};
 
@@ -53,17 +52,23 @@ impl Ball {
 /// The largest ball that lies in both solids around a point deep in one of them.
 pub(crate) fn ball_in_both(a: &Placed, b: &Placed) -> Answer<Option<Ball>> {
     let mut largest: Option<Ball> = None;
+    let Some(common) = a.common_box(b)? else {
+        return Ok(largest);
+    };
     for (solid, other) in [(a, b), (b, a)] {
         let there = other.towards(solid);
         for deep in solid.known.middles()? {
             work::tick();
+            let at = deep.at.transformed(solid.place().transformation());
+            if !common.holds(&at) {
+                continue;
+            }
             let room = other.known.room_around(&deep.at.transformed(&there));
             let mut room = room.unwrap_or(0.0);
             if room > NEAR_A_WALL {
                 room = room.min(solid.known.room_of(deep));
             }
             if room > largest.as_ref().map_or(NEAR_A_WALL, |ball| ball.room) {
-                let at = deep.at.transformed(solid.place().transformation());
                 largest = Some(Ball { at, room });
             }
         }
@@ -228,12 +233,9 @@ pub(crate) fn against(
                     continue;
                 }
                 let [xs, ys] = two.map(|k| &solids[k]);
-                let around = |s: &Placed| wide_box(&s.shape);
-                let boxes = ys.iter().map(around).collect::<Answer<Vec<_>>>()?;
                 for x in xs {
                     work::tick();
-                    let around_x = around(x)?;
-                    for (y, _) in ys.iter().zip(&boxes).filter(|(_, b)| !b.is_out(&around_x)) {
+                    for y in ys {
                         work::tick();
                         if let Some(ball) = ball_in_both(x, y)?.filter(|ball| ball.exceeds(most)) {
                             return told(ball.at, what);
