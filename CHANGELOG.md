@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.10.0] - 2026-12-26
+
+### Fixed
+
+- **A round that runs into a hole or a hollow beside the edge is refused (E0430, E0436)**, and the message says where. It gave
+  a wrong body without an error, with OpenCASCADE too. Make the radius smaller, or cut the hole after the round.
+- **A round that ends on a cut face follows the rolling ball up to that face** in more cases. It could be up to 0.85 mm off
+  there without an error (#282, in part).
+
 ## [0.45.9.0] - 2026-12-26
 
 ### Fixed

@@ -21,6 +21,7 @@ use crate::error::{a_try, called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
 use crate::integral::area_properties;
 use crate::meshes::triangles_within;
+use crate::overrun::runs_into;
 use crate::regions::{curve_of, edges_of_region, length_of};
 use crate::viewer::display::normal_on_edge;
 use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
@@ -35,6 +36,9 @@ struct Way {
     /// The sections are those of the ball that rolls between the faces, not the circles of OpenCASCADE: those lie in
     /// the plane across the edge, and touch the faces in the ball's points only where both stay the same along it.
     ball: bool,
+    /// The ball rolls on past the ends of the edge, over the face that the round ends on. Otherwise the surface is
+    /// made longer by its tangents, as OpenCASCADE does it, and may leave the ball's way by a few tenths of a millimetre.
+    past_ends: bool,
     /// How far the round may lie from these sections (mm). The kernel's own value is 1e-4. But it takes three
     /// rounds to meet in one point, and makes their corner a sphere, only when their borders cross within
     /// `CORNER_TOLERANCE`. Borders that are known to 1e-4 miss that by a hair, and the corner becomes a free
@@ -43,17 +47,25 @@ struct Way {
 }
 
 /// The ways, the best one first. A round that does not build in one is tried in the next.
-const WAYS: [Way; 3] = [
+const WAYS: [Way; 4] = [
     Way {
         ball: true,
+        past_ends: true,
+        within: 1.0e-5,
+    },
+    Way {
+        ball: true,
+        past_ends: false,
         within: 1.0e-5,
     },
     Way {
         ball: false,
+        past_ends: false,
         within: 1.0e-5,
     },
     Way {
         ball: false,
+        past_ends: false,
         within: 1.0e-4,
     },
 ];
@@ -95,6 +107,7 @@ impl Blend {
                 GUIDE_SAG,
             );
             fillet.roll(way.ball);
+            fillet.roll_on(way.past_ends);
             Blend::Fillet(Box::new(fillet))
         }
     }
@@ -111,6 +124,11 @@ impl Blend {
     /// Whether a round rolls on an edge, where the circles of OpenCASCADE do not quite fit to the ball's.
     fn met_edge(&self) -> bool {
         matches!(self, Blend::Fillet(f) if f.met_edge())
+    }
+
+    /// Whether the ball has rolled on past an end of an edge.
+    fn rolled_on(&self) -> bool {
+        matches!(self, Blend::Fillet(f) if f.rolled_on())
     }
 
     fn op(&self) -> &dyn LocalOperation {
@@ -300,6 +318,10 @@ fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool
     let mut made = Vec::new();
     let mut failure = None;
     for (i, &way) in ways.iter().enumerate() {
+        // Without an end to roll past, the second way is the first one once more.
+        if way.ball && !way.past_ends && !blends[0].rolled_on() {
+            continue;
+        }
         if i > 0 {
             match prepared(solid, edges, size, chamfer, way) {
                 Some(blend) => blends.push(blend),
@@ -406,6 +428,14 @@ impl OcctCtx {
             let selected = if keys.is_some() { "selected " } else { "" };
             fail!("the operation failed (the {what} is likely too large for the smallest {selected}edge)");
         };
+        if !chamfer {
+            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op())? {
+                fail!(
+                    "the round of {size} mm runs into a wall beside the edge, such as that of a hole, at \
+                     ({x:.3}, {y:.3}, {z:.3}): make it smaller, or cut the hole after the round"
+                );
+            }
+        }
         let hist = FaceHist::of_builder(&result, &[(h, solid)], |face| blend.op().modified(face));
         self.push(result, hist)
     }
@@ -499,6 +529,14 @@ impl OcctCtx {
             fail!("the input solid is not a valid B-rep (BRepCheck), so it cannot be rounded reliably");
         }
         let (result, blend) = build_round(&solid, &selected, size, chamfer)?;
+        if !chamfer {
+            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op())? {
+                fail!(
+                    "the round of {size} mm runs into a wall beside the edge, such as that of a hole, at \
+                     ({x:.3}, {y:.3}, {z:.3}): make it smaller, or cut the hole after the round"
+                );
+            }
+        }
         let hist = FaceHist::of_builder(&result, &[(h, solid)], |face| blend.op().modified(face));
         self.push(result, hist)
     }

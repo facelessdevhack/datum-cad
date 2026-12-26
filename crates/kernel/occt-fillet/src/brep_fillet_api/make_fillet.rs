@@ -87,6 +87,16 @@ impl MakeFillet {
         self.builder.met_edge()
     }
 
+    /// See [`Builder::roll_on`](crate::chfi3d::Builder::roll_on).
+    pub fn roll_on(&mut self, on: bool) {
+        self.builder.roll_on(on);
+    }
+
+    /// See [`Builder::rolled_on`](crate::chfi3d::Builder::rolled_on).
+    pub fn rolled_on(&self) -> bool {
+        self.builder.rolled_on()
+    }
+
     /// `SetContinuity(InternalContinuity, AngularTolerance)`.
     pub fn set_continuity(&mut self, internal_continuity: GeomAbsShape, angular_tolerance: f64) {
         self.builder.set_continuity(internal_continuity, angular_tolerance);
