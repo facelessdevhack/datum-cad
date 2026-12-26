@@ -34,6 +34,7 @@ mod booleans;
 mod bounds;
 mod boxes;
 mod brep;
+mod closed;
 mod contacts;
 mod context;
 mod describe;

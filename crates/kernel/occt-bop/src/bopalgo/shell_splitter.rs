@@ -10,6 +10,7 @@ use occt_topo::brep::tool as brep_tool;
 use occt_topo::{Builder as BRepBuilder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum};
 
 use crate::error::BopReport;
+use crate::shape_ext::map_shapes_type;
 use crate::shape_ext::{
     map_shapes_and_ancestors, IndexedDataMap, IndexedSet, OrientedShapeKey, ShapeExt, ShapeKey,
 };
@@ -156,130 +157,179 @@ impl ShellSplitter {
             map_shapes_and_ancestors(f, ShapeEnum::Edge, ShapeEnum::Face, map);
         };
 
-        for ff in &lf_connected {
-            if added.len() == nb_shapes {
-                break;
+        // (Not in OCCT: faces that are in no shell at the end are tried again, and a shell may touch itself along an edge then.)
+        for may_touch_itself in [false, true] {
+            let mut starts = lf_connected.clone();
+            if may_touch_itself {
+                added = cb.loops().iter().flat_map(|l| l.children(true, true)).map(OrientedShapeKey).collect();
+                starts.retain(|f| !added.contains(&OrientedShapeKey(f.clone())));
             }
-            if !added.insert(OrientedShapeKey(ff.clone())) {
-                continue;
-            }
-
-            let shell = bb.make_shell().into_shape();
-            let _ = bb.add(&shell, ff);
-            mefp.clear();
-            add_face_edges(ff, &mut mefp);
-
-            // Breadth-first expansion using a queue mirroring TopoDS_Iterator over growing shell.
-            let mut queue: Vec<Shape> = vec![ff.clone()];
-            let mut qi = 0;
-            while qi < queue.len() {
-                occt_parallel::tick();
-                let f_shape = queue[qi].clone();
-                qi += 1;
-                let Some(f) = f_shape.as_face() else {
+            for ff in &starts {
+                if added.len() == nb_shapes {
+                    break;
+                }
+                if !added.insert(OrientedShapeKey(ff.clone())) {
                     continue;
-                };
-                let is_boundary = boundary_faces.contains(&ShapeKey(f_shape.clone()));
+                }
 
-                let mut exp = Explorer::find(&f_shape, ShapeEnum::Edge);
-                while exp.more() {
+                let shell = bb.make_shell().into_shape();
+                let _ = bb.add(&shell, ff);
+                mefp.clear();
+                add_face_edges(ff, &mut mefp);
+
+                // Breadth-first expansion using a queue mirroring TopoDS_Iterator over growing shell.
+                let mut queue: Vec<Shape> = vec![ff.clone()];
+                let mut qi = 0;
+                while qi < queue.len() {
                     occt_parallel::tick();
-                    let e_shape = exp.current().clone();
-                    exp.next();
-                    let Some(e) = e_shape.as_edge() else {
+                    let f_shape = queue[qi].clone();
+                    qi += 1;
+                    let Some(f) = f_shape.as_face() else {
                         continue;
                     };
-                    if let Some(lfp) = mefp.get(&ShapeKey(e_shape.clone())) {
-                        if lfp.len() > 1 {
+                    let is_boundary = boundary_faces.contains(&ShapeKey(f_shape.clone()));
+
+                    let mut exp = Explorer::find(&f_shape, ShapeEnum::Edge);
+                    while exp.more() {
+                        occt_parallel::tick();
+                        let e_shape = exp.current().clone();
+                        exp.next();
+                        let Some(e) = e_shape.as_edge() else {
                             continue;
+                        };
+                        if let Some(lfp) = mefp.get(&ShapeKey(e_shape.clone())) {
+                            if lfp.len() > 1 && !(may_touch_itself && lfp.len() % 2 == 1) {
+                                continue;
+                            }
                         }
-                    }
-                    if e_shape.orientation() == Orientation::Internal || brep_tool::degenerated(&e)
-                    {
-                        continue;
-                    }
-                    let Some(lf) = ef_map.get(&ShapeKey(e_shape.clone())) else {
-                        continue;
-                    };
-                    if lf.is_empty() {
-                        continue;
-                    }
-
-                    let mut lcs_off: Vec<(Edge, Face)> = Vec::new();
-                    let mut nb_ways_inside = 0;
-                    let mut sel_f: Option<Face> = None;
-
-                    for fl_s in lf {
-                        if f_shape.is_same(fl_s) || added.contains(&OrientedShapeKey(fl_s.clone()))
+                        if e_shape.orientation() == Orientation::Internal || brep_tool::degenerated(&e)
                         {
                             continue;
                         }
-                        let Some(fl) = fl_s.as_face() else {
+                        let Some(lf) = ef_map.get(&ShapeKey(e_shape.clone())) else {
                             continue;
                         };
-                        let Some(el) = tools::get_edge_off(&e, &fl) else {
+                        if lf.is_empty() {
                             continue;
-                        };
-                        if is_boundary && !boundary_faces.contains(&ShapeKey(fl_s.clone())) {
-                            nb_ways_inside += 1;
-                            sel_f = Some(fl.clone());
                         }
-                        lcs_off.push((el, fl));
-                    }
 
-                    let nb_off = lcs_off.len();
-                    if nb_off == 0 {
-                        continue;
-                    }
+                        let mut lcs_off: Vec<(Edge, Face)> = Vec::new();
+                        let mut nb_ways_inside = 0;
+                        let mut sel_f: Option<Face> = None;
 
-                    if !is_boundary || nb_ways_inside != 1 {
-                        if nb_off == 1 {
-                            sel_f = Some(lcs_off[0].1.clone());
-                        } else {
-                            if let Ok((_, Some(picked))) = tools::get_face_off(&e, &f, &lcs_off, ctx) {
-                                sel_f = Some(picked);
+                        for fl_s in lf {
+                            if f_shape.is_same(fl_s) || added.contains(&OrientedShapeKey(fl_s.clone()))
+                            {
+                                continue;
+                            }
+                            let Some(fl) = fl_s.as_face() else {
+                                continue;
+                            };
+                            let Some(el) = tools::get_edge_off(&e, &fl) else {
+                                continue;
+                            };
+                            if is_boundary && !boundary_faces.contains(&ShapeKey(fl_s.clone())) {
+                                nb_ways_inside += 1;
+                                sel_f = Some(fl.clone());
+                            }
+                            lcs_off.push((el, fl));
+                        }
+
+                        let nb_off = lcs_off.len();
+                        if nb_off == 0 {
+                            continue;
+                        }
+
+                        if !is_boundary || nb_ways_inside != 1 {
+                            if nb_off == 1 {
+                                sel_f = Some(lcs_off[0].1.clone());
+                            } else {
+                                if let Ok((_, Some(picked))) = tools::get_face_off(&e, &f, &lcs_off, ctx) {
+                                    sel_f = Some(picked);
+                                }
+                            }
+                        }
+
+                        if let Some(sf) = sel_f {
+                            let sf_shape = sf.into_shape();
+                            if added.insert(OrientedShapeKey(sf_shape.clone())) {
+                                let _ = bb.add(&shell, &sf_shape);
+                                add_face_edges(&sf_shape, &mut mefp);
+                                queue.push(sf_shape);
                             }
                         }
                     }
+                }
 
-                    if let Some(sf) = sel_f {
-                        let sf_shape = sf.into_shape();
-                        if added.insert(OrientedShapeKey(sf_shape.clone())) {
-                            let _ = bb.add(&shell, &sf_shape);
-                            add_face_edges(&sf_shape, &mut mefp);
-                            queue.push(sf_shape);
-                        }
+                let mut lsh_sp: Vec<Shape> = Vec::new();
+                refine_shell(&shell, &mefp, &mut lsh_sp);
+                let nb_lsh_sp = lsh_sp.len();
+
+                let mut lsh_nc: Vec<Shape> = Vec::new();
+                for sh_sp in lsh_sp {
+                    if brep_tool::is_closed(&sh_sp) {
+                        sh_sp.set_closed(true);
+                        cb.change_loops().push(sh_sp);
+                    } else {
+                        lsh_nc.push(sh_sp);
                     }
                 }
-            }
-
-            let mut lsh_sp: Vec<Shape> = Vec::new();
-            refine_shell(&shell, &mefp, &mut lsh_sp);
-            let nb_lsh_sp = lsh_sp.len();
-
-            let mut lsh_nc: Vec<Shape> = Vec::new();
-            for sh_sp in lsh_sp {
-                if brep_tool::is_closed(&sh_sp) {
-                    sh_sp.set_closed(true);
-                    cb.change_loops().push(sh_sp);
-                } else {
-                    lsh_nc.push(sh_sp);
+                if may_touch_itself && !lsh_nc.is_empty() && brep_tool::is_closed(&shell) && has_no_face_twice(&shell) {
+                    cb.change_loops().extend(joined(&lsh_nc));
+                    lsh_nc.clear();
                 }
-            }
 
-            if added.len() == nb_shapes {
-                break;
-            }
-            if nb_lsh_sp == 1 {
-                continue;
-            }
-            for sh_nc in &lsh_nc {
-                for f_nc in sh_nc.children(true, true) {
-                    added.remove(&OrientedShapeKey(f_nc));
+                if added.len() == nb_shapes {
+                    break;
+                }
+                if nb_lsh_sp == 1 {
+                    continue;
+                }
+                for sh_nc in &lsh_nc {
+                    for f_nc in sh_nc.children(true, true) {
+                        added.remove(&OrientedShapeKey(f_nc));
+                    }
                 }
             }
         }
     }
+}
+
+/// The shells that the open pieces of a closed one make together, each piece with those it shares edges with. (Not in OCCT,
+/// which cuts a shell wherever it touches itself along an edge and drops what is open then. A solid that touches itself along
+/// a circle, such as a disc with a ring cut out that just reaches its bottom, has no other shell.)
+fn joined(open: &[Shape]) -> Vec<Shape> {
+    let bb = BRepBuilder;
+    let mut groups: Vec<(IndexedSet<ShapeKey>, Shape)> = Vec::new();
+    for piece in open {
+        let shell = bb.make_shell().into_shape();
+        let mut edges = IndexedSet::new();
+        map_shapes_type(piece, ShapeEnum::Edge, &mut edges);
+        let mut faces = vec![piece.clone()];
+        groups.retain(|(of, group)| {
+            let apart = !of.iter().any(|e| edges.contains(e));
+            if !apart {
+                for e in of.iter() {
+                    edges.add(e.clone());
+                }
+                faces.push(group.clone());
+            }
+            apart
+        });
+        for f in faces.iter().flat_map(|s| s.children(true, true)) {
+            let _ = bb.add(&shell, &f);
+        }
+        groups.push((edges, shell));
+    }
+    for (_, shell) in &groups {
+        shell.set_closed(true);
+    }
+    groups.into_iter().map(|(_, shell)| shell).collect()
+}
+
+fn has_no_face_twice(shell: &Shape) -> bool {
+    let mut seen = HashSet::new();
+    shell.children(true, true).into_iter().all(|f| seen.insert(ShapeKey(f)))
 }
 
 fn make_shell(faces: &[Shape]) -> Shape {

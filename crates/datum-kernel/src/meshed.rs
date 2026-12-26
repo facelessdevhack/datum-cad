@@ -292,9 +292,9 @@ pub(crate) fn for_faces<T: Send>(
 // faces that lie together there: it is no gap where each side has another one beside it that runs the other way.
 
 /// A gap no wider than this (mm) is none.
-const GAP: f64 = 1e-4;
+pub(crate) const GAP: f64 = 1e-4;
 /// A gap with more sides than so many is not looked at.
-const MANY_SIDES: usize = 4000;
+pub(crate) const MANY_SIDES: usize = 4000;
 
 /// A side of a triangle on an edge, as it runs round the triangle.
 #[derive(Clone, Copy)]

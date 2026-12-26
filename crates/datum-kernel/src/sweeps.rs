@@ -4,11 +4,12 @@
 //! * [`stretch`]: the walls along a piece of a spine, and the solid inside all of them.
 //! * [`along`]: sweeps along such a spline. [`segments`]: along lines, arcs and splines in a row.
 //! * [`around`]: sweeps along a circle or a helix.
-//! * [`apart`]: whether a sweep runs into itself.
+//! * [`apart`]: whether a sweep runs into itself. [`outlines`]: whether the walls of a loft cross.
 
 mod along;
 mod apart;
 mod around;
+mod outlines;
 mod segments;
 mod spine;
 mod stretch;
@@ -22,9 +23,11 @@ use occt_gce::gc::MakeArcOfCircle;
 use occt_geom::{Curve, GeomCurve};
 use occt_gp::{gp, Pnt, Trsf, Vec3};
 use occt_parallel::work;
-use occt_topo::{Explorer, Shape, ShapeEnum, Wire};
+use occt_topo::brep::tool::pnt;
+use occt_topo::{Explorer, Shape, ShapeEnum, Vertex, Wire};
 
 use self::around::Around;
+use self::outlines::Walls;
 use self::spine::{PointPath, Profile, UpField};
 use self::stretch::{capped, pipe, wire, Kept};
 use crate::bounds::tight_box;
@@ -32,7 +35,8 @@ use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
 use crate::primitives::{
-    finite, positive, require_no_crossing, require_no_fold, require_right_side_out, sound_solid,
+    closed_solid, finite, positive, require_no_crossing, require_no_known_crossing,
+    require_right_side_out, require_volume,
 };
 use crate::profiles::{drawn, flat_face, section_face};
 use crate::transforms::transformed;
@@ -136,6 +140,10 @@ impl OcctCtx {
             }
             // Flat patches between copies about 7 degrees apart, and not more than 64 of them.
             let steps = ((twist.abs() / 0.12).ceil() as usize).clamp(2, 64);
+            // (Halfway between two copies the outline is smaller by this factor.)
+            if (0.5 * twist / steps as f64).cos().abs() < 1e-6 {
+                fail!("a twist of {twist} rad shrinks the gear to a line between its layers");
+            }
             let mut loft = ThruSections::new(true, true, 1e-6);
             // The sections are copies of one wire: their edges match one by one, and are not to be matched anew.
             loft.check_compatibility(false);
@@ -147,7 +155,7 @@ impl OcctCtx {
                 let section = transformed(outline, &rise.multiplied(&turn))?;
                 loft.add_wire(&Wire::from_shape_unchecked(section));
             }
-            let solid = lofted(loft)?;
+            let solid = lofted(&mut loft)?;
             require_right_side_out(signed_volume(&solid)?, "the solid")?;
             self.push(solid, FaceHist::New)
         })
@@ -282,35 +290,76 @@ impl OcctCtx {
     /// A solid through the faces `sections`, in their order.
     pub fn loft(&mut self, sections: &[usize], check_intersections: bool) -> Result<usize> {
         called("loft", || {
-            if sections.len() < 2 {
-                fail!("needs at least two sections");
+            let (mut loft, starts) = self.skin(sections, check_intersections)?;
+            let mut solid = lofted(&mut loft)?;
+            if check_intersections {
+                solid = closed_solid(solid)?;
             }
-            let mut loft = ThruSections::new(true, false, 1e-6);
-            let mut edges = Vec::new();
-            for &h in sections {
-                work::tick();
-                // (A copy: the kernel may write into the sections.)
-                let section = private_copy(&outline(self.at(h)?)?)?;
-                edges.push(Explorer::find(&section, ShapeEnum::Edge).count());
-                loft.add_wire(&Wire::from_shape_unchecked(section));
+            if !walls_apart(&loft, &solid, &starts)? {
+                if check_intersections {
+                    require_no_crossing(&solid, "the solid")?;
+                } else {
+                    require_no_known_crossing(&solid, "the solid")?;
+                }
             }
             if !check_intersections {
-                let solid = lofted(loft)?;
-                require_no_fold(&solid, "the solid")?;
-                require_right_side_out(signed_volume(&solid)?, "the solid")?;
-                return self.push(solid, FaceHist::New);
+                let volume = signed_volume(&solid)?;
+                require_right_side_out(volume, "the solid")?;
+                require_volume(volume)?;
             }
+            self.push(solid, FaceHist::New)
+        })
+    }
+
+    /// The loft through `sections`, not built yet, and a corner of each. `placed`: they stand where they like.
+    fn skin(&self, sections: &[usize], placed: bool) -> Answer<(ThruSections, Vec<Shape>)> {
+        if sections.len() < 2 {
+            fail!("needs at least two sections");
+        }
+        let mut loft = ThruSections::new(true, false, 1e-6);
+        let (mut edges, mut starts) = (Vec::new(), Vec::new());
+        for &h in sections {
+            work::tick();
+            // (A copy: the kernel may write into the sections.)
+            let section = private_copy(&outline(self.at(h)?)?)?;
+            starts.extend(Explorer::find(&section, ShapeEnum::Vertex).take(1));
+            edges.push(Explorer::find(&section, ShapeEnum::Edge).count());
+            loft.add_wire(&Wire::from_shape_unchecked(section));
+        }
+        if placed {
             // Placed sections may be close together and unevenly spaced: a wall of a high degree can fold
             // between them.
             loft.set_max_degree(3);
             // Edges that match one by one stay so. Only sections with different numbers of edges are cut anew.
             loft.check_compatibility(edges.iter().any(|n| *n != edges[0]));
-            self.push(sound_solid(lofted(loft)?)?, FaceHist::New)
-        })
+        }
+        Ok((loft, starts))
     }
 }
 
-fn lofted(mut loft: ThruSections) -> Answer<Shape> {
+/// Whether the walls of `solid`, the result of `loft`, are known to be apart. An error when they cross. `starts` holds a
+/// corner of each section.
+fn walls_apart(loft: &ThruSections, solid: &Shape, starts: &[Shape]) -> Answer<bool> {
+    let (what, place) = match outlines::walls(solid, [loft.first_shape(), loft.last_shape()])? {
+        Walls::Apart => return Ok(true),
+        Walls::Unknown(_) => return Ok(false),
+        Walls::Cross(place) => ("run through each other", place),
+        Walls::Turned(place) => ("turn inside out", place),
+    };
+    let height = |p: &Pnt| Vec3::new(p.x(), p.y(), p.z()).dot(&place.up);
+    let of = |corner: &Shape| height(&pnt(&Vertex::from_shape_unchecked(corner.clone())));
+    let (here, first) = (height(&place.point), starts.first().map_or(0.0, of));
+    let below = starts.iter().filter(|corner| of(corner) <= here).count();
+    let below = below.clamp(1, starts.len() - 1);
+    let (x, y, z) = place.point.coord();
+    fail!(
+        "the solid intersects itself: the walls {what} between sections {below} and {}, {:.4} mm above the first section, near ({x:.4}, {y:.4}, {z:.4})",
+        below + 1,
+        here - first
+    );
+}
+
+fn lofted(loft: &mut ThruSections) -> Answer<Shape> {
     loft.build()?;
     if !loft.is_done() {
         fail!("the operation failed (the sections are likely incompatible)");

@@ -3707,7 +3707,7 @@ disambiguation.
 | E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
 | E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) / `could not build the letter "Ä" of the text "…" (…)` |
+| E0443 | — | `mirror: …` / `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) / `could not build the letter "Ä" of the text "…" (…)` |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
 | E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid); `… hold no solid, only a surface, as an imported STL does` (a `cut`, `fuse` or `intersect` with one) |
@@ -3856,9 +3856,15 @@ disambiguation.
 - **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
   lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
   bends tighter than the section, a `helix_path` sweep whose profile reaches the helix axis or is taller
-  along the axis than one pitch, incompatible loft sections, or a placed loft folding through itself). **Fix:** simplify the profile / widen the
+  along the axis than one pitch, incompatible loft sections, or a loft that runs through itself). **Fix:** simplify the profile / widen the
   bend relative to the section / keep a helix profile within `x > -radius` and under one pitch tall /
   make the loft sections compatible so the kernel can build a clean solid.
+  `the solid intersects itself: the walls run through each other between sections 1 and 2, 7.9 mm above the first
+  section, near (…)` and `… the walls turn inside out …` name the place in a loft. The walls lead from each corner to a
+  corner of the next section, so sections that are turned far against each other, or are of very different shape, make
+  walls that cross; more than two sections make smooth walls, which swing out when the sections are moved far to the
+  side over a small height. **Fix:** turn the sections less from one to the next, put sections between them, make them
+  more alike (the same number of corners, the same order), or move them less for their distance in height.
   For a text, `could not build the letter "Ä" of the text "…"` names the letters: an outline that encloses
   nothing, outlines that touch or cross in a way that leaves no closed one, or too many edges close to each
   other. **Fix:** another font or another character; for two letters, a little more or less space between them.
@@ -4698,7 +4704,7 @@ a partial directory.
 | code | meaning | exit |
 |---|---|---|
 | E0517 | a STEP should carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) but a printed thread's recorded construction is not its builder's, so it cannot be rewritten in place (a compiler bug, never a source error) — nothing is written (`build -o`, `export`, `assembly -o`). **Fix:** write the printed geometry with `--printed-threads`, and report it | 1 |
-| E0518 | a STEP, an STL or the mesh of a 3MF (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, or the file system refused. No file is written, and one that was there before is unchanged | 1 |
+| E0518 | a STEP, an STL or the mesh of a 3MF (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, the triangles would not close (the message counts the sides that have none beside them), or the file system refused. No file is written, and one that was there before is unchanged | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |

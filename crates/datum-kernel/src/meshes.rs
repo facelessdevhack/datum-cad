@@ -11,6 +11,7 @@ use occt_topo::{Builder, Explorer, Face, Location, Shape, ShapeEnum, Vertex};
 
 use crate::booleans::compound_of;
 use crate::brep::pose_of;
+use crate::closed::closed_triangles_of;
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::area_integral;
@@ -61,8 +62,10 @@ pub(crate) fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> 
             .into_iter()
             .fold(0.0, f64::max);
         let missing = faces_missing(&own)?;
+        let mut open = None;
         if strayed <= deflection && (missing == 0 || round >= 4) {
-            let out = triangles_of(&own)?;
+            let out;
+            (out, open) = closed_triangles_of(&own)?;
             if out.triangles.is_empty() {
                 fail!(whole "the shape has no triangles, so there is nothing to write");
             }
@@ -70,9 +73,16 @@ pub(crate) fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> 
                 let all = Explorer::find(&own, ShapeEnum::Face).count();
                 fail!(whole "the kernel could not mesh {missing} of {all} faces: the mesh would have holes there");
             }
-            return Ok(out);
+            match open {
+                None => return Ok(out),
+                Some((sides, at)) if round >= 4 => {
+                    fail!(whole "the mesh would not be closed: {sides} sides of its triangles have none beside them, the first \
+                         at {:.4} {:.4} {:.4}", at.x(), at.y(), at.z())
+                }
+                Some(_) => {}
+            }
         }
-        asked *= if missing > 0 {
+        asked *= if missing > 0 || open.is_some() {
             0.5
         } else {
             (0.9 * deflection / strayed).clamp(0.25, 0.9)
