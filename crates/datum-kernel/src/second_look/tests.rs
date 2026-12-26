@@ -358,7 +358,7 @@ fn inside(s: &mut Shop, r: &mut Random) -> (Body, usize, &'static str) {
 fn outside(s: &mut Shop, r: &mut Random) -> (Body, usize, &'static str) {
     let (half, height) = (r.from(2.0, 10.0), r.from(5.0, 20.0));
     let place = r.below(8);
-    let one = s.any(r, half, height, matches!(place, 3 | 4 | 5));
+    let one = s.any(r, half, height, matches!(place, 3..=5));
     let (a, b, c) = (play(r), play(r), play(r));
     let (half, height) = (one.half, one.height);
     let (width, length) = (r.from(2.0, 20.0), r.from(3.0, 30.0));
