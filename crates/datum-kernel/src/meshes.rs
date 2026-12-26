@@ -40,7 +40,7 @@ fn farthest_coordinate(s: &Shape) -> f64 {
 /// The triangles of `s`, within `deflection` (mm) of its surface: measured on every triangle, not taken from the mesher.
 /// What it leaves off by more is split. Where the lines of the edges are what is off, or a face got no triangles, the
 /// whole shape is meshed again, finer. A bound that is not reached is an error, and so is a hole.
-fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> {
+pub(crate) fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> {
     const ROUNDS: usize = 8;
     let own = private_copy(s)?;
     // Far from the origin points are only known so well, and no splitting brings a triangle nearer than that.

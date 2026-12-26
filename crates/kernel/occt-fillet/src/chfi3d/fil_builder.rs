@@ -174,7 +174,8 @@ fn pnt2d((u, v): (f64, f64)) -> Pnt2d {
     Pnt2d::new(u, v)
 }
 
-/// The functions of a ball that rolls between two faces.
+/// The functions of a ball that rolls between two faces. `ball` in `new`: the sections are those of the ball itself, not in
+/// OCCT.
 enum Rolling {
     Const(Box<(BlendFuncConstRad, BlendFuncConstRadInv)>),
     Evol(Box<(BlendFuncEvolRad, BlendFuncEvolRadInv)>),
@@ -188,6 +189,7 @@ impl Rolling {
         s2: &BRepAdaptorSurface,
         choix: i32,
         shape: SectionShape,
+        ball: bool,
     ) -> Result<Self> {
         let (s1, s2, guide) = (s1.to_surface(), s2.to_surface(), h_guide.get().adaptor());
         if fsp.is_constant() {
@@ -196,6 +198,9 @@ impl Rolling {
             func.set(fsp.radius()?, choix);
             f_inv.set(fsp.radius()?, choix);
             func.set_section_shape(shape);
+            if ball {
+                (func, f_inv) = (func.rolling_ball(), f_inv.rolling_ball());
+            }
             Ok(Rolling::Const(Box::new((func, f_inv))))
         } else {
             let law = law_of(fsp, h_guide)?;
@@ -656,7 +661,7 @@ impl Builder {
         if *intl != 0 {
             *last = fsp.last_parameter_of(fsp.nb_edges())?;
         }
-        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?)?;
+        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?, self.rolls)?;
         let (func, f_inv) = rolling.functions();
         self.done = self.simul_data(
             data,
@@ -772,6 +777,7 @@ impl Builder {
         let mut lin = None;
         let (max_step, locfleche) = simul_params(h_guide, fsp)?;
         let p_first = *walk.first;
+        self.met_edge = true;
         let mut rolling = RollingRst::new(fsp, h_guide, hs, or, rst, choix, self.fil_shape()?, false)?;
         let (func, finv, finvp, finvc) = rolling.functions();
         self.done = self.simul_data_rst(
@@ -840,6 +846,7 @@ impl Builder {
         let fsp = fil_spine(&sp)?;
         let mut lin = None;
         let p_first = *walk.first;
+        self.met_edge = true;
         let mut rolling = RollingRst::new(fsp, h_guide, hs, or, rst, choix, self.fil_shape()?, true)?;
         let (func, finv, finvp, finvc) = rolling.functions();
         let (s, s_rst) = (hs.to_surface(), rst.hs.to_surface());
@@ -1006,6 +1013,7 @@ impl Builder {
         let p_first = *first;
         let rst1 = Restriction { hs: hs1, i: i1, pc: pc1, h_sref: h_sref1, p_cref: p_cref1 };
         let rst2 = Restriction { hs: hs2, i: i2, pc: pc2, h_sref: h_sref2, p_cref: p_cref2 };
+        self.met_edge = true;
         let mut rolling = RollingRstRst::new(fsp, h_guide, &rst1, or1, &rst2, or2, choix, self.fil_shape()?)?;
         let (func, finv1, finvp1, finv2, finvp2) = rolling.functions();
         self.done = self.simul_data_rst_rst(
@@ -1069,7 +1077,7 @@ impl Builder {
         let sp = spine.get();
         let fsp = fil_spine(&sp)?;
         let tol_guide = h_guide.get().resolution(self.tolapp3d);
-        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?)?;
+        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?, self.rolls)?;
         let mut the_walk = Walking::new(s1.to_surface(), s2.to_surface(), i1.clone(), i2.clone(), h_guide.get());
         Ok(the_walk.perform_first_section(rolling.functions().0, par, sol_dep, self.tolapp3d, tol_guide, pos1, pos2)?)
     }
@@ -1113,7 +1121,7 @@ impl Builder {
         if *intl != 0 {
             *last = fsp.last_parameter_of(fsp.nb_edges())?;
         }
-        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?)?;
+        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?, self.rolls)?;
         let (func, f_inv) = rolling.functions();
         let (surf1, surf2) = (s1.to_surface(), s2.to_surface());
         self.done = self.compute_data(
@@ -1269,6 +1277,7 @@ impl Builder {
         let p_first = *first;
         let rst1 = Restriction { hs: hs1, i: i1, pc: pc1, h_sref: h_sref1, p_cref: p_cref1 };
         let rst2 = Restriction { hs: hs2, i: i2, pc: pc2, h_sref: h_sref2, p_cref: p_cref2 };
+        self.met_edge = true;
         let mut rolling = RollingRstRst::new(fsp, h_guide, &rst1, or1, &rst2, or2, choix, self.fil_shape()?)?;
         let (func, finv1, finvp1, finv2, finvp2) = rolling.functions();
         let (s1, s2) = (hs1.to_surface(), hs2.to_surface());
