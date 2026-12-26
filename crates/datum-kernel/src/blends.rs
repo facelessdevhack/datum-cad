@@ -21,6 +21,7 @@ use crate::error::{a_try, called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
 use crate::integral::area_properties;
 use crate::meshes::triangles_within;
+use crate::overrun::runs_into;
 use crate::regions::{curve_of, edges_of_region, length_of};
 use crate::viewer::display::normal_on_edge;
 use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
@@ -427,6 +428,14 @@ impl OcctCtx {
             let selected = if keys.is_some() { "selected " } else { "" };
             fail!("the operation failed (the {what} is likely too large for the smallest {selected}edge)");
         };
+        if !chamfer {
+            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op())? {
+                fail!(
+                    "the round of {size} mm runs into a wall beside the edge, such as that of a hole, at \
+                     ({x:.3}, {y:.3}, {z:.3}): make it smaller, or cut the hole after the round"
+                );
+            }
+        }
         let hist = FaceHist::of_builder(&result, &[(h, solid)], |face| blend.op().modified(face));
         self.push(result, hist)
     }
@@ -520,6 +529,14 @@ impl OcctCtx {
             fail!("the input solid is not a valid B-rep (BRepCheck), so it cannot be rounded reliably");
         }
         let (result, blend) = build_round(&solid, &selected, size, chamfer)?;
+        if !chamfer {
+            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op())? {
+                fail!(
+                    "the round of {size} mm runs into a wall beside the edge, such as that of a hole, at \
+                     ({x:.3}, {y:.3}, {z:.3}): make it smaller, or cut the hole after the round"
+                );
+            }
+        }
         let hist = FaceHist::of_builder(&result, &[(h, solid)], |face| blend.op().modified(face));
         self.push(result, hist)
     }

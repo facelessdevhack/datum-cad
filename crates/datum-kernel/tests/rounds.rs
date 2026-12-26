@@ -1,8 +1,9 @@
 //! Rounds against the ball that rolls along the edge.
 
 use std::f64::consts::PI;
+use std::pin::Pin;
 
-use datum_kernel::{new_ctx, Digests};
+use datum_kernel::{new_ctx, Digests, OcctCtx};
 
 const DIGESTS: Digests = Digests {
     mesh_key: |_, _| false,
@@ -297,26 +298,152 @@ fn the_round_of_crossed_cylinders_is_that_of_the_ball() {
     assert_points_of_the_ball(&mut c, round, R, &inner);
 }
 
+/// The lower half of a ball of diameter `size` without `hole`, and a thin ring around its rim.
+fn half_a_ball(mut c: Pin<&mut OcctCtx>, size: f64, hole: usize) -> (usize, usize) {
+    let body = c.as_mut().sphere(size).unwrap();
+    let above = c.as_mut().box3(300.0, 300.0, 75.0).unwrap();
+    let above = c.as_mut().translate(above, -150.0, -150.0, 0.0).unwrap();
+    let body = c.as_mut().cut(body, above).unwrap();
+    let body = c.as_mut().cut(body, hole).unwrap();
+    let ring = c.as_mut().cylinder(size + 0.02, 0.02).unwrap();
+    let inside = c.as_mut().cylinder(size - 0.02, 0.02).unwrap();
+    let ring = c.as_mut().cut(ring, inside).unwrap();
+    let ring = c.as_mut().translate(ring, 0.0, 0.0, -0.01).unwrap();
+    (body, ring)
+}
+
 /// Half a ball, cut by an upright cylinder on which the round of its rim ends (#282). The surface of the round has to go on
 /// past the end of the rim as the ball rolls: made longer by its tangents it lay 0.85 mm off, and the body was 46 mm³ too
 /// large.
 #[test]
 fn a_round_that_ends_on_a_cylinder_is_that_of_the_ball_up_to_it() {
     let mut c = new_ctx(DIGESTS);
-    let body = c.pin_mut().sphere(150.0).unwrap();
-    let above = c.pin_mut().box3(300.0, 300.0, 75.0).unwrap();
-    let above = c.pin_mut().translate(above, -150.0, -150.0, 0.0).unwrap();
-    let body = c.pin_mut().cut(body, above).unwrap();
     let hole = c.pin_mut().cylinder(120.0, 300.0).unwrap();
     let hole = c.pin_mut().translate(hole, 25.0, 0.0, -150.0).unwrap();
-    let body = c.pin_mut().cut(body, hole).unwrap();
-    let ring = c.pin_mut().cylinder(150.02, 0.02).unwrap();
-    let inside = c.pin_mut().cylinder(149.98, 0.02).unwrap();
-    let ring = c.pin_mut().cut(ring, inside).unwrap();
-    let ring = c.pin_mut().translate(ring, 0.0, 0.0, -0.01).unwrap();
+    let (body, ring) = half_a_ball(c.pin_mut(), 150.0, hole);
     let before = c.volume(body).unwrap();
     let round = c.pin_mut().round_in(body, ring, 25.0, false).unwrap();
     // What lies between the flat side, the ball and the torus, as far as the cylinder leaves it, by an integral of its own.
     let taken = before - c.volume(round).unwrap();
     assert!((taken - 76212.663568).abs() < 0.02, "{taken}");
+}
+
+/// The second body of #282: a lying cylinder takes the face of the ball away before the round has ended. It is refused. It
+/// was a wrong body without an error: three free surfaces, up to z = 0.044 mm, above the cut at z = 0.
+#[test]
+fn a_round_whose_face_is_cut_away_before_its_end_is_refused() {
+    let mut c = new_ctx(DIGESTS);
+    let hole = c.pin_mut().cylinder(30.0, 200.0).unwrap();
+    let hole = c.pin_mut().rotate(hole, 1.0, 0.0, 0.0, -PI / 2.0).unwrap();
+    let hole = c.pin_mut().translate(hole, 51.0, -100.0, -10.0).unwrap();
+    let (body, ring) = half_a_ball(c.pin_mut(), 100.0, hole);
+    let Err(e) = c.pin_mut().round_in(body, ring, 15.0, false) else {
+        panic!("this body was wrong whenever it was built: compare it with the ball")
+    };
+    assert!(e.what().contains("open solid"), "{}", e.what());
+}
+
+/// Numbers that are the same in each run, between 0 and 1.
+struct Numbers(u64);
+
+impl Numbers {
+    fn between(&mut self, from: f64, to: f64) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        from + (to - from) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// A block of 60 x 40 x 30 mm. The edge above the side x = 0 is rounded, and beside it lies a hole that is seen neither on
+/// the top nor on that side: drilled from below, across, or a hollow ball. The builder does not see it, and gave back a
+/// body whose round goes through the wall of the hole. How deep it stands in the round is known: the round is a quarter
+/// of a cylinder.
+#[test]
+fn a_round_that_runs_into_a_hole_beside_the_edge_is_refused() {
+    let mut numbers = Numbers(282);
+    let (mut refused, mut built) = (0, 0);
+    while refused + built < 300 {
+        let kind = (refused + built) % 3;
+        let r = numbers.between(4.0, 16.0);
+        let deep = 10f64.powf(numbers.between(-2.0, 0.3));
+        let deep = if numbers.between(0.0, 1.0) < 0.5 {
+            -deep
+        } else {
+            deep
+        };
+        let (sin, cos) = numbers.between(0.55 * PI, 0.95 * PI).sin_cos();
+        let d = numbers.between(1.0, 4.0);
+        // The point of the hole that is the farthest from the axis of the round, and the middle of the hole.
+        let from_axis = |far: f64| [r + far * cos, 30.0 - r + far * sin];
+        let tip = from_axis(r + deep);
+        let middle = from_axis(r + deep - d);
+        let (left, top) = if kind == 0 {
+            (tip[0], tip[1])
+        } else {
+            (middle[0] - d, middle[1] + d)
+        };
+        if left < 0.3 || top > 29.7 || r + deep < d {
+            continue;
+        }
+        let mut c = new_ctx(DIGESTS);
+        let mut c = c.pin_mut();
+        let block = c.as_mut().box3(60.0, 40.0, 30.0).unwrap();
+        let (hole, hole_volume) = match kind {
+            0 => {
+                let hole = c.as_mut().cylinder(2.0 * d, tip[1] + 5.0).unwrap();
+                let hole = c.as_mut().translate(hole, tip[0] + d, 20.0, -5.0).unwrap();
+                (hole, PI * d * d * tip[1])
+            }
+            1 => {
+                let hole = c.as_mut().cylinder(2.0 * d, 60.0).unwrap();
+                let hole = c.as_mut().rotate(hole, 1.0, 0.0, 0.0, -PI / 2.0).unwrap();
+                let hole = c
+                    .as_mut()
+                    .translate(hole, middle[0], -10.0, middle[1])
+                    .unwrap();
+                (hole, PI * d * d * 40.0)
+            }
+            _ => {
+                let hole = c.as_mut().sphere(2.0 * d).unwrap();
+                let hole = c
+                    .as_mut()
+                    .translate(hole, middle[0], 20.0, middle[1])
+                    .unwrap();
+                (hole, 4.0 / 3.0 * PI * d.powi(3))
+            }
+        };
+        let body = c.as_mut().cut(block, hole).unwrap();
+        let edge = c.as_mut().box3(0.02, 42.0, 0.02).unwrap();
+        let edge = c.as_mut().translate(edge, -0.01, -1.0, 29.99).unwrap();
+        let case = format!("kind {kind}, {deep:.4} mm deep, radius {r:.3}, hole {d:.3} at {tip:?}");
+        match c.as_mut().round_in(body, edge, r, false) {
+            Err(e) => {
+                assert!(deep > 0.0, "{case}: {}", e.what());
+                // (Across, the hole goes through the faces at the ends of the edge, and most often the builder ends there.)
+                let told = e.what().contains("runs into a wall beside the edge");
+                assert!(told || kind == 1, "{case}: {}", e.what());
+                refused += 1;
+            }
+            Ok(round) => {
+                let right = 60.0 * 40.0 * 30.0 - hole_volume - (1.0 - PI / 4.0) * r * r * 40.0;
+                let volume = c.volume(round).unwrap();
+                assert!(
+                    deep < 0.0,
+                    "{case}: not refused, {} from {right}",
+                    volume - right
+                );
+                assert!(
+                    (volume - right).abs() < 1e-3,
+                    "{case}: {volume} for {right}"
+                );
+                built += 1;
+            }
+        }
+    }
+    assert!(
+        refused > 100 && built > 100,
+        "{refused} refused, {built} built"
+    );
 }

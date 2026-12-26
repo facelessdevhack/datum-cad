@@ -58,8 +58,13 @@ pub fn within_counted(a: &Body, b: &Body, place: &Trsf, reach: f64) -> Result<(O
 /// solids overlap for certain. Nothing says that they do not when none is found: they may be one in the other, overlap by
 /// less than about 0.00005 of their size, or run side by side so long that the search ends.
 pub fn crossing(a: &Body, b: &Body, place: &Trsf) -> Result<Option<Place>> {
+    crossing_soon(a, b, place, FOR_A_CROSSING)
+}
+
+/// [`crossing`], after no more than about `most` pairs of pieces.
+pub fn crossing_soon(a: &Body, b: &Body, place: &Trsf, most: usize) -> Result<Option<Place>> {
     let mut search = Search::new(a, b, place, CROSS, 0.0);
-    search.through = true;
+    search.through = Some(most);
     search.run()
 }
 
@@ -115,8 +120,8 @@ struct Search<'a> {
     looks: usize,
     count: usize,
     as_near: usize,
-    /// Only places count where they go through one another.
-    through: bool,
+    /// Only places count where they go through one another, and so many pairs of pieces are looked at for one.
+    through: Option<usize>,
     pairs: BinaryHeap<Pair<'a>>,
     /// How often the pieces of these two parts were cut.
     of_parts: BTreeMap<(usize, usize), Cuts>,
@@ -192,14 +197,14 @@ pub(super) type Sides<'a> = [(&'a Part, &'a Sheet, &'a Piece); 2];
 
 impl<'a> Search<'a> {
     fn new(a: &'a Body, b: &'a Body, place: &Trsf, best: f64, enough: f64) -> Search<'a> {
-        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, count: 0, as_near: 0, through: false, pairs: BinaryHeap::new(), of_parts: BTreeMap::new() }
+        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, count: 0, as_near: 0, through: None, pairs: BinaryHeap::new(), of_parts: BTreeMap::new() }
     }
 
     fn run(&mut self) -> Result<Option<Place>> {
         let (Some(a), Some(b)) = (self.a.root(), self.b.root()) else {
             return Ok(None);
         };
-        let most = if self.through { FOR_A_CROSSING } else { MOST.max(MOST_FOR_EACH * (self.a.count() + self.b.count())) };
+        let most = self.through.unwrap_or_else(|| MOST.max(MOST_FOR_EACH * (self.a.count() + self.b.count())));
         self.consider(a, b, TRY_NOW)?;
         while let Some(pair) = self.pairs.peek() {
             occt_parallel::tick();
@@ -213,7 +218,7 @@ impl<'a> Search<'a> {
     }
 
     fn is_enough(&self) -> bool {
-        self.found.is_some() && (self.through || self.best <= self.enough)
+        self.found.is_some() && (self.through.is_some() || self.best <= self.enough)
     }
 
     /// What cannot come nearer than this is left out.
@@ -389,7 +394,7 @@ impl<'a> Search<'a> {
                 return Ok(());
             }
         }
-        if self.through && !goes_through(sides, &self.place, at)? {
+        if self.through.is_some() && !goes_through(sides, &self.place, at)? {
             return Ok(());
         }
         self.best = distance;
