@@ -75,6 +75,12 @@ impl MakeFillet {
         self.builder.set_params(tang, tesp, t2d, tapp3d, tolapp2d, fleche);
     }
 
+    /// Whether a round of one radius between two faces follows the ball that rolls between them, as it does if nothing is
+    /// said, or has OCCT's circles across the edge.
+    pub fn roll(&mut self, on: bool) {
+        self.builder.roll(on);
+    }
+
     /// `SetContinuity(InternalContinuity, AngularTolerance)`.
     pub fn set_continuity(&mut self, internal_continuity: GeomAbsShape, angular_tolerance: f64) {
         self.builder.set_continuity(internal_continuity, angular_tolerance);

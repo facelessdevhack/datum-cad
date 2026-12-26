@@ -89,6 +89,8 @@ pub struct Builder {
     pub(crate) bad_shape: Shape,
     /// Without the faults of OCCT that DEPARTURES.md names. The operations of `BRepFilletAPI` ask for that.
     pub(crate) repaired: bool,
+    /// The round between two faces has the sections of the ball that rolls between them, not OCCT's circles.
+    pub(crate) rolls: bool,
 }
 
 /// So many pieces a repaired builder allows a surface to have along its edge.
@@ -323,6 +325,13 @@ impl Builder {
     /// Without the faults of OCCT that DEPARTURES.md names, or as OCCT does it.
     pub fn repair(&mut self, on: bool) {
         self.repaired = on;
+        self.rolls = on;
+    }
+
+    /// Whether a round of one radius between two faces follows the ball that rolls between them, or has OCCT's circles
+    /// across the edge. `repair` sets it, too.
+    pub fn roll(&mut self, on: bool) {
+        self.rolls = on;
     }
 
     pub fn is_repaired(&self) -> bool {

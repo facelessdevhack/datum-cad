@@ -174,7 +174,8 @@ fn pnt2d((u, v): (f64, f64)) -> Pnt2d {
     Pnt2d::new(u, v)
 }
 
-/// The functions of a ball that rolls between two faces.
+/// The functions of a ball that rolls between two faces. `ball` in `new`: the sections are those of the ball itself, not in
+/// OCCT.
 enum Rolling {
     Const(Box<(BlendFuncConstRad, BlendFuncConstRadInv)>),
     Evol(Box<(BlendFuncEvolRad, BlendFuncEvolRadInv)>),
@@ -188,6 +189,7 @@ impl Rolling {
         s2: &BRepAdaptorSurface,
         choix: i32,
         shape: SectionShape,
+        ball: bool,
     ) -> Result<Self> {
         let (s1, s2, guide) = (s1.to_surface(), s2.to_surface(), h_guide.get().adaptor());
         if fsp.is_constant() {
@@ -196,7 +198,7 @@ impl Rolling {
             func.set(fsp.radius()?, choix);
             f_inv.set(fsp.radius()?, choix);
             func.set_section_shape(shape);
-            if std::env::var("OLD").is_err() {
+            if ball {
                 (func, f_inv) = (func.rolling_ball(), f_inv.rolling_ball());
             }
             Ok(Rolling::Const(Box::new((func, f_inv))))
@@ -659,7 +661,7 @@ impl Builder {
         if *intl != 0 {
             *last = fsp.last_parameter_of(fsp.nb_edges())?;
         }
-        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?)?;
+        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?, self.rolls)?;
         let (func, f_inv) = rolling.functions();
         self.done = self.simul_data(
             data,
@@ -1072,7 +1074,7 @@ impl Builder {
         let sp = spine.get();
         let fsp = fil_spine(&sp)?;
         let tol_guide = h_guide.get().resolution(self.tolapp3d);
-        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?)?;
+        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?, self.rolls)?;
         let mut the_walk = Walking::new(s1.to_surface(), s2.to_surface(), i1.clone(), i2.clone(), h_guide.get());
         Ok(the_walk.perform_first_section(rolling.functions().0, par, sol_dep, self.tolapp3d, tol_guide, pos1, pos2)?)
     }
@@ -1116,7 +1118,7 @@ impl Builder {
         if *intl != 0 {
             *last = fsp.last_parameter_of(fsp.nb_edges())?;
         }
-        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?)?;
+        let mut rolling = Rolling::new(fsp, h_guide, s1, s2, choix, self.fil_shape()?, self.rolls)?;
         let (func, f_inv) = rolling.functions();
         let (surf1, surf2) = (s1.to_surface(), s2.to_surface());
         self.done = self.compute_data(

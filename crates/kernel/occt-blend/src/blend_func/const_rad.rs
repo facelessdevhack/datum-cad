@@ -918,9 +918,10 @@ impl BlendFuncConstRad {
         Ok(true)
     }
 
-    /// The section is that of a ball which touches both surfaces, with its middle in the plane across the guide. OCCT takes
-    /// a circle in that plane which touches what the plane cuts out of the surfaces. That is the ball only where its middle
-    /// runs in the direction of the guide.
+    /// The section is that of a ball which touches both surfaces, with the middle between the two points in the plane across
+    /// the guide. (Its own middle would run back there, and the round with it, where the guide bends round a point nearer
+    /// than that.) OCCT takes a circle in that plane which touches what the plane cuts out of the surfaces. That is the ball
+    /// only where its middle runs in the direction of the guide.
     pub fn rolling_ball(mut self) -> Self {
         self.ball = true;
         self
@@ -942,7 +943,7 @@ impl BlendFuncConstRad {
         let (r1, r2) = (self.ray1, self.ray2);
         let c1 = self.pts1.xyz() - m1.xyz() * r1;
         let c2 = self.pts2.xyz() - m2.xyz() * r2;
-        let from_guide = Vec3::from_xyz((c1 + c2).divided(2.0) - self.ptgui.xyz());
+        let from_guide = Vec3::from_xyz((self.pts1.xyz() + self.pts2.xyz()).divided(2.0) - self.ptgui.xyz());
         self.e[1] = g.dot(&from_guide);
         let apart = c1 - c2;
         (self.e[2], self.e[3], self.e[4]) = (apart.x(), apart.y(), apart.z());
@@ -954,9 +955,10 @@ impl BlendFuncConstRad {
         let (mu2, mv2) = (first(m2, l2, self.dns1u2), first(m2, l2, self.dns1v2));
         (self.dndu1, self.dndv1, self.dndu2, self.dndv2) = (mu1 * -1.0, mv1 * -1.0, mu2 * -1.0, mv2 * -1.0);
         let moves = [self.d1u1 - mu1 * r1, self.d1v1 - mv1 * r1, self.d1u2 - mu2 * r2, self.d1v2 - mv2 * r2];
-        for (j, c) in (1..).zip(&moves) {
+        let slopes = [self.d1u1, self.d1v1, self.d1u2, self.d1v2];
+        for (j, (c, slope)) in (1..).zip(moves.iter().zip(&slopes)) {
             let side = if j < 3 { 1.0 } else { -1.0 };
-            self.dedx[(1, j)] = g.dot(c) / 2.0;
+            self.dedx[(1, j)] = g.dot(slope) / 2.0;
             (self.dedx[(2, j)], self.dedx[(3, j)], self.dedx[(4, j)]) = (side * c.x(), side * c.y(), side * c.z());
         }
         (self.dn1w, self.dn2w) = (Vec3::default(), Vec3::default());
@@ -994,16 +996,17 @@ impl BlendFuncConstRad {
         self.d2nduv2 = second(m2, l2, nu, nv, uv, mu2, mv2);
         self.d2ndv2 = second(m2, l2, nv, nv, vv, mv2, mv2);
         self.d2edx2.init(0.0);
-        for (j, k, c) in [
-            (1, 1, self.d2u1 + self.d2ndu1 * r1),
-            (1, 2, self.d2uv1 + self.d2nduv1 * r1),
-            (2, 2, self.d2v1 + self.d2ndv1 * r1),
-            (3, 3, self.d2u2 + self.d2ndu2 * r2),
-            (3, 4, self.d2uv2 + self.d2nduv2 * r2),
-            (4, 4, self.d2v2 + self.d2ndv2 * r2),
+        for (j, k, p, n) in [
+            (1, 1, self.d2u1, self.d2ndu1 * r1),
+            (1, 2, self.d2uv1, self.d2nduv1 * r1),
+            (2, 2, self.d2v1, self.d2ndv1 * r1),
+            (3, 3, self.d2u2, self.d2ndu2 * r2),
+            (3, 4, self.d2uv2, self.d2nduv2 * r2),
+            (4, 4, self.d2v2, self.d2ndv2 * r2),
         ] {
+            let c = p + n;
             let side = if j < 3 { 1.0 } else { -1.0 };
-            for (i, x) in (1..).zip([g.dot(&c) / 2.0, side * c.x(), side * c.y(), side * c.z()]) {
+            for (i, x) in (1..).zip([g.dot(&p) / 2.0, side * c.x(), side * c.y(), side * c.z()]) {
                 self.d2edx2[(i, j, k)] = x;
                 self.d2edx2[(i, k, j)] = x;
             }
@@ -1014,8 +1017,8 @@ impl BlendFuncConstRad {
         }
         if by_param {
             self.d2edxdt.init(0.0);
-            for (j, c) in (1..).zip(&moves) {
-                self.d2edxdt[(1, j)] = dg.dot(c) / 2.0;
+            for (j, slope) in (1..).zip(&slopes) {
+                self.d2edxdt[(1, j)] = dg.dot(slope) / 2.0;
             }
             self.d2edt2.init(0.0);
             self.d2edt2[1] = d2g.dot(&from_guide) - 2.0 * dg.dot(&self.d1gui) - g.dot(&self.d2gui);
