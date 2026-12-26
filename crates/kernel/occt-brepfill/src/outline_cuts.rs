@@ -10,6 +10,10 @@ pub(crate) struct Cuts {
     near: f64,
 }
 
+/// Corners of two copies are the same if they are nearer to each other than this part of what is taken for one corner: a
+/// thousandth of a side, so that rounded numbers are no other outline.
+const SAME: f64 = 0.01;
+
 /// How far two places are from each other, on the shorter side.
 fn apart(a: f64, b: f64) -> f64 {
     let way = (a - b).rem_euclid(1.0);
@@ -35,22 +39,55 @@ impl Cuts {
         let (near, n) = (self.near, self.places.len());
         let last: Vec<f64> = self.places.iter().map(|cut| cut[cut.len() - 1]).collect();
 
-        // The first pair: the one that brings the most others together, and turns the least. (Sums of ways, not of their squares: so
-        // corners that all agree outweigh the added ones between them, and a `turn` that is a little off.)
-        let alone = |a: &[f64], b: &[f64], turn: f64| -> f64 {
-            let one = |x: &f64| b.iter().map(|y| apart(*x + turn, *y)).fold(near, f64::min);
-            a.iter().map(one).sum()
-        };
-        let mut best = ((n + corners.len()) as f64 * near, None);
+        // The first pair. If there is a turn that lays more than half the corners of the one outline (and three at least) exactly on
+        // corners of the other, they are copies with corners added on their sides, and that turn is taken: the one that brings the
+        // most together and is the least off.
+        let few = n.min(corners.len());
+        let mut turns: Vec<(f64, usize, f64)> = Vec::new();
         for (k, p) in last.iter().enumerate() {
-            for q in corners {
-                occt_parallel::tick();
-                let more = apart(q - p, turn);
-                if more < best.0 {
-                    occt_parallel::ticks(n * corners.len());
-                    let cost = more + alone(&last, corners, q - p) + alone(corners, &last, p - q);
-                    if cost < best.0 {
-                        best = (cost, Some((k, *q)));
+            occt_parallel::ticks(corners.len());
+            let off = corners.iter().map(|q| ((q - p - turn + 0.5).rem_euclid(1.0) - 0.5, k, *q));
+            turns.extend(off.filter(|(off, ..)| off.abs() < 2.0 * few as f64 * near));
+        }
+        turns.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let (mut best, mut end) = ((0.0, None), 0);
+        for (i, (off, k, q)) in turns.iter().enumerate() {
+            while end < turns.len() && turns[end].0 - off < SAME * near {
+                end += 1;
+            }
+            let (same, cost) = (end - i, off.abs() - 2.0 * (end - i) as f64 * near);
+            if same > 2 && 2 * same > few && cost < best.0 {
+                best = (cost, Some((*k, *q)));
+            }
+        }
+        // Else the pair that brings the most others together, and turns the least.
+        if best.1.is_none() {
+            let mut sorted = last.clone();
+            sorted.sort_by(f64::total_cmp);
+            // The squared ways from corners to the nearest of others, which are told for four rounds one after the other.
+            let rounds = |of: &[f64]| -> Vec<f64> { (0..4).flat_map(|k| of.iter().map(move |p| p + k as f64 - 1.0)).collect() };
+            let (theirs, ours) = (rounds(corners), rounds(&sorted));
+            let alone = |a: &[f64], b: &[f64], turn: f64| -> f64 {
+                let (turn, mut k) = (turn.rem_euclid(1.0), 0);
+                let mut way = |x: &f64| {
+                    while b[k] <= x + turn {
+                        k += 1;
+                    }
+                    (b[k] - x - turn).min(x + turn - b[k - 1]).min(near).powi(2)
+                };
+                a.iter().map(&mut way).sum()
+            };
+            best.0 = (n + corners.len()) as f64 * near * near;
+            for (k, p) in last.iter().enumerate() {
+                for q in corners {
+                    occt_parallel::tick();
+                    let more = apart(q - p, turn);
+                    if more * more < best.0 {
+                        occt_parallel::ticks(n + corners.len());
+                        let cost = more * more + alone(&sorted, &theirs, q - p) + alone(corners, &ours, p - q);
+                        if cost < best.0 {
+                            best = (cost, Some((k, *q)));
+                        }
                     }
                 }
             }
@@ -60,27 +97,33 @@ impl Cuts {
 
         // From here on the way begins at that pair.
         let here: Vec<f64> = self.places.iter().map(|cut| (cut[cut.len() - 1] - last[first]).rem_euclid(1.0)).collect();
-        let there: Vec<(f64, f64)> = corners.iter().map(|q| ((q - origin).rem_euclid(1.0), *q)).collect();
+        let mut there: Vec<(f64, f64)> = corners.iter().map(|q| ((q - origin).rem_euclid(1.0), *q)).collect();
+        there.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut pairs = vec![(0.0, 0.0), (1.0, 1.0)];
-        loop {
-            // The nearest two between the same pairs, after both sides between them are made equally long.
+        let mut open = vec![(pairs[0], pairs[1])];
+        while let Some((from, to)) = open.pop() {
+            // The nearest two between these pairs, after both sides between them are made equally long.
+            let long = (to.0 - from.0, to.1 - from.1);
             let mut next = (near, None);
-            for (k, side) in pairs.windows(2).enumerate() {
-                let (from, to) = (side[0], side[1]);
-                let long = (to.0 - from.0, to.1 - from.1);
-                for p in here.iter().filter(|p| from.0 < **p && **p < to.0) {
-                    for (q, _) in there.iter().filter(|(q, _)| from.1 < *q && *q < to.1) {
-                        occt_parallel::tick();
-                        let away = ((p - from.0) / long.0 - (q - from.1) / long.1).abs() * long.0.max(long.1);
-                        if away < next.0 {
-                            next = (away, Some((k + 1, (*p, *q))));
-                        }
+            let (first, end) = (there.partition_point(|(q, _)| *q <= from.1), there.partition_point(|(q, _)| *q < to.1));
+            let between = &there[first..end];
+            for p in here[here.partition_point(|p| *p <= from.0)..].iter().take_while(|p| **p < to.0) {
+                occt_parallel::tick();
+                let place = (p - from.0) / long.0;
+                let k = between.partition_point(|(q, _)| (q - from.1) / long.1 <= place);
+                for (q, _) in &between[k.saturating_sub(1)..(k + 1).min(between.len())] {
+                    let away = (place - (q - from.1) / long.1).abs() * long.0.max(long.1);
+                    if away < next.0 {
+                        next = (away, Some((*p, *q)));
                     }
                 }
             }
-            let Some((at, pair)) = next.1 else { break };
-            pairs.insert(at, pair);
+            if let Some(pair) = next.1 {
+                pairs.push(pair);
+                open.extend([(from, pair), (pair, to)]);
+            }
         }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         // The place of each cut on the new outline, and of each corner without a cut on all the others.
         let mut all: Vec<(f64, Vec<f64>)> = Vec::new();
