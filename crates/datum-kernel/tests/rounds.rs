@@ -1,9 +1,14 @@
-//! Rounds of whole bodies, against Steiner's formula.
+//! Rounds against the ball that rolls along the edge.
 #![cfg(feature = "kernel")]
 
 use std::f64::consts::PI;
 
 use datum_kernel::{new_ctx, Digests};
+
+const DIGESTS: Digests = Digests {
+    mesh_key: |_, _| false,
+    face_key: |_| [0; 32],
+};
 
 /// A body between a rectangle on the ground and another one above it.
 struct Tower {
@@ -62,10 +67,7 @@ fn the_corners_of_a_rounded_tower_are_parts_of_a_ball() {
         ([14.6, 5.6], [22.7, 14.5], 20.6, 1.785),
     ] {
         let tower = Tower { low, top, height };
-        let mut c = new_ctx(Digests {
-            mesh_key: |_, _| false,
-            face_key: |_| [0; 32],
-        });
+        let mut c = new_ctx(DIGESTS);
         let mut section = |[x, y]: [f64; 2], z: f64| {
             let (x, y) = (x / 2.0, y / 2.0);
             let face = c.pin_mut().profile(&[-x, -y, x, -y, x, y, -x, y]).unwrap();
@@ -79,5 +81,29 @@ fn the_corners_of_a_rounded_tower_are_parts_of_a_ball() {
             (volume - exact).abs() < 1e-3,
             "{low:?} {top:?} {height} r {r}: {volume} is not {exact}"
         );
+    }
+}
+
+/// The edge between the wall of a cylinder and a slot that leans. Rounds within 1e-5 mm of the ball give a
+/// face there whose outline crosses itself; within 1e-4 mm the round builds.
+#[test]
+fn an_edge_that_only_a_wider_tolerance_rounds_is_rounded() {
+    let mut c = new_ctx(DIGESTS);
+    let post = c.pin_mut().cylinder(24.63, 25.05).unwrap();
+    let slot = c.pin_mut().box3(12.37, 11.11, 60.0).unwrap();
+    let slot = (c.pin_mut().translate(slot, -12.37 / 2.0, -11.11 / 2.0, 0.0)).unwrap();
+    let slot = (c.pin_mut().rotate(slot, 1.0, 0.3, 0.0, 0.3851352560316231)).unwrap();
+    let slot = c.pin_mut().translate(slot, -0.48, 3.61, -20.0).unwrap();
+    let solid = c.pin_mut().cut(post, slot).unwrap();
+    let edge = [9.302783, -8.007356, 10.609796, 21.476727];
+    let one = c.pin_mut().fillet_edges(solid, &edge, 0.43).unwrap();
+    // A box round that edge.
+    let region = c.pin_mut().box3(3.0, 3.0, 22.5).unwrap();
+    let region = c.pin_mut().translate(region, 8.0, -9.4, -1.0).unwrap();
+    let other = c.pin_mut().round_in(solid, region, 0.43, false).unwrap();
+    // What the ball does not reach, summed over 64 million points drawn at random: 6.0516 ± 0.0018 mm³.
+    for round in [one, other] {
+        let gone = c.volume(solid).unwrap() - c.volume(round).unwrap();
+        assert!((gone - 6.0516).abs() < 0.006, "{gone} mm³");
     }
 }
