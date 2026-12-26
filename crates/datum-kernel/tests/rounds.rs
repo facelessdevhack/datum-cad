@@ -176,3 +176,118 @@ fn a_round_that_comes_back_has_triangles() {
     .unwrap();
     assert!(triangles.len() > 1000, "{} corners", triangles.len());
 }
+
+/// What a round of radius `r` leaves of a convex body: all within `r` of the body whose faces are moved in by `r`. Each
+/// part of `inner` gives the nearest point of one such face's side; Dykstra's projections give the nearest point of all.
+fn assert_points_of_the_ball(
+    c: &mut datum_kernel::UniquePtr<datum_kernel::OcctCtx>,
+    round: usize,
+    r: f64,
+    inner: &[&dyn Fn([f64; 3]) -> [f64; 3]],
+) {
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    (c.pin_mut()
+        .triangulate(round, 0.01, &mut points, &mut triangles))
+    .unwrap();
+    assert!(points.len() > 3000, "{} points", points.len() / 3);
+    for p in points.as_chunks::<3>().0 {
+        let mut q = *p;
+        let mut kept = vec![[0.0; 3]; inner.len()];
+        for _ in 0..500 {
+            for (into, kept) in inner.iter().zip(&mut kept) {
+                let from = [0, 1, 2].map(|i| q[i] + kept[i]);
+                q = into(from);
+                *kept = [0, 1, 2].map(|i| from[i] - q[i]);
+            }
+        }
+        let far = (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt();
+        assert!((far - r).abs() < 1e-5, "{p:?} is {far} mm from {q:?}");
+    }
+}
+
+/// The nearest point with `n·x <= d`, for `n` of length 1.
+fn below(n: [f64; 3], d: f64) -> impl Fn([f64; 3]) -> [f64; 3] {
+    move |p| {
+        let over = f64::max(n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - d, 0.0);
+        [0, 1, 2].map(|i| p[i] - over * n[i])
+    }
+}
+
+/// The nearest point within `r` of the line through the origin along `a`, of length 1.
+fn within_of(a: [f64; 3], r: f64) -> impl Fn([f64; 3]) -> [f64; 3] {
+    move |p| {
+        let along = a[0] * p[0] + a[1] * p[1] + a[2] * p[2];
+        let out = [0, 1, 2].map(|i| p[i] - along * a[i]);
+        let far = out.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let back = if far > r { r / far } else { 1.0 };
+        [0, 1, 2].map(|i| along * a[i] + out[i] * back)
+    }
+}
+
+/// `body` without all beyond the plane with the normal `(sin t, 0, cos t)` at the distance `d`.
+fn cut_beyond(c: &mut datum_kernel::UniquePtr<datum_kernel::OcctCtx>, body: usize, t: f64, d: f64) -> usize {
+    let block = c.pin_mut().box3(400.0, 400.0, 400.0).unwrap();
+    let block = c.pin_mut().translate(block, -200.0, -200.0, d).unwrap();
+    let block = c.pin_mut().rotate(block, 0.0, 1.0, 0.0, t).unwrap();
+    c.pin_mut().cut(body, block).unwrap()
+}
+
+/// A slanting cut meets the wall of a cylinder in an ellipse (#283). The ball touches the two faces beside the plane
+/// across that edge.
+#[test]
+fn the_round_of_a_cylinder_cut_aslant_is_that_of_the_ball() {
+    const R: f64 = 5.0;
+    let mut c = new_ctx(DIGESTS);
+    let body = c.pin_mut().cylinder(40.0, 40.0).unwrap();
+    let body = cut_beyond(&mut c, body, 0.8, 20.0);
+    let round = c.pin_mut().fillet(body, R).unwrap();
+    let inner: [&dyn Fn([f64; 3]) -> [f64; 3]; 4] = [
+        &within_of([0.0, 0.0, 1.0], 20.0 - R),
+        &below([0.0, 0.0, -1.0], -R),
+        &below([0.0, 0.0, 1.0], 40.0 - R),
+        &below([0.8f64.sin(), 0.0, 0.8f64.cos()], 20.0 - R),
+    ];
+    assert_points_of_the_ball(&mut c, round, R, &inner);
+}
+
+/// Half a ball with a slanting cut (#283).
+#[test]
+fn the_round_of_a_cut_ball_is_that_of_the_ball() {
+    const R: f64 = 5.0;
+    let mut c = new_ctx(DIGESTS);
+    let body = c.pin_mut().sphere(60.0).unwrap();
+    let body = cut_beyond(&mut c, body, std::f64::consts::PI, 0.0);
+    let body = cut_beyond(&mut c, body, 1.2, 12.0);
+    let round = c.pin_mut().fillet(body, R).unwrap();
+    let ball = |p: [f64; 3]| {
+        let far = p.iter().map(|x| x * x).sum::<f64>().sqrt();
+        p.map(|x| x * f64::min((30.0 - R) / far, 1.0))
+    };
+    let inner: [&dyn Fn([f64; 3]) -> [f64; 3]; 3] = [
+        &ball,
+        &below([0.0, 0.0, -1.0], -R),
+        &below([1.2f64.sin(), 0.0, 1.2f64.cos()], 12.0 - R),
+    ];
+    assert_points_of_the_ball(&mut c, round, R, &inner);
+}
+
+/// What two crossing cylinders share, with a flat side (#283).
+#[test]
+fn the_round_of_crossed_cylinders_is_that_of_the_ball() {
+    const R: f64 = 4.0;
+    let mut c = new_ctx(DIGESTS);
+    let [one, two] = [40.0, 56.0].map(|d| {
+        let k = c.pin_mut().cylinder(d, 200.0).unwrap();
+        c.pin_mut().translate(k, 0.0, 0.0, -100.0).unwrap()
+    });
+    let two = c.pin_mut().rotate(two, 0.0, 1.0, 0.0, 1.2).unwrap();
+    let body = c.pin_mut().intersect(one, two).unwrap();
+    let body = cut_beyond(&mut c, body, std::f64::consts::FRAC_PI_2, 8.0);
+    let round = c.pin_mut().fillet(body, R).unwrap();
+    let inner: [&dyn Fn([f64; 3]) -> [f64; 3]; 3] = [
+        &within_of([0.0, 0.0, 1.0], 20.0 - R),
+        &within_of([1.2f64.sin(), 0.0, 1.2f64.cos()], 28.0 - R),
+        &below([1.0, 0.0, 0.0], 8.0 - R),
+    ];
+    assert_points_of_the_ball(&mut c, round, R, &inner);
+}
