@@ -39,10 +39,16 @@ fn valid_volume(solid: &Shape) -> Answer<f64> {
     if !volume.is_finite() {
         fail!("the result has a non-finite volume");
     }
+    require_volume(volume)?;
+    Ok(volume)
+}
+
+/// An error when a `volume` is none.
+pub(crate) fn require_volume(volume: f64) -> Answer<()> {
     if volume.abs() <= 1e-9 {
         fail!("the result encloses no volume");
     }
-    Ok(volume)
+    Ok(())
 }
 
 /// `solid`, turned right side out. An error when it is not valid or holds no volume.
@@ -81,22 +87,35 @@ pub(crate) fn valid_swept_solid(solid: Shape) -> Answer<Shape> {
 
 /// An error when faces of `solid` cross each other. That a solid is valid does not say so. `what` names it.
 pub(crate) fn require_no_crossing(solid: &Shape, what: &str) -> Answer<()> {
+    if let Some(why) = undecided_crossing(solid, what)? {
+        fail!("could not check whether {what} intersects itself: {why}");
+    }
+    Ok(())
+}
+
+/// The same, but a solid of which it cannot be told passes.
+pub(crate) fn require_no_known_crossing(solid: &Shape, what: &str) -> Answer<()> {
+    undecided_crossing(solid, what)?;
+    Ok(())
+}
+
+/// An error when faces of `solid` cross each other. Why it could not be told, if it could not.
+fn undecided_crossing(solid: &Shape, what: &str) -> Answer<Option<String>> {
     let mut check = ArgumentAnalyzer::new();
     check.set_shape1(solid.clone());
     check.self_inter_mode = true;
     check.perform();
-    if let Some(why) = check.failure() {
-        fail!("could not check whether {what} intersects itself: {why}");
-    }
-    if check.has_faulty() {
+    let why = check.failure().map(|why| why.to_string());
+    if why.is_none() && check.has_faulty() {
         fail!("{what} intersects itself");
     }
-    require_no_fold(solid, what)
+    require_no_fold(solid, what)?;
+    Ok(why)
 }
 
 /// An error when a face of `solid` goes through itself, as the wall of a smooth loft may between two sections, or that of a
 /// sweep around a tight bend. `what` names the solid. (A face of which that cannot be told passes.)
-pub(crate) fn require_no_fold(solid: &Shape, what: &str) -> Answer<()> {
+fn require_no_fold(solid: &Shape, what: &str) -> Answer<()> {
     let faces = Explorer::find(solid, ShapeEnum::Face);
     let faces: Vec<Face> = faces.map(Face::from_shape_unchecked).collect();
     if let Some(place) = crossing_itself(&faces)? {
@@ -114,6 +133,13 @@ pub(crate) fn require_no_fold(solid: &Shape, what: &str) -> Answer<()> {
 /// `solid`, turned right side out: one valid solid inside one closed shell whose faces do not cross. An error
 /// for anything else.
 pub(crate) fn sound_solid(solid: Shape) -> Answer<Shape> {
+    let solid = closed_solid(solid)?;
+    require_no_crossing(&solid, "the solid")?;
+    Ok(solid)
+}
+
+/// The same, but its faces may cross.
+pub(crate) fn closed_solid(solid: Shape) -> Answer<Shape> {
     if solid.is_null() || solid.shape_type() != ShapeEnum::Solid {
         fail!("the surfaces did not produce one solid");
     }
@@ -123,9 +149,7 @@ pub(crate) fn sound_solid(solid: Shape) -> Answer<Shape> {
         [] | [_] => fail!("the solid has an open or missing shell"),
         _ => fail!("the solid contains more than one shell"),
     }
-    let solid = valid_positive_solid(solid)?;
-    require_no_crossing(&solid, "the solid")?;
-    Ok(solid)
+    valid_positive_solid(solid)
 }
 
 impl OcctCtx {

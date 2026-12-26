@@ -1216,6 +1216,74 @@ fn sector_profile_can_fillet_its_sharp_corners() {
     assert!(v < sharp && v > sharp - 1., "filleted volume {v}");
 }
 
+/// The designs of issue #284, a trapezoid and an L lofted to their half turns, are refused. Sound neighbours of them are built,
+/// with the volume of the prismoidal formula: a sixth of the height times the areas of both ends and four times that in the
+/// middle, whose corners lie halfway between those of the ends.
+#[test]
+#[cfg(not(feature = "opencascade"))] // (The C++ side builds the crossing ones too.)
+fn a_loft_to_a_half_turn_is_refused_and_its_sound_neighbours_are_built() {
+    type Corners = Vec<(f64, f64)>;
+    let trapezoid = vec![(-20.0, -5.0), (20.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
+    let l = vec![
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 10.0),
+        (10.0, 10.0),
+        (10.0, 30.0),
+        (0.0, 30.0),
+    ];
+    let turned = |corners: &Corners, degrees: f64| -> Corners {
+        let (s, c) = degrees.to_radians().sin_cos();
+        corners
+            .iter()
+            .map(|(x, y)| (c * x - s * y, s * x + c * y))
+            .collect()
+    };
+    let area = |p: &Corners| -> f64 {
+        let next = p.iter().cycle().skip(1);
+        p.iter()
+            .zip(next)
+            .map(|(a, b)| 0.5 * (a.0 * b.1 - a.1 * b.0))
+            .sum()
+    };
+    let loft = |low: &Corners, high: &Corners| {
+        let mut b = OcctBackend::new();
+        let low = b.profile(low).expect("lower");
+        let high = b.profile(high).expect("upper");
+        let high = b.translate(high, 0.0, 0.0, 20.0).expect("moved");
+        let solid = b.loft(&[low, high])?;
+        b.volume(solid)
+    };
+    for (corners, what) in [
+        (&trapezoid, "turn inside out"),
+        (&l, "run through each other"),
+    ] {
+        let error = loft(corners, &turned(corners, 180.0)).expect_err("its walls cross");
+        let told = format!("{error:?}");
+        assert!(
+            told.contains("intersects itself") && told.contains(what),
+            "{told}"
+        );
+    }
+    let small: Corners = l.iter().map(|(x, y)| (0.5 * x, 0.5 * y)).collect();
+    for (low, high) in [
+        (&trapezoid, turned(&trapezoid, 20.0)),
+        (&l, turned(&l, 20.0)),
+        (&l, small),
+    ] {
+        let half = low
+            .iter()
+            .zip(&high)
+            .map(|(p, q)| (0.5 * (p.0 + q.0), 0.5 * (p.1 + q.1)));
+        let whole = 20.0 / 6.0 * (area(low) + 4.0 * area(&half.collect()) + area(&high));
+        let volume = loft(low, &high).expect("a sound loft");
+        assert!(
+            (volume - whole).abs() < 1e-6 * whole,
+            "{volume} for {whole}"
+        );
+    }
+}
+
 /// Ellipses turned to and fro: the smooth wall through all four swings out between the last two, and goes through itself
 /// within one of its faces. It is closed and valid, and its volume counts the loops with signs.
 #[test]
