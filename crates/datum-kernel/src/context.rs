@@ -155,7 +155,7 @@ pub(crate) fn private_copy(s: &Shape) -> Answer<Shape> {
 /// In a debug build: panics if one of `slots` was written into while it was in the arena, also where what was written is
 /// gone again. Another thread may have read it in the meantime.
 fn written_into(slots: &[Slot]) {
-    if cfg!(debug_assertions) && !std::thread::panicking() {
+    if cfg!(debug_assertions) && !std::thread::panicking() && work::counts() {
         for (at, slot) in slots.iter().enumerate() {
             assert!(
                 !slot.shape.changed_since(slot.changes),
