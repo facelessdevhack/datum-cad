@@ -146,7 +146,7 @@ impl MeshAlgo {
             MeshAlgoType::Delabella => delabella_algo(surface_type, params),
         }
     }
-    fn mesher<'a>(&self, face_idx: usize, edges: &'a [EdgeData], params: &'a Parameters, made: &'a AtomicUsize) -> Mesher<'a> {
+    fn mesher<'a>(&self, face_idx: usize, edges: &'a [EdgeData], params: &'a Parameters, made: &'a Nodes) -> Mesher<'a> {
         Mesher {
             made,
             free_per_node: FREE_STEPS_PER_NODE,
@@ -166,37 +166,33 @@ impl MeshAlgo {
     /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
     ///
     /// A face whose meshing failed halfway has no triangulation. Other than in OCCT (DEPARTURES.md) its status says so.
-    /// `made` counts the nodes of all faces of the mesh.
+    /// `made` counts the nodes of all faces of the mesh. The only error is [`Error::TooFine`].
     pub fn perform(
         &self,
         face: &mut FaceData,
         face_idx: usize,
         edges: &[EdgeData],
         params: &Parameters,
-        made: &AtomicUsize,
-    ) -> Meshed {
+        made: &Nodes,
+    ) -> Result<Meshed> {
         Self::meshed(self.mesher(face_idx, edges, params, made), face)
     }
     /// The same for a face that had its mesh and gets another: all steps count, so that a mesher that tries again and
     /// again to no end is stopped as soon as ever.
-    pub(crate) fn perform_again(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Meshed {
-        let made = AtomicUsize::new(0);
+    pub(crate) fn perform_again(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Result<Meshed> {
+        let made = Nodes::default();
         let mut m = self.mesher(face_idx, edges, params, &made);
         m.free_per_node = 0;
         Self::meshed(m, face)
     }
-    fn meshed(mut m: Mesher<'_>, face: &mut FaceData) -> Meshed {
-        let made = m.made;
+    fn meshed(mut m: Mesher<'_>, face: &mut FaceData) -> Result<Meshed> {
         match m.perform(face) {
-            // As if the node had been one too many: the mesh as a whole is refused.
-            Err(Error::TooFine) => {
-                made.fetch_add(MOST_NODES + 1, Relaxed);
-            }
+            Err(Error::TooFine) => return Err(Error::TooFine),
             Err(Error::NotImplemented(_)) => face.set_status(STATUS_FAILURE),
             Err(_) if !crate::as_occt() => face.set_status(STATUS_FAILURE),
             _ => {}
         }
-        Meshed { pcurve_nodes: m.pcurve_nodes, triangulation: m.triangulation }
+        Ok(Meshed { pcurve_nodes: m.pcurve_nodes, triangulation: m.triangulation })
     }
 }
 
@@ -204,16 +200,37 @@ impl MeshAlgo {
 /// deflection asks for, however many. (A node takes some 3000 to 15000 steps.)
 const FREE_STEPS_PER_NODE: u64 = 20_000;
 
-/// The most nodes that the faces of one mesh may get, about half as many as its triangles. A mesh of so many triangles
-/// takes some gigabytes of memory.
-pub const MOST_NODES: usize = 2_000_000;
+/// The most nodes that the faces of one mesh may get, half as many as its triangles. A mesh of so many takes some 6 GB of
+/// memory while it is made.
+pub const MOST_NODES: usize = 5_000_000;
 
-/// Adds `nodes` to those of the mesh. Err where the mesh has too many then.
-fn count_nodes(made: &AtomicUsize, nodes: usize) -> Result<()> {
-    if made.fetch_add(nodes, Relaxed).saturating_add(nodes) > MOST_NODES {
-        return Err(Error::TooFine);
+/// The nodes that the faces of one mesh have got up to now, each face by itself.
+#[derive(Default)]
+pub struct Nodes {
+    all: AtomicUsize,
+    of: Box<[AtomicUsize]>,
+}
+
+impl Nodes {
+    pub fn new(faces: usize) -> Self {
+        Nodes { all: AtomicUsize::new(0), of: (0..faces).map(|_| AtomicUsize::new(0)).collect() }
     }
-    Ok(())
+    pub fn all(&self) -> usize {
+        self.all.load(Relaxed)
+    }
+    /// Err where the face has too many together with those before it: that does not depend on which faces are meshed at the
+    /// same time.
+    fn count(&self, face: usize, more: usize) -> Result<()> {
+        if let Some(own) = self.of.get(face) {
+            own.fetch_add(more, Relaxed);
+        }
+        let all = self.all.fetch_add(more, Relaxed) + more;
+        let up_to_it = || self.of.iter().take(face + 1).map(|n| n.load(Relaxed)).sum::<usize>();
+        if all > MOST_NODES && (self.of.is_empty() || up_to_it() > MOST_NODES) {
+            return Err(Error::TooFine);
+        }
+        Ok(())
+    }
 }
 
 /// collectWirePoints: without the last point of each pcurve, which is the first of the next one.
@@ -237,7 +254,7 @@ pub(crate) fn wire_points(wire: &WireData, face_idx: usize, edges: &[EdgeData]) 
 pub(crate) fn is_outline_filled(face: &FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> bool {
     let Some(surface) = face.surface.as_ref() else { return true };
     let mut face = face.clone();
-    let made = AtomicUsize::new(0);
+    let made = Nodes::default();
     let mut m = MeshAlgo::get_algo(surface.get_type(), params).mesher(face_idx, edges, params, &made);
     if !m.start(&mut face).unwrap_or(false) {
         return true;
@@ -274,8 +291,7 @@ struct Mesher<'a> {
     params: &'a Parameters,
     edges: &'a [EdgeData],
     face_idx: usize,
-    /// The nodes that the faces of the mesh have got.
-    made: &'a AtomicUsize,
+    made: &'a Nodes,
     /// The steps that a node may take and that are not counted.
     free_per_node: u64,
     structure: DataStructureOfDelaun,
@@ -376,6 +392,7 @@ impl Mesher<'_> {
             return Ok(false);
         }
         self.add_wires(face);
+        self.made.count(self.face_idx, self.nodes_map.len())?;
         if self.algo.is_pre_process_surface_nodes {
             for uv in self.generate_surface_nodes(face)? {
                 self.register_surface_node(&uv)?;
@@ -452,7 +469,10 @@ impl Mesher<'_> {
             return Ok(None);
         }
         let p = splitter.point(uv)?;
-        Ok(Some(self.register_node(p, uv, DegreeOfFreedom::Free)))
+        let before = self.nodes_map.len();
+        let node = self.register_node(p, uv, DegreeOfFreedom::Free);
+        self.made.count(self.face_idx, self.nodes_map.len() - before)?;
+        Ok(Some(node))
     }
 
     // ---- the mesh
@@ -491,7 +511,6 @@ impl Mesher<'_> {
             let mut vertices: Vec<usize> = (1..=self.nodes_map.len()).collect();
             let (u, v) = self.cells_count(face, vertices.len())?;
             let structure = std::mem::replace(&mut self.structure, DataStructureOfDelaun::new(0));
-            count_nodes(self.made, vertices.len())?;
             let free = vertices.len() as u64 * self.free_per_node;
             let mut mesher = work::free(free, || Delaun::with_ds(structure, &mut vertices, u, v))?;
             erase_free_links(&mut mesher.mesh_data);
@@ -532,7 +551,6 @@ impl Mesher<'_> {
         });
         std::mem::swap(&mut self.structure, &mut mesher.mesh_data);
         registered?;
-        count_nodes(self.made, indices.len())?;
         let free = indices.len() as u64 * self.free_per_node;
         work::free(free, || mesher.add_vertices(&mut indices))?;
         Ok(!indices.is_empty())
@@ -550,6 +568,7 @@ impl Mesher<'_> {
             sq_min_size: self.params.min_size * self.params.min_size,
             max_sq_deflection: -1.0,
             is_all_degenerated: false,
+            wanted: 0.0,
             couples: HashSet::default(),
             control_nodes: Vec::new(),
         };
@@ -564,6 +583,7 @@ impl Mesher<'_> {
             c.max_sq_deflection = -1.0;
             c.is_all_degenerated = true;
             c.control_nodes.clear();
+            c.wanted = 0.0;
             if iteration == ITERATIONS_NB {
                 c.sq_deflection = 4.0 * sq_deflection;
                 c.is_angle_checked = false;
@@ -575,6 +595,10 @@ impl Mesher<'_> {
             }
             for t in triangles {
                 self.split_triangle_geometry(mesher, t, &mut c)?;
+            }
+            // Two triangles have one node.
+            if c.wanted > 2.0 * MOST_NODES as f64 {
+                return Err(Error::TooFine);
             }
             if iteration >= ITERATIONS_NB && mesher.mesh_data.nb_nodes() + c.control_nodes.len() > most_nodes {
                 break;
@@ -621,7 +645,10 @@ impl Mesher<'_> {
         let center = p2[0].added(p2[1]).added(p2[2]).divided(3.0);
         let p = splitter.point(&Pnt2d::from_xy(center))?;
         let deviation = normal.dot(&Vec3::from_points(&p3[0], &p)).abs();
-        self.use_point(mesher, splitter, &center, &p, deviation * deviation, c);
+        if self.use_point(mesher, splitter, &center, &p, deviation * deviation, c) {
+            // Half as large along one direction it is a quarter as far off, at best.
+            c.wanted += (deviation * deviation / c.sq_deflection).sqrt().sqrt();
+        }
 
         // splitLinks
         let edges = element.edges();
@@ -762,6 +789,8 @@ struct DeflectionControl {
     sq_min_size: f64,
     max_sq_deflection: f64,
     is_all_degenerated: bool,
+    /// So many triangles at least have to come in the place of those that are too far off.
+    wanted: f64,
     /// The links that have been looked at, by their nodes.
     couples: HashSet<u64, BuildHasherDefault<CellHasher>>,
     control_nodes: Vec<Pnt2d>,

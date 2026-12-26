@@ -38,7 +38,12 @@ pub struct CircleTool {
     shot: Vec<usize>,
     face_min: XY,
     face_max: XY,
+    /// With so many entries in the cells those of deleted circles are taken out.
+    purge_at: usize,
 }
+
+/// Fewer entries than this are not worth a look at all of them.
+const FEW_ENTRIES: usize = 1 << 20;
 
 impl CircleTool {
     pub fn new(reserved_size: usize) -> Self {
@@ -48,6 +53,7 @@ impl CircleTool {
             shot: Vec::new(),
             face_min: XY::new(0.0, 0.0),
             face_max: XY::new(0.0, 0.0),
+            purge_at: FEW_ENTRIES,
         }
     }
     /// SetMinMaxSize: only cells between these two points get circles.
@@ -58,6 +64,7 @@ impl CircleTool {
     /// SetCellSize: takes the circles out of all cells.
     pub fn set_cell_size(&mut self, size_x: f64, size_y: f64) {
         self.cells = Cells::new(size_x, size_y);
+        self.purge_at = FEW_ENTRIES;
     }
     pub fn is_empty(&self) -> bool {
         self.circles.is_empty()
@@ -99,6 +106,12 @@ impl CircleTool {
             self.circles.resize(index + 1, Circle::default());
         }
         self.circles[index] = Circle::new(location, radius);
+        if self.cells.held() > self.purge_at {
+            // (Else those of cells that nobody asks for any more would stay.)
+            let circles = &self.circles;
+            self.cells.purge(|i| circles[i].radius >= 0.0);
+            self.purge_at = FEW_ENTRIES.max(2 * self.cells.held());
+        }
     }
     /// Bind(Index, P1, P2, P3): false where there is no circle through the points.
     pub fn bind_triangle(&mut self, index: usize, p1: &XY, p2: &XY, p3: &XY) -> bool {

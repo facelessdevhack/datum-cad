@@ -16,9 +16,9 @@ use occt_gp::{precision, Pnt2d, Vec2d, XY};
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-/// The most entries that the cells with the circles of one face may hold: 1 GB of them, and about as much room beside them.
-/// On a face whose circles are large in its parameters, as a ball has near its poles, they grow faster than the triangles.
-const MOST_CELL_ENTRIES: usize = 1 << 28;
+/// The most entries that the cells with the circles of one face may hold: half a gigabyte with the room beside them. The
+/// mesh of a ball with a million triangles has 2.4 million. Where all circles go through most of the cells it is many more.
+const MOST_CELL_ENTRIES: usize = 1 << 26;
 
 const ANG_DEVIATION_90_DEG: f64 = 90.0 * (PI / 180.0);
 const ANGLE_2PI: f64 = 2.0 * PI;

@@ -115,11 +115,20 @@ impl Cells {
             self.lists[list as usize].shrink_to(8);
         }
     }
-    /// Inspect(Pnt): shows what is in the cell of `p`. Where `keep` answers false the object leaves that cell.
     /// The entries of all cells together: what the filter takes of memory grows with them.
     pub fn held(&self) -> usize {
         self.held
     }
+    /// Takes the objects for which `keep` answers false out of all cells. The others stay in their order.
+    pub fn purge(&mut self, keep: impl Fn(usize) -> bool) {
+        self.held = 0;
+        for list in &mut self.lists {
+            list.retain(|&t| keep(t as usize));
+            list.shrink_to(list.len().max(8));
+            self.held += list.len();
+        }
+    }
+    /// Inspect(Pnt): shows what is in the cell of `p`. Where `keep` answers false the object leaves that cell.
     pub fn inspect(&mut self, p: &XY, mut keep: impl FnMut(usize) -> bool) {
         let [x, y] = self.cell(p);
         let k = key(x, y);

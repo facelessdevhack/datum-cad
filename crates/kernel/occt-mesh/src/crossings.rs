@@ -305,7 +305,7 @@ pub fn uncross_faces(model: &mut ModelData, given: &Parameters) -> Result<bool> 
         });
         for (face, meshed) in faces.iter_mut().zip(found) {
             if let Some(meshed) = meshed {
-                meshed.store(face, edges);
+                meshed?.store(face, edges);
             }
         }
     }

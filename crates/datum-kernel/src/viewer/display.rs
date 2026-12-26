@@ -36,7 +36,7 @@ use crate::brep::{bytes_of, pose_of};
 use crate::context::{private_copy, UniquePtr};
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::area_properties;
-use crate::meshed::{asked, sides_along, MeshedFace};
+use crate::meshed::{asked, not_meshed, sides_along, MeshedFace};
 use crate::regions::length_of;
 
 const OP: &str = "display_mesh";
@@ -388,6 +388,7 @@ impl LocalFace {
             &params,
             &Default::default(),
         );
+        let found = found.map_err(|e| not_meshed(e, params.deflection))?;
         found.store(face, &mut self.model.edges);
         if face.is_set(STATUS_FAILURE) {
             fail!("face {ordinal} could not be meshed");

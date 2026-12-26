@@ -17,10 +17,10 @@ use occt_topo::top_exp::{map_shapes, map_shapes_and_unique_ancestors};
 use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Location, Orientation, Shape, ShapeEnum};
 
-use crate::error::{fail, Answer};
+use crate::error::{fail, Answer, Failure};
 use crate::integral::area_integral;
 
-/// No face gets more triangles than so many by splitting them.
+/// No face gets more triangles than so many by splitting them. One whose mesh is larger may have as many of them split.
 const MANY_TRIANGLES: usize = 1_500_000;
 
 /// What the mesher is asked for when triangles are to lie within `deflection` (mm) of the surface. It follows this on the
@@ -42,8 +42,9 @@ pub(crate) fn asked(deflection: f64) -> Parameters {
     out
 }
 
-pub(crate) fn mesh(s: &Shape, deflection: f64) -> Answer<()> {
-    meshed(s, asked(deflection))
+/// `told`: the deflection that the user knows, for the message.
+pub(crate) fn mesh(s: &Shape, deflection: f64, told: f64) -> Answer<()> {
+    meshed(s, asked(deflection), told)
 }
 
 /// The same with fewer triangles, for collisions: what is off by too much is split afterwards, where it is.
@@ -53,21 +54,26 @@ pub(crate) fn mesh_coarsely(s: &Shape, deflection: f64) -> Answer<()> {
         angle: 0.5,
         ..Parameters::default()
     };
-    meshed(s, given)
+    meshed(s, given, deflection)
 }
 
-fn meshed(s: &Shape, parameters: Parameters) -> Answer<()> {
-    let deflection = parameters.deflection;
+fn meshed(s: &Shape, parameters: Parameters, told: f64) -> Answer<()> {
     match IncrementalMesh::perform(s, parameters) {
         Ok(_) => Ok(()),
-        Err(Error::TooFine) => fail!(
-            code "E0519",
-            "the geometry kernel was stopped: the deflection {deflection} mm is too fine for this body, its mesh would have \
-             more than {} million triangles, or take as much memory to make: ask for a larger deflection",
+        Err(e) => Err(not_meshed(e, told)),
+    }
+}
+
+pub(crate) fn not_meshed(e: Error, deflection: f64) -> Failure {
+    let Error::TooFine = e else { return e.into() };
+    Failure::Coded(
+        "E0519",
+        format!(
+            "the geometry kernel was stopped: a deflection of {deflection} mm needs more than {} million triangles on this \
+             body, or the memory of so many: choose a larger one",
             2 * MOST_NODES / 1_000_000
         ),
-        Err(other) => Err(other.into()),
-    }
+    )
 }
 
 /// A face with its triangles, both in the frame of the face itself.
@@ -167,7 +173,7 @@ impl MeshedFace {
         let (Some(surface), true) = (&self.surface, mesh.has_uv_nodes()) else {
             return Ok(false);
         };
-        if mesh.triangles.len() > MANY_TRIANGLES {
+        if mesh.triangles.len().min(4 * bad.len()) > MANY_TRIANGLES {
             return Ok(false);
         }
         let mut sides: Vec<Side> = bad
