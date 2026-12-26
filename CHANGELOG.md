@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.4.0] - 2026-12-26
+
+### Added
+
+- **Lofts between sections with different numbers of corners also work where an outline cannot be seen whole from its centre**
+  (an L, a star, a hook), and where two corners lie close together. OpenCASCADE gives no loft there. Corners are paired first,
+  and a corner without a partner gets its place in proportion between two pairs, so every corner stays a corner. What was
+  built before stays as it was.
+
 ## [0.45.3.0] - 2026-12-26
 
 ### Fixed
