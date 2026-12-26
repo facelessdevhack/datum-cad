@@ -5,6 +5,8 @@
 //! gives back is closed, and each face of it is valid, but the round goes through that wall. A hollow that reaches into the
 //! round may be gone altogether.
 
+use std::cell::OnceCell;
+
 use occt_brepextrema::nearest::crossing_soon;
 use occt_classify::pieces::Body;
 use occt_fillet::LocalOperation;
@@ -14,7 +16,7 @@ use occt_topo::top_exp::map_shapes;
 use occt_topo::{Explorer, IndexedMapOfShape, Shape, ShapeEnum};
 
 use crate::bounds::wide_box;
-use crate::error::Answer;
+use crate::error::{fail, Answer};
 
 fn mapped(s: &Shape, kind: ShapeEnum) -> IndexedMapOfShape {
     let mut map = IndexedMapOfShape::new();
@@ -26,7 +28,18 @@ fn mapped(s: &Shape, kind: ShapeEnum) -> IndexedMapOfShape {
 /// that only meet in a corner have no end of pairs that are as near.
 const LOOKS: usize = 300;
 
-/// A place where a face that `blend` has made goes through another face of `result` that it has no edge with, or the middle
+/// The pieces of `face`, made when they are asked for.
+fn body_of<'a>(face: &Shape, known: &'a OnceCell<Body>) -> Answer<&'a Body> {
+    if known.get().is_none() {
+        let _ = known.set(Body::new(face)?);
+    }
+    match known.get() {
+        Some(body) => Ok(body),
+        None => fail!("the pieces of a face are gone"),
+    }
+}
+
+/// A place where a face that `blend` has made goes through another face of `result` that it has no corner with, or the middle
 /// of a hollow of `solid` that is not in `result`.
 pub(crate) fn runs_into(
     solid: &Shape,
@@ -54,29 +67,27 @@ pub(crate) fn runs_into(
             return Ok(Some([a + d, b + e, c + f].map(|sum| 0.5 * sum)));
         }
     }
-    let boxes = faces.iter().map(wide_box).collect::<Answer<Vec<_>>>()?;
-    let mut bodies: Vec<Option<Body>> = faces.iter().map(|_| None).collect();
-    let is_made: Vec<bool> = faces.iter().map(|face| !kept.contains(face)).collect();
-    for (i, face) in faces.iter().enumerate().filter(|&(i, _)| is_made[i]) {
+    let (mut made, mut old) = (Vec::new(), Vec::new());
+    for face in faces.iter() {
         work::tick();
-        let edges = mapped(face, ShapeEnum::Edge);
-        for (k, other) in faces.iter().enumerate() {
+        let part = (face, wide_box(face)?, OnceCell::new());
+        if kept.contains(face) {
+            &mut old
+        } else {
+            &mut made
+        }
+        .push(part);
+    }
+    for (round, around, body) in &made {
+        // (Corners and edges: a face that has one with the round was seen by the builder, and in most bodies there is no other.)
+        let corners = mapped(round, ShapeEnum::Vertex);
+        for (other, near, wall) in &old {
             work::tick();
-            // (Two that were made are asked once.)
-            if k == i || is_made[k] && k < i || boxes[i].is_out(&boxes[k]) {
+            let is_seen = || Explorer::find(other, ShapeEnum::Vertex).any(|v| corners.contains(&v));
+            if around.is_out(near) || is_seen() {
                 continue;
             }
-            if Explorer::find(other, ShapeEnum::Edge).any(|edge| edges.contains(&edge)) {
-                continue;
-            }
-            for (at, face) in [(i, face), (k, other)] {
-                if bodies[at].is_none() {
-                    bodies[at] = Some(Body::new(face)?);
-                }
-            }
-            let (Some(a), Some(b)) = (&bodies[i], &bodies[k]) else {
-                continue;
-            };
+            let (a, b) = (body_of(round, body)?, body_of(other, wall)?);
             if let Some(place) = crossing_soon(a, b, &Trsf::default(), LOOKS)? {
                 let p = place.points[0];
                 return Ok(Some([p.x(), p.y(), p.z()]));
