@@ -154,16 +154,18 @@ pub fn allow(more: u64) {
 ///
 /// `work` must not run items at the same time.
 pub fn free<R>(steps: u64, work: impl FnOnce() -> R) -> R {
-    let more = i64::try_from(steps).unwrap_or(NONE).min(NONE - LIMIT.get());
-    allow(more as u64);
+    let more = i64::try_from(steps).unwrap_or(NONE);
+    // (Where there is next to no limit, it cannot be raised by all of it.)
+    let raised = more.min(NONE - LIMIT.get());
+    allow(raised as u64);
     let from = used();
     // The items of a loop are not told about work that may be taken off again.
     let told = TOLD.replace(-1);
     let done = catch_unwind(AssertUnwindSafe(work));
     let spent = ((used() - from) as i64).min(more);
     TOLD.set(told);
-    let left = SOON.get() + LATER.get() - (more - spent);
-    LIMIT.set(LIMIT.get() - more);
+    let left = SOON.get() + LATER.get() - (raised - spent);
+    LIMIT.set(LIMIT.get() - raised);
     SOON.set(left.min(LOOK));
     LATER.set(left - left.min(LOOK));
     done.unwrap_or_else(|panic| match panic.downcast::<TooMuchWork>() {
@@ -486,6 +488,7 @@ mod tests {
             })
         };
         assert_eq!(spend(50_000, 40_000), Ok(10));
+        assert_eq!(limited(u64::MAX, || (free(100, || ticks(60)), used()).1), Ok(0));
         assert_eq!(spend(50_000, 60_000), Ok(10_010));
         assert_eq!(spend(500_000, 400_000), Ok(10));
         assert_eq!(spend(50_000, 149_990), Ok(100_000));
