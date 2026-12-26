@@ -98,6 +98,8 @@ const OF_ONE_ALONE: usize = 4;
 const POINT: f64 = 1e-8;
 /// The distances that may come nearer to a place than this are the same (mm).
 const SAME: f64 = 1e-7;
+/// Nearer than this (mm) two points of bent pieces are not brought: they are one.
+pub const ONE_POINT: f64 = 1e-13;
 /// So much (mm) a bound may be off, for the numbers are only so exact.
 const ROUNDING: f64 = 1e-12;
 
@@ -363,9 +365,13 @@ impl<'a> Search<'a> {
     /// side by side it lies on an end too.)
     fn meet_flat(&mut self, a: &'a Node, b: &'a Node, gap: &Gap) -> Result<()> {
         let Some(sides) = self.sides(a, b) else { return Ok(()) };
-        let Some(s) = gap.square() else { return Ok(()) };
+        let Some(mut s) = gap.square() else { return Ok(()) };
         if s[..gap.count].iter().any(|s| s.abs() > 1.0 + 1e-9) {
             return Ok(());
+        }
+        // (No farther than to its end: the line of an edge that ends just above a face meets the face just behind it.)
+        for s in &mut s[..gap.count] {
+            *s = s.clamp(-1.0, 1.0);
         }
         let points = [point_of(a, &s[..a.count]), self.place.point(point_of(b, &s[a.count..gap.count]))];
         let at = [at_of(sides[0].2, &s[..a.count]), at_of(sides[1].2, &s[a.count..gap.count])];
@@ -862,7 +868,7 @@ pub(super) fn descend(sides: &Sides, place: &Move, at: [At; 2]) -> Result<([At; 
         }
         // The way stands square on both: how far it leans enters the distance by the square only.
         let steep = free[..m].iter().map(|&i| slope[i].abs() / size[i]).fold(0.0, f64::max);
-        if m == 0 || steep <= 1e-8 * value.sqrt() || value < 1e-26 {
+        if m == 0 || steep <= 1e-8 * value.sqrt() || value < ONE_POINT * ONE_POINT {
             break;
         }
         let mut matrix = [[0.0; 7]; 6];

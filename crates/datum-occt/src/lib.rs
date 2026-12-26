@@ -3714,6 +3714,20 @@ impl GeometryBackend for OcctBackend {
         drawing_segments(&flat)
     }
 
+    // (Not so with OpenCASCADE: its hidden lines run under one lock.)
+    #[cfg(not(feature = "opencascade"))]
+    fn project_views(
+        &mut self,
+        h: Handle,
+        views: &[([f64; 3], [f64; 3])],
+    ) -> Vec<GeometryResult<Vec<Segment2D>>> {
+        (self.ctx)
+            .project_views(h.0, views, rayon::current_num_threads())
+            .into_iter()
+            .map(|flat| drawing_segments(&flat.map_err(err)?))
+            .collect()
+    }
+
     fn project_hlr_bodies(
         &mut self,
         bodies: &[Handle],

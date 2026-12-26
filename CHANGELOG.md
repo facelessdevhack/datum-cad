@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.1.0] - 2026-12-26
+
+### Changed
+
+- **Large machines take about half the memory.** `datum verify` of a machine of 228 parts takes 9.6 GB instead of 21 GB,
+  `datum assembly` of it 5.3 GB instead of 11.8 GB, and both are a little quicker.
+- **`datum draw` computes the views of a sheet side by side**, and passes over edges that a face cannot hide: the sheet of a
+  machine of 229 parts takes 4 minutes instead of 13. The files are the same.
+
+### Fixed
+
+- **Bodies that touch or cross are exactly 0 mm apart.** The kernel in Rust answered some 1e-14 mm, and the search for a way
+  out of an assembly asked twelve times as many questions for it. A gap of 1e-9 mm is no longer taken for a touch.
+
 ## [0.45.0.0] - 2026-12-26
 
 ### Changed

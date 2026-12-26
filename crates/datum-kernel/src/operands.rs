@@ -197,6 +197,16 @@ impl Operand {
         Ok(*self.volume.get_or_init(|| volume))
     }
 
+    /// A box that holds it with its tolerances.
+    fn around(&self) -> Answer<&BndBox> {
+        if let Some(around) = self.around.get() {
+            return Ok(around);
+        }
+        let _aside = occt_parallel::work::Aside::begin();
+        let around = wide_box(&self.shape)?;
+        Ok(self.around.get_or_init(|| around))
+    }
+
     /// How far along `line` it crosses a face, in order; an edge may be told once for each of its faces. A line that
     /// touches a free face or runs along it is asked again a little beside it, at all faces, so that it leaves
     /// what it enters. Of two opposite sides the one counts on which it crosses less: what it only touches is no crossing.
@@ -431,6 +441,15 @@ impl Placed {
         &self.place
     }
 
+    /// No coordinate of its points is larger (mm), neither here nor where it was made.
+    pub fn farthest(&self) -> f64 {
+        let own = self.known.body.root().map_or(0.0, |root| {
+            let [x, y, z] = root.centre;
+            Pnt::new(x, y, z).distance(&Pnt::default()) + root.reach
+        });
+        own + self.place.transformation().translation_part().modulus()
+    }
+
     /// Where `other` stands, seen from here.
     pub fn towards(&self, other: &Placed) -> Trsf {
         let place = self.place.inverted().multiplied(&other.place);
@@ -459,7 +478,7 @@ impl Placed {
 
     /// Whether its box holds a corner of `other`.
     fn may_hold(&self, other: &Placed) -> Answer<bool> {
-        let around = wide_box(&self.known.shape)?;
+        let around = self.known.around()?;
         let there = self.towards(other);
         Ok(other
             .known

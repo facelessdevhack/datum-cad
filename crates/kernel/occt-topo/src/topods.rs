@@ -59,8 +59,35 @@ pub struct TShape {
     state: AtomicU16,
     /// The number of its last change in place, counted like `changes`.
     last_change: AtomicU64,
-    children: RwLock<Arc<Vec<Shape>>>,
+    children: RwLock<Children>,
     pub(crate) data: TData,
+}
+
+/// The direct children of a TShape, shared with whoever goes through them. Nothing is held where there are none, for of all
+/// TShapes the vertices are the most.
+#[derive(Clone, Default)]
+pub struct Children(Option<Arc<Vec<Shape>>>);
+
+impl Children {
+    fn vec_mut(&mut self) -> &mut Vec<Shape> {
+        Arc::make_mut(self.0.get_or_insert_default())
+    }
+    fn push(&mut self, child: Shape) {
+        let v = self.vec_mut();
+        if v.is_empty() {
+            // The two vertices of an edge. (A `Vec` would take room for four.)
+            v.reserve_exact(2);
+        }
+        v.push(child);
+    }
+}
+
+impl Deref for Children {
+    type Target = [Shape];
+    #[inline]
+    fn deref(&self) -> &[Shape] {
+        self.0.as_ref().map_or(&[], |v| v)
+    }
 }
 
 impl TShape {
@@ -76,7 +103,7 @@ impl TShape {
         Arc::new(TShape {
             state: AtomicU16::new(state),
             last_change: AtomicU64::new(0),
-            children: RwLock::new(Arc::new(Vec::new())),
+            children: RwLock::new(Children::default()),
             data,
         })
     }
@@ -215,10 +242,10 @@ impl TShape {
     }
     /// A snapshot of the children (what TopoDS_Iterator walks).
     #[inline]
-    pub fn children(&self) -> Arc<Vec<Shape>> {
+    pub fn children(&self) -> Children {
         self.children.read().unwrap().clone()
     }
-    pub(crate) fn children_mut(&self) -> Changing<'_, Arc<Vec<Shape>>> {
+    pub(crate) fn children_mut(&self) -> Changing<'_, Children> {
         Changing { tshape: self, data: self.children.write().unwrap() }
     }
 
@@ -568,7 +595,7 @@ impl Shape {
                     return true;
                 }
                 if seen.insert(Arc::as_ptr(t)) {
-                    todo.push(t.children());
+                    todo.extend(t.children().0);
                 }
             }
         }
@@ -790,7 +817,7 @@ impl Builder {
         if !shape.location.is_identity() {
             child.move_(&shape.location.inverted());
         }
-        Arc::make_mut(&mut ts.children_mut()).push(child);
+        ts.children_mut().push(child);
         ts.set_modified(true);
         Ok(())
     }
@@ -813,7 +840,7 @@ impl Builder {
         s.location = s.location.predivided(&shape.location);
         let mut g = ts.children_mut();
         if let Some(i) = g.iter().position(|c| *c == s) {
-            Arc::make_mut(&mut g).remove(i);
+            g.vec_mut().remove(i);
             drop(g);
             ts.set_modified(true);
         }
@@ -825,7 +852,7 @@ impl Builder {
 /// (`cum_ori`, `cum_loc`, both true by default in OCCT).
 pub struct Iterator {
     // None for a null shape: no allocation for an empty iterator.
-    children: Option<Arc<Vec<Shape>>>,
+    children: Children,
     len: usize,
     index: usize,
     current: Shape,
@@ -839,7 +866,7 @@ pub struct Iterator {
 impl Default for Iterator {
     fn default() -> Self {
         Iterator {
-            children: None,
+            children: Children::default(),
             len: 0,
             index: 0,
             current: Shape::default(),
@@ -866,8 +893,8 @@ impl Iterator {
     pub fn initialize(&mut self, s: &Shape, cum_ori: bool, cum_loc: bool) {
         self.location = if cum_loc { s.location.clone() } else { Location::default() };
         self.orientation = if cum_ori { s.orient } else { Orientation::Forward };
-        self.children = s.tshape.as_ref().map(|t| t.children());
-        self.len = self.children.as_ref().map_or(0, |c| c.len());
+        self.children = s.tshape.as_ref().map(|t| t.children()).unwrap_or_default();
+        self.len = self.children.len();
         self.index = 0;
         self.direct = self.orientation == Orientation::Forward && self.location.is_identity();
         if self.more() && !self.direct {
@@ -895,14 +922,14 @@ impl Iterator {
     #[inline]
     pub fn value(&self) -> &Shape {
         if self.direct && self.index < self.len {
-            &self.children.as_ref().unwrap()[self.index]
+            &self.children[self.index]
         } else {
             &self.current
         }
     }
     #[inline]
     fn update_current(&mut self) {
-        let c = &self.children.as_ref().unwrap()[self.index];
+        let c = &self.children[self.index];
         self.current.tshape.clone_from(&c.tshape);
         self.current.orient = self.orientation.compose(c.orient);
         if self.location.is_identity() {
