@@ -140,6 +140,10 @@ impl OcctCtx {
             }
             // Flat patches between copies about 7 degrees apart, and not more than 64 of them.
             let steps = ((twist.abs() / 0.12).ceil() as usize).clamp(2, 64);
+            // (Halfway between two copies the outline is smaller by this factor.)
+            if (0.5 * twist / steps as f64).cos().abs() < 1e-6 {
+                fail!("a twist of {twist} rad shrinks the gear to a line between its layers");
+            }
             let mut loft = ThruSections::new(true, true, 1e-6);
             // The sections are copies of one wire: their edges match one by one, and are not to be matched anew.
             loft.check_compatibility(false);
@@ -349,7 +353,7 @@ fn walls_apart(loft: &ThruSections, solid: &Shape, starts: &[Shape]) -> Answer<b
     let below = below.clamp(1, starts.len() - 1);
     let (x, y, z) = place.point.coord();
     fail!(
-        "the walls {what} between sections {below} and {}, {:.4} mm above the first section, near ({x:.4}, {y:.4}, {z:.4})",
+        "the solid intersects itself: the walls {what} between sections {below} and {}, {:.4} mm above the first section, near ({x:.4}, {y:.4}, {z:.4})",
         below + 1,
         here - first
     );

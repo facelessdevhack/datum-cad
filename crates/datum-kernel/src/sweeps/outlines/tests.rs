@@ -82,36 +82,15 @@ fn a_sound_loft_is_built() {
     }
 }
 
-/// TIMING, to be replaced: rings of 200 points, turned.
+/// A gear is made of 64 layers at most. One that turns by half a turn in each has no body between them.
 #[test]
-#[ignore]
-fn how_long_a_ring_of_200_points_takes() {
-    for (count, turn, wave) in [
-        (2, 0.3, 0.0),
-        (2, 0.3, 0.2),
-        (3, 0.3, 0.2),
-        (6, 0.2, 0.2),
-        (3, 1.2, 0.2),
-    ] {
-        let mut c = empty_ctx();
-        let sections: Vec<usize> = (0..count)
-            .map(|k| {
-                let corners: Vec<[f64; 2]> = (0..200)
-                    .map(|i| {
-                        let a = i as f64 * std::f64::consts::TAU / 200.0;
-                        let r = 20.0 * (1.0 + wave * (9.0 * a).cos());
-                        let a = a + turn * k as f64;
-                        [r * a.cos(), r * a.sin()]
-                    })
-                    .collect();
-                polygon(&mut c, &corners)
-            })
-            .collect();
-        let start = std::time::Instant::now();
-        let told = loft(&mut c, &sections);
-        println!(
-            "LOFT {count} {turn} {wave}: {told:?} {:?} in all",
-            start.elapsed()
-        );
-    }
+fn a_gear_that_turns_by_half_a_turn_in_each_layer_is_refused() {
+    let square = [-10.0, -10.0, 10.0, -10.0, 10.0, 10.0, -10.0, 10.0];
+    let gear = |twist: f64| {
+        empty_ctx()
+            .pin_mut()
+            .gear_prism(&square, 10.0, twist)
+            .is_ok()
+    };
+    assert!(!gear(64.0 * std::f64::consts::PI) && gear(0.5));
 }
