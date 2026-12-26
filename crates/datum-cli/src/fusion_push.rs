@@ -448,7 +448,7 @@ impl Mcp {
             json!({
                 "protocolVersion": PROTOCOL,
                 "capabilities": {},
-                "clientInfo": { "name": "datum", "version": env!("CARGO_PKG_VERSION") },
+                "clientInfo": { "name": "datum", "version": crate::gate_cache::DATUM_VERSION },
             }),
         );
         if let (true, Err(PushError(m))) = (desktop, &hello) {

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.10.1] - 2026-12-27
+
+### Added
+
+- **Forms for bugs and features on GitHub.** A bug needs a small, complete source that shows it, the exact command and output,
+  what should come out, and the version. `AGENTS.md` ("Filing an issue") has the same for agents, which never see the forms.
+
+### Fixed
+
+- **`datum --version` prints the version** instead of `0.0.0`. The viewer's server, `datum mcp` and `datum fusion-push` name
+  themselves with it too.
+
 ## [0.45.10.0] - 2026-12-26
 
 ### Fixed

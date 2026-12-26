@@ -87,9 +87,10 @@ pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// SHA-256 of the verdict-computing compiler sources (see the module docs, `build.rs`).
 pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 
-/// The datum version (the repository's `VERSION` file).
+/// The datum version: the repository's `VERSION` file. Cargo's own version stays `0.0.0`, it cannot
+/// have four numbers.
 pub(crate) const DATUM_VERSION: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"));
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION")).trim_ascii();
 
 /// The proof switches read from the environment (part of the key, [`Program::switches`]) — every
 /// memo and cache switch included: a run with one switched off must compute, never reuse an
