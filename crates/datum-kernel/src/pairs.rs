@@ -262,6 +262,38 @@ pub(crate) fn seen_shared(
     Ok((least, cross))
 }
 
+/// For a boolean of operands that are not two single solids, such as results of earlier ones, that says that they share
+/// `volume`: where a face of a solid of `a` goes through one of a solid of `b`, if it says that they share nothing.
+pub(crate) fn seen_crossing(
+    kept: &Operands,
+    a: &Shape,
+    b: &Shape,
+    volume: f64,
+) -> Answer<Option<[f64; 3]>> {
+    if volume > NOTHING_SHARED {
+        return Ok(None);
+    }
+    // (With the box around each. A face that bounds no solid shares nothing.)
+    let solids = |s: &Shape| -> Answer<Vec<_>> {
+        let pieces = kept.pieces(&kept.of(s)?)?;
+        let solids = pieces.into_iter().filter_map(|piece| piece.body.ok());
+        solids.map(|s| Ok((wide_box(&s.shape)?, s))).collect()
+    };
+    let (xs, ys) = (solids(a)?, solids(b)?);
+    for (around_x, x) in &xs {
+        work::tick();
+        for (around_y, y) in &ys {
+            work::tick();
+            if !around_y.is_out(around_x) {
+                if let Some(place) = where_they_cross(x, y)? {
+                    return Ok(Some(place));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// What two bodies share. An error of `what` where one is no body and may meet the other.
 fn share(x: &Piece, y: &Piece, what: &str) -> Answer<Shared> {
     if x.body.is_err() || y.body.is_err() {

@@ -571,6 +571,38 @@ fn a_wrong_answer_of_many_operands_is_told() {
     }
 }
 
+/// The result of an earlier boolean is no single solid. Where it shares so little with another that no point lies in
+/// both, their faces still cross.
+#[test]
+fn a_thin_overlap_of_earlier_results_is_told() {
+    let s = &mut Shop::new();
+    let (cube, pin) = (s.cube(5.0, 10.0), s.pin(2.0, 10.0));
+    let away = s.at(pin, [30.0, 0.0, 0.0]);
+    // A compound of one solid, and one of two.
+    let made = s.cut(cube, away);
+    let two = s.0.pin_mut().compound(&[made, away]).unwrap();
+    let touching = s.at(cube, [10.0, 1.0, 1.0]);
+    let into = s.at(cube, [9.99, 1.0, 1.0]);
+    let w = s.volume(cube);
+    for one in [made, two] {
+        let v = s.volume(one);
+        for (other, wrong) in [(touching, false), (into, true)] {
+            for said in [
+                s.boolean(Common, &[one, other], 0.0),
+                s.boolean(Cut, &[one, other], v),
+                s.boolean(Fuse, &[one, other], v + w),
+            ] {
+                if wrong {
+                    let why = said.expect_err("nothing shared");
+                    assert!(why.contains("E0417") && why.contains("cross at"), "{why}");
+                } else {
+                    assert_eq!(said, Ok(()));
+                }
+            }
+        }
+    }
+}
+
 /// The points of a foil are all so near to its walls that nobody can tell. That is no error.
 #[test]
 fn a_solid_without_a_point_that_tells_passes() {

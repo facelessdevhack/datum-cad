@@ -27,7 +27,7 @@ use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
 use crate::integral::Integral;
 use crate::operands::Operands;
-use crate::pairs::seen_shared;
+use crate::pairs::{seen_crossing, seen_shared};
 use crate::primitives::{finite, valid_positive_solid};
 use crate::second_look::{against, Ball};
 use crate::skins::remedy_for;
@@ -285,21 +285,25 @@ impl OcctCtx {
         let sum: f64 = volumes.iter().sum();
         let mut range = allowed(kind, &volumes);
         let mut in_both = None;
-        let solid = |s: &Shape| s.shape_type() == ShapeEnum::Solid;
-        if let ([a, b], true) = (shapes, shapes.iter().all(solid)) {
+        if let [a, b] = shapes {
             // What it says that the two share, and what they do share.
             let said = match kind {
                 Operation::Cut => volumes[0] - result.value,
                 Operation::Fuse => sum - result.value,
                 _ => result.value,
             };
-            let (ball, cross) = seen_shared(&self.operands, a, b, said)?;
-            let least = ball.as_ref().map_or(0.0, Ball::volume);
-            in_both = Some(ball);
-            match kind {
-                Operation::Common => range.0 = 0.99 * least,
-                _ => range.1 -= 0.99 * least,
-            }
+            let cross = if shapes.iter().all(|s| s.shape_type() == ShapeEnum::Solid) {
+                let (ball, cross) = seen_shared(&self.operands, a, b, said)?;
+                let least = ball.as_ref().map_or(0.0, Ball::volume);
+                in_both = Some(ball);
+                match kind {
+                    Operation::Common => range.0 = 0.99 * least,
+                    _ => range.1 -= 0.99 * least,
+                }
+                cross
+            } else {
+                seen_crossing(&self.operands, a, b, said)?
+            };
             if let Some([x, y, z]) = cross {
                 let what = match kind {
                     Operation::Common => "an empty one",

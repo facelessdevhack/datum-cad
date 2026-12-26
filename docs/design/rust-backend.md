@@ -99,7 +99,7 @@ State: **done**. Three hooks for tests are only declared, see below.
 
 | function | kind | state | |
 |---|---|---|---|
-| `cut`, `fuse`, `fuse_many`, `intersect`, `construct` | call | done | `BooleanOperation`, non-destructive. `E0417` where the volume of the result is none that its operands allow, where a point shows it wrong (`second_look.rs`), or where the result is an open surface. |
+| `cut`, `fuse`, `fuse_many`, `intersect`, `construct` | call | done | `BooleanOperation`, non-destructive. `E0417` where the volume of the result is none that its operands allow, where a point shows it wrong (`second_look.rs`), where two operands are said to share nothing and faces of their solids cross, or where the result is an open surface. |
 | operands of several solids: `groups.rs` | own | done | See below. |
 | `booleans`, `cut_measures`, `shape_measures` | own | done | |
 | `compound`, `compound_children`, `solids_of` | call | done | |
