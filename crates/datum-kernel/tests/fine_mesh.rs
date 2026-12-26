@@ -24,7 +24,7 @@ fn the_limit_of_work_grows_with_the_mesh() {
         .triangulate(ball, 0.000_000_2, &mut at, &mut of)
         .unwrap_err();
     assert!(
-        told.what().contains("too fine for this body"),
+        told.what().contains("needs more than 10 million triangles"),
         "{}",
         told.what()
     );
