@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.8.0] - 2026-12-26
+
+### Changed
+
+- **Rounds follow the ball that rolls between the two faces.** On cones, cylinders and balls the kernel, like OpenCASCADE, had
+  taken a circle straight across the edge, which is not that ball: random test bodies were 0.02 to 0.2 mm off in the middle,
+  and some corners by several millimetres. Nearly all are within 0.00001 mm now, and a corner of three rounds is a part of
+  a ball. Rounded parts with such faces change a little in shape and volume; rounds between flat faces stay as they were.
+
+### Fixed
+
+- A round whose faces do not meet is no longer given back: the better of two ways is taken, and a body that cannot be meshed
+  is refused (E0430).
+
 ## [0.45.7.0] - 2026-12-26
 
 ### Fixed

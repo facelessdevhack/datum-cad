@@ -140,6 +140,11 @@ pub(crate) fn allow_for(pieces: usize) {
     work::allow(pieces as u64 * PER_PIECE.load(Relaxed));
 }
 
+/// What one of several tries of an operation on so many pieces may do: a quarter of all.
+pub(crate) fn a_try(pieces: usize) -> u64 {
+    LIMIT.load(Relaxed) / 4 + pieces as u64 * (PER_PIECE.load(Relaxed) / 4)
+}
+
 /// The operation reads a file of so many bytes. (An edge takes some 500 bytes in a STEP file.)
 pub(crate) fn allow_for_bytes(bytes: usize) {
     work::allow(bytes as u64 * (PER_PIECE.load(Relaxed) / 500));

@@ -502,6 +502,10 @@ fn get_next_param_on_pc(
 ) -> Result<f64> {
     let mut result = if reverse { fp } else { lp };
     let dp = (lp - fp).abs() / 1000.;
+    // Not in OCCT: a range without length has no other place, and the steps below would not end.
+    if fp + dp == fp || lp - dp == lp {
+        return Ok(result);
+    }
     if reverse {
         let mut start = fp;
         let mut found = false;
@@ -542,4 +546,22 @@ fn get_next_param_on_pc(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_geom::geom2d::{Curve2d, Line2d};
+    use occt_gp::{Ax2d, Dir2d, Pnt2d};
+    use std::sync::Arc;
+
+    /// An edge of a round may have a curve on its face with a range without length.
+    #[test]
+    fn a_range_without_length_ends() {
+        let line = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(Pnt2d::new(0.0, 0.0), Dir2d::new(1.0, 0.0).unwrap()))));
+        let at = Pnt2d::new(2.0, 0.0);
+        for reverse in [false, true] {
+            assert_eq!(get_next_param_on_pc(&line, &at, 2.0, 2.0, 1e-7, 1e-7, reverse).unwrap(), 2.0);
+        }
+    }
 }
