@@ -265,6 +265,7 @@ impl WireSplitter {
         // 3. Compute 2D angles in smart_map.
         // Clone surface adaptor so we don't hold a mutable borrow on ctx across calls.
         let bas = ctx.surface_adaptor(face)?.clone();
+        let around = ways_around(&bas)?;
 
         for i in 0..nb {
             let (vk, lei_len) = {
@@ -290,6 +291,9 @@ impl WireSplitter {
                 let (_, lei) = smart_map.get_index_mut(i).unwrap();
                 lei[j].set_is_inside(is_inside);
                 lei[j].set_angle(ang);
+            }
+            if around != [None; 2] && !vert_map[&vk] && is_on_both_sides(&v_base, smart_map.get_index(i).unwrap().1, face, around)? {
+                vert_map.insert(vk, true);
             }
         }
 
@@ -650,6 +654,29 @@ fn u_tolerance_2d(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface) -> f64 {
 
 fn v_tolerance_2d(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface) -> f64 {
     bas.v_resolution(brep_tool::tolerance_vertex(v))
+}
+
+/// How far it is once around a surface that closes, in U and in V.
+fn ways_around(bas: &BRepAdaptorSurface) -> Result<[Option<f64>; 2]> {
+    let u = if bas.is_u_periodic() { Some(bas.u_period()?) } else { bas.is_u_closed().then(|| bas.last_u_parameter() - bas.first_u_parameter()) };
+    let v = if bas.is_v_periodic() { Some(bas.v_period()?) } else { bas.is_v_closed().then(|| bas.last_v_parameter() - bas.first_v_parameter()) };
+    Ok([u, v])
+}
+
+/// Whether edges come to a vertex on both sides of the seam of a surface that closes. OCCT asks only whether one of the edges
+/// lies on the seam. Where a hole touches the rim of the face on the seam, none does, and the way went on at the other side.
+fn is_on_both_sides(v: &occt_topo::Vertex, lei: &[EdgeInfo], face: &Face, around: [Option<f64>; 2]) -> Result<bool> {
+    let mut first: Option<Pnt2d> = None;
+    for ei in lei {
+        let ori = if ei.is_in() { Orientation::Reversed } else { Orientation::Forward };
+        let p = coord_2d(&v.as_shape().oriented_shape(ori).as_vertex().unwrap(), ei.edge(), face)?;
+        let q = *first.get_or_insert(p);
+        let far = |off: f64, way: Option<f64>| way.is_some_and(|w| off.abs() > 0.5 * w);
+        if far(p.x() - q.x(), around[0]) || far(p.y() - q.y(), around[1]) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether two parameters of a vertex are the same place of the surface. Not in OCCT, whose tolerance in `u` is that of the
