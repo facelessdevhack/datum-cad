@@ -312,12 +312,14 @@ fn block_with_a_skin() -> Triangles {
     }
 }
 
-// Value: protects=two walls of one body that lie on each other are told from a face that goes through a solid, so what a block shares with a body beside or in such a hole is measured (#209); fails_when=the pieces are held against one wall alone (84, 126 and 96 mm³ and two bodies that share nothing were no answer), or a crossing of such a wall counts as an overlap; why_new=no body of the tests had a wall without thickness; seam=common_volume; no_claim=bodies whose walls lie on each other in part only
+// Value: protects=a wall without thickness (two faces of one body back to back) is no part of the body, so what a block shares with a body beside or in such a hole is measured (#209); fails_when=the two faces go into a boolean as they are: 84, 126 and 96 mm³ were no answer, and a box that fills the hole shared 48 mm³ instead of none; why_new=no body of the tests had a wall without thickness; seam=common_volume; no_claim=walls nearer than 1e-7 mm that are not parallel
 #[test]
 fn a_box_through_a_wall_without_thickness_is_measured() {
     let mut b = OcctBackend::new();
-    let block = body(&mut b, &block_with_a_skin(), false);
-    assert!((b.volume(block).expect("volume") - 840.0).abs() < 1e-9);
+    let blocks = [false, true].map(|as_step| body(&mut b, &block_with_a_skin(), as_step));
+    for block in blocks {
+        assert!((b.volume(block).expect("volume") - 840.0).abs() < 1e-9);
+    }
     let mut r = Numbers(209);
     // Those of the issue, one in the hole, one that fills it, and any others.
     let mut boxes = vec![
@@ -328,7 +330,8 @@ fn a_box_through_a_wall_without_thickness_is_measured() {
         ([3, 3, -3], [4, 4, 6]),
     ];
     boxes.extend((0..60).map(|_| {
-        let mut any = |from: f64, to: f64| (from + r.next() * (to - from)).round() as i32;
+        let mut any =
+            |from: f64, to: f64| (from + 0.5 * (r.next() + 1.0) * (to - from)).round() as i32;
         let lo = [any(-3.0, 9.0), any(-3.0, 9.0), any(-3.0, 9.0)];
         (lo, [any(1.0, 12.0), any(1.0, 12.0), any(1.0, 12.0)])
     }));
@@ -344,10 +347,69 @@ fn a_box_through_a_wall_without_thickness_is_measured() {
                 - over(x, w, 3.0, 7.0) * over(y, d, 3.0, 7.0));
         let plain = b.box3(w, d, h).expect("box");
         let other = b.translate(plain, x, y, z).expect("placed");
-        let shared = b.common_volume(block, other);
-        assert!(
-            shared.as_ref().is_ok_and(|v| (v - want).abs() < 1e-6),
-            "{lo:?} {size:?}: {shared:?}, not {want}"
-        );
+        for block in blocks {
+            let shared = b.common_volume(block, other);
+            assert!(
+                shared.as_ref().is_ok_and(|v| (v - want).abs() < 1e-6),
+                "{lo:?} {size:?}: {shared:?}, not {want}"
+            );
+        }
+    }
+}
+
+/// Two cubes of 10 mm, 10 mm apart, that a strip without thickness joins: the bottom of all, and the strip from above.
+fn two_cubes_on_a_strip() -> Triangles {
+    let mut corners = Vec::new();
+    for x in [0.0, 10.0, 20.0, 30.0] {
+        corners.extend([
+            [x, 0.0, 0.0],
+            [x, 10.0, 0.0],
+            [x, 0.0, 10.0],
+            [x, 10.0, 10.0],
+        ]);
+    }
+    let quad = |[p, q, r, s]: [u32; 4]| [[p, q, r], [p, r, s]];
+    let mut faces: Vec<[u32; 3]> = quad([9, 5, 4, 8]).to_vec();
+    // (No edge of the bottom is one of the strip: else four faces met there.)
+    faces.extend([
+        [0, 1, 4],
+        [1, 8, 4],
+        [1, 5, 8],
+        [5, 12, 8],
+        [5, 9, 12],
+        [9, 13, 12],
+    ]);
+    for x in [0, 8] {
+        for wall in [
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+            [2, 6, 7, 3],
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+        ] {
+            faces.extend(quad(wall.map(|k| k + x)));
+        }
+    }
+    Triangles {
+        corners,
+        faces: vec![faces],
+    }
+}
+
+// Value: protects=where only a wall without thickness holds two bodies together, both are there and the wall is not; fails_when=one of the two is lost with the wall, or a box through the strip shares something with it; why_new=the other body stays one without its wall; seam=common_volume; no_claim=how many solids the body counts
+#[test]
+fn a_strip_without_thickness_between_two_cubes_is_nothing() {
+    let mut b = OcctBackend::new();
+    let cubes = body(&mut b, &two_cubes_on_a_strip(), false);
+    assert!((b.volume(cubes).expect("volume") - 2000.0).abs() < 1e-9);
+    for (lo, [w, d, h], want) in [
+        ([12.0, 2.0, -1.0], [5.0, 5.0, 2.0], 0.0),
+        ([5.0, -1.0, -1.0], [20.0, 12.0, 3.0], 200.0),
+        ([10.0, 0.0, -5.0], [10.0, 10.0, 10.0], 0.0),
+    ] {
+        let plain = b.box3(w, d, h).expect("box");
+        let other = b.translate(plain, lo[0], lo[1], lo[2]).expect("placed");
+        let shared = b.common_volume(cubes, other).expect("shared");
+        assert!((shared - want).abs() < 1e-9, "{lo:?}: {shared}, not {want}");
     }
 }
