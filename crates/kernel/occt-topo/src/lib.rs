@@ -27,4 +27,4 @@ pub use top_loc::{Datum3D, Location};
 pub use top_tools::{
     DataMapOfShape, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape,
 };
-pub use topods::{Builder, CompSolid, Compound, Edge, Face, Shape, Shell, Solid, TShape, Vertex, Wire};
+pub use topods::{Builder, CompSolid, Compound, Edge, Face, OwnCopies, Shape, Shell, Solid, TShape, Vertex, Wire};
