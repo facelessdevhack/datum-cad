@@ -16,6 +16,7 @@ use occt_topo::brep::tool as brep_tool;
 use occt_topo::{Edge, Explorer, Face, Orientation, Shape, ShapeEnum};
 
 use crate::shape_ext::{ShapeExt, ShapeKey};
+use crate::tools::are_faces_in_one_place;
 
 /// How often a bound is used: forward, reversed, and neither (it lies inside a piece).
 #[derive(Clone, Copy, Default)]
@@ -100,8 +101,8 @@ pub(crate) fn place(s: &Shape) -> String {
 }
 
 /// Whether two faces cross in an edge that lies on both, or only touch. None where that can not be told. That the
-/// answer is `wrong` is said by two points.
-fn cross(faces: [&Face; 2], e: &Edge, wrong: bool, ctx: &mut Context) -> Option<bool> {
+/// answer is `wrong` is said by two points, and either answer if it is not known which one is wrong.
+fn cross(faces: [&Face; 2], e: &Edge, wrong: Option<bool>, ctx: &mut Context) -> Option<bool> {
     let mut curves = Vec::with_capacity(2);
     for f in faces {
         curves.push(AlgoTools2D::curve_on_surface(e, f, ctx).ok()?);
@@ -119,7 +120,7 @@ fn cross(faces: [&Face; 2], e: &Edge, wrong: bool, ctx: &mut Context) -> Option<
         }
         if let Some(crosses) = occt_inttools::cross_at([&a, b], &x, tol) {
             said[usize::from(crosses)] += 1;
-            if crosses != wrong || said[usize::from(crosses)] > 1 {
+            if wrong.is_some_and(|wrong| crosses != wrong) || said[usize::from(crosses)] > 1 {
                 return Some(crosses);
             }
         }
@@ -188,7 +189,7 @@ pub(crate) fn undivided(ds: &DS, idle: &[(i32, Shape)], ctx: &mut Context) -> Op
         let (Some(edge), Some(f)) = (e.as_edge(), ds.shape(*i).as_face()) else { continue };
         let Some((_, faces)) = lines.iter().find(|(l, _)| l.is_same(e)) else { continue };
         for j in faces.iter().filter(|j| *j != i && solids.contains_key(&ShapeKey(ds.shape(**j).clone()))) {
-            if ds.shape(*j).as_face().and_then(|g| cross([&f, &g], &edge, true, ctx)) == Some(true) {
+            if ds.shape(*j).as_face().and_then(|g| cross([&f, &g], &edge, Some(true), ctx)) == Some(true) {
                 return Some(e.clone());
             }
         }
@@ -196,8 +197,9 @@ pub(crate) fn undivided(ds: &DS, idle: &[(i32, Shape)], ctx: &mut Context) -> Op
     None
 }
 
-/// The faces of `inside` that were to divide a solid and do not, though they are pieces of the bounds of solids.
-pub(crate) fn idle_walls(ds: &DS, idle: &[Shape], images: &HashMap<ShapeKey, Vec<Shape>>) -> Option<Shape> {
+/// The faces `idle` that were to divide a solid and do not, though they are pieces of the bounds of solids. (Not one that
+/// lies on another one of the `faces`, which divides it: two walls of one solid without a gap between them.)
+pub(crate) fn idle_walls(ds: &DS, idle: &[Shape], faces: &[Shape], images: &HashMap<ShapeKey, Vec<Shape>>, ctx: &mut Context) -> Option<Shape> {
     if idle.is_empty() {
         return None;
     }
@@ -208,7 +210,14 @@ pub(crate) fn idle_walls(ds: &DS, idle: &[Shape], images: &HashMap<ShapeKey, Vec
             None => drop(pieces.insert(face)),
         }
     }
-    idle.iter().find(|f| pieces.contains(&ShapeKey((*f).clone()))).cloned()
+    let edges = |f: &Shape| bounds(std::slice::from_ref(f), ShapeEnum::Edge).into_keys().collect::<HashSet<_>>();
+    let mut is_twin = |f: &Shape, other: &Shape| {
+        !idle.iter().any(|i| i.is_same(other))
+            && edges(f) == edges(other)
+            && (f.as_face().zip(other.as_face())).is_some_and(|(f, g)| are_faces_in_one_place(&f, &g, ctx, 0.0).unwrap_or(false))
+    };
+    let is_wall = |f: &&Shape| pieces.contains(&ShapeKey((*f).clone()));
+    idle.iter().filter(is_wall).find(|f| !faces.iter().any(|other| is_twin(f, other))).cloned()
 }
 
 /// A line in which a face crosses a solid, but the face is inside the solid, or outside, on both sides of it; or one where
@@ -257,19 +266,34 @@ pub(crate) fn wrong_side(
     };
     for (e, faces) in &lines {
         let (Some(edge), line) = (e.as_edge(), ShapeKey(e.clone())) else { continue };
-        for (&j, &i) in faces.iter().flat_map(|j| faces.iter().filter(move |i| *i != j).map(move |i| (j, i))) {
-            // (On a bound of the other face its solid goes on in another way.)
-            let (Some([p, q]), Some([_, _])) = (beside[&j].get(&line).map(Vec::as_slice), beside[&i].get(&line).map(Vec::as_slice)) else {
-                continue;
-            };
-            if p.is_same(q) {
-                continue;
+        for &j in faces {
+            let Some([p, q]) = beside[&j].get(&line).map(Vec::as_slice) else { continue };
+            let Some(g) = ds.shape(j).as_face().filter(|_| !p.is_same(q)) else { continue };
+            // The solids that the others of the faces bound, each with its faces. (Two walls of one solid may lie on each other:
+            // who goes through both is outside of it again.)
+            let mut others: Vec<(ShapeKey, Vec<i32>)> = Vec::new();
+            for &i in faces.iter().filter(|i| **i != j) {
+                for s in solids.get(&ShapeKey(ds.shape(i).clone())).into_iter().flatten() {
+                    let s = ShapeKey(s.clone());
+                    match others.iter_mut().find(|(o, _)| *o == s) {
+                        Some((_, walls)) => walls.push(i),
+                        None => others.push((s, vec![i])),
+                    }
+                }
             }
-            for s in solids.get(&ShapeKey(ds.shape(i).clone())).into_iter().flatten() {
-                let s = ShapeKey(s.clone());
-                let (Some(a), Some(b)) = (is_inside(p, &s), is_inside(q, &s)) else { continue };
-                let (Some(f), Some(g)) = (ds.shape(i).as_face(), ds.shape(j).as_face()) else { continue };
-                let what = match (cross([&f, &g], &edge, a == b, ctx), a, b) {
+            for (s, walls) in &others {
+                // (On a bound of the other face its solid goes on in another way.)
+                if walls.iter().any(|i| beside[i].get(&line).is_none_or(|pieces| pieces.len() != 2)) {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (is_inside(p, s), is_inside(q, s)) else { continue };
+                let mut crosses = Some(false);
+                for i in walls {
+                    let wrong = (walls.len() == 1).then_some(a == b);
+                    let one = ds.shape(*i).as_face().and_then(|f| cross([&f, &g], &edge, wrong, ctx));
+                    crosses = crosses.zip(one).map(|(c, one)| c != one);
+                }
+                let what = match (crosses, a, b) {
                     (Some(true), true, true) => "a face that crosses a solid is inside it on both sides of the line",
                     (Some(true), false, false) => "a face that crosses a solid is outside it on both sides of the line",
                     (Some(false), a, b) if a != b => "a face that only touches a solid is inside it on one side of the line",

@@ -1316,13 +1316,13 @@ impl Builder {
         });
 
         let bb = BRepBuilder;
-        for ((sol_s, _), (areas, report, faults)) in tasks.into_iter().zip(split) {
+        for ((sol_s, sfs), (areas, report, faults)) in tasks.into_iter().zip(split) {
             solids_im.add(ShapeKey(sol_s.clone()), areas);
             if self.is_wrong("the pieces of a solid do not fill it", faults.over.filter(|_| proof::has_inside(&sol_s))) {
                 return;
             }
             let ds = self.pave_filler.as_ref().unwrap().ds();
-            let wall = proof::idle_walls(ds, &faults.idle, &self.images).filter(|_| proof::has_inside(&sol_s));
+            let wall = proof::idle_walls(ds, &faults.idle, &sfs, &self.images, &mut self.context).filter(|_| proof::has_inside(&sol_s));
             if self.is_wrong("a solid is not divided by a face inside it", wall) {
                 return;
             }

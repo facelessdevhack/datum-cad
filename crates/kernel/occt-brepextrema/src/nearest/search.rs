@@ -3,7 +3,9 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use occt_brepbuilder::MakeVertex;
 use occt_gp::{Pnt, Trsf};
+use occt_topo::{Explorer, ShapeEnum};
 use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, Move, V};
 use occt_classify::pieces::{point_of, At, Bend, Body, Carrier, Jet, Node, Part, Piece, Range, Seen, Sheet, Side, What};
 
@@ -383,7 +385,11 @@ impl<'a> Search<'a> {
                 return Ok(());
             }
         }
-        if self.through && !goes_through(sides, &self.place, at)? {
+        if self.through
+            && (!goes_through(sides, &self.place, at)?
+                || has_another_wall(self.a, sides[0].2.part, points[0])?
+                || has_another_wall(self.b, sides[1].2.part, self.place.point_back(points[1]))?)
+        {
             return Ok(());
         }
         self.best = distance;
@@ -528,6 +534,39 @@ pub(super) fn goes_through(sides: &Sides, place: &Move, at: [At; 2]) -> Result<b
         }
         _ => false,
     })
+}
+
+/// Whether a place well within a face or an edge of a body lies on another of its faces, too. Two walls of it touch there (a
+/// body of triangles may have a wall without thickness), and who goes through the one may be outside again behind the other.
+fn has_another_wall(body: &Body, number: usize, at: V) -> Result<bool> {
+    let (Some(own), Some(root)) = (body.part(number), body.root()) else { return Ok(false) };
+    let mut point = None;
+    let mut left = vec![root];
+    while let Some(node) = left.pop() {
+        occt_parallel::tick();
+        if length(sub(node.centre, at)) > node.reach + CROSS {
+            continue;
+        }
+        let Some(k) = node.part() else {
+            left.extend(body.below(node, 0)?);
+            continue;
+        };
+        let Some(face) = body.part(k).filter(|face| k != number && face.shape_type() == ShapeEnum::Face) else { continue };
+        if Explorer::find(face, ShapeEnum::Edge).any(|e| e.is_same(own)) {
+            continue;
+        }
+        if point.is_none() {
+            let [x, y, z] = at;
+            let vertex = MakeVertex::new(&Pnt::new(x, y, z));
+            point = Some(Body::new(vertex.as_shape())?);
+        }
+        if let Some(point) = &point {
+            if within(&Body::new(face)?, point, &Trsf::default(), CROSS)?.is_some() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `at` is in the piece or not far from it.

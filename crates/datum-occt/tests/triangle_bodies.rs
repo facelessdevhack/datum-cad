@@ -288,3 +288,66 @@ fn a_plate_of_triangles_with_many_bosses_is_fused_in_time() {
         assert!(off < 1e-6 * all, "case {case}: {all}, {volume}, {left}");
     }
 }
+
+/// A block of 10 mm with a square hole from 3 to 7 mm all through it, closed below by a wall without thickness: the floor of
+/// the hole lies on the outside of the block, 840 mm³.
+fn block_with_a_skin() -> Triangles {
+    let square = |lo: f64, hi: f64, z: f64| [[lo, lo, z], [hi, lo, z], [hi, hi, z], [lo, hi, z]];
+    let corners = [
+        square(0.0, 10.0, 0.0),
+        square(0.0, 10.0, 10.0),
+        square(3.0, 7.0, 0.0),
+        square(3.0, 7.0, 10.0),
+    ];
+    let quad = |[p, q, r, s]: [u32; 4]| [[p, q, r], [p, r, s]];
+    let mut quads = vec![[0, 3, 2, 1], [8, 9, 10, 11]];
+    for (k, l) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+        quads.push([k, l, 4 + l, 4 + k]);
+        quads.push([8 + l, 8 + k, 12 + k, 12 + l]);
+        quads.push([4 + k, 4 + l, 12 + l, 12 + k]);
+    }
+    Triangles {
+        corners: corners.concat(),
+        faces: vec![quads.into_iter().flat_map(quad).collect()],
+    }
+}
+
+// Value: protects=two walls of one body that lie on each other are told from a face that goes through a solid, so what a block shares with a body beside or in such a hole is measured (#209); fails_when=the pieces are held against one wall alone (84, 126 and 96 mm³ and two bodies that share nothing were no answer), or a crossing of such a wall counts as an overlap; why_new=no body of the tests had a wall without thickness; seam=common_volume; no_claim=bodies whose walls lie on each other in part only
+#[test]
+fn a_box_through_a_wall_without_thickness_is_measured() {
+    let mut b = OcctBackend::new();
+    let block = body(&mut b, &block_with_a_skin(), false);
+    assert!((b.volume(block).expect("volume") - 840.0).abs() < 1e-9);
+    let mut r = Numbers(209);
+    // Those of the issue, one in the hole, one that fills it, and any others.
+    let mut boxes = vec![
+        ([-5, -5, -2], [10, 20, 4]),
+        ([5, -5, -5], [20, 20, 8]),
+        ([2, -2, -2], [20, 7, 5]),
+        ([4, 4, -3], [2, 2, 6]),
+        ([3, 3, -3], [4, 4, 6]),
+    ];
+    boxes.extend((0..60).map(|_| {
+        let mut any = |from: f64, to: f64| (from + r.next() * (to - from)).round() as i32;
+        let lo = [any(-3.0, 9.0), any(-3.0, 9.0), any(-3.0, 9.0)];
+        (lo, [any(1.0, 12.0), any(1.0, 12.0), any(1.0, 12.0)])
+    }));
+    for (lo, size) in boxes {
+        let [x, y, z] = lo.map(f64::from);
+        let [w, d, h] = size.map(f64::from);
+        let over = |from: f64, size: f64, lo: f64, hi: f64| {
+            ((from + size).min(hi) - from.max(lo)).max(0.0)
+        };
+        let high = over(z, h, 0.0, 10.0);
+        let want = high
+            * (over(x, w, 0.0, 10.0) * over(y, d, 0.0, 10.0)
+                - over(x, w, 3.0, 7.0) * over(y, d, 3.0, 7.0));
+        let plain = b.box3(w, d, h).expect("box");
+        let other = b.translate(plain, x, y, z).expect("placed");
+        let shared = b.common_volume(block, other);
+        assert!(
+            shared.as_ref().is_ok_and(|v| (v - want).abs() < 1e-6),
+            "{lo:?} {size:?}: {shared:?}, not {want}"
+        );
+    }
+}
