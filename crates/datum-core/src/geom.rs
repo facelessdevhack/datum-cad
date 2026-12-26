@@ -8768,9 +8768,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             Diagnostic::error("mirror's base is a construction datum, not a solid", span)
                 .with_code("E0407")
         })?;
-        self.backend
-            .mirror(base, nx, ny, nz)
-            .map_err(|e| e.into_diagnostic(span))
+        self.backend.mirror(base, nx, ny, nz).map_err(|mut e| {
+            e.code.get_or_insert_with(|| "E0443".into());
+            e.into_diagnostic(span)
+        })
     }
 
     /// Build the planar section FACE of profile `pid`: walk its (linear) op chain —
@@ -14207,6 +14208,20 @@ mod tests {
         let err = lower(&design, &mut StubBackend::new()).expect_err("zero normal");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0489")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn what_the_kernel_says_of_a_mirror_has_a_code() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0, 0.0, 0.0); }
+        "#;
+        // (This backend cannot mirror, and gives no code for it.)
+        let err = lower(&design_of(src), &mut ScriptedCut::noop(0.0)).expect_err("no mirror");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0443")),
             "{err:?}"
         );
     }
