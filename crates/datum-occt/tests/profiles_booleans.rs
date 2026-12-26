@@ -1219,7 +1219,7 @@ fn sector_profile_can_fillet_its_sharp_corners() {
 /// Ellipses turned to and fro: the smooth wall through all four swings out between the last two, and goes through itself
 /// within one of its faces. It is closed and valid, and its volume counts the loops with signs.
 #[test]
-#[cfg(feature = "rust-kernel")] // (The C++ side only looks for faces that cross each other, and takes it.)
+#[cfg(not(feature = "opencascade"))] // (The C++ side only looks for faces that cross each other, and takes it.)
 fn a_loft_that_goes_through_itself_is_refused() {
     let sections = [
         (0.0, 8.5081, 1.2248, 0.939),

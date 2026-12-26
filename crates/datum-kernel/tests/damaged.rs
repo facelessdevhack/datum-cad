@@ -3,7 +3,7 @@
 //!
 //! Damaged STEP files and calls with extreme sizes, each in a process of its own with 2 GB of memory and 120 s of
 //! computing time. The seed is fixed, so every run makes the same cases. A few always run; all of them with
-//! `cargo test --release -p datum-kernel --features kernel --test damaged -- --ignored --nocapture all_of_them`.
+//! `cargo test --release -p datum-kernel --test damaged -- --ignored --nocapture all_of_them`.
 //! `DAMAGED_CASE="step 17"` (or `"call 17"`) runs one of them here, `DAMAGED_KEEP=<dir>` keeps its file,
 //! `DAMAGED_JOBS` sets how many run at once.
 //!
@@ -15,7 +15,7 @@
 //! |---|---|---|---|---|---|
 //! | 500 STEP files | 143 | 346 | 9 | 2 | 0 |
 //! | 500 calls | 132 | 359 | 8 | 0 | 1 |
-#![cfg(all(feature = "kernel", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 // The sizes are on purpose near a full and a quarter turn, not the constants.
 #![allow(clippy::approx_constant)]
 

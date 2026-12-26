@@ -2,8 +2,8 @@
 
 `datum-occt` talks to its geometry kernel through one flat bridge: a context that owns shapes, named by handles, and
 some 160 functions. The C++ side of it is `crates/datum-occt/src/*.cpp` over OpenCASCADE 7.9. The Rust side is
-`crates/datum-kernel` over `crates/kernel`. The cargo feature `rust-kernel` of `datum-occt` and `datum-cli` chooses the
-Rust side. Everything above the bridge, and every test, is the same for both.
+`crates/datum-kernel` over `crates/kernel`. A plain build has the Rust side; the cargo feature `opencascade` of
+`datum-occt` and `datum-cli` chooses the C++ side. Everything above the bridge, and every test, is the same for both.
 
 ## Rules
 

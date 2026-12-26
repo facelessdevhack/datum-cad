@@ -1,5 +1,4 @@
 //! Rounds against the ball that rolls along the edge.
-#![cfg(feature = "kernel")]
 
 use std::f64::consts::PI;
 

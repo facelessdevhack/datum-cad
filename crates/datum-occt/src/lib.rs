@@ -1,10 +1,11 @@
-//! OpenCascade (OCCT) geometry backend for datum cad.
+//! The geometry backend of datum cad: over the kernel in Rust (`crates/kernel`, through `datum-kernel`),
+//! or with the feature `opencascade` over OpenCASCADE.
 //!
 //! [`OcctBackend`] implements [`datum_core::geom::GeometryBackend`] by delegating
-//! to a thin, exception-safe C++ shim (see `src/shim.{h,cpp}`) over the cxx FFI.
+//! to one flat bridge: `datum-kernel`, or a thin C++ shim (see `src/shim.{h,cpp}`) over the cxx FFI.
 //! It builds a real b-rep and exports valid STL / STEP.
 //!
-//! `datum-core` itself has NO dependency on OCCT; only this crate (pulled in by
+//! `datum-core` itself has NO dependency on a kernel; only this crate (pulled in by
 //! the CLI behind the optional `occt` feature) links the kernel. The shim owns an
 //! arena of shapes and only ever hands Rust a `usize` index, so no kernel pointer
 //! crosses the FFI and OCCT failures arrive as [`Err`], never as a panic or UB.
@@ -223,7 +224,7 @@ pub fn gap_engine_queries() -> u64 {
     ffi::gap_engine_queries()
 }
 
-/// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
+/// The kernel's version (with a hash of the sources of the one in Rust) — part of
 /// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
 pub fn occt_version() -> String {
     ffi::occt_version()
@@ -236,19 +237,19 @@ pub use fem::{
 
 /// The types of the bridge that are cxx's with the one kernel and `datum-kernel`'s with the other.
 mod bridge_types {
-    #[cfg(not(feature = "rust-kernel"))]
+    #[cfg(feature = "opencascade")]
     pub(crate) use cxx::{Exception, UniquePtr};
-    // (A feature cannot take cxx out of the dependencies.)
-    #[cfg(feature = "rust-kernel")]
-    use cxx as _;
-    #[cfg(feature = "rust-kernel")]
+    // (A feature cannot take datum-kernel out of the dependencies.)
+    #[cfg(feature = "opencascade")]
+    use datum_kernel as _;
+    #[cfg(not(feature = "opencascade"))]
     pub(crate) use datum_kernel::{Exception, UniquePtr};
 }
 use bridge_types::{Exception, UniquePtr};
 
 /// The bridge to the Rust kernel: the names and signatures of the C++ one below
 /// (`docs/design/rust-backend.md`).
-#[cfg(feature = "rust-kernel")]
+#[cfg(not(feature = "opencascade"))]
 mod ffi {
     pub(crate) use datum_kernel::*;
 
@@ -271,7 +272,7 @@ mod ffi {
 // `project_hlr` takes a handle + a view dir + a page-up (8 args once cxx adds the `self`
 // receiver), one over clippy's default — the up vector is the
 // M11 view-orientation contract, not an accidental bloat. Allow it on the bridge module.
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 #[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
@@ -1078,7 +1079,7 @@ mod ffi {
 }
 
 /// [`ffi::append_bytes`].
-#[cfg(not(feature = "rust-kernel"))]
+#[cfg(feature = "opencascade")]
 fn append_bytes(to: &mut Vec<u8>, bytes: &[u8]) {
     to.extend_from_slice(bytes);
 }
@@ -1259,7 +1260,7 @@ struct PairKey {
 /// The persistent-cache key of the exact pair of the shapes of contents `a` and `b` (as
 /// placed, in that order), measured separation-first or not (`apart_first`) at `eps`. The
 /// cache salts every key with the sources that measure (the shim, this bridge, `datum-core`)
-/// and the OpenCascade version, so a change to any of them is a miss.
+/// and the version of the kernel, so a change to any of them is a miss.
 fn exact_pair_key(a: &[u8; 32], b: &[u8; 32], apart_first: bool, eps: f64) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -1364,7 +1365,7 @@ struct SendBundle(
 // are atomic, and the bundle is only ever touched by the one thread that holds it.
 unsafe impl Send for SendBundle {}
 
-/// A real OpenCascade geometry backend.
+/// A real geometry backend.
 pub struct OcctBackend {
     ctx: UniquePtr<ffi::OcctCtx>,
     /// FEM configuration + the once-per-backend Gmsh lookup (W4b).
@@ -5459,7 +5460,7 @@ mod tests {
         // The case is one where the seat WOULD be written: the pushed mask is extruded from
         // the seat's own patches, and its prisms add curves to the bore edges.
         // Only the C++ side writes into a shape it measures: nothing writes a shape of the Rust kernel.
-        #[cfg(not(feature = "rust-kernel"))]
+        #[cfg(feature = "opencascade")]
         assert!(
             exact_bytes(&mut b, seat) != before,
             "the pushing bearing no longer writes the seat: this test lost its case"
@@ -5528,7 +5529,7 @@ mod tests {
         // The case is one where the coil WOULD be written: the pushing bearing's probe prisms
         // extrude the shared pad faces and add curves to their edges.
         // Only the C++ side writes into a shape it measures: nothing writes a shape of the Rust kernel.
-        #[cfg(not(feature = "rust-kernel"))]
+        #[cfg(feature = "opencascade")]
         assert!(
             exact_bytes(&mut b, coil) != before,
             "the pushing bearing no longer writes the coil: this test lost its case"

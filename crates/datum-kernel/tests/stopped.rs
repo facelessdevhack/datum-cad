@@ -1,8 +1,6 @@
 //! An operation that the limit of work has stopped leaves nothing behind: the operations after it give the same bytes as
 //! in a process that never stopped one.
 
-#![cfg(feature = "kernel")]
-
 use datum_kernel::{new_ctx, set_work_limit, Digests, OcctCtx, Result, UniquePtr};
 
 fn ctx() -> UniquePtr<OcctCtx> {

@@ -465,7 +465,7 @@ fn what_lies_in_another_is_told_from_what_does_not() {
     pairs(0..60, false);
 }
 
-/// `cargo test --release -p datum-kernel --features kernel --lib second_look -- --ignored`
+/// `cargo test --release -p datum-kernel --lib second_look -- --ignored`
 #[test]
 #[ignore = "takes minutes of computing time"]
 fn a_thousand_pairs_of_each_kind() {
