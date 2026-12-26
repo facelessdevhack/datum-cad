@@ -758,8 +758,8 @@ fn look(seed: u64) -> Option<(String, bool)> {
     }
     // (The points around an outline miss up to a part in 10000 of a circle.)
     let missed = crate::volumes::signed_volume(&solid).unwrap() / volume - 1.0;
-    let wrong = truth == "Sound" && (answer.is_some() || !(missed.abs() < 1e-3))
-        || truth == "Crosses" && !refused;
+    let right = missed.abs() < 1e-3;
+    let wrong = truth == "Sound" && (answer.is_some() || !right) || truth == "Crosses" && !refused;
     let told = match told {
         Walls::Apart => "Apart".to_string(),
         Walls::Cross(place) => format!("Cross@{:.3}", place.point.z()),
