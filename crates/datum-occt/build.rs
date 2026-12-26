@@ -117,7 +117,8 @@ const SHIM_SOURCES: &[&str] = &[
 ];
 
 #[cfg(not(feature = "opencascade"))]
-/// Every file below `dir` that a build of the Rust kernel reads: sources and manifests.
+/// Every file below `dir` that a build of the Rust kernel reads: sources, manifests, and the tables
+/// that are compiled in.
 fn sources_below(dir: &Path, out: &mut Vec<PathBuf>) {
     // Neither the kernel's own tests and answers nor what cargo built there.
     const OTHER: &[&str] = &["target", "tests", "examples", "goldens", "oracle", "bench"];
@@ -130,7 +131,11 @@ fn sources_below(dir: &Path, out: &mut Vec<PathBuf>) {
             if !OTHER.contains(&name.as_ref()) {
                 sources_below(&path, out);
             }
-        } else if name.ends_with(".rs") || name == "Cargo.toml" {
+        } else if [".rs", ".bin", ".tbl"]
+            .iter()
+            .any(|end| name.ends_with(end))
+            || name == "Cargo.toml"
+        {
             out.push(path);
         }
     }
