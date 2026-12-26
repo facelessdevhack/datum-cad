@@ -225,7 +225,12 @@ fn within_of(a: [f64; 3], r: f64) -> impl Fn([f64; 3]) -> [f64; 3] {
 }
 
 /// `body` without all beyond the plane with the normal `(sin t, 0, cos t)` at the distance `d`.
-fn cut_beyond(c: &mut datum_kernel::UniquePtr<datum_kernel::OcctCtx>, body: usize, t: f64, d: f64) -> usize {
+fn cut_beyond(
+    c: &mut datum_kernel::UniquePtr<datum_kernel::OcctCtx>,
+    body: usize,
+    t: f64,
+    d: f64,
+) -> usize {
     let block = c.pin_mut().box3(400.0, 400.0, 400.0).unwrap();
     let block = c.pin_mut().translate(block, -200.0, -200.0, d).unwrap();
     let block = c.pin_mut().rotate(block, 0.0, 1.0, 0.0, t).unwrap();
