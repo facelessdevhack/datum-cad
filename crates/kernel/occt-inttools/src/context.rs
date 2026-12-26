@@ -77,7 +77,7 @@ enum FaceProjCache {
 
 /// So many bytes the grids of samples of all faces may take together, but for that of the last one. (Each thread has a
 /// context of its own.)
-const MOST_OF_GRIDS: usize = 32 << 20;
+const MOST_OF_GRIDS: usize = 3 << 20;
 
 /// The classifiers of the faces with many edges, for all threads of a loop: to make one for a plate with a thousand holes
 /// takes as long as to look at thousands of points. A thread waits while another one makes the one it needs.

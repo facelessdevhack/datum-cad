@@ -169,14 +169,14 @@ fn write_edge(set: &ShapeSet, e: &TEdge, o: &mut Out) -> Result<()> {
                 write_points(&[uv1, uv2], o);
             }
             CurveRepresentation::CurveOnClosedSurface {
-                pcurve, pcurve2, surface, continuity, uv1, uv2, uv21, uv22, ..
+                pcurve, pcurve2, surface, continuity, uv, ..
             } => {
                 o.byte(3);
                 o.index(set.curves2d.find(Some(pcurve)));
                 o.index(set.curves2d.find(Some(pcurve2)));
                 o.byte(*continuity as u8);
                 o.index(set.surfaces.find(surface.as_ref()));
-                write_points(&[uv1, uv2, uv21, uv22], o);
+                write_points(&uv.each_ref(), o);
             }
             CurveRepresentation::CurveOn2Surfaces { surface, surface2, location2, continuity, .. } => {
                 o.byte(4);
@@ -361,8 +361,9 @@ impl Read<'_> {
                     let continuity = continuity(self.i.byte())?;
                     let surface = at(&self.sets.surfaces, self.i.int())?;
                     let ((uv1, uv2), (uv21, uv22)) = (self.uv(), self.uv());
+                    let uv = Box::new([uv1, uv2, uv21, uv22]);
                     CurveRepresentation::CurveOnClosedSurface {
-                        g, pcurve, pcurve2, surface, continuity, uv1, uv2, uv21, uv22,
+                        g, pcurve, pcurve2, surface, continuity, uv,
                     }
                 }
                 4 => CurveRepresentation::CurveOn2Surfaces {
@@ -378,7 +379,7 @@ impl Read<'_> {
             if let Some(g) = c.gcurve_mut() {
                 (g.first, g.last) = (self.i.real(), self.i.real());
             }
-            e.curves.push(c);
+            crate::brep::builder::push_exact(&mut e.curves, c);
         }
     }
 

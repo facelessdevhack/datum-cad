@@ -61,10 +61,9 @@ pub enum CurveRepresentation {
         pcurve2: HCurve2d,
         surface: Option<HSurface>,
         continuity: Continuity,
-        uv1: Pnt2d,
-        uv2: Pnt2d,
-        uv21: Pnt2d,
-        uv22: Pnt2d,
+        /// The UV points of the ends on the first pcurve and on the second. (Seams are few, and every representation takes
+        /// as much room as the largest kind.)
+        uv: Box<[Pnt2d; 4]>,
     },
     /// BRep_CurveOn2Surfaces: the continuity of the edge between two surfaces (a "regularity").
     CurveOn2Surfaces {
@@ -138,10 +137,7 @@ impl CurveRepresentation {
             pcurve2: pc2,
             surface: s,
             continuity: c,
-            uv1: ORIGIN2D,
-            uv2: ORIGIN2D,
-            uv21: ORIGIN2D,
-            uv22: ORIGIN2D,
+            uv: Box::new([ORIGIN2D; 4]),
         }
     }
 
@@ -439,7 +435,8 @@ impl CurveRepresentation {
             CurveRepresentation::CurveOnSurface { g, pcurve, uv1, uv2, .. } => {
                 update_uv(pcurve, g.first, g.last, uv1, uv2);
             }
-            CurveRepresentation::CurveOnClosedSurface { g, pcurve, pcurve2, uv1, uv2, uv21, uv22, .. } => {
+            CurveRepresentation::CurveOnClosedSurface { g, pcurve, pcurve2, uv, .. } => {
+                let [uv1, uv2, uv21, uv22] = &mut **uv;
                 update_uv(pcurve2, g.first, g.last, uv21, uv22);
                 update_uv(pcurve, g.first, g.last, uv1, uv2);
             }
@@ -448,33 +445,30 @@ impl CurveRepresentation {
     }
     /// SetUVPoints
     pub fn set_uv_points(&mut self, p1: Pnt2d, p2: Pnt2d) {
-        if let CurveRepresentation::CurveOnSurface { uv1, uv2, .. } | CurveRepresentation::CurveOnClosedSurface { uv1, uv2, .. } =
-            self
-        {
-            *uv1 = p1;
-            *uv2 = p2;
+        match self {
+            CurveRepresentation::CurveOnSurface { uv1, uv2, .. } => (*uv1, *uv2) = (p1, p2),
+            CurveRepresentation::CurveOnClosedSurface { uv, .. } => (uv[0], uv[1]) = (p1, p2),
+            _ => {}
         }
     }
     /// SetUVPoints2
     pub fn set_uv_points2(&mut self, p1: Pnt2d, p2: Pnt2d) {
-        if let CurveRepresentation::CurveOnClosedSurface { uv21, uv22, .. } = self {
-            *uv21 = p1;
-            *uv22 = p2;
+        if let CurveRepresentation::CurveOnClosedSurface { uv, .. } = self {
+            (uv[2], uv[3]) = (p1, p2);
         }
     }
     /// UVPoints
     pub fn uv_points(&self) -> (Pnt2d, Pnt2d) {
         match self {
-            CurveRepresentation::CurveOnSurface { uv1, uv2, .. } | CurveRepresentation::CurveOnClosedSurface { uv1, uv2, .. } => {
-                (*uv1, *uv2)
-            }
+            CurveRepresentation::CurveOnSurface { uv1, uv2, .. } => (*uv1, *uv2),
+            CurveRepresentation::CurveOnClosedSurface { uv, .. } => (uv[0], uv[1]),
             _ => (ORIGIN2D, ORIGIN2D),
         }
     }
     /// UVPoints2
     pub fn uv_points2(&self) -> (Pnt2d, Pnt2d) {
         match self {
-            CurveRepresentation::CurveOnClosedSurface { uv21, uv22, .. } => (*uv21, *uv22),
+            CurveRepresentation::CurveOnClosedSurface { uv, .. } => (uv[2], uv[3]),
             _ => (ORIGIN2D, ORIGIN2D),
         }
     }
@@ -615,14 +609,30 @@ const RANGE_MASK: i32 = 2;
 const DEGENERATED_MASK: i32 = 4;
 
 /// Cache key for `BRep_Tool::curve_on_plane` results on a `TEdge`.
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlaneCurveKey {
     pub(crate) c3d_ptr: usize,
     pub(crate) first_bits: u64,
     pub(crate) last_bits: u64,
-    pub(crate) is_identity: bool,
-    pub(crate) trsf_bits: [u64; 12],
-    pub(crate) plane_bits: [u64; 12],
+    /// How the edge stands to the surface, if it is moved.
+    pub(crate) trsf_bits: Option<Box<[u64; 12]>>,
+    /// The surface with the plane. (The numbers of the plane would make the key three times as large.)
+    pub(crate) surface: HSurface,
+}
+
+impl PartialEq for PlaneCurveKey {
+    fn eq(&self, o: &Self) -> bool {
+        (self.c3d_ptr, self.first_bits, self.last_bits) == (o.c3d_ptr, o.first_bits, o.last_bits)
+            && self.trsf_bits == o.trsf_bits
+            && (Arc::ptr_eq(&self.surface, &o.surface) || plane_bits(&self.surface) == plane_bits(&o.surface))
+    }
+}
+
+/// The numbers of the plane that a surface is or lies on.
+fn plane_bits(s: &HSurface) -> Option<[u64; 12]> {
+    let pos = *tool::plane_of(Some(s))?.pln().position();
+    let (loc, dir, xd, yd) = (pos.location(), pos.direction(), pos.x_direction(), pos.y_direction());
+    let all = [loc.x(), loc.y(), loc.z(), dir.x(), dir.y(), dir.z(), xd.x(), xd.y(), xd.z(), yd.x(), yd.y(), yd.z()];
+    Some(all.map(f64::to_bits))
 }
 
 #[derive(Default)]
@@ -659,6 +669,7 @@ impl PlaneCurveCache {
         if g.len() >= 4 {
             g.remove(0);
         }
+        g.reserve_exact(1);
         g.push((key, pc));
     }
     #[inline]

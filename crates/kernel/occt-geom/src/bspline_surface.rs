@@ -9,8 +9,9 @@
 //!
 //! `Resolution` caches its result like OCCT (`myMaxDerivInvOk`) in a `OnceLock`, reset by every modification.
 
+use std::ops::{Deref, DerefMut};
 use std::cell::Cell;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use occt_bspl::bsplclib::{self as cl, BSplKnotDistribution};
 use occt_bspl::bsplslib::{self as sl, PatchD1Prep, Surface as SlSurface};
@@ -27,8 +28,14 @@ pub(crate) mod surf_util;
 use surf_util as su;
 
 /// Geom_BSplineSurface.
+///
+/// What it holds lies apart, for a `Surface` of any kind is as large as its largest kind,
+/// and copies share it until one of them is changed.
 #[derive(Clone, Debug)]
-pub struct BSplineSurface {
+pub struct BSplineSurface(Arc<Parts>);
+
+#[derive(Clone, Debug)]
+pub struct Parts {
     poles: Vec<Pnt>,
     nb_v: usize,
     /// Always `nb_u x nb_v`; all 1 when the surface is not rational (OCCT's UnitWeights).
@@ -54,6 +61,21 @@ pub struct BSplineSurface {
     patch_caches: SpanCacheTable<Box<SurfaceCache>>,
     /// Shared per-patch prepared D1 data for `local_d1` / `d1` (0-ULP identical to `bsplslib::d1`).
     d1_preps: SpanCacheTable<Box<PatchD1Prep>>,
+}
+
+impl Deref for BSplineSurface {
+    type Target = Parts;
+    #[inline(always)]
+    fn deref(&self) -> &Parts {
+        &self.0
+    }
+}
+
+impl DerefMut for BSplineSurface {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Parts {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -254,7 +276,7 @@ impl BSplineSurface {
         uperiodic: bool,
         vperiodic: bool,
     ) -> BSplineSurface {
-        let mut s = BSplineSurface {
+        let mut s = BSplineSurface(Arc::new(Parts {
             poles,
             nb_v,
             weights,
@@ -277,7 +299,7 @@ impl BSplineSurface {
             max_deriv_inv: OnceLock::new(),
             patch_caches: SpanCacheTable::new(),
             d1_preps: SpanCacheTable::new(),
-        };
+        }));
         s.update_u_knots();
         s.update_v_knots();
         s
@@ -729,11 +751,12 @@ impl BSplineSurface {
         } else {
             self.unit_weights();
         }
-        std::mem::swap(&mut self.urational, &mut self.vrational);
-        std::mem::swap(&mut self.uperiodic, &mut self.vperiodic);
-        std::mem::swap(&mut self.udeg, &mut self.vdeg);
-        std::mem::swap(&mut self.uknots, &mut self.vknots);
-        std::mem::swap(&mut self.umults, &mut self.vmults);
+        let s = &mut **self;
+        std::mem::swap(&mut s.urational, &mut s.vrational);
+        std::mem::swap(&mut s.uperiodic, &mut s.vperiodic);
+        std::mem::swap(&mut s.udeg, &mut s.vdeg);
+        std::mem::swap(&mut s.uknots, &mut s.vknots);
+        std::mem::swap(&mut s.umults, &mut s.vmults);
         self.update_u_knots();
         self.update_v_knots();
     }
@@ -1053,11 +1076,12 @@ impl BSplineSurface {
         let nbu = self.poles.len() / self.nb_v;
         // ResizeWithTrim(1, nbp, ...): keeps the first rows, fills new rows with default values.
         let keep = nbu.min(nbp) * self.nb_v;
+        let all = nbp * self.nb_v;
         self.poles.truncate(keep);
-        self.poles.resize(nbp * self.nb_v, Pnt::default());
+        self.poles.resize(all, Pnt::default());
         if self.rat() {
             self.weights.truncate(keep);
-            self.weights.resize(nbp * self.nb_v, 0.0);
+            self.weights.resize(all, 0.0);
         } else {
             self.unit_weights();
         }
@@ -1330,7 +1354,8 @@ impl BSplineSurface {
 
     /// Geom_BSplineSurface::SetPole(UIndex, VIndex, P) (no range check in OCCT: out of range panics here).
     pub fn set_pole(&mut self, ui: i32, vi: i32, p: Pnt) {
-        self.poles[(ui - 1) as usize * self.nb_v + (vi - 1) as usize] = p;
+        let at = (ui - 1) as usize * self.nb_v + (vi - 1) as usize;
+        self.poles[at] = p;
         self.invalidate();
     }
     /// Geom_BSplineSurface::SetPole(UIndex, VIndex, P, Weight).
@@ -1350,7 +1375,8 @@ impl BSplineSurface {
             return Err(Error::Construction("Geom_BSplineSurface::SetPoleCol: invalid array dimension"));
         }
         for (k, p) in cpoles.iter().enumerate() {
-            self.poles[(lower as usize - 1 + k) * self.nb_v + (vi - 1) as usize] = *p;
+            let at = (lower as usize - 1 + k) * self.nb_v + (vi - 1) as usize;
+            self.poles[at] = *p;
         }
         self.invalidate();
         Ok(())
@@ -1366,7 +1392,8 @@ impl BSplineSurface {
             return Err(Error::Construction("Geom_BSplineSurface::SetPoleRow: invalid array dimension"));
         }
         for (k, p) in cpoles.iter().enumerate() {
-            self.poles[(ui - 1) as usize * self.nb_v + lower as usize - 1 + k] = *p;
+            let at = (ui - 1) as usize * self.nb_v + lower as usize - 1 + k;
+            self.poles[at] = *p;
         }
         self.invalidate();
         Ok(())
@@ -1397,7 +1424,8 @@ impl BSplineSurface {
         if ui < 1 || ui > self.nb_u_poles() || vi < 1 || vi > self.nb_v_poles() {
             return Err(Error::OutOfRange("Geom_BSplineSurface::SetWeight: Index and #pole mismatch"));
         }
-        self.weights[(ui - 1) as usize * self.nb_v + (vi - 1) as usize] = w;
+        let at = (ui - 1) as usize * self.nb_v + (vi - 1) as usize;
+        self.weights[at] = w;
         self.after_weights();
         Ok(())
     }
@@ -1416,7 +1444,8 @@ impl BSplineSurface {
             if w <= gp::resolution() {
                 return Err(Error::Construction("Geom_BSplineSurface::SetWeightCol: Weight too small"));
             }
-            self.weights[(lower as usize - 1 + k) * self.nb_v + (vi - 1) as usize] = w;
+            let at = (lower as usize - 1 + k) * self.nb_v + (vi - 1) as usize;
+            self.weights[at] = w;
         }
         self.after_weights();
         Ok(())
@@ -1435,7 +1464,8 @@ impl BSplineSurface {
             if w <= gp::resolution() {
                 return Err(Error::Construction("Geom_BSplineSurface::SetWeightRow: Weight too small"));
             }
-            self.weights[(ui - 1) as usize * self.nb_v + lower as usize - 1 + k] = w;
+            let at = (ui - 1) as usize * self.nb_v + lower as usize - 1 + k;
+            self.weights[at] = w;
         }
         self.after_weights();
         Ok(())
@@ -1694,9 +1724,10 @@ impl GeomSurface for BSplineSurface {
         cl::reverse_mults(&mut self.umults);
         cl::reverse_knots(&mut self.uknots);
         let last = if self.uperiodic { self.uflat.len() as i32 - self.udeg - 1 } else { self.nb_u_poles() };
-        su::reverse(&mut self.poles, self.nb_v, last, true);
+        let nb_v = self.nb_v;
+        su::reverse(&mut self.poles, nb_v, last, true);
         if self.rat() {
-            su::reverse(&mut self.weights, self.nb_v, last, true);
+            su::reverse(&mut self.weights, nb_v, last, true);
         }
         self.update_u_knots();
     }
@@ -1704,9 +1735,10 @@ impl GeomSurface for BSplineSurface {
         cl::reverse_mults(&mut self.vmults);
         cl::reverse_knots(&mut self.vknots);
         let last = if self.vperiodic { self.vflat.len() as i32 - self.vdeg - 1 } else { self.nb_v as i32 };
-        su::reverse(&mut self.poles, self.nb_v, last, false);
+        let nb_v = self.nb_v;
+        su::reverse(&mut self.poles, nb_v, last, false);
         if self.rat() {
-            su::reverse(&mut self.weights, self.nb_v, last, false);
+            su::reverse(&mut self.weights, nb_v, last, false);
         }
         self.update_v_knots();
     }

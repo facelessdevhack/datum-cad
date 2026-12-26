@@ -7,8 +7,9 @@
 //!
 //! Indices that cross the API (poles, knots, multiplicities) are 1-based like OCCT's.
 
+use std::ops::{Deref, DerefMut};
 use std::cell::Cell;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use occt_bspl::bsplclib::{self as bsc, BSplKnotDistribution};
 use occt_bspl::cache::{CacheParams, CurveCache};
@@ -19,8 +20,14 @@ use crate::util::{epsilon, SpanCacheTable};
 use crate::{CurveD1, CurveD2, CurveD3, Error, GeomCurve, Result, Shape};
 
 /// Geom_BSplineCurve.
+///
+/// What it holds lies apart, for a `Curve` of any kind is as large as its largest kind,
+/// and copies share it until one of them is changed.
 #[derive(Clone, Debug)]
-pub struct BSplineCurve {
+pub struct BSplineCurve(Arc<Parts>);
+
+#[derive(Clone, Debug)]
+pub struct Parts {
     poles: Vec<Pnt>,
     /// The weights when rational (OCCT keeps unit weights otherwise and passes `NoWeights` to BSplCLib).
     weights: Option<Vec<f64>>,
@@ -35,6 +42,21 @@ pub struct BSplineCurve {
     max_deriv_inv: OnceLock<f64>,
     /// Shared per-span Taylor polynomial caches built lazily on first evaluation of each span.
     span_caches: SpanCacheTable<Box<CurveCache<3>>>,
+}
+
+impl Deref for BSplineCurve {
+    type Target = Parts;
+    #[inline(always)]
+    fn deref(&self) -> &Parts {
+        &self.0
+    }
+}
+
+impl DerefMut for BSplineCurve {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Parts {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 impl PartialEq for BSplineCurve {
@@ -159,7 +181,7 @@ impl BSplineCurve {
     }
 
     fn raw(poles: Vec<Pnt>, weights: Option<Vec<f64>>, knots: Vec<f64>, mults: Vec<i32>, deg: i32, periodic: bool) -> BSplineCurve {
-        BSplineCurve {
+        BSplineCurve(Arc::new(Parts {
             poles,
             weights,
             knots,
@@ -171,7 +193,7 @@ impl BSplineCurve {
             smooth: Shape::C0,
             max_deriv_inv: OnceLock::new(),
             span_caches: SpanCacheTable::new(),
-        }
+        }))
     }
 
     /// Geom_BSplineCurve::MaxDegree.
@@ -234,7 +256,8 @@ impl BSplineCurve {
         } else {
             let n = bsc::knot_sequence_length(&self.mults, self.deg, self.periodic) as usize;
             self.flat_knots = vec![0.0; n];
-            bsc::knot_sequence(&self.knots, &self.mults, self.deg, self.periodic, &mut self.flat_knots);
+            let s = &mut **self;
+            bsc::knot_sequence(&s.knots, &s.mults, s.deg, s.periodic, &mut s.flat_knots);
         }
         self.smooth = if max_knot_mult == 0 {
             Shape::CN

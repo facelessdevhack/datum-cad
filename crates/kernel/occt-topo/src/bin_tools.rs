@@ -286,7 +286,7 @@ fn write_shape(set: &ShapeSet, s: &Shape, version: FormatVersion, o: &mut Out) {
                     write_uv_points(uv1, uv2, version, o);
                 }
                 CurveRepresentation::CurveOnClosedSurface {
-                    g, pcurve, pcurve2, surface, continuity, uv21, uv22, ..
+                    g, pcurve, pcurve2, surface, continuity, uv
                 } => {
                     o.byte(3);
                     o.index(set.curves2d.find(Some(pcurve)));
@@ -296,7 +296,7 @@ fn write_shape(set: &ShapeSet, s: &Shape, version: FormatVersion, o: &mut Out) {
                     o.index(set.locations.index(&g.location));
                     o.real(g.first);
                     o.real(g.last);
-                    write_uv_points(uv21, uv22, version, o);
+                    write_uv_points(&uv[2], &uv[3], version, o);
                 }
                 CurveRepresentation::CurveOn2Surfaces { location, surface, surface2, location2, continuity } => {
                     o.byte(4);

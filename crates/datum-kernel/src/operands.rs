@@ -37,6 +37,8 @@ pub(crate) struct Operand {
     /// Which points lie in it, if it is a solid.
     side: Mutex<Option<SolidClassifier>>,
     volume: OnceLock<Integral>,
+    /// A box that holds it.
+    around: OnceLock<BndBox>,
     middles: OnceLock<Vec<Pnt>>,
     /// Its faces, to cross them with rays, once one was asked for.
     faces: Mutex<Vec<RayFace>>,
@@ -108,6 +110,7 @@ impl Operand {
             side: Mutex::new(None),
             corners,
             volume: OnceLock::new(),
+            around: OnceLock::new(),
             middles: OnceLock::new(),
             faces: Mutex::new(Vec::new()),
             shape,
@@ -122,6 +125,16 @@ impl Operand {
         let _aside = occt_parallel::work::Aside::begin();
         let volume = measured_volume_of(&self.shape)?;
         Ok(*self.volume.get_or_init(|| volume))
+    }
+
+    /// A box that holds it with its tolerances.
+    fn around(&self) -> Answer<&BndBox> {
+        if let Some(around) = self.around.get() {
+            return Ok(around);
+        }
+        let _aside = occt_parallel::work::Aside::begin();
+        let around = wide_box(&self.shape)?;
+        Ok(self.around.get_or_init(|| around))
     }
 
     /// How far along `line` it crosses a face, in order; an edge may be told once for each of its faces. A line that
@@ -312,7 +325,7 @@ impl Placed {
 
     /// Whether its box holds a corner of `other`.
     fn may_hold(&self, other: &Placed) -> Answer<bool> {
-        let around = wide_box(&self.known.shape)?;
+        let around = self.known.around()?;
         let there = self.towards(other);
         Ok(other
             .known
