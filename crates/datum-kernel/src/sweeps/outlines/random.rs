@@ -164,7 +164,7 @@ fn sections(c: &mut OcctCtx, seed: u64) -> Option<(Vec<usize>, bool)> {
 }
 
 /// So many steps from the first section to the last, and so many points around an outline where it is curved. The second and the
-/// third are for lofts of which the first say that they are sound and `loft` that they are not.
+/// third are for lofts of which the first say that they are sound and `loft` that they are not, or that have another volume.
 const LOOKS: [[usize; 2]; 3] = [[2000, 320], [40_000, 320], [4000, 8000]];
 /// What is nearer than this (mm) says nothing.
 const NEAR: f64 = 1e-3;
@@ -751,13 +751,15 @@ fn look(seed: u64) -> Option<(String, bool)> {
         Err(why) => (format!("None({})", why.replace(' ', "_")), 0.0, 0.0),
     };
     let (mut truth, mut at, mut volume) = so(LOOKS[0]);
+    // (The points around an outline are few for one that turns sharply. More of them come nearer to its area.)
+    let built = crate::volumes::signed_volume(&solid).unwrap();
+    let missed = |volume: f64| built / volume - 1.0;
     for finer in &LOOKS[1..] {
-        if truth == "Sound" && refused {
+        if truth == "Sound" && (refused || missed(volume).abs() > 1e-3) {
             (truth, at, volume) = so(*finer);
         }
     }
-    // (The points around an outline miss up to a part in 10000 of a circle.)
-    let missed = crate::volumes::signed_volume(&solid).unwrap() / volume - 1.0;
+    let missed = missed(volume);
     let right = missed.abs() < 1e-3;
     let wrong = truth == "Sound" && (answer.is_some() || !right) || truth == "Crosses" && !refused;
     let told = match told {
