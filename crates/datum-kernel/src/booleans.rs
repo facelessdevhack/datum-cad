@@ -26,8 +26,10 @@ use crate::error::{called, fail, message, Answer, Result};
 use crate::groups::{boolean_of_solids, may_overlap_itself, Made};
 use crate::history::{faces_of, FaceHist};
 use crate::integral::Integral;
-use crate::pairs::seen_shared;
+use crate::operands::Operands;
+use crate::pairs::{seen_crossing, seen_shared};
 use crate::primitives::{finite, valid_positive_solid};
+use crate::second_look::{against, Ball};
 use crate::skins::remedy_for;
 use crate::volumes::{area_of, has_open_surface, measured_volume_of, signed_volume, volume_of};
 
@@ -152,8 +154,7 @@ fn require_within(
     Ok(())
 }
 
-/// [`require_within`] for a boolean of shapes that are in no slot of the arena. An operand whose volume is none of
-/// its material allows everything.
+/// [`OcctCtx::require_volume`] for a boolean of shapes that are in no slot of the arena.
 pub(crate) fn require_volume_of(kind: Operation, operands: &[Shape], result: &Shape) -> Answer<()> {
     let Ok(result) = measured_volume_of(result) else {
         return Ok(());
@@ -179,7 +180,35 @@ pub(crate) fn require_volume_of(kind: Operation, operands: &[Shape], result: &Sh
         unsure,
         result.value,
         || "",
+    )?;
+    let kept = Operands::default();
+    require_places(
+        &kept,
+        kind,
+        operands,
+        &volumes,
+        (result.value, unsure),
+        None,
     )
+}
+
+/// An error when a point of the operands shows that the boolean is wrong ([`against`], which takes the same).
+fn require_places(
+    kept: &Operands,
+    kind: Operation,
+    operands: &[Shape],
+    volumes: &[f64],
+    result: (f64, f64),
+    in_both: Option<&Option<Ball>>,
+) -> Answer<()> {
+    if let Some(what) = against(kept, kind, operands, volumes, result, in_both)? {
+        fail!(
+            code "E0417",
+            "the geometry kernel returned a wrong solid: {what}{}",
+            remedy_for(&operands.iter().collect::<Vec<_>>())
+        );
+    }
+    Ok(())
 }
 
 /// The result of a boolean on its way into the arena.
@@ -228,9 +257,10 @@ impl OcctCtx {
     }
 
     /// An error when a `result` of this volume contradicts its operands: a cut has a - b to a, a fuse the
-    /// largest operand to their sum, an intersect at most the smallest. An operand whose volume is none of its
-    /// material allows everything.
-    fn require_volume(
+    /// largest operand to their sum, an intersect at most the smallest; and where it says that one lies wholly in another
+    /// or that they share nothing, a few points have to agree. An operand whose volume is none of its material allows
+    /// everything.
+    pub(crate) fn require_volume(
         &self,
         kind: Operation,
         parts: &[usize],
@@ -254,6 +284,7 @@ impl OcctCtx {
         }
         let sum: f64 = volumes.iter().sum();
         let mut range = allowed(kind, &volumes);
+        let mut in_both = None;
         if let [a, b] = shapes {
             // What it says that the two share, and what they do share.
             let said = match kind {
@@ -261,11 +292,18 @@ impl OcctCtx {
                 Operation::Fuse => sum - result.value,
                 _ => result.value,
             };
-            let (least, cross) = seen_shared(&self.operands, a, b, said)?;
-            match kind {
-                Operation::Common => range.0 = 0.99 * least,
-                _ => range.1 -= 0.99 * least,
-            }
+            let cross = if shapes.iter().all(|s| s.shape_type() == ShapeEnum::Solid) {
+                let (ball, cross) = seen_shared(&self.operands, a, b, said)?;
+                let least = ball.as_ref().map_or(0.0, Ball::volume);
+                in_both = Some(ball);
+                match kind {
+                    Operation::Common => range.0 = 0.99 * least,
+                    _ => range.1 -= 0.99 * least,
+                }
+                cross
+            } else {
+                seen_crossing(&self.operands, a, b, said)?
+            };
             if let Some([x, y, z]) = cross {
                 let what = match kind {
                     Operation::Common => "an empty one",
@@ -281,7 +319,16 @@ impl OcctCtx {
         }
         require_within(range, sum, unsure, result.value, || {
             remedy_for(&shapes.iter().collect::<Vec<_>>())
-        })
+        })?;
+        let result = (result.value, unsure);
+        require_places(
+            &self.operands,
+            kind,
+            shapes,
+            &volumes,
+            result,
+            in_both.as_ref(),
+        )
     }
 
     fn push_made(&mut self, made: Boolean) -> Answer<usize> {
@@ -496,15 +543,12 @@ impl OcctCtx {
                 fail!("the solid has no boundary faces to sweep");
             }
             let mut parts = vec![body.clone()];
-            let mut most = volume_of(&body)?;
             for face in Explorer::find(&body, ShapeEnum::Face) {
                 work::tick();
                 match looks(&Face::from_shape_unchecked(face.clone()), &along)? {
                     Looks::Ahead => {
                         let wall = MakePrism::new(&face, &along, false, true)?.shape;
-                        let wall = valid_positive_solid(wall)?;
-                        most += volume_of(&wall)?;
-                        parts.push(wall);
+                        parts.push(valid_positive_solid(wall)?);
                     }
                     Looks::BothWays => fail!(
                         code "E0417",
@@ -514,27 +558,14 @@ impl OcctCtx {
                     Looks::Aside | Looks::Back => {}
                 }
             }
-            let (swept, volume) = match parts.len() {
-                1 => fail!("the solid has no face that looks along the sweep"),
-                _ => {
-                    let swept = boolean(Operation::Fuse, &parts)?.shape().clone();
-                    let volume = volume_of(&swept)?;
-                    (swept, volume)
-                }
-            };
+            if parts.len() == 1 {
+                fail!("the solid has no face that looks along the sweep");
+            }
+            let swept = boolean(Operation::Fuse, &parts)?.shape().clone();
             if !is_valid(&swept)? {
                 fail!("the swept solid is invalid");
             }
-            let least = volume_of(&body)?;
-            if !may_overlap_itself(&body)?
-                && f64::max(least - volume, volume - most) > VOLUME_OFF * most
-            {
-                fail!(
-                    code "E0417",
-                    "the geometry kernel returned a wrong solid: its volume is {volume:.3} mm^3, and the \
-                     body and its faces allow only {least:.3} to {most:.3} mm^3"
-                );
-            }
+            require_volume_of(Operation::Fuse, &parts, &swept)?;
             self.push(swept, FaceHist::Unknown)
         })
     }
