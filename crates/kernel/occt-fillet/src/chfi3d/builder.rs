@@ -327,11 +327,11 @@ impl Builder {
     /// Without the faults of OCCT that DEPARTURES.md names, or as OCCT does it.
     pub fn repair(&mut self, on: bool) {
         self.repaired = on;
-        self.rolls = on;
     }
 
     /// Whether a round of one radius between two faces follows the ball that rolls between them, or has OCCT's circles
-    /// across the edge. `repair` sets it, too.
+    /// across the edge, as OCCT does it and as a builder does if nothing is said. `repair` leaves it as it is: with the ball's
+    /// sections some rounds are not made, and only the caller can ask again without.
     pub fn roll(&mut self, on: bool) {
         self.rolls = on;
     }
