@@ -596,8 +596,7 @@ impl Mesher<'_> {
             for t in triangles {
                 self.split_triangle_geometry(mesher, t, &mut c)?;
             }
-            // Two triangles have one node.
-            if c.wanted > 2.0 * MOST_NODES as f64 {
+            if c.wanted > MOST_NODES as f64 {
                 return Err(Error::TooFine);
             }
             if iteration >= ITERATIONS_NB && mesher.mesh_data.nb_nodes() + c.control_nodes.len() > most_nodes {
@@ -645,10 +644,7 @@ impl Mesher<'_> {
         let center = p2[0].added(p2[1]).added(p2[2]).divided(3.0);
         let p = splitter.point(&Pnt2d::from_xy(center))?;
         let deviation = normal.dot(&Vec3::from_points(&p3[0], &p)).abs();
-        if self.use_point(mesher, splitter, &center, &p, deviation * deviation, c) {
-            // Half as large along one direction it is a quarter as far off, at best.
-            c.wanted += (deviation * deviation / c.sq_deflection).sqrt().sqrt();
-        }
+        self.use_point(mesher, splitter, &center, &p, deviation * deviation, c);
 
         // splitLinks
         let edges = element.edges();
@@ -665,6 +661,8 @@ impl Mesher<'_> {
             let p = splitter.point(&Pnt2d::from_xy(mid))?;
             let sq_deviation = square_deflection_of_segment(&p3[i], &p3[j], &p);
             if self.use_point(mesher, splitter, &mid, &p, sq_deviation, c) {
+                // Half a link is a quarter as far off, or more.
+                c.wanted += (sq_deviation / c.sq_deflection).sqrt().sqrt();
                 continue;
             }
             // rejectSplitLinksForMinSize
@@ -789,7 +787,7 @@ struct DeflectionControl {
     sq_min_size: f64,
     max_sq_deflection: f64,
     is_all_degenerated: bool,
-    /// So many triangles at least have to come in the place of those that are too far off.
+    /// So many nodes at least the links need that are too far off.
     wanted: f64,
     /// The links that have been looked at, by their nodes.
     couples: HashSet<u64, BuildHasherDefault<CellHasher>>,
