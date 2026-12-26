@@ -1,11 +1,11 @@
 //! The search over pairs of pieces.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 use occt_gp::{Pnt, Trsf};
 use occt_classify::pieces::vec3::{along, cross, dot, length, sub, times, Move, V};
-use occt_classify::pieces::{point_of, At, Bend, Body, Jet, Node, Part, Piece, Range, Seen, Sheet, Side, What};
+use occt_classify::pieces::{point_of, At, Bend, Body, Carrier, Jet, Node, Part, Piece, Range, Seen, Sheet, Side, What};
 
 use crate::{Error, Result};
 
@@ -84,10 +84,16 @@ const AS_NEAR: usize = 50;
 /// But never more than this (mm), or this part of the distance.
 const LOOSE: f64 = 1e-3;
 const LOOSE_PART: f64 = 1e-4;
-/// After so many pairs the search ends, and nothing is known but the places it found.
+/// After so many pairs the search ends, and nothing is known but the places it found. It may take more for bodies of many
+/// corners, edges and faces: so many for each.
 const MOST: usize = 1_000_000;
+const MOST_FOR_EACH: usize = 5_000;
 /// For pieces of two parts that come for the first time.
 const TRY_NOW: u8 = u8::MAX;
+/// After so many cuts of the pieces of two parts it is worth to look at each part alone, and again after four times as many.
+const FOR_ONE_ALONE: usize = 64;
+/// So many pieces of it are looked at then, for each cut that was done.
+const OF_ONE_ALONE: usize = 4;
 /// Pieces smaller than this (mm) are points.
 const POINT: f64 = 1e-8;
 /// The distances that may come nearer to a place than this are the same (mm).
@@ -110,6 +116,16 @@ struct Search<'a> {
     /// Only places count where they go through one another.
     through: bool,
     pairs: BinaryHeap<Pair<'a>>,
+    /// How often the pieces of these two parts were cut.
+    of_parts: BTreeMap<(usize, usize), Cuts>,
+}
+
+struct Cuts {
+    done: usize,
+    /// At so many each of the two is looked at alone.
+    alone_at: usize,
+    /// Whether all of the one is too far from the whole surface of the other.
+    beside: bool,
 }
 
 struct Pair<'a> {
@@ -174,14 +190,14 @@ pub(super) type Sides<'a> = [(&'a Part, &'a Sheet, &'a Piece); 2];
 
 impl<'a> Search<'a> {
     fn new(a: &'a Body, b: &'a Body, place: &Trsf, best: f64, enough: f64) -> Search<'a> {
-        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, count: 0, as_near: 0, through: false, pairs: BinaryHeap::new() }
+        Search { a, b, place: Move::new(place), best, enough, found: None, looks: 0, count: 0, as_near: 0, through: false, pairs: BinaryHeap::new(), of_parts: BTreeMap::new() }
     }
 
     fn run(&mut self) -> Result<Option<Place>> {
         let (Some(a), Some(b)) = (self.a.root(), self.b.root()) else {
             return Ok(None);
         };
-        let most = if self.through { FOR_A_CROSSING } else { MOST };
+        let most = if self.through { FOR_A_CROSSING } else { MOST.max(MOST_FOR_EACH * (self.a.count() + self.b.count())) };
         self.consider(a, b, TRY_NOW)?;
         while let Some(pair) = self.pairs.peek() {
             occt_parallel::tick();
@@ -243,11 +259,8 @@ impl<'a> Search<'a> {
         if length(between) - a.reach - b.reach >= limit {
             return Ok(());
         }
-        if let (Some(c), Some(d)) = (self.a.part_of(a).and_then(|p| p.carrier.as_ref()), self.b.part_of(b).and_then(|p| p.carrier.as_ref())) {
-            let place = &self.place;
-            if c.apart(a, d, |v| place.point(v), |v| place.turned(v)) >= limit
-                || d.apart(b, c, |v| place.point_back(v), |v| place.turned_back(v)) >= limit
-            {
+        if let (Some(p), Some(q)) = (self.a.part_of(a), self.b.part_of(b)) {
+            if p.apart(a, q, b, &self.place) >= limit {
                 return Ok(());
             }
         }
@@ -308,6 +321,34 @@ impl<'a> Search<'a> {
         let (there, back) = (Side::There(&self.place), Side::Back(&self.place));
         Ok(q.carrier.is_none() && x.half[0] > 0.0 && Seen::is_beside(on, a, x, to, (b, y), &back, limit)?
             || p.carrier.is_none() && y.half[0] > 0.0 && Seen::is_beside(to, b, y, on, (a, x), &there, limit)?)
+    }
+
+    /// Whether all of the part of one of the two is as far as the limit from the whole surface of the other, or from one that
+    /// the other lies on. Two that are as near all along need many pieces to tell, and each pair of them looks at both; here
+    /// the pieces of one are enough.
+    fn beside_all_of_it(&mut self, a: &'a Node, b: &'a Node) -> Result<bool> {
+        let limit = self.limit();
+        let (Some(k), Some(l)) = (a.part(), b.part()) else { return Ok(false) };
+        let (Some(p), Some(q)) = (self.a.part_of(a), self.b.part_of(b)) else { return Ok(false) };
+        if limit == f64::INFINITY {
+            return Ok(false);
+        }
+        let cuts = self.of_parts.entry((k, l)).or_insert(Cuts { done: 0, alone_at: FOR_ONE_ALONE, beside: false });
+        cuts.done += 1;
+        if cuts.beside || cuts.done < cuts.alone_at {
+            return Ok(cuts.beside);
+        }
+        let place = &self.place;
+        let (mut is, most) = (false, OF_ONE_ALONE * cuts.done);
+        // (A plane face may have a thousand holes, and each look asks where it lies between them.)
+        for c in q.surfaces().filter(|_| !p.flat) {
+            is = is || all_beside(self.a, k, c, |v| place.point_back(v), |v| place.turned_back(v), limit + q.beside(), most)?;
+        }
+        for c in p.surfaces().filter(|_| !q.flat) {
+            is = is || all_beside(self.b, l, c, |v| place.point(v), |v| place.turned(v), limit + p.beside(), most)?;
+        }
+        (cuts.beside, cuts.alone_at) = (is, 4 * cuts.alone_at);
+        Ok(is)
     }
 
     fn sides(&self, a: &'a Node, b: &'a Node) -> Option<Sides<'a>> {
@@ -377,6 +418,9 @@ impl<'a> Search<'a> {
 
     fn look_into(&mut self, mut pair: Pair<'a>) -> Result<()> {
         if !pair.whole {
+            if self.beside_all_of_it(pair.a, pair.b)? {
+                return Ok(());
+            }
             if pair.wait == 0 || pair.holds != Holds::Unknown {
                 match self.solve(pair)? {
                     Some(unsolved) => pair = unsolved,
@@ -422,6 +466,31 @@ impl<'a> Search<'a> {
         }
         Ok(())
     }
+}
+
+/// Whether all of the part `number` is as far as `limit` from this surface. Not, if that takes more than `most` pieces.
+fn all_beside(body: &Body, number: usize, from: &Carrier, point: impl Fn(V) -> V, turned: impl Fn(V) -> V, limit: f64, most: usize) -> Result<bool> {
+    let Some(part) = body.part_with(number) else { return Ok(false) };
+    let mut left: Vec<&Node> = part.pieces(number)?.iter().collect();
+    let mut looks = 0;
+    while let Some(node) = left.pop() {
+        occt_parallel::tick();
+        let mut across = 0;
+        if let Some(piece) = node.piece() {
+            if from.least(node, piece, &point, &turned, limit) >= limit {
+                continue;
+            }
+            let near = from.seen(point(node.centre)).is_none_or(|seen| seen.distance().0.abs() < limit);
+            looks += 1;
+            let Some(sheet) = part.sheet(piece) else { return Ok(false) };
+            if looks > most || near && part.has(sheet, piece.middle)? {
+                return Ok(false);
+            }
+            across = piece.across(node, false);
+        }
+        left.extend(body.below(node, across)?);
+    }
+    Ok(true)
 }
 
 /// Whether the two go through one another at a place where they meet.
