@@ -99,19 +99,39 @@ impl CircleTool {
     }
     /// Bind(Index, Circle)
     pub fn bind(&mut self, index: usize, location: XY, radius: f64) {
-        let max = XY::new((location.x() + radius).min(self.face_max.x()), (location.y() + radius).min(self.face_max.y()));
-        let min = XY::new((location.x() - radius).max(self.face_min.x()), (location.y() - radius).max(self.face_min.y()));
-        self.cells.add(index, &min, &max);
         if index >= self.circles.len() {
             self.circles.resize(index + 1, Circle::default());
         }
         self.circles[index] = Circle::new(location, radius);
+        self.fill_cells(index);
         if self.cells.held() > self.purge_at {
             // (Else those of cells that nobody asks for any more would stay.)
             let circles = &self.circles;
             self.cells.purge(|i| circles[i].radius >= 0.0);
             self.purge_at = FEW_ENTRIES.max(2 * self.cells.held());
         }
+        if self.cells.are_too_large() {
+            self.halve_cells();
+        }
+    }
+    /// Sorts the circles into smaller cells (not in OCCT, whose cells follow the nodes of the outline: a long cone has 49
+    /// cells for a million triangles). The numbers of the triangles rise, so the order in each cell stays, and with it
+    /// what Select finds.
+    fn halve_cells(&mut self) {
+        self.cells = self.cells.halved();
+        for i in 0..self.circles.len() {
+            if self.circles[i].radius > 0.0 {
+                self.fill_cells(i);
+            }
+        }
+        self.purge_at = FEW_ENTRIES.max(2 * self.cells.held());
+    }
+    /// Puts a circle into the cells that it reaches.
+    fn fill_cells(&mut self, index: usize) {
+        let Circle { location, radius } = self.circles[index];
+        let max = XY::new((location.x() + radius).min(self.face_max.x()), (location.y() + radius).min(self.face_max.y()));
+        let min = XY::new((location.x() - radius).max(self.face_min.x()), (location.y() - radius).max(self.face_min.y()));
+        self.cells.add(index, &min, &max);
     }
     /// Bind(Index, P1, P2, P3): false where there is no circle through the points.
     pub fn bind_triangle(&mut self, index: usize, p1: &XY, p2: &XY, p3: &XY) -> bool {

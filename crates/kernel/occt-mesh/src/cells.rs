@@ -38,7 +38,15 @@ pub struct Cells {
     /// Lists of cells that got empty.
     unused: Vec<u32>,
     held: usize,
+    /// How many entries were made, and how many `inspect` has gone through.
+    made: usize,
+    seen: usize,
 }
+
+/// Fewer entries than this are looked through in some hundredths of a second.
+const MANY_SEEN: usize = 1 << 22;
+/// Cells that hold more are not made smaller: four times as many cells hold up to four times as many entries.
+const MOST_HELD: usize = 1 << 23;
 
 /// The number of the cell along one axis: numbers that an int cannot hold are taken modulo its limit.
 #[inline]
@@ -90,6 +98,7 @@ impl Cells {
                 });
                 self.lists[list as usize].push(target as u32);
                 self.held += 1;
+                self.made += 1;
             }
         }
     }
@@ -119,6 +128,14 @@ impl Cells {
     pub fn held(&self) -> usize {
         self.held
     }
+    /// Whether far more time goes into looking through long lists than into filling them: smaller cells would do better.
+    pub fn are_too_large(&self) -> bool {
+        self.seen > MANY_SEEN && self.seen / 8 > self.made && self.held < MOST_HELD
+    }
+    /// Cells of half the length and half the width, with nothing in them.
+    pub fn halved(&self) -> Self {
+        Cells::new(self.size[0] / 2.0, self.size[1] / 2.0)
+    }
     /// Takes the objects for which `keep` answers false out of all cells. The others stay in their order.
     pub fn purge(&mut self, keep: impl Fn(usize) -> bool) {
         self.held = 0;
@@ -134,6 +151,7 @@ impl Cells {
         let k = key(x, y);
         let Some(&at) = self.at.get(&k) else { return };
         let list = &mut self.lists[at as usize];
+        self.seen += list.len();
         // From the last to the first; what stays moves up to the end.
         let mut free = list.len();
         for i in (0..list.len()).rev() {
