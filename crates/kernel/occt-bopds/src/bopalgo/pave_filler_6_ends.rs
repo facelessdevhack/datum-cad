@@ -23,7 +23,7 @@ use crate::error::Result;
 
 impl PaveFiller {
     /// New vertices where the section line crosses pieces of edges that have an end on both faces (`mv_common`), if the
-    /// line does not pass that end. A line without any vertex is left alone: there the faces are nearly in one place, and
+    /// line does not pass that end and no piece of an edge joins the end to a vertex of the line. A line without any vertex is left alone: there the faces are nearly in one place, and
     /// the line may lie anywhere.
     pub(crate) fn put_lost_ends_on_curve(
         &mut self,
@@ -45,6 +45,17 @@ impl PaveFiller {
             let (ne, (v1, v2), range) = (pb.borrow().original_edge(), pb.borrow().indices(), pb.borrow().range());
             let is_common = |nv: i32| mv_common.contains(&nv);
             if ne < 0 || !(is_common(v1) || is_common(v2)) || paves.contains(&v1) || paves.contains(&v2) {
+                continue;
+            }
+            // An end that a piece of an edge already joins to a vertex of the line: the line only runs along that piece.
+            let joined = |end: i32| {
+                is_common(end)
+                    && mpb_on_in.iter().any(|other| {
+                        let (a, b) = other.borrow().indices();
+                        (a == end && paves.contains(&b)) || (b == end && paves.contains(&a))
+                    })
+            };
+            if joined(v1) || joined(v2) {
                 continue;
             }
             let boxes = [*nc.bnd_box(), *self.ds().shape_info(ne).bnd_box()];
