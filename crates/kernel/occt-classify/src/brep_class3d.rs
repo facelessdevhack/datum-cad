@@ -854,17 +854,19 @@ impl SolidExplorer {
     }
 
     /// Not in OCCT: how many of the first walls (put in order here) lie in one place two by two, one inwards and one outwards:
-    /// nearer to each other than the tolerances of their faces and edges. Which of the two comes first is not known then, but on
+    /// nearly parallel, and nearer to each other than the tolerances of their faces and edges. Which of the two comes first is not known then, but on
     /// both sides of the two together the state is the same.
     fn in_one_place(&self, l: &Lin, walls: &mut [Wall]) -> Result<usize> {
         walls.sort_by(|a, b| a.w.abs().total_cmp(&b.w.abs()));
         let mut n = 0;
         while let [a, b, ..] = &walls[n..] {
             let (fa, fb) = (self.inters[a.inter - 1].face(), self.inters[b.inter - 1].face());
-            let apart = match face_normal(fa, a.uv.0, a.uv.1)? {
-                Some(normal) => (a.w - b.w).abs() * normal.dot(l.direction()).abs(),
-                None => (a.w - b.w).abs(),
-            };
+            // (Walls more than 0.8 degrees apart meet in an edge: they are the two sides of a wedge, not one place.)
+            let (Some(na), Some(nb)) = (face_normal(fa, a.uv.0, a.uv.1)?, face_normal(fb, b.uv.0, b.uv.1)?) else { break };
+            if na.dot(&nb).abs() < 0.9999 {
+                break;
+            }
+            let apart = (a.w - b.w).abs() * na.dot(l.direction()).abs();
             let tolerance = |f: &Face| bt::tolerance_face(f).max(bt::max_tolerance(f.as_shape(), ShapeEnum::Edge));
             if a.leaves == b.leaves || apart > tolerance(fa) + tolerance(fb) {
                 break;
@@ -875,21 +877,21 @@ impl SolidExplorer {
     }
 
     /// Not in OCCT: whether the line begins inside, told by the first wall that does not lie in one place with another one.
-    /// None where the line is no good for that: also where it meets no other wall, because a shell may be inside out.
-    fn beyond_doubled_walls(&mut self, l: &Lin, backwards: bool) -> Result<Option<bool>> {
+    /// None where no walls in one place come first: OCCT's answer stands. Some(None) where they do and the line is no good
+    /// to look past them: also where it meets no other wall, because a shell may be inside out.
+    fn beyond_doubled_walls(&mut self, l: &Lin, backwards: bool) -> Result<Option<Option<bool>>> {
         let mut walls = Vec::new();
+        let mut clean = true;
         let ahead = if backwards { l.reversed() } else { *l };
         for (k, inter) in self.inters.iter_mut().enumerate() {
             let around = inter.bounding();
             let far = if around.is_void() { REAL_LAST } else { get_add_to_param(&ahead, 0.0, &around) };
             inter.perform(&ahead, 0.0, far)?;
-            if !inter.is_done() || inter.touched().is_some() || (1..=inter.nb_pnt()).any(|i| inter.state(i) == State::On) {
-                return Ok(None);
-            }
+            clean &= inter.is_done() && inter.touched().is_none() && (1..=inter.nb_pnt()).all(|i| inter.state(i) != State::On);
             walls.extend(walls_of(inter, k + 1));
         }
         let doubled = self.in_one_place(&ahead, &mut walls)?;
-        Ok(walls.get(doubled).map(|x| x.leaves))
+        Ok((doubled > 0).then(|| walls.get(doubled).filter(|_| clean).map(|x| x.leaves)))
     }
 
     fn bidon(p: &Pnt) -> Lin {
@@ -1301,11 +1303,12 @@ impl SolidClassifier {
                 walls.retain(|x| (x.w < 0.0) == (parmin < 0.0));
                 if parmin < 0.0 || se.in_one_place(&l, &mut walls)? > 0 {
                     match se.beyond_doubled_walls(&l, parmin < 0.0)? {
-                        Some(inside) => self.state = if inside { 3 } else { 4 },
-                        None => {
+                        Some(Some(inside)) => self.state = if inside { 3 } else { 4 },
+                        Some(None) => {
                             doubtful.get_or_insert(self.state);
                             faulty = true;
                         }
+                        None => {}
                     }
                 }
             }
