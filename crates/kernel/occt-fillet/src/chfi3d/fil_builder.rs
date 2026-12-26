@@ -196,6 +196,9 @@ impl Rolling {
             func.set(fsp.radius()?, choix);
             f_inv.set(fsp.radius()?, choix);
             func.set_section_shape(shape);
+            if std::env::var("OLD").is_err() {
+                (func, f_inv) = (func.rolling_ball(), f_inv.rolling_ball());
+            }
             Ok(Rolling::Const(Box::new((func, f_inv))))
         } else {
             let law = law_of(fsp, h_guide)?;
