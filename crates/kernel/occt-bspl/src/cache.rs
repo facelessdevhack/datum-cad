@@ -3,7 +3,7 @@
 //! the Taylor polynomial of one span of a B-spline curve, rebuilt only when the parameter leaves the span.
 
 use crate::bsplclib::{build_cache_array2, locate_parameter};
-use crate::{epsilon, plib, Coords, Error, MAX_DEGREE};
+use crate::{epsilon, plib, Coords, Error};
 
 /// BSplCLib_CacheParams: the parametrisation of one direction and the cached span.
 #[derive(Clone, Copy, Debug)]
@@ -90,17 +90,19 @@ pub struct CurveCache<const D: usize> {
     is_rational: bool,
     pub params: CacheParams,
     row_length: usize,
-    buf: [f64; (MAX_DEGREE + 1) * 4],
+    /// (degree + 1) rows of `row_length` values. (Curves keep a cache for each of their spans.)
+    buf: Box<[f64]>,
 }
 
 impl<const D: usize> CurveCache<D> {
     /// Prepares an (empty) cache; `rational` says whether the curve has weights.
     pub fn new(degree: i32, periodic: bool, flat_knots: &[f64], rational: bool) -> Self {
+        let row_length = if rational { D + 1 } else { D };
         CurveCache {
             is_rational: rational,
             params: CacheParams::new(degree, periodic, flat_knots),
-            row_length: if rational { D + 1 } else { D },
-            buf: [0.0; (MAX_DEGREE + 1) * 4],
+            row_length,
+            buf: vec![0.0; (degree.max(0) as usize + 1) * row_length].into_boxed_slice(),
         }
     }
 

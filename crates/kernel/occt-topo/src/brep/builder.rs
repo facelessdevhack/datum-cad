@@ -24,6 +24,13 @@ fn locked(s: &Shape, what: &'static str) -> Result<()> {
     Ok(())
 }
 
+/// `lcr.push(cr)` with room for no more than that. A `Vec` takes room for four at first, but an edge between plane faces has
+/// one representation, and shapes have a million edges.
+pub(crate) fn push_exact(lcr: &mut Vec<CurveRepresentation>, cr: CurveRepresentation) {
+    lcr.reserve_exact(1);
+    lcr.push(cr);
+}
+
 /// UpdateCurves(lcr, C, L) for the 3D curve.
 fn update_curves_3d(lcr: &mut Vec<CurveRepresentation>, c: Option<HCurve>, l: Location) {
     // OCCT keeps the range of the last GCurve inspected (the loop stops at the 3D curve).
@@ -51,7 +58,7 @@ fn update_curves_3d(lcr: &mut Vec<CurveRepresentation>, c: Option<HCurve>, l: Lo
             if let Some((f, la)) = last_gc {
                 c3d.set_range(f, la);
             }
-            lcr.push(c3d);
+            push_exact(lcr, c3d);
         }
     }
 }
@@ -93,7 +100,7 @@ fn update_curves_pcurve(
         if let Some((pf, pl)) = uv {
             cos.set_uv_points(pf, pl);
         }
-        lcr.push(cos);
+        push_exact(lcr, cos);
     }
 }
 
@@ -136,7 +143,7 @@ fn update_curves_pcurves(
             // OCCT's closed-surface overload with UV points sets the second pair only.
             cos.set_uv_points2(pf, pl);
         }
-        lcr.push(cos);
+        push_exact(lcr, cos);
     }
 }
 
@@ -152,7 +159,7 @@ fn update_curves_regularity(
     if let Some(cr) = lcr.iter_mut().find(|cr| cr.is_regularity_ssll(s1, s2, l1, l2)) {
         cr.set_continuity(c);
     } else {
-        lcr.push(CurveRepresentation::CurveOn2Surfaces {
+        push_exact(lcr, CurveRepresentation::CurveOn2Surfaces {
             location: l1.clone(),
             surface: s1.cloned(),
             surface2: s2.cloned(),
@@ -513,7 +520,7 @@ impl Builder {
                         *polygon = p;
                     }
                 }
-                (None, p) => lcr.push(CurveRepresentation::Polygon3D { location: l, polygon: p }),
+                (None, p) => push_exact(lcr, CurveRepresentation::Polygon3D { location: l, polygon: p }),
             }
             true
         })
@@ -534,7 +541,7 @@ impl Builder {
             }
             let adds = p.is_some();
             if adds {
-                lcr.push(CurveRepresentation::PolygonOnTriangulation { location: l, triangulation: t.cloned(), polygon: p });
+                push_exact(lcr, CurveRepresentation::PolygonOnTriangulation { location: l, triangulation: t.cloned(), polygon: p });
             }
             found.is_some() || adds
         })
@@ -556,7 +563,7 @@ impl Builder {
             }
             let adds = p1.is_some() && p2.is_some();
             if adds {
-                lcr.push(CurveRepresentation::PolygonOnClosedTriangulation {
+                push_exact(lcr, CurveRepresentation::PolygonOnClosedTriangulation {
                     location: l,
                     triangulation: t.cloned(),
                     polygon: p1,
@@ -580,7 +587,7 @@ impl Builder {
                 lcr.remove(i);
             }
             if p.is_some() {
-                lcr.push(CurveRepresentation::PolygonOnSurface { location: l, surface: s.cloned(), polygon: p });
+                push_exact(lcr, CurveRepresentation::PolygonOnSurface { location: l, surface: s.cloned(), polygon: p });
             }
             true
         })
@@ -600,7 +607,7 @@ impl Builder {
                 lcr.remove(i);
             }
             if p1.is_some() && p2.is_some() {
-                lcr.push(CurveRepresentation::PolygonOnClosedSurface {
+                push_exact(lcr, CurveRepresentation::PolygonOnClosedSurface {
                     location: l,
                     surface: s.cloned(),
                     polygon: p1,

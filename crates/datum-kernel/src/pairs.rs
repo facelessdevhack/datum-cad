@@ -8,7 +8,7 @@ use std::slice::from_ref;
 
 use occt_bndbase::BndBox;
 use occt_bop::Operation;
-use occt_brepextrema::nearest::{crossing, nearest, within};
+use occt_brepextrema::nearest::{crossing, nearest, within, ONE_POINT};
 use occt_parallel::work;
 use occt_topo::brep::tool::{degenerated, tolerance_edge};
 use occt_topo::top_exp::map_shapes;
@@ -42,13 +42,21 @@ const TOUCHING: f64 = 1e-7;
 /// Two solids that share no more than this (mm³) only touch.
 const NOTHING_SHARED: f64 = 1e-6;
 
-/// How far (mm) the surfaces of `a` and `b` are apart, one inside the other or not. 0 when they touch or
-/// cross.
+/// The distance of two points may be off by so much of the size of their coordinates: some digits of the last place.
+const ROUNDING: f64 = 4.0 * f64::EPSILON;
+
+/// How far (mm) the surfaces of `a` and `b` are apart, one inside the other or not. Exactly 0 when they touch or
+/// cross: there the two points found are apart by the rounding of their coordinates.
 fn gap_of(a: &Placed, b: &Placed) -> Answer<f64> {
-    match nearest(&a.known.body, &b.known.body, &a.towards(b))? {
-        Some(place) => Ok(place.distance),
-        None => fail!("there is nothing to measure from"),
-    }
+    let Some(place) = nearest(&a.known.body, &b.known.body, &a.towards(b))? else {
+        fail!("there is nothing to measure from");
+    };
+    let rounding = ONE_POINT.max(ROUNDING * (a.farthest() + b.farthest()));
+    Ok(if place.distance <= rounding {
+        0.0
+    } else {
+        place.distance
+    })
 }
 
 /// Whether the surfaces of `a` and `b` are farther apart than `reach` (mm).

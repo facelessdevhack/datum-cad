@@ -894,6 +894,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    memory::share_arenas();
     // Mesa's graphics drivers name every card that is not theirs on stderr, whenever one of them
     // is looked for. (Set while there is just this one thread.)
     if std::env::var_os("MESA_LOG").is_none() {

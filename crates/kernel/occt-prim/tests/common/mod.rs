@@ -432,10 +432,7 @@ impl Fp {
                             pcurve2,
                             surface,
                             continuity,
-                            uv1,
-                            uv2,
-                            uv21,
-                            uv22,
+                            uv,
                         } => {
                             q.k("CC");
                             let l = self.lid(&g.location);
@@ -449,7 +446,7 @@ impl Fp {
                             let s = self.sid(surface.as_ref());
                             q.i(s);
                             q.i(*continuity as i64);
-                            for p in [uv1, uv2, uv21, uv22] {
+                            for p in &**uv {
                                 q.n(p.x());
                                 q.n(p.y());
                             }

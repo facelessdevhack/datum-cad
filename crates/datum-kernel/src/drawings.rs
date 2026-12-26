@@ -29,6 +29,7 @@ use occt_topo::{
     top_exp, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Vertex, Wire,
 };
 
+use crate::batch::side_by_side;
 use crate::booleans::{boolean, compound_of, require_volume_of};
 use crate::brep::is_valid;
 use crate::context::{private_copy, OcctCtx};
@@ -338,11 +339,12 @@ fn drawn_edges(
 }
 
 /// The segments of one edge of a drawing, five numbers each.
-fn page_segments(edge: &Shape, kind: f64, out: &mut Vec<f64>) -> Answer<()> {
+fn page_segments(edge: &Shape, kind: f64) -> Answer<Vec<f64>> {
+    let mut out = Vec::new();
     let edge = Edge::from_shape_unchecked(edge.clone());
     // What has no curve is no line of a drawing.
     let Ok(curve) = BRepAdaptorCurve::new(&edge) else {
-        return Ok(());
+        return Ok(out);
     };
     let curve = CurveAdaptor::from(curve);
     let mut segment = |a: Pnt, b: Pnt| out.extend([a.x(), a.y(), b.x(), b.y(), kind]);
@@ -351,12 +353,12 @@ fn page_segments(edge: &Shape, kind: f64, out: &mut Vec<f64>) -> Answer<()> {
         if !start.is_null() && !end.is_null() {
             segment(pnt(&start), pnt(&end));
         }
-        return Ok(());
+        return Ok(out);
     }
     let (first, last) = (curve.first_parameter(), curve.last_parameter());
     let even = UniformAbscissa::with_nb_points(&curve, DRAW_ARC_POINTS, first, last, -1.0)?;
     if !even.is_done() || even.nb_points()? < 2 {
-        return Ok(());
+        return Ok(out);
     }
     for i in 1..even.nb_points()? {
         work::tick();
@@ -365,17 +367,28 @@ fn page_segments(edge: &Shape, kind: f64, out: &mut Vec<f64>) -> Answer<()> {
             curve.d0(even.parameter(i + 1)?)?,
         );
     }
-    Ok(())
+    Ok(out)
 }
 
-/// The drawing of the shape `of`, or of all: the seen sharp edges and outlines, then the hidden ones.
+/// The drawing of the shape `of`, or of all: the seen sharp edges and outlines, then the hidden ones. The points of the
+/// edges take a third of the time of a drawing, so all cores work at them.
 fn page_drawing(algo: &mut Algo, of: Option<&Shape>) -> Answer<Vec<f64>> {
     let mut out = Vec::new();
     for visible in [true, false] {
         for kind in [Kind::Sharp, Kind::OutLine] {
-            for edge in drawn_edges(algo, of, kind, visible)? {
+            let mut edges = drawn_edges(algo, of, kind, visible)?;
+            let kind = f64::from(u8::from(!visible));
+            let segments = occt_parallel::map_mut(
+                true,
+                false,
+                &mut edges,
+                &mut (),
+                || (),
+                |_, _, edge| page_segments(edge, kind),
+            );
+            for segments in segments {
                 work::tick();
-                page_segments(&edge, f64::from(u8::from(!visible)), &mut out)?;
+                out.extend(segments?);
             }
         }
     }
@@ -611,8 +624,25 @@ impl OcctCtx {
         uy: f64,
         uz: f64,
     ) -> Result<Vec<f64>> {
+        self.view_of(h, [dx, dy, dz], [ux, uy, uz])
+    }
+
+    /// [`project_hlr`](Self::project_hlr) for each of the `ways` (`d` and `u`), on up to `threads` threads. (The C++ side
+    /// has no such function: there one lock is held as long as a view takes.)
+    pub fn project_views(
+        &self,
+        h: usize,
+        ways: &[([f64; 3], [f64; 3])],
+        threads: usize,
+    ) -> Vec<Result<Vec<f64>>> {
+        side_by_side(&vec![1; ways.len()], threads, |k| {
+            self.view_of(h, ways[k].0, ways[k].1)
+        })
+    }
+
+    fn view_of(&self, h: usize, d: [f64; 3], u: [f64; 3]) -> Result<Vec<f64>> {
         called("project_hlr", || {
-            let projector = page_projector([dx, dy, dz], [ux, uy, uz])?;
+            let projector = page_projector(d, u)?;
             let solid = self.at(h)?.clone();
             if solid.is_null() {
                 fail!("base solid is null");

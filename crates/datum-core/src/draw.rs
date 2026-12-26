@@ -495,12 +495,14 @@ pub fn project_drawing_with<B: GeometryBackend>(
     // a warning (resilient), so one bad projection never sinks the whole drawing. The
     // shaded render (when requested) happens in a SECOND pass below, once the line geometry
     // has sized each view's placed slot.
-    for &dir in &PHASE1_VIEWS {
-        let (dx, dy, dz) = dir.dir();
-        // The page-UP vector pins each view's 2D orientation (page-X = up × dir) so the
-        // views align as a third-angle drawing.
-        let (ux, uy, uz) = dir.up();
-        let segments = match backend.project_hlr(root, dx, dy, dz, ux, uy, uz) {
+    // The page-UP vector pins each view's 2D orientation (page-X = up × dir) so the views
+    // align as a third-angle drawing.
+    let ways = PHASE1_VIEWS.map(|dir| (<[f64; 3]>::from(dir.dir()), <[f64; 3]>::from(dir.up())));
+    for (dir, projected) in PHASE1_VIEWS
+        .into_iter()
+        .zip(backend.project_views(root, &ways))
+    {
+        let segments = match projected {
             Ok(segments) => segments,
             Err(e) => {
                 warnings.push(format!(
