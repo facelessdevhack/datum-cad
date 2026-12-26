@@ -1,0 +1,48 @@
+# Labels for issues that come without: Claude Sonnet picks them from .github/issue-labels.json (scripts/sort_issue.py).
+# Needs the secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`, valid for a year); without it nothing is sorted.
+name: issues
+on:
+  issues:
+    types: [opened]
+  schedule:
+    - cron: "17 4 * * *"  # what was missed, when the model could not be reached or its limit was used up
+  push:
+    branches: [main]
+    paths: [.github/issue-labels.json]
+  workflow_dispatch:
+    inputs:
+      issues:
+        description: "Numbers with spaces between them, or `all`: every open issue without an area"
+        default: all
+permissions:
+  contents: read
+  issues: write
+jobs:
+  labels:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: .github }
+      - run: python3 -B .github/scripts/sort_issue.py --labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+  sort:
+    if: ${{ github.event_name != 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - id: token
+        run: echo "there=${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: ${{ steps.token.outputs.there == 'true' }}
+        with: { sparse-checkout: .github }
+      - run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.358
+        if: ${{ steps.token.outputs.there == 'true' }}
+      - run: python3 -B .github/scripts/sort_issue.py $ISSUES
+        if: ${{ steps.token.outputs.there == 'true' }}
+        env:
+          ISSUES: ${{ github.event.issue.number || inputs.issues || 'all' }}
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
