@@ -479,6 +479,21 @@ fn ring(walls: &[Wall], k: usize) -> Vec<V2> {
         .collect()
 }
 
+/// The area of an outline, positive on the left of the way.
+fn area(p: &[V2]) -> f64 {
+    let next = |i: usize| p[(i + 1) % p.len()];
+    (0..p.len())
+        .map(|i| 0.5 * turned(less(p[i], p[0]), less(next(i), p[0])))
+        .sum()
+}
+
+/// The volume between the walls: the areas at all heights together.
+fn volume(walls: &[Wall], heights: &[f64]) -> f64 {
+    let areas: Vec<f64> = (0..heights.len()).map(|k| area(&ring(walls, k))).collect();
+    let slice = |k: usize| 0.5 * (areas[k] + areas[k + 1]) * (heights[k + 1] - heights[k]);
+    (0..heights.len() - 1).map(slice).sum()
+}
+
 /// How two outlines at one height cross.
 fn meet(p: &[V2], q: &[V2]) -> Truth {
     // A point of the one inside the other, and one outside. (Farther than that is clearly so.)
@@ -616,9 +631,7 @@ fn simple(walls: &[Wall]) -> (Truth, f64) {
         let p = ring(walls, k);
         let n = p.len();
         let next = |i: usize| p[(i + 1) % n];
-        let area: f64 = (0..n)
-            .map(|i| 0.5 * turned(less(p[i], p[0]), less(next(i), p[0])))
-            .sum();
+        let area = area(&p);
         let mut before = vec![0.0; n + 1];
         for i in 0..n {
             before[i + 1] = before[i] + far(p[i], next(i));
@@ -733,17 +746,20 @@ fn look(seed: u64) -> Option<(String, bool)> {
     let so = |fine: [usize; 2]| match around(&solid, ends, fine) {
         Ok((walls, heights)) => {
             let (truth, at) = truth(&walls, &heights);
-            (format!("{truth:?}"), at)
+            (format!("{truth:?}"), at, volume(&walls, &heights).abs())
         }
-        Err(why) => (format!("None({})", why.replace(' ', "_")), 0.0),
+        Err(why) => (format!("None({})", why.replace(' ', "_")), 0.0, 0.0),
     };
-    let (mut truth, mut at) = so(LOOKS[0]);
+    let (mut truth, mut at, mut volume) = so(LOOKS[0]);
     for finer in &LOOKS[1..] {
         if truth == "Sound" && refused {
-            (truth, at) = so(*finer);
+            (truth, at, volume) = so(*finer);
         }
     }
-    let wrong = truth == "Sound" && answer.is_some() || truth == "Crosses" && !refused;
+    // (The points around an outline miss up to a part in 10000 of a circle.)
+    let missed = crate::volumes::signed_volume(&solid).unwrap() / volume - 1.0;
+    let wrong = truth == "Sound" && (answer.is_some() || !(missed.abs() < 1e-3))
+        || truth == "Crosses" && !refused;
     let told = match told {
         Walls::Apart => "Apart".to_string(),
         Walls::Cross(place) => format!("Cross@{:.3}", place.point.z()),
@@ -753,7 +769,7 @@ fn look(seed: u64) -> Option<(String, bool)> {
     let mark = if wrong { "WRONG" } else { "ok" };
     let answer = answer.unwrap_or("built".into());
     Some((
-        format!("{seed} {kind} {truth} {told} {mark} at={at:.4} made={made:.1} walls={took:.2} loft={whole:.1} | {answer}"),
+        format!("{seed} {kind} {truth} {told} {mark} at={at:.4} missed={missed:.1e} made={made:.1} walls={took:.2} loft={whole:.1} | {answer}"),
         wrong,
     ))
 }

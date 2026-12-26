@@ -15,9 +15,10 @@ use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
 use occt_geom::{Circle, Curve, CylindricalSurface, Ellipse, HCurve, HSurface, Shape as Cont, Surface};
 use occt_gp::{Ax2, Ax3, Dir, Dir2d, Pnt, Pnt2d, Vec3};
 use occt_gprop::brep_gprop::volume_properties_eps;
-use occt_topo::top_abs::{Orientation, State};
-use occt_topo::top_exp;
-use occt_topo::topods::{Edge, Shape, Wire};
+use occt_topo::brep::tool::pnt;
+use occt_topo::top_abs::{Orientation, ShapeEnum, State};
+use occt_topo::top_exp::{self, Explorer};
+use occt_topo::topods::{edge, Edge, Shape, Wire};
 
 /// splitmix64, as in the oracle programs.
 struct Rng(u64);
@@ -552,41 +553,76 @@ fn lofts_of_circles_that_start_beside_each_other() {
     v.end("lofts of circles that start beside each other");
 }
 
-/// An L, a U and a thin hook are not seen whole from their centres, and one section has a corner more. OCCT has no loft of these.
-/// The other section is as large as `k` times the first, turned, moved, begun anywhere and run through either way.
+/// How far along a closed outline a point of it lies, from its first corner. None: beside the outline.
+fn along(p: &[(f64, f64)], q: (f64, f64)) -> Option<f64> {
+    let mut way = 0.;
+    for (k, a) in p.iter().enumerate() {
+        let b = p[(k + 1) % p.len()];
+        let (x, y) = (b.0 - a.0, b.1 - a.1);
+        let (long, t) = (x.hypot(y), ((q.0 - a.0) * x + (q.1 - a.1) * y) / (x * x + y * y));
+        if (0. ..1.).contains(&t) && (q.0 - a.0 - t * x).hypot(q.1 - a.1 - t * y) < 1e-6 {
+            return Some(way + t * long);
+        }
+        way += long;
+    }
+    None
+}
+
+/// An L, a U, a thin hook and an uneven star are not seen whole from their centres. OCCT has no loft of many of these. Every
+/// corner is a corner of the body, the walls come in one order round both outlines, and the volume is that between them.
 #[test]
 fn lofts_of_outlines_not_seen_whole_from_their_centres() {
-    let outlines: [(&[(f64, f64)], f64); 3] = [
-        (&[(0., 0.), (20., 0.), (20., 4.), (5., 4.), (5., 18.), (0., 18.)], 150.),
-        (&[(0., 0.), (20., 0.), (20., 15.), (16., 15.), (16., 4.), (5., 4.), (5., 15.), (0., 15.)], 179.),
-        (&[(0., 0.), (30., 0.), (30., 9.), (28., 9.), (28., 2.), (0., 2.)], 74.),
+    let outlines: [&[(f64, f64)]; 5] = [
+        &[(0., 0.), (20., 0.), (20., 4.), (5., 4.), (5., 18.), (0., 18.)],
+        &[(0., 0.), (20., 0.), (20., 15.), (16., 15.), (16., 4.), (5., 4.), (5., 15.), (0., 15.)],
+        &[(0., 0.), (30., 0.), (30., 9.), (28., 9.), (28., 2.), (0., 2.)],
+        &[(0., 0.), (12., 0.), (12., 12.), (0., 12.)],
+        &[(20., 0.), (4., 3.), (6., 18.), (-1., 4.), (-15., 9.), (-3., -2.), (2., -9.)],
     ];
     let (mut r, mut v) = (Rng(12), Verdict::new());
-    for i in 0..45 {
-        let (corners, area) = outlines[i % 3];
-        let (k, height, by) = (r.u(0.4, 2.), r.u(2., 40.), r.u(-0.05, 0.05));
-        let mut more = corners.to_vec();
-        let at = r.below(corners.len() as u64) as usize;
-        let (a, b, f) = (corners[at], corners[(at + 1) % corners.len()], r.u(0.2, 0.8));
-        more.insert(at + 1, (a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)));
-        let begin = r.below(more.len() as u64) as usize;
-        more.rotate_left(begin);
-        if r.below(2) == 0 {
-            more.reverse();
-        }
-        let aside = (r.u(-5., 5.), r.u(-5., 5.));
-        let section = |of: &[(f64, f64)], z: f64, k: f64, by: f64| {
-            let place = |&(x, y): &(f64, f64)| Pnt::new(k * (x * by.cos() - y * by.sin()) + aside.0 * z, k * (x * by.sin() + y * by.cos()) + aside.1 * z, z);
-            polygon(&of.iter().map(place).collect::<Vec<_>>(), true)
-        };
+    for i in 0..60 {
+        let (one, two) = (outlines[i % 5], outlines[(i + i / 5 % 2 * (1 + i / 10 % 4)) % 5]);
+        let (k, height, by) = (r.u(0.4, 2.), r.u(2., 40.), r.u(-0.1, 0.1));
+        let turned = |&(x, y): &(f64, f64)| (k * (x * by.cos() - y * by.sin()) + 7., k * (x * by.sin() + y * by.cos()) - 3.);
+        let mut two: Vec<(f64, f64)> = two.iter().map(turned).collect();
+        // A corner more, so that the numbers differ, and any beginning.
+        let at = r.below(two.len() as u64) as usize;
+        let (a, b, f) = (two[at], two[(at + 1) % two.len()], r.u(0.2, 0.8));
+        two.insert(at + 1, (a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)));
+        let begin = r.below(two.len() as u64) as usize;
+        two.rotate_left(begin);
+        let wire = |of: &[(f64, f64)], z: f64| polygon(&of.iter().map(|p| Pnt::new(p.0, p.1, z)).collect::<Vec<_>>(), true);
         let mut mk = ThruSections::new(true, i % 2 == 0, 1e-6);
-        mk.add_wire(&section(corners, 0., 1., 0.));
-        mk.add_wire(&section(&more, height, k, by));
+        mk.add_wire(&wire(one, 0.));
+        mk.add_wire(&wire(&two, height));
         mk.build().unwrap();
-        assert!(mk.is_done(), "{i}: {corners:?}");
-        // Straight lines from a corner to the same one, turned by `by`.
-        let volume = area * height / 3. * (1. + k * k + k * by.cos());
-        v.judge(&format!("{i} {corners:?} k {k} by {by}"), mk.shape(), volume, 1e-6, &[]);
+        let name = format!("{i} {one:?} {two:?} height {height}");
+        assert!(mk.is_done(), "{name}");
+        // The edges that go up, in the order round the first outline.
+        let mut up: Vec<[(f64, f64); 2]> = Vec::new();
+        for e in Explorer::find(mk.shape(), ShapeEnum::Edge) {
+            let (a, b) = top_exp::vertices(&edge(&e).unwrap(), false);
+            let (a, b) = (pnt(&a), pnt(&b));
+            let (a, b) = if a.z() < b.z() { (a, b) } else { (b, a) };
+            let pair = [(a.x(), a.y()), (b.x(), b.y())];
+            if b.z() - a.z() > height / 2. && !up.contains(&pair) {
+                up.push(pair);
+            }
+        }
+        let place = |of: &[(f64, f64)], q: (f64, f64)| along(of, q).unwrap_or_else(|| panic!("{name}: {q:?} is beside"));
+        up.sort_by(|a, b| place(one, a[0]).total_cmp(&place(one, b[0])));
+        for (k, of) in [one, &two].into_iter().enumerate() {
+            let there = |c: &&(f64, f64)| up.iter().any(|u| (u[k].0 - c.0).hypot(u[k].1 - c.1) < 1e-6);
+            assert_eq!(of.iter().filter(there).count(), of.len(), "{name}: a corner is lost");
+        }
+        let back = (0..up.len()).filter(|k| place(&two, up[*k][1]) > place(&two, up[(*k + 1) % up.len()][1])).count();
+        assert_eq!(back, 1, "{name}: the walls change places: {up:?}");
+        // The area between is of degree 2 in the height.
+        let area = |t: f64| {
+            let p: Vec<_> = up.iter().map(|[a, b]| (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))).collect();
+            Profile::Polygon(p).area().0
+        };
+        v.judge(&name, mk.shape(), height / 6. * (area(0.) + 4. * area(0.5) + area(1.)), 1e-6, &[]);
     }
     v.end("lofts of outlines not seen whole from their centres");
 }
