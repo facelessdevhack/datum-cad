@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use occt_brepbuilder::make_shape_on_mesh;
-use occt_gp::Pnt;
+use occt_gp::{precision, Pnt};
 use occt_parallel::work;
 use occt_topo::poly::Triangulation;
 use occt_topo::Shape;
@@ -141,7 +141,75 @@ fn joined(triangles: &[Triangle]) -> Triangulation {
             mesh.triangles.push(corners);
         }
     }
+    without_lines(&mut mesh);
     mesh
+}
+
+/// Gives the triangles that are as flat as a line to those beside them. A mesh has such a triangle where the line of one
+/// face has a corner that the line of the next has not, and without its face the surface would be open there. The
+/// triangle on its longest side is divided at the corner over that side, and the two have the same outline as before.
+fn without_lines(mesh: &mut Triangulation) {
+    let long = |t: [usize; 3], k: usize| {
+        mesh.nodes[t[k] - 1].square_distance(&mesh.nodes[t[(k + 1) % 3] - 1])
+    };
+    // The triangle turned so that its longest side is the last, when it is flat (as `make_shape_on_mesh` sees it).
+    let flat = |t: [usize; 3]| {
+        let [a, b, c] = t.map(|n| mesh.nodes[n - 1].xyz());
+        let sine = (b - a).crossed(c - b).modulus() / ((b - a).modulus() * (c - b).modulus());
+        let k = (0..3).max_by(|&j, &k| long(t, j).total_cmp(&long(t, k)));
+        let k = k.unwrap_or(2);
+        (sine < precision::confusion()).then(|| [t[(k + 1) % 3], t[(k + 2) % 3], t[k]])
+    };
+    let mut lines: Vec<usize> = (0..mesh.triangles.len())
+        .filter(|&k| flat(mesh.triangles[k]).is_some())
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    let mut triangles: Vec<Option<[usize; 3]>> = mesh.triangles.iter().copied().map(Some).collect();
+    let ways = |[a, b, c]: [usize; 3]| [(a, b), (b, c), (c, a)];
+    // By side, as it runs round a triangle, the triangles that have it.
+    let mut on: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (k, &t) in mesh.triangles.iter().enumerate() {
+        work::tick();
+        for way in ways(t) {
+            on.entry(way).or_default().push(k);
+        }
+    }
+    // (Each division leaves one line less, or moves it on to the next triangle.)
+    let mut left = 16 * lines.len();
+    while let (Some(k), true) = (lines.pop(), left > 0) {
+        work::tick();
+        left -= 1;
+        let Some([a, b, c]) = triangles[k].and_then(flat) else {
+            continue;
+        };
+        let beside = on.get(&(a, c)).into_iter().flatten();
+        let Some(&other) = beside.filter(|&&n| n != k).min() else {
+            continue;
+        };
+        let Some(d) = triangles[other].and_then(|t| t.into_iter().find(|&n| n != a && n != c))
+        else {
+            continue;
+        };
+        for (n, t) in [(k, [a, b, c]), (other, [a, c, d])] {
+            for way in ways(t) {
+                on.entry(way).or_default().retain(|&m| m != n);
+            }
+        }
+        // (Two that lie back to back are nothing.)
+        let parts = [(k, [a, b, d]), (other, [b, c, d])];
+        for (n, t) in parts {
+            triangles[n] = (b != d).then_some(t);
+            if b != d {
+                for way in ways(t) {
+                    on.entry(way).or_default().push(n);
+                }
+                lines.push(n);
+            }
+        }
+    }
+    mesh.triangles = triangles.into_iter().flatten().collect();
 }
 
 #[cfg(test)]
@@ -250,5 +318,24 @@ mod tests {
         let sliver = [[50.0, 0.0, 0.0], [1050.0, 0.0, 0.0], [550.0, 3e-6, 0.0]];
         let body = read(as_text(&[sliver]).as_bytes()).unwrap();
         assert_eq!(body.nb_children(), 0);
+    }
+
+    /// The cube with corners on one side of some edges only, and flat triangles between these and the edges.
+    #[test]
+    fn a_line_of_a_triangle_gives_its_corners_to_the_next_one() {
+        let mut cube = cube();
+        let [a, b, c] = cube[0];
+        let at = |t: f64| std::array::from_fn(|i| a[i] + t * (b[i] - a[i]));
+        // Three triangles to the points in the side, and three lines that fill what is between them and the side.
+        let points = [a, at(0.25), at(0.5), at(0.75), b];
+        cube[0] = [points[0], points[1], c];
+        cube.extend((1..4).map(|k| [points[k], points[k + 1], c]));
+        cube.extend((1..4).map(|k| [points[k + 1], points[k], a]));
+        let body = read(as_text(&cube).as_bytes()).unwrap();
+        // The triangle beyond the side is four now.
+        assert_eq!(body.nb_children(), 12 + 3 + 3);
+        let mut edges = occt_topo::IndexedMapOfShape::default();
+        occt_topo::top_exp::map_shapes(&body, occt_topo::ShapeEnum::Edge, &mut edges);
+        assert_eq!(2 * edges.extent(), 3 * body.nb_children());
     }
 }
