@@ -1193,7 +1193,7 @@ native build with "permission denied".
   SHA-256 of every file `datum export` writes for every example, with the geometry cache
   empty and filled. The bytes depend on the kernel, so there is one snapshot per
   version of the kernel (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2 of
-  OpenCASCADE, none yet of the kernel in Rust, `8.0.2-rust`). With a version that has none the test
+  OpenCASCADE and `8.0.2-rust` of the kernel in Rust). With a version that has none the test
   only compares the two runs, passes, and prints `NOT CHECKED` with the command that records a
   snapshot. After an
   INTENDED change:
