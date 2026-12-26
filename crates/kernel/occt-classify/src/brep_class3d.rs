@@ -291,6 +291,26 @@ fn trans(parmin: f64, tran: &mut TransitionOnCurve, state: &mut i32) {
     *state = if *tran == TransitionOnCurve::Out { 3 } else { 4 };
 }
 
+/// Not in OCCT: a place where a line goes through a wall of the solid.
+struct Wall {
+    w: f64,
+    leaves: bool,
+    /// The number of the intersector, from 1, and the place in its face.
+    inter: usize,
+    uv: (f64, f64),
+}
+
+fn walls_of(inter: &CurvesFaceIntersector, k: usize) -> impl Iterator<Item = Wall> + '_ {
+    (1..=inter.nb_pnt()).filter(|&i| inter.state(i) == State::In && inter.transition(i) != TransitionOnCurve::Tangent).map(
+        move |i| Wall {
+            w: inter.w_parameter(i),
+            leaves: inter.transition(i) == TransitionOnCurve::Out,
+            inter: k,
+            uv: (inter.u_parameter(i), inter.v_parameter(i)),
+        },
+    )
+}
+
 /// GetAddToParam
 fn get_add_to_param(l: &Lin, p: f64, b: &BndBox) -> f64 {
     let Ok((xmin, ymin, zmin, xmax, ymax, zmax)) = b.get() else {
@@ -833,6 +853,45 @@ impl SolidExplorer {
         }
     }
 
+    /// Not in OCCT: how many of the first walls (put in order here) lie in one place two by two, one inwards and one outwards:
+    /// nearer to each other than the tolerances of their faces and edges. Which of the two comes first is not known then, but on
+    /// both sides of the two together the state is the same.
+    fn in_one_place(&self, l: &Lin, walls: &mut [Wall]) -> Result<usize> {
+        walls.sort_by(|a, b| a.w.abs().total_cmp(&b.w.abs()));
+        let mut n = 0;
+        while let [a, b, ..] = &walls[n..] {
+            let (fa, fb) = (self.inters[a.inter - 1].face(), self.inters[b.inter - 1].face());
+            let apart = match face_normal(fa, a.uv.0, a.uv.1)? {
+                Some(normal) => (a.w - b.w).abs() * normal.dot(l.direction()).abs(),
+                None => (a.w - b.w).abs(),
+            };
+            let tolerance = |f: &Face| bt::tolerance_face(f).max(bt::max_tolerance(f.as_shape(), ShapeEnum::Edge));
+            if a.leaves == b.leaves || apart > tolerance(fa) + tolerance(fb) {
+                break;
+            }
+            n += 2;
+        }
+        Ok(n)
+    }
+
+    /// Not in OCCT: whether the line begins inside, told by the first wall that does not lie in one place with another one.
+    /// None where the line is no good for that.
+    fn beyond_doubled_walls(&mut self, l: &Lin, backwards: bool) -> Result<Option<bool>> {
+        let mut walls = Vec::new();
+        let ahead = if backwards { l.reversed() } else { *l };
+        for (k, inter) in self.inters.iter_mut().enumerate() {
+            let around = inter.bounding();
+            let far = if around.is_void() { REAL_LAST } else { get_add_to_param(&ahead, 0.0, &around) };
+            inter.perform(&ahead, 0.0, far)?;
+            if !inter.is_done() || inter.touched().is_some() || (1..=inter.nb_pnt()).any(|i| inter.state(i) == State::On) {
+                return Ok(None);
+            }
+            walls.extend(walls_of(inter, k + 1));
+        }
+        let doubled = self.in_one_place(&ahead, &mut walls)?;
+        Ok(Some(walls.get(doubled).is_some_and(|x| x.leaves)))
+    }
+
     fn bidon(p: &Pnt) -> Lin {
         Lin::from_pnt_dir(*p, Dir::DX)
     }
@@ -1107,6 +1166,7 @@ impl SolidClassifier {
             faulty = false;
             let mut parmin = REAL_LAST;
             let mut near_fault = REAL_LAST;
+            let mut walls: Vec<Wall> = Vec::new();
             let mut sel = SelectorLine {
                 map: &se.map_ev,
                 l,
@@ -1200,6 +1260,7 @@ impl SolidClassifier {
                             }
                         }
                     }
+                    walls.extend(walls_of(inter, k));
                     for i in 1..=inter.nb_pnt() {
                         if inter.w_parameter(i).abs() >= parmin.abs() - precision::p_confusion() {
                             continue;
@@ -1233,6 +1294,15 @@ impl SolidClassifier {
             }
             if near_fault != REAL_LAST && parmin.abs() >= near_fault.abs() - precision::p_confusion() {
                 faulty = true;
+            }
+            if !faulty && matches!(self.state, 3 | 4) && walls.iter().any(|x| x.w == parmin) {
+                walls.retain(|x| (x.w < 0.0) == (parmin < 0.0));
+                if parmin < 0.0 || se.in_one_place(&l, &mut walls)? > 0 {
+                    match se.beyond_doubled_walls(&l, parmin < 0.0)? {
+                        Some(inside) => self.state = if inside { 3 } else { 4 },
+                        None => faulty = true,
+                    }
+                }
             }
         }
         Ok(())

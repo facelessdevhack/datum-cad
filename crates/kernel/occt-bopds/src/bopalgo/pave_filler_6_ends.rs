@@ -8,7 +8,7 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, as the port around it.
 
-use occt_geom::{GeomAdaptorCurve, GeomCurve};
+use occt_geom::GeomAdaptorCurve;
 use occt_inttools::tools::Tools as IntTools;
 use occt_topo::brep::tool as bt;
 use occt_topo::nc_map::IntSet;
