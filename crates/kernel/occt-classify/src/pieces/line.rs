@@ -205,6 +205,14 @@ impl Body {
         Ok(None)
     }
 
+    /// How far (mm) it is from `p`, in this solid or on a face of it, to the face where a line along `way` (of length 1)
+    /// first goes out. Faces nearer than `beyond` do not count. Nothing where that is not certain.
+    pub fn way_out(&self, p: V, way: V, beyond: f64) -> Result<Option<f64>> {
+        let met = self.met(&Line::from(p, way))?.unwrap_or_default();
+        let first = met.into_iter().filter(|(at, _)| *at > beyond).min_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(first.filter(|(_, out)| *out).map(|(at, _)| at))
+    }
+
     /// Where the line goes through its faces, and whether it goes out there. Nothing where that is not certain.
     fn met(&self, line: &Line) -> Result<Option<Vec<(f64, bool)>>> {
         let mut met = Vec::new();

@@ -55,6 +55,7 @@ mod pairs;
 mod primitives;
 mod profiles;
 mod regions;
+mod second_look;
 mod skins;
 mod step;
 mod stl;

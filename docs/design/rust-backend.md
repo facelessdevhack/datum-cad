@@ -99,7 +99,7 @@ State: **done**. Three hooks for tests are only declared, see below.
 
 | function | kind | state | |
 |---|---|---|---|
-| `cut`, `fuse`, `fuse_many`, `intersect`, `construct` | call | done | `BooleanOperation`, non-destructive. `E0417` where the volume of the result is none that its operands allow, or the result is an open surface. |
+| `cut`, `fuse`, `fuse_many`, `intersect`, `construct` | call | done | `BooleanOperation`, non-destructive. `E0417` where the volume of the result is none that its operands allow, where a point shows it wrong (`second_look.rs`), where two operands are said to share nothing and faces of their solids cross, or where the result is an open surface. |
 | operands of several solids: `groups.rs` | own | done | See below. |
 | `booleans`, `cut_measures`, `shape_measures` | own | done | |
 | `compound`, `compound_children`, `solids_of` | call | done | |
@@ -113,7 +113,7 @@ one of them, or the whole cut (#92). Whether two may overlap is told by their bo
 - A fuse takes every solid as an argument of its own, also where they only touch: it welds them.
 - A cut takes the solids of its tools so. The base is welded first where its solids overlap. If the tool misses, the base stays
   as it is.
-- An intersect welds both sides first where their solids overlap.
+- An intersect welds both sides first where their solids overlap. Solids whose box does not reach the other side are left out.
 
 Welded first, for in one boolean the outline of the one solid would stay as a line in a bore through the other. Solids that only
 touch stay two bodies in a cut and an intersect, and go in as one argument: else the outline of the one would be drawn into the
@@ -123,7 +123,7 @@ face of the other. The C++ side says `E0417` for operands that overlap themselve
 
 | function | kind | state | |
 |---|---|---|---|
-| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | done | `MakeFillet` / `MakeChamfer`. Every result is checked: closed, valid, as many solids, a volume the round can account for. |
+| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | done | `MakeFillet` / `MakeChamfer`. Every result is checked: closed, valid, as many solids, a volume the round can account for. Rounds are asked for within 1e-5 mm, not the 1e-4 mm of the kernel and of the C++ side: only so a corner of three rounds between flat sides is surely a sphere. A round that does not build so gets a second try with 1e-4 mm. |
 | `round_in` | own | done | The choice of edges, and why a fillet failed, are datum's. Needs the stripe status and the faulty contours of the builder. |
 | `offset_shape` | call | done | `MakeOffsetShape::perform_by_join`; `BRepOffset_MakeOffset::SelfInter` is not ported, OpenCASCADE does not call it from there. |
 | `shell` | call | done | `MakeThickSolid::make_thick_solid_by_join` |
@@ -165,7 +165,7 @@ confirms each answer, for that finds a distance of 0 between bodies that are apa
 | function | kind | state | |
 |---|---|---|---|
 | `distance`, `separation`, `separation_exceeds` | call | done | `occt_brepextrema::nearest`: `nearest`, `within`. Not `DistShapeShape`, which starts from a coarse grid (#180). One in the other: a corner of each piece, `Body::holds`. |
-| `common_volume` | own | done | Nothing where the surfaces are apart and none is in the other; else a boolean for every two solids, and one of all together for those of one side that overlap. An error where the boolean contradicts what is cheap to see: more than the smaller one has, less than a ball that lies in both, or nothing though a place is found where the faces cross (`crossing`, a search that ends soon). The boolean looks for all such places and ends with an error itself where it cannot tell. |
+| `common_volume` | own | done | Nothing where the surfaces are apart and none is in the other; else a boolean for every two solids, and one of all together for those of one side that overlap. An error where the boolean contradicts what is cheap to see: more than the smaller one has, less than a ball that lies in both, nothing though a place is found where the faces cross (`crossing`, a search that ends soon), or all of one though a point of it lies outside of the other (`second_look.rs`). The boolean looks for all such places and ends with an error itself where it cannot tell. |
 | `pair_query`, `exact_pairs` | own | done | On top of these. |
 | `interference_within`, `volume_overlaps` | own | done | Every pair within a shape, with its centre and box. The bodies of a mesh come from `skins.rs`, as solids with their cavities: the C++ side refuses a mesh with a cavity. |
 | `least_shared` | bound | done | The common itself. |
@@ -247,8 +247,12 @@ splines there are; none has anything left to write) is only declared.
 ## What the tests show of the kernel
 
 The C++ side holds every boolean against its operands and says `E0417` when the kernel is wrong. Here the kernel looks for every
-place where two faces cross, and says so itself when it cannot tell. The check of the result is weaker: it sees only what the
-operands cannot allow.
+place where two faces cross, and says so itself when it cannot tell. The check of the result is weaker. It
+sees a volume that the operands cannot allow. Where the volumes say that one operand lies wholly in another, or that they share
+nothing, it also looks at a few points well inside each solid (`second_look.rs`): its centre of mass, and points between
+opposite faces. A point that contradicts the answer is `E0417`, and for a measurement an error without that code. A point within
+0.001 mm of a wall says nothing. What the check does not see: a result that is wrong in a part only, and any result of an
+operand whose solids may overlap each other or whose volume is not known.
 
 No test of `datum-occt`, `datum-cli`, `datum-core`, `datum-param` and `datum-kernel` fails with the Rust kernel.
 

@@ -1088,9 +1088,10 @@ that asserts what a proof or a solve PRINTS must set `DATUM_GATE_CACHE=off` /
 **Formatting.** The tree is formatted: run `cargo fmt --all` before you commit.
 
 **Interference volumes (`common_volume`, B16).** Every collision / interference /
-insertion check measures the kernel's boolean common. With the kernel in Rust that common is held only
-against the volumes of its operands, and the kernel says itself when it cannot tell where two faces
-cross (`E0417`, `datum-kernel/src/booleans.rs`); everything else in this paragraph, and above the checks
+insertion check measures the kernel's boolean common. With the kernel in Rust that common is held
+against the volumes of its operands and, where it is all of one of them or nothing, against a few points
+well inside each (`datum-kernel/src/second_look.rs`); the kernel says itself when it cannot tell where two
+faces cross (`E0417`, `datum-kernel/src/booleans.rs`); everything else in this paragraph, and above the checks
 of the faces and crossing lines of a boolean, is the C++ side (feature `opencascade`). There a common holding at least half of the
 smaller operand is VERIFIED against the point classifier (interior points of the result
 must lie in both operands): OCCT's exact boolean can return a whole operand as "inside"
