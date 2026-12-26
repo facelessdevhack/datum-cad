@@ -553,6 +553,10 @@ enum Look {
 }
 
 impl Pair {
+    fn mid(&self) -> f64 {
+        0.5 * (self.low + self.high)
+    }
+
     fn look(&self) -> Look {
         let Pair {
             a,
@@ -561,7 +565,7 @@ impl Pair {
             low,
             high,
         } = self;
-        let mid = 0.5 * (low + high);
+        let mid = self.mid();
         // How much changes along the first, along the second and on the way up.
         let change = match link {
             Link::Same => {
@@ -653,6 +657,52 @@ struct Span {
     patches: Vec<Rc<Patch>>,
 }
 
+impl Span {
+    /// Where the walls cross because they turn from up to down or back, and the outline moves across itself there: the outlines
+    /// shortly before and behind that place are at one height, and each is outside the other in one place and inside in another.
+    fn folds(&self) -> Option<(V2, f64)> {
+        const PARTS: usize = 64;
+        let slope: Vec<f64> = self.heights.windows(2).map(|w| w[1] - w[0]).collect();
+        let at = |k: usize| k as f64 / PARTS as f64;
+        let up = |t: f64| bezier(&slope, t) > 0.0;
+        let turns: Vec<f64> = (0..PARTS)
+            .filter(|&k| up(at(k)) != up(at(k + 1)))
+            .map(|k| {
+                let (mut low, mut high) = (at(k), at(k + 1));
+                for _ in 0..40 {
+                    let mid = 0.5 * (low + high);
+                    if up(mid) == up(at(k)) {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                }
+                low
+            })
+            .collect();
+        turns.iter().enumerate().find_map(|(k, &t)| {
+            let before = if k == 0 { 0.0 } else { turns[k - 1] };
+            let behind = turns.get(k + 1).copied().unwrap_or(1.0);
+            let near = 1e-3 * (t - before).min(behind - t);
+            let mut most = [(0.0, [0.0; 2]); 2];
+            for patch in &self.patches {
+                let [low, here, high] = [t - near, t, t + near].map(|t| patch.at(t));
+                // (The ends of a patch are points of the outline, and it leaves them along its first and last step.)
+                let last = here.columns - 1;
+                for (k, from) in [(0, 0), (last, last - 1)] {
+                    let way = sub(here.points[from + 1], here.points[from]);
+                    let out = turned(sub(high.points[k], low.points[k]), way) / long(way);
+                    let side = &mut most[usize::from(out > 0.0)];
+                    if out.abs() > side.0 {
+                        *side = (out.abs(), here.points[k]);
+                    }
+                }
+            }
+            (most[0].0 > BEYOND && most[1].0 > BEYOND).then_some((most[0].1, t))
+        })
+    }
+}
+
 /// All walls of a loft, and the frame they are seen in: along the outlines' plane twice, and up.
 struct Skin {
     axes: [V3; 3],
@@ -720,9 +770,6 @@ impl Skin {
             while patches.len() < 3 {
                 patches = patches.iter().flat_map(Patch::along).collect();
             }
-            if !rises(&heights, 12) {
-                return Err("walls that go up and down");
-            }
             spans.push(Span {
                 heights,
                 patches: patches.into_iter().map(Rc::new).collect(),
@@ -733,14 +780,9 @@ impl Skin {
 
     /// The place in space of `p` at `t` in a span.
     fn place(&self, span: &Span, p: V2, t: f64) -> Place {
-        let mut heights = span.heights.clone();
-        for left in (0..heights.len()).rev() {
-            for k in 0..left {
-                heights[k] = (1.0 - t) * heights[k] + t * heights[k + 1];
-            }
-        }
+        let height = bezier(&span.heights, t);
         let [x, y, up] = self.axes;
-        let [a, b, c] = [0, 1, 2].map(|i| p[0] * x[i] + p[1] * y[i] + heights[0] * up[i]);
+        let [a, b, c] = [0, 1, 2].map(|i| p[0] * x[i] + p[1] * y[i] + height * up[i]);
         Place {
             point: Pnt::new(a, b, c),
             up: Vec3::new(up[0], up[1], up[2]),
@@ -748,31 +790,59 @@ impl Skin {
     }
 
     fn walls(&self) -> Walls {
+        if let Some(span) = self.spans.iter().find(|span| !rises(&span.heights, 12)) {
+            return match span.folds() {
+                Some((point, t)) => Walls::Cross(self.place(span, point, t)),
+                None => Walls::Unknown("walls that go up and down"),
+            };
+        }
         if let Some(place) = self.turns_over() {
             return Walls::Turned(place);
         }
-        let (mut looks, mut open) = (0, false);
+        let (mut looks, mut unknown) = (0, None);
         for span in &self.spans {
             let mut pairs = VecDeque::new();
+            // Where the outline may meet itself.
+            let mut open = Vec::new();
             near(&span.patches, [0.0, 1.0], &mut pairs, &mut looks);
             while let Some(pair) = pairs.pop_front() {
                 work::tick();
                 looks += 1;
                 if looks > MOST {
-                    return Walls::Unknown("too many pairs of walls that come near each other");
+                    unknown = Some("too many pairs of walls that come near each other");
+                    open.extend(pairs.iter().map(Pair::mid));
+                    break;
                 }
                 match pair.look() {
                     Look::Done => {}
                     Look::Cross(place, t) => return Walls::Cross(self.place(span, place, t)),
                     Look::Cut(parts) => pairs.extend(parts),
-                    Look::Open => open = true,
+                    Look::Open => open.push(pair.mid()),
                 }
             }
+            if !open.is_empty() {
+                if let Some(place) = self.turns_over_at(span, open) {
+                    return Walls::Turned(place);
+                }
+                unknown = unknown.or(Some("walls that touch, or nearly so"));
+            }
         }
-        if open {
-            return Walls::Unknown("walls that touch, or nearly so");
-        }
-        Walls::Apart
+        unknown.map_or(Walls::Apart, Walls::Unknown)
+    }
+
+    /// The same for an outline that meets itself at `open` and nowhere else in the span: it keeps its way round from each of
+    /// them to the next.
+    fn turns_over_at(&self, span: &Span, mut open: Vec<f64>) -> Option<Place> {
+        open.extend([0.0, 1.0]);
+        open.sort_by(f64::total_cmp);
+        open.dedup_by(|b, a| *b - *a < 1e-4);
+        let first = area(&self.spans[0].patches, 0.0);
+        let turned = open.windows(2).find_map(|w| {
+            work::tick();
+            let t = 0.5 * (w[0] + w[1]);
+            (area(&span.patches, t) / first < -1e-6).then_some(t)
+        });
+        turned.map(|t| self.place(span, span.patches[0].at(t).points[0], t))
     }
 
     /// Where the outline turns from one way round to the other. An outline that never meets itself keeps its way round.
@@ -817,6 +887,17 @@ fn reach3(row: &[V3], way: V3) -> [f64; 2] {
             let x = dot3(*p, way);
             [low.min(x), high.max(x)]
         })
+}
+
+/// The value at `t` of a Bezier polynomial.
+fn bezier(of: &[f64], t: f64) -> f64 {
+    let mut of = of.to_vec();
+    for left in (0..of.len()).rev() {
+        for k in 0..left {
+            of[k] = (1.0 - t) * of[k] + t * of[k + 1];
+        }
+    }
+    of[0]
 }
 
 /// Whether a height grows all the way.
@@ -1056,5 +1137,7 @@ impl Tree {
     }
 }
 
+#[cfg(test)]
+mod random;
 #[cfg(test)]
 mod tests;

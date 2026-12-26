@@ -286,40 +286,50 @@ impl OcctCtx {
     /// A solid through the faces `sections`, in their order.
     pub fn loft(&mut self, sections: &[usize], check_intersections: bool) -> Result<usize> {
         called("loft", || {
-            if sections.len() < 2 {
-                fail!("needs at least two sections");
+            let (mut loft, starts) = self.skin(sections, check_intersections)?;
+            let mut solid = lofted(&mut loft)?;
+            if check_intersections {
+                solid = closed_solid(solid)?;
             }
-            let mut loft = ThruSections::new(true, false, 1e-6);
-            let (mut edges, mut starts) = (Vec::new(), Vec::new());
-            for &h in sections {
-                work::tick();
-                // (A copy: the kernel may write into the sections.)
-                let section = private_copy(&outline(self.at(h)?)?)?;
-                starts.extend(Explorer::find(&section, ShapeEnum::Vertex).take(1));
-                edges.push(Explorer::find(&section, ShapeEnum::Edge).count());
-                loft.add_wire(&Wire::from_shape_unchecked(section));
-            }
-            if !check_intersections {
-                let solid = lofted(&mut loft)?;
-                if !walls_apart(&loft, &solid, &starts)? {
+            if !walls_apart(&loft, &solid, &starts)? {
+                if check_intersections {
+                    require_no_crossing(&solid, "the solid")?;
+                } else {
                     require_no_known_crossing(&solid, "the solid")?;
                 }
+            }
+            if !check_intersections {
                 let volume = signed_volume(&solid)?;
                 require_right_side_out(volume, "the solid")?;
                 require_volume(volume)?;
-                return self.push(solid, FaceHist::New);
             }
+            self.push(solid, FaceHist::New)
+        })
+    }
+
+    /// The loft through `sections`, not built yet, and a corner of each. `placed`: they stand where they like.
+    fn skin(&self, sections: &[usize], placed: bool) -> Answer<(ThruSections, Vec<Shape>)> {
+        if sections.len() < 2 {
+            fail!("needs at least two sections");
+        }
+        let mut loft = ThruSections::new(true, false, 1e-6);
+        let (mut edges, mut starts) = (Vec::new(), Vec::new());
+        for &h in sections {
+            work::tick();
+            // (A copy: the kernel may write into the sections.)
+            let section = private_copy(&outline(self.at(h)?)?)?;
+            starts.extend(Explorer::find(&section, ShapeEnum::Vertex).take(1));
+            edges.push(Explorer::find(&section, ShapeEnum::Edge).count());
+            loft.add_wire(&Wire::from_shape_unchecked(section));
+        }
+        if placed {
             // Placed sections may be close together and unevenly spaced: a wall of a high degree can fold
             // between them.
             loft.set_max_degree(3);
             // Edges that match one by one stay so. Only sections with different numbers of edges are cut anew.
             loft.check_compatibility(edges.iter().any(|n| *n != edges[0]));
-            let solid = closed_solid(lofted(&mut loft)?)?;
-            if !walls_apart(&loft, &solid, &starts)? {
-                require_no_crossing(&solid, "the solid")?;
-            }
-            self.push(solid, FaceHist::New)
-        })
+        }
+        Ok((loft, starts))
     }
 }
 
