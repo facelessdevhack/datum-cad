@@ -268,3 +268,70 @@ fn a_swept_body_and_the_pieces_of_a_shape() {
     let mut single = |h| b.0.pin_mut().valid_single_solid(h).unwrap();
     assert!(single(block) && single(hollow) && !single(two));
 }
+
+/// A union is a group of solids. Some of them only touch each other: no operand of the kernel may be such a group.
+#[test]
+fn a_box_and_a_group_of_boxes_that_touch_or_overlap() {
+    type Block = [i32; 6];
+    fn holds([x, y, z, dx, dy, dz]: Block, [i, j, k]: [i32; 3]) -> bool {
+        (dx..dx + x).contains(&i) && (dy..dy + y).contains(&j) && (dz..dz + z).contains(&k)
+    }
+    let mut n = 92_u64;
+    let mut number = |low: i32, high: i32| {
+        n = n
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        low + ((n >> 33) % (high - low + 1) as u64) as i32
+    };
+    let mut wrong = Vec::new();
+    for k in 0..160 {
+        let mut c = ctx();
+        let all: [Block; 4] = std::array::from_fn(|_| {
+            [
+                number(1, 5),
+                number(1, 5),
+                number(1, 5),
+                number(0, 4),
+                number(0, 4),
+                number(0, 4),
+            ]
+        });
+        let made = all.map(|b| {
+            let [x, y, z, dx, dy, dz] = b.map(f64::from);
+            let block = c.pin_mut().box3(x, y, z).unwrap();
+            c.pin_mut().translate(block, dx, dy, dz).unwrap()
+        });
+        let group = c.pin_mut().compound(&made[1..]).unwrap();
+        // By turns the group is what is cut from the box, what it is cut from, and either side of what is shared.
+        let result = match k % 4 {
+            0 => c.pin_mut().intersect(group, made[0]),
+            1 => c.pin_mut().cut(made[0], group),
+            2 => c.pin_mut().intersect(made[0], group),
+            _ => c.pin_mut().cut(group, made[0]),
+        };
+        let cells = (0..1000).map(|n| [n % 10, n / 10 % 10, n / 100]);
+        let (mut right, mut shared) = (0.0, false);
+        for at in cells {
+            let (a, b) = (holds(all[0], at), all[1..].iter().any(|&b| holds(b, at)));
+            shared |= a && b;
+            right += f64::from(u8::from([a && b, a && !b, a && b, b && !a][k % 4]));
+        }
+        if !shared && k % 4 == 3 {
+            // (The group stays as it is then, with what its boxes share counted twice.)
+            continue;
+        }
+        match result.and_then(|h| c.volume(h)) {
+            Ok(volume) if (volume - right).abs() < 1e-6 => {}
+            // (Nothing is left, and that has no volume.)
+            Err(e) if right == 0.0 && !e.what().contains("wrong solid") => {}
+            Ok(volume) => wrong.push(format!("{k} {all:?}: {volume} instead of {right}")),
+            Err(e) => wrong.push(format!("{k} {all:?}: {} instead of {right}", e.what())),
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 160:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
