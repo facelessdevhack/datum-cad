@@ -4,8 +4,6 @@
 //! crosses the faces of one operand with those of the others only, never with each other: who comes through the wall would
 //! meet one face or two, as the edges happen to lie. So the part that both faces have is taken out of them first.
 
-use std::collections::HashMap;
-
 use occt_bop::bopalgo::{Builder as Cutter, BuilderSolid};
 use occt_bop::shape_ext::ShapeKey;
 use occt_bop::tools::is_split_to_reverse;
@@ -15,7 +13,7 @@ use occt_gp::XYZ;
 use occt_inttools::Context;
 use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
-use occt_topo::{Explorer, Face, Orientation, Shape, ShapeEnum, Vertex};
+use occt_topo::{Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Vertex};
 
 use crate::error::Answer;
 use crate::volumes::volume_of;
@@ -102,8 +100,9 @@ pub(crate) fn without_doubled_walls(solid: Shape) -> Answer<Result<Vec<Shape>, &
     }
     // The pieces of all faces, each turned as its face, and how often each one is there from either side.
     let mut context = Context::new();
-    let mut pieces: Vec<Shape> = Vec::new();
-    let mut sides: HashMap<ShapeKey, [usize; 2]> = HashMap::new();
+    let mut pieces: Vec<(Shape, usize)> = Vec::new();
+    let mut known = IndexedMapOfShape::new();
+    let mut sides: Vec<[usize; 2]> = Vec::new();
     for face in &faces {
         let whole = [face.clone()];
         let cut = cutter.images().get(&ShapeKey(face.clone()));
@@ -115,17 +114,19 @@ pub(crate) fn without_doubled_walls(solid: Shape) -> Answer<Result<Vec<Shape>, &
                 piece.reverse();
             }
             let side = usize::from(piece.orientation() == Orientation::Reversed);
-            sides.entry(ShapeKey(piece.clone())).or_default()[side] += 1;
-            pieces.push(piece);
+            let one = known.add(&piece) - 1;
+            sides.resize(known.extent(), [0; 2]);
+            sides[one][side] += 1;
+            pieces.push((piece, one));
         }
     }
     let before = pieces.len();
-    pieces.retain(|p| sides[&ShapeKey(p.clone())].contains(&0));
+    pieces.retain(|(_, one)| sides[*one].contains(&0));
     if pieces.len() == before {
         return Ok(Ok(vec![solid]));
     }
     let mut maker = BuilderSolid::new();
-    maker.set_shapes(pieces);
+    maker.set_shapes(pieces.into_iter().map(|(piece, _)| piece).collect());
     maker.perform();
     let mut volume = 0.0;
     for one in maker.areas() {
