@@ -15,6 +15,7 @@ mod pave_filler_3;
 mod pave_filler_4;
 mod pave_filler_5;
 mod pave_filler_6;
+mod pave_filler_6_ends;
 mod pave_filler_6_post;
 mod pave_filler_7;
 mod pave_filler_8;
