@@ -149,6 +149,7 @@ impl MeshAlgo {
     fn mesher<'a>(&self, face_idx: usize, edges: &'a [EdgeData], params: &'a Parameters, made: &'a AtomicUsize) -> Mesher<'a> {
         Mesher {
             made,
+            free_per_node: FREE_STEPS_PER_NODE,
             algo: *self,
             params,
             edges,
@@ -174,7 +175,18 @@ impl MeshAlgo {
         params: &Parameters,
         made: &AtomicUsize,
     ) -> Meshed {
-        let mut m = self.mesher(face_idx, edges, params, made);
+        Self::meshed(self.mesher(face_idx, edges, params, made), face)
+    }
+    /// The same for a face that had its mesh and gets another: all steps count, so that a mesher that tries again and
+    /// again to no end is stopped as soon as ever.
+    pub(crate) fn perform_again(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Meshed {
+        let made = AtomicUsize::new(0);
+        let mut m = self.mesher(face_idx, edges, params, &made);
+        m.free_per_node = 0;
+        Self::meshed(m, face)
+    }
+    fn meshed(mut m: Mesher<'_>, face: &mut FaceData) -> Meshed {
+        let made = m.made;
         match m.perform(face) {
             // As if the node had been one too many: the mesh as a whole is refused.
             Err(Error::TooFine) => {
@@ -264,6 +276,8 @@ struct Mesher<'a> {
     face_idx: usize,
     /// The nodes that the faces of the mesh have got.
     made: &'a AtomicUsize,
+    /// The steps that a node may take and that are not counted.
+    free_per_node: u64,
     structure: DataStructureOfDelaun,
     /// The points of the nodes in space.
     nodes_map: Vec<Pnt>,
@@ -478,7 +492,7 @@ impl Mesher<'_> {
             let (u, v) = self.cells_count(face, vertices.len())?;
             let structure = std::mem::replace(&mut self.structure, DataStructureOfDelaun::new(0));
             count_nodes(self.made, vertices.len())?;
-            let free = vertices.len() as u64 * FREE_STEPS_PER_NODE;
+            let free = vertices.len() as u64 * self.free_per_node;
             let mut mesher = work::free(free, || Delaun::with_ds(structure, &mut vertices, u, v))?;
             erase_free_links(&mut mesher.mesh_data);
             mesher
@@ -519,7 +533,7 @@ impl Mesher<'_> {
         std::mem::swap(&mut self.structure, &mut mesher.mesh_data);
         registered?;
         count_nodes(self.made, indices.len())?;
-        let free = indices.len() as u64 * FREE_STEPS_PER_NODE;
+        let free = indices.len() as u64 * self.free_per_node;
         work::free(free, || mesher.add_vertices(&mut indices))?;
         Ok(!indices.is_empty())
     }
