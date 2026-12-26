@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.5.0] - 2026-12-26
+
+### Fixed
+
+- **Two rings that cross can be fused**, and **a ring can be cut out of a disc of which it reaches the bottom exactly.** Both
+  were refused with E0417, with OpenCASCADE as well.
+- **A boolean with a `union` of solids that only touch** is no longer refused now and then.
+- **The STL and 3MF of a part that touches itself** along a circle or a line are closed. Where the mesh cannot be closed,
+  `build` ends with E0518 instead of writing a file with holes.
+- An error of the kernel in `mirror` has a code now (E0443).
+
+## [0.45.4.0] - 2026-12-26
+
+### Added
+
+- **Lofts between sections with different numbers of corners also work where an outline cannot be seen whole from its centre**
+  (an L, a star, a hook), and where two corners lie close together. OpenCASCADE gives no loft there. Corners are paired first,
+  and a corner without a partner gets its place in proportion between two pairs, so every corner stays a corner. What was
+  built before stays as it was.
+
 ## [0.45.3.0] - 2026-12-26
 
 ### Fixed

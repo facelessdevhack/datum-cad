@@ -1284,6 +1284,112 @@ fn a_loft_to_a_half_turn_is_refused_and_its_sound_neighbours_are_built() {
     }
 }
 
+/// An L below a square, and a circle below a rounded rectangle that is turned a little. The rays from the centre by which
+/// OCCT looks for the counterparts of the corners find no order there, and it had no loft ("NCollection_DataMap::Find").
+#[test]
+#[cfg(not(feature = "opencascade"))]
+fn lofts_whose_corners_the_rays_from_the_centre_do_not_find() {
+    type Points = Vec<(f64, f64)>;
+    // Straight walls between the points of the one outline and those of the other: the area is of degree 2 in the height.
+    let between = |low: &Points, high: &Points, height: f64| -> f64 {
+        let area = |t: f64| -> f64 {
+            let at = |k: usize| {
+                let (p, q) = (low[k % low.len()], high[k % low.len()]);
+                (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))
+            };
+            let sides = (0..low.len()).map(|k| (at(k), at(k + 1)));
+            sides.map(|(a, b)| 0.5 * (a.0 * b.1 - a.1 * b.0)).sum()
+        };
+        height / 6.0 * (area(0.0) + 4.0 * area(0.5) + area(1.0))
+    };
+    let mut b = OcctBackend::new();
+
+    // Seen from the corner at 0, those of the square lie at the same parts of the way round as four of the L. The other two
+    // go to a sixth of the way along a side.
+    let l: Points = vec![
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 5.0),
+        (5.0, 5.0),
+        (5.0, 30.0),
+        (0.0, 30.0),
+    ];
+    let square: Points = vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)];
+    let sixth = 20.0 / 6.0;
+    let cut: Points = vec![
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, sixth),
+        (20.0, 20.0),
+        (sixth, 20.0),
+        (0.0, 20.0),
+    ];
+    let low = b.profile(&l).expect("an L");
+    let high = b.profile(&square).expect("a square");
+    let high = b.translate(high, 0.0, 0.0, 25.0).expect("moved");
+    let solid = b.loft(&[low, high]).expect("an L below a square");
+    let (volume, whole) = (b.volume(solid).unwrap(), between(&l, &cut, 25.0));
+    assert!(
+        (volume - whole).abs() < 1e-6 * whole,
+        "{volume} for {whole}"
+    );
+
+    // The circle is met at the same parts of the way round, begun on the long axis of the rectangle.
+    let (long, wide, r, turn) = (16.0, 9.0, 2.5, 6.0_f64);
+    let low = b.profile_ellipse(4.5, 4.5).expect("a circle");
+    let (x, y) = (0.5 * long, 0.5 * wide);
+    let corners = [(x, -y), (x, y), (-x, y), (-x, -y)];
+    let high = b.profile(&corners).expect("a rectangle");
+    let round = corners.map(|(x, y)| (x, y, r));
+    let high = b.fillet_profile(high, r, &round).expect("rounded");
+    let high = b.rotate_z(high, turn).expect("turned");
+    let high = b.translate(high, 0.0, 0.0, 9.0).expect("moved");
+    let solid = b
+        .loft(&[low, high])
+        .expect("a circle below a rounded rectangle");
+    let (up, back, arc) = (y - r, x - r, 0.5 * std::f64::consts::PI * r);
+    let quarter = up + arc + back;
+    // A quarter of the outline from the middle of the right side on.
+    let on = |way: f64| {
+        if way < up {
+            (x, way)
+        } else if way < up + arc {
+            let (s, c) = ((way - up) / r).sin_cos();
+            (x - r + r * c, y - r + r * s)
+        } else {
+            (x - r - (way - up - arc), y)
+        }
+    };
+    const PARTS: usize = 4000;
+    let rectangle: Points = (0..4 * PARTS)
+        .map(|k| {
+            let way = (k % PARTS) as f64 / PARTS as f64 * quarter;
+            match k / PARTS {
+                0 => on(way),
+                1 => (-on(quarter - way).0, on(quarter - way).1),
+                2 => (-on(way).0, -on(way).1),
+                _ => (on(quarter - way).0, -on(quarter - way).1),
+            }
+        })
+        .map(|(x, y)| {
+            let (s, c) = turn.to_radians().sin_cos();
+            (c * x - s * y, s * x + c * y)
+        })
+        .collect();
+    let circle: Points = (0..4 * PARTS)
+        .map(|k| {
+            let angle = 360.0 * k as f64 / (4 * PARTS) as f64 + turn;
+            let (s, c) = angle.to_radians().sin_cos();
+            (4.5 * c, 4.5 * s)
+        })
+        .collect();
+    let (volume, whole) = (b.volume(solid).unwrap(), between(&circle, &rectangle, 9.0));
+    assert!(
+        (volume - whole).abs() < 1e-4 * whole,
+        "{volume} for {whole}"
+    );
+}
+
 /// Ellipses turned to and fro: the smooth wall through all four swings out between the last two, and goes through itself
 /// within one of its faces. It is closed and valid, and its volume counts the loops with signs.
 #[test]
