@@ -15,7 +15,7 @@ use occt_bop::{BooleanOperation, BuilderAlgo, Operation};
 use occt_parallel::work;
 use occt_topo::{Explorer, IndexedMapOfShape, Shape, ShapeEnum};
 
-use crate::booleans::{boolean_of_groups, compound_of};
+use crate::booleans::{boolean_of_groups, compound_of, require_volume_of};
 use crate::bounds::wide_box;
 use crate::error::{fail, Answer};
 use crate::volumes::volume_of;
@@ -184,7 +184,15 @@ fn misses(objects: &[Shape], tools: &[Shape], cut: &BooleanOperation) -> Answer<
         return Ok(false);
     }
     let shared = boolean_of_groups(Operation::Common, objects.to_vec(), tools.to_vec())?;
-    Ok(volume_of(shared.shape())? <= NOTHING)
+    if volume_of(shared.shape())? > NOTHING {
+        return Ok(false);
+    }
+    require_volume_of(
+        Operation::Common,
+        &[objects, tools].concat(),
+        shared.shape(),
+    )?;
+    Ok(true)
 }
 
 /// `operand` with one body in the place of each heap of its solids that overlap. The fuses go to `welds`.

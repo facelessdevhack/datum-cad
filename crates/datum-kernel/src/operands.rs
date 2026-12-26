@@ -10,13 +10,13 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use occt_bndbase::BndBox;
 use occt_brepbuilder::MakeVertex;
 use occt_brepextrema::nearest::{nearest, Body};
-use occt_classify::brep_class3d::SolidClassifier;
+use occt_classify::brep_class3d::{SolidClassifier, SolidExplorer};
 use occt_classify::curves_face::CurvesFaceIntersector;
-use occt_gp::{precision, Ax2, Dir, Lin, Pnt, Trsf};
+use occt_gp::{precision, Ax2, Lin, Pnt, Trsf};
 use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
 use occt_topo::topods::Iterator as Children;
-use occt_topo::{Explorer, Face, Location, Shape, ShapeEnum, State, Vertex};
+use occt_topo::{Explorer, Face, Location, Orientation, Shape, ShapeEnum, State, Vertex};
 
 use crate::booleans::compound_of;
 use crate::bounds::wide_box;
@@ -37,7 +37,10 @@ pub(crate) struct Operand {
     /// Which points lie in it, if it is a solid.
     side: Mutex<Option<SolidClassifier>>,
     volume: OnceLock<Integral>,
-    middles: OnceLock<Vec<Pnt>>,
+    /// Its centre of mass, where that lies well inside.
+    centre: OnceLock<Option<Deep>>,
+    /// Points between opposite faces ([`Operand::across`]).
+    across: OnceLock<Vec<Deep>>,
     /// Its faces, to cross them with rays, once one was asked for.
     faces: Mutex<Vec<RayFace>>,
 }
@@ -45,6 +48,21 @@ pub(crate) struct Operand {
 struct RayFace {
     around: BndBox,
     face: CurvesFaceIntersector,
+}
+
+/// A point that is meant to lie well inside a solid.
+pub(crate) struct Deep {
+    pub at: Pnt,
+    room: OnceLock<f64>,
+}
+
+impl Deep {
+    fn at(at: Pnt) -> Deep {
+        Deep {
+            at,
+            room: OnceLock::new(),
+        }
+    }
 }
 
 /// One of the bodies that a shape is made of.
@@ -94,6 +112,12 @@ pub(crate) struct Placed {
 /// How far (mm) a point may be off a face to lie on it.
 const ON_A_FACE: f64 = 1e-7;
 
+/// A point no farther than this (mm) from a wall says nothing of the side of the wall it is on.
+pub(crate) const NEAR_A_WALL: f64 = 1e-3;
+
+/// From so many faces of a solid a line goes inwards for [`Operand::across`].
+const FACES_CROSSED: usize = 4;
+
 /// So often a ray that touches a face is asked again beside it, each time in another direction.
 const MOST_SHIFTS: u32 = 6;
 const GOLDEN: f64 = 2.399_963_229_728_653;
@@ -108,7 +132,8 @@ impl Operand {
             side: Mutex::new(None),
             corners,
             volume: OnceLock::new(),
-            middles: OnceLock::new(),
+            centre: OnceLock::new(),
+            across: OnceLock::new(),
             faces: Mutex::new(Vec::new()),
             shape,
         })
@@ -174,41 +199,63 @@ impl Operand {
         fail!("a ray runs along a free-form face, and where it crosses it cannot be told");
     }
 
-    /// Points deep in this solid: its centre of mass, or where that is not inside the middle of a stretch of a line
-    /// through it.
-    pub fn middles(&self) -> Answer<Vec<Pnt>> {
-        if let Some(middles) = self.middles.get() {
-            return Ok(middles.clone());
+    /// Points deep in this solid: its centre of mass, or where that is not well inside those of [`Operand::across`].
+    pub fn middles(&self) -> Answer<&[Deep]> {
+        match self.centre()? {
+            Some(centre) => Ok(std::slice::from_ref(centre)),
+            None => self.across(),
+        }
+    }
+
+    /// Its centre of mass, where that lies well inside.
+    pub fn centre(&self) -> Answer<Option<&Deep>> {
+        if self.centre.get().is_none() {
+            let _aside = occt_parallel::work::Aside::begin();
+            let centre = Deep::at(Pnt::from_xyz(centre_of(&self.shape)?));
+            let deep = self.room_of(&centre) > NEAR_A_WALL;
+            self.centre.get_or_init(|| deep.then_some(centre));
+        }
+        Ok(self.centre.get().and_then(Option::as_ref))
+    }
+
+    /// Points along the lines that go inwards from a few faces, as far apart as there are, each up to the next wall: in
+    /// the middle of the line and near its ends. So there are some in a thin wall and at both ends of a long bar.
+    pub fn across(&self) -> Answer<&[Deep]> {
+        if let Some(points) = self.across.get() {
+            return Ok(points);
         }
         let _aside = occt_parallel::work::Aside::begin();
-        let centre = Pnt::from_xyz(centre_of(&self.shape)?);
-        let mut middles = vec![centre];
-        if self.room_around(&centre)? <= 0.0 {
-            middles.clear();
-            for way in [(1.0, 0.3, 0.2), (-0.2, 1.0, 0.3), (0.3, -0.2, 1.0)] {
-                let far = 1e4;
-                let way = Dir::new(way.0, way.1, way.2)?;
-                let from = Pnt::new(
-                    centre.x() - far * way.x(),
-                    centre.y() - far * way.y(),
-                    centre.z() - far * way.z(),
-                );
-                let hits = self
-                    .crossings(&Lin::from_pnt_dir(from, way))
-                    .unwrap_or_default();
-                for between in hits.windows(2) {
-                    work::tick();
-                    let at = 0.5 * (between[0] + between[1]);
-                    let (x, y, z) = (way.x(), way.y(), way.z());
-                    middles.push(Pnt::new(
-                        from.x() + at * x,
-                        from.y() + at * y,
-                        from.z() + at * z,
-                    ));
-                }
-            }
+        let mut points = Vec::new();
+        for face in far_apart(&self.shape)? {
+            work::tick();
+            // (A face without such a point, or a line that nobody can tell the end of, gives none.)
+            let Ok(Some((p, _, _, along_u, along_v))) =
+                SolidExplorer::find_a_point_in_the_face(&face, 0.41)
+            else {
+                continue;
+            };
+            let normal = along_u.crossed(&along_v);
+            let turned = face.orientation() == Orientation::Reversed;
+            let size = normal.magnitude() * if turned { 1.0 } else { -1.0 };
+            let way = [normal.x(), normal.y(), normal.z()].map(|n| n / size);
+            let from = [p.x(), p.y(), p.z()];
+            let Ok(Some(far)) = self.body.way_out(from, way, 1e-6) else {
+                continue;
+            };
+            points.extend([0.5, 0.125, 0.875].map(|part| {
+                let [x, y, z] = [0, 1, 2].map(|k| from[k] + part * far * way[k]);
+                Deep::at(Pnt::new(x, y, z))
+            }));
         }
-        Ok(self.middles.get_or_init(|| middles).clone())
+        Ok(self.across.get_or_init(|| points))
+    }
+
+    /// The radius (mm) of the largest ball around the point, one of its own, in this solid. 0 where that cannot be told.
+    pub fn room_of(&self, point: &Deep) -> f64 {
+        *point.room.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
+            self.room_around(&point.at).unwrap_or(0.0)
+        })
     }
 
     /// The radius (mm) of the largest ball around `p` in this solid: 0 when `p` is outside.
@@ -216,13 +263,18 @@ impl Operand {
         if !self.has(p)? {
             return Ok(0.0);
         }
+        self.to_the_wall(p)
+    }
+
+    /// How far (mm) `p` is from the nearest face, inside or outside.
+    pub fn to_the_wall(&self, p: &Pnt) -> Answer<f64> {
         let point = Body::new(&MakeVertex::new(p).into_shape())?;
         let place = nearest(&self.body, &point, &Trsf::default())?;
         Ok(place.map_or(0.0, |place| place.distance))
     }
 
     /// Whether `p` lies in this solid, and not on its surface.
-    fn has(&self, p: &Pnt) -> Answer<bool> {
+    pub fn has(&self, p: &Pnt) -> Answer<bool> {
         if self.shape.shape_type() == ShapeEnum::Solid {
             if let Some(inside) = self.body.holds([p.x(), p.y(), p.z()])? {
                 return Ok(inside);
@@ -239,6 +291,46 @@ impl Operand {
         side.perform(p, ON_A_FACE)?;
         Ok(side.state() == State::In)
     }
+}
+
+/// A few faces of `s`: the largest, and then each time the one that is farthest from those before, by the middles of
+/// their boxes.
+fn far_apart(s: &Shape) -> Answer<Vec<Face>> {
+    let mut faces = Vec::new();
+    for face in Explorer::find(s, ShapeEnum::Face) {
+        work::tick();
+        let around = wide_box(&face)?;
+        if let Some(middle) = around.center() {
+            faces.push((face, middle, around.square_extent()));
+        }
+    }
+    let mut chosen = Vec::new();
+    // (Of those as far the first one.)
+    while chosen.len() < FACES_CROSSED {
+        work::tick();
+        let mut far: Option<usize> = None;
+        for (i, one) in faces.iter().enumerate() {
+            work::tick();
+            if one.2 > far.map_or(0.0, |k| faces[k].2) {
+                far = Some(i);
+            }
+        }
+        let Some(far) = far else { break };
+        let (face, middle, _) = &faces[far];
+        let (middle, first) = (*middle, chosen.is_empty());
+        chosen.push(Face::from_shape_unchecked(face.clone()));
+        // From now on the number of a face is how far it is from the nearest one chosen.
+        for (_, other, number) in &mut faces {
+            work::tick();
+            let distance = middle.square_distance(other);
+            *number = if first {
+                distance
+            } else {
+                number.min(distance)
+            };
+        }
+    }
+    Ok(chosen)
 }
 
 /// How far along `line` it crosses one of `faces`, in order. `Err`: it touches a free one, and how far (mm) beside it a line

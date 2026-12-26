@@ -21,6 +21,7 @@ use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, Answer, Failure, Result};
 use crate::integral::Integral;
 use crate::operands::{Operands, Piece, Placed};
+use crate::second_look::{ball_in_both, ball_outside, is_little, off, Ball};
 use crate::skins::remedy_for;
 use crate::transforms::{placed, placement};
 use crate::types::PairAnswerRaw;
@@ -170,16 +171,23 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
     }
     require_few_faces(a, b)?;
     let shared = in_both(from_ref(a), from_ref(b))?;
-    let volume = shared.volume.value;
+    require_shared(a, b, shared.volume)?;
+    Ok(shared)
+}
+
+/// An error where it cannot be that `a` and `b` share `shared`, as a boolean says.
+pub(crate) fn require_shared(a: &Placed, b: &Placed, shared: Integral) -> Answer<()> {
+    let volume = shared.value;
     let remedy = || remedy_for(&[&a.shape, &b.shape]);
-    let most = f64::min(a.known.volume()?.value, b.known.volume()?.value);
+    let (of_a, of_b) = (a.known.volume()?, b.known.volume()?);
+    let most = f64::min(of_a.value, of_b.value);
     if volume > most * (1.0 + 1e-6) + NOTHING_SHARED {
         fail!(
             "the boolean says that they share {volume} mm3, and one of them has only {most}{}",
             remedy()
         );
     }
-    let least = shared_at_least(a, b, volume)?;
+    let least = shared_at_least(a, b, volume)?.map_or(0.0, |ball| ball.volume());
     if volume < 0.99 * least {
         fail!(
             "the boolean says that they share {volume} mm3, and it is more than {least:.3}{}",
@@ -196,29 +204,36 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
             );
         }
     }
-    Ok(shared)
-}
-
-/// A volume (mm³) that two solids share for certain and that is cheap to see: the largest ball in both around the middle
-/// of one of them. A boolean that takes one for apart from the other says far less. 0 where `volume`, what a boolean
-/// says, is most of one of them: then nobody has to look.
-fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<f64> {
-    if volume >= 0.5 * f64::min(a.known.volume()?.value, b.known.volume()?.value) {
-        return Ok(0.0);
-    }
-    let mut least = 0.0f64;
-    for (solid, other) in [(a, b), (b, a)] {
-        let there = other.towards(solid);
-        for p in solid.known.middles()? {
-            work::tick();
-            let room = other.known.room_around(&p.transformed(&there))?;
-            if room > 0.0 {
-                let room = room.min(solid.known.room_around(&p)?);
-                least = least.max(4.0 / 3.0 * PI * room.powi(3));
-            }
+    // (Else one that only touches another would pass for one inside of it.)
+    let off = off(
+        of_a.value + of_b.value,
+        of_a.error + of_b.error + shared.error,
+    );
+    for (solid, whole, other) in [(a, of_a.value, b), (b, of_b.value, a)] {
+        let rest = whole - volume;
+        if !off.is_finite() || !is_little(rest, whole, off) {
+            continue;
+        }
+        if let Some(ball) = ball_outside(solid, from_ref(other), rest.max(0.0) + off)? {
+            let [x, y, z] = [ball.at.x(), ball.at.y(), ball.at.z()];
+            fail!(
+                "the boolean says that they share {volume} mm3, all of one of them, but the point \
+                 ({x:.4}, {y:.4}, {z:.4}) in it lies outside of the other{}",
+                remedy()
+            );
         }
     }
-    Ok(least)
+    Ok(())
+}
+
+/// A volume that two solids share for certain and that is cheap to see: the largest ball in both around the middle
+/// of one of them. A boolean that takes one for apart from the other says far less. None where `volume`, what a boolean
+/// says, is most of one of them: then nobody has to look.
+fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<Option<Ball>> {
+    if volume >= 0.5 * f64::min(a.known.volume()?.value, b.known.volume()?.value) {
+        return Ok(None);
+    }
+    ball_in_both(a, b)
 }
 
 /// A place where a face of the one goes through the other, by a search of its own that ends soon. (The boolean looks for all
@@ -229,17 +244,14 @@ fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
     Ok(point.map(|p| [p.x(), p.y(), p.z()]))
 }
 
-/// For a boolean of two solids that says that they share `volume`: a volume (mm³) that they share for certain, and where
-/// their faces cross if it says that they share nothing. (Nothing is said of other shapes than solids.)
+/// For a boolean of two solids that says that they share `volume`: a ball that they share for certain, and where their faces
+/// cross if it says that they share nothing.
 pub(crate) fn seen_shared(
     kept: &Operands,
     a: &Shape,
     b: &Shape,
     volume: f64,
-) -> Answer<(f64, Option<[f64; 3]>)> {
-    if a.shape_type() != ShapeEnum::Solid || b.shape_type() != ShapeEnum::Solid {
-        return Ok((0.0, None));
-    }
+) -> Answer<(Option<Ball>, Option<[f64; 3]>)> {
     let (a, b) = (kept.of(a)?, kept.of(b)?);
     let least = shared_at_least(&a, &b, volume)?;
     let cross = if volume > NOTHING_SHARED {
