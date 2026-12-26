@@ -3,7 +3,8 @@
 
 use occt_approx2::geomlib::tools::fuse_intervals;
 use occt_extrema::ext_pc::ExtPC;
-use occt_geom::{CurveType, GeomAdaptorCurve, Shape};
+use occt_brepadaptor::CurveAdaptor;
+use occt_geom::{CurveType, Shape};
 use occt_gp::precision::{angular, confusion, p_confusion, REAL_SMALL};
 use occt_gp::{Ax2, Pnt, Vec3};
 
@@ -19,8 +20,8 @@ const MAX_DERIV_ORDER: i32 = 3;
 /// Port of `GeomFill_Frenet`.
 #[derive(Clone, Debug, Default)]
 pub struct Frenet {
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
     is_sngl: bool,
     my_sngl: Vec<f64>,
     my_sngl_len: Vec<f64>,
@@ -94,7 +95,7 @@ impl Frenet {
                         }
                     }
                 }
-                seq_array[i].sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                seq_array[i].sort_by(|&a, &b| occt_gp::ccmp(a, b));
             }
         }
         for seq in &seq_array {
@@ -129,7 +130,7 @@ impl Frenet {
         }
 
         if !sngl_seq.is_empty() {
-            sngl_seq.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            sngl_seq.sort_by(|&a, &b| occt_gp::ccmp(a, b));
             let mut dedup = Vec::with_capacity(sngl_seq.len());
             for v in sngl_seq {
                 if dedup.last().is_none_or(|&prev| v - prev > ptol) {
@@ -230,6 +231,7 @@ impl Frenet {
         let mut tangent = Vec3::new(0.0, 0.0, 0.0);
         let mut found_t = false;
         while i <= max_n {
+            occt_parallel::tick();
             tangent = trimmed.dn(u, i)?;
             if tangent.magnitude() > confusion() {
                 found_t = true;
@@ -246,6 +248,7 @@ impl Frenet {
         let mut binormal = Vec3::new(0.0, 0.0, 0.0);
         let mut found_b = false;
         while i <= max_n {
+            occt_parallel::tick();
             binormal = tangent.crossed(&trimmed.dn(u, i)?);
             let magn = binormal.magnitude();
             if magn > confusion() {
@@ -284,7 +287,7 @@ impl Frenet {
 }
 
 impl TrihedronLaw for Frenet {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         match c.get_type() {
@@ -341,6 +344,7 @@ impl TrihedronLaw for Frenet {
             let mut a_tn = Vec3::new(0.0, 0.0, 0.0);
             let mut found = false;
             while !found && an_index < MAX_DERIV_ORDER {
+                occt_parallel::tick();
                 an_index += 1;
                 a_tn = trimmed.dn(the_param, an_index)?;
                 ndu = a_tn.magnitude();

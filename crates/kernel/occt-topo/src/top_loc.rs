@@ -12,7 +12,7 @@
 
 use occt_gp::Trsf;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// TopLoc_Datum3D: an elementary transformation shared by pointer. Its identity is its address.
 #[derive(Debug)]
@@ -45,6 +45,10 @@ struct Node {
     /// Hash of the whole list from here (cached; the list is immutable).
     hash: u64,
     tail: Location,
+    /// [`Location::inverted`] of this one, once it was asked for: each child of a shape that stands elsewhere is stored moved
+    /// by it. An inverse knows none of its own, or the two would keep each other.
+    inverse: OnceLock<Location>,
+    is_inverse: bool,
 }
 
 /// TopLoc_Location.
@@ -82,6 +86,10 @@ impl Location {
 
     /// TopLoc_SListOfItemLocation(TopLoc_ItemLocation(D, P), tail).
     fn construct(datum: Arc<Datum3D>, power: i32, tail: Location) -> Location {
+        Location::construct_as(datum, power, tail, false)
+    }
+
+    fn construct_as(datum: Arc<Datum3D>, power: i32, tail: Location, is_inverse: bool) -> Location {
         // TopLoc_ItemLocation: myTrsf = D->Transformation().Powered(P). gp_Trsf::Power only fails for a negative
         // power of a null-scale transformation, which no Trsf built through occt-gp's checked API can be.
         let mut trsf = datum.trsf.powered(power).expect("TopLoc_Datum3D with a null scale factor");
@@ -90,7 +98,7 @@ impl Location {
         }
         let tail_hash = tail.items.as_ref().map_or(0, |t| t.hash);
         let hash = mix((Arc::as_ptr(&datum) as usize as u64) ^ mix(power as i64 as u64 ^ tail_hash.rotate_left(17)));
-        Location { items: Some(Arc::new(Node { datum, power, trsf, hash, tail })) }
+        Location { items: Some(Arc::new(Node { datum, power, trsf, hash, tail, inverse: OnceLock::new(), is_inverse })) }
     }
 
     /// TopLoc_Location::IsIdentity
@@ -142,6 +150,7 @@ impl Location {
         let mut n = 0;
         let mut l = self;
         while let Some(node) = &l.items {
+            occt_parallel::tick();
             n += 1;
             l = &node.tail;
         }
@@ -159,16 +168,24 @@ impl Location {
 
     /// TopLoc_Location::Inverted
     pub fn inverted(&self) -> Location {
-        if self.is_identity() {
+        let Some(first) = &self.items else {
             return self.clone();
+        };
+        occt_parallel::ticks(std::iter::successors(Some(first), |n| n.tail.items.as_ref()).count());
+        let make = || {
+            let mut result = Location::default();
+            let mut l = self;
+            while let Some(n) = &l.items {
+                result = Location::construct_as(n.datum.clone(), -n.power, result, true);
+                l = &n.tail;
+            }
+            result
+        };
+        if first.is_inverse {
+            make()
+        } else {
+            first.inverse.get_or_init(make).clone()
         }
-        let mut result = Location::default();
-        let mut l = self;
-        while let Some(n) = &l.items {
-            result = Location::construct(n.datum.clone(), -n.power, result);
-            l = &n.tail;
-        }
-        result
     }
 
     /// TopLoc_Location::Multiplied: self * other (other applied first).
@@ -238,6 +255,7 @@ impl Location {
     #[inline]
     pub fn is_equal(&self, other: &Location) -> bool {
         let (mut a, mut b) = (&self.items, &other.items);
+        // (No tick: maps ask this as often as the addresses of the shapes have it. A chain has an end.)
         loop {
             match (a, b) {
                 (None, None) => return true,

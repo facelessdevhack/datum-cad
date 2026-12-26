@@ -122,6 +122,7 @@ impl Powell {
         let mut pt = self.location.clone();
         self.iter = 1;
         while self.iter <= self.itermax {
+            occt_parallel::tick();
             f.value(&self.location, &mut self.previous_minimum);
             let mut ibig = 0;
             let mut del = 0.0;
@@ -426,6 +427,7 @@ impl Bfgs {
         }
         self.nbiter = 1;
         while self.nbiter <= self.itermax {
+            occt_parallel::tick();
             self.minimum = self.previous_minimum;
             let f0 = self.minimum;
             let mut m = self.minimum;
@@ -727,6 +729,7 @@ impl NewtonMinimum {
         self.status = Status::Ok;
         self.nbiter = 0;
         while ok && nb_conv < 2 {
+            occt_parallel::tick();
             self.nbiter += 1;
             let suiv = 1 - prec;
             ok = f.values_hessian(&pts[prec], &mut vprec, &mut self.gradient, &mut self.hessian);
@@ -746,7 +749,14 @@ impl NewtonMinimum {
                 return;
             }
             let values = vp.values().unwrap();
-            self.min_eigen_value = values[values.min()];
+            let smallest = values.min();
+            if smallest == 0 {
+                // No eigenvalue is a number. OCCT reads outside the vector here.
+                self.done = false;
+                self.status = Status::FunctionError;
+                return;
+            }
+            self.min_eigen_value = values[smallest];
             if self.min_eigen_value < self.ctol {
                 self.convex = false;
                 if self.no_convex_treatment && self.min_eigen_value.abs() > self.ctol {
@@ -801,14 +811,20 @@ impl NewtonMinimum {
                 }
             }
             loop {
+                occt_parallel::tick();
                 let next = pts[prec].subtracted(&self.step);
                 pts[suiv].assign(&next);
-                let has_problem = !f.value(&pts[suiv], &mut self.minimum);
-                if has_problem {
-                    self.step.divide(2.0).unwrap();
-                } else {
+                if f.value(&pts[suiv], &mut self.minimum) {
                     break;
                 }
+                // Half of a step that is null, endless or no number is that step again.
+                let half = self.step.multiplied(0.5);
+                if half.as_slice().iter().zip(self.step.as_slice()).all(|(h, s)| h == s || h.is_nan()) {
+                    self.done = false;
+                    self.status = Status::FunctionError;
+                    return;
+                }
+                self.step.assign(&half);
             }
             if converged(self) {
                 nb_conv += 1;
@@ -819,6 +835,7 @@ impl NewtonMinimum {
             self.minimum = self.previous_minimum;
             let mut nreduction = 0;
             while vitere > vprec && nreduction < 10 {
+                occt_parallel::tick();
                 self.step.multiply(0.4);
                 let next = pts[prec].subtracted(&self.step);
                 pts[suiv].assign(&next);

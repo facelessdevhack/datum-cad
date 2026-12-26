@@ -7,7 +7,7 @@ use occt_topo::top_abs::{Orientation, ShapeEnum};
 use occt_topo::top_exp::Explorer;
 use occt_topo::topods::{Builder, Iterator as TIterator, Shape, Vertex, Wire};
 
-use crate::helpers::remove_locations_compound;
+use crate::helpers::{not_null, remove_locations_compound};
 use crate::{Error, Result};
 
 /// Port of `BRepFill_Section`.
@@ -33,7 +33,7 @@ impl Section {
         with_contact: bool,
         with_correction: bool,
     ) -> Result<Self> {
-        let a_profile = remove_locations_compound(profile)?;
+        let a_profile = remove_locations_compound(not_null(profile)?)?;
         let (wire, is_punctual) = if a_profile.shape_type() == ShapeEnum::Wire {
             (occt_topo::topods::wire(&a_profile)?, false)
         } else if a_profile.shape_type() == ShapeEnum::Vertex {
@@ -107,6 +107,7 @@ impl Section {
                 let mut itor = TIterator::new(&self.my_original_shape, true, true);
                 let mut itw = TIterator::new(self.wire.as_shape(), true, true);
                 while itor.more() && itw.more() {
+                    occt_parallel::tick();
                     if itor.value().is_same(the_shape) {
                         return itw.value().clone();
                     }
@@ -124,6 +125,7 @@ impl Section {
                     let mut exp_orig = Explorer::new(&self.my_original_shape, ShapeEnum::Vertex, ShapeEnum::Shape);
                     let mut exp_wire = Explorer::new(self.wire.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
                     while exp_orig.more() && exp_wire.more() {
+                        occt_parallel::tick();
                         if exp_orig.current().is_same(the_shape) {
                             return exp_wire.current().clone();
                         }

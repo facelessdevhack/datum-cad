@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 TKGeomAlgo/{Law, AppBlend, GeomFill}: Law functions, AppBlend_Approx/AppSurf, GeomFill trihedron/location/section laws, Sweep, Pipe, BSplineCurves, Filling (Stretch/Coons/Curved), Profiler, Generator"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 occt-bspl = { path = "../occt-bspl" }
@@ -22,7 +23,9 @@ occt-brepbuilder2 = { path = "../occt-brepbuilder2" }
 occt-projapprox = { path = "../occt-projapprox" }
 
 [dev-dependencies]
+occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }
+occt-topo = { path = "../occt-topo" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]

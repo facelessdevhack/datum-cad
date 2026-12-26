@@ -3,7 +3,7 @@
 //! the Taylor polynomial of one span of a B-spline curve, rebuilt only when the parameter leaves the span.
 
 use crate::bsplclib::{build_cache_array2, locate_parameter};
-use crate::{epsilon, plib, Coords, Error, MAX_DEGREE};
+use crate::{epsilon, plib, Coords, Error};
 
 /// BSplCLib_CacheParams: the parametrisation of one direction and the cached span.
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +73,9 @@ impl CacheParams {
 
     /// LocateParameter: finds the span of `p`; returns the (possibly normalised) parameter.
     pub fn locate_parameter(&mut self, p: f64, flat_knots: &[f64]) -> f64 {
+        // The last digits of a parameter that was brought back into the period may take it over the other end. OCCT looks
+        // for the span one round away then, and goes on along the polynomial of that span for the whole round.
+        let p = if self.is_periodic { p.max(self.first_parameter).min(self.last_parameter) } else { p };
         let (si, np) = locate_parameter(self.degree, flat_knots, None, p, self.is_periodic, 0);
         self.span_index = si;
         self.span_start = flat_knots[(si - 1) as usize];
@@ -87,17 +90,19 @@ pub struct CurveCache<const D: usize> {
     is_rational: bool,
     pub params: CacheParams,
     row_length: usize,
-    buf: [f64; (MAX_DEGREE + 1) * 4],
+    /// (degree + 1) rows of `row_length` values. (Curves keep a cache for each of their spans.)
+    buf: Box<[f64]>,
 }
 
 impl<const D: usize> CurveCache<D> {
     /// Prepares an (empty) cache; `rational` says whether the curve has weights.
     pub fn new(degree: i32, periodic: bool, flat_knots: &[f64], rational: bool) -> Self {
+        let row_length = if rational { D + 1 } else { D };
         CurveCache {
             is_rational: rational,
             params: CacheParams::new(degree, periodic, flat_knots),
-            row_length: if rational { D + 1 } else { D },
-            buf: [0.0; (MAX_DEGREE + 1) * 4],
+            row_length,
+            buf: vec![0.0; (degree.max(0) as usize + 1) * row_length].into_boxed_slice(),
         }
     }
 
@@ -200,8 +205,14 @@ impl<const D: usize> CurveCache<D> {
     /// D1: point and tangent.
     #[inline]
     pub fn d1(&self, p: f64) -> ([f64; D], [f64; D]) {
+        self.d1_local(self.local(p))
+    }
+
+    /// D1Local.
+    #[inline]
+    pub fn d1_local(&self, local: f64) -> ([f64; D], [f64; D]) {
         let mut a = [0.0; 8];
-        self.derivative_local(self.local(p), 1, &mut a);
+        self.derivative_local(local, 1, &mut a);
         let dm = self.dm();
         (arr(&a), arr(&a[dm..]))
     }
@@ -209,8 +220,14 @@ impl<const D: usize> CurveCache<D> {
     /// D2: point, first and second derivatives.
     #[inline]
     pub fn d2(&self, p: f64) -> ([f64; D], [f64; D], [f64; D]) {
+        self.d2_local(self.local(p))
+    }
+
+    /// D2Local.
+    #[inline]
+    pub fn d2_local(&self, local: f64) -> ([f64; D], [f64; D], [f64; D]) {
         let mut a = [0.0; 12];
-        self.derivative_local(self.local(p), 2, &mut a);
+        self.derivative_local(local, 2, &mut a);
         let dm = self.dm();
         (arr(&a), arr(&a[dm..]), arr(&a[2 * dm..]))
     }

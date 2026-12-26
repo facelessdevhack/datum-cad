@@ -12,6 +12,7 @@
 //! The object keeps OCCT's state between Perform calls (the grid is built once per Initialize). The surface is
 //! passed to every call (OCCT keeps a pointer to it); it must be the one given to `initialize`.
 
+use std::convert::Infallible;
 use occt_bnd::BndSphere;
 use occt_brepadaptor::{CurveAdaptor, SurfaceAdaptor};
 use occt_extrema::POnSurf;
@@ -42,31 +43,20 @@ pub enum ExtAlgo {
     Tree,
 }
 
-/// A 2D array with OCCT's arbitrary lower bounds.
+/// The samples of the grid along one iso line, and what BuildGrid finds between them and those of the next line for one point.
+/// (OCCT keeps the four tables of the whole grid, 256 bytes for each sample. The search asks for no more than the elements of
+/// this line and of the last one, and nothing of them is asked for again when the next point comes. So they are found line by
+/// line, on the way.) Index 0 stands for what lies beside the grid.
 #[derive(Clone, Debug, Default)]
-struct Arr2 {
-    lr: i32,
-    lc: i32,
-    nc: i32,
-    d: Vec<POnSurfParams>,
-}
-
-impl Arr2 {
-    fn resize(&mut self, lr: i32, ur: i32, lc: i32, uc: i32) {
-        self.lr = lr;
-        self.lc = lc;
-        self.nc = uc - lc + 1;
-        self.d.clear();
-        self.d.resize(((ur - lr + 1) * self.nc).max(0) as usize, POnSurfParams::default());
-    }
-    #[inline]
-    fn at(&self, r: i32, c: i32) -> &POnSurfParams {
-        &self.d[((r - self.lr) * self.nc + (c - self.lc)) as usize]
-    }
-    #[inline]
-    fn at_mut(&mut self, r: i32, c: i32) -> &mut POnSurfParams {
-        &mut self.d[((r - self.lr) * self.nc + (c - self.lc)) as usize]
-    }
+struct Lines {
+    /// The samples of this line and of the next one.
+    nodes: [Vec<POnSurfParams>; 2],
+    /// The nearest places of the edges from this line to the next one.
+    uedges: Vec<POnSurfParams>,
+    /// Those of the edges along this line and along the next one.
+    vedges: [Vec<POnSurfParams>; 2],
+    /// Those of the faces before this line and behind it.
+    faces: [Vec<POnSurfParams>; 2],
 }
 
 /// Extrema_GenExtPS
@@ -74,6 +64,8 @@ impl Arr2 {
 pub struct GenExtPS {
     done: bool,
     init: bool,
+    /// How many samples were asked for, before the knots of the surface had their say.
+    asked: [i32; 2],
     umin: f64,
     usup: f64,
     vmin: f64,
@@ -84,10 +76,9 @@ pub struct GenExtPS {
     tolv: f64,
     flag: ExtFlag,
     algo: ExtAlgo,
-    points: Arr2,
-    face_params: Arr2,
-    uedge_params: Arr2,
-    vedge_params: Arr2,
+    /// The samples, line by line (`vsample` each).
+    points: Vec<Pnt>,
+    lines: Lines,
     uparams: Option<Vec<f64>>,
     vparams: Option<Vec<f64>>,
     tree: Option<UBTree<BndSphere>>,
@@ -165,6 +156,20 @@ impl GenExtPS {
         Ok(())
     }
 
+    /// Not in OCCT: how many bytes the grid of samples takes.
+    pub fn size(&self) -> usize {
+        self.points.capacity() * size_of::<Pnt>()
+    }
+
+    /// Not in OCCT: gives the memory of the grid back. The next point builds it anew, the same.
+    pub fn forget(&mut self) {
+        if self.init {
+            [self.usample, self.vsample] = self.asked;
+            (self.uparams, self.vparams, self.init) = (None, None, false);
+            (self.points, self.lines) = Default::default();
+        }
+    }
+
     pub fn set_flag(&mut self, f: ExtFlag) {
         self.flag = f;
     }
@@ -226,157 +231,111 @@ impl GenExtPS {
     }
 
     /// BuildGrid
-    fn build_grid(&mut self, s: &SurfaceAdaptor, point: &Pnt) -> Result<()> {
-        if !self.init {
-            self.get_grid_points(s)?;
-            if self.uparams.is_none() {
-                self.uparams = Some(uniform(self.umin, self.usup, self.usample));
-            }
-            if self.vparams.is_none() {
-                self.vparams = Some(uniform(self.vmin, self.vsup, self.vsample));
-            }
-            let (nu, nv) = (self.usample, self.vsample);
-            self.points.resize(0, nu + 1, 0, nv + 1);
-            let grid = grid_eval::surface_grid(s, self.uparams.as_ref().unwrap(), self.vparams.as_ref().unwrap())?;
-            if grid.is_empty() {
-                return Ok(());
-            }
-            let (up, vp) = (self.uparams.as_ref().unwrap(), self.vparams.as_ref().unwrap());
-            for nou in 1..=nu {
-                for nov in 1..=nv {
-                    let p1 = grid.value(nou as usize, nov as usize);
-                    let mut a = POnSurfParams::new(up[(nou - 1) as usize], vp[(nov - 1) as usize], p1);
-                    a.element_type = ElementType::Node;
-                    a.index_u = nou;
-                    a.index_v = nov;
-                    *self.points.at_mut(nou, nov) = a;
-                }
-            }
-            self.face_params.resize(0, nu, 0, nv);
-            self.uedge_params.resize(1, nu - 1, 1, nv);
-            self.vedge_params.resize(1, nu, 1, nv - 1);
-            for nov in 0..=nv + 1 {
-                self.points.at_mut(0, nov).sqr_distance = -1.;
-                self.points.at_mut(nu + 1, nov).sqr_distance = -1.;
-            }
-            for nou in 1..=nu {
-                self.points.at_mut(nou, 0).sqr_distance = -1.;
-                self.points.at_mut(nou, nv + 1).sqr_distance = -1.;
-            }
-            self.init = true;
+    fn build_grid(&mut self, s: &SurfaceAdaptor) -> Result<()> {
+        if self.init {
+            return Ok(());
         }
-        let (nu, nv) = (self.usample, self.vsample);
-        for nou in 1..=nu {
-            for nov in 1..=nv {
-                let a = self.points.at_mut(nou, nov);
-                a.sqr_distance = point.square_distance(&a.value());
+        self.asked = [self.usample, self.vsample];
+        let _aside = occt_parallel::work::Aside::begin();
+        self.get_grid_points(s)?;
+        let up = self.uparams.get_or_insert_with(|| uniform(self.umin, self.usup, self.usample));
+        let vp = self.vparams.get_or_insert_with(|| uniform(self.vmin, self.vsup, self.vsample));
+        self.points = grid_eval::surface_grid(s, up, vp)?.pts;
+        self.init = !self.points.is_empty();
+        Ok(())
+    }
+
+    /// The sample (`nou`, `nov`), and how far it is from `point`.
+    #[inline]
+    fn node(&self, nou: i32, nov: i32, point: &Pnt) -> POnSurfParams {
+        let [u, v] = [&self.uparams, &self.vparams].map(|p| p.as_deref().unwrap_or_default());
+        let (row, col) = (nou as usize - 1, nov as usize - 1);
+        let mut a = POnSurfParams::new(u[row], v[col], self.points[row * self.vsample as usize + col]);
+        a.element_type = ElementType::Node;
+        a.sqr_distance = point.square_distance(&a.value());
+        (a.index_u, a.index_v) = (nou, nov);
+        a
+    }
+
+    /// The samples of line `nou`, from index 1 on.
+    fn nodes(&self, nou: i32, point: &Pnt, out: &mut [POnSurfParams]) {
+        let nv = self.vsample as usize;
+        let [u, v] = [&self.uparams, &self.vparams].map(|p| p.as_deref().unwrap_or_default());
+        let samples = &self.points[(nou - 1) as usize * nv..][..nv];
+        for (((a, p), v), nov) in out[1..].iter_mut().zip(samples).zip(v).zip(1..) {
+            *a = POnSurfParams {
+                u: u[nou as usize - 1],
+                v: *v,
+                p: *p,
+                sqr_distance: point.square_distance(p),
+                element_type: ElementType::Node,
+                index_u: nou,
+                index_v: nov,
+            };
+        }
+    }
+
+    /// How far the samples of line `nou` are from `point`, from index 1 on; -1 beside the grid.
+    fn distances(&self, nou: i32, point: &Pnt) -> Vec<f64> {
+        let nv = self.vsample as usize;
+        let mut line = vec![-1.; nv + 2];
+        if (1..=self.usample).contains(&nou) {
+            let samples = &self.points[(nou - 1) as usize * nv..][..nv];
+            for (d, q) in line[1..].iter_mut().zip(samples) {
+                *d = point.square_distance(q);
             }
         }
-        if self.flag == ExtFlag::Min || self.flag == ExtFlag::MinMax {
-            let diff_tol = self.tolu + self.tolv;
-            let pts = &self.points;
-            let uedges = &mut self.uedge_params;
-            let vedges = &mut self.vedge_params;
-            let nb_evals = &mut self.nb_evals.0;
-            for nou in 1..=nu {
-                for nov in 1..=nv {
-                    let p0 = pts.at(nou, nov);
-                    let p0_val = p0.value();
-                    let p0_d2 = p0.sqr_distance;
-                    if nou < nu {
-                        let p1 = pts.at(nou + 1, nov);
-                        let p1_val = p1.value();
-                        let sqr_dist01 = p0_val.square_distance(&p1_val);
-                        let dst = uedges.at_mut(nou, nov);
-                        if sqr_dist01 <= diff_tol {
-                            *dst = *p0;
-                        } else if (p0_d2 - p1.sqr_distance).abs() >= sqr_dist01 - diff_tol {
-                            *dst = if p0_d2 > p1.sqr_distance { *p1 } else { *p0 };
-                        } else {
-                            let pop = point.xyz().subtracted(p0_val.xyz());
-                            let pop1 = p1_val.xyz().subtracted(p0_val.xyz());
-                            let ratio = pop.dot(pop1) / sqr_dist01;
-                            let upar = p0.u + ratio * (p1.u - p0.u);
-                            let vpar = p0.v;
-                            *nb_evals += 1;
-                            let mut g = POnSurfParams::new(upar, vpar, s.value(upar, vpar)?);
-                            g.element_type = ElementType::UIsoEdge;
-                            g.sqr_distance = point.square_distance(&g.value());
-                            g.index_u = p0.index_u;
-                            g.index_v = p0.index_v;
-                            *dst = g;
-                        }
-                    }
-                    if nov < nv {
-                        let p1 = pts.at(nou, nov + 1);
-                        let p1_val = p1.value();
-                        let sqr_dist01 = p0_val.square_distance(&p1_val);
-                        let dst = vedges.at_mut(nou, nov);
-                        if sqr_dist01 <= diff_tol {
-                            *dst = *p0;
-                        } else if (p0_d2 - p1.sqr_distance).abs() >= sqr_dist01 - diff_tol {
-                            *dst = if p0_d2 > p1.sqr_distance { *p1 } else { *p0 };
-                        } else {
-                            let pop = point.xyz().subtracted(p0_val.xyz());
-                            let pop1 = p1_val.xyz().subtracted(p0_val.xyz());
-                            let ratio = pop.dot(pop1) / sqr_dist01;
-                            let upar = p0.u;
-                            let vpar = p0.v + ratio * (p1.v - p0.v);
-                            *nb_evals += 1;
-                            let mut g = POnSurfParams::new(upar, vpar, s.value(upar, vpar)?);
-                            g.element_type = ElementType::VIsoEdge;
-                            g.sqr_distance = point.square_distance(&g.value());
-                            g.index_u = p0.index_u;
-                            g.index_v = p0.index_v;
-                            *dst = g;
-                        }
-                    }
-                }
+        line
+    }
+
+    /// The edges along the line of `nodes`.
+    fn along(&mut self, s: &SurfaceAdaptor, point: &Pnt, nodes: &[POnSurfParams], out: &mut [POnSurfParams]) -> Result<()> {
+        let diff_tol = self.tolu + self.tolv;
+        for (pair, dst) in nodes[1..].windows(2).zip(&mut out[1..]) {
+            on_edge(s, point, [&pair[0], &pair[1]], ElementType::VIsoEdge, diff_tol, &mut self.nb_evals.0, dst)?;
+        }
+        Ok(())
+    }
+
+    /// Goes on to line `nou` (from 1 to `usample` - 1): the faces between it and the next one, and what lies around them.
+    fn next_line(&mut self, s: &SurfaceAdaptor, point: &Pnt, nou: i32, l: &mut Lines) -> Result<()> {
+        let nv = self.vsample as usize;
+        if nou == 1 {
+            for line in l.nodes.iter_mut().chain(&mut l.vedges).chain(&mut l.faces).chain([&mut l.uedges]) {
+                line.clear();
+                line.resize(nv + 1, POnSurfParams::default());
             }
-            let faces = &mut self.face_params;
-            for nou in 1..nu {
-                for nov in 1..nv {
-                    let ue0 = uedges.at(nou, nov);
-                    let ue1 = uedges.at(nou, nov + 1);
-                    let ve0 = vedges.at(nou, nov);
-                    let ve1 = vedges.at(nou + 1, nov);
-                    let mut sqr_dist01 = ue0.value().square_distance(&ue1.value());
-                    let mut diff_dist = (ue0.sqr_distance - ue1.sqr_distance).abs();
-                    let mut is_out = false;
-                    if diff_dist >= sqr_dist01 - diff_tol {
-                        is_out = true;
-                    } else {
-                        sqr_dist01 = ve0.value().square_distance(&ve1.value());
-                        diff_dist = (ve0.sqr_distance - ve1.sqr_distance).abs();
-                        if diff_dist >= sqr_dist01 - diff_tol {
-                            is_out = true;
-                        }
-                    }
-                    if is_out {
-                        let uemin = if ue0.sqr_distance < ue1.sqr_distance { ue0 } else { ue1 };
-                        let vemin = if ve0.sqr_distance < ve1.sqr_distance { ve0 } else { ve1 };
-                        let emin = if uemin.sqr_distance < vemin.sqr_distance { uemin } else { vemin };
-                        *faces.at_mut(nou, nov) = *emin;
-                    } else {
-                        let upar = 0.5 * (ue0.u + ue1.u);
-                        let vpar = 0.5 * (ve0.v + ve1.v);
-                        *nb_evals += 1;
-                        let mut a = POnSurfParams::new(upar, vpar, s.value(upar, vpar)?);
-                        a.element_type = ElementType::Face;
-                        a.sqr_distance = point.square_distance(&a.value());
-                        a.index_u = nou;
-                        a.index_v = nov;
-                        *faces.at_mut(nou, nov) = a;
-                    }
-                }
-            }
-            for nov in 0..=nv {
-                self.face_params.at_mut(0, nov).sqr_distance = f64::MAX;
-                self.face_params.at_mut(nu, nov).sqr_distance = f64::MAX;
-            }
-            for nou in 1..nu {
-                self.face_params.at_mut(nou, 0).sqr_distance = f64::MAX;
-                self.face_params.at_mut(nou, nv).sqr_distance = f64::MAX;
+            self.nodes(1, point, &mut l.nodes[1]);
+            self.along(s, point, &l.nodes[1], &mut l.vedges[1])?;
+        }
+        l.nodes.swap(0, 1);
+        l.vedges.swap(0, 1);
+        l.faces.swap(0, 1);
+        self.nodes(nou + 1, point, &mut l.nodes[1]);
+        self.along(s, point, &l.nodes[1], &mut l.vedges[1])?;
+        let diff_tol = self.tolu + self.tolv;
+        let nb_evals = &mut self.nb_evals.0;
+        let [here, next] = &l.nodes;
+        for ((p0, p1), dst) in here.iter().zip(next).zip(&mut l.uedges).skip(1) {
+            on_edge(s, point, [p0, p1], ElementType::UIsoEdge, diff_tol, nb_evals, dst)?;
+        }
+        let beside = |a: &POnSurfParams, b: &POnSurfParams| {
+            (a.sqr_distance - b.sqr_distance).abs() >= a.value().square_distance(&b.value()) - diff_tol
+        };
+        let [here, next] = &l.vedges;
+        let around = l.uedges.windows(2).zip(here.iter().zip(next));
+        for (((ue, (ve0, ve1)), dst), nov) in around.zip(&mut l.faces[1]).zip(0..).take(nv).skip(1) {
+            let [ue0, ue1] = [&ue[0], &ue[1]];
+            if beside(ue0, ue1) || beside(ve0, ve1) {
+                let uemin = if ue0.sqr_distance < ue1.sqr_distance { ue0 } else { ue1 };
+                let vemin = if ve0.sqr_distance < ve1.sqr_distance { ve0 } else { ve1 };
+                *dst = *if uemin.sqr_distance < vemin.sqr_distance { uemin } else { vemin };
+            } else {
+                let (u, v) = (0.5 * (ue0.u + ue1.u), 0.5 * (ve0.v + ve1.v));
+                *nb_evals += 1;
+                let p = s.value(u, v)?;
+                let sqr_distance = point.square_distance(&p);
+                *dst = POnSurfParams { u, v, p, sqr_distance, element_type: ElementType::Face, index_u: nou, index_v: nov };
             }
         }
         Ok(())
@@ -387,6 +346,7 @@ impl GenExtPS {
         if self.tree.is_some() {
             return Ok(());
         }
+        let _aside = occt_parallel::work::Aside::begin();
         if s.get_type()? == SurfaceType::BSplineSurface {
             let bs = s.bspline()?;
             let uv = bs.u_degree() * bs.nb_u_knots();
@@ -531,7 +491,9 @@ impl GenExtPS {
     pub fn perform(&mut self, s: &SurfaceAdaptor, p: &Pnt) -> Result<()> {
         self.done = false;
         let mut f = FuncPSNorm::new(*p, s);
-        let r = self.perform_inner(s, p, &mut f);
+        let mut lines = std::mem::take(&mut self.lines);
+        let r = self.perform_inner(s, p, &mut f, &mut lines);
+        self.lines = lines;
         self.nb_evals.1 += f.nb_d1;
         self.nb_evals.2 += f.nb_d2;
         self.sq_dist = std::mem::take(&mut f.sq_dist);
@@ -539,9 +501,12 @@ impl GenExtPS {
         r
     }
 
-    fn perform_inner(&mut self, s: &SurfaceAdaptor, p: &Pnt, f: &mut FuncPSNorm<'_>) -> Result<()> {
+    fn perform_inner(&mut self, s: &SurfaceAdaptor, p: &Pnt, f: &mut FuncPSNorm<'_>, lines: &mut Lines) -> Result<()> {
         if self.algo == ExtAlgo::Grad {
-            self.build_grid(s, p)?;
+            self.build_grid(s)?;
+            if !self.init {
+                return Ok(());
+            }
             let (nu, nv) = (self.usample, self.vsample);
             let mut inf = Vector::new(1, 2);
             let mut sup = Vector::new(1, 2);
@@ -552,8 +517,10 @@ impl GenExtPS {
             let mut root: Option<FunctionSetRoot> = None;
             if self.flag == ExtFlag::Min || self.flag == ExtFlag::MinMax {
                 for nou in 1..nu {
-                    for nov in 1..nv {
-                        let a = self.face_params.at(nou, nov);
+                    self.next_line(s, p, nou, lines)?;
+                    let [before, faces] = &lines.faces;
+                    for nov in 1..nv as usize {
+                        let a = &faces[nov];
                         let mut is_min = false;
                         let et = a.element_type;
                         if et == ElementType::Face {
@@ -569,19 +536,19 @@ impl GenExtPS {
                             }
                             if !is_min {
                                 if et == ElementType::UIsoEdge || (et == ElementType::Node && (iu == 1 || iu == nu)) {
-                                    let down = self.face_params.at(nou, nov - 1);
+                                    let down = &faces[nov - 1];
                                     if down.element_type == et {
                                         is_min = iu == down.index_u && iv == down.index_v;
                                     }
                                 } else if et == ElementType::VIsoEdge || (et == ElementType::Node && (iv == 1 || iv == nv)) {
-                                    let right = self.face_params.at(nou - 1, nov);
+                                    let right = &before[nov];
                                     if right.element_type == et {
                                         is_min = iu == right.index_u && iv == right.index_v;
                                     }
-                                } else if iu == nou && iv == nov {
-                                    let o0 = self.face_params.at(nou, nov - 1);
-                                    let o1 = self.face_params.at(nou - 1, nov - 1);
-                                    let o2 = self.face_params.at(nou - 1, nov);
+                                } else if iu == nou && iv == nov as i32 {
+                                    let o0 = &faces[nov - 1];
+                                    let o1 = &before[nov - 1];
+                                    let o2 = &before[nov];
                                     is_min = o0.element_type == ElementType::Node
                                         && iu == o0.index_u
                                         && iv == o0.index_v
@@ -602,23 +569,17 @@ impl GenExtPS {
                 }
             }
             if self.flag == ExtFlag::Max || self.flag == ExtFlag::MinMax {
+                let mut near = [0, 0, 1].map(|nou| self.distances(nou, p));
                 for nou in 1..=nu {
-                    for nov in 1..=nv {
-                        let pt = self.points.at(nou, nov);
-                        let d = pt.sqr_distance;
-                        let n = |du: i32, dv: i32| self.points.at(nou + du, nov + dv).sqr_distance;
-                        if n(-1, -1) <= d
-                            && n(-1, 0) <= d
-                            && n(-1, 1) <= d
-                            && n(0, -1) <= d
-                            && n(0, 1) <= d
-                            && n(1, -1) <= d
-                            && n(1, 0) <= d
-                            && n(1, 1) <= d
-                        {
-                            let (au, av) = (pt.u, pt.v);
-                            self.find_solution_with(f, &mut root, &inf, &sup, au, av)?;
-                        }
+                    near.rotate_left(1);
+                    near[2] = self.distances(nou + 1, p);
+                    let largest = |k: usize| {
+                        let d = near[1][k];
+                        near.iter().enumerate().all(|(i, line)| (k - 1..=k + 1).all(|n| (i, n) == (1, k) || line[n] <= d))
+                    };
+                    for nov in (1..=nv).filter(|nov| largest(*nov as usize)) {
+                        let pt = self.node(nou, nov, p);
+                        self.find_solution_with(f, &mut root, &inf, &sup, pt.u, pt.v)?;
                     }
                 }
             }
@@ -626,13 +587,13 @@ impl GenExtPS {
             self.build_tree(s)?;
             if self.flag == ExtFlag::Min || self.flag == ExtFlag::MinMax {
                 let mut sel = SphereSelector { spheres: &self.spheres, sol: self.spheres[0], p: p.xyz(), dist: f64::MAX, max: false };
-                self.tree.as_ref().unwrap().select(&mut sel);
+                let Ok(_) = self.tree.as_ref().unwrap().select(&mut sel);
                 let sph = sel.sol;
                 self.solution_from_sphere(s, f, p, &sph)?;
             }
             if self.flag == ExtFlag::Max || self.flag == ExtFlag::MinMax {
                 let mut sel = SphereSelector { spheres: &self.spheres, sol: self.spheres[0], p: p.xyz(), dist: 0.0, max: true };
-                self.tree.as_ref().unwrap().select(&mut sel);
+                let Ok(_) = self.tree.as_ref().unwrap().select(&mut sel);
                 let sph = sel.sol;
                 self.solution_from_sphere(s, f, p, &sph)?;
             }
@@ -673,6 +634,39 @@ impl GenExtPS {
     }
 }
 
+/// The place on the edge between two samples that is nearest to `point`.
+#[inline(always)]
+fn on_edge(
+    s: &SurfaceAdaptor,
+    point: &Pnt,
+    [p0, p1]: [&POnSurfParams; 2],
+    element_type: ElementType,
+    diff_tol: f64,
+    nb_evals: &mut u64,
+    dst: &mut POnSurfParams,
+) -> Result<()> {
+    let (p0_val, p1_val) = (p0.value(), p1.value());
+    let sqr_dist01 = p0_val.square_distance(&p1_val);
+    if sqr_dist01 <= diff_tol {
+        *dst = *p0;
+    } else if (p0.sqr_distance - p1.sqr_distance).abs() >= sqr_dist01 - diff_tol {
+        *dst = if p0.sqr_distance > p1.sqr_distance { *p1 } else { *p0 };
+    } else {
+        let pop = point.xyz().subtracted(p0_val.xyz());
+        let pop1 = p1_val.xyz().subtracted(p0_val.xyz());
+        let ratio = pop.dot(pop1) / sqr_dist01;
+        let (u, v) = match element_type {
+            ElementType::UIsoEdge => (p0.u + ratio * (p1.u - p0.u), p0.v),
+            _ => (p0.u, p0.v + ratio * (p1.v - p0.v)),
+        };
+        *nb_evals += 1;
+        let p = s.value(u, v)?;
+        let sqr_distance = point.square_distance(&p);
+        *dst = POnSurfParams { u, v, p, sqr_distance, element_type, index_u: p0.index_u, index_v: p0.index_v };
+    }
+    Ok(())
+}
+
 /// The uniform grid of BuildGrid / BuildTree (accumulated steps, as OCCT does).
 fn uniform(min: f64, sup: f64, n: i32) -> Vec<f64> {
     let mut pas = sup - min;
@@ -696,6 +690,7 @@ fn fill_params(knots: &[f64], degree: i32, par_min: f64, par_max: f64, sample: i
     let mut prev = par_min;
     let mut i = 1usize;
     while i < knots.len() && k(i) < par_max - pc {
+        occt_parallel::tick();
         if k(i + 1) < par_min + pc {
             i += 1;
             continue;
@@ -731,10 +726,11 @@ struct SphereSelector<'a> {
 }
 
 impl Selector<BndSphere> for SphereSelector<'_> {
+    type Error = Infallible;
     fn reject(&mut self, b: &BndSphere) -> bool {
         b.is_out_pnt(&self.p, &mut self.dist)
     }
-    fn accept(&mut self, ind: i32) -> bool {
+    fn accept(&mut self, ind: i32) -> std::result::Result<bool, Infallible> {
         let sph = self.spheres[ind as usize];
         let cur = sph.distance(&self.p);
         if !self.max {
@@ -743,15 +739,15 @@ impl Selector<BndSphere> for SphereSelector<'_> {
                 if cur < self.dist {
                     self.dist = cur;
                 }
-                return true;
+                return Ok(true);
             }
         } else if cur > self.sol.distance(&self.p) {
             self.sol = sph;
             if cur > self.dist {
                 self.dist = cur;
             }
-            return true;
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 }

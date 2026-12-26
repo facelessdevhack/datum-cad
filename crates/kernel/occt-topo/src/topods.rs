@@ -20,7 +20,7 @@ use crate::brep::{TEdge, TFace, TVertex};
 use crate::error::{Error, Result};
 use crate::top_abs::{Orientation, ShapeEnum};
 use crate::top_loc::Location;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -59,8 +59,35 @@ pub struct TShape {
     state: AtomicU16,
     /// The number of its last change in place, counted like `changes`.
     last_change: AtomicU64,
-    children: RwLock<Arc<Vec<Shape>>>,
+    children: RwLock<Children>,
     pub(crate) data: TData,
+}
+
+/// The direct children of a TShape, shared with whoever goes through them. Nothing is held where there are none, for of all
+/// TShapes the vertices are the most.
+#[derive(Clone, Default)]
+pub struct Children(Option<Arc<Vec<Shape>>>);
+
+impl Children {
+    fn vec_mut(&mut self) -> &mut Vec<Shape> {
+        Arc::make_mut(self.0.get_or_insert_default())
+    }
+    fn push(&mut self, child: Shape) {
+        let v = self.vec_mut();
+        if v.is_empty() {
+            // The two vertices of an edge. (A `Vec` would take room for four.)
+            v.reserve_exact(2);
+        }
+        v.push(child);
+    }
+}
+
+impl Deref for Children {
+    type Target = [Shape];
+    #[inline]
+    fn deref(&self) -> &[Shape] {
+        self.0.as_ref().map_or(&[], |v| v)
+    }
 }
 
 impl TShape {
@@ -76,7 +103,7 @@ impl TShape {
         Arc::new(TShape {
             state: AtomicU16::new(state),
             last_change: AtomicU64::new(0),
-            children: RwLock::new(Arc::new(Vec::new())),
+            children: RwLock::new(Children::default()),
             data,
         })
     }
@@ -129,6 +156,11 @@ impl TShape {
     #[inline]
     pub fn state_bits(&self) -> u16 {
         self.state.load(Ordering::Relaxed)
+    }
+    /// Sets all flags at once, as `state_bits` has them.
+    pub(crate) fn set_flags(&self, bits: u16) {
+        self.state.store(self.state_bits() & TYPE_MASK | bits & !TYPE_MASK, Ordering::Relaxed);
+        self.note_change();
     }
     /// TopoDS_TShape::ShapeType
     #[inline]
@@ -210,10 +242,10 @@ impl TShape {
     }
     /// A snapshot of the children (what TopoDS_Iterator walks).
     #[inline]
-    pub fn children(&self) -> Arc<Vec<Shape>> {
+    pub fn children(&self) -> Children {
         self.children.read().unwrap().clone()
     }
-    pub(crate) fn children_mut(&self) -> Changing<'_, Arc<Vec<Shape>>> {
+    pub(crate) fn children_mut(&self) -> Changing<'_, Children> {
         Changing { tshape: self, data: self.children.write().unwrap() }
     }
 
@@ -259,6 +291,21 @@ impl TShape {
             _ => None,
         }
     }
+    /// The BRep_TEdge data, to change its polygons. This does not count as a change of the shape (`changes`), as no
+    /// other geometry depends on them.
+    pub(crate) fn edge_mesh_mut(&self) -> Option<RwLockWriteGuard<'_, TEdge>> {
+        match &self.data {
+            TData::Edge(e) => Some(e.write().unwrap()),
+            _ => None,
+        }
+    }
+    /// The BRep_TFace data, to change its triangulations, which counts as little.
+    pub(crate) fn face_mesh_mut(&self) -> Option<RwLockWriteGuard<'_, TFace>> {
+        match &self.data {
+            TData::Face(f) => Some(f.write().unwrap()),
+            _ => None,
+        }
+    }
     /// The BRep_TFace data, if this is a face.
     pub fn face_data(&self) -> Option<RwLockReadGuard<'_, TFace>> {
         match &self.data {
@@ -299,6 +346,44 @@ impl<T> Drop for Changing<'_, T> {
     #[inline]
     fn drop(&mut self) {
         self.tshape.note_change();
+    }
+}
+
+/// Copies of shapes to write into, for what must leave the shapes themselves alone. Not in OCCT. A copy has the geometry of
+/// its shape and all that the shape says of it. What is one TShape in the shapes, at one place or at several, is one in
+/// their copies too. (`BRepBuilderAPI_Copy` makes one for each place.)
+#[derive(Default)]
+pub struct OwnCopies {
+    /// By the address of the TShape, which is held so that no other one gets the address.
+    made: HashMap<*const TShape, (Arc<TShape>, Arc<TShape>)>,
+}
+
+impl OwnCopies {
+    pub fn of(&mut self, shape: &Shape) -> Shape {
+        occt_parallel::tick();
+        let Some(source) = shape.tshape() else { return shape.clone() };
+        let known = self.made.get(&Arc::as_ptr(source)).map(|(_, copy)| copy.clone());
+        let copy = known.unwrap_or_else(|| {
+            let children = source.children();
+            let copy = Arc::new(TShape {
+                state: AtomicU16::new(source.state_bits()),
+                last_change: AtomicU64::new(source.last_change.load(Ordering::Acquire)),
+                children: RwLock::new(Children::default()),
+                data: match &source.data {
+                    TData::None => TData::None,
+                    TData::Vertex(v) => TData::Vertex(RwLock::new(v.read().unwrap().clone())),
+                    TData::Edge(e) => TData::Edge(RwLock::new(e.read().unwrap().clone())),
+                    TData::Face(f) => TData::Face(RwLock::new(f.read().unwrap().clone())),
+                },
+            });
+            let children: Vec<Shape> = children.iter().map(|child| self.of(child)).collect();
+            if !children.is_empty() {
+                *copy.children.write().unwrap() = Children(Some(Arc::new(children)));
+            }
+            self.made.insert(Arc::as_ptr(source), (source.clone(), copy.clone()));
+            copy
+        });
+        Shape { tshape: Some(copy), location: shape.location.clone(), orient: shape.orient }
     }
 }
 
@@ -542,12 +627,13 @@ impl Shape {
         let mut seen = HashSet::new();
         let mut todo = vec![Arc::new(vec![self.clone()])];
         while let Some(shapes) = todo.pop() {
+            occt_parallel::tick();
             for t in shapes.iter().filter_map(Shape::tshape) {
                 if t.last_change.load(Ordering::Acquire) > n {
                     return true;
                 }
                 if seen.insert(Arc::as_ptr(t)) {
-                    todo.push(t.children());
+                    todo.extend(t.children().0);
                 }
             }
         }
@@ -734,6 +820,9 @@ impl Builder {
     /// go into `shape` (both thrown by release OCCT too). The child is stored relative to `shape`: reversed when
     /// `shape` is REVERSED, moved by the inverse of `shape`'s location.
     pub fn add(&self, shape: &Shape, component: &Shape) -> Result<()> {
+        if shape.is_null() || component.is_null() {
+            return Err(Error::NullObject("TopoDS_Builder::Add"));
+        }
         component.ts().set_free(false);
         let ts = shape.ts();
         if !ts.free() {
@@ -766,15 +855,18 @@ impl Builder {
         if !shape.location.is_identity() {
             child.move_(&shape.location.inverted());
         }
-        Arc::make_mut(&mut ts.children_mut()).push(child);
+        ts.children_mut().push(child);
         ts.set_modified(true);
         Ok(())
     }
 
     /// TopoDS_Builder::Remove: removes the first child equal (IsEqual) to the component expressed relative to
     /// `shape`. Err(FrozenShape) when `shape` is not Free (a check that release OCCT compiles out: it removes
-    /// anyway). Removing a shape that is not a child does nothing.
+    /// anyway). Removing a shape that is not a child, or a null shape, does nothing.
     pub fn remove(&self, shape: &Shape, component: &Shape) -> Result<()> {
+        if shape.is_null() {
+            return Err(Error::NullObject("TopoDS_Builder::Remove"));
+        }
         let ts = shape.ts();
         if !ts.free() {
             return Err(Error::FrozenShape("TopoDS_Builder::Remove"));
@@ -786,7 +878,7 @@ impl Builder {
         s.location = s.location.predivided(&shape.location);
         let mut g = ts.children_mut();
         if let Some(i) = g.iter().position(|c| *c == s) {
-            Arc::make_mut(&mut g).remove(i);
+            g.vec_mut().remove(i);
             drop(g);
             ts.set_modified(true);
         }
@@ -798,7 +890,7 @@ impl Builder {
 /// (`cum_ori`, `cum_loc`, both true by default in OCCT).
 pub struct Iterator {
     // None for a null shape: no allocation for an empty iterator.
-    children: Option<Arc<Vec<Shape>>>,
+    children: Children,
     len: usize,
     index: usize,
     current: Shape,
@@ -812,7 +904,7 @@ pub struct Iterator {
 impl Default for Iterator {
     fn default() -> Self {
         Iterator {
-            children: None,
+            children: Children::default(),
             len: 0,
             index: 0,
             current: Shape::default(),
@@ -839,8 +931,8 @@ impl Iterator {
     pub fn initialize(&mut self, s: &Shape, cum_ori: bool, cum_loc: bool) {
         self.location = if cum_loc { s.location.clone() } else { Location::default() };
         self.orientation = if cum_ori { s.orient } else { Orientation::Forward };
-        self.children = s.tshape.as_ref().map(|t| t.children());
-        self.len = self.children.as_ref().map_or(0, |c| c.len());
+        self.children = s.tshape.as_ref().map(|t| t.children()).unwrap_or_default();
+        self.len = self.children.len();
         self.index = 0;
         self.direct = self.orientation == Orientation::Forward && self.location.is_identity();
         if self.more() && !self.direct {
@@ -868,14 +960,14 @@ impl Iterator {
     #[inline]
     pub fn value(&self) -> &Shape {
         if self.direct && self.index < self.len {
-            &self.children.as_ref().unwrap()[self.index]
+            &self.children[self.index]
         } else {
             &self.current
         }
     }
     #[inline]
     fn update_current(&mut self) {
-        let c = &self.children.as_ref().unwrap()[self.index];
+        let c = &self.children[self.index];
         self.current.tshape.clone_from(&c.tshape);
         self.current.orient = self.orientation.compose(c.orient);
         if self.location.is_identity() {

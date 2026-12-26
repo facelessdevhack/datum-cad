@@ -4,7 +4,7 @@
 
 use crate::error::{Error, Result};
 use crate::gcpnts::deflection::QuasiUniformDeflection;
-use crate::gcpnts::tangential::cmax;
+use occt_gp::cmax;
 use occt_approx2::geomlib;
 use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, CurveOnSurface, SurfaceAdaptor};
 use occt_geom::geom2d::HCurve2d;
@@ -66,7 +66,8 @@ pub fn same_range(e: &Edge, tolerance: f64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn set_pcurve(cr: &mut CurveRepresentation, i: usize, c: HCurve2d) {
+/// PCurve(C), and with `i` = 1 PCurve2(C), of a curve on a surface.
+pub fn set_pcurve(cr: &mut CurveRepresentation, i: usize, c: HCurve2d) {
     match (cr, i) {
         (CurveRepresentation::CurveOnSurface { pcurve, .. }, 0)
         | (CurveRepresentation::CurveOnClosedSurface { pcurve, .. }, 0)
@@ -76,7 +77,7 @@ pub(crate) fn set_pcurve(cr: &mut CurveRepresentation, i: usize, c: HCurve2d) {
 }
 
 /// evaluateMaxSegment: MaxSegment, or when 0, 30 + the largest knot count of a B-spline surface and pcurve.
-fn evaluate_max_segment(max_segment: i32, cos: &CurveOnSurface) -> Result<i32> {
+pub fn evaluate_max_segment(max_segment: i32, cos: &CurveOnSurface) -> Result<i32> {
     if max_segment != 0 {
         return Ok(max_segment);
     }
@@ -110,6 +111,7 @@ pub fn build_curve3d(e: &Edge, tolerance: f64, continuity: Cont, max_degree: i32
     let mut found: Option<(HCurve2d, occt_geom::HSurface, Location, occt_geom::Plane)> = None;
     let mut last_fl = (0., 0.);
     loop {
+        occt_parallel::tick();
         i += 1;
         let Some((pc, s, loc, f, l)) = bt::curve_on_surface_index(e, i) else { break };
         last_fl = (f, l);
@@ -175,6 +177,7 @@ pub fn build_curves3d(s: &Shape, tolerance: f64, continuity: Cont, max_degree: i
     let mut counter = MapOfShape::new();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if counter.add(ex.current()) {
             let v = build_curve3d(&Edge::from_shape_unchecked(ex.current().clone()), tolerance, continuity, max_degree, max_segment)?;
             ok = ok && v;
@@ -300,6 +303,7 @@ pub fn update_edge_tolerance(s: &Shape, min_tol: f64, max_tol_to_check: f64) -> 
     let mut counter = MapOfShape::new();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if counter.add(ex.current()) {
             let f = update_edge_tol(&Edge::from_shape_unchecked(ex.current().clone()), min_tol, max_tol_to_check)?;
             if f && !status {

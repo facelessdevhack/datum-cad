@@ -12,10 +12,11 @@ use occt_extrema::{ExtPC, POnCurv};
 use occt_geom::{CurveType, Shape};
 use occt_gp::{precision, Pnt, XY};
 use occt_math::{Matrix, MultipleVarFunction, MultipleVarFunctionWithGradient, MultipleVarFunctionWithHessian, Vector};
+use std::collections::BTreeMap;
 use std::f64::consts::SQRT_2;
 
 use crate::curve::Curve3;
-use crate::gcpnts;
+use occt_extrema::gcpnts::{AbscissaPoint, ToolCurve};
 use crate::glob_opt_min::{FuncKind, GlobOptMin};
 use crate::{Error, Result};
 
@@ -42,10 +43,6 @@ pub trait CcCurve {
     /// An Extrema_ExtPC(2d) initialised on [lo, hi] with TolF 1e-10; each call projects a point and returns
     /// Extrema_GGenExtCC_ProjPOnC's smallest square distance.
     fn cc_projector<'s>(&'s self, lo: f64, hi: f64) -> Result<Projector<'s>>;
-    /// 1 when building the projector runs occt-extrema's extra SearchOfTolerance (see GenExtCC::extra_tol_searches).
-    fn cc_extra_tol_search(&self) -> u32 {
-        0
-    }
 }
 
 #[inline]
@@ -81,7 +78,7 @@ impl<T: Curve3 + ?Sized> CcCurve for T {
         Ok(self.is_closed()?)
     }
     fn cc_length(&self) -> Result<f64> {
-        gcpnts::length(self)
+        Ok(AbscissaPoint::length_all(&ToolCurve(self), None)?)
     }
     fn cc_d0(&self, u: f64) -> Result<[f64; 3]> {
         Ok(p3(self.value(u)?))
@@ -97,12 +94,6 @@ impl<T: Curve3 + ?Sized> CcCurve for T {
     fn cc_projector<'s>(&'s self, lo: f64, hi: f64) -> Result<Projector<'s>> {
         let mut e = ExtPC::initialized(self, lo, hi, 1.0e-10)?;
         Ok(Box::new(move |p: &[f64; 3]| proj_p_on_c(&Pnt::new(p[0], p[1], p[2]), &mut e)))
-    }
-    fn cc_extra_tol_search(&self) -> u32 {
-        matches!(
-            self.get_type(),
-            CurveType::BezierCurve | CurveType::BSplineCurve | CurveType::OffsetCurve | CurveType::OtherCurve
-        ) as u32
     }
 }
 
@@ -249,6 +240,7 @@ pub(crate) fn change_intervals(ints: &mut Vec<f64>, nb: i32) {
     }
     new[..nb_last].copy_from_slice(&ints[..nb_last]);
     while nb_add > 0 {
+        occt_parallel::tick();
         let mut lmax = -1.;
         let mut imax = 0usize;
         for i in 1..nb_last {
@@ -262,6 +254,7 @@ pub(crate) fn change_intervals(ints: &mut Vec<f64>, nb: i32) {
         let t = (new[imax] + new[imax - 1]) / 2.;
         let mut i = nb_last;
         while i > imax {
+            occt_parallel::tick();
             new[i] = new[i - 1];
             i -= 1;
         }
@@ -290,29 +283,30 @@ pub(crate) fn cell_index(coord: f64, size: f64) -> i32 {
 pub(crate) struct PointFilter {
     size: f64,
     tol2: f64,
-    pts: Vec<(XY, [i32; 2])>,
+    /// The points by cell. There can be a hundred thousand of them (a line through the middle of a round edge).
+    cells: BTreeMap<[i32; 2], Vec<XY>>,
 }
 
 impl PointFilter {
     pub(crate) fn new(size: f64) -> Self {
-        PointFilter { size, tol2: size * size, pts: Vec::new() }
+        PointFilter { size, tol2: size * size, cells: BTreeMap::new() }
     }
     pub(crate) fn reset(&mut self) {
-        self.pts.clear();
+        self.cells.clear();
     }
     /// Inspect(p - size, p + size) then Add(p) when nothing was found; true when added.
     pub(crate) fn add_if_new(&mut self, p: XY) -> bool {
         let s = self.size;
         let lo = [cell_index(p.x + -s, s), cell_index(p.y + -s, s)];
         let hi = [cell_index(p.x + s, s), cell_index(p.y + s, s)];
-        let found = self.pts.iter().any(|(q, c)| {
-            c[0] >= lo[0] && c[0] <= hi[0] && c[1] >= lo[1] && c[1] <= hi[1] && {
+        let found = lo[1] <= hi[1] && (lo[0]..=hi[0]).any(|x| {
+            self.cells.range([x, lo[1]]..=[x, hi[1]]).flat_map(|(_, points)| points).any(|q| {
                 let d = p - *q;
                 d.x * d.x + d.y * d.y < self.tol2
-            }
+            })
         });
         if !found {
-            self.pts.push((p, [cell_index(p.x, s), cell_index(p.y, s)]));
+            self.cells.entry([cell_index(p.x, s), cell_index(p.y, s)]).or_default().push(p);
         }
         !found
     }
@@ -358,9 +352,6 @@ pub struct GenExtCC<'a, C1: CcCurve + ?Sized, C2: CcCurve + ?Sized> {
     points1: Vec<f64>,
     points2: Vec<f64>,
     done: bool,
-    /// Number of occt-extrema ExtPC objects built on a free-form curve by the parallel check. Each one runs
-    /// FuncExtPC::SearchOfTolerance once more than OCCT (11 extra D1 evaluations; results are unchanged).
-    pub extra_tol_searches: u32,
 }
 
 impl<'a, C1: CcCurve + ?Sized, C2: CcCurve + ?Sized> GenExtCC<'a, C1, C2> {
@@ -377,7 +368,6 @@ impl<'a, C1: CcCurve + ?Sized, C2: CcCurve + ?Sized> GenExtCC<'a, C1, C2> {
             points1: Vec::new(),
             points2: Vec::new(),
             done: false,
-            extra_tol_searches: 0,
         }
     }
     pub fn set_tolerance(&mut self, tol: f64) {
@@ -620,11 +610,11 @@ impl<'a, C1: CcCurve + ?Sized, C2: CcCurve + ?Sized> GenExtCC<'a, C1, C2> {
         if is_parallel {
             let at1 = [self.low[0], self.upp[0]];
             let at2 = if dirs_coinside { [self.low[1], self.upp[1]] } else { [self.upp[1], self.low[1]] };
-            self.extra_tol_searches += c1.cc_extra_tol_search() + c2.cc_extra_tol_search();
             let mut e1 = c1.cc_projector(self.low[0], self.upp[0])?;
             let mut e2 = c2.cc_projector(self.low[1], self.upp[1])?;
             let mut it = 0;
             while is_parallel && it < 2 {
+                occt_parallel::tick();
                 let d1 = e2(&c1.cc_d0(at1[it])?)?;
                 let d2 = e1(&c2.cc_d0(at2[it])?)?;
                 is_parallel = (d1.min_std(d2) - af * af).abs() < precision::confusion();
@@ -705,5 +695,28 @@ impl StdMinMax for f64 {
         } else {
             self
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cells find just the points that a look at every point finds.
+    #[test]
+    fn a_point_is_new_as_a_look_at_all_of_them_says() {
+        let mut filter = PointFilter::new(0.01);
+        let mut all: Vec<XY> = Vec::new();
+        for i in 0..4000usize {
+            let p = XY::new((i * 7919 % 1009) as f64 / 1009.0 - 0.5, (i * 104_729 % 997) as f64 / 997.0 - 0.5);
+            let new = !all.iter().any(|q| (p.x - q.x).powi(2) + (p.y - q.y).powi(2) < 0.01 * 0.01);
+            assert_eq!(filter.add_if_new(p), new, "point {i}");
+            if new {
+                all.push(p);
+            }
+        }
+        assert!(all.len() > 1000 && all.len() < 3900, "{}", all.len());
+        filter.reset();
+        assert!(filter.add_if_new(all[0]));
     }
 }

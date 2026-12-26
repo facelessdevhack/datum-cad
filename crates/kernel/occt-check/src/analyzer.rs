@@ -15,7 +15,7 @@ use crate::face::FaceCheck;
 use crate::result::ResultBase;
 use crate::shell::ShellCheck;
 use crate::solid::SolidCheck;
-use crate::status::Status;
+use crate::status::{add, Status};
 use crate::vertex::VertexCheck;
 use crate::wire::WireCheck;
 use occt_topo::top_tools::MapOfShape;
@@ -108,7 +108,7 @@ impl Analyzer {
         Self::with_options(s, geom_controls, false)
     }
 
-    /// With SetExactMethod (the exact method is not ported: an edge check that needs it is `NotImplemented`).
+    /// With SetExactMethod: the largest distance between the curves of an edge is looked for, not sampled.
     pub fn with_options(s: &Shape, geom_controls: bool, is_exact: bool) -> Result<Analyzer> {
         if s.is_null() {
             return Err(Error::Failure("Standard_NullObject: BRepCheck_Analyzer::Init() - NULL shape"));
@@ -190,6 +190,7 @@ impl Analyzer {
         self.results.push(hr);
         let mut it = TIterator::of(s);
         while it.more() {
+            occt_parallel::tick();
             let c = it.value().clone();
             it.next();
             self.put(&c)?;
@@ -199,7 +200,7 @@ impl Analyzer {
 
     fn idx(&self, s: &Shape) -> Result<usize> {
         match self.find_index(s) {
-            0 => Err(Error::NotImplemented("undefined behaviour in OCCT: FindFromKey on a shape not in the map")),
+            0 => Err(Error::Failure("undefined in OCCT: FindFromKey on a shape not in the map")),
             i => Ok(i - 1),
         }
     }
@@ -207,7 +208,7 @@ impl Analyzer {
     fn res(&mut self, i: usize) -> Result<&mut CheckResult> {
         self.results[i]
             .as_mut()
-            .ok_or(Error::NotImplemented("undefined behaviour in OCCT: null result in the analyzer"))
+            .ok_or(Error::Failure("undefined in OCCT: null result in the analyzer"))
     }
 
     fn perform(&mut self) -> Result<()> {
@@ -219,6 +220,7 @@ impl Analyzer {
                 ShapeEnum::Solid => {
                     let mut exp = Explorer::find(&s, ShapeEnum::Shell);
                     while exp.more() {
+                        occt_parallel::tick();
                         let sh = exp.current().clone();
                         exp.next();
                         let i = self.idx(&sh)?;
@@ -237,10 +239,20 @@ impl Analyzer {
     }
 
     fn perform_edge(&mut self, n: usize, s: &Shape) -> Result<()> {
-        // CheckPolygonOnTriangulation: always NoError without triangulations (occt-topo keeps none).
+        if let CheckResult::Edge(r) = self.res(n)? {
+            match r.check_polygon_on_triangulation(&Edge::from_shape_unchecked(s.clone())) {
+                Ok(Status::NoError) => {}
+                Ok(status) => add(r.base.own_mut(), status),
+                Err(e) => {
+                    catch(Err(e))?;
+                    r.base.set_fail_status(s);
+                }
+            }
+        }
         let mut maps = MapOfShape::new();
         let mut exp = Explorer::find(s, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             let v = exp.current().clone();
             exp.next();
             let i = self.idx(&v)?;
@@ -258,6 +270,7 @@ impl Analyzer {
         let mut maps = MapOfShape::new();
         let mut exp = Explorer::find(s, ShapeEnum::Vertex);
         while exp.more() {
+            occt_parallel::tick();
             let v = exp.current().clone();
             exp.next();
             let i = self.idx(&v)?;
@@ -272,6 +285,7 @@ impl Analyzer {
         maps.clear();
         let mut exp = Explorer::find(s, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let e = exp.current().clone();
             exp.next();
             let i = self.idx(&e)?;
@@ -304,6 +318,7 @@ impl Analyzer {
         let mut orientofwires = performwire;
         let mut exp = Explorer::find(s, ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             let w = exp.current().clone();
             exp.next();
             let i = self.idx(&w)?;
@@ -335,6 +350,7 @@ impl Analyzer {
             self.res(n)?.set_fail_status(s);
             let mut exp = Explorer::find(s, ShapeEnum::Wire);
             while exp.more() {
+                occt_parallel::tick();
                 let w = exp.current().clone();
                 exp.next();
                 let i = self.idx(&w)?;
@@ -353,15 +369,14 @@ impl Analyzer {
     pub fn is_valid(&self, s: &Shape) -> Result<bool> {
         let i = self.idx(s)?;
         if let Some(r) = &self.results[i] {
-            let first = r.status().first().copied().ok_or(Error::NotImplemented(
-                "undefined behaviour in OCCT: IsValid on an empty status list",
-            ))?;
+            let first = r.status().first().copied().ok_or(Error::Failure("undefined in OCCT: IsValid on an empty status list"))?;
             if first != Status::NoError {
                 return Ok(false);
             }
         }
         let mut it = TIterator::of(s);
         while it.more() {
+            occt_parallel::tick();
             if !self.is_valid(it.value())? {
                 return Ok(false);
             }
@@ -389,10 +404,11 @@ impl Analyzer {
     fn valid_sub(&self, s: &Shape, sub: ShapeEnum) -> Result<bool> {
         let mut exp = Explorer::find(s, sub);
         while exp.more() {
+            occt_parallel::tick();
             let i = self.idx(exp.current())?;
             let r = self.results[i]
                 .as_ref()
-                .ok_or(Error::NotImplemented("undefined behaviour in OCCT: ValidSub on a null result"))?;
+                .ok_or(Error::Failure("undefined in OCCT: ValidSub on a null result"))?;
             let ctx = r.base().contexts().find(|(k, _)| k.is_same(s));
             let Some((_, l)) = ctx else { break };
             if l.iter().any(|st| *st != Status::NoError) {

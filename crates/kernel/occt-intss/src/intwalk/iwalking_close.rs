@@ -135,6 +135,7 @@ impl IWalking {
             let mut a_nb_iter = 10;
             let mut a_nb_bad_root_iter = 0;
             while !arrive {
+                occt_parallel::tick();
                 cadre = self.cadrage(&mut born_inf, &mut born_sup, &mut uvap, &mut pas_c, step_sign);
                 rsnld.perform_bounded(func, &uvap, &born_inf, &born_sup, false);
                 chk(func)?;
@@ -267,7 +268,7 @@ impl IWalking {
                             if arrive {
                                 current_line.add_status_last(false);
                                 current_line.add_point(&psol);
-                                if self.is_valid_end_point(i, save_n) {
+                                if self.is_valid_end_point(i, save_n)? {
                                     Self::remove_first(&mut self.seq_alone, save_n);
                                     if current_line.nb_points() <= 3 {
                                         Self::remove_first(&mut self.seq_ajout, save_n);
@@ -302,7 +303,7 @@ impl IWalking {
                                         self.open_line(k, &psol, pnts1, func, &mut current_line)?;
                                     }
                                 }
-                                if self.is_valid_end_point(i, save_n) {
+                                if self.is_valid_end_point(i, save_n)? {
                                     Self::remove_first(&mut self.seq_alone, save_n);
                                     if current_line.nb_points() <= 2 {
                                         Self::remove_first(&mut self.seq_ajout, save_n);

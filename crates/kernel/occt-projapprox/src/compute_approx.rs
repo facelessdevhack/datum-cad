@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use occt_approx::app_par_curves::Constraint;
 use occt_brepadaptor::SurfaceAdaptor;
-use occt_brepbuilder2::gcpnts::AbscissaPoint;
+use occt_extrema::gcpnts::AbscissaPoint;
 use occt_bspl::bsplclib;
 use occt_convert::comp_bezier::CompBezierCurves2dToBSplineCurve2d;
 use occt_geom::geom2d::{BSplineCurve2d, BezierCurve2d, GeomCurve2d};
@@ -184,6 +184,7 @@ fn function_set_uv_bounds<C: Curve3d + ?Sized>(c: &C, s: &SurfaceAdaptor, b: &mu
                     let mut is_first = true;
                     let mut par = w1 + step;
                     while par <= w2 {
+                        occt_parallel::tick();
                         if !isclandper {
                             par += step;
                         }
@@ -305,6 +306,7 @@ fn function_set_uv_bounds<C: Curve3d + ?Sized>(c: &C, s: &SurfaceAdaptor, b: &mu
                 let plim = w2 + 0.1 * step;
                 let mut par = w1 + step;
                 while par <= plim {
+                    occt_parallel::tick();
                     p = c.value(par)?;
                     let (mut u, _) = cp(&p);
                     u += delta;
@@ -486,6 +488,7 @@ fn function_set_uv_bounds<C: Curve3d + ?Sized>(c: &C, s: &SurfaceAdaptor, b: &mu
                 let plim = w2 + 0.1 * step;
                 let mut par = w1 + step;
                 while par <= plim {
+                    occt_parallel::tick();
                     p = c.value(par)?;
                     let (mut u, _) = spp(&p);
                     u += delta;
@@ -551,6 +554,7 @@ fn function_set_uv_bounds<C: Curve3d + ?Sized>(c: &C, s: &SurfaceAdaptor, b: &mu
             let plim = w2 + 0.1 * step;
             let mut par = w1 + step;
             while par <= plim {
+                occt_parallel::tick();
                 p = c.value(par)?;
                 let (mut u, mut v) = tp(&p);
                 u += delta_u;
@@ -729,6 +733,7 @@ impl<'a, C: Curve3d + ?Sized> ProjLibFunction<'a, C> {
 }
 
 impl<C: Curve3d + ?Sized> AppContFunction for ProjLibFunction<'_, C> {
+    type Error = crate::Error;
     fn nb_pnt(&self) -> i32 {
         0
     }

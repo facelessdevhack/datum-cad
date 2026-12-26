@@ -764,10 +764,13 @@ impl LawBSpline {
             let u1 = self.flatknots[self.deg as usize];
             let u2 = self.flatknots[self.flatknots.len() - self.deg as usize - 1];
             let period = u2 - u1;
+            parameter = occt_gp::few_turns(parameter, period);
             while parameter > u2 {
+                occt_parallel::tick();
                 parameter -= period;
             }
             while parameter < u1 {
+                occt_parallel::tick();
                 parameter += period;
             }
         }
@@ -1134,6 +1137,7 @@ impl LawBSpline {
             while (i1 as usize) < the_knots.len()
                 && (the_knots[i1 as usize] - new_u).abs() <= tol
             {
+                occt_parallel::tick();
                 i1 += 1;
             }
             let i2 = if (the_knots[(i1 - 1) as usize] - new_u).abs() <= tol {
@@ -1157,18 +1161,38 @@ impl LawBSpline {
         )
     }
 
+    /// `MovePointAndTangent`: the law goes through `p` with slope `tangent` at `u`. The answer is OCCT's error status,
+    /// 0 when the law was changed.
     pub fn move_point_and_tangent(
         &mut self,
-        _u: f64,
-        _p: f64,
-        _tangent: f64,
-        _tolerance: f64,
-        _starting_condition: i32,
-        _ending_condition: i32,
-    ) -> Result<i32> {
-        Err(Error::NotImplemented(
-            "BSplCLib::MovePointAndTangent not yet in occt-bspl",
-        ))
+        u: f64,
+        p: f64,
+        tangent: f64,
+        tolerance: f64,
+        starting_condition: i32,
+        ending_condition: i32,
+    ) -> i32 {
+        let (value, slope) = self.d1(u);
+        let moved = bsplclib::move_point_and_tangent(
+            u,
+            1,
+            &[p - value],
+            &[tangent - slope],
+            tolerance,
+            self.deg,
+            starting_condition,
+            ending_condition,
+            &self.poles,
+            self.weights.as_deref(),
+            &self.flatknots,
+        );
+        match moved {
+            Ok(poles) => {
+                self.poles = poles;
+                0
+            }
+            Err(status) => status,
+        }
     }
 }
 
@@ -1198,6 +1222,7 @@ impl LawBSplineKnotSplitting {
                 splits.push(first_index);
                 let mut index = first_index + 1;
                 while index < last_index {
+                    occt_parallel::tick();
                     if degree - mults[(index - 1) as usize] < continuity_range {
                         splits.push(index);
                     }

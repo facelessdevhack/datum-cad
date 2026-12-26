@@ -11,7 +11,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, State};
 
 use crate::error::Result;
-use crate::helpers::gce_make_circ_3p;
+use occt_gce::gce::MakeCirc;
 use crate::root::Root;
 
 /// Returns the length of the edge (`IntTools::Length`).
@@ -30,9 +30,11 @@ pub fn remove_identical_roots(seq: &mut Vec<Root>, eps_t: f64) {
     let eps_t2 = 0.5 * eps_t;
     let mut j = 0usize;
     while j < seq.len() {
+        occt_parallel::tick();
         let rj = seq[j].root();
         let mut k = j + 1;
         while k < seq.len() {
+            occt_parallel::tick();
             let rk = seq[k].root();
             if (rj - rk).abs() < eps_t2 {
                 seq.remove(k);
@@ -46,7 +48,7 @@ pub fn remove_identical_roots(seq: &mut Vec<Root>, eps_t: f64) {
 
 /// Sort `seq` in increasing order of root parameter (`IntTools::SortRoots`).
 pub fn sort_roots(seq: &mut [Root], _eps_t: f64) {
-    seq.sort_by(|a, b| a.root().partial_cmp(&b.root()).unwrap_or(std::cmp::Ordering::Equal));
+    seq.sort_by(|a, b| occt_gp::ccmp(a.root(), b.root()));
 }
 
 /// Find the states (before and after) for each root (`IntTools::FindRootStates`).
@@ -130,11 +132,10 @@ pub fn get_radius(c: &BRepAdaptorCurve, t1: f64, t3: f64) -> Result<(i32, f64)> 
     let p1 = ca.value(t1)?;
     let p2 = ca.value(t2)?;
     let p3 = ca.value(t3)?;
-    match gce_make_circ_3p(&p1, &p2, &p3) {
-        Ok(circ) => Ok((0, circ.radius())),
-        Err(1..=3) => Ok((2, 0.0)),
-        Err(_) => Ok((-1, 0.0)),
-    }
+    Ok(match MakeCirc::pnt_pnt_pnt(&p1, &p2, &p3) {
+        Ok(circ) => (0, circ.radius()),
+        Err(_) => (2, 0.0),
+    })
 }
 
 /// Prepare sampling parameter array (`IntTools::PrepareArgs`).

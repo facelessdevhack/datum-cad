@@ -1,5 +1,7 @@
 # The gates of AGENTS.md on GitHub: every pull request, and main.
-# The container brings Ubuntu 26.04, which packages the OCCT 7.9 the build needs.
+# datum's geometry kernel is in Rust (crates/kernel): no gate needs OpenCASCADE. Only `lint` installs it,
+# to compile the C++ side (the feature `opencascade`) too.
+# The container brings Ubuntu 26.04, which packages OCCT 7.9.
 name: ci
 on:
   pull_request:
@@ -39,6 +41,12 @@ jobs:
       build_cache: ${{ steps.build_cache.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v7
+      - &which-kernel
+        name: Which kernel
+        id: kernel
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "tree=$(git rev-parse HEAD:crates/kernel)" >> "$GITHUB_OUTPUT"
       - name: Find a green run of this workflow on the same files
         id: find
         continue-on-error: true
@@ -78,7 +86,8 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: *cached
-          key: &build dependencies-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
+          # The build job's cache holds the compiled kernel, so its name says from which files.
+          key: &build dependencies-${{ steps.kernel.outputs.tree }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', '.github/workflows/ci.yml') }}
           lookup-only: true
 
   lint:
@@ -88,7 +97,7 @@ jobs:
     container: { image: "ubuntu:26.04" }
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
-    env: &build-packages
+    env:
       FIRST_PACKAGES: git ca-certificates curl build-essential pkg-config python3 zstd
       PACKAGES: >-
         libocct-foundation-dev libocct-modeling-data-dev libocct-modeling-algorithms-dev
@@ -138,20 +147,25 @@ jobs:
       - name: Clippy, browser viewer
         if: ${{ !cancelled() }}
         run: cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
+      # Before the packages of OpenCASCADE are there: a plain build needs none.
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets -- -D warnings
       - &wait-for-packages
         name: Wait for the other packages
         if: ${{ !cancelled() }}
         run: |
           timeout 600 bash -c 'until [ -s /tmp/packages.exit ]; do sleep 0.2; done' || true
           [ "$(cat /tmp/packages.exit)" = 0 ] || { tail -40 /tmp/packages.log; exit 1; }
-      - name: Clippy
+      # Nothing else in CI compiles the C++ kernel: a change of the bridge would break the way back to it unseen.
+      - name: Clippy, C++ kernel
         if: ${{ !cancelled() }}
-        run: cargo clippy --all-targets -- -D warnings
-      - &keep-dependencies
-        name: Keep only the dependencies
+        run: cargo clippy --all-targets --features datum-occt/opencascade -- -D warnings
+      - name: Keep only the dependencies
         if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
         run: |
-          find target -type d -path '*/build/datum-*' -prune -exec rm -rf {} +
+          # (cargo compiles the crates of a path again in a new checkout: those of the kernel too.)
+          find target \( -path '*/build/datum-*' -o -name '*occt*' -o -name '*datum_kernel*' -o -name 'datum-kernel-*' \) -prune -exec rm -rf {} +
           rm -rf target/debug/*datum* target/core/debug/*datum* target/tmp target/core/tmp target/ci-*
           du -sh target
       - &save-dependencies
@@ -171,24 +185,57 @@ jobs:
       volumes: &unused ["/usr/local/lib/android:/host/android", "/usr/share/dotnet:/host/dotnet", "/opt/ghc:/host/ghc"]
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
-    env: *build-packages
+    env:
+      FIRST_PACKAGES: git ca-certificates curl build-essential pkg-config python3 zstd
     steps:
       - &free-disk
         name: Delete the VM's unused tools (it starts with 13 GB free)
         run: nohup rm -rf /host/android/* /host/dotnet/* /host/ghc/* > /dev/null 2>&1 &
       - *first-packages
-      - *packages
       - uses: actions/checkout@v7
       - *delete-unread
       - *rust
+      - *which-kernel
       - name: Compiled dependencies
         id: dependencies
         uses: actions/cache/restore@v6
         with:
           path: *cached
           key: *build
-          restore-keys: dependencies-
-      - *wait-for-packages
+          restore-keys: |
+            dependencies-${{ steps.kernel.outputs.tree }}-
+            dependencies-
+      # cargo compiles a crate of a path again when its files are newer than its build, and a checkout
+      # makes every file new. So the files of the kernel get an old time, but only when the cache says
+      # that it was compiled from exactly these files. Else what it holds of the kernel is deleted:
+      # everything a later cache holds of it is then from the files its name says.
+      - name: Keep the compiled kernel, if it is of these files
+        env:
+          KERNEL_TREE: ${{ steps.kernel.outputs.tree }}
+        run: |
+          if [ "$(cat target/kernel-tree 2> /dev/null)" = "$KERNEL_TREE" ]; then
+            echo "The cache has this kernel compiled."
+            find crates/kernel -exec touch -h -d 2000-01-01 {} +
+          else
+            echo "The kernel is compiled anew."
+            if [ -d target ]; then find target -name '*occt*' -prune -exec rm -rf {} +; fi
+          fi
+          rm -f target/kernel-tree
+      # A shared library in this job only, as OpenCASCADE was one: each of the 200 test programs would
+      # else link the whole kernel into itself (10 GB instead of 2.6, and minutes of linking).
+      # After the cache steps: their names hash the manifests of the repository.
+      - name: Link the kernel once
+        run: |
+          printf '\n[lib]\ncrate-type = ["dylib"]\n' >> crates/datum-kernel/Cargo.toml
+          # A shared library needs Rust's std shared too. cargo asks for that only when the library's
+          # package is not one it was told to build, and datum-kernel is one.
+          cat > /tmp/rustc-wrapper <<'EOF'
+          #!/bin/sh
+          case " $* " in *" --crate-name datum_kernel "*" --crate-type dylib "*) exec "$@" -C prefer-dynamic ;; esac
+          exec "$@"
+          EOF
+          chmod +x /tmp/rustc-wrapper
+          echo RUSTC_WRAPPER=/tmp/rustc-wrapper >> "$GITHUB_ENV"
       - name: Build all tests
         run: |
           cargo test -p datum-core --no-run --target-dir target/core --message-format=json-render-diagnostics > /tmp/core.json &
@@ -208,7 +255,15 @@ jobs:
           if-no-files-found: error
       - name: Doc tests
         run: cargo --config "$OPTIMISED_CORE" test --workspace --doc
-      - *keep-dependencies
+      - name: Keep the dependencies and the kernel
+        if: ${{ steps.dependencies.outputs.cache-hit != 'true' }}
+        env:
+          KERNEL_TREE: ${{ steps.kernel.outputs.tree }}
+        run: |
+          find target \( -path '*/build/datum-*' -o -name '*datum_kernel*' -o -name 'datum-kernel-*' \) -prune -exec rm -rf {} +
+          rm -rf target/debug/*datum* target/core/debug/*datum* target/tmp target/core/tmp target/ci-*
+          echo "$KERNEL_TREE" > target/kernel-tree
+          du -sh target
       - *save-dependencies
 
   test:
@@ -223,10 +278,9 @@ jobs:
     defaults: { run: { shell: bash } }
     env:
       FIRST_PACKAGES: git ca-certificates python3 zstd
+      # (Gmsh, which the FEM tests load, brings libraries of OpenCASCADE for itself; datum links none.)
       PACKAGES: >-
-        acl libocct-data-exchange-7.9 libocct-foundation-7.9 libocct-modeling-algorithms-7.9
-        libocct-modeling-data-7.9 libocct-ocaf-7.9 libocct-visualization-7.9
-        libgmsh4.14 xvfb xauth libgl1-mesa-dri libglx-mesa0 libvulkan1 mesa-vulkan-drivers
+        acl libgmsh4.14 libvulkan1 mesa-vulkan-drivers
     strategy:
       fail-fast: false
       matrix:
@@ -254,7 +308,7 @@ jobs:
           echo "Least memory available: $(sort -n /tmp/available.txt | head -1) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h /
 
-  # The geometry kernel (crates/kernel), a cargo workspace of its own that nothing in datum uses yet.
+  # The geometry kernel (crates/kernel), a cargo workspace of its own, with its own tests.
   # It needs no package of OpenCASCADE. The same container as the other jobs: its stored numbers hold for
   # one version of the C library's sine and cosine.
   kernel:

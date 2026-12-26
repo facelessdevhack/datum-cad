@@ -81,6 +81,7 @@ impl ShapeSet {
 
         let mut exp = Explorer::new(s, shape_type, ShapeEnum::Shape);
         while exp.more() {
+            occt_parallel::tick();
             let sx = exp.current();
             if shape_type == ShapeEnum::Edge {
                 if let Some(ex) = sx.as_edge() {
@@ -108,9 +109,7 @@ impl ShapeSet {
         }
 
         for sx in &self.shapes {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            sx.hash_same(&mut h);
-            let id = (h.finish() as usize) % self.upper + 1;
+            let id = (sx.hash_code() as usize) % self.upper + 1;
             self.sum = self.sum.wrapping_add(normalized_ids(id, self.nb_shapes));
         }
     }

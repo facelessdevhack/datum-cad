@@ -1,18 +1,15 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
-//! Unit tests for non-analytic surface classification (`SurfacePolyhedron` + Newton-Raphson),
-//! thin curved wire refinement in `FClass2d`, general `ext_cc_line`, and `defl_curv_intervals`.
+//! Lines through faces on free-form surfaces, and points in thin wires (`FClass2d`), against known answers.
 
 use std::sync::Arc;
 
-use occt_classify::brep_class3d::{CurvesFaceIntersector, SolidClassifier};
-use occt_classify::ext_cc::ext_cc_line;
-use occt_classify::ext_pc2d::defl_curv_intervals;
+use occt_classify::brep_class3d::SolidClassifier;
+use occt_classify::curves_face::CurvesFaceIntersector;
 use occt_classify::fclass2d::FClass2d;
-use occt_classify::int_curve_surface::TransitionOnCurve;
-use occt_extrema::curve_tool::CurveTool;
+use occt_extrema2::int_cs::TransitionOnCurve;
 use occt_geom::geom2d::{BezierCurve2d, Circle2d, Curve2d, HCurve2d, Line2d};
 use occt_geom::{
-    BSplineCurve, BezierCurve, BezierSurface, Curve, CurveType, Geom2dAdaptorCurve, GeomCurve, HCurve, HSurface, Line,
+    BSplineSurface, BezierCurve, BezierSurface, Curve, HCurve, HSurface, Line,
     Plane, Surface, SurfaceOfLinearExtrusion, SurfaceOfRevolution,
 };
 use occt_gp::{Ax1, Ax2d, Ax3, Dir, Dir2d, Lin, Pnt, Pnt2d, Vec3};
@@ -93,7 +90,7 @@ fn bezier_face_intersector_hits_and_transitions() {
     let surf = make_bezier_dome_surface(0.8);
     let face = make_rect_face(surf, 0.0, 1.0, 0.0, 1.0);
 
-    let mut inter = CurvesFaceIntersector::new(&face, true).unwrap();
+    let mut inter = CurvesFaceIntersector::with_options(&face, 1e-7, true, false).unwrap();
     assert!(!inter.bounding().is_void(), "polyhedron bounding box must be populated");
 
     // Vertical ray up through center (0, 0, -5) -> +Z: surface normal is +Z, so dot(dir, n) > 0 => Out.
@@ -111,7 +108,7 @@ fn bezier_face_intersector_hits_and_transitions() {
 
     // Reversed face flips transition to In.
     let rev_face = face.oriented(Orientation::Reversed);
-    let mut inter_rev = CurvesFaceIntersector::new(&rev_face, true).unwrap();
+    let mut inter_rev = CurvesFaceIntersector::with_options(&rev_face, 1e-7, true, false).unwrap();
     inter_rev.perform(&ray_up, -100.0, 100.0).unwrap();
     assert_eq!(inter_rev.nb_pnt(), 1);
     assert_eq!(inter_rev.transition(1), TransitionOnCurve::In);
@@ -203,7 +200,7 @@ fn revolution_and_extrusion_surface_intersector() {
         SurfaceOfRevolution::new(meridian, &Ax1::new(Pnt::new(0.0, 0.0, 0.0), Dir::DZ)),
     ));
     let rev_face = make_rect_face(rev_surf, 0.0, std::f64::consts::PI, 0.0, 1.0);
-    let mut inter = CurvesFaceIntersector::new(&rev_face, true).unwrap();
+    let mut inter = CurvesFaceIntersector::with_options(&rev_face, 1e-7, true, false).unwrap();
     // Ray along +Y at z = 0.5 should hit the revolved surface once at y > 0.
     let ray = Lin::from_pnt_dir(Pnt::new(0.0, 0.0, 0.5), Dir::DY);
     inter.perform(&ray, 0.0, 10.0).unwrap();
@@ -222,7 +219,7 @@ fn revolution_and_extrusion_surface_intersector() {
     ));
     let ext_surf: HSurface = Arc::new(Surface::LinearExtrusion(SurfaceOfLinearExtrusion::new(profile, Dir::DZ)));
     let ext_face = make_rect_face(ext_surf, 0.0, 1.0, 0.0, 3.0);
-    let mut inter_ext = CurvesFaceIntersector::new(&ext_face, true).unwrap();
+    let mut inter_ext = CurvesFaceIntersector::with_options(&ext_face, 1e-7, true, false).unwrap();
     let ray_y = Lin::from_pnt_dir(Pnt::new(0.0, -2.0, 1.5), Dir::DY);
     inter_ext.perform(&ray_y, 0.0, 10.0).unwrap();
     assert_eq!(inter_ext.nb_pnt(), 1);
@@ -306,79 +303,15 @@ fn fclass2d_thin_curved_sliver_refinement() {
     let face: Face = bb.make_face(Some(pln), tol);
     bb.add(face.as_shape(), wire.as_shape()).unwrap();
 
-    // Must not return NotImplemented!
     let cls = FClass2d::new(&face, 1e-7).unwrap();
-    // Midpoint of the thin sliver at angle pi/2, r = 0.99995
-    assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.99995), false).unwrap(), State::In);
+    // In the middle of the sliver. At the top of the arcs OCCT says Out: its polygon is too coarse there (DEPARTURES.md).
+    for a in [0.123f64, 0.3, 0.7, std::f64::consts::FRAC_PI_2] {
+        assert_eq!(cls.perform(&Pnt2d::new(0.99995 * a.cos(), 0.99995 * a.sin()), false).unwrap(), State::In);
+    }
     // Just outside inner radius
     assert_eq!(cls.perform(&Pnt2d::new(0.0, 0.9995), false).unwrap(), State::Out);
     // Just outside outer radius
     assert_eq!(cls.perform(&Pnt2d::new(0.0, 1.0005), false).unwrap(), State::Out);
-}
-
-#[test]
-fn ext_cc_line_and_defl_curv_intervals_freeform() {
-    // Free-form Bezier curve: y = 0.5 at u = 0.5, intersected by line along Z at (0, 0.5, z).
-    struct BezWrap(BezierCurve);
-    impl CurveTool for BezWrap {
-        fn first_parameter(&self) -> f64 { 0.0 }
-        fn last_parameter(&self) -> f64 { 1.0 }
-        fn get_type(&self) -> CurveType { CurveType::BezierCurve }
-        fn nb_intervals(&self, _: occt_geom::Shape) -> occt_extrema::Result<i32> { Ok(1) }
-        fn intervals(&self, _: occt_geom::Shape) -> occt_extrema::Result<Vec<f64>> { Ok(vec![0.0, 1.0]) }
-        fn is_periodic(&self) -> occt_extrema::Result<bool> { Ok(false) }
-        fn period(&self) -> occt_extrema::Result<f64> { unreachable!() }
-        fn resolution(&self, r: f64) -> f64 { r }
-        fn value(&self, u: f64) -> occt_extrema::Result<Pnt> { Ok(self.0.d0(u)?) }
-        fn d1(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3)> {
-            let r = self.0.d1(u)?;
-            Ok((r.p, r.d1))
-        }
-        fn d2(&self, u: f64) -> occt_extrema::Result<(Pnt, Vec3, Vec3)> {
-            let r = self.0.d2(u)?;
-            Ok((r.p, r.d1, r.d2))
-        }
-        fn dn(&self, u: f64, n: i32) -> occt_extrema::Result<Vec3> { Ok(self.0.dn(u, n)?) }
-        fn line(&self) -> occt_extrema::Result<Lin> { unreachable!() }
-        fn circle(&self) -> occt_extrema::Result<occt_gp::Circ> { unreachable!() }
-        fn ellipse(&self) -> occt_extrema::Result<occt_gp::Elips> { unreachable!() }
-        fn hyperbola(&self) -> occt_extrema::Result<occt_gp::Hypr> { unreachable!() }
-        fn parabola(&self) -> occt_extrema::Result<occt_gp::Parab> { unreachable!() }
-        fn bezier(&self) -> occt_extrema::Result<&BezierCurve> { Ok(&self.0) }
-        fn bspline(&self) -> occt_extrema::Result<&BSplineCurve> { unreachable!() }
-    }
-
-    let bez = BezWrap(
-        BezierCurve::new(vec![
-            Pnt::new(-1.0, 0.0, 0.0),
-            Pnt::new(0.0, 1.0, 0.0),
-            Pnt::new(1.0, 0.0, 0.0),
-        ])
-        .unwrap(),
-    );
-    let line = Lin::from_pnt_dir(Pnt::new(0.0, 0.5, -1.0), Dir::DZ);
-    let res = ext_cc_line(&bez, &line, 0.0, 1.0, -5.0, 5.0).unwrap();
-    assert!(res.done);
-    let min_sq = res.sq.iter().copied().fold(f64::INFINITY, f64::min);
-    assert!(min_sq < 1e-12, "expected intersection sq_dist ~ 0, got {min_sq}");
-
-    // 2D Bezier curve deflection intervals
-    let c2: HCurve2d = Arc::new(Curve2d::Bezier(
-        BezierCurve2d::new(vec![
-            Pnt2d::new(0.0, 0.0),
-            Pnt2d::new(1.0, 2.0),
-            Pnt2d::new(2.0, 0.0),
-        ])
-        .unwrap(),
-    ));
-    let ad = Geom2dAdaptorCurve::new(&c2).unwrap();
-    let iv = defl_curv_intervals(&ad).unwrap();
-    assert!(iv.len() >= 2);
-    assert!((iv[0] - 0.0).abs() < 1e-12);
-    assert!((*iv.last().unwrap() - 1.0).abs() < 1e-12);
-    for w in iv.windows(2) {
-        assert!(w[1] > w[0]);
-    }
 }
 
 #[test]
@@ -404,7 +337,7 @@ fn bspline_surface_multi_hit_and_grazing() {
     let surf: HSurface = Arc::new(Surface::BSpline(bsp));
     let face = make_rect_face(surf, 0.0, 2.0, 0.0, 1.0);
 
-    let mut inter = CurvesFaceIntersector::new(&face, true).unwrap();
+    let mut inter = CurvesFaceIntersector::with_options(&face, 1e-7, true, false).unwrap();
     // Horizontal ray along +X at y=0.5, z=0.3 should intersect the positive half-wave twice!
     let ray = Lin::from_pnt_dir(Pnt::new(-1.0, 0.5, 0.3), Dir::DX);
     inter.perform(&ray, 0.0, 10.0).unwrap();
@@ -413,4 +346,86 @@ fn bspline_surface_multi_hit_and_grazing() {
     assert!(inter.w_parameter(1) < inter.w_parameter(2));
     // Opposite transitions entering and leaving the hump
     assert_ne!(inter.transition(1), inter.transition(2));
+}
+
+/// A wall 100 mm long at y = 1.7 with a bump of 0.6 between x = 61.4 and 63.8: `y` over `x` is one cubic with many spans.
+/// Its poles lie at the averages of three knots each, so `x` is the parameter.
+struct Wall {
+    knots: Vec<f64>,
+    x: Vec<f64>,
+    y: Vec<f64>,
+}
+
+impl Wall {
+    fn new(spans: usize) -> Wall {
+        let knots: Vec<f64> = (0..=spans).map(|i| 100.0 * i as f64 / spans as f64).collect();
+        let flat = |i: usize| knots[i.saturating_sub(3).min(spans)];
+        let x: Vec<f64> = (0..spans + 3).map(|i| (flat(i + 1) + flat(i + 2) + flat(i + 3)) / 3.0).collect();
+        let y = x.iter().map(|x| if (61.4..63.8).contains(x) { 2.3 } else { 1.7 }).collect();
+        Wall { knots, x, y }
+    }
+
+    /// Its `y` at `x`, by de Boor's algorithm.
+    fn at(&self, x: f64) -> f64 {
+        let spans = self.knots.len() - 1;
+        let flat = |i: usize| self.knots[i.saturating_sub(3).min(spans)];
+        let k = ((x / 100.0 * spans as f64) as usize).min(spans - 1) + 3;
+        let mut d: Vec<f64> = (0..4).map(|j| self.y[k - 3 + j]).collect();
+        for r in 1..=3 {
+            for j in (r..=3).rev() {
+                let (a, b) = (flat(k - 3 + j), flat(k + 1 + j - r));
+                let t = (x - a) / (b - a);
+                d[j] = (1.0 - t) * d[j - 1] + t * d[j];
+            }
+        }
+        d[3]
+    }
+
+    /// The wall from z = 0 to 2.
+    fn face(&self) -> Face {
+        let poles: Vec<Pnt> = self.x.iter().zip(&self.y).flat_map(|(x, y)| [0.0, 2.0].map(|z| Pnt::new(*x, *y, z))).collect();
+        let last = self.knots.len() - 1;
+        let mults: Vec<i32> = (0..=last).map(|i| if i == 0 || i == last { 4 } else { 1 }).collect();
+        let s = BSplineSurface::new(&poles, 2, &self.knots, &[0.0, 2.0], &mults, &[2, 2], 3, 1, false, false).unwrap();
+        make_rect_face(Arc::new(Surface::BSpline(s)), 0.0, 100.0, 0.0, 2.0)
+    }
+}
+
+/// A line that runs along a long wall goes in and out of each bump. (OCCT looks at 40 x 40 points of the whole face and
+/// loses one that is narrower, #53.)
+#[test]
+fn a_line_along_a_long_wall_meets_every_bump() {
+    for spans in [1, 25, 100, 200, 400] {
+        let wall = Wall::new(spans);
+        let mut inter = CurvesFaceIntersector::with_options(&wall.face(), 1e-7, true, false).unwrap();
+        let mut met = 0;
+        for y in [1.71, 1.75, 1.8, 1.9, 2.0, 2.1, 2.25] {
+            for lean in [-0.002, 0.0, 0.003] {
+                let line = Lin::from_pnt_dir(Pnt::new(-10.0, y, 0.7), Dir::new(1.0, lean, 0.004).unwrap());
+                let height = |x: f64| y + lean * (x + 10.0) - wall.at(x);
+                // Where the line changes sides, in steps of 0.01 mm.
+                let mut right = Vec::new();
+                for k in 0..10_000 {
+                    let (mut a, mut b) = (0.01 * k as f64, 0.01 * (k + 1) as f64);
+                    if (height(a) > 0.0) != (height(b) > 0.0) {
+                        for _ in 0..50 {
+                            let m = 0.5 * (a + b);
+                            *(if (height(m) > 0.0) == (height(a) > 0.0) { &mut a } else { &mut b }) = m;
+                        }
+                        right.push(a);
+                    }
+                }
+                inter.perform(&line, 0.0, 200.0).unwrap();
+                assert!(inter.is_done());
+                let found: Vec<f64> = (1..=inter.nb_pnt()).map(|i| inter.pnt(i).x()).collect();
+                assert_eq!(found.len(), right.len(), "{spans} spans, y = {y}, {lean}: {found:?}, really {right:?}");
+                assert!(found.iter().zip(&right).all(|(a, b)| (a - b).abs() < 1e-8), "{found:?}, really {right:?}");
+                met += right.len();
+            }
+        }
+        assert!(spans < 100 || met > 20, "{spans} spans: {met}");
+        // One that lies in the wall says so.
+        inter.perform(&Lin::from_pnt_dir(Pnt::new(-10.0, 1.7, 0.7), Dir::DX), 0.0, 200.0).unwrap();
+        assert!(inter.touched().is_some() && !inter.is_done());
+    }
 }

@@ -6,6 +6,7 @@
 //! the wire (Geom2dInt_GInter, tolerance 1e-10) and accepts crossings near a common vertex; `Orientation` walks the
 //! wire from vertex to vertex, choosing in 2D (ChoixUV) where more than one edge leaves a vertex.
 
+use crate::tool;
 use crate::error::{Error, Result};
 use crate::result::ResultBase;
 use crate::status::{add, Status};
@@ -15,6 +16,7 @@ use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, WireExplorer};
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{CurveType, Geom2dAdaptorCurve, GeomCurve};
 use occt_gp::{elclib, precision, Lin, Pnt, Pnt2d, Vec2d};
+use occt_int2d::curve_tool::CurveTool;
 use occt_int2d::ginter::GInter;
 use occt_int2d::intres2d::{Domain, IntersectionPoint, Position};
 use occt_topo::brep::tool as bt;
@@ -69,9 +71,11 @@ impl WireCheck {
         let mut nbedge = 0;
         self.map_ve.clear();
         while exp.more() {
+            occt_parallel::tick();
             nbedge += 1;
             let mut expv = Explorer::find(exp.current(), ShapeEnum::Vertex);
             while expv.more() {
+                occt_parallel::tick();
                 let vtx = expv.current();
                 let mut index = self.map_ve.find_index(vtx);
                 if index == 0 {
@@ -90,6 +94,7 @@ impl WireCheck {
             propagate(&self.map_ve, exp.current(), &mut map_e);
             exp.reinit();
             while exp.more() {
+                occt_parallel::tick();
                 if !map_e.contains(exp.current()) {
                     add(&mut lst, Status::NotConnected);
                     break;
@@ -137,6 +142,7 @@ impl WireCheck {
         let me = self.base.shape.clone();
         let mut exp = Explorer::find(s, ShapeEnum::Wire);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(&me) {
                 break;
             }
@@ -195,6 +201,7 @@ impl WireCheck {
         self.map_ve.clear();
         let mut exp = Explorer::find(&me, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let e = exp.current().clone();
             if is_oriented(&e) {
                 match cradoc.iter_mut().find(|(k, _)| k.is_same(&e)) {
@@ -204,6 +211,7 @@ impl WireCheck {
                 map_s.add(&e);
                 let mut expv = Explorer::find(&e, ShapeEnum::Vertex);
                 while expv.more() {
+                    occt_parallel::tick();
                     if is_oriented(expv.current()) {
                         let mut index = self.map_ve.find_index(expv.current());
                         if index == 0 {
@@ -221,6 +229,7 @@ impl WireCheck {
             map_s.clear();
             exp.reinit();
             while exp.more() {
+                occt_parallel::tick();
                 if is_oriented(exp.current()) {
                     break;
                 }
@@ -276,6 +285,7 @@ impl WireCheck {
         let mut nb_oriented = 0;
         let mut exp = Explorer::find(&me, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             if is_oriented(exp.current()) {
                 nb_oriented += 1;
             }
@@ -293,6 +303,7 @@ impl WireCheck {
         let first_vertex = wexp.current_vertex().clone();
         let mut last_edge = Edge::default();
         while wexp.more() {
+            occt_parallel::tick();
             nb_found += 1;
             last_edge = wexp.current().clone();
             wexp.next()?;
@@ -339,9 +350,9 @@ impl WireCheck {
             return Ok(closed_stat);
         }
         let cur_vertex = wexp.current_vertex().clone();
-        let tol3d = bt::tolerance_vertex(&first_vertex).max(bt::tolerance_vertex(&cur_vertex));
-        let pnt_ref = bt::pnt(&first_vertex);
-        let pnt = bt::pnt(&cur_vertex);
+        let tol3d = tool::tolerance_vertex(&first_vertex)?.max(tool::tolerance_vertex(&cur_vertex)?);
+        let pnt_ref = tool::pnt(&first_vertex)?;
+        let pnt = tool::pnt(&cur_vertex)?;
         if !is_distance_in_2d_tolerance(&face_surface, &p_first, &p_last, tol3d)? {
             closed_stat = Status::NotClosed;
         }
@@ -374,6 +385,7 @@ impl WireCheck {
         let mut the_ref = Shape::default();
         let mut exp = Explorer::find(&me, ShapeEnum::Edge);
         while exp.more() {
+            occt_parallel::tick();
             let edg = exp.current().clone();
             if is_oriented(&edg) {
                 map_s.add(&edg);
@@ -381,6 +393,7 @@ impl WireCheck {
                 the_ref = edg.clone();
                 let mut vte = Explorer::find(&edg, ShapeEnum::Vertex);
                 while vte.more() {
+                    occt_parallel::tick();
                     let vto = vte.current().orientation();
                     if vto == Orientation::Forward {
                         vf = vte.current().clone();
@@ -405,6 +418,7 @@ impl WireCheck {
             let nb_ori_no_degen = self.map_ve.extent() as i32;
             let is_go_fwd = !vl.is_null();
             while index < nb_ori_no_degen {
+                occt_parallel::tick();
                 let mut ledge: Vec<Shape> = Vec::new();
                 let ind = if !vl.is_null() {
                     self.map_ve.find_index(&vl)
@@ -416,7 +430,7 @@ impl WireCheck {
                 };
                 if ind == 0 {
                     // myMapVE(0): Standard_OutOfRange, compiled out in release; OCCT reads out of bounds.
-                    return Err(Error::NotImplemented("undefined behaviour in OCCT: BRepCheck_Wire::Orientation index 0"));
+                    return Err(Error::Failure("undefined in OCCT: BRepCheck_Wire::Orientation index 0"));
                 }
                 let edges = self.map_ve.find_from_index(ind).clone();
                 for edg in &edges {
@@ -431,6 +445,7 @@ impl WireCheck {
                     if !contains || ortmp != orient {
                         let mut vte = Explorer::find(edg, ShapeEnum::Vertex);
                         while vte.more() {
+                            occt_parallel::tick();
                             let vto = vte.current().orientation();
                             if !vl.is_null() {
                                 if vto == Orientation::Forward && vl.is_same(vte.current()) {
@@ -482,6 +497,7 @@ impl WireCheck {
                     let mut found = false;
                     let mut vte = Explorer::find(&ledge[0], ShapeEnum::Vertex);
                     while vte.more() {
+                        occt_parallel::tick();
                         let vto = vte.current().orientation();
                         if !vl.is_null() {
                             if vto == Orientation::Reversed {
@@ -525,15 +541,14 @@ impl WireCheck {
                     ledge.clear();
                     let ind = self.map_ve.find_index(&v_ref);
                     if ind == 0 {
-                        return Err(Error::NotImplemented(
-                            "undefined behaviour in OCCT: BRepCheck_Wire::Orientation index 0",
-                        ));
+                        return Err(Error::Failure("undefined in OCCT: BRepCheck_Wire::Orientation index 0"));
                     }
                     let edges = self.map_ve.find_from_index(ind).clone();
                     for edg in &edges {
                         if !the_ref.is_same(edg) {
                             let mut vte = Explorer::find(edg, ShapeEnum::Vertex);
                             while vte.more() {
+                                occt_parallel::tick();
                                 if vte.current().orientation() == Orientation::Reversed && v_ref.is_same(vte.current()) {
                                     ledge.push(edg.clone());
                                     break;
@@ -577,6 +592,7 @@ impl WireCheck {
         let mut emap = EqualMap::default();
         let mut it = TIterator::of(&me);
         while it.more() {
+            occt_parallel::tick();
             if it.value().shape_type() == ShapeEnum::Edge {
                 emap.add(it.value());
             }
@@ -630,20 +646,9 @@ impl WireCheck {
                 c1.load(tab_cur[i].as_ref().expect("pcurve"))?;
                 my_domain1 = tab_dom[i - 1];
             }
-            // Inter.Perform(C1, myDomain1, tolint, tolint): the self-intersection of one curve.
-            let self_points: Vec<IntersectionPoint> = match c1.get_type() {
-                CurveType::Line
-                | CurveType::Circle
-                | CurveType::Ellipse
-                | CurveType::Parabola
-                | CurveType::Hyperbola => Vec::new(),
-                _ if !auto_intersection_is_possible(&c1, &my_domain1)? => Vec::new(),
-                _ => {
-                    return Err(Error::NotImplemented(
-                        "Geom2dInt_GInter::Perform(C, D, ...): self-intersection of a free-form pcurve",
-                    ))
-                }
-            };
+            inter.perform_self_domain(&CurveTool(&c1), &my_domain1, tolint, tolint)?;
+            let self_points: Vec<IntersectionPoint> =
+                if inter.is_done() { inter.points().to_vec() } else { Vec::new() };
             let c3_1 = curve3d(&e1);
             for ip in &self_points {
                 if ip.transition_of_first().position_on_curve() == Position::Middle
@@ -653,10 +658,11 @@ impl WireCheck {
                     let mut localok = false;
                     let mut ev = Explorer::find(&e1, ShapeEnum::Vertex);
                     while !localok && ev.more() {
+                        occt_parallel::tick();
                         let vtt = Vertex::from_shape_unchecked(ev.current().clone());
-                        let mut tolvtt = bt::tolerance_vertex(&vtt);
+                        let mut tolvtt = tool::tolerance_vertex(&vtt)?;
                         tolvtt *= tolvtt;
-                        if bt::pnt(&vtt).square_distance(&p3d) <= tolvtt {
+                        if tool::pnt(&vtt)?.square_distance(&p3d) <= tolvtt {
                             localok = true;
                         }
                         ev.next();
@@ -711,12 +717,14 @@ impl WireCheck {
                 let mut vmap = MapOfShape::new();
                 let mut it = TIterator::of(&e1);
                 while it.more() {
+                    occt_parallel::tick();
                     vmap.add(it.value());
                     it.next();
                 }
                 let mut common: Vec<Vertex> = Vec::new();
                 let mut it = TIterator::of(&e2);
                 while it.more() {
+                    occt_parallel::tick();
                     if vmap.contains(it.value()) {
                         common.push(Vertex::from_shape_unchecked(it.value().clone()));
                     }
@@ -744,10 +752,10 @@ impl WireCheck {
                     let p3d = p3d_of(&c3_1, &c1, ip1)?;
                     let p3d2 = p3d_of(&c3_2, &c2, ip2)?;
                     for vtt in &common {
-                        let mut tolvtt = bt::tolerance_vertex(vtt);
+                        let mut tolvtt = tool::tolerance_vertex(vtt)?;
                         tolvtt *= 1.1;
                         tolvtt *= tolvtt;
-                        let pv = bt::pnt(vtt);
+                        let pv = tool::pnt(vtt)?;
                         if pv.square_distance(&p3d) <= tolvtt && pv.square_distance(&p3d2) <= tolvtt {
                             localok = true;
                             break;
@@ -759,7 +767,7 @@ impl WireCheck {
                         let mut dist_min = precision::REAL_LAST;
                         let mut v_closest = Pnt::default();
                         for vtt in &common {
-                            let pv = bt::pnt(vtt);
+                            let pv = tool::pnt(vtt)?;
                             let d = p3d.distance(&pv);
                             if d < dist_min {
                                 v_closest = pv;
@@ -788,6 +796,7 @@ impl WireCheck {
                             let tole1 = bt::tolerance_edge(&e1);
                             let mut k = 2;
                             while localok && k < 9 {
+                                occt_parallel::tick();
                                 let u = vpara1 + k as f64 * du1;
                                 let p1 = p3d_of(&c3_1, &c1, u)?;
                                 if lig.distance(&p1) > tole1 * 2.0 {
@@ -800,6 +809,7 @@ impl WireCheck {
                             let tole2 = bt::tolerance_edge(&e2);
                             let mut k = 2;
                             while localok && k < 9 {
+                                occt_parallel::tick();
                                 let u = vpara2 + k as f64 * du2;
                                 let p2 = p3d_of(&c3_2, &c2, u)?;
                                 if lig.distance(&p2) > tole2 * 2.0 {
@@ -856,10 +866,10 @@ impl WireCheck {
                         let p3d = p3d_of(&c3_1, &c1, ip1)?;
                         let p3d2 = p3d_of(&c3_2, &c2, ip2)?;
                         for vtt in &common {
-                            let mut tolvtt = bt::tolerance_vertex(vtt);
+                            let mut tolvtt = tool::tolerance_vertex(vtt)?;
                             tolvtt *= 1.1;
                             tolvtt *= tolvtt;
-                            let pv = bt::pnt(vtt);
+                            let pv = tool::pnt(vtt)?;
                             if pv.square_distance(&p3d) <= tolvtt && pv.square_distance(&p3d2) <= tolvtt {
                                 localok = true;
                                 break;
@@ -883,6 +893,7 @@ impl WireCheck {
 fn propagate(map_ve: &MapVE, edg: &Shape, map_e: &mut MapOfShape) {
     let mut current = vec![edg.clone()];
     loop {
+        occt_parallel::tick();
         let mut next: Vec<Shape> = Vec::new();
         for edge in &current {
             if !map_e.contains(edge) {
@@ -890,6 +901,7 @@ fn propagate(map_ve: &MapVE, edg: &Shape, map_e: &mut MapOfShape) {
             }
             let mut ex = Explorer::find(edge, ShapeEnum::Vertex);
             while ex.more() {
+                occt_parallel::tick();
                 let indv = map_ve.find_index(ex.current());
                 if indv != 0 {
                     for e in map_ve.find_from_index(indv) {
@@ -958,7 +970,7 @@ fn choix_uv(vertex: &Shape, edge: &Shape, face: &Face, lst: &mut Vec<Shape>) -> 
     lst.retain(|e| !edge.is_same(e));
     let vertex = Vertex::from_shape_unchecked(vertex.clone());
     let edge = Edge::from_shape_unchecked(edge.clone());
-    let tol3d = bt::tolerance_vertex(&vertex);
+    let tol3d = tool::tolerance_vertex(&vertex)?;
     let mut index = 0;
     let mut ind_min = 0;
     let face_surface = BRepAdaptorSurface::new(face, false)?;
@@ -1057,6 +1069,7 @@ fn is_closed2d_for_periodic_face(face: &Face, p1: &Pnt2d, p2: &Pnt2d, vertex: &V
     let mut closed_edges = MapOfShape::new();
     let mut exp = Explorer::find(face, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(exp.current().clone());
         exp.next();
         if not_seams.contains(&e) {
@@ -1074,7 +1087,7 @@ fn is_closed2d_for_periodic_face(face: &Face, p1: &Pnt2d, p2: &Pnt2d, vertex: &V
         return Ok(true);
     }
     let fs = BRepAdaptorSurface::new(face, false)?;
-    let tol = bt::tolerance_vertex(vertex);
+    let tol = tool::tolerance_vertex(vertex)?;
     let ures = fs.u_resolution(tol);
     let vres = fs.v_resolution(tol);
     let vicinity = (ures * ures + vres * vres).sqrt();
@@ -1082,6 +1095,7 @@ fn is_closed2d_for_periodic_face(face: &Face, p1: &Pnt2d, p2: &Pnt2d, vertex: &V
     for seam in &seams {
         let mut ev = Explorer::find(seam, ShapeEnum::Vertex);
         while ev.more() {
+            occt_parallel::tick();
             let vtx = ev.current().clone();
             ev.next();
             if is_oriented(&vtx) && vtx.is_same(vertex) {
@@ -1097,29 +1111,4 @@ fn is_closed2d_for_periodic_face(face: &Face, p1: &Pnt2d, p2: &Pnt2d, vertex: &V
         }
     }
     Ok(true)
-}
-
-/// The first steps of IntCurve_IntPolyPolyGen::Perform(C, D, TolConf, Tol) (the self-intersection of a free-form
-/// curve, NbIter 0): the IntCurve_ThePolygon2d of twice NbSamples(C, D) points and its AutoIntersectionIsPossible
-/// (some polygon segment points against the first one). When it is false OCCT finds no point and is done. The polygon
-/// lives in occt-int2d, which keeps it private: this is a copy of the part that decides.
-fn auto_intersection_is_possible(c: &Geom2dAdaptorCurve, d: &Domain) -> Result<bool> {
-    let tool = occt_int2d::curve_tool::CurveTool(c);
-    let nbsamples = 2 * tool.nb_samples_range(d.first_parameter()?, d.last_parameter()?)?;
-    let nb_pts = if nbsamples < 3 { 3 } else { nbsamples };
-    let mut u = d.first_parameter()?;
-    let u1 = d.last_parameter()?;
-    let du = (u1 - u) / (nb_pts - 1) as f64;
-    let mut pnts = Vec::with_capacity(nb_pts as usize);
-    for _ in 0..nb_pts {
-        pnts.push(c.value(u)?);
-        u += du;
-    }
-    let vref = Vec2d::from_points(&pnts[0], &pnts[1]);
-    for i in 2..pnts.len() {
-        if Vec2d::from_points(&pnts[i - 1], &pnts[i]).dot(&vref) < 0.0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

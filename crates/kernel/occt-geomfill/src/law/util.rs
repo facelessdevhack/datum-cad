@@ -2,7 +2,7 @@
 //! Port of `Law.cxx`.
 
 use occt_bspl::bsplclib;
-use occt_geom::GeomAdaptorCurve;
+use occt_brepadaptor::CurveAdaptor;
 
 use crate::law::bspline::LawBSpline;
 use crate::law::funcs::{LawBSpFunc, LawLinear};
@@ -113,7 +113,7 @@ pub fn mix_tgt(
 
 /// Port of `Law::Reparametrize`.
 pub fn reparametrize(
-    curve: &GeomAdaptorCurve,
+    curve: &CurveAdaptor,
     first: f64,
     last: f64,
     has_df: bool,
@@ -160,6 +160,7 @@ pub fn reparametrize(
 
     for i in 2..nb_points {
         while index < n2 - 1 && cumdist[index] < corde {
+            occt_parallel::tick();
             index += 1;
         }
         let alpha = if index > 0 {

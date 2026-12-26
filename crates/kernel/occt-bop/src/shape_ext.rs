@@ -64,6 +64,7 @@ impl ShapeExt for Shape {
         let mut out = Vec::new();
         let mut it = occt_topo::topods::Iterator::new(self, cum_ori, cum_loc);
         while it.more() {
+            occt_parallel::tick();
             out.push(it.value().clone());
             it.next();
         }
@@ -298,6 +299,7 @@ impl<K: Eq + Hash + Clone> IndexedSet<K> {
 pub(crate) fn map_shapes_type(s: &Shape, t: ShapeEnum, map: &mut IndexedSet<ShapeKey>) {
     let mut exp = Explorer::find(s, t);
     while exp.more() {
+        occt_parallel::tick();
         map.add(ShapeKey(exp.current().clone()));
         exp.next();
     }
@@ -312,6 +314,7 @@ pub(crate) fn map_shapes_type_oriented(
 ) {
     let mut exp = Explorer::find(s, t);
     while exp.more() {
+        occt_parallel::tick();
         map.add(OrientedShapeKey(exp.current().clone()));
         exp.next();
     }
@@ -325,6 +328,7 @@ pub(crate) fn map_all_shapes(s: &Shape, map: &mut HashSet<ShapeKey>) {
     if map.insert(ShapeKey(s.clone())) {
         let mut it = occt_topo::topods::Iterator::new(s, true, true);
         while it.more() {
+            occt_parallel::tick();
             map_all_shapes(it.value(), map);
             it.next();
         }
@@ -340,9 +344,11 @@ pub(crate) fn map_shapes_and_ancestors(
 ) {
     let mut exp_a = Explorer::find(s, ta);
     while exp_a.more() {
+        occt_parallel::tick();
         let anc = exp_a.current();
         let mut exp_s = Explorer::find(anc, ts);
         while exp_s.more() {
+            occt_parallel::tick();
             let sub = exp_s.current();
             map.entry_or_default(ShapeKey(sub.clone()))
                 .push(anc.clone());
@@ -353,36 +359,7 @@ pub(crate) fn map_shapes_and_ancestors(
     // Insert isolated sub-shapes not belonging to any ancestor `ta` (matching TopExp::MapShapesAndAncestors).
     let mut exp_s = Explorer::new(s, ts, ta);
     while exp_s.more() {
-        map.entry_or_default(ShapeKey(exp_s.current().clone()));
-        exp_s.next();
-    }
-}
-
-/// Mirrors `TopExp::MapShapesAndAncestors` preserving ancestor duplicates? No, same as OCCT
-/// `TopExp::MapShapesAndAncestors` (which appends each occurrence). For `UniqueAncestors`:
-#[allow(dead_code)]
-pub(crate) fn map_shapes_and_unique_ancestors(
-    s: &Shape,
-    ts: ShapeEnum,
-    ta: ShapeEnum,
-    map: &mut IndexedDataMap<ShapeKey, Vec<Shape>>,
-) {
-    let mut exp_a = Explorer::find(s, ta);
-    while exp_a.more() {
-        let anc = exp_a.current();
-        let mut exp_s = Explorer::find(anc, ts);
-        while exp_s.more() {
-            let sub = exp_s.current();
-            let list = map.entry_or_default(ShapeKey(sub.clone()));
-            if !list.iter().any(|x| x.is_same(anc)) {
-                list.push(anc.clone());
-            }
-            exp_s.next();
-        }
-        exp_a.next();
-    }
-    let mut exp_s = Explorer::new(s, ts, ta);
-    while exp_s.more() {
+        occt_parallel::tick();
         map.entry_or_default(ShapeKey(exp_s.current().clone()));
         exp_s.next();
     }
@@ -394,6 +371,7 @@ pub(crate) fn edge_vertices(edge: &Edge, cum_ori: bool) -> (Option<Vertex>, Opti
     let mut v2 = None;
     let mut it = occt_topo::topods::Iterator::new(edge.as_shape(), cum_ori, true);
     while it.more() {
+        occt_parallel::tick();
         let s = it.value();
         if let Some(v) = s.as_vertex() {
             match s.orientation() {
@@ -410,85 +388,4 @@ pub(crate) fn edge_vertices(edge: &Edge, cum_ori: bool) -> (Option<Vertex>, Opti
 /// Mirrors `TopExp::FirstVertex(edge, false)`.
 pub(crate) fn first_vertex(edge: &Edge) -> Option<Vertex> {
     edge_vertices(edge, false).0
-}
-
-/// Local `BOPTools_Set` matching OCCT `BOPTools_Set.cxx:176` (`TopTools_ShapeMapHasher`,
-/// ignoring orientation) — works around `occt-bopds::boptools::ShapeSet` hashing orientation.
-#[derive(Clone, Debug)]
-pub(crate) struct LocalShapeSet {
-    shapes: Vec<Shape>,
-    shape: Option<Shape>,
-    nb_shapes: usize,
-    sum: usize,
-    upper: usize,
-}
-
-impl LocalShapeSet {
-    pub fn new() -> Self {
-        Self {
-            shapes: Vec::new(),
-            shape: None,
-            nb_shapes: 0,
-            sum: 0,
-            upper: 432_123,
-        }
-    }
-
-    pub fn shape(&self) -> Option<&Shape> {
-        self.shape.as_ref()
-    }
-
-    pub fn add(&mut self, s: &Shape, shape_type: ShapeEnum) {
-        self.shape = Some(s.clone());
-        self.shapes.clear();
-        self.nb_shapes = 0;
-        self.sum = 0;
-
-        let mut exp = Explorer::find(s, shape_type);
-        while exp.more() {
-            let sx = exp.current();
-            if shape_type == ShapeEnum::Edge {
-                if let Some(ex) = sx.as_edge() {
-                    if occt_topo::brep::tool::degenerated(&ex) {
-                        exp.next();
-                        continue;
-                    }
-                }
-            }
-            if sx.orientation() == Orientation::Internal {
-                self.shapes.push(sx.oriented_shape(Orientation::Forward));
-                self.shapes.push(sx.oriented_shape(Orientation::Reversed));
-            } else {
-                self.shapes.push(sx.clone());
-            }
-            exp.next();
-        }
-
-        self.nb_shapes = self.shapes.len();
-        if self.nb_shapes == 0 {
-            return;
-        }
-        let thresh = usize::MAX / self.nb_shapes;
-        for sx in &self.shapes {
-            let id = (sx.hash_code() as usize) % self.upper + 1;
-            let id_n = if id > thresh { id % thresh } else { id };
-            self.sum = self.sum.wrapping_add(id_n);
-        }
-    }
-}
-
-impl PartialEq for LocalShapeSet {
-    fn eq(&self, other: &Self) -> bool {
-        if other.nb_shapes != self.nb_shapes {
-            return false;
-        }
-        let m1: HashSet<ShapeKey> = self.shapes.iter().map(|s| ShapeKey(s.clone())).collect();
-        other.shapes.iter().all(|s| m1.contains(&ShapeKey(s.clone())))
-    }
-}
-impl Eq for LocalShapeSet {}
-impl Hash for LocalShapeSet {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.sum.hash(state);
-    }
 }

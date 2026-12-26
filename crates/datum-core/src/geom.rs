@@ -2,7 +2,7 @@
 //!
 //! Milestone 1 replaces the symbolic geometry stub ([`crate::geom_stub`]) with a
 //! *real* b-rep kernel — but the kernel stays behind this trait so `datum-core`
-//! never depends on OpenCascade. Two implementations exist:
+//! never depends on a geometry kernel. Two implementations exist:
 //!
 //!  - [`StubBackend`] (this module): a dependency-free backend that records the
 //!    construction graph as a tree of [`StubNode`]s. It needs NO OCCT, so
@@ -10,7 +10,7 @@
 //!    valid placeholder file (so the `-o` path still produces *something*), but
 //!    it cannot produce real geometry.
 //!  - `OcctBackend` (the `datum-occt` crate, behind the optional `occt` CLI
-//!    feature): lowers the same calls to a real OpenCascade b-rep and exports
+//!    feature): lowers the same calls to a real b-rep and exports
 //!    valid STL / STEP.
 //!
 //! ## The arena-`Handle` pattern
@@ -1009,7 +1009,7 @@ pub fn cut_measure_serial<B: GeometryBackend + ?Sized>(
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeometryError {
     /// A human-readable description of what failed (e.g. an OCCT
-    /// `Standard_Failure` message, or "built without OCCT").
+    /// `Standard_Failure` message, or "built without a geometry kernel").
     pub message: String,
     /// An optional source span, if the backend knows where the failure
     /// originates. Lowering supplies one when the backend does not.
@@ -1785,6 +1785,20 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// [`project_hlr`](GeometryBackend::project_hlr) of `h` for each of the `views` (its view
+    /// direction and its page-up), in order: exactly the results of those calls. The views do not
+    /// depend on each other, so a backend may project them side by side; the default does it one
+    /// by one.
+    fn project_views(
+        &mut self,
+        h: Handle,
+        views: &[([f64; 3], [f64; 3])],
+    ) -> Vec<GeometryResult<Vec<Segment2D>>> {
+        (views.iter())
+            .map(|&([dx, dy, dz], [ux, uy, uz])| self.project_hlr(h, dx, dy, dz, ux, uy, uz))
+            .collect()
+    }
+
     /// [`project_hlr`](GeometryBackend::project_hlr) of several solids that hide each other,
     /// the segments of each told apart, and of straight `lines` (both ends of each) that the
     /// solids hide: the ways between the parts of an exploded view.
@@ -1797,38 +1811,6 @@ pub trait GeometryBackend {
     ) -> GeometryResult<BodyDrawing> {
         Err(GeometryError::new(
             "this backend does not project drawings (project_hlr_bodies unimplemented)",
-        ))
-    }
-
-    /// Render solid `h` as a SHADED raster image (M11 — `datum draw --color`): an
-    /// offscreen, white-background, orthographic shaded render `w × hgt` pixels, returned
-    /// as `w * hgt * 3` RGB bytes (top-down rows). `(dx, dy, dz)` is the view DIRECTION and
-    /// `(ux, uy, uz)` the page-UP vector — the same convention as
-    /// [`project_hlr`](GeometryBackend::project_hlr) — so the render frames the part the
-    /// way the line drawing does. Each solid is shaded its own palette color with crisp
-    /// black face boundaries, and holes/HSR come free (it's a real render), so this replaces
-    /// the broken painter's-fill path: surfaces are shaded AND bores cut through.
-    ///
-    /// The real OCCT backend implements it (a GPU render — deterministic per-machine, NOT
-    /// guaranteed byte-identical across platforms, the same category as OCCT-measured
-    /// geometry). The [`StubBackend`] returns a coded Err (no real kernel); the default
-    /// errors so focused test mocks need not implement it (it is only called when `--color`
-    /// is set), mirroring [`project_hlr`](GeometryBackend::project_hlr).
-    #[allow(clippy::too_many_arguments)]
-    fn render_shaded(
-        &mut self,
-        _h: Handle,
-        _dx: f64,
-        _dy: f64,
-        _dz: f64,
-        _ux: f64,
-        _uy: f64,
-        _uz: f64,
-        _w: u32,
-        _hgt: u32,
-    ) -> GeometryResult<Vec<u8>> {
-        Err(GeometryError::new(
-            "this backend does not render shaded images (render_shaded unimplemented)",
         ))
     }
 
@@ -1882,8 +1864,7 @@ pub trait GeometryBackend {
     /// The real OCCT backend implements it (meshing the shape and assembling the
     /// triangles as data instead of writing an STL); the [`StubBackend`] has no real
     /// kernel and the default errors so focused test mocks need not implement it,
-    /// mirroring [`project_hlr`](GeometryBackend::project_hlr) /
-    /// [`render_shaded`](GeometryBackend::render_shaded).
+    /// mirroring [`project_hlr`](GeometryBackend::project_hlr).
     fn triangulate(&mut self, _h: Handle, _deflection: f64) -> GeometryResult<TriMesh> {
         Err(GeometryError::new(
             "this backend does not triangulate solids (triangulate unimplemented)",
@@ -1972,20 +1953,6 @@ pub trait GeometryBackend {
     fn load_shape(&mut self, _path: &std::path::Path) -> GeometryResult<Handle> {
         Err(GeometryError::new(
             "this backend does not load shapes (load_shape unimplemented)",
-        ))
-    }
-
-    /// Render shapes with a colour per face into a `w` x `hgt` RGB raster (row-major,
-    /// top-down): pictures whose colours a legend names. The default errors.
-    fn render_ids(
-        &mut self,
-        _items: &[display::IdColored],
-        _view: &display::RenderView,
-        _w: u32,
-        _hgt: u32,
-    ) -> GeometryResult<Vec<u8>> {
-        Err(GeometryError::new(
-            "this backend does not render (render_ids unimplemented)",
         ))
     }
 
@@ -3031,7 +2998,7 @@ pub trait GeometryBackend {
         }
         Ok(FemOutcome::Indeterminate(Box::new(
             FemIndeterminate::NoKernel {
-                detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
+                detail: "this backend does not run FEM; FEM needs a geometry kernel".to_string(),
             },
         )))
     }
@@ -3045,7 +3012,7 @@ pub trait GeometryBackend {
         _gauge: FemLeafGauge,
     ) -> GeometryResult<FemLeafRun> {
         Err(GeometryError::new(
-            "printed leaf FEM needs the OCCT backend",
+            "printed leaf FEM needs a geometry kernel",
         ))
     }
 
@@ -3060,7 +3027,7 @@ pub trait GeometryBackend {
         }
         Ok(FemOutcome::Indeterminate(Box::new(
             FemIndeterminate::NoKernel {
-                detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
+                detail: "this backend does not run FEM; FEM needs a geometry kernel".to_string(),
             },
         )))
     }
@@ -4310,7 +4277,7 @@ impl GeometryBackend for StubBackend {
         self.require(a)?;
         self.require(b)?;
         Err(GeometryError::new(
-            "stub backend: distance() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: distance() is unmeasurable without a real kernel (built without a geometry kernel)",
         )
         .with_code("E0410"))
     }
@@ -4319,7 +4286,7 @@ impl GeometryBackend for StubBackend {
         self.require(a)?;
         self.require(b)?;
         Err(GeometryError::new(
-            "stub backend: common_volume() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: common_volume() is unmeasurable without a real kernel (built without a geometry kernel)",
         )
         .with_code("E0411"))
     }
@@ -4332,7 +4299,7 @@ impl GeometryBackend for StubBackend {
         self.require(h)?;
         self.volume.ok_or_else(|| {
             GeometryError::new(
-                "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
+                "stub backend: volume() is unmeasurable without a real kernel (built without a geometry kernel)",
             )
             .with_code("E0412")
         })
@@ -4345,7 +4312,7 @@ impl GeometryBackend for StubBackend {
         // / distance() / common_volume().
         self.require(h)?;
         Err(GeometryError::new(
-            "stub backend: bounding_extent() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: bounding_extent() is unmeasurable without a real kernel (built without a geometry kernel)",
         )
         .with_code("E0413"))
     }
@@ -4360,7 +4327,7 @@ impl GeometryBackend for StubBackend {
         // fabricated classification. A query, so no node is pushed.
         self.require(region)?;
         Err(GeometryError::new(
-            "stub backend: classify_points() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: classify_points() is unmeasurable without a real kernel (built without a geometry kernel)",
         ))
     }
 
@@ -4368,7 +4335,7 @@ impl GeometryBackend for StubBackend {
         self.require(h)?;
         self.require(region)?;
         Err(GeometryError::new(
-            "stub backend: faces_in_region() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: faces_in_region() is unmeasurable without a real kernel (built without a geometry kernel)",
         ))
     }
 
@@ -4391,7 +4358,9 @@ impl GeometryBackend for StubBackend {
         }
         Ok(FemOutcome::Indeterminate(Box::new(
             FemIndeterminate::NoKernel {
-                detail: "stub backend: FEM needs the OCCT backend (built without OCCT)".to_string(),
+                detail:
+                    "stub backend: FEM needs a geometry kernel (built without a geometry kernel)"
+                        .to_string(),
             },
         )))
     }
@@ -4476,34 +4445,9 @@ impl GeometryBackend for StubBackend {
         // query, not a construction.
         self.require(h)?;
         Err(GeometryError::new(
-            "stub backend: project_hlr() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: project_hlr() is unmeasurable without a real kernel (built without a geometry kernel)",
         )
         .with_code("E0414"))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_shaded(
-        &mut self,
-        h: Handle,
-        _dx: f64,
-        _dy: f64,
-        _dz: f64,
-        _ux: f64,
-        _uy: f64,
-        _uz: f64,
-        _w: u32,
-        _hgt: u32,
-    ) -> GeometryResult<Vec<u8>> {
-        // Validate the handle (a bad reference is a clean error, not a panic), but the
-        // stub has no real kernel to render: report it unrenderable so the caller sees a
-        // coded error, never a fabricated (blank) raster — exactly like project_hlr().
-        // E0416 is the next free stub-measurement code after E0415. Push NO node: this is
-        // a query, not a construction.
-        self.require(h)?;
-        Err(GeometryError::new(
-            "stub backend: render_shaded() is unrenderable without a real kernel (built without OCCT)",
-        )
-        .with_code("E0416"))
     }
 
     fn write_step(&mut self, h: Handle, path: &std::path::Path) -> GeometryResult<()> {
@@ -4515,7 +4459,7 @@ impl GeometryBackend for StubBackend {
         let body = format!(
             "ISO-10303-21;\n\
              HEADER;\n\
-             FILE_DESCRIPTION(('datum cad stub placeholder — no OCCT'),'2;1');\n\
+             FILE_DESCRIPTION(('datum cad stub placeholder — no kernel'),'2;1');\n\
              FILE_NAME('{}','',(''),(''),'datum-cad-stub','datum-cad','');\n\
              FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n\
              ENDSEC;\n\
@@ -8830,9 +8774,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             Diagnostic::error("mirror's base is a construction datum, not a solid", span)
                 .with_code("E0407")
         })?;
-        self.backend
-            .mirror(base, nx, ny, nz)
-            .map_err(|e| e.into_diagnostic(span))
+        self.backend.mirror(base, nx, ny, nz).map_err(|mut e| {
+            e.code.get_or_insert_with(|| "E0443".into());
+            e.into_diagnostic(span)
+        })
     }
 
     /// Build the planar section FACE of profile `pid`: walk its (linear) op chain —
@@ -11347,8 +11292,8 @@ mod tests {
         {
             FemOutcome::Indeterminate(i) => match *i {
                 FemIndeterminate::NoKernel { ref detail } => {
-                    assert!(detail.contains("OCCT"), "{detail}");
-                    assert!(i.to_string().contains("FEM needs the OCCT backend"));
+                    assert!(detail.contains("kernel"), "{detail}");
+                    assert!(i.to_string().contains("FEM needs a geometry kernel"));
                 }
                 other => panic!("expected NoKernel, got {other:?}"),
             },
@@ -13808,20 +13753,6 @@ mod tests {
         assert!(err.message.contains("project_hlr"));
     }
 
-    #[test]
-    fn stub_render_shaded_returns_the_coded_unrenderable_error() {
-        // The stub has no real kernel, so render_shaded is a coded Err (E0416 — the next
-        // free stub-measurement code after project_hlr's E0414 / the removed E0415), never
-        // a fabricated raster.
-        let mut b = StubBackend::new();
-        let h = b.cylinder(10.0, 5.0).expect("cylinder builds");
-        let err = b
-            .render_shaded(h, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 64, 48)
-            .expect_err("the stub has no kernel to render");
-        assert_eq!(err.code.as_deref(), Some("E0416"));
-        assert!(err.message.contains("render_shaded"));
-    }
-
     // ---- polygon_profile / offset_profile / fillet_profile (FIX-1) ----------------
 
     fn sq(side: f64) -> Vec<(f64, f64)> {
@@ -14283,6 +14214,20 @@ mod tests {
         let err = lower(&design, &mut StubBackend::new()).expect_err("zero normal");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0489")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn what_the_kernel_says_of_a_mirror_has_a_code() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0, 0.0, 0.0); }
+        "#;
+        // (This backend cannot mirror, and gives no code for it.)
+        let err = lower(&design_of(src), &mut ScriptedCut::noop(0.0)).expect_err("no mirror");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0443")),
             "{err:?}"
         );
     }

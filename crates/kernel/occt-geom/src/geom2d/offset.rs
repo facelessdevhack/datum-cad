@@ -27,6 +27,10 @@ impl PartialEq for OffsetCurve2d {
 }
 
 impl OffsetCurve2d {
+    /// Copy: with a basis of its own.
+    pub fn copy(&self) -> Self {
+        OffsetCurve2d { basis: Arc::new(self.basis.copy()), ..self.clone() }
+    }
     /// Geom2d_OffsetCurve(C, Offset, isNotCheckC0): Standard_ConstructionError on a C0 basis (unless
     /// `is_not_check_c0`) that is not a G1 B-spline.
     pub fn new(c: Arc<Curve2d>, offset: f64, is_not_check_c0: bool) -> Result<OffsetCurve2d> {
@@ -42,6 +46,7 @@ impl OffsetCurve2d {
         let mut checking = c;
         let mut is_trimmed = false;
         loop {
+            occt_parallel::tick();
             match &*checking {
                 Curve2d::Trimmed(t) => {
                     let b = t.basis_curve().clone();
@@ -287,6 +292,7 @@ fn adjust_derivative(c: &Curve2d, max_derivative: usize, u: f64, d: &mut [Vec2d;
     let mut index = 1;
     let mut v;
     loop {
+        occt_parallel::tick();
         index += 1;
         v = c.dn(u, index)?;
         if !(v.square_magnitude() <= tol && index < max_deriv_order) {

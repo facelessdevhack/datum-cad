@@ -2,7 +2,8 @@
 //! Port of `GeomFill_Fixed.cxx`, `GeomFill_ConstantBiNormal.cxx`,
 //! `GeomFill_DraftTrihedron.cxx`, and `GeomFill_DiscreteTrihedron.cxx`.
 
-use occt_geom::{CurveType, GeomAdaptorCurve, Shape};
+use occt_brepadaptor::CurveAdaptor;
+use occt_geom::{CurveType, Shape};
 use occt_gp::precision::{angular, confusion, infinite, p_confusion, REAL_SMALL};
 use occt_gp::{Ax1, Ax2, Dir, Pnt, Vec3};
 
@@ -20,8 +21,8 @@ pub struct Fixed {
     t: Vec3,
     n: Vec3,
     b: Vec3,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl Fixed {
@@ -43,7 +44,7 @@ impl Fixed {
 }
 
 impl TrihedronLaw for Fixed {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         Ok(true)
@@ -130,8 +131,8 @@ impl TrihedronLaw for Fixed {
 pub struct ConstantBiNormal {
     bn: Vec3,
     frenet: Frenet,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl ConstantBiNormal {
@@ -146,7 +147,7 @@ impl ConstantBiNormal {
 }
 
 impl TrihedronLaw for ConstantBiNormal {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         self.frenet.set_curve(c)
@@ -256,9 +257,10 @@ impl TrihedronLaw for ConstantBiNormal {
     }
 
     fn set_interval(&mut self, first: f64, last: f64) -> Result<()> {
+        // The Frenet frame inside keeps the whole curve.
         let c = self.my_curve.as_ref().ok_or(Error::NullObject("GeomFill_ConstantBiNormal"))?;
         self.my_trimmed = Some(c.trim(first, last, 0.0)?);
-        self.frenet.set_interval(first, last)
+        Ok(())
     }
 
     fn get_interval(&self) -> (f64, f64) {
@@ -319,8 +321,8 @@ pub struct DraftTrihedron {
     b: Vec3,
     my_angle: f64,
     my_cos: f64,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl DraftTrihedron {
@@ -353,7 +355,7 @@ impl DraftTrihedron {
 }
 
 impl TrihedronLaw for DraftTrihedron {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         Ok(true)
@@ -569,8 +571,8 @@ pub struct DiscreteTrihedron {
     my_knots: Vec<f64>,
     my_trihedrons: Vec<Ax2>,
     my_use_frenet: bool,
-    my_curve: Option<GeomAdaptorCurve>,
-    my_trimmed: Option<GeomAdaptorCurve>,
+    my_curve: Option<CurveAdaptor>,
+    my_trimmed: Option<CurveAdaptor>,
 }
 
 impl DiscreteTrihedron {
@@ -597,6 +599,7 @@ impl DiscreteTrihedron {
         let tol_conf = confusion();
         let mut i = 0usize;
         while i < self.my_knots.len() {
+            occt_parallel::tick();
             let param = self.my_knots[i];
             let r = trimmed.d1(param)?;
             let mut tangent = r.d1;
@@ -645,7 +648,7 @@ impl DiscreteTrihedron {
 }
 
 impl TrihedronLaw for DiscreteTrihedron {
-    fn set_curve(&mut self, c: &GeomAdaptorCurve) -> Result<bool> {
+    fn set_curve(&mut self, c: &CurveAdaptor) -> Result<bool> {
         self.my_curve = Some(c.clone());
         self.my_trimmed = Some(c.clone());
         match c.get_type() {
@@ -683,6 +686,7 @@ impl TrihedronLaw for DiscreteTrihedron {
         let mut i1 = 0usize;
         let mut i2 = self.my_knots.len() - 1;
         while i2 - i1 > 1 {
+            occt_parallel::tick();
             let mid = (i1 + i2) / 2;
             if param <= self.my_knots[mid] {
                 i2 = mid;
@@ -780,11 +784,9 @@ impl TrihedronLaw for DiscreteTrihedron {
     }
 
     fn set_interval(&mut self, first: f64, last: f64) -> Result<()> {
+        // The Frenet frame inside keeps the whole curve.
         let c = self.my_curve.as_ref().ok_or(Error::NullObject("GeomFill_DiscreteTrihedron"))?;
         self.my_trimmed = Some(c.trim(first, last, 0.0)?);
-        if self.my_use_frenet {
-            self.my_frenet.set_interval(first, last)?;
-        }
         Ok(())
     }
 

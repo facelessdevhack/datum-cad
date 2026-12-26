@@ -3,9 +3,10 @@
 //! parametric surfaces by walking (IntWalk_PWalking) from start points found by IntPolyh (or, above 2500 samples,
 //! by the PointDepart 3D grid), with the post-processing of the lines (restriction vertices, duplicates, seams).
 //!
-//! Ported: the Perform overloads IntPatch_Intersection uses (the ClearFlag one, the list-of-points one and the
-//! start-point one), NewLine, PointDepart, Remplit*, the accessors and all the static helpers. Not ported: the
-//! IntPatch_Polyhedron overloads (two surfaces, self-intersection), which IntPatch_Intersection does not call.
+//! Ported: the Perform overloads IntPatch_Intersection uses (the ClearFlag one, the list-of-points one, the
+//! start-point one and the one for a surface with itself, which starts from IntPatch_Polyhedron), NewLine,
+//! PointDepart, Remplit*, the accessors and all the static helpers. Not ported: the overloads for two surfaces that
+//! start from IntPatch_Polyhedron, which IntPatch_Intersection does not call.
 //!
 //! OCCT gives the walking line PW.Line() by handle to each new IntPatch_WLine and reads PW.Line() again after
 //! PutVertexOnLine changed that shared line; the port copies the line and reads the copy (the same points).
@@ -16,6 +17,7 @@ use crate::adaptor::Surface;
 use crate::intimp::eval;
 use crate::intpatch::line::{IType, Line, LineTrans};
 use crate::intpatch::point::Point;
+use crate::intpatch::polyhedron::{Interference, PIType, Place, Polyhedron, SectionPoint};
 use crate::intpatch::rst_int::put_vertex_on_line;
 use crate::intpatch::wline::{WLType, WLine};
 use crate::intpolyh::intersection::PolyhIntersection;
@@ -72,10 +74,12 @@ impl T3Bits {
         let mut k = *indice >> 5;
         let isize = self.p.len() as i32;
         while k < isize {
+            occt_parallel::tick();
             let mut r = self.p[k as usize] & oth.p[k as usize];
             if r != 0 {
                 let mut c = 0u32;
                 loop {
+                    occt_parallel::tick();
                     if r & 1 != 0 {
                         let op = (k << 5) | (c as i32);
                         self.raz(op);
@@ -228,6 +232,7 @@ fn is_point_on_line(pon2s: &PntOn2S, wline: &mut WLine, deflection: f64) -> bool
         let nb = wline.nb_pnts();
         let mut ll = 1;
         while ll < nb && !is_on_line {
+            occt_parallel::tick();
             let pa = *wline.point(ll).value();
             let pb = *wline.point(ll + 1).value();
             let pstart = *pon2s.value();
@@ -290,6 +295,7 @@ fn add_wline(lines: &mut Vec<Line>, wline: WLine, deflection: f64) {
     let mut i = 1;
     let mut nb_lines = lines.len() as i32;
     while i <= nb_lines {
+        occt_parallel::tick();
         let mut is_to_remove = false;
         if let Some(a) = lines[(i - 1) as usize].as_wline() {
             let mid_index = (a.nb_pnts() + 1) / 2;
@@ -662,11 +668,120 @@ fn make_walked_line(
     Ok(Some((wline, trans1, trans2)))
 }
 
+/// SectionPointToParameters: (u1, v1, u2, v2) of a point of a polyhedron with itself.
+fn parameters_of(p: &SectionPoint, poly: &Polyhedron) -> [f64; 4] {
+    let on = |place: &Place| match place.kind {
+        PIType::Vertex => poly.parameters(place.a),
+        PIType::Edge => {
+            let ((u1, v1), (u, v)) = (poly.parameters(place.a), poly.parameters(place.b));
+            (u1 + place.param * (u - u1), v1 + place.param * (v - v1))
+        }
+        PIType::Face => {
+            let t = poly.triangle(place.a);
+            let [pa, pb, pc] = t.map(|i| poly.point(i));
+            let [a, b, c] = t.map(|i| poly.parameters(i));
+            let normal = Vec3::from_points(pa, pb).crossed(&Vec3::from_points(pa, pc));
+            let part = |q: &Pnt, r: &Pnt| Vec3::from_points(q, r).crossed(&Vec3::from_points(q, &p.pnt)).dot(&normal);
+            let (cc, ca, cb) = (part(pa, pb), part(pb, pc), part(pc, pa));
+            let all = ca + cb + cc;
+            let (ca, cb, cc) = (ca / all, cb / all, cc / all);
+            (ca * a.0 + cb * b.0 + cc * c.0, ca * a.1 + cb * b.1 + cc * c.1)
+        }
+        PIType::External => (0.0, 0.0),
+    };
+    let ((u1, v1), (u2, v2)) = (on(&p.first), on(&p.second));
+    [u1, v1, u2, v2]
+}
+
+/// The walk of a surface on itself as a line: without its ends where both places on the surface are the same, with its
+/// transitions and vertices. None when nothing is left.
+fn line_on_itself(
+    pw: &PWalking,
+    surf1: &Surface,
+    d1: &mut TopolTool,
+    tol_tang: f64,
+    begin: &Pnt,
+    end: &Pnt,
+) -> Result<Option<WLine>> {
+    let (tg, indextg) = pw.tangent_at_line()?;
+    let walked = pw.line()?;
+    let normal = |(u, v): (f64, f64)| -> Result<Vec3> {
+        let r = eval::d1(surf1, u, v)?;
+        Ok(r.d1u.crossed(&r.d1v))
+    };
+    let norm1 = normal(walked.value(indextg).parameters_on_s1())?;
+    let norm2 = normal(walked.value(indextg).parameters_on_s2())?;
+    let (trans1, trans2) = if Vec3(tg.xyz()).dot_cross(&norm2, &norm1) > 0. {
+        (TypeTrans::Out, TypeTrans::In)
+    } else {
+        (TypeTrans::In, TypeTrans::Out)
+    };
+    let nb = walked.nb_points();
+    let same_place = |i: i32| {
+        let (u1, v1, u2, v2) = walked.value(i).parameters();
+        (u1 - u2).abs() <= 1e-6 && (v1 - v2).abs() <= 1e-6
+    };
+    let mut imin = 1;
+    while imin < nb && same_place(imin) {
+        occt_parallel::tick();
+        imin += 1;
+    }
+    if imin > 2 {
+        imin -= 1;
+    }
+    let mut imax = nb;
+    while imax > 2 && same_place(imax) {
+        occt_parallel::tick();
+        imax -= 1;
+    }
+    if imax < nb {
+        imax += 1;
+    }
+    if imin >= imax {
+        return Ok(None);
+    }
+    let mut kept = LineOn2S::new();
+    (imin..=imax).for_each(|i| kept.add(walked.value(i)));
+    let mut wline = WLine::new(kept, false, LineTrans::Trans(trans1, trans2));
+    wline.set_creating_way_info(WLType::PrmPrm);
+    let nb = wline.nb_pnts();
+    let first = *wline.point(1);
+    if first.value().distance(wline.point(nb).value()) <= tol_tang {
+        // A closed line ends in its first point, with the two places exchanged.
+        let (u1, v1, u2, v2) = first.parameters();
+        let mut vtx = Point::new();
+        vtx.set_value_tol(first.value(), tol_tang, false);
+        vtx.set_parameters(u2, v2, u1, v1);
+        vtx.set_parameter(nb as f64);
+        wline.set_point(nb, &vtx);
+    }
+    let mut l = Line::W(wline);
+    put_vertex_on_line(&mut l, surf1, d1, surf1, true, tol_tang)?;
+    let Line::W(mut wline) = l else { return Ok(None) };
+    let nb = wline.nb_pnts();
+    if nb < 2 {
+        return Ok(None);
+    }
+    if wline.nb_vertex() == 0 {
+        // OCCT takes the places from the whole walk, also where the line starts later.
+        for (i, p) in [(1, begin), (nb, end)] {
+            let (u1, v1, u2, v2) = walked.value(i).parameters();
+            let mut vtx = Point::new();
+            vtx.set_value_tol(p, tol_tang, false);
+            vtx.set_parameters(u1, v1, u2, v2);
+            vtx.set_parameter(i as f64);
+            wline.add_vertex(&vtx, false);
+        }
+    }
+    Ok(Some(wline))
+}
+
 /// Is the start point on one of the first `nb` lines (the `dminiPointLigne` loop)?
 fn start_on_lines(start: &PntOn2S, slin: &mut [Line], nb: i32, seuil: f64, deflection: f64) -> Result<f64> {
     let mut dmini = seuil + seuil;
     let mut l = 1;
     while l <= nb && dmini >= seuil {
+        occt_parallel::tick();
         if is_point_on_line(start, wline_at(slin, l)?, deflection) {
             dmini = 0.0;
         }
@@ -796,6 +911,7 @@ impl PrmPrmIntersection {
             // 1.1: the section lines by decreasing number of points (bubble sort).
             let mut tab_l: Vec<i32> = (0..=nb_lig_sec).collect();
             loop {
+                occt_parallel::tick();
                 let mut triok = true;
                 for b in 2..=nb_lig_sec as usize {
                     let nb_b = interference.nb_points_in_line(tab_l[b]);
@@ -854,6 +970,7 @@ impl PrmPrmIntersection {
                 let mut lignetrouvee = false;
                 let limit_start = 5;
                 loop {
+                    occt_parallel::tick();
                     // `break 'iter` is OCCT's `continue` (to the do-while condition).
                     'iter: {
                         n_start += 1;
@@ -907,6 +1024,7 @@ impl PrmPrmIntersection {
                         let p3d_fin = *pw.value(ipw_nb_points)?.value();
                         let mut ver = 1;
                         while !reject_line && ver <= nb_lig_calculee {
+                            occt_parallel::tick();
                             'ver: {
                                 let verwline = wline_at(&mut self.slin, ver)?;
                                 let nb_ver = verwline.nb_pnts();
@@ -1040,6 +1158,7 @@ impl PrmPrmIntersection {
             let p3d_fin = *point_fin.value();
             let mut ver = 1;
             while !reject_line && ver <= nb_lig_calculee {
+                occt_parallel::tick();
                 let verwline = wline_at(&mut self.slin, ver)?;
                 if is_point_on_line(&point_fin, verwline, deflection) {
                     reject_line = true;
@@ -1111,6 +1230,7 @@ impl PrmPrmIntersection {
             let p3d_fin = *point_fin.value();
             let mut ver = 1;
             while ver <= nb_lig_calculee {
+                occt_parallel::tick();
                 let verwline = wline_at(&mut self.slin, ver)?;
                 if is_point_on_line(&point_fin, verwline, deflection) {
                     rejet = true;
@@ -1282,6 +1402,7 @@ impl PrmPrmIntersection {
             let p3d_fin = *point_fin.value();
             let mut ver = 1;
             while ver <= nb_lig_calculee {
+                occt_parallel::tick();
                 let verwline = wline_at(&mut self.slin, ver)?;
                 if is_point_on_line(&point_fin, verwline, deflection) {
                     rejet = true;
@@ -1369,6 +1490,114 @@ impl PrmPrmIntersection {
         Ok(())
     }
 
+    /// Perform(Surf1, D1, TolTangency, Epsilon, Deflection, Increment): the surface with itself.
+    pub fn perform_self(
+        &mut self,
+        surf1: &Surface,
+        d1: &mut TopolTool,
+        tol_tangency: f64,
+        epsilon: f64,
+        deflection: f64,
+        increment: f64,
+    ) -> Result<()> {
+        let poly = Polyhedron::with_samples(surf1, d1.nb_samples_u()?, d1.nb_samples_v()?)?;
+        let interference = Interference::of_itself(&poly);
+        self.empt = true;
+        self.done = true;
+        self.slin.clear();
+        let mut pw = PWalking::new(surf1, surf1, tol_tangency, epsilon, deflection, increment)?;
+        let seuil = 15.0 * increment * increment;
+        for line in &interference.lines {
+            let nbp = line.len();
+            let at = |k: usize| parameters_of(&line[k - 1], &poly);
+            // The first start is the point whose two places on the surface are the furthest apart, the others are the
+            // ends or the middle.
+            let mut first = if nbp > 3 { nbp / 2 } else { 1 };
+            let mut incidence = 0.0;
+            for k in (1..=nbp / 2).rev().chain(nbp / 2..=nbp) {
+                let [u1, v1, u2, v2] = at(k);
+                let current = (u1 - u2).abs() + (v1 - v2).abs();
+                if current > incidence {
+                    first = k;
+                    incidence = current;
+                }
+            }
+            self.walk_on_itself(&mut pw, surf1, d1, &at(first), tol_tangency, seuil)?;
+            if nbp > 5 {
+                let second = if first == 1 { nbp / 2 } else { 1 };
+                self.walk_on_itself(&mut pw, surf1, d1, &at(second), tol_tangency, seuil)?;
+                let third = if first == nbp { (first + second) / 2 } else { nbp };
+                self.walk_on_itself(&mut pw, surf1, d1, &at(third), tol_tangency, seuil)?;
+            }
+        }
+        for p in interference.zones.iter().flatten() {
+            self.walk_on_itself(&mut pw, surf1, d1, &parameters_of(p, &poly), tol_tangency, seuil)?;
+        }
+        Ok(())
+    }
+
+    /// Walks from a point of the surface's polyhedron with itself, unless the walk is on a line already there or meets
+    /// only the surface where it is.
+    fn walk_on_itself(
+        &mut self,
+        pw: &mut PWalking,
+        surf1: &Surface,
+        d1: &mut TopolTool,
+        start: &[f64; 4],
+        tol_tangency: f64,
+        seuil: f64,
+    ) -> Result<()> {
+        let Some(point) = pw.perform_first_point(start)? else { return Ok(()) };
+        let (pu1, pv1, pu2, pv2) = point.parameters();
+        if (pu1 - pu2).abs() <= 1e-7 && (pv1 - pv2).abs() <= 1e-7 {
+            return Ok(());
+        }
+        let nb_lines = self.slin.len() as i32;
+        let mut on_line = false;
+        for l in 1..=nb_lines {
+            let line = wline_at(&mut self.slin, l)?;
+            on_line = !line.is_out_surf1_box(&Pnt2d::new(pu1, pv1))
+                && !line.is_out_surf2_box(&Pnt2d::new(pu2, pv2))
+                && !line.is_out_box(point.value())
+                && (1..line.nb_pnts()).any(|k| {
+                    let (au, av) = line.point(k).parameters_on_s1();
+                    let (bu, bv) = line.point(k + 1).parameters_on_s1();
+                    let between = |a: f64, b: f64, x: f64| x >= a.min(b) - 1.0e-7 && x <= a.max(b) + 1.0e-7;
+                    (between(au, bu, pu1) && between(av, bv, pv1)) || (between(au, bu, pu2) && between(av, bv, pv2))
+                });
+            if on_line {
+                break;
+            }
+        }
+        // With an increment of 0 OCCT takes no line at all (dminiPointLigne > SeuildPointLigne).
+        if on_line || !(seuil + seuil > seuil) {
+            return Ok(());
+        }
+        pw.perform(start)?;
+        if !pw.is_done() || pw.nb_points()? <= 2 {
+            return Ok(());
+        }
+        let begin = *pw.value(1)?.value();
+        let end = *pw.value(pw.nb_points()?)?.value();
+        for ver in 1..=nb_lines {
+            let line = wline_at(&mut self.slin, ver)?;
+            let (b, e) = (*line.point(1).value(), *line.point(line.nb_pnts()).value());
+            if begin.distance(&b) < tol_tangency || end.distance(&e) < tol_tangency {
+                let mut reject = true;
+                dublicate_of_lines_processing(pw, ver, &mut self.slin, &mut reject)?;
+                if reject {
+                    return Ok(());
+                }
+                break;
+            }
+        }
+        if let Some(line) = line_on_itself(pw, surf1, d1, tol_tangency, &begin, &end)? {
+            self.slin.push(Line::W(line));
+            self.empt = false;
+        }
+        Ok(())
+    }
+
     /// NewLine(Surf1, Surf2, NumLine, Low, High, NbPntsToInsert): points Low..High of walking line NumLine
     /// resampled at constant arc length in (U1, V1), the new points projected by PerformFirstPoint.
     pub fn new_line(
@@ -1427,7 +1656,9 @@ impl PrmPrmIntersection {
         let mut i = 2;
         let mut s = ds;
         while i < nb_pnts && s < smax {
+            occt_parallel::tick();
             while at(&ac, indice + 1)? <= s {
+                occt_parallel::tick();
                 result.add(the_line.point(indice));
                 indice += 1;
             }
@@ -1729,6 +1960,7 @@ fn point_depart(
     let mut newind = 0;
     let mut indicepointtraite = 0;
     loop {
+        occt_parallel::tick();
         indicepointtraite -= 1;
         let ok = m1.and(&mut m2, &mut newind);
         if !ok {
@@ -1746,10 +1978,13 @@ fn point_depart(
         {
             let mut si = -1;
             while si <= 1 && nb < lim {
+                occt_parallel::tick();
                 let mut sj = -1;
                 while sj <= 1 && nb < lim {
+                    occt_parallel::tick();
                     let mut sk = -1;
                     while sk <= 1 && nb < lim {
+                        occt_parallel::tick();
                         let lu = grille_integer(i + si, j + sj, k + sk);
                         if m1.val(lu) && m2.val(lu) {
                             nb += 1;
@@ -1779,8 +2014,10 @@ fn point_depart(
         let mut nv2 = 0;
         let mut nu = 0;
         while nu1 < 0 && nu < su1 {
+            occt_parallel::tick();
             let mut nv = 0;
             while nu1 < 0 && nv < sv1 {
+                occt_parallel::tick();
                 let idx = ipd.index(nu, nv);
                 if ipd.ip1[idx] == newind {
                     ipd.ip1[idx] = indicepointtraite;
@@ -1794,8 +2031,10 @@ fn point_depart(
         if nu1 >= 0 {
             let mut nu = 0;
             while nu2 < 0 && nu < su2 {
+                occt_parallel::tick();
                 let mut nv = 0;
                 while nu2 < 0 && nv < sv2 {
+                    occt_parallel::tick();
                     let idx = ipd.index(nu, nv);
                     if ipd.ip2[idx] == newind {
                         ipd.ip2[idx] = indicepointtraite;

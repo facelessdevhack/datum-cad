@@ -1,10 +1,13 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! Port of `IntTools_EdgeFace.{hxx,cxx}` (OCCT 8.0.2).
 
+use std::sync::Arc;
+
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_extrema2::ext_cs::ExtCS;
 use occt_extrema2::int_cs::HInter;
-use occt_geom::{CurveType, GeomAdaptorCurve, SurfaceType};
+use occt_classify::pieces::Part;
+use occt_geom::{CurveType, GeomAdaptorCurve, GeomAdaptorSurface, SurfaceType};
 use occt_gp::{precision, Lin, Pnt, Pnt2d};
 use occt_topo::brep::tool as bt;
 use occt_topo::{Edge, Face, ShapeEnum, State};
@@ -12,8 +15,9 @@ use occt_topo::{Edge, Face, ShapeEnum, State};
 use crate::bean_face::BeanFaceIntersector;
 use crate::common_prt::CommonPrt;
 use crate::context::Context;
-use crate::error::Result;
-use crate::helpers::cmax;
+use crate::crossings;
+use crate::error::{Error, Result};
+use occt_gp::cmax;
 use crate::range::Range;
 use crate::tools::Tools;
 
@@ -31,6 +35,7 @@ pub struct EdgeFace {
     my_range: Range,
     my_quick_coincidence_check: bool,
     my_min_distance: f64,
+    as_occt: bool,
 }
 
 impl Default for EdgeFace {
@@ -54,7 +59,13 @@ impl EdgeFace {
             my_range: Range::empty(),
             my_quick_coincidence_check: false,
             my_min_distance: f64::MAX,
+            as_occt: false,
         }
+    }
+
+    /// See [`crate::FaceFace::set_as_occt`].
+    pub fn set_as_occt(&mut self, flag: bool) {
+        self.as_occt = flag;
     }
 
     pub fn set_edge(&mut self, e: Edge) {
@@ -294,13 +305,14 @@ impl EdgeFace {
 
         let mut bfi = BeanFaceIntersector::from_adaptors(bac.clone(), bas.clone(), tol_e, tol_f)?;
         bfi.set_bean_parameters(self.my_range.first(), self.my_range.last());
-        bfi.perform(ctx)?;
+        let done = bfi.perform(ctx);
 
         if bfi.minimal_square_distance() < f64::MAX {
             self.my_min_distance = bfi.minimal_square_distance().sqrt();
         }
-        if !bfi.is_done() {
-            return Ok(());
+        let known = done.is_ok() && bfi.is_done();
+        if !known && (self.as_occt || is_exact(ct, sa.get_type()?)) {
+            return done;
         }
 
         for r in bfi.result() {
@@ -333,7 +345,7 @@ impl EdgeFace {
                         self.my_seq_of_common_prts[i].set_vertex_parameter1(tx);
                     }
                 } else if t == ShapeEnum::Vertex {
-                    if let Some(tx) = self.check_touch_vertex(&cp, ctx)? {
+                    if let Some(tx) = self.check_touch_vertex(&cp)? {
                         self.my_seq_of_common_prts[i].set_vertex_parameter1(tx);
                     }
                 }
@@ -353,7 +365,7 @@ impl EdgeFace {
                             self.my_seq_of_common_prts[i].set_vertex_parameter1(tx);
                         }
                     } else if t == ShapeEnum::Vertex {
-                        if let Some(tx) = self.check_touch_vertex(&cp, ctx)? {
+                        if let Some(tx) = self.check_touch_vertex(&cp)? {
                             self.my_seq_of_common_prts[i].set_vertex_parameter1(tx);
                         }
                     }
@@ -361,7 +373,57 @@ impl EdgeFace {
             }
         }
 
+        if !self.as_occt && !is_exact(ct, st) {
+            self.find_lost(&cp_tmpl, &ca, ctx)?;
+        }
         self.my_is_done = true;
+        Ok(())
+    }
+
+    /// Not in OCCT: the crossings that were not found (see [`crate::crossings`]).
+    fn find_lost(&mut self, like: &CommonPrt, ca: &CurveAdaptor, ctx: &mut Context) -> Result<()> {
+        let (Some(edge), Some(face), Some(s)) = (self.my_edge.clone(), self.my_face.clone(), &self.my_s) else { return Ok(()) };
+        let range = [self.my_range.first(), self.my_range.last()];
+        let mut known: Vec<[f64; 2]> = self.my_seq_of_common_prts.iter().map(|c| c.range1_bounds()).map(|(a, b)| [a, b]).collect();
+        if known.iter().any(|k| k[0] <= range[0] && k[1] >= range[1]) {
+            return Ok(());
+        }
+        let surface = GeomAdaptorSurface::with_bounds(
+            &bt::surface_transformed(&face)?.ok_or(Error::NotDone("IntTools_EdgeFace"))?,
+            s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter(), 0.0, 0.0,
+        )?;
+        let part = match crossings::cut_to(&surface, ctx.bnd_box(edge.as_shape())?)? {
+            Some(crossings::Cut::Whole) => ctx.pieces(&face)?,
+            Some(crossings::Cut::Part(h)) => {
+                let (u0, u1, v0, v1) = h.bounds();
+                Arc::new(Part::of_surface(&face, [[u0, u1], [v0, v1]])?)
+            }
+            None => return Err(Error::Undecided("the crossing of an edge and a face without an end".into())),
+        };
+        let edge_part = if range.iter().all(|t| crossings::is_finite(*t)) {
+            ctx.pieces_of_edge(&edge)?
+        } else {
+            let Some(range) = crossings::cut_line(ca, range, ctx.bnd_box(face.as_shape())?)? else {
+                return Err(Error::Undecided("the crossing of an edge and a face without an end".into()));
+            };
+            Arc::new(Part::of_curve(&edge, range)?)
+        };
+        for x in crossings::places(&edge_part, &part, range, &known, self.my_criteria)? {
+            let (from, to) = (x.t - x.near, x.t + x.near);
+            // (Beside its ends the edge is on the face as far as their vertices are.)
+            let is_told = known.iter().any(|k| k[0] <= to && k[1] >= from) || from <= range[0] || to >= range[1];
+            if is_told || !self.is_projectable(x.t, ctx)? {
+                continue;
+            }
+            let mut c = like.clone();
+            c.set_range1_bounds(from, to);
+            c.set_type(ShapeEnum::Vertex);
+            c.set_vertex_parameter1(x.t);
+            c.set_bounding_points(ca.value(from)?, ca.value(to)?);
+            self.my_seq_of_common_prts.push(c);
+            known.push([from, to]);
+        }
+        self.my_seq_of_common_prts.sort_by(|a, b| a.range1().first().total_cmp(&b.range1().first()));
         Ok(())
     }
 
@@ -409,19 +471,14 @@ impl EdgeFace {
         }
         let tol = precision::p_confusion();
         let (c_opt, _, _) = bt::curve_transformed(self.my_edge.as_ref().unwrap())?;
-        let Some(curve) = c_opt else {
-            return Ok(None);
-        };
+        let curve = c_opt.ok_or(crate::error::Error::NoSuchObject("IntTools_EdgeFace: an edge without a curve in space"))?;
         let (u1f, u1l, v1f, v1l) = (
             sa.first_u_parameter(),
             sa.last_u_parameter(),
             sa.first_v_parameter(),
             sa.last_v_parameter(),
         );
-        let c_tr: occt_geom::HCurve = std::sync::Arc::new(occt_geom::Curve::Trimmed(
-            occt_geom::TrimmedCurve::new(curve, atf, atl, true, true)?,
-        ));
-        let the_curve = GeomAdaptorCurve::new(&c_tr)?;
+        let the_curve = GeomAdaptorCurve::with_bounds(&curve, atf, atl)?;
         let surf_h = bt::surface_transformed(self.my_face.as_ref().unwrap())?
             .ok_or(crate::error::Error::NoSuchObject("EdgeFace::CheckTouch: null surface"))?;
         let the_surf = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::with_bounds(
@@ -491,26 +548,19 @@ impl EdgeFace {
         Ok(None)
     }
 
-    fn check_touch_vertex(&mut self, cp: &CommonPrt, ctx: &mut Context) -> Result<Option<f64>> {
+    fn check_touch_vertex(&mut self, cp: &CommonPrt) -> Result<Option<f64>> {
         let (atf, atl) = cp.range1_bounds();
         let ca = CurveAdaptor::BRep(Box::new(self.my_c.as_ref().unwrap().clone()));
         let ct = ca.get_type();
         let eps_t = if ct == CurveType::Line { 9.0e-5 } else { 8.0e-5 };
         let atm = 0.5 * (atf + atl);
-        let d_mid = self.distance_function(atm, ctx)?;
-        let _d_mid2 = d_mid * d_mid;
         let tol = precision::p_confusion();
         let (c_opt, _, _) = bt::curve_transformed(self.my_edge.as_ref().unwrap())?;
-        let Some(curve) = c_opt else {
-            return Ok(None);
-        };
+        let curve = c_opt.ok_or(crate::error::Error::NoSuchObject("IntTools_EdgeFace: an edge without a curve in space"))?;
         let surf_h = bt::surface_transformed(self.my_face.as_ref().unwrap())?
             .ok_or(crate::error::Error::NoSuchObject("EdgeFace::CheckTouchVertex: null surface"))?;
         let (u1f, u1l, v1f, v1l) = occt_geom::GeomSurface::bounds(surf_h.as_ref());
-        let c_tr: occt_geom::HCurve = std::sync::Arc::new(occt_geom::Curve::Trimmed(
-            occt_geom::TrimmedCurve::new(curve, atf, atl, true, true)?,
-        ));
-        let the_curve = GeomAdaptorCurve::new(&c_tr)?;
+        let the_curve = GeomAdaptorCurve::with_bounds(&curve, atf, atl)?;
         let the_surf = SurfaceAdaptor::Geom(occt_geom::GeomAdaptorSurface::with_bounds(
             &surf_h, u1f, u1l, v1f, v1l, 0.0, 0.0,
         )?);
@@ -569,5 +619,15 @@ fn is_radius(curve: &CurveAdaptor, surface: &SurfaceAdaptor, criteria: f64) -> R
         Ok((d - circ.radius()).abs() < criteria)
     } else {
         Ok(false)
+    }
+}
+
+/// Whether all crossings of the two are known by a formula.
+fn is_exact(c: CurveType, s: SurfaceType) -> bool {
+    use SurfaceType::{Cone, Cylinder, Plane, Sphere};
+    match c {
+        CurveType::Line => matches!(s, Plane | Cylinder | Cone | Sphere),
+        CurveType::Circle | CurveType::Ellipse | CurveType::Hyperbola | CurveType::Parabola => s == Plane,
+        _ => false,
     }
 }

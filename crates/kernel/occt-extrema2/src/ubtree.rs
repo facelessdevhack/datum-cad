@@ -94,8 +94,9 @@ impl<B> Default for UBTree<B> {
 
 /// NCollection_UBTree::Selector
 pub trait Selector<B> {
+    type Error;
     fn reject(&mut self, b: &B) -> bool;
-    fn accept(&mut self, obj: i32) -> bool;
+    fn accept(&mut self, obj: i32) -> Result<bool, Self::Error>;
     fn stop(&self) -> bool {
         false
     }
@@ -115,6 +116,7 @@ impl<B: UBBnd> UBTree<B> {
         let mut br = 0usize;
         let mut out_of_branch = self.nodes[br].bnd.is_out(bnd);
         loop {
+            occt_parallel::tick();
             if out_of_branch || self.nodes[br].children.is_none() {
                 let mut nb = bnd.clone();
                 nb.add(&self.nodes[br].bnd);
@@ -151,20 +153,21 @@ impl<B: UBBnd> UBTree<B> {
     }
 
     /// Select(Selector): the number of accepted objects (depth first, child 0 before child 1).
-    pub fn select<S: Selector<B>>(&self, sel: &mut S) -> i32 {
+    pub fn select<S: Selector<B>>(&self, sel: &mut S) -> Result<i32, S::Error> {
         if self.nodes.is_empty() {
-            return 0;
+            return Ok(0);
         }
         let mut stack = vec![0usize];
         let mut n = 0;
         while let Some(i) = stack.pop() {
+            occt_parallel::tick();
             let node = &self.nodes[i];
             if sel.reject(&node.bnd) {
                 continue;
             }
             match node.children {
                 None => {
-                    if sel.accept(node.obj) {
+                    if sel.accept(node.obj)? {
                         n += 1;
                     }
                     if sel.stop() {
@@ -177,7 +180,7 @@ impl<B: UBBnd> UBTree<B> {
                 }
             }
         }
-        n
+        Ok(n)
     }
 }
 

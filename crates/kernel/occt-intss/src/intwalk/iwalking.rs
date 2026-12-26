@@ -414,6 +414,7 @@ impl IWalking {
             let max_nb_iter = 10;
             let mut nb_iter = 0;
             while self.seq_alone.len() > 1 && nb_iter < max_nb_iter {
+                occt_parallel::tick();
                 nb_iter += 1;
                 let mut pnts_in_holes = Vec::new();
                 let mut copy_seq_alone = self.seq_alone.clone();
@@ -683,6 +684,7 @@ impl IWalking {
         let mut sq_dist_candidates: Vec<f64> = Vec::new();
         let mut l = 1;
         while l <= 2 && !arrive {
+            occt_parallel::tick();
             for i in 1..self.wd1.len() {
                 let is_to_check = if l == 1 { self.wd1[i].etat > 0 } else { self.wd1[i].etat < 0 };
                 if is_to_check {
@@ -878,6 +880,7 @@ impl IWalking {
         Ok(arrive)
     }
 
+    /// The end with that number: of line |irang| the last point, or the first for a negative one.
     fn alone_end(&self, irang: i32) -> PntOn2S {
         let line = &self.lines[irang.unsigned_abs() as usize - 1];
         if irang > 0 {
@@ -900,9 +903,15 @@ impl IWalking {
         let mut seq_to_remove: Vec<i32> = Vec::new();
         let mut bad_solutions: HashSet<i32> = HashSet::new();
         let len = copy_seq_alone.len();
+        // A line that was opened and then given up leaves the number of its end behind, and there may be no line of that
+        // number. OCCT reads past the end of its list there, and what it reads next is one place off.
+        for irang in copy_seq_alone.iter_mut().filter(|n| n.unsigned_abs() as usize > self.lines.len()) {
+            *irang = 0;
+        }
 
         let mut i = 1usize;
         while i < len {
+            occt_parallel::tick();
             let irang1 = copy_seq_alone[i - 1];
             if irang1 == 0 {
                 i += 1;
@@ -1049,6 +1058,7 @@ impl IWalking {
                 let mut nbp = line.nb_points();
                 let mut j = 2;
                 while j <= nbp {
+                    occt_parallel::tick();
                     let (uc, vc) = self.uv_of(line.value(j));
                     let a_vec1 = cut_vec(up - ws, vp - wv);
                     let a_vec2 = cut_vec(uc - ws, vc - wv);
@@ -1335,19 +1345,16 @@ impl IWalking {
         Ok(())
     }
 
-    fn is_valid_end_point(&mut self, ind_of_point: i32, ind_of_line: i32) -> bool {
+    fn is_valid_end_point(&mut self, ind_of_point: i32, ind_of_line: i32) -> Result<bool> {
         if self.point_line_line.is_empty() {
-            return true;
+            return Ok(true);
         }
-        // PointLineLine(IndOfPoint) on an unbound key raises NoSuchObject in OCCT; never happens on its paths.
-        let Some(l) = self.point_line_line.get_mut(&ind_of_point) else {
-            return false;
-        };
-        if let Some(p) = l.iter().position(|&x| x == ind_of_line) {
+        let l = self.point_line_line.get_mut(&ind_of_point).ok_or(Error::Failure("NCollection_DataMap::Find"))?;
+        let place = l.iter().position(|&x| x == ind_of_line);
+        if let Some(p) = place {
             l.remove(p);
-            return true;
         }
-        false
+        Ok(place.is_some())
     }
 
     fn remove_two_end_points(&mut self, ind_of_point: i32) {
@@ -1355,6 +1362,7 @@ impl IWalking {
             let (line1, line2) = (*l.first().unwrap_or(&0), *l.last().unwrap_or(&0));
             let mut iseq = 0;
             while iseq < self.seq_alone.len() {
+                occt_parallel::tick();
                 if self.seq_alone[iseq] == line1 || self.seq_alone[iseq] == line2 {
                     // seqAlone.Remove(iseq--): the element that slides into the slot is examined next.
                     self.seq_alone.remove(iseq);

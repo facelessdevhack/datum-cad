@@ -16,6 +16,7 @@ use occt_geom::{
     BSplineSurface, BezierSurface, ConicalSurface, CurveType, CylindricalSurface, GeomAdaptorSurface,
     HSurface, Plane, Shape, SphericalSurface, SurfD1, SurfD2, SurfD3, Surface, SurfaceType, ToroidalSurface,
 };
+use occt_topo::Face;
 use occt_gp::{
     elclib, precision, Ax1, Ax3, Cone, Cylinder, Dir, Lin, Pln, Pnt, Sphere, Torus, Trsf, TrsfForm, Vec3, XYZ,
 };
@@ -29,12 +30,36 @@ pub struct TransformedSurface {
     surf: GeomAdaptorSurface,
     trsf: Trsf,
     transformed: OnceCell<GeomAdaptorSurface>,
+    /// The face, when this is a BRepAdaptor_Surface.
+    face: Option<Face>,
+}
+
+/// For BRepLProp_SLProps, which is `occt_geom::SLProps` on the adaptor of a face.
+impl occt_geom::PropsSurface for TransformedSurface {
+    type Error = crate::Error;
+    fn d0(&self, u: f64, v: f64) -> Result<Pnt> {
+        TransformedSurface::d0(self, u, v)
+    }
+    fn d1(&self, u: f64, v: f64) -> Result<SurfD1> {
+        TransformedSurface::d1(self, u, v)
+    }
+    fn d2(&self, u: f64, v: f64) -> Result<SurfD2> {
+        TransformedSurface::d2(self, u, v)
+    }
+    fn ranges(&self) -> ((f64, f64), (f64, f64)) {
+        ((self.first_u_parameter(), self.last_u_parameter()), (self.first_v_parameter(), self.last_v_parameter()))
+    }
 }
 
 impl TransformedSurface {
+    /// The same surface, known to belong to a face.
+    pub(crate) fn of_face(mut self, f: &Face) -> TransformedSurface {
+        self.face = Some(f.clone());
+        self
+    }
     /// GeomAdaptor_TransformedSurface(S, Trsf).
     pub fn new(s: &HSurface, trsf: &Trsf) -> Result<TransformedSurface> {
-        Ok(TransformedSurface { surf: GeomAdaptorSurface::new(s)?, trsf: *trsf, transformed: OnceCell::new() })
+        Ok(TransformedSurface { surf: GeomAdaptorSurface::new(s)?, trsf: *trsf, transformed: OnceCell::new(), face: None })
     }
     /// GeomAdaptor_TransformedSurface(S, UFirst, ULast, VFirst, VLast, Trsf, TolU, TolV).
     #[allow(clippy::too_many_arguments)]
@@ -52,6 +77,7 @@ impl TransformedSurface {
             surf: GeomAdaptorSurface::with_bounds(s, u1, u2, v1, v2, tol_u, tol_v)?,
             trsf: *trsf,
             transformed: OnceCell::new(),
+            face: None,
         })
     }
     /// Load(S, Trsf).
@@ -116,6 +142,7 @@ impl TransformedSurface {
         if let Some(a) = self.transformed.get() {
             return Ok(a);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let a = self.init_transformed_cache()?;
         Ok(self.transformed.get_or_init(|| a))
     }
@@ -188,6 +215,14 @@ impl TransformedSurface {
     }
     pub fn v_intervals(&self, s: Shape) -> Result<Vec<f64>> {
         Ok(self.surf.v_intervals(s)?)
+    }
+    /// As [`GeomAdaptorSurface::u_spans`].
+    pub fn u_spans(&self, s: Shape) -> Result<Vec<f64>> {
+        Ok(self.surf.u_spans(s)?)
+    }
+    /// As [`GeomAdaptorSurface::v_spans`].
+    pub fn v_spans(&self, s: Shape) -> Result<Vec<f64>> {
+        Ok(self.surf.v_spans(s)?)
     }
     /// UTrim / VTrim trim the transformed adaptor (results are plain GeomAdaptor_Surfaces).
     pub fn u_trim(&self, first: f64, last: f64, tol: f64) -> Result<GeomAdaptorSurface> {
@@ -588,6 +623,7 @@ impl SurfaceOfRevolutionAdaptor {
             let mut ratio = 1;
             let mut pp;
             loop {
+                occt_parallel::tick();
                 pp = self.basis.d0(first + (last - first) / ratio as f64)?;
                 let dist = Lin::new(self.axis).distance(&pp);
                 ratio += 1;
@@ -888,6 +924,13 @@ const NSO_EXT: Error = Error::NoSuchObject("GeomAdaptor_SurfaceOfLinearExtrusion
 const NSO_REV: Error = Error::NoSuchObject("GeomAdaptor_SurfaceOfRevolution");
 
 impl SurfaceAdaptor {
+    /// `occ::down_cast<BRepAdaptor_Surface>(S)->Face()`: `None` when the surface is not that of a face.
+    pub fn brep_face(&self) -> Option<&Face> {
+        match self {
+            SurfaceAdaptor::Transformed(s) => s.face.as_ref(),
+            _ => None,
+        }
+    }
     pub fn first_u_parameter(&self) -> f64 {
         match self {
             SurfaceAdaptor::Geom(s) => s.first_u_parameter(),
@@ -966,6 +1009,24 @@ impl SurfaceAdaptor {
             SurfaceAdaptor::Transformed(s) => Ok(s.surf.v_intervals(sh)?),
             SurfaceAdaptor::Extrusion(s) => Ok(vec![s.first_v_parameter(), s.last_v_parameter()]),
             SurfaceAdaptor::Revolution(s) => s.basis.intervals(sh),
+        }
+    }
+    /// As [`GeomAdaptorSurface::u_spans`].
+    pub fn u_spans(&self, sh: Shape) -> Result<Vec<f64>> {
+        match self {
+            SurfaceAdaptor::Geom(s) => Ok(s.u_spans(sh)?),
+            SurfaceAdaptor::Transformed(s) => s.u_spans(sh),
+            SurfaceAdaptor::Extrusion(s) => s.basis.spans(sh),
+            SurfaceAdaptor::Revolution(_) => self.u_intervals(sh),
+        }
+    }
+    /// As [`GeomAdaptorSurface::v_spans`].
+    pub fn v_spans(&self, sh: Shape) -> Result<Vec<f64>> {
+        match self {
+            SurfaceAdaptor::Geom(s) => Ok(s.v_spans(sh)?),
+            SurfaceAdaptor::Transformed(s) => s.v_spans(sh),
+            SurfaceAdaptor::Extrusion(_) => self.v_intervals(sh),
+            SurfaceAdaptor::Revolution(s) => s.basis.spans(sh),
         }
     }
     /// UTrim. A transformed surface trims its transformed adaptor (the result is a plain GeomAdaptor_Surface).
@@ -1283,3 +1344,10 @@ impl SurfaceAdaptor {
     }
 }
 
+
+occt_convert::approximated_surface!(SurfaceAdaptor, |e| match e {
+    Error::Geom(e) => e,
+    Error::Gp(e) => e.into(),
+    Error::NotImplemented(what) => occt_geom::Error::NotImplemented(what),
+    _ => occt_geom::Error::Failure("Adaptor3d_Surface"),
+});

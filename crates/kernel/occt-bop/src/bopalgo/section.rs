@@ -31,6 +31,18 @@ impl Section {
         }
     }
 
+    /// See [`Builder::as_occt`].
+    pub fn as_occt() -> Self {
+        let mut x = Self::new();
+        x.builder = Builder::as_occt();
+        x
+    }
+
+    /// The base class `BOPAlgo_Builder`: images, origins and the data structure are read there.
+    pub fn builder(&self) -> &Builder {
+        &self.builder
+    }
+
     pub fn clear(&mut self) {
         self.builder.clear();
     }
@@ -117,19 +129,16 @@ impl Section {
 
     pub fn perform(&mut self) {
         self.builder.report.clear();
-        let mut pf = PaveFiller::new();
-        pf.set_arguments(self.builder.arguments.clone());
-        pf.set_run_parallel(self.builder.run_parallel);
-        pf.set_fuzzy_value(self.builder.fuzzy_value);
-        pf.set_non_destructive(self.builder.non_destructive);
-        pf.set_glue(self.builder.glue);
-        pf.set_use_obb(self.builder.use_obb);
+        let mut pf = self.builder.new_filler(self.builder.arguments.clone());
         pf.perform();
         self.perform_with_filler(pf);
     }
 
     pub fn perform_with_filler(&mut self, pf: PaveFiller) {
         self.builder.report.clear();
+        self.builder.non_destructive = pf.non_destructive();
+        self.builder.fuzzy_value = pf.fuzzy_value();
+        self.builder.glue = pf.glue();
         self.builder.pave_filler = Some(pf);
         self.perform_internal_1();
     }
@@ -143,6 +152,7 @@ impl Section {
     }
 
     fn perform_internal_1(&mut self) {
+        self.builder.take_filler_context();
         self.check_data();
         if self.has_errors() {
             return;
@@ -151,13 +161,13 @@ impl Section {
         if self.has_errors() {
             return;
         }
-        self.builder.context = occt_inttools::Context::new();
-
-        self.builder.fill_images_vertices();
-        self.builder.build_result(ShapeEnum::Vertex);
-        self.builder.fill_images_edges();
-        self.builder.build_result(ShapeEnum::Edge);
-
+        for t in [ShapeEnum::Vertex, ShapeEnum::Edge] {
+            self.builder.fill_images(t);
+            if self.has_errors() {
+                return;
+            }
+            self.builder.build_result(t);
+        }
         self.build_section();
         if self.has_errors() {
             return;
@@ -227,6 +237,7 @@ impl Section {
             for t in [ShapeEnum::Edge, ShapeEnum::Vertex] {
                 let mut exp = Explorer::find(sa, t);
                 while exp.more() {
+                    occt_parallel::tick();
                     let s = exp.current();
                     if fence.insert(ShapeKey(s.clone())) {
                         ls.push(s.clone());

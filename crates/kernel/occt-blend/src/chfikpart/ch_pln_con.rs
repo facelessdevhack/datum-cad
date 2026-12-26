@@ -8,18 +8,20 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use occt_gp::{elclib, elslib, precision, Circ, Cone, Dir, Pln};
+use occt_gp::{elclib, elslib, precision, Circ, Cone, Pln};
 use occt_topo::Orientation;
 
 use crate::chfids::{ChFiDSSurfData, ChamfMode};
 use crate::chfikpart::ch_asym_pln_con::make_ch_asym_pln_con;
-use crate::chfikpart::fcts::ChFiKPartDS;
+use occt_topopebrep::ds::DataStructure;
 use crate::error::Result;
+use crate::linear::dir_unchecked;
 
-/// Port of `ChFiKPart_MakeChamfer` (plane / cone, circular spine).
+/// Port of `ChFiKPart_MakeChamfer` (plane / cone, circular spine). `repaired`: the angle of the chamfer on the side of
+/// `the_dis2` can be larger than a right one. OCCT takes the angle on the other side of the right one then.
 #[allow(clippy::too_many_arguments)]
 pub fn make_chamfer_pln_con(
-    dstr: &mut ChFiKPartDS,
+    dstr: &DataStructure,
     data: &mut ChFiDSSurfData,
     mode: ChamfMode,
     pln: &Pln,
@@ -34,6 +36,7 @@ pub fn make_chamfer_pln_con(
     first: f64,
     ofpl: Orientation,
     plandab: bool,
+    repaired: bool,
 ) -> Result<bool> {
     let angcon = con.semi_angle();
 
@@ -71,13 +74,15 @@ pub fn make_chamfer_pln_con(
     let (pt_sp, _dsp) = elclib::circle_d1(first, spine.position(), spine.radius());
     let (u, v) = elslib::cone_parameters(con.position(), con.ref_radius(), con.semi_angle(), &pt_sp);
     let (_pt_con, deru, derv) = elslib::cone_d1(u, v, con.position(), con.ref_radius(), con.semi_angle());
-    let mut dcon = Dir::from_vec(deru.crossed(&derv))?;
+    let mut dcon = dir_unchecked(deru.crossed(&derv));
     if or2 == Orientation::Reversed {
         dcon.reverse();
     }
 
     let ouvert = dpl.dot(&dcon) >= 0.0;
-    let angle = if !ouvert {
+    let angle = if !ouvert && repaired {
+        (dis1 * angcon.cos()).atan2(dis2 - dis1 * sincon)
+    } else if !ouvert {
         if (dis1 - dis2 * sincon).abs() > precision::confusion() {
             let abscos = (dis2 - dis1 * sincon).abs();
             ((dis1 * angcon.cos()) / abscos).atan()
@@ -89,6 +94,6 @@ pub fn make_chamfer_pln_con(
     };
 
     make_ch_asym_pln_con(
-        dstr, data, pln, con, fu, lu, or1, or2, dis2, angle, spine, first, ofpl, plandab, false,
+        dstr, data, pln, con, fu, lu, or1, or2, dis2, angle, spine, first, ofpl, plandab, false, repaired,
     )
 }

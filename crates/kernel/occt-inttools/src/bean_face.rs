@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use occt_approx2::iso_curve::iso_curve;
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
 use occt_extrema::geom_api::ProjectPointOnCurve;
@@ -12,7 +13,7 @@ use occt_extrema2::ext_cs::ExtCS;
 use occt_extrema2::gen_ext_cs::GenExtCS;
 use occt_extrema2::gen_locate_ext_ps::GenLocateExtPS;
 use occt_extrema2::int_cs::HInter;
-use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, GeomSurface, HSurface, Surface, SurfaceType};
+use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, HSurface, Surface, SurfaceType};
 use occt_geomint::geom_int::adjust_periodic;
 use occt_gp::{elclib, elslib, precision, Ax1, Lin, Pnt, Vec3};
 use occt_topo::brep::tool as bt;
@@ -20,8 +21,8 @@ use occt_topo::{Edge, Face};
 
 use crate::bnd_curve_helper::add_curve_adaptor_range;
 use crate::context::Context;
-use crate::error::Result;
-use crate::helpers::{cmax, cmin};
+use crate::error::{Error, Result};
+use occt_gp::{cmax, cmin};
 use crate::marked_range_set::MarkedRangeSet;
 use crate::range::Range;
 use crate::range_sample::{
@@ -324,34 +325,26 @@ impl BeanFaceIntersector {
 
         if st == SurfaceType::Plane {
             let pln = sa.plane()?;
-            let (dir, p_loc, r_circ) = match ct {
+            let (dir, p_loc) = match ct {
                 CurveType::Circle => {
                     let c = ca.circle()?;
-                    (*c.axis().direction(), *c.location(), Some(c.radius()))
+                    (*c.axis().direction(), *c.location())
                 }
                 CurveType::Ellipse => {
                     let e = ca.ellipse()?;
-                    (*e.axis().direction(), *e.location(), None)
+                    (*e.axis().direction(), *e.location())
                 }
                 CurveType::Hyperbola => {
                     let h = ca.hyperbola()?;
-                    (*h.axis().direction(), *h.location(), None)
+                    (*h.axis().direction(), *h.location())
                 }
                 CurveType::Parabola => {
                     let p = ca.parabola()?;
-                    (*p.axis().direction(), *p.location(), None)
+                    (*p.axis().direction(), *p.location())
                 }
                 _ => return Ok(false),
             };
             if dir.angle(pln.axis().direction()) > precision::angular() {
-                if let Some(rc) = r_circ {
-                    let sin_a = Vec3::from_dir(&dir)
-                        .crossed(&Vec3::from_dir(pln.axis().direction()))
-                        .magnitude();
-                    if pln.distance(&p_loc) > rc * sin_a + self.my_criteria {
-                        return Ok(true);
-                    }
-                }
                 return Ok(false);
             }
             has_intersection = false;
@@ -364,18 +357,6 @@ impl BeanFaceIntersector {
             if ct == CurveType::Line {
                 let lin = ca.line()?;
                 if !lin.direction().is_parallel(&cyl_dir, precision::angular()) {
-                    // Skew/non-parallel line: exact minimum distance to cylinder axis.
-                    let cross = Vec3::from_dir(lin.direction()).crossed(&Vec3::from_dir(&cyl_dir));
-                    let cm = cross.magnitude();
-                    if cm > 1.0e-12 {
-                        let d_axis = Vec3::from_points(cyl_axis.location(), lin.location())
-                            .dot(&cross)
-                            .abs()
-                            / cm;
-                        if d_axis > cyl_r + self.my_criteria {
-                            return Ok(true);
-                        }
-                    }
                     return Ok(false);
                 }
                 has_intersection = false;
@@ -385,12 +366,6 @@ impl BeanFaceIntersector {
                 let circ = ca.circle()?;
                 let dist_loc = Lin::new(*cyl_axis).distance(circ.location());
                 if cyl_dir.angle(circ.axis().direction()) > precision::angular() {
-                    let rc = circ.radius();
-                    if dist_loc - rc > cyl_r + self.my_criteria
-                        || dist_loc + rc < cyl_r - self.my_criteria
-                    {
-                        return Ok(true);
-                    }
                     return Ok(false);
                 }
                 let dist = dist_loc + (circ.radius() - cyl_r).abs();
@@ -406,56 +381,6 @@ impl BeanFaceIntersector {
                 let lin = ca.line()?;
                 let dist = lin.distance(sph.location()) - sph.radius();
                 has_intersection = dist < self.my_criteria;
-            } else if ct == CurveType::Circle {
-                let circ = ca.circle()?;
-                let rc = circ.radius();
-                let rs = sph.radius();
-                let dc = sph.location().distance(circ.location());
-                let dp = Vec3::from_points(circ.location(), sph.location())
-                    .dot(&Vec3::from_dir(circ.axis().direction()))
-                    .abs();
-                if dp > rs + self.my_criteria
-                    || dc - rc > rs + self.my_criteria
-                    || dc + rc < rs - self.my_criteria
-                {
-                    has_intersection = false;
-                }
-            }
-        } else if st == SurfaceType::Torus {
-            let tor = sa.torus()?;
-            let rmaj = tor.major_radius();
-            let rmin = tor.minor_radius();
-            let tz = Vec3::from_dir(tor.axis().direction());
-            if ct == CurveType::Line {
-                let lin = ca.line()?;
-                if lin.distance(tor.location()) > rmaj + rmin + self.my_criteria {
-                    has_intersection = false;
-                } else {
-                    let p1 = elclib::value_lin(self.my_first_parameter, &lin);
-                    let p2 = elclib::value_lin(self.my_last_parameter, &lin);
-                    let z1 = Vec3::from_points(tor.location(), &p1).dot(&tz);
-                    let z2 = Vec3::from_points(tor.location(), &p2).dot(&tz);
-                    let zlim = rmin + self.my_criteria;
-                    if (z1 > zlim && z2 > zlim) || (z1 < -zlim && z2 < -zlim) {
-                        has_intersection = false;
-                    }
-                }
-            } else if ct == CurveType::Circle {
-                let circ = ca.circle()?;
-                let rc = circ.radius();
-                let dc = tor.location().distance(circ.location());
-                let sin_a = Vec3::from_dir(circ.axis().direction())
-                    .crossed(&tz)
-                    .magnitude();
-                let h = Vec3::from_points(tor.location(), circ.location())
-                    .dot(&tz)
-                    .abs();
-                if dc - rc > rmaj + rmin + self.my_criteria
-                    || (rmaj > rmin && dc + rc < rmaj - rmin - self.my_criteria)
-                    || h > rmin + rc * sin_a + self.my_criteria
-                {
-                    has_intersection = false;
-                }
             }
         }
 
@@ -524,25 +449,16 @@ impl BeanFaceIntersector {
                         && p_min.is_equal(&p_mid, self.my_criteria)
                         && p_max.is_equal(&p_mid, self.my_criteria));
                     if compute_iso {
-                        let iso_res = if i < 2 {
-                            trsf_s.u_iso(iso_par)
-                        } else {
-                            trsf_s.v_iso(iso_par)
-                        };
-                        if let Ok(iso_c) = iso_res {
-                            let iso_h: occt_geom::HCurve = std::sync::Arc::new(iso_c);
-                            let proj = ProjectPointOnCurve::with_range(
-                                &point, &iso_h, min_par, max_par,
-                            )?;
-                            if proj.nb_points() > 0 {
-                                use_minmax = false;
-                                let ld = proj.lower_distance()?;
-                                if dist > ld {
-                                    let lp = proj.lower_distance_parameter()?;
-                                    u_out = if i <= 1 { iso_par } else { lp };
-                                    v_out = if i >= 2 { iso_par } else { lp };
-                                    dist = ld;
-                                }
+                        let iso: occt_geom::HCurve = std::sync::Arc::new(iso_curve(trsf_s, i < 2, iso_par)?);
+                        let proj = ProjectPointOnCurve::with_range(&point, &iso, min_par, max_par)?;
+                        if proj.nb_points() > 0 {
+                            use_minmax = false;
+                            let ld = proj.lower_distance()?;
+                            if dist > ld {
+                                let lp = proj.lower_distance_parameter()?;
+                                u_out = if i <= 1 { iso_par } else { lp };
+                                v_out = if i >= 2 { iso_par } else { lp };
+                                dist = ld;
                             }
                         }
                     }
@@ -607,7 +523,7 @@ impl BeanFaceIntersector {
                             sol_valid = false;
                             if sa.is_u_periodic()? {
                                 let up = sa.u_period()?;
-                                let (_, nu, _) = adjust_periodic(u, self.my_u_min, self.my_u_max, up, precision::p_confusion());
+                                let (_, nu, _) = adjust_periodic(u, self.my_u_min, self.my_u_max, up, occt_math::epsilon(up));
                                 u = nu;
                                 sol_valid = true;
                                 u_corr = true;
@@ -617,7 +533,7 @@ impl BeanFaceIntersector {
                             sol_valid = false;
                             if sa.is_v_periodic()? {
                                 let vp = sa.v_period()?;
-                                let (_, nv, _) = adjust_periodic(v, self.my_v_min, self.my_v_max, vp, precision::p_confusion());
+                                let (_, nv, _) = adjust_periodic(v, self.my_v_min, self.my_v_max, vp, occt_math::epsilon(vp));
                                 v = nv;
                                 sol_valid = true;
                             }
@@ -646,15 +562,10 @@ impl BeanFaceIntersector {
         let bas = self.my_surface.as_ref().unwrap().clone();
         let sa = bas.to_surface();
         let (c_opt, _, _) = bt::curve_transformed(bac.edge())?;
-        let Some(a_curve) = c_opt else {
-            return Ok(());
-        };
-        let first = a_curve.first_parameter();
-        let last = a_curve.last_parameter();
-        let is_per = a_curve.is_periodic();
 
         let mut i = 1i32;
         while i <= self.my_range_manager.length() {
+            occt_parallel::tick();
             if self.my_range_manager.flag(i) > 0 {
                 i += 1;
                 continue;
@@ -671,10 +582,11 @@ impl BeanFaceIntersector {
                 continue;
             }
 
-            let c_tr: occt_geom::HCurve = std::sync::Arc::new(occt_geom::Curve::Trimmed(
-                occt_geom::TrimmedCurve::new(a_curve.clone(), arg1, arg2, true, true)?,
-            ));
-            let gac = GeomAdaptorCurve::new(&c_tr)?;
+            let a_curve =
+                c_opt.as_ref().ok_or(Error::NoSuchObject("IntTools_BeanFaceIntersector: an edge without a curve in space"))?;
+            let (first, last) = (a_curve.first_parameter(), a_curve.last_parameter());
+            let is_per = a_curve.is_periodic();
+            let gac = GeomAdaptorCurve::with_bounds(a_curve, arg1, arg2)?;
             let mut ext_cs = ExtCS::initialize(
                 &sa,
                 self.my_u_min,
@@ -719,6 +631,7 @@ impl BeanFaceIntersector {
                             let mut sv = v1;
                             let mut found = false;
                             while (b - a) > self.my_curve_resolution && !found {
+                                occt_parallel::tick();
                                 sol = (a + b) * 0.5;
                                 let (ad, uu, vv) = self.distance_uv(sol, ctx)?;
                                 su = uu;
@@ -793,6 +706,7 @@ impl BeanFaceIntersector {
     fn compute_near_range_boundaries(&mut self, ctx: &mut Context) -> Result<()> {
         let mut i = 1i32;
         while i <= self.my_range_manager.length() {
+            occt_parallel::tick();
             if self.my_range_manager.flag(i) > 0 {
                 i += 1;
                 continue;
@@ -889,6 +803,7 @@ impl BeanFaceIntersector {
         let mut is_valid_idx = true;
 
         while delta >= min_delta && loop_counter <= 10 {
+            occt_parallel::tick();
             let pnt = ca.value(cur_par)?;
             let mut loc = GenLocateExtPS::new(&sa, 1.0e-10, 1.0e-10);
             loc.perform(&pnt, u, v, false)?;

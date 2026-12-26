@@ -149,6 +149,7 @@ struct PathStats {
     lines: usize,
     vertices: usize,
     wpoints: usize,
+    pieces: usize,
     agr: Agreement,
     bad: Vec<String>,
 }
@@ -204,6 +205,18 @@ fn perform<'a>(c: &Value, ii: &mut Intersection, s1: &'a SurfaceAdaptor, d1: &mu
     }
 }
 
+/// Whether a walking line begins or ends on a seam of one of the surfaces.
+fn from_a_seam(l: &occt_intss::intpatch::line::Line, s1: &SurfaceAdaptor, s2: &SurfaceAdaptor) -> bool {
+    let Some(w) = l.as_wline() else { return false };
+    let on_seam = |i: i32| {
+        let (u1, _, u2, _) = w.point(i).parameters();
+        [(u1, s1), (u2, s2)].iter().any(|(u, s)| {
+            (u - s.first_u_parameter()).abs() < 1e-6 || (u - s.last_u_parameter()).abs() < 1e-6
+        })
+    };
+    on_seam(1) || on_seam(w.nb_pnts())
+}
+
 fn run(name: &str) -> Totals {
     let mut t = Totals::default();
     for (ic, c) in golden(name).iter().enumerate() {
@@ -241,6 +254,10 @@ fn run(name: &str) -> Totals {
             }
             _ => {}
         }
+        if common::i(&c["dn"]) == 1 && c["lines"].as_array().unwrap().len() != ii.sequence_of_line().len() && common::ball_that_touches(&s1, &s2) {
+            assert!(ii.sequence_of_line().is_empty(), "{tag}: lines where a ball touches");
+            continue;
+        }
         let mut bad = Vec::new();
         let mut agr = Agreement::default();
         // the self-intersection numbers the arcs of both sides on D1
@@ -258,16 +275,21 @@ fn run(name: &str) -> Totals {
             let op = c["pts"].as_array().unwrap();
             let ol = c["lines"].as_array().unwrap();
             eq("nbpts", ii.points().len() as i64, op.len() as i64, &mut bad);
-            eq("nblines", ii.sequence_of_line().len() as i64, ol.len() as i64, &mut bad);
+            // The pieces from a seam to the next seam or line that OCCT leaves out come after its lines (DEPARTURES.md).
+            let lines = ii.sequence_of_line();
+            let pieces = lines.iter().skip(ol.len()).take_while(|l| from_a_seam(l, &s1, &s2)).count();
+            ps.pieces += pieces;
+            let lines = &lines[..lines.len() - pieces];
+            eq("nblines", lines.len() as i64, ol.len() as i64, &mut bad);
             let types = |v: &[Value]| v.iter().map(|l| common::i(&l["type"])).collect::<Vec<_>>();
-            let port: Vec<Value> = ii.sequence_of_line().iter().map(|l| reduce(line_json(l, Some(&d1), Some(d2)))).collect();
+            let port: Vec<Value> = lines.iter().map(|l| reduce(line_json(l, Some(&d1), Some(d2)))).collect();
             if types(&port) == types(ol) {
                 ps.same_lines += 1;
             }
             for (k, (p, o)) in ii.points().iter().zip(op).enumerate() {
                 compare_json(&point_json(p, Some(&d1), Some(d2)), o, &format!("pt{}", k + 1), &mut agr, &mut bad);
             }
-            for (k, (l, o)) in ii.sequence_of_line().iter().zip(ol).enumerate() {
+            for (k, (l, o)) in lines.iter().zip(ol).enumerate() {
                 ps.lines += 1;
                 ps.vertices += l.nb_vertex() as usize;
                 if let Some(w) = l.as_wline() {
@@ -302,8 +324,8 @@ fn run(name: &str) -> Totals {
     }
     for (p, s) in &t.paths {
         eprintln!(
-            "  {p}: {} cases, {} agree fully, {} same line count/types, {} lines, {} vertices, {} WLine points; {} values, {} bit-identical, worst {} ulps {}",
-            s.cases, s.agreed, s.same_lines, s.lines, s.vertices, s.wpoints, s.agr.compared, s.agr.exact, s.agr.max_ulps, s.agr.worst
+            "  {p}: {} cases, {} agree fully, {} same line count/types, {} lines, {} vertices, {} WLine points, {} pieces from seams; {} values, {} bit-identical, worst {} ulps {}",
+            s.cases, s.agreed, s.same_lines, s.lines, s.vertices, s.wpoints, s.pieces, s.agr.compared, s.agr.exact, s.agr.max_ulps, s.agr.worst
         );
         for b in s.bad.iter().take(12) {
             eprintln!("    {b}");

@@ -1,0 +1,449 @@
+//! Rounds against the ball that rolls along the edge.
+
+use std::f64::consts::PI;
+use std::pin::Pin;
+
+use datum_kernel::{new_ctx, Digests, OcctCtx};
+
+const DIGESTS: Digests = Digests {
+    mesh_key: |_, _| false,
+    face_key: |_| [0; 32],
+};
+
+/// A body between a rectangle on the ground and another one above it.
+struct Tower {
+    low: [f64; 2],
+    top: [f64; 2],
+    height: f64,
+}
+
+impl Tower {
+    /// How much each side leans in: mm per mm of height.
+    fn lean(&self) -> [f64; 2] {
+        [0, 1].map(|i| (self.low[i] - self.top[i]) / 2.0 / self.height)
+    }
+
+    /// What is left when every face moves in by `r`.
+    fn shrunk(&self, r: f64) -> Tower {
+        let half = |i: usize, z: f64| {
+            let s = self.lean()[i];
+            self.low[i] / 2.0 - s * z - r * s.hypot(1.0)
+        };
+        Tower {
+            low: [0, 1].map(|i| 2.0 * half(i, r)),
+            top: [0, 1].map(|i| 2.0 * half(i, self.height - r)),
+            height: self.height - 2.0 * r,
+        }
+    }
+
+    /// The volume when a ball of radius `r` has rolled round all edges: the shrunk body and all that is no
+    /// further than `r` from it, V + S r + M r² + 4/3 π r³.
+    fn rounded(&self, r: f64) -> f64 {
+        let inner = self.shrunk(r);
+        let ([a, b], [c, d], h) = (inner.low, inner.top, inner.height);
+        let [s, t] = self.lean();
+        let volume = h / 6.0 * (a * b + (a + c) * (b + d) + c * d);
+        let area = a * b + c * d + (b + d) * h * s.hypot(1.0) + (a + c) * h * t.hypot(1.0);
+        // Half the sum of length times the angle between the two normals, over the edges.
+        let lean = |s: f64| s / s.hypot(1.0);
+        let below = |s: f64| (-lean(s)).acos();
+        let above = |s: f64| lean(s).acos();
+        let rising = 4.0 * h * (1.0 + s * s + t * t).sqrt() * (lean(s) * lean(t)).acos();
+        let bend =
+            (2.0 * (b * below(s) + a * below(t) + d * above(s) + c * above(t)) + rising) / 2.0;
+        volume + area * r + bend * r * r + 4.0 / 3.0 * PI * r.powi(3)
+    }
+}
+
+/// The corners of a rounded body with straight edges are parts of the ball. A corner that is only a free
+/// surface between its three rounds took up to 3 mm³ too much.
+#[test]
+fn the_corners_of_a_rounded_tower_are_parts_of_a_ball() {
+    for (low, top, height, r) in [
+        ([16.0, 12.0], [10.0, 8.0], 10.0, 1.0),
+        ([10.9, 24.8], [25.1, 11.6], 14.4, 2.332),
+        ([9.4, 11.6], [18.1, 23.5], 20.8, 1.986),
+        ([23.4, 9.7], [15.0, 16.1], 5.8, 2.344),
+        ([14.6, 5.6], [22.7, 14.5], 20.6, 1.785),
+    ] {
+        let tower = Tower { low, top, height };
+        let mut c = new_ctx(DIGESTS);
+        let mut section = |[x, y]: [f64; 2], z: f64| {
+            let (x, y) = (x / 2.0, y / 2.0);
+            let face = c.pin_mut().profile(&[-x, -y, x, -y, x, y, -x, y]).unwrap();
+            c.pin_mut().translate(face, 0.0, 0.0, z).unwrap()
+        };
+        let sections = [section(low, 0.0), section(top, height)];
+        let solid = c.pin_mut().loft(&sections, false).unwrap();
+        let round = c.pin_mut().fillet(solid, r).unwrap();
+        let (volume, exact) = (c.volume(round).unwrap(), tower.rounded(r));
+        assert!(
+            (volume - exact).abs() < 1e-3,
+            "{low:?} {top:?} {height} r {r}: {volume} is not {exact}"
+        );
+    }
+}
+
+/// The edge between the wall of a cylinder and a slot that leans. Rounds within 1e-5 mm of the ball give a
+/// face there whose outline crosses itself; within 1e-4 mm the round builds.
+#[test]
+fn an_edge_that_only_a_wider_tolerance_rounds_is_rounded() {
+    let mut c = new_ctx(DIGESTS);
+    let post = c.pin_mut().cylinder(24.63, 25.05).unwrap();
+    let slot = c.pin_mut().box3(12.37, 11.11, 60.0).unwrap();
+    let slot = (c.pin_mut().translate(slot, -12.37 / 2.0, -11.11 / 2.0, 0.0)).unwrap();
+    let slot = (c.pin_mut().rotate(slot, 1.0, 0.3, 0.0, 0.3851352560316231)).unwrap();
+    let slot = c.pin_mut().translate(slot, -0.48, 3.61, -20.0).unwrap();
+    let solid = c.pin_mut().cut(post, slot).unwrap();
+    let edge = [9.302783, -8.007356, 10.609796, 21.476727];
+    let one = c.pin_mut().fillet_edges(solid, &edge, 0.43).unwrap();
+    // A box round that edge.
+    let region = c.pin_mut().box3(3.0, 3.0, 22.5).unwrap();
+    let region = c.pin_mut().translate(region, 8.0, -9.4, -1.0).unwrap();
+    let other = c.pin_mut().round_in(solid, region, 0.43, false).unwrap();
+    // What the ball does not reach, summed over 64 million points drawn at random: 6.0516 ± 0.0018 mm³.
+    for round in [one, other] {
+        let gone = c.volume(solid).unwrap() - c.volume(round).unwrap();
+        assert!((gone - 6.0516).abs() < 0.006, "{gone} mm³");
+    }
+}
+
+/// Half a cone (#283). The ball touches the slanting face beside the plane across the edge, so a round with circles in
+/// that plane is not the ball's, and the corners became free surfaces 0.8 mm off.
+#[test]
+fn the_rounds_and_corners_of_half_a_cone_are_those_of_the_ball() {
+    const R: f64 = 6.0;
+    let mut c = new_ctx(DIGESTS);
+    let cone = c.pin_mut().cone(30.0, 15.0, 20.0).unwrap();
+    let half = c.pin_mut().box3(100.0, 100.0, 100.0).unwrap();
+    let half = c.pin_mut().translate(half, 0.0, -50.0, -50.0).unwrap();
+    let solid = c.pin_mut().cut(cone, half).unwrap();
+    let round = c.pin_mut().fillet(solid, R).unwrap();
+    // V + S r + M r² + 4/3 π r³ of the body whose faces are moved in by 6 mm, by Simpson's rule.
+    let volume = c.volume(round).unwrap();
+    assert!((volume - 12860.202035).abs() < 1e-3, "{volume} mm³");
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    (c.pin_mut()
+        .triangulate(round, 0.01, &mut points, &mut triangles))
+    .unwrap();
+    // Where the ball stands in a corner: 6 mm from the cut, from the slanting face and from the ground or the top.
+    for (z, up) in [(R, -1.0), (20.0 - R, 1.0)] {
+        let q = 30.0 - 0.75 * z - 1.25 * R;
+        let middle = [-R, (q * q - R * R).sqrt(), z];
+        let slant = [middle[0] / q * 0.8, middle[1] / q * 0.8, 0.6];
+        // The directions of the corner have positive parts along the three normals (1 0 0), (0 0 up) and `slant`.
+        let mut seen = 0;
+        for p in points.as_chunks::<3>().0 {
+            let v = [0, 1, 2].map(|i| p[i] - middle[i]);
+            let along = v[1] / slant[1];
+            let parts = [
+                v[0] - along * slant[0],
+                (v[2] - along * slant[2]) * up,
+                along,
+            ];
+            let far = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if parts.iter().all(|x| *x > 0.01) && far < 1.5 * R {
+                seen += 1;
+                assert!((far - R).abs() < 1e-5, "{p:?} is {far} mm from {middle:?}");
+            }
+        }
+        assert!(seen > 50, "only {seen} points in the corner at {z}");
+    }
+}
+
+/// The rim of half a ball with a slanting cut. The ball's round overlaps itself there, and the check of the kernel does
+/// not see it: the edges have a tolerance of half a millimetre. OpenCASCADE's circles make a body with triangles.
+#[test]
+fn a_round_that_comes_back_has_triangles() {
+    let mut c = new_ctx(DIGESTS);
+    let ball = c.pin_mut().sphere(2.0 * 42.685).unwrap();
+    let above = |c: &mut datum_kernel::OcctCtx, z: f64| {
+        let block = c.box3(400.0, 400.0, 400.0).unwrap();
+        c.translate(block, -200.0, -200.0, z).unwrap()
+    };
+    let block = above(c.pin_mut().get_mut(), 0.0);
+    let solid = c.pin_mut().cut(ball, block).unwrap();
+    let block = above(c.pin_mut().get_mut(), 29.459);
+    let block = c.pin_mut().rotate(block, 0.0, 1.0, 0.0, 1.602).unwrap();
+    let solid = c.pin_mut().cut(solid, block).unwrap();
+    let ring = c.pin_mut().cylinder(2.0 * 42.685 + 0.02, 0.02).unwrap();
+    let hole = c.pin_mut().cylinder(2.0 * 42.685 - 0.02, 0.02).unwrap();
+    let ring = c.pin_mut().cut(ring, hole).unwrap();
+    let ring = c.pin_mut().translate(ring, 0.0, 0.0, -0.01).unwrap();
+    let round = c.pin_mut().round_in(solid, ring, 11.3689, false).unwrap();
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    (c.pin_mut()
+        .triangulate(round, 0.01, &mut points, &mut triangles))
+    .unwrap();
+    assert!(triangles.len() > 1000, "{} corners", triangles.len());
+}
+
+/// What a round of radius `r` leaves of a convex body: all within `r` of the body whose faces are moved in by `r`. Each
+/// part of `inner` gives the nearest point of one such face's side; Dykstra's projections give the nearest point of all.
+fn assert_points_of_the_ball(
+    c: &mut datum_kernel::UniquePtr<datum_kernel::OcctCtx>,
+    round: usize,
+    r: f64,
+    inner: &[&dyn Fn([f64; 3]) -> [f64; 3]],
+) {
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    (c.pin_mut()
+        .triangulate(round, 0.01, &mut points, &mut triangles))
+    .unwrap();
+    assert!(points.len() > 3000, "{} points", points.len() / 3);
+    for p in points.as_chunks::<3>().0 {
+        let mut q = *p;
+        let mut kept = vec![[0.0; 3]; inner.len()];
+        for _ in 0..500 {
+            for (into, kept) in inner.iter().zip(&mut kept) {
+                let from = [0, 1, 2].map(|i| q[i] + kept[i]);
+                q = into(from);
+                *kept = [0, 1, 2].map(|i| from[i] - q[i]);
+            }
+        }
+        let far = (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt();
+        assert!((far - r).abs() < 1e-5, "{p:?} is {far} mm from {q:?}");
+    }
+}
+
+/// The nearest point with `n·x <= d`, for `n` of length 1.
+fn below(n: [f64; 3], d: f64) -> impl Fn([f64; 3]) -> [f64; 3] {
+    move |p| {
+        let over = f64::max(n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - d, 0.0);
+        [0, 1, 2].map(|i| p[i] - over * n[i])
+    }
+}
+
+/// The nearest point within `r` of the line through the origin along `a`, of length 1.
+fn within_of(a: [f64; 3], r: f64) -> impl Fn([f64; 3]) -> [f64; 3] {
+    move |p| {
+        let along = a[0] * p[0] + a[1] * p[1] + a[2] * p[2];
+        let out = [0, 1, 2].map(|i| p[i] - along * a[i]);
+        let far = out.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let back = if far > r { r / far } else { 1.0 };
+        [0, 1, 2].map(|i| along * a[i] + out[i] * back)
+    }
+}
+
+/// `body` without all beyond the plane with the normal `(sin t, 0, cos t)` at the distance `d`.
+fn cut_beyond(
+    c: &mut datum_kernel::UniquePtr<datum_kernel::OcctCtx>,
+    body: usize,
+    t: f64,
+    d: f64,
+) -> usize {
+    let block = c.pin_mut().box3(400.0, 400.0, 400.0).unwrap();
+    let block = c.pin_mut().translate(block, -200.0, -200.0, d).unwrap();
+    let block = c.pin_mut().rotate(block, 0.0, 1.0, 0.0, t).unwrap();
+    c.pin_mut().cut(body, block).unwrap()
+}
+
+/// A slanting cut meets the wall of a cylinder in an ellipse (#283). The ball touches the two faces beside the plane
+/// across that edge.
+#[test]
+fn the_round_of_a_cylinder_cut_aslant_is_that_of_the_ball() {
+    const R: f64 = 5.0;
+    let mut c = new_ctx(DIGESTS);
+    let body = c.pin_mut().cylinder(40.0, 40.0).unwrap();
+    let body = cut_beyond(&mut c, body, 0.8, 20.0);
+    let round = c.pin_mut().fillet(body, R).unwrap();
+    let inner: [&dyn Fn([f64; 3]) -> [f64; 3]; 4] = [
+        &within_of([0.0, 0.0, 1.0], 20.0 - R),
+        &below([0.0, 0.0, -1.0], -R),
+        &below([0.0, 0.0, 1.0], 40.0 - R),
+        &below([0.8f64.sin(), 0.0, 0.8f64.cos()], 20.0 - R),
+    ];
+    assert_points_of_the_ball(&mut c, round, R, &inner);
+}
+
+/// Half a ball with a slanting cut (#283).
+#[test]
+fn the_round_of_a_cut_ball_is_that_of_the_ball() {
+    const R: f64 = 5.0;
+    let mut c = new_ctx(DIGESTS);
+    let body = c.pin_mut().sphere(60.0).unwrap();
+    let body = cut_beyond(&mut c, body, std::f64::consts::PI, 0.0);
+    let body = cut_beyond(&mut c, body, 1.2, 12.0);
+    let round = c.pin_mut().fillet(body, R).unwrap();
+    let ball = |p: [f64; 3]| {
+        let far = p.iter().map(|x| x * x).sum::<f64>().sqrt();
+        p.map(|x| x * f64::min((30.0 - R) / far, 1.0))
+    };
+    let inner: [&dyn Fn([f64; 3]) -> [f64; 3]; 3] = [
+        &ball,
+        &below([0.0, 0.0, -1.0], -R),
+        &below([1.2f64.sin(), 0.0, 1.2f64.cos()], 12.0 - R),
+    ];
+    assert_points_of_the_ball(&mut c, round, R, &inner);
+}
+
+/// What two crossing cylinders share, with a flat side (#283).
+#[test]
+fn the_round_of_crossed_cylinders_is_that_of_the_ball() {
+    const R: f64 = 4.0;
+    let mut c = new_ctx(DIGESTS);
+    let [one, two] = [40.0, 56.0].map(|d| {
+        let k = c.pin_mut().cylinder(d, 200.0).unwrap();
+        c.pin_mut().translate(k, 0.0, 0.0, -100.0).unwrap()
+    });
+    let two = c.pin_mut().rotate(two, 0.0, 1.0, 0.0, 1.2).unwrap();
+    let body = c.pin_mut().intersect(one, two).unwrap();
+    let body = cut_beyond(&mut c, body, std::f64::consts::FRAC_PI_2, 8.0);
+    let round = c.pin_mut().fillet(body, R).unwrap();
+    let inner: [&dyn Fn([f64; 3]) -> [f64; 3]; 3] = [
+        &within_of([0.0, 0.0, 1.0], 20.0 - R),
+        &within_of([1.2f64.sin(), 0.0, 1.2f64.cos()], 28.0 - R),
+        &below([1.0, 0.0, 0.0], 8.0 - R),
+    ];
+    assert_points_of_the_ball(&mut c, round, R, &inner);
+}
+
+/// The lower half of a ball of diameter `size` without `hole`, and a thin ring around its rim.
+fn half_a_ball(mut c: Pin<&mut OcctCtx>, size: f64, hole: usize) -> (usize, usize) {
+    let body = c.as_mut().sphere(size).unwrap();
+    let above = c.as_mut().box3(300.0, 300.0, 75.0).unwrap();
+    let above = c.as_mut().translate(above, -150.0, -150.0, 0.0).unwrap();
+    let body = c.as_mut().cut(body, above).unwrap();
+    let body = c.as_mut().cut(body, hole).unwrap();
+    let ring = c.as_mut().cylinder(size + 0.02, 0.02).unwrap();
+    let inside = c.as_mut().cylinder(size - 0.02, 0.02).unwrap();
+    let ring = c.as_mut().cut(ring, inside).unwrap();
+    let ring = c.as_mut().translate(ring, 0.0, 0.0, -0.01).unwrap();
+    (body, ring)
+}
+
+/// Half a ball, cut by an upright cylinder on which the round of its rim ends (#282). The surface of the round has to go on
+/// past the end of the rim as the ball rolls: made longer by its tangents it lay 0.85 mm off, and the body was 46 mm³ too
+/// large.
+#[test]
+fn a_round_that_ends_on_a_cylinder_is_that_of_the_ball_up_to_it() {
+    let mut c = new_ctx(DIGESTS);
+    let hole = c.pin_mut().cylinder(120.0, 300.0).unwrap();
+    let hole = c.pin_mut().translate(hole, 25.0, 0.0, -150.0).unwrap();
+    let (body, ring) = half_a_ball(c.pin_mut(), 150.0, hole);
+    let before = c.volume(body).unwrap();
+    let round = c.pin_mut().round_in(body, ring, 25.0, false).unwrap();
+    // What lies between the flat side, the ball and the torus, as far as the cylinder leaves it, by an integral of its own.
+    let taken = before - c.volume(round).unwrap();
+    assert!((taken - 76212.663568).abs() < 0.02, "{taken}");
+}
+
+/// The second body of #282: a lying cylinder takes the face of the ball away before the round has ended. It is refused. It
+/// was a wrong body without an error: three free surfaces, up to z = 0.044 mm, above the cut at z = 0.
+#[test]
+fn a_round_whose_face_is_cut_away_before_its_end_is_refused() {
+    let mut c = new_ctx(DIGESTS);
+    let hole = c.pin_mut().cylinder(30.0, 200.0).unwrap();
+    let hole = c.pin_mut().rotate(hole, 1.0, 0.0, 0.0, -PI / 2.0).unwrap();
+    let hole = c.pin_mut().translate(hole, 51.0, -100.0, -10.0).unwrap();
+    let (body, ring) = half_a_ball(c.pin_mut(), 100.0, hole);
+    let Err(e) = c.pin_mut().round_in(body, ring, 15.0, false) else {
+        panic!("this body was wrong whenever it was built: compare it with the ball")
+    };
+    assert!(e.what().contains("open solid"), "{}", e.what());
+}
+
+/// Numbers that are the same in each run, between 0 and 1.
+struct Numbers(u64);
+
+impl Numbers {
+    fn between(&mut self, from: f64, to: f64) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        from + (to - from) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// A block of 60 x 40 x 30 mm. The edge above the side x = 0 is rounded, and beside it lies a hole that is seen neither on
+/// the top nor on that side: drilled from below, across, or a hollow ball. The builder does not see it, and gave back a
+/// body whose round goes through the wall of the hole. How deep it stands in the round is known: the round is a quarter
+/// of a cylinder.
+#[test]
+fn a_round_that_runs_into_a_hole_beside_the_edge_is_refused() {
+    let mut numbers = Numbers(282);
+    let (mut refused, mut built) = (0, 0);
+    while refused + built < 300 {
+        let kind = (refused + built) % 3;
+        let r = numbers.between(4.0, 16.0);
+        let deep = 10f64.powf(numbers.between(-2.0, 0.3));
+        let deep = if numbers.between(0.0, 1.0) < 0.5 {
+            -deep
+        } else {
+            deep
+        };
+        let (sin, cos) = numbers.between(0.55 * PI, 0.95 * PI).sin_cos();
+        let d = numbers.between(1.0, 4.0);
+        // The point of the hole that is the farthest from the axis of the round, and the middle of the hole.
+        let from_axis = |far: f64| [r + far * cos, 30.0 - r + far * sin];
+        let tip = from_axis(r + deep);
+        let middle = from_axis(r + deep - d);
+        let (left, top) = if kind == 0 {
+            (tip[0], tip[1])
+        } else {
+            (middle[0] - d, middle[1] + d)
+        };
+        if left < 0.3 || top > 29.7 || r + deep < d {
+            continue;
+        }
+        let mut c = new_ctx(DIGESTS);
+        let mut c = c.pin_mut();
+        let block = c.as_mut().box3(60.0, 40.0, 30.0).unwrap();
+        let (hole, hole_volume) = match kind {
+            0 => {
+                let hole = c.as_mut().cylinder(2.0 * d, tip[1] + 5.0).unwrap();
+                let hole = c.as_mut().translate(hole, tip[0] + d, 20.0, -5.0).unwrap();
+                (hole, PI * d * d * tip[1])
+            }
+            1 => {
+                let hole = c.as_mut().cylinder(2.0 * d, 60.0).unwrap();
+                let hole = c.as_mut().rotate(hole, 1.0, 0.0, 0.0, -PI / 2.0).unwrap();
+                let hole = c
+                    .as_mut()
+                    .translate(hole, middle[0], -10.0, middle[1])
+                    .unwrap();
+                (hole, PI * d * d * 40.0)
+            }
+            _ => {
+                let hole = c.as_mut().sphere(2.0 * d).unwrap();
+                let hole = c
+                    .as_mut()
+                    .translate(hole, middle[0], 20.0, middle[1])
+                    .unwrap();
+                (hole, 4.0 / 3.0 * PI * d.powi(3))
+            }
+        };
+        let body = c.as_mut().cut(block, hole).unwrap();
+        let edge = c.as_mut().box3(0.02, 42.0, 0.02).unwrap();
+        let edge = c.as_mut().translate(edge, -0.01, -1.0, 29.99).unwrap();
+        let case = format!("kind {kind}, {deep:.4} mm deep, radius {r:.3}, hole {d:.3} at {tip:?}");
+        match c.as_mut().round_in(body, edge, r, false) {
+            Err(e) => {
+                assert!(deep > 0.0, "{case}: {}", e.what());
+                // (Across, the hole goes through the faces at the ends of the edge, and most often the builder ends there.)
+                let told = e.what().contains("runs into a wall beside the edge");
+                assert!(told || kind == 1, "{case}: {}", e.what());
+                refused += 1;
+            }
+            Ok(round) => {
+                let right = 60.0 * 40.0 * 30.0 - hole_volume - (1.0 - PI / 4.0) * r * r * 40.0;
+                let volume = c.volume(round).unwrap();
+                assert!(
+                    deep < 0.0,
+                    "{case}: not refused, {} from {right}",
+                    volume - right
+                );
+                assert!(
+                    (volume - right).abs() < 1e-3,
+                    "{case}: {volume} for {right}"
+                );
+                built += 1;
+            }
+        }
+    }
+    assert!(
+        refused > 100 && built > 100,
+        "{refused} refused, {built} built"
+    );
+}

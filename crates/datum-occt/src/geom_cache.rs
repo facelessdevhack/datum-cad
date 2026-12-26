@@ -14,7 +14,7 @@
 //!
 //! The file name is the SHA-256 of the digest together with a build-time hash of the
 //! sources that decide what a construction builds ([`geom_source_hash`]: every
-//! `datum-core/src` file and every file of this crate's `src/`), the OpenCascade version and
+//! `datum-core/src` file and every file of this crate's `src/`), the version of the kernel and
 //! the datum version — any change to any of them is a miss. An entry is the shape as OCCT
 //! binary BRep (exact doubles, no mesh) behind a header with its length and SHA-256: a
 //! truncated, corrupt or foreign file is a miss (and is rebuilt over), never an error.
@@ -71,7 +71,6 @@ const SHIM_SOURCE_HASH: &str = env!("DATUM_OCCT_SHIM_SOURCE_HASH");
 /// that script — a full C++ shim rebuild — for every edit of these files.
 const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/brep.rs", include_bytes!("brep.rs")),
-    ("src/display.rs", include_bytes!("display.rs")),
     ("src/display_meshes.rs", include_bytes!("display_meshes.rs")),
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
     ("src/measure_batch.rs", include_bytes!("measure_batch.rs")),
@@ -172,7 +171,7 @@ impl ShapeEntry {
 pub(crate) struct GeomCache {
     dir: Option<PathBuf>,
     max_bytes: u64,
-    /// The OpenCascade + datum versions and [`geom_source_hash`], mixed into every name.
+    /// The versions of the kernel and of datum and [`geom_source_hash`], mixed into every name.
     salt: String,
     stats: GeomCacheStats,
 }
@@ -602,7 +601,7 @@ mod tests {
             .map(|&(n, b)| {
                 (
                     n,
-                    if n == "src/display.rs" {
+                    if n == "src/display_meshes.rs" {
                         &b"// edited"[..]
                     } else {
                         b

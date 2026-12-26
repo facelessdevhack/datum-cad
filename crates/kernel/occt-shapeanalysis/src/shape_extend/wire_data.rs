@@ -81,6 +81,7 @@ impl WireData {
         let mut v_last = Shape::default();
         let mut it = TIter::new(wire.as_shape(), true, true);
         while it.more() {
+            occt_parallel::tick();
             let e = it.value().clone();
             it.next();
             let ori = e.orientation();
@@ -92,6 +93,7 @@ impl WireData {
             let mut v2 = Shape::default();
             let mut itv = TIter::new(&e, true, true);
             while itv.more() {
+                occt_parallel::tick();
                 let v = itv.value().clone();
                 itv.next();
                 if v.orientation() == Orientation::Forward {
@@ -128,6 +130,7 @@ impl WireData {
             Err(_) => return ok,
         };
         while we.more() {
+            occt_parallel::tick();
             self.edges.push(we.current().as_shape().clone());
             let _ = we.next();
         }
@@ -201,6 +204,12 @@ impl WireData {
         }
     }
 
+    /// InsertBefore. A place behind the end, which breaks the C++, is the end.
+    fn insert_at(&mut self, n: i32, e: Shape) {
+        let at = ((n.max(1) - 1) as usize).min(self.edges.len());
+        self.edges.insert(at, e);
+    }
+
     pub fn add_edge(&mut self, edge: &Edge, atnum: i32) {
         let s = edge.as_shape();
         if s.orientation() != Orientation::Reversed
@@ -216,7 +225,7 @@ impl WireData {
         if atnum == 0 {
             self.edges.push(s.clone());
         } else {
-            self.edges.insert((atnum - 1) as usize, s.clone());
+            self.insert_at(atnum, s.clone());
         }
         self.seam_f = -1;
     }
@@ -229,6 +238,7 @@ impl WireData {
         let mut nm_edges = Vec::new();
         let mut it = TIter::new(wire.as_shape(), true, true);
         while it.more() {
+            occt_parallel::tick();
             let edge = it.value().clone();
             it.next();
             let ori = edge.orientation();
@@ -243,7 +253,7 @@ impl WireData {
             if n == 0 {
                 self.edges.push(edge);
             } else {
-                self.edges.insert((n - 1) as usize, edge);
+                self.insert_at(n, edge);
                 n += 1;
             }
         }
@@ -264,7 +274,7 @@ impl WireData {
             if n == 0 {
                 self.edges.push(ae.as_shape().clone());
             } else {
-                self.edges.insert((n - 1) as usize, ae.as_shape().clone());
+                self.insert_at(n, ae.as_shape().clone());
                 n += 1;
             }
         }
@@ -278,7 +288,7 @@ impl WireData {
                 if n == 0 {
                     self.edges.push(ae.as_shape().clone());
                 } else {
-                    self.edges.insert((n - 1) as usize, ae.as_shape().clone());
+                    self.insert_at(n, ae.as_shape().clone());
                     n += 1;
                 }
             }
@@ -342,7 +352,9 @@ impl WireData {
 
     pub fn remove(&mut self, num: i32) {
         let idx = if num > 0 { num } else { self.nb_edges() };
-        self.edges.remove((idx - 1) as usize);
+        if (1..=self.nb_edges()).contains(&idx) {
+            self.edges.remove((idx - 1) as usize);
+        }
         self.seam_f = -1;
     }
 
@@ -359,7 +371,9 @@ impl WireData {
             }
         } else {
             let idx = if num > 0 { num } else { self.nb_edges() };
-            self.edges[(idx - 1) as usize] = s.clone();
+            if let Some(e) = self.edges.get_mut((idx - 1) as usize) {
+                *e = s.clone();
+            }
         }
         self.seam_f = -1;
     }
@@ -411,7 +425,7 @@ impl WireData {
             e.reverse();
             return e;
         }
-        self.edges[(num - 1) as usize].clone().try_into().expect("WireData contains edges")
+        self.edges.get((num - 1) as usize).cloned().map(Edge::from_shape_unchecked).unwrap_or_default()
     }
 
     #[inline]
@@ -423,10 +437,7 @@ impl WireData {
         if num < 0 {
             return Edge::default();
         }
-        self.nonmanifold_edges[(num - 1) as usize]
-            .clone()
-            .try_into()
-            .expect("WireData nonmanifold contains edges")
+        self.nonmanifold_edges.get((num - 1) as usize).cloned().map(Edge::from_shape_unchecked).unwrap_or_default()
     }
 
     pub fn index(&mut self, edge: &Edge) -> i32 {
@@ -526,12 +537,12 @@ fn swap_seam(s: &Shape, f: &Face) {
     let mut the_face = f.clone();
     the_face.set_orientation(Orientation::Forward);
 
-    let (c2df, uff, ulf) = match bt::curve_on_surface(&e, &the_face) {
+    let (c2df, uff, ulf) = match crate::prelude::curve_on_surface(&e, &the_face) {
         (Some(c), f1, l1, _) => (c, f1, l1),
         (None, _, _, _) => return,
     };
     e.set_orientation(Orientation::Reversed);
-    let c2dr = match bt::curve_on_surface(&e, &the_face) {
+    let c2dr = match crate::prelude::curve_on_surface(&e, &the_face) {
         (Some(c), _, _, _) => c,
         (None, _, _, _) => return,
     };

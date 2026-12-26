@@ -6,8 +6,8 @@
 use crate::brep::BRepAdaptorSurface;
 use crate::error::{Error, Result};
 use occt_geom::geom2d::GeomCurve2d;
-use occt_geom::{GeomAdaptorSurface, SurfaceType};
-use occt_gp::{gp, precision, Pnt2d, Vec2d};
+use occt_geom::{GeomAdaptorSurface, GeomSurface, SurfaceType};
+use occt_gp::{gp, precision, Pnt2d, Vec2d, Vec3};
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
 use occt_topo::{
@@ -27,12 +27,31 @@ pub struct WireExplorer {
     reverse: bool,
     tol_u: f64,
     tol_v: f64,
+    /// The largest tolerance of the vertices.
+    room: f64,
 }
 
 impl std::fmt::Debug for WireExplorer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "WireExplorer({:?})", self.edge)
     }
+}
+
+/// The tolerance `tol` as an angle about the axis of a ball, at the vertex that lies nearest to a pole. OCCT takes that at
+/// the equator, and loses the way round a hole beside the pole whose edges end on the seam to within their tolerance.
+fn tol_u_on_ball(w: &Wire, f: &Face, ball: &GeomAdaptorSurface, tol: f64) -> Result<f64> {
+    let ball = ball.sphere()?.transformed(f.location().transformation());
+    let axis = ball.position().axis();
+    let mut most = 0.0_f64;
+    for v in Explorer::find(w.as_shape(), ShapeEnum::Vertex) {
+        let p = bt::pnt(&Vertex::from_shape_unchecked(v));
+        let along = Vec3::from_points(axis.location(), &p).crossed(&Vec3::from_dir(axis.direction())).magnitude();
+        if along > tol {
+            most = most.max(tol / along);
+        }
+    }
+    // As much of the whole angle as is allowed on a cone.
+    Ok(most.min(0.0005 * 2.0 * PI))
 }
 
 impl WireExplorer {
@@ -62,7 +81,7 @@ impl WireExplorer {
         if !f.is_null() {
             let t = BRepAdaptorSurface::new(f, false)?.surface().get_type();
             if matches!(t, SurfaceType::Cone | SurfaceType::BSplineSurface | SurfaceType::BezierSurface) {
-                (umin, umax, vmin, vmax) = occt_bnd::brep_bnd_lib::uv_bounds(f)?;
+                (umin, umax, vmin, vmax) = occt_bndbase::uv_bounds::uv_bounds(f)?;
             }
         }
         self.init_bounds(w, f, umin, umax, vmin, vmax)
@@ -86,6 +105,7 @@ impl WireExplorer {
             let gas = GeomAdaptorSurface::new(&s)?;
             let mut ex = Explorer::find(w.as_shape(), ShapeEnum::Vertex);
             while ex.more() {
+                occt_parallel::tick();
                 let v = Vertex::from_shape_unchecked(ex.current().clone());
                 df_vert_toler = bt::tolerance_vertex(&v).max(df_vert_toler);
                 ex.next();
@@ -93,6 +113,7 @@ impl WireExplorer {
             if df_vert_toler < precision::confusion() {
                 let mut it = occt_topo::topods::Iterator::of(w.as_shape());
                 while it.more() {
+                    occt_parallel::tick();
                     let e = Edge::from_shape_unchecked(it.value().clone());
                     df_vert_toler = bt::tolerance_edge(&e).max(df_vert_toler);
                     it.next();
@@ -101,6 +122,7 @@ impl WireExplorer {
                     return Ok(());
                 }
             }
+            self.room = df_vert_toler;
             self.tol_u = 2. * gas.u_resolution(df_vert_toler);
             self.tol_v = 2. * gas.v_resolution(df_vert_toler);
             if gas.get_type() == SurfaceType::Cone {
@@ -112,6 +134,9 @@ impl WireExplorer {
                 let a = r.d1u.magnitude();
                 let tol2 = if a <= precision::confusion() { maxtol } else { maxtol.min(df_vert_toler / a) };
                 self.tol_u = 2. * tol1.max(tol2);
+            }
+            if gas.get_type() == SurfaceType::Sphere {
+                self.tol_u = self.tol_u.max(2.0 * tol_u_on_ball(w, &self.face, &gas, df_vert_toler)?);
             }
             if matches!(gas.get_type(), SurfaceType::BSplineSurface | SurfaceType::BezierSurface) {
                 let mut max_tol = self.tol_u.max(self.tol_v);
@@ -134,6 +159,7 @@ impl WireExplorer {
         let mut v1 = Vertex::default();
         let mut it = occt_topo::topods::Iterator::of(w.as_shape());
         while it.more() {
+            occt_parallel::tick();
             let e = Edge::from_shape_unchecked(it.value().clone());
             let eori = e.orientation();
             if eori == Orientation::Internal || eori == Orientation::External {
@@ -181,6 +207,7 @@ impl WireExplorer {
         let mut emap = MapOfShape::new();
         let mut it2 = occt_topo::topods::Iterator::of(w.as_shape());
         while it2.more() {
+            occt_parallel::tick();
             if !emap.add(it2.value()) {
                 self.doubles.add(it2.value());
             }
@@ -210,6 +237,7 @@ impl WireExplorer {
             }
             let mut it = occt_topo::topods::Iterator::of(w.as_shape());
             while it.more() {
+                occt_parallel::tick();
                 let e = Edge::from_shape_unchecked(it.value().clone());
                 let eori = e.orientation();
                 if eori == Orientation::Internal || eori == Orientation::External {
@@ -334,7 +362,14 @@ impl WireExplorer {
         let mut dmin = f64::MAX;
         let mut df_min_angle = 3.0 * PI;
         let mut df_cur_angle = 3.0 * PI;
-        for _ in 0..2 {
+        // (Not in OCCT, which ends here: toward the pole of a sphere a parameter says less than at its equator. There the
+        // edges are looked at once more with the tolerance that the vertex has in this place.)
+        let (mut tol_u, mut tol_v) = (self.tol_u, self.tol_v);
+        for round in 0..4 {
+            if round == 2 {
+                let Some([u, v]) = self.tolerance_at(&pref)? else { break };
+                (tol_u, tol_v, is_degenerated) = (tol_u.max(u), tol_v.max(v), true);
+            }
             for (k0, s) in l.iter().enumerate() {
                 let k = k0 + 1;
                 let e = Edge::from_shape_unchecked(s.clone());
@@ -372,8 +407,8 @@ impl WireExplorer {
                         if d <= precision::p_confusion() {
                             d = 0.;
                         }
-                        if (peb.x() - pref.x()).abs() < self.tol_u
-                            && (peb.y() - pref.y()).abs() < self.tol_v
+                        if (peb.x() - pref.x()).abs() < tol_u
+                            && (peb.y() - pref.y()).abs() < tol_v
                             && d <= dmin
                         {
                             df_min_angle = df_cur_angle;
@@ -399,6 +434,15 @@ impl WireExplorer {
         Ok(())
     }
 
+    /// Twice the tolerance of the vertices by the parameters of the surface at `p`.
+    fn tolerance_at(&self, p: &Pnt2d) -> Result<Option<[f64; 2]>> {
+        let Some(s) = bt::surface(&self.face).0 else { return Ok(None) };
+        let g = s.d1(p.x(), p.y())?;
+        // (At the pole itself every angle is the same place, and none says which edge comes next.)
+        let of = |d: f64| (2.0 * self.room / d.max(gp::resolution())).min(1e-3);
+        Ok(Some([of(g.d1u.magnitude()), of(g.d1v.magnitude())]))
+    }
+
     /// Current().
     pub fn current(&self) -> &Edge {
         &self.edge
@@ -414,6 +458,7 @@ impl WireExplorer {
         }
         let mut it = occt_topo::topods::Iterator::new(self.edge.as_shape(), false, true);
         while it.more() {
+            occt_parallel::tick();
             if self.vertex.is_same(it.value()) {
                 return Ok(it.value().orientation());
             }
@@ -457,10 +502,15 @@ fn get_next_param_on_pc(
 ) -> Result<f64> {
     let mut result = if reverse { fp } else { lp };
     let dp = (lp - fp).abs() / 1000.;
+    // Not in OCCT: a range without length has no other place, and the steps below would not end.
+    if fp + dp == fp || lp - dp == lp {
+        return Ok(result);
+    }
     if reverse {
         let mut start = fp;
         let mut found = false;
         while !found && start < lp {
+            occt_parallel::tick();
             start += dp;
             let p = pc.value(start)?;
             if (pref.x() - p.x()).abs() < tol_u && (pref.y() - p.y()).abs() < tol_v {
@@ -479,6 +529,7 @@ fn get_next_param_on_pc(
         let mut start = lp;
         let mut found = false;
         while !found && start > fp {
+            occt_parallel::tick();
             start -= dp;
             let p = pc.value(start)?;
             if (pref.x() - p.x()).abs() < tol_u && (pref.y() - p.y()).abs() < tol_v {
@@ -495,4 +546,22 @@ fn get_next_param_on_pc(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_geom::geom2d::{Curve2d, Line2d};
+    use occt_gp::{Ax2d, Dir2d, Pnt2d};
+    use std::sync::Arc;
+
+    /// An edge of a round may have a curve on its face with a range without length.
+    #[test]
+    fn a_range_without_length_ends() {
+        let line = Arc::new(Curve2d::Line(Line2d::new(Ax2d::new(Pnt2d::new(0.0, 0.0), Dir2d::new(1.0, 0.0).unwrap()))));
+        let at = Pnt2d::new(2.0, 0.0);
+        for reverse in [false, true] {
+            assert_eq!(get_next_param_on_pc(&line, &at, 2.0, 2.0, 1e-7, 1e-7, reverse).unwrap(), 2.0);
+        }
+    }
 }

@@ -1,6 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BRepTools helpers (ModelingData/TKBRep/BRepTools/BRepTools.cxx).
 
+use occt_geom::geom2d::GeomCurve2d;
 use occt_topo::brep::tool as bt;
 use occt_topo::Vertex;
 
@@ -21,12 +22,39 @@ pub fn is_really_closed(e: &occt_topo::Edge, f: &occt_topo::Face) -> bool {
     let mut nbocc = 0;
     let mut ex = occt_topo::Explorer::find(f.as_shape(), occt_topo::ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if ex.current().is_same(e.as_shape()) {
             nbocc += 1;
         }
         ex.next();
     }
     nbocc == 2
+}
+
+/// BRepTools::DetectClosedness(F): whether a seam closes the face in u, and in v.
+pub fn detect_closedness(f: &occt_topo::Face) -> crate::Result<(bool, bool)> {
+    let (mut uclosed, mut vclosed) = (false, false);
+    let mut ex = occt_topo::Explorer::find(f.as_shape(), occt_topo::ShapeEnum::Edge);
+    while ex.more() {
+        occt_parallel::tick();
+        let e = occt_topo::Edge::from_shape_unchecked(ex.current().clone());
+        ex.next();
+        if !bt::is_closed_on_face(&e, f) || !is_really_closed(&e, f) {
+            continue;
+        }
+        let (c1, ..) = bt::curve_on_surface(&e, f);
+        let (c2, first, ..) = bt::curve_on_surface(&e.reversed(), f);
+        let (Some(c1), Some(c2)) = (c1, c2) else {
+            return Err(crate::Error::NullObject("BRepTools::DetectClosedness"));
+        };
+        let (p1, p2) = (c1.value(first)?, c2.value(first)?);
+        if (p1.x() - p2.x()).abs() > (p1.y() - p2.y()).abs() {
+            uclosed = true;
+        } else {
+            vclosed = true;
+        }
+    }
+    Ok((uclosed, vclosed))
 }
 
 /// BRepTools::UVBounds(F, W): the UV box of the wire's pcurves on the face (all 0 for no edge).
@@ -54,6 +82,7 @@ pub fn outer_wire(f: &occt_topo::Face) -> crate::Result<occt_topo::Wire> {
         if ex.more() {
             let (mut umin_, mut umax_, mut vmin_, mut vmax_) = uv_bounds_wire(f, &wres)?;
             while ex.more() {
+                occt_parallel::tick();
                 let w = occt_topo::Wire::from_shape_unchecked(ex.current().clone());
                 let (umin, umax, vmin, vmax) = uv_bounds_wire(f, &w)?;
                 if umin - umin_ <= pc && umax - umax_ >= -pc && vmin - vmin_ <= pc && vmax - vmax_ >= -pc {
@@ -73,6 +102,7 @@ pub fn update_face_uv_points(f: &occt_topo::Face) {
     let (surf, loc) = bt::surface(f);
     let mut ex = occt_topo::Explorer::find(f.as_shape(), occt_topo::ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = ex.current().clone();
         ex.next();
         let ts = e.tshape().expect("edge");
@@ -98,6 +128,7 @@ pub fn update_face_uv_points(f: &occt_topo::Face) {
 pub fn update(s: &occt_topo::Shape) {
     let mut ex = occt_topo::Explorer::find(s, occt_topo::ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let f = occt_topo::Face::from_shape_unchecked(ex.current().clone());
         ex.next();
         if !f.checked() {

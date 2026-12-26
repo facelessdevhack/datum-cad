@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use occt_approx2::iso_curve::iso_curve;
 use occt_bnd::geom_bnd_lib2d;
 use occt_bnd::BndBox2d;
 use occt_brepbuilder2::brep_lib;
@@ -29,11 +30,8 @@ const SHAPE: ShapeEnum = ShapeEnum::Shape;
 fn is_closed_by_isos(surf: &HSurface, c2d: &HCurve2d, f2d: f64, l2d: f64, is_u_isos: bool) -> Result<bool> {
     let ps1 = if c2d.is_periodic() { c2d.value(f2d)? } else { c2d.value(f2d.max(c2d.first_parameter()))? };
     let ps2 = if c2d.is_periodic() { c2d.value(l2d)? } else { c2d.value(l2d.min(c2d.last_parameter()))? };
-    let (c1, c2) = if is_u_isos {
-        (surf.u_iso(ps1.x())?, surf.u_iso(ps2.x())?)
-    } else {
-        (surf.v_iso(ps1.y())?, surf.v_iso(ps2.y())?)
-    };
+    let iso = |p: &occt_gp::Pnt2d| iso_curve(surf, is_u_isos, if is_u_isos { p.x() } else { p.y() });
+    let (c1, c2) = (iso(&ps1)?, iso(&ps2)?);
     let (af1, al1) = (c1.first_parameter(), c1.last_parameter());
     let (af2, al2) = (c2.first_parameter(), c2.last_parameter());
     let p11 = c1.d0(af1)?;
@@ -492,6 +490,7 @@ impl Sewing {
             let mut is_seam = false;
             let mut i1 = 0;
             while i1 < faces1.len() && !is_seam {
+                occt_parallel::tick();
                 let fac1 = face(&faces1[i1]);
                 i1 += 1;
                 let (surf1, loc1) = bt::surface(&fac1);
@@ -609,6 +608,7 @@ impl Sewing {
                 let mut j = 1;
                 // Only the last pcurve's distance counts (as in OCCT).
                 while let Some((c2d2, s, l, f, la)) = bt::curve_on_surface_index(&new_edge, j) {
+                    occt_parallel::tick();
                     surf2 = s;
                     loc2 = l;
                     first = f;
@@ -842,6 +842,7 @@ impl Sewing {
         let mut not_cand: Vec<usize> = vec![work_index];
         let mut i = 0;
         while i < cand.len() {
+            occt_parallel::tick();
             let index = cand[i];
             let mut is_remove = false;
             if index == work_index {
@@ -855,6 +856,7 @@ impl Sewing {
                     let mut is_merged = true;
                     let mut k = 0;
                     while k < listfaces.len() && is_merged {
+                        occt_parallel::tick();
                         let f = &listfaces[k];
                         k += 1;
                         if map_faces.contains(f) {
@@ -921,6 +923,7 @@ impl Sewing {
         }
         let mut i2 = cand.len();
         while i2 >= 1 {
+            occt_parallel::tick();
             if map_index.contains(&i2) {
                 cand.remove(i2 - 1);
                 oris.remove(i2 - 1);
@@ -976,6 +979,7 @@ impl Sewing {
                 let ori = arr_forward[i - 1];
                 let mut j = 0;
                 while j < seq_candidates.len() && !ins {
+                    occt_parallel::tick();
                     let cj = seq_candidates[j];
                     let delta = arr_distance[i - 1] - arr_distance[cj - 1];
                     if delta < precision::confusion()
@@ -1007,6 +1011,7 @@ impl Sewing {
             seq_orientations.insert(0, true);
             let mut k = 1;
             while k <= seq_sections.len() && seq_candidates.len() > 1 {
+                occt_parallel::tick();
                 self.analysis_nearest_edges(seq_sections, seq_candidates, seq_orientations, k == 1)?;
                 if k == 1 && seq_candidates.is_empty() {
                     return Ok(false);
@@ -1022,6 +1027,7 @@ impl Sewing {
             return Ok(true);
         }
         while nb_candidates > 0 {
+            occt_parallel::tick();
             let ind_candidate = seq_candidates[0];
             if map_reference.contains(&ind_candidate) {
                 break;
@@ -1062,6 +1068,7 @@ impl Sewing {
                 let mut is_ok = true;
                 let mut k = 0;
                 while k < l.len() && is_ok {
+                    occt_parallel::tick();
                     let face2 = face(&l[k]);
                     k += 1;
                     is_ok = !faces1.contains(&face2);
@@ -1202,6 +1209,7 @@ impl Sewing {
         map.add(target, target.clone());
         let mut ii = 0;
         while ii < seq.len() {
+            occt_parallel::tick();
             let iedge = seq[ii].clone();
             let mut is_rejected = self.merged_edges.contains(&iedge) || map.contains(&iedge);
             if !is_rejected {

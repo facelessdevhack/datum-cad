@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use occt_bnd::geom_bnd_lib;
 use occt_bnd::BndBox;
-use occt_brepbuilder2::extrema::ExtPC;
-use occt_classify::ubtree::{Selector, UBTree, UBTreeFiller};
+use occt_extrema::ExtPC;
+use occt_extrema2::ubtree::{Selector, UBTree, UBTreeFiller};
 use occt_geom::{GeomAdaptorCurve, HCurve};
 use occt_gp::{precision, Pnt};
 use occt_topo::brep::tool as bt;
@@ -39,11 +39,12 @@ impl BndBoxTreeSelector {
     }
 }
 
-impl Selector for BndBoxTreeSelector {
-    fn reject(&self, b: &BndBox) -> bool {
+impl Selector<BndBox> for BndBoxTreeSelector {
+    type Error = std::convert::Infallible;
+    fn reject(&mut self, b: &BndBox) -> bool {
         self.bbox.is_out(b)
     }
-    fn accept(&mut self, obj: i32) -> occt_classify::Result<bool> {
+    fn accept(&mut self, obj: i32) -> std::result::Result<bool, Self::Error> {
         self.res_ind.push(obj);
         Ok(true)
     }
@@ -144,7 +145,7 @@ impl Sewing {
                     let adpt = GeomAdaptorCurve::with_bounds(&c3d, first, last)?;
                     geom_bnd_lib::add_curve(&adpt, self.tolerance, &mut global)?;
                     selector.set_current(global);
-                    tree.select(&mut selector)?;
+                    let Ok(_) = tree.select(&mut selector);
                     if selector.res_ind().is_empty() {
                         continue;
                     }
@@ -325,6 +326,7 @@ impl Sewing {
                 let mut ins = false;
                 let mut j = 0;
                 while j < ordered.len() && !ins {
+                    occt_parallel::tick();
                     ins = d < ordered_dist[j];
                     if ins {
                         ordered.insert(j, i);
@@ -447,6 +449,7 @@ impl Sewing {
             b.range(&edge(&tmp), par1, par2, false)?;
             let mut k = 0;
             while k < nm_pars.len() {
+                occt_parallel::tick();
                 let apar = nm_pars[k];
                 if apar >= par1 && apar <= par2 {
                     b.add(&tmp, &nm[k])?;
@@ -539,6 +542,7 @@ pub(crate) fn replace_nm_vertices(
         let mut j = 0;
         let mut done = false;
         while j < ed_params.len() {
+            occt_parallel::tick();
             let apar2 = ed_params[j];
             if (apar - apar2).abs() <= precision::p_confusion() {
                 reshape.replace(&av, &ed_vert[j]);

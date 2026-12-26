@@ -579,7 +579,7 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
 
 **No I/O at `check` time.** The evaluator never reads the file: it records the
 (sandbox-validated) path on a leaf IR node and stops. The asset is read **only at lower time**
-(`build`/`verify`) — the same phase that runs OCCT — gated on the reader's done-flag; a
+(`build`/`verify`) — the same phase that runs the kernel — gated on the reader's done-flag; a
 missing/unreadable file is `E0445`, a malformed file / no solid is `E0446`. The file bytes are
 pinned by a deterministic content hash each build (un-hashable ⇒ `E0457`), so *same source +
 same bytes ⇒ same geometry*.
@@ -627,7 +627,7 @@ a `Part` (many bodies), it **never casts back to a single `Solid`**.
   **exploded into N distinct members and grouped into a non-fused compound** — a boolean `union`
   would weld the parts and destroy the inter-part clearance gap the inference depends on.
 - **Members are canonically ordered** — sorted by **centroid, then volume** as the tie-break — so
-  the same file yields the same member order across OCCT versions and re-exports (never the
+  the same file yields the same member order across kernel versions and re-exports (never the
   kernel's raw explorer order). Two members whose centroid *and* volume coincide within tolerance
   are **symmetric twins** the sort cannot deterministically distinguish, so it refuses rather than
   guess (`E0466`).
@@ -894,7 +894,7 @@ kernel index). Any tag *parses* (like `inner`); an unknown tag for that solid is
 **canonical, ε-tie-broken geometric rule owned by `datum-core`** (sort candidates by
 `(centroid.z, centroid.y, centroid.x, area)` for faces / `(midpoint.z, midpoint.y, midpoint.x,
 length)` for edges, rounded to a fixed ε — *never* kernel/`TopExp` iteration order), so the same
-source names the same sub-shapes across OCCT versions. A `FaceSet` feeds `shell(...)`; an
+source names the same sub-shapes across kernel versions. A `FaceSet` feeds `shell(...)`; an
 `EdgeSet` feeds `fillet_edges(...)` / `chamfer_edges(...)`. See §8.3 for the tag catalog. These
 selectors are specified on **primitive / single-builder solids**; a reference into a
 post-boolean solid (after `union`/`bore_hole`) is a clean `E0434` (boolean tag propagation is
@@ -5155,7 +5155,7 @@ Subcommands (each accepts a `.datum` file or a module directory):
   quantized to 1e-4 mm, segments canonical-sorted, floats via the same formatter the rest of the
   compiler uses; the PDF/PNG writers are hand-rolled, no new dependencies). Like `build`, this verb
   needs the **`occt` feature** (the default); a `--no-default-features` binary prints a clean
-  "built without OCCT" error. Exit codes follow the table below: **0** drawing written, **1**
+  "built without a geometry kernel" error. Exit codes follow the table below: **0** drawing written, **1**
   rejected program or a degenerate solid that projects no visible edges (**`E0470`**), **2** usage /
   I/O (missing file, an extension that is not `.svg`/`.pdf`/`.png`, or multiple emits + one `-o`).
   A view that fails to project while ≥1 other view succeeds is **not** an error — the drawing is
@@ -5184,31 +5184,30 @@ Subcommands (each accepts a `.datum` file or a module directory):
   engineering convention (visible edges stay solid). All three formats dash them deterministically (a
   fixed dash length); a segment visible in any view never also draws dashed.
 
-  **`--color` — OCCT shaded render.** Pass `--color` to render each view as a proper **shaded 3D
-  solid** through OpenCascade's actual renderer (the V3d / OpenGl engine, offscreen via
-  `V3d_View::ToPixMap`, orthographic, white background) — **not** colored face fills. The OCCT
-  renderer is GLX, so it draws on an X server: `DISPLAY` when set, else a private Xvfb that datum
-  starts for the process itself (headless machines and CI need Xvfb installed, nothing else; no
-  `xvfb-run`; `DATUM_XVFB=<path>` names another executable). Without either it is `E0471`. You get real
+  **`--color` — shaded render.** Pass `--color` to render each view as a proper **shaded 3D
+  solid**, drawn by the renderer of the viewer (orthographic, white background) — **not** colored
+  face fills. It needs a graphics device but no screen: a graphics card, or without one Mesa's
+  software driver (package `mesa-vulkan-drivers`). Without either it is `E0471`. You get real
   shading, correct **hidden-surface removal**, and **holes that are real holes** (a through-bore reads
   as an actual hole, not a black edge over a solid fill). Each SOLID is drawn in its own per-part
   palette color, so the two gears of a pair read as distinct parts while surfaces *within* a part read
-  by **shading**, not noise; visible edges stay crisp and black. This is **opt-in** — the default
-  output stays a clean black-on-white line drawing. All three formats **embed the RGB raster**: the
-  PNG blits it (8-bit RGB, the default PNG is grayscale), SVG carries it as
-  `<image href="data:image/png;base64,…">`, PDF as an image XObject.
+  by **shading**, not noise; visible edges stay crisp and black, and the borders of a fillet, where
+  the surface goes on without a corner, are faint. Each view is at the scale of the sheet. This is
+  **opt-in** — the default output stays a clean black-on-white line drawing. All three formats
+  **embed the RGB raster**: the PNG blits it (8-bit RGB, the default PNG is grayscale), SVG carries
+  it as `<image href="data:image/png;base64,…">`, PDF as an image XObject.
 
   Because this is a **GPU render**, its output is deterministic **per-machine** but is **not** part of
   the cross-platform byte-identity guarantee (its tests assert *structure* — an embedded image / RGB
-  PNG — never bytes). The default line drawing keeps the full determinism guarantee. (An edge-on view
-  of a many-toothed gear is still a dense bar — a faithful render of a lot of coincident geometry, not
-  a bug.)
+  PNG — never bytes). The default line drawing keeps the full determinism guarantee. (Where many edges
+  lie closer together than a few pixels, as on the teeth of a gear seen from the side, they get
+  fainter instead of running together into a black bar.)
 
   ```sh
   datum draw examples/box_plate.datum -o /tmp/box_plate.svg
   datum draw examples/box_plate.datum -o /tmp/box_plate.pdf
   datum draw examples/box_plate.datum -o /tmp/box_plate.png
-  datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, OCCT shaded render
+  datum draw examples/bushing.datum   -o /tmp/bushing.png  --color   # RGB, shaded render
   datum draw examples/section_and_fillet_in.datum -o /tmp/dock.png --section x=40 --section z=5
   ```
 

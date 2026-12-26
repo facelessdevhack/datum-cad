@@ -11,7 +11,6 @@
 
 pub(crate) mod all_roots;
 mod apart;
-pub mod curves_face;
 pub mod exact;
 pub mod intf;
 pub mod polygon;
@@ -23,11 +22,9 @@ use std::sync::{Mutex, PoisonError};
 
 use occt_brepadaptor::SurfaceAdaptor;
 use occt_geom::{CurveType, Shape, SurfaceType};
-use occt_gp::{elclib, elslib, precision, Lin, Pnt, Vec3};
+use occt_gp::{ccmp, elclib, elslib, precision, Lin, Pnt, Vec3};
 use occt_intana::{IntConicQuad, IntLinTorus, Quadric as AnaQuadric};
 use occt_math::{FunctionSetRoot, Vector};
-
-pub use occt_classify::int_curve_surface::{CSPoint as IntersectionPoint, TransitionOnCurve};
 
 use crate::curve::Curve3;
 use crate::{Error, Result};
@@ -40,6 +37,24 @@ use polyhedron::Polyhedron;
 pub trait Curve: Curve3 {}
 impl<T: Curve3 + ?Sized> Curve for T {}
 
+/// IntCurveSurface_TransitionOnCurve
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionOnCurve {
+    Tangent,
+    In,
+    Out,
+}
+
+/// IntCurveSurface_IntersectionPoint
+#[derive(Clone, Copy, Debug)]
+pub struct IntersectionPoint {
+    pub p: Pnt,
+    pub u: f64,
+    pub v: f64,
+    pub w: f64,
+    pub trans: TransitionOnCurve,
+}
+
 const THE_TOLTANGENCY: f64 = 0.00000001;
 const THE_TOLERANCE_ANGULAIRE: f64 = 1.0e-12;
 const THE_TOLERANCE: f64 = 0.00000001;
@@ -50,7 +65,7 @@ const THE_NBSAMPLESONHYPR: i32 = 32;
 
 /// static_cast<int>(double) as x86-64 computes it.
 #[inline]
-pub(crate) fn cvtt(x: f64) -> i32 {
+pub fn cvtt(x: f64) -> i32 {
     if x.is_nan() || x >= 2147483648.0 || x <= -2147483649.0 {
         i32::MIN
     } else {
@@ -60,7 +75,7 @@ pub(crate) fn cvtt(x: f64) -> i32 {
 
 /// RealToInt
 #[inline]
-pub(crate) fn real_to_int(x: f64) -> i32 {
+pub fn real_to_int(x: f64) -> i32 {
     if x < i32::MIN as f64 {
         i32::MIN
     } else if x > i32::MAX as f64 {
@@ -129,6 +144,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
     let mut ui2 = bc.last_u_knot_index();
     let mut i = ui1;
     while i < ui2 {
+        occt_parallel::tick();
         if u0 >= knot(i)? && u0 < knot(i + 1)? {
             ui1 = i;
             break;
@@ -137,6 +153,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
     }
     i = ui2;
     while i > ui1 {
+        occt_parallel::tick();
         if u1 <= knot(i)? && u1 > knot(i - 1)? {
             ui2 = i;
             break;
@@ -173,6 +190,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
             let dt = (t2 - t1) / nbi as f64;
             let mut j = 1;
             loop {
+                occt_parallel::tick();
                 k += 1;
                 apars[k] = t1;
                 t1 += dt;
@@ -203,6 +221,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
         Ok(p)
     };
     while j < n - 1 && cont {
+        occt_parallel::tick();
         if flg[j + 1] {
             j += 1;
             continue;
@@ -210,6 +229,7 @@ pub fn sample_pars<C: Curve + ?Sized>(c: &C, u0: f64, u1: f64, defl: f64, nb_min
         let p1 = val(j)?;
         let mut k = j + 2;
         while k <= n {
+            occt_parallel::tick();
             let p2 = val(k)?;
             if p1.square_distance(&p2) <= tol {
                 k += 1;
@@ -430,7 +450,7 @@ fn compute_transitions<C: Curve + ?Sized>(
 }
 
 /// ComputeAppendPoint
-fn compute_append_point<C: Curve + ?Sized>(
+pub fn compute_append_point<C: Curve + ?Sized>(
     c: &C,
     lw: f64,
     s: &SurfaceAdaptor,
@@ -524,6 +544,7 @@ fn bspl_sample_pnts(
     }
     let mut i = ui2;
     while i > ui1 {
+        occt_parallel::tick();
         if usup <= uk(i)? && usup > uk(i - 1)? {
             ui2 = i;
             break;
@@ -538,6 +559,7 @@ fn bspl_sample_pnts(
     }
     let mut i = vi2;
     while i > vi1 {
+        occt_parallel::tick();
         if vsup <= vk(i)? && vsup > vk(i - 1)? {
             vi2 = i;
             break;
@@ -609,6 +631,7 @@ fn bspl_sample_pnts(
                 let dt = (t2 - t1) / deg as f64;
                 let mut jj = 1;
                 loop {
+                    occt_parallel::tick();
                     k += 1;
                     pars[k] = t1;
                     t1 += dt;
@@ -647,6 +670,7 @@ fn bspl_sample_pnts(
         let mut j = 1usize;
         let mut cont = true;
         while j < nu - 1 && cont {
+            occt_parallel::tick();
             if uflg[j + 1] {
                 j += 1;
                 continue;
@@ -654,6 +678,7 @@ fn bspl_sample_pnts(
             let p1 = eval_pt(j, i)?;
             let mut k = j + 2;
             while k <= nu {
+                occt_parallel::tick();
                 let p2 = eval_pt(k, i)?;
                 if p1.square_distance(&p2) <= tol {
                     k += 1;
@@ -698,6 +723,7 @@ fn bspl_sample_pnts(
         } else {
             let mut ii = 2usize;
             while !uflg[ii] {
+                occt_parallel::tick();
                 ii += 1;
             }
             ii += 1;
@@ -716,6 +742,7 @@ fn bspl_sample_pnts(
         let mut j = 1usize;
         let mut cont = true;
         while j < nv - 1 && cont {
+            occt_parallel::tick();
             if vflg[j + 1] {
                 j += 1;
                 continue;
@@ -723,6 +750,7 @@ fn bspl_sample_pnts(
             let p1 = eval_pt(i, j)?;
             let mut k = j + 2;
             while k <= nv {
+                occt_parallel::tick();
                 let p2 = eval_pt(i, k)?;
                 if p1.square_distance(&p2) <= tol {
                     k += 1;
@@ -767,6 +795,7 @@ fn bspl_sample_pnts(
         } else {
             let mut ii = 2usize;
             while !vflg[ii] {
+                occt_parallel::tick();
                 ii += 1;
             }
             ii += 1;
@@ -800,6 +829,8 @@ struct Refine {
     born_inf: Vector,
     born_sup: Vector,
     tolerance: Vector,
+    /// The most steps from one place.
+    steps: i32,
 }
 
 /// The curve and the surface as the calling thread has them, or a helper's own copies.
@@ -856,7 +887,7 @@ impl Refine {
         starts: &[(f64, f64, f64)],
     ) -> Result<Vec<IntersectionPoint>> {
         let mut exact = ExactInter::new(CSFunction::new(s, c), THE_TOLTANGENCY);
-        let mut rsnld = FunctionSetRoot::new(&exact.function, 100);
+        let mut rsnld = FunctionSetRoot::new(&exact.function, self.steps);
         rsnld.set_tolerance(&self.tolerance);
         let mut found = Vec::new();
         for &(u, v, w) in starts {
@@ -971,6 +1002,55 @@ impl HInter {
         Ok(me)
     }
 
+    /// The same with the grid of the polyhedron, which `perform_polygon_polyhedron` makes anew: for many curves on one
+    /// surface. The points are the same to the last bit.
+    pub fn perform_polygon_polyhedron_on_grid<C: Curve + ?Sized>(
+        c: &C,
+        pg: &Polygon,
+        s: &SurfaceAdaptor,
+        ph: &Polyhedron,
+        grid: &BoundSortBox,
+    ) -> Result<HInter> {
+        let mut me = Self::fresh();
+        let (u1, v1, u2, v2) = (s.first_u_parameter(), s.first_v_parameter(), s.last_u_parameter(), s.last_v_parameter());
+        let itf = Interference::new_with_cached_grid(pg, ph, grid)?;
+        me.internal_perform(c, pg, s, ph, &itf, u1, v1, u2, v2)?;
+        Ok(me)
+    }
+
+    /// Is there a point before that parameter on the curve that `wanted` takes? The points come about in the order of the parameter on the curve. Of many
+    /// triangles near one point only one is followed, so that this takes a fraction of the time of finding all points,
+    /// but of two points on the same small piece of the surface one may be missed.
+    pub fn any_point_on_grid<C: Curve + ?Sized>(
+        c: &C,
+        pg: &Polygon,
+        s: &SurfaceAdaptor,
+        ph: &Polyhedron,
+        grid: &BoundSortBox,
+        before: f64,
+        mut wanted: impl FnMut(&IntersectionPoint) -> bool,
+    ) -> Result<bool> {
+        let range = [s.first_u_parameter(), s.first_v_parameter(), s.last_u_parameter(), s.last_v_parameter()];
+        let itf = Interference::new_with_cached_grid(pg, ph, grid)?;
+        let Some((mut refine, starts)) = Self::starts(c, pg, s, ph, &itf, range)? else { return Ok(false) };
+        refine.steps = 20;
+        let (nbu, nbv) = ph.size();
+        let (du, dv) = ((range[2] - range[0]) / nbu as f64, (range[3] - range[1]) / nbv as f64);
+        // Where a search ended, or began in vain. No other begins beside it.
+        let mut done: Vec<(f64, f64)> = Vec::new();
+        for start in starts.into_iter().take_while(|s| s.2 < before) {
+            if done.iter().any(|p| (p.0 - start.0).abs() <= du && (p.1 - start.1).abs() <= dv) {
+                continue;
+            }
+            match refine.some(c, s, &[start])?.first() {
+                Some(p) if p.w < before && wanted(p) => return Ok(true),
+                Some(p) => done.push((p.u, p.v)),
+                None => done.push((start.0, start.1)),
+            }
+        }
+        Ok(false)
+    }
+
     /// Perform(curve, polygon, surface, polyhedron, BndBSB)
     pub fn perform_polygon_polyhedron_bsb<C: Curve + ?Sized>(
         c: &C,
@@ -999,20 +1079,33 @@ impl HInter {
         u1: f64,
         v1: f64,
     ) -> Result<()> {
+        let Some((refine, starts)) = Self::starts(c, pg, s, ph, itf, [u0, v0, u1, v1])? else { return Ok(()) };
+        for p in refine.all(c, s, &starts)? {
+            self.append(p);
+        }
+        Ok(())
+    }
+
+    /// The places from which the points are refined, in the order of the parameter on the curve; None when there are none.
+    #[allow(clippy::type_complexity)]
+    fn starts<C: Curve + ?Sized>(
+        c: &C,
+        pg: &Polygon,
+        s: &SurfaceAdaptor,
+        ph: &Polyhedron,
+        itf: &Interference,
+        [u0, v0, u1, v1]: [f64; 4],
+    ) -> Result<Option<(Refine, Vec<(f64, f64, f64)>)>> {
         let winf = pg.inf_parameter();
         let wsup = pg.sup_parameter();
         // CollectInterferencePoints, SortStartPoints
         let mut starts: Vec<(f64, f64, f64)> =
             itf.points.iter().map(|sp| section_point_to_parameters(sp, ph, pg)).collect();
         if starts.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         // std::sort on (W, U, V) with operator<: equal keys are identical, so any order of them agrees.
-        starts.sort_by(|a, b| {
-            let ka = (a.2, a.0, a.1);
-            let kb = (b.2, b.0, b.1);
-            ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        starts.sort_by(|a, b| ccmp(a.2, b.2).then(ccmp(a.0, b.0)).then(ccmp(a.1, b.1)));
         let refine = Refine {
             winf,
             wsup,
@@ -1023,6 +1116,7 @@ impl HInter {
                 s.v_resolution(precision::confusion())?,
                 c.resolution(precision::confusion()),
             ]),
+            steps: 100,
         };
         // ProcessSortedPoints: a start that hardly differs from the one before is not refined.
         let ptol = 10.0 * precision::p_confusion();
@@ -1039,10 +1133,7 @@ impl HInter {
             sv = v;
             sw = w;
         }
-        for p in refine.all(c, s, &distinct)? {
-            self.append(p);
-        }
-        Ok(())
+        Ok(Some((refine, distinct)))
     }
 
     /// Perform(curve, surface, U1, V1, U2, V2): PerformBounds.

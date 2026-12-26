@@ -2,20 +2,19 @@
 //! BRepTopAdaptor_FClass2d (polygonal classification of UV points with a BRepClass_FaceClassifier fallback near the
 //! boundary) and CSLib_Class2d (the polygon test).
 
-use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, WireExplorer};
-use occt_geom::SurfaceType;
-use occt_gp::{elclib, precision, Lin2d, Pnt2d, Vec2d};
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, WireExplorer};
+use occt_extrema::gcpnts::QuasiUniformDeflection;
+use occt_geom::{GeomSurface, Shape as Cont, SurfaceType};
+use occt_gp::precision::REAL_LAST;
+use occt_gp::{cmax, cmin, elclib, precision, Lin2d, Pnt2d, Vec2d};
 use occt_int2d::curve_tool::CurveTool;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
 use occt_topo::top_exp::{self, Explorer};
-use occt_topo::topods::{Edge, Face, Wire};
+use occt_topo::topods::{Edge, Face, Vertex, Wire};
 
-use std::cell::OnceCell;
-use std::rc::Rc;
-
-use crate::brep_class::{CachedFace, FaceClassifier};
-use crate::util::{dir2d_nc, BRepAdaptorSurface, REAL_LAST};
+use crate::brep_class::FaceClassifier;
+use crate::util::dir2d_nc;
 use crate::{Error, Result};
 
 /// CSLib_Class2d::Result
@@ -240,6 +239,7 @@ fn is_degenerated(c: &BRepAdaptorCurve, start: f64, end: f64) -> Result<bool> {
     let mut u = start;
     let mut steps = 0usize;
     while u < end && steps < 128 {
+        occt_parallel::tick();
         steps += 1;
         let p = c.d0(u)?;
         if p0.square_distance(&p) > precision::confusion() {
@@ -257,83 +257,6 @@ fn fleche(a: &Pnt2d, m: &Pnt2d, b: &Pnt2d) -> (f64, f64) {
     let ul = elclib::parameter_lin2d(&lin, m);
     let pp = elclib::value_lin2d(ul, &lin);
     ((pp.x() - m.x()).abs(), (pp.y() - m.y()).abs())
-}
-
-/// Adaptive chordal-deflection discretization of a 2D pcurve (replacement for GCPnts_QuasiUniformDeflection).
-fn discretize_curve2d_deflection(c2: &BRepAdaptorCurve2d, pf: f64, pl: f64, defl: f64) -> Result<Vec<(f64, Pnt2d)>> {
-    use occt_geom::CurveType;
-
-    let p_start = c2.value(pf)?;
-    let p_end = c2.value(pl)?;
-    if c2.get_type() == CurveType::Line || (pl - pf).abs() <= 1e-12 {
-        return Ok(vec![(pf, p_start), (pl, p_end)]);
-    }
-
-    let n_init = (CurveTool(c2).nb_samples_all()? as usize).clamp(4, 32);
-    let mut out: Vec<(f64, Pnt2d)> = Vec::with_capacity(n_init * 2 + 1);
-    out.push((pf, p_start));
-
-    const MAX_DEPTH: usize = 9;
-    const MAX_PTS: usize = 2048;
-
-    #[allow(clippy::too_many_arguments)]
-    fn subdivide(
-        c2: &BRepAdaptorCurve2d,
-        ta: f64,
-        pa: Pnt2d,
-        tb: f64,
-        pb: Pnt2d,
-        defl: f64,
-        depth: usize,
-        out: &mut Vec<(f64, Pnt2d)>,
-    ) -> Result<()> {
-        if depth >= MAX_DEPTH || out.len() >= MAX_PTS || (tb - ta).abs() <= 1e-13 {
-            out.push((tb, pb));
-            return Ok(());
-        }
-        let tm = 0.5 * (ta + tb);
-        let pm = c2.value(tm)?;
-        let abx = pb.x() - pa.x();
-        let aby = pb.y() - pa.y();
-        let ab_len2 = abx * abx + aby * aby;
-        let needs_split = if ab_len2 <= 1e-24 {
-            pm.square_distance(&pa) > defl * defl
-        } else {
-            let amx = pm.x() - pa.x();
-            let amy = pm.y() - pa.y();
-            let cross = amx * aby - amy * abx;
-            let perp2 = (cross * cross) / ab_len2;
-            if perp2 > defl * defl {
-                true
-            } else {
-                // Also split if midpoint folds outside the chord projection.
-                let dot = amx * abx + amy * aby;
-                dot < 0.0 || dot > ab_len2
-            }
-        };
-        if needs_split {
-            subdivide(c2, ta, pa, tm, pm, defl, depth + 1, out)?;
-            subdivide(c2, tm, pm, tb, pb, defl, depth + 1, out)?;
-        } else {
-            out.push((tb, pb));
-        }
-        Ok(())
-    }
-
-    let mut prev_t = pf;
-    let mut prev_p = p_start;
-    for k in 1..=n_init {
-        let cur_t = if k == n_init {
-            pl
-        } else {
-            pf + (pl - pf) * (k as f64 / n_init as f64)
-        };
-        let cur_p = if k == n_init { p_end } else { c2.value(cur_t)? };
-        subdivide(c2, prev_t, prev_p, cur_t, cur_p, defl, 0, &mut out)?;
-        prev_t = cur_t;
-        prev_p = cur_p;
-    }
-    Ok(out)
 }
 
 /// The polygon area (OCCT's index walk: pairs (1, n-1), (2, 1), (3, 2), ...) and perimeter; fills `pclass`.
@@ -362,9 +285,109 @@ fn area_per(seq: &[Pnt2d], pclass: &mut Vec<Pnt2d>) -> (f64, f64) {
     (square, per)
 }
 
+/// The points of a wire at a deflection, one edge after the other. As in OCCT, the fleche is that of the last three points
+/// of an edge; the largest one over all points is given back.
+#[allow(clippy::too_many_arguments)]
+fn discretize_wire(
+    wire: &Wire,
+    f: &Face,
+    defl: f64,
+    corners: bool,
+    seq: &mut Vec<Pnt2d>,
+    fu: &mut f64,
+    fv: &mut f64,
+) -> Result<(f64, f64)> {
+    seq.clear();
+    let mut sag = (0.0f64, 0.0f64);
+    let mut first = true;
+    let mut wex = WireExplorer::with_face(wire, f)?;
+    while wex.more() {
+        occt_parallel::tick();
+        let edge: Edge = wex.current().clone();
+        let or = edge.orientation();
+        if or == Orientation::Forward || or == Orientation::Reversed {
+            let (pf, pl) = bt::range_on_face(&edge, f);
+            if (pl - pf).abs() < 1.0e-9 {
+                wex.next()?;
+                continue;
+            }
+            let c = BRepAdaptorCurve2d::new(&edge, f)?;
+            let discr = QuasiUniformDeflection::new_all(&*c, defl, Cont::C1)?;
+            if !discr.is_done() {
+                break;
+            }
+            let nb = discr.nb_points()?;
+            let mut order: Vec<i32> = (1..=nb).collect();
+            if or == Orientation::Reversed {
+                order.reverse();
+            }
+            // The point it shares with the edge before is there.
+            let is_there = match (seq.last(), order.first()) {
+                (Some(last), Some(&i)) if !first && corners => !is_corner(f, wex.current_vertex(), last, &c.value(discr.parameter(i)?)?)?,
+                _ => !first,
+            };
+            for i in order.into_iter().skip(usize::from(is_there)) {
+                seq.push(c.value(discr.parameter(i)?)?);
+            }
+            for w in seq[seq.len().saturating_sub(nb as usize)..].windows(3) {
+                let (du, dv) = fleche(&w[0], &w[1], &w[2]);
+                sag = (sag.0.max(du), sag.1.max(dv));
+            }
+            if nb > 2 {
+                if let [.., a, m, b] = seq[..] {
+                    let (du, dv) = fleche(&a, &m, &b);
+                    *fu = if du > *fu { du } else { *fu };
+                    *fv = if dv > *fv { dv } else { *fv };
+                }
+            }
+            first = false;
+        }
+        wex.next()?;
+    }
+    Ok(sag)
+}
+
+/// Whether an edge of the face ends in `a` and the next one begins somewhere else, in `b`, both at the vertex `v`. (Where
+/// the vertex does not reach them, or they are one place on two sides of a seam, the outline is broken, and OCCT's answer to
+/// that stays.)
+fn is_corner(f: &Face, v: &Vertex, a: &Pnt2d, b: &Pnt2d) -> Result<bool> {
+    if a.distance(b) <= precision::confusion() || v.is_null() {
+        return Ok(false);
+    }
+    let Some(s) = bt::surface_transformed(f)? else { return Ok(false) };
+    // (The curve in space ends within the tolerance of the vertex, and the one on the face as near to that.)
+    let (p, reach) = (bt::pnt(v), 2.0 * bt::tolerance_vertex(v));
+    let (a, b) = (s.d0(a.x(), a.y())?, s.d0(b.x(), b.y())?);
+    Ok(a.distance(&b) > precision::confusion() && a.distance(&p) <= reach && b.distance(&p) <= reach)
+}
+
+/// A coordinate moved by whole periods to the first place not below `min`.
+fn reframe(mut x: f64, min: f64, period: f64) -> f64 {
+    // A far point takes as many additions as OCCT does; the limit is for one that can never arrive.
+    let mut steps = 0;
+    if x < min {
+        while x < min && steps < 1_000_000 {
+            occt_parallel::tick();
+            x += period;
+            steps += 1;
+        }
+        return x;
+    }
+    while x >= min && steps < 1_000_000 {
+        occt_parallel::tick();
+        x -= period;
+        steps += 1;
+    }
+    x + period
+}
+
 /// BRepTopAdaptor_FClass2d
 pub struct FClass2d {
     tab_class: Vec<CSLibClass2d>,
+    /// For the narrow wires (by their number) a polygon with the tolerance and the bounds it needs. OCCT takes the
+    /// tolerance of the last three points of an edge, next to nothing across the end of an arc, and the bounds of the
+    /// first, coarse polygon: points inside the face but outside of these were taken for outside.
+    wide_class: Vec<(usize, CSLibClass2d)>,
     tab_orien: Vec<i32>,
     toluv: f64,
     face: Face,
@@ -380,12 +403,22 @@ pub struct FClass2d {
     is_vper: bool,
     uperiod: f64,
     vperiod: f64,
-    cached_face: OnceCell<Rc<CachedFace>>,
 }
 
 impl FClass2d {
     /// BRepTopAdaptor_FClass2d(F, TolUV)
     pub fn new(face: &Face, toluv: f64) -> Result<FClass2d> {
+        FClass2d::made(face, toluv, false)
+    }
+
+    /// Not in OCCT, whose polygon leaves out the first point of each edge: where a wide vertex joins two edges that do not
+    /// meet, the way from the one to the second point of the other cuts off a part of the face. Here the corner stays. It is
+    /// for the booleans; the healing is to find the directions that OCCT finds.
+    pub fn with_corners(face: &Face, toluv: f64) -> Result<FClass2d> {
+        FClass2d::made(face, toluv, true)
+    }
+
+    fn made(face: &Face, toluv: f64, corners: bool) -> Result<FClass2d> {
         let surf = BRepAdaptorSurface::new(face, false)?;
         let is_uper = surf.is_u_periodic();
         let is_vper = surf.is_v_periodic();
@@ -393,6 +426,7 @@ impl FClass2d {
         let vperiod = if is_vper { surf.v_period()? } else { 0.0 };
         let mut me = FClass2d {
             tab_class: Vec::new(),
+            wide_class: Vec::new(),
             tab_orien: Vec::new(),
             toluv,
             face: face.oriented(Orientation::Forward),
@@ -408,7 +442,6 @@ impl FClass2d {
             is_vper,
             uperiod,
             vperiod,
-            cached_face: OnceCell::new(),
         };
         let f = me.face.clone();
         let mut nb_e;
@@ -416,6 +449,7 @@ impl FClass2d {
         let mut bad_wire = false;
         let mut fex = Explorer::find(&f, ShapeEnum::Wire);
         while fex.more() && !bad_wire {
+            occt_parallel::tick();
             let wire = Wire::from_shape_unchecked(fex.current().clone());
             let mut nbpnts = 0usize;
             let mut seq: Vec<Pnt2d> = Vec::new();
@@ -425,6 +459,7 @@ impl FClass2d {
             let mut nb_edges = 0;
             let mut ex = Explorer::find(&wire, ShapeEnum::Edge);
             while ex.more() {
+                occt_parallel::tick();
                 nb_edges += 1;
                 ex.next();
             }
@@ -433,6 +468,7 @@ impl FClass2d {
             let mut ancien_init = false;
             let mut wex = WireExplorer::with_face(&wire, &f)?;
             while wex.more() {
+                occt_parallel::tick();
                 nb_edges -= 1;
                 let edge: Edge = wex.current().clone();
                 let or = edge.orientation();
@@ -456,7 +492,7 @@ impl FClass2d {
                     if !degenerated {
                         degenerated = is_degenerated(&c3, pf, pl)?;
                     }
-                    let mut nbs = CurveTool(&c2).nb_samples_all()?;
+                    let mut nbs = CurveTool(&*c2).nb_samples_all()?;
                     if nbs > 2 {
                         nbs *= 4;
                     }
@@ -469,6 +505,13 @@ impl FClass2d {
                         du = -du;
                     }
                     if firstpoint == 2 {
+                        let start = c2.value(u)?;
+                        if let Some(last) = seq.last().filter(|_| corners) {
+                            if is_corner(&f, wex.current_vertex(), last, &start)? {
+                                nbpnts += 1;
+                                seq.push(start);
+                            }
+                        }
                         u += du;
                     }
                     let avant = nbpnts;
@@ -537,106 +580,25 @@ impl FClass2d {
                 if nbpnts > 3 {
                     let mut pclass = Vec::new();
                     let (mut square, mut per) = area_per(&seq, &mut pclass);
-                    let exp_thick = (2.0 * square.abs() / per).max(1e-7);
-                    let defl = fu.max(fv);
-                    let discr_defl = (defl * 0.1).min(exp_thick * 10.0);
-                    if defl > exp_thick && discr_defl > 1e-7 {
-                        // Re-discretise thin wires adaptively by chordal deflection.
-                        let mut ref_seq: Vec<Pnt2d> = Vec::new();
-                        let mut ref_fu = 0.0f64;
-                        let mut ref_fv = 0.0f64;
-                        let mut ref_first = true;
-                        let mut ref_ancien = occt_gp::Pnt::new(0.0, 0.0, 0.0);
-                        let mut ref_ancien_init = false;
-                        let mut rwex = WireExplorer::with_face(&wire, &f)?;
-                        while rwex.more() {
-                            let edge: Edge = rwex.current().clone();
-                            let or = edge.orientation();
-                            if or == Orientation::Forward || or == Orientation::Reversed {
-                                let (pc, pf, pl, _) = bt::curve_on_surface(&edge, &f);
-                                if pc.is_some() && (pl - pf).abs() >= 1.0e-9 {
-                                    let mut degenerated =
-                                        bt::degenerated(&edge) || bt::is_closed_on_face(&edge, &f);
-                                    let (va, vb) = top_exp::vertices(&edge, false);
-                                    if va.is_null() || vb.is_null() {
-                                        degenerated = true;
-                                    }
-                                    let c2 = BRepAdaptorCurve2d::new(&edge, &f)?;
-                                    let c3 = BRepAdaptorCurve::on_face(&edge, &f)?;
-                                    if !degenerated {
-                                        degenerated = is_degenerated(&c3, pf, pl)?;
-                                    }
-                                    let mut samples = discretize_curve2d_deflection(&c2, pf, pl, discr_defl)?;
-                                    if or == Orientation::Reversed {
-                                        samples.reverse();
-                                    }
-                                    let start_idx = if ref_first { 0 } else { 1 };
-                                    let avant = ref_seq.len();
-                                    for idx in start_idx..samples.len() {
-                                        let (u, p2d) = samples[idx];
-                                        if p2d.x() < me.umin {
-                                            me.umin = p2d.x();
-                                        }
-                                        if p2d.x() > me.umax {
-                                            me.umax = p2d.x();
-                                        }
-                                        if p2d.y() < me.vmin {
-                                            me.vmin = p2d.y();
-                                        }
-                                        if p2d.y() > me.vmax {
-                                            me.vmax = p2d.y();
-                                        }
-                                        let mut dist = 1e20;
-                                        let mut p3d = occt_gp::Pnt::default();
-                                        if !degenerated {
-                                            p3d = c3.d0(u)?;
-                                            if ref_seq.len() > 1 && ref_ancien_init {
-                                                dist = p3d.distance(&ref_ancien);
-                                            }
-                                        }
-                                        let mut real = true;
-                                        if dist < precision::confusion() && idx > 0 {
-                                            let mid_u = 0.5 * (u + samples[idx - 1].0);
-                                            let mid = c3.d0(mid_u)?;
-                                            if p3d.distance(&mid) < precision::confusion() {
-                                                real = false;
-                                            }
-                                        }
-                                        if real {
-                                            if !degenerated {
-                                                ref_ancien = p3d;
-                                                ref_ancien_init = true;
-                                            }
-                                            ref_seq.push(p2d);
-                                        }
-                                        let ii = ref_seq.len();
-                                        if ii > avant + 4
-                                            && ref_seq[ii - 3].square_distance(&ref_seq[ii - 1]) != 0.0
-                                        {
-                                            let (du_, dv_) =
-                                                fleche(&ref_seq[ii - 3], &ref_seq[ii - 2], &ref_seq[ii - 1]);
-                                            if du_ > ref_fu {
-                                                ref_fu = du_;
-                                            }
-                                            if dv_ > ref_fv {
-                                                ref_fv = dv_;
-                                            }
-                                        }
-                                    }
-                                    ref_first = false;
-                                }
-                            }
-                            rwex.next()?;
+                    let mut exp_thick = cmax(2.0 * square.abs() / per, 1e-7);
+                    let mut defl = cmax(fu, fv);
+                    let mut discr_defl = cmin(defl * 0.1, exp_thick * 10.0);
+                    // How far the wire is from the finer polygon, over all its points.
+                    let mut sag = (0.0f64, 0.0f64);
+                    // The polygon is too coarse for a wire this thin: it is made finer until its deflection is less
+                    // than the thickness.
+                    while defl > exp_thick && discr_defl > 1e-7 {
+                        occt_parallel::tick();
+                        (fu, fv) = (0.0, 0.0);
+                        sag = discretize_wire(&wire, &f, discr_defl, corners, &mut seq, &mut fu, &mut fv)?;
+                        if seq.len() < 2 {
+                            return Err(Error::OutOfRange("NCollection_Sequence::Value"));
                         }
-                        if ref_seq.len() > 3 {
-                            let (rsq, rper) = area_per(&ref_seq, &mut pclass);
-                            square = rsq;
-                            per = rper;
-                            fu = ref_fu;
-                            fv = ref_fv;
-                        }
+                        (square, per) = area_per(&seq, &mut pclass);
+                        exp_thick = cmax(2.0 * square.abs() / per, 1e-7);
+                        defl = cmax(fu, fv);
+                        discr_defl = cmin(discr_defl * 0.1, exp_thick * 10.0);
                     }
-                    let _ = per;
                     if nb_e == 1 && fu < EPS && fv < EPS && square.abs() < EPS {
                         me.tab_orien.push(1);
                     } else {
@@ -647,6 +609,15 @@ impl FClass2d {
                     }
                     if fv < toluv {
                         fv = toluv;
+                    }
+                    if sag.0 > fu || sag.1 > fv {
+                        let (su, sv) = (sag.0.max(fu), sag.1.max(fv));
+                        let mut b = [me.umin, me.vmin, me.umax, me.vmax];
+                        for p in &pclass {
+                            b = [b[0].min(p.x()), b[1].min(p.y()), b[2].max(p.x()), b[3].max(p.y())];
+                        }
+                        let wide = CSLibClass2d::new(&pclass, su, sv, b[0], b[1], b[2], b[3]);
+                        me.wide_class.push((me.tab_class.len(), wide));
                     }
                     me.tab_class.push(CSLibClass2d::new(&pclass, fu, fv, me.umin, me.vmin, me.umax, me.vmax));
                 } else {
@@ -717,17 +688,10 @@ impl FClass2d {
         self.run(puv, recadre, Some(tol))
     }
 
-    fn classify_with_cache(&self, p: &Pnt2d, tol: f64) -> Result<State> {
-        let cf = match self.cached_face.get() {
-            Some(c) => c,
-            None => {
-                let built = Rc::new(CachedFace::build(&self.face, false)?);
-                let _ = self.cached_face.set(built);
-                self.cached_face.get().expect("just initialized")
-            }
-        };
+    /// BRepClass_FaceClassifier, for a point near the boundary or a face with a bad wire.
+    fn classify(&self, p: &Pnt2d, tol: f64) -> Result<State> {
         let mut fc = FaceClassifier::new();
-        fc.perform_with_cache(cf, p, tol, false, 0.1)?;
+        fc.perform(&self.face, p, tol, false, 0.1)?;
         Ok(fc.state())
     }
 
@@ -745,57 +709,16 @@ impl FClass2d {
         let mut status;
         let (mut urecadre, mut vrecadre) = (false, false);
         if recadre {
-            if is_uper && uperiod > 0.0 && uperiod.is_finite() && uu.is_finite() && self.umin.is_finite() {
-                if uu < self.umin {
-                    if self.umin - uu > 16.0 * uperiod {
-                        uu += ((self.umin - uu) / uperiod).floor() * uperiod;
-                    }
-                    for _ in 0..32 {
-                        if uu >= self.umin {
-                            break;
-                        }
-                        uu += uperiod;
-                    }
-                } else {
-                    if uu - self.umin > 16.0 * uperiod {
-                        uu -= ((uu - self.umin) / uperiod).floor() * uperiod;
-                    }
-                    for _ in 0..32 {
-                        if uu < self.umin {
-                            break;
-                        }
-                        uu -= uperiod;
-                    }
-                    uu += uperiod;
-                }
+            if is_uper {
+                uu = reframe(uu, self.umin, uperiod);
             }
-            if is_vper && vperiod > 0.0 && vperiod.is_finite() && vv.is_finite() && self.vmin.is_finite() {
-                if vv < self.vmin {
-                    if self.vmin - vv > 16.0 * vperiod {
-                        vv += ((self.vmin - vv) / vperiod).floor() * vperiod;
-                    }
-                    for _ in 0..32 {
-                        if vv >= self.vmin {
-                            break;
-                        }
-                        vv += vperiod;
-                    }
-                } else {
-                    if vv - self.vmin > 16.0 * vperiod {
-                        vv -= ((vv - self.vmin) / vperiod).floor() * vperiod;
-                    }
-                    for _ in 0..32 {
-                        if vv < self.vmin {
-                            break;
-                        }
-                        vv -= vperiod;
-                    }
-                    vv += vperiod;
-                }
+            if is_vper {
+                vv = reframe(vv, self.vmin, vperiod);
             }
         }
         let mut reframe_steps = 0usize;
         loop {
+            occt_parallel::tick();
             reframe_steps += 1;
             if reframe_steps > 10_000 {
                 return Ok(State::Out);
@@ -805,7 +728,10 @@ impl FClass2d {
             if self.tab_orien[0] != -1 {
                 for k in 0..n {
                     let cur = match on_tol {
-                        None => self.tab_class[k].si_dans(&p),
+                        None => {
+                            let wide = self.wide_class.iter().find(|(w, _)| *w == k);
+                            wide.map_or(&self.tab_class[k], |(_, c)| c).si_dans(&p)
+                        }
                         Some(t) => self.tab_class[k].si_dans_on_mode(&p, t),
                     };
                     match cur {
@@ -831,7 +757,7 @@ impl FClass2d {
                     0 => match on_tol {
                         None => {
                             let t = if self.toluv > 4.0 { 4.0 } else { self.toluv };
-                            self.classify_with_cache(&p, t)?
+                            self.classify(&p, t)?
                         }
                         Some(_) => State::On,
                     },
@@ -839,7 +765,7 @@ impl FClass2d {
                     _ => State::Out,
                 };
             } else {
-                status = self.classify_with_cache(&p, on_tol.unwrap_or(self.toluv))?;
+                status = self.classify(&p, on_tol.unwrap_or(self.toluv))?;
             }
             if !recadre || (!is_uper && !is_vper) {
                 return Ok(status);

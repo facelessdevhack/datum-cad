@@ -5,17 +5,10 @@
 
 #[path = "cli_mcp/apart.rs"]
 mod apart;
-#[path = "../src/mcp/sample.rs"]
-mod sample;
-// The viewer's own camera, to say where a point of the model is in the user's view.
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/camera.rs"]
-mod camera;
 #[path = "../../datum-view/examples/viewport/demo.rs"]
 mod demo;
-#[allow(dead_code)]
-#[path = "../../datum-view/src/viewport/math.rs"]
-mod math;
+#[path = "../src/mcp/sample.rs"]
+mod sample;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -25,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+// The viewer's own camera, to say where a point of the model is in the user's view.
+use datum_render::camera;
 use datum_view_proto::{
     encode_scene, AgentLink, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, MessageRecord,
     MessageState, PickContext, Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
@@ -3117,7 +3112,9 @@ async fn an_answer_says_which_part_it_could_not_look_at() {
              fn main() {{ process fdm; emit pair(); }}\n"
         )
     };
-    agent.put("plate.datum", source("fillet(box(20mm, 20mm, 5mm), 4mm)"));
+    // Built, but no mesh can follow it: so far from the origin there is one number every 0.125 mm.
+    let far = "move(cylinder(20mm, 5mm, datum_z()), 1000000000000000mm, 0mm, 0mm)";
+    agent.put("plate.datum", source(far));
     agent.ok("open", json!({"design": agent.design()})).await;
     let questions = [
         ("section", json!({"plane": "x=40"}), "cuts nothing"),

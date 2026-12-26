@@ -11,6 +11,7 @@
 //! point minus the location) or to a plane (coefficients a, b, c, d of the plane through the location).
 //! Infinite bounds switch the additions and products to OCCT's AddInf / MultInf, as checkBounds does.
 
+use occt_geom::SurfaceType;
 use occt_gp::{precision, Mat, Pnt, Vec3, XYZ};
 use occt_math::integration::{gauss_points, gauss_points_max, gauss_weights};
 use occt_math::vector::Vector;
@@ -387,7 +388,8 @@ impl Gauss {
         gauss_weights(nbg, &mut swv);
         let mut inertia = Inertia::default();
         while d.more() {
-            if !s.load_edge(&d.value()) {
+            occt_parallel::tick();
+            if !s.load_edge(&d.value())? {
                 // OCCT returns without converting: the outputs keep their previous values.
                 return Ok(GaussResult {
                     mass: f64::NAN,
@@ -444,14 +446,16 @@ impl Gauss {
         let u2max = u2b;
         let mut inertia = Inertia::default();
         while d.more() {
-            if !s.load_edge(&d.value()) {
+            occt_parallel::tick();
+            if !s.load_edge(&d.value())? {
                 return Ok(GaussResult {
                     mass: f64::NAN,
                     ..Default::default()
                 });
             }
-            let vnb = s.v_integration_order();
-            let nbg = s.integration_order().max(vnb).min(gpm());
+            // OCCT looks at the order in v only. The curve of an extruded face runs in u.
+            let along_curve = if s.surface().get_type() == SurfaceType::SurfaceOfExtrusion { s.u_integration_order() } else { 0 };
+            let nbg = s.integration_order().max(s.v_integration_order()).max(along_curve).min(gpm());
             let mut gp = Vector::new(1, nbg);
             let mut gw = Vector::new(1, nbg);
             gauss_points(nbg, &mut gp);
@@ -558,10 +562,11 @@ impl Gauss {
         surf.u_knots(&mut uknots);
 
         while is_natural || dom.more() {
+            occt_parallel::tick();
             if is_natural {
                 nb_lgp[0] = (2 * nb_ugp[0]).min(gpm());
             } else {
-                if !surf.load_edge(&dom.value()) {
+                if !surf.load_edge(&dom.value())? {
                     return Ok((
                         GaussResult {
                             mass: f64::NAN,
@@ -614,6 +619,7 @@ impl Gauss {
                     init_vec(e, 0.0, 1, lmax_subs);
                 }
                 loop {
+                    occt_parallel::tick();
                     // do .. while: L
                     let il;
                     jl += 1;
@@ -706,6 +712,7 @@ impl Gauss {
                                     init_vec(&mut scale_u, 0.0, 1, umax_subs);
                                     error_u = 0.0;
                                     loop {
+                                        occt_parallel::tick();
                                         // do .. while: U
                                         let iu;
                                         ju += 1;
