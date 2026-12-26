@@ -420,7 +420,7 @@ The web page has a form for bugs and one for features (`.github/ISSUE_TEMPLATE/`
 show them, so write the same headings yourself. The repository is public: ask your user before you file (unless they
 told you to already), and never post their design, only a small one that shows the same bug.
 
-A bug, `gh issue create --label bug --title "…" --body-file bug.md`:
+A bug, `gh issue create --title "…" --body-file bug.md --label bug --label mounting --label "false pass" --label P1`:
 
 ````markdown
 ### Source
@@ -443,8 +443,6 @@ What should come out, and how you know.
 datum 0.45.10.1, Ubuntu 26.04
 ### Context
 Optional: the function you suspect, and whether you read it or proved it.
-### Priority
-P1
 ````
 
 - **The source is complete**: with `fn main()`, ready to copy, as small as you can make it. Not "fixture X with line Y
@@ -454,10 +452,11 @@ P1
 - **The output is copied**, never retyped or shortened to what you think matters.
 - **Search first** (`gh issue list --state all --search "…"`). Another example of a known bug is a comment there.
 - **Read, never run?** File it all the same, with `not reproduced` as the source, and the file and the function.
-- **Priority**: P1 is a wrong part or a wrong pass without an error, or a crash; P2 is what stops a normal design; P3 is
-  the rest, P4 what no normal design meets. P1 needs a source that runs: without one it is P2 at most.
+- **Labels**: one area, one kind and one priority from `.github/issue-labels.json`, which says what each one means. You know
+  the bug best. An issue that comes without an area is sorted by a small model (`.github/scripts/sort_issue.py`).
+- **P1 needs a source that runs**: without one it is P2 at most. Not reproduced: also `needs repro`.
 
-A feature, `--label enhancement`: `### What` (with a few lines of source as they should look) and `### Why`.
+A feature, `--label enhancement` with an area and a priority: `### What` (with a few lines of source as they should look) and `### Why`.
 
 ---
 

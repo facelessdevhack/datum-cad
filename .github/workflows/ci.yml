@@ -144,6 +144,9 @@ jobs:
       - name: The shard runner's own tests
         if: ${{ !cancelled() }}
         run: python3 -B .github/scripts/test_shard_tests.py
+      - name: The issue sorter's own tests
+        if: ${{ !cancelled() }}
+        run: python3 -B .github/scripts/test_sort_issue.py
       - name: Clippy, browser viewer
         if: ${{ !cancelled() }}
         run: cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
