@@ -200,7 +200,7 @@ impl MeshAlgo {
 /// deflection asks for, however many. (A node takes some 3000 to 15000 steps.)
 const FREE_STEPS_PER_NODE: u64 = 20_000;
 
-/// The most nodes that the faces of one mesh may get, half as many as its triangles. A mesh of so many takes some 6 GB of
+/// The most nodes that the faces of one mesh may get, half as many as its triangles. A mesh of so many takes some 5 GB of
 /// memory while it is made.
 pub const MOST_NODES: usize = 5_000_000;
 

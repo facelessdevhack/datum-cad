@@ -2,7 +2,7 @@
 //! not count against it.
 
 use occt_gp::{Ax2, Dir, Pnt};
-use occt_mesh::{IncrementalMesh, Parameters};
+use occt_mesh::{Error, IncrementalMesh, Parameters};
 use occt_parallel::work::{limited, used};
 use occt_prim::api::MakeOneAxis;
 use occt_topo::top_abs::ShapeEnum;
@@ -52,6 +52,17 @@ fn the_work_of_a_mesh_is_the_same_with_any_number_of_threads() {
     for threads in [3, 24] {
         occt_parallel::set_threads(threads);
         assert_eq!(ends(), one, "{threads} threads");
+    }
+    // A mesh that would be too large is refused, whichever face comes first.
+    let balls = Builder.make_compound();
+    Builder.add(balls.as_shape(), &shape).unwrap();
+    Builder.add(balls.as_shape(), MakeOneAxis::sphere(10.0).solid().unwrap().as_shape()).unwrap();
+    let params = Parameters { deflection: 1e-7, angle: 0.5, ..Parameters::default() };
+    for threads in [1, 3, 24] {
+        occt_parallel::set_threads(threads);
+        occt_topo::brep_tools::clean(balls.as_shape(), false).unwrap();
+        let told = IncrementalMesh::perform(balls.as_shape(), params).err();
+        assert!(matches!(told, Some(Error::TooFine)), "{told:?}, {threads} threads");
     }
     occt_parallel::set_threads(0);
 }
