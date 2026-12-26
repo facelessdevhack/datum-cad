@@ -11,8 +11,9 @@ use occt_gp::Pnt;
 use occt_parallel::work;
 use occt_topo::Shape;
 
+use crate::bounds::wide_box;
 use crate::error::Answer;
-use crate::operands::{Operands, Placed, NEAR_A_WALL};
+use crate::operands::{common_room, Operands, Placed, NEAR_A_WALL};
 
 /// As much of a solid, as a part of its volume, may lie outside of another one that it is said to lie wholly in, or inside
 /// of one that it is said to share nothing with.
@@ -197,7 +198,6 @@ pub(crate) fn against(
         let solids = pieces.into_iter().map(|piece| piece.body.ok());
         Ok(solids.collect::<Option<_>>().unwrap_or_default())
     };
-    let solids = (0..shapes.len()).map(solids).collect::<Answer<Vec<_>>>()?;
     let told = |at: Pnt, what: &str| {
         let [x, y, z] = [at.x(), at.y(), at.z()];
         Ok(Some(format!("{what} ({x:.4}, {y:.4}, {z:.4})")))
@@ -210,12 +210,13 @@ pub(crate) fn against(
                 around,
                 rest,
             } => {
-                if around.iter().any(|&k| solids[k].is_empty()) {
+                let around = around.into_iter().map(solids);
+                let around = around.collect::<Answer<Vec<_>>>()?;
+                if around.iter().any(Vec::is_empty) {
                     continue;
                 }
-                let around: Vec<Placed> =
-                    around.iter().flat_map(|&k| &solids[k]).cloned().collect();
-                for solid in &solids[small] {
+                let around = around.concat();
+                for solid in &solids(small)? {
                     work::tick();
                     if let Some(ball) = ball_outside(solid, &around, rest.max(0.0) + off)? {
                         let what = "one as if all of an operand lay in the others, and it alone holds the point";
@@ -232,10 +233,15 @@ pub(crate) fn against(
                     }
                     continue;
                 }
-                let [xs, ys] = two.map(|k| &solids[k]);
-                for x in xs {
+                // (Before anything is known of their solids, which takes longer.)
+                let [a, b] = two.map(|k| wide_box(&shapes[k]));
+                if common_room(&a?, &b?).is_none() {
+                    continue;
+                }
+                let (xs, ys) = (solids(two[0])?, solids(two[1])?);
+                for x in &xs {
                     work::tick();
-                    for y in ys {
+                    for y in &ys {
                         work::tick();
                         if let Some(ball) = ball_in_both(x, y)?.filter(|ball| ball.exceeds(most)) {
                             return told(ball.at, what);

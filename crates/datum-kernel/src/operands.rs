@@ -23,7 +23,7 @@ use crate::bounds::wide_box;
 use crate::error::{fail, Answer};
 use crate::integral::Integral;
 use crate::skins::{bodies_of, Why, OPEN};
-use crate::volumes::{centre_of, measured_volume_of};
+use crate::volumes::measured_volume_of;
 
 /// A shape where it was made: without the place it is moved to.
 pub(crate) struct Operand {
@@ -39,7 +39,7 @@ pub(crate) struct Operand {
     volume: OnceLock<Integral>,
     /// The box around it.
     around: OnceLock<BndBox>,
-    /// Its centre of mass, where that lies well inside.
+    /// The middle of its box, where that lies well inside.
     centre: OnceLock<Option<Deep>>,
     /// Points between opposite faces ([`Operand::across`]).
     across: OnceLock<Vec<Deep>>,
@@ -111,7 +111,7 @@ pub(crate) struct Placed {
     place: Location,
 }
 
-/// The room that the boxes around two solids have in common.
+/// The room that the boxes around two shapes have in common.
 pub(crate) struct Common([[f64; 2]; 3]);
 
 impl Common {
@@ -121,30 +121,38 @@ impl Common {
     }
 }
 
+/// What two boxes have in common, where a ball of the radius [`NEAR_A_WALL`] has room in that. What the shapes in them
+/// share is no larger where there is none.
+pub(crate) fn common_room(a: &BndBox, b: &BndBox) -> Option<Common> {
+    let corners = |around: &BndBox| {
+        let (x, y, z, u, v, w) = around.get().ok()?;
+        Some([[x, u], [y, v], [z, w]])
+    };
+    let (a, b) = (corners(a)?, corners(b)?);
+    let common = [0, 1, 2].map(|k| [a[k][0].max(b[k][0]), a[k][1].min(b[k][1])]);
+    let wide = common
+        .iter()
+        .all(|[low, high]| high - low > 2.0 * NEAR_A_WALL);
+    wide.then_some(Common(common))
+}
+
 impl Placed {
-    /// What its box has in common with that of `other`, where a ball of the radius [`NEAR_A_WALL`] has room in that.
-    /// Nothing that the two share is larger where there is none.
+    /// The box around it.
+    fn around(&self) -> Answer<BndBox> {
+        let still = match self.known.around.get() {
+            Some(around) => around,
+            None => {
+                let _aside = occt_parallel::work::Aside::begin();
+                let around = wide_box(&self.known.shape)?;
+                self.known.around.get_or_init(|| around)
+            }
+        };
+        Ok(still.transformed(self.place.transformation()))
+    }
+
+    /// [`common_room`] of its box and that of `other`.
     pub fn common_box(&self, other: &Placed) -> Answer<Option<Common>> {
-        let corners = |s: &Placed| -> Answer<Option<[[f64; 2]; 3]>> {
-            let around = match s.known.around.get() {
-                Some(around) => around,
-                None => {
-                    let _aside = occt_parallel::work::Aside::begin();
-                    let around = wide_box(&s.known.shape)?;
-                    s.known.around.get_or_init(|| around)
-                }
-            };
-            let placed = around.transformed(s.place.transformation()).get().ok();
-            Ok(placed.map(|(x, y, z, u, v, w)| [[x, u], [y, v], [z, w]]))
-        };
-        let (Some(a), Some(b)) = (corners(self)?, corners(other)?) else {
-            return Ok(None);
-        };
-        let common = [0, 1, 2].map(|k| [a[k][0].max(b[k][0]), a[k][1].min(b[k][1])]);
-        let wide = common
-            .iter()
-            .all(|[low, high]| high - low > 2.0 * NEAR_A_WALL);
-        Ok(wide.then_some(Common(common)))
+        Ok(common_room(&self.around()?, &other.around()?))
     }
 }
 
@@ -239,7 +247,7 @@ impl Operand {
         fail!("a ray runs along a free-form face, and where it crosses it cannot be told");
     }
 
-    /// Points deep in this solid: its centre of mass, or where that is not well inside those of [`Operand::across`].
+    /// Points deep in this solid: the middle of its box, or where that is not well inside those of [`Operand::across`].
     pub fn middles(&self) -> Answer<&[Deep]> {
         match self.centre()? {
             Some(centre) => Ok(std::slice::from_ref(centre)),
@@ -247,13 +255,20 @@ impl Operand {
         }
     }
 
-    /// Its centre of mass, where that lies well inside.
+    /// The middle of its box, where that lies well inside. (The centre of mass takes an integral over every face.)
     pub fn centre(&self) -> Answer<Option<&Deep>> {
         if self.centre.get().is_none() {
             let _aside = occt_parallel::work::Aside::begin();
-            let centre = Deep::at(Pnt::from_xyz(centre_of(&self.shape)?));
-            let deep = self.room_of(&centre) > NEAR_A_WALL;
-            self.centre.get_or_init(|| deep.then_some(centre));
+            let around = match self.around.get() {
+                Some(around) => around,
+                None => {
+                    let around = wide_box(&self.shape)?;
+                    self.around.get_or_init(|| around)
+                }
+            };
+            let centre = around.center().map(Deep::at);
+            let deep = centre.filter(|centre| self.room_of(centre) > NEAR_A_WALL);
+            self.centre.get_or_init(|| deep);
         }
         Ok(self.centre.get().and_then(Option::as_ref))
     }

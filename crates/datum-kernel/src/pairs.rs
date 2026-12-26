@@ -20,7 +20,7 @@ use crate::bounds::wide_box;
 use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, Answer, Failure, Result};
 use crate::integral::Integral;
-use crate::operands::{Operands, Piece, Placed};
+use crate::operands::{common_room, Operands, Piece, Placed};
 use crate::second_look::{ball_in_both, ball_outside, is_little, off, Ball};
 use crate::skins::remedy_for;
 use crate::transforms::{placed, placement};
@@ -270,7 +270,8 @@ pub(crate) fn seen_crossing(
     b: &Shape,
     volume: f64,
 ) -> Answer<Option<[f64; 3]>> {
-    if volume > NOTHING_SHARED {
+    // (The boxes first: most operands that share nothing only touch.)
+    if volume > NOTHING_SHARED || common_room(&wide_box(a)?, &wide_box(b)?).is_none() {
         return Ok(None);
     }
     // (A face that bounds no solid shares nothing.)
