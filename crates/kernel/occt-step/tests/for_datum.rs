@@ -11,7 +11,7 @@ use occt_step::for_datum::{
 use occt_step::step_caf_control::Files;
 use occt_step::Result;
 use occt_testkit::golden;
-use occt_topo::topods::Iterator as Children;
+use occt_topo::topods::{changes, Iterator as Children};
 use occt_topo::{top_exp, IndexedMapOfShape, Shape, ShapeEnum};
 use serde_json::{json, Value};
 use std::rc::Rc;
@@ -98,11 +98,14 @@ fn write(case: &Value) -> Vec<(&'static str, std::result::Result<String, String>
     let items = case["items"].as_str().unwrap().split('\n').zip(rgb.chunks(3)).zip(Children::of(&shape));
     let items: Vec<AssemblyItem> =
         items.map(|((name, c), shape)| AssemblyItem { shape, name: name.into(), rgb: [c[0], c[1], c[2]] }).collect();
-    vec![
+    let before = changes();
+    let files = vec![
         ("plain", written(write_step(&shape, FILE))),
         ("named", written(write_step_named(&shape, &counts, &names, FILE))),
         ("assembly", written(write_step_assembly(&items, "machine"))),
-    ]
+    ];
+    assert!(!shape.changed_since(before), "a shape was written into while its file was made");
+    files
 }
 
 fn compare(name: &str) {

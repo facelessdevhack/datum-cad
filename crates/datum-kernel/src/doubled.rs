@@ -15,6 +15,7 @@ use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
 use occt_topo::{Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Vertex};
 
+use crate::context::private_copy;
 use crate::error::Answer;
 use crate::volumes::volume_of;
 
@@ -92,6 +93,9 @@ pub(crate) fn without_doubled_walls(solid: Shape) -> Answer<Result<Vec<Shape>, &
     if !has_doubled(&faces)? {
         return Ok(Ok(vec![solid]));
     }
+    // (Of a copy: a boolean writes the lines that an edge lacks on a plane into the edge.)
+    let solid = private_copy(&solid)?;
+    let faces: Vec<Shape> = Explorer::find(&solid, ShapeEnum::Face).collect();
     let mut cutter = Cutter::new();
     cutter.set_arguments(faces.clone());
     cutter.perform();

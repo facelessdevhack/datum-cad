@@ -2,7 +2,7 @@
 //! `changes` and `Shape::changed_since`: every change in place counts, whoever makes it, and nothing else does.
 
 use occt_gp::Pnt;
-use occt_topo::topods::{changes, Builder, Shape};
+use occt_topo::topods::{changes, Builder, OwnCopies, Shape};
 use occt_topo::Location;
 
 /// A compound of two edges that share a vertex, and that vertex.
@@ -94,4 +94,27 @@ fn nothing_else_counts() {
     let (d, _) = corner();
     d.set_closed(true);
     assert!(d.changed_since(n) && !c.changed_since(n));
+}
+
+#[test]
+fn an_own_copy_is_the_same_shape_and_takes_no_change_to_its_source() {
+    let (c, v) = corner();
+    v.set_closed(false);
+    c.set_locked(true);
+    let place = Location::new(&occt_gp::Trsf::translation(&occt_gp::Vec3::new(1.0, 2.0, 3.0)));
+    let mut own = OwnCopies::default();
+    let (one, other) = (own.of(&c), own.of(&c.located(place.clone()).reversed()));
+    // What is one shape stays one, wherever it stands.
+    assert!(one.is_partner(&other) && !one.is_partner(&c) && one.locked());
+    assert!(other.is_equal(&one.located(place).reversed()));
+    let edges = one.tshape().unwrap().children();
+    let shared = edges[0].tshape().unwrap().children()[1].clone();
+    assert!(shared.is_same(&edges[1].tshape().unwrap().children()[0]) && shared.is_same(&own.of(&v)));
+    assert!(!shared.closed() && shared.orientation() == occt_topo::Orientation::Reversed);
+
+    let n = changes();
+    let vertex = occt_topo::Vertex::from_shape_unchecked(shared);
+    Builder.update_vertex_tol(&vertex, 1e-3).unwrap();
+    assert!(one.changed_since(n) && !c.changed_since(n));
+    assert!(own.of(&Shape::default()).is_null());
 }

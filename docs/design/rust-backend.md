@@ -33,6 +33,7 @@ Still there, for another reason than in C++:
 
 - **Private copies.** The kernel writes tolerances, curves on faces and triangles into the shapes it is given, as OpenCASCADE
   does. That is no data race in Rust. But the result of a later operation would depend on what ran before it.
+  In a debug build a context looks at its shapes when it lets go of them, and panics if one was written into.
 - **`freeze_operands`.** Putting a shape into a compound marks it. The mark is atomic, so there is no race. But a batch that
   stops early leaves it to the threads which operands are marked, and the mark is part of the exact bytes that name a shape
   in the caches.

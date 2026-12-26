@@ -226,7 +226,10 @@ pub fn make_connexity_blocks(
                             .get(&ShapeKey(exp.current().clone()))
                             .map(|v| v.len())
                             .unwrap_or(0);
-                        regular = cnt == 2;
+                        // (Other than OCCT: two faces that touch along an internal edge of both, each with material on both sides of
+                        // it, are not one sheet that goes on over it.)
+                        let bounds = matches!(exp.current().orientation(), Orientation::Forward | Orientation::Reversed);
+                        regular = cnt == 2 && bounds;
                         exp.next();
                     }
                 }

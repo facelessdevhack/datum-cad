@@ -61,6 +61,11 @@ thread_local! {
     static TOLD: Cell<i64> = const { Cell::new(-1) };
 }
 
+/// Whether the thread can still count: not once it ends and what it kept for itself is being dropped.
+pub fn counts() -> bool {
+    ITEM.try_with(|_| ()).is_ok()
+}
+
 /// One step of work: about what a point on a curve costs, or the step of a loop that does little (20 to 100 ns).
 #[inline(always)]
 pub fn tick() {

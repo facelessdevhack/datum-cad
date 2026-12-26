@@ -597,7 +597,10 @@ impl PaveFiller {
             // 4. The tolerances of vertices that no section edge has used go back to what they were.
             for (&nv, &tol) in &mv_tol {
                 let v = self.vertex(nv)?;
-                Builder.set_vertex_tolerance(&v, tol);
+                // (Other than OCCT, which writes the same number again: another thread may read a vertex of the arguments.)
+                if bt::tolerance_vertex(&v) != tol {
+                    Builder.set_vertex_tolerance(&v, tol);
+                }
                 let mut bx = BndBox::new();
                 brep_bnd::add(v.as_shape(), &mut bx)?;
                 bx.set_gap(bx.get_gap() + precision::confusion());
@@ -1248,14 +1251,16 @@ impl PaveFiller {
                 }
             }
             for nc in &curves {
-                let tol_r3d = nc.tolerance().max(nc.tangential_tolerance());
+                // (Other than OCCT, which leaves out the fuzzy value here: `put_pave_on_curve` has it, and would raise the
+                // tolerance of a vertex of the arguments.)
+                let tol_line = nc.tolerance().max(nc.tangential_tolerance()) + self.options.fuzzy_value();
                 for &nv in &mi {
                     if self.ds().has_shape_sd(nv).is_some() {
                         continue;
                     }
                     let v = self.vertex(nv)?;
                     // `EstimatePaveOnCurve`
-                    if self.context.is_vertex_on_line(&v, nc.curve(), tol_r3d)?.is_some() {
+                    if self.context.is_vertex_on_line(&v, nc.curve(), tol_line)?.is_some() {
                         self.update_vertex(nv, bt::tolerance_vertex(&v))?;
                         self.ds_mut().init_pave_blocks_for_vertex(nv)?;
                     }

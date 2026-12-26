@@ -27,6 +27,7 @@ use occt_topo::{
 };
 
 use crate::brep::is_valid;
+use crate::context::private_copy;
 use crate::doubled::without_doubled_walls;
 use crate::error::{fail, Answer};
 use crate::history::faces_of;
@@ -471,6 +472,8 @@ fn solid_of(mesh: &Mesh) -> Answer<std::result::Result<Shape, &'static str>> {
 /// `solid` with one plane face where several lie side by side in one plane: a flat wall is one face again, without
 /// edges across it. `solid` itself where a face is not what it was made of.
 pub(crate) fn without_seams(solid: &Shape) -> Answer<Shape> {
+    // (Of a copy: what the kernel unites it repairs first, in place.)
+    let solid = &private_copy(solid)?;
     let mut unify = UnifySameDomain::from_shape(solid.clone(), true, true, false);
     if unify.build().is_err() {
         // (The same body, with more faces.)
