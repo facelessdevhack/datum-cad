@@ -37,6 +37,7 @@ mod brep;
 mod contacts;
 mod context;
 mod describe;
+mod doubled;
 mod doubts;
 mod drawings;
 mod error;

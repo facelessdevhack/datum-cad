@@ -34,6 +34,9 @@ pub struct Part {
     pub square: Option<V>,
     /// The whole surface of a face, if it is one with a formula for the distance from it.
     pub carrier: Option<Carrier>,
+    /// The round surfaces of the faces that meet in it, of an edge of a [`Body`], and how far it may lie beside them.
+    on: Vec<Carrier>,
+    beside: f64,
     /// Whether what lies outside of the outline of a face is left out.
     outlined: bool,
     /// Which part of its surface to take, if not that in the box of the outline.
@@ -213,7 +216,7 @@ impl Part {
                 (2, normal.is_some(), turned(normal, &place))
             }
         };
-        Ok(Part { shape, parameters, flat, square, carrier, outlined: true, range: None, inside: OnceLock::new() })
+        Ok(Part { shape, parameters, flat, square, carrier, on: Vec::new(), beside: 0.0, outlined: true, range: None, inside: OnceLock::new() })
     }
 
     pub fn of_edge(edge: &Edge) -> Result<Part> {
@@ -237,6 +240,31 @@ impl Part {
     /// This part of the surface of a face, wherever its outline is.
     pub fn of_surface(face: &Face, range: Range) -> Result<Part> {
         Ok(Part { range: Some(range), ..Part::without_outline(face)? })
+    }
+
+    /// The surfaces with a formula that it lies on.
+    pub fn surfaces(&self) -> impl Iterator<Item = &Carrier> {
+        self.carrier.iter().chain(&self.on)
+    }
+
+    /// And no farther beside them than this.
+    pub fn beside(&self) -> f64 {
+        self.beside
+    }
+
+    /// No point of `node` of this part is nearer to the part `o`, of which `b` is a node, than what comes back. That is told
+    /// by the surfaces they lie on ([`Carrier::apart`]): an edge on a ring is as far from a ring about the same axis as the
+    /// two rings are. `place`: from the frame of `o` into this one.
+    pub fn apart(&self, node: &Node, o: &Part, b: &Node, place: &Move) -> f64 {
+        let mut least = 0.0f64;
+        for c in self.surfaces() {
+            for d in o.surfaces() {
+                least = least
+                    .max(c.apart(node, d, |v| place.point(v), |v| place.turned(v)))
+                    .max(d.apart(b, c, |v| place.point_back(v), |v| place.turned_back(v)));
+            }
+        }
+        least - self.beside - o.beside
     }
 
     /// Whether `at` on this sheet belongs to the part.
@@ -482,16 +510,33 @@ impl Body {
     pub fn new(s: &Shape) -> Result<Body> {
         let mut parts = Vec::new();
         let mut nodes = Vec::new();
+        // The edges, and which part each is.
+        let (mut edges, mut numbers) = (IndexedMapOfShape::new(), Vec::new());
         for kind in [ShapeEnum::Vertex, ShapeEnum::Edge, ShapeEnum::Face] {
             let mut found = IndexedMapOfShape::new();
             occt_topo::top_exp::map_shapes(s, kind, &mut found);
             for k in 1..=found.extent() {
                 let shape = found.find_key(k).clone();
-                if kind == ShapeEnum::Edge && bt::degenerated(&Edge::from_shape_unchecked(shape.clone())) {
-                    continue;
+                let number = parts.len();
+                if kind == ShapeEnum::Edge {
+                    numbers.push(number);
+                    if bt::degenerated(&Edge::from_shape_unchecked(shape.clone())) {
+                        continue;
+                    }
                 }
                 let part = Part::new(shape)?;
-                let number = parts.len();
+                if let Some(round) = part.carrier.filter(|c| !matches!(c, Carrier::Plane(..))) {
+                    let mut around = IndexedMapOfShape::new();
+                    occt_topo::top_exp::map_shapes(&part.shape, ShapeEnum::Edge, &mut around);
+                    for k in 1..=around.extent() {
+                        let edge = around.find_key(k);
+                        if !bt::degenerated(&Edge::from_shape_unchecked(edge.clone())) {
+                            let part: &mut Part = &mut parts[numbers[edges.find_index(edge) - 1]];
+                            part.beside = bt::tolerance_edge(&Edge::from_shape_unchecked(edge.clone()));
+                            part.on.push(round);
+                        }
+                    }
+                }
                 if part.flat && part.parameters < 2 {
                     // Its one piece holds it closer than a box.
                     nodes.extend(part.make(number)?.pieces);
@@ -505,6 +550,9 @@ impl Body {
                 nodes.push(Node::around([x0, y0, z0], [x1, y1, z1], What::Part(number)));
                 parts.push(part);
             }
+            if kind == ShapeEnum::Edge {
+                edges = found;
+            }
         }
         Ok(Body { parts, root: tree(nodes), made: AtomicUsize::new(0) })
     }
@@ -512,6 +560,11 @@ impl Body {
     /// The corner, edge or face with this number.
     pub fn part(&self, number: usize) -> Option<&Shape> {
         self.parts.get(number).map(|part| &part.shape)
+    }
+
+    /// How many corners, edges and faces it has.
+    pub fn count(&self) -> usize {
+        self.parts.len()
     }
 
     /// How much of it is kept: some 400 bytes for each of these.
@@ -524,6 +577,9 @@ impl Body {
     }
     pub fn part_of(&self, node: &Node) -> Option<&Part> {
         self.parts.get(node.part()?)
+    }
+    pub fn part_with(&self, number: usize) -> Option<&Part> {
+        self.parts.get(number)
     }
 
     /// What `node` is made of; a piece cut across its parameter `across`.

@@ -27,6 +27,7 @@ use occt_topo::{
 };
 
 use crate::brep::is_valid;
+use crate::doubled::without_doubled_walls;
 use crate::error::{fail, Answer};
 use crate::history::faces_of;
 use crate::nested::{ClosedMesh, Stand, Triangle};
@@ -449,13 +450,18 @@ fn solid_of(mesh: &Mesh) -> Answer<std::result::Result<Shape, &'static str>> {
             Builder.add(solid, &shell)?;
         }
     }
-    let solids = solids.iter().flatten().map(without_seams);
-    let mut solids = solids.collect::<Answer<Vec<_>>>()?;
-    if solids.len() == 1 {
-        return Ok(Ok(solids.remove(0)));
+    let mut whole = Vec::with_capacity(solids.len());
+    for solid in solids.iter().flatten() {
+        match without_doubled_walls(without_seams(solid)?)? {
+            Ok(solids) => whole.extend(solids),
+            Err(why) => return Ok(Err(why)),
+        }
+    }
+    if whole.len() == 1 {
+        return Ok(Ok(whole.remove(0)));
     }
     let all = new_group();
-    for solid in &solids {
+    for solid in &whole {
         work::tick();
         Builder.add(&all, solid)?;
     }
