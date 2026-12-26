@@ -11,6 +11,7 @@
 //! bit-reproducible across platforms.
 
 use datum_core::discharge::{discharge, discharge_with, DischargeOptions, Status};
+use datum_core::geom::{lower, GeometryBackend};
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
 use std::path::PathBuf;
@@ -380,6 +381,158 @@ fn the_volume_of_a_part_counts_what_its_solids_share_once() {
         let status = [r[0].status, r[1].status, r[2].status];
         let want = [Status::Pass, Status::Fail, Status::Fail];
         assert_eq!(status, want, "{part} holds {volume}: {}", r[0].detail);
+    }
+}
+
+// Value: protects=two solids of a `union` or a pattern that lie in each other are still found there once something was cut from
+// the group, or the group was clipped; fails_when=a boolean welds the solids of its operand, so that `interference` measures 0
+// and passes (issue #297: 0 for 223 mm^3); why_new=only the volume of such a cut was tested, and a welded body has the right one;
+// seam=GeometryBackend::cut / intersect; no_claim=solids that are no boxes (datum-kernel tests/operands.rs)
+#[test]
+fn a_cut_or_clipped_group_keeps_its_solids_and_what_they_share() {
+    let pair = "union(box(10mm, 10mm, 10mm), box(20mm, 5mm, 5mm))";
+    let corner = "box(3mm, 3mm, 3mm)";
+    let bar = "box(30mm, 4mm, 4mm)";
+    let stack = "linear_pattern(box(10mm, 10mm, 10mm), 3, 5mm, datum_z())";
+    let bore = "move(box(4mm, 4mm, 50mm), 3mm, 3mm, -1mm)";
+    let beside = "union(box(10mm, 10mm, 10mm), move(box(10mm, 10mm, 10mm), 10mm, 0mm, 0mm))";
+    let through = "move(box(30mm, 2mm, 2mm), -1mm, 4mm, 4mm)";
+    let round =
+        "union(cylinder(20mm, 10mm, datum_z()), move(box(6mm, 6mm, 10mm), -3mm, -3mm, 5mm))";
+    let cut_pair = &[973.0, 473.0][..];
+    let bored = 4.0 * std::f64::consts::PI;
+    // The part, the volume of each of its solids, what two of them share, and what they hold together.
+    let mut cases = vec![
+        (format!("cut({pair}, {corner})"), cut_pair, 223.0, 1223.0),
+        (
+            format!("mirror(cut({pair}, {corner}), 1.0, 0.0, 0.0)"),
+            cut_pair,
+            223.0,
+            1223.0,
+        ),
+        (
+            format!("move(cut(cut({pair}, {corner}), {corner}), 1mm, 0mm, 0mm)"),
+            &[],
+            0.0,
+            0.0,
+        ),
+        // Only the one is reached, and only the other is left.
+        (
+            format!("cut({pair}, move({corner}, 15mm, 0mm, 0mm))"),
+            &[1000.0, 473.0],
+            250.0,
+            1223.0,
+        ),
+        (
+            format!("cut({pair}, box(10mm, 10mm, 10mm))"),
+            &[250.0],
+            0.0,
+            250.0,
+        ),
+        (format!("cut({stack}, {bore})"), &[840.0; 3], 840.0, 1680.0),
+        // They touch.
+        (
+            format!("cut({beside}, {through})"),
+            &[960.0; 2],
+            0.0,
+            1920.0,
+        ),
+        (
+            format!("intersect({beside}, {through})"),
+            &[40.0; 2],
+            0.0,
+            80.0,
+        ),
+        (
+            format!("intersect({through}, {beside})"),
+            &[40.0; 2],
+            0.0,
+            80.0,
+        ),
+    ];
+    let round_volumes = [
+        1000.0 * std::f64::consts::PI - 10.0 * bored,
+        360.0 - 10.0 * bored,
+    ];
+    let round_shared = 5.0 * (36.0 - bored);
+    let together = round_volumes[0] + round_volumes[1] - round_shared;
+    cases.push((
+        format!("cut({round}, cylinder(4mm, 15mm, datum_z()))"),
+        &round_volumes,
+        round_shared,
+        together,
+    ));
+    if !cfg!(feature = "opencascade") {
+        // (The C++ side refuses these, E0417.)
+        cases.extend([
+            (
+                format!("intersect({pair}, {bar})"),
+                &[160.0, 320.0][..],
+                160.0,
+                320.0,
+            ),
+            (
+                format!("intersect({bar}, {pair})"),
+                &[160.0, 320.0],
+                160.0,
+                320.0,
+            ),
+            // Each solid of the one with each of the other: the pair with the bar, and its long solid with the post.
+            (
+                format!(
+                    "intersect({pair}, union({bar}, move(box(3mm, 3mm, 10mm), 12mm, 0mm, 0mm)))"
+                ),
+                &[160.0, 320.0, 45.0],
+                160.0 + 36.0,
+                320.0 + 45.0 - 36.0,
+            ),
+        ]);
+    }
+    for (part, volumes, shared, together) in cases {
+        let src = |limits: &str| {
+            design_of_src(&format!(
+                "fn main() {{ process fdm; let mm3 = 1mm * 1mm * 1mm; let part = {part}; {limits} emit part; }}"
+            ))
+        };
+        let mut b = OcctBackend::new();
+        let design = src("");
+        if volumes.is_empty() {
+            let errors = lower(&design, &mut b).expect_err("the second cut takes nothing");
+            assert_eq!(errors[0].code.as_deref(), Some("E0468"), "{errors:?}");
+            continue;
+        }
+        let h = lower(&design, &mut b).expect("a part");
+        let solids = b.solids_of(h).expect("solids");
+        let got: Vec<f64> = solids
+            .iter()
+            .map(|&s| b.volume(s).expect("volume"))
+            .collect();
+        let near = |x: f64, y: f64| (x - y).abs() < 1e-6;
+        let fits = got.iter().zip(volumes).all(|(x, y)| near(*x, *y));
+        assert!(
+            got.len() == volumes.len() && fits,
+            "{part}: {got:?}, not {volumes:?}"
+        );
+
+        let limits = "obligation(interference(part) <= 0.0, fdm); obligation(volume(part) <= 0.001 * mm3, fdm);";
+        let report = discharge(&src(limits), &mut OcctBackend::new());
+        let [overlap, whole] = &report.results[..] else {
+            panic!("{:?}", report.results)
+        };
+        let verdict = if shared > 0.0 {
+            Status::Fail
+        } else {
+            Status::Pass
+        };
+        assert_eq!(overlap.status, verdict, "{part}: {}", overlap.detail);
+        for (result, want) in [(overlap, shared), (whole, together)] {
+            let measured = result.measured.expect("a measured volume");
+            assert!(
+                near(measured, want),
+                "{part}: {measured}, not {want}: {}",
+                result.detail
+            );
+        }
     }
 }
 
