@@ -288,3 +288,155 @@ fn a_plate_of_triangles_with_many_bosses_is_fused_in_time() {
         assert!(off < 1e-6 * all, "case {case}: {all}, {volume}, {left}");
     }
 }
+
+/// A block of 10 mm with a square hole from 3 to 7 mm all through it, closed below by a wall without thickness: the floor of
+/// the hole lies on the outside of the block, 840 mm³.
+fn block_with_a_skin() -> Triangles {
+    let square = |lo: f64, hi: f64, z: f64| [[lo, lo, z], [hi, lo, z], [hi, hi, z], [lo, hi, z]];
+    let corners = [
+        square(0.0, 10.0, 0.0),
+        square(0.0, 10.0, 10.0),
+        square(3.0, 7.0, 0.0),
+        square(3.0, 7.0, 10.0),
+    ];
+    let quad = |[p, q, r, s]: [u32; 4]| [[p, q, r], [p, r, s]];
+    let mut quads = vec![[0, 3, 2, 1], [8, 9, 10, 11]];
+    for (k, l) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+        quads.push([k, l, 4 + l, 4 + k]);
+        quads.push([8 + l, 8 + k, 12 + k, 12 + l]);
+        quads.push([4 + k, 4 + l, 12 + l, 12 + k]);
+    }
+    Triangles {
+        corners: corners.concat(),
+        faces: vec![quads.into_iter().flat_map(quad).collect()],
+    }
+}
+
+// Value: protects=a wall without thickness (two faces of one body back to back) is no part of the body, so what a block shares with a body beside or in such a hole is measured (#209); fails_when=the two faces go into a boolean as they are: 84, 126 and 96 mm³ were no answer, and a box that fills the hole shared 48 mm³ instead of none; why_new=no body of the tests had a wall without thickness; seam=common_volume; no_claim=walls nearer than 1e-7 mm that are not parallel
+#[test]
+fn a_box_through_a_wall_without_thickness_is_measured() {
+    let mut b = OcctBackend::new();
+    let blocks = [false, true].map(|as_step| body(&mut b, &block_with_a_skin(), as_step));
+    for block in blocks {
+        assert!((b.volume(block).expect("volume") - 840.0).abs() < 1e-9);
+    }
+    let mut r = Numbers(209);
+    // Those of the issue, one in the hole, one that fills it, and any others.
+    let mut boxes = vec![
+        ([-5, -5, -2], [10, 20, 4]),
+        ([5, -5, -5], [20, 20, 8]),
+        ([2, -2, -2], [20, 7, 5]),
+        ([4, 4, -3], [2, 2, 6]),
+        ([3, 3, -3], [4, 4, 6]),
+    ];
+    boxes.extend((0..60).map(|_| {
+        let mut any =
+            |from: f64, to: f64| (from + 0.5 * (r.next() + 1.0) * (to - from)).round() as i32;
+        let lo = [any(-3.0, 9.0), any(-3.0, 9.0), any(-3.0, 9.0)];
+        (lo, [any(1.0, 12.0), any(1.0, 12.0), any(1.0, 12.0)])
+    }));
+    for (lo, size) in boxes {
+        let [x, y, z] = lo.map(f64::from);
+        let [w, d, h] = size.map(f64::from);
+        let over = |from: f64, size: f64, lo: f64, hi: f64| {
+            ((from + size).min(hi) - from.max(lo)).max(0.0)
+        };
+        let high = over(z, h, 0.0, 10.0);
+        let want = high
+            * (over(x, w, 0.0, 10.0) * over(y, d, 0.0, 10.0)
+                - over(x, w, 3.0, 7.0) * over(y, d, 3.0, 7.0));
+        let plain = b.box3(w, d, h).expect("box");
+        let other = b.translate(plain, x, y, z).expect("placed");
+        for block in blocks {
+            let shared = b.common_volume(block, other);
+            assert!(
+                shared.as_ref().is_ok_and(|v| (v - want).abs() < 1e-6),
+                "{lo:?} {size:?}: {shared:?}, not {want}"
+            );
+        }
+    }
+}
+
+/// Two cubes of 10 mm, 10 mm apart, that a strip without thickness joins: the bottom of all, and the strip from above.
+fn two_cubes_on_a_strip() -> Triangles {
+    let mut corners = Vec::new();
+    for x in [0.0, 10.0, 20.0, 30.0] {
+        corners.extend([
+            [x, 0.0, 0.0],
+            [x, 10.0, 0.0],
+            [x, 0.0, 10.0],
+            [x, 10.0, 10.0],
+        ]);
+    }
+    let quad = |[p, q, r, s]: [u32; 4]| [[p, q, r], [p, r, s]];
+    let mut faces: Vec<[u32; 3]> = quad([9, 5, 4, 8]).to_vec();
+    // (No edge of the bottom is one of the strip: else four faces met there.)
+    faces.extend([
+        [0, 1, 4],
+        [1, 8, 4],
+        [1, 5, 8],
+        [5, 12, 8],
+        [5, 9, 12],
+        [9, 13, 12],
+    ]);
+    for x in [0, 8] {
+        for wall in [
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+            [2, 6, 7, 3],
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+        ] {
+            faces.extend(quad(wall.map(|k| k + x)));
+        }
+    }
+    Triangles {
+        corners,
+        faces: vec![faces],
+    }
+}
+
+// Value: protects=where only a wall without thickness holds two bodies together, both are there and the wall is not; fails_when=one of the two is lost with the wall, or a box through the strip shares something with it; why_new=the other body stays one without its wall; seam=common_volume; no_claim=how many solids the body counts
+#[test]
+fn a_strip_without_thickness_between_two_cubes_is_nothing() {
+    let mut b = OcctBackend::new();
+    let cubes = body(&mut b, &two_cubes_on_a_strip(), false);
+    assert!((b.volume(cubes).expect("volume") - 2000.0).abs() < 1e-9);
+    for (lo, [w, d, h], want) in [
+        ([12.0, 2.0, -1.0], [5.0, 5.0, 2.0], 0.0),
+        ([5.0, -1.0, -1.0], [20.0, 12.0, 3.0], 200.0),
+        ([10.0, 0.0, -5.0], [10.0, 10.0, 10.0], 0.0),
+    ] {
+        let plain = b.box3(w, d, h).expect("box");
+        let other = b.translate(plain, lo[0], lo[1], lo[2]).expect("placed");
+        let shared = b.common_volume(cubes, other).expect("shared");
+        assert!((shared - want).abs() < 1e-9, "{lo:?}: {shared}, not {want}");
+    }
+}
+
+// Value: protects=joining an STL with a solid ends in an error with a code that says what the STL lacks and what to bring instead (#205); fails_when=the message is the name of an alert inside the kernel, or has no code; why_new=the tests of an STL measure it, none builds with it; seam=construct; no_claim=where in the design the error points
+#[test]
+#[cfg(not(feature = "opencascade"))] // (OpenCASCADE says it in its own words.)
+fn an_stl_joined_with_a_solid_says_that_it_holds_none() {
+    let mut b = OcctBackend::new();
+    let mesh = body(&mut b, &block_with_a_skin(), false);
+    let solid = b.box3(5.0, 5.0, 5.0).expect("box");
+    for op in [BooleanOp::Fuse, BooleanOp::Cut, BooleanOp::Intersect] {
+        for parts in [[mesh, solid], [solid, mesh]] {
+            let made = b.construct(op, &parts).and_then(|h| b.volume(h));
+            let Err(e) = made else {
+                // (A surface is cut by a solid, or crossed with it: no volume comes out.)
+                assert!(op != BooleanOp::Fuse && made == Ok(0.0), "{op:?}: {made:?}");
+                continue;
+            };
+            // (Of a cut the kernel gives the open surface that is left, and datum refuses that.)
+            let code = e.code.as_deref();
+            let open = op != BooleanOp::Fuse && code == Some("E0417");
+            assert!(code == Some("E0446") || open, "{op:?}: {e:?}");
+            assert!(
+                e.message.contains("STL") && !e.message.contains("BOPAlgo"),
+                "{e:?}"
+            );
+        }
+    }
+}

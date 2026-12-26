@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.2.0] - 2026-12-26
+
+### Fixed
+
+- **`clearance` and `interference` of a part with many seats** (100 ring grooves in one plate) are told again, in under a second.
+  With the new kernel they had ended INDETERMINATE.
+- **An imported mesh with a wall without thickness** (a hole that is closed by a face lying on the outside of the body) is
+  measured and cut rightly. A box that came through such a wall was INDETERMINATE, and one that filled the hole exactly
+  shared 48 mm³ with the body, without a word, where nothing is shared.
+- **`fuse`, `cut` or `intersect` with a surface that is no solid**, as an imported STL can be, ends with E0446 and says so. It
+  had no code before.
+
 ## [0.45.1.0] - 2026-12-26
 
 ### Changed

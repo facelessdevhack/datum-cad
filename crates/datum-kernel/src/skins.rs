@@ -17,6 +17,7 @@ use occt_topo::{
     Builder, Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, State, Vertex,
 };
 
+use crate::doubled::without_doubled_walls;
 use crate::error::Answer;
 use crate::facets::without_seams;
 use crate::nested::{ClosedMesh, Stand, Triangle};
@@ -209,8 +210,14 @@ fn solids_of(
     solids.append(&mut turned);
     // (The flat end of a round mesh is a fan of long triangles that all meet in one corner. A boolean would cross each of
     // them with every other.)
-    let solids = solids.values().map(without_seams);
-    Ok(Ok(solids.collect::<Answer<_>>()?))
+    let mut whole = Vec::with_capacity(solids.len());
+    for solid in solids.values() {
+        match without_doubled_walls(without_seams(solid)?)? {
+            Ok(solids) => whole.extend(solids),
+            Err(why) => return Ok(Err(why)),
+        }
+    }
+    Ok(Ok(whole))
 }
 
 /// How two surfaces stand to one another that are no triangles. (Where they touch nobody can say it.)
