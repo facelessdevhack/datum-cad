@@ -448,6 +448,14 @@ fn points_of_edges(w: &Wire, centre: &Pnt, to: impl Fn(Pnt) -> Result<Pnt>) -> R
     Ok(edges)
 }
 
+/// A point of the last of `planes` (centre and axis), taken to the first of them by way of all between.
+fn to_first_plane(with_rotation: bool, planes: &[(Pnt, Vec3)], mut p: Pnt) -> Result<Pnt> {
+    for pair in planes.windows(2).rev() {
+        p = transform_pnt_plane(with_rotation, &p, &pair[1].0, &pair[1].1, &pair[0].0, &pair[0].1)?;
+    }
+    Ok(p)
+}
+
 /// Which way round a closed wire runs: an axis, as long as twice the area inside.
 fn way_round(edges: &[Vec<Vec3>]) -> Vec3 {
     let sides = edges.iter().flat_map(|points| points.windows(2));
@@ -458,6 +466,47 @@ fn way_round(edges: &[Vec<Vec3>]) -> Vec3 {
 fn angles_round(edges: &[Vec<Vec3>], axis: &Vec3) -> Vec<f64> {
     let one = |p: &Vec3, q: &Vec3| p.crossed(q).dot(axis).atan2(p.dot(q) * axis.magnitude());
     edges.iter().map(|points| points.windows(2).map(|side| one(&side[0], &side[1])).sum()).collect()
+}
+
+/// Whether every ray from `centre` meets the closed wire once, and at more than 14 degrees. (One that runs nearly along a side
+/// meets it far away as soon as the outline is turned a little.) What is not known is a no.
+fn seen_whole(w: &Wire, centre: &Pnt, normal: &Vec3) -> Result<bool> {
+    const LEAST: f64 = 0.25;
+    const PARTS: usize = 16;
+    let flat = |v: Vec3| v.subtracted(&normal.multiplied(v.dot(normal)));
+    let mut way = 0.0;
+    let mut exp = WireExplorer::new(w)?;
+    while exp.more() {
+        occt_parallel::tick();
+        let c = BRepAdaptorCurve::new(exp.current())?;
+        let forward = if exp.current().orientation() == Orientation::Reversed { -1.0 } else { 1.0 };
+        // At a place of the edge: how far it is from the centre, the direction, and how far the centre is from the line along it.
+        let at = |u: f64| -> Result<(f64, Vec3, f64)> {
+            let d = c.d1(u)?;
+            let p = flat(Vec3::from_points(centre, &d.p));
+            let along = flat(d.d1).normalized()?.multiplied(forward);
+            Ok((p.magnitude(), along, p.crossed(&along).dot(normal)))
+        };
+        let parts = if c.get_type() == CurveType::Line { 1 } else { PARTS };
+        for side in c.intervals(GeomShape::CN)?.windows(2) {
+            let place = |k: usize| at(side[0] + (side[1] - side[0]) * k as f64 / parts as f64);
+            let places = (0..=parts).map(place).collect::<Result<Vec<_>>>()?;
+            for two in places.windows(2) {
+                let [(far_a, along_a, a), (far_b, along_b, b)] = [two[0], two[1]];
+                if way == 0.0 {
+                    way = a.signum();
+                }
+                // (From one place to the next the last number changes by the turn of the direction times the way from the centre
+                // at most.)
+                let between = way * (a + b) - along_a.angle(&along_b)? * far_a.max(far_b);
+                if way * a <= LEAST * far_a || way * b <= LEAST * far_b || between <= 0.0 {
+                    return Ok(false);
+                }
+            }
+        }
+        exp.next()?;
+    }
+    Ok(true)
 }
 
 /// `BuildConnectedEdges`: the edges of a closed wire that follow an edge.
@@ -646,17 +695,26 @@ impl CompatibleWires {
 
         if all_closed {
             if report {
-                let (given, map) = (self.my_work.clone(), self.my_map.clone());
+                let given = (self.my_work.clone(), self.my_map.clone());
+                let seen = matches!(self.seen_whole_from_centres(), Ok(true));
                 let done = self.same_number_by_polar_method(with_rotation);
                 let status = self.my_status;
-                // An outline that is not seen whole from its centre (an L) may have no order in which the rays from there meet it.
-                if done.is_err() || matches!(status, ThruSectionErrorStatus::Failed | ThruSectionErrorStatus::ProfilesInconsistent) {
-                    (self.my_work, self.my_map, self.my_status) = (given, map, ThruSectionErrorStatus::Done);
-                    if !matches!(self.same_number_by_length(with_rotation), Ok(true)) {
-                        self.my_status = status;
-                        return done;
-                    }
+                let lost = done.is_err() || matches!(status, ThruSectionErrorStatus::Failed | ThruSectionErrorStatus::ProfilesInconsistent);
+                if !lost && (seen || status != ThruSectionErrorStatus::Done) {
+                    return done;
                 }
+                // An outline that is not seen whole from its centre (an L) may have no order in which the rays from there meet it,
+                // or a wrong one. Then the way along the outlines is asked too, and decides where it joins them clearly better.
+                let left = if lost { f64::INFINITY } else { self.left_between(with_rotation).unwrap_or(f64::INFINITY) };
+                let by_rays = (std::mem::replace(&mut self.my_work, given.0), std::mem::replace(&mut self.my_map, given.1));
+                self.my_status = ThruSectionErrorStatus::Done;
+                let along = matches!(self.same_number_by_length(with_rotation), Ok(true));
+                if along && (lost || self.left_between(with_rotation).is_ok_and(|now| now + 1e-9 < 0.5 * left)) {
+                    return Ok(());
+                }
+                (self.my_work, self.my_map) = by_rays;
+                self.my_status = status;
+                return done;
             } else {
                 self.compute_origin(false)?;
             }
@@ -1030,6 +1088,55 @@ impl CompatibleWires {
         Ok(())
     }
 
+    /// Whether all sections are seen whole from their centres. (A point is.)
+    fn seen_whole_from_centres(&self) -> Result<bool> {
+        for w in &self.my_work[usize::from(self.my_d1)..self.my_work.len() - usize::from(self.my_d2)] {
+            if let Some(pln) = plane_of_wire(w)? {
+                if !seen_whole(w, pln.location(), &Vec3::from_dir(pln.axis().direction()))? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// How far the sections are from being alike as they are joined: what is left of the squared ways between counterparts after
+    /// each is shifted, turned and scaled onto the one before it, as a part of its size squared. 0: each is a copy.
+    fn left_between(&self, with_rotation: bool) -> Result<f64> {
+        let mut planes = Vec::new();
+        let mut before = Vec::<Vec<Vec3>>::new();
+        let mut left = 0.0;
+        for w in &self.my_work[usize::from(self.my_d1)..self.my_work.len() - usize::from(self.my_d2)] {
+            let pln = plane_of_wire(w)?.ok_or(Error::Failure("a section that is not flat"))?;
+            planes.push((*pln.location(), Vec3::from_dir(pln.axis().direction())));
+            let here = points_of_edges(w, &planes[0].0, |p| to_first_plane(with_rotation, &planes, p))?;
+            // The middles of short pieces, each with its share of the way round.
+            let pieces = |edges: &[Vec<Vec3>]| -> Vec<(Vec3, f64)> {
+                let all = edges.iter().flat_map(|points| points.windows(2));
+                all.map(|two| (two[0].added(&two[1]).multiplied(0.5), two[1].subtracted(&two[0]).magnitude())).collect()
+            };
+            let (a, b) = (pieces(&before), pieces(&here));
+            let whole = |of: &[(Vec3, f64)]| of.iter().map(|piece| piece.1).sum::<f64>();
+            let (long_a, long_b) = (whole(&a), whole(&b));
+            let shares: Vec<f64> = a.iter().zip(&b).map(|(p, q)| 0.5 * (p.1 / long_a + q.1 / long_b)).collect();
+            let middle = |of: &[(Vec3, f64)]| of.iter().zip(&shares).fold(Vec3::default(), |sum, (p, share)| sum.added(&p.0.multiplied(*share)));
+            let (mid_a, mid_b) = (middle(&a), middle(&b));
+            let (mut size_a, mut size_b, mut along, mut across) = (0.0, 0.0, 0.0, 0.0);
+            for ((p, q), share) in a.iter().zip(&b).zip(&shares) {
+                let (p, q) = (p.0.subtracted(&mid_a), q.0.subtracted(&mid_b));
+                size_a += share * p.dot(&p);
+                size_b += share * q.dot(&q);
+                along += share * p.dot(&q);
+                across += share * p.crossed(&q).dot(&planes[0].1);
+            }
+            if !before.is_empty() {
+                left += 1.0 - (along * along + across * across) / (size_a * size_b);
+            }
+            before = here;
+        }
+        Ok(left)
+    }
+
     /// Cuts all sections at places that belong together by the way along them. The answer: whether that could be done.
     fn same_number_by_length(&mut self, with_rotation: bool) -> Result<bool> {
         const PARTS: usize = 256;
@@ -1051,12 +1158,7 @@ impl CompatibleWires {
         let (mut axis, mut before) = (Vec3::default(), Vec::<Vec3>::new());
         let (mut corners, mut turns) = (Vec::new(), Vec::new());
         for i in ideb..=ifin {
-            let mut points = points_of_edges(&self.my_work[i], &planes[0].0, |mut p| {
-                for pair in planes[..=i - ideb].windows(2).rev() {
-                    p = transform_pnt_plane(with_rotation, &p, &pair[1].0, &pair[1].1, &pair[0].0, &pair[0].1)?;
-                }
-                Ok(p)
-            })?;
+            let mut points = points_of_edges(&self.my_work[i], &planes[0].0, |p| to_first_plane(with_rotation, &planes[..=i - ideb], p))?;
             if i == ideb {
                 axis = way_round(&points);
             } else if way_round(&points).dot(&axis) < 0.0 {

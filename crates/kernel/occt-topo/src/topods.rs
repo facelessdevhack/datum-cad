@@ -20,7 +20,7 @@ use crate::brep::{TEdge, TFace, TVertex};
 use crate::error::{Error, Result};
 use crate::top_abs::{Orientation, ShapeEnum};
 use crate::top_loc::Location;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -346,6 +346,44 @@ impl<T> Drop for Changing<'_, T> {
     #[inline]
     fn drop(&mut self) {
         self.tshape.note_change();
+    }
+}
+
+/// Copies of shapes to write into, for what must leave the shapes themselves alone. Not in OCCT. A copy has the geometry of
+/// its shape and all that the shape says of it. What is one TShape in the shapes, at one place or at several, is one in
+/// their copies too. (`BRepBuilderAPI_Copy` makes one for each place.)
+#[derive(Default)]
+pub struct OwnCopies {
+    /// By the address of the TShape, which is held so that no other one gets the address.
+    made: HashMap<*const TShape, (Arc<TShape>, Arc<TShape>)>,
+}
+
+impl OwnCopies {
+    pub fn of(&mut self, shape: &Shape) -> Shape {
+        occt_parallel::tick();
+        let Some(source) = shape.tshape() else { return shape.clone() };
+        let known = self.made.get(&Arc::as_ptr(source)).map(|(_, copy)| copy.clone());
+        let copy = known.unwrap_or_else(|| {
+            let children = source.children();
+            let copy = Arc::new(TShape {
+                state: AtomicU16::new(source.state_bits()),
+                last_change: AtomicU64::new(source.last_change.load(Ordering::Acquire)),
+                children: RwLock::new(Children::default()),
+                data: match &source.data {
+                    TData::None => TData::None,
+                    TData::Vertex(v) => TData::Vertex(RwLock::new(v.read().unwrap().clone())),
+                    TData::Edge(e) => TData::Edge(RwLock::new(e.read().unwrap().clone())),
+                    TData::Face(f) => TData::Face(RwLock::new(f.read().unwrap().clone())),
+                },
+            });
+            let children: Vec<Shape> = children.iter().map(|child| self.of(child)).collect();
+            if !children.is_empty() {
+                *copy.children.write().unwrap() = Children(Some(Arc::new(children)));
+            }
+            self.made.insert(Arc::as_ptr(source), (source.clone(), copy.clone()));
+            copy
+        });
+        Shape { tshape: Some(copy), location: shape.location.clone(), orient: shape.orient }
     }
 }
 

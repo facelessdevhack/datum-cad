@@ -30,12 +30,12 @@
 {"name": "125-no-fillet", "run": ["body", "(arcsweep 91.315 98.17 (offset 5.773 (splineface 14.581 0 14.925 9.591 7.709 16.88 -2.023 14.071 -12.696 14.652 -21.883 6.426 -15.762 -4.628 -11.001 -12.696 -2.07 -14.398 7.245 -15.865 15.653 -10.059)))"], "volume": 274277, "within": 200.0, "formula": false}
 {"name": "130", "run": ["mesh", "(fuse (fuse (move 1.5 -0.5 -2 (sphere 3.75)) (move 3.5 0.5 3 (rot 0 1 0 270 (rot 1 1 1 90 (cone 8.5 1 4.5))))) (move 1 2.5 1.5 (ellext 5 3 7)))", "0.01"], "volume": 803.103086, "within": 0.00983}
 {"name": "131", "run": ["readmesh", "{fixtures}/joined_offset_turning.step", "0.01"], "mesh_within": 0.001}
-{"name": "132", "run": ["body", "(fuse (cyl 2 5) (move -5 2 -1 (chamfer 2 (box 10 10 10))))"], "volume": 865.49852, "within": 0.00187, "formula": false}
+{"name": "132", "run": ["body", "(fuse (cyl 2 5) (move -5 2 -1 (chamfer 2 (box 10 10 10))))"], "volume": 865.49852, "within": 0.00187, "formula": false, "solids": 2}
 {"name": "156", "run": ["mesh", "(revolve 360 (splineface 60 4 72 22 95 30 118 24 112 2 120 -20 92 -32 70 -15))", "0.01"], "mesh_within": 0.001, "formula": false}
 {"name": "158", "run": ["body", "(chamfer 0.5 (fuse (box 10 10 10) (move 0 5 5 (box 10 10 10))))"], "volume": 1736, "within": 0.6, "may_refuse": true, "formula": false}
 {"name": "159", "run": ["mesh", "(fuse (move 0 -10 -2 (box 20 20 2)) (move 0 0 2 (ring 3 2)))", "0.01"], "volume": 1036.87055, "within": 0.0125, "solids": 2}
 {"name": "160", "run": ["body", "(ering 100 60 15 350)", "box"], "volume": 1727178.1, "within": 28.3, "box": [-159.998143, -159.998143, -15.0, 159.998143, 159.998143, 15.0], "tight": true}
-{"name": "161", "run": ["body", "(fuse (fuse (move 5 3 -4 (rot 1 0 0 90 (cyl 2 7))) (move -4 1 6 (box 8 16 9))) (move -5 -3 -2 (box 14 10 8)))"], "volume": 2359.95946, "within": 0.0787}
+{"name": "161", "run": ["body", "(fuse (fuse (move 5 3 -4 (rot 1 0 0 90 (cyl 2 7))) (move -4 1 6 (box 8 16 9))) (move -5 -3 -2 (box 14 10 8)))"], "volume": 2359.95946, "within": 0.0787, "solids": 2}
 {"name": "162", "run": ["strip"], "value": {"area_plain": [615.67773, 0.01]}}
 {"name": "163", "run": ["step", "(cut (sphere 20) (move 9 0 -30 (cyl 8 60)))", "{scratch}"], "volume": 26761.414, "within": 0.305}
 {"name": "164", "run": ["step", "(ring 2 2)", "{scratch}"], "volume": 157.913663, "within": 0.00303}

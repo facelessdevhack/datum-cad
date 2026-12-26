@@ -238,3 +238,64 @@ fn a_body_that_touches_itself_has_a_closed_mesh() {
         wrong.join("\n")
     );
 }
+
+/// A cylinder that stands against a flat wall and shares a part of its height with it: the line of contact begins at an
+/// edge of the wall and ends at the rim of the cylinder. They share no volume.
+#[test]
+fn a_cylinder_and_a_wall_that_is_not_as_high_are_two_bodies() {
+    let mut n = Numbers(132);
+    for turn in 0..24 {
+        let mut c = ctx();
+        let (d, h) = (n.between(2.0, 8.0), n.between(4.0, 9.0));
+        let (wide, deep, high) = (
+            n.between(5.0, 12.0),
+            n.between(5.0, 12.0),
+            n.between(8.0, 12.0),
+        );
+        // The bevel all round the wall, or none.
+        let bevel = [0.0, n.between(0.3, 2.0)][turn % 2];
+        let up = n.between(-0.9, 0.9) * h - [0.0, high][turn / 2 % 2];
+        let up = if up < 0.0 && up + high > h {
+            0.4 * h
+        } else {
+            up
+        };
+        let cylinder = c.pin_mut().cylinder(d, h).unwrap();
+        let (y, z) = (deep, high);
+        let outline = [
+            [bevel, 0.0],
+            [y - bevel, 0.0],
+            [y, bevel],
+            [y, z - bevel],
+            [y - bevel, z],
+            [bevel, z],
+            [0.0, z - bevel],
+            [0.0, bevel],
+        ];
+        let points: Vec<f64> = match bevel > 0.0 {
+            true => outline.concat(),
+            false => [[0.0, 0.0], [y, 0.0], [y, z], [0.0, z]].concat(),
+        };
+        // Drawn in y and z, and put up along x.
+        let wall = c.pin_mut().profile(&points).unwrap();
+        let wall = c.pin_mut().extrude(wall, wide).unwrap();
+        let third = TAU / 3.0;
+        let wall = c.pin_mut().rotate(wall, 1.0, 1.0, 1.0, third).unwrap();
+        let wall = c
+            .pin_mut()
+            .translate(wall, -0.4 * wide, d / 2.0, up)
+            .unwrap();
+        let right = PI / 4.0 * d * d * h + wide * (y * z - 2.0 * bevel * bevel);
+        for (a, b) in [(cylinder, wall), (wall, cylinder)] {
+            let both = c
+                .pin_mut()
+                .fuse(a, b)
+                .unwrap_or_else(|e| panic!("{turn}: {e:?}"));
+            let volume = c.volume(both).unwrap();
+            assert!(
+                (volume - right).abs() < 1e-6 * right,
+                "{turn}: {volume} is not {right}"
+            );
+        }
+    }
+}

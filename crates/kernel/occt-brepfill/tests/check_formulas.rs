@@ -568,20 +568,22 @@ fn along(p: &[(f64, f64)], q: (f64, f64)) -> Option<f64> {
     None
 }
 
-/// An L, a U, a thin hook and an uneven star are not seen whole from their centres. OCCT has no loft of many of these. Every
-/// corner is a corner of the body, the walls come in one order round both outlines, and the volume is that between them.
+/// An L, a U, a thin hook, a square and an uneven star. All but the square are not seen whole from their centres.
+const OUTLINES: [&[(f64, f64)]; 5] = [
+    &[(0., 0.), (20., 0.), (20., 4.), (5., 4.), (5., 18.), (0., 18.)],
+    &[(0., 0.), (20., 0.), (20., 15.), (16., 15.), (16., 4.), (5., 4.), (5., 15.), (0., 15.)],
+    &[(0., 0.), (30., 0.), (30., 9.), (28., 9.), (28., 2.), (0., 2.)],
+    &[(0., 0.), (12., 0.), (12., 12.), (0., 12.)],
+    &[(20., 0.), (4., 3.), (6., 18.), (-1., 4.), (-15., 9.), (-3., -2.), (2., -9.)],
+];
+
+/// OCCT has no loft of many outlines that are not seen whole from their centres. Every corner is a corner of the body, the walls
+/// come in one order round both outlines, and the volume is that between them.
 #[test]
 fn lofts_of_outlines_not_seen_whole_from_their_centres() {
-    let outlines: [&[(f64, f64)]; 5] = [
-        &[(0., 0.), (20., 0.), (20., 4.), (5., 4.), (5., 18.), (0., 18.)],
-        &[(0., 0.), (20., 0.), (20., 15.), (16., 15.), (16., 4.), (5., 4.), (5., 15.), (0., 15.)],
-        &[(0., 0.), (30., 0.), (30., 9.), (28., 9.), (28., 2.), (0., 2.)],
-        &[(0., 0.), (12., 0.), (12., 12.), (0., 12.)],
-        &[(20., 0.), (4., 3.), (6., 18.), (-1., 4.), (-15., 9.), (-3., -2.), (2., -9.)],
-    ];
     let (mut r, mut v) = (Rng(12), Verdict::new());
     for i in 0..60 {
-        let (one, two) = (outlines[i % 5], outlines[(i + i / 5 % 2 * (1 + i / 10 % 4)) % 5]);
+        let (one, two) = (OUTLINES[i % 5], OUTLINES[(i + i / 5 % 2 * (1 + i / 10 % 4)) % 5]);
         let (k, height, by) = (r.u(0.4, 2.), r.u(2., 40.), r.u(-0.1, 0.1));
         let turned = |&(x, y): &(f64, f64)| (k * (x * by.cos() - y * by.sin()) + 7., k * (x * by.sin() + y * by.cos()) - 3.);
         let mut two: Vec<(f64, f64)> = two.iter().map(turned).collect();
@@ -625,6 +627,51 @@ fn lofts_of_outlines_not_seen_whole_from_their_centres() {
         v.judge(&name, mk.shape(), height / 6. * (area(0.) + 4. * area(0.5) + area(1.)), 1e-6, &[]);
     }
     v.end("lofts of outlines not seen whole from their centres");
+}
+
+/// Two or three copies of an outline, scaled, turned and moved, with corners added on their sides: every corner belongs to its own
+/// counterpart. A copy is the outline times a complex number, and so is each section between two of them: the volume is known.
+#[test]
+fn lofts_of_copies_with_corners_added() {
+    let (mut r, mut v) = (Rng(288), Verdict::new());
+    for i in 0..30 {
+        let (one, count, height) = (OUTLINES[i % 5], 2 + i / 5 % 2, r.u(2., 40.));
+        let n = one.len();
+        let side = |k: usize| (one[(k + 1) % n].0 - one[k].0, one[(k + 1) % n].1 - one[k].1);
+        let long = |k: usize| side(k).0.hypot(side(k).1);
+        let whole: f64 = (0..n).map(long).sum();
+        let mut mk = ThruSections::new(true, count == 3 || i % 2 == 0, 1e-6);
+        let (mut name, mut volume, mut before) = (format!("{i} {one:?} height {height}"), 0., (0., 0.));
+        for section in 0..count {
+            let (k, by) = if section == 0 { (1., 0.) } else { (r.u(0.5, 2.), r.u(-20., 20.).to_radians()) };
+            let times = (k * by.cos(), k * by.sin());
+            let square = |a: (f64, f64), b: (f64, f64)| a.0 * b.0 + a.1 * b.1;
+            if section > 0 {
+                volume += Profile::Polygon(one.to_vec()).area().0 * height / 3. * (square(before, before) + square(times, times) + square(before, times));
+            }
+            before = times;
+            // Added to all but one section, on long sides, and not near those of another section.
+            let mut points = Vec::new();
+            for c in 0..n {
+                points.push(one[c]);
+                if section != i / 10 % count && long(c) * n as f64 > whole && r.below(3) > 0 {
+                    let f = 0.1 + (section as f64 + r.u(0., 0.6)) * 0.8 / count as f64;
+                    points.push((one[c].0 + f * side(c).0, one[c].1 + f * side(c).1));
+                }
+            }
+            let begin = r.below(points.len() as u64) as usize;
+            points.rotate_left(begin);
+            let moved = if section == 0 { (0., 0.) } else { (r.u(-10., 10.), r.u(-10., 10.)) };
+            let at = |p: &(f64, f64)| (times.0 * p.0 - times.1 * p.1 + moved.0, times.0 * p.1 + times.1 * p.0 + moved.1);
+            let points: Vec<_> = points.iter().map(at).collect();
+            mk.add_wire(&polygon(&points.iter().map(|p| Pnt::new(p.0, p.1, section as f64 * height)).collect::<Vec<_>>(), true));
+            name += &format!(" {points:?}");
+        }
+        mk.build().unwrap();
+        assert!(mk.is_done(), "{name}");
+        v.judge(&name, mk.shape(), volume, 1e-6, &[]);
+    }
+    v.end("lofts of copies with corners added");
 }
 
 /// An L below a square, with a point below the L and one above the square. OCCT has no loft of the two in the middle. Seen from
