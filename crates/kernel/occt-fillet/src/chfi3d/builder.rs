@@ -91,6 +91,8 @@ pub struct Builder {
     pub(crate) repaired: bool,
     /// The round between two faces has the sections of the ball that rolls between them, not OCCT's circles.
     pub(crate) rolls: bool,
+    /// A round had to roll on an edge, because the face beside it is too narrow. Those have OCCT's circles, always.
+    pub(crate) met_edge: bool,
 }
 
 /// So many pieces a repaired builder allows a surface to have along its edge.
@@ -332,6 +334,12 @@ impl Builder {
     /// across the edge. `repair` sets it, too.
     pub fn roll(&mut self, on: bool) {
         self.rolls = on;
+    }
+
+    /// Whether a round rolls on an edge somewhere. Its sections there are OCCT's circles, which do not quite fit to those of
+    /// the ball where it leaves the face.
+    pub fn met_edge(&self) -> bool {
+        self.met_edge
     }
 
     pub fn is_repaired(&self) -> bool {

@@ -81,6 +81,12 @@ impl MakeFillet {
         self.builder.roll(on);
     }
 
+    /// Whether a round rolls on an edge somewhere. Its sections there are OCCT's circles, which do not quite fit to those of
+    /// the ball where it leaves the face.
+    pub fn met_edge(&self) -> bool {
+        self.builder.met_edge()
+    }
+
     /// `SetContinuity(InternalContinuity, AngularTolerance)`.
     pub fn set_continuity(&mut self, internal_continuity: GeomAbsShape, angular_tolerance: f64) {
         self.builder.set_continuity(internal_continuity, angular_tolerance);

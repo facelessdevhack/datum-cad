@@ -108,6 +108,11 @@ impl Blend {
         Ok(())
     }
 
+    /// Whether a round rolls on an edge, where the circles of OpenCASCADE do not quite fit to the ball's.
+    fn met_edge(&self) -> bool {
+        matches!(self, Blend::Fillet(f) if f.met_edge())
+    }
+
     fn op(&self) -> &dyn LocalOperation {
         match self {
             Blend::Fillet(f) => &**f,
@@ -272,8 +277,8 @@ type Made = std::result::Result<(Shape, Blend), (String, Blend)>;
 
 /// Builds `first`, which has `edges` of the copy `solid` and the first of the [`WAYS`].
 ///
-/// Where that does not give a round that fits, or one whose faces lie more than [`GAP`] apart where they meet, the other
-/// ways are tried as well, and the one with the smallest gap is taken. With a gap that large the solid must also get
+/// Where that does not give a round that fits, or one whose faces lie more than [`GAP`] apart where they meet, or a ball that
+/// rolls on an edge, the other ways are tried as well, and the one with the smallest gap is taken. With a gap that large the solid must also get
 /// triangles: the check of the kernel holds every face for closed whose edges have a tolerance as wide as the hole.
 fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool) -> Answer<Made> {
     let build = |blend: &mut Blend| -> Answer<std::result::Result<Shape, String>> {
@@ -313,7 +318,7 @@ fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool
         match done {
             Ok(result) => {
                 let gap = gap(&result);
-                if gap <= enough {
+                if gap <= enough && !(way.ball && blends[at].met_edge()) {
                     return Ok(Ok((result, blends.swap_remove(at))));
                 }
                 made.push((gap, result, at));
@@ -322,8 +327,8 @@ fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool
         }
     }
     made.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, result, at) in made {
-        if has_mesh(&result, pieces) {
+    for (gap, result, at) in made {
+        if gap <= enough || has_mesh(&result, pieces) {
             return Ok(Ok((result, blends.swap_remove(at))));
         }
     }
