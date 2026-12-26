@@ -4,7 +4,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use occt_brepbuilder::make_edge::MakeEdge;
+use occt_brepbuilder::make_edge::{MakeEdge, MakeVertex};
 use occt_brepbuilder2::brep_lib::curves::build_curve3d;
 use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_brepbuilder2::make_wire::MakeWire;
@@ -625,6 +625,39 @@ fn lofts_of_outlines_not_seen_whole_from_their_centres() {
         v.judge(&name, mk.shape(), height / 6. * (area(0.) + 4. * area(0.5) + area(1.)), 1e-6, &[]);
     }
     v.end("lofts of outlines not seen whole from their centres");
+}
+
+/// An L below a square, with a point below the L and one above the square. OCCT has no loft of the two in the middle. Seen from
+/// the corner at 0, four corners of the L and those of the square lie at the same parts of the way round.
+#[test]
+fn a_loft_from_a_point_through_an_l_and_a_square_to_a_point() {
+    let l = [(0., 0.), (30., 0.), (30., 5.), (5., 5.), (5., 30.), (0., 30.)];
+    let square = [(0., 0.), (20., 0.), (20., 20.), (0., 20.)];
+    let cut = [(0., 0.), (20., 0.), (20., 20. / 6.), (20., 20.), (20. / 6., 20.), (0., 20.)];
+    let wire = |of: &[(f64, f64)], z: f64| polygon(&of.iter().map(|p| Pnt::new(p.0, p.1, z)).collect::<Vec<_>>(), true);
+    let half = |k: usize| (0.5 * (l[k].0 + cut[k].0), 0.5 * (l[k].1 + cut[k].1));
+    let area = |p: &[(f64, f64)]| Profile::Polygon(p.to_vec()).area().0;
+    let middle = 24. / 6. * (area(&l) + 4. * area(&(0..6).map(half).collect::<Vec<_>>()) + area(&cut));
+    let mut v = Verdict::new();
+    for points in 0..4 {
+        let (below, above) = (points & 1 > 0, points & 2 > 0);
+        let mut mk = ThruSections::new(true, true, 1e-6);
+        let mut volume = middle;
+        if below {
+            mk.add_vertex(&MakeVertex::new(&Pnt::new(4., 7., -9.))).unwrap();
+            volume += area(&l) * 9. / 3.;
+        }
+        mk.add_wire(&wire(&l, 0.));
+        mk.add_wire(&wire(&square, 24.));
+        if above {
+            mk.add_vertex(&MakeVertex::new(&Pnt::new(3., -2., 30.))).unwrap();
+            volume += area(&square) * 6. / 3.;
+        }
+        mk.build().unwrap();
+        assert!(mk.is_done(), "{points}");
+        v.judge(&format!("points {points}"), mk.shape(), volume, 1e-7, &[]);
+    }
+    v.end("lofts from a point to a point");
 }
 
 /// The order of the wire, its direction and the place it starts from do not change a loft.

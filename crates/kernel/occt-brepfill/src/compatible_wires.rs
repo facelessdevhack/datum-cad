@@ -1033,7 +1033,10 @@ impl CompatibleWires {
     /// Cuts all sections at places that belong together by the way along them. The answer: whether that could be done.
     fn same_number_by_length(&mut self, with_rotation: bool) -> Result<bool> {
         const PARTS: usize = 256;
-        let (ideb, mut ifin) = (usize::from(self.my_d1), self.my_work.len() - 1 - usize::from(self.my_d2));
+        let (ideb, mut ifin) = (usize::from(self.my_d1), (self.my_work.len() - 1).saturating_sub(usize::from(self.my_d2)));
+        if ifin <= ideb {
+            return Ok(false);
+        }
         let v_closed = !self.my_d1 && !self.my_d2 && self.my_work[ideb].is_same(&self.my_work[ifin]);
         ifin -= usize::from(v_closed);
         let mut planes = Vec::new();
