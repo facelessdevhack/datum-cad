@@ -12,14 +12,15 @@ use occt_gprop::brep_gprop::linear_properties;
 use occt_parallel::work;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::{map_shapes_and_ancestors, vertices};
-use occt_topo::{Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, Shape, ShapeEnum};
+use occt_topo::{Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, Shape, ShapeEnum, Vertex};
 
 use crate::bounds::tight_box;
 use crate::brep::is_valid;
 use crate::context::{private_copy, OcctCtx};
-use crate::error::{called, fail, Answer, Failure, Result};
+use crate::error::{a_try, called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
 use crate::integral::area_properties;
+use crate::meshes::triangles_within;
 use crate::regions::{curve_of, edges_of_region, length_of};
 use crate::viewer::display::normal_on_edge;
 use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
@@ -28,19 +29,45 @@ use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
 /// The tolerance of an offset.
 const OFFSET_TOLERANCE: f64 = 1.0e-3;
 
-/// How far a round may lie from the ball that rolls along the edge (mm). The kernel's own value is 1e-4. But it
-/// takes three rounds to meet in one point, and makes their corner a sphere, only when their borders cross
-/// within `CORNER_TOLERANCE`. Borders that are known to 1e-4 miss that by a hair, and the corner becomes a free
-/// surface that lies up to a quarter of a millimetre inside the ball.
-const ROUND_TOLERANCE: f64 = 1.0e-5;
-/// The kernel's own value, for a second try: about one round in two thousand builds only with it.
-const WIDER_ROUND_TOLERANCE: f64 = 1.0e-4;
+/// One way to make a round.
+#[derive(Clone, Copy)]
+struct Way {
+    /// The sections are those of the ball that rolls between the faces, not the circles of OpenCASCADE: those lie in
+    /// the plane across the edge, and touch the faces in the ball's points only where both stay the same along it.
+    ball: bool,
+    /// How far the round may lie from these sections (mm). The kernel's own value is 1e-4. But it takes three
+    /// rounds to meet in one point, and makes their corner a sphere, only when their borders cross within
+    /// `CORNER_TOLERANCE`. Borders that are known to 1e-4 miss that by a hair, and the corner becomes a free
+    /// surface that lies up to a quarter of a millimetre inside the ball.
+    within: f64,
+}
+
+/// The ways, the best one first. A round that does not build in one is tried in the next.
+const WAYS: [Way; 3] = [
+    Way {
+        ball: true,
+        within: 1.0e-5,
+    },
+    Way {
+        ball: false,
+        within: 1.0e-5,
+    },
+    Way {
+        ball: false,
+        within: 1.0e-4,
+    },
+];
 /// The kernel's own values for the rest: angles, edges, corners, curves on a face, and the sag of the guide.
 const ANGLE_TOLERANCE: f64 = 1.0e-2;
 const EDGE_TOLERANCE: f64 = 1.0e-4;
 const CORNER_TOLERANCE: f64 = 1.0e-5;
 const CURVE_TOLERANCE: f64 = 1.0e-5;
 const GUIDE_SAG: f64 = 1.0e-3;
+/// How far apart (mm) the faces of a round may lie where they meet, for it to be taken without a look at the other ways:
+/// a hundred times what the kernel is asked for.
+const GAP: f64 = 1.0e-2;
+/// The deflection of the triangles that prove a round with a wider gap.
+const PROOF_DEFLECTION: f64 = 1.0e-2;
 
 /// The edges listed in a message, and the chains tried on their own.
 const LISTED: usize = 8;
@@ -53,8 +80,8 @@ enum Blend {
 }
 
 impl Blend {
-    /// `within`: how far a round may lie from the ball. A bevel does not need it.
-    fn new(solid: &Shape, chamfer: bool, within: f64) -> Blend {
+    /// `way`: how to make a round. A bevel does not need it.
+    fn new(solid: &Shape, chamfer: bool, way: Way) -> Blend {
         if chamfer {
             Blend::Chamfer(Box::new(MakeChamfer::new(solid)))
         } else {
@@ -63,10 +90,11 @@ impl Blend {
                 ANGLE_TOLERANCE,
                 EDGE_TOLERANCE,
                 CORNER_TOLERANCE,
-                within,
+                way.within,
                 CURVE_TOLERANCE,
                 GUIDE_SAG,
             );
+            fillet.roll(way.ball);
             Blend::Fillet(Box::new(fillet))
         }
     }
@@ -78,6 +106,11 @@ impl Blend {
             Blend::Chamfer(c) => c.add_dist(size, edge)?,
         }
         Ok(())
+    }
+
+    /// Whether a round rolls on an edge, where the circles of OpenCASCADE do not quite fit to the ball's.
+    fn met_edge(&self) -> bool {
+        matches!(self, Blend::Fillet(f) if f.met_edge())
     }
 
     fn op(&self) -> &dyn LocalOperation {
@@ -212,41 +245,95 @@ fn all_chains(blend: &Blend) -> Answer<Vec<Edge>> {
     Ok(edges)
 }
 
-/// Rounds `edges` of the copy `solid`: the solid and the builder, or nothing where the round does not fit.
-fn rounded(
-    solid: &Shape,
-    edges: &[Edge],
-    size: f64,
-    chamfer: bool,
-) -> Answer<Option<(Shape, Blend)>> {
-    match rounded_within(solid, edges, size, chamfer, ROUND_TOLERANCE)? {
-        None if !chamfer => rounded_within(solid, edges, size, chamfer, WIDER_ROUND_TOLERANCE),
-        done => Ok(done),
-    }
+/// How far apart (mm) the faces of `s` are where they meet: the largest tolerance of an edge or a corner.
+fn gap(s: &Shape) -> f64 {
+    let edges = Explorer::find(s, ShapeEnum::Edge)
+        .map(|e| bt::tolerance_edge(&Edge::from_shape_unchecked(e)));
+    let corners = Explorer::find(s, ShapeEnum::Vertex)
+        .map(|v| bt::tolerance_vertex(&Vertex::from_shape_unchecked(v)));
+    edges.chain(corners).fold(0.0, f64::max)
 }
 
-/// One try of [`rounded`], with rounds `within` that distance from the ball.
-fn rounded_within(
-    solid: &Shape,
-    edges: &[Edge],
-    size: f64,
-    chamfer: bool,
-    within: f64,
-) -> Answer<Option<(Shape, Blend)>> {
-    let mut blend = Blend::new(solid, chamfer, within);
+/// Whether `s` gets triangles. One whose faces run over their own borders gets none, or not in the time.
+fn has_mesh(s: &Shape, pieces: usize) -> bool {
+    matches!(
+        work::limited(a_try(pieces), || triangles_within(s, PROOF_DEFLECTION)),
+        Ok(Ok(_))
+    )
+}
+
+/// The builder for `edges` of the copy `solid`, or nothing where it does not take one of them.
+fn prepared(solid: &Shape, edges: &[Edge], size: f64, chamfer: bool, way: Way) -> Option<Blend> {
+    let mut blend = Blend::new(solid, chamfer, way);
     for edge in edges {
         work::tick();
-        if blend.add(size, edge).is_err() {
-            return Ok(None);
+        blend.add(size, edge).ok()?;
+    }
+    Some(blend)
+}
+
+/// A rounded or bevelled solid with its builder; or why there is none, with the builder of the first way.
+type Made = std::result::Result<(Shape, Blend), (String, Blend)>;
+
+/// Builds `first`, which has `edges` of the copy `solid` and the first of the [`WAYS`].
+///
+/// Where that does not give a round that fits, or one whose faces lie more than [`GAP`] apart where they meet, or a ball that
+/// rolls on an edge, the other ways are tried as well, and the one with the smallest gap is taken. With a gap that large the solid must also get
+/// triangles: the check of the kernel holds every face for closed whose edges have a tolerance as wide as the hole.
+fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool) -> Answer<Made> {
+    let build = |blend: &mut Blend| -> Answer<std::result::Result<Shape, String>> {
+        let result = match blend.build() {
+            Ok(result) => result,
+            Err(why) => return Ok(Err(why)),
+        };
+        let fits = fits(solid, &result, &all_chains(blend)?, size, chamfer)?;
+        Ok(fits.map(|()| result).map_err(str::to_string))
+    };
+    let pieces = Explorer::find(solid, ShapeEnum::Edge).count();
+    let enough = if chamfer {
+        f64::MAX
+    } else {
+        GAP.max(gap(solid))
+    };
+    let ways = if chamfer { &WAYS[..1] } else { &WAYS };
+    let mut blends = vec![first];
+    let mut made = Vec::new();
+    let mut failure = None;
+    for (i, &way) in ways.iter().enumerate() {
+        if i > 0 {
+            match prepared(solid, edges, size, chamfer, way) {
+                Some(blend) => blends.push(blend),
+                None => continue,
+            }
+        }
+        let at = blends.len() - 1;
+        let blend = &mut blends[at];
+        // A try that takes too long leaves enough time for the others, and does not undo what one has made.
+        let done = if i + 1 < ways.len() || !made.is_empty() {
+            work::limited(a_try(pieces), || build(blend))
+                .unwrap_or_else(|_| Ok(Err("the kernel operation did not end".into())))?
+        } else {
+            build(blend)?
+        };
+        match done {
+            Ok(result) => {
+                let gap = gap(&result);
+                if gap <= enough && !(way.ball && blends[at].met_edge()) {
+                    return Ok(Ok((result, blends.swap_remove(at))));
+                }
+                made.push((gap, result, at));
+            }
+            Err(why) => failure = failure.or(Some(why)),
         }
     }
-    let Ok(result) = blend.build() else {
-        return Ok(None);
-    };
-    let chains = all_chains(&blend)?;
-    Ok(fits(solid, &result, &chains, size, chamfer)?
-        .is_ok()
-        .then_some((result, blend)))
+    made.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (gap, result, at) in made {
+        if gap <= enough || has_mesh(&result, pieces) {
+            return Ok(Ok((result, blends.swap_remove(at))));
+        }
+    }
+    let failure = failure.unwrap_or_else(|| "the operation produced an open solid".into());
+    Ok(Err((failure, blends.swap_remove(0))))
 }
 
 /// The edge of `solid` whose middle is nearest to each key `[x, y, z, length]`.
@@ -311,7 +398,11 @@ impl OcctCtx {
                 if chamfer { "bevel" } else { "round" }
             );
         }
-        let Some((result, blend)) = rounded(&solid, &edges, size, chamfer)? else {
+        let made = match prepared(&solid, &edges, size, chamfer, WAYS[0]) {
+            Some(first) => rounded(&solid, first, &edges, size, chamfer)?.ok(),
+            None => None,
+        };
+        let Some((result, blend)) = made else {
             let selected = if keys.is_some() { "selected " } else { "" };
             fail!("the operation failed (the {what} is likely too large for the smallest {selected}edge)");
         };
@@ -420,7 +511,7 @@ fn build_round(
     size: f64,
     chamfer: bool,
 ) -> Answer<(Shape, Blend)> {
-    let mut blend = Blend::new(solid, chamfer, ROUND_TOLERANCE);
+    let mut blend = Blend::new(solid, chamfer, WAYS[0]);
     let mut failure = None;
     for edge in selected {
         work::tick();
@@ -462,19 +553,10 @@ fn build_round(
         let first = diags(exits)?.swap_remove(0).1;
         fail!(whole "E0483: the round would propagate along a tangent chain to {} edge(s) outside the region — the chain leaves the region at the edge {first}; outside: {}; selected: {} — enlarge the region to cover the whole tangent chain (the kernel rounds a tangent chain as a whole; it cannot stop part-way along it)", escaped.len(), describe(&escaped)?, describe(selected)?);
     }
-    let failure = match blend.build() {
-        Ok(result) => match fits(solid, &result, &all_chains(&blend)?, size, chamfer)? {
-            Ok(()) => return Ok((result, blend)),
-            Err(why) => why.to_string(),
-        },
-        Err(why) => why,
+    let (failure, blend) = match rounded(solid, blend, selected, size, chamfer)? {
+        Ok(done) => return Ok(done),
+        Err(refused) => refused,
     };
-    if !chamfer {
-        let again = rounded_within(solid, selected, size, chamfer, WIDER_ROUND_TOLERANCE)?;
-        if let Some(done) = again {
-            return Ok(done);
-        }
-    }
     let mut detail = fault_detail(&blend).unwrap_or_default();
     if detail.is_empty() {
         detail = alone_detail(solid, &blend, selected, size, chamfer).unwrap_or_default();
@@ -544,7 +626,11 @@ fn alone_detail(
             .filter(|e| blend.op().contour(e) == contour)
             .cloned()
             .collect();
-        if rounded(solid, &chain, size, chamfer)?.is_none() {
+        let alone = match prepared(solid, &chain, size, chamfer, WAYS[0]) {
+            Some(first) => rounded(solid, first, &chain, size, chamfer)?.is_ok(),
+            None => false,
+        };
+        if !alone {
             failing.push(contour);
         }
     }
