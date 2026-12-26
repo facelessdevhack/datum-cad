@@ -123,7 +123,7 @@ face of the other. The C++ side says `E0417` for operands that overlap themselve
 
 | function | kind | state | |
 |---|---|---|---|
-| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | done | `MakeFillet` / `MakeChamfer`. Every result is checked: closed, valid, as many solids, a volume the round can account for. |
+| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | done | `MakeFillet` / `MakeChamfer`. Every result is checked: closed, valid, as many solids, a volume the round can account for. Rounds are asked for within 1e-5 mm, not the 1e-4 mm of the kernel and of the C++ side: only so a corner of three rounds is surely a sphere. |
 | `round_in` | own | done | The choice of edges, and why a fillet failed, are datum's. Needs the stripe status and the faulty contours of the builder. |
 | `offset_shape` | call | done | `MakeOffsetShape::perform_by_join`; `BRepOffset_MakeOffset::SelfInter` is not ported, OpenCASCADE does not call it from there. |
 | `shell` | call | done | `MakeThickSolid::make_thick_solid_by_join` |

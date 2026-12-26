@@ -28,6 +28,18 @@ use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
 /// The tolerance of an offset.
 const OFFSET_TOLERANCE: f64 = 1.0e-3;
 
+/// How far a round may lie from the ball that rolls along the edge (mm). The kernel's own value is 1e-4. But it
+/// takes three rounds to meet in one point, and makes their corner a sphere, only when their borders cross
+/// within `CORNER_TOLERANCE`. Borders that are known to 1e-4 miss that by a hair, and the corner becomes a free
+/// surface that lies up to a quarter of a millimetre inside the ball.
+const ROUND_TOLERANCE: f64 = 1.0e-5;
+/// The kernel's own values for the rest: angles, edges, corners, curves on a face, and the sag of the guide.
+const ANGLE_TOLERANCE: f64 = 1.0e-2;
+const EDGE_TOLERANCE: f64 = 1.0e-4;
+const CORNER_TOLERANCE: f64 = 1.0e-5;
+const CURVE_TOLERANCE: f64 = 1.0e-5;
+const GUIDE_SAG: f64 = 1.0e-3;
+
 /// The edges listed in a message, and the chains tried on their own.
 const LISTED: usize = 8;
 const TRIED_ALONE: i32 = 16;
@@ -43,7 +55,16 @@ impl Blend {
         if chamfer {
             Blend::Chamfer(Box::new(MakeChamfer::new(solid)))
         } else {
-            Blend::Fillet(Box::new(MakeFillet::new(solid, FilletShape::Rational)))
+            let mut fillet = MakeFillet::new(solid, FilletShape::Rational);
+            fillet.set_params(
+                ANGLE_TOLERANCE,
+                EDGE_TOLERANCE,
+                CORNER_TOLERANCE,
+                ROUND_TOLERANCE,
+                CURVE_TOLERANCE,
+                GUIDE_SAG,
+            );
+            Blend::Fillet(Box::new(fillet))
         }
     }
 
