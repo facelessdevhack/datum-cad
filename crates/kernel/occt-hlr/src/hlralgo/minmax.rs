@@ -47,6 +47,82 @@ impl MinMaxIndices {
     }
 }
 
+/// A [`MinMaxIndices`] with its numbers apart: the encoding holds two of 15 bits in each of its own.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ApartBox {
+    min: [i16; 16],
+    max: [i16; 16],
+}
+
+impl ApartBox {
+    fn new(b: &MinMaxIndices) -> ApartBox {
+        let apart = |two: &[i32; 8]| std::array::from_fn(|i| (two[i / 2] >> (16 * (1 - i % 2)) & 0x7fff) as i16);
+        ApartBox { min: apart(&b.min), max: apart(&b.max) }
+    }
+    /// The box of a face that hides: what lies behind it meets it.
+    pub fn of_face(b: &MinMaxIndices) -> ApartBox {
+        let mut face = ApartBox::new(b);
+        face.min[14..].fill(i16::MIN);
+        face
+    }
+    /// [`MinMaxIndices::meets`], `self` being [`of_face`](Self::of_face).
+    #[inline]
+    fn meets(&self, edge: &ApartBox) -> bool {
+        let mut apart = false;
+        for i in 0..16 {
+            apart |= (self.max[i] < edge.min[i]) | (edge.max[i] < self.min[i]);
+        }
+        !apart
+    }
+}
+
+/// The boxes of many edges beside each other, and one around each few that follow each other: each face asks for the
+/// edges near it, and most are far from it.
+#[derive(Clone, Debug, Default)]
+pub struct EdgeBoxes {
+    each: Vec<ApartBox>,
+    around: Vec<ApartBox>,
+}
+
+impl EdgeBoxes {
+    /// So many edges have a box around them.
+    const FEW: usize = 32;
+
+    pub fn new<'a>(boxes: impl Iterator<Item = &'a MinMaxIndices>) -> EdgeBoxes {
+        let each: Vec<ApartBox> = boxes.map(ApartBox::new).collect();
+        let around = |few: &[ApartBox]| {
+            let mut all = few[0];
+            for b in few {
+                for i in 0..16 {
+                    all.min[i] = all.min[i].min(b.min[i]);
+                    all.max[i] = all.max[i].max(b.max[i]);
+                }
+            }
+            all
+        };
+        EdgeBoxes { around: each.chunks(Self::FEW).map(around).collect(), each }
+    }
+
+    /// The first edge from number `from` on whose box meets that of `face`, or how many there are.
+    pub fn next_near(&self, face: &ApartBox, from: usize) -> usize {
+        let mut i = from;
+        while i < self.each.len() {
+            if i % Self::FEW == 0 {
+                occt_parallel::tick();
+                if !face.meets(&self.around[i / Self::FEW]) {
+                    i += Self::FEW;
+                    continue;
+                }
+            }
+            if face.meets(&self.each[i]) {
+                return i;
+            }
+            i += 1;
+        }
+        self.each.len().max(from)
+    }
+}
+
 /// The seven directions of the plane in which the boxes are measured: cos and sin of i * PI / 14.
 static DIRECTIONS: LazyLock<[(f64, f64); 7]> = LazyLock::new(|| {
     std::array::from_fn(|i| {
@@ -165,4 +241,59 @@ pub fn add_min_max(
 ) {
     omin.minimize(imin);
     omax.maximize(imax);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Boxes from few numbers, so that many of them just touch.
+    fn boxes(n: usize) -> Vec<MinMaxIndices> {
+        let mut seed = 7_u64;
+        let mut number = |below: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % below) as i32
+        };
+        let mut both = || {
+            // (Now and then as large as they get.)
+            let low = if number(9) == 0 { 0x7ff0 } else { number(12) };
+            (low, (low + number(9)).min(0x7fff))
+        };
+        (0..n)
+            .map(|_| {
+                let mut b = MinMaxIndices::default();
+                for i in 0..8 {
+                    let (high, low) = (both(), both());
+                    b.min[i] = (high.0 << 16) + low.0;
+                    b.max[i] = (high.1 << 16) + low.1;
+                }
+                b
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_near_edges_are_those_whose_boxes_meet_that_of_the_face() {
+        let edges = boxes(1_000);
+        let all = EdgeBoxes::new(edges.iter());
+        let mut near = 0;
+        for face in boxes(300) {
+            // (A face as large as most of the others: else hardly one meets another.)
+            let face = MinMaxIndices { min: face.min.map(|m| m & 0x0003_0003), max: face.max };
+            let one_by_one: Vec<usize> = (0..edges.len()).filter(|&e| face.meets(&edges[e])).collect();
+            let mut found = Vec::new();
+            let mut at = 0;
+            loop {
+                at = all.next_near(&ApartBox::of_face(&face), at);
+                if at >= edges.len() {
+                    break;
+                }
+                found.push(at);
+                at += 1;
+            }
+            assert_eq!(found, one_by_one);
+            near += found.len();
+        }
+        assert!((1_000..250_000).contains(&near), "{near} are near");
+    }
 }

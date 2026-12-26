@@ -1785,6 +1785,20 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// [`project_hlr`](GeometryBackend::project_hlr) of `h` for each of the `views` (its view
+    /// direction and its page-up), in order: exactly the results of those calls. The views do not
+    /// depend on each other, so a backend may project them side by side; the default does it one
+    /// by one.
+    fn project_views(
+        &mut self,
+        h: Handle,
+        views: &[([f64; 3], [f64; 3])],
+    ) -> Vec<GeometryResult<Vec<Segment2D>>> {
+        (views.iter())
+            .map(|&([dx, dy, dz], [ux, uy, uz])| self.project_hlr(h, dx, dy, dz, ux, uy, uz))
+            .collect()
+    }
+
     /// [`project_hlr`](GeometryBackend::project_hlr) of several solids that hide each other,
     /// the segments of each told apart, and of straight `lines` (both ends of each) that the
     /// solids hide: the ways between the parts of an exploded view.
