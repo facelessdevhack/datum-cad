@@ -35,19 +35,20 @@ impl Cuts {
         let (near, n) = (self.near, self.places.len());
         let last: Vec<f64> = self.places.iter().map(|cut| cut[cut.len() - 1]).collect();
 
-        // The first pair: the one that brings the most others together, and turns the least.
+        // The first pair: the one that brings the most others together, and turns the least. (Sums of ways, not of their squares: so
+        // corners that all agree outweigh the added ones between them, and a `turn` that is a little off.)
         let alone = |a: &[f64], b: &[f64], turn: f64| -> f64 {
-            let one = |x: &f64| b.iter().map(|y| apart(*x + turn, *y)).fold(near, f64::min).powi(2);
+            let one = |x: &f64| b.iter().map(|y| apart(*x + turn, *y)).fold(near, f64::min);
             a.iter().map(one).sum()
         };
-        let mut best = ((n + corners.len()) as f64 * near * near, None);
+        let mut best = ((n + corners.len()) as f64 * near, None);
         for (k, p) in last.iter().enumerate() {
             for q in corners {
                 occt_parallel::tick();
                 let more = apart(q - p, turn);
-                if more * more < best.0 {
+                if more < best.0 {
                     occt_parallel::ticks(n * corners.len());
-                    let cost = more * more + alone(&last, corners, q - p) + alone(corners, &last, p - q);
+                    let cost = more + alone(&last, corners, q - p) + alone(corners, &last, p - q);
                     if cost < best.0 {
                         best = (cost, Some((k, *q)));
                     }
