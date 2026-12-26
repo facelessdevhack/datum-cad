@@ -4430,8 +4430,14 @@ face's domain. A kernel failure to construct the bounded face also reports E0515
 One operation of the kernel (a boolean, a fillet, a sweep, a mesh, the reading of a file) had not
 finished after many times the work that a shape of its size takes. The limit counts steps, not time:
 the same source gives the same answer on every computer and with any number of threads. It grows
-with the faces and edges of the operands and with the bytes of a file. OpenCASCADE (the feature
-`opencascade`) has no such limit and may run for ever at such a place.
+with the faces and edges of the operands and with the bytes of a file. For a mesh (STL, collisions) it
+grows with the nodes too, so a fine deflection is not stopped for the triangles that it asks for.
+OpenCASCADE (the feature `opencascade`) has no such limit and may run for ever at such a place.
+
+A mesh is also stopped, and the message says that the deflection is too fine for the body, when it
+would have more than 4 million triangles, or when making a face of it would take as much memory (a
+ball does that from some 1.5 million triangles on). **Fix:** ask for a larger `--deflection`, or write
+large bodies one by one.
 
 **Fix:** surfaces that nearly touch, nearly coincide or meet in a very flat angle can do this. Move or
 turn one of the bodies a little (0.01 mm), change the radius a little, or let the bodies overlap
