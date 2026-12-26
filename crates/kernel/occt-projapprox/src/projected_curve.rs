@@ -43,9 +43,9 @@ fn elementary(c: &CurveAdaptor) -> Result<Option<Elementary>> {
 /// The line `p` that OCCT gives for the projection of a circle, if it runs along the circle, and else nothing: the general
 /// method is taken then. (Not in OCCT, which takes each circle with an axis along that of the surface for one around it, and
 /// each other one on a torus for one around its tube. A short arc of any circle may lie on the surface.)
-fn unless_beside(p: Projector, s: &SurfaceAdaptor, c: &CurveAdaptor, tol: f64) -> Result<Projector> {
+fn unless_beside(p: Projector, s: &SurfaceAdaptor, c: &CurveAdaptor, tol: f64, beside: &mut Option<bool>) -> Result<Projector> {
     let (from, to) = (c.first_parameter(), c.last_parameter());
-    if !p.is_done() || p.get_type() != CurveType::Line || c.get_type() == CurveType::Line {
+    if beside.is_none() || !p.is_done() || p.get_type() != CurveType::Line || c.get_type() == CurveType::Line {
         return Ok(p);
     }
     let line = p.line()?;
@@ -59,6 +59,7 @@ fn unless_beside(p: Projector, s: &SurfaceAdaptor, c: &CurveAdaptor, tol: f64) -
             _ => elslib::parameters_torus(&s.torus()?, &at),
         };
         if s.value(on_line.x(), on_line.y())?.distance(&at) > s.value(u, v)?.distance(&at) + tol {
+            *beside = Some(true);
             return Ok(proj_init());
         }
     }
@@ -216,6 +217,8 @@ pub(crate) fn datamap_int_order(keys_in_insertion_order: &[i32]) -> Vec<i32> {
 /// ProjLib_ProjectedCurve.
 #[derive(Clone, Debug)]
 pub struct ProjectedCurve {
+    /// Whether OCCT's line was found beside the curve. Nothing: it is not asked.
+    beside: Option<bool>,
     tolerance: f64,
     deg_min: i32,
     deg_max: i32,
@@ -231,6 +234,7 @@ pub struct ProjectedCurve {
 impl Default for ProjectedCurve {
     fn default() -> Self {
         ProjectedCurve {
+            beside: None,
             tolerance: precision::confusion(),
             deg_min: -1,
             deg_max: -1,
@@ -273,9 +277,37 @@ impl ProjectedCurve {
         self.max_dist = d;
     }
 
-    /// Perform(C)
-    #[allow(unused_assignments)]
+    /// Perform(C). Where OCCT's line lies beside the curve, the nearer one of it and of what the general method gives is taken:
+    /// for a circle past a pole of a ball that can be the line.
     pub fn perform(&mut self, s: &SurfaceAdaptor, c: &CurveAdaptor) -> Result<()> {
+        let mut by_line = self.clone();
+        (self.beside, by_line.beside) = (Some(false), None);
+        let done = self.perform_once(s, c);
+        if self.beside == Some(true) {
+            by_line.perform_once(s, c)?;
+            if done.is_err() || !(self.off(s, c)? < by_line.off(s, c)?) {
+                *self = by_line;
+            }
+            return Ok(());
+        }
+        done
+    }
+
+    /// How far the curve on the surface leaves the curve in space, by 101 places.
+    fn off(&self, s: &SurfaceAdaptor, c: &CurveAdaptor) -> Result<f64> {
+        let Some(on) = self.geom2d()? else { return Ok(f64::MAX) };
+        let (from, to) = (c.first_parameter(), c.last_parameter());
+        let mut far = 0.0;
+        for i in 0..=100 {
+            let t = from + (to - from) * f64::from(i) / 100.0;
+            let q = on.d0(t)?;
+            far = f64::max(far, s.value(q.x(), q.y())?.distance(&Curve3d::value(c, t)?));
+        }
+        Ok(far)
+    }
+
+    #[allow(unused_assignments)]
+    fn perform_once(&mut self, s: &SurfaceAdaptor, c: &CurveAdaptor) -> Result<()> {
         self.tolerance = cmax(self.tolerance, precision::confusion());
         let mut my_curve = c.clone();
         let first_par = c.first_parameter();
@@ -303,19 +335,19 @@ impl ProjectedCurve {
             }
             SurfaceType::Cylinder => {
                 self.result = match elementary(&my_curve)? {
-                    Some(e) => unless_beside(project_cylinder(&s.cylinder()?, &e)?, s, c, self.tolerance)?,
+                    Some(e) => unless_beside(project_cylinder(&s.cylinder()?, &e)?, s, c, self.tolerance, &mut self.beside)?,
                     None => proj_init(),
                 };
             }
             SurfaceType::Cone => {
                 self.result = match elementary(&my_curve)? {
-                    Some(e) => unless_beside(project_cone(&s.cone()?, &e)?, s, c, self.tolerance)?,
+                    Some(e) => unless_beside(project_cone(&s.cone()?, &e)?, s, c, self.tolerance, &mut self.beside)?,
                     None => proj_init(),
                 };
             }
             SurfaceType::Sphere => {
                 let mut p = match elementary(&my_curve)? {
-                    Some(e) => unless_beside(project_sphere(&s.sphere()?, &e)?, s, c, self.tolerance)?,
+                    Some(e) => unless_beside(project_sphere(&s.sphere()?, &e)?, s, c, self.tolerance, &mut self.beside)?,
                     None => proj_init(),
                 };
                 if p.is_done() {
@@ -342,7 +374,7 @@ impl ProjectedCurve {
             }
             SurfaceType::Torus => {
                 self.result = match elementary(&my_curve)? {
-                    Some(e) => unless_beside(project_torus(&s.torus()?, &e)?, s, c, self.tolerance)?,
+                    Some(e) => unless_beside(project_torus(&s.torus()?, &e)?, s, c, self.tolerance, &mut self.beside)?,
                     None => proj_init(),
                 };
             }
