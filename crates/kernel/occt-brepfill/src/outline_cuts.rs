@@ -51,13 +51,14 @@ impl Cuts {
         }
         turns.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let (mut best, mut end) = ((0.0, None), 0);
-        for (i, (off, k, q)) in turns.iter().enumerate() {
+        for (i, (off, ..)) in turns.iter().enumerate() {
             while end < turns.len() && turns[end].0 - off < SAME * near {
                 end += 1;
             }
             let (same, cost) = (end - i, off.abs() - 2.0 * (end - i) as f64 * near);
             if same > 2 && 2 * same > few && cost < best.0 {
-                best = (cost, Some((*k, *q)));
+                // (Of these pairs, which differ by rounding, that of the first cut: there the loft begins.)
+                best = (cost, turns[i..end].iter().min_by_key(|pair| pair.1).map(|pair| (pair.1, pair.2)));
             }
         }
         // Else the pair that brings the most others together, and turns the least.
