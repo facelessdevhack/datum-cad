@@ -131,7 +131,7 @@ pub(crate) fn boolean_of_solids(kind: Operation, first: &Shape, others: &[Shape]
         ),
         Operation::Cut => (
             vec![welded(first, &mut welds)?],
-            one_by_one(others, Meet::Deep)?,
+            one_by_one(others, Meet::Touch)?,
         ),
         _ => {
             // (What a solid shares with the far side lies within the box of it.)
@@ -140,11 +140,23 @@ pub(crate) fn boolean_of_solids(kind: Operation, first: &Shape, others: &[Shape]
             let others = others
                 .iter()
                 .map(|other| welded(&near(other, &here)?, &mut welds));
-            let tools = others.collect::<Answer<Vec<_>>>()?;
-            (vec![welded(&near(first, &there)?, &mut welds)?], tools)
+            let mut tools = others.collect::<Answer<Vec<_>>>()?;
+            // (What all of several operands share is not what one shares with each solid of the others.)
+            if let [only] = &tools[..] {
+                tools = apart(only.clone())?;
+            }
+            (apart(welded(&near(first, &there)?, &mut welds)?)?, tools)
         }
     };
-    let boolean = boolean_of_groups(kind, objects.clone(), tools.clone())?;
+    let mut boolean = boolean_of_groups(kind, objects.clone(), tools.clone());
+    if boolean.is_err() && kind == Operation::Cut {
+        // (Not at once: where solids of the base touch, lines would be drawn into their faces.)
+        let solids = one_by_one(&objects, Meet::Touch)?;
+        if solids.len() > 1 {
+            boolean = boolean_of_groups(kind, solids, tools.clone());
+        }
+    }
+    let boolean = boolean?;
     if kind == Operation::Cut && !welds.is_empty() && misses(&objects, &tools, &boolean)? {
         // As a base of one solid it stays as it is. (Welded it has less volume than its solids together, as
         // if something had been cut away.)
@@ -199,6 +211,12 @@ fn near(operand: &Shape, there: &[BndBox]) -> Answer<Shape> {
         return Ok(operand.clone());
     }
     compound_of(kept)
+}
+
+/// The solids of a group that touch each other, each one by itself: the kernel does not cross the faces of one operand with
+/// each other, and where two of its solids touch the pieces of the result would not fit together.
+fn apart(operand: Shape) -> Answer<Vec<Shape>> {
+    one_by_one(&[operand], Meet::Touch)
 }
 
 /// `operands`, those whose solids come this close to each other solid by solid.
