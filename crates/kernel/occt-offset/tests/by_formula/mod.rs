@@ -44,7 +44,6 @@ const OCCT_IS_WRONG: &[&str] = &[
     "sphere_opening_sealed",
     // Not as exact as the test asks.
     "disphenoid half_height=1e-4",
-    "disphenoid half_length=1e-4",
     "disphenoid half_width=1e-4",
     "elliptic_cyl_shrunk",
     "flat-elliptic-cylinder-grown",
