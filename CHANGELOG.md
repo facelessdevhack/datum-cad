@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.6.0] - 2026-12-26
+
+### Fixed
+
+- **A bore that meets the wall of a hole exactly on the seam of that wall** is cut rightly. Such a plate with a tapped hole and a
+  cross bore was refused with E0417, and in some places of the bore a damaged solid came out without an error (5 of 56
+  holes from M3 to M12). OpenCASCADE has the same fault.
+
 ## [0.45.5.0] - 2026-12-26
 
 ### Fixed
