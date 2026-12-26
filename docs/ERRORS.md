@@ -4434,13 +4434,14 @@ with the faces and edges of the operands and with the bytes of a file. For a mes
 grows with the nodes too, so a fine deflection is not stopped for the triangles that it asks for.
 OpenCASCADE (the feature `opencascade`) has no such limit and may run for ever at such a place.
 
-A mesh is also stopped, and the message names the deflection, when the deflection needs more than 10
-million triangles on the body, or the memory of so many. Often that is seen before they are made.
-**Fix:** choose a larger `--deflection`, or write large bodies one by one.
-
 **Fix:** surfaces that nearly touch, nearly coincide or meet in a very flat angle can do this. Move or
 turn one of the bodies a little (0.01 mm), change the radius a little, or let the bodies overlap
 clearly. For an imported file: repair it in the program it comes from, or export it again.
+
+A mesh is also stopped, and the message names the deflection, when the deflection needs more than 10
+million triangles on the body, or too much work on one face: a ball may have about 5 million triangles, a
+long thin cone half as many. Often that is seen before they are made.
+**Fix:** choose a larger `--deflection`, or write large bodies one by one.
 
 ### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 

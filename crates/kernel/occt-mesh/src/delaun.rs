@@ -19,6 +19,9 @@ use std::f64::consts::PI;
 /// The most entries that the cells with the circles of one face may hold: half a gigabyte with the room beside them. The
 /// mesh of a ball with a million triangles has 2.4 million. Where all circles go through most of the cells it is many more.
 const MOST_CELL_ENTRIES: usize = 1 << 26;
+/// The most triangles that may be made for one face, those that later nodes take out again with them: half a minute of
+/// computing. A ball has 13 for each node, so its mesh may have 5 million triangles; a long cone has 25.
+const MOST_MADE: usize = 1 << 25;
 
 const ANG_DEVIATION_90_DEG: f64 = 90.0 * (PI / 180.0);
 const ANGLE_2PI: f64 = 2.0 * PI;
@@ -356,7 +359,7 @@ impl Delaun {
         let mut loop_edges = IntBoolMap::new();
         let mut circles: Vec<usize> = Vec::new();
         for &vertex_index in vertex_indices {
-            if self.circles.held() > MOST_CELL_ENTRIES {
+            if self.circles.held() > MOST_CELL_ENTRIES || self.mesh_data.nb_elements() > MOST_MADE {
                 return Err(Error::TooFine);
             }
             loop_edges.reset();

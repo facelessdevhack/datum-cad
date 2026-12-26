@@ -70,7 +70,7 @@ pub(crate) fn not_meshed(e: Error, deflection: f64) -> Failure {
         "E0519",
         format!(
             "the geometry kernel was stopped: a deflection of {deflection} mm needs more than {} million triangles on this \
-             body, or the memory of so many: choose a larger one",
+             body, or too much work on one face of it: choose a larger one",
             2 * MOST_NODES / 1_000_000
         ),
     )
@@ -527,5 +527,68 @@ impl Triangles {
         }));
         self.faces.resize(self.triangles.len(), face);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use occt_geom::{CylindricalSurface, Surface};
+    use occt_gp::Ax3;
+    use occt_topo::Builder;
+
+    use super::*;
+
+    /// 1300 x 600 fields on a cylinder of radius 10, two triangles each, with `last` between the last two columns (rad).
+    fn cylinder(last: f64) -> MeshedFace {
+        const ROWS: usize = 600;
+        let columns: Vec<f64> = (0..1300)
+            .map(|i| f64::from(i) * 0.004)
+            .chain([1299.0 * 0.004 + last])
+            .collect();
+        let surface = HSurface::new(Surface::Cylinder(
+            CylindricalSurface::new(Ax3::default(), 10.0).unwrap(),
+        ));
+        let mut mesh = Triangulation::new(0, 0, true, false);
+        for &u in &columns {
+            for v in 0..=ROWS {
+                let v = v as f64 * 0.01;
+                mesh.nodes.push(surface.d0(u, v).unwrap());
+                mesh.uv_nodes.push(Pnt2d::new(u, v));
+            }
+        }
+        for i in 0..columns.len() - 1 {
+            for j in 1..=ROWS {
+                let (a, b) = (i * (ROWS + 1) + j, (i + 1) * (ROWS + 1) + j);
+                mesh.triangles.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+            }
+        }
+        MeshedFace {
+            face: Builder.make_face(Some(surface.clone()), 1e-7),
+            surface: Some(surface),
+            mesh: HTriangulation::new(mesh),
+            on_edges: Some(Vec::new()),
+        }
+    }
+
+    /// (Such a face was left as it was, and the whole shape meshed again and again until the kernel gave up.)
+    #[test]
+    fn a_face_with_very_many_triangles_gets_the_few_more_that_it_needs() {
+        let face = cylinder(0.05);
+        let before = face.mesh.read().triangles.len();
+        assert!(before > MANY_TRIANGLES);
+        let off = || -> Vec<usize> {
+            let strayed = face.strayed().unwrap();
+            (0..strayed.len()).filter(|&t| strayed[t] > 0.001).collect()
+        };
+        let few = off();
+        assert_eq!(few.len(), 1200);
+        assert!(face.split(&few).unwrap());
+        // The lines at both ends of the face stay as they are, with the triangles there.
+        assert!(off().len() < 10, "{}", off().len());
+        let more = face.mesh.read().triangles.len() - before;
+        assert!((1200..12_000).contains(&more), "{more}");
+        // But not where most of them would have to be split.
+        let all: Vec<usize> = (0..before).collect();
+        assert!(!face.split(&all).unwrap());
     }
 }
