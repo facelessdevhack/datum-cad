@@ -78,7 +78,7 @@ fn faces_one_by_one(s: &Shape) -> Vec<String> {
         if !model.faces[k].is_set(STATUS_FAILURE) {
             let kind = one.faces[0].surface.as_ref().unwrap().get_type();
             let ModelData { faces, edges, .. } = &mut one;
-            meshed = Some(MeshAlgo::get_algo(kind, params).perform(&mut faces[0], 0, edges, params));
+            meshed = Some(MeshAlgo::get_algo(kind, params).perform(&mut faces[0], 0, edges, params, &Default::default()));
         }
         (one, meshed)
     };
