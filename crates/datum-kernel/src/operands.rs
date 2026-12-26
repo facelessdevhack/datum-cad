@@ -297,6 +297,15 @@ impl Placed {
         &self.place
     }
 
+    /// No coordinate of its points is larger (mm), neither here nor where it was made.
+    pub fn farthest(&self) -> f64 {
+        let own = self.known.body.root().map_or(0.0, |root| {
+            let [x, y, z] = root.centre;
+            Pnt::new(x, y, z).distance(&Pnt::default()) + root.reach
+        });
+        own + self.place.transformation().translation_part().modulus()
+    }
+
     /// Where `other` stands, seen from here.
     pub fn towards(&self, other: &Placed) -> Trsf {
         let place = self.place.inverted().multiplied(&other.place);
