@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.45.7.0] - 2026-12-26
+## [0.45.8.0] - 2026-12-26
 
 ### Changed
 
@@ -17,6 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - A round whose faces do not meet is no longer given back: the better of two ways is taken, and a body that cannot be meshed
   is refused (E0430).
+
+## [0.45.7.0] - 2026-12-26
+
+### Fixed
+
+- **A loft from a U, a hook or a similar outline to a turned or scaled copy with more points** joins the corners that belong
+  together. The walls could run askew without an error, with OpenCASCADE too: 11 % of the volume of a U was missing.
 
 ## [0.45.6.0] - 2026-12-26
 

@@ -1284,6 +1284,49 @@ fn a_loft_to_a_half_turn_is_refused_and_its_sound_neighbours_are_built() {
     }
 }
 
+/// A U and a thin hook, each below a copy that is 1.3 times as large, turned by 1 degree and has one more point, in the middle of
+/// its lowest side. The rays from the centre by which OCCT looks for the counterparts find a wrong order there: 4728.147 and
+/// 3161.994 mm3, without an error (#288). When every corner goes to its own counterpart, the section at the part t of the height
+/// is the outline times (1 - t) + 1.3 t R, R the turn, and so the volume is known.
+#[test]
+#[cfg(not(feature = "opencascade"))]
+fn a_loft_to_a_turned_copy_with_one_more_point_joins_the_counterparts() {
+    let u: &[(f64, f64)] = &[
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 30.0),
+        (25.0, 30.0),
+        (25.0, 5.0),
+        (5.0, 5.0),
+        (5.0, 30.0),
+        (0.0, 30.0),
+    ];
+    let hook: &[(f64, f64)] = &[
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 9.0),
+        (28.0, 9.0),
+        (28.0, 2.0),
+        (0.0, 2.0),
+    ];
+    for (low, area, height, right) in [(u, 400.0, 10.0, 5319.736), (hook, 74.0, 30.0, 2952.453)] {
+        let (s, c) = 1f64.to_radians().sin_cos();
+        let known = area * height / 3.0 * (1.0 + 1.3 * 1.3 + 1.3 * c);
+        close(known, right, 1e-6, "the formula");
+        let mut high = low.to_vec();
+        high.insert(1, (15.0, 0.0));
+        for (x, y) in &mut high {
+            (*x, *y) = (1.3 * (c * *x - s * *y), 1.3 * (s * *x + c * *y));
+        }
+        let mut b = OcctBackend::new();
+        let low = b.profile(low).expect("lower");
+        let high = b.profile(&high).expect("upper");
+        let high = b.translate(high, 0.0, 0.0, height).expect("moved");
+        let solid = b.loft(&[low, high]).expect("a sound loft");
+        close(b.volume(solid).expect("volume"), known, 1e-6, "the loft");
+    }
+}
+
 /// An L below a square, and a circle below a rounded rectangle that is turned a little. The rays from the centre by which
 /// OCCT looks for the counterparts of the corners find no order there, and it had no loft ("NCollection_DataMap::Find").
 #[test]
