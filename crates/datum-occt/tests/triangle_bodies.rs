@@ -413,3 +413,30 @@ fn a_strip_without_thickness_between_two_cubes_is_nothing() {
         assert!((shared - want).abs() < 1e-9, "{lo:?}: {shared}, not {want}");
     }
 }
+
+// Value: protects=joining an STL with a solid ends in an error with a code that says what the STL lacks and what to bring instead (#205); fails_when=the message is the name of an alert inside the kernel, or has no code; why_new=the tests of an STL measure it, none builds with it; seam=construct; no_claim=where in the design the error points
+#[test]
+#[cfg(not(feature = "opencascade"))] // (OpenCASCADE says it in its own words.)
+fn an_stl_joined_with_a_solid_says_that_it_holds_none() {
+    let mut b = OcctBackend::new();
+    let mesh = body(&mut b, &block_with_a_skin(), false);
+    let solid = b.box3(5.0, 5.0, 5.0).expect("box");
+    for op in [BooleanOp::Fuse, BooleanOp::Cut, BooleanOp::Intersect] {
+        for parts in [[mesh, solid], [solid, mesh]] {
+            let made = b.construct(op, &parts).and_then(|h| b.volume(h));
+            let Err(e) = made else {
+                // (A surface is cut by a solid, or crossed with it: no volume comes out.)
+                assert!(op != BooleanOp::Fuse && made == Ok(0.0), "{op:?}: {made:?}");
+                continue;
+            };
+            // (Of a cut the kernel gives the open surface that is left, and datum refuses that.)
+            let code = e.code.as_deref();
+            let open = op != BooleanOp::Fuse && code == Some("E0417");
+            assert!(code == Some("E0446") || open, "{op:?}: {e:?}");
+            assert!(
+                e.message.contains("STL") && !e.message.contains("BOPAlgo"),
+                "{e:?}"
+            );
+        }
+    }
+}
