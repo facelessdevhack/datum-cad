@@ -2,11 +2,21 @@
 //! BRepMesh_FaceDiscret (ModelingAlgorithms/TKMesh/BRepMesh): meshes all faces of a model.
 
 use crate::data::{EdgeData, ModelData, Parameters, STATUS_FAILURE, STATUS_REUSED};
-use crate::mesh_algo::MeshAlgo;
+use crate::error::{Error, Result};
+use crate::mesh_algo::{MeshAlgo, MOST_NODES};
+use occt_parallel::work;
+use std::sync::atomic::AtomicUsize;
+
+/// The steps of work that the operation may do more for each node, for what follows the meshing of the faces: the faces
+/// that cross in the mesh, the closing of the mesh. (That takes up to some 1100 steps for a node.)
+const STEPS_AFTER_PER_NODE: u64 = 2_000;
 
 /// BRepMesh_FaceDiscret::performInternal. A face reads the shared edges and what it gives is stored afterwards, in the order
 /// of the faces, so the faces can be meshed at the same time with the same result.
-pub fn discretize_faces(model: &mut ModelData, params: &Parameters) -> bool {
+///
+/// Err where the faces would get too many nodes together.
+pub fn discretize_faces(model: &mut ModelData, params: &Parameters) -> Result<bool> {
+    let made = AtomicUsize::new(0);
     let ModelData { faces, edges, .. } = model;
     let shared: &[EdgeData] = edges;
     let found = occt_parallel::map_mut(params.in_parallel, true, faces, &mut (), || (), |_, i, face| {
@@ -17,12 +27,19 @@ pub fn discretize_faces(model: &mut ModelData, params: &Parameters) -> bool {
             face.set_status(STATUS_FAILURE);
             return None;
         };
-        Some(MeshAlgo::get_algo(surface.get_type(), params).perform(face, i, shared, params))
+        Some(MeshAlgo::get_algo(surface.get_type(), params).perform(face, i, shared, params, &made))
     });
+    // The sum is the same in any order of the faces, and so is whether it is too large.
+    let made = made.into_inner();
+    if made > MOST_NODES {
+        return Err(Error::TooFine);
+    }
+    // What comes after looks at every triangle that is now made.
+    work::allow(made as u64 * STEPS_AFTER_PER_NODE);
     for (face, meshed) in faces.iter_mut().zip(found) {
         if let Some(meshed) = meshed {
             meshed.store(face, edges);
         }
     }
-    true
+    Ok(true)
 }

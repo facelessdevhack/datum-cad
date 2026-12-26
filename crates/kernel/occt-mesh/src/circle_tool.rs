@@ -62,6 +62,10 @@ impl CircleTool {
     pub fn is_empty(&self) -> bool {
         self.circles.is_empty()
     }
+    /// The entries of all cells together.
+    pub fn held(&self) -> usize {
+        self.cells.held()
+    }
     /// MakeCircle: the centre and the radius, None where the points lie together or in a line.
     pub fn make_circle(p1: &XY, p2: &XY, p3: &XY) -> Option<(XY, f64)> {
         let sq_precision = precision::p_confusion() * precision::p_confusion();

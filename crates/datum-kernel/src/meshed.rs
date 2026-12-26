@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use occt_geom::{GeomSurface, HSurface};
 use occt_gp::{Pnt, Pnt2d, XYZ};
-use occt_mesh::{IncrementalMesh, Parameters};
+use occt_mesh::mesh_algo::MOST_NODES;
+use occt_mesh::{Error, IncrementalMesh, Parameters};
 use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::poly::{HTriangulation, Triangulation};
@@ -42,8 +43,7 @@ pub(crate) fn asked(deflection: f64) -> Parameters {
 }
 
 pub(crate) fn mesh(s: &Shape, deflection: f64) -> Answer<()> {
-    IncrementalMesh::perform(s, asked(deflection))?;
-    Ok(())
+    meshed(s, asked(deflection))
 }
 
 /// The same with fewer triangles, for collisions: what is off by too much is split afterwards, where it is.
@@ -53,8 +53,21 @@ pub(crate) fn mesh_coarsely(s: &Shape, deflection: f64) -> Answer<()> {
         angle: 0.5,
         ..Parameters::default()
     };
-    IncrementalMesh::perform(s, given)?;
-    Ok(())
+    meshed(s, given)
+}
+
+fn meshed(s: &Shape, parameters: Parameters) -> Answer<()> {
+    let deflection = parameters.deflection;
+    match IncrementalMesh::perform(s, parameters) {
+        Ok(_) => Ok(()),
+        Err(Error::TooFine) => fail!(
+            code "E0519",
+            "the geometry kernel was stopped: the deflection {deflection} mm is too fine for this body, its mesh would have \
+             more than {} million triangles, or take as much memory to make: ask for a larger deflection",
+            2 * MOST_NODES / 1_000_000
+        ),
+        Err(other) => Err(other.into()),
+    }
 }
 
 /// A face with its triangles, both in the frame of the face itself.

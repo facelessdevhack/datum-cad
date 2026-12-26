@@ -149,6 +149,30 @@ pub fn allow(more: u64) {
     LATER.set(LATER.get() + more);
 }
 
+/// Runs `work`, whose first `steps` are not counted: for work that grows with a result that the caller asked for, and
+/// that the caller knows is made. What it does beyond them counts as ever, so work that makes no headway still ends.
+///
+/// `work` must not run items at the same time.
+pub fn free<R>(steps: u64, work: impl FnOnce() -> R) -> R {
+    let more = i64::try_from(steps).unwrap_or(NONE).min(NONE - LIMIT.get());
+    allow(more as u64);
+    let from = used();
+    // The items of a loop are not told about work that may be taken off again.
+    let told = TOLD.replace(-1);
+    let done = catch_unwind(AssertUnwindSafe(work));
+    let spent = ((used() - from) as i64).min(more);
+    TOLD.set(told);
+    let left = SOON.get() + LATER.get() - (more - spent);
+    LIMIT.set(LIMIT.get() - more);
+    SOON.set(left.min(LOOK));
+    LATER.set(left - left.min(LOOK));
+    done.unwrap_or_else(|panic| match panic.downcast::<TooMuchWork>() {
+        // The limit of the operation, not the one with the free steps.
+        Ok(_) => resume_unwind(Box::new(TooMuchWork { limit: LIMIT.get() as u64 })),
+        Err(other) => resume_unwind(other),
+    })
+}
+
 /// What the thread has counted, for a while in which it counts something else. Put back even when that panics.
 struct Before {
     soon: i64,
@@ -450,5 +474,21 @@ mod tests {
         assert!(limited(1 << 30, || room::<f64>(1u64 << 40)).is_err());
         assert!(limited(1 << 30, || room::<f64>(u64::MAX)).is_err());
         assert!(limited(100, || room::<f64>(100_000)).is_err());
+    }
+
+    #[test]
+    fn free_steps_are_not_counted_and_the_others_are() {
+        let spend = |free_steps, steps| {
+            limited(100_000, || {
+                ticks(10);
+                free(free_steps, || (0..steps).for_each(|_| tick()));
+                used()
+            })
+        };
+        assert_eq!(spend(50_000, 40_000), Ok(10));
+        assert_eq!(spend(50_000, 60_000), Ok(10_010));
+        assert_eq!(spend(500_000, 400_000), Ok(10));
+        assert_eq!(spend(50_000, 149_990), Ok(100_000));
+        assert_eq!(spend(50_000, 149_991), Err(TooMuchWork { limit: 100_000 }));
     }
 }

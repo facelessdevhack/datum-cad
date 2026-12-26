@@ -23,6 +23,8 @@ use crate::range_splitter::{RangeSplitter, SplitterKind};
 use crate::shape_tool::add_in_face;
 use crate::vertex_tool::{DegreeOfFreedom, MeshVertex};
 use occt_geom::SurfaceType;
+use occt_parallel::work;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use occt_gp::{gp, precision, Pnt, Pnt2d, Vec2d, Vec3, XY};
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
@@ -144,8 +146,9 @@ impl MeshAlgo {
             MeshAlgoType::Delabella => delabella_algo(surface_type, params),
         }
     }
-    fn mesher<'a>(&self, face_idx: usize, edges: &'a [EdgeData], params: &'a Parameters) -> Mesher<'a> {
+    fn mesher<'a>(&self, face_idx: usize, edges: &'a [EdgeData], params: &'a Parameters, made: &'a AtomicUsize) -> Mesher<'a> {
         Mesher {
+            made,
             algo: *self,
             params,
             edges,
@@ -162,15 +165,43 @@ impl MeshAlgo {
     /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
     ///
     /// A face whose meshing failed halfway has no triangulation. Other than in OCCT (DEPARTURES.md) its status says so.
-    pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Meshed {
-        let mut m = self.mesher(face_idx, edges, params);
+    /// `made` counts the nodes of all faces of the mesh.
+    pub fn perform(
+        &self,
+        face: &mut FaceData,
+        face_idx: usize,
+        edges: &[EdgeData],
+        params: &Parameters,
+        made: &AtomicUsize,
+    ) -> Meshed {
+        let mut m = self.mesher(face_idx, edges, params, made);
         match m.perform(face) {
+            // As if the node had been one too many: the mesh as a whole is refused.
+            Err(Error::TooFine) => {
+                made.fetch_add(MOST_NODES + 1, Relaxed);
+            }
             Err(Error::NotImplemented(_)) => face.set_status(STATUS_FAILURE),
             Err(_) if !crate::as_occt() => face.set_status(STATUS_FAILURE),
             _ => {}
         }
         Meshed { pcurve_nodes: m.pcurve_nodes, triangulation: m.triangulation }
     }
+}
+
+/// The steps of work (`occt_parallel::work`) that a node may take and that are not counted: the nodes are what the
+/// deflection asks for, however many. (A node takes some 3000 to 15000 steps.)
+const FREE_STEPS_PER_NODE: u64 = 20_000;
+
+/// The most nodes that the faces of one mesh may get, about half as many as its triangles. A mesh of so many triangles
+/// takes some gigabytes of memory.
+pub const MOST_NODES: usize = 2_000_000;
+
+/// Adds `nodes` to those of the mesh. Err where the mesh has too many then.
+fn count_nodes(made: &AtomicUsize, nodes: usize) -> Result<()> {
+    if made.fetch_add(nodes, Relaxed).saturating_add(nodes) > MOST_NODES {
+        return Err(Error::TooFine);
+    }
+    Ok(())
 }
 
 /// collectWirePoints: without the last point of each pcurve, which is the first of the next one.
@@ -194,7 +225,8 @@ pub(crate) fn wire_points(wire: &WireData, face_idx: usize, edges: &[EdgeData]) 
 pub(crate) fn is_outline_filled(face: &FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> bool {
     let Some(surface) = face.surface.as_ref() else { return true };
     let mut face = face.clone();
-    let mut m = MeshAlgo::get_algo(surface.get_type(), params).mesher(face_idx, edges, params);
+    let made = AtomicUsize::new(0);
+    let mut m = MeshAlgo::get_algo(surface.get_type(), params).mesher(face_idx, edges, params, &made);
     if !m.start(&mut face).unwrap_or(false) {
         return true;
     }
@@ -230,6 +262,8 @@ struct Mesher<'a> {
     params: &'a Parameters,
     edges: &'a [EdgeData],
     face_idx: usize,
+    /// The nodes that the faces of the mesh have got.
+    made: &'a AtomicUsize,
     structure: DataStructureOfDelaun,
     /// The points of the nodes in space.
     nodes_map: Vec<Pnt>,
@@ -443,7 +477,9 @@ impl Mesher<'_> {
             let mut vertices: Vec<usize> = (1..=self.nodes_map.len()).collect();
             let (u, v) = self.cells_count(face, vertices.len())?;
             let structure = std::mem::replace(&mut self.structure, DataStructureOfDelaun::new(0));
-            let mut mesher = Delaun::with_ds(structure, &mut vertices, u, v)?;
+            count_nodes(self.made, vertices.len())?;
+            let free = vertices.len() as u64 * FREE_STEPS_PER_NODE;
+            let mut mesher = work::free(free, || Delaun::with_ds(structure, &mut vertices, u, v))?;
             erase_free_links(&mut mesher.mesh_data);
             mesher
         };
@@ -482,7 +518,9 @@ impl Mesher<'_> {
         });
         std::mem::swap(&mut self.structure, &mut mesher.mesh_data);
         registered?;
-        mesher.add_vertices(&mut indices)?;
+        count_nodes(self.made, indices.len())?;
+        let free = indices.len() as u64 * FREE_STEPS_PER_NODE;
+        work::free(free, || mesher.add_vertices(&mut indices))?;
         Ok(!indices.is_empty())
     }
 

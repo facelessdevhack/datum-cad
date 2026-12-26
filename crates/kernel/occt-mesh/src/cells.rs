@@ -37,6 +37,7 @@ pub struct Cells {
     lists: Vec<Vec<u32>>,
     /// Lists of cells that got empty.
     unused: Vec<u32>,
+    held: usize,
 }
 
 /// The number of the cell along one axis: numbers that an int cannot hold are taken modulo its limit.
@@ -88,6 +89,7 @@ impl Cells {
                     })
                 });
                 self.lists[list as usize].push(target as u32);
+                self.held += 1;
             }
         }
     }
@@ -97,7 +99,10 @@ impl Cells {
         self.for_each_cell(min, max, |k| cells.push(k));
         for k in cells {
             if let Some(&list) = self.at.get(&k) {
-                self.lists[list as usize].retain(|&t| t != target as u32);
+                let held = &mut self.lists[list as usize];
+                let before = held.len();
+                held.retain(|&t| t != target as u32);
+                self.held -= before - held.len();
                 self.drop_if_empty(k, list);
             }
         }
@@ -106,9 +111,15 @@ impl Cells {
         if self.lists[list as usize].is_empty() {
             self.at.remove(&k);
             self.unused.push(list);
+            // Its room is given back: a list that was long once would hold it for the whole mesh.
+            self.lists[list as usize].shrink_to(8);
         }
     }
     /// Inspect(Pnt): shows what is in the cell of `p`. Where `keep` answers false the object leaves that cell.
+    /// The entries of all cells together: what the filter takes of memory grows with them.
+    pub fn held(&self) -> usize {
+        self.held
+    }
     pub fn inspect(&mut self, p: &XY, mut keep: impl FnMut(usize) -> bool) {
         let [x, y] = self.cell(p);
         let k = key(x, y);
@@ -125,6 +136,10 @@ impl Cells {
         }
         if free > 0 {
             list.drain(..free);
+            self.held -= free;
+            if list.capacity() > 64 && list.len() < list.capacity() / 4 {
+                list.shrink_to(2 * list.len());
+            }
             self.drop_if_empty(k, at);
         }
     }

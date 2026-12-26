@@ -43,8 +43,8 @@ impl MeshContext {
     pub fn pre_process_model(&mut self) -> Result<bool> {
         self.model.as_mut().map_or(Ok(false), |m| pre_process_model(m, &self.parameters))
     }
-    pub fn discretize_faces(&mut self) -> bool {
-        self.model.as_mut().is_some_and(|m| discretize_faces(m, &self.parameters))
+    pub fn discretize_faces(&mut self) -> Result<bool> {
+        self.model.as_mut().map_or(Ok(false), |m| discretize_faces(m, &self.parameters))
     }
     /// Other than in OCCT (DEPARTURES.md) the faces of a body do not cross in the mesh.
     fn uncross_faces(&mut self) -> Result<bool> {
@@ -62,7 +62,7 @@ impl MeshContext {
             && self.discretize_edges()
             && self.heal_model()
             && self.pre_process_model()?
-            && self.discretize_faces()
+            && self.discretize_faces()?
             && self.uncross_faces()?
             && self.post_process_model()?)
     }

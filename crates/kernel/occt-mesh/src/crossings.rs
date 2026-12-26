@@ -11,6 +11,7 @@ use crate::edge_discret::insert_points;
 use crate::error::Result;
 use crate::mesh_algo::MeshAlgo;
 use crate::model_healer::fix_face_boundaries;
+use std::sync::atomic::AtomicUsize;
 use occt_bndbase::bvh::{BoxSet, BvhBox3, PairTraverse};
 use occt_geom::SurfaceType;
 use occt_gp::{precision, Pnt2d, XYZ};
@@ -301,7 +302,7 @@ pub fn uncross_faces(model: &mut ModelData, given: &Parameters) -> Result<bool> 
         let shared: &[crate::data::EdgeData] = edges;
         let found = occt_parallel::map_mut(given.in_parallel, true, faces, &mut (), || (), |_, i, face| {
             let surface = face.surface.as_ref().filter(|_| changed.contains(&i))?;
-            Some(MeshAlgo::get_algo(surface.get_type(), given).perform(face, i, shared, given))
+            Some(MeshAlgo::get_algo(surface.get_type(), given).perform(face, i, shared, given, &AtomicUsize::new(0)))
         });
         for (face, meshed) in faces.iter_mut().zip(found) {
             if let Some(meshed) = meshed {
