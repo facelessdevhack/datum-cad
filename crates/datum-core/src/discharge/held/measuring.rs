@@ -193,8 +193,7 @@ fn is_joined_by(design: &Design, id: ShapeId, connected: &BTreeSet<ShapeId>) -> 
         matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse)
             && shape.inputs.iter().any(|x| connected.contains(x))
     };
-    !connected.is_empty()
-        && any_below(design, id, |x| design.shapes.get(x.0).is_some_and(joins))
+    !connected.is_empty() && any_below(design, id, |x| design.shapes.get(x.0).is_some_and(joins))
 }
 
 impl Source {
@@ -261,11 +260,12 @@ impl Held {
         if !self.has_source_of(frames, piece) {
             return None;
         }
-        let is_volume = matches!(
-            pred.metric,
-            Metric::Volume | Metric::Mass | Metric::Weight
-        );
-        let roots = || self.roots.iter().filter(|x| root.is_none_or(|root| x.shape == root));
+        let is_volume = matches!(pred.metric, Metric::Volume | Metric::Mass | Metric::Weight);
+        let roots = || {
+            self.roots
+                .iter()
+                .filter(|x| root.is_none_or(|root| x.shape == root))
+        };
         let told = || {
             let mut held: Vec<(ShapeId, &Frame)> = Vec::new();
             for source in &cut.sources {

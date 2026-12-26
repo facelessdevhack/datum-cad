@@ -717,9 +717,10 @@ impl Held {
     /// something it is made from itself. (A copy of a part that is only seated somewhere is a body of its own.)
     fn is_unrelated(&self, design: &Design, id: ShapeId) -> bool {
         let is_seated = |shape| self.is_seated(shape) && shape != id;
-        !self.has_source_of(&self.all, id) && !any_below(design, id, |shape| {
-            self.all.contains_key(&shape) && !is_seated(shape)
-        })
+        !self.has_source_of(&self.all, id)
+            && !any_below(design, id, |shape| {
+                self.all.contains_key(&shape) && !is_seated(shape)
+            })
     }
 
     /// Whether the shape is a body of its own that is measured where it was built although no deliverable holds it,

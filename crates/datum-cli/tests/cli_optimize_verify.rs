@@ -1936,7 +1936,8 @@ fn what_a_machine_asks_of_a_region_is_decided() {
     ];
     for (parts, emit, claims) in [
         (
-            heads + "let slides = move(box(60mm, 60mm, 5mm), -10mm, -10mm, -5mm);
+            heads
+                + "let slides = move(box(60mm, 60mm, 5mm), -10mm, -10mm, -5mm);
                 let floor = move(box(99mm, 99mm, 0.2mm), -20mm, -20mm, 0mm);
                 let head_free = cut(union(head_a, head_b), floor);",
             "assembly(head_a, head_b, turns_a, turns_b, slides)",
