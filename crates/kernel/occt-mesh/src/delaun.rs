@@ -120,10 +120,10 @@ pub struct Delaun {
 }
 
 impl Delaun {
-    fn over(mesh_data: DataStructureOfDelaun, reserved: usize) -> Self {
+    fn over(mesh_data: DataStructureOfDelaun) -> Self {
         Delaun {
             mesh_data,
-            circles: CircleTool::new(reserved),
+            circles: CircleTool::default(),
             sup_vert: Vec::with_capacity(3),
             init_circles: false,
             sup_trian: MeshTriangle::default(),
@@ -134,7 +134,7 @@ impl Delaun {
     }
     /// BRepMesh_Delaun(OldMesh, CellsCountU, CellsCountV, FillCircles): a mesh that is there already.
     pub fn from_mesh(ds: DataStructureOfDelaun, cells_u: i32, cells_v: i32, fill_circles: bool) -> Result<Self> {
-        let mut d = Self::over(ds, 0);
+        let mut d = Self::over(ds);
         if fill_circles {
             d.init_circles_tool(cells_u, cells_v)?;
         }
@@ -146,7 +146,7 @@ impl Delaun {
     }
     /// BRepMesh_Delaun(OldMesh, Vertices)
     pub fn with_vertices(ds: DataStructureOfDelaun, vertices: &[MeshVertex]) -> Result<Self> {
-        let mut d = Self::over(ds, vertices.len());
+        let mut d = Self::over(ds);
         if vertices.len() > 2 {
             let mut indices: Vec<usize> = vertices.iter().map(|v| d.mesh_data.add_node(*v, false)).collect();
             d.perform(&mut indices, -1, -1)?;
@@ -155,7 +155,7 @@ impl Delaun {
     }
     /// BRepMesh_Delaun(OldMesh, VertexIndices, CellsCountU, CellsCountV)
     pub fn with_ds(ds: DataStructureOfDelaun, vertex_indices: &mut [usize], cells_u: i32, cells_v: i32) -> Result<Self> {
-        let mut d = Self::over(ds, vertex_indices.len());
+        let mut d = Self::over(ds);
         d.perform(vertex_indices, cells_u, cells_v)?;
         Ok(d)
     }

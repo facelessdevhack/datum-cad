@@ -3,6 +3,7 @@
 //! through the corners of the triangles, and which of them hold a point.
 
 use crate::cells::Cells;
+use crate::containers::Numbered;
 use occt_gp::{gp, precision, XY};
 
 /// BRepMesh_Circle
@@ -33,7 +34,8 @@ impl Circle {
 #[derive(Clone)]
 pub struct CircleTool {
     cells: Cells,
-    circles: Vec<Circle>,
+    /// A deleted one is out.
+    circles: Numbered<Circle>,
     /// What Select found last.
     shot: Vec<usize>,
     face_min: XY,
@@ -45,17 +47,20 @@ pub struct CircleTool {
 /// Fewer entries than this are not worth a look at all of them.
 const FEW_ENTRIES: usize = 1 << 20;
 
-impl CircleTool {
-    pub fn new(reserved_size: usize) -> Self {
+impl Default for CircleTool {
+    fn default() -> Self {
         CircleTool {
             cells: Cells::new(10.0, 10.0),
-            circles: Vec::with_capacity(reserved_size.max(64)),
+            circles: Numbered::default(),
             shot: Vec::new(),
             face_min: XY::new(0.0, 0.0),
             face_max: XY::new(0.0, 0.0),
             purge_at: FEW_ENTRIES,
         }
     }
+}
+
+impl CircleTool {
     /// SetMinMaxSize: only cells between these two points get circles.
     pub fn set_min_max_size(&mut self, min: XY, max: XY) {
         self.face_min = min;
@@ -99,15 +104,13 @@ impl CircleTool {
     }
     /// Bind(Index, Circle)
     pub fn bind(&mut self, index: usize, location: XY, radius: f64) {
-        if index >= self.circles.len() {
-            self.circles.resize(index + 1, Circle::default());
-        }
-        self.circles[index] = Circle::new(location, radius);
-        self.fill_cells(index);
+        let circle = Circle::new(location, radius);
+        self.circles.set(index, circle);
+        self.fill_cells(index, circle);
         if self.cells.held() > self.purge_at {
             // (Else those of cells that nobody asks for any more would stay.)
             let circles = &self.circles;
-            self.cells.purge(|i| circles[i].radius >= 0.0);
+            self.cells.purge(|i| circles.get(i).is_some());
             self.purge_at = FEW_ENTRIES.max(2 * self.cells.held());
         }
         if self.cells.are_too_large() {
@@ -120,15 +123,14 @@ impl CircleTool {
     fn halve_cells(&mut self) {
         self.cells = self.cells.halved();
         for i in 0..self.circles.len() {
-            if self.circles[i].radius > 0.0 {
-                self.fill_cells(i);
+            if let Some(&circle) = self.circles.get(i) {
+                self.fill_cells(i, circle);
             }
         }
         self.purge_at = FEW_ENTRIES.max(2 * self.cells.held());
     }
     /// Puts a circle into the cells that it reaches.
-    fn fill_cells(&mut self, index: usize) {
-        let Circle { location, radius } = self.circles[index];
+    fn fill_cells(&mut self, index: usize, Circle { location, radius }: Circle) {
         let max = XY::new((location.x() + radius).min(self.face_max.x()), (location.y() + radius).min(self.face_max.y()));
         let min = XY::new((location.x() - radius).max(self.face_min.x()), (location.y() - radius).max(self.face_min.y()));
         self.cells.add(index, &min, &max);
@@ -145,11 +147,7 @@ impl CircleTool {
     }
     /// Delete: the circle leaves its cells when they are looked at.
     pub fn delete(&mut self, index: usize) {
-        if let Some(c) = self.circles.get_mut(index) {
-            if c.radius > 0.0 {
-                c.radius = -1.0;
-            }
-        }
+        self.circles.remove(index);
     }
     /// Select: the circles around a point.
     pub fn select(&mut self, p: &XY) -> &mut Vec<usize> {
@@ -157,10 +155,7 @@ impl CircleTool {
         let (circles, shot) = (&self.circles, &mut self.shot);
         shot.clear();
         self.cells.inspect(p, |i| {
-            let c = &circles[i];
-            if c.radius < 0.0 {
-                return false;
-            }
+            let Some(c) = circles.get(i) else { return false };
             let (dx, dy) = (p.x() - c.location.x(), p.y() - c.location.y());
             // OCCT compares a difference of squares with the square of the tolerance, and says itself that this is no
             // distance.
