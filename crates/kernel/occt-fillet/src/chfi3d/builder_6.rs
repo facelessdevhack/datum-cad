@@ -1136,6 +1136,20 @@ impl Builder {
             let noprol = *intl >= 3;
             fin = self.go_on(&mut the_walk, false, target, noprol, data, spine, &faces, &mut bif, func, f_inv)?;
         }
+        // Where the round ends on both faces, OCCT makes the surface longer by its tangents, and that leaves the ball's
+        // way. The ball rolls on instead, over the borders of the faces, as far as it gets.
+        let mut rolled_on = [false; 2];
+        if self.rolls && self.rolls_on {
+            if reverse && *intf != 0 && deb.cas == [true; 2] {
+                let start = line_bounds(the_walk.line()?)?.0;
+                rolled_on[0] = self.go_past(&mut the_walk, std_max(start - rab, sp_first), func, f_inv)?;
+            }
+            if forward && *intl != 0 && fin.cas == [true; 2] {
+                let end = line_bounds(the_walk.line()?)?.1;
+                rolled_on[1] = self.go_past(&mut the_walk, std_min(end + rab, sp_last), func, f_inv)?;
+            }
+        }
+        self.rolled_on |= rolled_on != [false; 2];
         let mut line = the_walk.line()?.clone();
         (*first, *last) = line_bounds(&line)?;
 
@@ -1185,7 +1199,7 @@ impl Builder {
                 }
                 *first = guide_parameter(&line, 1)?;
             }
-            if *gd1 && *gd2 {
+            if *gd1 && *gd2 && !rolled_on[0] {
                 let start = guide_parameter(&line, 1)?;
                 target = std_max(std_min(start - rab, *first), sp_first);
                 data.change(|d| d.set_first_extension_value((start - target).abs()));
@@ -1220,7 +1234,7 @@ impl Builder {
                 nbpnt = line.nb_points();
                 *last = guide_parameter(&line, nbpnt)?;
             }
-            if *gf1 && *gf2 {
+            if *gf1 && *gf2 && !rolled_on[1] {
                 let end = guide_parameter(&line, nbpnt)?;
                 target = std_min(std_max(end + rab, *last), sp_last);
                 data.change(|d| d.set_last_extension_value((target - end).abs()));
@@ -1229,6 +1243,33 @@ impl Builder {
         }
         *lin = Some(Rc::new(line));
         Ok(true)
+    }
+
+    /// Goes on with a walk that has ended on the borders of both faces, to the parameter `target` of the guide, on the
+    /// surfaces of the faces. `false` when the ball does not get there; the walk is then as before.
+    fn go_past(
+        &self,
+        the_walk: &mut Walking,
+        target: f64,
+        func: &mut dyn BlendFunction,
+        f_inv: &mut dyn BlendFuncInv,
+    ) -> Result<bool> {
+        let before = the_walk.line()?.clone();
+        let twisted = [the_walk.twist_on_s1(), the_walk.twist_on_s2()];
+        the_walk.classification_on_s1(false);
+        the_walk.classification_on_s2(false);
+        the_walk.check2d(true);
+        let done = the_walk.continu(func, f_inv, target)?;
+        let (first, last) = line_bounds(the_walk.line()?)?;
+        let there = f64::min((first - target).abs(), (last - target).abs()) <= 10.0 * self.tolesp;
+        the_walk.classification_on_s1(true);
+        the_walk.classification_on_s2(true);
+        the_walk.check2d(false);
+        if done && there && twisted == [the_walk.twist_on_s1(), the_walk.twist_on_s2()] {
+            return Ok(true);
+        }
+        the_walk.go_back_to(before);
+        Ok(false)
     }
 
     /// The part of `ComputeData` that looks where the walk ended, at its start or at its end, and goes on when only one

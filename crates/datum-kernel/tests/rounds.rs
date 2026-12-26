@@ -296,3 +296,27 @@ fn the_round_of_crossed_cylinders_is_that_of_the_ball() {
     ];
     assert_points_of_the_ball(&mut c, round, R, &inner);
 }
+
+/// Half a ball, cut by an upright cylinder on which the round of its rim ends (#282). The surface of the round has to go on
+/// past the end of the rim as the ball rolls: made longer by its tangents it lay 0.85 mm off, and the body was 46 mm³ too
+/// large.
+#[test]
+fn a_round_that_ends_on_a_cylinder_is_that_of_the_ball_up_to_it() {
+    let mut c = new_ctx(DIGESTS);
+    let body = c.pin_mut().sphere(150.0).unwrap();
+    let above = c.pin_mut().box3(300.0, 300.0, 75.0).unwrap();
+    let above = c.pin_mut().translate(above, -150.0, -150.0, 0.0).unwrap();
+    let body = c.pin_mut().cut(body, above).unwrap();
+    let hole = c.pin_mut().cylinder(120.0, 300.0).unwrap();
+    let hole = c.pin_mut().translate(hole, 25.0, 0.0, -150.0).unwrap();
+    let body = c.pin_mut().cut(body, hole).unwrap();
+    let ring = c.pin_mut().cylinder(150.02, 0.02).unwrap();
+    let inside = c.pin_mut().cylinder(149.98, 0.02).unwrap();
+    let ring = c.pin_mut().cut(ring, inside).unwrap();
+    let ring = c.pin_mut().translate(ring, 0.0, 0.0, -0.01).unwrap();
+    let before = c.volume(body).unwrap();
+    let round = c.pin_mut().round_in(body, ring, 25.0, false).unwrap();
+    // What lies between the flat side, the ball and the torus, as far as the cylinder leaves it, by an integral of its own.
+    let taken = before - c.volume(round).unwrap();
+    assert!((taken - 76212.663568).abs() < 0.02, "{taken}");
+}

@@ -91,6 +91,10 @@ pub struct Builder {
     pub(crate) repaired: bool,
     /// The round between two faces has the sections of the ball that rolls between them, not OCCT's circles.
     pub(crate) rolls: bool,
+    /// Does that ball roll on past the ends of the edge, or is the surface made longer by its tangents as in OCCT?
+    pub(crate) rolls_on: bool,
+    /// Has it rolled on past an end?
+    pub(crate) rolled_on: bool,
     /// A round had to roll on an edge, because the face beside it is too narrow. Those have OCCT's circles, always.
     pub(crate) met_edge: bool,
 }
@@ -334,6 +338,19 @@ impl Builder {
     /// sections some rounds are not made, and only the caller can ask again without.
     pub fn roll(&mut self, on: bool) {
         self.rolls = on;
+        self.rolls_on = on;
+    }
+
+    /// Whether the ball of [`Builder::roll`] goes on past the ends of the edge, over the face that the round ends
+    /// on, as far as OCCT makes the surface longer. Without it this is done by its tangents, as in OCCT: that leaves the ball's way, but it
+    /// builds some rounds whose two ends come near to each other.
+    pub fn roll_on(&mut self, on: bool) {
+        self.rolls_on = on;
+    }
+
+    /// Whether the ball has rolled on past an end of an edge. If not, the round is the same without [`Builder::roll_on`].
+    pub fn rolled_on(&self) -> bool {
+        self.rolled_on
     }
 
     /// Whether a round rolls on an edge somewhere. Its sections there are OCCT's circles, which do not quite fit to those of

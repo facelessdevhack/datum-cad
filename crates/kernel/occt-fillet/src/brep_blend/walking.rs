@@ -524,6 +524,12 @@ impl Walking {
         Ok(true)
     }
 
+    /// Takes a line of before, when a walk that went on from it is of no use.
+    pub fn go_back_to(&mut self, line: Line) {
+        self.line = line;
+        self.done = true;
+    }
+
     pub fn continu(&mut self, func: &mut dyn BlendFunction, func_inv: &mut dyn BlendFuncInv, p: f64) -> Result<bool> {
         if !self.done {
             return Err(Error::NotDone("BRepBlend_Walking::Continu"));
