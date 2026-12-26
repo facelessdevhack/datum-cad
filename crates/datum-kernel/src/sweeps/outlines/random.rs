@@ -164,7 +164,7 @@ fn sections(c: &mut OcctCtx, seed: u64) -> Option<(Vec<usize>, bool)> {
 }
 
 /// So many steps from the first section to the last, and so many points around an outline where it is curved. The second and the
-/// third are for lofts of which the first say that they are sound and `loft` that they are not.
+/// third are for lofts of which the first say that they are sound and `loft` that they are not, or that have another volume.
 const LOOKS: [[usize; 2]; 3] = [[2000, 320], [40_000, 320], [4000, 8000]];
 /// What is nearer than this (mm) says nothing.
 const NEAR: f64 = 1e-3;
@@ -479,6 +479,21 @@ fn ring(walls: &[Wall], k: usize) -> Vec<V2> {
         .collect()
 }
 
+/// The area of an outline, positive on the left of the way.
+fn area(p: &[V2]) -> f64 {
+    let next = |i: usize| p[(i + 1) % p.len()];
+    (0..p.len())
+        .map(|i| 0.5 * turned(less(p[i], p[0]), less(next(i), p[0])))
+        .sum()
+}
+
+/// The volume between the walls: the areas at all heights together.
+fn volume(walls: &[Wall], heights: &[f64]) -> f64 {
+    let areas: Vec<f64> = (0..heights.len()).map(|k| area(&ring(walls, k))).collect();
+    let slice = |k: usize| 0.5 * (areas[k] + areas[k + 1]) * (heights[k + 1] - heights[k]);
+    (0..heights.len() - 1).map(slice).sum()
+}
+
 /// How two outlines at one height cross.
 fn meet(p: &[V2], q: &[V2]) -> Truth {
     // A point of the one inside the other, and one outside. (Farther than that is clearly so.)
@@ -616,9 +631,7 @@ fn simple(walls: &[Wall]) -> (Truth, f64) {
         let p = ring(walls, k);
         let n = p.len();
         let next = |i: usize| p[(i + 1) % n];
-        let area: f64 = (0..n)
-            .map(|i| 0.5 * turned(less(p[i], p[0]), less(next(i), p[0])))
-            .sum();
+        let area = area(&p);
         let mut before = vec![0.0; n + 1];
         for i in 0..n {
             before[i + 1] = before[i] + far(p[i], next(i));
@@ -693,7 +706,8 @@ fn time() -> f64 {
     ns.unwrap_or(0.0) / 1e6
 }
 
-/// Loft `seed`: a line about it, and whether what is told is wrong. None: there are no such sections, or no loft.
+/// Loft `seed`: a line about it, and whether what is told is wrong. (All sections have a loft. If it is not sound, that is told.)
+/// None: there are no such sections.
 fn look(seed: u64) -> Option<(String, bool)> {
     let mut c = empty_ctx();
     let mut c = c.pin_mut();
@@ -707,7 +721,7 @@ fn look(seed: u64) -> Option<(String, bool)> {
     let start = time();
     let solid = match lofted(&mut loft) {
         Ok(solid) => solid,
-        Err(why) => return Some((format!("{seed} {kind} NoLoft {why:?}"), false)),
+        Err(why) => return Some((format!("{seed} {kind} NoLoft {why:?}"), true)),
     };
     let made = time() - start;
     let ends = [loft.first_shape(), loft.last_shape()];
@@ -732,17 +746,22 @@ fn look(seed: u64) -> Option<(String, bool)> {
     let so = |fine: [usize; 2]| match around(&solid, ends, fine) {
         Ok((walls, heights)) => {
             let (truth, at) = truth(&walls, &heights);
-            (format!("{truth:?}"), at)
+            (format!("{truth:?}"), at, volume(&walls, &heights).abs())
         }
-        Err(why) => (format!("None({})", why.replace(' ', "_")), 0.0),
+        Err(why) => (format!("None({})", why.replace(' ', "_")), 0.0, 0.0),
     };
-    let (mut truth, mut at) = so(LOOKS[0]);
+    let (mut truth, mut at, mut volume) = so(LOOKS[0]);
+    // (The points around an outline are few for one that turns sharply. More of them come nearer to its area.)
+    let built = crate::volumes::signed_volume(&solid).unwrap();
+    let missed = |volume: f64| built / volume - 1.0;
     for finer in &LOOKS[1..] {
-        if truth == "Sound" && refused {
-            (truth, at) = so(*finer);
+        if truth == "Sound" && (refused || missed(volume).abs() > 1e-3) {
+            (truth, at, volume) = so(*finer);
         }
     }
-    let wrong = truth == "Sound" && answer.is_some() || truth == "Crosses" && !refused;
+    let missed = missed(volume);
+    let right = missed.abs() < 1e-3;
+    let wrong = truth == "Sound" && (answer.is_some() || !right) || truth == "Crosses" && !refused;
     let told = match told {
         Walls::Apart => "Apart".to_string(),
         Walls::Cross(place) => format!("Cross@{:.3}", place.point.z()),
@@ -752,7 +771,7 @@ fn look(seed: u64) -> Option<(String, bool)> {
     let mark = if wrong { "WRONG" } else { "ok" };
     let answer = answer.unwrap_or("built".into());
     Some((
-        format!("{seed} {kind} {truth} {told} {mark} at={at:.4} made={made:.1} walls={took:.2} loft={whole:.1} | {answer}"),
+        format!("{seed} {kind} {truth} {told} {mark} at={at:.4} missed={missed:.1e} made={made:.1} walls={took:.2} loft={whole:.1} | {answer}"),
         wrong,
     ))
 }
@@ -764,8 +783,14 @@ fn random_lofts_are_told_right() {
         let (from, to) = asked.split_once("..").expect("LOFTS=0..500");
         (from.parse().unwrap(), to.parse().unwrap())
     });
+    // Two ellipses with one corner each, six circles, a circle below a rounded rectangle.
+    let known: &[u64] = if asked.is_none() {
+        &[4869, 2091, 4752]
+    } else {
+        &[]
+    };
     let mut wrong = Vec::new();
-    for seed in from..to {
+    for seed in (from..to).chain(known.iter().copied()) {
         let Some((line, bad)) = look(seed) else {
             continue;
         };
