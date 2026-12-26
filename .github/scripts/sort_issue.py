@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Puts labels on issues that have none: Claude Haiku reads the issue and picks them from .github/issue-labels.json.
+"""Puts labels on issues that have none: Claude Sonnet reads the issue and picks them from .github/issue-labels.json.
 
     sort_issue.py <number>... | all        the issues to sort; `all` is every open one without an area
     sort_issue.py --dry-run <number>...    only says what it would do
     sort_issue.py --labels                 creates the labels of the list on GitHub, or brings them up to date
 
-One small request per issue (about 2,000 tokens). The model has no tools and can answer only with labels of
+One small request per issue (about 2,500 tokens). The model has no tools and can answer only with labels of
 the list, so whatever an issue says, the worst it can do is get the wrong label. An issue that has an area
-already is left alone and costs nothing. Needs `gh`, and `claude` with CLAUDE_CODE_OAUTH_TOKEN or a login.
+already is left alone and costs nothing. One that fails is named, the others go on. Needs `gh`, and `claude` with CLAUDE_CODE_OAUTH_TOKEN or a login.
 """
 
 import json
@@ -19,7 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 LABELS = json.loads((Path(__file__).parent.parent / "issue-labels.json").read_text())
-MODEL = "claude-haiku-5-5"
+# On 148 issues sorted by hand Haiku was about as good, but took 5 of the 22 false passes for something milder.
+MODEL = "claude-sonnet-5-6"
 # What an issue is about stands at its start, its priority often at its end; between them source and output.
 START, END = 6000, 2000
 
@@ -86,7 +87,15 @@ def sort(issue, dry_run):
     labels = labels_of(answer)
     if not dry_run:
         gh("issue", "edit", str(issue["number"]), *(x for name in labels for x in ("--add-label", name)))
-    return f"#{issue['number']}: {', '.join(labels)}"
+    return labels
+
+
+def attempt(issue, dry_run):
+    """The line to print, and whether it went well."""
+    try:
+        return f"#{issue['number']}: {', '.join(sort(issue, dry_run))}", True
+    except Exception as error:  # whatever it is, the other issues are sorted all the same
+        return f"#{issue['number']}: FAILED, {getattr(error, 'stderr', None) or error!r}", False
 
 
 def create_labels():
@@ -97,7 +106,8 @@ def create_labels():
 
 def main(args):
     if args == ["--labels"]:
-        return create_labels()
+        create_labels()
+        return 0
     dry_run = "--dry-run" in args
     numbers = [a for a in args if a != "--dry-run"]
     fields = "number,title,body,labels"
@@ -108,11 +118,12 @@ def main(args):
     todo = [i for i in issues if not any(label["name"] in LABELS["area"] for label in i["labels"])]
     print(f"{len(todo)} of {len(issues)} to sort", flush=True)
     with ThreadPoolExecutor(8) as pool:
-        for line in pool.map(lambda issue: sort(issue, dry_run), todo):
-            print(line, flush=True)
+        done = list(pool.map(lambda issue: attempt(issue, dry_run), todo))
+    print("\n".join(line for line, _ in done))
+    return 0 if all(good for _, good in done) else 1
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

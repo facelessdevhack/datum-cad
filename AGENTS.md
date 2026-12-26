@@ -453,7 +453,7 @@ Optional: the function you suspect, and whether you read it or proved it.
 - **Search first** (`gh issue list --state all --search "…"`). Another example of a known bug is a comment there.
 - **Read, never run?** File it all the same, with `not reproduced` as the source, and the file and the function.
 - **Labels**: one area, one kind and one priority from `.github/issue-labels.json`, which says what each one means. You know
-  the bug best. An issue that comes without an area is sorted by a small model (`.github/scripts/sort_issue.py`).
+  the bug best. An issue that comes without an area is sorted by a model (`.github/scripts/sort_issue.py`).
 - **P1 needs a source that runs**: without one it is P2 at most. Not reproduced: also `needs repro`.
 
 A feature, `--label enhancement` with an area and a priority: `### What` (with a few lines of source as they should look) and `### Why`.
