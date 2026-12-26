@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.9.0] - 2026-12-26
+
+### Fixed
+
+- **A cylinder that touches a chamfered box along a line can be fused with it**, and so can other bodies that touch along a line
+  that ends inside both faces. The kernel took them for one shell and refused the result (E0417).
+- **No operation of the kernel writes into a body that other threads may read.** Four places did, each time with the number that
+  was there already. Debug builds, and so all tests, check every body for it now.
+
 ## [0.45.8.0] - 2026-12-26
 
 ### Changed
