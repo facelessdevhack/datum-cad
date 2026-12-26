@@ -57,10 +57,10 @@ fn the_work_of_a_mesh_is_the_same_with_any_number_of_threads() {
     let balls = Builder.make_compound();
     Builder.add(balls.as_shape(), &shape).unwrap();
     Builder.add(balls.as_shape(), MakeOneAxis::sphere(10.0).solid().unwrap().as_shape()).unwrap();
-    let params = Parameters { deflection: 1e-7, angle: 0.5, ..Parameters::default() };
     for threads in [1, 3, 24] {
         occt_parallel::set_threads(threads);
         occt_topo::brep_tools::clean(balls.as_shape(), false).unwrap();
+        let params = Parameters { deflection: 1e-7, angle: 0.5, ..Parameters::default() };
         let told = IncrementalMesh::perform(balls.as_shape(), params).err();
         assert!(matches!(told, Some(Error::TooFine)), "{told:?}, {threads} threads");
     }
