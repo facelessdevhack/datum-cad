@@ -21,7 +21,7 @@ use occt_geom::geom2d::{
     TrimmedCurve2d,
 };
 use occt_geom::{CurveType, SurfaceType};
-use occt_gp::{elclib, precision, Circ2d, Dir2d, Elips2d, Hypr2d, Lin, Lin2d, Parab2d, Pnt, Pnt2d, Vec2d};
+use occt_gp::{elclib, elslib, precision, Circ2d, Dir2d, Elips2d, Hypr2d, Lin, Lin2d, Parab2d, Pnt, Pnt2d, Vec2d};
 
 use crate::app_cont::{cmax, cmin};
 use crate::compute_approx::{compute_tol_u, compute_tol_v, ComputeApprox};
@@ -38,6 +38,31 @@ fn elementary(c: &CurveAdaptor) -> Result<Option<Elementary>> {
         CurveType::Parabola => Some(Elementary::Parabola(c.parabola()?)),
         CurveType::BSplineCurve | CurveType::BezierCurve | CurveType::OffsetCurve | CurveType::OtherCurve => None,
     })
+}
+
+/// The line `p` that OCCT gives for the projection of a circle, if it runs along the circle, and else nothing: the general
+/// method is taken then. (Not in OCCT, which takes each circle with an axis along that of the surface for one around it, and
+/// each other one on a torus for one around its tube. A short arc of any circle may lie on the surface.)
+fn unless_beside(p: Projector, s: &SurfaceAdaptor, c: &CurveAdaptor, tol: f64) -> Result<Projector> {
+    let (from, to) = (c.first_parameter(), c.last_parameter());
+    if !p.is_done() || p.get_type() != CurveType::Line || c.get_type() == CurveType::Line {
+        return Ok(p);
+    }
+    let line = p.line()?;
+    for t in [from, 0.5 * (from + to), to] {
+        let at = Curve3d::value(c, t)?;
+        let on_line = elclib::value_lin2d(t, &line);
+        let (u, v) = match s.get_type()? {
+            SurfaceType::Cylinder => elslib::parameters_cylinder(&s.cylinder()?, &at),
+            SurfaceType::Cone => elslib::parameters_cone(&s.cone()?, &at),
+            SurfaceType::Sphere => elslib::parameters_sphere(&s.sphere()?, &at),
+            _ => elslib::parameters_torus(&s.torus()?, &at),
+        };
+        if s.value(on_line.x(), on_line.y())?.distance(&at) > s.value(u, v)?.distance(&at) + tol {
+            return Ok(proj_init());
+        }
+    }
+    Ok(p)
 }
 
 /// IsoIsDeg
@@ -278,19 +303,19 @@ impl ProjectedCurve {
             }
             SurfaceType::Cylinder => {
                 self.result = match elementary(&my_curve)? {
-                    Some(e) => project_cylinder(&s.cylinder()?, &e)?,
+                    Some(e) => unless_beside(project_cylinder(&s.cylinder()?, &e)?, s, c, self.tolerance)?,
                     None => proj_init(),
                 };
             }
             SurfaceType::Cone => {
                 self.result = match elementary(&my_curve)? {
-                    Some(e) => project_cone(&s.cone()?, &e)?,
+                    Some(e) => unless_beside(project_cone(&s.cone()?, &e)?, s, c, self.tolerance)?,
                     None => proj_init(),
                 };
             }
             SurfaceType::Sphere => {
                 let mut p = match elementary(&my_curve)? {
-                    Some(e) => project_sphere(&s.sphere()?, &e)?,
+                    Some(e) => unless_beside(project_sphere(&s.sphere()?, &e)?, s, c, self.tolerance)?,
                     None => proj_init(),
                 };
                 if p.is_done() {
@@ -317,7 +342,7 @@ impl ProjectedCurve {
             }
             SurfaceType::Torus => {
                 self.result = match elementary(&my_curve)? {
-                    Some(e) => project_torus(&s.torus()?, &e)?,
+                    Some(e) => unless_beside(project_torus(&s.torus()?, &e)?, s, c, self.tolerance)?,
                     None => proj_init(),
                 };
             }
