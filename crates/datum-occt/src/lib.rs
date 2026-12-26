@@ -2747,14 +2747,13 @@ fn message_err(msg: &str) -> GeometryError {
             return GeometryError::new(message).with_between([low, high]);
         }
     }
-    // The Rust kernel has a limit of work. Whatever the operation, its error says so.
-    if let Some((_, rest)) = msg.split_once("E0519:") {
-        return GeometryError::new(rest.trim()).with_code("E0519");
+    // The Rust kernel has a limit of work (E0519), whatever the operation, and booleans of solids only (E0446).
+    for code in ["E0519", "E0446", "E0417"] {
+        if let Some((_, rest)) = msg.split_once(&format!("{code}:")) {
+            return GeometryError::new(rest.trim()).with_code(code);
+        }
     }
-    match msg.split_once("E0417:") {
-        Some((_, rest)) => GeometryError::new(rest.trim()).with_code("E0417"),
-        None => GeometryError::new(msg),
-    }
+    GeometryError::new(msg)
 }
 
 /// The shim's flat `cylindrical_spans` rows (8 numbers each) as spans.

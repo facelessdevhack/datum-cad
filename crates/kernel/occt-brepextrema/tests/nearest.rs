@@ -492,3 +492,50 @@ fn beside_the_ported_search() {
     }
     println!("400 pairs: {own:.3} s and {bodies:.3} s for the bodies; the ported one {ported:.3} s, {wrong} times wrong");
 }
+
+/// `n` times `n` of `hole` cut out of the top of a plate, `apart` from each other, and as many of `body` in them, `by` beside.
+fn seats(n: usize, apart: f64, hole: Kind, body: Kind, by: V) -> (Body, Body) {
+    let many = |kind: Kind, by: V| {
+        // (A pin goes through the plate.)
+        let low = if matches!(kind, Kind::Cylinder(..)) { -10.0 } else { 0.0 };
+        (0..n * n).map(move |k| Solid { kind, place: place([0.0, 0.0, 1.0], 0.0, [apart * (k % n) as f64 + by[0], apart * (k / n) as f64 + by[1], by[2] + low]) }.shape())
+    };
+    let side = apart * n as f64;
+    let plate = Solid { kind: Kind::Block([side, side, 3.0]), place: place([0.0, 0.0, 1.0], 0.0, [-0.5 * apart, -0.5 * apart, -3.0]) };
+    let mut op = occt_bop::BooleanOperation::with_multi(vec![plate.shape()], many(hole, [0.0; 3]).collect(), occt_bop::Operation::Cut);
+    op.build();
+    let builder = occt_topo::Builder;
+    let bodies = builder.make_compound().into_shape();
+    many(body, by).for_each(|s| builder.add(&bodies, &s).unwrap());
+    (Body::new(op.shape()).unwrap(), Body::new(&bodies).unwrap())
+}
+
+/// Rings in their grooves, balls in their sockets and pins in their holes, a hundred or more in one plate: each is as near as
+/// the others, and all along (issue #242). They stand on the axis of their hole, aside of it, or a little too high: then a
+/// circle at the rim is nearest.
+#[test]
+fn many_seats_in_a_plate() {
+    let (ring, ball, pin) = (|t| Kind::Ring(5.0, t), Kind::Ball, |r| Kind::Cylinder(r, 20.0));
+    let up = 0.05;
+    for (n, apart, hole, body, by, want) in [
+        (10, 16.0, ring(1.2), ring(1.0), [0.0; 3], 0.2),
+        (6, 16.0, ring(1.2), ring(1.0), [up, 0.0, 0.0], 0.15),
+        (6, 16.0, ring(1.2), ring(1.0), [0.0, 0.0, -up], 0.15),
+        (6, 16.0, ring(1.2), ring(1.0), [0.0, 0.0, up], 1.2f64.hypot(up) - 1.0),
+        (12, 6.0, ball(2.0), ball(1.9), [0.0; 3], 0.1),
+        (12, 6.0, ball(2.0), ball(1.9), [0.0, 0.0, up], 2f64.hypot(up) - 1.9),
+        (12, 6.0, pin(2.0), pin(1.9), [0.0; 3], 0.1),
+        (12, 6.0, pin(2.0), pin(1.9), [up, 0.0, 0.0], 0.05),
+    ] {
+        let (plate, bodies) = seats(n, apart, hole, body, by);
+        let start = Instant::now();
+        let found = nearest(&plate, &bodies, &Trsf::default()).unwrap().unwrap();
+        let took = start.elapsed().as_secs_f64();
+        assert!((found.distance - want).abs() < 1e-9, "{}, not {want}: {hole:?} {body:?} {by:?}", found.distance);
+        // (Whether they are nearer than half of that, and as near as a little more.)
+        for (reach, is) in [(0.5 * want, false), (0.9 * want, false), (1.01 * want, true)] {
+            assert_eq!(within(&plate, &bodies, &Trsf::default(), reach).unwrap().is_some(), is, "{reach}: {hole:?} {body:?} {by:?}");
+        }
+        println!("{n} {hole:?} {by:?}: {took:.2} s");
+    }
+}
