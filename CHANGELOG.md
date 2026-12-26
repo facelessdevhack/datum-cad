@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.11.0] - 2026-12-27
+
+### Fixed
+
+- **`interference` finds solids that lie in each other also after something was cut from their group.** Since v0.45.0.0 a `cut` or
+  an `intersect` of a `union` or a pattern welded those of its solids that overlap into one body, so the check passed with
+  0 mm³. **Whoever checked such a group with v0.45.0.0 to v0.45.10.0 should run `datum verify` again.** Each solid of a group is
+  cut by itself now and stays a body of its own, as the language says.
+
 ## [0.45.10.0] - 2026-12-26
 
 ### Fixed
