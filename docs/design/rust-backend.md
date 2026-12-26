@@ -123,7 +123,7 @@ face of the other. The C++ side says `E0417` for operands that overlap themselve
 
 | function | kind | state | |
 |---|---|---|---|
-| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | done | `MakeFillet` / `MakeChamfer`. Every result is checked: closed, valid, as many solids, a volume the round can account for. Rounds are asked for within 1e-5 mm, not the 1e-4 mm of the kernel and of the C++ side: only so a corner of three rounds between flat sides is surely a sphere. A round that does not build so gets a second try with 1e-4 mm. |
+| `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges` | call | done | `MakeFillet` / `MakeChamfer`. Every result is checked: closed, valid, as many solids, a volume the round can account for. A round of one radius follows the ball that rolls between the faces; the C++ side takes OCCT's circles across the edge. Rounds are asked for within 1e-5 mm, not the 1e-4 mm of the kernel: only so a corner of three rounds between flat sides is surely a sphere. The ways, in this order: the ball within 1e-5, OCCT's circles within 1e-5, the circles within 1e-4. The later ones are tried where the first does not build, leaves faces more than 0.01 mm apart, or rolls on an edge; then the smallest gap wins, and a body with such a gap must get triangles (`DEPARTURES.md`). |
 | `round_in` | own | done | The choice of edges, and why a fillet failed, are datum's. Needs the stripe status and the faulty contours of the builder. |
 | `offset_shape` | call | done | `MakeOffsetShape::perform_by_join`; `BRepOffset_MakeOffset::SelfInter` is not ported, OpenCASCADE does not call it from there. |
 | `shell` | call | done | `MakeThickSolid::make_thick_solid_by_join` |
