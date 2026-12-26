@@ -312,6 +312,37 @@ fn corner_case(v: &Value) -> Result<Vec<f64>> {
 
 /// A corner of a ball that does touch its two faces (`blend_rest ball`), and what of the answer is wrong by its formula:
 /// the ball lies at the given centre, and each curve of a side is the same in space, on the face and on the ball.
+/// OCCT may take the circle on the ball for a line in (u, v) that lies a little beside it. The kernel has a curve there
+/// (`unless_beside` in DEPARTURES.md). If the curve lies on the circle at 1000 places and OCCT's line does not, the numbers of
+/// the line take the place of those of the curve in `numbers`. All others stay to be compared.
+fn line_beside_circle(numbers: &mut [f64], want: &[f64], ds: &DataStructure, d: &ChFiDSSurfData, ball: &SphericalSurface) {
+    // What stands behind the curve: four corners. The curve: whether there is one, its ends, and place and direction twice.
+    let Some(at) = numbers.len().checked_sub(20 + 11).filter(|_| numbers.len() == want.len()) else {
+        return;
+    };
+    let line = &want[at..at + 11];
+    let i = d.interference_on_s2();
+    let (Some(circle), Some(curve)) = (curve_in(ds, i.line_index()), i.p_curve_on_surf()) else {
+        return;
+    };
+    if line[1] > -1.0e100 || matches!(&**curve, Curve2d::Line(_)) {
+        return;
+    }
+    let (a, b) = (i.first_parameter(), i.last_parameter());
+    let off = |uv: &dyn Fn(f64) -> Pnt2d| {
+        let gap = |t: f64| {
+            let q = uv(t);
+            ball.d0(q.x(), q.y()).unwrap().distance(&circle.d0(t).unwrap())
+        };
+        (0..=1000).map(|k| gap(a + (b - a) * f64::from(k) / 1000.0)).fold(0.0, f64::max)
+    };
+    let on_line = |t: f64| Pnt2d::new(line[3] + (t - 0.2) * line[5], line[4] + (t - 0.2) * line[6]);
+    let (ours, theirs) = (off(&|t| curve.d0(t).unwrap()), off(&on_line));
+    if ours < 1.0e-7 && ours < theirs {
+        numbers[at..at + 11].copy_from_slice(line);
+    }
+}
+
 fn ball_case(v: &Value) -> Result<(Vec<f64>, Option<String>)> {
     let (x, radii, uv) = (fs(&v["in"]), fs(&v["radii"]), fs(&v["uv"]));
     let (turned, centre) = (fs(&v["turned"]), fs(&v["centre"]));
@@ -358,7 +389,7 @@ fn ball_case(v: &Value) -> Result<(Vec<f64>, Option<String>)> {
         p(1),
         p(2),
     )?;
-    let numbers = dump(&ds, &d, ok);
+    let mut numbers = dump(&ds, &d, ok);
     if !ok {
         return Ok((numbers, None));
     }
@@ -366,6 +397,9 @@ fn ball_case(v: &Value) -> Result<(Vec<f64>, Option<String>)> {
     let Some(Surface::Sphere(ball)) = made.as_deref() else {
         return Ok((numbers, Some("no ball".into())));
     };
+    if v["out"].is_array() {
+        line_beside_circle(&mut numbers, &fs(&v["out"]), &ds, &d, ball);
+    }
     // The curve on the ball is approximated within 1e-7.
     let far = centre.iter().fold(r + radii[1], |m, c| m.max(c.abs()));
     let near = 5.0e-7 + 1.0e-7 * r + 1.0e-13 * far;

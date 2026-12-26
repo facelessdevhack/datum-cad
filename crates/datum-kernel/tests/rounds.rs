@@ -356,6 +356,32 @@ impl Numbers {
     }
 }
 
+/// Half a ball, cut by two planes that cross at the end of its rim. The round ends on both, and the kernel closes it with a free
+/// surface there. That lay 0.4 mm beside the ball that rolls on, without an error (#282).
+#[test]
+fn a_free_surface_beside_the_ball_at_the_end_of_a_round_is_refused() {
+    let mut c = new_ctx(DIGESTS);
+    // Each plane goes through (32, 0, 0) with the normal (sin t cos w, sin t sin w, cos t).
+    let mut beyond = |t: f64, w: f64| {
+        let k = c.pin_mut().box3(400.0, 400.0, 400.0).unwrap();
+        let far = 32.0 * t.sin() * w.cos();
+        let k = c.pin_mut().translate(k, -200.0, -200.0, far).unwrap();
+        let k = c.pin_mut().rotate(k, 0.0, 1.0, 0.0, t).unwrap();
+        c.pin_mut().rotate(k, 0.0, 0.0, 1.0, w).unwrap()
+    };
+    let (one, other) = (beyond(1.31, 1.57), beyond(0.99, 1.47));
+    let both = c.pin_mut().fuse(one, other).unwrap();
+    let (body, ring) = half_a_ball(c.pin_mut(), 64.0, both);
+    let Err(e) = c.pin_mut().round_in(body, ring, 9.4, false) else {
+        panic!("this body was wrong whenever it was built: compare it with the ball")
+    };
+    assert!(
+        e.what().contains("beside the rolling ball at (2"),
+        "{}",
+        e.what()
+    );
+}
+
 /// A block of 60 x 40 x 30 mm. The edge above the side x = 0 is rounded, and beside it lies a hole that is seen neither on
 /// the top nor on that side: drilled from below, across, or a hollow ball. The builder does not see it, and gave back a
 /// body whose round goes through the wall of the hole. How deep it stands in the round is known: the round is a quarter
