@@ -693,7 +693,8 @@ fn time() -> f64 {
     ns.unwrap_or(0.0) / 1e6
 }
 
-/// Loft `seed`: a line about it, and whether what is told is wrong. None: there are no such sections, or no loft.
+/// Loft `seed`: a line about it, and whether what is told is wrong. (All sections have a loft. If it is not sound, that is told.)
+/// None: there are no such sections.
 fn look(seed: u64) -> Option<(String, bool)> {
     let mut c = empty_ctx();
     let mut c = c.pin_mut();
@@ -707,7 +708,7 @@ fn look(seed: u64) -> Option<(String, bool)> {
     let start = time();
     let solid = match lofted(&mut loft) {
         Ok(solid) => solid,
-        Err(why) => return Some((format!("{seed} {kind} NoLoft {why:?}"), false)),
+        Err(why) => return Some((format!("{seed} {kind} NoLoft {why:?}"), true)),
     };
     let made = time() - start;
     let ends = [loft.first_shape(), loft.last_shape()];
@@ -764,8 +765,14 @@ fn random_lofts_are_told_right() {
         let (from, to) = asked.split_once("..").expect("LOFTS=0..500");
         (from.parse().unwrap(), to.parse().unwrap())
     });
+    // Two ellipses with one corner each, six circles, a circle below a rounded rectangle.
+    let known: &[u64] = if asked.is_none() {
+        &[4869, 2091, 4752]
+    } else {
+        &[]
+    };
     let mut wrong = Vec::new();
-    for seed in from..to {
+    for seed in (from..to).chain(known.iter().copied()) {
         let Some((line, bad)) = look(seed) else {
             continue;
         };

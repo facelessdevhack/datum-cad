@@ -534,6 +534,63 @@ fn lofts_of_turned_ellipses() {
     v.end("lofts of turned ellipses");
 }
 
+/// Circles that start a little beside each other: their corners must not change places. OCCT has no loft of many of these.
+#[test]
+fn lofts_of_circles_that_start_beside_each_other() {
+    let (mut r, mut v) = (Rng(11), Verdict::new());
+    for i in 0..40 {
+        // (Corners taken for one turn a wall by 6 degrees at most: (1 - cos 6) / 3 of the volume between two sections.)
+        let (n, radius, step) = (2 + r.below(5), r.u(1., 20.), r.u(1., 20.));
+        let mut mk = ThruSections::new(true, i % 2 == 0, 1e-6);
+        for j in 0..n {
+            mk.add_wire(&turned_ellipse(step * j as f64, r.u(-3., 3.), radius, radius));
+        }
+        mk.build().unwrap();
+        assert!(mk.is_done(), "{i}: {n} circles");
+        v.judge(&format!("{i} circles {n}"), mk.shape(), PI * radius * radius * step * (n - 1) as f64, 2e-3, &[]);
+    }
+    v.end("lofts of circles that start beside each other");
+}
+
+/// An L, a U and a thin hook are not seen whole from their centres, and one section has a corner more. OCCT has no loft of these.
+/// The other section is as large as `k` times the first, turned, moved, begun anywhere and run through either way.
+#[test]
+fn lofts_of_outlines_not_seen_whole_from_their_centres() {
+    let outlines: [(&[(f64, f64)], f64); 3] = [
+        (&[(0., 0.), (20., 0.), (20., 4.), (5., 4.), (5., 18.), (0., 18.)], 150.),
+        (&[(0., 0.), (20., 0.), (20., 15.), (16., 15.), (16., 4.), (5., 4.), (5., 15.), (0., 15.)], 179.),
+        (&[(0., 0.), (30., 0.), (30., 9.), (28., 9.), (28., 2.), (0., 2.)], 74.),
+    ];
+    let (mut r, mut v) = (Rng(12), Verdict::new());
+    for i in 0..45 {
+        let (corners, area) = outlines[i % 3];
+        let (k, height, by) = (r.u(0.4, 2.), r.u(2., 40.), r.u(-0.05, 0.05));
+        let mut more = corners.to_vec();
+        let at = r.below(corners.len() as u64) as usize;
+        let (a, b, f) = (corners[at], corners[(at + 1) % corners.len()], r.u(0.2, 0.8));
+        more.insert(at + 1, (a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)));
+        let begin = r.below(more.len() as u64) as usize;
+        more.rotate_left(begin);
+        if r.below(2) == 0 {
+            more.reverse();
+        }
+        let aside = (r.u(-5., 5.), r.u(-5., 5.));
+        let section = |of: &[(f64, f64)], z: f64, k: f64, by: f64| {
+            let place = |&(x, y): &(f64, f64)| Pnt::new(k * (x * by.cos() - y * by.sin()) + aside.0 * z, k * (x * by.sin() + y * by.cos()) + aside.1 * z, z);
+            polygon(&of.iter().map(place).collect::<Vec<_>>(), true)
+        };
+        let mut mk = ThruSections::new(true, i % 2 == 0, 1e-6);
+        mk.add_wire(&section(corners, 0., 1., 0.));
+        mk.add_wire(&section(&more, height, k, by));
+        mk.build().unwrap();
+        assert!(mk.is_done(), "{i}: {corners:?}");
+        // Straight lines from a corner to the same one, turned by `by`.
+        let volume = area * height / 3. * (1. + k * k + k * by.cos());
+        v.judge(&format!("{i} {corners:?} k {k} by {by}"), mk.shape(), volume, 1e-6, &[]);
+    }
+    v.end("lofts of outlines not seen whole from their centres");
+}
+
 /// The order of the wire, its direction and the place it starts from do not change a loft.
 #[test]
 fn lofts_of_turned_wires() {

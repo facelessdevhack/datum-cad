@@ -459,6 +459,11 @@ fn angles_round(edges: &[Vec<Vec3>], axis: &Vec3) -> Vec<f64> {
     edges.iter().map(|points| points.windows(2).map(|side| one(&side[0], &side[1])).sum()).collect()
 }
 
+/// How far a part of the way round lies from the start, on the shorter side.
+fn away(part: f64) -> f64 {
+    part.min(1.0 - part)
+}
+
 /// `BuildConnectedEdges`: the edges of a closed wire that follow an edge.
 fn build_connected_edges(a_wire: &Wire, start_edge: &Edge, start_vertex: &Vertex) -> Result<Vec<Edge>> {
     let mut map_ve = IndexedDataMapOfShapeListOfShape::new();
@@ -663,9 +668,154 @@ impl CompatibleWires {
         Ok(())
     }
 
+    /// `SameNumberByPolarMethod`: each section gets a corner wherever another one has one, seen from the centre. Where the
+    /// corners do not come in the same order round all sections, once more with fewer corners taken for one: two that lie near
+    /// one corner may have changed places. An outline that is not seen whole from its centre (an L) has no such order at all:
+    /// there the way along the outline decides. (OCCT takes the corners as they come, or has no loft.)
     fn same_number_by_polar_method(&mut self, with_rotation: bool) -> Result<()> {
+        let (given, percent) = (self.my_work.clone(), self.my_percent);
+        let mut told = None;
+        while self.my_percent > 1e-7 {
+            let done = self.by_polar_method_once(with_rotation);
+            if matches!(done, Ok(true)) {
+                self.my_percent = percent;
+                return Ok(());
+            }
+            told.get_or_insert((done, self.my_status));
+            self.my_percent *= 0.1;
+            self.my_status = ThruSectionErrorStatus::Done;
+            self.my_work.clone_from(&given);
+        }
+        self.my_percent = percent;
+        if !matches!(self.same_number_by_length(with_rotation), Ok(true)) {
+            let (done, status) = told.unwrap_or((Ok(false), ThruSectionErrorStatus::Failed));
+            self.my_status = status;
+            done?;
+        }
+        Ok(())
+    }
+
+    /// The centre of each section and the axis of its plane, from the first to the last that is no point.
+    fn planes(&self, ideb: usize, ifin: usize) -> Result<(Vec<Pnt>, Vec<Vec3>)> {
+        let mut pos = vec![Pnt::default(); self.my_work.len()];
+        let mut axe = vec![Vec3::default(); self.my_work.len()];
+        for i in ideb..=ifin {
+            if let Some(pln) = plane_of_wire(&self.my_work[i])? {
+                pos[i] = *pln.location();
+                axe[i] = Vec3::from_dir(pln.axis().direction());
+            }
+        }
+        Ok((pos, axe))
+    }
+
+    /// Cuts all sections at the same parts of the way round. Each starts where it lies best against the one before; corners
+    /// closer than `my_percent` of an edge are taken for one. The answer: whether all have the same number of edges now.
+    fn same_number_by_length(&mut self, with_rotation: bool) -> Result<bool> {
+        const PARTS: usize = 256;
+        let (ideb, mut ifin) = (usize::from(self.my_d1), self.my_work.len() - 1 - usize::from(self.my_d2));
+        let v_closed = !self.my_d1 && !self.my_d2 && self.my_work[ideb].is_same(&self.my_work[ifin]);
+        ifin -= usize::from(v_closed);
+        let (pos, axe) = self.planes(ideb, ifin)?;
+
+        // For each section where it starts, as a part of the way round, and its corners as seen from the start of the first one.
+        let (mut axis, mut before, mut between) = (Vec3::default(), Vec::<Vec3>::new(), 0.0);
+        let mut starts = vec![0.0; self.my_work.len()];
+        let (mut corners, mut most) = (Vec::new(), 1);
+        for i in ideb..=ifin {
+            let mut points = points_of_edges(&self.my_work[i], &pos[ideb], |mut p| {
+                for rang in ((ideb + 1)..=i).rev() {
+                    p = transform_pnt_plane(with_rotation, &p, &pos[rang], &axe[rang], &pos[rang - 1], &axe[rang - 1])?;
+                }
+                Ok(p)
+            })?;
+            if i == ideb {
+                axis = way_round(&points);
+            } else if way_round(&points).dot(&axis) < 0.0 {
+                let edges: Vec<Edge> = wire_edges_and_vertices(&self.my_work[i])?.iter().rev().map(|(e, _)| e.reversed()).collect();
+                self.my_work[i] = MakeWire::from_edges(&edges)?.wire()?.clone();
+                points.reverse();
+                points.iter_mut().for_each(|edge| edge.reverse());
+            }
+            let mut ends = compute_acr(&self.my_work[i])?;
+            ends[0] = 0.0;
+            let at = |part: usize| {
+                let part = part as f64 / PARTS as f64;
+                let k = ends[1..].iter().position(|end| part < *end).unwrap_or(points.len() - 1);
+                let along = (part - ends[k]) / (ends[k + 1] - ends[k]) * (points[k].len() - 1) as f64;
+                let j = (along as usize).min(points[k].len() - 2);
+                points[k][j].multiplied(1.0 - (along - j as f64)).added(&points[k][j + 1].multiplied(along - j as f64))
+            };
+            let here: Vec<Vec3> = (0..PARTS).map(at).collect();
+            if i > ideb {
+                // Where the points lie nearest to those before: between the best start and the two beside it, too.
+                let fits = |start: usize| -> f64 { (0..PARTS).map(|k| before[k].dot(&here[(start + k) % PARTS])).sum() };
+                let all: Vec<f64> = (0..PARTS).map(fits).collect();
+                let best = (0..PARTS).fold(0, |best, k| if all[k] > all[best] { k } else { best });
+                let (low, high) = (all[(best + PARTS - 1) % PARTS], all[(best + 1) % PARTS]);
+                let bend = 2.0 * all[best] - low - high;
+                if bend > 0.0 {
+                    between += 0.5 * (high - low) / bend;
+                }
+                starts[i] = (best as f64 + between) / PARTS as f64;
+                before = (0..PARTS).map(|k| here[(best + k) % PARTS]).collect();
+            } else {
+                before = here;
+            }
+            most = most.max(points.len());
+            corners.extend(ends[..points.len()].iter().map(|c| ((c - starts[i]).rem_euclid(1.0), i)));
+        }
+
+        // The cuts: corners of different sections that lie beside each other make one, the nearest first. Begun behind the widest
+        // gap, so that none lies on both sides of the start.
+        corners.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let n = corners.len();
+        let gap = |k: usize| (corners[k].0 - corners[(k + n - 1) % n].0).rem_euclid(1.0);
+        let widest = (0..n).fold(0, |widest, k| if gap(k) > gap(widest) { k } else { widest });
+        corners.rotate_left(widest);
+        let origin = corners[0].0;
+        let mut cuts: Vec<Vec<(f64, usize)>> = corners.iter().map(|(c, i)| vec![((c - origin).rem_euclid(1.0), *i)]).collect();
+        loop {
+            occt_parallel::tick();
+            let long = |k: usize| cuts[k + 1][cuts[k + 1].len() - 1].0 - cuts[k][0].0;
+            let strange = |k: &usize| cuts[*k].iter().all(|(_, i)| cuts[k + 1].iter().all(|(_, j)| i != j));
+            let nearest = (0..cuts.len() - 1).filter(strange).min_by(|a, b| long(*a).total_cmp(&long(*b)));
+            let Some(k) = nearest.filter(|k| long(*k) < self.my_percent / most as f64) else {
+                break;
+            };
+            let next = cuts.remove(k + 1);
+            cuts[k].extend(next);
+        }
+
+        for i in ideb..=ifin {
+            // The first corner of the section is one of the cuts, and that of the first section comes first.
+            let own = |cut: &Vec<(f64, usize)>| {
+                let there = cut.iter().find(|(_, j)| *j == i).map(|(c, _)| *c);
+                let c = there.unwrap_or(cut.iter().map(|(c, _)| c).sum::<f64>() / cut.len() as f64);
+                ((c + origin + starts[i]).rem_euclid(1.0), there.is_some())
+            };
+            let at: Vec<(f64, bool)> = cuts.iter().map(own).collect();
+            let mut new: Vec<f64> = at.iter().filter(|(_, there)| !there).map(|(c, _)| *c).collect();
+            new.sort_by(f64::total_cmp);
+            let old = self.my_work[i].clone();
+            let cut = insert_acr(&old, &new, p_confusion())?;
+            self.note_pieces(&old, &cut)?;
+            let mut edges: Vec<Edge> = wire_edges_and_vertices(&cut)?.into_iter().map(|(e, _)| e).collect();
+            if edges.len() != cuts.len() {
+                return Ok(false);
+            }
+            let first = (0..at.len()).fold(0, |first, k| if away(at[k].0) < away(at[first].0) { k } else { first });
+            edges.rotate_right(first);
+            self.my_work[i] = MakeWire::from_edges(&edges)?.wire()?.clone();
+        }
+        if v_closed {
+            self.my_work[ifin + 1] = self.my_work[ideb].clone();
+        }
+        Ok(true)
+    }
+
+    /// Whether the corners came in order.
+    fn by_polar_method_once(&mut self, with_rotation: bool) -> Result<bool> {
         let nb_sects = self.my_work.len();
-        let given = self.my_work.clone();
         let mut edge_new_edges = ListMap::new();
 
         let mut all_closed = true;
@@ -676,7 +826,7 @@ impl CompatibleWires {
         }
         if !all_closed {
             self.my_status = ThruSectionErrorStatus::NotSameTopology;
-            return Ok(());
+            return Ok(false);
         }
 
         let mut ideb = 0usize;
@@ -728,14 +878,7 @@ impl CompatibleWires {
             }
         }
 
-        let mut pos = vec![Pnt::default(); nb_sects];
-        let mut axe = vec![Vec3::default(); nb_sects];
-        for i in ideb..=ifin {
-            if let Some(pln) = plane_of_wire(&self.my_work[i])? {
-                pos[i] = *pln.location();
-                axe[i] = Vec3::from_dir(pln.axis().direction());
-            }
-        }
+        let (mut pos, mut axe) = self.planes(ideb, ifin)?;
         if self.my_d1 {
             let sv = seq_of_vertices(&self.my_work[0])?;
             pos[0] = point(&sv[0])?;
@@ -753,7 +896,7 @@ impl CompatibleWires {
             let seq_v = seq_of_vertices(&self.my_work[i])?;
             if seq_v.len() > nb_max_v {
                 self.my_status = ThruSectionErrorStatus::Failed;
-                return Ok(());
+                return Ok(false);
             }
             for vi in seq_v {
                 bound(&mut r_map, vi.as_shape());
@@ -804,7 +947,7 @@ impl CompatibleWires {
             let seq_v = seq_of_vertices(&self.my_work[i])?;
             if seq_v.len() > nb_max_v || seq_v.len() > size_map {
                 self.my_status = ThruSectionErrorStatus::Failed;
-                return Ok(());
+                return Ok(false);
             }
             for vi in seq_v {
                 let root = search_root(&vi, &map_vlv);
@@ -848,144 +991,69 @@ impl CompatibleWires {
 
         let ibout = if v_closed { ifin.saturating_sub(1) } else { ifin };
         let ref_wire = self.my_work[ideb].clone();
+        // Points of a section as seen from the first one.
+        let seen = |w: &Wire, i: usize| {
+            points_of_edges(w, &pos[ideb], |mut p| {
+                for rang in ((ideb + 1)..=i).rev() {
+                    p = transform_pnt_plane(with_rotation, &p, &pos[rang], &axe[rang], &pos[rang - 1], &axe[rang - 1])?;
+                }
+                Ok(p)
+            })
+        };
+        let first = seen(&ref_wire, ideb)?;
+        let axis = way_round(&first);
+        let angles = angles_round(&first, &axis);
+        let mut in_order = true;
         for i in (ideb + 1)..=ibout {
             let mut mw = MakeWire::new();
             let mut exp = WireExplorer::new(&ref_wire)?;
-            let mut e_cur = exp.current().clone();
-            let (vf, vl) = top_exp::vertices(&e_cur, true);
-            let u1 = tool::parameter(&vf, &e_cur)?;
-            let u2 = tool::parameter(&vl, &e_cur)?;
-            let c_cur = BRepAdaptorCurve::new(&e_cur)?;
-            let mut pps = c_cur.d0(0.1 * (u1 + 9.0 * u2))?;
-
+            let (vf, vl) = top_exp::vertices(exp.current(), true);
             let l_f = map_vlv.seek(vf.as_shape()).ok_or_else(missing_key)?;
             let l_l = map_vlv.seek(vl.as_shape()).ok_or_else(missing_key)?;
             let step = i - ideb;
             if step >= l_f.len() || step >= l_l.len() {
                 self.my_status = ThruSectionErrorStatus::Failed;
-                return Ok(());
+                return Ok(false);
             }
             let v1 = &occt_topo::topods::vertex(&l_f[step])?;
             let v2 = &occt_topo::topods::vertex(&l_l[step])?;
+            // All sections run the same way round, each edge from the counterpart of its one corner to that of the other. (OCCT asks
+            // which end of an edge is nearer in angle. Where the corners lie a little aside, or there is one only, it may take
+            // the wrong way. The body was valid, and inside out from there on.)
+            let backwards = way_round(&seen(&self.my_work[i], i)?).dot(&axis) < 0.0;
+            let on_the_way = |e: Edge| if backwards { e.reversed() } else { e };
             let mut e_sol = Edge::default();
-            // An edge between two vertices runs from the counterpart of the one to that of the other. (OCCT asks here too which
-            // of its ends is nearer in angle, and where the vertices lie a little aside a whole section ran backwards.)
-            let one_vertex = v1.is_same(v2);
-            let mut scal_max = if one_vertex { 0.0 } else { f64::NEG_INFINITY };
             let mut it_w = TIterator::new(self.my_work[i].as_shape(), true, true);
             while it_w.more() {
                 occt_parallel::tick();
-                let e = occt_topo::topods::edge(it_w.value())?;
-                let (vvf, vvl) = top_exp::vertices(&e, true);
-                let along = v1.is_same(&vvf) && v2.is_same(&vvl);
-                if along || (v2.is_same(&vvf) && v1.is_same(&vvl)) {
-                    let u1p = tool::parameter(&vvf, &e)?;
-                    let u2p = tool::parameter(&vvl, &e)?;
-                    let ce = BRepAdaptorCurve::new(&e)?;
-                    let mut pp1 = ce.d0(0.1 * (u1p + 9.0 * u2p))?;
-                    let mut pp2 = ce.d0(0.1 * (9.0 * u1p + u2p))?;
-                    for rang in ((ideb + 1)..=i).rev() {
-                        pp1 = transform_pnt_plane(with_rotation, &pp1, &pos[rang], &axe[rang], &pos[rang - 1], &axe[rang - 1])?;
-                        pp2 = transform_pnt_plane(with_rotation, &pp2, &pos[rang], &axe[rang], &pos[rang - 1], &axe[rang - 1])?;
-                    }
-                    let ns = Vec3::from_points(&pos[ideb], &pps).normalized()?;
-                    let n1 = Vec3::from_points(&pos[ideb], &pp1).normalized()?;
-                    let n2 = Vec3::from_points(&pos[ideb], &pp2).normalized()?;
-                    let scal1 = n1.dot(&ns);
-                    if (one_vertex || along) && scal1 > scal_max {
-                        scal_max = scal1;
-                        e_sol = e.clone();
-                    }
-                    let scal2 = n2.dot(&ns);
-                    if (one_vertex || !along) && scal2 > scal_max {
-                        scal_max = scal2;
-                        e_sol = e.reversed();
-                    }
+                let e = on_the_way(occt_topo::topods::edge(it_w.value())?);
+                let (from, to) = top_exp::vertices(&e, true);
+                if v1.is_same(&from) && v2.is_same(&to) {
+                    e_sol = e;
                 }
                 it_w.next();
             }
             if e_sol.is_null() {
                 self.my_status = ThruSectionErrorStatus::ProfilesInconsistent;
-                return Ok(());
+                return Ok(false);
             }
             mw.add_edge(&e_sol)?;
 
-            let connected = build_connected_edges(&self.my_work[i], &e_sol, v2)?;
-            let mut reached = v2.clone();
-            for e in connected {
+            for e in build_connected_edges(&self.my_work[i], &e_sol, v2)? {
                 if !exp.more() {
                     break;
                 }
-                e_cur = exp.current().clone();
-                let (vf_c, vl_c) = top_exp::vertices(&e_cur, true);
-                let u1c = tool::parameter(&vf_c, &e_cur)?;
-                let u2c = tool::parameter(&vl_c, &e_cur)?;
-                let cc = BRepAdaptorCurve::new(&e_cur)?;
-                pps = cc.d0(0.1 * (u1c + 9.0 * u2c))?;
-
-                let (vvf, vvl) = top_exp::vertices(&e, true);
-                let u1e = tool::parameter(&vvf, &e)?;
-                let u2e = tool::parameter(&vvl, &e)?;
-                let ce = BRepAdaptorCurve::new(&e)?;
-                let mut pp1 = ce.d0(0.1 * (u1e + 9.0 * u2e))?;
-                let mut pp2 = ce.d0(0.1 * (9.0 * u1e + u2e))?;
-                for rang in ((ideb + 1)..=i).rev() {
-                    pp1 = transform_pnt_plane(with_rotation, &pp1, &pos[rang], &axe[rang], &pos[rang - 1], &axe[rang - 1])?;
-                    pp2 = transform_pnt_plane(with_rotation, &pp2, &pos[rang], &axe[rang], &pos[rang - 1], &axe[rang - 1])?;
-                }
-                let ns = Vec3::from_points(&pos[ideb], &pps).normalized()?;
-                let n1 = Vec3::from_points(&pos[ideb], &pp1).normalized()?;
-                let n2 = Vec3::from_points(&pos[ideb], &pp2).normalized()?;
-                let backwards = if vvf.is_same(&vvl) { n2.dot(&ns) > n1.dot(&ns) } else { !vvf.is_same(&reached) };
-                reached = if vvf.is_same(&reached) { vvl } else { vvf };
-                if backwards {
-                    mw.add_edge(&e.reversed())?;
-                } else {
-                    mw.add_edge(&e)?;
-                }
+                mw.add_edge(&on_the_way(e))?;
                 exp.next()?;
             }
             self.my_work[i] = mw.wire()?.clone();
-        }
 
-        // All sections run the same way round, and what lies on one side of the centre in the one does so in the others. (OCCT
-        // does not look. A corner may go to one that is there and lies a little aside, and so two may change places; and of a
-        // turned ellipse without another corner it may take the wrong way round. The body was valid, and inside out from there on.)
-        let first = points_of_edges(&self.my_work[ideb], &pos[ideb], Ok)?;
-        let axis = way_round(&first);
-        let angles = angles_round(&first, &axis);
-        for i in (ideb + 1)..=ibout {
-            let edges = points_of_edges(&self.my_work[i], &pos[ideb], |mut p| {
-                for rang in ((ideb + 1)..=i).rev() {
-                    p = transform_pnt_plane(with_rotation, &p, &pos[rang], &axe[rang], &pos[rang - 1], &axe[rang - 1])?;
-                }
-                Ok(p)
-            })?;
-            let backwards = way_round(&edges).dot(&axis) < 0.0;
-            if backwards && edges.len() == 1 {
-                let edge = WireExplorer::new(&self.my_work[i])?.current().reversed();
-                self.my_work[i] = MakeWire::from_edges(&[edge])?.wire()?.clone();
-                continue;
-            }
-            let round = angles_round(&edges, &axis);
+            // What lies on one side of the centre in the one section does so in the others. (OCCT does not look. A corner may go
+            // to one that is there and lies a little aside, and so two may change places.)
+            let round = angles_round(&seen(&self.my_work[i], i)?, &axis);
             let whole = |angles: &[f64]| angles.iter().sum::<f64>();
             let exchanged = (whole(&round) - whole(&angles)).abs() < PI && round.iter().zip(&angles).any(|(a, b)| (a - b).abs() > PI);
-            if !backwards && !exchanged {
-                continue;
-            }
-            // Once more, with fewer corners taken for one.
-            if self.my_percent > 1e-6 {
-                self.my_work = given;
-                let percent = self.my_percent;
-                self.my_percent = 0.1 * percent;
-                let done = self.same_number_by_polar_method(with_rotation);
-                self.my_percent = percent;
-                return done;
-            }
-            if backwards {
-                self.my_status = ThruSectionErrorStatus::ProfilesInconsistent;
-                return Ok(());
-            }
+            in_order = in_order && !exchanged;
         }
 
         if v_closed {
@@ -1008,7 +1076,7 @@ impl CompatibleWires {
         }
         if nb_min != nb_max {
             self.my_status = ThruSectionErrorStatus::Failed;
-            return Ok(());
+            return Ok(false);
         }
 
         for i in 1..=self.my_map.extent() {
@@ -1016,7 +1084,7 @@ impl CompatibleWires {
             add_new_edge(self.my_map.find_key(i), &edge_new_edges, &mut pieces);
             *self.my_map.change_from_index(i) = pieces;
         }
-        Ok(())
+        Ok(in_order)
     }
 
     fn same_number_by_acr(&mut self, report: bool) -> Result<()> {
