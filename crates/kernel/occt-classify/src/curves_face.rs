@@ -35,6 +35,7 @@ fn sub_shapes(s: &TopoShape, t: ShapeEnum) -> Vec<TopoShape> {
     let mut v = Vec::new();
     let mut ex = Explorer::find(s, t);
     while ex.more() {
+        occt_parallel::tick();
         v.push(ex.current().clone());
         ex.next();
     }
@@ -55,7 +56,7 @@ impl TopolTool {
     pub fn classify(&mut self, p: &Pnt2d, tol: f64) -> Result<State> {
         let fclass = match self.fclass.take() {
             Some(c) => c,
-            None => FClass2d::new(&self.face, tol)?,
+            None => FClass2d::with_corners(&self.face, tol)?,
         };
         let state = fclass.perform(p, true);
         self.fclass = Some(fclass);
@@ -270,6 +271,8 @@ impl CurvesFaceIntersector {
         if !self.free || self.polyhedron.is_some() {
             return Ok(());
         }
+        // Kept for later, see `occt_parallel::work`.
+        let _aside = occt_parallel::work::Aside::begin();
         let s = &self.surf;
         let (u0, u1, v0, v1) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());
         let (mut nbsu, mut nbsv) = topol_nb_samples(s)?;
@@ -365,6 +368,7 @@ impl CurvesFaceIntersector {
 
     fn grid(&mut self) -> Result<()> {
         if self.bsb.is_none() {
+            let _aside = occt_parallel::work::Aside::begin();
             let ph = self.polyhedron.as_ref().expect("polyhedron");
             self.bsb = Some(BoundSortBox::new(ph.bounding(), ph.components_bounding())?);
         }
@@ -623,6 +627,7 @@ impl ShapeIntersector {
         if let (Some(mut i), false) = (index_face, self.nums.is_empty()) {
             self.nums[i] += 1;
             while i >= 1 && self.nums[i] > self.nums[i - 1] {
+                occt_parallel::tick();
                 self.index_nums.swap(i, i - 1);
                 self.nums.swap(i, i - 1);
                 i -= 1;

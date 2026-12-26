@@ -57,7 +57,7 @@ fn basis_surface(model: &StepModel, s: Ref<sg::Surface>) -> Handle<sg::Surface> 
     }
 }
 
-fn is_too_deep<T>(first: Ref<T>, next: impl Fn(Ref<T>) -> Handle<T>) -> bool {
+pub(crate) fn is_too_deep<T>(first: Ref<T>, next: impl Fn(Ref<T>) -> Handle<T>) -> bool {
     std::iter::successors(Some(first), |&c| next(c)).nth(DEEPEST).is_some()
 }
 
@@ -660,6 +660,10 @@ fn implied_spline_surface_data(model: &StepModel, s: Ref<sg::BSplineSurface>) ->
     let nb = |n: usize| i32::try_from(n).ok();
     let (nb_u, nb_v) = (nb(base.control_points_list.nb_rows())?, nb(base.control_points_list.nb_columns())?);
     let (du, dv) = (base.u_degree, base.v_degree);
+    // (No surface has another degree. A table of knots as long as a degree of 1e9 would be gigabytes.)
+    if !(1..=bsplclib::max_degree()).contains(&du) || !(1..=bsplclib::max_degree()).contains(&dv) {
+        return None;
+    }
     // `SetValue` on an array that the degree makes too short is no answer.
     if du.checked_add(nb_u)?.checked_add(1)? > i32::MAX / 2 || dv.checked_add(nb_v)?.checked_add(1)? > i32::MAX / 2 {
         return None;
@@ -1142,16 +1146,15 @@ pub fn make_trimmed_curve2d(
 pub fn make_vector_with_magnitude(model: &StepModel, v: Ref<sg::Vector>, factors: &StepFactors) -> Result<Option<Vec3>> {
     let v = &model[v];
     let d = make_direction(model, v.orientation.or_null("the orientation of a vector")?)?;
-    valid(v.magnitude * factors.length_factor)?;
-    Ok(d.map(|d| Vec3::new(d.x(), d.y(), d.z()).multiplied(v.magnitude).multiplied(factors.length_factor)))
+    Ok(d.map(|d| Vec3::new(d.x(), d.y(), d.z()).multiplied(within_measure(v.magnitude)).multiplied(factors.length_factor)))
 }
 
 /// `StepToGeom::MakeVectorWithMagnitude2d`.
 pub fn make_vector_with_magnitude2d(model: &StepModel, v: Ref<sg::Vector>) -> Result<Option<Vec2d>> {
     let v = &model[v];
     let d = make_direction2d(model, v.orientation.or_null("the orientation of a vector")?)?;
-    valid(v.magnitude)?;
-    Ok(d.map(|d| Vec2d::new(d.x() * v.magnitude, d.y() * v.magnitude)))
+    let magnitude = within_measure(v.magnitude);
+    Ok(d.map(|d| Vec2d::new(d.x() * magnitude, d.y() * magnitude)))
 }
 
 /// `StepToGeom.cxx isValidReal`.
@@ -1175,6 +1178,12 @@ fn valid(value: f64) -> Result<f64> {
     } else {
         Err(StepError::raised(format!("{value} is beyond all measure")))
     }
+}
+
+/// The length of a vector. Only its direction counts, so one that is too large may be any other large one. OCCT makes a line
+/// without a direction of it.
+fn within_measure(magnitude: f64) -> f64 {
+    magnitude.clamp(-FARTHEST, FARTHEST)
 }
 
 /// `StepToGeom.cxx isValidPoint(gp_Pnt)`, for any point.

@@ -1,7 +1,7 @@
 //! Build script for `datum-occt`.
 //!
 //! Without the feature `opencascade` the kernel is the one in Rust, and this only hashes the sources
-//! ([`rust_kernel`]). With it, this compiles the C++ shim (`src/*.cpp`) together with the cxx bridges
+//! ([`hash_kernel`]). With it, this compiles the C++ shim (`src/*.cpp`) together with the cxx bridges
 //! (`src/lib.rs`, `src/viewer.rs`) and links against an installed OpenCascade.
 //!
 //! OCCT prefix resolution order (the headers are `<prefix>/include/opencascade`):
@@ -140,7 +140,7 @@ fn sources_below(dir: &Path, out: &mut Vec<PathBuf>) {
 /// hash of the kernel, of `datum-kernel` and of those sources of this crate that the other build
 /// hashes here too.
 #[cfg(not(feature = "opencascade"))]
-fn rust_kernel(manifest: &str) {
+fn hash_kernel(manifest: &str) {
     let here = Path::new(manifest);
     let crates = here.parent().expect("datum-occt lives in crates/");
     let mut files = Vec::new();
@@ -460,5 +460,5 @@ fn main() {
     #[cfg(feature = "opencascade")]
     opencascade::build();
     #[cfg(not(feature = "opencascade"))]
-    rust_kernel(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    hash_kernel(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
 }

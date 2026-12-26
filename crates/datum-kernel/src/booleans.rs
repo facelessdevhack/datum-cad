@@ -1,7 +1,7 @@
 //! Booleans and compounds.
 
 use occt_bndbase::uv_bounds::uv_bounds;
-use occt_bop::{BooleanOperation, Operation};
+use occt_bop::{BooleanOperation, BopAlertKind, Operation};
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder::MakeSolid;
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
@@ -10,6 +10,7 @@ use occt_classify::fclass2d::FClass2d;
 use occt_geom::SurfaceType;
 use occt_gp::precision::confusion;
 use occt_gp::{Pnt2d, Vec3};
+use occt_parallel::work;
 use occt_prim::prism::MakePrism;
 use occt_topo::brep::tool::pnt;
 use occt_topo::top_exp::map_shapes;
@@ -52,23 +53,60 @@ pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<Made> {
     }
 }
 
+/// Two faces that are nowhere farther apart than this (mm) cannot be told from one. A track and the parts that are made to fit
+/// it often are: their curves come from the same points, by other ways. Which of the two lies outside may change along them,
+/// and where it does the lines in which they cross are not certain.
+const AS_ONE: f64 = 1e-5;
+
+/// What the kernel finds wrong itself: it looks at its own pieces, and for every line in which two faces cross.
+fn what_is_wrong(op: &BooleanOperation) -> Option<String> {
+    let errors = op.report().errors();
+    errors.iter().find_map(|e| match e.kind {
+        BopAlertKind::WrongPieces => {
+            Some("the pieces of its faces do not fit together".to_string())
+        }
+        BopAlertKind::IntersectionOfPairOfShapesFailed => {
+            let why = e.why.as_deref().unwrap_or("it does not say why");
+            Some(format!("where two faces cross is not known ({why})"))
+        }
+        _ => None,
+    })
+}
+
 /// The boolean of all `objects` with all `tools`, at once.
 pub(crate) fn boolean_of_groups(
     kind: Operation,
     objects: Vec<Shape>,
     tools: Vec<Shape>,
 ) -> Answer<BooleanOperation> {
-    let mut op = BooleanOperation::with_multi(objects, tools, kind);
-    op.set_non_destructive(true);
-    op.build();
+    let build = |objects, tools, as_one: Option<f64>| {
+        let mut op = BooleanOperation::with_multi(objects, tools, kind);
+        op.set_non_destructive(true);
+        if let Some(near) = as_one {
+            op.set_fuzzy_value(near);
+        }
+        op.build();
+        op
+    };
+    let mut op = build(objects.clone(), tools.clone(), None);
+    if what_is_wrong(&op).is_some() {
+        let again = build(objects.clone(), tools.clone(), Some(AS_ONE));
+        if again.is_done() {
+            op = again;
+        }
+    }
+    if let Some(what) = what_is_wrong(&op) {
+        let operands: Vec<&Shape> = objects.iter().chain(&tools).collect();
+        fail!(
+            code "E0417",
+            "the geometry kernel returned a wrong solid: {what}{}",
+            remedy_for(&operands)
+        );
+    }
     if !op.is_done() {
-        let why: Vec<&str> = op
-            .report()
-            .errors()
-            .iter()
-            .map(|e| e.kind.as_str())
-            .collect();
-        fail!("the boolean failed ({})", why.join(", "));
+        let errors = op.report().errors();
+        let kinds: Vec<&str> = errors.iter().map(|e| e.kind.as_str()).collect();
+        fail!("the boolean failed ({})", kinds.join(", "));
     }
     if op.shape().is_null() {
         fail!("produced a null shape");
@@ -123,6 +161,7 @@ pub(crate) fn require_volume_of(kind: Operation, operands: &[Shape], result: &Sh
     let mut volumes = Vec::with_capacity(operands.len());
     let mut unsure = result.error;
     for s in operands {
+        work::tick();
         if has_open_surface(s) || may_overlap_itself(s)? {
             return Ok(());
         }
@@ -201,6 +240,7 @@ impl OcctCtx {
         let mut volumes = Vec::with_capacity(parts.len());
         let mut unsure = result.error;
         for (&h, s) in parts.iter().zip(shapes) {
+            work::tick();
             if has_open_surface(s) || may_overlap_itself(s)? {
                 return Ok(());
             }
@@ -226,10 +266,14 @@ impl OcctCtx {
                 Operation::Common => range.0 = 0.99 * least,
                 _ => range.1 -= 0.99 * least,
             }
-            if let (Operation::Common, Some([x, y, z])) = (kind, cross) {
+            if let Some([x, y, z]) = cross {
+                let what = match kind {
+                    Operation::Common => "an empty one",
+                    _ => "one as if the operands shared nothing",
+                };
                 fail!(
                     code "E0417",
-                    "the geometry kernel returned a wrong solid: an empty one, and the faces of the operands \
+                    "the geometry kernel returned a wrong solid: {what}, and the faces of the operands \
                      cross at ({x:.4}, {y:.4}, {z:.4}){}",
                     remedy_for(&[a, b])
                 );
@@ -315,6 +359,7 @@ impl OcctCtx {
                 message(name, || this.boolean_of(kind, &[a[k], b[k]]))
             });
             for one in made {
+                work::tick();
                 let pushed = one.and_then(|made| message("booleans", || self.push_made(made)));
                 ok.push(u8::from(pushed.is_ok()));
                 match pushed {
@@ -355,6 +400,7 @@ impl OcctCtx {
                 Ok::<_, String>(VolumeArea::of(volume, || Ok(&rest.shape)))
             });
             for one in measured {
+                work::tick();
                 let (code, why, rest) = match one {
                     Ok(rest) => (MEASURED, String::new(), Some(rest)),
                     Err(why) => (FAILED, why, None),
@@ -383,6 +429,7 @@ impl OcctCtx {
                 VolumeArea::of(|| Ok(this.measured_volume(h[k])?.value), || this.at(h[k]))
             });
             for one in measured {
+                work::tick();
                 VolumeArea::told(Some(one), codes, errors);
             }
             Ok(())
@@ -451,6 +498,7 @@ impl OcctCtx {
             let mut parts = vec![body.clone()];
             let mut most = volume_of(&body)?;
             for face in Explorer::find(&body, ShapeEnum::Face) {
+                work::tick();
                 match looks(&Face::from_shape_unchecked(face.clone()), &along)? {
                     Looks::Ahead => {
                         let wall = MakePrism::new(&face, &along, false, true)?.shape;
@@ -555,6 +603,7 @@ fn looks(face: &Face, along: &Vec3) -> Answer<Looks> {
     let within = FClass2d::new(face, confusion())?;
     let mut looks = Looks::Aside;
     for i in 0..places * places {
+        work::tick();
         // In the middle of each cell: at its border the surface may have no normal.
         let at = |k: usize, a: f64, b: f64| a + (b - a) * (k as f64 + 0.5) / places as f64;
         let (u, v) = (at(i % places, u0, u1), at(i / places, v0, v1));
@@ -595,6 +644,7 @@ fn lumps(solid: &Shape) -> Answer<usize> {
     let mut place = SolidClassifier::new(&filled)?;
     let mut bodies = 1;
     for shell in shells.iter().filter(|s| !s.is_same(&outer)) {
+        work::tick();
         let Some(corner) = Explorer::find(shell, ShapeEnum::Vertex)
             .peekable()
             .peek()
@@ -612,6 +662,7 @@ fn lumps(solid: &Shape) -> Answer<usize> {
 pub(crate) fn compound_of(shapes: impl IntoIterator<Item = Shape>) -> Answer<Shape> {
     let whole = Builder.make_compound();
     for s in shapes {
+        work::tick();
         Builder.add(&whole, &s)?;
     }
     Ok(whole.into_shape())
@@ -640,6 +691,7 @@ impl VolumeArea {
     fn told(measured: Option<VolumeArea>, codes: &mut Vec<f64>, errors: &mut Vec<String>) {
         let two = measured.map_or([None, None], |VolumeArea(two)| two.map(Some));
         for one in two {
+            work::tick();
             let (code, value, why) = match one {
                 None => (NOT_MEASURED, 0.0, String::new()),
                 Some(Ok(value)) => (MEASURED, value, String::new()),
@@ -661,5 +713,31 @@ mod tests {
         assert_eq!(allowed(Operation::Cut, &[10.0, 3.0, 9.0]), (0.0, 10.0));
         assert_eq!(allowed(Operation::Fuse, &[3.0, 10.0, 2.0]), (10.0, 15.0));
         assert_eq!(allowed(Operation::Common, &[10.0, 3.0]), (0.0, 3.0));
+    }
+
+    #[test]
+    fn a_cut_or_a_fuse_that_acts_as_if_nothing_were_shared_where_faces_cross_is_e0417() {
+        let mut owned = crate::context::empty_ctx();
+        let mut ctx = owned.pin_mut();
+        let a = ctx.box3(10.0, 10.0, 10.0).unwrap();
+        let b = ctx.box3(10.0, 10.0, 10.0).unwrap();
+        let b = ctx.translate(b, 5.0, 5.0, 5.0).unwrap();
+        let shapes = [ctx.at(a).unwrap().clone(), ctx.at(b).unwrap().clone()];
+        // (What the boolean would give had it lost all the lines, and what is right.)
+        for (kind, lost, right) in [
+            (Operation::Cut, 1000.0, 875.0),
+            (Operation::Fuse, 2000.0, 1875.0),
+        ] {
+            let held = |value| {
+                let volume = Integral { value, error: 0.0 };
+                ctx.require_volume(kind, &[a, b], &shapes, volume)
+            };
+            held(right).unwrap();
+            let error = format!("{:?}", held(lost).expect_err("they cross"));
+            assert!(
+                error.contains("E0417") && error.contains("as if the operands shared nothing"),
+                "{error}"
+            );
+        }
     }
 }

@@ -7,12 +7,13 @@ use occt_brepfill::api::MakePipeShell;
 use occt_brepfill::TypeOfContact;
 use occt_geom::SurfaceType;
 use occt_gp::Dir;
+use occt_parallel::work;
 use occt_sewing::Sewing;
 use occt_shapefix::ShapeFixShapeTolerance;
 use occt_topo::{Edge, Explorer, Face, Shape, ShapeEnum, Shell, Vertex, Wire};
 
 use crate::error::{fail, Answer};
-use crate::primitives::valid_positive_solid;
+use crate::primitives::{valid_positive_solid, valid_swept_solid};
 use crate::profiles::flat_face;
 
 /// How a section keeps its place across the spine.
@@ -60,6 +61,7 @@ pub(super) fn pipe(
         pipe.set_max_segments(segments);
     }
     for (section, place) in sections {
+        work::tick();
         match place {
             Some(vertex) => pipe.add_at(section, vertex, false, false)?,
             None => pipe.add(section, false, false)?,
@@ -84,7 +86,7 @@ pub(super) fn capped(mut pipe: MakePipeShell) -> Answer<Shape> {
     if !pipe.make_solid()? {
         fail!("could not cap the swept shell into a solid");
     }
-    let solid = valid_positive_solid(pipe.shape().clone())?;
+    let solid = valid_swept_solid(pipe.shape().clone())?;
     declare(&solid, pipe.error_on_surface(), |wall| {
         wall != SurfaceType::Plane
     })?;
@@ -99,6 +101,7 @@ fn declare(solid: &Shape, error: f64, is_wall: impl Fn(SurfaceType) -> bool) -> 
         return Ok(());
     }
     for face in Explorer::find(solid, ShapeEnum::Face) {
+        work::tick();
         let surface = BRepAdaptorSurface::new(&Face::from_shape_unchecked(face.clone()), false)?;
         if is_wall(surface.get_type()) {
             // (Only ever larger, on the face, its edges and their vertices.)
@@ -118,11 +121,14 @@ pub(super) fn cap(section: &Shape) -> Answer<Shape> {
 pub(super) fn sewn(stretches: &[Walls], caps: &[Shape], fitted_only: bool) -> Answer<Shape> {
     let mut sewing = Sewing::default();
     for walls in stretches {
+        work::tick();
         for face in Explorer::find(&walls.shell, ShapeEnum::Face) {
+            work::tick();
             sewing.add(&face)?;
         }
     }
     for cap in caps {
+        work::tick();
         sewing.add(cap)?;
     }
     sewing.perform()?;

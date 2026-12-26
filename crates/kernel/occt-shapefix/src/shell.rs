@@ -52,6 +52,7 @@ fn connected_face_groups(faces: &[Shape], face_edges: &IndexedDataMapOfShapeList
         let mut group = Vec::new();
         let mut stack = vec![start.clone()];
         while let Some(face) = stack.pop() {
+            occt_parallel::tick();
             for e in face_edges.seek(&face).into_iter().flatten() {
                 for f in edge_faces.seek(e).into_iter().flatten() {
                     if visited.add(f) {
@@ -111,6 +112,7 @@ fn get_shells(
     let mut processing = groups.remove(0);
     let mut at = 0;
     while at < processing.len() {
+        occt_parallel::tick();
         let mut f1 = processing[at].clone();
         let mut temp: IndexedDataMapOfShape<Used> = IndexedDataMapOfShape::new();
         let (mut bad, mut good) = (0, 0);
@@ -312,6 +314,7 @@ fn add_multi_conexity_faces(
         let mut first: Option<(usize, bool)> = None;
         let mut l = 0;
         while l < seq_shells.len() {
+            occt_parallel::tick();
             let Some(&is_rev) = other_shells.seek(&seq_shells[l]) else {
                 l += 1;
                 continue;
@@ -389,6 +392,7 @@ fn glue_closed_candidate(open: &mut Vec<Shape>, multi_edges: &IndexedMapOfShape)
     let mut new_shells = Vec::new();
     let mut i = 0;
     while i + 1 < open.len() {
+        occt_parallel::tick();
         let edges1 = free_edges(&open[i]);
         let (mut dire, mut reve) = (MapOfShape::new(), MapOfShape::new());
         for e in edges1.iter() {
@@ -470,6 +474,7 @@ fn create_non_manifold_shells(seq_shells: &mut Vec<Shape>, multi_edges: &Indexed
     fn last(m: &IndexedDataMapOfShape<Shape>, s: &Shape) -> Shape {
         let mut s = s.clone();
         while let Some(n) = m.seek(&s) {
+            occt_parallel::tick();
             if n.is_same(&s) {
                 break;
             }
@@ -521,11 +526,13 @@ fn create_closed_shell(open: &mut Vec<Shape>, multi_edges: &IndexedMapOfShape) -
     let mut new_shells = glue_closed_candidate(open, multi_edges)?;
     let mut i = 0;
     while i + 1 < open.len() {
+        occt_parallel::tick();
         let mut is_add = false;
         let mut is_reversed = false;
         let shell = open[i].clone();
         let mut j = i + 1;
         while j < open.len() {
+            occt_parallel::tick();
             let (mut dire, mut reve) = (MapOfShape::new(), MapOfShape::new());
             for e in free_edges(&shell).iter().filter(|e| multi_edges.contains(e)) {
                 match e.orientation() {
@@ -565,47 +572,6 @@ fn create_closed_shell(open: &mut Vec<Shape>, multi_edges: &IndexedMapOfShape) -
     }
     open.append(&mut new_shells);
     Ok(())
-}
-
-/// Which faces of a shell are turned against the others, or have wires that run the wrong way round: two neighbours that
-/// agree use the edge between them in opposite directions. Of two parts that do not agree it is the one with fewer faces, or
-/// either.
-fn faces_against_the_others(faces: &[Shape]) -> Vec<bool> {
-    let mut uses: IndexedDataMapOfShape<Vec<(usize, Orientation)>> = IndexedDataMapOfShape::new();
-    for (i, f) in faces.iter().enumerate() {
-        for e in Explorer::find(f, ShapeEnum::Edge).filter(|e| !bt::degenerated(&as_e(e))) {
-            let k = uses.add(&e, Vec::new());
-            uses.change_from_index(k).push((i, e.orientation()));
-        }
-    }
-    let mut ways: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
-    for (_, l) in uses.iter() {
-        if let [(f, a), (g, b)] = l[..] {
-            if f != g {
-                ways[f].push((g, a == b));
-                ways[g].push((f, a == b));
-            }
-        }
-    }
-    let mut against = vec![false; faces.len()];
-    let mut part: Vec<Option<bool>> = vec![None; faces.len()];
-    for start in 0..faces.len() {
-        let mut open = vec![(start, false)];
-        let mut found = Vec::new();
-        while let Some((f, turned)) = open.pop() {
-            if part[f].is_none() {
-                part[f] = Some(turned);
-                found.push((f, turned));
-                open.extend(ways[f].iter().map(|&(g, not)| (g, turned != not)));
-            }
-        }
-        let turned = found.iter().filter(|x| x.1).count();
-        let others = found.len() - turned;
-        for (f, t) in found {
-            against[f] = turned > 0 && others > 0 && if t { turned <= others } else { others <= turned };
-        }
-    }
-    against
 }
 
 impl ShapeFixShell {
@@ -677,11 +643,8 @@ impl ShapeFixShell {
         self.fix_face.set_context(Some(ctx.clone()));
         if ShapeFixRoot::need_fix(self.fix_face_mode, true) {
             let s = ctx.apply(&self.shell);
-            let faces: Vec<Shape> = TIter::new(&s, true, true).collect();
-            let doubtful = faces_against_the_others(&faces);
-            for (f, doubtful) in faces.iter().zip(doubtful) {
-                self.fix_face.init(&as_f(f))?;
-                self.fix_face.doubtful = doubtful;
+            for f in TIter::new(&s, true, true) {
+                self.fix_face.init(&as_f(&f))?;
                 if self.fix_face.perform()? {
                     status = true;
                     self.status |= encode_status(Status::Done1);
@@ -752,6 +715,7 @@ impl ShapeFixShell {
         }
 
         while !lface.is_empty() {
+            occt_parallel::tick();
             let mut tmp = Vec::new();
             if get_shells(&mut lface, &multi_edges, &mut tmp, &mut map_face_shells, &mut err_faces)? {
                 done = true;

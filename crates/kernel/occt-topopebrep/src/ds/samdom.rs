@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_samdom.{hxx,cxx}`: the shapes of both solids that share the geometry of a shape.
 
 use std::rc::Rc;
@@ -41,6 +47,7 @@ impl SameDomains {
         l1.push(s.clone());
         let (mut nl1, mut nl2) = (l1.len(), l2.len());
         while nl1 > 0 || nl2 > 0 {
+            occt_parallel::tick();
             nl2 += self.complete(l1, nl1, l2);
             nl1 = self.complete(l2, nl2, l1);
             nl2 = 0;

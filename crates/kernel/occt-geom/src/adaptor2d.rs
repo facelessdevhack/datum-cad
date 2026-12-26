@@ -357,19 +357,35 @@ impl Geom2dAdaptorCurve {
         Ok((base_s, Geom2dAdaptorCurve::with_bounds(basis, self.first, self.last)?))
     }
 
+    /// The bounds of the pieces of an offset curve, from those that `pieces` finds on its basis curve.
+    fn offset_pieces(&self, s: Shape, pieces: fn(&Geom2dAdaptorCurve, Shape) -> Result<Vec<f64>>) -> Result<Vec<f64>> {
+        let (base_s, basis) = self.offset_basis(s)?;
+        let mut t = pieces(&basis, base_s)?;
+        if let [begin, .., end] = t.as_mut_slice() {
+            (*begin, *end) = (self.first, self.last);
+        }
+        Ok(t)
+    }
+
+    /// As that of [`GeomAdaptorCurve`](crate::GeomAdaptorCurve).
+    fn is_one_interval(&self, bs: &BSplineCurve2d, s: Shape) -> Result<bool> {
+        Ok(s == Shape::C0 || (!bs.is_periodic() && s <= self.continuity()?))
+    }
+
+    /// The bounds of the pieces of a spline between the knots at which it is less smooth than `s`.
+    fn bspline_pieces(&self, bs: &BSplineCurve2d, s: Shape, with_bounds: bool) -> Result<(i32, Vec<f64>)> {
+        let degree = bs.degree();
+        let cont = Self::bspline_cont(s, degree, "Geom2dAdaptor_Curve::Intervals()")?;
+        let eps = self.resolution(precision::confusion()).min(precision::p_confusion());
+        bspl_intervals(bs.knots(), bs.multiplicities(), degree, bs.is_periodic(), cont, self.first, self.last, eps, with_bounds)
+    }
+
     /// Geom2dAdaptor_Curve::NbIntervals.
     pub fn nb_intervals(&self, s: Shape) -> Result<i32> {
         match self.type_curve {
             CurveType::BSplineCurve => {
                 let bs = self.bspline_ref().expect("B-spline type");
-                if s == Shape::C0 || (s != Shape::CN && !bs.is_periodic() && s <= self.continuity()?) {
-                    return Ok(1);
-                }
-                let degree = bs.degree();
-                let cont = Self::bspline_cont(s, degree, "Geom2dAdaptor_Curve::NbIntervals()")?;
-                let eps = self.resolution(precision::confusion()).min(precision::p_confusion());
-                let (n, _) = bspl_intervals(bs.knots(), bs.multiplicities(), degree, bs.is_periodic(), cont, self.first, self.last, eps, false)?;
-                Ok(n)
+                Ok(if self.is_one_interval(bs, s)? { 1 } else { self.bspline_pieces(bs, s, false)?.0 })
             }
             CurveType::OffsetCurve => {
                 let (base_s, c) = self.offset_basis(s)?;
@@ -379,29 +395,30 @@ impl Geom2dAdaptorCurve {
         }
     }
 
-    /// Geom2dAdaptor_Curve::Intervals: the `NbIntervals(S) + 1` bounds (OCCT fills the caller's array `T`).
+    /// Geom2dAdaptor_Curve::Intervals: the `NbIntervals(S) + 1` bounds (OCCT fills the caller's array `T`). For whoever
+    /// builds with the pieces; whoever measures asks for the [`spans`](Self::spans).
     pub fn intervals(&self, s: Shape) -> Result<Vec<f64>> {
         match self.type_curve {
             CurveType::BSplineCurve => {
                 let bs = self.bspline_ref().expect("B-spline type");
-                if s == Shape::C0 || (s != Shape::CN && !bs.is_periodic() && s <= self.continuity()?) {
+                if self.is_one_interval(bs, s)? {
                     return Ok(vec![self.first, self.last]);
                 }
-                let degree = bs.degree();
-                let cont = Self::bspline_cont(s, degree, "Geom2dAdaptor_Curve::Intervals()")?;
-                let eps = self.resolution(precision::confusion()).min(precision::p_confusion());
-                let (_, t) = bspl_intervals(bs.knots(), bs.multiplicities(), degree, bs.is_periodic(), cont, self.first, self.last, eps, true)?;
-                Ok(t)
+                Ok(self.bspline_pieces(bs, s, true)?.1)
             }
-            CurveType::OffsetCurve => {
-                let (base_s, c) = self.offset_basis(s)?;
-                let n = c.nb_intervals(base_s)?;
-                let mut t = c.intervals(base_s)?;
-                t[0] = self.first;
-                t[n as usize] = self.last;
-                Ok(t)
-            }
+            CurveType::OffsetCurve => self.offset_pieces(s, Self::intervals),
             _ => Ok(vec![self.first, self.last]),
+        }
+    }
+
+    /// The bounds of the pieces for whoever measures: as [`GeomAdaptorCurve::spans`](crate::GeomAdaptorCurve::spans).
+    pub fn spans(&self, s: Shape) -> Result<Vec<f64>> {
+        match self.type_curve {
+            CurveType::BSplineCurve if s == Shape::CN => {
+                Ok(self.bspline_pieces(self.bspline_ref().expect("B-spline type"), s, true)?.1)
+            }
+            CurveType::OffsetCurve => self.offset_pieces(s, Self::spans),
+            _ => self.intervals(s),
         }
     }
 
@@ -623,6 +640,7 @@ impl Geom2dAdaptorCurve {
     /// Geom2dAdaptor_Curve::EvalD0 (Value / D0).
     #[inline]
     pub fn d0(&self, u: f64) -> Result<Pnt2d> {
+        occt_parallel::tick();
         match &self.data {
             CurveData::Line(l) => Ok(elclib::value_lin2d(u, l)),
             CurveData::Circle(c) => Ok(elclib::value_circ2d(u, c)),
@@ -654,6 +672,7 @@ impl Geom2dAdaptorCurve {
     /// Geom2dAdaptor_Curve::EvalD1.
     #[inline]
     pub fn d1(&self, u: f64) -> Result<Curve2dD1> {
+        occt_parallel::tick();
         let (p, d1) = match &self.data {
             CurveData::Line(l) => elclib::d1_lin2d(u, l),
             CurveData::Circle(c) => elclib::d1_circ2d(u, c),
@@ -682,6 +701,7 @@ impl Geom2dAdaptorCurve {
 
     /// Geom2dAdaptor_Curve::EvalD2.
     pub fn d2(&self, u: f64) -> Result<Curve2dD2> {
+        occt_parallel::tick();
         let zero = Vec2d::new(0., 0.);
         let (p, d1, d2) = match &self.data {
             CurveData::Line(l) => {
@@ -719,6 +739,7 @@ impl Geom2dAdaptorCurve {
 
     /// Geom2dAdaptor_Curve::EvalD3.
     pub fn d3(&self, u: f64) -> Result<Curve2dD3> {
+        occt_parallel::tick();
         let zero = Vec2d::new(0., 0.);
         let (p, d1, d2, d3) = match &self.data {
             CurveData::Line(l) => {
@@ -762,6 +783,7 @@ impl Geom2dAdaptorCurve {
     /// raise for N < 1 like Geom2d; offset curves use D1 / D2 / the aliased D3 for N = 1..3 and the basis adaptor's
     /// DN otherwise.
     pub fn dn(&self, u: f64, n: i32) -> Result<Vec2d> {
+        occt_parallel::tick();
         match &self.data {
             CurveData::Line(l) => Ok(elclib::dn_lin2d(u, l, n)),
             CurveData::Circle(c) => Ok(elclib::dn_circ2d(u, c, n)),
@@ -825,6 +847,7 @@ fn adjust_derivative(c: &Geom2dAdaptorCurve, max_derivative: usize, u: f64, d: &
     let mut index = 1;
     let mut v;
     loop {
+        occt_parallel::tick();
         index += 1;
         v = c.dn(u, index)?;
         if !(v.square_magnitude() <= tol && index < MAX_DERIV_ORDER) {

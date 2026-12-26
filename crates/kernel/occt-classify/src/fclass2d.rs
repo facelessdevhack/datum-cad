@@ -4,14 +4,14 @@
 
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, WireExplorer};
 use occt_extrema::gcpnts::QuasiUniformDeflection;
-use occt_geom::{Shape as Cont, SurfaceType};
+use occt_geom::{GeomSurface, Shape as Cont, SurfaceType};
 use occt_gp::precision::REAL_LAST;
 use occt_gp::{cmax, cmin, elclib, precision, Lin2d, Pnt2d, Vec2d};
 use occt_int2d::curve_tool::CurveTool;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
 use occt_topo::top_exp::{self, Explorer};
-use occt_topo::topods::{Edge, Face, Wire};
+use occt_topo::topods::{Edge, Face, Vertex, Wire};
 
 use crate::brep_class::FaceClassifier;
 use crate::util::dir2d_nc;
@@ -239,6 +239,7 @@ fn is_degenerated(c: &BRepAdaptorCurve, start: f64, end: f64) -> Result<bool> {
     let mut u = start;
     let mut steps = 0usize;
     while u < end && steps < 128 {
+        occt_parallel::tick();
         steps += 1;
         let p = c.d0(u)?;
         if p0.square_distance(&p) > precision::confusion() {
@@ -286,12 +287,22 @@ fn area_per(seq: &[Pnt2d], pclass: &mut Vec<Pnt2d>) -> (f64, f64) {
 
 /// The points of a wire at a deflection, one edge after the other. As in OCCT, the fleche is that of the last three points
 /// of an edge; the largest one over all points is given back.
-fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &mut f64, fv: &mut f64) -> Result<(f64, f64)> {
+#[allow(clippy::too_many_arguments)]
+fn discretize_wire(
+    wire: &Wire,
+    f: &Face,
+    defl: f64,
+    corners: bool,
+    seq: &mut Vec<Pnt2d>,
+    fu: &mut f64,
+    fv: &mut f64,
+) -> Result<(f64, f64)> {
     seq.clear();
     let mut sag = (0.0f64, 0.0f64);
     let mut first = true;
     let mut wex = WireExplorer::with_face(wire, f)?;
     while wex.more() {
+        occt_parallel::tick();
         let edge: Edge = wex.current().clone();
         let or = edge.orientation();
         if or == Orientation::Forward || or == Orientation::Reversed {
@@ -311,7 +322,11 @@ fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &
                 order.reverse();
             }
             // The point it shares with the edge before is there.
-            for i in order.into_iter().skip(usize::from(!first)) {
+            let is_there = match (seq.last(), order.first()) {
+                (Some(last), Some(&i)) if !first && corners => !is_corner(f, wex.current_vertex(), last, &c.value(discr.parameter(i)?)?)?,
+                _ => !first,
+            };
+            for i in order.into_iter().skip(usize::from(is_there)) {
                 seq.push(c.value(discr.parameter(i)?)?);
             }
             for w in seq[seq.len().saturating_sub(nb as usize)..].windows(3) {
@@ -332,18 +347,34 @@ fn discretize_wire(wire: &Wire, f: &Face, defl: f64, seq: &mut Vec<Pnt2d>, fu: &
     Ok(sag)
 }
 
+/// Whether an edge of the face ends in `a` and the next one begins somewhere else, in `b`, both at the vertex `v`. (Where
+/// the vertex does not reach them, or they are one place on two sides of a seam, the outline is broken, and OCCT's answer to
+/// that stays.)
+fn is_corner(f: &Face, v: &Vertex, a: &Pnt2d, b: &Pnt2d) -> Result<bool> {
+    if a.distance(b) <= precision::confusion() || v.is_null() {
+        return Ok(false);
+    }
+    let Some(s) = bt::surface_transformed(f)? else { return Ok(false) };
+    // (The curve in space ends within the tolerance of the vertex, and the one on the face as near to that.)
+    let (p, reach) = (bt::pnt(v), 2.0 * bt::tolerance_vertex(v));
+    let (a, b) = (s.d0(a.x(), a.y())?, s.d0(b.x(), b.y())?);
+    Ok(a.distance(&b) > precision::confusion() && a.distance(&p) <= reach && b.distance(&p) <= reach)
+}
+
 /// A coordinate moved by whole periods to the first place not below `min`.
 fn reframe(mut x: f64, min: f64, period: f64) -> f64 {
     // A far point takes as many additions as OCCT does; the limit is for one that can never arrive.
     let mut steps = 0;
     if x < min {
         while x < min && steps < 1_000_000 {
+            occt_parallel::tick();
             x += period;
             steps += 1;
         }
         return x;
     }
     while x >= min && steps < 1_000_000 {
+        occt_parallel::tick();
         x -= period;
         steps += 1;
     }
@@ -377,6 +408,17 @@ pub struct FClass2d {
 impl FClass2d {
     /// BRepTopAdaptor_FClass2d(F, TolUV)
     pub fn new(face: &Face, toluv: f64) -> Result<FClass2d> {
+        FClass2d::made(face, toluv, false)
+    }
+
+    /// Not in OCCT, whose polygon leaves out the first point of each edge: where a wide vertex joins two edges that do not
+    /// meet, the way from the one to the second point of the other cuts off a part of the face. Here the corner stays. It is
+    /// for the booleans; the healing is to find the directions that OCCT finds.
+    pub fn with_corners(face: &Face, toluv: f64) -> Result<FClass2d> {
+        FClass2d::made(face, toluv, true)
+    }
+
+    fn made(face: &Face, toluv: f64, corners: bool) -> Result<FClass2d> {
         let surf = BRepAdaptorSurface::new(face, false)?;
         let is_uper = surf.is_u_periodic();
         let is_vper = surf.is_v_periodic();
@@ -407,6 +449,7 @@ impl FClass2d {
         let mut bad_wire = false;
         let mut fex = Explorer::find(&f, ShapeEnum::Wire);
         while fex.more() && !bad_wire {
+            occt_parallel::tick();
             let wire = Wire::from_shape_unchecked(fex.current().clone());
             let mut nbpnts = 0usize;
             let mut seq: Vec<Pnt2d> = Vec::new();
@@ -416,6 +459,7 @@ impl FClass2d {
             let mut nb_edges = 0;
             let mut ex = Explorer::find(&wire, ShapeEnum::Edge);
             while ex.more() {
+                occt_parallel::tick();
                 nb_edges += 1;
                 ex.next();
             }
@@ -424,6 +468,7 @@ impl FClass2d {
             let mut ancien_init = false;
             let mut wex = WireExplorer::with_face(&wire, &f)?;
             while wex.more() {
+                occt_parallel::tick();
                 nb_edges -= 1;
                 let edge: Edge = wex.current().clone();
                 let or = edge.orientation();
@@ -460,6 +505,13 @@ impl FClass2d {
                         du = -du;
                     }
                     if firstpoint == 2 {
+                        let start = c2.value(u)?;
+                        if let Some(last) = seq.last().filter(|_| corners) {
+                            if is_corner(&f, wex.current_vertex(), last, &start)? {
+                                nbpnts += 1;
+                                seq.push(start);
+                            }
+                        }
                         u += du;
                     }
                     let avant = nbpnts;
@@ -536,8 +588,9 @@ impl FClass2d {
                     // The polygon is too coarse for a wire this thin: it is made finer until its deflection is less
                     // than the thickness.
                     while defl > exp_thick && discr_defl > 1e-7 {
+                        occt_parallel::tick();
                         (fu, fv) = (0.0, 0.0);
-                        sag = discretize_wire(&wire, &f, discr_defl, &mut seq, &mut fu, &mut fv)?;
+                        sag = discretize_wire(&wire, &f, discr_defl, corners, &mut seq, &mut fu, &mut fv)?;
                         if seq.len() < 2 {
                             return Err(Error::OutOfRange("NCollection_Sequence::Value"));
                         }
@@ -665,6 +718,7 @@ impl FClass2d {
         }
         let mut reframe_steps = 0usize;
         loop {
+            occt_parallel::tick();
             reframe_steps += 1;
             if reframe_steps > 10_000 {
                 return Ok(State::Out);

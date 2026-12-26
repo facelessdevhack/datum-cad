@@ -20,7 +20,7 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::{Orientation, State};
 
-use super::walk_common::{arc_transition, guide_tolerance, line_direction, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, line_direction, step_inside, NormalBy};
 use super::{BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// Walks along the spine and computes the sections of a blend between two restriction curves.
@@ -46,6 +46,7 @@ pub struct RstRstLineBuilder {
     sens: f64,
     decrochdeb: BlendDecrochStatus,
     decrochfin: BlendDecrochStatus,
+    repaired: bool,
 }
 
 impl RstRstLineBuilder {
@@ -79,7 +80,13 @@ impl RstRstLineBuilder {
             sens: 0.0,
             decrochdeb: BlendDecrochStatus::NoDecroch,
             decrochfin: BlendDecrochStatus::NoDecroch,
+            repaired: false,
         }
+    }
+
+    /// Without the faults of OCCT that DEPARTURES.md names.
+    pub fn repair(&mut self, on: bool) {
+        self.repaired = on;
     }
 
     pub fn is_done(&self) -> bool {
@@ -511,6 +518,7 @@ impl RstRstLineBuilder {
             self.param = parprec + self.sens * stepw;
         }
         while !arrive {
+            occt_parallel::tick();
             let mut bonpoint = true;
             func.set_param(self.param)?;
             rsnld.perform_bounded(func, &parinit, &infbound, &supbound, false);
@@ -763,7 +771,7 @@ impl RstRstLineBuilder {
                         );
                         arrive = true;
                     } else {
-                        // This cannot go beyond the bound.
+                        stepw = step_inside(stepw, parprec, self.sens, bound, self.tolgui, self.repaired);
                         self.param = parprec + self.sens * stepw;
                     }
                 }
@@ -938,6 +946,7 @@ impl RstRstLineBuilder {
             self.domain1.init_vertex_iterator(&self.rst1)?;
             *is_vtx = !self.domain1.more_vertex();
             while !*is_vtx {
+                occt_parallel::tick();
                 *vtx = Some(self.domain1.vertex()?);
                 if (BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &self.rst1)? - solinv[3]).abs()
                     <= BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, &self.rst1)?
@@ -1008,6 +1017,7 @@ impl RstRstLineBuilder {
             self.domain2.init_vertex_iterator(&self.rst2)?;
             *is_vtx = !self.domain2.more_vertex();
             while !*is_vtx {
+                occt_parallel::tick();
                 *vtx = Some(self.domain2.vertex()?);
                 if (BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &self.rst2)? - solinv[3]).abs()
                     <= BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, &self.rst2)?
@@ -1087,6 +1097,7 @@ impl RstRstLineBuilder {
             self.domain1.init_vertex_iterator(&self.rst1)?;
             *is_vtx = !self.domain1.more_vertex();
             while !*is_vtx {
+                occt_parallel::tick();
                 *vtx = Some(self.domain1.vertex()?);
                 if (BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &self.rst1)? - upoint).abs()
                     <= BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, &self.rst1)?
@@ -1146,6 +1157,7 @@ impl RstRstLineBuilder {
             self.domain2.init_vertex_iterator(&self.rst2)?;
             *is_vtx = !self.domain2.more_vertex();
             while !*is_vtx {
+                occt_parallel::tick();
                 *vtx = Some(self.domain2.vertex()?);
                 if (BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &self.rst2)? - vpoint).abs()
                     <= BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, &self.rst2)?
@@ -1206,10 +1218,12 @@ impl RstRstLineBuilder {
         } else {
             extrem.set_vertex(vtx.clone().ok_or(NULL)?);
             while iter.more() {
+                occt_parallel::tick();
                 let arc_b = iter.value()?;
                 if !Rc::ptr_eq(&arc_b, &arc) {
                     iter.init_vertex_iterator(&arc_b)?;
                     while iter.more_vertex() {
+                        occt_parallel::tick();
                         if iter.identical(vtx.as_ref().ok_or(NULL)?, &iter.vertex()?)? {
                             let prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc_b)?;
                             self.transition(on_first, &arc_b, prm, &mut tline, &mut tarc)?;

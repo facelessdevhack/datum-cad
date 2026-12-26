@@ -891,6 +891,7 @@ fn chains_of_edges(l1: &[Shape]) -> Result<Vec<Wire>> {
         Ok(w)
     };
     while !edges.is_empty() {
+        occt_parallel::tick();
         let a_wire = wire_of(&edges[0])?;
         let mut found = None;
         for w in &wseq {
@@ -933,6 +934,7 @@ fn edges_in_order(a_wire: &Wire, p_ds: &DS) -> Result<Vec<Shape>> {
     if !a_wire.closed() {
         let mut wexp = WireExplorer::new(a_wire)?;
         while wexp.more() {
+            occt_parallel::tick();
             chain.push(wexp.current().as_shape().clone());
             wexp.next()?;
         }
@@ -966,6 +968,7 @@ fn edges_in_order(a_wire: &Wire, p_ds: &DS) -> Result<Vec<Shape>> {
     };
     chain.push(start_edge.into_shape());
     while !elist.is_empty() {
+        occt_parallel::tick();
         let next = elist.iter().enumerate().find_map(|(i, e)| {
             let (v1, v2) = top_exp::vertices(e, false);
             if v1.is_same(&start_vertex) {
@@ -1015,9 +1018,13 @@ pub fn inter_3d(
     update_vertex_tolerances(f1)?;
     update_vertex_tolerances(f2)?;
 
-    let mut pf = PaveFiller::new();
+    let mut pf = PaveFiller::as_occt();
     pf.set_arguments(vec![f1.as_shape().clone(), f2.as_shape().clone()]);
     pf.perform();
+    // Damaged numbers: the filler stops before it has its data, and OCCT ends on the next line.
+    if pf.ds_opt().is_none() {
+        return Err(NullObject("BRepOffset_Tool::Inter3D: the pave filler did not start").into());
+    }
 
     let mut true_edges = IndexedMapOfShape::new();
     if !ref_edge.is_null() {
@@ -2162,6 +2169,7 @@ pub fn build_neighbour(
     let mut prec = first.clone();
     wexp.next()?;
     while wexp.more() {
+        occt_parallel::tick();
         let cur = wexp.current().clone();
         link(&prec, &cur);
         prec = cur;
@@ -2519,6 +2527,7 @@ pub fn perform_planes(
     the_l1.clear();
     the_l2.clear();
     let mut ff = FaceFace::new();
+    ff.set_as_occt(true);
     ff.set_parameters(true, true, true, precision::confusion());
     ff.perform(the_face1, the_face2, &mut Context::new())?;
     if !ff.is_done() {

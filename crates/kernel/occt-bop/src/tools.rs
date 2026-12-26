@@ -45,12 +45,14 @@ pub fn treat_compound(s: &Shape, out: &mut Vec<Shape>, fence: Option<&mut HashSe
     match fence {
         Some(f) => {
             while it.more() {
+                occt_parallel::tick();
                 treat_compound(it.value(), out, Some(f));
                 it.next();
             }
         }
         None => {
             while it.more() {
+                occt_parallel::tick();
                 treat_compound(it.value(), out, None);
                 it.next();
             }
@@ -131,6 +133,7 @@ pub fn make_connexity_blocks_raw(
 
     let mut exp = Explorer::find(s, elem_type);
     while exp.more() {
+        occt_parallel::tick();
         let start = exp.current().clone();
         exp.next();
         if !fence.insert(ShapeKey(start.clone())) {
@@ -139,10 +142,12 @@ pub fn make_connexity_blocks_raw(
         let mut block = vec![start];
         let mut idx = 0;
         while idx < block.len() {
+            occt_parallel::tick();
             let s1 = block[idx].clone();
             idx += 1;
             let mut exp_ss = Explorer::find(&s1, conn_type);
             while exp_ss.more() {
+                occt_parallel::tick();
                 let sub = exp_ss.current();
                 if let Some(ancestors) = conn_map.get(&ShapeKey(sub.clone())) {
                     for s2 in ancestors {
@@ -216,6 +221,7 @@ pub fn make_connexity_blocks(
                 if regular {
                     let mut exp = Explorer::find(&s, conn_type);
                     while exp.more() && regular {
+                        occt_parallel::tick();
                         let cnt = conn_map
                             .get(&ShapeKey(exp.current().clone()))
                             .map(|v| v.len())
@@ -273,6 +279,7 @@ pub fn orient_edges_on_wire(wire: &mut Shape) {
                 v2.as_shape().clone()
             };
             loop {
+                occt_parallel::tick();
                 let Some(le) = ve_map.get(&ShapeKey(vc.clone())) else {
                     break;
                 };
@@ -383,6 +390,7 @@ pub fn orient_faces_on_shell(shell: &mut Shape) {
 fn orientation_in(e: &Edge, f: &Shape) -> Orientation {
     let mut exp = Explorer::find(f, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         if exp.current().is_same(e.as_shape()) {
             return exp.current().orientation();
         }
@@ -450,19 +458,26 @@ pub fn compute_state_face(
 ) -> Result<State> {
     let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         let es = exp.current();
         if let Some(e) = es.as_edge() {
             if !brep_tool::degenerated(&e) && !bounds.contains(&ShapeKey(es.clone())) {
-                return compute_state_edge(&e, ref_solid, tol, ctx);
+                // OCCT takes the first one as it is. An edge may lie on the solid by less than the tolerance though its face
+                // does not, as the seam of a ball beside another ball: then the others are asked, and points of the face.
+                let state = compute_state_edge(&e, ref_solid, tol, ctx)?;
+                if matches!(state, State::In | State::Out) {
+                    return Ok(state);
+                }
             }
         }
         exp.next();
     }
 
-    // All edges are edges of the solid: a point inside the face decides, or one near an edge.
+    // All edges are edges of the solid, or lie on it: a point inside the face decides, or one near an edge.
     let mut found = AlgoTools3D::point_in_face(f, ctx).ok().flatten().map(|(p, _)| p);
     let mut exp = Explorer::find(f.as_shape(), ShapeEnum::Edge);
     while exp.more() && found.is_none() {
+        occt_parallel::tick();
         if let Some(e) = exp.current().as_edge() {
             if !brep_tool::degenerated(&e) {
                 if let Ok(NearEdge::In(_, p)) = AlgoTools3D::point_near_edge(&e, f, ctx) {
@@ -472,10 +487,20 @@ pub fn compute_state_face(
         }
         exp.next();
     }
-    match found {
-        Some(p) => compute_state_pnt(&p, ref_solid, tol, ctx),
-        None => Ok(State::Unknown),
+    let state = match found {
+        Some(p) => compute_state_pnt(&p, ref_solid, tol, ctx)?,
+        None => State::Unknown,
+    };
+    if state != State::On {
+        return Ok(state);
     }
+    let more = AlgoTools3D::more_points_in_face(f, ctx).unwrap_or_default();
+    for p in &more {
+        if let s @ (State::In | State::Out) = compute_state_pnt(p, ref_solid, tol, ctx)? {
+            return Ok(s);
+        }
+    }
+    Ok(state)
 }
 
 /// `BOPTools_AlgoTools::ComputeStateByOnePoint`.
@@ -513,6 +538,7 @@ pub fn get_edge_off(e1: &Edge, f2: &Face) -> Option<Edge> {
     let or1c = e1.as_shape().orientation().reverse();
     let mut exp = Explorer::find(f2.as_shape(), ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         let cur = exp.current();
         if cur.is_same(e1.as_shape()) && cur.orientation() == or1c {
             return cur.as_edge();
@@ -641,6 +667,7 @@ fn find_point_in_face(
 
     let mut iterations = 15;
     loop {
+        occt_parallel::tick();
         let p1 = Pnt::from_xyz(ps.xyz() + db.xyz() * dt);
         let Some((_, _, dist, near)) = ctx.project_point_on_face(&p1, f)? else { return Ok(false) };
         let v = Vec3::from_points(&ps, &project_onto_plane(&near, plane)?);
@@ -708,31 +735,39 @@ pub fn are_faces_same_domain(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64)
     let Some((p1, _)) = AlgoTools3D::point_in_face(f1, ctx)? else {
         return Ok(false);
     };
-    let mut tol_f1 = brep_tool::tolerance_face(f1);
-    let mut tol_f2 = brep_tool::tolerance_face(f2);
+    Ok(ctx.is_valid_point_for_face(&p1, f2, tolerance_of_two(f1, f2, fuzz))?)
+}
 
+/// Not in OCCT, whose [`are_faces_same_domain`] asks one point: whether more points of the first face are on the second
+/// one, for two faces with the same bounds. Two halves of balls that lie a hair beside each other have one line of bounds, and
+/// come together near it. (Two planes with the bounds of one another are the same.)
+pub(crate) fn are_faces_in_one_place(f1: &Face, f2: &Face, ctx: &mut Context, fuzz: f64) -> Result<bool> {
+    if ctx.surface_adaptor(f1)?.get_type() == SurfaceType::Plane && ctx.surface_adaptor(f2)?.get_type() == SurfaceType::Plane {
+        return Ok(true);
+    }
+    let tol = tolerance_of_two(f1, f2, fuzz);
+    for p in AlgoTools3D::more_points_in_face(f1, ctx)? {
+        if !ctx.is_valid_point_for_face(&p, f2, tol)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// How far a point of the first face may be off the second one, where both are one.
+fn tolerance_of_two(f1: &Face, f2: &Face, fuzz: f64) -> f64 {
     let mut tol_e_max = -1.0_f64;
     let mut exp = Explorer::find(f1.as_shape(), ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         if let Some(e) = exp.current().as_edge() {
             if !brep_tool::degenerated(&e) {
-                let te = brep_tool::tolerance_edge(&e);
-                if te > tol_e_max {
-                    tol_e_max = te;
-                }
+                tol_e_max = tol_e_max.max(brep_tool::tolerance_edge(&e));
             }
         }
         exp.next();
     }
-    if tol_e_max > tol_f1 {
-        tol_f1 = tol_e_max;
-    }
-    if tol_e_max > tol_f2 {
-        tol_f2 = tol_e_max;
-    }
-
-    let tol = tol_f1 + tol_f2 + fuzz.max(precision::confusion());
-    Ok(ctx.is_valid_point_for_face(&p1, f2, tol)?)
+    brep_tool::tolerance_face(f1).max(tol_e_max) + brep_tool::tolerance_face(f2).max(tol_e_max) + fuzz.max(precision::confusion())
 }
 
 /// `BOPTools_AlgoTools::IsSplitToReverse` for faces.
@@ -748,6 +783,7 @@ pub fn is_split_to_reverse_face(f_sp: &Face, f_sr: &Face, ctx: &mut Context) -> 
     let mut found = AlgoTools3D::point_in_face(f_sp, ctx).ok().flatten();
     let mut exp = Explorer::find(f_sp.as_shape(), ShapeEnum::Edge);
     while exp.more() && found.is_none() {
+        occt_parallel::tick();
         if let Some(e) = exp.current().as_edge() {
             if !brep_tool::degenerated(&e) && !brep_tool::is_closed_on_face(&e, f_sp) {
                 if let Ok(NearEdge::In(p2d, p)) = AlgoTools3D::point_near_edge(&e, f_sp, ctx) {
@@ -849,6 +885,7 @@ pub fn is_internal_face(
 ) -> Result<bool> {
     let mut exp = Explorer::find(face.as_shape(), ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         let es = exp.current().clone();
         exp.next();
         let (Some(e), Some(lf)) = (es.as_edge(), mef.get(&ShapeKey(es.clone()))) else { continue };
@@ -989,6 +1026,7 @@ fn faces_in_solid(
         let mut to_classify: Option<Shape> = None;
         let mut i = 0;
         while !faces_by_edge.is_empty() && i < block.len() {
+            occt_parallel::tick();
             let f = block[i].clone();
             i += 1;
             for e in edges_of_wires(&f) {
@@ -1021,6 +1059,7 @@ fn faces_in_solid(
 fn has_vertex_outside(f: &Shape, bx: &BndBox) -> bool {
     let mut exp = Explorer::find(f, ShapeEnum::Vertex);
     while exp.more() {
+        occt_parallel::tick();
         if let Some(v) = exp.current().as_vertex() {
             let mut b = BndBox::new();
             b.add_pnt(&brep_tool::pnt(&v));
@@ -1058,6 +1097,7 @@ pub fn fill_internals(
     let mut l_parts: Vec<Shape> = Vec::new();
     let mut qi = 0;
     while qi < queue.len() {
+        occt_parallel::tick();
         let part = queue[qi].clone();
         qi += 1;
         match part.shape_type() {
@@ -1075,6 +1115,7 @@ pub fn fill_internals(
             _ => {
                 let mut it = occt_topo::topods::Iterator::new(&part, true, true);
                 while it.more() {
+                    occt_parallel::tick();
                     queue.push(it.value().clone());
                     it.next();
                 }
@@ -1115,6 +1156,7 @@ pub fn fill_internals(
             let sh = bb.make_shell().into_shape();
             let mut exp_f = Explorer::find(&cb, ShapeEnum::Face);
             while exp_f.more() {
+                occt_parallel::tick();
                 let _ = bb.add(&sh, &exp_f.current().oriented_shape(Orientation::Internal));
                 exp_f.next();
             }

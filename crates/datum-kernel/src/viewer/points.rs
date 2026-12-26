@@ -16,6 +16,7 @@ use occt_extrema::gcpnts::AbscissaPoint;
 use occt_geom::Shape as Continuity;
 use occt_gp::{precision, Pnt, Pnt2d, XY, XYZ};
 use occt_mesh::IncrementalMesh;
+use occt_parallel::work;
 use occt_topo::brep::tool::{self, degenerated};
 use occt_topo::{top_exp, Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, State};
 
@@ -63,6 +64,7 @@ fn point_inside(kept: &Operands, outer: &Shape, inner: &Shape) -> Answer<Option<
         return Ok(None);
     }
     for vertex in Explorer::find(inner, ShapeEnum::Vertex) {
+        work::tick();
         if kept.holds(&outer, &kept.of(&vertex)?)? {
             return Ok(Some(tool::pnt(&occt_topo::Vertex::from_shape_unchecked(
                 vertex,
@@ -118,12 +120,14 @@ fn value(c: &CurveAdaptor, t: f64) -> Answer<XYZ> {
 
 /// The parameters at which an edge is looked at: so close that between two of them it does not bend back.
 fn places(c: &CurveAdaptor) -> Answer<Vec<f64>> {
-    let ends = c.intervals(Continuity::CN)?;
+    let ends = c.spans(Continuity::CN)?;
     let spans = ends.len().saturating_sub(1);
     let parts = 16.max(64 / spans.max(1));
     let mut out = vec![ends[0]];
     for two in ends.windows(2) {
+        work::tick();
         for k in 1..=parts {
+            work::tick();
             out.push(two[0] + (two[1] - two[0]) * k as f64 / parts as f64);
         }
     }
@@ -146,6 +150,7 @@ fn root_near(c: &CurveAdaptor, near: XYZ, f: impl Fn(f64) -> Answer<f64>) -> Ans
     };
     let mut before = f(ts[0])?;
     for two in ts.windows(2) {
+        work::tick();
         let after = f(two[1])?;
         if before == 0.0 {
             offer(two[0])?;
@@ -175,6 +180,7 @@ fn root_near(c: &CurveAdaptor, near: XYZ, f: impl Fn(f64) -> Answer<f64>) -> Ans
 fn nearest_place(c: &CurveAdaptor, near: XYZ) -> Answer<f64> {
     let (mut best, mut at) = (f64::INFINITY, c.first_parameter());
     for t in places(c)? {
+        work::tick();
         let d = (value(c, t)? - near).square_modulus();
         if d < best {
             (best, at) = (d, t);
@@ -260,6 +266,7 @@ fn start_on(face: &Shape, p: XYZ) -> Answer<XY> {
     let mut best = f64::INFINITY;
     let mut out = XY::new(0.0, 0.0);
     for i in 1..=mesh.nb_triangles() {
+        work::tick();
         let mut c = [XYZ::new(0.0, 0.0, 0.0); 3];
         let mut uv = [(0.0, 0.0); 3];
         let Some(corners) = mesh.triangle(i) else {
@@ -340,9 +347,22 @@ fn on_edge(ctx: &OcctCtx, edge: &Edge, rule: &PointRuleRaw, near: XYZ) -> Answer
     let c = CurveAdaptor::from(BRepAdaptorCurve::new(edge)?);
     match rule.kind {
         PointKindRaw::Middle => {
-            let (from, to) = (c.first_parameter(), c.last_parameter());
-            let half = 0.5 * AbscissaPoint::length(&c, from, to, None)?;
-            let there = AbscissaPoint::new(&c, half, from)?.parameter()?;
+            let spans = c.spans(Continuity::CN)?;
+            let length = |s: &[f64]| AbscissaPoint::length_over(&c, s, s[0], s[1], None);
+            let lengths = spans
+                .windows(2)
+                .map(length)
+                .collect::<std::result::Result<Vec<f64>, _>>()?;
+            // The span with the middle, and how far behind its start that lies.
+            let (mut start, mut left) = (spans[0], 0.5 * lengths.iter().sum::<f64>());
+            for (length, &next) in lengths.iter().zip(&spans[1..spans.len() - 1]) {
+                if left < *length {
+                    break;
+                }
+                left -= length;
+                start = next;
+            }
+            let there = AbscissaPoint::new(&c, left, start)?.parameter()?;
             value(&c, there)
         }
         PointKindRaw::Plane => {
@@ -385,6 +405,7 @@ fn border_on_plane(face: &Shape, n: XYZ, offset: f64, near: XYZ) -> Answer<XYZ> 
     let mut best = f64::INFINITY;
     let mut out = None;
     for edge in Explorer::find(face, ShapeEnum::Edge) {
+        work::tick();
         let edge = Edge::from_shape_unchecked(edge);
         if degenerated(&edge) {
             continue;

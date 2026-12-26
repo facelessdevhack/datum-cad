@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_ProcessFaceInterferences.cxx`.
 
 use occt_gp::{Dir, Pnt2d, Vec3};
@@ -74,6 +80,7 @@ pub fn fun_mk_ton_f(f: &Face, fs: &Face, e: &Edge, t: &mut Transition) -> Result
 pub fn fun_edgeofface(e: &Shape, f: &Shape) -> bool {
     let mut ex = Explorer::find(f, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         if ex.current().is_same(e) {
             return true;
         }
@@ -102,11 +109,13 @@ pub fn fun_unkeep_f_double_g_bound_interferences(li: &mut Vec<HInterference>, bd
     };
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).cloned() {
+        occt_parallel::tick();
         let mut cond1 = false;
         if bound(&i1) == Some(true) {
             let (gt1, g1, st1, s1) = i1.get().gkgsks();
             let mut it2 = it1 + 1;
             while let Some(i2) = li.get(it2) {
+                occt_parallel::tick();
                 let (gt2, g2, st2, s2) = i2.get().gkgsks();
                 let cond2 = bound(i2) == Some(true)
                     && gt2 == gt1

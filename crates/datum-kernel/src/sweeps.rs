@@ -21,17 +21,22 @@ use occt_brepfill::api::ThruSections;
 use occt_gce::gc::MakeArcOfCircle;
 use occt_geom::{Curve, GeomCurve};
 use occt_gp::{gp, Pnt, Trsf, Vec3};
+use occt_parallel::work;
 use occt_topo::{Explorer, Shape, ShapeEnum, Wire};
 
 use self::around::Around;
 use self::spine::{PointPath, Profile, UpField};
 use self::stretch::{capped, pipe, wire, Kept};
+use crate::bounds::tight_box;
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
-use crate::primitives::{finite, positive, require_no_crossing, sound_solid};
+use crate::primitives::{
+    finite, positive, require_no_crossing, require_no_fold, require_right_side_out, sound_solid,
+};
 use crate::profiles::{drawn, flat_face, section_face};
 use crate::transforms::transformed;
+use crate::volumes::signed_volume;
 
 /// No stretch of a path turns by more than this (rad), which is less than a quarter turn.
 const TURN: f64 = 1.5;
@@ -53,6 +58,11 @@ fn outline(s: &Shape) -> Answer<Shape> {
 fn along_arc(face: &Shape, radius: f64, angle: f64) -> Answer<Shape> {
     if !positive(&[radius, angle]) {
         fail!("degenerate arc parameters");
+    }
+    // Beyond the axis the wall goes through itself, and part of the volume counts as negative. (It may touch the axis.)
+    let (_, _, _, reach, _, _) = tight_box(face)?.get()?;
+    if reach > radius + 1e-6 {
+        fail!("the sweep folds on itself: the section reaches across its rotation axis");
     }
     let on_arc = |angle: f64| Pnt::new(radius * (1.0 - angle.cos()), 0.0, radius * angle.sin());
     let ends = [on_arc(0.0), on_arc(0.5 * angle), on_arc(angle)];
@@ -79,6 +89,10 @@ fn along_arc(face: &Shape, radius: f64, angle: f64) -> Answer<Shape> {
 fn along_helix(face: &Shape, radius: f64, pitch: f64, turns: f64) -> Answer<Shape> {
     if !positive(&[radius, pitch, turns]) {
         fail!("degenerate helix parameters");
+    }
+    // Every half turn is a copy of the profile and two faces. (The sweep through profiles takes as many.)
+    if turns > 10000.0 {
+        fail!("a helix takes at most 10000 turns");
     }
     let path = Around {
         radius,
@@ -126,13 +140,16 @@ impl OcctCtx {
             // The sections are copies of one wire: their edges match one by one, and are not to be matched anew.
             loft.check_compatibility(false);
             for k in 0..=steps {
+                work::tick();
                 let part = k as f64 / steps as f64;
                 let rise = Trsf::translation(&Vec3::new(0.0, 0.0, height * part));
                 let turn = Trsf::rotation(&gp::OZ, twist * part);
                 let section = transformed(outline, &rise.multiplied(&turn))?;
                 loft.add_wire(&Wire::from_shape_unchecked(section));
             }
-            self.push(lofted(loft)?, FaceHist::New)
+            let solid = lofted(loft)?;
+            require_right_side_out(signed_volume(&solid)?, "the solid")?;
+            self.push(solid, FaceHist::New)
         })
     }
 
@@ -249,6 +266,7 @@ impl OcctCtx {
             }
             let mut out = Vec::with_capacity(6 * params.len());
             for &u in params {
+                work::tick();
                 if !u.is_finite() || u < from - 1e-9 || u > to + 1e-9 {
                     fail!("a parameter lies outside the spine's range");
                 }
@@ -270,13 +288,17 @@ impl OcctCtx {
             let mut loft = ThruSections::new(true, false, 1e-6);
             let mut edges = Vec::new();
             for &h in sections {
+                work::tick();
                 // (A copy: the kernel may write into the sections.)
                 let section = private_copy(&outline(self.at(h)?)?)?;
                 edges.push(Explorer::find(&section, ShapeEnum::Edge).count());
                 loft.add_wire(&Wire::from_shape_unchecked(section));
             }
             if !check_intersections {
-                return self.push(lofted(loft)?, FaceHist::New);
+                let solid = lofted(loft)?;
+                require_no_fold(&solid, "the solid")?;
+                require_right_side_out(signed_volume(&solid)?, "the solid")?;
+                return self.push(solid, FaceHist::New);
             }
             // Placed sections may be close together and unevenly spaced: a wall of a high degree can fold
             // between them.

@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_FIR.{hxx,cxx}`.
 
 use std::rc::Rc;
@@ -121,6 +127,7 @@ pub fn fun_reduce_edge_geometry1(
     // LI = list of the interferences at iEG whose Support() give the complex transition
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).cloned() {
+        occt_parallel::tick();
         let (gt1, g1, st1, s1) = i1.get().gkgsks();
         if i1.get().transition().is_unknown() || gt1 != Kind::Edge {
             it1 += 1;
@@ -133,6 +140,7 @@ pub fn fun_reduce_edge_geometry1(
 
         let mut it2 = it1 + 1;
         while let Some(i2) = li.get(it2).cloned() {
+            occt_parallel::tick();
             let (gt2, g2, st2, s2) = i2.get().gkgsks();
             if i2.get().transition().is_unknown() || gt2 != gt1 || g2 != g1 || st2 != st1 {
                 it2 += 1;

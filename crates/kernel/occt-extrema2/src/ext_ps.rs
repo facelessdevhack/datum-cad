@@ -93,7 +93,7 @@ impl ExtPExtS {
             ext_ps: GenExtPS::new(),
         };
         if !analytic {
-            e.ext_ps.initialize(&e.s, 32, 32, umin, usup, vmin, vsup, tolu, tolv)?;
+            occt_parallel::aside(|| e.ext_ps.initialize(&e.s, 32, 32, umin, usup, vmin, vsup, tolu, tolv))?;
         }
         e.perform(p)?;
         Ok(e)
@@ -137,6 +137,7 @@ impl ExtPExtS {
             }
             let _ = pnext;
             while not_found {
+                occt_parallel::tick();
                 *u += step;
                 if *u > self.usup {
                     *u = self.usup;
@@ -396,6 +397,8 @@ impl ExtPRevS {
             ext_ps: GenExtPS::new(),
         };
         if !analytic {
+            // Made once, like the grid: see `occt_parallel::work`.
+            let _aside = occt_parallel::work::Aside::begin();
             let nbu = 32;
             let mut nbv = 32;
             if e.has_singularity()? {
@@ -667,6 +670,7 @@ fn iso_is_deg(s: &SurfaceAdaptor, param: f64, it: Iso, tol_min: f64, tol_max: f6
             let mut d1max: f64 = 0.;
             let mut t = u1;
             while t <= u2 {
+                occt_parallel::tick();
                 let d = s.d1(t, param)?;
                 d1max = d1max.max(d.d1u.magnitude());
                 t += step;
@@ -683,6 +687,7 @@ fn iso_is_deg(s: &SurfaceAdaptor, param: f64, it: Iso, tol_min: f64, tol_max: f6
         let mut d1max: f64 = 0.;
         let mut t = v1;
         while t <= v2 {
+            occt_parallel::tick();
             let d = s.d1(param, t)?;
             d1max = d1max.max(d.d1v.magnitude());
             t += step;
@@ -718,6 +723,16 @@ pub struct ExtPS {
 }
 
 impl ExtPS {
+    /// Not in OCCT: how many bytes the grid of samples takes.
+    pub fn size(&self) -> usize {
+        self.ext_ps.size()
+    }
+
+    /// Not in OCCT: gives the memory of the grid back. The next point builds it anew, the same.
+    pub fn forget(&mut self) {
+        self.ext_ps.forget();
+    }
+
     /// Extrema_ExtPS(P, S, TolU, TolV, F, A)
     pub fn new(p: &Pnt, s: &SurfaceAdaptor, tolu: f64, tolv: f64, f: ExtFlag, a: ExtAlgo) -> Result<Self> {
         let (u1, u2, v1, v2) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());
@@ -795,6 +810,8 @@ impl ExtPS {
         if self.ext_ps_init {
             return Ok(());
         }
+        // Kept for later, see `occt_parallel::work`.
+        let _aside = occt_parallel::work::Aside::begin();
         let is_b = self.ty == SurfaceType::BSplineSurface || self.ty == SurfaceType::BezierSurface;
         let mut nbu = if is_b { 44 } else { 32 };
         let mut nbv = nbu;

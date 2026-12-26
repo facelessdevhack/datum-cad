@@ -311,6 +311,7 @@ fn faces_of(s: &Shape) -> Vec<Face> {
     let mut v = Vec::new();
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         v.push(Face::from_shape_unchecked(ex.current().clone()));
         ex.next();
     }
@@ -348,6 +349,7 @@ impl SolidExplorer {
             }
             let mut exe = Explorer::find(f, ShapeEnum::Edge);
             while exe.more() {
+                occt_parallel::tick();
                 let e = exe.current();
                 if !matches!(e.orientation(), Orientation::Internal | Orientation::External)
                     && !bt::degenerated(&Edge::from_shape_unchecked(e.clone()))
@@ -400,6 +402,7 @@ impl SolidExplorer {
         let face = face0.oriented(Orientation::Forward);
         let mut ex = Explorer::find(face.as_shape(), ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             let edge = Edge::from_shape_unchecked(ex.current().clone());
             ex.next();
             if bt::curve_on_surface(&edge, &face).0.is_none() {
@@ -425,6 +428,7 @@ impl SolidExplorer {
             let mut nb_edges = 0;
             let mut oex = Explorer::find(face.as_shape(), ShapeEnum::Edge);
             while oex.more() {
+                occt_parallel::tick();
                 let other = Edge::from_shape_unchecked(oex.current().clone());
                 if other.orientation() != Orientation::External && !other.as_shape().is_equal(edge.as_shape()) {
                     let ae = BRepClassEdge::new(&other, &face);
@@ -447,9 +451,10 @@ impl SolidExplorer {
             }
             // OCCT's `while (APointExist)`: the flag never changes in the loop, every exit is a return.
             if exist {
-                let classifier = FClass2d::new(&face, precision::confusion())?;
+                let classifier = FClass2d::with_corners(&face, precision::confusion())?;
                 let s = BRepAdaptorSurface::new(&face, false)?;
                 loop {
+                    occt_parallel::tick();
                     param_init *= 0.41234;
                     let u = p.x() + param_init * t.x();
                     let v = p.y() + param_init * t.y();
@@ -527,8 +532,10 @@ impl SolidExplorer {
             let mid_v = (v1 + v2) * 0.5;
             let mut u = du + mid_u;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = dv + mid_v;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -536,8 +543,10 @@ impl SolidExplorer {
             }
             let mut u = -du + mid_u;
             while u > u1 {
+                occt_parallel::tick();
                 let mut v = -dv + mid_v;
                 while v > v1 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v -= dv;
                 }
@@ -545,8 +554,10 @@ impl SolidExplorer {
             }
             let mut u = -du + mid_u;
             while u > u1 {
+                occt_parallel::tick();
                 let mut v = dv + mid_v;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -554,8 +565,10 @@ impl SolidExplorer {
             }
             let mut u = du + mid_u;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = -dv + mid_v;
                 while v > v1 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v -= dv;
                 }
@@ -571,8 +584,10 @@ impl SolidExplorer {
             }
             let mut u = du + u1;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = dv + v1;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -620,11 +635,12 @@ impl SolidExplorer {
         let mut restr = true;
         let mut test_invert = false;
         loop {
+            occt_parallel::tick();
             self.first_face += 1;
             let faces = faces_of(&self.shape);
             for face0 in faces.iter().skip((self.first_face - 1).max(0) as usize) {
                 if test_invert {
-                    let cls = FClass2d::new(face0, precision::confusion())?;
+                    let cls = FClass2d::with_corners(face0, precision::confusion())?;
                     if cls.perform_infinite_point()? == State::In {
                         restr = false;
                         let k = self.inter_index(face0);
@@ -701,6 +717,7 @@ impl SolidExplorer {
                     apoint = ap;
                 }
                 loop {
+                    occt_parallel::tick();
                     index_point += 1;
                     if self.point_in_the_face(
                         &face,
@@ -971,12 +988,13 @@ pub struct SolidClassifier {
     pub explorer: SolidExplorer,
     state: i32,
     face: Option<Face>,
+    doubled: bool,
 }
 
 impl SolidClassifier {
     /// BRepClass3d_SolidClassifier(S)
     pub fn new(s: &Shape) -> Result<SolidClassifier> {
-        Ok(SolidClassifier { explorer: SolidExplorer::new(s)?, state: 0, face: None })
+        Ok(SolidClassifier { explorer: SolidExplorer::new(s)?, state: 0, face: None, doubled: false })
     }
 
     /// BRepClass3d_SolidClassifier::Load(S)
@@ -1030,6 +1048,7 @@ impl SolidClassifier {
         let mut faulty = true;
         let mut ind_face = 0;
         while faulty {
+            occt_parallel::tick();
             if ind_face == 0 {
                 se.first_face = 0;
             }
@@ -1187,6 +1206,12 @@ impl SolidClassifier {
         Ok(())
     }
 
+    /// Whether the last answer of [`SolidClassifier::perform_infinite_point`] is a matter of the last digit: two walls lie in
+    /// one place there, one crossed inwards and one outwards. No body without a fault has such walls.
+    pub fn is_doubled(&self) -> bool {
+        self.doubled
+    }
+
     /// PerformInfinitePoint(Tol)
     pub fn perform_infinite_point(&mut self) -> Result<()> {
         let se = &mut self.explorer;
@@ -1196,6 +1221,7 @@ impl SolidClassifier {
         }
         let mut rng = BullardGenerator::default();
         self.face = None;
+        self.doubled = false;
         self.state = 2;
         let faces: Vec<Face> = shells_of(&se.shape).into_iter().flatten().collect();
         for _ in 0..10 {
@@ -1209,40 +1235,41 @@ impl SolidClassifier {
                 let mut parmin = REAL_LAST;
                 let mut state = State::Out;
                 let mut transition = TransitionOnCurve::Tangent;
+                let mut doubled = false;
                 for cur in &faces {
                     let k = se.inter_index(cur);
                     let Some(inter) = se.inters.get_mut(k.wrapping_sub(1)) else {
                         return Err(Error::NoSuchObject("BRepClass3d_SolidExplorer::Intersector"));
                     };
-                    inter.perform(&lin, -REAL_LAST, parmin)?;
+                    inter.perform(&lin, -REAL_LAST, parmin + precision::confusion())?;
                     if inter.touched().is_some() {
                         state = State::Unknown;
                         break;
                     }
-                    if inter.is_done() && inter.nb_pnt() > 0 {
-                        let mut imin = 1;
-                        for i in 2..=inter.nb_pnt() {
-                            if inter.w_parameter(i) < inter.w_parameter(imin) {
-                                imin = i;
-                            }
+                    if !inter.is_done() {
+                        continue;
+                    }
+                    for i in 1..=inter.nb_pnt() {
+                        let (w, crossed) = (inter.w_parameter(i), inter.transition(i));
+                        if w < parmin - precision::confusion() {
+                            doubled = false;
+                        } else if w <= parmin + precision::confusion() {
+                            doubled |= crossed != transition;
                         }
-                        parmin = inter.w_parameter(imin);
-                        state = inter.state(imin);
-                        transition = inter.transition(imin);
+                        // (Of two in one place the later face counts, but the first point of each.)
+                        if w < parmin || (w == parmin && i == 1) {
+                            (parmin, state, transition) = (w, inter.state(i), crossed);
+                        }
                     }
                 }
                 if state == State::In {
-                    match transition {
-                        TransitionOnCurve::Out => {
-                            self.state = 3;
-                            return Ok(());
-                        }
-                        TransitionOnCurve::In => {
-                            self.state = 4;
-                            return Ok(());
-                        }
-                        TransitionOnCurve::Tangent => {}
-                    }
+                    self.state = match transition {
+                        TransitionOnCurve::Out => 3,
+                        TransitionOnCurve::In => 4,
+                        TransitionOnCurve::Tangent => continue,
+                    };
+                    self.doubled = doubled;
+                    return Ok(());
                 }
             }
         }
@@ -1255,6 +1282,7 @@ fn shells_of(s: &Shape) -> Vec<Vec<Face>> {
     let mut v = Vec::new();
     let mut ex = Explorer::find(s, ShapeEnum::Shell);
     while ex.more() {
+        occt_parallel::tick();
         v.push(faces_of(ex.current()));
         ex.next();
     }

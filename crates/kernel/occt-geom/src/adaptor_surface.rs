@@ -603,16 +603,19 @@ impl GeomAdaptorSurface {
         }
     }
 
-    /// A fresh adaptor of a swept surface's basis curve on the U (extrusion) or V (revolution) bounds, when it is a
-    /// B-spline or the offset of a curve. (OCCT forgets the spans of the latter.)
-    fn swept_bspline_adaptor(&self, along_u: bool) -> Result<Option<GeomAdaptorCurve>> {
+    /// A fresh adaptor of a swept surface's basis curve on the U (extrusion) or V (revolution) bounds.
+    fn swept_adaptor(&self, along_u: bool) -> Result<Option<GeomAdaptorCurve>> {
         let (c, f, l) = match (self.geom()?, along_u) {
             (Surface::LinearExtrusion(e), true) => (e.basis_curve(), self.u_first, self.u_last),
             (Surface::Revolution(r), false) => (r.basis_curve(), self.v_first, self.v_last),
             _ => return Ok(None),
         };
-        let a = GeomAdaptorCurve::with_bounds(c, f, l)?;
-        Ok(matches!(a.get_type(), CurveType::BSplineCurve | CurveType::OffsetCurve).then_some(a))
+        Ok(Some(GeomAdaptorCurve::with_bounds(c, f, l)?))
+    }
+
+    /// That of a B-spline: OCCT asks no other curve for its intervals.
+    fn swept_bspline_adaptor(&self, along_u: bool) -> Result<Option<GeomAdaptorCurve>> {
+        Ok(self.swept_adaptor(along_u)?.filter(|a| a.get_type() == CurveType::BSplineCurve))
     }
 
     fn offset_basis(&self) -> &GeomAdaptorSurface {
@@ -700,6 +703,35 @@ impl GeomAdaptorSurface {
             _ => {}
         }
         Ok(vec![self.v_first, self.v_last])
+    }
+
+    /// The bounds along U of the pieces for whoever measures: as [`GeomAdaptorCurve::spans`], and with those of an offset
+    /// curve that is swept. Not in OCCT.
+    pub fn u_spans(&self, s: Shape) -> Result<Vec<f64>> {
+        self.spans(s, true)
+    }
+
+    /// The bounds along V, as [`u_spans`](Self::u_spans).
+    pub fn v_spans(&self, s: Shape) -> Result<Vec<f64>> {
+        self.spans(s, false)
+    }
+
+    fn spans(&self, s: Shape, along_u: bool) -> Result<Vec<f64>> {
+        let along = match self.surface_type {
+            SurfaceType::BSplineSurface => {
+                Some(self.bspline_iso_adaptor(self.bspline_ref().expect("B-spline type"), along_u)?)
+            }
+            SurfaceType::SurfaceOfExtrusion | SurfaceType::SurfaceOfRevolution => self.swept_adaptor(along_u)?,
+            SurfaceType::OffsetSurface => {
+                return self.offset_basis().spans(offset_base_shape(s, "GeomAdaptor_Surface: spans")?, along_u);
+            }
+            _ => None,
+        };
+        match along {
+            Some(curve) => curve.spans(s),
+            None if along_u => Ok(vec![self.u_first, self.u_last]),
+            None => Ok(vec![self.v_first, self.v_last]),
+        }
     }
 
     /// GeomAdaptor_Surface::UTrim: an adaptor of the same surface on [First, Last] x [VFirst, VLast] with
@@ -1065,6 +1097,7 @@ impl GeomAdaptorSurface {
     /// GeomAdaptor_Surface::EvalD0 (Value / D0): no snapping onto the bounds.
     #[inline]
     pub fn d0(&self, u: f64, v: f64) -> Result<Pnt> {
+        occt_parallel::tick();
         match &self.data {
             SurfaceData::Plane(p) => Ok(elslib::d0_pln(u, v, p)),
             SurfaceData::Cylinder(c) => Ok(elslib::d0_cylinder(u, v, c)),
@@ -1104,6 +1137,7 @@ impl GeomAdaptorSurface {
     /// GeomAdaptor_Surface::EvalD1.
     #[inline]
     pub fn d1(&self, uu: f64, vv: f64) -> Result<SurfD1> {
+        occt_parallel::tick();
         let (mut u, mut v, us, vs) = self.sides(uu, vv);
         let (p, d1u, d1v) = match &self.data {
             SurfaceData::Plane(pl) => elslib::d1_pln(u, v, pl),
@@ -1155,6 +1189,7 @@ impl GeomAdaptorSurface {
     /// The point of [`d1`](Self::d1), to the last bit, without its tangents where they are not needed for it.
     #[inline]
     pub fn d1_point(&self, u: f64, v: f64) -> Result<Pnt> {
+        occt_parallel::tick();
         if let SurfaceData::BSpline(cache) = &self.data {
             let (_, _, us, vs) = self.sides(u, v);
             if us == 0 && vs == 0 {
@@ -1166,6 +1201,7 @@ impl GeomAdaptorSurface {
 
     /// GeomAdaptor_Surface::EvalD2.
     pub fn d2(&self, uu: f64, vv: f64) -> Result<SurfD2> {
+        occt_parallel::tick();
         let (mut u, mut v, us, vs) = self.sides(uu, vv);
         match &self.data {
             SurfaceData::Plane(pl) => {
@@ -1231,6 +1267,7 @@ impl GeomAdaptorSurface {
 
     /// GeomAdaptor_Surface::EvalD3 (Bezier surfaces go to Geom, B-splines to Geom or the local evaluation).
     pub fn d3(&self, uu: f64, vv: f64) -> Result<SurfD3> {
+        occt_parallel::tick();
         let (mut u, mut v, us, vs) = self.sides(uu, vv);
         match &self.data {
             SurfaceData::Plane(pl) => {
@@ -1318,6 +1355,7 @@ impl GeomAdaptorSurface {
     /// GeomAdaptor_Surface::EvalDN. The elementary kinds follow ElSLib::DN and the swept and offset kinds their
     /// utilities, with no check of the orders (as in OCCT); Bezier and B-spline surfaces check them like Geom.
     pub fn dn(&self, uu: f64, vv: f64, nu: i32, nv: i32) -> Result<Vec3> {
+        occt_parallel::tick();
         let (mut u, mut v, us, vs) = self.sides(uu, vv);
         match &self.data {
             SurfaceData::BSpline(_) => {

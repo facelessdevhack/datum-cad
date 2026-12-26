@@ -10,12 +10,14 @@ use occt_brepextrema::DistShapeShape;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_classify::fclass2d::FClass2d;
 use occt_classify::inter::Inter;
+use occt_extrema::gcpnts::AbscissaPoint;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::adaptor::GeomAdaptorCurve;
 use occt_geom::lprop::SLProps;
-use occt_geom::{CurveType, SurfaceType};
+use occt_geom::{CurveType, Shape as Continuity, SurfaceType};
 use occt_gp::precision::confusion;
 use occt_gp::{Pnt, Pnt2d, Vec3, XYZ};
+use occt_parallel::work;
 use occt_shapeanalysis::shape_analysis::curve::ShapeAnalysisCurve;
 use occt_shapeanalysis::shape_analysis::surface::ShapeAnalysisSurface;
 use occt_topo::brep::tool as bt;
@@ -75,6 +77,7 @@ impl RegionSolid {
 fn load_solids(region: &Shape, tag: &str, tol: f64) -> Answer<Vec<RegionSolid>> {
     let mut solids = Vec::new();
     for shape in Explorer::find(region, ShapeEnum::Solid) {
+        work::tick();
         let volume = signed_volume(&shape)?;
         if !volume.is_finite() || volume <= 0.0 {
             fail!("{tag}a region solid has no positive volume (it is open or inverted)");
@@ -105,6 +108,15 @@ pub(crate) fn curve_of(edge: &Edge) -> Answer<Option<(GeomAdaptorCurve, f64, f64
     Ok(Some((curve, first, last)))
 }
 
+/// How long a curve is, measured from knot to knot.
+pub(crate) fn length_of(curve: &GeomAdaptorCurve) -> Answer<f64> {
+    let spans = curve.spans(Continuity::CN)?;
+    let (first, last) = (curve.first_parameter(), curve.last_parameter());
+    Ok(AbscissaPoint::length_over(
+        curve, &spans, first, last, None,
+    )?)
+}
+
 /// Whether the whole of `edge` lies in or on the solid: the middle of every piece between its crossings with
 /// the surface of the solid does. Points alone miss a short way out of a region that is not convex.
 fn stays_inside(edge: &Edge, solid: &mut RegionSolid) -> Answer<bool> {
@@ -115,6 +127,7 @@ fn stays_inside(edge: &Edge, solid: &mut RegionSolid) -> Answer<bool> {
     let mut inter = Inter::new(&solid.shape, &curve, REGION_TOL)?;
     let mut seen = 0;
     while inter.more() {
+        work::tick();
         seen += 1;
         if seen > MAX_CROSSINGS {
             return Ok(false);
@@ -127,6 +140,7 @@ fn stays_inside(edge: &Edge, solid: &mut RegionSolid) -> Answer<bool> {
     }
     at.sort_by(f64::total_cmp);
     for pair in at.windows(2) {
+        work::tick();
         if pair[1] - pair[0] > 1e-12 && !solid.contains(&curve.value(0.5 * (pair[0] + pair[1]))?)? {
             return Ok(false);
         }
@@ -166,6 +180,7 @@ pub(crate) fn edges_of_region(
 
     let mut selected = Vec::new();
     for i in 1..=edge_faces.extent() {
+        work::tick();
         let edge = Edge::from_shape_unchecked(edge_faces.find_key(i).clone());
         if edge.is_null() || bt::degenerated(&edge) {
             continue;
@@ -173,6 +188,7 @@ pub(crate) fn edges_of_region(
         // Two different faces: a seam lists its face twice.
         let mut faces: Vec<Face> = Vec::new();
         for face in edge_faces.find_from_index(i) {
+            work::tick();
             if !faces.iter().any(|known| known.is_same(face)) {
                 faces.push(Face::from_shape_unchecked(face.clone()));
             }
@@ -186,9 +202,11 @@ pub(crate) fn edges_of_region(
         let mut inside_some = false;
         let mut touches = false;
         for region in &mut solids {
+            work::tick();
             let mut inside = true;
             let mut found = 0;
             for k in 0..many {
+                work::tick();
                 if region.contains(&sample(&curve, k, many)?)? {
                     found += 1;
                 } else {
@@ -228,6 +246,7 @@ fn face_inside(face: &Face, solid: &mut RegionSolid) -> Answer<bool> {
     }
     let mut any_edge = false;
     for edge in Explorer::find(face, ShapeEnum::Edge) {
+        work::tick();
         let edge = Edge::from_shape_unchecked(edge);
         if bt::degenerated(&edge) {
             continue;
@@ -236,6 +255,7 @@ fn face_inside(face: &Face, solid: &mut RegionSolid) -> Answer<bool> {
             return Ok(false);
         };
         for k in 0..many {
+            work::tick();
             if !solid.contains(&sample(&curve, k, many)?)? {
                 return Ok(false);
             }
@@ -253,7 +273,9 @@ fn face_inside(face: &Face, solid: &mut RegionSolid) -> Answer<bool> {
     let surface = BRepAdaptorSurface::new(face, true)?;
     let at = |a: f64, b: f64, i: i32| a + (b - a) * f64::from(i) / f64::from(FACE_GRID + 1);
     for i in 1..=FACE_GRID {
+        work::tick();
         for j in 1..=FACE_GRID {
+            work::tick();
             let (u, v) = (at(u0, u1, i), at(v0, v1, j));
             if within.perform(&Pnt2d::new(u, v), true)? == State::In
                 && !solid.contains(&surface.d0(u, v)?)?
@@ -271,7 +293,9 @@ fn disjoint(kept: &OcctCtx, solids: &[RegionSolid]) -> Answer<Vec<Shape>> {
     // Each names the first of its group.
     let mut group: Vec<usize> = (0..solids.len()).collect();
     for i in 0..solids.len() {
+        work::tick();
         for j in i + 1..solids.len() {
+            work::tick();
             if group[i] == group[j] || solids[i].around.is_out(&solids[j].around) {
                 continue;
             }
@@ -282,6 +306,7 @@ fn disjoint(kept: &OcctCtx, solids: &[RegionSolid]) -> Answer<Vec<Shape>> {
             }
             let (keep, gone) = (group[i].min(group[j]), group[i].max(group[j]));
             for g in &mut group {
+                work::tick();
                 if *g == gone {
                     *g = keep;
                 }
@@ -290,6 +315,7 @@ fn disjoint(kept: &OcctCtx, solids: &[RegionSolid]) -> Answer<Vec<Shape>> {
     }
     let mut out = Vec::new();
     for first in 0..solids.len() {
+        work::tick();
         let members: Vec<Shape> = (0..solids.len())
             .filter(|&i| group[i] == first)
             .map(|i| solids[i].shape.clone())
@@ -350,6 +376,7 @@ impl OcctCtx {
             let mut solids = load_solids(self.shape(region)?, "", tol)?;
             let mut out = Vec::with_capacity(pts.len() / 3);
             for (i, p) in pts.as_chunks::<3>().0.iter().enumerate() {
+                work::tick();
                 if !p.iter().all(|v| v.is_finite()) {
                     fail!("point {i} is not finite");
                 }
@@ -357,6 +384,7 @@ impl OcctCtx {
                 // Over several solids inside wins over on, on over outside.
                 let mut code = 0;
                 for solid in &mut solids {
+                    work::tick();
                     match solid.state(&p, tol)? {
                         State::Unknown => fail!("point {i} could not be classified against the region (the region solid is likely malformed)"),
                         State::In => {
@@ -384,9 +412,11 @@ impl OcctCtx {
                 fail!("the shape has no faces");
             }
             for i in 1..=faces.extent() {
+                work::tick();
                 let face = Face::from_shape_unchecked(faces.find_key(i).clone());
                 let mut inside = false;
                 for solid in &mut solids {
+                    work::tick();
                     if face_inside(&face, solid)? {
                         inside = true;
                         break;
@@ -420,6 +450,7 @@ impl OcctCtx {
             let (mut area, mut error) = (0.0, 0.0);
             let mut around = BndBox::default();
             for solid in disjoint(self, &solids)? {
+                work::tick();
                 let common =
                     boolean_of_groups(Operation::Common, vec![faces.clone()], vec![solid])?;
                 let shared = common.shape();
@@ -470,6 +501,7 @@ impl OcctCtx {
             }
             let mut radius = 0.0;
             for i in 1..=faces.extent() {
+                work::tick();
                 let face = Face::from_shape_unchecked(faces.find_key(i).clone());
                 if BRepAdaptorSurface::new(&face, true)?.get_type() == SurfaceType::Plane {
                     continue;
@@ -499,6 +531,7 @@ impl OcctCtx {
             let mut edge_faces = IndexedDataMapOfShapeListOfShape::new();
             map_shapes_and_ancestors(shape, ShapeEnum::Edge, ShapeEnum::Face, &mut edge_faces);
             for i in 1..=edge_faces.extent() {
+                work::tick();
                 let edge = Edge::from_shape_unchecked(edge_faces.find_key(i).clone());
                 let [f1, f2] = edge_faces.find_from_index(i).as_slice() else {
                     continue;

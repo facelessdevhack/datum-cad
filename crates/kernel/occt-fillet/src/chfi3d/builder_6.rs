@@ -30,7 +30,7 @@ use occt_topo::brep::tool as brep_tool;
 use occt_topo::{top_exp, topods, Edge, Face, MapOfShape, Orientation, Shape, Vertex};
 use occt_topopebrep::ds;
 
-use super::builder::{MOST_PIECES, MOST_STEPS};
+use super::builder::MOST_PIECES;
 use super::builder_0::{check_same_parameter, fil_common_point, same_parameter, trsf_trans};
 use super::unchecked;
 use super::Builder;
@@ -54,6 +54,7 @@ fn guide_parameter(lin: &Line, index: usize) -> Result<f64> {
 pub(super) fn search_index(value: f64, lin: &Line) -> Result<usize> {
     let mut ind = 1;
     while ind < lin.nb_points() && guide_parameter(lin, ind)? < value {
+        occt_parallel::tick();
         ind += 1;
     }
     Ok(ind)
@@ -228,6 +229,8 @@ struct WalkEnd {
     /// No face follows behind that edge.
     cas: [bool; 2],
     continue_failed: bool,
+    /// The last section lies inside a face.
+    dead: bool,
 }
 
 impl Builder {
@@ -384,6 +387,17 @@ impl Builder {
         Ok(stored)
     }
 
+    /// Is there a surface that keeps to all sections of a walk?
+    fn can_follow(&self, func: &mut dyn BlendFunction, walked: &Line) -> Result<bool> {
+        let mut line = walked.clone();
+        let mut the_func = AppFunc::new(&mut line, func, self.tolapp3d, 1.0e-5)?;
+        match self.approximation(&mut the_func, walked, 20, 5000) {
+            Err(e @ Error::NotImplemented(_)) => Err(e),
+            Err(_) => Ok(false),
+            Ok(approx) => Ok(approx.is_done() && approx.tol_reached()?.0 <= self.tolapp3d),
+        }
+    }
+
     /// The `BRepBlend_AppSurface` of the three `CompleteData` above.
     fn approximation<'a>(
         &self,
@@ -393,6 +407,8 @@ impl Builder {
         segmax: i32,
     ) -> Result<AppSurface<'a>> {
         let segmax = if self.repaired { segmax.min(MOST_PIECES) } else { segmax };
+        // A shorter piece than the tolerance does not bring the surface nearer.
+        let shortest = if self.repaired { self.tolapp3d } else { 0.0 };
         let mut approx = AppSurface::new(
             the_func,
             guide_parameter(lin, 1)?,
@@ -403,6 +419,7 @@ impl Builder {
             self.my_conti,
             degmax,
             segmax,
+            shortest,
         )?;
         // The last piece takes what is left when there may be no more, however bad it fits.
         if self.repaired && approx.surf_v_knots()?.len() > MOST_PIECES as usize {
@@ -510,6 +527,7 @@ impl Builder {
         let delta = v_last - v_first;
         let mut denom = 2_i64;
         loop {
+            occt_parallel::tick();
             let deltav = delta / denom as f64;
             let param = v_first + deltav;
             let puv = p_curve_on_face.value(param)?;
@@ -723,6 +741,7 @@ impl Builder {
         rec_rst: bool,
     ) -> Result<bool> {
         let mut the_walk = SurfRstLineBuilder::new(s1.clone(), i1.clone(), s2.clone(), pc2.clone(), i2.clone());
+        the_walk.repair(self.repaired);
         let reverse = !forward || inside;
         let sp_last = h_guide.get().last_parameter();
         let target = if reverse { h_guide.get().first_parameter() } else { sp_last };
@@ -755,6 +774,7 @@ impl Builder {
         let mut ms = max_step;
         let mut again = 0;
         loop {
+            occt_parallel::tick();
             the_walk.perform(
                 func,
                 f_inv,
@@ -827,6 +847,7 @@ impl Builder {
     ) -> Result<bool> {
         let mut the_walk =
             RstRstLineBuilder::new(s1.clone(), pc1.clone(), i1.clone(), s2.clone(), pc2.clone(), i2.clone());
+        the_walk.repair(self.repaired);
         let reverse = !forward || inside;
         let sp_last = h_guide.get().last_parameter();
         let target = if reverse { h_guide.get().first_parameter() } else { sp_last };
@@ -860,6 +881,7 @@ impl Builder {
         let mut ms = max_step;
         let mut again = 0;
         loop {
+            occt_parallel::tick();
             the_walk.perform(
                 func,
                 f_inv1,
@@ -953,6 +975,7 @@ impl Builder {
         let mut tol_guide = tolguide;
         let nbptmin = 4;
         let mut the_walk = Walking::new(s1.clone(), s2.clone(), i1.clone(), i2.clone(), h_guide.get());
+        the_walk.repair(self.repaired);
         // The controls in 2D do not suit surfaces with uneven parameters.
         the_walk.check2d(false);
 
@@ -1021,10 +1044,8 @@ impl Builder {
             ms = (*last - *first).abs() * 0.2;
         }
         while again < 3 {
+            occt_parallel::tick();
             fit_step_and_tolerance(again, &mut ms, &mut tol_guide);
-            if self.repaired && (target - new_first).abs() > MOST_STEPS * ms {
-                return Ok(false);
-            }
             the_walk.perform(func, f_inv, new_first, target, ms, self.tolapp3d, tol_guide, &par_sol, fleche, appro)?;
             if !the_walk.is_done() {
                 return Ok(false);
@@ -1118,6 +1139,24 @@ impl Builder {
         let mut line = the_walk.line()?.clone();
         (*first, *last) = line_bounds(&line)?;
 
+        // Sections at an end in the middle of a face that no surface can follow are left out.
+        let dead = if self.repaired && line.nb_points() > 0 {
+            let start = if reverse && *intf != 0 && deb.dead && *first != sp_first {
+                dead_end(&line, true, end_on_arc(data, true, &deb))?
+            } else {
+                0
+            };
+            let end = if forward && *intl != 0 && fin.dead && *last != sp_last {
+                dead_end(&line, false, end_on_arc(data, false, &fin))?
+            } else {
+                0
+            };
+            let end = end.min(line.nb_points().saturating_sub(start + LEAST_LEFT));
+            if start + end > 0 && !self.can_follow(func, &line)? { [start, end] } else { [0; 2] }
+        } else {
+            [0; 2]
+        };
+
         // ------ Preparation of the extensions by a tangent plane -----
         if reverse && *intf != 0 {
             [*gd1, *gd2] = deb.cas;
@@ -1136,6 +1175,8 @@ impl Builder {
                     let ind = before(&line, sortie)?;
                     cut = Some(if nbpnt as i64 - (ind as i64) < 3 { nbpnt.saturating_sub(3) } else { ind });
                 }
+            } else if dead[0] > 0 {
+                cut = Some(dead[0]);
             }
             if let Some(ind) = cut {
                 if ind >= 1 {
@@ -1168,6 +1209,8 @@ impl Builder {
                 if *last - sortie > self.tolesp {
                     cut = Some(after(&line, sortie)?.max(3));
                 }
+            } else if dead[1] > 0 {
+                cut = Some(nbpnt + 1 - dead[1]);
             }
             if let Some(ind) = cut {
                 if ind <= nbpnt {
@@ -1233,6 +1276,7 @@ impl Builder {
             }
         }
         let ends = |side: usize| !end.cas[side] && end.arc[side];
+        end.dead = !(end.arc[0] || end.arc[1]);
         if noprol
             || !(end.arc[0] || end.arc[1])
             || obst[0]
@@ -1265,6 +1309,7 @@ impl Builder {
                 }
                 .parameter_on_guide();
                 end.continue_failed = if start { reached > target } else { reached < target };
+                end.dead = end.continue_failed;
             } else {
                 let on_s = side as i32 + 1;
                 fil_vertex(data, line, start, on_s, on_s, self.tolapp3d)?;
@@ -1311,6 +1356,7 @@ impl Builder {
         rec_on_s2: bool,
     ) -> Result<bool> {
         let mut the_walk = Walking::new(s1.clone(), s2.clone(), i1.clone(), i2.clone(), h_guide.get());
+        the_walk.repair(self.repaired);
         the_walk.check2d(false);
 
         let mut ms = max_step;
@@ -1343,11 +1389,9 @@ impl Builder {
         let nb_min = nb_sec_min.max(0) as usize;
         let mut again = 0;
         while again < 3 {
+            occt_parallel::tick();
             // When the start point is inside, the path goes first to the left, to find the end of a closed one.
             fit_step_and_tolerance(again, &mut ms, &mut tol_guide);
-            if self.repaired && (target - new_first).abs() > MOST_STEPS * ms {
-                return Ok(false);
-            }
             the_walk.perform(func, f_inv, new_first, target, ms, self.tolapp3d, tol_guide, &par_sol, fleche, appro)?;
             if !the_walk.is_done() {
                 return Ok(false);
@@ -1457,6 +1501,36 @@ fn before(line: &Line, sortie: f64) -> Result<usize> {
 fn after(line: &Line, sortie: f64) -> Result<usize> {
     let ind = search_index(sortie, line)?;
     Ok(if guide_parameter(line, ind)? == sortie { ind + 1 } else { ind })
+}
+
+/// The parameter where a walk reached the bound of one face, before it went on alone on the other one.
+fn end_on_arc(data: &HSurfData, start: bool, end: &WalkEnd) -> Option<f64> {
+    let side = end.arc.iter().position(|a| *a)?;
+    Some(data.get().vertex(start, side as i32 + 1).parameter())
+}
+
+/// So many sections of a walk stay at least.
+const LEAST_LEFT: usize = 5;
+
+/// How many sections to take away at the start or at the end of a walk that ended in the middle of a face. Where the
+/// sections turn into the direction of the lines on the faces, these run faster and faster, and no surface follows them.
+/// The section with the parameter `needed` stays.
+fn dead_end(line: &Line, at_start: bool, needed: Option<f64>) -> Result<usize> {
+    const FASTEST: f64 = 30.0;
+    let nb = line.nb_points();
+    let mut away = 0;
+    while away + LEAST_LEFT < nb {
+        occt_parallel::tick();
+        let (a, b) = if at_start { (away + 1, away + 2) } else { (nb - away - 1, nb - away) };
+        let (a, b) = (line.point(a)?, line.point(b)?);
+        let way = a.point_on_s1().distance(&b.point_on_s1()).max(a.point_on_s2().distance(&b.point_on_s2()));
+        let too_far = needed.is_some_and(|w| if at_start { b.parameter() > w } else { a.parameter() < w });
+        if too_far || way <= FASTEST * (b.parameter() - a.parameter()) {
+            break;
+        }
+        away += 1;
+    }
+    Ok(away)
 }
 
 /// What `intf` or `intl` of `ComputeData` becomes: whether the surface ends there.

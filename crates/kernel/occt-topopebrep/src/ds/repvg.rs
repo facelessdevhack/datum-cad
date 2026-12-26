@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_repvg.{hxx,cxx}`: reduces the interferences of an edge at one point or vertex, on one face.
 
 use occt_topo::brep::tool as brep_tool;
@@ -27,6 +33,7 @@ pub fn fds_repvg2(
 
     let mut it1 = 0;
     while let Some(i1) = li.get(it1).cloned() {
+        occt_parallel::tick();
         let mut d1 = idata(&i1);
         if d1.sb != ShapeEnum::Face || d1.sa != ShapeEnum::Face || d1.gt != gt {
             it1 += 1;
@@ -65,6 +72,7 @@ pub fn fds_repvg2(
 
         let mut it2 = it1 + 1;
         while let Some(i2) = li.get(it2).cloned() {
+            occt_parallel::tick();
             let d2 = idata(&i2);
             if d2.sb != ShapeEnum::Face || d2.sa != ShapeEnum::Face || d1.g != d2.g {
                 it2 += 1;

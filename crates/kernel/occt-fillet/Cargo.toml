@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 ModelingAlgorithms/TKFillet/{BRepBlend, ChFi3d, BRepFilletAPI}"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 occt-bspl = { path = "../occt-bspl" }
@@ -46,6 +47,7 @@ occt-topopebrep = { path = "../occt-topopebrep" }
 [dev-dependencies]
 occt-prim = { path = "../occt-prim" }
 occt-shapediff = { path = "../occt-shapediff" }
+occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 occt-testkit = { path = "../occt-testkit" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

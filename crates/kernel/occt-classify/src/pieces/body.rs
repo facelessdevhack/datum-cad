@@ -11,7 +11,7 @@ use occt_topo::{Edge, Face, IndexedMapOfShape, Shape, ShapeEnum, Vertex};
 use super::carrier::Carrier;
 use super::geometry::{normal_of_plane, plane_of_curve, untrimmed, At, Bend, Geometry, Range};
 use super::trim::{Stretch, Trim};
-use super::vec3::{add, dot, length, sub, times, Move, V};
+use super::vec3::{add, cross, dot, length, sub, times, Move, V};
 use crate::{Error, Result};
 
 /// A shape to measure distances from. It holds what was learned of the shape on the way, so it is worth keeping for the
@@ -36,6 +36,8 @@ pub struct Part {
     pub carrier: Option<Carrier>,
     /// Whether what lies outside of the outline of a face is left out.
     outlined: bool,
+    /// Which part of its surface to take, if not that in the box of the outline.
+    range: Option<Range>,
     inside: OnceLock<Inside>,
 }
 
@@ -186,12 +188,6 @@ fn ends_of(s: &Surface) -> [Option<[f64; 2]>; 2] {
     }
 }
 
-/// The bounds of the pieces of a curve or surface on which it is smooth.
-fn smooth(intervals: impl Fn(Cont) -> occt_geom::Result<Vec<f64>>) -> Result<Vec<f64>> {
-    // (An offset curve cannot say it for all derivatives.)
-    [Cont::CN, Cont::C3].into_iter().find_map(|c| intervals(c).ok()).map_or_else(|| Ok(intervals(Cont::C2)?), Ok)
-}
-
 fn finite(range: [f64; 2]) -> Result<[f64; 2]> {
     if range.iter().any(|x| occt_gp::precision::is_infinite(*x)) {
         return Err(Error::NotImplemented("the distance from a shape without an end"));
@@ -217,12 +213,30 @@ impl Part {
                 (2, normal.is_some(), turned(normal, &place))
             }
         };
-        Ok(Part { shape, parameters, flat, square, carrier, outlined: true, inside: OnceLock::new() })
+        Ok(Part { shape, parameters, flat, square, carrier, outlined: true, range: None, inside: OnceLock::new() })
+    }
+
+    pub fn of_edge(edge: &Edge) -> Result<Part> {
+        Part::new(edge.as_shape().clone())
+    }
+
+    /// The edge for these parameters only: it may have no end.
+    pub fn of_curve(edge: &Edge, range: [f64; 2]) -> Result<Part> {
+        Ok(Part { range: Some([range, [0.0; 2]]), ..Part::of_edge(edge)? })
+    }
+
+    pub fn of_face(face: &Face) -> Result<Part> {
+        Part::new(face.as_shape().clone())
     }
 
     /// The surface of a face, as far as the box of its outline goes.
     pub fn without_outline(face: &Face) -> Result<Part> {
         Ok(Part { outlined: false, ..Part::new(face.as_shape().clone())? })
+    }
+
+    /// This part of the surface of a face, wherever its outline is.
+    pub fn of_surface(face: &Face, range: Range) -> Result<Part> {
+        Ok(Part { range: Some(range), ..Part::without_outline(face)? })
     }
 
     /// Whether `at` on this sheet belongs to the part.
@@ -269,6 +283,25 @@ impl Part {
         self.inside.get()?.sheets.get(piece.sheet)
     }
 
+    /// Whether the normal of the face changes in this place, if the sheet is a line where two parts of its spline meet. A circle
+    /// made of splines has such lines and is round there. (Any other sheet bends.)
+    pub(super) fn bends_at(&self, sheet: &Sheet, at: At) -> Result<bool> {
+        let Some((across, _)) = sheet.fixed else { return Ok(true) };
+        let Some(face) = self.sheets(0)?.first() else { return Ok(true) };
+        let on = sheet.on_surface(at);
+        let [from, to] = face.range[across];
+        let normal = |side: f64| -> Result<V> {
+            let mut beside = on;
+            beside[across] += side * 1e-9 * (to - from);
+            let jet = face.geometry.jet(beside)?;
+            let n = cross(jet.d[0], jet.d[1]);
+            Ok(times(n, 1.0 / length(n)))
+        };
+        let turn = length(sub(normal(-1.0)?, normal(1.0)?));
+        // (No number where there is no normal.)
+        Ok(turn.is_nan() || turn > 1e-6)
+    }
+
     /// All of it, as the part with this `number`.
     pub fn pieces(&self, number: usize) -> Result<&[Node]> {
         Ok(&self.look_inside(number)?.pieces)
@@ -286,6 +319,7 @@ impl Part {
         if let Some(below) = below.get() {
             return Ok(below);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let mut halves = Vec::with_capacity(2);
         if let Some(sheet) = self.sheet(piece) {
             let trim = self.trim();
@@ -303,6 +337,7 @@ impl Part {
         if let Some(inside) = self.inside.get() {
             return Ok(inside);
         }
+        let _aside = occt_parallel::work::Aside::begin();
         let inside = self.make(number)?;
         Ok(self.inside.get_or_init(|| inside))
     }
@@ -322,7 +357,8 @@ impl Part {
             ShapeEnum::Edge => {
                 let e = Edge::from_shape_unchecked(self.shape.clone());
                 let (curve, from, to) = bt::curve_transformed(&e)?;
-                let range = [finite([from, to])?, [0.0; 2]];
+                let range = finite(self.range.map_or([from, to], |r| r[0]))?;
+                let ([from, to], range) = (range, [range, [0.0; 2]]);
                 let geometry = match curve {
                     Some(c) => Geometry::Curve(c),
                     None => {
@@ -336,11 +372,11 @@ impl Part {
                 let (pieces, kinks) = match &geometry {
                     Geometry::Curve(c) => {
                         let c = GeomAdaptorCurve::with_bounds(c, from, to)?;
-                        (smooth(|k| c.intervals(k))?, c.intervals(Cont::C1)?)
+                        (c.spans(Cont::CN)?, c.spans(Cont::C1)?)
                     }
                     Geometry::CurveOnSurface(c, _) => {
                         let c = occt_geom::Geom2dAdaptorCurve::with_bounds(c, from, to)?;
-                        (smooth(|k| c.intervals(k))?, c.intervals(Cont::C1)?)
+                        (c.spans(Cont::CN)?, c.spans(Cont::C1)?)
                     }
                     _ => (vec![from, to], Vec::new()),
                 };
@@ -357,8 +393,13 @@ impl Part {
             _ => {
                 let f = Face::from_shape_unchecked(self.shape.clone());
                 let s = surface(&f)?;
-                let (u0, u1, v0, v1) = occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
-                let mut range = [finite([u0, u1])?, finite([v0, v1])?];
+                let mut range = match self.range {
+                    Some(range) => range,
+                    None => {
+                        let (u0, u1, v0, v1) = occt_bnd::brep_bnd_lib::uv_bounds(&f)?;
+                        [finite([u0, u1])?, finite([v0, v1])?]
+                    }
+                };
                 // (The box of the outline may be a little larger than a surface that ends.)
                 for (range, end) in range.iter_mut().zip(ends_of(&s)) {
                     if let Some([from, to]) = end {
@@ -366,8 +407,8 @@ impl Part {
                     }
                 }
                 let a = GeomAdaptorSurface::with_bounds(&s, range[0][0], range[0][1], range[1][0], range[1][1], 0.0, 0.0)?;
-                let pieces = [smooth(|k| a.u_intervals(k))?, smooth(|k| a.v_intervals(k))?];
-                let kinks = [a.u_intervals(Cont::C1)?, a.v_intervals(Cont::C1)?];
+                let pieces = [a.u_spans(Cont::CN)?, a.v_spans(Cont::CN)?];
+                let kinks = [a.u_spans(Cont::C1)?, a.v_spans(Cont::C1)?];
                 let mut lines: Vec<(HCurve, usize, f64)> = Vec::new();
                 for (i, kinks) in kinks.iter().enumerate() {
                     for &at in kinks.iter().take(kinks.len().saturating_sub(1)).skip(1) {
@@ -515,6 +556,18 @@ impl Piece {
         let [uu, _, vv] = self.bend.most;
         let long = |k: usize| dot(node.axes[k], node.axes[k]);
         usize::from(if bent { vv > uu } else { long(1) > long(0) })
+    }
+}
+
+impl Piece {
+    /// Across which parameter to cut it so that the ways along both turn less.
+    pub fn across_the_turn(&self, node: &Node) -> usize {
+        if node.count < 2 {
+            return 0;
+        }
+        let [uu, uv, vv] = self.bend.most;
+        let [u, v] = [0, 1].map(|k| length(node.axes[k]).max(1e-300));
+        usize::from(uv / u + vv / v > uu / u + uv / v)
     }
 }
 
