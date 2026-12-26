@@ -875,7 +875,7 @@ impl SolidExplorer {
     }
 
     /// Not in OCCT: whether the line begins inside, told by the first wall that does not lie in one place with another one.
-    /// None where the line is no good for that.
+    /// None where the line is no good for that: also where it meets no other wall, because a shell may be inside out.
     fn beyond_doubled_walls(&mut self, l: &Lin, backwards: bool) -> Result<Option<bool>> {
         let mut walls = Vec::new();
         let ahead = if backwards { l.reversed() } else { *l };
@@ -889,7 +889,7 @@ impl SolidExplorer {
             walls.extend(walls_of(inter, k + 1));
         }
         let doubled = self.in_one_place(&ahead, &mut walls)?;
-        Ok(Some(walls.get(doubled).is_some_and(|x| x.leaves)))
+        Ok(walls.get(doubled).map(|x| x.leaves))
     }
 
     fn bidon(p: &Pnt) -> Lin {
@@ -1137,6 +1137,7 @@ impl SolidClassifier {
         let mut l = Lin::default();
         let mut par = 0.0;
         let mut faulty = true;
+        let mut doubtful = None;
         let mut ind_face = 0;
         while faulty {
             occt_parallel::tick();
@@ -1148,7 +1149,8 @@ impl SolidClassifier {
             if se.first_face > ind_face {
                 ind_face = se.first_face;
             } else {
-                self.state = 1;
+                // (Where every line is in doubt, OCCT's answer to the first stays.)
+                self.state = doubtful.unwrap_or(1);
                 return Ok(());
             }
             match flag {
@@ -1300,7 +1302,10 @@ impl SolidClassifier {
                 if parmin < 0.0 || se.in_one_place(&l, &mut walls)? > 0 {
                     match se.beyond_doubled_walls(&l, parmin < 0.0)? {
                         Some(inside) => self.state = if inside { 3 } else { 4 },
-                        None => faulty = true,
+                        None => {
+                            doubtful.get_or_insert(self.state);
+                            faulty = true;
+                        }
                     }
                 }
             }
