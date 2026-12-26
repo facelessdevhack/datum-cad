@@ -433,7 +433,10 @@ impl AlgoTools2D {
                 // Repaired against OCCT: its walk along the curve stops where the surface folds (an extrusion nearly
                 // along its own basis curve), and the short curve that it gives is stretched, millimetres off.
                 if tol > 1e-3 && tol > 10. * tol_given {
-                    let sought = pcurve_through_points(&sa_base, c3d, t1, t2);
+                    let sought = match pcurve_through_points(&sa_base, c3d, t1, t2) {
+                        Some(c) => Some(Self::adjust_pcurve_on_surf(&bas, t1, t2, &c)?),
+                        None => None,
+                    };
                     let near = match &sought {
                         Some(c) => IntTools::compute_tolerance(c3d, c, surf, t1, t2, precision::p_confusion())?,
                         None => None,
@@ -629,6 +632,7 @@ fn is_closed_on_face(e: &Edge, f: &Face) -> bool {
     let mut cnt = 0;
     let mut exp = occt_topo::Explorer::new(f.as_shape(), occt_topo::ShapeEnum::Edge, occt_topo::ShapeEnum::Shape);
     while exp.more() {
+        occt_parallel::tick();
         if exp.current().is_same(e.as_shape()) {
             cnt += 1;
         }
@@ -641,6 +645,7 @@ fn max_tolerance_edge(f: &Face) -> f64 {
     let mut tol_max = 0.0_f64;
     let mut exp = occt_topo::Explorer::new(f.as_shape(), occt_topo::ShapeEnum::Edge, occt_topo::ShapeEnum::Shape);
     while exp.more() {
+        occt_parallel::tick();
         if let Some(e) = exp.current().as_edge() {
             let t = bt::tolerance_edge(&e);
             if t > tol_max {
@@ -661,6 +666,10 @@ fn pcurve_through_points(s: &SurfaceAdaptor, c3d: &HCurve, t1: f64, t2: f64) -> 
     let (u1, u2, v1, v2) = (s.first_u_parameter(), s.last_u_parameter(), s.first_v_parameter(), s.last_v_parameter());
     nearest.set_flag(ExtFlag::Min);
     nearest.initialize(s, u1, u2, v1, v2, tol, tol).ok()?;
+    let period_u = if s.is_u_periodic().ok()? { s.u_period().ok()? } else { 0. };
+    let period_v = if s.is_v_periodic().ok()? { s.v_period().ok()? } else { 0. };
+    // The value beside `last`, whole turns away.
+    let beside = |x: f64, last: f64, period: f64| if period > 0. { x + ((last - x) / period).round() * period } else { x };
     let mut parameters = Vec::with_capacity(LAST + 1);
     let mut points: Vec<Pnt2d> = Vec::with_capacity(LAST + 1);
     for i in 0..=LAST {
@@ -677,7 +686,8 @@ fn pcurve_through_points(s: &SurfaceAdaptor, c3d: &HCurve, t1: f64, t2: f64) -> 
         let mut best: Option<(f64, f64, Pnt2d)> = None;
         for n in 1..=nearest.nb_ext().ok()? {
             let (d, on) = (nearest.square_distance(n).ok()?.sqrt(), nearest.point(n).ok()?);
-            let q = Pnt2d::new(on.u, on.v);
+            let last = points.last().copied().unwrap_or(Pnt2d::new(on.u, on.v));
+            let q = Pnt2d::new(beside(on.u, last.x(), period_u), beside(on.v, last.y(), period_v));
             let step = points.last().map_or(0., |p| p.distance(&q));
             if best.is_none_or(|(e, was, _)| d < e - precision::confusion() || (d < e + precision::confusion() && step < was)) {
                 best = Some((d, step, q));

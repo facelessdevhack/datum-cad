@@ -15,7 +15,7 @@ use crate::top_tools::MapOfShape;
 use crate::topods::{Edge, Face, Iterator as TIterator, Shape, Vertex};
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_geom::{Curve, GeomCurve, HCurve, HSurface, Surface};
-use occt_gp::{precision, Pnt, Pnt2d};
+use occt_gp::{precision, Pnt, Pnt2d, Trsf};
 use std::sync::Arc;
 
 fn tedge<R>(e: &Edge, f: impl FnOnce(&super::TEdge) -> R) -> R {
@@ -219,7 +219,7 @@ pub fn curve_on_surface_sl(e: &Edge, s: Option<&HSurface>, l: &Location) -> (Opt
 }
 
 /// The plane of a Geom_Plane or of a Geom_RectangularTrimmedSurface on one (the GP of CurveOnPlane / UVPoints).
-fn plane_of(s: Option<&HSurface>) -> Option<&occt_geom::Plane> {
+pub(super) fn plane_of(s: Option<&HSurface>) -> Option<&occt_geom::Plane> {
     match s.map(|s| &**s) {
         Some(Surface::Plane(p)) => Some(p),
         Some(Surface::RectangularTrimmed(t)) => match &**t.basis_surface() {
@@ -241,6 +241,7 @@ fn is_valid_trim_range(c: &HCurve, first: f64, last: f64) -> bool {
     }
     let mut b: &HCurve = c;
     while let occt_geom::Curve::Trimmed(t) = &**b {
+        occt_parallel::tick();
         b = t.basis_curve();
     }
     b.is_periodic() || (b.first_parameter() - tf <= precision::p_confusion() && tl - b.last_parameter() <= precision::p_confusion())
@@ -260,6 +261,7 @@ pub fn trimmed_on_plane(
     let pos = *plane.pln().position();
     let mut basis = &c;
     while let Curve::Trimmed(t) = &**basis {
+        occt_parallel::tick();
         basis = t.basis_curve();
     }
     if let Curve::Offset(o) = &**basis {
@@ -292,7 +294,7 @@ pub fn trimmed_on_plane(
 /// the edge's 3D curve as a 2D curve, with the 3D curve's range. `Ok((None, ..))` where OCCT returns a null handle;
 /// `Err` where OCCT raises.
 pub fn curve_on_plane(e: &Edge, s: Option<&HSurface>, l: &Location) -> std::result::Result<(Option<HCurve2d>, f64, f64), occt_extrema::Error> {
-    let Some(gp) = plane_of(s) else {
+    let (Some(gp), Some(surface)) = (plane_of(s), s) else {
         return Ok((None, 0.0, 0.0));
     };
     let (c3d, cloc, f, la) = curve(e);
@@ -301,55 +303,21 @@ pub fn curve_on_plane(e: &Edge, s: Option<&HSurface>, l: &Location) -> std::resu
     };
     let cloc = cloc.predivided(l);
     let (first, last) = (f, la);
-    let pos = *gp.pln().position();
-    let trsf_bits = if cloc.is_identity() {
-        [0u64; 12]
-    } else {
-        let t_ref = cloc.transformation();
-        [
-            t_ref.value(1, 1).unwrap_or(0.0).to_bits(),
-            t_ref.value(1, 2).unwrap_or(0.0).to_bits(),
-            t_ref.value(1, 3).unwrap_or(0.0).to_bits(),
-            t_ref.value(1, 4).unwrap_or(0.0).to_bits(),
-            t_ref.value(2, 1).unwrap_or(0.0).to_bits(),
-            t_ref.value(2, 2).unwrap_or(0.0).to_bits(),
-            t_ref.value(2, 3).unwrap_or(0.0).to_bits(),
-            t_ref.value(2, 4).unwrap_or(0.0).to_bits(),
-            t_ref.value(3, 1).unwrap_or(0.0).to_bits(),
-            t_ref.value(3, 2).unwrap_or(0.0).to_bits(),
-            t_ref.value(3, 3).unwrap_or(0.0).to_bits(),
-            t_ref.value(3, 4).unwrap_or(0.0).to_bits(),
-        ]
+    let bits = |t: &Trsf| {
+        let at = |k: usize| t.value(k as i32 / 4 + 1, k as i32 % 4 + 1).unwrap_or(0.0).to_bits();
+        Box::new(std::array::from_fn(at))
     };
-    let loc = pos.location();
-    let dir = pos.direction();
-    let xd = pos.x_direction();
-    let yd = pos.y_direction();
-    let plane_bits = [
-        loc.x().to_bits(),
-        loc.y().to_bits(),
-        loc.z().to_bits(),
-        dir.x().to_bits(),
-        dir.y().to_bits(),
-        dir.z().to_bits(),
-        xd.x().to_bits(),
-        xd.y().to_bits(),
-        xd.z().to_bits(),
-        yd.x().to_bits(),
-        yd.y().to_bits(),
-        yd.z().to_bits(),
-    ];
     let key = super::PlaneCurveKey {
         c3d_ptr: Arc::as_ptr(&c3d) as usize,
         first_bits: first.to_bits(),
         last_bits: last.to_bits(),
-        is_identity: cloc.is_identity(),
-        trsf_bits,
-        plane_bits,
+        trsf_bits: (!cloc.is_identity()).then(|| bits(cloc.transformation())),
+        surface: surface.clone(),
     };
     if let Some(cached) = tedge(e, |te| te.plane_cache.get(&key)) {
         return Ok((Some(cached), first, last));
     }
+    let _aside = occt_parallel::work::Aside::begin();
     let (mut f, mut la) = (f, la);
     if !cloc.is_identity() {
         let t = cloc.transformation();
@@ -584,6 +552,31 @@ pub fn set_uv_points_face(e: &Edge, f: &Face, pf: Pnt2d, pl: Pnt2d) {
     set_uv_points(&le, s.as_ref(), &l, pf, pl)
 }
 
+/// BRepTools::Update(F): the UV points of the edges of a face that is not checked yet, from their pcurves
+/// (BRepTools::UpdateFaceUVPoints). A locked edge ends it, as in the C++.
+pub fn update_face(f: &Face) {
+    if f.checked() {
+        return;
+    }
+    let (s, l) = surface(f);
+    let mut edges = Explorer::find(f, ShapeEnum::Edge);
+    while edges.more() {
+        occt_parallel::tick();
+        let e = edges.current();
+        if e.locked() {
+            break;
+        }
+        let le = l.predivided(e.location());
+        if let Some(mut te) = e.tshape().and_then(|t| t.edge_data_mut()) {
+            if let Some(cr) = te.curves.iter_mut().find(|cr| cr.is_curve_on_surface_sl(s.as_ref(), &le)) {
+                cr.update();
+            }
+        }
+        edges.next();
+    }
+    f.set_checked(true);
+}
+
 /// BRep_Tool::HasContinuity(E, S1, S2, L1, L2)
 pub fn has_continuity_ss(e: &Edge, s1: Option<&HSurface>, s2: Option<&HSurface>, l1: &Location, l2: &Location) -> bool {
     let l1 = l1.predivided(e.location());
@@ -630,25 +623,35 @@ pub fn max_continuity(e: &Edge) -> Continuity {
 
 // ---- vertices
 
-/// BRep_Tool::Pnt: the point, transformed by the vertex's location.
-pub fn pnt(v: &Vertex) -> Pnt {
-    let p = v.tshape().expect("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt").vertex_data().expect("BRep_TVertex").pnt;
-    if v.location().is_identity() {
-        p
-    } else {
-        p.transformed(v.location().transformation())
-    }
+/// What BRep_Tool throws for a null vertex.
+const NO_VERTEX: Error = Error::NullObject("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt");
+
+fn tvertex(v: &Vertex) -> Result<std::sync::RwLockReadGuard<'_, super::TVertex>> {
+    v.tshape().and_then(|t| t.vertex_data()).ok_or(NO_VERTEX)
 }
 
-/// BRep_Tool::Tolerance(V): at least Precision::Confusion.
-pub fn tolerance_vertex(v: &Vertex) -> f64 {
-    let p = v.tshape().expect("BRep_Tool:: TopoDS_Vertex hasn't gp_Pnt").vertex_data().expect("BRep_TVertex").tolerance;
+/// BRep_Tool::Pnt: the point, transformed by the vertex's location. An error for a null vertex.
+pub fn try_pnt(v: &Vertex) -> Result<Pnt> {
+    let p = tvertex(v)?.pnt;
+    Ok(if v.location().is_identity() { p } else { p.transformed(v.location().transformation()) })
+}
+
+/// BRep_Tool::Pnt of a vertex that is known to be one. A null vertex is a panic; for vertices of shapes that may be
+/// broken there is `try_pnt`.
+pub fn pnt(v: &Vertex) -> Pnt {
+    try_pnt(v).expect("a vertex")
+}
+
+/// BRep_Tool::Tolerance(V): at least Precision::Confusion. An error for a null vertex.
+pub fn try_tolerance_vertex(v: &Vertex) -> Result<f64> {
+    let p = tvertex(v)?.tolerance;
     let pmin = precision::confusion();
-    if p > pmin {
-        p
-    } else {
-        pmin
-    }
+    Ok(if p > pmin { p } else { pmin })
+}
+
+/// BRep_Tool::Tolerance(V) of a vertex that is known to be one, as `pnt`.
+pub fn tolerance_vertex(v: &Vertex) -> f64 {
+    try_tolerance_vertex(v).expect("a vertex")
 }
 
 /// The orientation search shared by the Parameter overloads: (VF, rev).
@@ -657,6 +660,7 @@ fn find_vertex(v: &Vertex, e: &Edge) -> (Option<Shape>, bool) {
     let mut vf: Option<Shape> = None;
     let mut itv = TIterator::of(&e.oriented(Orientation::Forward));
     while itv.more() {
+        occt_parallel::tick();
         let vcur = itv.value();
         if v.is_same(vcur) {
             if vf.is_none() {
@@ -675,7 +679,7 @@ fn find_vertex(v: &Vertex, e: &Edge) -> (Option<Shape>, bool) {
 
 /// The INTERNAL-vertex lookup on the 3D curve shared by both Parameter overloads.
 fn parameter_on_curve3d(v: &Vertex, c: Option<&HCurve>, l: &Location, f: f64, la: f64) -> Option<f64> {
-    let tv = v.tshape().unwrap().vertex_data().expect("BRep_TVertex");
+    let tv = tvertex(v).ok()?;
     for pr in &tv.points {
         if pr.is_point_on_curve(c, l) {
             let p = pr.parameter();
@@ -731,11 +735,11 @@ pub fn parameter_opt(v: &Vertex, e: &Edge) -> Option<f64> {
             } else {
                 let (pc, s, l, _f, _la) = curve_on_surface_first(e);
                 let l = l.predivided(v.location());
-                let tv = v.tshape().unwrap().vertex_data().expect("BRep_TVertex");
+                let tv = tvertex(v).ok()?;
                 for pr in &tv.points {
                     if pr.is_point_on_curve_on_surface(pc.as_ref(), s.as_ref(), &l) {
                         let mut p = pr.parameter();
-                        let pc = pc.as_ref().expect("pcurve");
+                        let pc = pc.as_ref()?;
                         if pc.is_closed() && (p == pc.first_parameter() || p == pc.last_parameter()) {
                             p = if v.orientation() == Orientation::Forward {
                                 pc.first_parameter()
@@ -779,7 +783,7 @@ pub fn parameter_on_surface(v: &Vertex, e: &Edge, s: Option<&HSurface>, l: &Loca
         }
         _ => {
             let (pc, _, _, _) = curve_on_surface_sl(e, s, l);
-            let tv = v.tshape().unwrap().vertex_data().expect("BRep_TVertex");
+            let tv = tvertex(v)?;
             if let Some(pr) = tv.points.iter().find(|pr| pr.is_point_on_curve_on_surface(pc.as_ref(), s, l)) {
                 return Ok(pr.parameter());
             }
@@ -801,13 +805,14 @@ pub fn parameters(v: &Vertex, f: &Face) -> Result<Pnt2d> {
     let (s, l) = surface(f);
     let l = l.predivided(v.location());
     {
-        let tv = v.tshape().unwrap().vertex_data().expect("BRep_TVertex");
+        let tv = tvertex(v)?;
         if let Some(pr) = tv.points.iter().find(|pr| pr.is_point_on_surface(s.as_ref(), &l)) {
             return Ok(Pnt2d::new(pr.parameter(), pr.parameter2()));
         }
     }
     let mut ex = Explorer::find(f, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         let (vf, vl) = top_exp::vertices(&e, false);
         if v.is_same(&vf) || v.is_same(&vl) {
@@ -828,6 +833,7 @@ pub fn is_closed(s: &Shape) -> bool {
             let mut has_bound = false;
             let mut ex = Explorer::find(&s.oriented(Orientation::Forward), ShapeEnum::Edge);
             while ex.more() {
+                occt_parallel::tick();
                 let e = Edge::from_shape_unchecked(ex.current().clone());
                 ex.next();
                 if degenerated(&e) || matches!(e.orientation(), Orientation::Internal | Orientation::External) {
@@ -845,6 +851,7 @@ pub fn is_closed(s: &Shape) -> bool {
             let mut has_bound = false;
             let mut ex = Explorer::find(&s.oriented(Orientation::Forward), ShapeEnum::Vertex);
             while ex.more() {
+                occt_parallel::tick();
                 let v = ex.current().clone();
                 ex.next();
                 if matches!(v.orientation(), Orientation::Internal | Orientation::External) {
@@ -870,6 +877,7 @@ pub fn max_tolerance(s: &Shape, t: ShapeEnum) -> f64 {
     let mut tol: f64 = 0.0;
     let mut ex = Explorer::find(s, t);
     while ex.more() {
+        occt_parallel::tick();
         let c = ex.current().clone();
         tol = match t {
             ShapeEnum::Face => tol.max(tolerance_face(&Face::from_shape_unchecked(c))),

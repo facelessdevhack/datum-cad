@@ -4,36 +4,163 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.10.0] - 2026-12-26
+
+### Fixed
+
+- **A round that runs into a hole or a hollow beside the edge is refused (E0430, E0436)**, and the message says where. It gave
+  a wrong body without an error, with OpenCASCADE too. Make the radius smaller, or cut the hole after the round.
+- **A round that ends on a cut face follows the rolling ball up to that face** in more cases. It could be up to 0.85 mm off
+  there without an error (#282, in part).
+
+## [0.45.9.0] - 2026-12-26
+
+### Fixed
+
+- **A cylinder that touches a chamfered box along a line can be fused with it**, and so can other bodies that touch along a line
+  that ends inside both faces. The kernel took them for one shell and refused the result (E0417).
+- **No operation of the kernel writes into a body that other threads may read.** Four places did, each time with the number that
+  was there already. Debug builds, and so all tests, check every body for it now.
+
+## [0.45.8.0] - 2026-12-26
+
+### Changed
+
+- **Rounds follow the ball that rolls between the two faces.** On cones, cylinders and balls the kernel, like OpenCASCADE, had
+  taken a circle straight across the edge, which is not that ball: random test bodies were 0.02 to 0.2 mm off in the middle,
+  and some corners by several millimetres. Nearly all are within 0.00001 mm now, and a corner of three rounds is a part of
+  a ball. Rounded parts with such faces change a little in shape and volume; rounds between flat faces stay as they were.
+
+### Fixed
+
+- A round whose faces do not meet is no longer given back: the better of two ways is taken, and a body that cannot be meshed
+  is refused (E0430).
+
+## [0.45.7.0] - 2026-12-26
+
+### Fixed
+
+- **A loft from a U, a hook or a similar outline to a turned or scaled copy with more points** joins the corners that belong
+  together. The walls could run askew without an error, with OpenCASCADE too: 11 % of the volume of a U was missing.
+
+## [0.45.6.0] - 2026-12-26
+
+### Fixed
+
+- **A bore that meets the wall of a hole exactly on the seam of that wall** is cut rightly. Such a plate with a tapped hole and a
+  cross bore was refused with E0417, and in some places of the bore a damaged solid came out without an error (5 of 56
+  holes from M3 to M12). OpenCASCADE has the same fault.
+
+## [0.45.5.0] - 2026-12-26
+
+### Fixed
+
+- **Two rings that cross can be fused**, and **a ring can be cut out of a disc of which it reaches the bottom exactly.** Both
+  were refused with E0417, with OpenCASCADE as well.
+- **A boolean with a `union` of solids that only touch** is no longer refused now and then.
+- **The STL and 3MF of a part that touches itself** along a circle or a line are closed. Where the mesh cannot be closed,
+  `build` ends with E0518 instead of writing a file with holes.
+- An error of the kernel in `mirror` has a code now (E0443).
+
+## [0.45.4.0] - 2026-12-26
+
+### Added
+
+- **Lofts between sections with different numbers of corners also work where an outline cannot be seen whole from its centre**
+  (an L, a star, a hook), and where two corners lie close together. OpenCASCADE gives no loft there. Corners are paired first,
+  and a corner without a partner gets its place in proportion between two pairs, so every corner stays a corner. What was
+  built before stays as it was.
+
+## [0.45.3.0] - 2026-12-26
+
+### Fixed
+
+- **A loft whose walls run through each other, fold over or turn inside out is refused (E0443)**, and the message says
+  between which sections and at which height. It was built before, with a wrong volume and without a word; OpenCASCADE
+  does the same. Lofts that were built before may be refused now: turn the sections less, or put sections between them.
+- A helical gear whose layers would turn by half a turn from one to the next is refused.
+
+## [0.45.2.0] - 2026-12-26
+
+### Fixed
+
+- **`clearance` and `interference` of a part with many seats** (100 ring grooves in one plate) are told again, in under a second.
+  With the new kernel they had ended INDETERMINATE.
+- **An imported mesh with a wall without thickness** (a hole that is closed by a face lying on the outside of the body) is
+  measured and cut rightly. A box that came through such a wall was INDETERMINATE, and one that filled the hole exactly
+  shared 48 mm³ with the body, without a word, where nothing is shared.
+- **`fuse`, `cut` or `intersect` with a surface that is no solid**, as an imported STL can be, ends with E0446 and says so. It
+  had no code before.
+
+## [0.45.1.0] - 2026-12-26
+
+### Changed
+
+- **Large machines take about half the memory.** `datum verify` of a machine of 228 parts takes 9.6 GB instead of 21 GB,
+  `datum assembly` of it 5.3 GB instead of 11.8 GB, and both are a little quicker.
+- **`datum draw` computes the views of a sheet side by side**, and passes over edges that a face cannot hide: the sheet of a
+  machine of 229 parts takes 4 minutes instead of 13. The files are the same.
+
+### Fixed
+
+- **Bodies that touch or cross are exactly 0 mm apart.** The kernel in Rust answered some 1e-14 mm, and the search for a way
+  out of an assembly asked twelve times as many questions for it. A gap of 1e-9 mm is no longer taken for a touch.
+
+## [0.45.0.0] - 2026-12-26
+
+### Changed
+
+- **datum's geometry kernel is in Rust now**: `crates/kernel`, a port of OpenCASCADE 8.0.2 with our own repairs. Nothing of
+  OpenCASCADE has to be installed any more, and no C++ is compiled. Designs take about half the computing time. The first
+  build of datum takes longer, because the kernel is compiled with it.
+- **Designs that OpenCASCADE got wrong build now**: of 2,500 generated designs, 67 that ended with E0417 ("wrong solid") are
+  built, and none that OpenCASCADE builds right is refused. Bounding boxes and the clearances between them are tight,
+  and the corners of three rounds between flat sides are exact.
+- **The numbers of a design can differ in the last digits**, a body can have fewer faces (what lies in one plane is one
+  face; touching solids of a union become one), and STL files have other triangles.
+- **New refusals**: E0519 for an operation that does not come to an end; E0430/E0433 for a round or chamfer larger than the
+  surface beside it allows, where OpenCASCADE gave a damaged body; a helix of more than 10,000 turns.
+
+### Added
+
+- **`cargo build --release -p datum-cli --features opencascade`** builds datum over an installed OpenCASCADE (7.9 or newer)
+  as before. It is there for comparison, and will be removed.
+
+### Internal
+
+- CI needs no OpenCASCADE for its tests. Only `lint` installs it, to compile the C++ side. The compiled kernel is kept in
+  the cache as long as no file of `crates/kernel` changes.
+- The kernel is under the LGPL 2.1 with the Open CASCADE exception; the rest of datum stays under the MIT licence.
+
+## [0.44.3.0] - 2026-12-26
+
+### Fixed
+
+- **A sweep along an arc whose section reaches across the axis of the arc is refused (E0443).** It gave a body that goes
+  through itself, called it valid, and counted a part of its volume as negative. A section that only touches the axis is
+  swept as before.
+- **A loft that goes through itself so that its volume comes out negative is refused (E0443).** Its volume counted as 0.
+
+### Internal
+
+- **All tests of datum pass on the Rust kernel** (feature `rust-kernel`, still off by default). The kernel now looks for every
+  place where two faces cross and says so when it cannot tell. OpenCASCADE loses some of these places without a word.
+
 ## [0.44.2.0] - 2026-12-25
 
 ### Fixed
 
-- **An obligation is measured on what is emitted, and on nothing else.** `clearance`, `interference`, `volume`, `mass` and
-  `weight` took a shape that no deliverable holds (a copy that was moved and never emitted, the blank before a cut), or
-  one where it stood before a connector moved its part, and could pass on it. Now one place in the program says for each
-  deliverable which pieces of an operand it holds and where they stand, and only those are measured. Holes and pieces of
-  a part are measured as before, and so are slices and regions that are cut out of a part only to ask something about
-  them. Of a blank only what is sure is told: `clearance(blank, b) >= 5mm` can pass, because a
-  cut only takes away. Everything else is INDETERMINATE, and the report names what to ask for instead (#145, #146).
-- **Several deliverables no longer hide each other.** Each one is judged by itself, and the worst verdict counts. An
-  unused shape after the `emit`, or a part that is emitted once more by itself, leaves nothing open any more, and one
-  that cannot be built is told (exit 3).
-- **`datum optimize` and `datum verify` say the same.** A value is feasible if `datum verify` passes the design with it.
-  Before, `optimize` looked at the obligations alone, so joints, springs, laser-cut plates and parts that cannot be
-  built were missed (#144). Where a better value is only not known, the answer is `best known` and not `optimal`, and the
-  value is named (#147). A gap beside the best mass is found (#174), two solids that just touch are an answer (#175), and
-  a source that does not compile shows its errors (#99).
-- **Reference geometry has no mass and is not printed, wherever it stands.** One that was moved, mirrored, copied or in a
-  group with a part counted as made, in obligations, in `optimize` and in the STL and 3MF. An obligation on a group with
-  a `reference(…)` in it is measured without it and with it, and is decided where both say the same (#177).
-- **A pocket and the part it is made for** are measured where the deliverable has them. A plug that the design itself puts
-  into the wall of its tray passed in some designs with connectors or a moved pocket.
-- **`weight(part) >= x` fails** where not even the solid part is as heavy as that (#102).
+- **The simulation of a printed screw meshes a plain cylinder in place of the thread.** The crests of the thread had left
+  their edges on that cylinder, and the mesh followed a helix that was no longer there. Results of such joints change a
+  little.
+- **A leaf spring whose host is not one valid solid is refused with E0845**, which says so. The leaf was measured wrongly
+  before.
 
-### Changed
+### Internal
 
-- Some obligations that passed or failed before are INDETERMINATE now (exit 3), because they name a shape that is not
-  emitted. The report says which shape to name.
+- **datum can be built on the Rust kernel**: `cargo build -p datum-cli --features rust-kernel`. No OpenCASCADE is needed
+  then. It is off by default, because some booleans still come out wrong or are refused;
+  `docs/design/rust-backend.md` names the tests that fail.
 
 ## [0.44.1.0] - 2026-12-25
 

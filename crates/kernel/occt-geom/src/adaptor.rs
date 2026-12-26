@@ -366,8 +366,22 @@ impl GeomAdaptorCurve {
         }
     }
 
-    /// The basis shape and basis adaptor (restricted to this adaptor's bounds) of an offset curve's intervals.
-    fn offset_basis_intervals(&self, s: Shape) -> Result<Vec<f64>> {
+    /// Whether NbIntervals and Intervals take a spline for one piece. It is one for them with `CN` too where it is four
+    /// times smooth at each of its knots.
+    fn is_one_interval(&self, bs: &BSplineCurve, s: Shape) -> Result<bool> {
+        Ok(s == Shape::C0 || (!bs.is_periodic() && s <= self.continuity()?))
+    }
+
+    /// The bounds of the pieces of a spline between the knots at which it is less smooth than `s`.
+    fn bspline_pieces(&self, bs: &BSplineCurve, s: Shape, with_bounds: bool) -> Result<(i32, Vec<f64>)> {
+        let degree = bs.degree();
+        let cont = Self::bspline_cont(s, degree, "GeomAdaptor_Curve::Intervals()")?;
+        let eps = self.resolution(precision::confusion()).min(precision::p_confusion());
+        bspl_intervals(bs.knots(), bs.multiplicities(), degree, bs.is_periodic(), cont, self.first, self.last, eps, with_bounds)
+    }
+
+    /// The bounds of the pieces of an offset curve, from those that `pieces` finds on its basis curve.
+    fn offset_pieces(&self, s: Shape, pieces: fn(&GeomAdaptorCurve, Shape) -> Result<Vec<f64>>) -> Result<Vec<f64>> {
         let base_s = match s {
             Shape::G1 | Shape::G2 => return Err(Error::Domain("GeomAdaptor_Curve::NbIntervals")),
             Shape::C0 => Shape::C1,
@@ -375,18 +389,11 @@ impl GeomAdaptorCurve {
             Shape::C2 => Shape::C3,
             _ => Shape::CN,
         };
-        let c = GeomAdaptorCurve::with_bounds(self.offset_curve()?.basis_curve(), self.first, self.last)?;
-        let nb_basis = c.nb_intervals(base_s)?;
-        let mut inner = Vec::new();
-        if nb_basis > 1 {
-            let rdf = c.intervals(base_s)?;
-            for &x in rdf.iter().take(nb_basis as usize) {
-                if x > self.first && x < self.last {
-                    inner.push(x);
-                }
-            }
-        }
-        Ok(inner)
+        let basis = GeomAdaptorCurve::with_bounds(self.offset_curve()?.basis_curve(), self.first, self.last)?;
+        let mut bounds = pieces(&basis, base_s)?;
+        bounds.pop();
+        let inner = bounds.into_iter().filter(|&x| x > self.first && x < self.last);
+        Ok(std::iter::once(self.first).chain(inner).chain([self.last]).collect())
     }
 
     /// GeomAdaptor_Curve::NbIntervals.
@@ -394,43 +401,38 @@ impl GeomAdaptorCurve {
         match self.type_curve {
             CurveType::BSplineCurve => {
                 let bs = self.bspline_ref().expect("B-spline type");
-                if (!bs.is_periodic() && s <= self.continuity()?) || s == Shape::C0 {
-                    return Ok(1);
-                }
-                let degree = bs.degree();
-                let cont = Self::bspline_cont(s, degree, "GeomAdaptor_Curve::NbIntervals()")?;
-                let eps = self.resolution(precision::confusion()).min(precision::p_confusion());
-                let (n, _) = bspl_intervals(bs.knots(), bs.multiplicities(), degree, bs.is_periodic(), cont, self.first, self.last, eps, false)?;
-                Ok(n)
+                Ok(if self.is_one_interval(bs, s)? { 1 } else { self.bspline_pieces(bs, s, false)?.0 })
             }
-            CurveType::OffsetCurve => Ok(1 + self.offset_basis_intervals(s)?.len() as i32),
+            CurveType::OffsetCurve => Ok(self.intervals(s)?.len() as i32 - 1),
             _ => Ok(1),
         }
     }
 
-    /// GeomAdaptor_Curve::Intervals: the `NbIntervals(S) + 1` bounds (OCCT fills the caller's array `T`).
+    /// GeomAdaptor_Curve::Intervals: the `NbIntervals(S) + 1` bounds (OCCT fills the caller's array `T`). For whoever
+    /// builds with the pieces; whoever measures asks for the [`spans`](Self::spans).
     pub fn intervals(&self, s: Shape) -> Result<Vec<f64>> {
         match self.type_curve {
             CurveType::BSplineCurve => {
                 let bs = self.bspline_ref().expect("B-spline type");
-                if (!bs.is_periodic() && s <= self.continuity()?) || s == Shape::C0 {
+                if self.is_one_interval(bs, s)? {
                     return Ok(vec![self.first, self.last]);
                 }
-                let degree = bs.degree();
-                let cont = Self::bspline_cont(s, degree, "GeomAdaptor_Curve::Intervals()")?;
-                let eps = self.resolution(precision::confusion()).min(precision::p_confusion());
-                let (_, t) = bspl_intervals(bs.knots(), bs.multiplicities(), degree, bs.is_periodic(), cont, self.first, self.last, eps, true)?;
-                Ok(t)
+                Ok(self.bspline_pieces(bs, s, true)?.1)
             }
-            CurveType::OffsetCurve => {
-                let inner = self.offset_basis_intervals(s)?;
-                let mut t = Vec::with_capacity(inner.len() + 2);
-                t.push(self.first);
-                t.extend(inner);
-                t.push(self.last);
-                Ok(t)
-            }
+            CurveType::OffsetCurve => self.offset_pieces(s, Self::intervals),
             _ => Ok(vec![self.first, self.last]),
+        }
+    }
+
+    /// The bounds of the pieces for whoever measures a curve, or bounds an error on it. With `CN` a spline has one at
+    /// every knot, however smooth it is there, so that each piece is one polynomial. Not in OCCT.
+    pub fn spans(&self, s: Shape) -> Result<Vec<f64>> {
+        match self.type_curve {
+            CurveType::BSplineCurve if s == Shape::CN => {
+                Ok(self.bspline_pieces(self.bspline_ref().expect("B-spline type"), s, true)?.1)
+            }
+            CurveType::OffsetCurve => self.offset_pieces(s, Self::spans),
+            _ => self.intervals(s),
         }
     }
 
@@ -646,6 +648,7 @@ impl GeomAdaptorCurve {
 
     /// GeomAdaptor_Curve::EvalD0 (Value / D0).
     pub fn d0(&self, u: f64) -> Result<Pnt> {
+        occt_parallel::tick();
         match &self.data {
             CurveData::Line(l) => Ok(elclib::value_lin(u, l)),
             CurveData::Circle(c) => Ok(elclib::value_circ(u, c)),
@@ -680,6 +683,7 @@ impl GeomAdaptorCurve {
 
     /// GeomAdaptor_Curve::EvalD1.
     pub fn d1(&self, u: f64) -> Result<CurveD1> {
+        occt_parallel::tick();
         let (p, d1) = match &self.data {
             CurveData::Line(l) => elclib::d1_lin(u, l),
             CurveData::Circle(c) => elclib::d1_circ(u, c),
@@ -712,6 +716,7 @@ impl GeomAdaptorCurve {
 
     /// GeomAdaptor_Curve::EvalD2.
     pub fn d2(&self, u: f64) -> Result<CurveD2> {
+        occt_parallel::tick();
         let zero = Vec3::new(0., 0., 0.);
         let (p, d1, d2) = match &self.data {
             CurveData::Line(l) => {
@@ -753,6 +758,7 @@ impl GeomAdaptorCurve {
 
     /// GeomAdaptor_Curve::EvalD3.
     pub fn d3(&self, u: f64) -> Result<CurveD3> {
+        occt_parallel::tick();
         let zero = Vec3::new(0., 0., 0.);
         let (p, d1, d2, d3) = match &self.data {
             CurveData::Line(l) => {
@@ -799,6 +805,7 @@ impl GeomAdaptorCurve {
     /// conic's formula); Bezier and B-spline curves raise for N < 1 like Geom; offset curves use D1..D3 for
     /// N = 1..3 and the basis adaptor's DN otherwise.
     pub fn dn(&self, u: f64, n: i32) -> Result<Vec3> {
+        occt_parallel::tick();
         match &self.data {
             CurveData::Line(l) => Ok(elclib::dn_lin(u, l, n)),
             CurveData::Circle(c) => Ok(elclib::dn_circ(u, c, n)),
@@ -856,6 +863,11 @@ fn offset_dn3_aliased(o: &OffsetData, u: f64) -> Result<Vec3> {
 
 // ---------------------------------------------------------------------------------------------- BSplCLib::Intervals
 
+/// How many periods a range may hold, and how many may lie between it and the first one. OCCT takes the memory for all of
+/// them, and counts them one by one, or for ever if a number is so large that a period does not change it.
+const MAX_PERIODS: f64 = 10_000.;
+const FARTHEST_PERIOD: f64 = 1e7;
+
 /// BSplCLib::Intervals: the number of intervals of continuity `continuity` of a B-spline on [first, last], and
 /// (when `fill`) their `n + 1` bounds. The fill loops keep OCCT's running index.
 #[allow(clippy::too_many_arguments, clippy::explicit_counter_loop)]
@@ -892,24 +904,28 @@ pub(crate) fn bspl_intervals(
         let upper = knots[knots.len() - 1];
         period = upper - lower;
         // Other than OCCT (DEPARTURES.md), which turns round for ever, or fills the memory with the intervals.
-        const MAX_PERIODS: f64 = 1.0e6;
-        let periods = (last.max(upper) - first.min(lower)) / period;
-        if !(periods <= MAX_PERIODS) {
-            return Err(Error::Range("BSplCLib::Intervals"));
+        let is_far = |u: f64| u < lower - FARTHEST_PERIOD * period || u > upper + FARTHEST_PERIOD * period;
+        // (A range that is no number fails the first comparison.)
+        if !(last - first <= MAX_PERIODS * period) || is_far(first) || is_far(last) {
+            return Err(Error::Range("BSplCLib::Intervals: a range of too many periods"));
         }
         while cur_first < lower {
+            occt_parallel::tick();
             cur_first += period;
             first_period -= 1;
         }
         while cur_last < lower {
+            occt_parallel::tick();
             cur_last += period;
             last_period -= 1;
         }
         while cur_first >= upper {
+            occt_parallel::tick();
             cur_first -= period;
             first_period += 1;
         }
         while cur_last >= upper {
+            occt_parallel::tick();
             cur_last -= period;
             last_period += 1;
         }
@@ -1151,6 +1167,7 @@ fn adjust_derivative(
     let mut index = 1;
     let mut v;
     loop {
+        occt_parallel::tick();
         index += 1;
         v = c.dn(u, index)?;
         if !(v.square_magnitude() <= TOL && index < MAX_DERIV_ORDER) {

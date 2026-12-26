@@ -675,7 +675,7 @@ impl DraftModification {
     /// The part of `perform` for the vertex `i` of the map. False when its point cannot be computed.
     fn perform_vertex(&mut self, i: usize) -> Result<bool> {
         let tvv = topods::vertex(self.v_map.find_key(i))?;
-        let vtori = bt::pnt(&tvv);
+        let vtori = bt::try_pnt(&tvv)?;
         let mut vinf = self.v_map.find_from_index(i).clone();
         let chosen = choose(&self.f_map, &mut self.e_map, &tvv, &mut vinf)?;
         let edges = vinf.edges().to_vec();
@@ -1165,6 +1165,7 @@ fn glued_line(i2s: &IntSS, s1: &HSurface, pfv: &Pnt, d1fv: &Vec3) -> Result<Opti
     let mut to_glue = Vec::new();
     let mut end_point = end(&lines[first_curve])?;
     loop {
+        occt_parallel::tick();
         let mut added = false;
         for k in 0..curves.len() {
             let i = curves[k];
@@ -1235,7 +1236,7 @@ pub fn choose(
         }
     }
     let ac = GeomAdaptorCurve::new(the_e_map.seek(eref).ok_or(MISSING)?.geometry.as_ref().ok_or(NULL)?)?;
-    let p = bt::pnt(vtx);
+    let p = bt::try_pnt(vtx)?;
     let tgref = tangent_at(the_f_map, the_e_map, eref, &p)?;
 
     // An edge between other faces that leads elsewhere.
@@ -1475,6 +1476,7 @@ pub fn find_rotation(
         theta = -theta0 - phi;
     }
     while theta.abs() > PI {
+        occt_parallel::tick();
         theta += PI * if theta < 0.0 { 1.0 } else { -1.0 };
     }
     Ok(Some((*li.position(), theta)))

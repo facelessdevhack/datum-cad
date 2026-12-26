@@ -5,6 +5,7 @@ use super::translate_curve_bounded_surface::face_surface;
 use super::translate_edge_loop::translate_edge_loop;
 use super::translate_poly_loop::translate_poly_loop;
 use super::translate_vertex_loop::translate_vertex_loop;
+use super::turned_conic::{is_cut_by_reader, part_between_poles};
 use super::{NmTool, Tool};
 use crate::entities::step_geom as sg;
 use crate::entities::step_shape as ss;
@@ -12,13 +13,16 @@ use crate::entities::step_visual as sv;
 use crate::entities::{Any, EntityClass, Grid, Handle, Ref, ToAny};
 use crate::error::Result;
 use crate::step_data::{StepFactors, StepModel};
-use crate::transfer::TransientProcess;
-use occt_brepbuilder2::brep_lib::make_face;
+use crate::step_to_geom::is_valid_point;
+use crate::transfer::{CurvedFace, TransientProcess};
+use occt_brepbuilder2::brep_lib::{make_face, make_face_bounds};
 use occt_geom::{GeomSurface, Surface};
 use occt_gp::{precision, Dir, Pnt, Vec3};
+use occt_shapeanalysis::prelude::as_e;
 use occt_topo::poly::{HTriangulation, Triangulation};
 use occt_topo::topods::Iterator as TIter;
-use occt_topo::{Builder, Face, Orientation, Shape, ShapeEnum};
+use occt_topo::brep::tool as bt;
+use occt_topo::{Builder, Explorer, Face, Orientation, Shape, ShapeEnum};
 
 /// `StepToTopoDS_TranslateFace::Init(StepShape_FaceSurface)`.
 pub fn translate_face_surface(
@@ -52,19 +56,28 @@ pub fn translate_face_surface(
         return Ok(None);
     };
     // A torus with a negative radius is seen from the other side.
-    let same_sense = f.same_sense != is_reversed(model, step_surface);
+    let face_sense = f.same_sense != tp.sides.turned.contains(&face);
+    let same_sense = face_sense != is_reversed(model, step_surface);
     tool.surfaces.add(surface.continuity());
     let b = Builder;
     let mut made = b.make_face(Some(surface.clone()), precision::confusion());
     let orientation = |forward: bool| if forward { Orientation::Forward } else { Orientation::Reversed };
 
+    let mut is_whole = false;
     for bound in f.bounds.iter().copied().flatten() {
         let Some(lp) = model[bound].bound else { continue };
         if let Some(vertex_loop) = model.cast::<ss::VertexLoop>(lp) {
             // A single vertex as the only bound: the whole surface.
-            let is_whole = matches!(*surface, Surface::Sphere(_) | Surface::BSpline(_) | Surface::Revolution(_));
-            if is_whole && f.bounds.len() == 1 {
-                let natural = make_face(&surface, preci)?;
+            is_whole = f.bounds.len() == 1 && matches!(*surface, Surface::Sphere(_) | Surface::BSpline(_) | Surface::Revolution(_));
+            if is_whole {
+                let part = if tp.sides.by_sectors.contains(&face) { part_between_poles(&surface, face_sense, preci) } else { None };
+                let natural = match part {
+                    Some((v1, v2)) => {
+                        let (u1, u2, _, _) = surface.bounds();
+                        make_face_bounds(&surface, u1, u2, v1, v2, preci)?
+                    }
+                    None => make_face(&surface, preci)?,
+                };
                 for wire in TIter::of(natural.face_result()?) {
                     b.add(&made, &wire)?;
                 }
@@ -82,7 +95,7 @@ pub fn translate_face_surface(
                 None => tp.add_warning(vertex_loop, " a VertexLoop not mapped to TopoDS"),
             }
         } else if let Some(poly_loop) = model.cast::<ss::PolyLoop>(lp) {
-            made.set_orientation(orientation(f.same_sense));
+            made.set_orientation(orientation(face_sense));
             match translate_poly_loop(model, poly_loop, tool, &surface, &made, tp, preci, factors)? {
                 Some(wire) => b.add(&made, &wire.oriented(orientation(model[bound].orientation)))?,
                 None => tp.add_warning(poly_loop, " a PolyLoop not mapped to TopoDS"),
@@ -91,9 +104,10 @@ pub fn translate_face_surface(
             let wire = translate_edge_loop(
                 model, bound, &made, &surface, step_surface, same_sense, tool, nm_tool, tp, preci, factors,
             )?;
+            let bound_sense = model[bound].orientation != tp.sides.with_turned_border.contains(&face);
             match wire {
                 // In the file the wire goes round the surface, here round the face.
-                Some(wire) => b.add(&made, &wire.oriented(orientation(model[bound].orientation == same_sense)))?,
+                Some(wire) => b.add(&made, &wire.oriented(orientation(bound_sense == same_sense)))?,
                 None => {
                     tp.add_fail(lp, " EdgeLoop not mapped to TopoDS");
                     if model.is_kind(bound, ss::FaceOuterBound::CLASS) {
@@ -105,12 +119,21 @@ pub fn translate_face_surface(
             tp.add_fail(lp, " Type of loop not yet implemented");
         }
     }
-    made.set_orientation(orientation(f.same_sense));
+    made.set_orientation(orientation(face_sense));
+    if !matches!(*surface, Surface::Plane(_) | Surface::Cylinder(_)) {
+        let is_half_unknown = is_cut_by_reader(model, step_surface, &surface) && !has_curves_on_surface(&made);
+        tp.sides.faces.push(CurvedFace { entity: face, face: made.clone(), is_half_unknown, is_whole });
+    }
     tool.bind(face, &made, tp)?;
     if nm_tool.active {
         nm_tool.shapes.insert(step_surface.into(), made.as_shape().clone());
     }
     Ok(Some(made.into_shape()))
+}
+
+/// Whether every edge of a face has kept a curve on its surface. Those that the file has are not all kept (`CheckPCurves`).
+fn has_curves_on_surface(face: &Face) -> bool {
+    Explorer::find(face, ShapeEnum::Edge).all(|e| bt::curve_on_surface(&as_e(&e), face).0.is_some())
 }
 
 /// `StepToTopoDS_TranslateFace::Init(StepVisual_TessellatedFace)`: gives the face it belongs to its triangulation, or makes
@@ -239,13 +262,13 @@ fn create_mesh(model: &StepModel, item: Ref<sv::TessellatedItem>, factors: &Step
     let points = &model[e.coordinates?].points;
     let node = |p: &[f64; 3]| {
         let lf = factors.length_factor;
-        Pnt::new(lf * p[0], lf * p[1], lf * p[2])
+        Some(Pnt::new(lf * p[0], lf * p[1], lf * p[2])).filter(is_valid_point)
     };
     let at = |i: i32| usize::try_from(i).ok()?.checked_sub(1);
     let nodes: Vec<Pnt> = if e.pn_indices.is_empty() {
-        points.iter().map(node).collect()
+        points.iter().map(node).collect::<Option<_>>()?
     } else {
-        e.pn_indices.iter().map(|&i| points.get(at(i)?).map(node)).collect::<Option<_>>()?
+        e.pn_indices.iter().map(|&i| node(points.get(at(i)?)?)).collect::<Option<_>>()?
     };
 
     let mut triangles = Vec::new();
@@ -306,6 +329,7 @@ fn is_reversed(model: &StepModel, surface: Ref<sg::Surface>) -> bool {
     let mut at = surface;
     // A surface that could be made is no endless chain.
     while let Some(basis) = model.get::<sg::RectangularTrimmedSurface>(at).and_then(|t| t.basis_surface) {
+        occt_parallel::tick();
         at = basis;
     }
     model.get::<sg::ToroidalSurface>(at).is_some_and(|t| t.major_radius < 0.)

@@ -23,7 +23,7 @@ use occt_geomfill::geom_convert_approx::GeomConvertApproxCurve;
 use occt_gp::Pnt;
 use occt_shapeprocess::shape_custom::apply_modifier;
 use occt_topo::brep::{tool as brep_tool, CurveRepresentation};
-use occt_topo::{top_exp, Edge, Face, IndexedDataMapOfShape, Location, Orientation, Shape, ShapeEnum, Vertex};
+use occt_topo::{top_exp, Edge, Face, IndexedDataMapOfShape, Location, Orientation, OwnCopies, Shape, ShapeEnum, Vertex};
 
 use crate::error::{Result, StepError};
 
@@ -229,6 +229,7 @@ fn joined_spline(curve: &HCurve, first: f64, last: f64) -> Result<Option<BSpline
     for k in (2..out.nb_knots()).rev() {
         let mut m = DEGREE - 3;
         while m < out.multiplicity(k)? && !out.remove_knot(k, m, ASKED)? {
+            occt_parallel::tick();
             m += 1;
         }
     }
@@ -423,13 +424,15 @@ fn writes_all_of(shape: &Shape) -> bool {
 /// splines within 1e-4 mm of it.
 #[derive(Default)]
 pub struct StepShapes {
+    own: OwnCopies,
     made: IndexedDataMapOfShape<Shape>,
 }
 
 impl StepShapes {
-    /// A shape without such geometry comes back as it is, and copies of one shape stay copies of one. The shape itself is
-    /// never changed.
+    /// Copies of one shape stay copies of one. It is a copy also where all can be written as it is: the writer puts curves
+    /// on faces into the edges it is given, and the shape itself is never changed.
     pub fn writable(&mut self, shape: &Shape) -> Result<Shape> {
+        let shape = &self.own.of(shape);
         if shape.is_null() || writes_all_of(shape) {
             return Ok(shape.clone());
         }

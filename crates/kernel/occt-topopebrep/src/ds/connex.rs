@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_connex.{hxx,cxx}`: which faces of a shape meet at an edge.
 //!
 //! The C++ keeps the answers of `FDSCNX_Prepare` in thread-local maps, whatever data structure is asked for later: so
@@ -84,6 +90,7 @@ pub fn fdscnx_prepare(hds: &Rc<HDataStructure>) {
         let elf = if rf == 1 { &mut c.elf1 } else { &mut c.elf2 };
         let mut exe = Explorer::find(&f, ShapeEnum::Edge);
         while exe.more() {
+            occt_parallel::tick();
             let e = exe.current();
             if bds.has_shape(e, true) {
                 append(&mut c.fle, &f, e);

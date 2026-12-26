@@ -9,7 +9,7 @@ use occt_convert::ParameterisationType;
 use occt_geom::Shape;
 use occt_gp::{precision, Pnt, Pnt2d, Vec2d, Vec3, XYZ};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::geom_fill_circle as circle;
 use crate::sweep_approx::ApproxSweepFunction;
 
@@ -31,6 +31,7 @@ fn fus_int(i1: &[f64], i2: &[f64]) -> Vec<f64> {
     let (mut a, mut b) = (0, 0);
     let mut seq = Vec::with_capacity(i1.len() + i2.len());
     while a < i1.len() && b < i2.len() {
+        occt_parallel::tick();
         let (v1, v2) = (i1[a], i2[b]);
         if (v1 - v2).abs() <= epspar {
             seq.push((v1 + v2) / 2.);
@@ -133,6 +134,10 @@ impl CircularBlendFunc {
         } else {
             ParameterisationType::TgtThetaOver2
         };
+        // No angle was a number, or the two curves are one: an arc without length has a single pole.
+        if f.max_ang < 0. || (f.max_ang == 0. && !polynomial) {
+            return Err(Error::Construction("GeomFill_CircularBlendFunc: the arcs have no length"));
+        }
         (f.nb_poles, f.nb_knots, f.degree) = circle::get_shape(f.max_ang, &mut f.t_conv);
         // A radius that no circle can have is an error here: get_tolerance() has no way to tell it.
         circle::get_tolerance(f.t_conv, f.min_ang, f.radius, 0., 0.)?;

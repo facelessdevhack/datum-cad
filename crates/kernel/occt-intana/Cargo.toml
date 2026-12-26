@@ -7,10 +7,12 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 IntAna and IntAna2d (TKGeomBase): analytic intersections of lines, conics and quadrics"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-math = { path = "../occt-math" }
 
 [dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
 occt-testkit = { path = "../occt-testkit" }
 
 [lints]

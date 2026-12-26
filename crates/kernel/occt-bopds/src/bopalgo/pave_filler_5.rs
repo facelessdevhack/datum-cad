@@ -39,8 +39,10 @@ fn edge_face(
     range: Range,
     fuzz: f64,
     quick: bool,
+    as_occt: bool,
 ) -> Result<(Vec<CommonPrt>, f64)> {
     let mut ef = EdgeFace::new();
+    ef.set_as_occt(as_occt);
     let trsf = AlgoToolsBOP::trsf_to_point(&boxes[0], &boxes[1]);
     match &trsf {
         Some(t) => {
@@ -156,7 +158,7 @@ impl PaveFiller {
             }
         }
 
-        let fuzz = self.options.fuzzy_value();
+        let (fuzz, as_occt) = (self.options.fuzzy_value(), self.is_as_occt);
         let mut m_iefc: IntSet = IntSet::new();
         let mut mvcpb: Vec<(Vertex, CoupleOfPaveBlocks)> = Vec::new();
         let mut mpbli: OrderedPbMap<Vec<i32>> = OrderedPbMap::new();
@@ -164,18 +166,20 @@ impl PaveFiller {
         // As in OCCT, intersect every pair first (they do not depend on each other), then treat the results in order.
         // Each thread has its own context, as in BOPTools_Parallel; this one keeps what it already holds.
         let long = !tasks.iter().all(|t| is_simple_edge(&t.e) && is_simple_face(&t.f));
-        let results = occt_parallel::map_mut(
+        let results = occt_inttools::context::map_mut(
             self.options.run_parallel(),
             long,
             &mut tasks,
             &mut self.context,
-            Context::new,
-            |ctx, _, t| edge_face(ctx, &t.e, &t.f, &t.boxes, t.pb_range, fuzz, t.quick),
+            |ctx, _, t| edge_face(ctx, &t.e, &t.f, &t.boxes, t.pb_range, fuzz, t.quick, as_occt),
         );
         for ((task, pb), result) in tasks.into_iter().zip(blocks).zip(results) {
-            let Ok((cprts, min_d)) = result else {
-                self.add_intersection_failed_warning(task.e.as_shape(), task.f.as_shape());
-                continue;
+            let (cprts, min_d) = match result {
+                Ok(found) => found,
+                Err(e) => {
+                    self.fail_at_pair(task.ne, task.nf, &e);
+                    continue;
+                }
             };
             let tol_e = bt::tolerance_edge(&task.e);
             let tol_f = bt::tolerance_face(&task.f);
@@ -489,7 +493,7 @@ impl PaveFiller {
         bb_tree.build();
 
         let si_check_mode = self.arguments.len() == 1;
-        let fuzz = self.options.fuzzy_value();
+        let (fuzz, as_occt) = (self.options.fuzzy_value(), self.is_as_occt);
 
         struct ForceEfTask {
             ne: i32,
@@ -648,13 +652,12 @@ impl PaveFiller {
             return Ok(());
         }
 
-        let made = occt_parallel::map_mut(
+        let made = occt_inttools::context::map_mut(
             self.options.run_parallel(),
             !tasks.iter().all(|t| is_simple_edge(&t.e) && is_simple_face(&t.f)),
             &mut tasks,
             &mut self.context,
-            Context::new,
-            |ctx, _, t| edge_face(ctx, &t.e, &t.f, &t.boxes, t.range, t.fuzz_use, true),
+            |ctx, _, t| edge_face(ctx, &t.e, &t.f, &t.boxes, t.range, t.fuzz_use, true, as_occt),
         );
         let mut mpbli: OrderedPbMap<Vec<i32>> = OrderedPbMap::new();
         for ((task, pb), made) in tasks.into_iter().zip(blocks).zip(made) {

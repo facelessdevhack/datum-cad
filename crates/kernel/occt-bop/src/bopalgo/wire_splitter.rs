@@ -135,7 +135,7 @@ impl WireSplitter {
         // The blocks do not depend on each other. Each thread has its own context, as in BOPTools_Parallel.
         let long = lcb.iter().any(|cb| cb.shapes().len() > 100);
         let own = self.context.get_or_insert_with(Context::new);
-        let split = occt_parallel::map_mut(self.run_parallel, long, &mut lcb, own, Context::new, |ctx, _, cb| {
+        let split = occt_inttools::context::map_mut(self.run_parallel, long, &mut lcb, own, |ctx, _, cb| {
             Self::split_block(&face, cb, ctx)
         });
         split.into_iter().collect::<Result<()>>()?;
@@ -181,6 +181,7 @@ impl WireSplitter {
             let mut v1_opt: Option<Shape> = None;
             let mut i = 0;
             while it_v.more() {
+                occt_parallel::tick();
                 let v = it_v.value().clone();
                 let is_in = v.orientation() == Orientation::Reversed;
                 smart_map
@@ -264,6 +265,7 @@ impl WireSplitter {
         // 3. Compute 2D angles in smart_map.
         // Clone surface adaptor so we don't hold a mutable borrow on ctx across calls.
         let bas = ctx.surface_adaptor(face)?.clone();
+        let around = ways_around(&bas)?;
 
         for i in 0..nb {
             let (vk, lei_len) = {
@@ -289,6 +291,9 @@ impl WireSplitter {
                 let (_, lei) = smart_map.get_index_mut(i).unwrap();
                 lei[j].set_is_inside(is_inside);
                 lei[j].set_angle(ang);
+            }
+            if around != [None; 2] && !vert_map[&vk] && is_on_both_sides(&v_base, smart_map.get_index(i).unwrap().1, face, around)? {
+                vert_map.insert(vk, true);
             }
         }
 
@@ -345,6 +350,7 @@ fn trace_path(
     let mut info_idx: Vec<(usize, usize)> = Vec::new();
 
     loop {
+        occt_parallel::tick();
         if ls.len() == 1 && ls[0].as_shape().is_same(e_out_a.as_shape()) {
             return Ok(());
         }
@@ -398,6 +404,7 @@ fn trace_path(
                         same_v2d = false;
                     }
                 }
+                same_v2d = same_v2d || is_one_place(&vb, bas, pa_prev, &pb)?;
             }
             if same_v && same_v2d {
                 found_loop = Some(idx);
@@ -463,7 +470,7 @@ fn trace_path(
                 } else {
                     if is_closed {
                         let p2dx = coord_2d_vf(&e_cand, face)?;
-                        if p2dx.square_distance(&pb) > tol_2d_sq {
+                        if p2dx.square_distance(&pb) > tol_2d_sq && !is_one_place(&vb, bas, &p2dx, &pb)? {
                             continue;
                         }
                     }
@@ -528,6 +535,7 @@ fn coord_2d(v: &occt_topo::Vertex, e: &Edge, f: &Face) -> Result<Pnt2d> {
 fn coord_2d_vf(e: &Edge, f: &Face) -> Result<Pnt2d> {
     let mut it = occt_topo::topods::Iterator::new(e.as_shape(), true, true);
     while it.more() {
+        occt_parallel::tick();
         let vx = it.value();
         if vx.orientation() == Orientation::Forward {
             if let Some(v) = vx.as_vertex() {
@@ -555,6 +563,7 @@ fn angle_in(e_in: &Edge, lei: &[EdgeInfo]) -> f64 {
 fn get_next_vertex(v: &occt_topo::Vertex, e: &Edge) -> occt_topo::Vertex {
     let mut it = occt_topo::topods::Iterator::new(e.as_shape(), true, true);
     while it.more() {
+        occt_parallel::tick();
         let vx = it.value();
         if !vx.is_equal(v.as_shape()) {
             if let Some(v1) = vx.as_vertex() {
@@ -645,6 +654,40 @@ fn u_tolerance_2d(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface) -> f64 {
 
 fn v_tolerance_2d(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface) -> f64 {
     bas.v_resolution(brep_tool::tolerance_vertex(v))
+}
+
+/// How far it is once around a surface that closes, in U and in V.
+fn ways_around(bas: &BRepAdaptorSurface) -> Result<[Option<f64>; 2]> {
+    let u = if bas.is_u_periodic() { Some(bas.u_period()?) } else { bas.is_u_closed().then(|| bas.last_u_parameter() - bas.first_u_parameter()) };
+    let v = if bas.is_v_periodic() { Some(bas.v_period()?) } else { bas.is_v_closed().then(|| bas.last_v_parameter() - bas.first_v_parameter()) };
+    Ok([u, v])
+}
+
+/// Whether edges come to a vertex on both sides of the seam of a surface that closes. OCCT asks only whether one of the edges
+/// lies on the seam. Where a hole touches the rim of the face on the seam, none does, and the way went on at the other side.
+fn is_on_both_sides(v: &occt_topo::Vertex, lei: &[EdgeInfo], face: &Face, around: [Option<f64>; 2]) -> Result<bool> {
+    let mut first: Option<Pnt2d> = None;
+    for ei in lei {
+        let ori = if ei.is_in() { Orientation::Reversed } else { Orientation::Forward };
+        let p = coord_2d(&v.as_shape().oriented_shape(ori).as_vertex().unwrap(), ei.edge(), face)?;
+        let q = *first.get_or_insert(p);
+        let far = |off: f64, way: Option<f64>| way.is_some_and(|w| off.abs() > 0.5 * w);
+        if far(p.x() - q.x(), around[0]) || far(p.y() - q.y(), around[1]) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether two parameters of a vertex are the same place of the surface. Not in OCCT, whose tolerance in `u` is that of the
+/// equator of a ball: a line that ends on the seam beside a pole is off by more. Near the pole itself all angles are one
+/// point, and nothing is said.
+fn is_one_place(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface, p: &Pnt2d, q: &Pnt2d) -> Result<bool> {
+    let g = bas.d1(p.x(), p.y())?;
+    let [u0, u1, v0, v1] = [bas.first_u_parameter(), bas.last_u_parameter(), bas.first_v_parameter(), bas.last_v_parameter()];
+    let tol = 2.0 * brep_tool::tolerance_vertex(v);
+    let within = |off: f64, slope: f64, range: f64| tol < 1e-3 * range * slope && off.abs() * slope <= tol;
+    Ok(within(p.x() - q.x(), g.d1u.magnitude(), u1 - u0) && within(p.y() - q.y(), g.d1v.magnitude(), v1 - v0))
 }
 
 fn refine_angles_map(

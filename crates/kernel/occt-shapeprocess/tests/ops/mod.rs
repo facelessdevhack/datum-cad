@@ -156,8 +156,30 @@ fn say_wire(w: &ShapeFixWire, said: &mut String) {
     }
 }
 
+thread_local! {
+    static BY_SECTORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs with every surface of the body in `ShapeFixWire::by_sectors`: the wires at the poles go where their faces are. OCCT
+/// does not do that, and the operations do it only when they are asked.
+pub fn by_sectors<T>(of_what: impl FnOnce() -> T) -> T {
+    BY_SECTORS.set(true);
+    let got = of_what();
+    BY_SECTORS.set(false);
+    got
+}
+
+/// The surfaces that the tools get.
+fn sectors(s: &Shape) -> Vec<HSurface> {
+    if !BY_SECTORS.get() {
+        return Vec::new();
+    }
+    Explorer::find(s, ShapeEnum::Face).filter_map(|f| bt::surface(&as_f(&f)).0).collect()
+}
+
 fn fix_shape(op: &str, s: &Shape, said: &mut String) -> R {
     let mut f = ShapeFixShape::from_shape(s);
+    f.fix_wire_tool().by_sectors = sectors(s);
     if op == "shape_step" {
         f.set_precision(1e-5);
         f.set_max_tolerance(1.0);
@@ -197,7 +219,9 @@ fn fix_shape(op: &str, s: &Shape, said: &mut String) -> R {
 fn fix_faces(s: &Shape, said: &mut String) -> R {
     let ctx = HReShape::new();
     for x in Explorer::find(s, ShapeEnum::Face) {
-        let mut f = ShapeFixFace::from_face(&as_f(&x))?;
+        let mut f = ShapeFixFace::new();
+        f.fix_wire_tool().by_sectors = sectors(s);
+        f.init(&as_f(&x))?;
         f.set_context(Some(ctx.clone()));
         write!(said, "{} ", i32::from(f.perform()?))?;
         write!(said, "face={} ", flags(|x| f.status(x)))?;
@@ -377,6 +401,7 @@ const KINDS: [ShapeEnum; 9] = [
 fn process(k: &str, s: &Shape, messages: bool, said: &mut String) -> R {
     let &(_, operators, until, parameters) = PROCESSES.iter().find(|p| p.0 == k).ok_or("unknown process")?;
     let mut c = ShapeContext::new(s);
+    c.by_sectors = sectors(s);
     c.until = KINDS[until as usize];
     c.resources.parse(&parameters.replace('|', "\n"));
     let names: Vec<_> = operators.split(' ').filter_map(Operation::from_name).collect();
@@ -755,6 +780,114 @@ pub fn run(op: &str, s: &Shape, said: &mut String) -> R {
             Ok(s.clone())
         }
     }
+}
+
+/// Bodies whose faces `unify` joins where OCCT leaves them apart (DEPARTURES.md, `Shifts`).
+const JOINED: [(&str, &str); 4] =
+    [("unify", "doubles57_tiny_sound"), ("unify", "doubles22_large_sound"), ("unify", "doubles33_here_sound"), ("unify", "thread26_nested_sound")];
+/// Bodies that lose pcurves, and with them a part of their size, when OCCT cuts them (DEPARTURES.md, `keeps_pcurves`).
+const CUT: [(&str, &str); 8] = [
+    ("divide-closed2", "cylupper_sound"),
+    ("divide-parts", "coneupper_sound"),
+    ("messages-split", "coneupper_sound"),
+    ("divide-angle", "turned2_placed_sound"),
+    ("divide-area", "turned2_placed_sound"),
+    ("process-split", "turned2_placed_sound"),
+    ("divide-angle", "other_axes18_here_sound"),
+    ("divide-area", "loft26_nested_sound"),
+];
+/// An edge that is kept inside of a new face and has no pcurve there in OCCT.
+const KEPT_INSIDE: (&str, &str) = ("unify-b-i-t-k", "ribs8_nested_slit");
+/// Cones that a single wire goes round, without the seam to the tip. OCCT adds an edge that closes the wire, or gives up.
+const CAPS: [(&str, &str); 4] = [
+    ("faces", "cap-cone-014_nested_noseam"),
+    ("shape_all", "cap-cone-014_nested_noseam"),
+    ("process-step", "cap-cone-014_nested_sound"),
+    ("process-step", "cap-cone-140_nested_bridge"),
+];
+/// Bodies with faces whose pcurves do not hang together. Nothing sound comes of them, here or in OCCT.
+const BROKEN: [(&str, &str); 6] = [
+    ("unify-e", "spherehalves_shift"),
+    ("unify-b-i-t-k", "spherehalves_shift"),
+    ("unify-b-i-t-k", "cylcorner_shift"),
+    ("unify-i", "apexhalves_revwire"),
+    ("in-unify-b-i-t-k", "apexhalves_revwire"),
+    ("unify", "halves9_tiny_gaps"),
+];
+
+/// What is wrong with a result, if anything: the first difference to OCCT, or, where OCCT is wrong, that the body has another
+/// size than before or, when faces were joined, is not valid.
+pub fn fault(op: &str, on: &str, input: &Shape, want: &str, says: &str, said: &str, got: &Result<Shape, String>) -> Option<String> {
+    if BROKEN.contains(&(op, on)) {
+        return got.as_ref().err().cloned();
+    }
+    if CAPS.contains(&(op, on)) {
+        let to_the_tip = |f: Shape| Explorer::find(&f, ShapeEnum::Edge).any(|e| bt::degenerated(&as_e(&e)));
+        // `faces` leaves the flags of the new seam as they are: the body is not valid until `ShapeFix_Shape` has looked at it.
+        let sound = got.as_ref().is_ok_and(|s| {
+            let valid = || occt_check::Analyzer::new(s, true).and_then(|a| a.is_valid_shape()).unwrap_or(false);
+            Explorer::find(s, ShapeEnum::Face).all(to_the_tip) && (op == "faces" || valid())
+        });
+        return (!sound).then(|| "not a sound cap".into());
+    }
+    if (op, on) == KEPT_INSIDE {
+        let bare = |s: &Shape| {
+            let on = |f: &Shape| Explorer::find(f, ShapeEnum::Edge).filter(|e| pcurve(&as_e(e), &as_f(f)).0.is_none()).count();
+            Explorer::find(s, ShapeEnum::Face).map(|f| on(&f)).sum::<usize>()
+        };
+        let better = matches!((got, read_text(want)), (Ok(s), Ok(w)) if bare(s) < bare(&w));
+        return (!better).then(|| "no fewer edges without a pcurve".into());
+    }
+    let joined = JOINED.contains(&(op, on));
+    if !joined && !CUT.contains(&(op, on)) {
+        return Some(judge(want, says, said, got)).filter(|v| !v.starts_with("same") || v.contains("SAYS"));
+    }
+    let kept = || -> Result<bool, Box<dyn std::error::Error>> {
+        let got = got.as_ref().map_err(|e| e.as_str())?;
+        let size = |s: &Shape| -> Result<[f64; 2], Box<dyn std::error::Error>> {
+            use occt_gprop::brep_gprop::{surface_properties, volume_properties};
+            Ok([volume_properties(s, false, false)?.mass(), surface_properties(s, false)?.mass()])
+        };
+        let ([v, a], [w, b]) = (size(input)?, size(got)?);
+        let same_size = |v: f64, w: f64, a: f64, b: f64| (a - b).abs() < 1e-5 * a && (v - w).abs() < 1e-5 * a.powf(1.5);
+        let wanted = read_text(want)?;
+        let [x, c] = size(&wanted)?;
+        let faces = |s: &Shape| Explorer::find(s, ShapeEnum::Face).count();
+        // As long as OCCT has it right, there is no reason to differ from it.
+        let better = if joined { faces(got) < faces(&wanted) && occt_check::Analyzer::new(got, true)?.is_valid_shape()? } else { !same_size(v, x, a, c) };
+        Ok(better && same_size(v, w, a, b))
+    };
+    match kept() {
+        Ok(true) => None,
+        Ok(false) => Some("no better than OCCT, or of another size".into()),
+        Err(e) => Some(e.to_string()),
+    }
+}
+
+/// Runs the cases of a golden that `wanted` chooses by operation and body, and tells which differ from OCCT.
+pub fn replay(cases: &[serde_json::Value], wanted: impl Fn(&str, &str) -> bool) {
+    let mut bodies = std::collections::BTreeMap::new();
+    let (mut nb, mut wrong) = (0, vec![]);
+    for c in cases {
+        let text = |k: &str| c[k].as_str().unwrap();
+        if !c["body"].is_null() {
+            bodies.insert(text("body"), text("text"));
+            continue;
+        }
+        let (op, on) = (text("op"), text("on"));
+        if !wanted(op, on) {
+            continue;
+        }
+        nb += 1;
+        let s = read_text(bodies[on]).unwrap();
+        let mut said = String::new();
+        let got = if CAPS.contains(&(op, on)) { by_sectors(|| run(op, &s, &mut said)) } else { run(op, &s, &mut said) };
+        let got = got.map_err(|e| format!("threw {e}"));
+        if let Some(f) = fault(op, on, &s, text("out"), text("says").trim(), said.trim(), &got) {
+            wrong.push(format!("{op} {on}: {f}"));
+        }
+    }
+    assert!(nb > 0 && wrong.is_empty(), "{} of {nb} differ:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// "same" when the port gave what OCCT gave: the same B-rep text, or one whose tolerances and ranges differ in the last

@@ -24,9 +24,9 @@ use occt_topo::State;
 use crate::edge::{replace_shared_pcurve, ShapeFixEdge};
 use crate::face::ShapeFixFace;
 use crate::root::ShapeFixRoot;
-use crate::wire::ShapeFixWire;
+use crate::wire::{analysis_of, is_one_of, ShapeFixWire};
 use crate::wire_segment::ShapeFixWireSegment;
-use crate::wire_steps::Turning;
+use crate::poles::has_poles;
 use crate::{Error, Result};
 
 const TOLINT: f64 = 1.0e-10;
@@ -92,6 +92,10 @@ pub struct ShapeFixComposeShell {
     pub root: ShapeFixRoot,
     /// The surface is closed and the wires go round it: they are cut at the seam.
     pub closed_mode: bool,
+    /// A neighbour of the face lies on the same surface and needs the pcurves of their common edges there.
+    pub keeps_pcurves: bool,
+    /// As in [`ShapeFixWire`].
+    pub by_sectors: Vec<HSurface>,
     transfer_param_tool: TransferParamTool,
     grid: CompositeSurface,
     loc: Location,
@@ -113,6 +117,8 @@ impl Default for ShapeFixComposeShell {
         Self {
             root: ShapeFixRoot::new(),
             closed_mode: false,
+            keeps_pcurves: false,
+            by_sectors: Vec::new(),
             transfer_param_tool: TransferParamTool::Proj(Box::default()),
             grid: CompositeSurface::new(),
             loc: Location::default(),
@@ -238,6 +244,7 @@ fn patch_index(param: f64, params: &[f64], is_closed: bool) -> i32 {
     let p = param + shift;
     let mut i = 2;
     while i < np && !(p < params[i - 1]) {
+        occt_parallel::tick();
         i += 1;
     }
     i -= 1;
@@ -261,11 +268,14 @@ fn distribute_split_points(sbwd: &WireData, face: &Face, index: i32, nsplit: i32
         .collect();
     let mut i = 0;
     while i < indexes.len() && indexes[i] < index {
+        occt_parallel::tick();
         i += 1;
     }
     let mut shift = 1;
     while i < indexes.len() && indexes[i] == index {
+        occt_parallel::tick();
         while shift < nsplit && isreversed != (values[i] > params[shift as usize]) {
+            occt_parallel::tick();
             shift += 1;
         }
         indexes[i] = index + shift - 1;
@@ -645,6 +655,7 @@ impl ShapeFixComposeShell {
         let mut i = beg_ind;
         let mut turns = 0;
         loop {
+            occt_parallel::tick();
             if i > nb {
                 i = 1;
                 turns += 1;
@@ -793,6 +804,7 @@ impl ShapeFixComposeShell {
         };
         let mut i = 1;
         while i <= wire.nb_edges() {
+            occt_parallel::tick();
             let nsplit = apply_context(wire, i, &ctx)?;
             if nsplit != 1 {
                 distribute_split_points(wire.wire_data(), &self.face, i, nsplit, indexes, values);
@@ -807,6 +819,7 @@ impl ShapeFixComposeShell {
             let mut code = code_before(start)?;
             let mut stop = start;
             while stop < nb_splits && indexes[stop] == i - 1 {
+                occt_parallel::tick();
                 stop += 1;
             }
             if stop == start {
@@ -875,6 +888,7 @@ impl ShapeFixComposeShell {
             let par3d = |p: f64| f3d + (p - first_par) * (l3d - f3d) / span2d;
             let mut j = start;
             while j <= stop {
+                occt_parallel::tick();
                 if !splitted && j >= stop {
                     break;
                 }
@@ -943,6 +957,7 @@ impl ShapeFixComposeShell {
                     }
                     Some(v) if !do_cut => {
                         while j < stop {
+                            occt_parallel::tick();
                             vertices.push(last_v.as_shape().clone());
                             j += 1;
                         }
@@ -989,6 +1004,7 @@ impl ShapeFixComposeShell {
                 // The vertices inside go to the piece they lie on, or become one with a cut.
                 let mut n = 0;
                 while n < nm.len() {
+                    occt_parallel::tick();
                     let (nv, par) = nm[n].clone();
                     let tmp_v = ctx.apply(&nv);
                     let at_prev = (par - prev_par).abs() <= P_CONFUSION;
@@ -1254,6 +1270,7 @@ impl ShapeFixComposeShell {
             let mut j = pts.len() - 1;
             let mut i = 0;
             while i < pts.len() {
+                occt_parallel::tick();
                 if i == j {
                     break;
                 }
@@ -1296,6 +1313,7 @@ impl ShapeFixComposeShell {
                 // Points between two pieces on the line say nothing.
                 let mut i = 0;
                 while i < pts.len() {
+                    occt_parallel::tick();
                     let len = pts.len();
                     let j = if i > 0 { i - 1 } else { len - 1 };
                     let k = if i + 1 < len { i + 1 } else { 0 };
@@ -1380,6 +1398,7 @@ impl ShapeFixComposeShell {
         // Where a piece on the line ends and another begins, one point is enough.
         let mut i = 0;
         while i + 1 < pts.par.len() {
+            occt_parallel::tick();
             let apart = (pts.par[i + 1] - pts.par[i]).abs() > P_CONFUSION && !pts.vertex[i].is_same(&pts.vertex[i + 1]);
             let (c1, c2) = (pts.code[i], pts.code[i + 1]);
             if !apart && ((c1 & ITP_ENDSEG != 0 && c2 & ITP_BEGSEG != 0) || (c1 & ITP_BEGSEG != 0 && c2 & ITP_ENDSEG != 0)) {
@@ -1468,6 +1487,7 @@ impl ShapeFixComposeShell {
         for w in wires.iter_mut() {
             let mut j = 1;
             while j <= w.nb_edges() {
+                occt_parallel::tick();
                 let n = apply_context(w, j, &ctx)?;
                 if n <= 0 {
                     return Err(Error::NotDone("ShapeFix_ComposeShell::SplitByLine: edge dismissed"));
@@ -1537,6 +1557,7 @@ impl ShapeFixComposeShell {
                 let mut sh = adjust_to_period(x, first, first + period);
                 let mut turns = 0;
                 while x + sh <= last + pprec {
+                    occt_parallel::tick();
                     let cut_index = patch_index(x + sh + pprec, joints, closed);
                     self.split_by_line(seqw, &line_at(x + sh), by_u, cut_index)?;
                     sh += period;
@@ -1660,6 +1681,7 @@ impl ShapeFixComposeShell {
         let mut shorts: Vec<i32> = Vec::with_capacity(seqw.len());
         let mut i = 0;
         while i < seqw.len() {
+            occt_parallel::tick();
             if seqw[i].is_vertex() || seqw[i].orientation() == Orientation::Internal {
                 wires.push(seqw.remove(i));
                 continue;
@@ -1686,6 +1708,7 @@ impl ShapeFixComposeShell {
         let (mut dsu, mut dsv) = (0., 0.);
         let mut can_be_closed = false;
         loop {
+            occt_parallel::tick();
             let mut index: Option<usize> = None;
             let mut misoriented = true;
             let mut samepatch = false;
@@ -1838,6 +1861,7 @@ impl ShapeFixComposeShell {
                 tol = tol_of(&end_v)?;
                 let mut k = wd.nb_edges();
                 while k >= 1 && !sae.end_tangent2d(&wd.edge(k), &surf, &loc, true, &mut end_pnt, &mut end_tan, 1.0e-3)? {
+                    occt_parallel::tick();
                     k -= 1;
                 }
                 if k < 1 {
@@ -2000,6 +2024,7 @@ impl ShapeFixComposeShell {
                 if unsure(st_point) {
                     let (mut acw, _, mut acl) = pcurve(&edges[at.min(edges.len() - 1)], &pf);
                     while unsure(st_point) {
+                        occt_parallel::tick();
                         let c = acw.as_ref().ok_or(Error::NullObject("ShapeFix_ComposeShell::MakeFacesOnPatch: edge without pcurve"))?;
                         st_point = clas.perform(&c.value(acl)?, false)?;
                         at += 1;
@@ -2030,6 +2055,7 @@ impl ShapeFixComposeShell {
 
         let mut i = 0;
         while i < roots.len() {
+            occt_parallel::tick();
             let wire = roots[i].clone();
             let fc = new_face(&self.loc);
             b.add(&fc, &wire)?;
@@ -2039,6 +2065,7 @@ impl ShapeFixComposeShell {
             let mut holes: Vec<Shape> = Vec::new();
             let mut j = 0;
             while j < loops.len() {
+                occt_parallel::tick();
                 let unp = match loops[j].shape_type() {
                     ShapeEnum::Wire => {
                         let c = first_child(&loops[j]).map(|e| pcurve(&as_e(&e), &pf));
@@ -2119,15 +2146,19 @@ impl ShapeFixComposeShell {
                 }
             }
             let mut sfw = ShapeFixWire::new();
-            sfw.set_face(&self.face)?;
+            match surface_of(&self.face) {
+                Some(s) => sfw.set_face_analysis(&self.face, &analysis_of(&s, is_one_of(&self.face, &self.by_sectors))?)?,
+                None => sfw.set_face(&self.face)?,
+            }
             sfw.set_precision(self.root.precision());
-            sfw.is_cut = true;
+            sfw.by_sectors = self.by_sectors.clone();
             let is_at_poles = match surface_of(&self.face) {
-                Some(s) => Turning::of(&mut ShapeAnalysisSurface::new(s)?, self.root.precision())?.is_some(),
-                None => false,
+                Some(s) if sfw.goes_by_sectors() => has_poles(&s, self.root.precision())?,
+                _ => false,
             };
             let mut i = 0;
             while i < wires.len() {
+                occt_parallel::tick();
                 if wires[i].is_vertex() {
                     i += 1;
                     continue;
@@ -2211,7 +2242,12 @@ impl ShapeFixComposeShell {
                     ctx.replace(&edge, &e);
                     e
                 };
+                let kept = if self.keeps_pcurves && !bt::is_closed_on_face(&new_edge, &self.face) { pcurve(&new_edge, &self.face) } else { (None, 0., 0.) };
                 sbe.reassign_pcurve(&new_edge, &self.face, &face);
+                if let (Some(c), f, l) = kept {
+                    b.update_edge_pcurve_face(&new_edge, Some(c), &self.face, 0.)?;
+                    b.range_face(&new_edge, &self.face, f, l)?;
+                }
                 if need_t {
                     if let (Some(c2d), f, l) = sae.pcurve_face(&new_edge, &face, false) {
                         let (mut newf, mut newl) = (f, l);
@@ -2252,6 +2288,7 @@ impl ShapeFixComposeShell {
         let nb = wires.len();
         let mut used = vec![false; nb];
         loop {
+            occt_parallel::tick();
             let mut loops: Vec<Shape> = Vec::new();
             let mut surf: Option<HSurface> = None;
             for i in 0..nb {

@@ -56,7 +56,7 @@ PARTS = {
     "gchk_chain": {"gchk_chain": "1460 1427 1225 1345 1424 1540 1409".split(), "gchk_chain_many": [str(seed) for seed in range(1001, 1201)]},
     "gchk_contacts": {},  # Takes how many places and prints a text.
     "gchk_tools": {"gchk_tools": ("volume-34-22 volume-0-24 volume-4-24 volume-13-22 wires-11-26 wires-8-24 wires-19-22 fuse-34-22 fuse-27-22 fuse-30-23 "
-                                  "inside-11-25 inside-35-24 ray-27-21 ray-0-23 ray-30-22").split(),
+                                  "inside-11-25 inside-35-24 ray-27-21 ray-0-23 ray-30-22 fuse-21-51").split(),
                    "gchk_tools_many": [f"{kind}-{family}-{seed}" for seed in (23, 24) for family in (*range(5), 6, *range(8, 14), 18, 19, 21, *range(24, 36))
                                        for kind in ("volume", "wires", "fuse", "inside", "ray")]},
     "gchk_defeature": {"gchk_defeature": ["1", "5", "6", "12", "13", "20", "41", "328", "370"]},
@@ -99,9 +99,6 @@ PARTS = {
     },
     "int2d_self": {"int2d_self": [], "int2d_self_many": ["424242", "6"]},
     "convert_offset": {"convert_offset": ["64"], "convert_offset_many": ["4000"]},
-    "chfi3d_chamfer": {"chfi3d_chamfer": [], **{f"chfi3d_chamfer_{kind}": [kind] for kind in ("more", "open", "random")}},
-    "chfi3d_corner": {"chfi3d_corner_all": [], **{f"chfi3d_corner_{kind}": [kind] for kind in ("more", "prepare", "random", "round")}},
-    "chfi3d_surf": {"chfi3d_surf": [], "chfi3d_surf_more": ["more"]},
     "classify_inter": {"classify_inter_bodies": ["bodies"]},
     "fillet2d_api": {"fillet2d_api": [], "fillet2d_api_many": ["4000"]},
     "fillet2d_builder": {"fillet2d_builder": [], "fillet2d_builder_many": ["4000"]},
@@ -136,12 +133,42 @@ PARTS = {
     # These take shapes in files, or write such files: the head of each source names the calls.
     **{name: {} for name in ("mesh_copy", "mesh_corpus", "mesh_gen", "mesh_steps", "meshcheck", "meshcheck_cuts", "meshcheck_gen",
                               "meshcheck_odd")},
+    **{f"chfi3d_{k}": {f"chfi3d_{k}": [], f"chfi3d_{k}_small": ["small"]}
+       for k in ("below", "compute", "corner_parts", "ds", "geom", "spine", "stripe", "topo", "walk")},
+    "chfi3d_chamfer": {"chfi3d_chamfer": [], **{f"chfi3d_chamfer_{k}": [k] for k in ("small", "more", "open", "random")},
+                       "chfi3d_chamfer_random_5": ["SEED=5", "random"]},
+    "chfi3d_corner": {**{f"chfi3d_corner_{k}": [k] for k in ("all", "small", "more", "random", "round", "prepare")},
+                      **{f"chfi3d_corner_{k}_5": ["SEED=5", k] for k in ("random", "round")},
+                      "chfi3d_corner_closed": ["SEED=5", "random", "random_12", "10"]},
+    "chfi3d_surf": {"chfi3d_surf": [], "chfi3d_surf_small": ["small"], "chfi3d_surf_more": ["more"]},
+    "fillet_designs": {"fillet_designs": ["0", "840"], "fillet_designs_small": ["0", "5"]},
+    "fchk_calls": {"fchk_calls": ["600+80", "840+80", "1160+80", "100012+60", "100252+60", "200006+40", "200206+40", "300000+40", "300120+21"],
+                   "fchk_lost": ["653:13", "1495:7", "300037:0", "300044:4", "442:15", "100446:1,3", "100608:5", "300123:15",
+                                 "1084:8", "300170:10"],
+                   "fchk_corners": ["852:7", "1535:9"]},
+    "fchk2_calls": {"fchk2_calls": ["1000+180", "1348", "3022", "3247", "9088", "9148"],
+                    "fchk2_lost": ["1345:7", "3217:20,34", "3382:30", "9202:3", "9463:1,3", "3383:25"],
+                    "fchk2_crossed": ["3082:30", "1285:35", "1038:35", "1101:27", "1136:21"],
+                    "fchk2_rims": ["20353:3"]},
+    "fillet_surf": {"fillet_surf": [], "fillet_surf_small": ["small"]},
+    "tob_hbuilder": {"tob_hbuilder": ["0", "5"], "tob_hbuilder_many": ["0", "700"], "tob_hbuilder_pairs": ["pairs", "6", "3"],
+                     "tob_hbuilder_pairs_many": ["pairs", "0", "160"], "tob_hbuilder_approx": ["approx", "0", "100"],
+                     "tob_hbuilder_bounded": ["bounded", "0", "100"], "tob_hbuilder_bounded_small": ["bounded", "6", "1"],
+                     "tob_hbuilder_parts": ["parts", "0", "200"], "tob_hbuilder_parts_small": ["parts", "1198", "12"]},
+    "tob_tool": {"tob_tool": ["1"], "tob_tool_many": ["150"], "tob_tool_rest": ["rest", "1"], "tob_tool_rest_many": ["rest", "150"]},
+    "topopebrepds_funcs": {"topopebrepds_funcs": [], "topopebrepds_funcs_small": ["small"], "topopebrepds_approx": ["approx"],
+                           "topopebrepds_approx_small": ["approx", "small"]},
+    "topopebrepds_tools": {"topopebrepds_tools": [], "topopebrepds_tools_small": ["small"], "topopebrepds_fuzz": ["fuzz"],
+                           "topopebrepds_rest": ["rest"], "topopebrepds_rest_small": ["rest", "small"]},
     # Ten kinds of bodies in turn; "all": with all joins and options.
     "offset3d_bodies": {"offset3d_bodies": ["0", "159"], "offset3d_bodies_all": ["500", "579", "all"]},
     # Bodies of thirteen kinds in turn, and from 10000 on of seven with poles.
     "offset3d_check": {"offset3d_check": ["0", "259"], "offset3d_check_poles": ["10000", "10209"]},
     "offset3d_check_more": {f"offset3d_check_{k}": [k, "0", last] for k, last in
-                            [("draft", "129"), ("middle", "90"), ("simple", "259"), ("api", "129"), ("normproj", "129")]},
+                            [("draft", "129"), ("middle", "90"), ("simple", "259"), ("api", "129"), ("normproj", "129")]}
+                           | {"offset3d_second_draft": ["draft", "20000", "20029", "second"]},
+    # Fourteen kinds more, from 20000 on bodies beside seams, from 30000 on folded spline faces.
+    "offset3d_second": {"offset3d_second": ["0", "139"], "offset3d_second_seams": ["20000", "20059"], "offset3d_second_folded": ["30000", "30059"]},
     "offset3d_known": {"offset3d_known": ["0", "199"]},
     "offset3d_make": {"offset3d_make_ordered": []},
     "offset3d_simple": {"offset3d_simple": [], "offset3d_sheets": ["sheets"]},
@@ -149,11 +176,6 @@ PARTS = {
     "step_read": {"step_read_files": ["step_read_many.py", "3", "500", "20"]},  # By a script that runs the program.
     "step_rewrite": {"step_rewrite_all": []},  # These two take files that scripts write: see FROM_FILES.
     "step_to_geom": {"step_to_geom_many": []},
-    "tob_hbuilder": {"tob_hbuilder_many": ["0", "700"], "tob_hbuilder_pairs_many": ["pairs", "0", "160"], "tob_hbuilder_parts": ["parts", "0", "200"],
-                     "tob_hbuilder_approx": ["approx", "0", "100"], "tob_hbuilder_bounded": ["bounded", "0", "100"]},
-    "tob_tool": {"tob_tool_many": ["150"], "tob_tool_rest_many": ["rest", "150"]},
-    "topopebrepds_funcs": {"topopebrepds_funcs": [], "topopebrepds_approx": ["approx"]},
-    "topopebrepds_tools": {"topopebrepds_tools": [], "topopebrepds_fuzz": ["fuzz"], "topopebrepds_rest": ["rest"]},
     "topo_bintools": {"topo_bintools_bodies": ["bodies"]},
 }
 
@@ -198,10 +220,14 @@ BY_HAND = {
        for part in ("ball", "kfree", "kmore", "laws", "more", "nasty")},
     "check_filling_c0_all": "the cases of brepfill_filling in which a filling is not smooth",
     "check_sweeps_closed_guide": "two cases of check_sweeps",
+    "heal_check2_many": "bodies of heal_check2 and what heal_ops makes of them",
+    **{f"hlr_check_{k}": "drawings of many seeds, OCCT crashes on some: see the head of hlr_check.cpp" for k in ("designs", "parallels")},
     **{name: "bodies that mesh_gen, meshcheck_gen, meshcheck_cuts and meshcheck_odd write into a folder beside it, see the heads of meshcheck.cpp and mesh_corpus.cpp"
        for name in ("mesh_corpus", "meshcheck_cuts", "meshcheck_odd", "meshcheck_relative")},
     "offset3d_parts": "parts from STEP files",
     **{f"offset3d_fault_{k}": "runs of offset3d_check and offset3d_bodies" for k in ("panic", "crash", "hang", "other")},
+    "offset3d_fault_damaged": "bodies of offset3d_second in which one number is another",
+    "offset3d_second_draft_small": "runs of offset3d_second_draft",
     **{name: "STEP files of datum's tests, of the bench and of other programs" for name in ("step_ask_all", "step_caf_files", "step_for_datum_all")},
     "step_write_booleans": "the bodies of the bench as .brep files",
     "step_write_corpus": "the bodies of heal_corpus and heal_wires",
@@ -219,6 +245,8 @@ def make(job, folder):
 def run(job, folder):
     name, program, args = job
     part, start = folder / f"{name}.json.{os.getpid()}", time.time()
+    seed = dict(a.split("=") for a in args if a.startswith("SEED="))  # Goes into the environment, for other random bodies.
+    args = [a for a in args if not a.startswith("SEED=")]
     command = [HERE / "bin" / program, *args]
     if program in UNWRITTEN:
         command = [sys.executable, HERE / "unwritten.py", HERE / "bin" / program, part, *args]
@@ -227,7 +255,7 @@ def run(job, folder):
     try:
         with open(os.devnull if program in UNWRITTEN else part, "w") as out:
             code = subprocess.run(command, stdout=out, stderr=subprocess.DEVNULL, timeout=LIMIT,
-                                  env={**os.environ, "OMP_NUM_THREADS": "1"}).returncode
+                                  env={**os.environ, "OMP_NUM_THREADS": "1", **seed}).returncode
     except subprocess.TimeoutExpired:
         code = f"stopped after {LIMIT} s"
     if code:

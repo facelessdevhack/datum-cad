@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_GapFiller.{hxx,cxx}`. `CheckConnexity` and `AddPointsOnConnexShape` do nothing in the C++ and are left
 //! out.
 
@@ -25,6 +31,7 @@ pub struct GapFiller {
 fn contains(f: &Shape, e: &Shape) -> bool {
     let mut exp = Explorer::find(f, e.shape_type());
     while exp.more() {
+        occt_parallel::tick();
         if exp.current().is_same(e) {
             return true;
         }
@@ -122,6 +129,7 @@ impl GapFiller {
     pub fn filter_by_face(&self, f: &Shape, li: &mut Vec<HInterference>) -> Result<()> {
         let mut it = 0;
         while let Some(i) = li.get(it) {
+            occt_parallel::tick();
             if self.is_on_face(i, f)? {
                 it += 1;
             } else {
@@ -140,6 +148,7 @@ impl GapFiller {
     pub fn filter_by_edge(&self, e: &Shape, li: &mut Vec<HInterference>) -> Result<()> {
         let mut it = 0;
         while let Some(i) = li.get(it) {
+            occt_parallel::tick();
             if self.is_on_edge(i, e)? {
                 it += 1;
             } else {

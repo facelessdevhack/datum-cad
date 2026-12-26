@@ -136,7 +136,7 @@ pub fn process_micro_edge(the_edge: &Edge) -> Result<bool> {
     }
     let micro = AlgoTools::is_micro_edge(the_edge, true)?;
     if micro && BRepAdaptorCurve::new(the_edge)?.get_type() == CurveType::Line {
-        let len = bt::pnt(&v1).distance(&bt::pnt(&v2));
+        let len = bt::try_pnt(&v1)?.distance(&bt::try_pnt(&v2)?);
         Builder.update_vertex_tol(&v1, len / 2.0)?;
         Builder.update_vertex_tol(&v2, len / 2.0)?;
     }
@@ -231,7 +231,7 @@ pub fn find_shape(the_s_what: &Shape, the_s_where: &Shape, the_analyse: Option<&
 
 /// `BuildSplitsOfTrimmedFace`: cuts the face along the edges and appends the pieces.
 pub fn build_splits_of_trimmed_face(the_face: &Face, the_edges: &Shape, the_lf_images: &mut Vec<Shape>) {
-    let mut splitter = Splitter::new();
+    let mut splitter = Splitter::as_occt();
     splitter.add_argument(the_face.as_shape().clone());
     splitter.add_argument(the_edges.clone());
     splitter.set_to_fill_history(false);
@@ -524,7 +524,7 @@ impl<'a> BuildOffsetFaces<'a> {
         if ls.len() < 2 {
             return Ok(());
         }
-        let mut gfe = BopBuilder::new();
+        let mut gfe = BopBuilder::as_occt();
         gfe.set_arguments(ls.clone());
         gfe.perform();
         if gfe.has_errors() {
@@ -593,6 +593,7 @@ impl<'a> BuildOffsetFaces<'a> {
                 // Which faces are new?
                 let mut i = 0;
                 while i < lf_images1.len() {
+                    occt_parallel::tick();
                     let f_im = &lf_images1[i];
                     let mut all_inv = true;
                     // In the artificial case a face of invalid edges and their neighbours is looked at once more.
@@ -1321,6 +1322,7 @@ impl<'a> BuildOffsetFaces<'a> {
         }
         let mut i = 0;
         while i < the_lf_images.len() {
+            occt_parallel::tick();
             let s_im = the_lf_images[i].clone();
             let f_im = topods::face(&s_im)?;
             let mve = the_dmfmve.seek(&f_im);
@@ -1567,9 +1569,9 @@ impl<'a> BuildOffsetFaces<'a> {
             if let [first, .., last] = lv_alone.as_slice() {
                 let vw1 = topods::vertex(first)?;
                 let vw2 = topods::vertex(last)?;
-                let pi1 = bt::pnt(&vi1);
-                let dist1 = pi1.square_distance(&bt::pnt(&vw1));
-                let dist2 = pi1.square_distance(&bt::pnt(&vw2));
+                let pi1 = bt::try_pnt(&vi1)?;
+                let dist1 = pi1.square_distance(&bt::try_pnt(&vw1)?);
+                let dist2 = pi1.square_distance(&bt::try_pnt(&vw2)?);
                 (vi1, vi2) = if dist1 < dist2 { (vw1, vw2) } else { (vw2, vw1) };
             }
         } else {
@@ -1614,8 +1616,8 @@ impl<'a> BuildOffsetFaces<'a> {
         if vo[0].is_same(&vo[1]) {
             return Ok(false);
         }
-        let vi = Vec3::from_points(&bt::pnt(&vi1), &bt::pnt(&vi2));
-        let vo = Vec3::from_points(&bt::pnt(&vo[0]), &bt::pnt(&vo[1]));
+        let vi = Vec3::from_points(&bt::try_pnt(&vi1)?, &bt::try_pnt(&vi2)?);
+        let vo = Vec3::from_points(&bt::try_pnt(&vo[0])?, &bt::try_pnt(&vo[1])?);
         let inverted = (vi.angle(&vo)? - std::f64::consts::PI).abs() < 1.0e-4;
         if inverted {
             for e in &le_images {
@@ -1741,6 +1743,7 @@ impl<'a> BuildOffsetFaces<'a> {
             let lf_im = self.invalid_faces.change_from_index(i);
             let mut k = 0;
             while k < lf_im.len() {
+                occt_parallel::tick();
                 let f_im = &lf_im[k];
                 let ce_inv = Builder.make_compound();
                 for e in Explorer::find(f_im, ShapeEnum::Edge) {
@@ -1895,7 +1898,7 @@ impl<'a> BuildOffsetFaces<'a> {
                 ls.push(f_sp.clone());
             }
         }
-        let mut mv = MakerVolume::new();
+        let mut mv = MakerVolume::as_occt();
         mv.builder.set_arguments(ls);
         mv.set_intersect(true);
         mv.perform();
@@ -3412,7 +3415,7 @@ impl<'a> BuildOffsetFaces<'a> {
             l_args.push(e.clone());
             lv_bounds.extend(Explorer::find(e, ShapeEnum::Vertex));
         }
-        let mut gf = BopBuilder::new();
+        let mut gf = BopBuilder::as_occt();
         gf.set_arguments(l_args);
         gf.perform();
         if gf.has_errors() {
@@ -3438,7 +3441,7 @@ impl<'a> BuildOffsetFaces<'a> {
             return Ok(());
         }
         // The common edges, cut by the others.
-        let mut gfce = BopBuilder::new();
+        let mut gfce = BopBuilder::as_occt();
         gfce.set_arguments(lce.clone());
         gfce.add_argument(ce_im.into_shape());
         gfce.perform();
@@ -3694,7 +3697,7 @@ impl<'a> BuildOffsetFaces<'a> {
         let mut la_valid: Vec<Shape> = Vec::new();
         let mut la_bounds: Vec<Shape> = Vec::new();
         let bounds = self.get_bounds_to_update(&lf, &meb, &mut la_bounds, &mut la_valid)?;
-        let mut gf = BopBuilder::new();
+        let mut gf = BopBuilder::as_occt();
         gf.add_argument(bounds);
         gf.add_argument(splits.clone());
         gf.perform();
@@ -3750,7 +3753,7 @@ impl<'a> BuildOffsetFaces<'a> {
         let mut is_cut = false;
         if ce_avoid.nb_children() > 0 {
             // Parts that lie on inside edges can be used for new pieces.
-            let mut bop = Bop::new();
+            let mut bop = Bop::as_occt();
             bop.add_argument(ce_avoid.as_shape().clone());
             bop.add_tool(inside_edges.into_shape());
             bop.set_operation(Operation::Cut);
@@ -3809,7 +3812,7 @@ impl<'a> BuildOffsetFaces<'a> {
             } else {
                 // The parts are fused, with the ends of the unbounded edge.
                 let mut mv = IndexedMapOfShape::new();
-                let mut gfe = BopBuilder::new();
+                let mut gfe = BopBuilder::as_occt();
                 for e_im in le_im {
                     gfe.add_argument(e_im.clone());
                     top_exp::map_shapes(e_im, ShapeEnum::Vertex, &mut mv);
@@ -3871,7 +3874,7 @@ impl<'a> BuildOffsetFaces<'a> {
         the_dme_or: &mut DataMapOfShapeListOfShape,
         the_melf: &mut DataMapOfShapeListOfShape,
     ) -> Result<Shape> {
-        let mut gfa = BopBuilder::new();
+        let mut gfa = BopBuilder::as_occt();
         gfa.set_arguments(the_la.to_vec());
         gfa.perform();
         if gfa.has_errors() {
@@ -4003,7 +4006,7 @@ impl<'a> BuildOffsetFaces<'a> {
     ) -> Result<()> {
         let mut dmve = IndexedDataMapOfShapeListOfShape::new();
         top_exp::map_shapes_and_ancestors(the_splits, ShapeEnum::Vertex, ShapeEnum::Edge, &mut dmve);
-        let mut sec = Section::new();
+        let mut sec = Section::as_occt();
         sec.add_argument(the_splits.clone());
         sec.add_argument(the_bounds.clone());
         sec.perform();
@@ -4129,8 +4132,8 @@ impl<'a> BuildOffsetFaces<'a> {
             }
             if invalid && mv_check_add.contains(&v) {
                 // Or in one of the solids?
-                let p = bt::pnt(&v);
-                let tol_v = bt::tolerance_vertex(&v);
+                let p = bt::try_pnt(&v)?;
+                let tol_v = bt::try_tolerance_vertex(&v)?;
                 for sol in Explorer::find(&self.solids, ShapeEnum::Solid) {
                     let sc = self.context.solid_classifier(&topods::solid(&sol)?)?;
                     sc.perform(&p, tol_v)?;

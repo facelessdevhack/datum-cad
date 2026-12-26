@@ -75,6 +75,28 @@ impl MakeFillet {
         self.builder.set_params(tang, tesp, t2d, tapp3d, tolapp2d, fleche);
     }
 
+    /// Whether a round of one radius between two faces follows the ball that rolls between them, or has OCCT's circles across
+    /// the edge, as it has if nothing is said.
+    pub fn roll(&mut self, on: bool) {
+        self.builder.roll(on);
+    }
+
+    /// Whether a round rolls on an edge somewhere. Its sections there are OCCT's circles, which do not quite fit to those of
+    /// the ball where it leaves the face.
+    pub fn met_edge(&self) -> bool {
+        self.builder.met_edge()
+    }
+
+    /// See [`Builder::roll_on`](crate::chfi3d::Builder::roll_on).
+    pub fn roll_on(&mut self, on: bool) {
+        self.builder.roll_on(on);
+    }
+
+    /// See [`Builder::rolled_on`](crate::chfi3d::Builder::rolled_on).
+    pub fn rolled_on(&self) -> bool {
+        self.builder.rolled_on()
+    }
+
     /// `SetContinuity(InternalContinuity, AngularTolerance)`.
     pub fn set_continuity(&mut self, internal_continuity: GeomAbsShape, angular_tolerance: f64) {
         self.builder.set_continuity(internal_continuity, angular_tolerance);

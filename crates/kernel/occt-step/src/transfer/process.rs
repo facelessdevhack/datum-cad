@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use super::{Binder, StatusExec};
+use super::{Binder, Sides, StatusExec};
 use crate::entities::{Any, EntityClass, Handle, Ref, ToAny};
 use crate::error::{Result, StepError};
 use crate::interface::Graph;
@@ -125,6 +125,20 @@ impl<K: ProcessKey> Process<K> {
         self.find_else_bind(start).check.add_warning(text);
     }
 
+    /// Takes the results from place `first` + 1 on away.
+    pub fn take_after(&mut self, first: usize) -> Vec<(K, Binder)> {
+        self.index.retain(|_, i| *i < first);
+        self.items.split_off(first.min(self.items.len()))
+    }
+
+    /// Puts results behind the others that were taken away.
+    pub fn put_back(&mut self, items: Vec<(K, Binder)>) {
+        for item in items {
+            self.index.insert(item.0.hashed(), self.items.len());
+            self.items.push(item);
+        }
+    }
+
     /// `FindTransient`.
     pub fn find_transient(&self, start: &K) -> Handle<Any> {
         self.find(start)?.transient_result()
@@ -199,6 +213,8 @@ pub struct TransientProcess {
     pub graph: Arc<Graph>,
     /// `RootsForTransfer`.
     pub roots: Vec<Ref<Any>>,
+    /// Of the item that is being translated.
+    pub sides: Sides,
 }
 
 impl TransientProcess {

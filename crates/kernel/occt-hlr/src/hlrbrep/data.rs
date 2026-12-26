@@ -10,7 +10,7 @@ use super::surface::HlrSurface;
 use crate::brep_top_adaptor::{MapOfShapeTool, Tool};
 use crate::hlralgo::{
     add_min_max, decode_min_max, encode_min_max, enlarge_min_max, init_min_max, size_box, update_min_max, Interference,
-    MinMaxIndices, Projector,
+    ApartBox, EdgeBoxes, MinMaxIndices, Projector,
 };
 use crate::{Error, Result};
 use occt_brepadaptor::BRepAdaptorCurve2d;
@@ -134,6 +134,8 @@ pub struct HlrData {
     /// Entry 0 is None; the others are set when the shape is loaded.
     pub faces: Vec<Option<FaceData>>,
     edge_indices: Vec<usize>,
+    /// The boxes of those edges.
+    edge_boxes: EdgeBoxes,
     toler: f32,
     proj: Arc<Projector>,
     ll_props: CLPropsBase2d,
@@ -143,6 +145,8 @@ pub struct HlrData {
     face_itr2: FaceIterator,
     i_face: usize,
     i_face_min_max: MinMaxIndices,
+    /// The same box, to be held against `edge_boxes`.
+    i_face_box: ApartBox,
     i_face_simp: bool,
     i_face_smpl: bool,
     i_face_test: bool,
@@ -176,6 +180,7 @@ impl HlrData {
             edges: vec![EdgeData::default(); nb_edges + 1],
             faces: vec![None; nb_faces + 1],
             edge_indices: Vec::new(),
+            edge_boxes: EdgeBoxes::default(),
             toler: 1e-5,
             proj: Arc::new(Projector::default()),
             ll_props: CLPropsBase2d::new(2, epsilon(1.0)),
@@ -185,6 +190,7 @@ impl HlrData {
             face_itr2: FaceIterator::default(),
             i_face: 0,
             i_face_min_max: MinMaxIndices::default(),
+            i_face_box: ApartBox::default(),
             i_face_simp: false,
             i_face_smpl: false,
             i_face_test: false,
@@ -353,6 +359,7 @@ impl HlrData {
             let mut with_out_l = false;
             let mut it = FaceIterator::new(fd);
             while it.more_edge() {
+                occt_parallel::tick();
                 if it.internal(fd) {
                     with_out_l = true;
                     cut = true;
@@ -391,6 +398,7 @@ impl HlrData {
                 let mut back = None;
                 let mut it = FaceIterator::new(fd);
                 while it.more_edge() && back.is_none() {
+                    occt_parallel::tick();
                     let ec = &self.edges[it.edge(fd)].geometry;
                     if !it.double(fd) && matches!(it.orientation(fd), Orientation::Forward | Orientation::Reversed) {
                         let p = ec.parameter_3d((ec.last_parameter_2d() + ec.first_parameter_2d()) / 2.0);
@@ -437,6 +445,7 @@ impl HlrData {
             let Some(fd) = &mut faces[face] else { continue };
             let mut it = FaceIterator::new(fd);
             while it.more_edge() {
+                occt_parallel::tick();
                 let ed = &mut edges[it.edge(fd)];
                 if !simple {
                     ed.auto_intersection_done = false;
@@ -491,6 +500,7 @@ impl HlrData {
     pub fn init_bound_sort(&mut self, tot: &MinMaxIndices, e1: usize, e2: usize) {
         let edges = &self.edges;
         self.edge_indices = (e1..=e2).filter(|&e| !edges[e].status.all_hidden() && tot.meets(&edges[e].min_max)).collect();
+        self.edge_boxes = EdgeBoxes::new(self.edge_indices.iter().map(|&e| &edges[e].min_max));
     }
 
     /// InitEdge(FI, MST): face FI is the next to hide.
@@ -503,6 +513,7 @@ impl HlrData {
         let it = FaceIterator::new(fd);
         self.i_face_simp = simple;
         self.i_face_min_max = min_max;
+        self.i_face_box = ApartBox::of_face(&min_max);
         self.i_face_test = !simple;
         self.intersector.load();
         self.classifier = Some(tool);
@@ -514,6 +525,7 @@ impl HlrData {
             let fd = faces[fi].as_ref().ok_or(Error::NoSuchObject("HLRBRep_Data: a face"))?;
             let mut it = it;
             while it.more_edge() {
+                occt_parallel::tick();
                 // Edges of a simple hiding face are passed over.
                 edges[it.edge(fd)].hide_count = self.hide_count - 1;
                 it.next_edge(fd);
@@ -562,16 +574,30 @@ impl HlrData {
         Ok(())
     }
 
+    /// To the next edge whose box meets that of the hiding face. The edge at hand is then the last one passed over, as in
+    /// OCCT, which looks at them one by one.
+    fn pass_far_edges(&mut self) {
+        let next = self.edge_boxes.next_near(&self.i_face_box, self.cur_sort_ed);
+        if next > self.cur_sort_ed {
+            self.le = EdgeUse { edge: self.edge_indices[next - 1], ..EdgeUse::default() };
+            self.cur_sort_ed = next;
+        }
+    }
+
     /// NextEdge(skip): to the next edge that is not rejected. The recursion of OCCT is a loop here.
     pub fn next_edge(&mut self, skip: bool) -> Result<()> {
         let mut skip = skip;
         // The edges of the hiding face that were passed over: OCCT marks them when the recursion returns.
         let mut own = Vec::new();
         loop {
+            occt_parallel::tick();
             if skip {
                 self.step_edge()?;
             }
             skip = true;
+            if !self.i_face_test {
+                self.pass_far_edges();
+            }
             if !self.more_edge()? {
                 break;
             }
@@ -647,6 +673,7 @@ impl HlrData {
     pub fn next_interference(&mut self) -> Result<()> {
         self.i_interf += 1;
         while !self.more_interference() && self.face_itr1.more_edge() {
+            occt_parallel::tick();
             let fd = self.face(self.i_face)?;
             let mut it = self.face_itr1;
             let le_box = self.edges[self.le.edge].min_max;

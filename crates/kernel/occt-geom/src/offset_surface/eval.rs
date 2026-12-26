@@ -247,6 +247,7 @@ fn replace_derivative<B: OffsetBasis + ?Sized>(
         }
         let mut sign = -1.0;
         while sign <= 1.0 && !replaced {
+            occt_parallel::tick();
             let mut au = u;
             let mut av = v;
             let mut skip = false;
@@ -278,7 +279,8 @@ fn replace_derivative<B: OffsetBasis + ?Sized>(
     Ok(replaced)
 }
 
-/// ShiftPoint: moves (u, v) away from (u_start, v_start) towards the middle of the domain, doubling the step.
+/// ShiftPoint: moves (u, v) away from (u_start, v_start) towards the middle of the domain, doubling the step. With
+/// parameters that are no numbers OCCT moves for ever.
 #[allow(clippy::too_many_arguments)]
 fn shift_point(
     u_start: f64,
@@ -302,7 +304,11 @@ fn shift_point(
     let dist = (dir_u * dir_u + dir_v * dir_v).sqrt();
     let du = *u - u_start;
     let dv = *v - v_start;
-    let mut step = (2. * (du * du + dv * dv).sqrt()).max(precision::p_confusion());
+    let moved = (du * du + dv * dv).sqrt();
+    if moved.is_nan() || dist.is_nan() {
+        return false;
+    }
+    let mut step = (2. * moved).max(precision::p_confusion());
     if step >= dist {
         return false;
     }
@@ -321,28 +327,36 @@ fn osculation(osc: Option<&OsculatingSurface>, u: f64, v: f64) -> Result<Option<
 pub(crate) type Eval<T> = Result<Option<T>>;
 
 /// EvaluateD0.
-pub(crate) fn evaluate_d0<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis: &B, offset: f64, osc: Option<&OsculatingSurface>) -> Eval<Pnt> {
-    let b = basis.d1(u, v)?;
-    let mut value = b.p;
-    let (mut d1u, mut d1v) = (b.d1u, b.d1v);
+pub(crate) fn evaluate_d0<B: OffsetBasis + ?Sized>(u: f64, v: f64, basis: &B, offset: f64, osc: Option<&OsculatingSurface>) -> Eval<Pnt> {
+    let first = basis.d1(u, v)?;
+    let mut value = first.p;
+    Ok(evaluate_d0_with(u, v, first, basis, offset, osc, &mut value)?.then_some(value))
+}
+
+/// EvaluateD0 with the first derivatives `r` of the basis surface at (u, v). Without a normal it is false, and `value`
+/// the last point on the basis surface that was looked at.
+pub(crate) fn evaluate_d0_with<B: OffsetBasis + ?Sized>(
+    mut u: f64,
+    mut v: f64,
+    mut r: SurfD1,
+    basis: &B,
+    offset: f64,
+    osc: Option<&OsculatingSurface>,
+    value: &mut Pnt,
+) -> Result<bool> {
     let (us, vs) = (u, v);
     let (umin, umax, vmin, vmax) = basis.bounds();
     let (u_per, v_per) = (basis.is_u_periodic(), basis.is_v_periodic());
-    let mut first = true;
     loop {
-        if !first {
-            let r = basis.d1(u, v)?;
-            value = r.p;
-            d1u = r.d1u;
-            d1v = r.d1v;
-        }
-        first = false;
+        occt_parallel::tick();
+        *value = r.p;
+        let (d1u, d1v) = (r.d1u, r.d1v);
         if is_infinite_coord(&d1u) || is_infinite_coord(&d1v) {
-            return Ok(None);
+            return Ok(false);
         }
         if let Some(n) = compute_normal(&d1u, &d1v) {
             value.0 += (offset * 1.0) * n.xyz();
-            return Ok(Some(value));
+            return Ok(true);
         }
         let osc = osculation(osc, u, v)?;
         const MAX_ORDER: usize = 3;
@@ -359,13 +373,14 @@ pub(crate) fn evaluate_d0<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
                 (status, normal) = normal_d1(&ndu, &ndv, D1_MAGNITUDE_TOL);
             }
         }
-        if status == NormalStatus::Defined {
-            value.0 += (offset * Osculation::sign(&osc)) * normal.unwrap().xyz();
-            return Ok(Some(value));
+        if let (NormalStatus::Defined, Some(n)) = (status, normal) {
+            value.0 += (offset * Osculation::sign(&osc)) * n.xyz();
+            return Ok(true);
         }
         if !shift_point(us, vs, &mut u, &mut v, umin, umax, vmin, vmax, u_per, v_per, &d1u, &d1v) {
-            return Ok(None);
+            return Ok(false);
         }
+        r = basis.d1(u, v)?;
     }
 }
 
@@ -380,6 +395,7 @@ pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
     let (u_per, v_per) = (basis.is_u_periodic(), basis.is_v_periodic());
     let mut first = true;
     loop {
+        occt_parallel::tick();
         if !first {
             let r = basis.d2(u, v)?;
             value = r.p;
@@ -405,7 +421,9 @@ pub(crate) fn evaluate_d1<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
         }
         const MAX_ORDER: usize = 3;
         let mut norm = au.crossed(&av);
-        if norm.square_magnitude() > D1_MAGNITUDE_TOL * D1_MAGNITUDE_TOL {
+        let magnitude2 = norm.square_magnitude();
+        // A normal that is no number is not singular: the results are no numbers either.
+        if magnitude2 > D1_MAGNITUDE_TOL * D1_MAGNITUDE_TOL || magnitude2.is_nan() {
             let d = norm.magnitude();
             norm.divide(d);
             value.0 += (offset * 1.0) * norm.xyz();
@@ -508,6 +526,7 @@ pub(crate) fn evaluate_d2<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
     let (u_per, v_per) = (basis.is_u_periodic(), basis.is_v_periodic());
     let mut first = true;
     loop {
+        occt_parallel::tick();
         if !first {
             d3 = basis.d3(u, v)?;
         }
@@ -544,6 +563,7 @@ pub(crate) fn evaluate_d3<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, basis
     let (umin, umax, vmin, vmax) = bounds;
     let (u_per, v_per) = (basis.is_u_periodic(), basis.is_v_periodic());
     loop {
+        occt_parallel::tick();
         let d3 = basis.d3(u, v)?;
         if is_infinite_coord(&d3.d1u) || is_infinite_coord(&d3.d1v) {
             return Ok(None);
@@ -588,6 +608,7 @@ pub(crate) fn evaluate_dn<B: OffsetBasis + ?Sized>(mut u: f64, mut v: f64, nu: i
     let (nu, nv) = (nu as usize, nv as usize);
     let mut first = true;
     loop {
+        occt_parallel::tick();
         if !first {
             let r = basis.d1(u, v)?;
             d1u = r.d1u;

@@ -62,6 +62,7 @@ impl PaveFiller {
             let f = self.face(nf)?;
             let mut exp = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
             while exp.more() {
+                occt_parallel::tick();
                 if let Some(e) = exp.current().as_edge() {
                     if let Some(c) = missing_pcurve_on_plane(&e, &f) {
                         made.push((e, f.clone(), c));
@@ -322,12 +323,11 @@ impl PaveFiller {
         // is attached in that order.
         let simple = |t: &MpcTask| is_simple_edge(&t.e) && is_simple_face(&t.f);
         let long = !tasks.iter().all(simple);
-        let mut made = occt_parallel::map_mut(
+        let mut made = occt_inttools::context::map_mut(
             self.options.run_parallel(),
             long,
             &mut tasks,
             &mut self.context,
-            Context::new,
             |ctx, _, task| task.perform(ctx),
         );
         for (task, made) in tasks.iter().zip(&mut made) {

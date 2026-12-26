@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Port of OCCT 8.0.2 BRepExtrema: the distance between two shapes"
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
@@ -18,6 +19,8 @@ occt-classify = { path = "../occt-classify" }
 occt-brepbuilder = { path = "../occt-brepbuilder" }
 
 [dev-dependencies]
+occt-bop = { path = "../occt-bop" }
+occt-prim = { path = "../occt-prim" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 occt-testkit = { path = "../occt-testkit" }
 

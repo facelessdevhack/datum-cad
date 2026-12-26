@@ -89,6 +89,14 @@ pub struct Builder {
     pub(crate) bad_shape: Shape,
     /// Without the faults of OCCT that DEPARTURES.md names. The operations of `BRepFilletAPI` ask for that.
     pub(crate) repaired: bool,
+    /// The round between two faces has the sections of the ball that rolls between them, not OCCT's circles.
+    pub(crate) rolls: bool,
+    /// Does that ball roll on past the ends of the edge, or is the surface made longer by its tangents as in OCCT?
+    pub(crate) rolls_on: bool,
+    /// Has it rolled on past an end?
+    pub(crate) rolled_on: bool,
+    /// A round had to roll on an edge, because the face beside it is too narrow. Those have OCCT's circles, always.
+    pub(crate) met_edge: bool,
 }
 
 /// So many pieces a repaired builder allows a surface to have along its edge.
@@ -115,7 +123,8 @@ pub(crate) fn end_on_surf(fi: &ChFiDSFaceInterference, is_first: bool) -> Result
     Ok(pc.value(fi.parameter(is_first))?)
 }
 
-/// `S->SetOfSurfData()->Sequence().Value(I)`.
+/// `S->SetOfSurfData()->Sequence().Value(I)`. `PerformMoreThreeCorner` may ask for a surface that it has taken out before:
+/// OCCT gives another one then and makes a damaged body; here it is an error.
 pub(crate) fn surf_data_at(seq: &[HSurfData], i: i32) -> Result<HSurfData> {
     let i = usize::try_from(i).ok().and_then(|i| i.checked_sub(1));
     i.and_then(|i| seq.get(i)).cloned().ok_or(Error::OutOfRange("ChFiDS_Stripe::SetOfSurfData"))
@@ -223,6 +232,7 @@ pub(crate) fn complete_ds(dstr: &DataStructure, s: &Shape) -> Result<()> {
 
     let mut exp_e = Explorer::find(s, ShapeEnum::Edge);
     while exp_e.more() {
+        occt_parallel::tick();
         let e = exp_e.current();
         if dstr.has_geometry(e) {
             for wire_anc in map_ew.find_from_key(e)? {
@@ -234,6 +244,7 @@ pub(crate) fn complete_ds(dstr: &DataStructure, s: &Shape) -> Result<()> {
 
     let mut exp_f = Explorer::find(s, ShapeEnum::Face);
     while exp_f.more() {
+        occt_parallel::tick();
         let f = exp_f.current();
         if dstr.has_geometry(f) {
             for shell_anc in map_fs.find_from_key(f)? {
@@ -248,6 +259,7 @@ pub(crate) fn complete_ds(dstr: &DataStructure, s: &Shape) -> Result<()> {
         let (mut parmin, mut parmax) = (f64::MAX, f64::MIN);
         let mut it = PointIterator::new(&dstr.curve_interferences(ic));
         while it.more() {
+            occt_parallel::tick();
             let par = it.parameter()?;
             parmin = std_min(parmin, par);
             parmax = std_max(parmax, par);
@@ -264,12 +276,14 @@ fn adjust_tolerances(hds: &HDataStructure) -> Result<()> {
     let dstr = hds.ds();
     let mut cex = CurveExplorer::new(dstr, true)?;
     while cex.more() {
+        occt_parallel::tick();
         let c = cex.curve()?;
         let degen = c.curve().is_none();
         let mut tolc = if degen { 0.0 } else { c.tolerance() };
         let ic = cex.index();
         let mut it = hds.curve_points(ic);
         while let Some(ii) = it.value().map(|h| h.get()) {
+            occt_parallel::tick();
             it.next();
             if ii.as_curve_point().is_none() {
                 continue;
@@ -317,6 +331,36 @@ impl Builder {
     /// Without the faults of OCCT that DEPARTURES.md names, or as OCCT does it.
     pub fn repair(&mut self, on: bool) {
         self.repaired = on;
+    }
+
+    /// Whether a round of one radius between two faces follows the ball that rolls between them, or has OCCT's circles
+    /// across the edge, as OCCT does it and as a builder does if nothing is said. `repair` leaves it as it is: with the ball's
+    /// sections some rounds are not made, and only the caller can ask again without.
+    pub fn roll(&mut self, on: bool) {
+        self.rolls = on;
+        self.rolls_on = on;
+    }
+
+    /// Whether the ball of [`Builder::roll`] goes on past the ends of the edge, over the face that the round ends
+    /// on, as far as OCCT makes the surface longer. Without it this is done by its tangents, as in OCCT: that leaves the ball's way, but it
+    /// builds some rounds whose two ends come near to each other.
+    pub fn roll_on(&mut self, on: bool) {
+        self.rolls_on = on;
+    }
+
+    /// Whether the ball has rolled on past an end of an edge. If not, the round is the same without [`Builder::roll_on`].
+    pub fn rolled_on(&self) -> bool {
+        self.rolled_on
+    }
+
+    /// Whether a round rolls on an edge somewhere. Its sections there are OCCT's circles, which do not quite fit to those of
+    /// the ball where it leaves the face.
+    pub fn met_edge(&self) -> bool {
+        self.met_edge
+    }
+
+    pub fn is_repaired(&self) -> bool {
+        self.repaired
     }
 
     /// `myShape`: the body that gets the fillets.
@@ -380,11 +424,13 @@ impl Builder {
         let mut ind_so = Vec::new();
         let mut expso = Explorer::find(&self.my_shape, ShapeEnum::Solid);
         while expso.more() {
+            occt_parallel::tick();
             ind_so.push(dstr.add_shape(expso.current()));
             expso.next();
         }
         let mut expsh = Explorer::new(&self.my_shape, ShapeEnum::Shell, ShapeEnum::Solid);
         while expsh.more() {
+            occt_parallel::tick();
             ind_so.push(dstr.add_shape(expsh.current()));
             expsh.next();
         }
@@ -496,6 +542,7 @@ impl Builder {
                 let tole = brep_tool::tolerance_edge(&topods::edge(new_e)?);
                 let mut exv = Explorer::find(new_e, ShapeEnum::Vertex);
                 while exv.more() {
+                    occt_parallel::tick();
                     let v = topods::vertex(exv.current())?;
                     if tole > brep_tool::tolerance_vertex(&v) {
                         b1.update_vertex_tol(&v, tole)?;

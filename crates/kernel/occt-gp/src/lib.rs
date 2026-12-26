@@ -58,7 +58,7 @@ pub use torus::Torus;
 pub use gtrsf::GTrsf;
 pub use quaternion::{EulerSequence, Quaternion, QuaternionNLerp, QuaternionSLerp, TrsfNLerp};
 pub use gp2d::*;
-pub use elclib::sin_cos;
+pub use elclib::{few_turns, sin_cos};
 
 /// `std::max(a, b)`: with a NaN in either place it gives `a`, unlike `f64::max`.
 #[inline]
@@ -68,6 +68,13 @@ pub fn cmax(a: f64, b: f64) -> f64 {
     } else {
         a
     }
+}
+
+/// The order of `operator<`, for sorting. Numbers that are none stand at the ends: for `operator<` they are equal to every
+/// other one, which is no order, and a sort may then end the program.
+#[inline]
+pub fn ccmp(a: f64, b: f64) -> std::cmp::Ordering {
+    a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b))
 }
 
 /// `std::min(a, b)`: with a NaN in either place it gives `a`, unlike `f64::min`.

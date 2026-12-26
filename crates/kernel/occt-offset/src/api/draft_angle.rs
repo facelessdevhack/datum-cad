@@ -286,8 +286,8 @@ impl DraftAngle {
                     Builder.update_vertex_tol(&a_vtx, tol)?;
                 } else if let Some(v) = self.vtx_to_replace.seek(&a_vtx) {
                     Builder.update_vertex_tol(&topods::vertex(v)?, tol)?;
-                } else if bt::tolerance_vertex(&a_vtx) < an_e_tol {
-                    let a_new_vtx = Builder.make_vertex(&bt::pnt(&a_vtx), tol).oriented(a_vtx.orientation());
+                } else if bt::try_tolerance_vertex(&a_vtx)? < an_e_tol {
+                    let a_new_vtx = Builder.make_vertex(&bt::try_pnt(&a_vtx)?, tol).oriented(a_vtx.orientation());
                     self.vtx_to_replace.bind(&a_vtx, a_new_vtx.into_shape());
                 }
             }
@@ -353,9 +353,11 @@ impl OnSeam {
         exchange_sort(&mut self.cuts, |c| c.0);
         let mut remove = true;
         while remove {
+            occt_parallel::tick();
             remove = false;
             let mut i = 0;
             while i + 1 < self.cuts.len() {
+                occt_parallel::tick();
                 if (self.cuts[i].0 - self.cuts[i + 1].0).abs() <= precision::confusion() {
                     self.cuts.remove(i + 1);
                     remove = true;
@@ -489,7 +491,7 @@ impl Cuts {
 
         let mut firstind = 0;
         if (par - first_par).abs() <= conf {
-            note(&vfirst, seam_edge, *par_on_seam, bt::tolerance_vertex(&vfirst))?;
+            note(&vfirst, seam_edge, *par_on_seam, bt::try_tolerance_vertex(&vfirst)?)?;
             firstind = 1;
         }
         let mut new_edges = Vec::new();
@@ -502,7 +504,7 @@ impl Cuts {
             if j + 1 == ns.pars.len() && (par - last_par).abs() <= conf {
                 new_v = vlast.clone();
                 if firstind == 1 && j == 1 {
-                    note(&vlast, seam_edge, *par_on_seam, bt::tolerance_vertex(&vlast))?;
+                    note(&vlast, seam_edge, *par_on_seam, bt::try_tolerance_vertex(&vlast)?)?;
                     break;
                 }
             } else {
@@ -571,6 +573,7 @@ fn cut_seam(
         });
         let mut i = firstind + 1;
         while i + 1 < seq.len() {
+            occt_parallel::tick();
             let j = on.cuts.iter().position(|c| (seq[i] - c.0).abs() <= conf).ok_or(MISSING)?;
             new_edges.push(piece(seq[i], seq[i + 1], vertex(j)?, vertex(j + 1)?)?);
             i += 2;

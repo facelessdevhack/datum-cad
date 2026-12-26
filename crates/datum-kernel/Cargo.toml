@@ -1,0 +1,59 @@
+[package]
+name = "datum-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What datum-occt asks of the geometry kernel in crates/kernel, as its C++ shim asks it of OpenCASCADE."
+
+[dependencies]
+occt-approx = { path = "../kernel/occt-approx" }
+occt-approx2 = { path = "../kernel/occt-approx2" }
+occt-blend = { path = "../kernel/occt-blend" }
+occt-bnd = { path = "../kernel/occt-bnd" }
+occt-bndbase = { path = "../kernel/occt-bndbase" }
+occt-bop = { path = "../kernel/occt-bop" }
+occt-bopds = { path = "../kernel/occt-bopds" }
+occt-brepadaptor = { path = "../kernel/occt-brepadaptor" }
+occt-brepalgo = { path = "../kernel/occt-brepalgo" }
+occt-brepbnd = { path = "../kernel/occt-brepbnd" }
+occt-brepbuilder = { path = "../kernel/occt-brepbuilder" }
+occt-brepbuilder2 = { path = "../kernel/occt-brepbuilder2" }
+occt-brepextrema = { path = "../kernel/occt-brepextrema" }
+occt-brepfill = { path = "../kernel/occt-brepfill" }
+occt-bspl = { path = "../kernel/occt-bspl" }
+occt-check = { path = "../kernel/occt-check" }
+occt-classify = { path = "../kernel/occt-classify" }
+occt-convert = { path = "../kernel/occt-convert" }
+occt-extrema = { path = "../kernel/occt-extrema" }
+occt-extrema2 = { path = "../kernel/occt-extrema2" }
+occt-fillet = { path = "../kernel/occt-fillet" }
+occt-fillet2d = { path = "../kernel/occt-fillet2d" }
+occt-gcc = { path = "../kernel/occt-gcc" }
+occt-gce = { path = "../kernel/occt-gce" }
+occt-geom = { path = "../kernel/occt-geom" }
+occt-geomfill = { path = "../kernel/occt-geomfill" }
+occt-geomint = { path = "../kernel/occt-geomint" }
+occt-geomplate = { path = "../kernel/occt-geomplate" }
+occt-gp = { path = "../kernel/occt-gp" }
+occt-gprop = { path = "../kernel/occt-gprop" }
+occt-hlr = { path = "../kernel/occt-hlr" }
+occt-int2d = { path = "../kernel/occt-int2d" }
+occt-intana = { path = "../kernel/occt-intana" }
+occt-intss = { path = "../kernel/occt-intss" }
+occt-inttools = { path = "../kernel/occt-inttools" }
+occt-mat2d = { path = "../kernel/occt-mat2d" }
+occt-math = { path = "../kernel/occt-math" }
+occt-mesh = { path = "../kernel/occt-mesh" }
+occt-offset = { path = "../kernel/occt-offset" }
+occt-parallel = { path = "../kernel/occt-parallel" }
+occt-prim = { path = "../kernel/occt-prim" }
+occt-projapprox = { path = "../kernel/occt-projapprox" }
+occt-sewing = { path = "../kernel/occt-sewing" }
+occt-shapeanalysis = { path = "../kernel/occt-shapeanalysis" }
+occt-shapefix = { path = "../kernel/occt-shapefix" }
+occt-shapeprocess = { path = "../kernel/occt-shapeprocess" }
+occt-shapeupgrade = { path = "../kernel/occt-shapeupgrade" }
+occt-step = { path = "../kernel/occt-step" }
+occt-topo = { path = "../kernel/occt-topo" }
+occt-topopebrep = { path = "../kernel/occt-topopebrep" }

@@ -3,6 +3,9 @@
 
 
 use occt_bnd::{BndBox, BndObb};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use occt_classify::pieces::Part;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_extrema::geom_api::ProjectPointOnCurve;
@@ -72,17 +75,61 @@ enum FaceProjCache {
     General(Box<ExtPS>),
 }
 
+/// So many bytes the grids of samples of all faces may take together, but for that of the last one. (Each thread has a
+/// context of its own.)
+const MOST_OF_GRIDS: usize = 3 << 20;
+
+/// The classifiers of the faces with many edges, for all threads of a loop: to make one for a plate with a thousand holes
+/// takes as long as to look at thousands of points. A thread waits while another one makes the one it needs.
+#[derive(Clone, Default)]
+struct SharedClasses(Arc<Mutex<IndexedDataMapOfShape<SharedClass>>>);
+type SharedClass = Arc<Mutex<Option<FClass2d>>>;
+
+/// A face with so many edges has its classifier shared.
+const MANY_EDGES: usize = 100;
+
+impl SharedClasses {
+    /// The place for the classifier of `f`. None for a face of few edges.
+    fn place(&self, f: &Face) -> Option<SharedClass> {
+        Explorer::find(f.as_shape(), ShapeEnum::Edge).nth(MANY_EDGES - 1)?;
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut at = all.find_index(f.as_shape());
+        if at == 0 {
+            at = all.add(f.as_shape(), SharedClass::default());
+        }
+        Some(all.find_from_index(at).clone())
+    }
+}
+
+/// `occt_parallel::map_mut` where every thread has a context, as in `BOPTools_Parallel`. The calling thread works with `own`.
+pub fn map_mut<T: Send, R: Send>(
+    parallel: bool,
+    long: bool,
+    items: &mut [T],
+    own: &mut Context,
+    f: impl Fn(&mut Context, usize, &mut T) -> R + Sync,
+) -> Vec<R> {
+    let classes = own.shared_classes.clone();
+    let for_helper = || Context { shared_classes: classes.clone(), ..Context::new() };
+    occt_parallel::map_mut(parallel, long, items, own, for_helper, f)
+}
+
 /// Cached geometric tools and intersection helpers (`IntTools_Context`).
 pub struct Context {
     fclass2d_map: IndexedDataMapOfShape<FClass2d>,
+    shared_classes: SharedClasses,
     proj_ps_map: IndexedDataMapOfShape<ProjectPointOnSurf>,
     face_proj_map: IndexedDataMapOfShape<FaceProjCache>,
+    /// Which of these hold a grid of samples, the one asked last at the end, and their bytes together.
+    grids: (Vec<usize>, usize),
     edge_curve_map: IndexedDataMapOfShape<(HCurve, f64, f64)>,
     sclass_map: IndexedDataMapOfShape<SolidClassifier>,
     proj_s_data_map: IndexedDataMapOfShape<SurfaceRangeLocalizeData>,
     bnd_box_data_map: IndexedDataMapOfShape<BndBox>,
     obb_map: IndexedDataMapOfShape<BndObb>,
     surf_adaptor_map: IndexedDataMapOfShape<BRepAdaptorSurface>,
+    /// The surfaces of faces in pieces, for the crossings that OCCT loses.
+    pieces_map: IndexedDataMapOfShape<Arc<Part>>,
     hatcher_map: IndexedDataMapOfShape<Hatcher>,
     my_p_on_s_tolerance: f64,
 }
@@ -97,14 +144,17 @@ impl Context {
     pub fn new() -> Self {
         Self {
             fclass2d_map: IndexedDataMapOfShape::new(),
+            shared_classes: SharedClasses::default(),
             proj_ps_map: IndexedDataMapOfShape::new(),
             face_proj_map: IndexedDataMapOfShape::new(),
+            grids: (Vec::new(), 0),
             edge_curve_map: IndexedDataMapOfShape::new(),
             sclass_map: IndexedDataMapOfShape::new(),
             proj_s_data_map: IndexedDataMapOfShape::new(),
             bnd_box_data_map: IndexedDataMapOfShape::new(),
             obb_map: IndexedDataMapOfShape::new(),
             surf_adaptor_map: IndexedDataMapOfShape::new(),
+            pieces_map: IndexedDataMapOfShape::new(),
             hatcher_map: IndexedDataMapOfShape::new(),
             my_p_on_s_tolerance: 1.0e-12,
         }
@@ -118,11 +168,13 @@ impl Context {
         self.my_p_on_s_tolerance = value;
         self.proj_ps_map.clear();
         self.face_proj_map.clear();
+        self.grids = (Vec::new(), 0);
     }
 
     pub fn bnd_box(&mut self, s: &Shape) -> Result<&BndBox> {
         let idx = self.bnd_box_data_map.find_index(s);
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let mut bx = BndBox::new();
             brep_bnd::add(s, &mut bx)?;
             let idx = self.bnd_box_data_map.add(s, bx);
@@ -135,6 +187,7 @@ impl Context {
     pub fn obb(&mut self, s: &Shape, gap: f64) -> Result<&BndObb> {
         let mut idx = self.obb_map.find_index(s);
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let mut b = BndObb::new();
             occt_brepbnd::add_obb(s, &mut b, true, false, true)?;
             b.enlarge(gap);
@@ -156,10 +209,20 @@ impl Context {
     pub fn fclass2d(&mut self, f: &Face) -> Result<&FClass2d> {
         let idx = self.fclass2d_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let mut ff = f.clone();
             ff.set_orientation(Orientation::Forward);
             let tol_f = bt::tolerance_face(&ff);
-            let fc = FClass2d::new(&ff, tol_f)?;
+            let fc = match self.shared_classes.place(&ff) {
+                None => FClass2d::new(&ff, tol_f)?,
+                Some(place) => {
+                    let mut made = place.lock().unwrap_or_else(PoisonError::into_inner);
+                    match &*made {
+                        Some(made) => made.again(),
+                        None => made.insert(FClass2d::new(&ff, tol_f)?).again(),
+                    }
+                }
+            };
             let idx = self.fclass2d_map.add(ff.as_shape(), fc);
             return Ok(self.fclass2d_map.find_from_index(idx));
         }
@@ -171,6 +234,9 @@ impl Context {
         if self.fclass2d_map.find_index(f.as_shape()) == 0 {
             self.fclass2d(f)?;
         }
+        if let Some(place) = self.shared_classes.place(f) {
+            *place.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
         let idx = self.fclass2d_map.find_index(f.as_shape());
         self.fclass2d_map.change_from_index(idx).init(f, tol)
     }
@@ -178,11 +244,28 @@ impl Context {
     pub fn surface_adaptor(&mut self, f: &Face) -> Result<&BRepAdaptorSurface> {
         let idx = self.surf_adaptor_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let bas = BRepAdaptorSurface::new(f, true)?;
             let idx = self.surf_adaptor_map.add(f.as_shape(), bas);
             return Ok(self.surf_adaptor_map.find_from_index(idx));
         }
         Ok(self.surf_adaptor_map.find_from_index(idx))
+    }
+
+    pub(crate) fn pieces_of_edge(&mut self, e: &Edge) -> Result<Arc<Part>> {
+        let mut idx = self.pieces_map.find_index(e.as_shape());
+        if idx == 0 {
+            idx = self.pieces_map.add(e.as_shape(), Arc::new(Part::of_edge(e)?));
+        }
+        Ok(self.pieces_map.find_from_index(idx).clone())
+    }
+
+    pub(crate) fn pieces(&mut self, f: &Face) -> Result<Arc<Part>> {
+        let mut idx = self.pieces_map.find_index(f.as_shape());
+        if idx == 0 {
+            idx = self.pieces_map.add(f.as_shape(), Arc::new(Part::without_outline(f)?));
+        }
+        Ok(self.pieces_map.find_from_index(idx).clone())
     }
 
     pub fn uv_bounds(&mut self, f: &Face) -> Result<(f64, f64, f64, f64)> {
@@ -200,11 +283,13 @@ impl Context {
     pub fn hatcher(&mut self, f: &Face) -> Result<&mut Hatcher> {
         let mut idx = self.hatcher_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let mut hatcher = Hatcher::new(Intersector::new(1.0e-10, 1.0e-10), 1.0e-8, 1.0e-8, true, false);
             let mut ff = f.clone();
             ff.set_orientation(Orientation::Forward);
             let mut exp = Explorer::find(ff.as_shape(), ShapeEnum::Edge);
             while exp.more() {
+                occt_parallel::tick();
                 let e = Edge::from_shape_unchecked(exp.current().clone());
                 exp.next();
                 let (Some(c2d), u1, u2, _) = bt::curve_on_surface(&e, &ff) else { continue };
@@ -221,6 +306,7 @@ impl Context {
     pub fn surface_data(&mut self, f: &Face) -> &mut SurfaceRangeLocalizeData {
         let idx = self.proj_s_data_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let data = SurfaceRangeLocalizeData::new(
                 3,
                 3,
@@ -236,6 +322,7 @@ impl Context {
     pub fn solid_classifier(&mut self, s: &Solid) -> Result<&mut SolidClassifier> {
         let idx = self.sclass_map.find_index(s.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let sc = SolidClassifier::new(s.as_shape())?;
             let idx = self.sclass_map.add(s.as_shape(), sc);
             return Ok(self.sclass_map.change_from_index(idx));
@@ -246,6 +333,7 @@ impl Context {
     pub fn proj_ps(&mut self, f: &Face) -> Result<&mut ProjectPointOnSurf> {
         let idx = self.proj_ps_map.find_index(f.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let (umin, usup, vmin, vsup) = self.uv_bounds(f)?;
             let s = bt::surface_transformed(f)?
                 .ok_or(crate::error::Error::NoSuchObject("ProjPS: null surface"))?;
@@ -266,6 +354,24 @@ impl Context {
         Ok(self.proj_ps_map.change_from_index(idx))
     }
 
+    /// Not in OCCT, which keeps the grid of every face until the end: 12 MB for the flank of a helical gear, 8 GB for the
+    /// union of two gears. Those that were asked longest ago give theirs back until the one with number `idx` has room.
+    fn make_room(&mut self, idx: usize) {
+        if !matches!(self.face_proj_map.change_from_index(idx), FaceProjCache::General(_)) || self.grids.0.last() == Some(&idx) {
+            return;
+        }
+        self.grids.0.retain(|i| *i != idx);
+        while self.grids.1 > MOST_OF_GRIDS && !self.grids.0.is_empty() {
+            occt_parallel::tick();
+            let oldest = self.grids.0.remove(0);
+            if let FaceProjCache::General(ext) = self.face_proj_map.change_from_index(oldest) {
+                self.grids.1 -= ext.size();
+                ext.forget();
+            }
+        }
+        self.grids.0.push(idx);
+    }
+
     /// Perform cached world-space point-on-surface projection matching
     /// `IntTools_Context::ProjPS` (`Extrema_ExtFlag_MIN`).
     ///
@@ -282,6 +388,7 @@ impl Context {
     ) -> Result<Option<(f64, f64, f64, Pnt)>> {
         let idx = self.face_proj_map.find_index(f.as_shape());
         let idx = if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let (umin, usup, vmin, vsup) = self.uv_bounds(f)?;
             let uinf = if precision::is_negative_infinite(umin) {
                 -1.0e10
@@ -364,6 +471,7 @@ impl Context {
             idx
         };
 
+        self.make_room(idx);
         let conf = precision::confusion();
         let cache = self.face_proj_map.change_from_index(idx);
         match cache {
@@ -428,7 +536,9 @@ impl Context {
                 select_best_pels(&ext, *uinf, *usup, *vinf, *vsup, *tol, true, true)
             }
             FaceProjCache::General(ext) => {
+                let had = ext.size();
                 ext.perform(p)?;
+                self.grids.1 += ext.size() - had;
                 if !ext.is_done() {
                     return Ok(None);
                 }
@@ -474,6 +584,7 @@ impl Context {
     fn edge_curve_cached(&mut self, e: &Edge) -> Result<(HCurve, f64, f64)> {
         let mut idx = self.edge_curve_map.find_index(e.as_shape());
         if idx == 0 {
+            let _aside = occt_parallel::work::Aside::begin();
             let (c, f, l) = bt::curve_transformed(e)?;
             let c = c.ok_or(crate::error::Error::NoSuchObject("IntTools_Context::ProjPC: an edge without a curve in space"))?;
             idx = self.edge_curve_map.add(e.as_shape(), (c, f, l));
@@ -512,6 +623,7 @@ impl Context {
             e_fwd.set_orientation(Orientation::Forward);
             let mut exp = Explorer::find(e_fwd.as_shape(), ShapeEnum::Vertex);
             while exp.more() {
+                occt_parallel::tick();
                 let v = Vertex::from_shape_unchecked(exp.current().clone());
                 if v.orientation() == Orientation::Forward || v.orientation() == Orientation::Reversed
                 {

@@ -1,10 +1,11 @@
-//! OpenCascade (OCCT) geometry backend for datum cad.
+//! The geometry backend of datum cad: over the kernel in Rust (`crates/kernel`, through `datum-kernel`),
+//! or with the feature `opencascade` over OpenCASCADE.
 //!
 //! [`OcctBackend`] implements [`datum_core::geom::GeometryBackend`] by delegating
-//! to a thin, exception-safe C++ shim (see `src/shim.{h,cpp}`) over the cxx FFI.
+//! to one flat bridge: `datum-kernel`, or a thin C++ shim (see `src/shim.{h,cpp}`) over the cxx FFI.
 //! It builds a real b-rep and exports valid STL / STEP.
 //!
-//! `datum-core` itself has NO dependency on OCCT; only this crate (pulled in by
+//! `datum-core` itself has NO dependency on a kernel; only this crate (pulled in by
 //! the CLI behind the optional `occt` feature) links the kernel. The shim owns an
 //! arena of shapes and only ever hands Rust a `usize` index, so no kernel pointer
 //! crosses the FFI and OCCT failures arrive as [`Err`], never as a panic or UB.
@@ -223,7 +224,7 @@ pub fn gap_engine_queries() -> u64 {
     ffi::gap_engine_queries()
 }
 
-/// The linked OpenCascade's version (`OCC_VERSION_COMPLETE`, e.g. `7.9.1`) — part of
+/// The kernel's version (with a hash of the sources of the one in Rust) — part of
 /// every cache key whose verdicts the kernel computes (the CLI's gate-verdict cache).
 pub fn occt_version() -> String {
     ffi::occt_version()
@@ -234,9 +235,44 @@ pub use fem::{
     FEM_SOURCE_HASH, REGION_AREA_TOLERANCE, REGION_ELEMENTS_ACROSS,
 };
 
+/// The types of the bridge that are cxx's with the one kernel and `datum-kernel`'s with the other.
+mod bridge_types {
+    #[cfg(feature = "opencascade")]
+    pub(crate) use cxx::{Exception, UniquePtr};
+    // (A feature cannot take datum-kernel out of the dependencies.)
+    #[cfg(feature = "opencascade")]
+    use datum_kernel as _;
+    #[cfg(not(feature = "opencascade"))]
+    pub(crate) use datum_kernel::{Exception, UniquePtr};
+}
+use bridge_types::{Exception, UniquePtr};
+
+/// The bridge to the Rust kernel: the names and signatures of the C++ one below
+/// (`docs/design/rust-backend.md`).
+#[cfg(not(feature = "opencascade"))]
+mod ffi {
+    pub(crate) use datum_kernel::*;
+
+    /// A context that digests with this crate's functions, as the C++ side calls them back.
+    pub(crate) fn new_ctx() -> UniquePtr<OcctCtx> {
+        datum_kernel::new_ctx(Digests {
+            mesh_key: super::mesh_key_digest,
+            face_key: crate::display_meshes::face_key,
+        })
+    }
+
+    /// The version with the hash of all sources of the kernel (`build.rs`): it is in the key of every
+    /// cache whose entries the kernel computed, and the kernel changes without a new version.
+    pub(crate) fn occt_version() -> String {
+        let sources = env!("DATUM_OCCT_SHIM_SOURCE_HASH");
+        format!("{} ({sources})", datum_kernel::occt_version())
+    }
+}
+
 // `project_hlr` takes a handle + a view dir + a page-up (8 args once cxx adds the `self`
 // receiver), one over clippy's default — the up vector is the
 // M11 view-orientation contract, not an accidental bloat. Allow it on the bridge module.
+#[cfg(feature = "opencascade")]
 #[allow(clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "datum_occt")]
 mod ffi {
@@ -1043,6 +1079,7 @@ mod ffi {
 }
 
 /// [`ffi::append_bytes`].
+#[cfg(feature = "opencascade")]
 fn append_bytes(to: &mut Vec<u8>, bytes: &[u8]) {
     to.extend_from_slice(bytes);
 }
@@ -1223,7 +1260,7 @@ struct PairKey {
 /// The persistent-cache key of the exact pair of the shapes of contents `a` and `b` (as
 /// placed, in that order), measured separation-first or not (`apart_first`) at `eps`. The
 /// cache salts every key with the sources that measure (the shim, this bridge, `datum-core`)
-/// and the OpenCascade version, so a change to any of them is a miss.
+/// and the version of the kernel, so a change to any of them is a miss.
 fn exact_pair_key(a: &[u8; 32], b: &[u8; 32], apart_first: bool, eps: f64) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -1318,7 +1355,7 @@ static STEP_PRODUCT_IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// A [`ffi::ShapeBundle`] on its way between two backends' arenas
 /// ([`GeometryBackend::arena_export`] / [`GeometryBackend::arena_import`]).
 struct SendBundle(
-    cxx::UniquePtr<ffi::ShapeBundle>,
+    UniquePtr<ffi::ShapeBundle>,
     datum_core::geom::origin::MovedOrigins,
 );
 
@@ -1328,9 +1365,9 @@ struct SendBundle(
 // are atomic, and the bundle is only ever touched by the one thread that holds it.
 unsafe impl Send for SendBundle {}
 
-/// A real OpenCascade geometry backend.
+/// A real geometry backend.
 pub struct OcctBackend {
-    ctx: cxx::UniquePtr<ffi::OcctCtx>,
+    ctx: UniquePtr<ffi::OcctCtx>,
     /// FEM configuration + the once-per-backend Gmsh lookup (W4b).
     fem: fem::FemState,
     /// The P2 geometry memo (`datum_core::geom::memo`): ON unless `DATUM_GEOM_MEMO=off`
@@ -2693,7 +2730,7 @@ fn drawing_segments(flat: &[f64]) -> GeometryResult<Vec<Segment2D>> {
     Ok(canonicalize_segments(segments.collect()))
 }
 
-fn err(e: cxx::Exception) -> GeometryError {
+fn err(e: Exception) -> GeometryError {
     message_err(e.what())
 }
 
@@ -2710,10 +2747,13 @@ fn message_err(msg: &str) -> GeometryError {
             return GeometryError::new(message).with_between([low, high]);
         }
     }
-    match msg.split_once("E0417:") {
-        Some((_, rest)) => GeometryError::new(rest.trim()).with_code("E0417"),
-        None => GeometryError::new(msg),
+    // The Rust kernel has a limit of work (E0519), whatever the operation, and booleans of solids only (E0446).
+    for code in ["E0519", "E0446", "E0417"] {
+        if let Some((_, rest)) = msg.split_once(&format!("{code}:")) {
+            return GeometryError::new(rest.trim()).with_code(code);
+        }
     }
+    GeometryError::new(msg)
 }
 
 /// The shim's flat `cylindrical_spans` rows (8 numbers each) as spans.
@@ -2797,7 +2837,7 @@ fn decode_overlaps(flat: &[f64], unknown: Vec<String>) -> GeometryResult<Vec<Sol
 /// shim encoded as a leading `E0450:` / `E0451:` / `E0448:` tag (zero-match / ambiguous /
 /// STL-no-analytic-feature). The lowerer surfaces the carried code as the localized
 /// diagnostic; an untagged message defaults to no code (the lowerer falls back to E0450).
-fn mate_err(e: cxx::Exception) -> GeometryError {
+fn mate_err(e: Exception) -> GeometryError {
     let msg = e.what();
     for code in ["E0450", "E0451", "E0448"] {
         if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
@@ -2812,7 +2852,7 @@ fn mate_err(e: cxx::Exception) -> GeometryError {
 /// twins that cannot be canonically ordered) tag. The lowerer surfaces the carried code as
 /// the localized diagnostic; an untagged message (a plain malformed read) defaults to no
 /// code (the lowerer falls back to E0446, the read-failure class).
-fn assembly_err(e: cxx::Exception) -> GeometryError {
+fn assembly_err(e: Exception) -> GeometryError {
     let msg = e.what();
     for code in ["E0448", "E0466"] {
         if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
@@ -2826,7 +2866,7 @@ fn assembly_err(e: cxx::Exception) -> GeometryError {
 /// `codes`) into the error's `code` — the same convention as [`mate_err`] /
 /// [`assembly_err`], for the newer coded shim calls (`round_in`'s `E0483`). An untagged
 /// message keeps no code (the lowerer maps it to its default failure code).
-fn coded_err(e: cxx::Exception, codes: &[&str]) -> GeometryError {
+fn coded_err(e: Exception, codes: &[&str]) -> GeometryError {
     let msg = e.what();
     for code in codes {
         if let Some(rest) = msg.strip_prefix(&format!("{code}:")) {
@@ -3672,6 +3712,20 @@ impl GeometryBackend for OcctBackend {
             .project_hlr(h.0, dx, dy, dz, ux, uy, uz)
             .map_err(err)?;
         drawing_segments(&flat)
+    }
+
+    // (Not so with OpenCASCADE: its hidden lines run under one lock.)
+    #[cfg(not(feature = "opencascade"))]
+    fn project_views(
+        &mut self,
+        h: Handle,
+        views: &[([f64; 3], [f64; 3])],
+    ) -> Vec<GeometryResult<Vec<Segment2D>>> {
+        (self.ctx)
+            .project_views(h.0, views, rayon::current_num_threads())
+            .into_iter()
+            .map(|flat| drawing_segments(&flat.map_err(err)?))
+            .collect()
     }
 
     fn project_hlr_bodies(
@@ -5418,6 +5472,8 @@ mod tests {
         assert!(measured.iter().all(Option::is_some), "both ends bear");
         // The case is one where the seat WOULD be written: the pushed mask is extruded from
         // the seat's own patches, and its prisms add curves to the bore edges.
+        // Only the C++ side writes into a shape it measures: nothing writes a shape of the Rust kernel.
+        #[cfg(feature = "opencascade")]
         assert!(
             exact_bytes(&mut b, seat) != before,
             "the pushing bearing no longer writes the seat: this test lost its case"
@@ -5485,6 +5541,8 @@ mod tests {
         assert!(measured.iter().all(Option::is_some), "both ends bear");
         // The case is one where the coil WOULD be written: the pushing bearing's probe prisms
         // extrude the shared pad faces and add curves to their edges.
+        // Only the C++ side writes into a shape it measures: nothing writes a shape of the Rust kernel.
+        #[cfg(feature = "opencascade")]
         assert!(
             exact_bytes(&mut b, coil) != before,
             "the pushing bearing no longer writes the coil: this test lost its case"

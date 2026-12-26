@@ -811,7 +811,7 @@ pub fn assemble_edge(
             if !is_autonom_vertex_of_faces(&cv, p_ds, f1, f2)? {
                 return Ok(Edge::default());
             }
-            glue_tol = bt::tolerance_vertex(&cv);
+            glue_tol = bt::try_tolerance_vertex(&cv)?;
             let (v11, v12) = top_exp::vertices(&cur_edge, false);
             let (v21, v22) = top_exp::vertices(&an_edge, false);
             (vfirst, vlast) = if v11.is_same(&cv) && v21.is_same(&cv) {
@@ -891,6 +891,7 @@ fn chains_of_edges(l1: &[Shape]) -> Result<Vec<Wire>> {
         Ok(w)
     };
     while !edges.is_empty() {
+        occt_parallel::tick();
         let a_wire = wire_of(&edges[0])?;
         let mut found = None;
         for w in &wseq {
@@ -933,6 +934,7 @@ fn edges_in_order(a_wire: &Wire, p_ds: &DS) -> Result<Vec<Shape>> {
     if !a_wire.closed() {
         let mut wexp = WireExplorer::new(a_wire)?;
         while wexp.more() {
+            occt_parallel::tick();
             chain.push(wexp.current().as_shape().clone());
             wexp.next()?;
         }
@@ -966,6 +968,7 @@ fn edges_in_order(a_wire: &Wire, p_ds: &DS) -> Result<Vec<Shape>> {
     };
     chain.push(start_edge.into_shape());
     while !elist.is_empty() {
+        occt_parallel::tick();
         let next = elist.iter().enumerate().find_map(|(i, e)| {
             let (v1, v2) = top_exp::vertices(e, false);
             if v1.is_same(&start_vertex) {
@@ -1015,9 +1018,13 @@ pub fn inter_3d(
     update_vertex_tolerances(f1)?;
     update_vertex_tolerances(f2)?;
 
-    let mut pf = PaveFiller::new();
+    let mut pf = PaveFiller::as_occt();
     pf.set_arguments(vec![f1.as_shape().clone(), f2.as_shape().clone()]);
     pf.perform();
+    // Damaged numbers: the filler stops before it has its data, and OCCT ends on the next line.
+    if pf.ds_opt().is_none() {
+        return Err(NullObject("BRepOffset_Tool::Inter3D: the pave filler did not start").into());
+    }
 
     let mut true_edges = IndexedMapOfShape::new();
     if !ref_edge.is_null() {
@@ -1243,7 +1250,7 @@ pub fn extent_edge(f: &Face, ef: &Face, e: &Edge) -> Result<Edge> {
 
 /// `ProjectVertexOnEdge`: gives the vertex a parameter on the edge, at an end of it or where it lies nearest.
 pub fn project_vertex_on_edge(v: &Vertex, e: &Edge, tol_conf: f64) -> Result<bool> {
-    let p = bt::pnt(v);
+    let p = bt::try_pnt(v)?;
     let c = AdCurve::new(edge_adaptor(e)?)?;
     let a = c.adaptor();
     let mut u = None;
@@ -2108,7 +2115,7 @@ pub fn try_parameter(oe: &Edge, v: &Vertex, ne: &Edge, tol_conf: f64) -> Result<
     let oc = edge_adaptor(oe)?;
     let nc = edge_adaptor(ne)?;
     let (nf, nl) = (nc.first_parameter(), nc.last_parameter());
-    let p = bt::pnt(v);
+    let p = bt::try_pnt(v)?;
     let mut u = None;
     for o in [oc.first_parameter(), oc.last_parameter()] {
         if p.distance(&oc.value(o)?) < tol_conf && o > nf && o < nl && p.distance(&nc.value(o)?) < tol_conf {
@@ -2162,6 +2169,7 @@ pub fn build_neighbour(
     let mut prec = first.clone();
     wexp.next()?;
     while wexp.more() {
+        occt_parallel::tick();
         let cur = wexp.current().clone();
         link(&prec, &cur);
         prec = cur;
@@ -2519,6 +2527,7 @@ pub fn perform_planes(
     the_l1.clear();
     the_l2.clear();
     let mut ff = FaceFace::new();
+    ff.set_as_occt(true);
     ff.set_parameters(true, true, true, precision::confusion());
     ff.perform(the_face1, the_face2, &mut Context::new())?;
     if !ff.is_done() {
@@ -2554,7 +2563,7 @@ pub fn update_vertex_tolerances(the_face: &Face) -> Result<()> {
     top_exp::map_shapes_and_ancestors(the_face, ShapeEnum::Vertex, ShapeEnum::Edge, &mut ve_map);
     for (a_vertex, elist) in ve_map.iter() {
         let a_vertex = as_vertex(a_vertex);
-        let pnt_vtx = bt::pnt(&a_vertex);
+        let pnt_vtx = bt::try_pnt(&a_vertex)?;
         for an_edge in elist {
             let an_edge = as_edge(an_edge);
             let (v1, v2) = top_exp::vertices(&an_edge, false);

@@ -7,7 +7,7 @@ and **every snippet was run against the real `datum` binary** to confirm the cod
 
 The binary used for verification was built **with the `occt` feature** (the default), so
 geometry actually lowers and obligations are actually measured. Notes call out where a
-`--no-default-features` (no-OCCT) build would differ.
+`--no-default-features` (no-kernel) build would differ.
 
 ---
 
@@ -923,7 +923,7 @@ measured sections; that length is a lower bound. A stop within it holds the carr
 beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
 pass), not this error. With nothing in the way at all, the carriage slides off (`E0366`).
 
-Exit `1`. (Without OCCT the proof is `INDETERMINATE` — exit `3`, never a pass.)
+Exit `1`. (Without a kernel the proof is `INDETERMINATE` — exit `3`, never a pass.)
 **Fix:** a nest — close something constrained over it (a bolted cover), key a non-round part, or
 bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
 the pin / guide, or a member held independently of it (a cap fixed to the frame).
@@ -1757,7 +1757,7 @@ Both the moving and the receiving feature of one builder are built into parts wi
 #### W0721 — a joint proof is indeterminate (warning; exit 3 before a write)
 A proof could not be decided: a material with no tabulated permissible snap strain (a
 metal), the Lipschitz certifier's budget, a locked socket / collar printed in an orientation
-its lock's printability claim does not cover (`E0744`'s note), or (kernel) no OCCT /
+its lock's printability claim does not cover (`E0744`'s note), or (kernel) no kernel /
 `DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
 within its pose budget.
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
@@ -2263,7 +2263,7 @@ not the source):** `datum simulate <PATH>`, or add `--fem`.
 
 #### W0801 — FEM cannot run here (tools / kernel)
 The Gmsh library or explicitly selected executable could not be found or failed
-its version probe, or datum was built without the OCCT geometry kernel. Exit 3.
+its version probe, or datum was built without the geometry kernel. Exit 3.
 Install the library with `apt install libgmsh-dev` or correct the
 `DATUM_GMSH_LIBRARY` file path or `DATUM_GMSH` executable override.
 
@@ -2569,7 +2569,7 @@ the circulation to certify at least 0.0002 mm of clearance between each link bod
 structure. A smaller or unmeasured margin blocks `assembly` and geometry writes with exit 3.
 The diagnostic reports the margin. With `--allow-indeterminate`, the command can write and still exits 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
-an OCCT build.
+a build with a kernel.
 
 ## 4e. Parametric tracking — the `E09xx` band (parametric export)
 
@@ -3681,7 +3681,7 @@ disambiguation.
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |
-| E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a no-OCCT build) |
+| E0414 | — | (stub) `project_hlr() is unmeasurable without a real kernel` (the default `datum draw` HLR op on a build without a kernel) |
 | E0415 | — | *(retired)* was the old `project_faces()` painter's-fill stub; the op was removed when `datum draw --color` became a shaded render — the code is now unused |
 | E0417 | — | `the geometry kernel returned a wrong solid: …` — the result of a `cut`, `fuse` or `intersect` **contradicts its operands** (its volume, a face that is missing or should not be there, or a line in which two faces cross that was lost) |
 | E0420 | (assembly) a gear member meshes with 3+ others — a gear **hub** needs an explicit bearing angle per branch; a gear **chain** is supported | — |
@@ -3694,7 +3694,7 @@ disambiguation.
 | E0427 | `a revolve's width and height must both be positive` | the same |
 | E0428 | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` | the same; for the profile form `revolve(profile, angle[, axis_offset])` the evaluator reports it at the call: `invalid revolve: the revolve angle must be greater than 0 and at most 2π (got … rad)` |
 | E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
-| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count) |
+| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count); `the round of … mm runs into a wall beside the edge, such as that of a hole, at (…)` (also in E0436) |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
 | E0432 | — | `a chamfer's distance must be positive` / `chamfer_in's distance must be positive` |
 | E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` / `could not chamfer the region-selected edges at distance …` (`chamfer_in`) |
@@ -3707,10 +3707,10 @@ disambiguation.
 | E0440 | — | `a path's … must be positive` / `an arc_path's angle must be greater than 0 and at most 2π` / `a helix_path's segment count exceeds the maximum` (a degenerate or runaway sweep path) |
 | E0441 | — | `an extrude's height must be positive` / `a loft's height must be positive` |
 | E0442 | — | `a loft needs at least 2 profiles to blend between` / `a loft's section count … exceeds the maximum of 256` |
-| E0443 | — | `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) / `could not build the letter "Ä" of the text "…" (…)` |
+| E0443 | — | `mirror: …` / `could not build the extrude profile face` / `could not extrude the profile to a solid` / `could not sweep the profile along the path` / `could not loft the sections into a solid` / `could not revolve the profile to a solid` / `could not sweep the profile along the point path` / `… segment path` (any kernel failure not covered by `E0493`/`E0495`/`E0496`) / `could not build the letter "Ä" of the text "…" (…)` |
 | E0444 | — | `edge_between(.face_…, .face_…) does not name exactly one edge` (two faces share zero or >1 edge, or are on different solids) |
 | E0445 | — | `cannot read imported geometry … : the asset file is missing or unreadable at build time` (an `import_geometry` whose resolved, sandbox-OK path has no readable file) |
-| E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid) |
+| E0446 | — | `could not read imported geometry … : the file is malformed or contains no solid` (the reader fails the IsDone/TransferRoots gate, or yields no/null solid); `… hold no solid, only a surface, as an imported STL does` (a `cut`, `fuse` or `intersect` with one) |
 | E0447 | — | `import_geometry asset … has an unsupported format` (the extension is not `.step`/`.stp`/`.stl`), or a `#product` selector on an STL asset / on `import_assembly` — caught in the evaluator before any file read |
 | E0448 | — | `.mate_…` on an imported solid with no clean analytic mate feature (chiefly an STL mesh — a facet soup has no nameable cylindrical/planar mate); or an `import_assembly` of an STL, of a STEP without a solid, or of one with a body that it calls a solid and that is none |
 | E0449 | — | `.face_…/.edge_… names a construction face/edge of an IMPORTED solid` (a tagged in-place edit — `shell`, selective `fillet_edges`/`chamfer_edges` — of a bought part with no construction history; `union`/`bore_hole`/`cut` and the all-edges `fillet`/`chamfer` via `.edge_all` are fine) |
@@ -3803,6 +3803,9 @@ disambiguation.
 - **`E0430` (geom): fillet radius too large.** A `fillet(...)` whose `radius` exceeds what the
   smallest edge can accommodate, so the kernel fillet fails to converge. **Fix:** reduce the radius
   (a safe upper bound is well under half the solid's smallest extent / edge length).
+  The same code says that a round `runs into a wall beside the edge`: a hole or a hollow lies so near to the
+  edge that the round would cut into it, though it is not seen on the faces beside the edge. The message names a
+  place there. **Fix:** a smaller radius, or round first and `cut` the hole from the rounded body.
 - **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
   `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
   (un-fuelled) geometry lowering, so a huge pattern count is capped here to keep the build bounded
@@ -3856,9 +3859,15 @@ disambiguation.
 - **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
   lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
   bends tighter than the section, a `helix_path` sweep whose profile reaches the helix axis or is taller
-  along the axis than one pitch, incompatible loft sections, or a placed loft folding through itself). **Fix:** simplify the profile / widen the
+  along the axis than one pitch, incompatible loft sections, or a loft that runs through itself). **Fix:** simplify the profile / widen the
   bend relative to the section / keep a helix profile within `x > -radius` and under one pitch tall /
   make the loft sections compatible so the kernel can build a clean solid.
+  `the solid intersects itself: the walls run through each other between sections 1 and 2, 7.9 mm above the first
+  section, near (…)` and `… the walls turn inside out …` name the place in a loft. The walls lead from each corner to a
+  corner of the next section, so sections that are turned far against each other, or are of very different shape, make
+  walls that cross; more than two sections make smooth walls, which swing out when the sections are moved far to the
+  side over a small height. **Fix:** turn the sections less from one to the next, put sections between them, make them
+  more alike (the same number of corners, the same order), or move them less for their distance in height.
   For a text, `could not build the letter "Ä" of the text "…"` names the letters: an outline that encloses
   nothing, outlines that touch or cross in a way that leaves no closed one, or too many edges close to each
   other. **Fix:** another font or another character; for two letters, a little more or less space between them.
@@ -4050,7 +4059,7 @@ disambiguation.
   `union`/`import` (drill the geometry whose height the IR knows, then fuse the foreign part onto it).
 - **`E0466` (geom): an imported assembly has un-orderable symmetric twins.** `import_assembly` (assembly-motion
   inference M0) separates a multi-body STEP into distinct members in a **stable canonical order** — sorted by
-  centroid, then volume as the tie-break — so the SAME file yields the SAME member order across OCCT versions
+  centroid, then volume as the tie-break — so the SAME file yields the SAME member order across kernel versions
   and re-exports (never the kernel's `TopExp` order). Two members whose canonical keys (**both** centroid AND
   volume) coincide within tolerance are **symmetric twins** the sort cannot deterministically distinguish, so
   it refuses rather than pick an arbitrary order (mirroring the `.mate_*` ambiguity guard `E0451`). **Fix:**
@@ -4089,7 +4098,7 @@ disambiguation.
   cylinder, so it is rejected so authors reach for `cylinder` instead. Exactly **one** diameter `0` is
   **valid** — that is a true point-tipped cone (e.g. a 90° countersink tip). **Fix:** make the two diameters
   differ and positive (or set exactly one to `0`), and give a positive `height`; for a straight bore use
-  `cylinder`. `datum check` reports it too, and so does a build without OCCT (it needs no kernel).
+  `cylinder`. `datum check` reports it too, and so does a build without a kernel (it needs no kernel).
 - **`E0470` (draw): drawing projection produced no visible edges.** Fired by `datum draw` (`project_drawing`)
   when the emitted deliverable HLR-projects **zero** visible edges in **every** one of the four standard
   views — a degenerate or empty solid. A no-silent-failure guard: a blank SVG is never written. (A drawing
@@ -4216,7 +4225,7 @@ disambiguation.
   statics — a CONSERVATIVELY-sampled clearance sweep (the inter-sample step bounded by the **measured** feature
   size, not a flat 2 mm, so a thin trapping feature cannot hide between two samples). This fires when that pull
   can be neither confidently cleared nor confidently blocked: a **near-contact / unmeasured sample** (e.g. no
-  kernel — the no-OCCT `check` path), or **no safe sampling step establishable within the bounded cap**. An
+  kernel — the no-kernel `check` path), or **no safe sampling step establishable within the bounded cap**. An
   honest Indeterminate — never a silent "slips apart" (a clear pull is a slip mate `[Insert]`; a confident
   collision is a *trapped* joint handed to the M3 twist search, not this error). **Fix:** not a source bug in
   the datum sense — measure on a real kernel, or give the parts a cleaner mating feature so a straight
@@ -4374,14 +4383,15 @@ disambiguation.
     the tool and closes nothing. **Fix:** import the part as STEP.
   - **An operand is made of triangles.** Of two such bodies that lie nearly in one place the kernel can lose
     all that they share. The message gives both volumes. **Fix:** bring the part as a STEP file with surfaces.
-  - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
-    coincide, or pass each other by a few thousandths of a millimetre. **Fix:** change how the operands
+  - **The kernel failed.** It cannot tell where two faces cross, or what it built does not fit the operands. This
+    happens where two curved or twisted walls nearly coincide, or pass each other by a few thousandths of a
+    millimetre; OpenCASCADE (the feature `opencascade`) can lose a section line there. **Fix:** change how the operands
     meet, so that their walls no longer run almost into each other: let them overlap further, end one at the other's end face instead of a little inside it, or make
     the walls in the overlap truly the same.
 
   A collision check that meets it is INDETERMINATE, never clear. So are `interference` and `clearance`
   where what they find is not what the faces of a body made of triangles enclose.
-- **`E0410`/`E0411`/`E0412`/`E0413`/`E0414` (geom, stub): unmeasurable without OCCT.**
+- **`E0410`/`E0411`/`E0412`/`E0413`/`E0414` (geom, stub): unmeasurable without a kernel.**
   These appear only on a build **without** the `occt` feature
   (`distance`/`common_volume`/`volume`/`bounding_extent`/`project_hlr`). **They are not source bugs** — see
   §8's invariant.
@@ -4417,6 +4427,18 @@ program (or a shape the rule cannot unambiguously measure) is never falsely reje
 Each UV interval of `trim_surface` needs increasing dimensionless bounds between 0
 and 1, inclusive. For nested trims, express the bounds as fractions of the current
 face's domain. A kernel failure to construct the bounded face also reports E0515.
+
+### E0519 — the geometry kernel was stopped
+
+One operation of the kernel (a boolean, a fillet, a sweep, a mesh, the reading of a file) had not
+finished after many times the work that a shape of its size takes. The limit counts steps, not time:
+the same source gives the same answer on every computer and with any number of threads. It grows
+with the faces and edges of the operands and with the bytes of a file. OpenCASCADE (the feature
+`opencascade`) has no such limit and may run for ever at such a place.
+
+**Fix:** surfaces that nearly touch, nearly coincide or meet in a very flat angle can do this. Move or
+turn one of the bodies a little (0.01 mm), change the radius a little, or let the bodies overlap
+clearly. For an imported file: repair it in the program it comes from, or export it again.
 
 ### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 
@@ -4685,7 +4707,7 @@ a partial directory.
 | code | meaning | exit |
 |---|---|---|
 | E0517 | a STEP should carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) but a printed thread's recorded construction is not its builder's, so it cannot be rewritten in place (a compiler bug, never a source error) — nothing is written (`build -o`, `export`, `assembly -o`). **Fix:** write the printed geometry with `--printed-threads`, and report it | 1 |
-| E0518 | a STEP, an STL or the mesh of a 3MF (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, or the file system refused. No file is written, and one that was there before is unchanged | 1 |
+| E0518 | a STEP, an STL or the mesh of a 3MF (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, the triangles would not close (the message counts the sides that have none beside them), or the file system refused. No file is written, and one that was there before is unchanged | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
@@ -4778,7 +4800,7 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
   not guessed. **Fix:** the pair is genuinely symmetric — the disassembly is non-unique; declare the
   intended connector, or key the geometry to break the symmetry.
 - **`E0606` (motion-infer M3): twist search undecidable.** The M3 search could not be *run to a
-  confident conclusion*: no kernel (the no-OCCT `check` path), an unmeasurable moving-part radius
+  confident conclusion*: no kernel (the no-kernel `check` path), an unmeasurable moving-part radius
   (so no conservative angular step could be established), a near-contact / unmeasured sample that
   left the outcome undecidable, or the "mounted" pose is not actually trapped (a straight pull
   already extracts it, so there is no distinct unlock twist). Distinct from the confident-empty
@@ -4958,11 +4980,11 @@ measured failure — not a false alarm.
 
 **Source-level repair targets are the E-codes (compile time) and exit 1 (measured failures).** An
 **INDETERMINATE** result (exit 3 / D0002 / the stub `E0410`–`E0414` "unmeasurable" messages) is
-**not** a source bug — it means the binary was built without OCCT or the geometry could not be
+**not** a source bug — it means the binary was built without a kernel or the geometry could not be
 measured. Do **not** rewrite the source in response to an exit-3/indeterminate result. Exit **2**
 means a **malformed CLI invocation**, not malformed datum source — fix the command, not the file.
 
-Concretely, when you observe a measured hard fail under the default OCCT build (e.g.
+Concretely, when you observe a measured hard fail under the default build (e.g.
 `[D0001] measured clearance 0mm violates required >= 0.2mm`, exit 1), that **is** a source target:
 change the design so the obligation's measured predicate holds.
 

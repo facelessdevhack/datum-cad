@@ -13,8 +13,9 @@
 //!
 //! Indices that cross the API (poles, knots, multiplicities) are 1-based like OCCT's.
 
+use std::ops::{Deref, DerefMut};
 use std::cell::Cell;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use occt_bspl::bsplclib::{self as bsc, BSplKnotDistribution};
 use occt_bspl::cache::{CacheParams, CurveCache};
@@ -26,8 +27,14 @@ use crate::geom2d::GeomCurve2d;
 use crate::{Curve2dD1, Curve2dD2, Curve2dD3, Error, Result, Shape};
 
 /// Geom2d_BSplineCurve.
+///
+/// What it holds lies apart, for a `Curve2d` of any kind is as large as its largest kind,
+/// and copies share it until one of them is changed.
 #[derive(Clone, Debug)]
-pub struct BSplineCurve2d {
+pub struct BSplineCurve2d(Arc<Parts>);
+
+#[derive(Clone, Debug)]
+pub struct Parts {
     /// Poles as plain coordinates (BSplCLib reads them through `Coords<2> for [f64; 2]`).
     poles: Vec<[f64; 2]>,
     /// The weights when rational (OCCT keeps unit weights otherwise and passes `NoWeights` to BSplCLib).
@@ -43,6 +50,21 @@ pub struct BSplineCurve2d {
     max_deriv_inv: OnceLock<f64>,
     /// Shared per-span Taylor polynomial caches built lazily on first evaluation of each span.
     span_caches: SpanCacheTable<Box<CurveCache<2>>>,
+}
+
+impl Deref for BSplineCurve2d {
+    type Target = Parts;
+    #[inline(always)]
+    fn deref(&self) -> &Parts {
+        &self.0
+    }
+}
+
+impl DerefMut for BSplineCurve2d {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Parts {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 impl PartialEq for BSplineCurve2d {
@@ -106,7 +128,7 @@ impl BSplineCurve2d {
     }
 
     fn raw(poles: Vec<[f64; 2]>, weights: Option<Vec<f64>>, knots: Vec<f64>, mults: Vec<i32>, deg: i32, periodic: bool) -> BSplineCurve2d {
-        BSplineCurve2d {
+        BSplineCurve2d(Arc::new(Parts {
             poles,
             weights,
             knots,
@@ -118,7 +140,7 @@ impl BSplineCurve2d {
             smooth: Shape::C0,
             max_deriv_inv: OnceLock::new(),
             span_caches: SpanCacheTable::new(),
-        }
+        }))
     }
 
     /// Geom2d_BSplineCurve::MaxDegree.
@@ -182,7 +204,8 @@ impl BSplineCurve2d {
         } else {
             let n = bsc::knot_sequence_length(&self.mults, self.deg, self.periodic) as usize;
             self.flat_knots = vec![0.0; n];
-            bsc::knot_sequence(&self.knots, &self.mults, self.deg, self.periodic, &mut self.flat_knots);
+            let s = &mut **self;
+            bsc::knot_sequence(&s.knots, &s.mults, s.deg, s.periodic, &mut s.flat_knots);
         }
         self.smooth = if max_knot_mult == 0 {
             Shape::CN
@@ -217,6 +240,7 @@ impl BSplineCurve2d {
             let period = last - first;
             // OCCT would loop forever where a step changes nothing; stop there instead.
             while p > last {
+                occt_parallel::tick();
                 let np = p - period;
                 if np == p {
                     break;
@@ -224,6 +248,7 @@ impl BSplineCurve2d {
                 p = np;
             }
             while p < first {
+                occt_parallel::tick();
                 let np = p + period;
                 if np == p {
                     break;
@@ -407,6 +432,7 @@ impl BSplineCurve2d {
             let mut i1 = bsc::hunt(ck, newu);
             i1 = i1.min(n).max(1);
             while i1 < n && (ck[i1 as usize] - newu).abs() <= ptol {
+                occt_parallel::tick();
                 i1 += 1;
             }
             if (ck[(i1 - 1) as usize] - newu).abs() <= ptol {
@@ -420,6 +446,7 @@ impl BSplineCurve2d {
     /// Geom2d_BSplineCurve::Resolution: the parametric tolerance matching `tolerance3d`.
     pub fn resolution(&self, tolerance3d: f64) -> f64 {
         let inv = *self.max_deriv_inv.get_or_init(|| {
+            let _aside = occt_parallel::work::Aside::begin();
             if self.periodic {
                 let (_nk, np) = bsc::prepare_unperiodize(self.deg, &self.mults);
                 let n = self.poles.len();
@@ -861,12 +888,12 @@ impl BSplineCurve2d {
     pub fn set_periodic(&mut self) {
         let first = self.first_u_knot_index();
         let last = self.last_u_knot_index();
-        self.knots = self.knots[(first - 1) as usize..last as usize].to_vec();
         let mut cmults = self.mults[(first - 1) as usize..last as usize].to_vec();
         let n = cmults.len();
         let v = self.deg.min(cmults[0].max(cmults[n - 1]));
         cmults[0] = v;
         cmults[n - 1] = v;
+        self.knots = self.knots[(first - 1) as usize..last as usize].to_vec();
         self.mults = cmults;
         let nbp = bsc::nb_poles(self.deg, true, &self.mults) as usize;
         self.poles.resize(nbp, [0.0; 2]);

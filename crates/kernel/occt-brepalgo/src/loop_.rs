@@ -129,6 +129,7 @@ impl Loop {
         if fr.is_done() {
             let ori_f = self.face.orientation();
             while fr.more() {
+                occt_parallel::tick();
                 self.new_faces.push(fr.current()?.oriented(ori_f).into_shape());
                 fr.next();
             }
@@ -190,6 +191,7 @@ impl Loop {
         self.update_ve_map(&mut mve)?;
         let mut used_edges = MapOfShape::new();
         while mve.extent() > 0 {
+            occt_parallel::tick();
             let nw = Builder.make_wire();
             remove_pending_edges(&mut mve)?;
             if mve.extent() == 0 {
@@ -213,6 +215,7 @@ impl Loop {
             let mut end = false;
             let mut ne = Edge::default();
             while !end {
+                occt_parallel::tick();
                 let (v1, v2) = top_exp::vertices(&ce, false);
                 cv = if !cv.is_same(&v1) { v1 } else { v2 };
                 Builder.add(&nw, &ce)?;
@@ -236,7 +239,7 @@ impl Loop {
                 if same_pnt2d(&vf, &ef, &ce, &self.face)? {
                     nw.set_closed(true);
                     self.new_wires.push(nw.into_shape());
-                } else if bt::tolerance_vertex(&vf) < self.tol_conf {
+                } else if bt::try_tolerance_vertex(&vf)? < self.tol_conf {
                     Builder.update_vertex_tol(&vf, self.tol_conf)?;
                     if same_pnt2d(&vf, &ef, &ce, &self.face)? {
                         nw.set_closed(true);
@@ -290,7 +293,8 @@ impl Loop {
 
         let mut sv = sv.into_iter().peekable();
         loop {
-            while sv.next_if(|v| v.orientation() != Orientation::Forward).is_some() {}
+            occt_parallel::tick();
+            while sv.next_if(|v| v.orientation() != Orientation::Forward).is_some() { occt_parallel::tick(); }
             let Some(v1) = sv.next() else {
                 break;
             };
@@ -359,8 +363,8 @@ impl Loop {
             let mut points = Vec::with_capacity(a_vlist.len());
             for v in a_vlist {
                 let v = topods::vertex(v)?;
-                a_max_tol = f64::max(a_max_tol, bt::tolerance_vertex(&v));
-                points.push(bt::pnt(&v));
+                a_max_tol = f64::max(a_max_tol, bt::try_tolerance_vertex(&v)?);
+                points.push(bt::try_pnt(&v)?);
             }
             let (an_axis, _) = occt_geomfill::geomlib::axe_of_inertia(&points, 1.0e-7)?;
             let a_centre = *an_axis.location();
@@ -412,8 +416,10 @@ impl Loop {
 pub fn bubble(e: &Edge, seq: &mut Vec<Shape>) -> Result<()> {
     let mut i = 0;
     while i < seq.len() {
+        occt_parallel::tick();
         let mut j = i + 1;
         while j < seq.len() {
+            occt_parallel::tick();
             if seq[i].is_equal(&seq[j]) {
                 seq.remove(j);
             } else {
@@ -433,6 +439,7 @@ pub fn bubble(e: &Edge, seq: &mut Vec<Shape>) -> Result<()> {
     }
     let mut invert = true;
     while invert {
+        occt_parallel::tick();
         invert = false;
         for i in 1..seq.len() {
             if us[i] < us[i - 1] {
@@ -450,15 +457,15 @@ pub fn bubble(e: &Edge, seq: &mut Vec<Shape>) -> Result<()> {
 pub fn update_closed_edge(e: &Edge, sv: &mut Vec<Shape>) -> Result<Vertex> {
     let mut v_res = Vertex::default();
     let (v1, _) = top_exp::vertices(e, false);
-    let tol = bt::tolerance_vertex(&v1);
+    let tol = bt::try_tolerance_vertex(&v1)?;
     let (Some(first), Some(last)) = (sv.first(), sv.last()) else {
         return Ok(v_res);
     };
     let vb = [topods::vertex(first)?, topods::vertex(last)?];
-    let pc = bt::pnt(&v1);
+    let pc = bt::try_pnt(&v1)?;
     let mut on = [false; 2];
     for i in 0..2 {
-        if bt::pnt(&vb[i]).is_equal(&pc, tol) {
+        if bt::try_pnt(&vb[i])?.is_equal(&pc, tol) {
             v_res = vb[i].clone();
             on[i] = true;
         }
@@ -485,6 +492,7 @@ pub fn update_closed_edge(e: &Edge, sv: &mut Vec<Shape>) -> Result<Vertex> {
 /// `RemovePendingEdges`: removes the edges with a free end, until none is left.
 pub fn remove_pending_edges(mve: &mut IndexedDataMapOfShapeListOfShape) -> Result<()> {
     loop {
+        occt_parallel::tick();
         let mut v_to_remove = Vec::new();
         let mut e_to_remove = MapOfShape::new();
         for (a_vertex, an_edges) in mve.iter() {
@@ -527,7 +535,7 @@ pub fn same_pnt2d(v: &Vertex, e1: &Edge, e2: &Edge, f: &Face) -> Result<bool> {
     let (c2, f2, l2) = pcurve(e2, &ff, "SamePnt2d")?;
     let p1 = c1.value(if e1.orientation() == Orientation::Forward { f1 } else { l1 })?;
     let p2 = c2.value(if e2.orientation() == Orientation::Forward { l2 } else { f2 })?;
-    let tol = 100.0 * bt::tolerance_vertex(v);
+    let tol = 100.0 * bt::try_tolerance_vertex(v)?;
     Ok(p1.distance(&p2) < tol)
 }
 
@@ -552,7 +560,7 @@ pub fn select_edge(f: &Face, ce: &Edge, cv: &Vertex, ne: &mut Edge, le: &mut Vec
                 Ok(c.value(if last { l } else { f })?)
             };
             let pv = at(ce, ce.orientation() == Orientation::Forward)?;
-            let mut distmin = 100.0 * bt::tolerance_vertex(cv);
+            let mut distmin = 100.0 * bt::try_tolerance_vertex(cv)?;
             let mut kmin = None;
             for (k, x) in le.iter().enumerate() {
                 let e = topods::edge(x)?;
@@ -594,10 +602,10 @@ pub fn store_in_mve(
 ) -> Result<()> {
     for i_v in 1..=mve.extent() {
         let mut v = topods::vertex(mve.find_key(i_v))?;
-        let p = bt::pnt(&v);
+        let p = bt::try_pnt(&v)?;
         for x in TIterator::of(e) {
             let v1 = topods::vertex(&x)?;
-            let p1 = bt::pnt(&v1);
+            let p1 = bt::try_pnt(&v1)?;
             if !p.is_equal(&p1, the_tol_conf) || v.is_same(&v1) {
                 continue;
             }

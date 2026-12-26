@@ -33,6 +33,44 @@ fn other_bodies_as_occt() {
     compare(&golden_name("offset3d_check"));
 }
 
+/// Enclosures, gears, letters on rods, pipes, drafted bodies, results of offsets, voids and inner parts, sheets, coils,
+/// conic borders, far away, tiny and huge, with offsets that are sizes of the body (`oracle/offset3d_second.cpp`).
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn second_bodies_as_occt() {
+    compare(&golden_name("offset3d_second"));
+}
+
+/// Bores beside seams, faces that are parts of spline surfaces, slanted prisms.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn bodies_beside_seams_as_occt() {
+    compare("offset3d_second_seams");
+}
+
+/// Spline faces without a tangent or a normal at a corner, along a border or in a whole part.
+#[test]
+#[ignore = "needs OCCT_GOLDENS"]
+fn folded_faces_as_occt() {
+    compare("offset3d_second_folded");
+}
+
+/// A body of `offset3d_fault_damaged`, in which one number was made another. Any result or error will do.
+fn damaged(name: &str) {
+    let c = golden("offset3d_fault_damaged").into_iter().find(|c| c["name"] == name).unwrap();
+    let _ = run(&read(&c["in"]), &c["runs"][0]);
+}
+
+#[test]
+fn an_edge_with_a_far_end_does_not_panic() {
+    damaged("far_end");
+}
+
+#[test]
+fn a_curve_with_a_far_knot_does_not_panic() {
+    damaged("far_knot");
+}
+
 /// Poles on turned, spline and Bezier surfaces, tubes, lofts that end in a point.
 #[test]
 #[ignore = "needs OCCT_GOLDENS"]
@@ -46,34 +84,28 @@ fn known_bodies_as_occt() {
     compare(&golden_name("offset3d_known"));
 }
 
-/// A part of a turned body, hollow with one face open, as datum makes it: OCCT has a valid result.
+/// A piece of a round body, hollow with one face open, as datum calls it: a crossing has second derivatives that are no
+/// numbers. OCCT comes back with a result (not a valid one).
 #[test]
-#[ignore = "fault: NewtonMinimum takes an eigenvalue at -1 when the second derivatives are no numbers"]
 fn a_crossing_with_a_pole_does_not_panic() {
     compare("offset3d_fault_panic");
 }
 
 /// OCCT ends there; the port has to have an error.
 #[test]
-#[ignore = "fault: CircularBlendFunc::get_tolerance writes behind the end of a list with one tolerance"]
 fn a_pipe_without_a_section_does_not_panic() {
     let c = golden("offset3d_fault_crash").remove(0);
     assert!(run(&read(&c["in"]), &c["runs"][0]).is_err());
 }
 
-/// OCCT throws after 0.2 s.
+/// Two offset surfaces far away from each other, crossed from starts that are no numbers. OCCT has an error after 0.2 s.
 #[test]
-#[ignore = "fault: IWalking::is_valid_end_point swallows OCCT's exception, and the crossing goes on for many minutes"]
-fn a_line_that_cannot_be_walked_is_an_error() {
-    let c = golden("offset3d_fault_hang").remove(0);
-    let (tell, told) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tell.send(run(&read(&c["in"]), &c["runs"][0]).is_err()));
-    assert_eq!(told.recv_timeout(std::time::Duration::from_secs(60)), Ok(true));
+fn a_walk_from_no_numbers_ends() {
+    compare("offset3d_fault_hang");
 }
 
-/// A shell of two faces that is not valid in OCCT and missing here, and another error than OCCT's.
+/// Two Bezier faces, whose section lines are approximated with their tangents, and a body with a section line over a seam.
 #[test]
-#[ignore = "fault: the port and OCCT cross two faces in other ways"]
 fn crossings_as_occt() {
     compare("offset3d_fault_other");
 }

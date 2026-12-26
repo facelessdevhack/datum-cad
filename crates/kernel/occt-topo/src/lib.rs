@@ -8,6 +8,7 @@ pub mod bin_tools;
 pub mod brep;
 pub mod brep_tools;
 pub mod error;
+pub mod exact;
 pub mod nc_map;
 mod shape_set;
 pub mod poly;
@@ -26,4 +27,4 @@ pub use top_loc::{Datum3D, Location};
 pub use top_tools::{
     DataMapOfShape, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, MapOfShape,
 };
-pub use topods::{Builder, CompSolid, Compound, Edge, Face, Shape, Shell, Solid, TShape, Vertex, Wire};
+pub use topods::{Builder, CompSolid, Compound, Edge, Face, OwnCopies, Shape, Shell, Solid, TShape, Vertex, Wire};

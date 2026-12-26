@@ -394,14 +394,29 @@ impl AlgoTools3D {
         let (umin, umax, _, _) = ctx.uv_bounds(f)?;
         let mut ux = IntTools::intermediate_point(umin, umax);
         for _ in 0..2 {
-            let line = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(ux, 0.0), Dir2d::new(0.0, 1.0)?)));
-            let found = Self::point_in_face_on(f, &line, Geom2dAdaptorCurve::new(&line)?, 0.0, ctx)?;
+            let found = Self::point_in_face_at(f, ux, ctx)?;
             if found.is_some() {
                 return Ok(found);
             }
             ux = umax - (ux - umin);
         }
         Ok(None)
+    }
+
+    /// A point inside the face with the first parameter `u`.
+    fn point_in_face_at(f: &Face, u: f64, ctx: &mut Context) -> Result<Option<(Pnt, Pnt2d)>> {
+        let line = Arc::new(Curve2d::Line(Line2d::from_pnt_dir(Pnt2d::new(u, 0.0), Dir2d::new(0.0, 1.0)?)));
+        Self::point_in_face_on(f, &line, Geom2dAdaptorCurve::new(&line)?, 0.0, ctx)
+    }
+
+    /// Not in OCCT: points inside the face, away from the one of `point_in_face`.
+    pub fn more_points_in_face(f: &Face, ctx: &mut Context) -> Result<Vec<Pnt>> {
+        let (umin, umax, _, _) = ctx.uv_bounds(f)?;
+        let mut points = Vec::new();
+        for part in [0.17, 0.71, 0.93] {
+            points.extend(Self::point_in_face_at(f, umin + part * (umax - umin), ctx)?.map(|(p, _)| p));
+        }
+        Ok(points)
     }
 
     /// `BOPTools_AlgoTools3D::PointInFace(F, E, T, DT2D, Context)`: a point inside the face, on the normal to the edge.
@@ -469,6 +484,7 @@ impl AlgoTools3D {
             let mut last_edge = e.clone();
             let mut exp = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
             while exp.more() {
+                occt_parallel::tick();
                 if exp.current().is_same(e.as_shape()) {
                     if let Some(ed) = exp.current().as_edge() {
                         last_edge = ed.clone();
@@ -484,6 +500,7 @@ impl AlgoTools3D {
         }
         let mut exp = Explorer::new(f.as_shape(), ShapeEnum::Edge, ShapeEnum::Shape);
         while exp.more() {
+            occt_parallel::tick();
             if exp.current().is_same(e.as_shape()) {
                 let mut er = e.clone();
                 er.set_orientation(exp.current().orientation());

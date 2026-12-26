@@ -6,11 +6,12 @@
 //! integrated about a rough barycentre (the mean of the vertices). The volume of a shape with solids sharing a
 //! TShape is computed once per TShape and reused, moved rigidly (and negated for an opposite orientation).
 //!
-//! The shapes of this port carry no triangulation: a face without a surface and an edge without a curve are left out
-//! as OCCT leaves them out when they have no mesh, and `UseTriangulation` is no parameter.
+//! A face without a surface counts by its triangles and an edge without a curve by its polygon; one that has neither is
+//! left out. `UseTriangulation` is no parameter.
 
 use std::collections::HashMap;
 
+use occt_bnd::brep_bnd_lib::polygon_of_edge;
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_check::shell::ShellCheck;
 use occt_check::status::Status;
@@ -28,6 +29,7 @@ use crate::domain::Domain;
 use crate::face::GFace;
 use crate::gprops::GProps;
 use crate::inert::{Sinert, Vinert};
+use crate::mesh::{mesh_props, polygon_props};
 use crate::vinert_gk::{GkRef, VinertGK};
 use crate::Result;
 
@@ -38,21 +40,28 @@ fn shape_origin(s: &Shape) -> Pnt {
     p
 }
 
-/// roughBaryCenter: the mean of the vertices (with repetitions, as explored). Without vertices OCCT takes the
-/// first triangulation node; a B-Rep without meshes gives the origin.
+/// roughBaryCenter: the mean of the vertices (with repetitions, as explored). Without vertices the first node of the
+/// first mesh, and the origin without a mesh.
 pub fn rough_bary_center(s: &Shape) -> Pnt {
     let mut xyz = XYZ::new(0., 0., 0.);
     let mut i = 0;
     let mut ex = Explorer::find(s, ShapeEnum::Vertex);
     while ex.more() {
+        occt_parallel::tick();
         xyz += bt::pnt(&Vertex::from_shape_unchecked(ex.current().clone())).xyz();
         i += 1;
         ex.next();
     }
     if i > 0 {
         xyz.divide(i as f64);
+        return Pnt(xyz);
     }
-    Pnt(xyz)
+    let first_node = |f: Face| {
+        let (t, l) = bt::triangulation(&f);
+        let first = t?.read().nodes.first().copied()?;
+        Some(first.transformed(l.transformation()))
+    };
+    faces_of(s, None).into_iter().find_map(first_node).unwrap_or(Pnt(xyz))
 }
 
 /// BRepGProp::LinearProperties(S, SProps, SkipShared, UseTriangulation = false)
@@ -62,14 +71,16 @@ pub fn linear_properties(s: &Shape, skip_shared: bool) -> Result<GProps> {
     let mut emap = MapOfShape::default();
     let mut ex = Explorer::find(s, ShapeEnum::Edge);
     while ex.more() {
+        occt_parallel::tick();
         let e = Edge::from_shape_unchecked(ex.current().clone());
         ex.next();
         if skip_shared && !emap.add(&e) {
             continue;
         }
-        // An edge without geometry goes to BRepGProp_MeshCinert::PreparePolygon, which finds no polygon in a
-        // B-Rep without meshes: nothing is added.
         if !bt::is_geometric_edge(&e) {
+            if let Some((points, _)) = polygon_of_edge(&e) {
+                props.add(&polygon_props(&points, p), 1.0)?;
+            }
             continue;
         }
         let c = BRepAdaptorCurve::new(&e)?;
@@ -79,9 +90,19 @@ pub fn linear_properties(s: &Shape, skip_shared: bool) -> Result<GProps> {
     Ok(props)
 }
 
-/// Whether the face has a surface (faces without one and without a triangulation are skipped).
+/// Whether the face has a surface.
 fn has_surface(f: &Face) -> bool {
     bt::surface(f).0.is_some()
+}
+
+/// The area of the triangles of a face, or the volume of the pyramids from `loc` over them. `None` where it has none.
+fn of_triangles(f: &Face, loc: Pnt, is_volume: bool) -> Result<Option<GProps>> {
+    let (Some(t), l) = bt::triangulation(f) else { return Ok(None) };
+    let t = t.read();
+    if t.nodes.is_empty() || t.triangles.is_empty() {
+        return Ok(None);
+    }
+    mesh_props(&t, &l, f.orientation() == Orientation::Reversed, loc, is_volume).map(Some)
 }
 
 fn surface_properties_impl(
@@ -98,12 +119,16 @@ fn surface_properties_impl(
     let mut fmap = MapOfShape::default();
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         let f = Face::from_shape_unchecked(ex.current().clone());
         ex.next();
         if skip_shared && !fmap.add(&f) {
             continue;
         }
         if !has_surface(&f) {
+            if let Some(own) = of_triangles(&f, p, false)? {
+                props.add(&own, 1.0)?;
+            }
             continue;
         }
         bf.load_face(&f)?;
@@ -150,6 +175,7 @@ fn faces_of(s: &Shape, avoid: Option<ShapeEnum>) -> Vec<Face> {
         None => Explorer::find(s, ShapeEnum::Face),
     };
     while ex.more() {
+        occt_parallel::tick();
         v.push(Face::from_shape_unchecked(ex.current().clone()));
         ex.next();
     }
@@ -177,28 +203,32 @@ fn volume_properties_faces(
         if skip_shared && ((is_fwd && !fwd.add(f)) || (is_rvs && !rvs.add(f))) {
             continue;
         }
-        if !has_surface(f) {
+        if !(is_fwd || is_rvs) {
             continue;
         }
-        if is_fwd || is_rvs {
-            bf.load_face(f)?;
-            let natural = f.nb_children() == 0;
-            if !natural {
-                bd.init_face(f);
+        if !has_surface(f) {
+            if let Some(own) = of_triangles(f, ref_pnt, true)? {
+                props.add(&own, 1.0)?;
             }
-            if eps < 1.0 {
-                g.perform_eps(&mut bf, &mut bd, None, eps)?;
-                let e = g.epsilon();
-                if error_max < e {
-                    error_max = e;
-                }
-            } else if natural {
-                g.perform_natural(&bf, None)?;
-            } else {
-                g.perform_domain(&mut bf, &mut bd, None)?;
-            }
-            props.add(&g.props, 1.0)?;
+            continue;
         }
+        bf.load_face(f)?;
+        let natural = f.nb_children() == 0;
+        if !natural {
+            bd.init_face(f);
+        }
+        if eps < 1.0 {
+            g.perform_eps(&mut bf, &mut bd, None, eps)?;
+            let e = g.epsilon();
+            if error_max < e {
+                error_max = e;
+            }
+        } else if natural {
+            g.perform_natural(&bf, None)?;
+        } else {
+            g.perform_domain(&mut bf, &mut bd, None)?;
+        }
+        props.add(&g.props, 1.0)?;
     }
     Ok(error_max)
 }
@@ -230,6 +260,7 @@ fn volume_properties_impl(
         let mut seen = std::collections::HashSet::new();
         let mut ex = Explorer::find(s, ShapeEnum::Solid);
         while ex.more() {
+            occt_parallel::tick();
             if !seen.insert(ex.current().tshape_addr()) {
                 has_shared_solids = true;
                 break;
@@ -249,6 +280,7 @@ fn volume_properties_impl(
     let mut error_max = 0.0f64;
     let mut ex = Explorer::find(s, ShapeEnum::Solid);
     while ex.more() {
+        occt_parallel::tick();
         let solid = ex.current().clone();
         ex.next();
         let key = solid.tshape_addr();
@@ -314,6 +346,7 @@ fn closed_shells(s: &Shape, skip_shared: bool) -> Vec<Shape> {
     let mut map = MapOfShape::default();
     let mut ex = Explorer::find(s, ShapeEnum::Shell);
     while ex.more() {
+        occt_parallel::tick();
         let sh = ex.current().clone();
         ex.next();
         if skip_shared && !map.add(&sh) {
@@ -431,6 +464,7 @@ fn volume_properties_gk_any(
         let mut map = MapOfShape::default();
         let mut ex = Explorer::find(s, ShapeEnum::Shell);
         while ex.more() {
+            occt_parallel::tick();
             let sh = Shell::from_shape_unchecked(ex.current().clone());
             ex.next();
             if skip_shared && !map.add(&sh) {

@@ -2,7 +2,7 @@
 //!
 //! Milestone 1 replaces the symbolic geometry stub ([`crate::geom_stub`]) with a
 //! *real* b-rep kernel — but the kernel stays behind this trait so `datum-core`
-//! never depends on OpenCascade. Two implementations exist:
+//! never depends on a geometry kernel. Two implementations exist:
 //!
 //!  - [`StubBackend`] (this module): a dependency-free backend that records the
 //!    construction graph as a tree of [`StubNode`]s. It needs NO OCCT, so
@@ -10,7 +10,7 @@
 //!    valid placeholder file (so the `-o` path still produces *something*), but
 //!    it cannot produce real geometry.
 //!  - `OcctBackend` (the `datum-occt` crate, behind the optional `occt` CLI
-//!    feature): lowers the same calls to a real OpenCascade b-rep and exports
+//!    feature): lowers the same calls to a real b-rep and exports
 //!    valid STL / STEP.
 //!
 //! ## The arena-`Handle` pattern
@@ -1009,7 +1009,7 @@ pub fn cut_measure_serial<B: GeometryBackend + ?Sized>(
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeometryError {
     /// A human-readable description of what failed (e.g. an OCCT
-    /// `Standard_Failure` message, or "built without OCCT").
+    /// `Standard_Failure` message, or "built without a geometry kernel").
     pub message: String,
     /// An optional source span, if the backend knows where the failure
     /// originates. Lowering supplies one when the backend does not.
@@ -1783,6 +1783,20 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not project drawings (project_hlr unimplemented)",
         ))
+    }
+
+    /// [`project_hlr`](GeometryBackend::project_hlr) of `h` for each of the `views` (its view
+    /// direction and its page-up), in order: exactly the results of those calls. The views do not
+    /// depend on each other, so a backend may project them side by side; the default does it one
+    /// by one.
+    fn project_views(
+        &mut self,
+        h: Handle,
+        views: &[([f64; 3], [f64; 3])],
+    ) -> Vec<GeometryResult<Vec<Segment2D>>> {
+        (views.iter())
+            .map(|&([dx, dy, dz], [ux, uy, uz])| self.project_hlr(h, dx, dy, dz, ux, uy, uz))
+            .collect()
     }
 
     /// [`project_hlr`](GeometryBackend::project_hlr) of several solids that hide each other,
@@ -2978,7 +2992,7 @@ pub trait GeometryBackend {
         }
         Ok(FemOutcome::Indeterminate(Box::new(
             FemIndeterminate::NoKernel {
-                detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
+                detail: "this backend does not run FEM; FEM needs a geometry kernel".to_string(),
             },
         )))
     }
@@ -2992,7 +3006,7 @@ pub trait GeometryBackend {
         _gauge: FemLeafGauge,
     ) -> GeometryResult<FemLeafRun> {
         Err(GeometryError::new(
-            "printed leaf FEM needs the OCCT backend",
+            "printed leaf FEM needs a geometry kernel",
         ))
     }
 
@@ -3007,7 +3021,7 @@ pub trait GeometryBackend {
         }
         Ok(FemOutcome::Indeterminate(Box::new(
             FemIndeterminate::NoKernel {
-                detail: "this backend does not run FEM; FEM needs the OCCT backend".to_string(),
+                detail: "this backend does not run FEM; FEM needs a geometry kernel".to_string(),
             },
         )))
     }
@@ -4257,7 +4271,7 @@ impl GeometryBackend for StubBackend {
         self.require(a)?;
         self.require(b)?;
         Err(GeometryError::new(
-            "stub backend: distance() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: distance() is unmeasurable without a real kernel (built without a geometry kernel)",
         )
         .with_code("E0410"))
     }
@@ -4266,7 +4280,7 @@ impl GeometryBackend for StubBackend {
         self.require(a)?;
         self.require(b)?;
         Err(GeometryError::new(
-            "stub backend: common_volume() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: common_volume() is unmeasurable without a real kernel (built without a geometry kernel)",
         )
         .with_code("E0411"))
     }
@@ -4279,7 +4293,7 @@ impl GeometryBackend for StubBackend {
         self.require(h)?;
         self.volume.ok_or_else(|| {
             GeometryError::new(
-                "stub backend: volume() is unmeasurable without a real kernel (built without OCCT)",
+                "stub backend: volume() is unmeasurable without a real kernel (built without a geometry kernel)",
             )
             .with_code("E0412")
         })
@@ -4292,7 +4306,7 @@ impl GeometryBackend for StubBackend {
         // / distance() / common_volume().
         self.require(h)?;
         Err(GeometryError::new(
-            "stub backend: bounding_extent() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: bounding_extent() is unmeasurable without a real kernel (built without a geometry kernel)",
         )
         .with_code("E0413"))
     }
@@ -4307,7 +4321,7 @@ impl GeometryBackend for StubBackend {
         // fabricated classification. A query, so no node is pushed.
         self.require(region)?;
         Err(GeometryError::new(
-            "stub backend: classify_points() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: classify_points() is unmeasurable without a real kernel (built without a geometry kernel)",
         ))
     }
 
@@ -4315,7 +4329,7 @@ impl GeometryBackend for StubBackend {
         self.require(h)?;
         self.require(region)?;
         Err(GeometryError::new(
-            "stub backend: faces_in_region() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: faces_in_region() is unmeasurable without a real kernel (built without a geometry kernel)",
         ))
     }
 
@@ -4338,7 +4352,9 @@ impl GeometryBackend for StubBackend {
         }
         Ok(FemOutcome::Indeterminate(Box::new(
             FemIndeterminate::NoKernel {
-                detail: "stub backend: FEM needs the OCCT backend (built without OCCT)".to_string(),
+                detail:
+                    "stub backend: FEM needs a geometry kernel (built without a geometry kernel)"
+                        .to_string(),
             },
         )))
     }
@@ -4423,7 +4439,7 @@ impl GeometryBackend for StubBackend {
         // query, not a construction.
         self.require(h)?;
         Err(GeometryError::new(
-            "stub backend: project_hlr() is unmeasurable without a real kernel (built without OCCT)",
+            "stub backend: project_hlr() is unmeasurable without a real kernel (built without a geometry kernel)",
         )
         .with_code("E0414"))
     }
@@ -4437,7 +4453,7 @@ impl GeometryBackend for StubBackend {
         let body = format!(
             "ISO-10303-21;\n\
              HEADER;\n\
-             FILE_DESCRIPTION(('datum cad stub placeholder — no OCCT'),'2;1');\n\
+             FILE_DESCRIPTION(('datum cad stub placeholder — no kernel'),'2;1');\n\
              FILE_NAME('{}','',(''),(''),'datum-cad-stub','datum-cad','');\n\
              FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n\
              ENDSEC;\n\
@@ -8765,9 +8781,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             Diagnostic::error("mirror's base is a construction datum, not a solid", span)
                 .with_code("E0407")
         })?;
-        self.backend
-            .mirror(base, nx, ny, nz)
-            .map_err(|e| e.into_diagnostic(span))
+        self.backend.mirror(base, nx, ny, nz).map_err(|mut e| {
+            e.code.get_or_insert_with(|| "E0443".into());
+            e.into_diagnostic(span)
+        })
     }
 
     /// Build the planar section FACE of profile `pid`: walk its (linear) op chain —
@@ -11280,8 +11297,8 @@ mod tests {
         {
             FemOutcome::Indeterminate(i) => match *i {
                 FemIndeterminate::NoKernel { ref detail } => {
-                    assert!(detail.contains("OCCT"), "{detail}");
-                    assert!(i.to_string().contains("FEM needs the OCCT backend"));
+                    assert!(detail.contains("kernel"), "{detail}");
+                    assert!(i.to_string().contains("FEM needs a geometry kernel"));
                 }
                 other => panic!("expected NoKernel, got {other:?}"),
             },
@@ -14202,6 +14219,20 @@ mod tests {
         let err = lower(&design, &mut StubBackend::new()).expect_err("zero normal");
         assert!(
             err.iter().any(|d| d.code.as_deref() == Some("E0489")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn what_the_kernel_says_of_a_mirror_has_a_code() {
+        let src = r#"
+            fn main() { process fdm; emit b(); }
+            fn b() -> Solid { return mirror(box(1.0mm, 1.0mm, 1.0mm), 1.0, 0.0, 0.0); }
+        "#;
+        // (This backend cannot mirror, and gives no code for it.)
+        let err = lower(&design_of(src), &mut ScriptedCut::noop(0.0)).expect_err("no mirror");
+        assert!(
+            err.iter().any(|d| d.code.as_deref() == Some("E0443")),
             "{err:?}"
         );
     }

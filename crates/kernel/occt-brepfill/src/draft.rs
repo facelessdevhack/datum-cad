@@ -43,6 +43,7 @@ fn sub_shapes(s: &Shape, kind: ShapeEnum) -> Vec<Shape> {
     let mut it = Explorer::new(s, kind, ShapeEnum::Shape);
     let mut v = Vec::new();
     while it.more() {
+        occt_parallel::tick();
         v.push(it.current().clone());
         it.next();
     }
@@ -59,6 +60,7 @@ fn compute_trsf(w: &Wire, d: &Dir) -> Result<(BndBox, Trsf)> {
     let mut nb = 0;
     let mut exp = WireExplorer::new(w)?;
     while exp.more() {
+        occt_parallel::tick();
         bary += point(exp.current_vertex())?.xyz();
         nb += 1;
         exp.next()?;
@@ -69,6 +71,7 @@ fn compute_trsf(w: &Wire, d: &Dir) -> Result<(BndBox, Trsf)> {
     let mut b = BndBox::new();
     let mut exp = WireExplorer::new(&w.located(Location::new(&tf)))?;
     while exp.more() {
+        occt_parallel::tick();
         add_curve(&CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(exp.current())?)), 0.1, &mut b)?;
         exp.next()?;
     }
@@ -340,19 +343,19 @@ impl Draft {
 
         let args = vec![sol1.clone(), sol2.clone()];
         let intersect = || {
-            let mut pf = PaveFiller::new();
+            let mut pf = PaveFiller::as_occt();
             pf.set_arguments(args.clone());
             pf.perform();
             (!pf.has_errors()).then_some(pf)
         };
         let Some(pf) = intersect() else { return Ok(false) };
-        let mut builder = BopBuilder::new();
+        let mut builder = BopBuilder::as_occt();
         builder.set_arguments(args.clone());
         builder.perform_with_filler(pf);
 
         // (OCCT makes the section from the same intersection.)
         let Some(pf) = intersect() else { return Ok(false) };
-        let mut section = Section::new();
+        let mut section = Section::as_occt();
         section.set_arguments(args.clone());
         section.perform_with_filler(pf);
         let edges = sub_shapes(section.shape(), ShapeEnum::Edge);
@@ -391,7 +394,7 @@ impl Draft {
             }
             if let Some(cut) = cut {
                 merge_from(&mut history, &sol1, &builder);
-                let mut gluer = BopBuilder::new();
+                let mut gluer = BopBuilder::as_occt();
                 gluer.set_arguments(vec![cut.clone(), sol2.clone()]);
                 gluer.set_glue(GlueEnum::Shift);
                 gluer.perform();

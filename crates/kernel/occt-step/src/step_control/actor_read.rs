@@ -22,7 +22,8 @@ use crate::step_to_geom::{caught, make_axis2_placement, make_transformation3d};
 use crate::step_to_topods::make_transformed::transform;
 use crate::step_to_topods::translate_face::translate_face_surface;
 use crate::step_to_topods::{builder, NmTool, Tool};
-use crate::transfer::{Binder, ShapeOperations, ShapeProcessor, TransientProcess};
+use super::other_side::{self, When};
+use crate::transfer::{Binder, ShapeOperations, ShapeProcessor, Sides, TransientProcess};
 use occt_check::shell::ShellCheck;
 use occt_check::Status;
 use occt_geom::{Plane, Surface};
@@ -30,11 +31,18 @@ use occt_gp::{precision, Ax3, Dir, Pnt, Trsf, TrsfForm};
 use occt_shapeanalysis::prelude::{as_shell, TIter};
 use occt_topo::{
     top_exp, Builder, Compound, Explorer, IndexedDataMapOfShape, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape,
-    Shape, ShapeEnum, Shell,
+    Location, Orientation, Shape, ShapeEnum, Shell,
 };
 
 /// How many products and representations may lie in each other. OCCT follows a file until it has no stack left.
 const DEEPEST: usize = 200;
+
+/// How many instances of shapes the items of a representation may be, beside the entities of the file. A representation that
+/// holds the next one twice, 40 deep, is 2^40 of them, and OCCT visits each.
+const MOST_IN_ITEMS: usize = 100_000;
+
+/// How many those of a product may be. They are not visited here, but whoever asks for the faces of the shape visits them.
+const MOST_IN_PRODUCTS: usize = 10_000_000;
 
 pub struct ActorRead {
     nm_tool: NmTool,
@@ -52,6 +60,8 @@ pub struct ActorRead {
     open: Vec<Ref<Any>>,
     /// Representations that gave no shape.
     without_result: BTreeSet<Ref<Any>>,
+    /// How many bodies are in a compound, each counted as often as it is there.
+    nb_instances: IndexedDataMapOfShape<usize>,
 }
 
 impl Default for ActorRead {
@@ -66,6 +76,7 @@ impl Default for ActorRead {
             operations: ShapeOperations { fix_shape: true, ..ShapeOperations::default() },
             open: Vec::new(),
             without_result: BTreeSet::new(),
+            nb_instances: IndexedDataMapOfShape::default(),
         }
     }
 }
@@ -177,6 +188,26 @@ impl ActorRead {
         }
     }
 
+    /// Counts what a shape expands to; an error if that is far more than what the file holds.
+    fn count_instances(&mut self, model: &StepModel, shape: &Shape, most: usize) -> Result<usize> {
+        if shape.is_null() || shape.shape_type() != ShapeEnum::Compound {
+            return Ok(1);
+        }
+        let key = shape.located(Location::default()).oriented(Orientation::Forward);
+        if let Some(&known) = self.nb_instances.seek(&key) {
+            return Ok(known);
+        }
+        let mut nb = 1;
+        for sub in TIter::of(shape) {
+            nb += self.count_instances(model, &sub, most)?;
+            if nb > most + model.nb_entities() as usize {
+                return Err(StepError::Limit(format!("more than {most} instances of the shapes in the file")));
+            }
+        }
+        self.nb_instances.add(&key, nb);
+        Ok(nb)
+    }
+
     /// Notes what is being translated, and undoes it after `work`. An entity that lies in itself is left out.
     fn within<T, R>(
         &mut self,
@@ -198,19 +229,24 @@ impl ActorRead {
         done
     }
 
-    /// `STEPControl_ActorRead::PrepareUnits`: finds the units and the precision of a representation.
+    /// `STEPControl_ActorRead::PrepareUnits`: finds the units and the precision of a representation. Units of no size, with
+    /// which OCCT makes everything one point, are an error.
     pub fn prepare_units(
         &mut self,
         model: &StepModel,
         rep: Handle<Representation>,
         tp: &mut TransientProcess,
         factors: &mut StepFactors,
-    ) {
+    ) -> Result<()> {
         self.sr_context = rep;
-        let Some(rep) = rep else { return self.reset_units(model, factors) };
+        let Some(rep) = rep else {
+            self.reset_units(model, factors);
+            return Ok(());
+        };
         let Some(context) = model[rep].context_of_items else {
             tp.add_warning(rep, "Bad RepresentationContext, default unit taken");
-            return self.reset_units(model, factors);
+            self.reset_units(model, factors);
+            return Ok(());
         };
         let p = &model.parameters;
         let mut unit = UnitContext::default();
@@ -222,6 +258,11 @@ impl ActorRead {
                 AngleUnit::Rad => 1.,
                 AngleUnit::Deg => std::f64::consts::PI / 180.,
             };
+            for (what, factor) in [("length", unit.length_factor), ("angle", angle)] {
+                if factor.is_nan() || factor <= 0. || precision::is_infinite(factor) {
+                    return Err(StepError::raised(format!("the unit of {what} in the file is {factor} of ours")));
+                }
+            }
             factors.initialize(unit.length_factor, angle, unit.solid_angle_factor);
             if status != 0 {
                 tp.add_warning(context, UnitContext::status_message(status));
@@ -242,6 +283,7 @@ impl ActorRead {
             p.read_precision_val
         };
         self.max_tol = largest(self.precision, p.read_max_precision_val);
+        Ok(())
     }
 
     /// `STEPControl_ActorRead::ResetUnits`.
@@ -282,15 +324,15 @@ impl ActorRead {
         let old = self.sr_context;
         let mut local = *factors;
         if orig_context != old {
-            self.prepare_units(model, orig_context, tp, &mut local);
+            self.prepare_units(model, orig_context, tp, &mut local)?;
         }
         let from = make_axis2_placement(model, org, &local);
         if targ_context != orig_context {
-            self.prepare_units(model, targ_context, tp, &mut local);
+            self.prepare_units(model, targ_context, tp, &mut local)?;
         }
         let to = make_axis2_placement(model, trg, &local);
         if old != targ_context {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         let (Some(from), Some(to)) = (from?, to?) else {
             // OCCT does not survive this.
@@ -317,11 +359,11 @@ impl ActorRead {
             let mut local = *factors;
             let old = self.sr_context;
             if rep2 != old {
-                self.prepare_units(model, rep2, tp, &mut local);
+                self.prepare_units(model, rep2, tp, &mut local)?;
             }
             let made = make_transformation3d(model, operator, &local);
             if rep2 != old {
-                self.prepare_units(model, old, tp, &mut local);
+                self.prepare_units(model, old, tp, &mut local)?;
             }
             return Ok(made?.filter(|t| t.form() != TrsfForm::Identity));
         }
@@ -384,6 +426,7 @@ impl ActorRead {
         for nauo in nauos {
             let binder = if tp.is_bound(nauo) { tp.find(nauo).cloned() } else { self.transfer_nauo(model, nauo, tp, factors)? };
             if let Some(shape) = shape_of(binder.as_ref()) {
+                self.count_instances(model, &shape, MOST_IN_PRODUCTS)?;
                 self.add_flat(&all, &shape)?;
                 last = shape;
                 nb_components += 1;
@@ -402,6 +445,7 @@ impl ActorRead {
                 continue;
             }
             if let Some(shape) = shape_of(binder.as_ref()) {
+                self.count_instances(model, &shape, MOST_IN_PRODUCTS)?;
                 self.add_flat(&all, &shape)?;
                 last = shape;
             }
@@ -511,7 +555,7 @@ impl ActorRead {
         let nb_tp_items = tp.process.nb_mapped();
         let old = self.sr_context;
         let mut local = *factors;
-        self.prepare_units(model, Some(sr.into()), tp, &mut local);
+        self.prepare_units(model, Some(sr.into()), tp, &mut local)?;
 
         let is_nm_mode = p.read_nonmanifold;
         let mut is_manifold = true;
@@ -555,6 +599,7 @@ impl ActorRead {
                 self.transfer_shape(model, item.any(), tp, &local, is_manifold, false)?
             };
             let Some(shape) = shape_of(binder.as_ref()) else { continue };
+            self.count_instances(model, &shape, MOST_IN_ITEMS)?;
             if !in_compound.contains(&shape) {
                 in_compound.add(&shape);
                 top_exp::map_shapes_all(&shape, &mut in_compound, false, false);
@@ -565,7 +610,7 @@ impl ActorRead {
         }
 
         if !is_manifold {
-            let fixed = self.heal(comp.as_shape(), sr, tp, nb_tp_items)?;
+            let (fixed, _) = self.heal(comp.as_shape(), sr, tp, nb_tp_items)?;
             if fixed.shape_type() == ShapeEnum::Compound {
                 comp = Compound::from_shape_unchecked(fixed);
             } else {
@@ -596,22 +641,23 @@ impl ActorRead {
         if let Some(result) = &mut result {
             transform(&trsf, result);
         }
-        self.prepare_units(model, old, tp, &mut local);
+        self.prepare_units(model, old, tp, &mut local)?;
         Ok((keep(tp, sr, result)?, is_bound))
     }
 
     /// Heals a shape with the precision of the representation, and puts the healed parts into the results of the entities
     /// from `first` on.
-    fn heal<T>(&mut self, shape: &Shape, start: Ref<T>, tp: &mut TransientProcess, first: usize) -> Result<Shape> {
+    fn heal<T>(&mut self, shape: &Shape, start: Ref<T>, tp: &mut TransientProcess, first: usize) -> Result<(Shape, ShapeProcessor)> {
         let mut healing = self.healing.clone();
         healing.parameters.tolerance3d = self.precision;
         healing.parameters.max_tolerance3d = self.max_tol;
+        healing.by_sectors = tp.sides.surfaces_by_sectors();
         let healed = healing.process_shape(shape, self.operations)?;
         healing.merge_transfer_info(tp, first)?;
         for failed in &healing.failed {
             tp.add_warning(start, format!("The healing stopped at {failed}"));
         }
-        Ok(healed)
+        Ok((healed, healing))
     }
 
     /// `STEPControl_ActorRead::TransferEntity(StepShape_ContextDependentShapeRepresentation)`.
@@ -694,7 +740,7 @@ impl ActorRead {
             let Some(rep) = model.cast::<ConstructiveGeometryRepresentation>(rep) else { continue };
             if self.has_other_units(model, rep.into()) {
                 local = *factors;
-                self.prepare_units(model, Some(rep.into()), tp, &mut local);
+                self.prepare_units(model, Some(rep.into()), tp, &mut local)?;
                 reset = true;
             }
             for item in model[rep].items.iter().copied().flatten() {
@@ -714,7 +760,7 @@ impl ActorRead {
         }
         self.sr_context = old;
         if old.is_none() || reset {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         keep(tp, cgrr, Some(all.into_shape()))
     }
@@ -738,7 +784,7 @@ impl ActorRead {
         let all = Builder.make_compound();
         for rep in [model[mdadr].rep1, model[mdadr].rep2].into_iter().flatten() {
             if self.has_other_units(model, rep) {
-                self.prepare_units(model, Some(rep), tp, &mut local);
+                self.prepare_units(model, Some(rep), tp, &mut local)?;
                 reset = true;
             }
             let binder = self.representation(model, model.cast(rep), tp, factors, false)?;
@@ -748,7 +794,7 @@ impl ActorRead {
         }
         self.sr_context = old;
         if old.is_none() || reset {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         keep(tp, mdadr, Some(all.into_shape()))
     }
@@ -804,35 +850,99 @@ impl ActorRead {
         factors: &StepFactors,
         is_manifold: bool,
     ) -> Result<Option<Binder>> {
-        let nb_tp_items = tp.process.nb_mapped();
         let old = self.sr_context;
         let mut local = *factors;
         if old.is_none() {
-            self.find_units(model, item, tp, &mut local);
+            self.find_units(model, item, tp, &mut local)?;
         }
-        let made = self.within(item, tp, None, |actor, tp| {
-            caught_exception(actor.geometric_item(model, item, tp, &local, is_manifold), item, tp)
-        });
-        let result = match made {
-            Ok(Some((shape, has_geom))) if is_manifold && has_geom => self.heal(&shape, item, tp, nb_tp_items).map(Some),
-            Ok(made) => Ok(made.map(|(shape, _)| shape)),
-            Err(e) => Err(e),
-        };
+        let result = self.item_on_its_side(model, item, tp, &local, is_manifold);
+        tp.sides = Sides::default();
         if old.is_none() && self.sr_context.is_some() {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         keep(tp, item, result?.filter(|s| !s.is_null()))
     }
 
+    /// Translates an item and heals it. If the body is not what the file says, because a face at a pole came to the other side
+    /// of its border, it is done once more.
+    fn item_on_its_side(
+        &mut self,
+        model: &StepModel,
+        item: Ref<GeometricRepresentationItem>,
+        tp: &mut TransientProcess,
+        factors: &StepFactors,
+        is_manifold: bool,
+    ) -> Result<Option<Shape>> {
+        let first = tp.process.nb_mapped();
+        tp.sides = Sides::default();
+        let (shape, judged) = self.healed_item(model, item, tp, factors, is_manifold)?;
+        let Some(judged) = judged.filter(|j| !j.is_as_told()) else { return Ok(shape) };
+        let others = judged.others(model, &tp.sides);
+        let first_cost = judged.cost();
+        let (mut least, mut last) = (first_cost, first_cost);
+        // The best body, what was asked for, and what was noted about its parts.
+        let (mut result, mut best, mut noted) = (shape, Sides::default(), tp.process.take_after(first));
+        for (sides, when) in others {
+            let is_worth_it = match when {
+                When::Always => true,
+                When::OthersDiffer => last != first_cost,
+                When::OthersAreEmpty => last.is_empty,
+            };
+            if !is_worth_it {
+                continue;
+            }
+            tp.sides.clone_from(&sides);
+            let made = self.healed_item(model, item, tp, factors, is_manifold);
+            let noted_now = tp.process.take_after(first);
+            let Ok((Some(shape), Some(judged))) = made else { continue };
+            last = judged.cost();
+            if last < least {
+                (least, result, best, noted) = (last, Some(shape), sides, noted_now);
+            }
+            if least == other_side::PERFECT {
+                break;
+            }
+        }
+        tp.process.put_back(noted);
+        if !(best.turned.is_empty() && best.with_turned_border.is_empty()) {
+            tp.add_warning(item, "The file says of a face that it is on the wrong side; corrected");
+        }
+        Ok(result)
+    }
+
+    /// Translates an item and heals it. With the shape: whether it is what the file says, if there is a question.
+    fn healed_item(
+        &mut self,
+        model: &StepModel,
+        item: Ref<GeometricRepresentationItem>,
+        tp: &mut TransientProcess,
+        factors: &StepFactors,
+        is_manifold: bool,
+    ) -> Result<(Option<Shape>, Option<other_side::Judged>)> {
+        let first = tp.process.nb_mapped();
+        let made = self.within(item, tp, None, |actor, tp| {
+            caught_exception(actor.geometric_item(model, item, tp, factors, is_manifold), item, tp)
+        })?;
+        let shape = match made {
+            Some((shape, has_geom)) if is_manifold && has_geom => shape,
+            made => return Ok((made.map(|m| m.0), None)),
+        };
+        let told = if tp.sides.faces.is_empty() { Vec::new() } else { other_side::shells_of(&shape, self.precision) };
+        let (healed, healing) = self.heal(&shape, item, tp, first)?;
+        let judged = other_side::Judged::new(&healed, &told, healing.modified(), &tp.sides, self.precision);
+        Ok((Some(healed), judged))
+    }
+
     /// The units of an item that is in no representation that is being read: those of one that uses it.
-    fn find_units<T>(&mut self, model: &StepModel, item: Ref<T>, tp: &mut TransientProcess, local: &mut StepFactors) {
+    fn find_units<T>(&mut self, model: &StepModel, item: Ref<T>, tp: &mut TransientProcess, local: &mut StepFactors) -> Result<()> {
         match find_context(model, item.any(), tp) {
-            Some(context) => self.prepare_units(model, Some(context), tp, local),
+            Some(context) => self.prepare_units(model, Some(context), tp, local)?,
             None => {
                 tp.add_warning(item, "Entity with no unit context; default units taken");
                 self.reset_units(model, local);
             }
         }
+        Ok(())
     }
 
     /// The shape of an item, and whether it has surfaces that could be read.
@@ -965,11 +1075,11 @@ impl ActorRead {
         let old = self.sr_context;
         let mut local = *factors;
         if old.is_none() {
-            self.find_units(model, face, tp, &mut local);
+            self.find_units(model, face, tp, &mut local)?;
         }
         let made = tp.find(face).and_then(Binder::own_shape).filter(|s| !s.is_null()).cloned();
         if let Some(shape) = &made {
-            let healed = self.heal(shape, face, tp, nb_tp_items)?;
+            let (healed, _) = self.heal(shape, face, tp, nb_tp_items)?;
             if !healed.is_equal(shape) {
                 let place = tp.process.map_index(&face.any());
                 if let Some(binder) = tp.process.map_item_mut(place) {
@@ -978,7 +1088,7 @@ impl ActorRead {
             }
         }
         if old.is_none() && self.sr_context.is_some() {
-            self.prepare_units(model, old, tp, &mut local);
+            self.prepare_units(model, old, tp, &mut local)?;
         }
         Ok(made.and_then(|_| tp.find(face).cloned()))
     }

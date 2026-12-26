@@ -30,6 +30,7 @@ use occt_topo::topods::{Builder, Edge, Iterator as TIterator, Shape, Vertex, Wir
 use crate::brep_fill::{compute_acr, insert_acr};
 use crate::enums::ThruSectionErrorStatus;
 use crate::helpers::{bind, bound, brep_lprop_continuity, point, vertex_tolerance, wire_edges_and_vertices};
+use crate::outline_cuts::Cuts;
 use crate::{Error, Result};
 
 type ListMap = IndexedDataMapOfShape<Vec<Shape>>;
@@ -49,6 +50,7 @@ fn seq_of_vertices(w: &Wire) -> Result<Vec<Vertex>> {
     let mut s: Vec<Vertex> = Vec::new();
     let mut pe = Explorer::new(w.as_shape(), ShapeEnum::Vertex, ShapeEnum::Shape);
     while pe.more() {
+        occt_parallel::tick();
         let v = occt_topo::topods::vertex(pe.current())?;
         if !s.iter().any(|existing| existing.is_same(&v)) {
             s.push(v);
@@ -75,6 +77,7 @@ fn plane_of_wire(w: &Wire) -> Result<Option<Pln>> {
         let mut nb_edges = 0usize;
         let mut first_edge = Edge::default();
         while it.more() {
+            occt_parallel::tick();
             if nb_edges == 0 {
                 first_edge = occt_topo::topods::edge(it.value())?;
             }
@@ -158,6 +161,7 @@ fn wire_continuity(w: &Wire) -> Result<GeomShape> {
     let mut edges: Vec<Edge> = Vec::new();
     let mut exp = WireExplorer::new(w)?;
     while exp.more() {
+        occt_parallel::tick();
         let e = exp.current().clone();
         if tool::degenerated(&e) {
             is_degen = true;
@@ -391,6 +395,7 @@ fn edge_intersect_on_wire(
             let mut mw = MakeWire::new();
             let mut exp = WireExplorer::new(w)?;
             while exp.more() {
+                occt_parallel::tick();
                 let cur_e = exp.current().clone();
                 if e.is_same(&cur_e) {
                     let so = exp.current_vertex().is_same(&top_exp::first_vertex(&e, false));
@@ -422,6 +427,86 @@ fn edge_intersect_on_wire(
         }
     }
     Ok((new_vertex, vsol, new_w))
+}
+
+/// Points along each edge of a wire, moved by `to`, as seen from `centre`.
+fn points_of_edges(w: &Wire, centre: &Pnt, to: impl Fn(Pnt) -> Result<Pnt>) -> Result<Vec<Vec<Vec3>>> {
+    const PARTS: usize = 16;
+    let mut edges = Vec::new();
+    let mut exp = WireExplorer::new(w)?;
+    while exp.more() {
+        occt_parallel::tick();
+        let c = BRepAdaptorCurve::new(exp.current())?;
+        let (mut from, mut end) = (c.first_parameter(), c.last_parameter());
+        if exp.current().orientation() == Orientation::Reversed {
+            std::mem::swap(&mut from, &mut end);
+        }
+        let at = |k| Ok(Vec3::from_points(centre, &to(c.d0(from + (end - from) * k as f64 / PARTS as f64)?)?));
+        edges.push((0..=PARTS).map(at).collect::<Result<Vec<_>>>()?);
+        exp.next()?;
+    }
+    Ok(edges)
+}
+
+/// A point of the last of `planes` (centre and axis), taken to the first of them by way of all between.
+fn to_first_plane(with_rotation: bool, planes: &[(Pnt, Vec3)], mut p: Pnt) -> Result<Pnt> {
+    for pair in planes.windows(2).rev() {
+        p = transform_pnt_plane(with_rotation, &p, &pair[1].0, &pair[1].1, &pair[0].0, &pair[0].1)?;
+    }
+    Ok(p)
+}
+
+/// Which way round a closed wire runs: an axis, as long as twice the area inside.
+fn way_round(edges: &[Vec<Vec3>]) -> Vec3 {
+    let sides = edges.iter().flat_map(|points| points.windows(2));
+    sides.fold(Vec3::default(), |sum, side| sum.added(&side[0].crossed(&side[1])))
+}
+
+/// The angle about `axis` that each edge goes round the centre.
+fn angles_round(edges: &[Vec<Vec3>], axis: &Vec3) -> Vec<f64> {
+    let one = |p: &Vec3, q: &Vec3| p.crossed(q).dot(axis).atan2(p.dot(q) * axis.magnitude());
+    edges.iter().map(|points| points.windows(2).map(|side| one(&side[0], &side[1])).sum()).collect()
+}
+
+/// Whether every ray from `centre` meets the closed wire once, and at more than 14 degrees. (One that runs nearly along a side
+/// meets it far away as soon as the outline is turned a little.) What is not known is a no.
+fn seen_whole(w: &Wire, centre: &Pnt, normal: &Vec3) -> Result<bool> {
+    const LEAST: f64 = 0.25;
+    const PARTS: usize = 16;
+    let flat = |v: Vec3| v.subtracted(&normal.multiplied(v.dot(normal)));
+    let mut way = 0.0;
+    let mut exp = WireExplorer::new(w)?;
+    while exp.more() {
+        occt_parallel::tick();
+        let c = BRepAdaptorCurve::new(exp.current())?;
+        let forward = if exp.current().orientation() == Orientation::Reversed { -1.0 } else { 1.0 };
+        // At a place of the edge: how far it is from the centre, the direction, and how far the centre is from the line along it.
+        let at = |u: f64| -> Result<(f64, Vec3, f64)> {
+            let d = c.d1(u)?;
+            let p = flat(Vec3::from_points(centre, &d.p));
+            let along = flat(d.d1).normalized()?.multiplied(forward);
+            Ok((p.magnitude(), along, p.crossed(&along).dot(normal)))
+        };
+        let parts = if c.get_type() == CurveType::Line { 1 } else { PARTS };
+        for side in c.intervals(GeomShape::CN)?.windows(2) {
+            let place = |k: usize| at(side[0] + (side[1] - side[0]) * k as f64 / parts as f64);
+            let places = (0..=parts).map(place).collect::<Result<Vec<_>>>()?;
+            for two in places.windows(2) {
+                let [(far_a, along_a, a), (far_b, along_b, b)] = [two[0], two[1]];
+                if way == 0.0 {
+                    way = a.signum();
+                }
+                // (From one place to the next the last number changes by the turn of the direction times the way from the centre
+                // at most.)
+                let between = way * (a + b) - along_a.angle(&along_b)? * far_a.max(far_b);
+                if way * a <= LEAST * far_a || way * b <= LEAST * far_b || between <= 0.0 {
+                    return Ok(false);
+                }
+            }
+        }
+        exp.next()?;
+    }
+    Ok(true)
 }
 
 /// `BuildConnectedEdges`: the edges of a closed wire that follow an edge.
@@ -543,6 +628,7 @@ impl CompatibleWires {
             let mut nb_e = 0usize;
             let mut exp = WireExplorer::new(&w)?;
             while exp.more() {
+                occt_parallel::tick();
                 nb_e += 1;
                 exp.next()?;
             }
@@ -559,6 +645,7 @@ impl CompatibleWires {
         for w in &self.my_work {
             let mut exp = WireExplorer::new(w)?;
             while exp.more() {
+                occt_parallel::tick();
                 let e = exp.current().as_shape().clone();
                 bind(&mut self.my_map, &e, vec![e.clone()]);
                 exp.next()?;
@@ -571,6 +658,7 @@ impl CompatibleWires {
         {
             let mut exp = WireExplorer::new(&self.my_work[ideb])?;
             while exp.more() {
+                occt_parallel::tick();
                 self.my_d1 = self.my_d1 && tool::degenerated(exp.current());
                 exp.next()?;
             }
@@ -582,6 +670,7 @@ impl CompatibleWires {
         {
             let mut exp = WireExplorer::new(&self.my_work[ifin])?;
             while exp.more() {
+                occt_parallel::tick();
                 self.my_d2 = self.my_d2 && tool::degenerated(exp.current());
                 exp.next()?;
             }
@@ -606,7 +695,26 @@ impl CompatibleWires {
 
         if all_closed {
             if report {
-                self.same_number_by_polar_method(with_rotation)?;
+                let given = (self.my_work.clone(), self.my_map.clone());
+                let seen = matches!(self.seen_whole_from_centres(), Ok(true));
+                let done = self.same_number_by_polar_method(with_rotation);
+                let status = self.my_status;
+                let lost = done.is_err() || matches!(status, ThruSectionErrorStatus::Failed | ThruSectionErrorStatus::ProfilesInconsistent);
+                if !lost && (seen || status != ThruSectionErrorStatus::Done) {
+                    return done;
+                }
+                // An outline that is not seen whole from its centre (an L) may have no order in which the rays from there meet it,
+                // or a wrong one. Then the way along the outlines is asked too, and decides where it joins them clearly better.
+                let left = if lost { f64::INFINITY } else { self.left_between(with_rotation).unwrap_or(f64::INFINITY) };
+                let by_rays = (std::mem::replace(&mut self.my_work, given.0), std::mem::replace(&mut self.my_map, given.1));
+                self.my_status = ThruSectionErrorStatus::Done;
+                let along = matches!(self.same_number_by_length(with_rotation), Ok(true));
+                if along && (lost || self.left_between(with_rotation).is_ok_and(|now| now + 1e-9 < 0.5 * left)) {
+                    return Ok(());
+                }
+                (self.my_work, self.my_map) = by_rays;
+                self.my_status = status;
+                return done;
             } else {
                 self.compute_origin(false)?;
             }
@@ -626,6 +734,7 @@ impl CompatibleWires {
 
     fn same_number_by_polar_method(&mut self, with_rotation: bool) -> Result<()> {
         let nb_sects = self.my_work.len();
+        let given = self.my_work.clone();
         let mut edge_new_edges = ListMap::new();
 
         let mut all_closed = true;
@@ -654,6 +763,7 @@ impl CompatibleWires {
             let mut has_deg = false;
             let mut it = TIterator::new(self.my_work[i].as_shape(), true, true);
             while it.more() {
+                occt_parallel::tick();
                 let e = occt_topo::topods::edge(it.value())?;
                 if tool::degenerated(&e) {
                     has_deg = true;
@@ -666,6 +776,7 @@ impl CompatibleWires {
                 let nw = b.make_wire();
                 let mut it2 = TIterator::new(self.my_work[i].as_shape(), true, true);
                 while it2.more() {
+                    occt_parallel::tick();
                     let e = occt_topo::topods::edge(it2.value())?;
                     if !tool::degenerated(&e) {
                         b.add(nw.as_shape(), e.as_shape())?;
@@ -680,6 +791,7 @@ impl CompatibleWires {
         for w in &self.my_work {
             let mut exp = WireExplorer::new(w)?;
             while exp.more() {
+                occt_parallel::tick();
                 nb_max_v += 1;
                 exp.next()?;
             }
@@ -747,6 +859,7 @@ impl CompatibleWires {
         for vi in &seq_first {
             let mut chain = vec![vi.as_shape().clone()];
             while let Some(v) = search_root(&chain[chain.len() - 1], &r_map) {
+                occt_parallel::tick();
                 chain.push(v);
                 // (Sections may loop.)
                 if chain[chain.len() - 1].is_same(vi) || chain.len() >= nb_sects {
@@ -824,12 +937,17 @@ impl CompatibleWires {
             let v1 = &occt_topo::topods::vertex(&l_f[step])?;
             let v2 = &occt_topo::topods::vertex(&l_l[step])?;
             let mut e_sol = Edge::default();
-            let mut scal_max = 0.0_f64;
+            // An edge between two vertices runs from the counterpart of the one to that of the other. (OCCT asks here too which
+            // of its ends is nearer in angle, and where the vertices lie a little aside a whole section ran backwards.)
+            let one_vertex = v1.is_same(v2);
+            let mut scal_max = if one_vertex { 0.0 } else { f64::NEG_INFINITY };
             let mut it_w = TIterator::new(self.my_work[i].as_shape(), true, true);
             while it_w.more() {
+                occt_parallel::tick();
                 let e = occt_topo::topods::edge(it_w.value())?;
                 let (vvf, vvl) = top_exp::vertices(&e, true);
-                if (v1.is_same(&vvf) && v2.is_same(&vvl)) || (v2.is_same(&vvf) && v1.is_same(&vvl)) {
+                let along = v1.is_same(&vvf) && v2.is_same(&vvl);
+                if along || (v2.is_same(&vvf) && v1.is_same(&vvl)) {
                     let u1p = tool::parameter(&vvf, &e)?;
                     let u2p = tool::parameter(&vvl, &e)?;
                     let ce = BRepAdaptorCurve::new(&e)?;
@@ -843,12 +961,12 @@ impl CompatibleWires {
                     let n1 = Vec3::from_points(&pos[ideb], &pp1).normalized()?;
                     let n2 = Vec3::from_points(&pos[ideb], &pp2).normalized()?;
                     let scal1 = n1.dot(&ns);
-                    if scal1 > scal_max {
+                    if (one_vertex || along) && scal1 > scal_max {
                         scal_max = scal1;
                         e_sol = e.clone();
                     }
                     let scal2 = n2.dot(&ns);
-                    if scal2 > scal_max {
+                    if (one_vertex || !along) && scal2 > scal_max {
                         scal_max = scal2;
                         e_sol = e.reversed();
                     }
@@ -862,6 +980,7 @@ impl CompatibleWires {
             mw.add_edge(&e_sol)?;
 
             let connected = build_connected_edges(&self.my_work[i], &e_sol, v2)?;
+            let mut reached = v2.clone();
             for e in connected {
                 if !exp.more() {
                     break;
@@ -886,7 +1005,9 @@ impl CompatibleWires {
                 let ns = Vec3::from_points(&pos[ideb], &pps).normalized()?;
                 let n1 = Vec3::from_points(&pos[ideb], &pp1).normalized()?;
                 let n2 = Vec3::from_points(&pos[ideb], &pp2).normalized()?;
-                if n2.dot(&ns) > n1.dot(&ns) {
+                let backwards = if vvf.is_same(&vvl) { n2.dot(&ns) > n1.dot(&ns) } else { !vvf.is_same(&reached) };
+                reached = if vvf.is_same(&reached) { vvl } else { vvf };
+                if backwards {
                     mw.add_edge(&e.reversed())?;
                 } else {
                     mw.add_edge(&e)?;
@@ -894,6 +1015,46 @@ impl CompatibleWires {
                 exp.next()?;
             }
             self.my_work[i] = mw.wire()?.clone();
+        }
+
+        // All sections run the same way round, and what lies on one side of the centre in the one does so in the others. (OCCT
+        // does not look. A corner may go to one that is there and lies a little aside, and so two may change places; and of a
+        // turned ellipse without another corner it may take the wrong way round. The body was valid, and inside out from there on.)
+        let first = points_of_edges(&self.my_work[ideb], &pos[ideb], Ok)?;
+        let axis = way_round(&first);
+        let angles = angles_round(&first, &axis);
+        for i in (ideb + 1)..=ibout {
+            let edges = points_of_edges(&self.my_work[i], &pos[ideb], |mut p| {
+                for rang in ((ideb + 1)..=i).rev() {
+                    p = transform_pnt_plane(with_rotation, &p, &pos[rang], &axe[rang], &pos[rang - 1], &axe[rang - 1])?;
+                }
+                Ok(p)
+            })?;
+            let backwards = way_round(&edges).dot(&axis) < 0.0;
+            if backwards && edges.len() == 1 {
+                let edge = WireExplorer::new(&self.my_work[i])?.current().reversed();
+                self.my_work[i] = MakeWire::from_edges(&[edge])?.wire()?.clone();
+                continue;
+            }
+            let round = angles_round(&edges, &axis);
+            let whole = |angles: &[f64]| angles.iter().sum::<f64>();
+            let exchanged = (whole(&round) - whole(&angles)).abs() < PI && round.iter().zip(&angles).any(|(a, b)| (a - b).abs() > PI);
+            if !backwards && !exchanged {
+                continue;
+            }
+            // Once more, with fewer corners taken for one.
+            if self.my_percent > 1e-6 {
+                self.my_work = given;
+                let percent = self.my_percent;
+                self.my_percent = 0.1 * percent;
+                let done = self.same_number_by_polar_method(with_rotation);
+                self.my_percent = percent;
+                return done;
+            }
+            if backwards {
+                self.my_status = ThruSectionErrorStatus::ProfilesInconsistent;
+                return Ok(());
+            }
         }
 
         if v_closed {
@@ -907,6 +1068,7 @@ impl CompatibleWires {
             let mut count = 0usize;
             let mut exp = WireExplorer::new(&self.my_work[i])?;
             while exp.more() {
+                occt_parallel::tick();
                 count += 1;
                 exp.next()?;
             }
@@ -924,6 +1086,138 @@ impl CompatibleWires {
             *self.my_map.change_from_index(i) = pieces;
         }
         Ok(())
+    }
+
+    /// Whether all sections are seen whole from their centres. (A point is.)
+    fn seen_whole_from_centres(&self) -> Result<bool> {
+        for w in &self.my_work[usize::from(self.my_d1)..self.my_work.len() - usize::from(self.my_d2)] {
+            if let Some(pln) = plane_of_wire(w)? {
+                if !seen_whole(w, pln.location(), &Vec3::from_dir(pln.axis().direction()))? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// How far the sections are from being alike as they are joined: what is left of the squared ways between counterparts after
+    /// each is shifted, turned and scaled onto the one before it, as a part of its size squared. 0: each is a copy.
+    fn left_between(&self, with_rotation: bool) -> Result<f64> {
+        let mut planes = Vec::new();
+        let mut before = Vec::<Vec<Vec3>>::new();
+        let mut left = 0.0;
+        for w in &self.my_work[usize::from(self.my_d1)..self.my_work.len() - usize::from(self.my_d2)] {
+            let pln = plane_of_wire(w)?.ok_or(Error::Failure("a section that is not flat"))?;
+            planes.push((*pln.location(), Vec3::from_dir(pln.axis().direction())));
+            let here = points_of_edges(w, &planes[0].0, |p| to_first_plane(with_rotation, &planes, p))?;
+            // The middles of short pieces, each with its share of the way round.
+            let pieces = |edges: &[Vec<Vec3>]| -> Vec<(Vec3, f64)> {
+                let all = edges.iter().flat_map(|points| points.windows(2));
+                all.map(|two| (two[0].added(&two[1]).multiplied(0.5), two[1].subtracted(&two[0]).magnitude())).collect()
+            };
+            let (a, b) = (pieces(&before), pieces(&here));
+            let whole = |of: &[(Vec3, f64)]| of.iter().map(|piece| piece.1).sum::<f64>();
+            let (long_a, long_b) = (whole(&a), whole(&b));
+            let shares: Vec<f64> = a.iter().zip(&b).map(|(p, q)| 0.5 * (p.1 / long_a + q.1 / long_b)).collect();
+            let middle = |of: &[(Vec3, f64)]| of.iter().zip(&shares).fold(Vec3::default(), |sum, (p, share)| sum.added(&p.0.multiplied(*share)));
+            let (mid_a, mid_b) = (middle(&a), middle(&b));
+            let (mut size_a, mut size_b, mut along, mut across) = (0.0, 0.0, 0.0, 0.0);
+            for ((p, q), share) in a.iter().zip(&b).zip(&shares) {
+                let (p, q) = (p.0.subtracted(&mid_a), q.0.subtracted(&mid_b));
+                size_a += share * p.dot(&p);
+                size_b += share * q.dot(&q);
+                along += share * p.dot(&q);
+                across += share * p.crossed(&q).dot(&planes[0].1);
+            }
+            if !before.is_empty() {
+                left += 1.0 - (along * along + across * across) / (size_a * size_b);
+            }
+            before = here;
+        }
+        Ok(left)
+    }
+
+    /// Cuts all sections at places that belong together by the way along them. The answer: whether that could be done.
+    fn same_number_by_length(&mut self, with_rotation: bool) -> Result<bool> {
+        const PARTS: usize = 256;
+        let (ideb, mut ifin) = (usize::from(self.my_d1), (self.my_work.len() - 1).saturating_sub(usize::from(self.my_d2)));
+        if ifin <= ideb {
+            return Ok(false);
+        }
+        let v_closed = !self.my_d1 && !self.my_d2 && self.my_work[ideb].is_same(&self.my_work[ifin]);
+        ifin -= usize::from(v_closed);
+        let mut planes = Vec::new();
+        for i in ideb..=ifin {
+            let Some(pln) = plane_of_wire(&self.my_work[i])? else {
+                return Ok(false);
+            };
+            planes.push((*pln.location(), Vec3::from_dir(pln.axis().direction())));
+        }
+
+        // The corners of each section, and by how much it is turned against the one before it.
+        let (mut axis, mut before) = (Vec3::default(), Vec::<Vec3>::new());
+        let (mut corners, mut turns) = (Vec::new(), Vec::new());
+        for i in ideb..=ifin {
+            let mut points = points_of_edges(&self.my_work[i], &planes[0].0, |p| to_first_plane(with_rotation, &planes[..=i - ideb], p))?;
+            if i == ideb {
+                axis = way_round(&points);
+            } else if way_round(&points).dot(&axis) < 0.0 {
+                let edges: Vec<Edge> = wire_edges_and_vertices(&self.my_work[i])?.iter().rev().map(|(e, _)| e.reversed()).collect();
+                self.my_work[i] = MakeWire::from_edges(&edges)?.wire()?.clone();
+                points.reverse();
+                points.iter_mut().for_each(|edge| edge.reverse());
+            }
+            let mut ends = compute_acr(&self.my_work[i])?;
+            ends[0] = 0.0;
+            if ends.len() != points.len() + 1 || ends.windows(2).any(|edge| edge[1] - edge[0] <= p_confusion()) {
+                return Ok(false);
+            }
+            let at = |k: usize| {
+                let place = k as f64 / PARTS as f64;
+                let e = ends.partition_point(|end| *end <= place).min(points.len()) - 1;
+                let along = (place - ends[e]) / (ends[e + 1] - ends[e]) * (points[e].len() - 1) as f64;
+                let j = (along as usize).min(points[e].len() - 2);
+                points[e][j].added(&points[e][j + 1].subtracted(&points[e][j]).multiplied(along - j as f64))
+            };
+            let here: Vec<Vec3> = (0..PARTS).map(at).collect();
+            // Turned so, the points lie nearest to those before: at the best place, or between it and the one beside it.
+            let fits = |turn: usize| -> f64 { before.iter().enumerate().map(|(k, p)| p.dot(&here[(k + turn) % PARTS])).sum() };
+            let all: Vec<f64> = (0..PARTS).map(fits).collect();
+            let best = (0..PARTS).fold(0, |best, k| if all[k] > all[best] { k } else { best });
+            let (low, high) = (all[(best + PARTS - 1) % PARTS], all[(best + 1) % PARTS]);
+            let bend = 2.0 * all[best] - low - high;
+            let between = if bend > 0.0 { 0.5 * (high - low) / bend } else { 0.0 };
+            turns.push((best as f64 + between) / PARTS as f64);
+            ends.pop();
+            corners.push(ends);
+            before = here;
+        }
+
+        let most = corners.iter().map(Vec::len).max().unwrap_or(1);
+        let mut cuts = Cuts::new(&corners[0], self.my_percent / most as f64);
+        for (corners, turn) in corners.iter().zip(&turns).skip(1) {
+            cuts.add(corners, *turn);
+        }
+        for i in ideb..=ifin {
+            let places: Vec<f64> = cuts.places.iter().map(|cut| cut[i - ideb]).collect();
+            let mut sorted = places.clone();
+            sorted.sort_by(f64::total_cmp);
+            let old = self.my_work[i].clone();
+            // (The places that are corners already are left out there.)
+            let cut = insert_acr(&old, &sorted, p_confusion())?;
+            self.note_pieces(&old, &cut)?;
+            let mut edges: Vec<Edge> = wire_edges_and_vertices(&cut)?.into_iter().map(|(e, _)| e).collect();
+            if edges.len() != places.len() {
+                return Ok(false);
+            }
+            // The first edge begins at the first corner of the section, which is one of the cuts: that of place 0.
+            edges.rotate_right(places.iter().position(|place| *place == 0.0).unwrap_or(0));
+            self.my_work[i] = MakeWire::from_edges(&edges)?.wire()?.clone();
+        }
+        if v_closed {
+            self.my_work[ifin + 1] = self.my_work[ideb].clone();
+        }
+        Ok(true)
     }
 
     fn same_number_by_acr(&mut self, report: bool) -> Result<()> {
@@ -944,6 +1238,7 @@ impl CompatibleWires {
         for i in 0..nb_sects {
             let mut exp = WireExplorer::new(&self.my_work[i])?;
             while exp.more() {
+                occt_parallel::tick();
                 nb_edges[i] += 1;
                 exp.next()?;
             }
@@ -964,6 +1259,7 @@ impl CompatibleWires {
                 for &val in acr.iter().take(acr.len().saturating_sub(1)).skip(1) {
                     let mut k = 0usize;
                     while k < nbdec_cap && dec[k] < val {
+                        occt_parallel::tick();
                         k += 1;
                     }
                     if k > 0 && k < nbdec_cap && dec[k - 1] < val && val < dec[k] {
@@ -976,6 +1272,7 @@ impl CompatibleWires {
             }
             let mut nbdec = 0usize;
             while nbdec < nbdec_cap && dec[nbdec] < 1.0 {
+                occt_parallel::tick();
                 nbdec += 1;
             }
             let dec2: Vec<f64> = dec[..nbdec].to_vec();
@@ -1021,6 +1318,7 @@ impl CompatibleWires {
             let mut c = 0usize;
             let mut exp = WireExplorer::new(&self.my_work[i])?;
             while exp.more() {
+                occt_parallel::tick();
                 c += 1;
                 exp.next()?;
             }
@@ -1060,6 +1358,7 @@ impl CompatibleWires {
             // (OCCT notes nothing when the first piece ends where the edge does.)
             if p1.distance(&far_end(&new[k])?) > 1.0e-3 {
                 loop {
+                    occt_parallel::tick();
                     pieces.push(new[k].0.as_shape().clone());
                     k += 1;
                     if p1.distance(&far_end(new.get(k).ok_or_else(past_end)?)?) <= 1.0e-3 {
@@ -1113,6 +1412,7 @@ impl CompatibleWires {
         {
             let mut exp = WireExplorer::new(&self.my_work[ideb])?;
             while exp.more() {
+                occt_parallel::tick();
                 prev_seq.push(exp.current_vertex().clone());
                 prev_eseq.push(exp.current().clone());
                 exp.next()?;
@@ -1138,6 +1438,7 @@ impl CompatibleWires {
             {
                 let mut exp = WireExplorer::new(&a_wire)?;
                 while exp.more() {
+                    occt_parallel::tick();
                     seq_v.push(exp.current_vertex().clone());
                     seq_e.push(exp.current().clone());
                     exp.next()?;
@@ -1309,6 +1610,7 @@ impl CompatibleWires {
             let mut exp = WireExplorer::new(&wire)?;
             let e = exp.current().clone();
             while exp.more() {
+                occt_parallel::tick();
                 seq_edges.push(exp.current().clone());
                 exp.next()?;
             }
@@ -1361,5 +1663,73 @@ impl CompatibleWires {
             self.my_work[nb_sects - 1] = self.my_work[0].clone();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_brepbuilder::make_edge::MakeVertex;
+
+    /// Sections of one outline, each larger, moved, turned a little, begun anywhere, run through either way, and with a corner
+    /// more on one side: every corner goes to its own counterpart.
+    #[test]
+    fn corners_of_outlines_alike_go_together_by_length() {
+        let outlines: [&[(f64, f64)]; 4] = [
+            &[(0., 0.), (20., 0.), (20., 4.), (5., 4.), (5., 18.), (0., 18.)],
+            &[(0., 0.), (20., 0.), (20., 15.), (16., 15.), (16., 4.), (5., 4.), (5., 15.), (0., 15.)],
+            &[(0., 0.), (30., 0.), (30., 9.), (28., 9.), (28., 2.), (0., 2.)],
+            &[(20., 0.), (4., 3.), (6., 18.), (-1., 4.), (-15., 9.), (-3., -2.), (2., -9.)],
+        ];
+        let mut state = 7u64;
+        let mut next = || {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 40) as f64 / (1u64 << 24) as f64
+        };
+        for case in 0..200 {
+            let corners = outlines[case % outlines.len()];
+            let mut places = Vec::new();
+            let mut wires = Vec::new();
+            for z in 0..3 {
+                let (k, by) = (0.5 + next(), 0.2 * (next() - 0.5));
+                let aside = Pnt::new(9. * next(), 9. * next(), 10. * z as f64);
+                places.push((k, by, aside));
+                let at = (next() * corners.len() as f64) as usize;
+                let (a, b, f) = (corners[at], corners[(at + 1) % corners.len()], 0.2 + 0.6 * next());
+                let mut more = corners.to_vec();
+                more.insert(at + 1, (a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)));
+                let begin = (next() * more.len() as f64) as usize;
+                more.rotate_left(begin);
+                if next() < 0.5 {
+                    more.reverse();
+                }
+                let put = |(x, y): (f64, f64)| {
+                    let (x, y) = (k * (x * by.cos() - y * by.sin()), k * (x * by.sin() + y * by.cos()));
+                    MakeVertex::new(&Pnt::new(aside.x() + x, aside.y() + y, aside.z()))
+                };
+                let vertices: Vec<Vertex> = more.into_iter().map(put).collect();
+                let side = |k: usize| MakeEdge::from_vertices(&vertices[k], &vertices[(k + 1) % vertices.len()]).unwrap().edge().unwrap().clone();
+                let edges: Vec<Edge> = (0..vertices.len()).map(side).collect();
+                wires.push(MakeWire::from_edges(&edges).unwrap().wire().unwrap().clone());
+            }
+            let mut all = CompatibleWires::from_sections(&wires);
+            assert!(all.same_number_by_length(true).unwrap(), "{case}");
+            // Each corner back in the outline it came from.
+            let back = |w: &Wire, (k, by, aside): (f64, f64, Pnt)| -> Vec<(f64, f64)> {
+                let there = |(_, v): &(Edge, Vertex)| {
+                    let p = Vec3::from_points(&aside, &point(v).unwrap());
+                    ((p.x() * by.cos() + p.y() * by.sin()) / k, (p.y() * by.cos() - p.x() * by.sin()) / k)
+                };
+                wire_edges_and_vertices(w).unwrap().iter().map(there).collect()
+            };
+            let sections: Vec<_> = all.my_work.iter().zip(&places).map(|(w, place)| back(w, *place)).collect();
+            // (Two of the added corners may lie near each other and make one cut.)
+            assert!(sections[0].len() > corners.len() && sections[0].len() <= corners.len() + 3, "{case}");
+            for c in corners {
+                let cut = |s: &Vec<(f64, f64)>| s.iter().position(|p| (p.0 - c.0).hypot(p.1 - c.1) < 1e-6);
+                let cuts: Vec<_> = sections.iter().map(cut).collect();
+                assert!(cuts[0].is_some() && cuts.iter().all(|k| *k == cuts[0]), "{case}: {c:?} {cuts:?}");
+            }
+        }
     }
 }

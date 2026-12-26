@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_funk.cxx`.
 
 use occt_bnd::brep_bnd_lib::uv_bounds;
@@ -97,6 +103,7 @@ pub fn fun_unk_fstasta(
         let mut cee_ffx = None;
         let mut an_exp = Explorer::find(ff, ShapeEnum::Edge);
         while an_exp.more() {
+            occt_parallel::tick();
             if ee.is_same(an_exp.current()) {
                 (cee_ffx, f_e, l_e, _) = brep_tool::curve_on_surface(ee, ff);
             }

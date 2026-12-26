@@ -18,6 +18,12 @@ use occt_intss::intsurf::util::make_transition;
 
 use super::{BlendTool, HArc, Line};
 
+/// The least step along the guide. A walk halves its step until it is smaller than this: with 0, which OCCT takes as it is,
+/// that would never happen.
+pub(super) fn guide_tolerance(tol_guide: f64) -> f64 {
+    tol_guide.abs().max(f64::MIN_POSITIVE)
+}
+
 /// `BRepBlend_BlendTool::Inters` with its two results in the variables of the caller, which keep their values when there
 /// is no crossing.
 pub(super) fn inters_into(p1: Pnt2d, p2: Pnt2d, c: &HArc, param: &mut f64, dist: &mut f64) -> Result<bool> {
@@ -118,4 +124,14 @@ fn normal_at(surf: &SurfaceAdaptor, u: f64, v: f64, d1u: Vec3, d1v: Vec3) -> Res
 /// `gce_MakePln(P1, P2, P3)`: the normal of the plane, `None` when the points lie on a line.
 pub(super) fn plane_normal(p1: &Pnt, p2: &Pnt, p3: &Pnt) -> Option<Dir> {
     MakePln::pnt_pnt_pnt(p1, p2, p3).ok().map(|p| *p.axis().direction())
+}
+
+/// The step of a walk from `from` that is shorter than one which was too large and is halved already. The step that was cut at
+/// the end `bound` of the range can be much longer than what is left. The C++ says that its half cannot go beyond the end,
+/// but it does, and then the walk goes back and forth until the step is too small. `repaired` halves it until it stays inside.
+pub(super) fn step_inside(mut step: f64, from: f64, sens: f64, bound: f64, tolgui: f64, repaired: bool) -> f64 {
+    while repaired && step.abs() > tolgui && sens * (from + sens * step - bound) > -tolgui {
+        step *= 0.5;
+    }
+    step
 }

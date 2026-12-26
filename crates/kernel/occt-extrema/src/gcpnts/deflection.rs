@@ -54,6 +54,7 @@ impl CPntsUniformDeflection {
         self.nb_points = -1;
         let eps = occt_bspl::epsilon(self.first_param);
         while self.nb_points < 2 && !self.finish {
+            occt_parallel::tick();
             self.nb_points += 1;
             let n = self.nb_points as usize;
             self.params[n] = self.first_param;
@@ -219,8 +220,14 @@ fn perform_circular<C: GcCurve + ?Sized>(
 ) -> Result<bool> {
     let mut angle = (1.0 - (deflection / c.circle_radius()?)).max(0.0);
     angle = 2.0e0 * angle.acos();
-    let mut nb = ((u2 - u1) / angle) as i32;
+    let count = (u2 - u1) / angle;
+    // Damaged numbers. The C++ cast wraps there and its caller asks for points that do not exist.
+    if count >= f64::from(i32::MAX - 2) {
+        return Err(Error::OutOfRange("GCPnts_UniformDeflection: the number of points of the arc"));
+    }
+    let mut nb = count as i32;
     nb += 2;
+    occt_parallel::ticks(nb.max(0) as usize);
     angle = (u2 - u1) / (nb - 1) as f64;
     let mut u = u1;
     for _ in 1..=nb {
@@ -284,6 +291,7 @@ impl UniformDeflection {
     ) -> Result<bool> {
         let mut it = CPntsUniformDeflection::new(c, deflection, u1, u2, eps, with_control)?;
         while it.more(c)? {
+            occt_parallel::tick();
             params.push(it.value());
             points.push(it.point());
             it.next();
@@ -305,6 +313,7 @@ impl UniformDeflection {
         let mut index = hunt(&ti, u1);
         let mut ua = u1;
         loop {
+            occt_parallel::tick();
             let ub = if index + 1 <= nb + 1 { u2.min(ti[index as usize]) } else { u2 };
             if !Self::perform_curve(params, points, c, deflection, ua, ub, eps, with_control)? {
                 return Ok(false);
@@ -495,6 +504,7 @@ impl QuasiUniformDeflection {
                 let mut index = hunt(&ti, a1);
                 let mut ua = a1;
                 loop {
+                    occt_parallel::tick();
                     let ub = if index + 1 <= nb + 1 { a2.min(ti[index as usize]) } else { a2 };
                     if !Self::perform_curve(&mut s.params, &mut s.points, c, deflection, ua, ub, eps, s.cont_c1)? {
                         break false;

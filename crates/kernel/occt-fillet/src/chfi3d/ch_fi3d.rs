@@ -28,6 +28,7 @@ use crate::error::{Error, Result};
 fn ori_edge_in_face(e: &Edge, f: &Face) -> Result<Orientation> {
     let mut exp = Explorer::find(&f.oriented(Orientation::Forward), ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         if exp.current().is_same(e) {
             return Ok(exp.current().orientation());
         }
@@ -131,6 +132,9 @@ pub fn define_connect_type(
 /// `ChFi3d::IsTangentFaces`, ChFi3d.cxx line 160.
 /// C++ defaults: `the_order = GeomAbs_G1`.
 pub fn is_tangent_faces(the_edge: &Edge, the_face1: &Face, the_face2: &Face, the_order: GeomAbsShape) -> Result<bool> {
+    if the_face1.is_null() || the_face2.is_null() {
+        return Err(Error::NoSuchObject("ChFi3d::IsTangentFaces: no face"));
+    }
     if the_order == GeomAbsShape::G1 && brep_tool::continuity_faces(the_edge, the_face1, the_face2) != Continuity::C0 {
         return Ok(true);
     }
@@ -147,6 +151,7 @@ pub fn is_tangent_faces(the_edge: &Edge, the_face1: &Face, the_face2: &Face, the
         let mut an_edge_in_face1 = Edge::default();
         let mut an_explo = Explorer::find(&a_face1, ShapeEnum::Edge);
         while an_explo.more() {
+            occt_parallel::tick();
             if an_explo.current().is_same(the_edge) {
                 an_edge_in_face1 = topods::edge(an_explo.current())?;
                 break;
@@ -243,6 +248,7 @@ pub fn is_tangent_faces(the_edge: &Edge, the_face1: &Face, the_face2: &Face, the
 fn reversed_in(e: &Edge, f: &Face) -> Option<bool> {
     let mut exp = Explorer::find(f, ShapeEnum::Edge);
     while exp.more() {
+        occt_parallel::tick();
         if e.is_same(exp.current()) {
             return Some(exp.current().orientation() == Orientation::Reversed);
         }

@@ -11,13 +11,13 @@
 use crate::brep::{Continuity, CurveRepresentation, PointRepresentation};
 use crate::error::{Error, Result};
 use crate::poly::{HTriangulation, Polygon3D, PolygonOnTriangulation, Triangulation};
-use crate::shape_set::geom_read::{read_curve, read_curve2d, read_surface, Source};
+use crate::shape_set::geom_read::{ax2_of, ax3_of, read_curve, read_curve2d, read_surface, Source};
 use crate::shape_set::geom_write::{write_curve, write_curve2d, write_surface, Sink};
 use crate::shape_set::{Geometry, LocationSet, ShapeSet};
 use crate::top_abs::{Orientation, ShapeEnum};
 use crate::top_loc::Location;
-use crate::topods::{Builder, Edge, Shape};
-use occt_gp::{Pnt2d, Trsf};
+use crate::topods::{Builder, Edge, Face, Shape};
+use occt_gp::{Ax2, Ax22d, Ax3, Dir, Dir2d, Pnt2d, Trsf, XY, XYZ};
 use std::sync::Arc;
 
 /// BinTools_FormatVersion
@@ -49,16 +49,16 @@ impl FormatVersion {
 }
 
 /// The ostream (BinTools_OStream, PutReal, PutInteger, PutBool, PutExtChar).
-struct Out(Vec<u8>);
+pub(crate) struct Out(pub Vec<u8>);
 
 impl Out {
     fn text(&mut self, s: &str) {
         self.0.extend_from_slice(s.as_bytes());
     }
-    fn byte(&mut self, b: u8) {
+    pub fn byte(&mut self, b: u8) {
         self.0.push(b);
     }
-    fn index(&mut self, i: usize) {
+    pub fn index(&mut self, i: usize) {
         self.int(i as i32);
     }
 }
@@ -94,21 +94,7 @@ pub fn write_set(set: &ShapeSet, s: &Shape, version: FormatVersion) -> Vec<u8> {
     let mut o = Out(Vec::with_capacity(4096));
     o.text(&format!("\n{}\n", version.title()));
     write_locations(&set.locations, &mut o);
-    o.text(&format!("Curve2ds {}\n", set.curves2d.items.len()));
-    for c in &set.curves2d.items {
-        write_curve2d(c, &mut o);
-    }
-    o.text(&format!("Curves {}\n", set.curves.items.len()));
-    for c in &set.curves.items {
-        write_curve(c, &mut o);
-    }
-    write_polygons3d(&set.polygons3d.items, &mut o);
-    write_polygons_on_triangulation(&set.nodes.items, &mut o);
-    o.text(&format!("Surfaces {}\n", set.surfaces.items.len()));
-    for c in &set.surfaces.items {
-        write_surface(c, &mut o);
-    }
-    write_triangulations(&set.triangulations.items, version, &mut o);
+    write_geometry(set, version, &mut o);
     o.text(&format!("\nTShapes {}\n", set.nb_shapes()));
     for sh in &set.shapes {
         o.byte(sh.shape_type() as u8);
@@ -125,6 +111,25 @@ pub fn write_set(set: &ShapeSet, s: &Shape, version: FormatVersion) -> Vec<u8> {
     }
     write_reference(set, s, &mut o);
     o.0
+}
+
+/// BinTools_ShapeSet::WriteGeometry, after the locations
+pub(crate) fn write_geometry(set: &ShapeSet, version: FormatVersion, o: &mut Out) {
+    o.text(&format!("Curve2ds {}\n", set.curves2d.items.len()));
+    for c in &set.curves2d.items {
+        write_curve2d(c, o);
+    }
+    o.text(&format!("Curves {}\n", set.curves.items.len()));
+    for c in &set.curves.items {
+        write_curve(c, o);
+    }
+    write_polygons3d(&set.polygons3d.items, o);
+    write_polygons_on_triangulation(&set.nodes.items, o);
+    o.text(&format!("Surfaces {}\n", set.surfaces.items.len()));
+    for c in &set.surfaces.items {
+        write_surface(c, o);
+    }
+    write_triangulations(&set.triangulations.items, version, o);
 }
 
 /// BinTools_ShapeSet::WritePolygon3D
@@ -198,6 +203,7 @@ fn write_locations(locs: &LocationSet, o: &mut Out) {
         o.index(locs.find_index(&Location::from_datum(l.first_datum())));
         o.int(l.first_power());
         while !l2.is_identity() {
+            occt_parallel::tick();
             o.index(locs.find_index(&Location::from_datum(l2.first_datum())));
             o.int(l2.first_power());
             l2 = l2.next_location().clone();
@@ -280,7 +286,7 @@ fn write_shape(set: &ShapeSet, s: &Shape, version: FormatVersion, o: &mut Out) {
                     write_uv_points(uv1, uv2, version, o);
                 }
                 CurveRepresentation::CurveOnClosedSurface {
-                    g, pcurve, pcurve2, surface, continuity, uv21, uv22, ..
+                    g, pcurve, pcurve2, surface, continuity, uv
                 } => {
                     o.byte(3);
                     o.index(set.curves2d.find(Some(pcurve)));
@@ -290,7 +296,7 @@ fn write_shape(set: &ShapeSet, s: &Shape, version: FormatVersion, o: &mut Out) {
                     o.index(set.locations.index(&g.location));
                     o.real(g.first);
                     o.real(g.last);
-                    write_uv_points(uv21, uv22, version, o);
+                    write_uv_points(&uv[2], &uv[3], version, o);
                 }
                 CurveRepresentation::CurveOn2Surfaces { location, surface, surface2, location2, continuity } => {
                     o.byte(4);
@@ -352,14 +358,24 @@ fn write_uv_points(first: &Pnt2d, last: &Pnt2d, version: FormatVersion, o: &mut 
 }
 
 /// The istream (GetReal, GetInteger, GetBool, GetExtChar).
-struct In<'a> {
+pub(crate) struct In<'a> {
     s: &'a [u8],
     pos: usize,
     failed: bool,
+    /// Directions and frames are taken as they are written ([`crate::exact`]). OCCT normalises the directions and
+    /// computes a frame again from two of them.
+    exact: bool,
 }
 
-impl In<'_> {
-    fn take<const N: usize>(&mut self) -> [u8; N] {
+impl<'a> In<'a> {
+    pub fn new(s: &'a [u8], exact: bool) -> In<'a> {
+        In { s, pos: 0, failed: false, exact }
+    }
+    /// Whether every byte was read.
+    pub fn at_end(&self) -> bool {
+        self.pos == self.s.len()
+    }
+    pub fn take<const N: usize>(&mut self) -> [u8; N] {
         match self.s.get(self.pos..self.pos + N) {
             Some(b) => {
                 self.pos += N;
@@ -372,11 +388,12 @@ impl In<'_> {
         }
     }
     /// IS.get()
-    fn byte(&mut self) -> u8 {
+    pub fn byte(&mut self) -> u8 {
         self.take::<1>()[0]
     }
     fn skip_blanks(&mut self) {
         while self.s.get(self.pos).is_some_and(|b| b.is_ascii_whitespace()) {
+            occt_parallel::tick();
             self.pos += 1;
         }
     }
@@ -385,6 +402,7 @@ impl In<'_> {
         self.skip_blanks();
         let start = self.pos;
         while self.s.get(self.pos).is_some_and(|b| !b.is_ascii_whitespace()) {
+            occt_parallel::tick();
             self.pos += 1;
         }
         std::str::from_utf8(&self.s[start..self.pos]).unwrap_or("")
@@ -399,7 +417,7 @@ impl In<'_> {
         self.check(n)
     }
     /// A value, unless the file ended.
-    fn check<T>(&self, v: T) -> Result<T> {
+    pub fn check<T>(&self, v: T) -> Result<T> {
         if self.failed {
             return Err(Error::Format("Storage_StreamTypeMismatchError"));
         }
@@ -429,6 +447,41 @@ impl Source for In<'_> {
     fn real(&mut self) -> f64 {
         f64::from_le_bytes(self.take())
     }
+    fn dir(&mut self) -> Dir {
+        let v = XYZ::new(self.real(), self.real(), self.real());
+        if self.exact {
+            return Dir::from_xyz_unchecked(v);
+        }
+        Dir::from_xyz(v).unwrap_or(Dir::DX)
+    }
+    fn dir2d(&mut self) -> Dir2d {
+        let v = XY::new(self.real(), self.real());
+        if self.exact {
+            return Dir2d::from_xy_unchecked(v);
+        }
+        Dir2d::new(v.x(), v.y()).unwrap_or_default()
+    }
+    fn ax2(&mut self) -> Option<Ax2> {
+        let (p, n, vx, vy) = (self.pnt(), self.dir(), self.dir(), self.dir());
+        if self.exact {
+            return Some(Ax2::from_parts_unchecked(p, n, vx, vy));
+        }
+        ax2_of(p, n, vx)
+    }
+    fn ax3(&mut self) -> Option<Ax3> {
+        let (p, n, vx, vy) = (self.pnt(), self.dir(), self.dir(), self.dir());
+        if self.exact {
+            return Some(Ax3::from_parts_unchecked(p, n, vx, vy));
+        }
+        ax3_of(p, n, vx, vy)
+    }
+    fn ax22d(&mut self) -> Ax22d {
+        let (p, vx, vy) = (self.pnt2d(), self.dir2d(), self.dir2d());
+        if self.exact {
+            return Ax22d::from_parts_unchecked(p, vx, vy);
+        }
+        Ax22d::new(p, vx, vy)
+    }
 }
 
 /// BinTools::Read(S, stream)
@@ -447,8 +500,9 @@ pub struct Reader<'a> {
 impl<'a> Reader<'a> {
     /// The version line and the locations.
     pub fn new(bytes: &'a [u8]) -> Result<Reader<'a>> {
-        let mut i = In { s: bytes, pos: 0, failed: false };
+        let mut i = In::new(bytes, false);
         let version = loop {
+            occt_parallel::tick();
             let rest = &i.s[i.pos..];
             let Some(end) = rest.iter().position(|b| *b == b'\n') else {
                 return Err(Error::Format("File was not written with this version of the topology"));
@@ -485,7 +539,7 @@ impl<'a> Reader<'a> {
 
     /// The result and how many bytes the shape takes.
     pub fn finish_all(mut self) -> Result<(Shape, usize)> {
-        self.read_geometry()?;
+        read_geometry(&mut self.i, self.version, &mut self.sets)?;
         let nb = self.i.table("TShapes")?;
         for _ in 0..nb {
             let t = ShapeEnum::from_i32(self.i.byte().into()).ok_or(Error::Format("Unexpected topology type"))?;
@@ -495,27 +549,6 @@ impl<'a> Reader<'a> {
         }
         let s = self.read_subs(nb)?.unwrap_or_default();
         Ok((s, self.i.pos))
-    }
-
-    /// ReadGeometry
-    fn read_geometry(&mut self) -> Result<()> {
-        let i = &mut self.i;
-        self.sets.curves2d = read_table(i, "Curve2ds", read_curve2d)?;
-        self.sets.curves = read_table(i, "Curves", read_curve)?;
-        self.sets.polygons3d = read_table(i, "Polygon3D", read_polygon3d)?;
-        self.sets.nodes = read_table(i, "PolygonOnTriangulations", read_polygon_on_triangulation)?;
-        self.sets.surfaces = read_table(i, "Surfaces", read_surface)?;
-        let version = self.version;
-        self.sets.triangulations = read_table(i, "Triangulations", |i| read_triangulation(i, version))?;
-        Ok(())
-    }
-
-    /// Curve(I), Curve2d(I), Surface(I): 0 is a null handle, a number past the end is an error.
-    fn at<T: Clone>(v: &[Option<T>], i: i32) -> Result<Option<T>> {
-        if i == 0 {
-            return Ok(None);
-        }
-        usize::try_from(i - 1).ok().and_then(|i| v.get(i)).cloned().ok_or(Error::Format("Standard_OutOfRange: geometry index"))
     }
 
     fn location(&mut self) -> Result<Location> {
@@ -535,13 +568,13 @@ impl<'a> Reader<'a> {
                 let natural = self.i.boolean();
                 let tol = self.i.real();
                 let s = self.i.int();
-                let s = Self::at(&self.sets.surfaces, s)?;
+                let s = at(&self.sets.surfaces, s)?;
                 let l = self.location()?;
                 b.update_face(&f, s, &l, tol)?;
                 b.natural_restriction(&f, natural)?;
                 if self.i.byte() == 2 {
                     let t = self.i.int();
-                    let t = Self::at(&self.sets.triangulations, t)?;
+                    let t = at(&self.sets.triangulations, t)?;
                     b.update_face_triangulation(&f, t, true)?;
                 }
                 f.into()
@@ -559,6 +592,7 @@ impl<'a> Reader<'a> {
         let p = self.i.pnt();
         let v = Builder.make_vertex(&p, tol);
         loop {
+            occt_parallel::tick();
             let mut p1 = 0.0;
             let val;
             if self.version == FormatVersion::V3 {
@@ -585,7 +619,7 @@ impl<'a> Reader<'a> {
                 0 => break,
                 1 => {
                     let c = self.i.int();
-                    Self::at(&self.sets.curves, c)?.map(|c| PointRepresentation::OnCurve {
+                    at(&self.sets.curves, c)?.map(|c| PointRepresentation::OnCurve {
                         parameter: p1,
                         curve: Some(c),
                         location: Location::default(),
@@ -593,7 +627,7 @@ impl<'a> Reader<'a> {
                 }
                 2 => {
                     let (pc, s) = (self.i.int(), self.i.int());
-                    let (pc, s) = (Self::at(&self.sets.curves2d, pc)?, Self::at(&self.sets.surfaces, s)?);
+                    let (pc, s) = (at(&self.sets.curves2d, pc)?, at(&self.sets.surfaces, s)?);
                     (pc.is_some() && s.is_some()).then_some(PointRepresentation::OnCurveOnSurface {
                         parameter: p1,
                         pcurve: pc,
@@ -604,7 +638,7 @@ impl<'a> Reader<'a> {
                 3 => {
                     let p2 = self.i.real();
                     let s = self.i.int();
-                    Self::at(&self.sets.surfaces, s)?.map(|s| PointRepresentation::OnSurface {
+                    at(&self.sets.surfaces, s)?.map(|s| PointRepresentation::OnSurface {
                         parameter: p1,
                         parameter2: p2,
                         surface: Some(s),
@@ -636,13 +670,14 @@ impl<'a> Reader<'a> {
         let flag = self.i.boolean();
         b.degenerated(&e, flag)?;
         loop {
+            occt_parallel::tick();
             let val = self.i.byte();
             self.i.check(())?;
             match val {
                 0 => break,
                 1 => {
                     let c = self.i.int();
-                    let c = Self::at(&self.sets.curves, c)?;
+                    let c = at(&self.sets.curves, c)?;
                     let l = self.location()?;
                     let (first, last) = (self.i.real(), self.i.real());
                     if c.is_some() {
@@ -653,15 +688,15 @@ impl<'a> Reader<'a> {
                 2 | 3 => {
                     let closed = val == 3;
                     let pc = self.i.int();
-                    let c1 = Self::at(&self.sets.curves2d, pc)?;
+                    let c1 = at(&self.sets.curves2d, pc)?;
                     let (mut c2, mut reg) = (None, Continuity::C0);
                     if closed {
                         let pc2 = self.i.int();
-                        c2 = Self::at(&self.sets.curves2d, pc2)?;
+                        c2 = at(&self.sets.curves2d, pc2)?;
                         reg = continuity(self.i.byte())?;
                     }
                     let s = self.i.int();
-                    let s = Self::at(&self.sets.surfaces, s)?;
+                    let s = at(&self.sets.surfaces, s)?;
                     let l = self.location()?;
                     let (first, last) = (self.i.real(), self.i.real());
                     let uv = self.version.has_uv_points().then(|| (self.i.pnt2d(), self.i.pnt2d()));
@@ -683,10 +718,10 @@ impl<'a> Reader<'a> {
                 4 => {
                     let reg = continuity(self.i.byte())?;
                     let s = self.i.int();
-                    let s = Self::at(&self.sets.surfaces, s)?;
+                    let s = at(&self.sets.surfaces, s)?;
                     let l = self.location()?;
                     let s2 = self.i.int();
-                    let s2 = Self::at(&self.sets.surfaces, s2)?;
+                    let s2 = at(&self.sets.surfaces, s2)?;
                     let l2 = self.location()?;
                     if s.is_some() && s2.is_some() {
                         b.continuity(&e, s.as_ref(), s2.as_ref(), &l, &l2, reg)?;
@@ -717,6 +752,7 @@ impl<'a> Reader<'a> {
             *f = self.i.boolean();
         }
         while let Some(sub) = self.read_subs(nb)? {
+            occt_parallel::tick();
             Builder.add(s, &sub)?;
         }
         let [free, modified, checked, orientable, closed, infinite, convex] = flags;
@@ -729,7 +765,7 @@ impl<'a> Reader<'a> {
         s.set_infinite(infinite);
         s.set_convex(convex);
         if self.version == FormatVersion::V1 && t == ShapeEnum::Face {
-            return Err(Error::NotImplemented("BRepTools::Update of a binary .brep of version 1"));
+            crate::brep::tool::update_face(&Face::from_shape_unchecked(s.clone()));
         }
         Ok(())
     }
@@ -759,6 +795,25 @@ impl<'a> Reader<'a> {
         s.set_location(self.location()?);
         self.i.check(Some(s))
     }
+}
+
+/// BinTools_ShapeSet::ReadGeometry
+pub(crate) fn read_geometry(i: &mut In, version: FormatVersion, sets: &mut Geometry) -> Result<()> {
+    sets.curves2d = read_table(i, "Curve2ds", read_curve2d)?;
+    sets.curves = read_table(i, "Curves", read_curve)?;
+    sets.polygons3d = read_table(i, "Polygon3D", read_polygon3d)?;
+    sets.nodes = read_table(i, "PolygonOnTriangulations", read_polygon_on_triangulation)?;
+    sets.surfaces = read_table(i, "Surfaces", read_surface)?;
+    sets.triangulations = read_table(i, "Triangulations", |i| read_triangulation(i, version))?;
+    Ok(())
+}
+
+/// Curve(I), Curve2d(I), Surface(I): 0 is a null handle, a number past the end is an error.
+pub(crate) fn at<T: Clone>(v: &[Option<T>], i: i32) -> Result<Option<T>> {
+    if i == 0 {
+        return Ok(None);
+    }
+    usize::try_from(i.wrapping_sub(1)).ok().and_then(|i| v.get(i)).cloned().ok_or(Error::Format("Standard_OutOfRange: geometry index"))
 }
 
 /// BinTools_*Set::Read. OCCT stops at an entry it cannot build.
@@ -849,6 +904,7 @@ fn read_locations(i: &mut In) -> Result<LocationSet> {
             2 => {
                 let mut l = Location::default();
                 loop {
+                    occt_parallel::tick();
                     let l1 = i.int();
                     if l1 == 0 || i.failed {
                         break;
@@ -867,7 +923,7 @@ fn read_locations(i: &mut In) -> Result<LocationSet> {
     Ok(map)
 }
 
-fn continuity(c: u8) -> Result<Continuity> {
+pub(crate) fn continuity(c: u8) -> Result<Continuity> {
     use Continuity as C;
     [C::C0, C::G1, C::C1, C::G2, C::C2, C::C3, C::CN].get(usize::from(c)).copied().ok_or(Error::Format("GeomAbs_Shape"))
 }

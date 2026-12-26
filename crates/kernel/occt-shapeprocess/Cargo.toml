@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+occt-parallel = { path = "../occt-parallel" }
 occt-gp = { path = "../occt-gp" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }
@@ -25,6 +26,8 @@ occt-shapefix = { path = "../occt-shapefix" }
 occt-shapeupgrade = { path = "../occt-shapeupgrade" }
 
 [dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+occt-check = { path = "../occt-check" }
 occt-gprop = { path = "../occt-gprop" }
 occt-shapediff = { path = "../occt-shapediff" }
 occt-testkit = { path = "../occt-testkit" }

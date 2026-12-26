@@ -81,6 +81,7 @@ pub(crate) fn children(s: &Shape) -> Vec<Shape> {
     let mut v = Vec::new();
     let mut it = TIterator::of(s);
     while it.more() {
+        occt_parallel::tick();
         v.push(it.value().clone());
         it.next();
     }
@@ -371,6 +372,7 @@ fn make_new_shape_no_loc(
         a_new_shape = a_new_shape.oriented(Orientation::Forward);
         let mut it = TIterator::new(&a_shape, false, is_remove_loc);
         while it.more() {
+            occt_parallel::tick();
             let sub = it.value();
             let (sub_done, new_sub) = make_new_shape_no_loc(sub, anc_for_children, is_remove_loc, map)?;
             is_done = is_done || sub_done;
@@ -525,6 +527,7 @@ pub(crate) fn wire_edges(w: &Wire) -> Result<Vec<Edge>> {
     let mut exp = occt_brepadaptor::wire_explorer::WireExplorer::new(w)?;
     let mut res = Vec::new();
     while exp.more() {
+        occt_parallel::tick();
         res.push(exp.current().clone());
         exp.next()?;
     }
@@ -535,20 +538,33 @@ pub(crate) fn wire_edges_and_vertices(w: &Wire) -> Result<Vec<(Edge, Vertex)>> {
     let mut exp = occt_brepadaptor::wire_explorer::WireExplorer::new(w)?;
     let mut res = Vec::new();
     while exp.more() {
+        occt_parallel::tick();
         res.push((exp.current().clone(), exp.current_vertex().clone()));
         exp.next()?;
     }
     Ok(res)
 }
 
-/// A solid of a closed shell, the shell turned when its inside is out.
+/// A solid of a closed shell, the shell turned when its inside is out. Where that is a matter of the last digit (a path that
+/// goes back along itself makes a wall twice), the volume decides.
 pub(crate) fn orient_closed_solid_shell(shell: &Shape) -> Result<Shape> {
     let bb = Builder;
     let mut solid = bb.make_solid();
     bb.add(solid.as_shape(), shell)?;
     let mut sc = occt_classify::brep_class3d::SolidClassifier::new(solid.as_shape())?;
     sc.perform_infinite_point()?;
-    if sc.state() == occt_topo::top_abs::State::In {
+    let mut inside_out = sc.state() == occt_topo::top_abs::State::In;
+    if sc.is_doubled() {
+        let volume = occt_gprop::volume_properties(solid.as_shape(), false, false).map(|g| g.mass());
+        let area = occt_gprop::surface_properties(solid.as_shape(), false).map(|g| g.mass());
+        if let (Ok(volume), Ok(area)) = (volume, area) {
+            // (A body as thin as nothing has no side to turn out.)
+            if volume.abs() > occt_gp::precision::confusion() * area {
+                inside_out = volume < 0.0;
+            }
+        }
+    }
+    if inside_out {
         solid = bb.make_solid();
         bb.add(solid.as_shape(), &shell.reversed())?;
     }

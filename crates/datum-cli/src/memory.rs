@@ -229,6 +229,29 @@ pub(crate) fn lanes_that_fit(parts: usize, memory: &Memory) -> usize {
         .count()
 }
 
+/// Let the threads of this process share as many malloc arenas as the machine has cores (glibc; a
+/// no-op elsewhere, and where the user set `MALLOC_ARENA_MAX`). glibc gives every thread an arena
+/// of its own, up to eight for each core, and what one thread frees is of no use to the others:
+/// with a pool of threads for each lane and for each batch, half of a large design's memory was
+/// such holes. To be called while there is one thread. Memory only, as [`give_back_freed`].
+pub(crate) fn share_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const M_ARENA_MAX: std::ffi::c_int = -8;
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            let arenas = std::ffi::c_int::try_from(cores()).unwrap_or(std::ffi::c_int::MAX);
+            // SAFETY: `mallopt` takes two numbers and only sets a limit of the allocator; no other
+            // thread runs yet.
+            unsafe {
+                mallopt(M_ARENA_MAX, arenas);
+            }
+        }
+    }
+}
+
 /// Return the heap memory freed so far to the system (glibc's `malloc_trim`; a no-op
 /// elsewhere). A check that ends on a lane thread (`crate::phases::Lane`) frees its
 /// shapes, meshes and kernel scratch into the malloc arenas of the threads that allocated

@@ -10,7 +10,6 @@
 //!
 //! Format versions 1 to 3. A curve or a surface that cannot be built becomes a null handle, as in OCCT.
 //! A node number that is outside of its triangulation is an error here, OCCT keeps it.
-//! Not supported: the V1 `Check` pass on faces (BRepTools::Update).
 
 use crate::brep::{Continuity, PointRepresentation};
 use crate::error::{Error, Result};
@@ -33,6 +32,7 @@ struct In<'a> {
 impl<'a> In<'a> {
     fn skip_ws(&mut self) {
         while self.pos < self.s.len() && self.s[self.pos].is_ascii_whitespace() {
+            occt_parallel::tick();
             self.pos += 1;
         }
     }
@@ -41,6 +41,7 @@ impl<'a> In<'a> {
         self.skip_ws();
         let start = self.pos;
         while self.pos < self.s.len() && !self.s[self.pos].is_ascii_whitespace() {
+            occt_parallel::tick();
             self.pos += 1;
         }
         if start == self.pos {
@@ -52,6 +53,7 @@ impl<'a> In<'a> {
     fn getline(&mut self) -> &'a str {
         let start = self.pos;
         while self.pos < self.s.len() && self.s[self.pos] != b'\n' {
+            occt_parallel::tick();
             self.pos += 1;
         }
         let line = std::str::from_utf8(&self.s[start..self.pos]).unwrap_or("");
@@ -86,6 +88,7 @@ impl Source for In<'_> {
         }
         let digits = self.pos;
         while self.pos < self.s.len() && self.s[self.pos].is_ascii_digit() {
+            occt_parallel::tick();
             self.pos += 1;
         }
         if digits == self.pos {
@@ -119,6 +122,7 @@ impl Source for In<'_> {
         let b = w.as_bytes();
         let digits = |mut k: usize| {
             while b.get(k).is_some_and(u8::is_ascii_digit) {
+                occt_parallel::tick();
                 k += 1;
             }
             k
@@ -241,6 +245,7 @@ fn read_locations(i: &mut In) -> Result<LocationSet> {
             l = Location::default();
             let mut l1 = i.int();
             while l1 != 0 && !i.fail {
+                occt_parallel::tick();
                 let p = i.int();
                 l = map.location(l1)?.powered(p).multiplied(&l);
                 l1 = i.int();
@@ -295,6 +300,7 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Geometry, f
             }
             let v = b.make_vertex(&p, tol);
             loop {
+                occt_parallel::tick();
                 let p1 = i.real();
                 if i.fail {
                     return Err(fail());
@@ -363,6 +369,7 @@ fn read_shape_geometry(b: &Builder, t: ShapeEnum, i: &mut In, sets: &Geometry, f
             b.same_range(&e, i.int() == 1)?;
             b.degenerated(&e, i.int() == 1)?;
             loop {
+                occt_parallel::tick();
                 let val = i.int();
                 match val {
                     1 => {
@@ -536,6 +543,7 @@ pub fn read(text: &str) -> Result<ReadResult> {
     let mut i = In { s: text.as_bytes(), pos: 0, fail: false };
     // The version line.
     let format = loop {
+        occt_parallel::tick();
         if i.pos >= i.s.len() {
             return Err(Error::Format("File was not written with this version of the topology"));
         }
@@ -567,6 +575,7 @@ pub fn read(text: &str) -> Result<ReadResult> {
         let flags = i.word().as_bytes().to_vec();
         // Read(SS, IS, nbShapes): references count from the end of the full table.
         while let Some(ss) = read_ref(&mut i, &shapes, nb as usize, &sets)? {
+            occt_parallel::tick();
             b.add(&s, &ss)?;
         }
         let bit = |k: usize| flags.get(k) == Some(&b'1');
@@ -577,6 +586,9 @@ pub fn read(text: &str) -> Result<ReadResult> {
         s.set_closed(bit(4));
         s.set_infinite(bit(5));
         s.set_convex(bit(6));
+        if format == 1 && t == ShapeEnum::Face {
+            crate::brep::tool::update_face(&Face::from_shape_unchecked(s.clone()));
+        }
         shapes.push(s);
     }
     let shape = read_ref(&mut i, &shapes, shapes.len(), &sets)?.unwrap_or_default();

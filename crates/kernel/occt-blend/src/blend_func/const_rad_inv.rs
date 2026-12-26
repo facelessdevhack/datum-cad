@@ -10,9 +10,9 @@ use occt_brepadaptor::{Curve2dAdaptor, CurveAdaptor, SurfaceAdaptor};
 use occt_gp::{precision, Pnt, Pnt2d, Vec3};
 use occt_math::{Matrix, Vector};
 
-use crate::blend_func::compute_normal;
+use crate::blend_func::{compute_normal, BlendFuncConstRad};
 use crate::error::{Error, Result, NULL};
-use crate::linear::{linear1_plus, linear2, linear3, linear3_plus, Unit};
+use crate::linear::{copy_into, linear1_plus, linear2, linear3, linear3_plus, Unit};
 
 /// Finds the section of a rolling ball of constant radius that touches a curve on one surface.
 pub struct BlendFuncConstRadInv {
@@ -25,6 +25,8 @@ pub struct BlendFuncConstRadInv {
     choix: i32,
     first: bool,
     error: Option<Error>,
+    /// Not in OCCT: the sections are those of the ball itself, see `BlendFuncConstRad::rolling_ball`.
+    ball: Option<Box<BlendFuncConstRad>>,
 }
 
 impl BlendFuncConstRadInv {
@@ -39,7 +41,39 @@ impl BlendFuncConstRadInv {
             choix: 0,
             first: false,
             error: None,
+            ball: None,
         }
+    }
+
+    /// Once the radius is set.
+    pub fn rolling_ball(mut self) -> Self {
+        let mut ball = BlendFuncConstRad::new(self.surf1.clone(), self.surf2.clone(), self.curv.clone()).rolling_ball();
+        ball.set(self.ray1.abs(), self.choix);
+        self.ball = Some(Box::new(ball));
+        self
+    }
+
+    /// `values` for the ball: the unknowns are the places on the curve and on the guide, and the point on the other surface.
+    fn ball_values(&mut self, x: &Vector, f: Option<&mut Vector>, d: Option<&mut Matrix>) -> Result<bool> {
+        let on = self.csurf.as_ref().ok_or(NULL)?.d1(x[1])?;
+        let (here, other) = if self.first { (1, 3) } else { (3, 1) };
+        let mut at = Vector::new(1, 4);
+        (at[here], at[here + 1]) = (on.p.x(), on.p.y());
+        (at[other], at[other + 1]) = (x[3], x[4]);
+        let ball = self.ball.as_mut().ok_or(NULL)?;
+        let (e, dedx, dedt) = ball.at_ball(&at, x[2])?;
+        if let Some(f) = f {
+            copy_into(f.as_mut_slice(), e.as_slice());
+        }
+        if let Some(d) = d {
+            for i in 1..=4 {
+                d[(i, 1)] = dedx[(i, here)] * on.d1.x() + dedx[(i, here + 1)] * on.d1.y();
+                d[(i, 2)] = dedt[i];
+                d[(i, 3)] = dedx[(i, other)];
+                d[(i, 4)] = dedx[(i, other + 1)];
+            }
+        }
+        Ok(true)
     }
 
     pub fn set(&mut self, r: f64, choix: i32) {
@@ -140,6 +174,9 @@ impl BlendFuncConstRadInv {
     }
 
     pub fn value(&mut self, x: &Vector, f: &mut Vector) -> Result<bool> {
+        if self.ball.is_some() {
+            return self.ball_values(x, Some(f), None);
+        }
         let r = self.curv.d1(x[2])?;
         let ptcur = r.p;
         let d1cur = r.d1;
@@ -220,6 +257,9 @@ impl BlendFuncConstRadInv {
     }
 
     pub fn derivatives(&mut self, x: &Vector, d: &mut Matrix) -> Result<bool> {
+        if self.ball.is_some() {
+            return self.ball_values(x, None, Some(d));
+        }
         let d1u1: Vec3;
         let d1v1: Vec3;
         let d1u2: Vec3;
@@ -419,6 +459,9 @@ impl BlendFuncConstRadInv {
     }
 
     pub fn values(&mut self, x: &Vector, f: &mut Vector, d: &mut Matrix) -> Result<bool> {
+        if self.ball.is_some() {
+            return self.ball_values(x, Some(f), Some(d));
+        }
         let d1u1: Vec3;
         let d1v1: Vec3;
         let d1u2: Vec3;

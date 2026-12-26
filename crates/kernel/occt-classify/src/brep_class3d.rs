@@ -14,6 +14,7 @@
 
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, CurveAdaptor, SurfaceAdaptor};
+use occt_extrema::curve_tool::CurveTool;
 use occt_extrema::{ExtPC, ExtPElC};
 use occt_extrema2::curve::AdCurve;
 use occt_extrema2::ext_cc::ExtCC;
@@ -21,9 +22,9 @@ use occt_extrema2::ext_ps::ExtPS;
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_extrema2::int_cs::{real_to_int, HInter, TransitionOnCurve};
 use occt_extrema2::ubtree::{Selector, UBTree, UBTreeFiller};
-use occt_geom::{Curve, GeomAdaptorCurve, GeomAdaptorSurface, GeomSurface, HCurve, Line};
+use occt_geom::{Curve, CurveType, GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, Line};
 use occt_gp::precision::{self, REAL_LAST};
-use occt_gp::{elclib, Dir, Lin, Lin2d, Pnt, Pnt2d, Vec3, XYZ};
+use occt_gp::{elclib, Ax2, Dir, Lin, Lin2d, Pnt, Pnt2d, Vec3, XYZ};
 use occt_math::bullard::BullardGenerator;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
@@ -40,6 +41,34 @@ use crate::{Error, Result};
 /// An edge's curve for Extrema.
 fn edge_curve(e: &Edge) -> Result<AdCurve> {
     Ok(AdCurve::new(CurveAdaptor::BRep(Box::new(BRepAdaptorCurve::new(e)?)))?)
+}
+
+/// Not in OCCT: whether a spline stays farther than `tol` from a line for certain. Seen along the line, each of its pieces lies
+/// within the box of its poles. (A crossing line where two surfaces touch may have a thousand pieces, and OCCT looks for the
+/// nearest places in each of them.)
+fn misses(c: &AdCurve, l: &Lin, tol: f64) -> Result<bool> {
+    if c.get_type() != CurveType::BSplineCurve {
+        return Ok(false);
+    }
+    let spline = c.bspline()?;
+    if spline.weights_opt().is_some_and(|weights| weights.iter().any(|w| *w <= 0.0)) {
+        return Ok(false);
+    }
+    let (from, across) = (l.location(), Ax2::from_pnt_dir(*l.location(), *l.direction()));
+    let ways = [*across.x_direction(), *across.y_direction()];
+    let flat = |p: &Pnt| ways.map(|w| (p.x() - from.x()) * w.x() + (p.y() - from.y()) * w.y() + (p.z() - from.z()) * w.z());
+    let mut poles: Vec<[f64; 2]> = spline.poles().iter().map(flat).collect();
+    let round = 1e-12 * poles.iter().flatten().fold(1.0, |m: f64, x| m.max(x.abs()));
+    let of_one = spline.degree() as usize + 1;
+    if GeomCurve::is_periodic(spline) {
+        poles.extend_from_within(..(of_one - 1).min(poles.len()));
+    }
+    let clear = |piece: &[[f64; 2]], i: usize| {
+        let (low, high) = piece.iter().fold((f64::MAX, f64::MIN), |(low, high), p| (low.min(p[i]), high.max(p[i])));
+        low > tol + round || high < -tol - round
+    };
+    // (A coordinate that is no number is on no side.)
+    Ok(poles.iter().flatten().all(|x| x.is_finite()) && poles.windows(of_one).all(|piece| clear(piece, 0) || clear(piece, 1)))
 }
 
 /// GeomAdaptor_Curve of a Geom_Line.
@@ -132,6 +161,9 @@ impl Selector<BndBox> for SelectorLine<'_> {
                 let mut tsq = bt::tolerance_edge(&e);
                 tsq *= tsq;
                 let c = edge_curve(&e)?;
+                if misses(&c, &self.l, tsq.sqrt())? {
+                    return Ok(false);
+                }
                 let (f, l) = bt::range(&e);
                 let lc = GeomAdaptorCurve::with_bounds(&line_curve(&self.l), self.lc_first, self.lc_last)?;
                 let ext = ExtCC::with_ranges(&c, &lc, f, l, self.lc_first, self.lc_last, 1.0e-10, 1.0e-10)?;
@@ -311,6 +343,7 @@ fn faces_of(s: &Shape) -> Vec<Face> {
     let mut v = Vec::new();
     let mut ex = Explorer::find(s, ShapeEnum::Face);
     while ex.more() {
+        occt_parallel::tick();
         v.push(Face::from_shape_unchecked(ex.current().clone()));
         ex.next();
     }
@@ -348,6 +381,7 @@ impl SolidExplorer {
             }
             let mut exe = Explorer::find(f, ShapeEnum::Edge);
             while exe.more() {
+                occt_parallel::tick();
                 let e = exe.current();
                 if !matches!(e.orientation(), Orientation::Internal | Orientation::External)
                     && !bt::degenerated(&Edge::from_shape_unchecked(e.clone()))
@@ -400,6 +434,7 @@ impl SolidExplorer {
         let face = face0.oriented(Orientation::Forward);
         let mut ex = Explorer::find(face.as_shape(), ShapeEnum::Edge);
         while ex.more() {
+            occt_parallel::tick();
             let edge = Edge::from_shape_unchecked(ex.current().clone());
             ex.next();
             if bt::curve_on_surface(&edge, &face).0.is_none() {
@@ -425,6 +460,7 @@ impl SolidExplorer {
             let mut nb_edges = 0;
             let mut oex = Explorer::find(face.as_shape(), ShapeEnum::Edge);
             while oex.more() {
+                occt_parallel::tick();
                 let other = Edge::from_shape_unchecked(oex.current().clone());
                 if other.orientation() != Orientation::External && !other.as_shape().is_equal(edge.as_shape()) {
                     let ae = BRepClassEdge::new(&other, &face);
@@ -447,9 +483,10 @@ impl SolidExplorer {
             }
             // OCCT's `while (APointExist)`: the flag never changes in the loop, every exit is a return.
             if exist {
-                let classifier = FClass2d::new(&face, precision::confusion())?;
+                let classifier = FClass2d::with_corners(&face, precision::confusion())?;
                 let s = BRepAdaptorSurface::new(&face, false)?;
                 loop {
+                    occt_parallel::tick();
                     param_init *= 0.41234;
                     let u = p.x() + param_init * t.x();
                     let v = p.y() + param_init * t.y();
@@ -527,8 +564,10 @@ impl SolidExplorer {
             let mid_v = (v1 + v2) * 0.5;
             let mut u = du + mid_u;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = dv + mid_v;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -536,8 +575,10 @@ impl SolidExplorer {
             }
             let mut u = -du + mid_u;
             while u > u1 {
+                occt_parallel::tick();
                 let mut v = -dv + mid_v;
                 while v > v1 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v -= dv;
                 }
@@ -545,8 +586,10 @@ impl SolidExplorer {
             }
             let mut u = -du + mid_u;
             while u > u1 {
+                occt_parallel::tick();
                 let mut v = dv + mid_v;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -554,8 +597,10 @@ impl SolidExplorer {
             }
             let mut u = du + mid_u;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = -dv + mid_v;
                 while v > v1 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v -= dv;
                 }
@@ -571,8 +616,10 @@ impl SolidExplorer {
             }
             let mut u = du + u1;
             while u < u2 {
+                occt_parallel::tick();
                 let mut v = dv + v1;
                 while v < v2 {
+                    occt_parallel::tick();
                     try_uv!(u, v);
                     v += dv;
                 }
@@ -620,11 +667,12 @@ impl SolidExplorer {
         let mut restr = true;
         let mut test_invert = false;
         loop {
+            occt_parallel::tick();
             self.first_face += 1;
             let faces = faces_of(&self.shape);
             for face0 in faces.iter().skip((self.first_face - 1).max(0) as usize) {
                 if test_invert {
-                    let cls = FClass2d::new(face0, precision::confusion())?;
+                    let cls = FClass2d::with_corners(face0, precision::confusion())?;
                     if cls.perform_infinite_point()? == State::In {
                         restr = false;
                         let k = self.inter_index(face0);
@@ -701,6 +749,7 @@ impl SolidExplorer {
                     apoint = ap;
                 }
                 loop {
+                    occt_parallel::tick();
                     index_point += 1;
                     if self.point_in_the_face(
                         &face,
@@ -971,12 +1020,13 @@ pub struct SolidClassifier {
     pub explorer: SolidExplorer,
     state: i32,
     face: Option<Face>,
+    doubled: bool,
 }
 
 impl SolidClassifier {
     /// BRepClass3d_SolidClassifier(S)
     pub fn new(s: &Shape) -> Result<SolidClassifier> {
-        Ok(SolidClassifier { explorer: SolidExplorer::new(s)?, state: 0, face: None })
+        Ok(SolidClassifier { explorer: SolidExplorer::new(s)?, state: 0, face: None, doubled: false })
     }
 
     /// BRepClass3d_SolidClassifier::Load(S)
@@ -1030,6 +1080,7 @@ impl SolidClassifier {
         let mut faulty = true;
         let mut ind_face = 0;
         while faulty {
+            occt_parallel::tick();
             if ind_face == 0 {
                 se.first_face = 0;
             }
@@ -1115,6 +1166,11 @@ impl SolidClassifier {
                         add_w = add_w.max(get_add_to_param(&l, par, &boxf));
                     }
                     inter.perform(&l, -least, (par * 10.0).min(par + add_w))?;
+                    if inter.touched().is_some() {
+                        // How often it goes through nobody can say: another one is needed.
+                        faulty = true;
+                        break;
+                    }
                     if !inter.is_done() {
                         self.state = 1;
                         continue;
@@ -1182,6 +1238,12 @@ impl SolidClassifier {
         Ok(())
     }
 
+    /// Whether the last answer of [`SolidClassifier::perform_infinite_point`] is a matter of the last digit: two walls lie in
+    /// one place there, one crossed inwards and one outwards. No body without a fault has such walls.
+    pub fn is_doubled(&self) -> bool {
+        self.doubled
+    }
+
     /// PerformInfinitePoint(Tol)
     pub fn perform_infinite_point(&mut self) -> Result<()> {
         let se = &mut self.explorer;
@@ -1191,6 +1253,7 @@ impl SolidClassifier {
         }
         let mut rng = BullardGenerator::default();
         self.face = None;
+        self.doubled = false;
         self.state = 2;
         let faces: Vec<Face> = shells_of(&se.shape).into_iter().flatten().collect();
         for _ in 0..10 {
@@ -1204,36 +1267,41 @@ impl SolidClassifier {
                 let mut parmin = REAL_LAST;
                 let mut state = State::Out;
                 let mut transition = TransitionOnCurve::Tangent;
+                let mut doubled = false;
                 for cur in &faces {
                     let k = se.inter_index(cur);
                     let Some(inter) = se.inters.get_mut(k.wrapping_sub(1)) else {
                         return Err(Error::NoSuchObject("BRepClass3d_SolidExplorer::Intersector"));
                     };
-                    inter.perform(&lin, -REAL_LAST, parmin)?;
-                    if inter.is_done() && inter.nb_pnt() > 0 {
-                        let mut imin = 1;
-                        for i in 2..=inter.nb_pnt() {
-                            if inter.w_parameter(i) < inter.w_parameter(imin) {
-                                imin = i;
-                            }
+                    inter.perform(&lin, -REAL_LAST, parmin + precision::confusion())?;
+                    if inter.touched().is_some() {
+                        state = State::Unknown;
+                        break;
+                    }
+                    if !inter.is_done() {
+                        continue;
+                    }
+                    for i in 1..=inter.nb_pnt() {
+                        let (w, crossed) = (inter.w_parameter(i), inter.transition(i));
+                        if w < parmin - precision::confusion() {
+                            doubled = false;
+                        } else if w <= parmin + precision::confusion() {
+                            doubled |= crossed != transition;
                         }
-                        parmin = inter.w_parameter(imin);
-                        state = inter.state(imin);
-                        transition = inter.transition(imin);
+                        // (Of two in one place the later face counts, but the first point of each.)
+                        if w < parmin || (w == parmin && i == 1) {
+                            (parmin, state, transition) = (w, inter.state(i), crossed);
+                        }
                     }
                 }
                 if state == State::In {
-                    match transition {
-                        TransitionOnCurve::Out => {
-                            self.state = 3;
-                            return Ok(());
-                        }
-                        TransitionOnCurve::In => {
-                            self.state = 4;
-                            return Ok(());
-                        }
-                        TransitionOnCurve::Tangent => {}
-                    }
+                    self.state = match transition {
+                        TransitionOnCurve::Out => 3,
+                        TransitionOnCurve::In => 4,
+                        TransitionOnCurve::Tangent => continue,
+                    };
+                    self.doubled = doubled;
+                    return Ok(());
                 }
             }
         }
@@ -1246,6 +1314,7 @@ fn shells_of(s: &Shape) -> Vec<Vec<Face>> {
     let mut v = Vec::new();
     let mut ex = Explorer::find(s, ShapeEnum::Shell);
     while ex.more() {
+        occt_parallel::tick();
         v.push(faces_of(ex.current()));
         ex.next();
     }
@@ -1284,4 +1353,51 @@ fn direct_children(s: &Shape) -> impl Iterator<Item = Shape> {
             s
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_geom::BSplineCurve;
+
+    fn part(i: usize, k: usize) -> f64 {
+        ((i * 7919 + k * 104_729) % 10_007) as f64 / 10_007.0 - 0.5
+    }
+
+    /// A spline that is said to miss a line comes nowhere near it: open and closed ones, with weights and without.
+    #[test]
+    fn a_spline_that_misses_a_line_is_nowhere_near_it() {
+        let (mut missed, mut near) = (0, 0);
+        for i in 0..600 {
+            let closed = i % 2 == 1;
+            let n = 12;
+            let poles: Vec<Pnt> = (0..n).map(|k| Pnt::new(part(i, 3 * k), part(i, 3 * k + 1), part(i, 3 * k + 2))).collect();
+            let (knots, mults): (Vec<f64>, Vec<i32>) = if closed {
+                ((0..=n).map(|k| k as f64).collect(), vec![1; n + 1])
+            } else {
+                ((0..=n - 3).map(|k| k as f64).collect(), (0..=n - 3).map(|k| if k % (n - 3) == 0 { 4 } else { 1 }).collect())
+            };
+            let c = if i % 3 == 0 {
+                let weights = (0..n).map(|k| 1.0 + part(i, k + 90)).collect();
+                BSplineCurve::new_rational(poles, weights, knots, mults, 3, closed, false).unwrap()
+            } else {
+                BSplineCurve::new(poles, knots, mults, 3, closed).unwrap()
+            };
+            let adaptor = GeomAdaptorCurve::new(&HCurve::new(Curve::BSpline(c))).unwrap();
+            let c = AdCurve::new(CurveAdaptor::Geom(adaptor)).unwrap();
+            let way = Dir::new(part(i, 50), part(i, 51), part(i, 52)).unwrap();
+            let l = Lin::from_pnt_dir(Pnt::new(part(i, 53), part(i, 54), part(i, 55)), way);
+            let least = (0..=4000)
+                .map(|k| c.first_parameter() + (c.last_parameter() - c.first_parameter()) * k as f64 / 4000.0)
+                .map(|t| l.distance(&CurveTool::value(&c, t).unwrap()))
+                .fold(f64::MAX, f64::min);
+            if misses(&c, &l, 0.01).unwrap() {
+                missed += 1;
+                assert!(least > 0.01, "{i}: {least}");
+            } else {
+                near += 1;
+            }
+        }
+        assert!(missed > 100 && near > 100, "{missed} missed, {near} near");
+    }
 }

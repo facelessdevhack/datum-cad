@@ -948,6 +948,33 @@ fn smooth_profiles_feed_sweep_revolve_and_loft() {
     assert!(ring > 100.0 * reference.volume(prism).unwrap() / 8.0);
 }
 
+/// The kernel gives both as valid solids. Part of their volume counts as negative.
+#[test]
+fn an_arc_sweep_across_its_axis_and_a_loft_with_a_negative_volume_are_refused() {
+    let elbow =
+        |diameter: f64| format!("sweep(circle_profile({diameter}mm), arc_path(10mm, 80deg))");
+    // A disc that touches the axis is swept: centroid distance times area.
+    close(
+        volume_of(&format!("return {};", elbow(20.0))),
+        PI * 100.0 * 10.0 * 80f64.to_radians(),
+        1e-6,
+        "an elbow that touches its axis",
+    );
+    lower_err(&format!("return {};", elbow(20.1)), "E0443");
+    lower_err(&format!("return {};", elbow(35.0)), "E0443");
+
+    // The smooth wall swings out between the squares, and through the flat ends.
+    let square = |r: f64| {
+        format!("polygon_profile([({r}mm, 0mm), (0mm, {r}mm), (-{r}mm, 0mm), (0mm, -{r}mm)])")
+    };
+    let sections = [20.0, 8.0, 12.0, 5.0].map(square).join(", ");
+    lower_err(
+        &format!("return loft([{sections}], 6mm, datum_z());"),
+        "E0443",
+    );
+    assert!(volume_of(&format!("return loft([{sections}], 60mm, datum_z());")) > 0.0);
+}
+
 #[test]
 fn spline_that_crosses_between_simple_landmarks_is_rejected_by_the_kernel() {
     // The thin tongue between the two tall arms folds across its neighboring arm
@@ -1187,4 +1214,252 @@ fn sector_profile_can_fillet_its_sharp_corners() {
     );
     let sharp = 75. * PI / 4.;
     assert!(v < sharp && v > sharp - 1., "filleted volume {v}");
+}
+
+/// The designs of issue #284, a trapezoid and an L lofted to their half turns, are refused. Sound neighbours of them are built,
+/// with the volume of the prismoidal formula: a sixth of the height times the areas of both ends and four times that in the
+/// middle, whose corners lie halfway between those of the ends.
+#[test]
+#[cfg(not(feature = "opencascade"))] // (The C++ side builds the crossing ones too.)
+fn a_loft_to_a_half_turn_is_refused_and_its_sound_neighbours_are_built() {
+    type Corners = Vec<(f64, f64)>;
+    let trapezoid = vec![(-20.0, -5.0), (20.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
+    let l = vec![
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 10.0),
+        (10.0, 10.0),
+        (10.0, 30.0),
+        (0.0, 30.0),
+    ];
+    let turned = |corners: &Corners, degrees: f64| -> Corners {
+        let (s, c) = degrees.to_radians().sin_cos();
+        corners
+            .iter()
+            .map(|(x, y)| (c * x - s * y, s * x + c * y))
+            .collect()
+    };
+    let area = |p: &Corners| -> f64 {
+        let next = p.iter().cycle().skip(1);
+        p.iter()
+            .zip(next)
+            .map(|(a, b)| 0.5 * (a.0 * b.1 - a.1 * b.0))
+            .sum()
+    };
+    let loft = |low: &Corners, high: &Corners| {
+        let mut b = OcctBackend::new();
+        let low = b.profile(low).expect("lower");
+        let high = b.profile(high).expect("upper");
+        let high = b.translate(high, 0.0, 0.0, 20.0).expect("moved");
+        let solid = b.loft(&[low, high])?;
+        b.volume(solid)
+    };
+    for (corners, what) in [
+        (&trapezoid, "turn inside out"),
+        (&l, "run through each other"),
+    ] {
+        let error = loft(corners, &turned(corners, 180.0)).expect_err("its walls cross");
+        let told = format!("{error:?}");
+        assert!(
+            told.contains("intersects itself") && told.contains(what),
+            "{told}"
+        );
+    }
+    let small: Corners = l.iter().map(|(x, y)| (0.5 * x, 0.5 * y)).collect();
+    for (low, high) in [
+        (&trapezoid, turned(&trapezoid, 20.0)),
+        (&l, turned(&l, 20.0)),
+        (&l, small),
+    ] {
+        let half = low
+            .iter()
+            .zip(&high)
+            .map(|(p, q)| (0.5 * (p.0 + q.0), 0.5 * (p.1 + q.1)));
+        let whole = 20.0 / 6.0 * (area(low) + 4.0 * area(&half.collect()) + area(&high));
+        let volume = loft(low, &high).expect("a sound loft");
+        assert!(
+            (volume - whole).abs() < 1e-6 * whole,
+            "{volume} for {whole}"
+        );
+    }
+}
+
+/// A U and a thin hook, each below a copy that is 1.3 times as large, turned by 1 degree and has one more point, in the middle of
+/// its lowest side. The rays from the centre by which OCCT looks for the counterparts find a wrong order there: 4728.147 and
+/// 3161.994 mm3, without an error (#288). When every corner goes to its own counterpart, the section at the part t of the height
+/// is the outline times (1 - t) + 1.3 t R, R the turn, and so the volume is known.
+#[test]
+#[cfg(not(feature = "opencascade"))]
+fn a_loft_to_a_turned_copy_with_one_more_point_joins_the_counterparts() {
+    let u: &[(f64, f64)] = &[
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 30.0),
+        (25.0, 30.0),
+        (25.0, 5.0),
+        (5.0, 5.0),
+        (5.0, 30.0),
+        (0.0, 30.0),
+    ];
+    let hook: &[(f64, f64)] = &[
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 9.0),
+        (28.0, 9.0),
+        (28.0, 2.0),
+        (0.0, 2.0),
+    ];
+    for (low, area, height, right) in [(u, 400.0, 10.0, 5319.736), (hook, 74.0, 30.0, 2952.453)] {
+        let (s, c) = 1f64.to_radians().sin_cos();
+        let known = area * height / 3.0 * (1.0 + 1.3 * 1.3 + 1.3 * c);
+        close(known, right, 1e-6, "the formula");
+        let mut high = low.to_vec();
+        high.insert(1, (15.0, 0.0));
+        for (x, y) in &mut high {
+            (*x, *y) = (1.3 * (c * *x - s * *y), 1.3 * (s * *x + c * *y));
+        }
+        let mut b = OcctBackend::new();
+        let low = b.profile(low).expect("lower");
+        let high = b.profile(&high).expect("upper");
+        let high = b.translate(high, 0.0, 0.0, height).expect("moved");
+        let solid = b.loft(&[low, high]).expect("a sound loft");
+        close(b.volume(solid).expect("volume"), known, 1e-6, "the loft");
+    }
+}
+
+/// An L below a square, and a circle below a rounded rectangle that is turned a little. The rays from the centre by which
+/// OCCT looks for the counterparts of the corners find no order there, and it had no loft ("NCollection_DataMap::Find").
+#[test]
+#[cfg(not(feature = "opencascade"))]
+fn lofts_whose_corners_the_rays_from_the_centre_do_not_find() {
+    type Points = Vec<(f64, f64)>;
+    // Straight walls between the points of the one outline and those of the other: the area is of degree 2 in the height.
+    let between = |low: &Points, high: &Points, height: f64| -> f64 {
+        let area = |t: f64| -> f64 {
+            let at = |k: usize| {
+                let (p, q) = (low[k % low.len()], high[k % low.len()]);
+                (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))
+            };
+            let sides = (0..low.len()).map(|k| (at(k), at(k + 1)));
+            sides.map(|(a, b)| 0.5 * (a.0 * b.1 - a.1 * b.0)).sum()
+        };
+        height / 6.0 * (area(0.0) + 4.0 * area(0.5) + area(1.0))
+    };
+    let mut b = OcctBackend::new();
+
+    // Seen from the corner at 0, those of the square lie at the same parts of the way round as four of the L. The other two
+    // go to a sixth of the way along a side.
+    let l: Points = vec![
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 5.0),
+        (5.0, 5.0),
+        (5.0, 30.0),
+        (0.0, 30.0),
+    ];
+    let square: Points = vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)];
+    let sixth = 20.0 / 6.0;
+    let cut: Points = vec![
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, sixth),
+        (20.0, 20.0),
+        (sixth, 20.0),
+        (0.0, 20.0),
+    ];
+    let low = b.profile(&l).expect("an L");
+    let high = b.profile(&square).expect("a square");
+    let high = b.translate(high, 0.0, 0.0, 25.0).expect("moved");
+    let solid = b.loft(&[low, high]).expect("an L below a square");
+    let (volume, whole) = (b.volume(solid).unwrap(), between(&l, &cut, 25.0));
+    assert!(
+        (volume - whole).abs() < 1e-6 * whole,
+        "{volume} for {whole}"
+    );
+
+    // The circle is met at the same parts of the way round, begun on the long axis of the rectangle.
+    let (long, wide, r, turn) = (16.0, 9.0, 2.5, 6.0_f64);
+    let low = b.profile_ellipse(4.5, 4.5).expect("a circle");
+    let (x, y) = (0.5 * long, 0.5 * wide);
+    let corners = [(x, -y), (x, y), (-x, y), (-x, -y)];
+    let high = b.profile(&corners).expect("a rectangle");
+    let round = corners.map(|(x, y)| (x, y, r));
+    let high = b.fillet_profile(high, r, &round).expect("rounded");
+    let high = b.rotate_z(high, turn).expect("turned");
+    let high = b.translate(high, 0.0, 0.0, 9.0).expect("moved");
+    let solid = b
+        .loft(&[low, high])
+        .expect("a circle below a rounded rectangle");
+    let (up, back, arc) = (y - r, x - r, 0.5 * std::f64::consts::PI * r);
+    let quarter = up + arc + back;
+    // A quarter of the outline from the middle of the right side on.
+    let on = |way: f64| {
+        if way < up {
+            (x, way)
+        } else if way < up + arc {
+            let (s, c) = ((way - up) / r).sin_cos();
+            (x - r + r * c, y - r + r * s)
+        } else {
+            (x - r - (way - up - arc), y)
+        }
+    };
+    const PARTS: usize = 4000;
+    let rectangle: Points = (0..4 * PARTS)
+        .map(|k| {
+            let way = (k % PARTS) as f64 / PARTS as f64 * quarter;
+            match k / PARTS {
+                0 => on(way),
+                1 => (-on(quarter - way).0, on(quarter - way).1),
+                2 => (-on(way).0, -on(way).1),
+                _ => (on(quarter - way).0, -on(quarter - way).1),
+            }
+        })
+        .map(|(x, y)| {
+            let (s, c) = turn.to_radians().sin_cos();
+            (c * x - s * y, s * x + c * y)
+        })
+        .collect();
+    let circle: Points = (0..4 * PARTS)
+        .map(|k| {
+            let angle = 360.0 * k as f64 / (4 * PARTS) as f64 + turn;
+            let (s, c) = angle.to_radians().sin_cos();
+            (4.5 * c, 4.5 * s)
+        })
+        .collect();
+    let (volume, whole) = (b.volume(solid).unwrap(), between(&circle, &rectangle, 9.0));
+    assert!(
+        (volume - whole).abs() < 1e-4 * whole,
+        "{volume} for {whole}"
+    );
+}
+
+/// Ellipses turned to and fro: the smooth wall through all four swings out between the last two, and goes through itself
+/// within one of its faces. It is closed and valid, and its volume counts the loops with signs.
+#[test]
+#[cfg(not(feature = "opencascade"))] // (The C++ side only looks for faces that cross each other, and takes it.)
+fn a_loft_that_goes_through_itself_is_refused() {
+    let sections = [
+        (0.0, 8.5081, 1.2248, 0.939),
+        (1.6441, -4.2869, 1.6338, 1.1352),
+        (6.4377, 12.7986, 1.2315, 0.6232),
+        (14.4896, -15.2145, 1.3458, 0.8976),
+    ];
+    let loft = |count: usize| {
+        let mut b = OcctBackend::new();
+        let sections: Vec<_> = sections[..count]
+            .iter()
+            .map(|&(z, turn, long, short): &(f64, f64, f64, f64)| {
+                let face = b.profile_ellipse(long, short).expect("ellipse");
+                let face = b.rotate_z(face, turn.to_radians()).expect("turned");
+                b.translate(face, 0.0, 0.0, z).expect("moved")
+            })
+            .collect();
+        b.loft(&sections)
+    };
+    loft(3).expect("the first three make a sound body");
+    let error = loft(4).expect_err("it goes through itself");
+    assert!(
+        format!("{error:?}").contains("intersects itself"),
+        "{error:?}"
+    );
 }

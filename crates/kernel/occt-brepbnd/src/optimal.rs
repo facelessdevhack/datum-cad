@@ -59,8 +59,11 @@ pub fn add_optimal(s: &Shape, b: &mut BndBox, use_triangulation: bool, use_shape
     for f in each(s, ShapeEnum::Face, ShapeEnum::Shape) {
         let f = Face::from_shape_unchecked(f);
         let mut own = BndBox::new();
-        if !(use_triangulation && add_triangulation(&f, &mut own)) {
-            if bt::surface(&f).0.is_none() {
+        // Its triangles are all that a face without a surface has. BRepBndLib::Add takes them in any case, OCCT's
+        // AddOptimal leaves the face out where it was told to use no triangles.
+        let is_free = bt::surface(&f).0.is_none();
+        if !((use_triangulation || is_free) && add_triangulation(&f, &mut own)) {
+            if is_free {
                 continue;
             }
             add_face(&f, given(bt::tolerance_face(&f)), &given, &mut own)?;
@@ -137,7 +140,7 @@ fn add_edges(f: &Face, given: &impl Fn(f64) -> f64, b: &mut BndBox) -> Result<()
 /// CanUseEdges: whether a face on this surface sticks out no farther than its edges. It does not where a straight line in
 /// the surface goes through every point. OCCT takes an offset surface for one if its basis is one; but only the offset of
 /// a plane, a cylinder, a cone or a drawn curve has such lines again.
-fn can_use_edges(s: &SurfaceAdaptor) -> Result<bool> {
+pub(crate) fn can_use_edges(s: &SurfaceAdaptor) -> Result<bool> {
     Ok(match s.get_type()? {
         SurfaceType::Plane | SurfaceType::Cylinder | SurfaceType::Cone | SurfaceType::SurfaceOfExtrusion => true,
         SurfaceType::SurfaceOfRevolution => s.basis_curve()?.get_type() == CurveType::Line,

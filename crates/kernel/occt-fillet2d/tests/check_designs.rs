@@ -3,15 +3,18 @@
 //! faces of drilled bodies, frames inside frames, slits, open and loose outlines. The same status after every call, the
 //! same places of the new and the changed edges, and a face that is written as the same text.
 
+mod common;
+
+use common::in_one_wire;
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_fillet2d::{
     find_connected_edges, Builder, ConstructionError, Error, MakeFillet2d, Result,
 };
 use occt_gp::Vec3;
 use occt_shapediff::read_text;
-use occt_topo::brep_tools::write;
 use occt_testkit::fs;
 use occt_topo::brep::tool;
+use occt_topo::brep_tools::write;
 use occt_topo::top_exp;
 use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
 use occt_topo::topods::{self, Edge, Face, Vertex};
@@ -238,7 +241,7 @@ fn check(case: &Value) -> std::result::Result<bool, String> {
         Made::Api(m) => m.shape().ok().cloned(),
         Made::Builder(m) => Some(m.result()),
     };
-    let got = shape.as_ref().map(|s| write(s)).unwrap_or_default();
+    let got = (shape.as_ref()).map_or_else(String::new, |s| write(&in_one_wire(s, &face)));
     let expected: Vec<String> = text.lines().map(without_garbage).collect();
     if let Some((a, b)) = got.lines().zip(&expected).find(|(a, b)| a != b) {
         return Err(format!("text {a}, OCCT {b}"));
@@ -332,13 +335,12 @@ fn like_occt_many() {
 /// Outlines with an offset curve, whose first corner is rounded: the new face has another plane, on which the offset
 /// curve has to be projected. Two corners between lines are rounded, too, in a case whose face comes out turned round.
 #[test]
-#[ignore = "fault: occt-extrema does not approximate an offset curve on a plane, and occt-topo drops the error; the rounded face is turned round (repaired by aab59360 on kernel/gaps)"]
 fn beside_an_offset_curve() {
     compare("check_fillet2d_designs", Some("offset curve"));
 }
 
 #[test]
-#[ignore = "fault: as beside_an_offset_curve; needs OCCT_GOLDENS"]
+#[ignore = "needs OCCT_GOLDENS"]
 fn beside_an_offset_curve_many() {
     compare("check_fillet2d_designs_many", Some("offset curve"));
 }

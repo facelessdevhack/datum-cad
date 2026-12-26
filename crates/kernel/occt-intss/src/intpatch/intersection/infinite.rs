@@ -50,8 +50,10 @@ pub(super) fn get_min_max_xyz_pnt(s: &Surface) -> Result<(Pnt, Pnt)> {
     let (mut pt_max, mut pt_min) = (Pnt::default(), Pnt::default());
     let mut u = s.first_u_parameter();
     while u <= s.last_u_parameter() {
+        occt_parallel::tick();
         let mut v = s.first_v_parameter();
         while v <= s.last_v_parameter() {
+            occt_parallel::tick();
             let p = s.d0(u, v)?;
             let c = p.xyz().modulus();
             if c > t_max {
@@ -416,6 +418,7 @@ pub fn check_singular_points(s1: &Surface, d1: &mut TopolTool, s2: &Surface, sam
     let tol = precision::confusion();
     d1.init();
     while d1.more() {
+        occt_parallel::tick();
         let bnd = d1.value()?;
         let (pinf, psup) = (bnd.first_parameter(), bnd.last_parameter());
         if precision::is_negative_infinite(pinf) || precision::is_positive_infinite(psup) {
@@ -430,7 +433,9 @@ pub fn check_singular_points(s1: &Surface, d1: &mut TopolTool, s2: &Surface, sam
         let mut pmid = occt_gp::XYZ::new(0., 0., 0.);
         let mut nb = 0;
         let mut t = pinf;
-        while t <= psup {
+        // A border without a length is looked at once, where OCCT stays for ever.
+        while t <= psup && nb <= NB_BND_PNTS && (nb == 0 || dt > 0.) {
+            occt_parallel::tick();
             let p1 = bnd.value(t)?;
             let d = s1.d1(p1.x(), p1.y())?;
             pp1 = d.p;

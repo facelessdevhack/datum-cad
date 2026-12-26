@@ -79,7 +79,7 @@ fn eval_parameters(bis: &Geom2dAdaptorCurve, ac: &Geom2dAdaptorCurve, tol: f64) 
         }
     }
     // Bubble
-    params.sort_by(|a, b| a.on_bisector.partial_cmp(&b.on_bisector).unwrap_or(std::cmp::Ordering::Equal));
+    params.sort_by(|a, b| occt_gp::ccmp(a.on_bisector, b.on_bisector));
     Ok(params)
 }
 
@@ -228,6 +228,7 @@ impl TrimEdgeTool {
         // Both parallels have to be cut as often; else try with larger tolerances.
         let mut tries = 0;
         while tries < nn && (points2.len() != params.len() || (points2.is_empty() && params.is_empty())) {
+            occt_parallel::tick();
             tol_init *= 10.0;
             params = self.crossings(&ac1, &self.s1, tol_init)?;
             points2 = self.crossings(&ac2, &self.s2, tol_init)?;
@@ -279,6 +280,7 @@ impl TrimEdgeTool {
         }
         let mut i = 0;
         while i < params.len().min(points2.len()) {
+            occt_parallel::tick();
             let (x1, x2) = (params[i].on_bisector, points2[i].on_bisector);
             let d = (x1 - x2).abs();
             if d > SAME && d <= tol_init {

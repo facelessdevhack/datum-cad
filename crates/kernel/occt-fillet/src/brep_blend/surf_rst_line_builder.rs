@@ -19,7 +19,7 @@ use occt_intss::intsurf::transition::{Transition, TypeTrans};
 use occt_math::{FunctionSetRoot, Vector};
 use occt_topo::top_abs::{Orientation, State};
 
-use super::walk_common::{arc_transition, inters_into, line_direction, NormalBy};
+use super::walk_common::{arc_transition, guide_tolerance, inters_into, line_direction, step_inside, NormalBy};
 use super::{BlendTool, Extremity, HArc, HDomain, HVertex, Line};
 
 /// Walks along the spine and computes the sections of a blend between a surface and a restriction curve of another one.
@@ -45,6 +45,7 @@ pub struct SurfRstLineBuilder {
     sens: f64,
     decrochdeb: bool,
     decrochfin: bool,
+    repaired: bool,
 }
 
 impl SurfRstLineBuilder {
@@ -71,7 +72,13 @@ impl SurfRstLineBuilder {
             sens: 0.0,
             decrochdeb: false,
             decrochfin: false,
+            repaired: false,
         }
+    }
+
+    /// Without the faults of OCCT that DEPARTURES.md names.
+    pub fn repair(&mut self, on: bool) {
+        self.repaired = on;
     }
 
     pub fn is_done(&self) -> bool {
@@ -121,6 +128,7 @@ impl SurfRstLineBuilder {
         (*lastpt2d).set_coord(uprev, vprev);
         self.domain1.init();
         while self.domain1.more() {
+            occt_parallel::tick();
             nbarc += 1;
             ok = false;
             if byinter {
@@ -168,7 +176,7 @@ impl SurfRstLineBuilder {
         self.line = Line::new();
         self.tolpoint3d = tol3d;
         self.tolpoint2d = tol2d;
-        self.tolgui = tol_guide.abs();
+        self.tolgui = guide_tolerance(tol_guide);
         self.fleche = fleche.abs();
         self.rebrou = false;
         self.pasmax = max_step.abs();
@@ -260,7 +268,7 @@ impl SurfRstLineBuilder {
         self.line = Line::new();
         self.tolpoint3d = tol3d;
         self.tolpoint2d = tol2d;
-        self.tolgui = tol_guide.abs();
+        self.tolgui = guide_tolerance(tol_guide);
         self.rebrou = false;
         if pmax - pdep >= 0.0 {
             self.sens = 1.0;
@@ -469,6 +477,7 @@ impl SurfRstLineBuilder {
             self.param = parprec + self.sens * stepw;
         }
         while !arrive {
+            occt_parallel::tick();
             let mut bonpoint = true;
             func.set_param(self.param)?;
             rsnld.perform_bounded(func, &parinit, &infbound, &supbound, false);
@@ -662,7 +671,7 @@ impl SurfRstLineBuilder {
                         arrive = true;
                         if (self.line.nb_points() as i32) >= 2 {}
                     } else {
-                        // This cannot go beyond the bound.
+                        stepw = step_inside(stepw, parprec, self.sens, bound, self.tolgui, self.repaired);
                         self.param = parprec + self.sens * stepw;
                     }
                 }
@@ -782,6 +791,7 @@ impl SurfRstLineBuilder {
         self.domain1.init();
         let mut nbarc = 1;
         while nbarc < index_sol {
+            occt_parallel::tick();
             nbarc += 1;
             self.domain1.next();
         }
@@ -816,6 +826,7 @@ impl SurfRstLineBuilder {
             self.domain1.init();
             nbarc = 1;
             while nbarc < index_sol {
+                occt_parallel::tick();
                 nbarc += 1;
                 self.domain1.next();
             }
@@ -842,6 +853,7 @@ impl SurfRstLineBuilder {
             self.domain1.init_vertex_iterator(arc)?;
             *is_vtx = !self.domain1.more_vertex();
             while !*is_vtx {
+                occt_parallel::tick();
                 *vtx = Some(self.domain1.vertex()?);
                 if (BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, arc)? - solinv[3]).abs()
                     <= BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, arc)?
@@ -893,6 +905,7 @@ impl SurfRstLineBuilder {
             self.domain2.init_vertex_iterator(&self.rst)?;
             *is_vtx = !self.domain2.more_vertex();
             while !*is_vtx {
+                occt_parallel::tick();
                 *vtx = Some(self.domain2.vertex()?);
                 if (BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &self.rst)? - solinv[1]).abs()
                     <= BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, &self.rst)?
@@ -974,6 +987,7 @@ impl SurfRstLineBuilder {
             self.domain2.init_vertex_iterator(&self.rst)?;
             *is_vtx = !self.domain2.more_vertex();
             while !*is_vtx {
+                occt_parallel::tick();
                 *vtx = Some(self.domain2.vertex()?);
                 if (BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &self.rst)? - wpoint).abs()
                     <= BlendTool::tolerance(vtx.as_ref().ok_or(NULL)?, &self.rst)?
@@ -1035,10 +1049,12 @@ impl SurfRstLineBuilder {
         } else {
             extrem.set_vertex(vtx.clone().ok_or(NULL)?);
             while iter.more() {
+                occt_parallel::tick();
                 let arc_b = iter.value()?;
                 if !Rc::ptr_eq(&arc_b, &arc) {
                     iter.init_vertex_iterator(&arc_b)?;
                     while iter.more_vertex() {
+                        occt_parallel::tick();
                         if iter.identical(vtx.as_ref().ok_or(NULL)?, &iter.vertex()?)? {
                             let prm = BlendTool::parameter(vtx.as_ref().ok_or(NULL)?, &arc_b)?;
                             self.transition(on_first, &arc_b, prm, &mut tline, &mut tarc)?;

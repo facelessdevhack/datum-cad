@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_FilterCurveInterferences.cxx`.
 
 use occt_topo::State;
@@ -15,6 +21,7 @@ impl Filter<'_> {
             };
             let mut it1 = 0;
             while let Some(k1) = li.get(it1).map(key) {
+                occt_parallel::tick();
                 if k1.0 == Kind::Vertex {
                     let mut n = 0;
                     li.retain(|i| {

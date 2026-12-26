@@ -107,6 +107,10 @@ pub struct BlendFuncConstRad {
     invnormtg: f64,
     dinvnormtg: f64,
     error: Option<Error>,
+    /// Not in OCCT: the sections are those of the ball itself. See `rolling_ball`.
+    ball: bool,
+    /// The direction of the guide with its derivatives. For the ball `nplan` is the direction of its middle line.
+    across: [Vec3; 3],
 }
 
 impl BlendFuncConstRad {
@@ -194,6 +198,8 @@ impl BlendFuncConstRad {
             invnormtg: 0.0,
             dinvnormtg: 0.0,
             error: None,
+            ball: false,
+            across: [Vec3::default(); 3],
         }
     }
     /* REST         self.xval.init(-9.876e100); */
@@ -241,6 +247,7 @@ impl BlendFuncConstRad {
         let mut my_x_ok = order <= self.my_x_order;
         let mut ii = 1;
         while (ii <= x.length()) && my_x_ok {
+            occt_parallel::tick();
             my_x_ok = x[ii] == self.xval[ii];
             ii += 1;
         }
@@ -308,6 +315,9 @@ impl BlendFuncConstRad {
                     return Ok(false);
                 }
             }
+        }
+        if !t_ok {
+            self.across = [self.nplan, self.dnplan, self.d2nplan];
         }
         // Processing of X
         if !my_x_ok {
@@ -400,6 +410,10 @@ impl BlendFuncConstRad {
                     compute_d_normal(&self.surf2, p, &mut self.nsurf2, &mut self.dns1u2, &mut self.dns1v2)?;
                 }
             }
+        }
+        if self.ball {
+            self.ball_values(order, by_param);
+            return Ok(true);
         }
         // Values
         let the_d = -(self.nplan.xyz().dot(self.ptgui.xyz()));
@@ -904,6 +918,136 @@ impl BlendFuncConstRad {
         Ok(true)
     }
 
+    /// The section is that of a ball which touches both surfaces, with the middle between the two points in the plane across
+    /// the guide. (Its own middle would run back there, and the round with it, where the guide bends round a point nearer
+    /// than that.) OCCT takes a circle in that plane which touches what the plane cuts out of the surfaces. That is the ball
+    /// only where its middle runs in the direction of the guide.
+    pub fn rolling_ball(mut self) -> Self {
+        self.ball = true;
+        self
+    }
+
+    /// `compute_values` for the ball, when the points are known.
+    fn ball_values(&mut self, order: i32, by_param: bool) {
+        let [g, dg, d2g] = self.across;
+        // A normal of length 1 and what is needed for its derivatives.
+        let long = |n: &Vec3| f64::max(n.magnitude(), 1.0e-15);
+        let (l1, l2) = (long(&self.nsurf1), long(&self.nsurf2));
+        let (m1, m2) = (self.nsurf1 * (1.0 / l1), self.nsurf2 * (1.0 / l2));
+        let mut axis = m1.crossed(&m2);
+        if axis.magnitude() < 1.0e-9 {
+            axis = g - m1 * m1.dot(&g);
+        }
+        let axis = if axis.magnitude() > 1.0e-15 { axis.unit() } else { g };
+        self.nplan = if axis.dot(&g) < 0.0 { axis * -1.0 } else { axis };
+        let (r1, r2) = (self.ray1, self.ray2);
+        let c1 = self.pts1.xyz() - m1.xyz() * r1;
+        let c2 = self.pts2.xyz() - m2.xyz() * r2;
+        let from_guide = Vec3::from_xyz((self.pts1.xyz() + self.pts2.xyz()).divided(2.0) - self.ptgui.xyz());
+        self.e[1] = g.dot(&from_guide);
+        let apart = c1 - c2;
+        (self.e[2], self.e[3], self.e[4]) = (apart.x(), apart.y(), apart.z());
+        if order < 1 {
+            return;
+        }
+        let first = |m: Vec3, l: f64, n: Vec3| (n - m * m.dot(&n)) * (1.0 / l);
+        let (mu1, mv1) = (first(m1, l1, self.dns1u1), first(m1, l1, self.dns1v1));
+        let (mu2, mv2) = (first(m2, l2, self.dns1u2), first(m2, l2, self.dns1v2));
+        (self.dndu1, self.dndv1, self.dndu2, self.dndv2) = (mu1 * -1.0, mv1 * -1.0, mu2 * -1.0, mv2 * -1.0);
+        let moves = [self.d1u1 - mu1 * r1, self.d1v1 - mv1 * r1, self.d1u2 - mu2 * r2, self.d1v2 - mv2 * r2];
+        let slopes = [self.d1u1, self.d1v1, self.d1u2, self.d1v2];
+        for (j, (c, slope)) in (1..).zip(moves.iter().zip(&slopes)) {
+            let side = if j < 3 { 1.0 } else { -1.0 };
+            self.dedx[(1, j)] = g.dot(slope) / 2.0;
+            (self.dedx[(2, j)], self.dedx[(3, j)], self.dedx[(4, j)]) = (side * c.x(), side * c.y(), side * c.z());
+        }
+        (self.dn1w, self.dn2w) = (Vec3::default(), Vec3::default());
+        if by_param {
+            self.dedt.init(0.0);
+            self.dedt[1] = dg.dot(&from_guide) - self.d1gui.magnitude();
+        }
+        if order < 2 {
+            return;
+        }
+        let second = |m: Vec3, l: f64, na: Vec3, nb: Vec3, nab: Vec3, ma: Vec3, mb: Vec3| {
+            (nab - mb * m.dot(&na) - m * (mb.dot(&na) + m.dot(&nab)) - ma * m.dot(&nb)) * (-1.0 / l)
+        };
+        let nuu = |d3u: Vec3, d3uuv: Vec3, du: Vec3, dv: Vec3, d2u: Vec3, d2uv: Vec3| {
+            d3u.crossed(&dv) + d2u.crossed(&d2uv) * 2.0 + du.crossed(&d3uuv)
+        };
+        let nuv = |d3uuv: Vec3, d3uvv: Vec3, du: Vec3, dv: Vec3, d2u: Vec3, d2v: Vec3| {
+            d3uuv.crossed(&dv) + d2u.crossed(&d2v) + du.crossed(&d3uvv)
+        };
+        let nvv = |d3v: Vec3, d3uvv: Vec3, du: Vec3, dv: Vec3, d2v: Vec3, d2uv: Vec3| {
+            du.crossed(&d3v) + d2uv.crossed(&d2v) * 2.0 + d3uvv.crossed(&dv)
+        };
+        let (nu, nv) = (self.dns1u1, self.dns1v1);
+        let uu = nuu(self.d3u1, self.d3uuv1, self.d1u1, self.d1v1, self.d2u1, self.d2uv1);
+        let uv = nuv(self.d3uuv1, self.d3uvv1, self.d1u1, self.d1v1, self.d2u1, self.d2v1);
+        let vv = nvv(self.d3v1, self.d3uvv1, self.d1u1, self.d1v1, self.d2v1, self.d2uv1);
+        self.d2ndu1 = second(m1, l1, nu, nu, uu, mu1, mu1);
+        self.d2nduv1 = second(m1, l1, nu, nv, uv, mu1, mv1);
+        self.d2ndv1 = second(m1, l1, nv, nv, vv, mv1, mv1);
+        let (nu, nv) = (self.dns1u2, self.dns1v2);
+        let uu = nuu(self.d3u2, self.d3uuv2, self.d1u2, self.d1v2, self.d2u2, self.d2uv2);
+        let uv = nuv(self.d3uuv2, self.d3uvv2, self.d1u2, self.d1v2, self.d2u2, self.d2v2);
+        let vv = nvv(self.d3v2, self.d3uvv2, self.d1u2, self.d1v2, self.d2v2, self.d2uv2);
+        self.d2ndu2 = second(m2, l2, nu, nu, uu, mu2, mu2);
+        self.d2nduv2 = second(m2, l2, nu, nv, uv, mu2, mv2);
+        self.d2ndv2 = second(m2, l2, nv, nv, vv, mv2, mv2);
+        self.d2edx2.init(0.0);
+        for (j, k, p, n) in [
+            (1, 1, self.d2u1, self.d2ndu1 * r1),
+            (1, 2, self.d2uv1, self.d2nduv1 * r1),
+            (2, 2, self.d2v1, self.d2ndv1 * r1),
+            (3, 3, self.d2u2, self.d2ndu2 * r2),
+            (3, 4, self.d2uv2, self.d2nduv2 * r2),
+            (4, 4, self.d2v2, self.d2ndv2 * r2),
+        ] {
+            let c = p + n;
+            let side = if j < 3 { 1.0 } else { -1.0 };
+            for (i, x) in (1..).zip([g.dot(&p) / 2.0, side * c.x(), side * c.y(), side * c.z()]) {
+                self.d2edx2[(i, j, k)] = x;
+                self.d2edx2[(i, k, j)] = x;
+            }
+        }
+        for n in [&mut self.d2ndtu1, &mut self.d2ndtv1, &mut self.d2ndtu2, &mut self.d2ndtv2, &mut self.d2n1w, &mut self.d2n2w]
+        {
+            *n = Vec3::default();
+        }
+        if by_param {
+            self.d2edxdt.init(0.0);
+            for (j, slope) in (1..).zip(&slopes) {
+                self.d2edxdt[(1, j)] = dg.dot(slope) / 2.0;
+            }
+            self.d2edt2.init(0.0);
+            self.d2edt2[1] = d2g.dot(&from_guide) - 2.0 * dg.dot(&self.d1gui) - g.dot(&self.d2gui);
+        }
+    }
+
+    /// The values and derivatives at the points `x` of the surfaces and the place `w` of the guide.
+    pub(super) fn at_ball(&mut self, x: &Vector, w: f64) -> Result<(&Vector, &Matrix, &Vector)> {
+        self.compute_values(x, 1, true, w)?;
+        Ok((&self.e, &self.dedx, &self.dedt))
+    }
+
+    /// The derivatives along the guide of the direction in which the ball goes, from those of the normals `ns1` and `ns2`.
+    fn along(&self, [d1, d2]: [Vec3; 2], [dd1, dd2]: [Vec3; 2]) -> (Vec3, Vec3) {
+        let (n1, n2) = (self.nsurf1.unit() * -1.0, self.nsurf2.unit() * -1.0);
+        let raw = n1.crossed(&n2);
+        let l = raw.dot(&self.nplan);
+        if l.abs() < 1.0e-9 {
+            return (Vec3::default(), Vec3::default());
+        }
+        let t = self.nplan;
+        let draw = d1.crossed(&n2) + n1.crossed(&d2);
+        let dl = t.dot(&draw);
+        let dt = (draw - t * dl) * (1.0 / l);
+        let d2raw = dd1.crossed(&n2) + d1.crossed(&d2) * 2.0 + n1.crossed(&dd2);
+        let d2l = t.dot(&d2raw) + dt.dot(&draw);
+        (dt, (d2raw - dt * (2.0 * dl) - t * d2l) * (1.0 / l))
+    }
+
     pub fn set_param(&mut self, param: f64) -> Result<()> {
         self.param = param;
         Ok(())
@@ -1374,6 +1518,9 @@ impl BlendFuncConstRad {
             self.tg2 = linear2(secmember[3], self.d1u2, secmember[4], self.d1v2);
             dnorm1w = linear2_plus(secmember[1], self.dndu1, secmember[2], self.dndv1, self.dn1w);
             dnorm2w = linear2_plus(secmember[3], self.dndu2, secmember[4], self.dndv2, self.dn2w);
+            if self.ball {
+                dnp = self.along([dnorm1w, dnorm2w], [Vec3::default(); 2]).0;
+            }
         }
         // 2D poles
         poles2d[0].set_coord(sol[1], sol[2]);
@@ -1578,6 +1725,9 @@ impl BlendFuncConstRad {
             tempbis = linear2_plus(2.0 * sol[3], self.d2ndtu2, 2.0 * sol[4], self.d2ndtv2, self.d2n2w);
             temp += tempbis;
             d2norm2w = linear2_plus(secmember[3], self.dndu2, secmember[4], self.dndv2, temp);
+            if self.ball {
+                (dnp, d2np) = self.along([dnorm1w, dnorm2w], [d2norm1w, d2norm2w]);
+            }
         }
         // 2D poles
         poles2d[0].set_coord(x[1], x[2]);

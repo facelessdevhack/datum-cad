@@ -1,3 +1,9 @@
+// Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+// Copyright (c) 1993-1999 Matra Datavision
+// Copyright (c) 1999-2026 Open CASCADE SAS
+//
+// SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
 //! `TopOpeBRepDS_BuildTool.{hxx,cxx}`.
 //!
 //! `FUN_reversePC` is not called by anything and left out.
@@ -183,6 +189,7 @@ fn internal_vertices(e: &Shape) -> Result<Vec<Vertex>> {
     let mut r = Vec::new();
     let mut exi = Explorer::find(e, ShapeEnum::Vertex);
     while exi.more() {
+        occt_parallel::tick();
         if exi.current().orientation() == Orientation::Internal {
             r.push(topods::vertex(exi.current())?);
         }
@@ -665,6 +672,7 @@ impl BuildTool {
             let per = c.period()?;
             let mut ex_v = Explorer::find(&e, ShapeEnum::Vertex);
             while ex_v.more() && !ex_v.current().is_same(&v) {
+                occt_parallel::tick();
                 ex_v.next();
             }
             if ex_v.more() && ex_v.current().orientation() == Orientation::Reversed && p < f {

@@ -181,6 +181,7 @@ impl StepModel {
         let mut todo: Vec<Ref<Any>> = r.to_any().into_iter().collect();
         let mut list = Vec::new();
         while let Some(r) = todo.pop() {
+            occt_parallel::tick();
             if self.contains(r) {
                 continue;
             }
@@ -289,6 +290,12 @@ impl StepModel {
             self.idents.resize(self.list.len(), 0);
         }
         self.idents[num - 1] = ident;
+    }
+
+    /// The number under which `r` stood in the file (`IdentLabel`), 0 if it stood in none.
+    pub fn ident_label(&self, r: impl ToAny) -> i32 {
+        let num = self.number(r) as usize;
+        num.checked_sub(1).and_then(|i| self.idents.get(i)).copied().unwrap_or(0)
     }
 
     // ---- units ----
