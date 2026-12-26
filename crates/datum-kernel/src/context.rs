@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use occt_brepbuilder2::modifier::Copy;
 use occt_parallel::work;
+use occt_topo::topods::changes;
 use occt_topo::{Explorer, Shape, ShapeEnum};
 
 use crate::error::{called, fail, Answer, Result};
@@ -81,6 +82,8 @@ pub(crate) type Kept = (f64, Arc<Triangles>);
 pub(crate) struct Slot {
     shape: Shape,
     generation: u32,
+    /// How many times shapes had been changed when it came into the arena.
+    changes: u64,
     /// Where its faces come from.
     hist: FaceHist,
     /// How many faces and edges it has: see [`allow_for`](crate::error::allow_for).
@@ -149,6 +152,26 @@ pub(crate) fn private_copy(s: &Shape) -> Answer<Shape> {
     Ok(copy.clone())
 }
 
+/// In a debug build: panics if one of `slots` was written into while it was in the arena, also where what was written is
+/// gone again. Another thread may have read it in the meantime.
+fn written_into(slots: &[Slot]) {
+    if cfg!(debug_assertions) && !std::thread::panicking() {
+        for (at, slot) in slots.iter().enumerate() {
+            assert!(
+                !slot.shape.changed_since(slot.changes),
+                "the kernel wrote into shape {at} of {} of the arena, which others may read: see `private_copy`",
+                slots.len()
+            );
+        }
+    }
+}
+
+impl Drop for OcctCtx {
+    fn drop(&mut self) {
+        written_into(&self.slots);
+    }
+}
+
 /// The number of faces and edges, as often as they are used.
 fn pieces_of(s: &Shape) -> usize {
     [ShapeEnum::Face, ShapeEnum::Edge]
@@ -166,6 +189,7 @@ impl OcctCtx {
         self.slots.push(Slot {
             shape: s,
             generation: self.epoch,
+            changes: changes(),
             hist,
             pieces: OnceLock::new(),
             volume: OnceLock::new(),
@@ -265,7 +289,9 @@ impl OcctCtx {
             fail!("the arena generation counter is exhausted");
         };
         self.epoch = next;
-        Ok(self.slots.split_off(len))
+        let slots = self.slots.split_off(len);
+        written_into(&slots);
+        Ok(slots)
     }
 
     // ---- bundles -----------------------------------------------------------------------------------
