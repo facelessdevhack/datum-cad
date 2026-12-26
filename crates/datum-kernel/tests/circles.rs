@@ -1,8 +1,6 @@
 //! STEP files whose references run in a circle: each ends with an error. Nothing walks round for ever, and no walk goes
 //! as deep as the stack.
 
-#![cfg(feature = "kernel")]
-
 use std::collections::BTreeMap;
 
 use datum_kernel::{new_ctx, Digests, OcctCtx, UniquePtr};

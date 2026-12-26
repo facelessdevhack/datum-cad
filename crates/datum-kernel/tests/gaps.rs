@@ -1,5 +1,4 @@
 //! How far two bodies are apart: exactly 0 where they touch or cross, and the gap where there is one, however small.
-#![cfg(feature = "kernel")]
 
 use datum_kernel::{new_ctx, Digests, OcctCtx, UniquePtr};
 

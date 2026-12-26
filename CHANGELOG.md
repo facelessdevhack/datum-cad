@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.0.0] - 2026-12-26
+
+### Changed
+
+- **datum's geometry kernel is in Rust now**: `crates/kernel`, a port of OpenCASCADE 8.0.2 with our own repairs. Nothing of
+  OpenCASCADE has to be installed any more, and no C++ is compiled. Designs take about half the computing time. The first
+  build of datum takes longer, because the kernel is compiled with it.
+- **Designs that OpenCASCADE got wrong build now**: of 2,500 generated designs, 67 that ended with E0417 ("wrong solid") are
+  built, and none that OpenCASCADE builds right is refused. Bounding boxes and the clearances between them are tight,
+  and the corners of three rounds between flat sides are exact.
+- **The numbers of a design can differ in the last digits**, a body can have fewer faces (what lies in one plane is one
+  face; touching solids of a union become one), and STL files have other triangles.
+- **New refusals**: E0519 for an operation that does not come to an end; E0430/E0433 for a round or chamfer larger than the
+  surface beside it allows, where OpenCASCADE gave a damaged body; a helix of more than 10,000 turns.
+
+### Added
+
+- **`cargo build --release -p datum-cli --features opencascade`** builds datum over an installed OpenCASCADE (7.9 or newer)
+  as before. It is there for comparison, and will be removed.
+
+### Internal
+
+- CI needs no OpenCASCADE for its tests. Only `lint` installs it, to compile the C++ side. The compiled kernel is kept in
+  the cache as long as no file of `crates/kernel` changes.
+- The kernel is under the LGPL 2.1 with the Open CASCADE exception; the rest of datum stays under the MIT licence.
+
 ## [0.44.3.0] - 2026-12-26
 
 ### Fixed

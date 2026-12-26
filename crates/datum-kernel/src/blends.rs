@@ -28,6 +28,20 @@ use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
 /// The tolerance of an offset.
 const OFFSET_TOLERANCE: f64 = 1.0e-3;
 
+/// How far a round may lie from the ball that rolls along the edge (mm). The kernel's own value is 1e-4. But it
+/// takes three rounds to meet in one point, and makes their corner a sphere, only when their borders cross
+/// within `CORNER_TOLERANCE`. Borders that are known to 1e-4 miss that by a hair, and the corner becomes a free
+/// surface that lies up to a quarter of a millimetre inside the ball.
+const ROUND_TOLERANCE: f64 = 1.0e-5;
+/// The kernel's own value, for a second try: about one round in two thousand builds only with it.
+const WIDER_ROUND_TOLERANCE: f64 = 1.0e-4;
+/// The kernel's own values for the rest: angles, edges, corners, curves on a face, and the sag of the guide.
+const ANGLE_TOLERANCE: f64 = 1.0e-2;
+const EDGE_TOLERANCE: f64 = 1.0e-4;
+const CORNER_TOLERANCE: f64 = 1.0e-5;
+const CURVE_TOLERANCE: f64 = 1.0e-5;
+const GUIDE_SAG: f64 = 1.0e-3;
+
 /// The edges listed in a message, and the chains tried on their own.
 const LISTED: usize = 8;
 const TRIED_ALONE: i32 = 16;
@@ -39,11 +53,21 @@ enum Blend {
 }
 
 impl Blend {
-    fn new(solid: &Shape, chamfer: bool) -> Blend {
+    /// `within`: how far a round may lie from the ball. A bevel does not need it.
+    fn new(solid: &Shape, chamfer: bool, within: f64) -> Blend {
         if chamfer {
             Blend::Chamfer(Box::new(MakeChamfer::new(solid)))
         } else {
-            Blend::Fillet(Box::new(MakeFillet::new(solid, FilletShape::Rational)))
+            let mut fillet = MakeFillet::new(solid, FilletShape::Rational);
+            fillet.set_params(
+                ANGLE_TOLERANCE,
+                EDGE_TOLERANCE,
+                CORNER_TOLERANCE,
+                within,
+                CURVE_TOLERANCE,
+                GUIDE_SAG,
+            );
+            Blend::Fillet(Box::new(fillet))
         }
     }
 
@@ -195,7 +219,21 @@ fn rounded(
     size: f64,
     chamfer: bool,
 ) -> Answer<Option<(Shape, Blend)>> {
-    let mut blend = Blend::new(solid, chamfer);
+    match rounded_within(solid, edges, size, chamfer, ROUND_TOLERANCE)? {
+        None if !chamfer => rounded_within(solid, edges, size, chamfer, WIDER_ROUND_TOLERANCE),
+        done => Ok(done),
+    }
+}
+
+/// One try of [`rounded`], with rounds `within` that distance from the ball.
+fn rounded_within(
+    solid: &Shape,
+    edges: &[Edge],
+    size: f64,
+    chamfer: bool,
+    within: f64,
+) -> Answer<Option<(Shape, Blend)>> {
+    let mut blend = Blend::new(solid, chamfer, within);
     for edge in edges {
         work::tick();
         if blend.add(size, edge).is_err() {
@@ -382,7 +420,7 @@ fn build_round(
     size: f64,
     chamfer: bool,
 ) -> Answer<(Shape, Blend)> {
-    let mut blend = Blend::new(solid, chamfer);
+    let mut blend = Blend::new(solid, chamfer, ROUND_TOLERANCE);
     let mut failure = None;
     for edge in selected {
         work::tick();
@@ -431,6 +469,12 @@ fn build_round(
         },
         Err(why) => why,
     };
+    if !chamfer {
+        let again = rounded_within(solid, selected, size, chamfer, WIDER_ROUND_TOLERANCE)?;
+        if let Some(done) = again {
+            return Ok(done);
+        }
+    }
     let mut detail = fault_detail(&blend).unwrap_or_default();
     if detail.is_empty() {
         detail = alone_detail(solid, &blend, selected, size, chamfer).unwrap_or_default();

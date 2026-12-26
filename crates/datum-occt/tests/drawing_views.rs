@@ -112,7 +112,7 @@ fn the_title_block_overall_is_the_tight_extent() {
 
     // Guard: the fixture really separates the two boxes, so this test proves something. (The Rust kernel has
     // only the tight one.)
-    #[cfg(not(feature = "rust-kernel"))]
+    #[cfg(feature = "opencascade")]
     {
         let loose = b.measure_bbox(part).expect("loose bbox");
         assert!(
