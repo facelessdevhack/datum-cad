@@ -544,15 +544,16 @@ crates/datum-render/  the renderer behind everything datum shows (wgpu, no egui)
 crates/datum-view-proto/  what the server and the page say to each other: scene, picks, messages, queries (src/codec.rs: the binary scene frame)
   src/mounting.rs            how the assemblies of a scene go together (`Mounting`: steps, tracks, the way of every body) and the one home of the maths of it: `pose_at` a moment of a step, mounting/explode.rs `Explosion` pulled apart, mounting/pose.rs rigid motions, mounting/check.rs what is refused when it arrives
 crates/datum-occt/    the geometry backend: over the kernel in Rust, or (feature `opencascade`) over OpenCASCADE (the C++ shim, `src/*.cpp`)
+                      The `.cpp` files and what they work around are the C++ side only; the kernel in Rust has its own way or needs none (docs/design/rust-backend.md)
   src/fem.rs                 structural(): part/region STEP + facet-centroid region classification → datum-fem
   src/brep.rs                the describe_brep / brep_rebuild flat record ↔ BrepDesc (tests/brep_desc.rs: the rebuild self-check)
   src/pair_batch.rs          GeometryBackend::pair_queries(_until): many INDEPENDENT distance / separation / common-volume queries (operands placed like `locate`) answered concurrently on one context through the const OcctCtx::pair_query, in input order, bit-identical to the serial calls (geom::pair_query_serial; tests/pair_batch.rs)
   src/measure_batch.rs       GeometryBackend::measure_chains: independent chains of volume / common-volume / guide-span / planar-bearing measurements answered concurrently on one context, each chain on one worker, in input order, bit-identical to the serial calls (geom::measure_job_serial; tests/measure_batch.rs)
-  src/cone_crossing.cpp      the crossing of two cones without the pieces that have no length, along which OCCT walks for ever: a constructor of the kernel, which its libraries take from the program instead (only OCCT 7.9 on ELF systems, not on macOS; tests/cone_crossing.rs)
-  src/splines.cpp            the value every OCCT spline writes into itself when it is first used, without a lock: computed for each shape on its way into the arena (`OcctCtx::push`) and for each copy meshed on several threads (tests/splines.rs)
+  src/cone_crossing.cpp      (C++ side) the crossing of two cones without the pieces that have no length, along which OCCT walks for ever: a constructor of the kernel, which its libraries take from the program instead (only OCCT 7.9 on ELF systems, not on macOS; tests/cone_crossing.rs)
+  src/splines.cpp            (C++ side; in Rust a spline keeps it behind a lock) the value every OCCT spline writes into itself when it is first used, without a lock: computed for each shape on its way into the arena (`OcctCtx::push`) and for each copy meshed on several threads (tests/splines.rs)
   src/viewer.rs              what the viewer asks of the kernel (geom/display.rs), with a cxx bridge of its own: viewer_faces.cpp the display meshes (the edges of a body discretised together, then triangles and exact facts face by face, on a private copy so an export's bytes never change), viewer_mesh.cpp the triangles of one face with its exact normals, viewer_closest.cpp `closest_points` (found on coarse meshes, polished on the exact surfaces, every place that may be closer followed up), viewer_point.cpp `point_on` (the exact point of a free-form edge or face that a point of the mesh stands for: middle, crossing with a plane or an edge, foot of a perpendicular)
   src/display_meshes.rs      GeometryBackend::display_meshes: a body meshed in its own frame (the shape before the assembly placed it) and kept in the geometry cache with its faces; a changed body meshes only the faces it does not find in the bodies kept before, bit for bit the mesh made from nothing
-  src/measure.cpp            every volume and area, with the centre of mass and the inertia: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), centroid(), survey(), common_volume(), the areas of FEM regions and spring bearings, and the check of every boolean read it (only the sort key of `import_assembly`'s members is still OCCT's fixed rule: other last digits would renumber them)
+  src/measure.cpp            every volume and area, with the centre of mass and the inertia: each face integrated by Green's theorem from knot to knot (Gauss-Kronrod, halved until both rules agree) and each gap between a face and its edges closed, so that a volume does not depend on the point it is taken about; returned with its error; volume(), surface_area(), centroid(), survey(), common_volume(), the areas of FEM regions and spring bearings, and the check of every boolean read it (only the sort key of `import_assembly`'s members is still the kernel's fixed-order rule, on both sides: other last digits would renumber them)
   src/shape_box.cpp          the box of a shape, one that holds it and is hardly larger (`tight_face_box` in bounds.cpp): the kernel's own ends too soon round a torus that stands askew, a pin rounded by more than half its radius, a surface of revolution. Everything that skips what lies outside a box uses this one, the kernel's booleans too (`NearFiller`, `FillIn3DParts` in boolean.cpp)
   src/crossings.cpp          where the faces of two shapes cross and where they or their edges come nearest, without the kernel's intersections: every face and edge as Bezier patches and curves in the hulls of their poles, cut until a pair is apart (`src/hulls.cpp`), touches or crosses in one line. What booleans, commons and distances are held against
   src/sheet.cpp              one face or edge as such pieces: an exact patch of a plane, cylinder, cone, sphere or torus, the polynomials of rays.cpp for any other surface, and whether a place on a piece lies on the face
@@ -637,8 +638,8 @@ cargo test -p datum-kernel                      # the bridge's own tests
 ```
 
 **The C++ kernel.** The feature `opencascade` of `datum-occt` and `datum-cli` puts OpenCASCADE 7.9+, through the C++
-shim of `datum-occt`, in the place of `crates/datum-kernel`. The tests are the same for both kernels; a few fail with
-the one in Rust (`docs/design/rust-backend.md`). CI only compiles this side (clippy), it runs none of its tests.
+shim of `datum-occt`, in the place of `crates/datum-kernel`. The tests are the same for both kernels, and all of them pass with
+the one in Rust. CI only compiles this side (clippy), it runs none of its tests.
 
 ```sh
 cargo build -p datum-cli --features opencascade   # the `datum` command
@@ -652,7 +653,7 @@ Both builds fit into one target folder. Only `target/debug/datum` is the one tha
   headers in `/usr/include/opencascade` and the libraries in the multiarch dir
   (`/usr/lib/x86_64-linux-gnu`) on its own.
 - **macOS**: `brew install opencascade` (found via `brew --prefix opencascade`).
-  A boolean of two cones that are parallel along one line can still run for ever there
+  With this kernel a boolean of two cones that are parallel along one line can still run for ever there
   (`datum-occt/src/cone_crossing.cpp`).
 - **Anything else**: `DATUM_OCCT_PREFIX=<prefix>` (holds `include/opencascade`;
   `OPENCASCADE_ROOT` works too) and, when the libraries are not in `<prefix>/lib`,
@@ -992,8 +993,8 @@ from reuse. This saves repeated kernel booleans during Fusion parameter checks.
 Kernel booleans: `fuse(a, b, c, …)` is ONE n-ary General Fuse (`GeometryBackend::fuse_many`),
 not a fold of binary fuses — folding re-intersected the growing body (every thread flank of
 every earlier operand) against each later one. The faces and the volume of every result are
-compared with its operands (`E0417`; `require_faces`, `require_volume` in `shim.cpp`, and `require_shared`
-in `triangle_bodies.cpp`), and so are the
+compared with its operands (`E0417`; on the C++ side, feature `opencascade`,
+`require_faces`, `require_volume` in `shim.cpp`, and `require_shared` in `triangle_bodies.cpp`), and there so are the
 lines in which its operands' faces cross (`LineSearch`, `src/lost_lines.cpp`): OCCT loses one that
 meets no edge, says nothing, and keeps or drops too much of both faces. Where they cross is found
 without it (`Crosser`, `src/crossings.cpp`), once, on the operands as they are given. There one line has to
@@ -1014,8 +1015,8 @@ the kernel does in vain or whose answer the volumes give (`src/boolean.cpp`, `So
 point classifier that tells the outside of a solid from a hole (it meshes every curved face first)
 and the tolerance pass over faces no tool came near. The result is the kernel's own byte for byte, where
 its boxes hold the faces (`datum-occt/tests/solid_boolean.rs`); where a volume does not settle it, the
-kernel decides. The volumes are integrated from knot to knot (`src/measure.cpp`): OCCT's fixed-order rule was
-up to 300 mm³ off on a banked rail, against the 1e-6 of the operands the check allows. They are
+kernel decides. The volumes are integrated from knot to knot, on both sides (`datum-kernel/src/integral.rs`,
+`src/measure.cpp`): OCCT's fixed-order rule was up to 300 mm³ off on a banked rail, against the 1e-6 of the operands the check allows. They are
 those of a CLOSED surface: faces meet only to within their edges' tolerances, and the flux through the
 faces alone changed by twice that bound when a part beside a curved rail moved. A
 boolean is only as right as its operands' declared TOLERANCES, so every builder whose faces
@@ -1087,7 +1088,10 @@ that asserts what a proof or a solve PRINTS must set `DATUM_GATE_CACHE=off` /
 **Formatting.** The tree is formatted: run `cargo fmt --all` before you commit.
 
 **Interference volumes (`common_volume`, B16).** Every collision / interference /
-insertion check measures OCCT's boolean common. A common holding at least half of the
+insertion check measures the kernel's boolean common. With the kernel in Rust that common is held only
+against the volumes of its operands, and the kernel says itself when it cannot tell where two faces
+cross (`E0417`, `datum-kernel/src/booleans.rs`); everything else in this paragraph, and above the checks
+of the faces and crossing lines of a boolean, is the C++ side (feature `opencascade`). There a common holding at least half of the
 smaller operand is VERIFIED against the point classifier (interior points of the result
 must lie in both operands): OCCT's exact boolean can return a whole operand as "inside"
 when B-spline faces meet in a hard configuration (a post's pegs entering a swept track).

@@ -4374,8 +4374,9 @@ disambiguation.
     the tool and closes nothing. **Fix:** import the part as STEP.
   - **An operand is made of triangles.** Of two such bodies that lie nearly in one place the kernel can lose
     all that they share. The message gives both volumes. **Fix:** bring the part as a STEP file with surfaces.
-  - **The kernel failed.** OpenCASCADE can lose a section line where two curved or twisted walls nearly
-    coincide, or pass each other by a few thousandths of a millimetre. **Fix:** change how the operands
+  - **The kernel failed.** It cannot tell where two faces cross, or what it built does not fit the operands. This
+    happens where two curved or twisted walls nearly coincide, or pass each other by a few thousandths of a
+    millimetre; OpenCASCADE (the feature `opencascade`) can lose a section line there. **Fix:** change how the operands
     meet, so that their walls no longer run almost into each other: let them overlap further, end one at the other's end face instead of a little inside it, or make
     the walls in the overlap truly the same.
 
