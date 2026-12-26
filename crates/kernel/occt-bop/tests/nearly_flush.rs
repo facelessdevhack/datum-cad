@@ -27,6 +27,7 @@ fn in_rail(degrees: f64, p: &Pnt) -> [f64; 3] {
 }
 
 /// Half the width of the tail at x: a neck, a fillet of 1 mm, and a flank.
+#[allow(clippy::approx_constant)] // (6.28 is the half width of the neck, not a turn)
 fn half_width(x: f64) -> f64 {
     let end = 1.0 + FLANK.sin();
     if x < 0.0 {
