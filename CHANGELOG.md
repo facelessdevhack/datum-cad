@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.4.0] - 2026-12-26
+
+### Added
+
+- **Lofts between sections with different numbers of corners also work where an outline cannot be seen whole from its centre**
+  (an L, a star, a hook), and where two corners lie close together. OpenCASCADE gives no loft there. Corners are paired first,
+  and a corner without a partner gets its place in proportion between two pairs, so every corner stays a corner. What was
+  built before stays as it was.
+
+## [0.45.3.0] - 2026-12-26
+
+### Fixed
+
+- **A loft whose walls run through each other, fold over or turn inside out is refused (E0443)**, and the message says
+  between which sections and at which height. It was built before, with a wrong volume and without a word; OpenCASCADE
+  does the same. Lofts that were built before may be refused now: turn the sections less, or put sections between them.
+- A helical gear whose layers would turn by half a turn from one to the next is refused.
+
 ## [0.45.2.0] - 2026-12-26
 
 ### Fixed

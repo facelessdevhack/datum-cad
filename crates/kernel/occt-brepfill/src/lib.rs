@@ -35,6 +35,7 @@ pub(crate) mod helpers;
 pub mod location_law;
 pub mod offset_ancestors;
 pub mod offset_wire;
+pub(crate) mod outline_cuts;
 pub mod pipe;
 pub mod pipe_shell;
 pub mod section;

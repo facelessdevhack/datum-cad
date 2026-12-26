@@ -62,6 +62,10 @@ impl Failure {
             Failure::Said(what) => format!("{op}: {what}"),
             Failure::Coded(code, what) => format!("{code}: {op}: {what}"),
             Failure::Whole(what) => what,
+            // (A map of the kernel without the piece it looked for. The name of the map tells nobody anything.)
+            Failure::Kernel(what) if what.contains("NoSuchObject: ") => {
+                format!("{op}: the kernel lost a piece of this shape and has no result")
+            }
             Failure::Kernel(what) => format!("the kernel, {op}: {what}"),
         }
     }
@@ -219,6 +223,15 @@ mod tests {
         assert_eq!(what(|| fail!(whole "E0511: no curve")), "E0511: no curve");
         let kernel = what(|| Err(std::io::Error::other("lost").into()));
         assert_eq!(kernel, "the kernel, cut: lost");
+        let lost = || {
+            Err(Failure::Kernel(
+                "NoSuchObject: NCollection_DataMap::Find".into(),
+            ))
+        };
+        assert_eq!(
+            what(lost),
+            "cut: the kernel lost a piece of this shape and has no result"
+        );
     }
 
     #[test]

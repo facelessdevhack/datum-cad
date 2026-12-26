@@ -4,7 +4,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use occt_brepbuilder::make_edge::MakeEdge;
+use occt_brepbuilder::make_edge::{MakeEdge, MakeVertex};
 use occt_brepbuilder2::brep_lib::curves::build_curve3d;
 use occt_brepbuilder2::find_surface::make_face_wire;
 use occt_brepbuilder2::make_wire::MakeWire;
@@ -15,9 +15,10 @@ use occt_geom::geom2d::{Curve2d, HCurve2d, Line2d};
 use occt_geom::{Circle, Curve, CylindricalSurface, Ellipse, HCurve, HSurface, Shape as Cont, Surface};
 use occt_gp::{Ax2, Ax3, Dir, Dir2d, Pnt, Pnt2d, Vec3};
 use occt_gprop::brep_gprop::volume_properties_eps;
-use occt_topo::top_abs::{Orientation, State};
-use occt_topo::top_exp;
-use occt_topo::topods::{Edge, Shape, Wire};
+use occt_topo::brep::tool::pnt;
+use occt_topo::top_abs::{Orientation, ShapeEnum, State};
+use occt_topo::top_exp::{self, Explorer};
+use occt_topo::topods::{edge, Edge, Shape, Wire};
 
 /// splitmix64, as in the oracle programs.
 struct Rng(u64);
@@ -532,6 +533,131 @@ fn lofts_of_turned_ellipses() {
         v.judge(&format!("ellipses {sections:?}"), mk.shape(), volume, 1e-8, &[]);
     }
     v.end("lofts of turned ellipses");
+}
+
+/// Circles that start a little beside each other: their corners must not change places. OCCT has no loft of many of these.
+#[test]
+fn lofts_of_circles_that_start_beside_each_other() {
+    let (mut r, mut v) = (Rng(11), Verdict::new());
+    for i in 0..40 {
+        // (Corners taken for one turn a wall by 6 degrees at most: (1 - cos 6) / 3 of the volume between two sections.)
+        let (n, radius, step) = (2 + r.below(5), r.u(1., 20.), r.u(1., 20.));
+        let mut mk = ThruSections::new(true, i % 2 == 0, 1e-6);
+        for j in 0..n {
+            mk.add_wire(&turned_ellipse(step * j as f64, r.u(-3., 3.), radius, radius));
+        }
+        mk.build().unwrap();
+        assert!(mk.is_done(), "{i}: {n} circles");
+        v.judge(&format!("{i} circles {n}"), mk.shape(), PI * radius * radius * step * (n - 1) as f64, 2e-3, &[]);
+    }
+    v.end("lofts of circles that start beside each other");
+}
+
+/// How far along a closed outline a point of it lies, from its first corner. None: beside the outline.
+fn along(p: &[(f64, f64)], q: (f64, f64)) -> Option<f64> {
+    let mut way = 0.;
+    for (k, a) in p.iter().enumerate() {
+        let b = p[(k + 1) % p.len()];
+        let (x, y) = (b.0 - a.0, b.1 - a.1);
+        let (long, t) = (x.hypot(y), ((q.0 - a.0) * x + (q.1 - a.1) * y) / (x * x + y * y));
+        if (0. ..1.).contains(&t) && (q.0 - a.0 - t * x).hypot(q.1 - a.1 - t * y) < 1e-6 {
+            return Some(way + t * long);
+        }
+        way += long;
+    }
+    None
+}
+
+/// An L, a U, a thin hook and an uneven star are not seen whole from their centres. OCCT has no loft of many of these. Every
+/// corner is a corner of the body, the walls come in one order round both outlines, and the volume is that between them.
+#[test]
+fn lofts_of_outlines_not_seen_whole_from_their_centres() {
+    let outlines: [&[(f64, f64)]; 5] = [
+        &[(0., 0.), (20., 0.), (20., 4.), (5., 4.), (5., 18.), (0., 18.)],
+        &[(0., 0.), (20., 0.), (20., 15.), (16., 15.), (16., 4.), (5., 4.), (5., 15.), (0., 15.)],
+        &[(0., 0.), (30., 0.), (30., 9.), (28., 9.), (28., 2.), (0., 2.)],
+        &[(0., 0.), (12., 0.), (12., 12.), (0., 12.)],
+        &[(20., 0.), (4., 3.), (6., 18.), (-1., 4.), (-15., 9.), (-3., -2.), (2., -9.)],
+    ];
+    let (mut r, mut v) = (Rng(12), Verdict::new());
+    for i in 0..60 {
+        let (one, two) = (outlines[i % 5], outlines[(i + i / 5 % 2 * (1 + i / 10 % 4)) % 5]);
+        let (k, height, by) = (r.u(0.4, 2.), r.u(2., 40.), r.u(-0.1, 0.1));
+        let turned = |&(x, y): &(f64, f64)| (k * (x * by.cos() - y * by.sin()) + 7., k * (x * by.sin() + y * by.cos()) - 3.);
+        let mut two: Vec<(f64, f64)> = two.iter().map(turned).collect();
+        // A corner more, so that the numbers differ, and any beginning.
+        let at = r.below(two.len() as u64) as usize;
+        let (a, b, f) = (two[at], two[(at + 1) % two.len()], r.u(0.2, 0.8));
+        two.insert(at + 1, (a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)));
+        let begin = r.below(two.len() as u64) as usize;
+        two.rotate_left(begin);
+        let wire = |of: &[(f64, f64)], z: f64| polygon(&of.iter().map(|p| Pnt::new(p.0, p.1, z)).collect::<Vec<_>>(), true);
+        let mut mk = ThruSections::new(true, i % 2 == 0, 1e-6);
+        mk.add_wire(&wire(one, 0.));
+        mk.add_wire(&wire(&two, height));
+        mk.build().unwrap();
+        let name = format!("{i} {one:?} {two:?} height {height}");
+        assert!(mk.is_done(), "{name}");
+        // The edges that go up, in the order round the first outline.
+        let mut up: Vec<[(f64, f64); 2]> = Vec::new();
+        for e in Explorer::find(mk.shape(), ShapeEnum::Edge) {
+            let (a, b) = top_exp::vertices(&edge(&e).unwrap(), false);
+            let (a, b) = (pnt(&a), pnt(&b));
+            let (a, b) = if a.z() < b.z() { (a, b) } else { (b, a) };
+            let pair = [(a.x(), a.y()), (b.x(), b.y())];
+            if b.z() - a.z() > height / 2. && !up.contains(&pair) {
+                up.push(pair);
+            }
+        }
+        let place = |of: &[(f64, f64)], q: (f64, f64)| along(of, q).unwrap_or_else(|| panic!("{name}: {q:?} is beside"));
+        up.sort_by(|a, b| place(one, a[0]).total_cmp(&place(one, b[0])));
+        for (k, of) in [one, &two].into_iter().enumerate() {
+            let there = |c: &&(f64, f64)| up.iter().any(|u| (u[k].0 - c.0).hypot(u[k].1 - c.1) < 1e-6);
+            assert_eq!(of.iter().filter(there).count(), of.len(), "{name}: a corner is lost");
+        }
+        let back = (0..up.len()).filter(|k| place(&two, up[*k][1]) > place(&two, up[(*k + 1) % up.len()][1])).count();
+        assert_eq!(back, 1, "{name}: the walls change places: {up:?}");
+        // The area between is of degree 2 in the height.
+        let area = |t: f64| {
+            let p: Vec<_> = up.iter().map(|[a, b]| (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))).collect();
+            Profile::Polygon(p).area().0
+        };
+        v.judge(&name, mk.shape(), height / 6. * (area(0.) + 4. * area(0.5) + area(1.)), 1e-6, &[]);
+    }
+    v.end("lofts of outlines not seen whole from their centres");
+}
+
+/// An L below a square, with a point below the L and one above the square. OCCT has no loft of the two in the middle. Seen from
+/// the corner at 0, four corners of the L and those of the square lie at the same parts of the way round.
+#[test]
+fn a_loft_from_a_point_through_an_l_and_a_square_to_a_point() {
+    let l = [(0., 0.), (30., 0.), (30., 5.), (5., 5.), (5., 30.), (0., 30.)];
+    let square = [(0., 0.), (20., 0.), (20., 20.), (0., 20.)];
+    let cut = [(0., 0.), (20., 0.), (20., 20. / 6.), (20., 20.), (20. / 6., 20.), (0., 20.)];
+    let wire = |of: &[(f64, f64)], z: f64| polygon(&of.iter().map(|p| Pnt::new(p.0, p.1, z)).collect::<Vec<_>>(), true);
+    let half = |k: usize| (0.5 * (l[k].0 + cut[k].0), 0.5 * (l[k].1 + cut[k].1));
+    let area = |p: &[(f64, f64)]| Profile::Polygon(p.to_vec()).area().0;
+    let middle = 24. / 6. * (area(&l) + 4. * area(&(0..6).map(half).collect::<Vec<_>>()) + area(&cut));
+    let mut v = Verdict::new();
+    for points in 0..4 {
+        let (below, above) = (points & 1 > 0, points & 2 > 0);
+        let mut mk = ThruSections::new(true, true, 1e-6);
+        let mut volume = middle;
+        if below {
+            mk.add_vertex(&MakeVertex::new(&Pnt::new(4., 7., -9.))).unwrap();
+            volume += area(&l) * 9. / 3.;
+        }
+        mk.add_wire(&wire(&l, 0.));
+        mk.add_wire(&wire(&square, 24.));
+        if above {
+            mk.add_vertex(&MakeVertex::new(&Pnt::new(3., -2., 30.))).unwrap();
+            volume += area(&square) * 6. / 3.;
+        }
+        mk.build().unwrap();
+        assert!(mk.is_done(), "{points}");
+        v.judge(&format!("points {points}"), mk.shape(), volume, 1e-7, &[]);
+    }
+    v.end("lofts from a point to a point");
 }
 
 /// The order of the wire, its direction and the place it starts from do not change a loft.

@@ -3856,9 +3856,15 @@ disambiguation.
 - **`E0443` (geom): extrude/sweep/loft kernel build failed.** The profile face, prism, swept pipe, or
   lofted solid could not be formed by the kernel (e.g. a self-touching profile wire, a sweep whose path
   bends tighter than the section, a `helix_path` sweep whose profile reaches the helix axis or is taller
-  along the axis than one pitch, incompatible loft sections, or a placed loft folding through itself). **Fix:** simplify the profile / widen the
+  along the axis than one pitch, incompatible loft sections, or a loft that runs through itself). **Fix:** simplify the profile / widen the
   bend relative to the section / keep a helix profile within `x > -radius` and under one pitch tall /
   make the loft sections compatible so the kernel can build a clean solid.
+  `the solid intersects itself: the walls run through each other between sections 1 and 2, 7.9 mm above the first
+  section, near (…)` and `… the walls turn inside out …` name the place in a loft. The walls lead from each corner to a
+  corner of the next section, so sections that are turned far against each other, or are of very different shape, make
+  walls that cross; more than two sections make smooth walls, which swing out when the sections are moved far to the
+  side over a small height. **Fix:** turn the sections less from one to the next, put sections between them, make them
+  more alike (the same number of corners, the same order), or move them less for their distance in height.
   For a text, `could not build the letter "Ä" of the text "…"` names the letters: an outline that encloses
   nothing, outlines that touch or cross in a way that leaves no closed one, or too many edges close to each
   other. **Fix:** another font or another character; for two letters, a little more or less space between them.

@@ -30,6 +30,7 @@ use occt_topo::topods::{Builder, Edge, Iterator as TIterator, Shape, Vertex, Wir
 use crate::brep_fill::{compute_acr, insert_acr};
 use crate::enums::ThruSectionErrorStatus;
 use crate::helpers::{bind, bound, brep_lprop_continuity, point, vertex_tolerance, wire_edges_and_vertices};
+use crate::outline_cuts::Cuts;
 use crate::{Error, Result};
 
 type ListMap = IndexedDataMapOfShape<Vec<Shape>>;
@@ -645,7 +646,17 @@ impl CompatibleWires {
 
         if all_closed {
             if report {
-                self.same_number_by_polar_method(with_rotation)?;
+                let (given, map) = (self.my_work.clone(), self.my_map.clone());
+                let done = self.same_number_by_polar_method(with_rotation);
+                let status = self.my_status;
+                // An outline that is not seen whole from its centre (an L) may have no order in which the rays from there meet it.
+                if done.is_err() || matches!(status, ThruSectionErrorStatus::Failed | ThruSectionErrorStatus::ProfilesInconsistent) {
+                    (self.my_work, self.my_map, self.my_status) = (given, map, ThruSectionErrorStatus::Done);
+                    if !matches!(self.same_number_by_length(with_rotation), Ok(true)) {
+                        self.my_status = status;
+                        return done;
+                    }
+                }
             } else {
                 self.compute_origin(false)?;
             }
@@ -1017,6 +1028,94 @@ impl CompatibleWires {
             *self.my_map.change_from_index(i) = pieces;
         }
         Ok(())
+    }
+
+    /// Cuts all sections at places that belong together by the way along them. The answer: whether that could be done.
+    fn same_number_by_length(&mut self, with_rotation: bool) -> Result<bool> {
+        const PARTS: usize = 256;
+        let (ideb, mut ifin) = (usize::from(self.my_d1), (self.my_work.len() - 1).saturating_sub(usize::from(self.my_d2)));
+        if ifin <= ideb {
+            return Ok(false);
+        }
+        let v_closed = !self.my_d1 && !self.my_d2 && self.my_work[ideb].is_same(&self.my_work[ifin]);
+        ifin -= usize::from(v_closed);
+        let mut planes = Vec::new();
+        for i in ideb..=ifin {
+            let Some(pln) = plane_of_wire(&self.my_work[i])? else {
+                return Ok(false);
+            };
+            planes.push((*pln.location(), Vec3::from_dir(pln.axis().direction())));
+        }
+
+        // The corners of each section, and by how much it is turned against the one before it.
+        let (mut axis, mut before) = (Vec3::default(), Vec::<Vec3>::new());
+        let (mut corners, mut turns) = (Vec::new(), Vec::new());
+        for i in ideb..=ifin {
+            let mut points = points_of_edges(&self.my_work[i], &planes[0].0, |mut p| {
+                for pair in planes[..=i - ideb].windows(2).rev() {
+                    p = transform_pnt_plane(with_rotation, &p, &pair[1].0, &pair[1].1, &pair[0].0, &pair[0].1)?;
+                }
+                Ok(p)
+            })?;
+            if i == ideb {
+                axis = way_round(&points);
+            } else if way_round(&points).dot(&axis) < 0.0 {
+                let edges: Vec<Edge> = wire_edges_and_vertices(&self.my_work[i])?.iter().rev().map(|(e, _)| e.reversed()).collect();
+                self.my_work[i] = MakeWire::from_edges(&edges)?.wire()?.clone();
+                points.reverse();
+                points.iter_mut().for_each(|edge| edge.reverse());
+            }
+            let mut ends = compute_acr(&self.my_work[i])?;
+            ends[0] = 0.0;
+            if ends.len() != points.len() + 1 || ends.windows(2).any(|edge| edge[1] - edge[0] <= p_confusion()) {
+                return Ok(false);
+            }
+            let at = |k: usize| {
+                let place = k as f64 / PARTS as f64;
+                let e = ends.partition_point(|end| *end <= place).min(points.len()) - 1;
+                let along = (place - ends[e]) / (ends[e + 1] - ends[e]) * (points[e].len() - 1) as f64;
+                let j = (along as usize).min(points[e].len() - 2);
+                points[e][j].added(&points[e][j + 1].subtracted(&points[e][j]).multiplied(along - j as f64))
+            };
+            let here: Vec<Vec3> = (0..PARTS).map(at).collect();
+            // Turned so, the points lie nearest to those before: at the best place, or between it and the one beside it.
+            let fits = |turn: usize| -> f64 { before.iter().enumerate().map(|(k, p)| p.dot(&here[(k + turn) % PARTS])).sum() };
+            let all: Vec<f64> = (0..PARTS).map(fits).collect();
+            let best = (0..PARTS).fold(0, |best, k| if all[k] > all[best] { k } else { best });
+            let (low, high) = (all[(best + PARTS - 1) % PARTS], all[(best + 1) % PARTS]);
+            let bend = 2.0 * all[best] - low - high;
+            let between = if bend > 0.0 { 0.5 * (high - low) / bend } else { 0.0 };
+            turns.push((best as f64 + between) / PARTS as f64);
+            ends.pop();
+            corners.push(ends);
+            before = here;
+        }
+
+        let most = corners.iter().map(Vec::len).max().unwrap_or(1);
+        let mut cuts = Cuts::new(&corners[0], self.my_percent / most as f64);
+        for (corners, turn) in corners.iter().zip(&turns).skip(1) {
+            cuts.add(corners, *turn);
+        }
+        for i in ideb..=ifin {
+            let places: Vec<f64> = cuts.places.iter().map(|cut| cut[i - ideb]).collect();
+            let mut sorted = places.clone();
+            sorted.sort_by(f64::total_cmp);
+            let old = self.my_work[i].clone();
+            // (The places that are corners already are left out there.)
+            let cut = insert_acr(&old, &sorted, p_confusion())?;
+            self.note_pieces(&old, &cut)?;
+            let mut edges: Vec<Edge> = wire_edges_and_vertices(&cut)?.into_iter().map(|(e, _)| e).collect();
+            if edges.len() != places.len() {
+                return Ok(false);
+            }
+            // The first edge begins at the first corner of the section, which is one of the cuts: that of place 0.
+            edges.rotate_right(places.iter().position(|place| *place == 0.0).unwrap_or(0));
+            self.my_work[i] = MakeWire::from_edges(&edges)?.wire()?.clone();
+        }
+        if v_closed {
+            self.my_work[ifin + 1] = self.my_work[ideb].clone();
+        }
+        Ok(true)
     }
 
     fn same_number_by_acr(&mut self, report: bool) -> Result<()> {
@@ -1462,5 +1561,73 @@ impl CompatibleWires {
             self.my_work[nb_sects - 1] = self.my_work[0].clone();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_brepbuilder::make_edge::MakeVertex;
+
+    /// Sections of one outline, each larger, moved, turned a little, begun anywhere, run through either way, and with a corner
+    /// more on one side: every corner goes to its own counterpart.
+    #[test]
+    fn corners_of_outlines_alike_go_together_by_length() {
+        let outlines: [&[(f64, f64)]; 4] = [
+            &[(0., 0.), (20., 0.), (20., 4.), (5., 4.), (5., 18.), (0., 18.)],
+            &[(0., 0.), (20., 0.), (20., 15.), (16., 15.), (16., 4.), (5., 4.), (5., 15.), (0., 15.)],
+            &[(0., 0.), (30., 0.), (30., 9.), (28., 9.), (28., 2.), (0., 2.)],
+            &[(20., 0.), (4., 3.), (6., 18.), (-1., 4.), (-15., 9.), (-3., -2.), (2., -9.)],
+        ];
+        let mut state = 7u64;
+        let mut next = || {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 40) as f64 / (1u64 << 24) as f64
+        };
+        for case in 0..200 {
+            let corners = outlines[case % outlines.len()];
+            let mut places = Vec::new();
+            let mut wires = Vec::new();
+            for z in 0..3 {
+                let (k, by) = (0.5 + next(), 0.2 * (next() - 0.5));
+                let aside = Pnt::new(9. * next(), 9. * next(), 10. * z as f64);
+                places.push((k, by, aside));
+                let at = (next() * corners.len() as f64) as usize;
+                let (a, b, f) = (corners[at], corners[(at + 1) % corners.len()], 0.2 + 0.6 * next());
+                let mut more = corners.to_vec();
+                more.insert(at + 1, (a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)));
+                let begin = (next() * more.len() as f64) as usize;
+                more.rotate_left(begin);
+                if next() < 0.5 {
+                    more.reverse();
+                }
+                let put = |(x, y): (f64, f64)| {
+                    let (x, y) = (k * (x * by.cos() - y * by.sin()), k * (x * by.sin() + y * by.cos()));
+                    MakeVertex::new(&Pnt::new(aside.x() + x, aside.y() + y, aside.z()))
+                };
+                let vertices: Vec<Vertex> = more.into_iter().map(put).collect();
+                let side = |k: usize| MakeEdge::from_vertices(&vertices[k], &vertices[(k + 1) % vertices.len()]).unwrap().edge().unwrap().clone();
+                let edges: Vec<Edge> = (0..vertices.len()).map(side).collect();
+                wires.push(MakeWire::from_edges(&edges).unwrap().wire().unwrap().clone());
+            }
+            let mut all = CompatibleWires::from_sections(&wires);
+            assert!(all.same_number_by_length(true).unwrap(), "{case}");
+            // Each corner back in the outline it came from.
+            let back = |w: &Wire, (k, by, aside): (f64, f64, Pnt)| -> Vec<(f64, f64)> {
+                let there = |(_, v): &(Edge, Vertex)| {
+                    let p = Vec3::from_points(&aside, &point(v).unwrap());
+                    ((p.x() * by.cos() + p.y() * by.sin()) / k, (p.y() * by.cos() - p.x() * by.sin()) / k)
+                };
+                wire_edges_and_vertices(w).unwrap().iter().map(there).collect()
+            };
+            let sections: Vec<_> = all.my_work.iter().zip(&places).map(|(w, place)| back(w, *place)).collect();
+            // (Two of the added corners may lie near each other and make one cut.)
+            assert!(sections[0].len() > corners.len() && sections[0].len() <= corners.len() + 3, "{case}");
+            for c in corners {
+                let cut = |s: &Vec<(f64, f64)>| s.iter().position(|p| (p.0 - c.0).hypot(p.1 - c.1) < 1e-6);
+                let cuts: Vec<_> = sections.iter().map(cut).collect();
+                assert!(cuts[0].is_some() && cuts.iter().all(|k| *k == cuts[0]), "{case}: {c:?} {cuts:?}");
+            }
+        }
     }
 }
