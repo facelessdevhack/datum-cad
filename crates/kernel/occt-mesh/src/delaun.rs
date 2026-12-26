@@ -20,8 +20,9 @@ use std::f64::consts::PI;
 /// mesh of a ball with a million triangles has 2.4 million. Where all circles go through most of the cells it is many more.
 const MOST_CELL_ENTRIES: usize = 1 << 26;
 /// The most triangles that may be made for one face, those that later nodes take out again with them: half a minute of
-/// computing. A ball has 13 for each node, so its mesh may have 5 million triangles; a long cone has 25.
-const MOST_MADE: usize = 1 << 25;
+/// computing and 1.2 GB of memory. A ball has 13 for each node, so its mesh may have 3.5 million triangles; a long cone
+/// has 25.
+const MOST_MADE: usize = 24_000_000;
 
 const ANG_DEVIATION_90_DEG: f64 = 90.0 * (PI / 180.0);
 const ANGLE_2PI: f64 = 2.0 * PI;
