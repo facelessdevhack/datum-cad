@@ -10,6 +10,7 @@ use occt_topo::brep::tool as brep_tool;
 use occt_topo::{Builder as BRepBuilder, Edge, Explorer, Face, Orientation, Shape, ShapeEnum};
 
 use crate::error::BopReport;
+use crate::shape_ext::map_shapes_type;
 use crate::shape_ext::{
     map_shapes_and_ancestors, IndexedDataMap, IndexedSet, OrientedShapeKey, ShapeExt, ShapeKey,
 };
@@ -190,7 +191,8 @@ impl ShellSplitter {
                         continue;
                     };
                     if let Some(lfp) = mefp.get(&ShapeKey(e_shape.clone())) {
-                        if lfp.len() > 1 {
+                        // (OCCT stops at three faces, too: a shell that touches itself along the edge stays open.)
+                        if lfp.len() > 1 && lfp.len() % 2 == 0 {
                             continue;
                         }
                     }
@@ -266,6 +268,10 @@ impl ShellSplitter {
                     lsh_nc.push(sh_sp);
                 }
             }
+            if !lsh_nc.is_empty() && brep_tool::is_closed(&shell) {
+                cb.change_loops().extend(joined(&lsh_nc));
+                lsh_nc.clear();
+            }
 
             if added.len() == nb_shapes {
                 break;
@@ -280,6 +286,38 @@ impl ShellSplitter {
             }
         }
     }
+}
+
+/// The shells that the open pieces of a closed one make together, each piece with those it shares edges with. (Not in OCCT,
+/// which cuts a shell wherever it touches itself along an edge and drops what is open then. A solid that touches itself along
+/// a circle, such as a disc with a ring cut out that just reaches its bottom, has no other shell.)
+fn joined(open: &[Shape]) -> Vec<Shape> {
+    let bb = BRepBuilder;
+    let mut groups: Vec<(IndexedSet<ShapeKey>, Shape)> = Vec::new();
+    for piece in open {
+        let shell = bb.make_shell().into_shape();
+        let mut edges = IndexedSet::new();
+        map_shapes_type(piece, ShapeEnum::Edge, &mut edges);
+        let mut faces = vec![piece.clone()];
+        groups.retain(|(of, group)| {
+            let apart = !of.iter().any(|e| edges.contains(e));
+            if !apart {
+                for e in of.iter() {
+                    edges.add(e.clone());
+                }
+                faces.push(group.clone());
+            }
+            apart
+        });
+        for f in faces.iter().flat_map(|s| s.children(true, true)) {
+            let _ = bb.add(&shell, &f);
+        }
+        groups.push((edges, shell));
+    }
+    for (_, shell) in &groups {
+        shell.set_closed(true);
+    }
+    groups.into_iter().map(|(_, shell)| shell).collect()
 }
 
 fn make_shell(faces: &[Shape]) -> Shape {
