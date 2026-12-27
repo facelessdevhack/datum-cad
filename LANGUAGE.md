@@ -4622,8 +4622,9 @@ FAILS, and of what holds only what is so the more the less there is of it passes
 `clearance(tray, plug)`, to have all of it measured). Several copies of the tray or the part are measured
 together, and only what is so for each is decided. Where a pattern or several `move`s copy both as one group,
 every part is held against every tray for what a part too near violates (`interference <= x`, `clearance >= x`,
-`== x`); that a part is near enough (`clearance <= x`) is said of its own tray. If one tray sees the others at
-more than 2048 places, the first three are INDETERMINATE. (Where a connector places something, nothing says how
+`== x`); that a part is near enough (`clearance <= x`) is said of its own tray. What one tray and its part fail by
+themselves FAILS whatever stands beside them, and `== x` has to hold of them, too. If one tray sees the others at
+more than 2048 places, the first three are INDETERMINATE unless one tray fails them. (Where a connector places something, nothing says how
 a seated part stands to another body.)
 A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
 `weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the

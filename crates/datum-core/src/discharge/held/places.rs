@@ -39,7 +39,7 @@ fn key(at: &Transform) -> [i64; 12] {
 fn put_by(shape: &Shape, inside: &[&Transform]) -> Option<Vec<Transform>> {
     let copies = crate::tree_walk::copies(shape);
     let count = copies.unwrap_or(1);
-    if inside.len().saturating_mul(count) > PLACES {
+    if inside.len().saturating_mul(count) > PLACES + 1 {
         return None;
     }
     let mut seen = BTreeSet::new();
@@ -56,7 +56,7 @@ fn put_by(shape: &Shape, inside: &[&Transform]) -> Option<Vec<Transform>> {
 }
 
 /// Everywhere that `root`, which only groups, copies and moves it, has the shape `id`, each place once. `None`: nowhere,
-/// at more than [`PLACES`] places, or where nothing tells.
+/// at more than [`PLACES`] places beside the first, or where nothing tells.
 fn places(design: &Design, root: ShapeId, id: ShapeId) -> Option<Vec<Transform>> {
     let mut known = BTreeMap::from([(id, Some(vec![Transform::IDENTITY]))]);
     // (The inputs of a shape come before it.)

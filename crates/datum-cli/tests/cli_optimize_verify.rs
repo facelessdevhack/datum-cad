@@ -2343,6 +2343,81 @@ fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
     }
 }
 
+// Value: protects=a failure that one tray and its part prove by themselves stays one beside further copies, also beside
+// too many of them to measure; fails_when=the sum over all copies is divided by their number and the check is open;
+// seam=Answer::own; no_claim=-
+#[test]
+fn further_copies_do_not_lose_the_failure_of_one_pair() {
+    let (yes, no) = ("PASS", "FAIL");
+    let claims = [
+        ("interference(pocket, plug) <= 2", no),
+        ("interference(pocket, plug) <= 20", yes),
+    ];
+    let emit = "linear_pattern(union(pocket, seated), 2, 90mm, datum_z())";
+    assert_fit("p6", "", emit, &claims);
+    let emit = "circular_pattern(union(pocket, seated), 2050, 30000mm, datum_z())";
+    assert_fit("p6", "", emit, &claims[..1]);
+}
+
+// Value: protects=`==` is said of each part and its own tray, and no other tray fulfils it; fails_when=the nearest of
+// all copies is the answer, so 10 mm from the own tray passes as 5 mm; seam=Answer::own; no_claim=-
+#[test]
+fn another_tray_does_not_fulfil_an_equality() {
+    let (yes, no) = ("PASS", "FAIL");
+    let group = "let g = union(pocket, move(plug, 76mm, 20mm, 7mm));";
+    let near = "union(move(g, 0mm, 0mm, 0mm), move(g, 87mm, 0mm, 0mm))";
+    let claims = [
+        ("clearance(pocket, plug) == 5mm", no),
+        ("clearance(plug, pocket) == 5mm", no),
+        ("clearance(pocket, plug) == 10mm", no),
+    ];
+    assert_fit("g6", group, near, &claims);
+    let far = "union(move(g, 0mm, 0mm, 0mm), move(g, 0mm, 0mm, 70mm))";
+    let claims = [
+        ("clearance(pocket, plug) == 5mm", no),
+        ("clearance(pocket, plug) == 10mm", yes),
+    ];
+    assert_fit("g6", group, far, &claims);
+}
+
+// Value: protects=a group that is emitted bare beside a pattern of it is one more copy; fails_when=the union is opened
+// and the check is open since the pattern has several places; seam=fit::group_with; no_claim=-
+#[test]
+fn a_bare_group_beside_its_pattern_is_one_more_copy() {
+    let claims = [
+        ("clearance(pocket, plug) >= 0.005mm", "PASS"),
+        ("interference(pocket, plug) <= 0", "PASS"),
+    ];
+    let emit = "union(g, linear_pattern(move(g, 0mm, 0mm, 70mm), 2, 70mm, datum_z()))";
+    assert_fit("g6", "let g = union(pocket, seated);", emit, &claims);
+}
+
+// Value: protects=what is left of a moved pocket is measured in either order of an `intersect`; fails_when=only the
+// first operand is followed down to the pocket, and the wall that is cut away fails the fit; seam=fit::line;
+// no_claim=-
+#[test]
+fn a_moved_pocket_is_followed_through_either_operand_of_an_intersection() {
+    let mask = "let shifted = move(pocket, 100mm, 0mm, 0mm);
+        let mask = move(box(15mm, 50mm, 35mm), 95mm, -5mm, -5mm);";
+    let claims = [
+        ("interference(pocket, plug) <= 0.5", "PASS"),
+        ("clearance(pocket, plug) >= 0.005mm", "PASS"),
+    ];
+    assert_fit("p6", mask, "intersect(shifted, mask)", &claims);
+    assert_fit("p6", mask, "intersect(mask, shifted)", &claims);
+}
+
+// Value: protects=the 2048 places are those of the other copies, the tray itself is not one of them; fails_when=2049
+// trays round a circle are refused; seam=places::put_by; no_claim=the message (unchanged)
+#[test]
+fn a_tray_is_no_place_of_its_own_copies() {
+    for (count, verdict) in [(2049, "PASS"), (2050, "INDETERMINATE")] {
+        let emit = format!("circular_pattern(union(pocket, seated), {count}, 30000mm, datum_z())");
+        let claims = [("clearance(pocket, plug) >= 0.005mm", verdict)];
+        assert_fit("g6", "", &emit, &claims);
+    }
+}
+
 // Value: protects=the shape that says where a part is cut is no part itself, a deliverable without the part says nothing
 // of a slice of it, and a slice of a `reference` is not made; fails_when=what a pin has in a block is INDETERMINATE since
 // the blank of the block, a `reference` or a box like the lid says where that is, or since a section view is emitted, too;

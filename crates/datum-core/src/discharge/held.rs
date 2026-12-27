@@ -491,6 +491,9 @@ pub(super) struct Answer {
     /// It has only some of the members of an operand. What these violate is violated; else it decides nothing.
     pub some: bool,
     pub told: Result<Told, NotHeld>,
+    /// The pocket and its part of one tray, where `told` is of further copies with them: the claim has to hold of
+    /// these by themselves, too.
+    pub own: Option<Told>,
 }
 
 /// Why an obligation is not measured on a deliverable.
@@ -896,8 +899,12 @@ impl Held {
         pred: &ObligationPredicate,
     ) -> Option<Answer> {
         if let Some(fit) = design.fit_pair(pred.a, pred.b) {
-            let told = self.fit_in(design, root, frames, fit, pred)?;
-            return Some(Answer { some: false, told });
+            let (told, own) = self.fit_in(design, root, frames, fit, pred)?;
+            return Some(Answer {
+                some: false,
+                told,
+                own,
+            });
         }
         let frames = &*self.beside(design, self.root(root), frames, pred);
         let mut there: Vec<(ShapeId, Result<Stand<'_>, NotHeld>)> = Vec::new();
@@ -942,6 +949,7 @@ impl Held {
             return None;
         }
         Some(Answer {
+            own: None,
             some: partly,
             told: told.map(|told| Told {
                 pieces: match self.built {
