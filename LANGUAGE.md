@@ -2579,7 +2579,7 @@ Key semantics:
 
   Of an `intersect` of two emitted parts one that is there like this is enough, since all of the region is in it. But the
   other one must not stand somewhere else: `intersect(post, plate)` is INDETERMINATE with
-  `emit union(post, move(plate, ...))`.
+  `emit union(post, move(plate, ...))`, and so is a region that is made from it, `intersect(post, cut(plate, ...))`.
 
   For `volume`, `mass` and `weight` a single part may stand anywhere; several have to stand to each other as they were
   built. Of a shape that is moved after it was cut out only these three are told: nobody emits it there.
