@@ -43,20 +43,21 @@ use crate::geom_fill::ConstrainedFilling;
 /// So far (mm along the edge) the ends of a round on its two faces may lie from each other for them to belong to one ball.
 const ONE_SECTION: f64 = 1.0e-3;
 
+/// So far (mm) the radii of several rounds may lie from each other for them to be one: a corner is not built better.
+const ONE_RADIUS: f64 = 1.0e-5;
+
 /// The radius of the rounds, where it is one for all of them.
 pub(crate) fn one_radius(stripes: &[HStripe]) -> Result<Option<f64>> {
-    let mut first = None;
+    let (mut least, mut most) = (f64::MAX, 0.0);
     for stripe in stripes {
         let spine = there(stripe.get().spine().cloned(), "ChFiDS_Stripe::Spine")?;
         let r = match &*spine.get() {
             AnySpine::Fil(spine) if spine.is_constant() => spine.radius()?,
             _ => return Ok(None),
         };
-        if (r - *first.get_or_insert(r)).abs() > precision::confusion() {
-            return Ok(None);
-        }
+        (least, most) = (r.min(least), r.max(most));
     }
-    Ok(first)
+    Ok((most - least <= ONE_RADIUS).then_some(least))
 }
 
 /// `ToricCorner`, ChFi3d_FilBuilder_C3.cxx line 219: Test if this is a particular case of a torus corner (or spherical
