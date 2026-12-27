@@ -931,20 +931,10 @@ impl Pose {
         root: Option<crate::ir::ShapeId>,
         lowered: Result<Placements, String>,
     ) -> Pose {
-        let mut owned = vec![false; design.shapes.len()];
-        if let Some(r) = root {
-            let members = crate::assembly::leaf_members(design, r);
-            for (i, o) in crate::assembly::member_owner_map(design, &members)
-                .into_iter()
-                .enumerate()
-            {
-                if o.is_some() {
-                    owned[i] = true;
-                }
-            }
-            if let Some(slot) = owned.get_mut(r.0) {
-                *slot = true;
-            }
+        let members = root.map_or(Vec::new(), |r| crate::assembly::leaf_members(design, r));
+        let mut owned = crate::seating::construction_of(design, &members);
+        if let Some(slot) = root.and_then(|r| owned.get_mut(r.0)) {
+            *slot = true;
         }
         let mut screws = Vec::new();
         if !design.screws.is_empty() {

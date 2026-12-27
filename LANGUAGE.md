@@ -2576,6 +2576,23 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   whole part left out of the `emit` looks the same, so the message names both causes and both
   repairs (bind the feature once with `let`, or emit the part with the assembly).
 - **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
+- **Which member a connector seats (`E0336`, `E0337`, checked by `datum check`, every connector
+  kind).** The member that IS the shape the interface was provided on; else the one made from it by
+  adding to it or cutting from it (`fuse`, `cut` as the body that is cut, `fillet`, …). A moved copy
+  of the part, then a pattern or a mirror image of it, counts only where neither is a member, and a
+  body that was only cut WITH the part (a jig, `cut(block, lid)`) only where nothing else is. The
+  ORDER of the members never decides. Two members that are the part in the same way (`fillet(lid, …)`
+  beside `chamfer(lid, …)`, two moved copies) are `E0336`: provide the interface on the one that is
+  meant. A connector on a `union` that is itself a member is `E0337`, because the assembly takes the
+  group apart: provide the interface on one of its parts and connect the others to that one, or make
+  one body of them with `fuse`.
+- **Only an assembly places parts (`E0338`, checked by `datum check`, every connector kind).** The
+  parts of an emitted `assembly(…)` or `union(…)` are placed by their connectors, from the first
+  member outward. The parts of a group that is moved, turned, mirrored, repeated, cut or fused as a
+  whole (`emit move(union(base, lid), …)`, a section view `cut(union(base, lid), …)`) stay where
+  they were built, and so do parts that nothing connects to the first member. A connector that would
+  move or turn such a part is `E0338`; where every part was built in its seat already, the design is
+  accepted as it is.
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
   do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only
@@ -4898,7 +4915,8 @@ unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, 
 frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
 `E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
 `E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0368` connector to a shape in no emitted
-deliverable, `E0366`
+deliverable, `E0336`/`E0337` connector that means two parts / a whole group, `E0338` connector
+between parts that nothing places, `E0366`
 nested part not retained (`datum assembly`), `W0369` a bolt that a later part covers
 (`datum assembly`, a warning), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,

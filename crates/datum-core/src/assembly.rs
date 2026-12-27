@@ -380,8 +380,7 @@ impl AssemblyGraph {
 /// `union(a, b, ...)` contributes its inputs as members (the canonical multi-part
 /// assembly); any other single root is a one-member assembly. Each connector is
 /// mapped to the two members that OWN its joined interfaces (an interface lives on
-/// a shape; the owning member is the union member whose construction-history
-/// subtree contains that shape).
+/// a shape; [`crate::seating::owners`] says which member that is, whatever their order).
 ///
 /// Deterministic and kernel-free.
 pub fn build_graph(design: &Design) -> AssemblyGraph {
@@ -399,24 +398,19 @@ pub fn build_graph_for(design: &Design, root: ShapeId) -> AssemblyGraph {
 }
 
 /// The graph over a given member list (see [`build_graph`]).
-fn graph_over(design: &Design, members: Vec<ShapeId>) -> AssemblyGraph {
+pub(crate) fn graph_over(design: &Design, members: Vec<ShapeId>) -> AssemblyGraph {
     let parts: Vec<SubPart> = members
         .iter()
         .enumerate()
         .map(|(index, &shape)| SubPart { shape, index })
         .collect();
 
-    // Map each member's full construction-history subtree to its member index, so
-    // an interface on a descendant shape resolves to its owning member. Built once.
-    let owner = member_owner_map(design, &members);
-
+    let sides = crate::seating::connector_shapes(design);
+    let owners = crate::seating::owners(design, &members, sides.as_flattened());
     let mut edges = Vec::new();
     let mut dangling = Vec::new();
-    for (ci, conn) in design.connectors.iter().enumerate() {
-        match (
-            interface_member(design, conn.a, &owner),
-            interface_member(design, conn.b, &owner),
-        ) {
+    for (ci, side) in owners.as_chunks::<2>().0.iter().enumerate() {
+        match (side[0].member(), side[1].member()) {
             (Some(a), Some(b)) if a != b => {
                 edges.push(AssemblyEdge {
                     a,
@@ -424,7 +418,8 @@ fn graph_over(design: &Design, members: Vec<ShapeId>) -> AssemblyGraph {
                     connector: ci,
                 });
             }
-            // A self-loop or an unmappable interface positions nothing.
+            // A self-loop or an interface with no single owner positions nothing
+            // ([`crate::seating::diagnostics`]).
             _ => dangling.push(ci),
         }
     }
@@ -442,7 +437,7 @@ fn graph_over(design: &Design, members: Vec<ShapeId>) -> AssemblyGraph {
 /// are the members — and a member that is ITSELF a union (a NESTED `assembly(...)`)
 /// is RECURSIVELY FLATTENED to its own leaf members, so the whole nested tree
 /// reduces to a flat list of leaf shapes. The connector graph then maps every
-/// connector (including the inner ones) onto these leaves via [`member_owner_map`],
+/// connector (including the inner ones) onto these leaves ([`crate::seating::owners`]),
 /// so a nested assembly places correctly instead of collapsing one level. A single
 /// non-union root (e.g. a lone `bushing`) is itself the only member; a design with
 /// no shapes has no members.
@@ -500,41 +495,6 @@ fn flatten_union_members(
     }
 }
 
-/// A map from every shape id to the member index whose construction-history
-/// subtree contains it, or `None` if it belongs to no member. Built by descending
-/// each member's inputs. If a shape is reachable from several members (it should
-/// not be in the surface's tree-shaped graphs), the FIRST member in order wins
-/// (deterministic).
-pub fn member_owner_map(design: &Design, members: &[ShapeId]) -> Vec<Option<usize>> {
-    let mut owner = vec![None; design.shapes.len()];
-    for (mi, &member) in members.iter().enumerate() {
-        // Iterative DFS over the construction history; a shared node keeps its
-        // first owner (we only set an unowned slot).
-        let mut stack = vec![member];
-        while let Some(id) = stack.pop() {
-            let Some(slot) = owner.get_mut(id.0) else {
-                continue;
-            };
-            if slot.is_some() {
-                continue;
-            }
-            *slot = Some(mi);
-            if let Some(shape) = design.shapes.get(id.0) {
-                stack.extend(shape.inputs.iter().copied());
-            }
-        }
-    }
-    owner
-}
-
-/// The member index that owns the shape an interface lives on, via the precomputed
-/// `owner` map. `None` if the interface index is out of range or its shape belongs
-/// to no member.
-fn interface_member(design: &Design, interface: usize, owner: &[Option<usize>]) -> Option<usize> {
-    let iface = design.interfaces.get(interface)?;
-    owner.get(iface.face.shape.0).copied().flatten()
-}
-
 /// `E0368`: a connector that joins a part of an emitted ASSEMBLY to a shape that is in
 /// NO emitted deliverable (run by the `check` phase over the emitted roots and their
 /// graphs, [`crate::joint::deliverable_graphs`]).
@@ -566,28 +526,14 @@ pub(crate) fn orphan_connector_diagnostics(
 ) -> Vec<Diagnostic> {
     let n = design.shapes.len();
     // `emitted[s]`: shape `s` is in the construction tree of an emitted deliverable.
-    let mut emitted = vec![false; n];
-    let mut stack: Vec<ShapeId> = roots.to_vec();
-    while let Some(id) = stack.pop() {
-        match emitted.get_mut(id.0) {
-            Some(slot) if !*slot => *slot = true,
-            _ => continue,
-        }
-        if let Some(shape) = design.shapes.get(id.0) {
-            stack.extend(shape.inputs.iter().copied());
-        }
-    }
+    let emitted = crate::seating::construction_of(design, roots);
     // `in_assembly[s]`: `s` is in a member of an emitted deliverable with several members.
-    let mut in_assembly = vec![false; n];
-    for g in graphs.iter().filter(|g| g.parts.len() > 1) {
-        let members: Vec<ShapeId> = g.parts.iter().map(|p| p.shape).collect();
-        for (slot, owner) in in_assembly
-            .iter_mut()
-            .zip(member_owner_map(design, &members))
-        {
-            *slot |= owner.is_some();
-        }
-    }
+    let members: Vec<ShapeId> = graphs
+        .iter()
+        .filter(|g| g.parts.len() > 1)
+        .flat_map(|g| g.parts.iter().map(|p| p.shape))
+        .collect();
+    let in_assembly = crate::seating::construction_of(design, &members);
     // `consumed[s]`: some other shape is built from `s` (fused, cut, moved, …).
     let mut consumed = vec![false; n];
     for s in &design.shapes {
@@ -1566,21 +1512,18 @@ pub(crate) fn shape_world_frame(
     shape: ShapeId,
     local: &Transform,
 ) -> Option<Transform> {
-    // The owner map of THIS graph's members (a per-deliverable graph,
-    // [`build_graph_for`], has its own member indices; for [`build_graph`] it is the
-    // design root's map).
-    let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
-    let owner = member_owner_map(design, &members);
-    let m = owner.get(shape.0).copied().flatten()?;
+    let m = member_of(design, graph, shape)?;
     let member_shape = graph.parts.get(m)?.shape;
     let path = path_transform(design, member_shape, shape).ok()?;
     Some(solved.placement(m)?.compose(&path).compose(local))
 }
 
-/// The member index that owns interface `iface` in this graph (or `None`).
-pub fn interface_owner(design: &Design, iface: usize) -> Option<usize> {
-    let owner = member_owner_map(design, &top_level_members(design));
-    interface_member(design, iface, &owner)
+/// The member of `graph` that `shape` belongs to ([`crate::seating::owners`]), if it is one.
+pub(crate) fn member_of(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Option<usize> {
+    let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
+    crate::seating::owners(design, &members, &[shape])
+        .first()
+        .and_then(|o| o.member())
 }
 
 /// Kernel-free diagnostics for LOCATED connectors, in connector order:
@@ -2185,16 +2128,15 @@ pub fn loose_parts_with_preload(
     // `FaceRef` are collinear (the same axis); two at different `FaceRef`s are
     // spatially separated. A `Vec` of `Vec`s (never a `HashMap`) for determinism.
     let mut attach_sites: Vec<Vec<crate::ir::FaceRef>> = vec![Vec::new(); n];
-    // Reuse the same owner map `build_graph` uses, so the connector's two
-    // interfaces can be attributed to the correct member side.
-    let owner = member_owner_map(design, &top_level_members(design));
+    // An edge's `a` is the member of the connector's interface `a`, its `b` that of `b`.
+    let site = |interface: usize| design.interfaces.get(interface).map(|i| i.face.clone());
     for e in &graph.edges {
         if let Some(conn) = design.connectors.get(e.connector) {
             if e.a < n {
                 removed[e.a] = removed[e.a].union(conn.removed_dof());
                 intended[e.a] = intended[e.a].union(conn.intended_free);
                 edge_count[e.a] += 1;
-                if let Some(site) = connector_site_for_member(design, conn, e.a, &owner) {
+                if let Some(site) = site(conn.a) {
                     record_attach_site(&mut attach_sites[e.a], site);
                 }
             }
@@ -2202,7 +2144,7 @@ pub fn loose_parts_with_preload(
                 removed[e.b] = removed[e.b].union(conn.removed_dof());
                 intended[e.b] = intended[e.b].union(conn.intended_free);
                 edge_count[e.b] += 1;
-                if let Some(site) = connector_site_for_member(design, conn, e.b, &owner) {
+                if let Some(site) = site(conn.b) {
                     record_attach_site(&mut attach_sites[e.b], site);
                 }
             }
@@ -2869,35 +2811,6 @@ fn twist_rank(rows: &[TwistRow]) -> usize {
     rank
 }
 
-/// The interface ATTACHMENT SITE a connector mates at ON `member`'s side: the
-/// [`crate::ir::FaceRef`] (owning shape + symbolic face name) of whichever of the
-/// connector's two interfaces lives on a shape OWNED by `member`. This is the
-/// spatial discriminator the anti-spin credit uses — two connectors with the same
-/// `FaceRef` are collinear (a shared axis), two with different `FaceRef`s are
-/// separated.
-///
-/// Resolution is deterministic: we check interface `a` first, then `b`, returning
-/// the first whose owning member is `member`. `None` if neither interface resolves
-/// to this member (a self-loop or an unmappable interface — the caller then does
-/// NOT credit `Rz`, the safe direction).
-fn connector_site_for_member(
-    design: &Design,
-    conn: &Connector,
-    member: usize,
-    owner: &[Option<usize>],
-) -> Option<crate::ir::FaceRef> {
-    for &iface_idx in &[conn.a, conn.b] {
-        let iface = match design.interfaces.get(iface_idx) {
-            Some(i) => i,
-            None => continue,
-        };
-        if owner.get(iface.face.shape.0).copied().flatten() == Some(member) {
-            return Some(iface.face.clone());
-        }
-    }
-    None
-}
-
 /// Record an attachment `site` into a member's distinct-site list IF it is not
 /// already present (set-insertion semantics over a `Vec`, kept deterministic in
 /// connector order; the list is tiny — a part has a handful of mates). Two sites
@@ -3203,6 +3116,14 @@ fn source_member_name(design: &Design, shape: ShapeId) -> Option<&str> {
         .rev()
         .find(|(s, _)| *s == shape)
         .map(|(_, n)| n.as_str())
+}
+
+/// The name the source gives `shape` as a member of an `assembly` or a `union`, else its part name.
+pub(crate) fn source_name(design: &Design, shape: ShapeId) -> Option<String> {
+    source_member_name(design, shape)
+        .map(str::to_string)
+        .or_else(|| union_member_name(design, shape))
+        .or_else(|| design.part_name(shape).map(str::to_string))
 }
 
 /// Member `m` in the words of a report: its name of [`member_display_names`] and its number.
@@ -4616,11 +4537,10 @@ mod tests {
     }
 
     #[test]
-    fn e0368_stays_silent_for_an_interface_on_a_group_inside_the_deliverable() {
-        // An interface provided on a `union` group that is itself in the emitted assembly
-        // (an environment picture, like issue #28's bb0016e `fahrweg_bild`): the shape IS
-        // emitted, it only belongs to no single member. Not a copy fused into nothing, so
-        // outside E0368's rule (the graph still cannot map it onto one member).
+    fn an_interface_on_a_group_inside_the_deliverable_is_e0337_not_e0368() {
+        // An interface provided on a `union` group that is itself in the emitted assembly:
+        // the shape IS emitted, it only belongs to no single member. Not a copy fused into
+        // nothing, so outside E0368's rule; the connector seats nothing, which is E0337.
         let src = r#"
             struct Sitz { d: Length }
             fn marke() -> Solid { return cylinder(1mm, 1mm, datum_z()); }
@@ -4638,8 +4558,7 @@ mod tests {
             }
         "#;
         let r = compile(src);
-        assert!(r.accepted(), "{:?}", r.diagnostics);
-        let design = r.design.expect("an IR");
-        assert_eq!(build_graph(&design).dangling, vec![1]);
+        let codes: Vec<_> = r.diagnostics.iter().map(|d| d.code.as_deref()).collect();
+        assert_eq!(codes, [Some("E0337")], "{:?}", r.diagnostics);
     }
 }

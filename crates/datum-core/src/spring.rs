@@ -552,39 +552,19 @@ pub struct SpringMembers {
 pub struct SpringBindings<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
+    /// The member each interface belongs to, by interface.
     owners: Vec<Owner>,
     clusters: OnceLock<Vec<usize>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Owner {
-    Missing,
-    Member(usize),
-    Ambiguous,
-}
+pub(crate) use crate::seating::Owner;
 
 impl<'a> SpringBindings<'a> {
-    /// Index the members that can own each seat. Like the connector graph this
-    /// walks construction history, but shared descendants have ambiguous owners.
+    /// Look up the member of every interface, by the rule of the connector graph.
     pub fn new(design: &'a Design, graph: &'a AssemblyGraph) -> Self {
-        let mut owners = vec![Owner::Missing; design.shapes.len()];
-        for member in &graph.parts {
-            let owner = Owner::Member(member.index);
-            let mut work = vec![member.shape];
-            while let Some(shape) = work.pop() {
-                let Some(slot) = owners.get_mut(shape.0) else {
-                    continue;
-                };
-                *slot = match *slot {
-                    Owner::Missing => owner,
-                    Owner::Member(_) if *slot != owner => Owner::Ambiguous,
-                    _ => continue,
-                };
-                if let Some(node) = design.shapes.get(shape.0) {
-                    work.extend(node.inputs.iter().copied());
-                }
-            }
-        }
+        let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
+        let shapes: Vec<ShapeId> = design.interfaces.iter().map(|i| i.face.shape).collect();
+        let owners = crate::seating::owners(design, &members, &shapes);
         Self {
             design,
             graph,
@@ -743,10 +723,8 @@ impl<'a> SpringBindings<'a> {
     }
 
     pub(crate) fn owner(&self, frame: PartFrame) -> Owner {
-        self.design
-            .interfaces
+        self.owners
             .get(frame.interface)
-            .and_then(|i| self.owners.get(i.face.shape.0))
             .copied()
             .unwrap_or(Owner::Missing)
     }

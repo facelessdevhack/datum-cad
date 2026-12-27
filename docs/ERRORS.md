@@ -874,6 +874,48 @@ connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E079
 pass the same binding to the connector — or, if the other side is a whole part, emit it with
 the assembly.
 
+#### E0336 — a connector could mean two parts of the assembly (genuinely fires, `check`)
+The shape that provides the interface is in two members in the same way, so which one the connector
+seats cannot be told. The closest member counts, whatever the order of the list: the part itself;
+then a member made from it (`fuse`, `cut` as the body that is cut, `fillet`, `chamfer`, …); then a
+moved copy; then a pattern or a mirror image; last a body that was only cut with it (a jig). Two that
+are equally close are this error. The message names both.
+```
+glue(base.top, lid.bottom);
+emit assembly(base, fillet(lid, 1mm), chamfer(lid, 1mm));   // [E0336] which of the two?
+```
+**Fix:** provide the interface on the one part that is meant, on its final solid
+(`let done = fillet(lid, 1mm); provide(done.bottom, …)`).
+
+#### E0337 — a connector joins a group, not a part (genuinely fires, `check`)
+The interface was provided on a `union` that is a member of the emitted assembly. The assembly takes
+the group apart into its parts, and a connector seats one part, so it would have no effect.
+```
+let feet = union(foot_a, foot_b);
+glue(base.bottom, feet.top);
+emit assembly(base, feet);        // [E0337] `feet` is two parts
+```
+**Fix:** provide the interface on one of the parts and connect the others to that one, or make one
+body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
+seated as one.
+
+#### E0338 — a connector between parts that nothing places (genuinely fires, `check`)
+Connectors place the parts of an emitted `assembly(…)` or `union(…)`, from its first member outward.
+Two kinds of parts are left where they were built: those in a group that is moved, turned, mirrored,
+repeated, cut or fused as a whole, and those that no connector joins, over any number of parts, to
+the first member. This is the error where a connector would move or turn such a part; the message
+says which one, and how far it is from its seat. Where every part was built in its seat, nothing is
+wrong and nothing is said.
+```
+glue(base.top, lid.bottom);                       // the lid was built at z = 0
+emit move(union(base, lid), 50mm, 0mm, 0mm);      // [E0338] the lid would stay in the base
+emit cut(union(base, lid), half);                 // [E0338] the same in a section view
+emit assembly(post, base, lid);                   // [E0338] nothing joins base or lid to post
+```
+**Fix:** write `emit assembly(…)` with the parts. For a section view, or a group that has to be moved,
+build the part in its seat (`move(lid, 0mm, 0mm, 10mm)`, its locator with it). For parts beside the
+first member, connect one of them to it, or list one of them first.
+
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
@@ -4002,8 +4044,10 @@ disambiguation.
   size a larger pocket so the mouth edge can take the ramp.
 - **`E0456` (geom): pocket would exceed the base wall.** A `pocket_to_fit` whose derived pocket Ø (the part's
   measured mate Ø + the fit band) is at least the base solid's smallest footprint — there is no wall left
-  around the pocket (or the fit band exceeds the measured mate Ø, giving a non-positive pocket). **Fix:**
-  start from a larger base block, or choose a tighter fit / a smaller part.
+  around the pocket (or the fit band exceeds the measured mate Ø, giving a non-positive pocket). Also a
+  base that has no material in the middle of its bounding box, where the pocket goes, and one whose
+  extent the kernel cannot measure. **Fix:** start from a larger base block, or choose a tighter fit /
+  a smaller part; make the pocket before the opening, or in the one part of the base it belongs to.
 - **`E0457` (geom): imported geometry's content hash could not be computed.** The asset was read but its
   bytes could not be hashed into the build fingerprint (an I/O error after the read, or an empty hash) — a
   **determinism guard** so a build can never silently depend on un-pinned external bytes. **Fix:** ensure
@@ -5001,7 +5045,7 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 |---|---|
 | `E0007` | not a real code — it appears only in a doc-comment example in `diag.rs` |
 | `E0115` | gap in the `E011x` typeck band |
-| `E0333`–`E0339` | gap in the contract-forms band |
+| `E0333`–`E0335`, `E0339` | gap in the contract-forms band |
 | `E0348`, `E0349` | gap in the standard-part band |
 | `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |
