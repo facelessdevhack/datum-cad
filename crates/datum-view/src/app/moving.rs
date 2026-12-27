@@ -103,8 +103,9 @@ struct Before {
     at: Option<Coordinates>,
     values: Option<Vec<f64>>,
     moved: Option<Vec<Moved>>,
-    /// It was let go and not yet settled: the question is asked again.
-    resettle: bool,
+    /// It had been let go and not yet settled: where that drag began. The question is asked
+    /// again.
+    resettle: Option<Coordinates>,
 }
 
 #[derive(Debug)]
@@ -113,6 +114,9 @@ struct Drag {
     machine: usize,
     by: By,
     before: Before,
+    /// [`Settle::from`]. A drag whose numbers were never answered hands its own on to the next
+    /// one of the machine: no build has had them yet.
+    start: Coordinates,
     asked: Option<Asked>,
     /// The target changed since the last question.
     news: bool,
@@ -133,6 +137,7 @@ struct Drag {
 struct Settling {
     request: u64,
     machine: usize,
+    start: Coordinates,
 }
 
 /// The build that was asked for after letting go.
@@ -272,21 +277,32 @@ impl Moving {
             at: self.at.get(&machine).cloned(),
             values: self.values.get(&machine).cloned(),
             moved: self.moved.get(&machine).cloned(),
-            resettle: false,
+            resettle: None,
         }
     }
 
     /// A new drag of `machine`: a question of an earlier one is taken back.
     fn begin(&mut self, machine: usize, by: By, now: f64) {
         let mut before = self.before(machine);
-        if let Some(s) = self.settling.take() {
-            self.out.push(ClientMsg::Cancel { request: s.request });
-            match s.machine == machine {
-                true => before.resettle = true,
+        // What was not settled yet: a row before this one, or a part that was let go.
+        let row = self.drag.take().map(|d| {
+            let asked = d.asked.map(|a| a.request);
+            (asked, d.machine, d.start)
+        });
+        let settling = self.settling.take();
+        let settling = settling.map(|s| (Some(s.request), s.machine, s.start));
+        for (request, other, start) in row.into_iter().chain(settling) {
+            if let Some(request) = request {
+                self.out.push(ClientMsg::Cancel { request });
+            }
+            match other == machine {
+                true => before.resettle = Some(start),
                 // Only the numbers of one machine are asked for at a time.
-                false => self.home(s.machine, now),
+                false => self.home(other, now),
             }
         }
+        let start = before.resettle.clone();
+        let start = start.unwrap_or_else(|| self.coordinates(machine));
         self.drags += 1;
         self.ended = None;
         let rows = self.movable.as_ref().map(|m| &m.machines[machine].rows);
@@ -297,6 +313,7 @@ impl Moving {
             machine,
             by,
             before,
+            start,
             asked: None,
             news: true,
             end: None,
@@ -376,14 +393,6 @@ impl Moving {
             let Some((machine, row)) = found else { return };
             // The row before is let go: its numbers come with those of this one, if both are of
             // one machine.
-            if let Some(d) = self.drag.take() {
-                if let Some(a) = d.asked {
-                    self.out.push(ClientMsg::Cancel { request: a.request });
-                }
-                if d.machine != machine {
-                    self.home(d.machine, now);
-                }
-            }
             let by = By::Row {
                 row,
                 value,
@@ -438,10 +447,10 @@ impl Moving {
         if let Some(a) = drag.asked {
             self.out.push(ClientMsg::Cancel { request: a.request });
         }
-        self.settle(drag.number, drag.machine);
+        self.settle(drag.number, drag.machine, drag.start);
     }
 
-    fn settle(&mut self, drag: u64, machine: usize) {
+    fn settle(&mut self, drag: u64, machine: usize, from: Coordinates) {
         let (Some(generation), Some(m)) = (self.of, &self.movable) else {
             return;
         };
@@ -449,8 +458,19 @@ impl Moving {
             return;
         };
         let at = self.coordinates(machine);
-        let request = self.ask(generation, Query::Settle(Settle { drag, assembly, at }));
-        self.settling = Some(Settling { request, machine });
+        let start = from.clone();
+        let ask = Settle {
+            drag,
+            assembly,
+            from,
+            at,
+        };
+        let request = self.ask(generation, Query::Settle(ask));
+        self.settling = Some(Settling {
+            request,
+            machine,
+            start,
+        });
     }
 
     /// Esc: back to where it was taken.
@@ -468,8 +488,8 @@ impl Moving {
         put(&mut self.values, machine, before.values);
         put(&mut self.moved, machine, before.moved);
         self.stand_at(now, 0.0);
-        if resettle {
-            self.settle(drag, machine);
+        if let Some(start) = resettle {
+            self.settle(drag, machine, start);
         }
     }
 

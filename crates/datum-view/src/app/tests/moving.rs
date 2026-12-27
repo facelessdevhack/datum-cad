@@ -349,6 +349,7 @@ fn a_part_is_pulled_one_question_at_a_time_and_built_when_let_go() {
         panic!("{:?}", kinds(&rig));
     };
     assert_eq!(settle.at, vec![vec![6.0]]);
+    assert_eq!(settle.from, vec![vec![0.0]], "where the drag began");
     assert_eq!(settle.drag, second.drag);
     assert!(changes(&rig).is_empty());
 
@@ -590,6 +591,37 @@ fn grabbed_again_before_the_numbers_came_the_question_is_taken_back() {
         panic!("{:?}", kinds(&rig));
     };
     assert_eq!(settle.at, vec![vec![4.0]]);
+    assert_eq!(settle.from, vec![vec![0.0]]);
+}
+
+#[test]
+fn a_second_drag_keeps_the_start_of_one_that_was_never_answered() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    let at = rig.screen([PLATE[0] + 4.0, PLATE[1], PLATE[2]]);
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 7.0)));
+    let_go(&mut rig, at + Vec2::new(30.0, 0.0));
+    let (_, Query::Settle(settle)) = last(&rig) else {
+        panic!("{:?}", kinds(&rig));
+    };
+    assert_eq!(settle.from, vec![vec![0.0]]);
+    assert_eq!(settle.at, vec![vec![7.0]]);
+    // Answered, the pose counts as built: the next one begins there.
+    answer(&mut rig, Ok(numbers(&s, 7.0)));
+    let at = rig.screen([PLATE[0] + 7.0, PLATE[1], PLATE[2]]);
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 9.0)));
+    let_go(&mut rig, at + Vec2::new(30.0, 0.0));
+    let (_, Query::Settle(settle)) = last(&rig) else {
+        panic!("{:?}", kinds(&rig));
+    };
+    assert_eq!(settle.from, vec![vec![7.0]]);
 }
 
 #[test]
@@ -954,6 +986,7 @@ fn a_row_that_moves_parts_moves_them_and_builds_when_let_go() {
         panic!("{:?}", kinds(&rig));
     };
     assert_eq!(settle.at, vec![vec![4.0]]);
+    assert_eq!(settle.from, vec![vec![0.0]]);
     answer(&mut rig, Ok(numbers(&s, 4.0)));
     assert_eq!(changes(&rig)[0].0["width"], "4mm");
 }
@@ -1013,6 +1046,7 @@ fn with_a_joint() -> Params {
         name: WRIST.into(),
         assembly: "robot".into(),
         copy: 1,
+        copies: 1,
         number: 1,
         members: ["leg".into(), "wrist".into()],
         source: None,
