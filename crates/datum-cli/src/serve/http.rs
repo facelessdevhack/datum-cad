@@ -342,7 +342,15 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
         } => questions.ask(session, outbox, request, generation, query),
         ClientMsg::Cancel { request } => questions.cancel(request),
         // The refused rows carry their reasons; there is no need to say it twice.
-        ClientMsg::SetParams { pins, live, edited } => {
+        ClientMsg::SetParams {
+            pins,
+            live,
+            edited,
+            joints,
+        } => {
+            if !joints.is_empty() {
+                outbox.failed("joint", "joint values are not ready yet".into());
+            }
             if let Err(e) = tab.set_params(pins, live, edited).await {
                 tracing::info!(why = %e, "parameters refused");
             }

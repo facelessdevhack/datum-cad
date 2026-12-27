@@ -597,6 +597,7 @@ impl Session {
             Cmd::SaveParams { reply } => self.save(reply),
             Cmd::Saved { path } => self.tell(&ServerMsg::ParamsSaved {
                 path: path.display().to_string(),
+                joints_left_out: 0,
             }),
             Cmd::Attach { holds, reply } => {
                 let _ = reply.send(self.attach(holds));

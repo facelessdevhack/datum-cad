@@ -142,6 +142,7 @@ fn message(picks: Vec<PickContext>, view: ViewState) -> ViewerMessage {
         measurements: vec![],
         parameters: vec![],
         view,
+        joints: Vec::new(),
     }
 }
 

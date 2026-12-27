@@ -639,7 +639,7 @@ impl ViewerApp {
                 }
                 self.params = params;
             }
-            ServerMsg::ParamsSaved { path } => {
+            ServerMsg::ParamsSaved { path, .. } => {
                 self.toasts
                     .add(self.now, Tone::Good, format!("Saved to {path}"));
             }
@@ -1990,7 +1990,12 @@ impl ViewerApp {
             }
             Action::SetParams { pins, live, edited } => {
                 let edited = Some(edited);
-                self.link.send(&ClientMsg::SetParams { pins, live, edited });
+                self.link.send(&ClientMsg::SetParams {
+                    pins,
+                    live,
+                    edited,
+                    joints: BTreeMap::new(),
+                });
             }
             Action::SendParams(values) => {
                 let note = self.sent_note();
@@ -2124,6 +2129,7 @@ impl ViewerApp {
                 true => ViewState::default(),
                 false => self.view_state(),
             },
+            joints: Vec::new(),
         };
         // The server would not say which message it was that it could not read.
         self.toasts.forget(TOO_LARGE);

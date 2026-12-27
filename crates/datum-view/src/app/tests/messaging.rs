@@ -19,6 +19,7 @@ pub fn conversation() -> Vec<MessageRecord> {
             measurements: vec![],
             parameters: vec![],
             view: ViewState::default(),
+            joints: Vec::new(),
         },
         state,
         replies: replies.iter().map(|s| (*s).to_owned()).collect(),

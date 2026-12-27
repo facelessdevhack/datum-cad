@@ -349,6 +349,7 @@ impl Tab {
             measurements: vec![],
             parameters: vec![],
             view,
+            joints: Vec::new(),
         }))
         .await;
     }
@@ -363,6 +364,7 @@ impl Tab {
             pins,
             live: false,
             edited: None,
+            joints: Default::default(),
         })
         .await;
         self.until(|m| match m {
@@ -382,6 +384,7 @@ impl Tab {
             pins: [(name.to_string(), value.to_string())].into(),
             live: false,
             edited: None,
+            joints: Default::default(),
         })
         .await;
         let rejected = |b: &BuildStatus| matches!(b.state, BuildState::Rejected { .. });
@@ -404,6 +407,7 @@ impl Tab {
                 generation: status.generation,
                 ..ViewState::default()
             },
+            joints: Vec::new(),
         }))
         .await;
     }
@@ -864,12 +868,13 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
         pins,
         live: false,
         edited: None,
+        joints: Default::default(),
     })
     .await;
     tab.built(2).await;
     tab.say(&ClientMsg::SaveParams).await;
     let saved = |m| match m {
-        ServerMsg::ParamsSaved { path } => Some(path),
+        ServerMsg::ParamsSaved { path, .. } => Some(path),
         ServerMsg::Failed { why, .. } => panic!("{why}"),
         _ => None,
     };
@@ -1120,13 +1125,14 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
                 pins,
                 live: false,
                 edited: None,
+                joints: Default::default(),
             })
             .await;
         }
         tab.say(&ClientMsg::SaveParams).await;
         let path = tab
             .until(|m| match m {
-                ServerMsg::ParamsSaved { path } => Some(path),
+                ServerMsg::ParamsSaved { path, .. } => Some(path),
                 ServerMsg::Failed { why, .. } => panic!("{why}"),
                 _ => None,
             })
@@ -1627,6 +1633,7 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
         measurements: vec![measured],
         parameters: vec![],
         view: now,
+        joints: Vec::new(),
     }))
     .await;
     // Another tab is of the last build. The message alone keeps the first one now.

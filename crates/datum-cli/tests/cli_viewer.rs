@@ -241,6 +241,7 @@ async fn a_part_is_tuned_in_the_viewer() {
         pins,
         live: false,
         edited: None,
+        joints: Default::default(),
     })
     .await;
     let tuned = tab.scene().await;
@@ -249,7 +250,7 @@ async fn a_part_is_tuned_in_the_viewer() {
 
     tab.say(ClientMsg::SaveParams).await;
     tab.until(|msg| match msg {
-        ServerMsg::ParamsSaved { path } => Some(path),
+        ServerMsg::ParamsSaved { path, .. } => Some(path),
         ServerMsg::Failed { what, why } => panic!("{what}: {why}"),
         _ => None,
     })
@@ -385,6 +386,7 @@ async fn a_drag_ends_at_the_last_value() {
             pins,
             live,
             edited: None,
+            joints: Default::default(),
         })
         .await;
     }

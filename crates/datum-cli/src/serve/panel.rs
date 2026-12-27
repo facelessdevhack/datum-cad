@@ -400,6 +400,7 @@ impl PanelState {
             },
             rows: rows.collect(),
             heard,
+            joints: Vec::new(),
         })
     }
 }

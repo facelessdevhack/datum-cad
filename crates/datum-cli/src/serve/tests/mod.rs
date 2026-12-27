@@ -227,6 +227,7 @@ fn message(id: &str, generation: u64) -> ViewerMessage {
         measurements: vec![],
         parameters: vec![],
         view: ViewState::default(),
+        joints: Vec::new(),
     }
 }
 
