@@ -105,8 +105,12 @@ pub enum SetBy {
     /// Computed from others; `text` is the formula as written.
     Formula { at: Span, text: String },
     /// A parameter, unchanged: `key` is its row in [`crate::tune`], `at` the expression that
-    /// sets it now.
-    Parameter { key: String, at: Span },
+    /// sets it now. `formula`: that computes it from others.
+    Parameter {
+        key: String,
+        at: Span,
+        formula: bool,
+    },
 }
 
 /// Where one joint and its position stand in the source.
@@ -273,6 +277,7 @@ fn set_by(position: Position, source: &str, parameters: &TuneModel) -> SetBy {
         return SetBy::Parameter {
             key: row.key.clone(),
             at,
+            formula: row.arg.formula.is_some(),
         };
     }
     if position.written.constant {

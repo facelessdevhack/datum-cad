@@ -115,10 +115,24 @@ fn reached(s: &Scene, by: f64) -> Answer {
 }
 
 fn numbers(s: &Scene, by: f64) -> Answer {
+    let width = Some(format!("{by}mm"));
+    settled(s, by, width, Some(JointPin::Released))
+}
+
+/// The head is where the scene has it again: `width` gets the value the scene was built with, and
+/// the joint what the source says.
+fn brought_back(s: &Scene) -> Answer {
+    settled(s, 0.0, Some("120mm".into()), None)
+}
+
+fn settled(s: &Scene, by: f64, width: Option<String>, wrist: Option<JointPin>) -> Answer {
+    let mut stands = stand(s, by, StandEnd::Reached, 0.0);
+    stands.moved.retain(|m| !m.pose.is_still());
     Answer::Settled(Settled::Numbers {
-        pins: BTreeMap::from([("width".to_owned(), format!("{by}mm"))]),
-        joints: BTreeMap::from([(WRIST.to_owned(), JointPin::Released)]),
-        stands: Box::new(stand(s, by, StandEnd::Reached, 0.0)),
+        pins: BTreeMap::from([("width".to_owned(), width)]),
+        joints: BTreeMap::from([(WRIST.to_owned(), wrist)]),
+        still: BTreeMap::new(),
+        stands: Box::new(stands),
         other_side: false,
     })
 }
@@ -610,12 +624,19 @@ fn shapes_that_change_are_shown_from_the_first_answer_until_the_new_scene() {
     answer(&mut rig, Ok(Answer::Stand(shaped(4.0))));
     let_go(&mut rig, to);
     assert_eq!(seen(&rig), (vec![56.0], vec![p.screw]));
-    let Answer::Settled(Settled::Numbers { pins, joints, .. }) = numbers(&s, 5.0) else {
+    let Answer::Settled(Settled::Numbers {
+        pins,
+        joints,
+        still,
+        ..
+    }) = numbers(&s, 5.0)
+    else {
         panic!("numbers");
     };
     let numbers = Settled::Numbers {
         pins,
         joints,
+        still,
         stands: Box::new(shaped(5.0)),
         other_side: false,
     };
@@ -868,7 +889,7 @@ fn nothing_moved_after_all_builds_what_was_on_screen() {
     hover(&mut rig, at - Vec2::new(30.0, 0.0));
     answer(&mut rig, Ok(reached(&s, 0.0)));
     let_go(&mut rig, at - Vec2::new(30.0, 0.0));
-    answer(&mut rig, Ok(Answer::Settled(Settled::Unchanged)));
+    answer(&mut rig, Ok(brought_back(&s)));
     let sent = changes(&rig);
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].0["width"], "120mm", "as before the first");
@@ -1198,6 +1219,7 @@ fn a_linkage_on_its_other_side_is_said() {
     let Answer::Settled(Settled::Numbers {
         pins,
         joints,
+        still,
         stands,
         ..
     }) = numbers(&s, 4.0)
@@ -1207,6 +1229,7 @@ fn a_linkage_on_its_other_side_is_said() {
     let other = Settled::Numbers {
         pins,
         joints,
+        still,
         stands,
         other_side: true,
     };
@@ -1593,19 +1616,8 @@ fn a_build_that_fails_while_the_part_is_held_again_leaves_nothing_to_go_back_to_
 
 #[test]
 fn nothing_moved_in_one_machine_takes_back_no_value_of_another() {
-    let mut rig = unready();
+    let mut rig = two_machines();
     let s = machine_scene(12);
-    // A second machine, with the other parameter.
-    let mut two = movable(&s);
-    let mut other = two.machines[0].clone();
-    other.assembly = parts(&s).legs[0];
-    other.rows.truncate(1);
-    other.rows[0].of = RowOf::Parameter {
-        name: "bore_d".into(),
-    };
-    other.parts.clear();
-    two.machines.push(other);
-    answer(&mut rig, Ok(Answer::Movable(two)));
     let_go_at_4(&mut rig);
     let mut rig = panel(rig);
     set(&mut rig, "bore_d", 7.0);
@@ -1631,7 +1643,7 @@ fn nothing_moved_after_all_leaves_what_was_typed_meanwhile() {
     if matches!(last(&rig).1, Query::Pull(_)) {
         answer(&mut rig, Ok(reached(&s, 0.0)));
     }
-    answer(&mut rig, Ok(Answer::Settled(Settled::Unchanged)));
+    answer(&mut rig, Ok(brought_back(&s)));
     let sent = changes(&rig);
     let back = &sent.last().expect("sent").0;
     assert_eq!(back["width"], "120mm", "as before the first");
@@ -1654,8 +1666,9 @@ fn a_row_marked_red_before_does_not_take_back_another_drag() {
     assert!(rig.app().view.displaced_in_view());
 }
 
+/// Whether it can be is checked where the ranges and the loops are known, with all its digits.
 #[test]
-fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
+fn a_number_typed_into_a_row_is_asked_for_and_built_as_typed() {
     let mut rig = ready();
     rig.server.get().set_params(with_a_joint());
     rig.settle();
@@ -1665,43 +1678,442 @@ fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
         set(&mut rig, name, 7.9375);
         let mut got = stand(&s, 0.0, StandEnd::Reached, 0.0);
         got.values[row] = 7.9375;
-        answer(&mut rig, Ok(Answer::Stand(got)));
-        let rounded = format!("7.938{}", ["mm", "deg"][row]);
-        let (pins, joints) = match row {
-            0 => (
-                BTreeMap::from([(name.to_owned(), rounded)]),
-                BTreeMap::new(),
-            ),
-            _ => (
-                BTreeMap::new(),
-                BTreeMap::from([(name.to_owned(), JointPin::Position(rounded))]),
-            ),
-        };
-        let mut stands = stand(&s, 0.0, StandEnd::Reached, 0.0);
-        stands.values[row] = 7.938;
-        let numbers = Settled::Numbers {
-            pins,
-            joints,
-            stands: Box::new(stands),
-            other_side: false,
-        };
+        answer(&mut rig, Ok(Answer::Stand(got.clone())));
+        assert_eq!(settle(&rig).typed, [(row as u32, 7.9375)]);
         let field = |rig: &Rig| {
             let role = egui::accesskit::Role::SpinButton;
             let field = rig.h.get_by_role_and_label(role, name);
             field.accesskit_node().numeric_value()
         };
         assert_eq!(field(&rig), Some(7.9375), "{name}, before the numbers");
+        let typed = format!("7.9375{}", ["mm", "deg"][row]);
+        let (mut pins, mut joints) = (BTreeMap::new(), BTreeMap::new());
+        match row {
+            0 => drop(pins.insert(name.to_owned(), Some(typed.clone()))),
+            _ => drop(joints.insert(name.to_owned(), Some(JointPin::Position(typed.clone())))),
+        }
+        let numbers = Settled::Numbers {
+            pins,
+            joints,
+            still: BTreeMap::new(),
+            stands: Box::new(got),
+            other_side: false,
+        };
         answer(&mut rig, Ok(Answer::Settled(numbers)));
         assert_eq!(field(&rig), Some(7.9375), "{name}, while it builds");
         let sent = changes(&rig).pop().expect("built");
         match row {
-            0 => assert_eq!(sent.0["width"], "7.9375mm"),
-            _ => assert_eq!(
-                sent.2[WRIST].to,
-                Some(JointPin::Position("7.9375deg".into()))
-            ),
+            0 => assert_eq!(sent.0["width"], typed),
+            _ => assert_eq!(sent.2[WRIST].to, Some(JointPin::Position(typed))),
         }
     }
+}
+
+/// The range ends there: the number that was checked is built, not the one that was typed.
+#[test]
+fn a_number_typed_just_past_the_end_is_not_put_over_the_one_that_was_checked() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    set(&mut rig, "width", 9.280_000_5);
+    answer(&mut rig, Ok(reached(&s, 9.28)));
+    assert_eq!(settle(&rig).typed, [(0, 9.280_000_5)]);
+    answer(&mut rig, Ok(numbers(&s, 9.28)));
+    assert_eq!(changes(&rig)[0].0["width"], "9.28mm");
+}
+
+// ---- one drag after another -------------------------------------------------------------------
+
+fn settle(rig: &Rig) -> Settle {
+    match last(rig).1 {
+        Query::Settle(settle) => settle,
+        q => panic!("no numbers are asked for: {q:?}"),
+    }
+}
+
+/// What the page has set or taken back in its last change: of the parameters and of the joints.
+fn edited(rig: &Rig) -> (Vec<String>, BTreeMap<String, Option<JointPin>>) {
+    let server = rig.server.get();
+    let mut all = server.heard.iter().rev();
+    let last = all.find_map(|m| match m {
+        ClientMsg::SetParams { edited, joints, .. } => {
+            let parameters = edited.iter().flat_map(|e| e.keys().cloned()).collect();
+            let joints = joints.iter().map(|(n, e)| (n.clone(), e.to.clone()));
+            Some((parameters, joints.collect()))
+        }
+        _ => None,
+    });
+    last.expect("a change")
+}
+
+/// Hold the head, which stands at 4, and pull it to `to`.
+fn pull_from_4(rig: &mut Rig, at: Pos2, to: f64) -> Pos2 {
+    let there = at + Vec2::new(-30.0, 0.0);
+    press(rig, at);
+    hover(rig, there);
+    answer(rig, Ok(reached(&machine_scene(12), to)));
+    there
+}
+
+/// The build of the first drag is there while the part is held again, and must not win over the
+/// second one, which brings the part back.
+#[test]
+fn brought_back_after_the_build_of_the_first_drag_came() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let at = let_go_at_4(&mut rig);
+    let there = pull_from_4(&mut rig, at, 0.0);
+    built(&mut rig);
+    assert_eq!(shown(&rig), 12, "it waits");
+    let_go(&mut rig, there);
+    let ask = settle(&rig);
+    assert_eq!((ask.from, ask.at), (vec![vec![4.0]], vec![vec![0.0]]));
+    answer(&mut rig, Ok(brought_back(&s)));
+    let wrist = BTreeMap::from([(WRIST.to_owned(), None)]);
+    assert_eq!(edited(&rig), (vec!["width".into()], wrist));
+    assert_eq!(changes(&rig)[1].0["width"], "120mm");
+    assert_eq!(shown(&rig), 12, "4 is not what they want");
+    building(&mut rig);
+    rig.settle();
+    built(&mut rig);
+    assert_eq!((shown(&rig), displaced(&rig)), (14, false));
+}
+
+/// Another tab has set the width while the part was held. But the hand has moved that part since, to
+/// where the model on the screen has it: the last one counts.
+#[test]
+fn brought_back_after_another_tab_has_set_the_same_value() {
+    let mut rig = ready();
+    let at = let_go_at_4(&mut rig);
+    let there = pull_from_4(&mut rig, at, 0.0);
+    let mut p = rows();
+    let width = p.rows.iter_mut().find(|r| r.name == "width").unwrap();
+    width.pin = Some("8mm".into());
+    rig.server.get().set_params(p);
+    rig.settle();
+    let_go(&mut rig, there);
+    answer(&mut rig, Ok(brought_back(&machine_scene(12))));
+    assert_eq!(edited(&rig).0, ["width"]);
+    assert_eq!(changes(&rig)[1].0["width"], "120mm");
+    assert!(!rig.says("stay as they are set"));
+}
+
+/// Let go where it was taken, before and after the build for that place has come, and after it
+/// failed.
+#[test]
+fn a_part_let_go_where_it_was_taken_changes_nothing() {
+    for (build, stands) in [("runs", true), ("is there", false), ("failed", false)] {
+        let mut rig = ready();
+        let at = let_go_at_4(&mut rig);
+        let there = pull_from_4(&mut rig, at, 4.0);
+        match build {
+            "is there" => built(&mut rig),
+            "failed" => {
+                rig.server.get().failed();
+                rig.settle();
+            }
+            _ => {}
+        }
+        let_go(&mut rig, there);
+        answer(&mut rig, Ok(Answer::Settled(Settled::Unchanged)));
+        assert_eq!(changes(&rig).len(), 1, "{build}");
+        assert_eq!(displaced(&rig), stands, "{build}");
+        let scene = if build == "is there" { 13 } else { 12 };
+        assert_eq!(shown(&rig), scene, "{build}");
+        if build == "runs" {
+            built(&mut rig);
+            assert_eq!((shown(&rig), displaced(&rig)), (13, false));
+        }
+    }
+}
+
+/// Another tab sets the width that this one has let go a moment ago. This one then moves something
+/// else of the machine.
+#[test]
+fn what_another_tab_has_set_since_stays_and_is_said() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    rig.server.get().set_params(with_a_joint());
+    rig.settle();
+    let at = let_go_at_4(&mut rig);
+    let there = pull_from_4(&mut rig, at, 4.0);
+    let mut p = with_a_joint();
+    let width = |p: &mut Params, to: &str| {
+        let row = p.rows.iter_mut().find(|r| r.name == "width").unwrap();
+        row.pin = Some(to.to_owned());
+    };
+    width(&mut p, "6mm");
+    rig.server.get().set_params(p);
+    rig.settle();
+    let_go(&mut rig, there);
+    let turned = |still| {
+        let mut stands = stand(&s, 4.0, StandEnd::Reached, 0.0);
+        stands.values[1] = 30.0;
+        let to = Some(JointPin::Position("30deg".into()));
+        let joints = BTreeMap::from([(WRIST.to_owned(), to)]);
+        let (joints, still) = match still {
+            false => (joints, BTreeMap::new()),
+            true => (BTreeMap::new(), joints),
+        };
+        Answer::Settled(Settled::Numbers {
+            pins: BTreeMap::new(),
+            joints,
+            still,
+            stands: Box::new(stands),
+            other_side: false,
+        })
+    };
+    answer(&mut rig, Ok(turned(false)));
+    let (parameters, joints) = edited(&rig);
+    assert!(parameters.is_empty(), "{parameters:?}");
+    assert_eq!(joints.len(), 1);
+    assert!(rig.says("stay as they are set: width at 6.00 mm"));
+
+    // And a joint that is only held in its place: not where somebody has given it another.
+    for (given, sent) in [(None, true), (Some("30deg"), true), (Some("50deg"), false)] {
+        let mut p = with_a_joint();
+        width(&mut p, "4mm");
+        p.joints[0].pin = given.map(|to| JointPin::Position(to.into()));
+        rig.server.get().set_params(p);
+        rig.settle();
+        let there = pull_from_4(&mut rig, at, 4.0);
+        let_go(&mut rig, there);
+        answer(&mut rig, Ok(turned(true)));
+        assert_eq!(edited(&rig).1.len(), usize::from(sent), "{given:?}");
+        assert_eq!(rig.says("wrist at 50.00°"), !sent, "{given:?}");
+    }
+}
+
+/// Two machines: the head with `width`, and one whose row is `bore_d`.
+fn two_machines() -> Rig {
+    let mut rig = unready();
+    let s = machine_scene(12);
+    let mut two = movable(&s);
+    let mut other = two.machines[0].clone();
+    other.assembly = parts(&s).legs[0];
+    other.rows.truncate(1);
+    other.rows[0].of = RowOf::Parameter {
+        name: "bore_d".into(),
+    };
+    other.parts.clear();
+    two.machines.push(other);
+    answer(&mut rig, Ok(Answer::Movable(two)));
+    rig
+}
+
+/// The numbers of the second machine.
+fn of_the_other(s: &Scene, by: f64) -> Answer {
+    let mut stands = stand(s, by, StandEnd::Reached, 0.0);
+    stands.moved.clear();
+    Answer::Settled(Settled::Numbers {
+        pins: BTreeMap::from([("bore_d".to_owned(), Some(format!("{by}mm")))]),
+        joints: BTreeMap::new(),
+        still: BTreeMap::new(),
+        stands: Box::new(stands),
+        other_side: false,
+    })
+}
+
+#[test]
+fn a_machine_let_go_is_built_also_when_another_is_taken_before_its_numbers_came() {
+    let s = machine_scene(12);
+    for hand_first in [true, false] {
+        let mut rig = panel(two_machines());
+        let (first, second);
+        if hand_first {
+            let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+            answer(&mut rig, Ok(reached(&s, 4.0)));
+            let_go(&mut rig, to);
+            first = last(&rig).0;
+            set(&mut rig, "bore_d", 7.0);
+        } else {
+            set(&mut rig, "bore_d", 7.0);
+            // It is still on its way when the head is taken.
+            let underway = stand(&s, 3.0, StandEnd::Underway, 4.0);
+            answer(&mut rig, Ok(Answer::Stand(underway)));
+            let (step, _) = last(&rig);
+            let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+            let (pull, _) = last(&rig);
+            answer_to(&mut rig, step, Ok(reached(&s, 7.0)));
+            assert_eq!(settle(&rig).at, vec![vec![7.0]], "where it was set");
+            first = last(&rig).0;
+            answer_to(&mut rig, pull, Ok(reached(&s, 4.0)));
+            let_go(&mut rig, to);
+        }
+        let cancelled = |rig: &Rig| {
+            let server = rig.server.get();
+            let cancels = |m: &ClientMsg| matches!(m, ClientMsg::Cancel { .. });
+            server.heard.iter().any(cancels)
+        };
+        assert!(!cancelled(&rig), "the first goes on");
+        assert!(displaced(&rig) || !hand_first, "and stays where it is");
+        let numbers = |hand: bool| match hand {
+            true => numbers(&s, 4.0),
+            false => of_the_other(&s, 7.0),
+        };
+        answer_to(&mut rig, first, Ok(numbers(hand_first)));
+        assert_eq!(changes(&rig).len(), 1);
+        if hand_first {
+            answer(&mut rig, Ok(reached(&s, 7.0)));
+        }
+        second = last(&rig).0;
+        assert_ne!(first, second);
+        answer_to(&mut rig, second, Ok(numbers(!hand_first)));
+        let both = changes(&rig).pop().expect("sent").0;
+        assert_eq!((&*both["width"], &*both["bore_d"]), ("4mm", "7mm"));
+        assert_eq!(changes(&rig).len(), 2);
+    }
+}
+
+/// `width` sets a joint in another machine too, which is shown as not following until it is built.
+#[test]
+fn what_a_shared_parameter_moves_in_another_machine_is_pale_until_the_build() {
+    let mut rig = panel(unready());
+    let s = machine_scene(12);
+    let mut two = movable(&s);
+    let [leg, _] = parts(&s).legs;
+    let mut other = two.machines[0].clone();
+    other.assembly = leg;
+    other.rows.truncate(1);
+    other.parts = vec![PartMoves {
+        node: leg,
+        moves: Moves::With { rows: vec![0] },
+    }];
+    two.machines[0].parts.retain(|p| p.node != leg);
+    two.machines.insert(0, other);
+    answer(&mut rig, Ok(Answer::Movable(two)));
+    let pale = |rig: &Rig| rig.app().moving.shown_pose().pale.clone();
+    let width = |rig: &Rig| {
+        let role = egui::accesskit::Role::SpinButton;
+        let field = rig.h.get_by_role_and_label(role, "width");
+        field.accesskit_node().numeric_value()
+    };
+
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    assert!(pale(&rig).is_empty(), "nothing has moved");
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    assert_eq!((pale(&rig), width(&rig)), (vec![leg], Some(4.0)));
+    rig.key(Key::Escape);
+    assert!(pale(&rig).is_empty());
+    let_go(&mut rig, to);
+
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    building(&mut rig);
+    rig.settle();
+    assert_eq!(pale(&rig), [leg]);
+    // The row moves the machine it was changed in.
+    set(&mut rig, "width", 5.0);
+    assert_eq!(moved_row(&rig).assembly, parts(&s).rig);
+    answer(&mut rig, Ok(reached(&s, 5.0)));
+    answer(&mut rig, Ok(numbers(&s, 5.0)));
+    assert_eq!(pale(&rig), [leg]);
+    building(&mut rig);
+    rig.settle();
+    built(&mut rig);
+    assert!(pale(&rig).is_empty());
+}
+
+fn too_late(rig: &mut Rig) {
+    answer(rig, Err(QueryError::TimeLimit { seconds: 2.0 }));
+}
+
+/// The last step before the button came up takes too long: the place it was let go at is asked for
+/// again, and no other one is built.
+#[test]
+fn a_last_step_that_takes_too_long_is_asked_for_again_and_never_ends_in_between() {
+    let s = machine_scene(12);
+    for by_row in [false, true] {
+        for comes in [true, false] {
+            let mut rig = match by_row {
+                true => panel(ready()),
+                false => ready(),
+            };
+            let kind = if by_row { "move" } else { "pull" };
+            if by_row {
+                set(&mut rig, "width", 9.0);
+                let underway = stand(&s, 4.0, StandEnd::Underway, 5.0);
+                answer(&mut rig, Ok(Answer::Stand(underway)));
+            } else {
+                let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+                answer(&mut rig, Ok(reached(&s, 4.0)));
+                hover(&mut rig, to + Vec2::new(30.0, 0.0));
+                let_go(&mut rig, to + Vec2::new(30.0, 0.0));
+            }
+            for _ in 0..2 {
+                let wanted = last(&rig).1;
+                too_late(&mut rig);
+                assert_eq!(last(&rig).1, wanted, "the same once more");
+            }
+            assert_eq!(kinds(&rig), ["movable", kind, kind, kind, kind]);
+            if comes {
+                answer(&mut rig, Ok(reached(&s, 9.0)));
+                assert_eq!(settle(&rig).at, vec![vec![9.0]]);
+                continue;
+            }
+            too_late(&mut rig);
+            assert_eq!(kinds(&rig).len(), 5, "that was enough");
+            assert!(rig.says("could not be reached: it took longer than 2 s"));
+            assert!(!displaced(&rig), "back to where it was taken");
+            assert!(changes(&rig).is_empty());
+        }
+    }
+}
+
+/// It took too long while it was held, and the hand rests: nothing is asked before it is let go.
+#[test]
+fn a_step_that_took_too_long_is_asked_for_again_when_the_button_comes_up() {
+    let mut rig = ready();
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    too_late(&mut rig);
+    assert_eq!(kinds(&rig), ["movable", "pull"]);
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
+}
+
+/// `1000000deg`, a turn at a time.
+#[test]
+fn a_row_with_a_place_too_far_away_gives_up_and_says_so() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    set(&mut rig, "width", 9.0);
+    let mut steps = 0;
+    while matches!(last(&rig).1, Query::Move(_)) && steps < 1000 {
+        let request = last(&rig).0;
+        let underway = stand(&s, 4.0, StandEnd::Underway, 5.0);
+        let result = Ok(Answer::Stand(underway));
+        let msg = ServerMsg::Answer { request, result };
+        rig.server.get().say(msg);
+        rig.h.step();
+        steps += 1;
+        if last(&rig).0 == request {
+            break;
+        }
+    }
+    rig.settle();
+    assert!((100..=201).contains(&steps), "{steps}");
+    assert!(rig.says("width 9.00 mm could not be reached: it is too far away"));
+    assert!(!kinds(&rig).contains(&"settle"), "no place in between");
+    assert!(!displaced(&rig));
+    assert!(rig.app().moving.idle(), "scenes are shown again");
+}
+
+/// Pressed in one frame; moved and let go before the next.
+#[test]
+fn a_flick_between_two_frames_moves_the_part() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let at = rig.screen(PLATE);
+    press(&mut rig, at);
+    let to = at + Vec2::new(40.0, 0.0);
+    rig.h.input_mut().events.push(Event::PointerMoved(to));
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig), ["movable", "pull"]);
+    assert!(!rig.app().moving.held());
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    assert_eq!(settle(&rig).at, vec![vec![4.0]]);
+    assert!(selected(&rig).is_empty());
 }
 
 #[test]

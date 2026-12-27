@@ -17,7 +17,7 @@
 
 mod shapes;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use datum_core::assembly::Transform;
@@ -33,12 +33,13 @@ use datum_view_proto::{
     StandEnd,
 };
 
-use super::build::{compile_for_viewer, Compiled};
+use super::build::{compile_for_viewer, BuildArgs, Compiled};
 use super::mounting::{
     compiled_again, internal, read, same_bodies, unchanged_since, Assembled, Made, Members,
 };
 use super::protocol::{DESIGN_FILE, MEMBERS_FILE, REMARK, SOURCES_FILE};
 use super::source::Places;
+use crate::serve::spelled;
 use crate::sources::Sources;
 use shapes::{Search, Shapes};
 
@@ -48,6 +49,9 @@ const WAY_STEP: [f64; 2] = [5.0, 0.1];
 /// And there are no more of them: through a closed loop each pose takes about 10 ms, and the whole
 /// answer has to stay far below the time a step may take.
 const WAY_STEPS: f64 = 24.0;
+
+/// Nearer than this a row is at the number it was set to: the steps of a drag end there.
+const THERE: f64 = 1e-6;
 
 /// What can be moved in the build of one folder.
 pub(super) struct Motion {
@@ -82,6 +86,22 @@ struct Shown {
     unit: &'static str,
     /// The source has a formula for it.
     formula: bool,
+}
+
+/// What the page is told of a pose that was let go, by name: [`Settled::Numbers`].
+#[derive(Default)]
+struct Told {
+    pins: BTreeMap<String, Option<String>>,
+    joints: BTreeMap<String, Option<JointPin>>,
+    still: BTreeMap<String, Option<JointPin>>,
+    /// The rows that get back what they were built with.
+    back: Vec<usize>,
+}
+
+impl Told {
+    fn is_nothing(&self) -> bool {
+        self.pins.is_empty() && self.joints.is_empty() && self.still.is_empty()
+    }
 }
 
 impl Motion {
@@ -189,94 +209,165 @@ impl Motion {
         Ok(machine.stand(drag, &moved))
     }
 
+    /// What this drag has moved gets the numbers of the pose, or back what it was built with where
+    /// it stands there again. All else stays as the server has it: what the drags before have set is
+    /// in the pose, but not in the answer.
     fn settle(&self, settle: &Settle) -> Result<Settled, QueryError> {
         let (machine, drag) = self.machine(settle.assembly)?;
-        let Some(numbers) = drag.let_go(&settle.at).map_err(refused)? else {
-            // Read again, for the lines: only a refusal says where in the source it stands.
-            let compiled = compile_for_viewer(&self.made.design, &self.made.args);
-            let wrapper = self.made.args.wrapper.as_deref();
-            if !(compiled.sources(&self.made.design, wrapper)).same_as(&self.sources) {
-                return Err(QueryError::SourceChanged);
-            }
-            let why = drag.no_numbers(&settle.at);
-            let why = why.ok_or_else(|| internal("nothing has a position".to_string()))?;
-            let mut places = compiled.places(&self.made.design);
-            return Ok(Settled::Refused {
-                diagnostics: vec![places.diagnostic(&why)],
-            });
-        };
-        if numbers.rows.is_empty() {
+        let hand = drag.moved_between(&settle.from, &settle.at);
+        if hand.map_err(refused)?.is_empty() {
             return Ok(Settled::Unchanged);
         }
-        let mut pins = BTreeMap::new();
-        let mut joints = BTreeMap::new();
-        let mut args = self.made.args.clone();
-        let follows = self.follows(machine, drag, settle, &numbers)?;
-        let tried = args.joints.get_or_insert_default();
-        for &(row, value) in &numbers.rows {
-            let (Some(shown), Some(of)) = (machine.rows.get(row), drag.rows().get(row)) else {
-                return Err(gone("row"));
+        let mut exact = machine.exact(drag, settle)?;
+        let mut strayed = BTreeSet::new();
+        loop {
+            let Some(numbers) = drag.let_go(&settle.at, &exact).map_err(refused)? else {
+                // Read again, for the lines: only a refusal says where in the source it stands.
+                let compiled = compile_for_viewer(&self.made.design, &self.made.args);
+                let wrapper = self.made.args.wrapper.as_deref();
+                if !(compiled.sources(&self.made.design, wrapper)).same_as(&self.sources) {
+                    return Err(QueryError::SourceChanged);
+                }
+                let why = drag.no_numbers(&settle.at);
+                let why = why.ok_or_else(|| internal("nothing has a position".to_string()))?;
+                let mut places = compiled.places(&self.made.design);
+                return Ok(Settled::Refused {
+                    diagnostics: vec![places.diagnostic(&why)],
+                });
             };
-            if follows.contains(&row) {
+            let (told, args) = self.tell(machine, drag, settle, &numbers, &strayed)?;
+            if told.is_nothing() && !numbers.other_side {
+                return Ok(Settled::Unchanged);
+            }
+            // As the build does it: formulas, spring forces and checks are not in the drag.
+            let compiled = compile_for_viewer(&self.made.design, &args);
+            let sources = compiled.sources(&self.made.design, args.wrapper.as_deref());
+            if !sources.same_as(&self.sources) {
+                return Err(QueryError::SourceChanged);
+            }
+            let Some((design, _)) = compiled.emitted() else {
+                return Ok(Settled::Refused {
+                    diagnostics: compiled.errors(&self.made.design),
+                });
+            };
+            let mut stands = Moved {
+                pose: numbers.pose,
+                left: 0.0,
+                end: End::Reached,
+            };
+            let assembled = (self.known.assemblies.iter()).find(|a| a.node == settle.assembly);
+            if let Some(assembled) = assembled {
+                let built = Deliverable::new(design, Some(ShapeId(assembled.shape)));
+                // A number can change which parts there are, or where a joint is on them. Then only
+                // the build can show it, and until it is there the parts stand where they were let
+                // go.
+                if let Some(pose) = as_built(assembled, drag, &built, &stands.pose.coordinates) {
+                    stands.pose = pose;
+                }
+            }
+            // What was brought back stands elsewhere if a formula sets it and something in that has
+            // moved. Where it was let go counts: it gets a number too, and this is done once more.
+            let there = &stands.pose.coordinates;
+            let stray = told.back.iter().find(|row| {
+                let joint = drag.rows()[**row].joint;
+                !machine.is_same(drag, joint, &settle.at, there)
+            });
+            if let Some(&row) = stray {
+                let at = shown_at(drag, drag.rows()[row].joint, &settle.at);
+                exact.insert(row, without_noise(at));
+                strayed.insert(row);
                 continue;
             }
-            let text = format!("{value}{}", shown.unit);
+            let mut stand = machine.stand(drag, &stands);
+            // This compile is what will be built, so it knows better than the others.
+            let poses = machine.poses(drag, &stands.pose.members);
+            let shapes = machine.shapes.as_ref();
+            if let Some(pale) = shapes.and_then(|s| s.pale_in(&poses, &compiled)) {
+                stand.pale = pale;
+            }
+            return Ok(Settled::Numbers {
+                pins: told.pins,
+                joints: told.joints,
+                still: told.still,
+                stands: Box::new(stand),
+                other_side: numbers.other_side,
+            });
+        }
+    }
+
+    /// The numbers of a pose for the page, and for a build with them and those of the drags before.
+    /// `strayed`: rows that get their number also where they stand as they were built.
+    fn tell(
+        &self,
+        machine: &Mechanism,
+        drag: &Drag,
+        settle: &Settle,
+        numbers: &Numbers,
+        strayed: &BTreeSet<usize>,
+    ) -> Result<(Told, BuildArgs), QueryError> {
+        // The joints of what this drag has moved.
+        let hand = drag.moved_between(&settle.from, &settle.at);
+        let hand = hand.map_err(refused)?;
+        let follows = self.follows(machine, drag, settle, numbers)?;
+        let made = &self.made.args;
+        let mut args = made.clone();
+        let mut told = Told::default();
+        let tried = args.joints.get_or_insert_default();
+        let named = |joint: usize| machine.joints.get(&joint).ok_or_else(|| gone("joint"));
+        let numbered: BTreeMap<usize, f64> = numbers.rows.iter().copied().collect();
+        for (row, of) in drag.rows().iter().enumerate() {
+            let shown = machine.rows.get(row).ok_or_else(|| gone("row"))?;
+            let given = drag.is_given(of.joint);
+            let home = !drag.is_elsewhere(of.joint, &drag.home().coordinates, &settle.at);
+            let as_it_was = given && home && !strayed.contains(&row);
+            let text = numbered.get(&row).filter(|_| !as_it_was);
+            let text = text.map(|value| format!("{value}{}", shown.unit));
+            let moved = drag.is_elsewhere(of.joint, &settle.from, &settle.at);
+            let by_hand = hand.contains(&of.joint);
+            if by_hand && moved && text.is_none() {
+                told.back.push(row);
+            }
             match &shown.of {
                 RowOf::Parameter { name } => {
-                    set(&mut args.sets, name, &text);
-                    pins.insert(name.clone(), text);
+                    if by_hand && moved {
+                        let to = text.clone().or_else(|| get(&made.sets, name));
+                        told.pins.insert(name.clone(), to);
+                    }
+                    if let Some(text) = text.filter(|_| !follows.contains(&row)) {
+                        set(&mut args.sets, name, &text);
+                    }
                 }
                 RowOf::Joint { name } => {
-                    let known = machine.joints.get(&of.joint).ok_or_else(|| gone("joint"))?;
-                    let position = JointValue::typed(&text, shown.unit).map_err(internal)?;
-                    tried.0.insert(known.clone(), position);
-                    joints.insert(name.clone(), JointPin::Position(text));
+                    let known = named(of.joint)?;
+                    let to = text.clone().map(JointPin::Position);
+                    let to = to.or_else(|| pin(made, known, shown.unit));
+                    if by_hand && moved {
+                        told.joints.insert(name.clone(), to);
+                    } else if by_hand && !given {
+                        told.still.insert(name.clone(), to);
+                    }
+                    if let Some(text) = text.filter(|_| !follows.contains(&row)) {
+                        let position = JointValue::typed(&text, shown.unit).map_err(internal)?;
+                        tried.0.insert(known.clone(), position);
+                    }
                 }
             }
         }
+        let in_a_row = |j: &usize| drag.rows().iter().any(|row| row.joints.contains(j));
+        let placed = hand.iter().filter(|j| drag.is_placed(**j) && !in_a_row(j));
+        for joint in placed {
+            let known = named(*joint)?;
+            let unit = if machine.is_turn(*joint) { "deg" } else { "mm" };
+            let to = match numbers.released.contains(joint) {
+                true => Some(JointPin::Released),
+                false => pin(made, known, unit),
+            };
+            told.joints.insert(known.to_string(), to);
+        }
         for joint in &numbers.released {
-            let known = machine.joints.get(joint).ok_or_else(|| gone("joint"))?;
-            tried.0.insert(known.clone(), JointValue::Released);
-            joints.insert(known.to_string(), JointPin::Released);
+            tried.0.insert(named(*joint)?.clone(), JointValue::Released);
         }
-        let stands = Moved {
-            pose: numbers.pose,
-            left: 0.0,
-            end: End::Reached,
-        };
-        let mut stands = stands;
-        // As the build does it: formulas, spring forces and checks are not in the drag.
-        let compiled = compile_for_viewer(&self.made.design, &args);
-        if !(compiled.sources(&self.made.design, args.wrapper.as_deref())).same_as(&self.sources) {
-            return Err(QueryError::SourceChanged);
-        }
-        let Some((design, _)) = compiled.emitted() else {
-            return Ok(Settled::Refused {
-                diagnostics: compiled.errors(&self.made.design),
-            });
-        };
-        let assembled = (self.known.assemblies.iter()).find(|a| a.node == settle.assembly);
-        if let Some(assembled) = assembled {
-            let built = Deliverable::new(design, Some(ShapeId(assembled.shape)));
-            // A number can change which parts there are, or where a joint is on them. Then only the
-            // build can show it, and until it is there the parts stand where they were let go.
-            if let Some(pose) = as_built(assembled, drag, &built, &stands.pose.coordinates) {
-                stands.pose = pose;
-            }
-        }
-        let mut stand = machine.stand(drag, &stands);
-        // This compile is what will be built, so it knows better than the others.
-        let poses = machine.poses(drag, &stands.pose.members);
-        let shapes = machine.shapes.as_ref();
-        if let Some(pale) = shapes.and_then(|s| s.pale_in(&poses, &compiled)) {
-            stand.pale = pale;
-        }
-        Ok(Settled::Numbers {
-            pins,
-            joints,
-            stands: Box::new(stand),
-            other_side: numbers.other_side,
-        })
+        Ok((told, args))
     }
 
     /// Of the rows that have a number now, those whose formula had brought them to it before this
@@ -297,7 +388,10 @@ impl Motion {
         if !now.rows.iter().any(|&(row, _)| formula(row) && still(row)) {
             return Ok(Vec::new());
         }
-        let Some(numbers) = drag.let_go(&settle.from).map_err(refused)? else {
+        let Some(numbers) = drag
+            .let_go(&settle.from, &BTreeMap::new())
+            .map_err(refused)?
+        else {
             return Ok(Vec::new());
         };
         let mut args = self.made.args.clone();
@@ -309,7 +403,13 @@ impl Motion {
             };
             let text = format!("{value}{}", shown.unit);
             match (&shown.of, machine.joints.get(&of.joint)) {
-                (RowOf::Parameter { name }, _) => set(&mut args.sets, name, &text),
+                (RowOf::Parameter { name }, _) => {
+                    let pinned = get(&args.sets, name).is_some();
+                    match shown.formula && still(row) && !pinned {
+                        true => formulas.push((row, of.joint, value)),
+                        false => set(&mut args.sets, name, &text),
+                    }
+                }
                 (_, Some(name)) if shown.formula && still(row) && !tried.0.contains_key(name) => {
                     formulas.push((row, of.joint, value));
                 }
@@ -382,6 +482,39 @@ impl Motion {
 impl Mechanism {
     fn is_turn(&self, joint: usize) -> bool {
         self.limits.get(&joint).is_some_and(|l| l.unit == "deg")
+    }
+
+    /// By row, the numbers that are not to be rounded: what somebody has typed, where it got there,
+    /// and where one stands that this drag has left alone.
+    fn exact(&self, drag: &Drag, settle: &Settle) -> Result<BTreeMap<usize, f64>, QueryError> {
+        let home = &drag.home().coordinates;
+        let away = drag.moved_between(home, &settle.at).map_err(refused)?;
+        let of = |(row, joint): (usize, usize)| {
+            let at = shown_at(drag, joint, &settle.at);
+            // A turn without a range is numbered within half a turn to each side.
+            let free = self.is_turn(joint) && drag.range(joint).is_none();
+            let is_there = |v: &f64| (at - v).abs() <= THERE && !(free && v.abs() > 180.0);
+            let typed = settle.typed.iter().rev().find(|t| t.0 as usize == row);
+            let typed = typed.map(|t| t.1).filter(is_there);
+            let left_alone = !drag.is_elsewhere(joint, &settle.from, &settle.at);
+            let value = typed.or_else(|| left_alone.then(|| without_noise(at)))?;
+            away.contains(&joint).then_some((row, value))
+        };
+        let rows = drag.rows().iter().map(|row| row.joint).enumerate();
+        Ok(rows.filter_map(of).collect())
+    }
+
+    /// A joint has the same position in both, as the numbers are rounded.
+    fn is_same(&self, drag: &Drag, joint: usize, a: &Coordinates, b: &Coordinates) -> bool {
+        let turns = self.is_turn(joint);
+        let least = if turns { 0.01 } else { 0.001 };
+        let apart = shown_at(drag, joint, a) - shown_at(drag, joint, b);
+        let apart = if turns {
+            (apart + 180.0).rem_euclid(360.0) - 180.0
+        } else {
+            apart
+        };
+        apart.abs() <= least
     }
 
     fn stand(&self, drag: &Drag, moved: &Moved) -> Stand {
@@ -605,7 +738,10 @@ fn mechanism(
             let set_by = report.sources.get(row.joint).map(|s| &s.set_by);
             mechanism.rows.push(Shown {
                 of,
-                formula: matches!(set_by, Some(SetBy::Formula { .. })),
+                formula: matches!(
+                    set_by,
+                    Some(SetBy::Formula { .. } | SetBy::Parameter { formula: true, .. })
+                ),
                 unit: if limit.unit == "deg" { "deg" } else { "mm" },
             });
         }
@@ -687,6 +823,37 @@ fn nodes(assembled: &Assembled, here: &Deliverable<'_>) -> Vec<Vec<u32>> {
         }
     }
     nodes
+}
+
+/// Where a joint is, as the source writes it.
+fn shown_at(drag: &Drag, joint: usize, at: &Coordinates) -> f64 {
+    let at = at.get(joint).and_then(|q| q.first()).copied();
+    drag.shown(joint, at.unwrap_or_default())
+}
+
+/// As it was before it was read from the frames.
+fn without_noise(shown: f64) -> f64 {
+    (shown * 1e9).round() / 1e9
+}
+
+/// The value given for the parameter `name`.
+fn get(sets: &[String], name: &str) -> Option<String> {
+    let given = |set: &String| {
+        let (known, value) = set.split_once('=')?;
+        (known == name).then(|| value.to_owned())
+    };
+    sets.iter().rev().find_map(given)
+}
+
+/// The value given for a joint, as typed.
+fn pin(args: &BuildArgs, name: &JointName, unit: &str) -> Option<JointPin> {
+    Some(match *args.joints.as_ref()?.0.get(name)? {
+        JointValue::Released => JointPin::Released,
+        JointValue::Position(at) if unit == "deg" => {
+            JointPin::Position(spelled(at.to_degrees(), unit))
+        }
+        JointValue::Position(at) => JointPin::Position(spelled(at, unit)),
+    })
 }
 
 /// `value` for the parameter `name`, in place of another one.
@@ -883,24 +1050,27 @@ fn main() { process fdm; emit machine(4.5mm); }
             assembly: machine.assembly,
             from: machine.home.clone(),
             at: turned.at,
+            typed: Vec::new(),
         });
         let Settled::Numbers {
             pins,
             joints,
             stands,
             other_side,
+            ..
         } = settled.unwrap()
         else {
             panic!("numbers")
         };
         assert!(!other_side);
         let (name, value) = pins.first_key_value().unwrap();
+        let value = value.as_ref().unwrap();
         assert!(name.contains("hub") && value.starts_with('7'), "{pins:?}");
         let joint = &machine.joints.iter().find(|j| joints.contains_key(&j.name));
         assert_eq!(joint.unwrap().own.map(f64::round), Some(10.0));
         assert_eq!(
             joints.values().next(),
-            Some(&JointPin::Position("-37deg".into()))
+            Some(&Some(JointPin::Position("-37deg".into())))
         );
 
         let named = motion.machines[0].joints.values();
@@ -932,6 +1102,7 @@ fn main() { process fdm; emit machine(4.5mm); }
             assembly: machine.assembly,
             from: machine.home.clone(),
             at: machine.home.clone(),
+            typed: Vec::new(),
         };
         assert_eq!(motion.settle(&still).unwrap(), Settled::Unchanged);
     }
@@ -972,6 +1143,7 @@ fn main() { process fdm; emit machine(4.5mm); }
             assembly: machine.assembly,
             from: machine.home.clone(),
             at,
+            typed: Vec::new(),
         });
         let Settled::Refused { diagnostics } = settled.unwrap() else {
             panic!("refused")
@@ -1010,6 +1182,7 @@ fn main() { process fdm; emit machine(4.5mm); }
             assembly: machine.assembly,
             from: machine.home.clone(),
             at: moved.unwrap().at,
+            typed: Vec::new(),
         });
         assert_eq!(settled, Err(QueryError::SourceChanged));
         assert_eq!(left.motion().err(), Some(QueryError::SourceChanged));
@@ -1087,8 +1260,8 @@ fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
     }
 
     pub(super) type Numbered = (
-        BTreeMap<String, String>,
-        BTreeMap<String, JointPin>,
+        BTreeMap<String, Option<String>>,
+        BTreeMap<String, Option<JointPin>>,
         Box<Stand>,
     );
 
@@ -1103,14 +1276,19 @@ fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
             assembly: motion.movable.machines[machine].assembly,
             from: from.clone(),
             at: at.clone(),
+            typed: Vec::new(),
         };
         match motion.settle(&settle).unwrap() {
             Settled::Numbers {
                 pins,
                 joints,
+                still,
                 stands,
                 ..
-            } => (pins, joints, stands),
+            } => {
+                assert!(still.is_empty(), "{still:?}");
+                (pins, joints, stands)
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -1149,8 +1327,173 @@ fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
         let (_, joints, _) = settled(&motion, 0, &stands.at, &on.at);
         assert_eq!(
             joints.values().next(),
-            Some(&JointPin::Position("7mm".into()))
+            Some(&Some(JointPin::Position("7mm".into())))
         );
+    }
+
+    fn position(text: &str) -> Option<JointPin> {
+        Some(JointPin::Position(text.into()))
+    }
+
+    // Value: protects=of drags one after the other in one build each says what it has moved, and what
+    // it brought back to where the build has it gets what the build was made with; fails_when=an
+    // earlier drag's value is said again over what another tab has set since, or one that was
+    // brought back is left at the value of the drag before.
+    #[test]
+    fn a_drag_says_what_it_has_moved_and_no_more() {
+        let first = built(BuildArgs {
+            joints: Some(Default::default()),
+            ..BuildArgs::default()
+        });
+        let motion = first.motion().unwrap();
+        let turns = motion.machines[0].joints.values();
+        let turn = turns.clone().find(|n| n.members[1] == "arm").unwrap();
+        let tried = [(turn.clone(), JointValue::Position(33.3333_f64.to_radians()))];
+        let hub = row(&motion.movable.machines[0], "hub").1.of.clone();
+        let RowOf::Parameter { name: hub } = hub else {
+            panic!("{hub:?}");
+        };
+        let given = built(BuildArgs {
+            sets: vec![format!("{hub}=6.5mm")],
+            joints: Some(tried.to_vec().into()),
+            ..BuildArgs::default()
+        });
+        let turn = turn.to_string();
+        for (before, up, turned) in [
+            (first, None, None),
+            (given, Some("6.5mm".to_string()), position("33.3333deg")),
+        ] {
+            let motion = before.motion().unwrap();
+            let machine = &motion.movable.machines[0];
+            let (lift, arm) = (row(machine, "hub").0, row(machine, "`arm`").0);
+            let home = &machine.home;
+            let value = |row: u32| machine.rows[row as usize].value;
+            let to = |row, value, from: &Coordinates| row_to(&motion, 0, row, value, from).at;
+            let only = |to: &Option<String>| BTreeMap::from([(hub.clone(), to.clone())]);
+            let turned_to = |to: &Option<JointPin>| BTreeMap::from([(turn.clone(), to.clone())]);
+
+            let (pins, joints, one) = settled(&motion, 0, home, &to(lift, 7.0, home));
+            assert_eq!(pins, only(&Some("7mm".into())));
+            assert!(joints.is_empty(), "{joints:?}");
+            // The other part alone, with the first where it was let go.
+            let (pins, joints, two) = settled(&motion, 0, &one.at, &to(arm, -37.0, &one.at));
+            assert!(pins.is_empty(), "{pins:?}");
+            assert_eq!(joints, turned_to(&position("-37deg")));
+            assert_eq!(two.values[lift as usize], 7.0);
+            assert_eq!(two.moved.len(), 2);
+            // The first back and the other on, before anything of it was built.
+            let back = to(lift, value(lift), &two.at);
+            let (pins, joints, on) = settled(&motion, 0, &two.at, &to(arm, 20.0, &back));
+            assert_eq!(pins, only(&up));
+            assert_eq!(joints, turned_to(&position("20deg")));
+            // Taken and let go at the same place.
+            let nothing = Settle {
+                drag: 1,
+                assembly: machine.assembly,
+                from: on.at.clone(),
+                at: on.at.clone(),
+                typed: Vec::new(),
+            };
+            assert_eq!(motion.settle(&nothing).unwrap(), Settled::Unchanged);
+            let (pins, joints, home) = settled(&motion, 0, &on.at, &to(arm, value(arm), &on.at));
+            assert!(pins.is_empty(), "{pins:?}");
+            assert_eq!(joints, turned_to(&turned));
+            assert!(home.moved.is_empty(), "{home:?}");
+        }
+    }
+
+    // Value: protects=a part that is put where the build has it stands there also where a formula has
+    // moved it since, and the formula counts again where it gives that place; fails_when=what was
+    // brought back always gets the formula, or never.
+    #[test]
+    fn what_is_brought_back_gets_its_formula_only_if_that_puts_it_there() {
+        let before = built_of(MORE, BuildArgs::default());
+        let motion = before.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        let (open, _) = row(machine, "open");
+        let (two, told) = row(machine, "`two`");
+        let RowOf::Joint { name } = &told.of else {
+            panic!("{told:?}");
+        };
+        let home = &machine.home;
+        let to = |row, value, from: &Coordinates| row_to(&motion, 0, row, value, from).at;
+        let joint = |to: Option<JointPin>| BTreeMap::from([(name.clone(), to)]);
+
+        let (_, joints, away) = settled(&motion, 0, home, &to(two, 7.0, home));
+        assert_eq!(joints, joint(position("7mm")));
+        let (_, joints, _) = settled(&motion, 0, &away.at, &to(two, -3.0, &away.at));
+        assert_eq!(joints, joint(None));
+
+        let (_, joints, followed) = settled(&motion, 0, home, &to(open, 9.0, home));
+        assert!(joints.is_empty());
+        let value = |stand: &Stand| stand.values[two as usize];
+        assert!((value(&followed) + 8.0).abs() < 1e-6, "{followed:?}");
+        let back = to(two, -3.0, &followed.at);
+        let (pins, joints, stands) = settled(&motion, 0, &followed.at, &back);
+        assert!(pins.is_empty(), "{pins:?}");
+        assert_eq!(joints, joint(position("-3mm")));
+        assert!((value(&stands) + 3.0).abs() < 1e-6, "{stands:?}");
+    }
+
+    // Value: protects=a parameter whose default is a formula goes on following it in the second drag
+    // of a build, as it does in the first; fails_when=the pose has it where the first drag left it.
+    #[test]
+    fn a_parameter_that_follows_another_goes_on_following() {
+        let source = MORE.replace(
+            "fn gripper(open: Length)",
+            "fn gripper(open: Length, other: Length = 1mm - open)",
+        );
+        let source = source.replace("-20mm, 20mm, 1mm - open)", "-20mm, 20mm, other)");
+        let before = built_of(&source, BuildArgs::default());
+        let motion = before.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        let ((open, _), (other, told)) = (row(machine, "open"), row(machine, "other"));
+        assert!(matches!(told.of, RowOf::Parameter { .. }), "{told:?}");
+        let mut from = machine.home.clone();
+        for to in [9.0, 12.0] {
+            let there = row_to(&motion, 0, open, to, &from);
+            let (pins, joints, stands) = settled(&motion, 0, &from, &there.at);
+            assert_eq!((pins.len(), joints.len()), (1, 0), "{pins:?} {joints:?}");
+            let value = stands.values[other as usize];
+            assert!((value - (1.0 - to)).abs() < 1e-6, "{to}: {value}");
+            from = stands.at;
+        }
+    }
+
+    // Value: protects=a typed number is built with all its digits, but only one that its range
+    // allows; fails_when=it is rounded, or `9.0000005mm` goes to a build that refuses it.
+    #[test]
+    fn a_typed_number_is_kept_where_the_range_allows_it() {
+        let before = built(BuildArgs::default());
+        let motion = before.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        let (lift, arm) = (row(machine, "hub").0, row(machine, "`arm`").0);
+        for (row, typed, text) in [
+            (lift, 7.9375, "7.9375mm"),
+            (arm, 7.9375, "7.9375deg"),
+            (lift, 9.000_000_5, "9mm"),
+            (arm, 90.000_000_5, "90deg"),
+            // It did not get there.
+            (lift, 20.0, "9mm"),
+        ] {
+            let there = row_to(&motion, 0, row, typed, &machine.home);
+            let settle = Settle {
+                drag: 1,
+                assembly: machine.assembly,
+                from: machine.home.clone(),
+                at: there.at,
+                typed: vec![(row, typed)],
+            };
+            let Settled::Numbers { pins, joints, .. } = motion.settle(&settle).unwrap() else {
+                panic!("numbers of {typed}");
+            };
+            let joints = joints.into_values().flatten().map(|pin| match pin {
+                JointPin::Position(text) => text,
+                JointPin::Released => "released".into(),
+            });
+            let said: Vec<String> = pins.into_values().flatten().chain(joints).collect();
+            assert_eq!(said, [text]);
+        }
     }
 
     // Value: protects=of two hinges with a position each one gets the number and the other is
@@ -1165,16 +1508,13 @@ fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
         let names = motion.machines[2].joints.values();
         let names: Vec<_> = names.filter(|n| n.assembly == "hung").collect();
         let pins: Vec<_> = names.iter().map(|n| &joints[&n.to_string()]).collect();
-        assert_eq!(
-            pins,
-            [&JointPin::Position("70deg".into()), &JointPin::Released]
-        );
+        assert_eq!(pins, [&position("70deg"), &Some(JointPin::Released)]);
         let tried = motion.machines[2]
             .joints
             .values()
             .zip(pins)
             .map(|(name, pin)| {
-                let value = match pin {
+                let value = match pin.as_ref().unwrap() {
                     JointPin::Position(text) => JointValue::typed(text, "deg").unwrap(),
                     JointPin::Released => JointValue::Released,
                 };

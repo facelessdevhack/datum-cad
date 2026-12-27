@@ -3362,10 +3362,12 @@ async fn dragged_and_built(design: &str, changing: &[&str], drags: &[Held]) {
             assembly: machine.assembly,
             from: machine.home.clone(),
             at,
+            typed: Vec::new(),
         });
         let Answer::Settled(Settled::Numbers {
             pins: more,
             joints,
+            still,
             stands,
             other_side,
         }) = tab.answer(&scene, settle).await
@@ -3373,15 +3375,12 @@ async fn dragged_and_built(design: &str, changing: &[&str], drags: &[Held]) {
             panic!("drag {drag} gave no numbers");
         };
         assert!(!other_side);
-        pins.extend(more);
+        for (name, to) in more {
+            pins.insert(name, to.expect("it is nowhere it was before"));
+        }
         let built = scene.generation;
-        let joints = joints.into_iter().map(|(name, pin)| {
-            let edit = JointEdit {
-                to: Some(pin),
-                built,
-            };
-            (name, edit)
-        });
+        let joints = joints.into_iter().chain(still);
+        let joints = joints.map(|(name, to)| (name, JointEdit { to, built }));
         tab.say(&ClientMsg::SetParams {
             pins: pins.clone(),
             live: false,

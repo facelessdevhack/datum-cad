@@ -3,18 +3,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::step::AT_END;
-use super::{Coordinates, Drag, Pose, Refused, Scope, CLOSED_MM, RANGE_SLACK, SAME_POSE};
+use super::{Block, Coordinates, Drag, Pose, Refused, Row, Scope};
+use super::{CLOSED_MM, RANGE_SLACK, SAME_POSE};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::diag::Diagnostic;
 use crate::eval::pose_outside_range;
 use crate::ir::Design;
 use crate::mechanism::{self, wrap_angle, EdgeMotion, FastWalk};
 
+/// What a loop that is closed leaves open for the joints in it that have no value of their own (mm).
+const LOOSE_MM: f64 = 1e-4;
+
 /// Numbers to write into the source, or to try, for a pose that was dragged.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Numbers {
     /// By row, its value as the source has it: millimetres or degrees, of a `rail_along` the
-    /// length along the path. All rows of what was moved.
+    /// length along the path. All rows of what does not stand at home.
     pub rows: Vec<(usize, f64)>,
     /// The joints that moved and have a position in the source that is no row: with these numbers
     /// theirs would contradict.
@@ -29,14 +33,64 @@ impl Drag {
     /// The numbers for a pose, rounded as the panel rounds (0.001 mm, 0.01°) and to the inside of
     /// every range; with more digits where a loop does not close or leaves a range at those.
     /// `None` when a build gets to no such pose.
-    pub fn let_go(&self, at: &Coordinates) -> Result<Option<Numbers>, Refused> {
+    ///
+    /// `exact`, by row: a value to the last digit, as the source has it. It is not rounded if the
+    /// pose is one with it. What moves with these rows is numbered also where it stands at home.
+    pub fn let_go(
+        &self,
+        at: &Coordinates,
+        exact: &BTreeMap<usize, f64>,
+    ) -> Result<Option<Numbers>, Refused> {
         let at = self.pose_of(at)?;
-        let moved = |k: usize| {
-            let (j, c) = self.unknowns.of[k];
-            let way = at.coordinates[j][c] - self.home.coordinates[j][c];
-            (way * self.unknowns.weight[k]).abs() > CLOSED_MM
+        let named = |b: &Block| {
+            let mut rows = exact.keys().filter_map(|&r| self.rows.get(r));
+            rows.any(|row| b.joints.contains(&row.joint))
         };
-        let scope = self.scope(|b| b.unknowns.iter().any(|&k| moved(k)));
+        let scope = self.scope(|b| named(b) || self.is_moved(b, &self.home, &at));
+        let numbers = self.numbers(&at, &scope, exact);
+        Ok(numbers.or_else(|| self.numbers(&at, &scope, &BTreeMap::new())))
+    }
+
+    /// The joints of everything that moves with something that stands elsewhere in `b` than in `a`.
+    pub fn moved_between(
+        &self,
+        a: &Coordinates,
+        b: &Coordinates,
+    ) -> Result<BTreeSet<usize>, Refused> {
+        let (a, b) = (self.pose_of(a)?, self.pose_of(b)?);
+        let scope = self.scope(|block| self.is_moved(block, &a, &b));
+        Ok(scope.joints.into_iter().collect())
+    }
+
+    fn is_moved(&self, block: &Block, a: &Pose, b: &Pose) -> bool {
+        let (a, b) = (&a.coordinates, &b.coordinates);
+        let of_block = |row: &&Row| block.joints.contains(&row.joint);
+        let mut rows = self.rows.iter().filter(of_block);
+        rows.any(|row| self.is_elsewhere(row.joint, a, b))
+            || block.unknowns.iter().any(|&k| {
+                let (j, c) = self.unknowns.of[k];
+                ((b[j][c] - a[j][c]) * self.unknowns.weight[k]).abs() > LOOSE_MM
+            })
+    }
+
+    /// Whether a joint has another position in `b` than in `a`.
+    pub fn is_elsewhere(&self, joint: usize, a: &Coordinates, b: &Coordinates) -> bool {
+        let at = |q: &Coordinates| q.get(joint).and_then(|q| q.first()).copied();
+        let way = at(a).zip(at(b)).map(|(a, b)| (b - a) * self.weight(joint));
+        way.is_none_or(|way| way.abs() > CLOSED_MM)
+    }
+
+    /// Whether a joint has a position in the design, from the source or given in its place.
+    pub fn is_given(&self, joint: usize) -> bool {
+        self.given.get(joint).is_some_and(Option::is_some)
+    }
+
+    /// Whether the source gives a joint a position.
+    pub fn is_placed(&self, joint: usize) -> bool {
+        self.placed.get(joint).is_some_and(|placed| *placed)
+    }
+
+    fn numbers(&self, at: &Pose, scope: &Scope, exact: &BTreeMap<usize, f64>) -> Option<Numbers> {
         let rows: Vec<usize> = (0..self.rows.len())
             .filter(|&r| scope.joints.contains(&self.rows[r].joint))
             .collect();
@@ -51,7 +105,11 @@ impl Drag {
         let mut other_side = None;
         for more in 0..=6 {
             let near: Vec<[f64; 2]> = (rows.iter())
-                .map(|&r| self.rounded(self.rows[r].joint, &at, more))
+                .map(|&r| {
+                    let joint = self.rows[r].joint;
+                    let exact = exact.get(&r).filter(|v| self.may_be(joint, **v));
+                    exact.map_or_else(|| self.rounded(joint, at, more), |v| [*v, *v])
+                })
                 .collect();
             for values in either(&near) {
                 let numbers = |pose: Pose, other_side: bool| Numbers {
@@ -68,15 +126,15 @@ impl Drag {
                     let inside = |&j: &usize| self.inside(j, pose.coordinates[j][0]);
                     scope.joints.iter().all(inside)
                 };
-                let here = self.with_loops_closed(&at.coordinates, &at, &scope, &held);
+                let here = self.with_loops_closed(&at.coordinates, at, scope, &held);
                 let Some(here) = here.filter(ranged) else {
                     continue;
                 };
-                let Some(built) = self.built(&scope, &held, &at.coordinates).filter(ranged) else {
+                let Some(built) = self.built(scope, &held, &at.coordinates).filter(ranged) else {
                     continue;
                 };
                 if self.apart(&here, &built) <= SAME_POSE {
-                    return Ok(Some(numbers(built, false)));
+                    return Some(numbers(built, false));
                 }
                 other_side.get_or_insert_with(|| numbers(built, true));
             }
@@ -85,7 +143,13 @@ impl Drag {
                 break;
             }
         }
-        Ok(other_side)
+        other_side
+    }
+
+    /// Whether a joint may be given this value, to the last digit, as `E0773` has it.
+    fn may_be(&self, joint: usize, shown: f64) -> bool {
+        let v = self.coordinate(joint, shown);
+        (self.range(joint)).is_none_or(|(low, high)| low - 1e-12 <= v && v <= high + 1e-12)
     }
 
     /// Why [`Drag::let_go`] has no numbers for `at`, at the joint it is about: one that is
@@ -121,11 +185,7 @@ impl Drag {
         }
         let shown = self.shown(joint, now);
         let grid = 10f64.powi(if turns { 2 } else { 3 } + more);
-        // To the last digit, as `E0773` has it.
-        let inside = |v: f64| {
-            let v = self.coordinate(joint, v);
-            (self.range(joint)).is_none_or(|(low, high)| low - 1e-12 <= v && v <= high + 1e-12)
-        };
+        let inside = |v: f64| self.may_be(joint, v);
         let (below, above) = ((shown * grid).floor() / grid, (shown * grid).ceil() / grid);
         let (near, far) = if shown - below <= above - shown {
             (below, above)

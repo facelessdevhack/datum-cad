@@ -65,27 +65,6 @@ struct Turned {
     built: u64,
 }
 
-/// What the user held of the values a pose set, `None` for one not held: what comes back when
-/// nothing has moved after all.
-#[derive(Debug, Default)]
-pub struct Held {
-    pins: BTreeMap<String, Option<String>>,
-    joints: BTreeMap<String, Option<JointPin>>,
-}
-
-impl Held {
-    /// With what a later pose took over too. Of a value that an earlier one had set already the
-    /// older is right: no build has shown the other.
-    pub fn and(&mut self, later: Held) {
-        for (name, was) in later.pins {
-            self.pins.entry(name).or_insert(was);
-        }
-        for (name, was) in later.joints {
-            self.joints.entry(name).or_insert(was);
-        }
-    }
-}
-
 /// Values whose picture is still to come.
 struct Flight {
     change: u64,
@@ -334,47 +313,48 @@ impl ParamsPanel {
         }
     }
 
-    /// Build with the numbers of a pose that was let go in, over what is held already.
+    /// Build with the numbers of a pose that was let go, over what is held already. `stands`: where
+    /// that pose has a joint.
     pub fn pose(
         &mut self,
         p: &Params,
-        pins: &Pins,
-        joints: &BTreeMap<String, JointPin>,
+        numbers: &moving::Numbers,
+        stands: impl Fn(&RowOf) -> Option<f64>,
         built: u64,
         now: f64,
-    ) -> (Action, Held) {
-        let mut before = Held::default();
-        for r in p.rows.iter().filter(|r| pins.contains_key(&r.name)) {
-            let was = self.pin(r).map(str::to_owned);
-            before.pins.insert(r.name.clone(), was);
-            self.edit(r, pins.get(&r.name).cloned(), now);
-        }
-        for (name, to) in joints {
-            let row = p.joints.iter().find(|r| r.joint.name == *name);
-            let was = match self.joints.get(name) {
-                Some(edit) => edit.to.clone(),
-                None => row.and_then(|r| r.pin.clone()),
-            };
-            before.joints.insert(name.clone(), was);
-            self.turn(name, Some(to.clone()), built, now);
-        }
-        (self.take_edits(p, pins, now, false), before)
-    }
-
-    /// Hold again what was held then.
-    pub fn hold_again(&mut self, p: &Params, held: Held, built: u64, now: f64) -> Action {
+    ) -> Action {
         for r in &p.rows {
-            let Some(was) = held.pins.get(&r.name) else {
-                continue;
-            };
-            if self.pin(r) != was.as_deref() {
-                self.edit(r, was.clone(), now);
+            if let Some(to) = numbers.pins.get(&r.name) {
+                self.edit(r, to.clone(), now);
             }
         }
-        for (name, was) in held.joints {
-            self.turn(&name, was, built, now);
+        // One that did not move may have been given another position meanwhile, which stays.
+        let as_it_stands = |(name, _): &(&String, &Option<JointPin>)| {
+            let of = RowOf::Joint {
+                name: name.to_string(),
+            };
+            let row = p.joints.iter().find(|r| r.joint.name == **name);
+            let held = row.and_then(|r| Some((self.position(r)?, r.joint.unit.as_str())));
+            held.is_none_or(|(held, unit)| !moving::differs(held, stands(&of), unit))
+        };
+        let still = numbers.still.iter().filter(as_it_stands);
+        let joints: Vec<_> = numbers.joints.iter().chain(still).collect();
+        for (name, to) in joints {
+            self.turn(name, to.clone(), built, now);
         }
-        self.take_edits(p, &Pins::new(), now, false)
+        let pins = numbers.pins.iter();
+        let pins = pins.filter_map(|(name, to)| Some((name.clone(), to.clone()?)));
+        self.take_edits(p, &pins.collect(), now, false)
+    }
+
+    /// The number the user holds a row that moves parts at, or anybody else.
+    pub fn held_at(&self, p: &Params, of: &RowOf) -> Option<f64> {
+        match of {
+            RowOf::Parameter { name } => self.number(p.rows.iter().find(|r| r.name == *name)?),
+            RowOf::Joint { name } => {
+                self.position(p.joints.iter().find(|r| r.joint.name == *name)?)
+            }
+        }
     }
 
     /// What to send now. `done`: the user let go, so there is nothing to wait for, and the build

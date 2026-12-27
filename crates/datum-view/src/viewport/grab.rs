@@ -27,6 +27,8 @@ pub enum GrabStep {
     Start,
     Held,
     LetGo,
+    /// It has moved far enough and is up again, both since the last frame.
+    Flick,
     /// Esc: back to where it was taken.
     Back,
 }
@@ -136,6 +138,8 @@ impl Viewport {
             Some(GrabStep::Back)
         } else if started && down {
             Some(GrabStep::Start)
+        } else if started {
+            Some(GrabStep::Flick)
         } else if down {
             Some(GrabStep::Held)
         } else {
