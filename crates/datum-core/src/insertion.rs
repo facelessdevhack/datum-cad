@@ -938,14 +938,17 @@ fn solve_order_legacy(
                         )
                     };
                     let why: Vec<&str> = stuck_hardware.iter().map(|s| s.why.as_str()).collect();
+                    let who = match blocked.is_empty() {
+                        true => String::new(),
+                        false => format!(
+                            "parts {} and their bolts keep each other out: ",
+                            member_list(&blocked)
+                        ),
+                    };
                     InsertionOrder {
                         outcome,
                         order: vec![0],
-                        detail: format!(
-                            "{lead}: parts {} and their bolts keep each other out: {}",
-                            member_list(&blocked),
-                            why.join("; ")
-                        ),
+                        detail: format!("{lead}: {who}{}", why.join("; ")),
                         blocked,
                         stuck_hardware,
                         ..Default::default()
