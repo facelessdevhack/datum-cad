@@ -4616,10 +4616,11 @@ pocket and not the part has the part seated in its pocket, where it puts the poc
 that has the part has it where it puts it; one that has neither says nothing about it. (One that is only cut
 with it, a jig, does not have it.) So with `emit tray; emit plug;` the plug is seated in the tray, and `emit
 assembly(tray, move(plug, …))` fails where it stands in the wall. The pocket is measured as what is emitted of
-it, with its bevel, its rounded edges and the holes in the tray. Where something else was fused to it before
-that, it is measured as it was: what fails there FAILS, and of what holds only what is so the more the less
-there is of it passes (name the tray, `clearance(tray, plug)`, to have all of it measured). Several copies of
-the tray or the part are measured together, and only what is so for each is decided. Where a pattern or several `move`s copy both as one group,
+it, with its bevel, its rounded edges and the holes in the tray, also where a `move` stood in between. Where
+something else was fused to it, or a pattern copied it, before a cut, it is measured as it was: what fails there
+FAILS, and of what holds only what is so the more the less there is of it passes (name the tray,
+`clearance(tray, plug)`, to have all of it measured). Several copies of the tray or the part are measured
+together, and only what is so for each is decided. Where a pattern or several `move`s copy both as one group,
 every part is held against every tray for what a part too near violates (`interference <= x`, `clearance >= x`,
 `== x`); that a part is near enough (`clearance <= x`) is said of its own tray. If one tray sees the others at
 more than 2048 places, the first three are INDETERMINATE. (Where a connector places something, nothing says how

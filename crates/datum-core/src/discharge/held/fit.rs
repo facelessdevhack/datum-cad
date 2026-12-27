@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::places::{other_copies, With};
+use super::places::{other_copies, way_home, With};
 use super::{
     copies, deliverable_frames, has_loose_members, is_connected, leaf_members, made_from, moves,
     ways_in, At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Sure, Told,
@@ -38,7 +38,7 @@ fn alters(kind: &ShapeKind) -> bool {
 
 /// From the `member` of a deliverable down to the shape `id`, where it is what became of that and of nothing else
 /// ([`alters`]).
-fn line(design: &Design, member: ShapeId, id: ShapeId) -> Option<Vec<ShapeId>> {
+pub(super) fn line(design: &Design, member: ShapeId, id: ShapeId) -> Option<Vec<ShapeId>> {
     let mut line = vec![member];
     let mut at = member;
     while at != id {
@@ -306,37 +306,40 @@ impl Held {
             let kind = design.shapes.get(id.0).map(|shape| &shape.kind);
             kind.is_some_and(|kind| moves(kind) || copies(kind))
         };
-        // What it is where the pocket was built, and whether that is all.
+        let seated = At::Seated(fit);
+        // What it is, where that is measured, and whether that is all.
         let as_built = |member: ShapeId| match line(design, member, fit) {
             Some(line) => {
-                let until = line.iter().rev().take_while(|id| !is_move(**id)).count();
-                let (after, before) = line.split_at(line.len() - until);
-                let pocket = before.first().copied().unwrap_or(fit);
-                (pocket, after.iter().all(|&id| is_move(id)))
+                let made = line.iter().copied().find(|id| !is_move(*id));
+                let made = made.unwrap_or(fit);
+                let at_home = line.iter().rev().take_while(|id| !is_move(**id));
+                let own = at_home.last().copied().unwrap_or(fit);
+                let at = if own == fit { seated } else { At::Built };
+                match way_home(design, made, fit) {
+                    Some(_) if own != made => (made, At::With(With::Pocket(fit)), true),
+                    _ => (own, at, own == made),
+                }
             }
             None => {
                 let frame = frames_in(design, member).get(&fit).map(|x| x.kept);
-                (fit, frame == Some(Kept::Whole))
+                (fit, seated, frame == Some(Kept::Whole))
             }
         };
         let group = group_with(design, root, &[fit]);
         let members = members_with(design, group, &[fit]).into_iter();
-        let mut pockets: BTreeSet<(ShapeId, bool)> = members.map(as_built).collect();
+        let mut pockets: BTreeSet<(ShapeId, At, bool)> = members.map(as_built).collect();
         if pockets.is_empty() {
-            pockets.insert((fit, true));
+            pockets.insert((fit, seated, true));
         }
         let sure = match pockets.first() {
             Some(_) if pockets.len() > 1 => Sure::ForAll(fit, pockets.len()),
-            Some((_, false)) => Sure::AsItWas(fit),
+            Some((.., false)) => Sure::AsItWas(fit),
             _ => Sure::Exactly,
         };
-        let seated = At::Seated(fit);
-        let shapes: BTreeSet<ShapeId> = pockets.into_iter().map(|(shape, _)| shape).collect();
-        let pockets = shapes.into_iter().map(|shape| Piece {
-            of: fit,
-            shape,
-            at: if shape == fit { seated } else { At::Built },
-        });
+        let pockets = pockets.into_iter().map(|(shape, at, _)| (shape, at));
+        let pockets: BTreeSet<(ShapeId, At)> = pockets.collect();
+        let pockets = pockets.into_iter();
+        let pockets = pockets.map(|(shape, at)| Piece { of: fit, shape, at });
         let part = Piece {
             of: part,
             shape: part,

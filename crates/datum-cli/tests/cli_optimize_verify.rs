@@ -1848,6 +1848,62 @@ fn a_part_is_held_against_every_copy_of_its_tray() {
     }
 }
 
+// Value: protects=what is left of a pocket in what is emitted is measured, wherever it was moved on the way there;
+// fails_when=a pocket that is too tight fails although the wall that the part would touch is cut away after a `move`
+// (issue #306), or passes where it is not; why_new=every pocket above is cut where it was built; seam=held::places::
+// way_home; no_claim=a pocket that a pattern copies before the cut, which is measured as it was
+#[test]
+fn a_pocket_that_is_moved_before_it_is_cut_is_measured_as_it_is_left() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    let (tight, far) = ([no, yes], [yes, no]);
+    // (All but 10 mm of the tray at the side of the hole.)
+    let tools = "let most = move(box(60mm, 50mm, 35mm), 10mm, -5mm, -5mm);
+        let shifted = move(pocket, 100mm, 0mm, 0mm);
+        let turned = mirror(rotate(move(pocket, 5mm, 0mm, 0mm), 0, 0, 1, 90deg), 1, 0, 0);
+        let rest = cut(shifted, move(most, 100mm, 0mm, 0mm));";
+    for (fit, emit, verdicts) in [
+        ("p6", "rest", far),
+        ("p6", "union(move(rest, 0mm, 50mm, 0mm), lid)", far),
+        ("p6", "cut(shifted, move(hole, 100mm, 0mm, 0mm))", tight),
+        (
+            "p6",
+            "cut(turned, move(box(60mm, 60mm, 60mm), -5mm, 15mm, -5mm))",
+            far,
+        ),
+        (
+            "p6",
+            "cut(turned, move(box(60mm, 60mm, 60mm), -5mm, 50mm, -5mm))",
+            tight,
+        ),
+        (
+            "p6",
+            "cut(move(tray, 9mm, 0mm, 0mm), move(hole, 59mm, 0mm, 0mm))",
+            tight,
+        ),
+        (
+            "p6",
+            "cut(move(tray, 9mm, 0mm, 0mm), move(most, 9mm, 0mm, 0mm))",
+            far,
+        ),
+        (
+            "g6",
+            "cut(shifted, move(hole, 100mm, 0mm, 0mm))",
+            [yes, yes],
+        ),
+        (
+            "p6",
+            "cut(linear_pattern(pocket, 2, 50mm, datum_z()), hole)",
+            [no, open],
+        ),
+    ] {
+        let claims = [
+            ("interference(pocket, plug) <= 0.5", verdicts[0]),
+            ("clearance(pocket, plug) <= 5mm", verdicts[1]),
+        ];
+        assert_fit(fit, tools, emit, &claims);
+    }
+}
+
 // Value: protects=a piece that is cut out of an emitted part, or of several, to measure it is told where it was built if
 // the deliverable has the part there, whoever called the function that makes it, and its volume anywhere;
 // fails_when=the slice under a leg is INDETERMINATE since nobody emits it, or passes where it was built although the leg

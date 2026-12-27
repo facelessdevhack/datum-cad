@@ -1,10 +1,10 @@
-//! Where a shape stands that a deliverable has at several places, and the shape put there to be measured
-//! ([`moved_with`]).
+//! Where a shape stands that a deliverable has at several places, or that is made from another one somewhere else, and
+//! the shape put there to be measured ([`moved_with`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::fit::frames_in;
-use super::{moves_of, Step};
+use super::fit::{frames_in, line};
+use super::{copies, moves, moves_of, Step};
 use crate::assembly::Transform;
 use crate::ir::{Design, Shape, ShapeId, ShapeKind};
 use crate::units::Quantity;
@@ -24,6 +24,8 @@ pub(in crate::discharge) enum With {
         group: ShapeId,
         member: ShapeId,
     },
+    /// This pocket, which the shape is made from: it is moved back to where that was built.
+    Pocket(ShapeId),
 }
 
 /// Two places with the same key are one: to 1e-9 in the turn and 1e-6 mm.
@@ -93,6 +95,33 @@ pub(super) fn other_copies(
     Some(others)
 }
 
+/// What undoes the moves on the way from the shape `made` down to the `pocket` that it was made from, the first one
+/// first. `None` if there are copies on the way.
+pub(super) fn way_home(design: &Design, made: ShapeId, pocket: ShapeId) -> Option<Vec<ShapeKind>> {
+    let minus = |x: Quantity| Quantity::new(-x.value, x.dim);
+    let line = line(design, made, pocket)?;
+    let kinds = line
+        .iter()
+        .filter_map(|id| Some(&design.shapes.get(id.0)?.kind));
+    let steps = kinds.filter(|kind| moves(kind) || copies(kind));
+    let undone = steps.map(|kind| match *kind {
+        ShapeKind::Translate { dx, dy, dz } => Some(ShapeKind::Translate {
+            dx: minus(dx),
+            dy: minus(dy),
+            dz: minus(dz),
+        }),
+        ShapeKind::Rotate { ax, ay, az, angle } => Some(ShapeKind::Rotate {
+            ax,
+            ay,
+            az,
+            angle: minus(angle),
+        }),
+        ShapeKind::Mirror { .. } => Some(kind.clone()),
+        _ => None,
+    });
+    undone.collect()
+}
+
 /// Add the shape `id` once more to the `design`, at this place.
 fn put(design: &mut Design, id: ShapeId, at: &Transform) -> Option<ShapeId> {
     let span = design.shapes.get(id.0)?.span;
@@ -145,6 +174,7 @@ pub(in crate::discharge) fn moved_with(
             group,
             member,
         } => (moved_in(member)?, Some(other_copies(design, root, group)?)),
+        With::Pocket(pocket) => (way_home(design, id, pocket)?, None),
     };
     let mut moved = design.clone();
     // (The copy is not the assembly.)
