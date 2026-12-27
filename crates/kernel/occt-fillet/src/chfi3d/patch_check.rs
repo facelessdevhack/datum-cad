@@ -61,10 +61,6 @@ impl Support {
         self.side * other.side > 0.0
     }
 
-    pub(super) fn places(&self) -> &[(Pnt2d, XYZ)] {
-        &self.places
-    }
-
     /// The foot of `c` on the face, and how far `c` lies from it to the side of the ball.
     pub(super) fn depth(&self, c: &XYZ) -> Option<(XYZ, f64)> {
         let at = nearest(&self.places, c)?;

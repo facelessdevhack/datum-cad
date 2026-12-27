@@ -415,6 +415,41 @@ fn a_free_surface_beside_the_ball_at_a_corner_of_three_rounds_is_refused() {
     assert!(place[2] < -15.0, "{place:?}");
 }
 
+/// Two boxes on one ground, fused to an L, have three faces in the plane of the ground and three on top. In the hollow
+/// corner the rounds of the ground lie on two of them, so their lines never cross there: a free surface was drawn, 0.26 mm
+/// beside the ball (#317). It is a ring where these faces are one.
+#[test]
+fn the_rounds_of_two_boxes_on_one_ground_meet_in_a_ring() {
+    const R: f64 = 4.0;
+    let mut c = new_ctx(DIGESTS);
+    let plate = c.pin_mut().box3(60.0, 30.0, 20.0).unwrap();
+    let arm = c.pin_mut().box3(25.0, 60.0, 20.0).unwrap();
+    let body = c.pin_mut().fuse(plate, arm).unwrap();
+    assert_eq!(c.face_total(body).unwrap(), 14);
+    // The rounded outline has the area `area` and the length `length`. Where the ball has moved in by d, the area is
+    // `area - length d + π d²`; this summed over the height.
+    let bow = 1.0 - PI / 4.0;
+    let area = 60.0 * 30.0 + 25.0 * 30.0 - 4.0 * bow * R * R;
+    let length = 240.0 - 12.0 * bow * R;
+    let end = area * R - length * bow * R * R + PI * (5.0 / 3.0 - PI / 2.0) * R.powi(3);
+    let exact = area * (20.0 - 2.0 * R) + 2.0 * end;
+
+    let whole = c.pin_mut().fillet(body, R).unwrap();
+    // A box around all edges selects all.
+    let around = c.pin_mut().box3(80.0, 80.0, 40.0).unwrap();
+    let around = (c.pin_mut().translate(around, -10.0, -10.0, -10.0)).unwrap();
+    let in_region = c.pin_mut().round_in(body, around, R, false).unwrap();
+    for round in [whole, in_region] {
+        let volume = c.volume(round).unwrap();
+        assert!((volume - exact).abs() < 1e-3, "{volume} is not {exact}");
+        // Eight flat faces are left, and each is one of the body.
+        let (mut operands, mut faces) = (vec![], vec![]);
+        c.face_history(round, &mut operands, &mut faces).unwrap();
+        let old = (faces.as_chunks::<2>().0.iter()).filter(|from| from[1] != u32::MAX);
+        assert_eq!((operands, old.count()), (vec![body], 8));
+    }
+}
+
 /// What two crossing cylinders share, with a flat side (#283).
 #[test]
 fn the_round_of_crossed_cylinders_is_that_of_the_ball() {
