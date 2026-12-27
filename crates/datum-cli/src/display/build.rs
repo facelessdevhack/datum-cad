@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use super::mounting::{self, Assembled};
 use super::packing::Packing;
-use super::protocol::{Missing, Summary};
+use super::protocol::{JointOwn, Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, Tree};
 use super::ways::{self, Coil, Placed, PlacedFastener, PlacedNut, PlacedSpring};
@@ -229,6 +229,21 @@ pub(crate) fn construct(
     );
     let gone = compiled.joints.iter().flat_map(|joints| &joints.gone);
     let gone: Vec<_> = gone.cloned().collect();
+    // A part function alone has none of the design's joints.
+    let report = compiled.joints.as_ref().filter(|_| args.function.is_none());
+    let joints = report.map(|report| {
+        let one = |(name, j): &(datum_core::joints::JointName, usize)| {
+            let (kind, source) = (ir.mech_joints.get(*j)?.kind, report.sources.get(*j)?);
+            let shown = |at| datum_core::mechanism::shown_value(ir, *j, at);
+            Some(JointOwn {
+                name: name.clone(),
+                angular: kind.is_angular(),
+                position: source.own.map(shown),
+                source: places.at(source.position.unwrap_or(source.joint)),
+            })
+        };
+        report.names.iter().filter_map(one).collect()
+    });
     let names = Names::of(&compiled.program);
     let mut scene = Assembling {
         scene: Scene {
@@ -283,6 +298,7 @@ pub(crate) fn construct(
         empty: bodies.is_empty(),
         warnings,
         gone,
+        joints,
     };
     Outcome::Built(Box::new(Built {
         scene,

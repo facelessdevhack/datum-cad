@@ -82,6 +82,21 @@ pub struct Summary {
     /// The joints that were given a position and are not there (any more).
     #[serde(default)]
     pub gone: Vec<JointName>,
+    /// What the source gives each joint of the design, when the build was asked about joints.
+    #[serde(default)]
+    pub joints: Option<Vec<JointOwn>>,
+}
+
+/// One joint as the source alone has it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JointOwn {
+    pub name: JointName,
+    pub angular: bool,
+    /// Its position as [`datum_core::joints::JointValue::Position`] counts it; `None`: the source
+    /// gives it none.
+    pub position: Option<f64>,
+    /// The position in the source, else the joint.
+    pub source: Option<datum_view_proto::SourceRef>,
 }
 
 /// One exact shape beside the scene.

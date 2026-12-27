@@ -12,6 +12,9 @@ use datum_view_proto::{
     Joint, JointChange, JointEdit, JointPin, JointRow, Movable, ParamChange, RowOf,
 };
 
+use super::handle::NotTaken;
+use crate::display::protocol::JointOwn;
+
 /// What is given to joints, by [`Joint::name`].
 pub(super) type JointPins = BTreeMap<String, Held>;
 
@@ -69,6 +72,10 @@ pub(super) struct JointPanel {
     refused: BTreeMap<String, (JointPin, String)>,
     /// The pins the agent has in a message.
     received: BTreeSet<String>,
+    /// Those the agent had got before it showed its source, to be held against it.
+    given: JointPins,
+    /// What the source gives the joints, of the last good build that was asked.
+    says: Option<Vec<JointOwn>>,
 }
 
 impl JointPanel {
@@ -113,10 +120,13 @@ impl JointPanel {
                 self.pins.clear();
                 self.refused.clear();
                 self.received.clear();
+                self.given.clear();
                 return Ok(());
             }
         };
         for (name, edit) in edits {
+            // They went on: it is not what the agent got that they want now.
+            self.given.remove(name);
             let known = self.find(name).filter(|known| edit.built >= known.since);
             let joint = match known {
                 Some(known) => known.joint.clone(),
@@ -235,9 +245,58 @@ impl JointPanel {
 
     /// The agent shows its source: from here on that is the truth about the values it has got.
     pub fn agent_shows(&mut self) {
+        self.says = None;
         for name in std::mem::take(&mut self.received) {
-            self.pins.remove(&name);
+            if let Some(held) = self.pins.remove(&name) {
+                self.given.insert(name, held);
+            }
         }
+    }
+
+    /// Whether a build has to say what the source gives the joints.
+    pub fn waits_for_source(&self) -> bool {
+        !self.given.is_empty()
+    }
+
+    pub fn source_says(&mut self, joints: Option<&[JointOwn]>) {
+        if let Some(joints) = joints {
+            self.says = Some(joints.to_vec());
+        }
+    }
+
+    /// The positions the agent had got that the source does not have now. Said once.
+    pub fn not_taken(&mut self) -> Vec<NotTaken> {
+        let Some(says) = self.says.take() else {
+            return Vec::new();
+        };
+        let missing = |(name, held): (String, Held)| {
+            let wanted = name_of(&held.joint);
+            let now = says.iter().find(|joint| joint.name == wanted);
+            let has_it = now.is_some_and(|now| match (held.value, now.position) {
+                (JointValue::Released, at) => at.is_none(),
+                (JointValue::Position(to), Some(at)) => (to - at).abs() <= 1e-9 * at.abs().max(1.0),
+                (JointValue::Position(_), None) => false,
+            });
+            let has = |now: &JointOwn| {
+                let at = now.position?;
+                Some(match now.angular {
+                    true => spelled(at.to_degrees(), "deg"),
+                    false => spelled(at, "mm"),
+                })
+            };
+            (!has_it).then(|| NotTaken {
+                gone: now.is_none(),
+                has: now.and_then(has),
+                source: now.and_then(|now| now.source.clone()),
+                name,
+                wanted: match held.pin {
+                    JointPin::Position(text) => text,
+                    JointPin::Released => "released".to_string(),
+                },
+            })
+        };
+        let given = std::mem::take(&mut self.given);
+        given.into_iter().filter_map(missing).collect()
     }
 
     pub fn wire(&self) -> Vec<JointRow> {
