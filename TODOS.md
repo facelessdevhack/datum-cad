@@ -805,7 +805,7 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 
 ## Completed
 
-- **[P1] A bolt without a locator is ordered although another place for it is too deep (#187, #215, #216, #221)** — **Completed:** v0.45.12.0 (2026-12-27). Openings of every shape are places (`stacked_bolt/openings.rs`), and a proof that uses nothing of that search shows that none was missed (`stacked_bolt/proof.rs`).
+- **[P1] A bolt without a locator is ordered although another place for it is too deep (#187, #215, #216, #221)** — **Completed:** v0.45.13.0 (2026-12-27). Openings of every shape are places (`stacked_bolt/openings.rs`), and a proof that uses nothing of that search shows that none was missed (`stacked_bolt/proof.rs`).
 
 - **[P4] `datum --version` reports `0.0.0`** — **Completed:** v0.45.10.1 (2026-12-27). It reads the `VERSION` file, as the title block of a drawing does (`gate_cache::DATUM_VERSION`).
 - **[P1] Kernel booleans silently lose what curved solids share (#66)** — **Completed:** v0.43.3.0 (2026-12-25). The places where faces cross are found without the kernel (`crossings.cpp`), and a boolean that lost one is made again with the line drawn in (`lost_lines.cpp`).

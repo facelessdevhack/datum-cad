@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.45.12.0] - 2026-12-27
+## [0.45.13.0] - 2026-12-27
 
 ### Fixed
 
@@ -21,6 +21,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Some bolts that were ordered are INDETERMINATE now, because another place may exist that does not hold them. State where
   the hole is with a locator.
 - Bolts through countersunk holes without a thread take up to three times the time in `datum assembly`.
+
+## [0.45.12.0] - 2026-12-27
+
+### Fixed
+
+- **A round whose end can only be closed with a surface more than 0.01 mm beside the rolling ball is refused (E0430)** with the
+  place, instead of giving a wrong body (#282, in part).
 
 ## [0.45.11.0] - 2026-12-27
 

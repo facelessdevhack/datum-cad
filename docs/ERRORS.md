@@ -3701,7 +3701,7 @@ disambiguation.
 | E0427 | `a revolve's width and height must both be positive` | the same |
 | E0428 | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` | the same; for the profile form `revolve(profile, angle[, axis_offset])` the evaluator reports it at the call: `invalid revolve: the revolve angle must be greater than 0 and at most 2π (got … rad)` |
 | E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
-| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count); `the round of … mm runs into a wall beside the edge, such as that of a hole, at (…)` (also in E0436) |
+| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count); `the round of … mm runs into a wall beside the edge, such as that of a hole, at (…)` (also in E0436); `the free surface at the end of the round lies … mm beside the rolling ball at (…)` |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
 | E0432 | — | `a chamfer's distance must be positive` / `chamfer_in's distance must be positive` |
 | E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` / `could not chamfer the region-selected edges at distance …` (`chamfer_in`) |
@@ -3813,6 +3813,9 @@ disambiguation.
   The same code says that a round `runs into a wall beside the edge`: a hole or a hollow lies so near to the
   edge that the round would cut into it, though it is not seen on the faces beside the edge. The message names a
   place there. **Fix:** a smaller radius, or round first and `cut` the hole from the rounded body.
+  It also says that `the free surface at the end of the round lies … mm beside the rolling ball`: the edge ends where
+  several faces meet, and the kernel can close the round there only with a surface that is more than 0.01 mm off. The
+  message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take another radius.
 - **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
   `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
   (un-fuelled) geometry lowering, so a huge pattern count is capped here to keep the build bounded
