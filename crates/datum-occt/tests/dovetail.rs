@@ -7,6 +7,7 @@ use datum_core::assembly::{build_graph, loose_parts, solve, LooseReason};
 use datum_core::discharge::Status;
 use datum_core::geom::{
     ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle, OutlinePoint,
+    SolidOverlap,
 };
 use datum_core::insertion::{solve_order, OrderOutcome};
 use datum_core::joint::ProofLine;
@@ -235,6 +236,37 @@ fn a_tail_butted_on_its_half_is_attached_a_hairline_one_is_not() {
         assert_eq!(l.status, Status::Fail, "{table}");
         assert_eq!(l.code, "E0799", "{table}");
         assert!(l.detail.contains("neck section"), "{table}");
+    }
+}
+
+// Value: protects=a tail that a `union` only puts beside its half is not proven attached, nor proven loose
+// unless all the contact there can be is too small; fails_when=a hairline that touches the tail is INDETERMINATE,
+// or a whole root that touches the half is "shares no face"; why_new=issue #95, the halves tested above are
+// welded; seam=contact_is_enough, contact_at_most; no_claim=how such a half holds once it is printed
+#[test]
+fn a_tail_that_only_touches_its_half_is_undecided_and_on_a_hairline_it_is_not_attached() {
+    let half = |bodies: &str| {
+        let welded = "let tail_half = fuse(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), t1, t2);";
+        let put = format!("let tail_half = move(union({bodies}, t1, t2), 0mm, 0mm, 0mm);");
+        report(&design(&variant(welded, &put)))
+    };
+    // The plate up to the tails' root face (x = −1), and 1 mm short of it with a stem to each tail.
+    let r = half("cut(move(box(30mm, 60mm, 10mm), -31mm, -30mm, 0mm), pilot)");
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.status, Status::Indeterminate, "{l:?}");
+        assert!(l.detail.contains("only touch each other"), "{l:?}");
+    }
+    let stem = |y: &str| format!("move(box(1.5mm, 0.5mm, 0.5mm), -2.5mm, {y}, 4mm)");
+    let r = half(&format!(
+        "fuse(cut(move(box(30mm, 60mm, 10mm), -32mm, -30mm, 0mm), pilot), {}, {})",
+        stem("-15.25mm"),
+        stem("14.75mm")
+    ));
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.code, "E0799", "{l:?}");
+        assert!(l.detail.contains("over no more than 0.5"), "{l:?}");
     }
 }
 
@@ -511,6 +543,60 @@ fn the_batched_report_is_the_serial_one_bit_for_bit() {
     }
 }
 
+/// The lap fixture with halves of solids that overlap: the `fuse` that joins a tail to its half is in a
+/// `union` with the body it was made from; with `bodies`, so is the one that makes this body.
+fn lap_of_overlapping_solids(bodies: bool) -> String {
+    let twice = "fn twice(a: Solid, b: Solid) -> Solid { \
+                 return move(union(fuse(a, b), a), 0mm, 0mm, 0mm); }\nfn main() {";
+    let mut src = lap_variant("fn main() {", twice);
+    let mut replace = |from: &str, to: &str| {
+        assert_eq!(src.matches(from).count(), 1, "{from}");
+        src = src.replace(from, to);
+    };
+    replace("cut(fuse(cut(oben, frei)", "cut(twice(cut(oben, frei)");
+    replace("cut(cut(cut(fuse(unten", "cut(cut(cut(twice(unten");
+    if bodies {
+        replace("let oben = fuse(", "let oben = twice(");
+        replace("let unten = fuse(", "let unten = twice(");
+    }
+    src
+}
+
+// Value: protects=the same source gives the same proofs, whatever the machine's load made the
+// geometry cache keep; fails_when=a shape read back proves something else than the one that was
+// built; why_new=issue #94, the cache's own tests compare volumes and files, never a joint's
+// proofs on solids that overlap; seam=lower_with_placements, geom_cache_load, dovetail::report;
+// no_claim=designs the kernel cannot build
+#[test]
+fn the_report_is_the_same_with_the_cache_off_cold_and_warm() {
+    let base = tempfile::tempdir().expect("tempdir");
+    for bodies in [false, true] {
+        let d = design(&lap_of_overlapping_solids(bodies));
+        let graph = build_graph(&d);
+        let solved = solve(&d, &graph);
+        let run = |dir: Option<String>, min_build: std::time::Duration| {
+            let mut backend = OcctBackend::new();
+            backend.set_geom_cache_dir(dir.map(|dir| base.path().join(dir)));
+            backend.set_geom_cache_min_build(min_build);
+            let r = datum_core::dovetail::report(&d, &graph, &solved, &mut backend);
+            assert!(!r.rows.is_empty());
+            let seen = format!("{}\n{:?}", r.render_table(), r.rows);
+            (seen, backend.geom_cache_stats().hits)
+        };
+        let usual = datum_core::geom::GEOM_CACHE_MIN_BUILD;
+        let (off, _) = run(None, usual);
+        // What took long is kept, and then everything.
+        let everything = std::time::Duration::ZERO;
+        let (slow, _) = run(Some(format!("slow-{bodies}")), usual);
+        let (cold, _) = run(Some(format!("all-{bodies}")), everything);
+        let (warm, hits) = run(Some(format!("all-{bodies}")), everything);
+        assert!(hits > 0);
+        for (seen, cache) in [(slow, "slow"), (cold, "cold"), (warm, "warm")] {
+            assert_eq!(seen, off, "{cache}");
+        }
+    }
+}
+
 #[test]
 fn tilted_lap_measures_the_actual_rotated_print_bed() {
     // Rotate both parts and their print directions together. One half is
@@ -754,6 +840,18 @@ impl GeometryBackend for BadCut {
     }
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.inner.volume(h)
+    }
+    fn volume_error(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.inner.volume_error(h)
+    }
+    fn has_open_surface(&mut self, h: Handle) -> GeometryResult<bool> {
+        self.inner.has_open_surface(h)
+    }
+    fn volume_overlaps(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        self.inner.volume_overlaps(h)
+    }
+    fn solids_of(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
+        self.inner.solids_of(h)
     }
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
         self.inner.surface_area(h)

@@ -17,7 +17,8 @@
 //! | right drag | turn as in Rhino: freely about the axes of the screen, around the middle of the picture |
 //! | Shift + right drag, one finger on a touch screen | turn as in Fusion: around the point under the pointer, Z stays up (Firefox keeps the first for itself, see [`crate::buttons`]) |
 //! | middle drag, Shift + left drag | move |
-//! | left drag | nothing, and it is no click |
+//! | left drag on a part that can be moved, with no key | move that part ([`Look::movable`]) |
+//! | left drag beside such parts | nothing, and it is no click |
 //! | two fingers on a touchpad | move |
 //! | Shift + two fingers on a touchpad | turn around the point under the pointer |
 //! | wheel, pinch | zoom to the pointer |
@@ -38,6 +39,7 @@
 mod arrow;
 mod border;
 mod gizmo;
+mod grab;
 pub mod live;
 mod overlay;
 mod pick;
@@ -58,6 +60,7 @@ pub use datum_render::{exact, palette, plane};
 
 pub use arrow::{CutArrow, Pull, PullStep, Reading};
 pub use camera::Covered;
+pub use grab::{Grab, GrabStep};
 pub use palette::{node_colors, palette_color};
 
 use std::collections::BTreeSet;
@@ -114,6 +117,10 @@ pub struct Look {
     pub no_cube: bool,
     /// The view cube fades while nobody needs it.
     pub quiet: bool,
+    /// The nodes that a left drag without a key moves ([`ViewportOutput::grab`]).
+    pub movable: Arc<BTreeSet<u32>>,
+    /// Said beside the pointer while it moves one of them.
+    pub held_note: Option<String>,
 }
 
 impl Look {
@@ -272,6 +279,8 @@ pub struct ViewportOutput {
     pub side: Option<NamedView>,
     /// The user has hold of the arrow on the cut plane. Then there is no hover and no click.
     pub pull: Option<Pull>,
+    /// The user moves a part. Then there is no click.
+    pub grab: Option<Grab>,
     /// The pointer is on this node of the [`EarlyBodies`], and whether it was clicked. Then there
     /// is no hover, no spot and no click.
     pub early: Option<(u32, bool)>,
@@ -338,6 +347,8 @@ pub struct Viewport {
     /// Where the texts of the dimensions were painted.
     labels: Vec<Rect>,
     stand: arrow::Stand,
+    /// The part the left button was pressed on.
+    grip: Option<grab::Grip>,
     /// The last picture's inputs; the picture is still good while they stay the same.
     drawn: Option<Shot>,
 }
@@ -464,6 +475,7 @@ impl Viewport {
             aimed: None,
             labels: Vec::new(),
             stand: arrow::Stand::default(),
+            grip: None,
             drawn: None,
         }
     }
@@ -564,6 +576,7 @@ impl Viewport {
         self.aimed = None;
         self.labels.clear();
         self.drag = None;
+        self.grip = None;
         self.drawn = None;
         if matches!(self.framing, Framing::Never) && !model.bounds.is_empty() {
             self.framing = Framing::Wanted(self.camera, corners(&model, None, None));
@@ -636,6 +649,9 @@ impl Viewport {
         });
         let look = pulled.as_ref().unwrap_or(look);
         self.look_at(look);
+        out.grab = self.grab_part(ui, &response, rect, look, pulling);
+        // As long as it moves a part, and in the frame it lets go.
+        let gripping = self.gripping() || out.grab.is_some();
 
         let now = ui.input(|i| i.time);
         if let Some((motion, by)) = &mut self.motion {
@@ -693,7 +709,7 @@ impl Viewport {
         if let Some(keys) = pressed {
             self.ctrl_press = mac && keys.ctrl;
         }
-        if pulling {
+        if pulling || gripping {
             // A wheel that turns meanwhile is heard, and does nothing with a button held.
             self.scroll(ui, None, size, look.covered);
         } else {
@@ -720,6 +736,7 @@ impl Viewport {
         let double = response.double_clicked() && now - self.pinched > AFTER_PINCH;
         let held = response.long_touched() && look.pointing.is_none();
         let click = (response.clicked_by(PointerButton::Primary) || held) && !several;
+        let click = click && !gripping;
         if click && !self.ctrl_press && !on_arrow {
             out.early = clicked.and_then(|p| Some((self.early_at(p, size)?, true)));
         }
@@ -784,6 +801,7 @@ impl Viewport {
             }
         }
         out.hover = self.hover.as_ref().and_then(|h| h.hit);
+        self.hand(ui, look, out.hover.map(|h| h.node));
         if before.map(|h| (h.face, h.snap)) != out.hover.map(|h| (h.face, h.snap)) {
             // The app answers with another look, which is drawn in the next frame.
             ui.ctx().request_repaint();
@@ -795,6 +813,7 @@ impl Viewport {
         self.paint_overlay(&painter, rect, size, dark, look);
         self.paint_aim(&painter, rect, size, dark, look, pointer_at);
         self.paint_arrow(&painter, rect, look, over_arrow, dark);
+        self.paint_note(ui, rect, look, dark);
         if let Some(grid) = &look.grid {
             live::grid_name(
                 &painter,
@@ -1526,8 +1545,7 @@ impl Viewport {
         let apart = self.seen.as_ref().and_then(|s| s.shown.apart.as_ref());
         let model = self.model.as_ref();
         let stood = model.zip(apart).and_then(|(m, a)| a.body_of(m, node));
-        let pose = stood.and_then(|s| s.pose);
-        pose.map_or(p, |(pose, _)| pose.point(p))
+        stood.map_or(p, |s| s.seen(p))
     }
 
     /// The measurement that is going on.
@@ -1629,8 +1647,8 @@ fn corners(model: &Model, shown: Option<&Shown>, wanted: Option<&[bool]>) -> Vec
         .flat_map(|(i, _)| {
             let corners = model.face_box[i].corners();
             let apart = shown.and_then(|s| s.apart.as_ref());
-            match apart.and_then(|a| a.bodies[model.face_slot[i] as usize].pose) {
-                Some((pose, _)) => corners.map(|c| pose.point(c)),
+            match apart.map(|a| &a.bodies[model.face_slot[i] as usize]) {
+                Some(stood) => corners.map(|c| stood.seen(c)),
                 None => corners,
             }
         })

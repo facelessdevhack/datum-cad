@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
+use datum_core::joints::JointValues;
 use datum_view_proto::{decode_scene, ChunkId, Diagnostic, Scene};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::ChildStdout;
@@ -28,6 +29,10 @@ pub(super) struct Job {
     pub part: Option<Part>,
     /// The values the user tries, as typed.
     pub pins: BTreeMap<String, String>,
+    /// The positions the user gives to joints.
+    pub joints: JointValues,
+    /// Say what the source gives the joints, also when none is given anything.
+    pub ask_joints: bool,
     /// When it was asked for, and how long it may take from then on.
     pub begun: Instant,
     pub timeout: Duration,
@@ -187,6 +192,11 @@ fn command(job: &Job) -> io::Result<Command> {
     }
     for (name, value) in &job.pins {
         c.arg("--set").arg(format!("{name}={value}"));
+    }
+    if job.ask_joints || !job.joints.0.is_empty() {
+        let file = job.dir.joints();
+        std::fs::write(&file, serde_json::to_vec(&job.joints)?)?;
+        c.arg("--joints").arg(file);
     }
     c.stdin(Stdio::null())
         .stdout(match job.before {

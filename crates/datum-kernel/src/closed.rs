@@ -16,13 +16,18 @@ use crate::error::Answer;
 use crate::meshed::{triangles_of, Triangles, GAP, MANY_SIDES};
 
 /// A side of a triangle, by its corners, as it runs round the triangle.
-type Way = (u32, u32);
+pub(crate) type Way = (u32, u32);
 
 /// The corners that are one point: by corner another one of these, itself at the first of them.
-struct Same(Vec<u32>);
+pub(crate) struct Same(Vec<u32>);
 
 impl Same {
-    fn first(&mut self, mut n: u32) -> u32 {
+    /// `count` corners, each one point.
+    pub(crate) fn new(count: usize) -> Same {
+        Same((0..count as u32).collect())
+    }
+
+    pub(crate) fn first(&mut self, mut n: u32) -> u32 {
         while self.0[n as usize] != n {
             work::tick();
             let next = self.0[n as usize];
@@ -32,7 +37,7 @@ impl Same {
         n
     }
 
-    fn join(&mut self, a: u32, b: u32) {
+    pub(crate) fn join(&mut self, a: u32, b: u32) {
         let (a, b) = (self.first(a), self.first(b));
         self.0[a.max(b) as usize] = a.min(b);
     }
@@ -42,7 +47,7 @@ impl Same {
 /// these. The outline of a sheet does not count.
 pub(crate) fn closed_triangles_of(s: &Shape) -> Answer<(Triangles, Option<(usize, Pnt)>)> {
     let mut out = triangles_of(s)?;
-    let mut same = Same((0..out.corners.len() as u32).collect());
+    let mut same = Same::new(out.corners.len());
     let outline = join_along_edges(s, &mut same);
     for n in 0..out.corners.len() {
         work::tick();
@@ -121,7 +126,7 @@ fn join_along_edges(s: &Shape, same: &mut Same) -> Vec<Way> {
 }
 
 /// Those of `ways` that have none that runs back, sorted.
-fn alone(ways: Vec<Way>) -> Vec<Way> {
+pub(crate) fn alone(ways: Vec<Way>) -> Vec<Way> {
     let mut sides: Vec<(Way, bool)> = ways
         .into_iter()
         .filter(|(a, b)| a != b)

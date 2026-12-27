@@ -18,6 +18,10 @@ cavalier_contours = "0.9"
 harfrust = { version = "0.15", default-features = false, features = ["std"] }
 # The project file (`datum.toml`) and the name registry: a spanned TOML parse.
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+# Moving a mechanism by hand (`src/drag.rs`): the quadratic program of one step, and the matrices.
+# Pure Rust without BLAS (that would be clarabel's `sdp`; 0.11.1 does not compile without `serde`).
+clarabel = { version = "0.11.1", default-features = false, features = ["serde"] }
+nalgebra = { version = "0.35", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 # `profile::process_cpu` (getrusage) for the `DATUM_ASSEMBLY_PROFILE` CPU figures.

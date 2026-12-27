@@ -11,6 +11,7 @@ mod measuring;
 mod messaging;
 mod model_only;
 mod mounting;
+mod moving;
 mod panels;
 pub(in crate::app) mod parameters;
 mod picking;

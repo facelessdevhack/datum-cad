@@ -305,11 +305,9 @@ where
     // The planned motions are straight −Z inserts (+ a bayonet twist). A LOCATED
     // (frame-mated) connector seats its part along its own mate axis, which this
     // planner does not model yet — refuse loudly rather than emit a wrong path.
-    if let Some(c) = design
-        .connectors
-        .iter()
-        .find(|c| crate::assembly::connector_is_located(design, c))
-    {
+    // (Between the parts of THIS assembly: the design may join others that are not in it.)
+    let mut joined = (graph.edges.iter()).filter_map(|e| design.connectors.get(e.connector));
+    if let Some(c) = joined.find(|c| crate::assembly::connector_is_located(design, c)) {
         return Err(Diagnostic::error(
             "robot-plan does not yet plan LOCATED (frame-mated) connectors: their parts seat \
              along their own mate axis, not the planner's straight −Z insert; use \

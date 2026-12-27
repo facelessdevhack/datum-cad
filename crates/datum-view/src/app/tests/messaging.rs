@@ -19,6 +19,7 @@ pub fn conversation() -> Vec<MessageRecord> {
             measurements: vec![],
             parameters: vec![],
             view: ViewState::default(),
+            joints: Vec::new(),
         },
         state,
         replies: replies.iter().map(|s| (*s).to_owned()).collect(),
@@ -179,7 +180,7 @@ fn the_server_is_told_which_builds_a_draft_is_about() {
     let told = |rig: &Rig| {
         let server = rig.server.get();
         let all = server.heard.iter().filter_map(|m| match m {
-            ClientMsg::RefersTo { builds } => Some(builds.clone()),
+            ClientMsg::RefersTo { builds, .. } => Some(builds.clone()),
             _ => None,
         });
         all.collect::<Vec<_>>()

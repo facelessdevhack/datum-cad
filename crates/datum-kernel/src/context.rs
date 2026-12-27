@@ -369,6 +369,14 @@ impl OcctCtx {
         })
     }
 
+    /// Pushes a new copy of shape `h`, which shares nothing with it either.
+    pub fn copy_shape(&mut self, h: usize) -> Result<usize> {
+        called("copy_shape", || {
+            let copy = memo_copy(self.shape(h)?)?;
+            self.push(copy, FaceHist::Unknown)
+        })
+    }
+
     /// Marks the operands of a batch as parts of another shape, before its threads start.
     ///
     /// Whatever puts a shape into a compound marks it so, and booleans and distances do that with their

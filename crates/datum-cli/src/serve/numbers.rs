@@ -1,11 +1,11 @@
-//! The numbers in a message from a page are checked here, once, when it comes in. Whatever draws
-//! or looks them up later counts on them. The viewer itself never sends one that is refused, but
-//! whoever reaches the port can send anything. (Those of an exact query are checked by the
-//! process that answers it, which gets them from the agent too.)
+//! The numbers in a message from a page, and those of a drag, are checked here, once, when they come
+//! in. Whatever draws or looks them up later counts on them. The viewer itself never sends one that
+//! is refused, but whoever reaches the port can send anything. (Those of an exact query are checked
+//! by the process that answers it, which gets them from the agent too.)
 
 use datum_view_proto::{
-    Apart, Camera, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS, MAX_PARAMETERS,
-    MAX_PICKS,
+    Apart, Camera, Coordinates, Query, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS,
+    MAX_PARAMETERS, MAX_PICKS,
 };
 
 /// How wide or high a 3D view can be, points.
@@ -17,6 +17,9 @@ const FARTHEST: f64 = 1e12;
 
 /// The longest path anybody clicks together.
 const MOST_ENDS: usize = 1000;
+
+/// No machine has so many joints.
+const MOST_COORDINATES: usize = 100_000;
 
 /// How many nodes and faces a build has.
 #[derive(Clone, Copy, Debug)]
@@ -44,8 +47,8 @@ pub(super) fn check(
             "{many} measurements are attached, at most {MAX_MEASUREMENTS} are allowed"
         ));
     }
-    if m.parameters.len() > MAX_PARAMETERS {
-        let many = m.parameters.len();
+    let many = m.parameters.len().max(m.joints.len());
+    if many > MAX_PARAMETERS {
         return Err(format!(
             "{many} values are sent, at most {MAX_PARAMETERS} are allowed"
         ));
@@ -97,6 +100,55 @@ pub(super) fn check(
         }
     }
     Ok(())
+}
+
+/// The numbers of a question that moves parts, about a build with these `counts`. Whether the part
+/// can be moved, and whether the pose is one of that build, the process that moves it says.
+pub(super) fn check_motion(query: &Query, counts: Counts) -> Result<(), String> {
+    let known = |node: u32| match (node as usize) < counts.nodes {
+        true => Ok(()),
+        false => Err(format!("there is no part {node} in this build")),
+    };
+    let pose = |at: &Coordinates| {
+        let mut all = at.iter().flatten();
+        match at.len() <= MOST_COORDINATES && all.all(|q| q.abs() <= FARTHEST) {
+            true => Ok(()),
+            false => Err("that is no pose of the parts".to_string()),
+        }
+    };
+    match query {
+        Query::Pull(pull) | Query::OtherWay(pull) => {
+            known(pull.node)?;
+            pose(&pull.from)?;
+            let sight = &pull.sight;
+            let looks = near(&sight.from) && near(&sight.direction);
+            let looks = looks && length(sight.direction) >= 1e-9;
+            if !(looks && near(&pull.point) && (1e-9..=FARTHEST).contains(&sight.pixel)) {
+                return Err("the pointer points nowhere".to_string());
+            }
+            Ok(())
+        }
+        Query::Move(to) => {
+            known(to.assembly)?;
+            pose(&to.from)?;
+            match to.value.abs() <= FARTHEST {
+                true => Ok(()),
+                false => Err("that is no position of a joint".to_string()),
+            }
+        }
+        Query::Settle(settle) => {
+            known(settle.assembly)?;
+            pose(&settle.from)?;
+            pose(&settle.at)?;
+            let typed = &settle.typed;
+            let good = typed.iter().all(|(_, value)| value.abs() <= FARTHEST);
+            match good && typed.len() <= MOST_COORDINATES {
+                true => Ok(()),
+                false => Err("that is no position of a joint".to_string()),
+            }
+        }
+        _ => Ok(()),
+    }
 }
 
 fn check_view(v: &ViewState, counts: Option<Counts>) -> Result<(), &'static str> {
