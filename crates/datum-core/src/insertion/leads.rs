@@ -9,9 +9,13 @@
 use super::{fastener_path::dot, retraction_along, Candidate, Judge, LocatedGeom, WORLD};
 use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, Handle};
+use std::cmp::Ordering;
 
 /// Of how many directions round a part, those of the largest faces first, the ways are tried.
 const MAX_SIDES: usize = 12;
+
+/// At most so many where more of them have faces as large as the last one of these.
+const MAX_EQUAL_SIDES: usize = 24;
 
 /// So many ways, along the first ones and back, a path with turns is searched along as well.
 const MAJOR_WAYS: usize = 6;
@@ -35,6 +39,8 @@ pub(super) struct Ways {
     pub faces: Vec<[f64; 3]>,
     /// Along two faces.
     pub between: Vec<[f64; 3]>,
+    /// How many directions were left out: those of the smallest faces.
+    pub left_out: usize,
 }
 
 impl Leads {
@@ -64,11 +70,19 @@ impl Leads {
         let near = |b: &BBox| {
             (0..3).all(|k| at.min[k] - NEAR_MM <= b.max[k] && b.min[k] - NEAR_MM <= at.max[k])
         };
+        // (By where they look: what is chosen must not depend on the order of the bodies. So equal ones
+        // stay in that order, and what is added up is added up in it.)
+        let mut faces: Vec<_> = (self.faces.iter())
+            .filter(|(body, .., bounds)| *body == m || near(bounds))
+            .map(|&(_, d, flat, area, _)| (d, flat, area))
+            .collect();
+        faces.sort_by(|a, b| {
+            let by_direction = (0..3).map(|k| b.0[k].total_cmp(&a.0[k]));
+            let first = by_direction.fold(Ordering::Equal, Ordering::then);
+            first.then(b.2.total_cmp(&a.2)).then(b.1.cmp(&a.1))
+        });
         let mut sides: Vec<([f64; 3], bool, f64)> = Vec::new();
-        for &(body, d, flat, area, ref bounds) in &self.faces {
-            if body != m && !near(bounds) {
-                continue;
-            }
+        for (d, flat, area) in faces {
             let same = |s: &&mut ([f64; 3], bool, f64)| dot(s.0, d).abs() > 1.0 - 1e-9;
             match sides.iter_mut().find(same) {
                 Some((_, any_flat, sum)) => {
@@ -79,7 +93,12 @@ impl Leads {
             }
         }
         sides.sort_by(|a, b| b.2.total_cmp(&a.2));
-        sides.truncate(MAX_SIDES);
+        let last = sides.get(MAX_SIDES - 1).map_or(0.0, |s| s.2);
+        let as_large = |s: &&([f64; 3], bool, f64)| s.2 >= last * (1.0 - 1e-6);
+        let kept = sides.iter().take_while(as_large).count();
+        let kept = kept.min(MAX_EQUAL_SIDES);
+        let left_out = sides.len() - kept;
+        sides.truncate(kept);
         let walls: Vec<([f64; 3], f64)> =
             (sides.iter().filter(|s| s.1)).map(|s| (s.0, s.2)).collect();
         // (The larger the smaller one of the two faces is, the sooner.)
@@ -105,6 +124,7 @@ impl Leads {
         Ways {
             faces: sides.iter().flat_map(|s| both(s.0)).collect(),
             between: between.iter().flat_map(|d| both(d.0)).collect(),
+            left_out,
         }
     }
 
@@ -179,6 +199,7 @@ impl LocatedGeom<'_> {
                 let ways = leads.ways(m, &self.boxes[m]);
                 let had = self.cands[m].len();
                 self.by_faces[m] = had;
+                self.left_out[m] = ways.left_out;
                 self.minor[m] = ways.add_to(&mut self.cands[m], &self.boxes, &reach[m]);
                 let new = &self.cands[m][had..self.minor[m].start];
                 turned |= new
@@ -188,5 +209,51 @@ impl LocatedGeom<'_> {
         }
         judge.grow(self);
         turned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=which directions a part is tried along does not hang on the order of the bodies
+    // round it, and none is dropped for one just as large; fails_when=equal ones are kept or cut as they
+    // come, or the areas of one direction are added up in the order of the bodies.
+    #[test]
+    fn the_same_faces_lead_the_same_way_in_any_order() {
+        let cube = BBox {
+            min: [0.0; 3],
+            max: [1.0; 3],
+        };
+        let at = |k: usize| {
+            let turn = 0.1 + k as f64 * 0.2;
+            [turn.cos() * 0.8, turn.sin() * 0.8, 0.6]
+        };
+        // Eleven large ones, two as large as each other, each in three pieces, and a small one.
+        let mut faces = Vec::new();
+        for k in 0..14 {
+            for part in [0.1, 0.2, 0.3] {
+                let area =
+                    part * [100.0 + k as f64, 10.0, 1.0][(k > 10) as usize + (k > 12) as usize];
+                faces.push((k, at(k), false, area, cube));
+            }
+        }
+        let ways = |faces: &[_]| {
+            let faces = faces.to_vec();
+            Leads { faces }.ways(20, &cube)
+        };
+        let forth = ways(&faces);
+        assert_eq!((forth.faces.len(), forth.left_out), (2 * 13, 1));
+        for k in [11, 12] {
+            assert!(forth.faces.contains(&at(k)), "{k}");
+        }
+        faces.reverse();
+        assert_eq!(ways(&faces).faces, forth.faces);
+        faces.sort_by(|a, b| a.3.total_cmp(&b.3));
+        assert_eq!(ways(&faces).faces, forth.faces);
+        // As many as there are, up to the bound.
+        let equal: Vec<_> = (0..30).map(|k| (k, at(k), false, 1.0, cube)).collect();
+        let ways = ways(&equal);
+        assert_eq!((ways.faces.len(), ways.left_out), (2 * 24, 6));
     }
 }

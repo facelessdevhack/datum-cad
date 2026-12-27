@@ -159,6 +159,28 @@ impl Judge {
         self.along(geom, backend, way, &pair)
     }
 
+    /// A part and what it could not be measured past, on a way out of the state `present` that nothing
+    /// else blocks.
+    pub(super) fn unmeasured_pair(
+        &mut self,
+        geom: &LocatedGeom<'_>,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> Option<[String; 2]> {
+        let names = crate::assembly::member_display_names(geom.design, geom.graph);
+        let members = (1..names.len()).filter(|&m| present[m]);
+        let mut ways = members.flat_map(|m| (0..geom.cands[m].len()).map(move |k| (m, k)));
+        ways.find_map(|way| {
+            if self.along(geom, backend, way, present) != Status::Indeterminate {
+                return None;
+            }
+            let other = (0..present.len())
+                .filter(|&o| o != way.0 && present[o])
+                .find(|&o| self.past(geom, backend, way, o) == Status::Indeterminate)?;
+            Some([way.0, other].map(|x| called(geom, &names, x).1))
+        })
+    }
+
     fn passes(
         &mut self,
         geom: &LocatedGeom<'_>,

@@ -2505,13 +2505,24 @@ pub trait GeometryBackend {
         self.distance(a, b)
     }
 
-    /// Whether the [`Self::separation`] of `a` and `b` is finite and above `eps` (mm) — the
+    /// The [`Self::separation`] of `a` and `b`; one that is no finite number is a failed
+    /// measurement.
+    fn measured_separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+        let d = self.separation(a, b)?;
+        match d.is_finite() {
+            true => Ok(d),
+            false => Err(GeometryError::new(format!(
+                "the distance of the two bodies came out as {d}"
+            ))),
+        }
+    }
+
+    /// Whether the [`Self::separation`] of `a` and `b` is above `eps` (mm) — the
     /// proof that the two share no volume, without the distance itself. Exactly that
     /// decision; a backend may reach it without measuring the whole distance (OCCT measures
     /// only the sub-shape pairs whose boxes come within `eps`). The default measures it.
     fn separation_exceeds(&mut self, a: Handle, b: Handle, eps: f64) -> GeometryResult<bool> {
-        let d = self.separation(a, b)?;
-        Ok(d.is_finite() && d > eps)
+        Ok(self.measured_separation(a, b)? > eps)
     }
 
     /// The exact measurements of many pairs, in order. For each `(a, b, apart_first)`:

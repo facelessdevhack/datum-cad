@@ -13,6 +13,11 @@
 use super::{clip_polygon, cross, dot, moved_tri, scale, sub, Aabb, MeshInstance, Node, V};
 
 /// The distance (mm) between two poses the common volume is worked out at.
+///
+/// So this is what stays unseen: between two poses the volume is higher than at them by at most half a
+/// step times the area the bodies have in common along the way. That hides a wall thinner than about
+/// 0.01 mm, and a peak just above what is allowed: with 1 mm³ allowed one of up to 1.04 mm³ in a wall of
+/// 0.25 mm, of up to 1.25 mm³ in one of 0.05 mm.
 const STEP_MM: f64 = 0.02;
 
 /// The most poses of one stretch.
@@ -189,6 +194,15 @@ impl Between {
     /// Between which poses, `i` and `j`, the common volume lies highest above the straight line
     /// through what it is at these two: the pose, and by how much (mm³).
     pub(crate) fn most(&self, i: usize, j: usize) -> (usize, f64) {
+        self.off_the_line(i, j, 1.0)
+    }
+
+    /// [`Self::most`], but the lowest below it.
+    pub(crate) fn least(&self, i: usize, j: usize) -> (usize, f64) {
+        self.off_the_line(i, j, -1.0)
+    }
+
+    fn off_the_line(&self, i: usize, j: usize, side: f64) -> (usize, f64) {
         // The curve from 0 with slope 0 that bends as the volume does, less the straight line to its end.
         let (mut up, mut slope) = (0.0, 0.0);
         let mut heights = Vec::with_capacity(j - i);
@@ -200,9 +214,9 @@ impl Between {
         let each = up / (j - i) as f64;
         let mut best = (i, 0.0);
         for (k, up) in (1..).zip(heights) {
-            let over = up - each * k as f64;
-            if over > best.1 {
-                best = (i + k, over);
+            let off = side * (up - each * k as f64);
+            if off > best.1 {
+                best = (i + k, off);
             }
         }
         best

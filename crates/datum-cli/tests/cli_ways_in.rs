@@ -53,6 +53,52 @@ fn main() {{
     }
 }
 
+// Value: protects=a coaxial seat is excused where it is, not on the way out of it: a flange shut in below
+// a lip closer than the first sample has no way out, also when it is pressed in below that; a press fit
+// has one; fails_when=the first stretch of the way is excused with the seat, or an overlap that only
+// shrinks blocks.
+#[test]
+fn a_seat_with_a_lip_over_it_is_shut() {
+    // The hole the flange sits in is `tight` wide (it is 10 mm) up to `free`, then 12 mm wide; the lip
+    // leaves a hole of 2 mm.
+    let housing = |tight: &str, free: &str, lip: bool| {
+        let cut = "cut(box(20mm, 20mm, 10mm), fuse(seat, room, hole))";
+        let body = match lip {
+            true => {
+                format!("fuse({cut}, cut(move(box(14mm, 14mm, 0.08mm), 3mm, 3mm, 1.12mm), hole))")
+            }
+            false => cut.to_string(),
+        };
+        format!(
+            "struct Bore {{ d: Length, fit: FitClass }}
+struct Shaft {{ d: Length, fit: FitClass }}
+fn main() {{
+    process fdm;
+    let seat = move(box({tight}, {tight}, 0.12mm), 10mm - {tight} / 2, 10mm - {tight} / 2, 1mm);
+    let room = move(box(12mm, 12mm, 20mm), 4mm, 4mm, {free});
+    let hole = move(box(2mm, 2mm, 5mm), 9mm, 9mm, 1mm);
+    let housing = {body};
+    let flange = move(box(10mm, 10mm, 0.08mm), 5mm, 5mm, 1mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 10mm, 10mm, 1mm);
+    connect(provide(housing.b, Bore {{ d: 10mm, fit: H7 }}, at), provide(flange.s, Shaft {{ d: 10mm, fit: p6 }}, at));
+    emit assembly(housing, flange);
+}}"
+        )
+    };
+    // (A shaft that turns in its bore is loose: the exit code is that.)
+    let says = |name: &str, source: &str, what: &str| {
+        let said = assembly(name, source).1;
+        assert!(said.contains(what), "{source}\n{said}");
+    };
+    says("lip", &housing("12mm", "1.12mm", true), "NO-ORDER: ");
+    says(
+        "lip_over_a_press_fit",
+        &housing("8mm", "1.05mm", true),
+        "NO-ORDER: ",
+    );
+    says("press_fit", &housing("8mm", "1.05mm", false), "ORDERED: ");
+}
+
 // Value: protects=a part whose marker does not point along its pocket goes in along the walls of that,
 // at any angle; fails_when=only the mates and the axes of the world are tried.
 #[test]
