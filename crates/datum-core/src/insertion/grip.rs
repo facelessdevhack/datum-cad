@@ -36,6 +36,33 @@ impl HoldBy {
 pub struct Hold {
     pub by: HoldBy,
     pub all: f64,
+    /// Where that is little: the shortest standard length (mm) with which it is enough. `None`: there is none, its hole is
+    /// the reason.
+    pub longer: Option<f64>,
+}
+
+impl Hold {
+    /// Whether it is less than a bolt this wide should have, when it is so `deep` in it: its diameter, but of a nut or a
+    /// shorter insert all. (Of that insert [`short_insert`] tells.)
+    pub(super) fn is_little(&self, deep: f64, nominal: f64) -> bool {
+        let wants = match self.by {
+            HoldBy::Nut => self.all,
+            HoldBy::Insert => self.all.min(nominal),
+            HoldBy::Thread | HoldBy::Nothing => nominal,
+        };
+        wants - deep > LEAST_MM
+    }
+
+    fn is_like(&self, other: &Hold) -> bool {
+        self.by == other.by
+            && (self.all - other.all).abs() < LEAST_MM
+            && self.longer == other.longer
+    }
+}
+
+/// That a bolt so long is held, in words.
+pub(super) fn take(longer: f64) -> String {
+    format!("take a length of {} mm", fmt(longer))
 }
 
 /// Equal bolts of one pair of parts: the first of them, its number of the screw, and how many they are.
@@ -46,14 +73,20 @@ impl InsertionOrder {
     pub fn grip_warnings(&self, design: &Design, graph: &AssemblyGraph) -> Vec<Diagnostic> {
         let mut found: Vec<Equal> = Vec::new();
         for step in &self.hardware {
-            let (HardwareKind::Bolt { screw, .. }, Some(_)) = (step.kind, step.hold) else {
+            let (HardwareKind::Bolt { screw, .. }, Some(hold)) = (step.kind, step.hold) else {
                 continue;
             };
             let name = |i: usize| design.standard_parts.get(i).map(|p| &p.designation);
+            let nut = |step: &HardwareStep| match step.kind {
+                HardwareKind::Bolt { nut, .. } => nut.map(name),
+                HardwareKind::PanelNut => None,
+            };
+            // (All that is told of it.)
             let alike = |(first, its, _): &&mut Equal| {
                 first.members == step.members
                     && name(*its) == name(screw)
-                    && first.hold.map(|h| h.by) == step.hold.map(|h| h.by)
+                    && nut(first) == nut(step)
+                    && first.hold.is_some_and(|first| first.is_like(&hold))
                     && (first.engaged - step.engaged).abs() < LEAST_MM
             };
             match found.iter_mut().find(alike) {
@@ -83,12 +116,9 @@ fn of_equal_bolts(
     };
     let wants = screw.dimensions.get("nominal")?.value;
     let deep = step.engaged;
-    let more = hold.all.min(wants) - deep;
-    let length = screw.dimensions.get("length")?.value;
-    let longer = || {
-        let longer = more > LEAST_MM;
-        longer.then(|| format!("it has to be {} mm long at least", fmt(length + more)))
-    };
+    if hold.by != HoldBy::Nothing && !hold.is_little(deep, wants) {
+        return None;
+    }
     let why = match hold.by {
         HoldBy::Nothing => {
             let size = crate::ir::format_value(wants).replace('.', "_");
@@ -98,36 +128,38 @@ fn of_equal_bolts(
                  thread_insert(M{size}, <length>))`, or make the hole narrower"
             )
         }
-        HoldBy::Nut if more > LEAST_MM => format!(
+        HoldBy::Nut => format!(
             "{bolts} through {clamped} {are} only {} mm in the nut under {into}, which is {} mm high: {}",
             fmt(deep),
             fmt(hold.all),
-            longer()?
+            hold.longer.map_or(no_longer_one(), take)
         ),
-        HoldBy::Thread | HoldBy::Insert if wants - deep > LEAST_MM => {
-            let (thread, there) = match hold.by {
-                HoldBy::Insert => ("insert", "insert"),
-                _ => ("thread", "thread there"),
+        HoldBy::Thread | HoldBy::Insert => {
+            let thread = match hold.by {
+                HoldBy::Insert => "insert",
+                _ => "thread",
             };
-            let shorter = (wants - hold.all > LEAST_MM)
-                .then(|| format!("the {there} is only {} mm long", fmt(hold.all)));
-            let what: Vec<String> = shorter.into_iter().chain(longer()).collect();
-            // (Of an insert that is too short on its own [`short_insert`] tells.)
-            if hold.by == HoldBy::Insert && more <= LEAST_MM {
-                return None;
-            }
+            let what = hold.longer.map(take).unwrap_or_else(|| {
+                let short = hold.by == HoldBy::Thread && wants - hold.all > LEAST_MM;
+                let short = short.then(|| format!("the thread there is only {} mm long, ", fmt(hold.all)));
+                short.unwrap_or_default() + &no_longer_one()
+            });
             format!(
                 "{bolts} through {clamped} {are} only {} mm in the {thread} in {into}, less than the \
                  diameter ({} mm), and may tear out: {}",
                 fmt(deep),
                 fmt(wants),
-                what.join("; ")
+                what
             )
         }
-        _ => return None,
     };
     let span = design.connectors.get(step.connector)?.span;
     Some(Diagnostic::warning(why, span).with_code("W0560"))
+}
+
+/// That the hole is the reason for it, in words.
+fn no_longer_one() -> String {
+    "no longer bolt helps, the hole is the reason".to_string()
 }
 
 /// The warning for a bolt whose insert is shorter than its diameter: however long the bolt is, no more of it is held.

@@ -25,7 +25,7 @@
 
 use super::openings::{Points, FEW_FACETS};
 use super::seen::Triangle;
-use super::{Order, Shank, Unseen};
+use super::{Holder, Order, Shank, Unseen};
 use crate::bearing::{highest_of_all, over, Footprint, CHORD_MM, ON_THE_LINE};
 use crate::geom::{GeometryBackend, GeometryResult, Handle};
 use std::cell::Cell;
@@ -637,6 +637,26 @@ pub(crate) enum Shows {
     NoWay,
 }
 
+/// A point where something is in the way of a bolt: so much (`more`, mm³) more of that is in its core than may be, from the
+/// `tip` on over this height (mm).
+#[derive(Clone, Copy)]
+pub(crate) struct Shut {
+    pub at: [f64; 2],
+    pub more: f64,
+    pub tip: f64,
+    pub high: f64,
+}
+
+impl Shut {
+    /// Whether it is in the way so `far` from there, too, with the tip no higher than this: moved to the side, the core leaves
+    /// no more of it than its width by that by the height, and higher up no more than its section by that.
+    fn is_so(&self, bolt: Shank, far: f64, tip: f64) -> bool {
+        let across = 0.25 * PI * bolt.core().powi(2);
+        let less = bolt.core() * far * self.high + across * (tip - self.tip).max(0.0);
+        less < self.more
+    }
+}
+
 /// The proof for one bolt. It goes on where it was after a point was measured.
 pub(crate) struct Proof {
     /// `None`: of one of the parts nobody knows how far its triangles are from its faces.
@@ -650,6 +670,7 @@ pub(crate) struct Proof {
     held: [Points; 2],
     /// Where it is known to be too short.
     short: Points,
+    shut: Vec<Shut>,
     asked: usize,
     looked: Rc<Cell<usize>>,
 }
@@ -807,6 +828,7 @@ impl Proof {
             there,
             held: [half; 2].map(Points::new),
             short: Points::new(half),
+            shut: Vec::new(),
             asked: 0,
             looked: Rc::default(),
         };
@@ -841,6 +863,11 @@ impl Proof {
         } else if threaded == self.goal.threaded {
             self.short.put(at);
         }
+    }
+
+    /// Takes note of what is in the way of the bolt.
+    pub(crate) fn is_shut(&mut self, shut: Shut) {
+        self.shut.push(shut);
     }
 
     /// Whether a place of this kind is one of those that are gone over now.
@@ -1055,7 +1082,7 @@ impl Proof {
             return Is::Done;
         };
         square.near = [&u, &l].map(|a| Rc::new(a.near.iter().map(|w| w.id).collect()));
-        let least = self.top_of_lower(k) - self.bolt.least_hole() + 0.02;
+        let least = self.top_of_lower(k) - self.bolt.turn() + 0.02;
         if !self.threaded && l.near.iter().filter(covers).any(|w| w.low > least) {
             return Is::Done;
         }
@@ -1180,7 +1207,19 @@ impl Proof {
             Some([low, high]) if seat.tip <= low => 0.5 * (low + high),
             _ => seat.tip,
         };
+        let held = self.bolt.holder;
+        let shut = |s: &Shut| {
+            let far = long([at[0] - s.at[0], at[1] - s.at[1]]) + h;
+            s.is_so(self.bolt, far, seat.tip)
+        };
         let height = match (self.threaded, shows) {
+            (_, Shows::Not) if self.shut.iter().any(shut) => None,
+            // (What holds it is looked for in its nut or insert, not in the hole.)
+            (_, Shows::Not) if held.is_some_and(|by| !self.may_be_held(by, l, &seat, h)) => None,
+            (true, Shows::Holds | Shows::Not) if held.is_some() => {
+                let floor = shows == Shows::Not && self.floor_over_the_tip(l, &seat, h).is_some();
+                (!floor && self.thread(l, &seat, h, None) != Thread::None).then(in_it)
+            }
             (true, Shows::Holds) => match self.thread(l, &seat, h, None) {
                 Thread::Below(z) => Some(z),
                 Thread::Held(from) if self.may_meet_a_floor(l, &seat, h, from) => Some(in_it()),
@@ -1188,7 +1227,7 @@ impl Proof {
             },
             (true, Shows::Not) => {
                 let within = (h, self.bolt.thread(), self.room_in(l));
-                let turn = self.bolt.turn - TURN_LESS_MM[1];
+                let turn = self.bolt.turn() - TURN_LESS_MM[1];
                 let over = self.over_the_tip(l, &seat, within, turn);
                 over.filter(|_| {
                     self.floor_over_the_tip(l, &seat, h).is_none()
@@ -1199,7 +1238,7 @@ impl Proof {
             (false, _) => {
                 let none = self.lets_none_in(k, l, &seat, h)
                     || shows == Shows::Not
-                        && (self.is_short_in_the_open(k, l, &seat, (at, h))
+                        && (held.is_none() && self.is_short_in_the_open(k, l, &seat, (at, h))
                             || self.floor_over_the_tip(l, &seat, h).is_some());
                 (!none).then(in_it)
             }
@@ -1214,6 +1253,43 @@ impl Proof {
         match done {
             true => Is::Done,
             false => Is::Open(height),
+        }
+    }
+
+    /// Whether the nut or insert may hold the bolt by one turn, at any point within `h`.
+    fn may_be_held(&self, by: Holder, l: &Around, seat: &Seat, h: f64) -> bool {
+        let turn = self.bolt.turn() - TURN_LESS_MM[1];
+        let Some(ring) = by.ring(self.bolt) else {
+            let hole = (h, self.bolt.head, self.room_in(l));
+            return self.over_the_tip(l, seat, hole, turn).is_some();
+        };
+        // (It is no higher than what reaches from its hole into it at each of them.)
+        let by = h + CHORD_MM;
+        let meets = |w: &&Near| {
+            let far = w.t.map(|p| long(flat(p))).into_iter().fold(0.0, f64::max);
+            w.far + w.off + by <= 0.5 * ring.outer && far - w.off - by >= 0.5 * ring.inner
+        };
+        let faces = l.near.iter().filter(meets).map(|w| w.high + w.lean);
+        let face = faces.reduce(f64::min);
+        face.is_none_or(|face| face - seat.lowest_tip(self.bolt) > turn)
+    }
+
+    /// Whether the nut or insert surely holds a bolt at a point: by one turn over its tip.
+    fn is_held(&self, by: Holder, l: &Around, seat: &Seat) -> bool {
+        let over = seat.tip + self.bolt.turn() + HOLDS_MM;
+        match by {
+            Holder::Insert { long } => {
+                let hole = (0.0, self.bolt.head);
+                long >= self.bolt.turn() && self.closing(l, seat, hole, all_round).any(|z| z > over)
+            }
+            Holder::Nut { wide, .. } => {
+                let near = l
+                    .near
+                    .iter()
+                    .filter(|w| w.far - w.off <= 0.5 * wide + CHORD_MM);
+                let lowest = near.map(|w| w.low - w.lean).reduce(f64::min);
+                lowest.is_some_and(|low| low > over)
+            }
         }
     }
 
@@ -1336,7 +1412,7 @@ impl Proof {
     /// the head down. `but`: not in the hole that goes straight down at this height.
     fn thread(&self, l: &Around, seat: &Seat, h: f64, but: Option<f64>) -> Thread {
         let r = l.within(self.bolt.thread());
-        let turn = self.bolt.turn - TURN_LESS_MM[0];
+        let turn = self.bolt.turn() - TURN_LESS_MM[0];
         let in_thread = seat.tip + turn;
         let heights = l.heights(r + h, seat.under[1]);
         let within = (h, r, self.room_in(l));
@@ -1388,7 +1464,7 @@ impl Proof {
                 below = begins.map(|high| 0.5 * (high + z[1]));
             }
         }
-        let is_deep = |from: &f64| from - floor > self.bolt.least_hole() - 0.02;
+        let is_deep = |from: &f64| from - floor > self.bolt.turn() - 0.02;
         let Some(from) = from.filter(is_deep) else {
             return Thread::None;
         };
@@ -1425,7 +1501,7 @@ impl Proof {
     /// Whether the thread is round every point within `h` over one turn at least, over the tip and under the head.
     fn is_a_turn_deep(&self, l: &Around, seat: &Seat, h: f64) -> bool {
         let r = l.within(self.bolt.thread());
-        let turn = self.bolt.turn - TURN_LESS_MM[0];
+        let turn = self.bolt.turn() - TURN_LESS_MM[0];
         let heights = l.heights(r + h, seat.under[0]);
         let (mut walls, off) = (Down::of(l), l.off_within(r));
         let mut deep = 0.0;
@@ -1508,7 +1584,7 @@ impl Proof {
     /// tip, or there is nothing of it but the top of a floor. (Over the floor of a hole that is not deep enough it is.)
     fn lets_none_in(&self, k: usize, l: &Around, seat: &Seat, h: f64) -> bool {
         let floor = self.floor_over_the_tip(l, seat, h);
-        let over_it = floor.map(|z| z + self.bolt.least_hole());
+        let over_it = floor.map(|z| z + self.bolt.turn());
         let from = (seat.tip + HOLDS_MM).max(over_it.unwrap_or(f64::NEG_INFINITY));
         let beside = l.far_between([from, seat.under[0]]);
         let mut beside = beside.map(|(far, off)| far + off + h);
@@ -1519,7 +1595,7 @@ impl Proof {
         if beside.any(|far| far < room) {
             return true;
         }
-        let least = self.top_of_lower(k) - self.bolt.least_hole() + 0.02;
+        let least = self.top_of_lower(k) - self.bolt.turn() + 0.02;
         let mut walls = Down::of(l);
         walls.to([least, least]);
         walls.is_solid(least, h)
@@ -1604,7 +1680,7 @@ impl Proof {
             return false;
         }
         let seat = self.seat(k, &u, 0.0);
-        let least = self.bolt.least_hole() + 0.02;
+        let least = self.bolt.turn() + 0.02;
         let in_a_thread = self.closing(&l, &seat, (0.0, self.bolt.thread()), all_round);
         let ends = |z: f64| [z - least, seat.under[1]];
         let to_the_tip = [seat.tip + self.bolt.digs(), seat.under[1]];
@@ -1612,11 +1688,15 @@ impl Proof {
             .into_iter()
             .any(|z| clear(&l, ends(z), self.core()))
             && clear(&l, to_the_tip, self.core())
-            && self.is_a_turn_deep(&l, &seat, 0.0)
+            && match self.bolt.holder {
+                Some(by) => self.is_held(by, &l, &seat),
+                None => self.is_a_turn_deep(&l, &seat, 0.0),
+            }
         {
             return true;
         }
-        if self.threaded {
+        let held = |by: Holder| self.is_held(by, &l, &seat);
+        if self.threaded || !self.bolt.holder.is_none_or(held) {
             return false;
         }
         // In a hole that is wider than its thread, with nothing on one side of it alone, nor of the upper part at its tip.

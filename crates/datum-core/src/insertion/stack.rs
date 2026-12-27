@@ -1,9 +1,10 @@
 //! The bolts of an assembly WITHOUT located connectors, brought into the order of its parts.
 //!
-//! Such a bolt has no position: it stands on the `+Z` stack axis, its head on top of the two
-//! parts it clamps ([`crate::accessibility::tool_room`]). So its place says nothing about its
-//! own hole nor about another bolt, and it is judged by two things alone: its tool room, past
-//! every other part that is in when it goes in, and its head, which is in the way of the
+//! Such a bolt has no position. The room for its tool is on the `+Z` stack axis, over the two
+//! parts it clamps ([`crate::accessibility::tool_room`]), and its head where it is drawn: in the hole
+//! it was measured in, where that is known ([`crate::stacked_bolt::Stands::drawn`]). So its place says
+//! nothing about another bolt, and it is judged by two things alone: its tool room and the way of its
+//! head, past every other part that is in when it goes in, and its head, which is in the way of the
 //! parts that come down after it. It also has to be long enough to get to the lower one of its two
 //! parts ([`reach::Stacked`]).
 
@@ -17,6 +18,7 @@ use crate::assembly_collision::{member_box, PRESS_FIT_ALLOWANCE};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::Design;
+use crate::stacked_bolt::First;
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
@@ -27,10 +29,24 @@ struct Bolt {
     kind: HardwareKind,
     name: String,
     members: [usize; 2],
-    /// Its tool room and its head; `Err`: why they are not known.
-    bodies: Result<[Boxed; 2], String>,
+    /// `Err`: why they are not known.
+    bodies: Result<Bodies, String>,
     reach: Reach,
 }
+
+/// What of a bolt other parts may be in the way of.
+struct Bodies {
+    tool: Boxed,
+    head: Boxed,
+    /// The way of its head, as long as the tool room is. `None`: it is in that.
+    way: Option<Boxed>,
+    /// Whether its head may as well be at another place, that is just like the one it is drawn at.
+    or_elsewhere: bool,
+}
+
+/// What is known of a bolt and another part: whether that leaves its tool room free, whether that is past the bolt's head,
+/// and whether that is not in the way of its head.
+type Verdicts = [Status; 3];
 
 /// How the bolts fit into an order of the members.
 pub(super) enum Fitted {
@@ -76,13 +92,13 @@ impl Stack<'_> {
                 let solid = self.handles.get(m).copied().flatten();
                 crate::stacked_bolt::level(self.design, self.graph, self.solved, m, solid, backend)
             });
-            let reach = stacked.reach(self.design, conn, parts, backend);
+            let (reach, first) = stacked.reach(self.design, conn, parts, backend);
             bolts.push(Bolt {
                 connector: e.connector,
                 kind,
                 name: f.name,
                 members,
-                bodies: self.bodies(backend, e.connector, members, screw),
+                bodies: self.bodies(backend, e.connector, members, (screw, first)),
                 reach,
             });
         }
@@ -94,8 +110,8 @@ impl Stack<'_> {
         backend: &mut impl GeometryBackend,
         connector: usize,
         [a, b]: [usize; 2],
-        screw: usize,
-    ) -> Result<[Boxed; 2], String> {
+        (screw, first): (usize, Option<First>),
+    ) -> Result<Bodies, String> {
         let solids = [a, b].map(|m| self.handles.get(m).copied().flatten());
         let room = crate::accessibility::tool_room(
             self.design,
@@ -111,13 +127,30 @@ impl Stack<'_> {
         let [Some(diameter), Some(height)] = head else {
             return Err("its head has no dimensions".into());
         };
-        let tool = room.build(backend, room.diameter)?;
+        // (Where it is drawn.)
+        let on = room.stands.ok_or("its place is not known")?;
+        let drawn = on.drawn(first);
+        let [x, y] = drawn.at;
+        let its = crate::accessibility::ToolRoom {
+            origin: [x, y, room.origin[2] + drawn.seat - on.seat],
+            ..room
+        };
         let head = crate::accessibility::ToolRoom {
             length: height,
-            ..room
-        }
-        .build(backend, diameter)?;
-        Ok([tool, head].map(|h| (h, self.boxed(backend, h))))
+            ..its
+        };
+        let head = head.build(backend, diameter)?;
+        let boxed = |h: Handle, backend: &mut _| (h, self.boxed(backend, h));
+        let is_beside = drawn.at != on.at;
+        let way = is_beside.then(|| its.build(backend, diameter));
+        let way = way.transpose()?.map(|h| boxed(h, backend));
+        let tool = room.build(backend, room.diameter)?;
+        Ok(Bodies {
+            tool: boxed(tool, backend),
+            head: boxed(head, backend),
+            way,
+            or_elsewhere: is_beside && first.is_some_and(|first| !first.alone),
+        })
     }
 
     fn boxed(&self, backend: &mut impl GeometryBackend, h: Handle) -> Option<BBox> {
@@ -187,17 +220,27 @@ impl Stack<'_> {
             .iter()
             .map(|h| h.map(|h| (h, self.boxed(backend, h))))
             .collect();
-        // Per bolt and member: its tool room past the member, and the member past its head.
+        // Per bolt and member.
         let n = members.len();
-        let mut verdicts = vec![[Status::Pass; 2]; bolts.len() * n];
+        let mut verdicts: Vec<Verdicts> = vec![[Status::Pass; 3]; bolts.len() * n];
         for (i, b) in bolts.iter().enumerate() {
             for m in (0..n).filter(|m| !b.members.contains(m)) {
                 verdicts[i * n + m] = match (&b.bodies, members[m]) {
-                    (Ok([tool, head]), Some(body)) => [
-                        self.past(backend, *tool, body, false),
-                        self.past(backend, body, *head, true),
-                    ],
-                    _ => [Status::Indeterminate; 2],
+                    (Ok(its), Some(body)) => {
+                        let way = its.way.map(|way| self.past(backend, way, body, false));
+                        let head = self.past(backend, body, its.head, true);
+                        // (At another place it may not be in the way.)
+                        let known = |st: Status| match st {
+                            Status::Fail if its.or_elsewhere => Status::Indeterminate,
+                            st => st,
+                        };
+                        [
+                            self.past(backend, its.tool, body, false),
+                            known(head),
+                            known(way.unwrap_or(Status::Pass)),
+                        ]
+                    }
+                    _ => [Status::Indeterminate; 3],
                 };
             }
             if b.bodies.is_err() {
@@ -210,7 +253,7 @@ impl Stack<'_> {
         let tool = |i: usize, present: &[bool]| -> Status {
             (0..n)
                 .filter(|&m| present[m])
-                .map(|m| verdicts[i * n + m][0])
+                .map(|m| worst(verdicts[i * n + m][0], verdicts[i * n + m][2]))
                 .fold(Status::Pass, worst)
         };
         // The bolts in the reverse of the order they go in.
@@ -340,7 +383,7 @@ impl Stack<'_> {
         fitted: &[bool],
         present: &[bool],
         open: bool,
-        verdicts: impl Fn(usize, usize) -> [Status; 2],
+        verdicts: impl Fn(usize, usize) -> Verdicts,
     ) -> Fitted {
         let names = crate::assembly::member_display_names(self.design, self.graph);
         let mut verdict = if open {
@@ -350,12 +393,13 @@ impl Stack<'_> {
         };
         let mut out = Vec::new();
         for (i, b) in bolts.iter().enumerate().filter(|(i, _)| fitted[*i]) {
-            let blocker = (0..present.len())
-                .filter(|&m| present[m])
-                .find(|&m| verdicts(i, m)[0] == Status::Fail);
-            let (blocker, why) = if let Some(m) = blocker {
+            let there = || (0..present.len()).filter(|&m| present[m]);
+            let blocks = |what: usize, st| there().find(|&m| verdicts(i, m)[what] == st);
+            let blocker = (blocks(0, Status::Fail).map(|m| (m, "tool")))
+                .or_else(|| blocks(2, Status::Fail).map(|m| (m, "head")));
+            let (blocker, why) = if let Some((m, what)) = blocker {
                 let mut why = format!(
-                    "`{}` cannot be put in: `{}` (part #{m}) is in the way of its tool",
+                    "`{}` cannot be put in: `{}` (part #{m}) is in the way of its {what}",
                     b.name, names[m]
                 );
                 if verdicts(i, m)[1] == Status::Fail {
@@ -364,9 +408,14 @@ impl Stack<'_> {
                 (Some(m), why)
             } else {
                 verdict = Status::Indeterminate;
-                let why = match &b.bodies {
-                    Err(why) => why.clone(),
-                    Ok(_) => "the room for its tool could not be measured".to_string(),
+                let why = match (&b.bodies, blocks(2, Status::Indeterminate)) {
+                    (Err(why), _) => why.clone(),
+                    (Ok(its), Some(m)) if its.or_elsewhere => format!(
+                        "`{}` (part #{m}) is in the way of its head at one of its holes, and which one it \
+                         is in is not known: give both its interfaces a locator",
+                        names[m]
+                    ),
+                    (Ok(_), _) => "the room for its tool could not be measured".to_string(),
                 };
                 (None, format!("`{}` is not shown to go in: {why}", b.name))
             };

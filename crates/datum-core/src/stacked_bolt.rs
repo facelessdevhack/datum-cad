@@ -27,14 +27,14 @@ use cells::{near, near_each};
 pub(crate) use openings::Points;
 use openings::{End, OnTheAxis, Sought};
 use proof::{falls_beside, Falls};
-pub(crate) use proof::{Goal, Proof, Shows, Step};
+pub(crate) use proof::{Goal, Proof, Shows, Shut, Step};
 
 /// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
 /// bolt's very diameter is one too.
 const PLAY_MM: f64 = 0.06;
 
-/// [`Shank::turn`] of a bolt that something else holds.
-const NEXT_TO_NOTHING_MM: f64 = 2.5e-4;
+/// So much less (mm) than one turn is one, too.
+const TURN_LESS_MM: f64 = 1e-4;
 
 /// How many lines that the upper part leaves open are measured in round holes, in other openings over a thread,
 /// and in any openings. Of more some stay unknown.
@@ -57,9 +57,6 @@ pub(crate) struct Shank {
     pub washer: f64,
     /// All that says where it sits, also of the head alone.
     pub seats: Washer,
-    /// So much of it (mm) has to be in the thread of the part it is screwed into: one turn, or next to nothing where a
-    /// nut or an insert holds it.
-    pub turn: f64,
     pub holder: Option<Holder>,
 }
 
@@ -72,6 +69,19 @@ pub(crate) enum Holder {
     Insert { long: f64 },
 }
 
+impl Holder {
+    /// Where a nut meets what is over it. `None`: it is none.
+    fn ring(self, bolt: Shank) -> Option<Footprint> {
+        match self {
+            Holder::Nut { wide, .. } => Some(Footprint {
+                inner: bolt.nominal,
+                outer: wide,
+            }),
+            Holder::Insert { .. } => None,
+        }
+    }
+}
+
 impl Shank {
     /// `None`: it has no screw.
     pub(crate) fn of(design: &Design, conn: &Connector) -> Option<Shank> {
@@ -79,7 +89,6 @@ impl Shank {
         let dimension = |k: &str| screw.dimensions.get(k).map(|q| q.value);
         let ring = bears(design, conn).ok()??;
         let seats = Washer::of(design, conn, ring);
-        let pitch = dimension("pitch")?;
         let holder = conn.nut.and_then(|i| {
             let part = design.standard_parts.get(i)?;
             let dimension = |k: &str| part.dimensions.get(k).map(|q| q.value);
@@ -96,12 +105,11 @@ impl Shank {
         Some(Shank {
             length: dimension("length")?,
             nominal: dimension("nominal")?,
-            pitch,
+            pitch: dimension("pitch")?,
             head: dimension("head_diameter")?,
             bears: ring.outer,
             washer: seats.thick,
             seats,
-            turn: holder.map_or(pitch, |_| NEXT_TO_NOTHING_MM),
             holder,
         })
     }
@@ -134,9 +142,14 @@ impl Shank {
         crate::assembly_collision::PRESS_FIT_ALLOWANCE / across.max(1e-9)
     }
 
-    /// Less than this of a hole is the floor of one.
-    pub(crate) fn least_hole(&self) -> f64 {
-        1.5 * self.pitch
+    /// Less of it than this (mm) in its thread, nut or insert holds nothing, and a hole that is less deep is none: one
+    /// turn.
+    pub(crate) fn turn(&self) -> f64 {
+        self.pitch
+    }
+
+    pub(crate) fn is_a_turn(&self, deep: f64) -> bool {
+        deep >= self.turn() - TURN_LESS_MM
     }
 }
 
@@ -302,6 +315,8 @@ pub(crate) struct Places {
     pub unseen: Option<Unseen>,
     /// Whether that is nothing but a limit of the search: then a [`Proof`] can tell that no other one matters.
     pub limited: bool,
+    /// Whether some differ in what a drawing depends on, also of those that are not measured ([`openings::Kind::drawn`]).
+    pub differ: bool,
 }
 
 /// Why a bolt may have a place nobody looked at, in words.
@@ -339,7 +354,7 @@ fn hole(stretches: &[Stretch], below: f64) -> Option<(f64, Option<f64>)> {
 /// its line in these stretches: not the last of a hole over its floor, and nothing under one.
 pub(crate) fn hole_from(stretches: &[Stretch], bolt: Shank, below: f64) -> Option<f64> {
     let (from, floor) = hole(stretches, below)?;
-    let deep = floor.is_none_or(|floor| from - floor > bolt.least_hole());
+    let deep = floor.is_none_or(|floor| bolt.is_a_turn(from - floor));
     deep.then_some(from)
 }
 
@@ -435,6 +450,7 @@ pub(crate) fn places(
         kinds: found.kinds,
         limited: unseen.is_some_and(is_a_limit),
         unseen,
+        differ: found.differ,
     })
 }
 
@@ -549,8 +565,9 @@ struct Lines {
     unseen: Option<Unseen>,
     /// [`openings::Openings::unsure`].
     unsure: bool,
-    /// Whether [`only_the_least`] left some out.
+    /// Whether [`only_the_least`] left some out, and [`Places::differ`].
     left_out: bool,
+    differ: bool,
 }
 
 impl Lines {
@@ -582,7 +599,14 @@ impl Lines {
                 found.end
             };
             let mut kinds = found.kinds;
-            self.left_out |= apart && sought.1.is_none() && only_the_least(&mut kinds);
+            let out = match apart && sought.1.is_none() {
+                true => only_the_least(&mut kinds),
+                false => Vec::new(),
+            };
+            self.left_out |= !out.is_empty();
+            // (Of one that is not sure to be a place the kernel says what it is, where it is measured.)
+            let sure = kinds.iter().filter(|kind| kind.sure);
+            self.differ |= !openings::drawn_alike(sure.chain(&out).map(|kind| kind.drawn.as_ref()));
             for kind in kinds {
                 let orders = orders(backend, parts, bolt, &kind.ends, order)?;
                 let here = kind.ends.into_iter().zip(orders);
@@ -606,9 +630,8 @@ impl Lines {
 
 /// Of the places where a bolt holds the ones where it gets in the least say all, once for those with a thread and once
 /// for the others: only those are measured (and the least of those that are places for sure), and that it holds at the
-/// others, too, is for the [`Proof`]. Whether there are others.
-fn only_the_least(kinds: &mut Vec<openings::Kind>) -> bool {
-    let all = kinds.len();
+/// others, too, is for the [`Proof`]. The others.
+fn only_the_least(kinds: &mut Vec<openings::Kind>) -> Vec<openings::Kind> {
     let least = [true, false].map(|threaded| {
         let of = |kind: &&openings::Kind| kind.threaded == threaded;
         let least = |sure: bool| {
@@ -618,7 +641,7 @@ fn only_the_least(kinds: &mut Vec<openings::Kind>) -> bool {
         (threaded, least(true), least(false))
     });
     let mut met: Vec<(bool, bool, f64)> = Vec::new();
-    kinds.retain(|kind| {
+    let stands_for_all = |kind: &openings::Kind| {
         let Some(gets) = kind.holds else { return true };
         let is = |(threaded, sure, any): &(bool, Option<f64>, Option<f64>)| {
             *threaded == kind.threaded && (*any == Some(gets) || kind.sure && *sure == Some(gets))
@@ -627,8 +650,10 @@ fn only_the_least(kinds: &mut Vec<openings::Kind>) -> bool {
         let first = least.iter().any(is) && !met.contains(&own);
         met.push(own);
         first
-    });
-    kinds.len() < all
+    };
+    let (kept, out) = std::mem::take(kinds).into_iter().partition(stands_for_all);
+    *kinds = kept;
+    out
 }
 
 /// The lines along `+Z` on which either of two parts has a round hole that a bolt could be in, and that the upper
@@ -683,6 +708,7 @@ fn round_lines(
         unseen,
         unsure: false,
         left_out: false,
+        differ: false,
     })
 }
 
@@ -826,7 +852,7 @@ fn place_on(
     }
     // (Its walls may stand farther off.)
     let floor = thread.iter().find(|s| s.floor()).map(|s| s.high);
-    let hole = floor.map_or(f64::NEG_INFINITY, |z| z + bolt.least_hole());
+    let hole = floor.map_or(f64::NEG_INFINITY, |z| z + bolt.turn());
     let lower = place(backend, whole[1], &to_axis)?;
     let open = lies(backend, lower, [hole, under])? == Some(Lies::Round);
     Ok(open.then_some(Place {
@@ -933,7 +959,7 @@ pub(crate) type Bolted<'a> = (
 );
 
 /// Where the head of a bolt, or the washer under it, sits, and how high its stack is there.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Stands {
     pub at: [f64; 2],
     pub seat: f64,
@@ -941,8 +967,27 @@ pub(crate) struct Stands {
     is_its_place: bool,
 }
 
-/// Where a bolt without a place of its own is drawn: on the stack's axis where that is its place, else at the first of
-/// its places ([`first_of_all`]), else [`on_the_axis`] on top of the stack. `None`: nobody knows how high that is.
+/// The first of the places of a bolt that are all alike, by its coordinates.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct First {
+    pub at: [f64; 2],
+    pub seat: f64,
+    /// Whether it is the only one.
+    pub alone: bool,
+}
+
+impl Stands {
+    /// Where a bolt without a place of its own is drawn, that is [`on_the_axis`] so: there where that is its place, else at
+    /// the `first` of its places, else on top of the stack.
+    pub(crate) fn drawn(self, first: Option<First>) -> Stands {
+        match first.filter(|_| !self.is_its_place) {
+            Some(First { at, seat, .. }) => Stands { at, seat, ..self },
+            None => self,
+        }
+    }
+}
+
+/// Where a bolt without a place of its own is drawn ([`Stands::drawn`]). `None`: nobody knows how high that is.
 pub(crate) fn stands(
     design: &Design,
     bolted: Bolted<'_>,
@@ -952,8 +997,7 @@ pub(crate) fn stands(
     if axis.is_its_place {
         return Some(axis);
     }
-    let first = first_of_all(design, bolted, backend);
-    Some(first.map_or(axis, |(at, seat)| Stands { at, seat, ..axis }))
+    Some(axis.drawn(first_of_all(design, bolted, backend)))
 }
 
 /// The bolt on the stack's axis, where its tool is looked for: with its head in its seat where that is its place
@@ -984,13 +1028,12 @@ pub(crate) fn on_the_axis(
     })
 }
 
-/// The first place of a bolt by its coordinates, and how high its head sits there, where that is the only one or all
-/// are alike. `None`: they are not, or nobody knows whether there are others.
+/// [`Places::first`] of a bolt.
 fn first_of_all(
     design: &Design,
     ((graph, solved), conn, (members, solids)): Bolted<'_>,
     backend: &mut impl GeometryBackend,
-) -> Option<([f64; 2], f64)> {
+) -> Option<First> {
     let bolt = Shank::of(design, conn)?;
     let mark = backend.arena_mark();
     let mut found = || {
@@ -1001,25 +1044,43 @@ fn first_of_all(
     };
     let found = found();
     let _ = backend.arena_truncate(mark);
-    let found = found.filter(|places| places.unseen.is_none())?;
-    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
-    let alike = |a: &Place, b: &Place| {
-        let mut both = a.thread.iter().zip(&b.thread);
-        let same = |(s, t): (&Stretch, &Stretch)| {
-            s.round == t.round && near(s.low, t.low) && near(s.high, t.high)
+    found?.first()
+}
+
+impl Places {
+    /// The first place by its coordinates, where that is the only one or all are alike. `None`: they are not, or nobody
+    /// knows whether there are others.
+    pub(crate) fn first(&self) -> Option<First> {
+        if self.unseen.is_some() || self.differ {
+            return None;
+        }
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        let alike = |a: &Place, b: &Place| {
+            let mut both = a.thread.iter().zip(&b.thread);
+            let same = |(s, t): (&Stretch, &Stretch)| {
+                s.round == t.round && near(s.low, t.low) && near(s.high, t.high)
+            };
+            near(a.seat, b.seat)
+                && a.order == b.order
+                && a.thread.len() == b.thread.len()
+                && both.all(same)
         };
-        near(a.seat, b.seat)
-            && a.order == b.order
-            && a.thread.len() == b.thread.len()
-            && both.all(same)
-    };
-    let by = |a: &&Place, b: &&Place| {
-        let [x, y] = [0, 1].map(|k| a.at[k].total_cmp(&b.at[k]));
-        x.then(y)
-    };
-    let first = found.all.iter().min_by(by)?;
-    let all_alike = found.all.iter().all(|place| alike(first, place));
-    all_alike.then_some((first.at, first.seat))
+        let by = |a: &&Place, b: &&Place| {
+            let [x, y] = [0, 1].map(|k| a.at[k].total_cmp(&b.at[k]));
+            x.then(y)
+        };
+        let first = self.all.iter().min_by(by)?;
+        let all_alike = self.all.iter().all(|place| alike(first, place));
+        all_alike.then_some(First {
+            at: first.at,
+            seat: first.seat,
+            alone: self
+                .kinds
+                .iter()
+                .flatten()
+                .all(|at| beside(at, &first.at, 1e-3)),
+        })
+    }
 }
 
 /// How high (mm) the head of the bolt of `conn`, or the washer under it, sits, where the stack's axis is

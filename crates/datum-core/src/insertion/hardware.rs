@@ -284,7 +284,7 @@ pub(crate) fn hardware(
                             let (m, solid) = (h.members[k], solids[k]);
                             crate::stacked_bolt::level(design, graph, solved, m, solid, backend)
                         });
-                        stacked.reach(design, conn, parts, backend)
+                        stacked.reach(design, conn, parts, backend).0
                     }
                     ([Some(into), Some(clamped)], Some(w), Some(pose)) => {
                         reach::located(design, conn, &w, pose.trans, (into, clamped), backend)

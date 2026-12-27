@@ -7,7 +7,7 @@
 //! ends of that are measured ([`super::openings`]). That none is worse than those is for [`super::proof`] to show.
 
 use super::seen::{outwards, Seen, Triangle, Work};
-use super::{falls_beside, hole, under_the_head, Falls, Shank};
+use super::{falls_beside, hole, under_the_head, Falls, Holder, Shank};
 use crate::bearing::{
     any_of_triangles, highest_of_all, highest_of_mesh, of_triangles, round, seen_between,
     washer_seat, Footprint, Lies, Of, Stretch, CHORD_MM,
@@ -47,13 +47,23 @@ pub(super) struct Look {
     pub gets: f64,
     /// The same, and how near those are that are too near to call: as many as any other of its kind has.
     pub numbers: Vec<f64>,
+    /// How high its head sits, and from where to where the lower part is round the thread, or beside it.
+    pub drawn: Vec<f64>,
+}
+
+/// Whether a bolt is drawn alike where it has this and that.
+pub(super) fn drawn_as(a: &[f64], b: &[f64]) -> bool {
+    let near = |(a, b): (&f64, &f64)| a == b || (a - b).abs() < 1e-3;
+    a.len() == b.len() && a.iter().zip(b).all(near)
 }
 
 impl Look {
     /// Whether it is of the same kind, and has the same in it.
     pub(super) fn is_like(&self, other: &Look) -> bool {
         let of = |look: &Look| std::iter::once(look.seat).chain(look.numbers.clone());
-        self.kind == other.kind && of(self).zip(of(other)).all(|(a, b)| (a - b).abs() < 1e-5)
+        self.kind == other.kind
+            && drawn_as(&self.drawn, &other.drawn)
+            && of(self).zip(of(other)).all(|(a, b)| (a - b).abs() < 1e-5)
     }
 
     fn new() -> Look {
@@ -66,6 +76,7 @@ impl Look {
             kind: Vec::new(),
             gets: 0.0,
             numbers: Vec::new(),
+            drawn: Vec::new(),
         }
     }
 
@@ -119,6 +130,27 @@ struct Around {
 }
 
 impl Around {
+    /// How far (mm) a bolt with its tip there is in the nut under the lower part, or in the insert in its hole, which begins
+    /// where that is round it in these stretches (less than 0: it ends before that). `None`: neither is there.
+    fn held_by(&self, holder: Holder, bolt: Shank, tip: f64, hole: &[Stretch]) -> Option<f64> {
+        match holder {
+            Holder::Nut { high, .. } => {
+                let ring = holder.ring(bolt)?;
+                let over = |t: &Triangle| t.map(|[x, y, z]| [x, -y, -z]);
+                let turned: Vec<Triangle> = self.parts[1].iter().map(over).collect();
+                let highest = match self.all[1] {
+                    true => highest_of_all(&turned, ring, f64::INFINITY),
+                    false => highest_of_mesh(&turned, ring, f64::INFINITY),
+                };
+                Some((-highest? - tip).min(high))
+            }
+            Holder::Insert { long } => {
+                let mouth = hole.iter().find(|s| s.round)?.high;
+                Some((mouth - tip).min(long))
+            }
+        }
+    }
+
     fn highest(&self, part: usize, within: Footprint, below: f64) -> Option<f64> {
         let highest = if self.all[part] {
             highest_of_all
@@ -230,7 +262,7 @@ impl Two {
         // (Most of what is under an opening is no hole.)
         if self.apart {
             let floor = self.lower.top_at(at, &self.work);
-            let hole = floor.map(|z| z + bolt.least_hole() - NEAR_MM);
+            let hole = floor.map(|z| z + bolt.turn() - NEAR_MM);
             if hole.is_some_and(|z| z >= self.lower.top) {
                 return None;
             }
@@ -379,7 +411,7 @@ impl Two {
         // How much deeper than none its hole is, all of it and what is below the tip.
         let [deep, below_the_tip] = [under, tip].map(|below| {
             let (from, floor) = hole(&thread, below)?;
-            Some(floor.map_or(f64::INFINITY, |floor| from - floor - bolt.least_hole()))
+            Some(floor.map_or(f64::INFINITY, |floor| from - floor - bolt.turn()))
         });
         found.threaded = deep.is_some_and(|deep| deep > -NEAR_MM);
         let floor = thread.iter().find(|s| s.floor()).map(|s| s.high);
@@ -390,7 +422,7 @@ impl Two {
             if self.threads_only {
                 return None;
             }
-            let hole = found.floor + bolt.least_hole();
+            let hole = found.floor + bolt.turn();
             if self.lower.top <= hole - NEAR_MM || !round([hole - NEAR_MM, under]) {
                 return None;
             }
@@ -414,6 +446,14 @@ impl Two {
             })
         });
         found.gets = gets.into_iter().flatten().next().unwrap_or(0.0);
+        if let Some(holder) = bolt.holder {
+            let held = here.held_by(holder, bolt, tip, &wide);
+            found.compare_any(held.map(|deep| deep - bolt.turn()));
+            found.gets = held.unwrap_or(0.0);
+        }
+        found.drawn = std::iter::once(seat)
+            .chain((thread.iter()).flat_map(|s| [f64::from(u8::from(s.round)), s.low, s.high]))
+            .collect();
         found.numbers.push(found.gets);
         for stretches in [thread, wide] {
             found.kind.push(stretches.len() as i64);

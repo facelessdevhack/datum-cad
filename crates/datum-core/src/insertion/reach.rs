@@ -16,13 +16,13 @@
 use super::grip::{Hold, HoldBy};
 use super::{InsertionOrder, OrderOutcome, StuckHardware};
 use crate::assembly::Transform;
-use crate::bearing::{along, highest, lies, Footprint, Lies, Stretch};
+use crate::bearing::{along, highest, lies, Footprint, Lies, Stretch, CHORD_MM};
 use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPartKind};
 use crate::stacked_bolt::{
-    hole_from, place_at, places, proof, upper_and_lower, Goal, Holder, Level, Order, Place, Points,
-    Proof, Shank, Shows, Step, Unseen,
+    hole_from, place_at, places, proof, upper_and_lower, First, Goal, Holder, Level, Order, Place,
+    Points, Proof, Shank, Shows, Shut, Step, Unseen,
 };
 
 /// Less than this (mm) of a bolt in its part is none.
@@ -44,13 +44,13 @@ pub(crate) enum Reach {
         by: Option<Hold>,
     },
     /// By less than one turn of its thread: how long it is, how much of it is in what holds it (less than nothing:
-    /// it ends before that), how much that has to be, how long it has to be for all of that (mm), and the member it is
+    /// it ends before that), how much that has to be (mm), the length that holds ([`Hold::longer`]), and the member it is
     /// screwed into.
     Shallow {
         length: f64,
         deep: f64,
         turn: f64,
-        needs: f64,
+        longer: Option<f64>,
         by: HoldBy,
         to: usize,
     },
@@ -62,8 +62,15 @@ pub(crate) enum Reach {
         to: usize,
     },
     /// Not to where its head is down: how long it is, and how far (mm) it is from under its head to the floor of its
-    /// hole, in the member `to`. (Only of a bolt without a place of its own: another one is moved into its hole.)
-    Floor { length: f64, room: f64, to: usize },
+    /// hole, in the member `to`, or (`ledge`) to what reaches into that from one side. `more`: so much of that (mm³) is in
+    /// its core, more than may be. (Only of a bolt without a place of its own: another one is moved into its hole.)
+    Floor {
+        length: f64,
+        room: f64,
+        ledge: bool,
+        more: f64,
+        to: usize,
+    },
     /// Not at all, as the part under its head has no hole for it on the way.
     NoHole,
     /// Not at all, as it stands beside the part it is screwed into.
@@ -124,7 +131,7 @@ impl Reach {
                 length,
                 deep,
                 turn,
-                needs,
+                longer,
                 by,
                 to,
             } => {
@@ -138,31 +145,38 @@ impl Reach {
                     true => format!("only {} mm of it are in", crate::mounting::fmt(*deep)),
                     false => "nothing of it is in".to_string(),
                 };
-                let longer = match needs - length > LEAST_MM {
-                    true => format!(
-                        ", and has to be {} mm long at least",
-                        crate::mounting::fmt(*needs)
-                    ),
-                    false => String::new(),
+                let longer = match longer {
+                    Some(longer) => super::grip::take(*longer),
+                    None => format!("no longer one helps, the hole in {into} is the reason"),
                 };
                 let [length, turn] = [*length, *turn].map(crate::mounting::fmt);
                 return Some((
                     None,
                     format!(
                         "`{name}` holds nothing: {deep} {what}, less than one turn ({turn} mm). It is \
-                         {length} mm long{longer}"
+                         {length} mm long: {longer}"
                     ),
                 ));
             }
-            Reach::Floor { length, room, to } => {
+            Reach::Floor {
+                length,
+                room,
+                ledge,
+                to,
+                ..
+            } => {
                 let into = called(members[*to]);
+                let (what, that, make) = match ledge {
+                    true => ("a ledge in", "that", "Cut that away"),
+                    false => ("the floor of", "the floor", "Make the hole deeper"),
+                };
                 let [length, room] = [*length, *room].map(crate::mounting::fmt);
                 return Some((
                     Some(members[*to]),
                     format!(
-                        "`{name}` meets the floor of its hole in {into} before its head is down: it is \
-                         {length} mm long, and from under its head to the floor it is {room} mm. Make \
-                         the hole deeper, or take a shorter bolt"
+                        "`{name}` meets {what} its hole in {into} before its head is down: it is \
+                         {length} mm long, and from under its head to {that} it is {room} mm. {make}, \
+                         or take a shorter bolt"
                     ),
                 ));
             }
@@ -204,19 +218,31 @@ impl Reach {
         match self {
             Reach::Short { length, needed, .. } => Reach::Short { length, needed, to },
             Reach::NoPlace { falls, .. } => Reach::NoPlace { falls, to },
-            Reach::Floor { length, room, .. } => Reach::Floor { length, room, to },
+            Reach::Floor {
+                length,
+                room,
+                ledge,
+                more,
+                ..
+            } => Reach::Floor {
+                length,
+                room,
+                ledge,
+                more,
+                to,
+            },
             Reach::Shallow {
                 length,
                 deep,
                 turn,
-                needs,
+                longer,
                 by,
                 ..
             } => Reach::Shallow {
                 length,
                 deep,
                 turn,
-                needs,
+                longer,
                 by,
                 to,
             },
@@ -281,8 +307,7 @@ pub(super) fn located(
     let axis = w.z_axis();
     let tip: f64 = (0..3).map(|k| (tip[k] - w.trans[k]) * axis[k]).sum();
     let mark = backend.arena_mark();
-    let found = measured(shank, w, tip, [into, clamped], backend)
-        .and_then(|reach| by_its_holder(shank, reach, (w, tip), into, backend));
+    let found = measured(shank, w, tip, [into, clamped], backend);
     let _ = backend.arena_truncate(mark);
     found.unwrap_or_else(|e| {
         Reach::Unknown(format!(
@@ -292,11 +317,16 @@ pub(super) fn located(
     })
 }
 
+/// Whether the line's own hole is too narrow for the core everywhere: then the bolt cuts its way into that.
+fn is_narrow(stretches: &[Stretch]) -> bool {
+    !stretches.iter().any(|s| s.round && s.free)
+}
+
 /// A bolt with its tip at `tip` in a part that has these stretches along its line: how much of it (mm) is in what
 /// is round it there, from where its tip meets the first of that, and how much of that there is. `None`: it is in none.
 fn engaged(stretches: &[Stretch], tip: f64) -> Option<[f64; 3]> {
     // (The floor of a hole is none of it, but a hole too narrow for the core is one.)
-    let narrow = !stretches.iter().any(|s| s.round && s.free);
+    let narrow = is_narrow(stretches);
     let round = || stretches.iter().filter(|s| s.round && (s.free || narrow));
     let over = || round().filter(|s| s.high > tip);
     let deep: f64 = over().map(|s| s.high - s.low.max(tip)).sum();
@@ -305,53 +335,114 @@ fn engaged(stretches: &[Stretch], tip: f64) -> Option<[f64; 3]> {
     (deep > LEAST_MM).then_some([deep, turning, all])
 }
 
-/// The [`Reach`] of a bolt whose tip is at `tip` and which is in the thread in these stretches. It needs one turn.
-fn in_the_thread(bolt: Shank, stretches: &[Stretch], tip: f64) -> Option<Reach> {
-    let [deep, turning, all] = engaged(stretches, tip)?;
-    let held = Hold {
-        by: HoldBy::Thread,
-        all,
-    };
-    Some(held_by(bolt, [deep, turning], held, bolt.turn))
+/// What holds a bolt on its line, however long it is.
+#[derive(Clone, Copy)]
+enum Held {
+    /// The thread of the part itself.
+    Thread,
+    /// The nut under that, which meets it so high.
+    Nut { face: f64, high: f64 },
+    /// The insert in its hole, which begins so high.
+    Insert { mouth: f64, long: f64 },
 }
 
-/// The [`Reach`] of a bolt that is so `deep` in what holds it, of which it needs one `turn`.
-fn held_by(bolt: Shank, [deep, turning]: [f64; 2], hold: Hold, turn: f64) -> Reach {
-    let wants = match hold.by {
-        HoldBy::Nut => hold.all,
-        _ => hold.all.min(bolt.nominal),
-    };
-    match deep < turn - LEAST_MM {
-        true => Reach::Shallow {
-            length: bolt.length,
-            deep,
-            turn,
-            needs: bolt.length + (wants - deep).max(0.0),
-            by: hold.by,
-            to: 0,
-        },
-        false => Reach::Engaged {
-            deep,
-            turning,
-            by: Some(hold),
-        },
+/// What a bolt meets on its line, under its head.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    /// The part it is screwed into, within the width of the thread.
+    thread: &'a [Stretch],
+    under_head: f64,
+    held: Held,
+}
+
+impl Line<'_> {
+    /// How much of the `bolt` is in what holds it, from where its tip meets that, by what, and how much of that there is.
+    /// `None`: there is none.
+    fn holds(&self, bolt: Shank) -> Option<([f64; 2], HoldBy, f64)> {
+        let tip = self.under_head - bolt.length;
+        let (from, by, all) = match self.held {
+            Held::Thread => {
+                let [deep, turning, all] = engaged(self.thread, tip)?;
+                return Some(([deep, turning], HoldBy::Thread, all));
+            }
+            Held::Nut { face, high } => (face, HoldBy::Nut, high),
+            Held::Insert { mouth, long } => (mouth, HoldBy::Insert, long),
+        };
+        let deep = (from - tip).min(all);
+        Some(([deep, deep], by, all))
+    }
+
+    /// The [`Reach`] of the `bolt`, as far as what holds it says. It needs one turn of that.
+    fn reach(&self, bolt: Shank) -> Option<Reach> {
+        let ([deep, turning], by, all) = self.holds(bolt)?;
+        let hold = Hold {
+            by,
+            all,
+            longer: None,
+        };
+        let little = hold.is_little(deep, bolt.nominal);
+        let longer = little.then(|| self.longer(bolt)).flatten();
+        Some(match bolt.is_a_turn(deep) {
+            true => Reach::Engaged {
+                deep,
+                turning,
+                by: Some(Hold { longer, ..hold }),
+            },
+            false => Reach::Shallow {
+                length: bolt.length,
+                deep,
+                turn: bolt.turn(),
+                longer,
+                by,
+                to: 0,
+            },
+        })
+    }
+
+    /// The shortest longer bolt that can be bought and is held here with nothing to tell of it, else the shortest that is
+    /// held at all where the `bolt` is not: tried one after the other.
+    fn longer(&self, bolt: Shank) -> Option<f64> {
+        let lengths = crate::norms::cap_screw(bolt.nominal)?.standard_lengths;
+        // (By one turn at least, and whether by as much as it should be.)
+        let held = |bolt: Shank| -> Option<bool> {
+            let ([deep, _], by, all) = self.holds(bolt)?;
+            let hold = Hold {
+                by,
+                all,
+                longer: None,
+            };
+            let holds = bolt.is_a_turn(deep) && !self.is_blocked(bolt);
+            holds.then(|| !hold.is_little(deep, bolt.nominal))
+        };
+        let longer = lengths.iter().filter(|l| **l > bolt.length);
+        let longer = longer.filter_map(|l| Some((*l, held(Shank { length: *l, ..bolt })?)));
+        let longer: Vec<(f64, bool)> = longer.collect();
+        let enough = longer.iter().find(|(_, enough)| *enough);
+        let is_held = held(bolt).is_some();
+        let found = enough.or_else(|| longer.first().filter(|_| !is_held));
+        found.map(|(length, _)| *length)
+    }
+
+    /// Whether something of that part is in the way of the core before the head is down.
+    fn is_blocked(&self, bolt: Shank) -> bool {
+        let tip = self.under_head - bolt.length + bolt.digs();
+        !is_narrow(self.thread) && self.thread.iter().any(|s| !s.free && s.high > tip)
     }
 }
 
-/// `reach` of a bolt with its tip at `tip` on the line of `w` in the part `into`, by the nut under that or the insert in
-/// its hole, where it has one.
+/// The [`Reach`] of a bolt by the nut or insert that its design states, whatever its hole is by itself: on the
+/// [`Line`] with this `thread` and head, in the part `into` as that line has it.
 fn by_its_holder(
     bolt: Shank,
-    reach: Reach,
-    (w, tip): (&Transform, f64),
+    holder: Holder,
+    (thread, under_head): (&[Stretch], f64),
     into: Handle,
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Reach> {
-    let Some(holder) = bolt.holder.filter(|_| reach.kind() == Some(true)) else {
-        return Ok(reach);
-    };
-    let into = crate::mechanism::place(backend, into, &w.inverse())?;
-    let (by, all, deep) = match holder {
+    if lies(backend, into, [f64::NEG_INFINITY, under_head])? != Some(Lies::Round) {
+        return Ok(Reach::Beside);
+    }
+    let held = match holder {
         Holder::Nut { high, wide } => {
             // It comes from below, as far as the lowest that the part has over its face.
             let over = Transform {
@@ -370,28 +461,32 @@ fn by_its_holder(
                         .into(),
                 ));
             };
-            (HoldBy::Nut, high, (-face - tip).min(high))
+            Held::Nut { face: -face, high }
         }
         Holder::Insert { long } => {
             let within = Footprint {
                 inner: bolt.core(),
                 outer: bolt.head,
             };
-            let hole = along(
-                backend,
-                into,
-                within,
-                [f64::NEG_INFINITY, tip + bolt.length],
-            )?;
+            let hole = along(backend, into, within, [f64::NEG_INFINITY, under_head])?;
             let Some(mouth) = hole.iter().find(|s| s.round) else {
                 return Ok(Reach::Unknown(
                     "where the hole with its insert begins could not be measured".into(),
                 ));
             };
-            (HoldBy::Insert, long, (mouth.high - tip).min(long))
+            Held::Insert {
+                mouth: mouth.high,
+                long,
+            }
         }
     };
-    Ok(held_by(bolt, [deep, deep], Hold { by, all }, bolt.pitch))
+    let line = Line {
+        thread,
+        under_head,
+        held,
+    };
+    let none = || Reach::Unknown("what holds it could not be measured".into());
+    Ok(line.reach(bolt).unwrap_or_else(none))
 }
 
 fn measured(
@@ -413,7 +508,27 @@ fn measured(
     };
     // (What stands in the way of its core is no thread, but is judged with its way in.)
     let thread = along(backend, into, width(bolt.thread()), up_to_the_head)?;
-    if let Some(reach) = in_the_thread(bolt, &thread, tip) {
+    if let Some(holder) = bolt.holder {
+        let reach = by_its_holder(bolt, holder, (&thread, under_head), into, backend)?;
+        if reach.kind() == Some(false) {
+            // (Not for its length alone, when there is no hole for it under its head.)
+            let clamped = crate::mechanism::place(backend, clamped, &w.inverse())?;
+            let core = Footprint {
+                inner: 0.0,
+                outer: bolt.core(),
+            };
+            if highest(backend, clamped, core, under_head)?.is_some_and(|z| z > tip) {
+                return Ok(Reach::NoHole);
+            }
+        }
+        return Ok(reach);
+    }
+    let line = Line {
+        thread: &thread,
+        under_head,
+        held: Held::Thread,
+    };
+    if let Some(reach) = line.reach(bolt) {
         return Ok(reach);
     }
     // Farther in: a hole of the bolt's width, or only the floor of this one?
@@ -480,6 +595,7 @@ fn measured(
             by: Some(Hold {
                 by: HoldBy::Nothing,
                 all,
+                longer: None,
             }),
         },
         // (In a recess over its thread.)
@@ -495,7 +611,10 @@ fn measured(
 /// The [`Reach`] of bolts without a place of their own, by the solids they hold and what they are of:
 /// for many bolts between two plates it is measured once.
 #[derive(Default)]
-pub(super) struct Stacked(Vec<(Alike, Reach)>);
+pub(super) struct Stacked(Vec<(Alike, Measured)>);
+
+/// The [`Reach`] of a bolt without a place of its own, and [`crate::stacked_bolt::Places::first`].
+pub(super) type Measured = (Reach, Option<First>);
 
 /// Bolts that are alike: the two parts' solids, the screw, its washer, and its nut or insert.
 type Alike = ([Option<Handle>; 2], [Option<(StandardPartKind, String)>; 3]);
@@ -508,7 +627,7 @@ impl Stacked {
         conn: &Connector,
         parts: [Option<Level>; 2],
         backend: &mut impl GeometryBackend,
-    ) -> Reach {
+    ) -> Measured {
         let solids = parts.map(|p| p.map(|p| p.solid));
         let bought = [conn.fastener(), conn.washer(), conn.nut].map(|i| {
             let part = design.standard_parts.get(i?)?;
@@ -518,9 +637,10 @@ impl Stacked {
         if let Some((_, known)) = self.0.iter().find(|(a, _)| *a == alike) {
             return known.clone();
         }
-        let reach = stacked(design, conn, parts, backend);
-        self.0.push((alike, reach.clone()));
-        reach
+        let mut first = None;
+        let measured = (stacked(design, conn, parts, &mut first, backend), first);
+        self.0.push((alike, measured.clone()));
+        measured
     }
 }
 
@@ -528,11 +648,12 @@ impl Stacked {
 /// its two `parts`. Where both have a hole for it, it is measured there. Where they have none, nobody
 /// knows how thick the upper part is at its hole, and it is only known to be long enough, or too short,
 /// when it is so wherever that is. Where not all of their holes were looked at, one of the others may be
-/// its own: then both have to say the same.
+/// its own: then both have to say the same. `first`: where it is the first of its places.
 fn stacked(
     design: &Design,
     conn: &Connector,
     parts: [Option<Level>; 2],
+    first: &mut Option<First>,
     backend: &mut impl GeometryBackend,
 ) -> Reach {
     let Some(bolt) = Shank::of(design, conn) else {
@@ -565,6 +686,7 @@ fn stacked(
             ..Default::default()
         }
     });
+    *first = found.first;
     let known = found.known(bolt, (upper, lower, order[1]), failed.as_deref(), backend);
     // (Of parts whose holes could not be measured the design itself says all, where that is no guess.)
     let known = match failed {
@@ -624,7 +746,7 @@ fn proven(
                 Err(e) => return lost(e),
             };
             for (place, reach) in &found.all {
-                new.takes_note(place.at, place.threaded, reach.kind() == Some(true));
+                takes_note(&mut new, bolt, place, reach);
             }
             if differ {
                 found.all.retain(|(place, reach)| {
@@ -654,9 +776,6 @@ fn proven(
                     to: order[1],
                 };
             }
-            Step::Proven if goal.shows == Shows::Holds => {
-                return found.by_their_holders(bolt, known, order[1], backend)
-            }
             Step::Proven => return known,
             Step::Open(why) => {
                 let is = match goal.shows {
@@ -684,7 +803,7 @@ fn proven(
                 match place {
                     Err(e) => return lost(e),
                     Ok(Some((place, reach))) if proof.asks_for(place.threaded) => {
-                        proof.takes_note(place.at, place.threaded, reach.kind() == Some(true));
+                        takes_note(proof, bolt, &place, &reach);
                         found.kinds.push(vec![place.at]);
                         found.all.push((place, reach));
                     }
@@ -693,6 +812,19 @@ fn proven(
                 }
             }
         }
+    }
+}
+
+/// Lets the `proof` know what was measured at a place.
+fn takes_note(proof: &mut Proof, bolt: Shank, place: &Place, reach: &Reach) {
+    proof.takes_note(place.at, place.threaded, reach.kind() == Some(true));
+    if let Reach::Floor { room, more, .. } = reach {
+        proof.is_shut(Shut {
+            at: place.at,
+            more: *more,
+            tip: place.seat + bolt.washer - bolt.length,
+            high: bolt.length - room,
+        });
     }
 }
 
@@ -727,6 +859,8 @@ struct InHoles {
     /// [`crate::stacked_bolt::Places::unseen`] and [`crate::stacked_bolt::Places::limited`].
     unseen: Option<Unseen>,
     limited: bool,
+    /// [`crate::stacked_bolt::Places::first`].
+    first: Option<First>,
 }
 
 /// The [`Reach`] of a bolt at a place.
@@ -736,46 +870,82 @@ fn at_a_place(
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Reach> {
     let w = Transform::translation(place.at[0], place.at[1], 0.0);
-    let tip = place.seat + bolt.washer - bolt.length;
+    let under_head = place.seat + bolt.washer;
+    let tip = under_head - bolt.length;
     let [upper, lower] = place.parts;
-    let reach = match in_the_thread(bolt, &place.thread, tip) {
-        Some(reach) => reach,
-        None => measured(bolt, &w, tip, [lower, upper], backend)?,
+    let line = Line {
+        thread: &place.thread,
+        under_head,
+        held: Held::Thread,
     };
-    let floor = floor_over(bolt, place, tip).filter(|_| reach.kind() == Some(true));
-    let reach = match floor {
-        Some(floor) if is_met(bolt, (&w, tip), lower, backend)? => Reach::Floor {
-            length: bolt.length,
-            room: tip + bolt.length - floor,
-            to: 0,
+    let reach = match bolt.holder {
+        Some(holder) => {
+            let into = crate::mechanism::place(backend, lower, &w.inverse())?;
+            by_its_holder(bolt, holder, (&place.thread, under_head), into, backend)?
+        }
+        None => match line.reach(bolt) {
+            Some(reach) => reach,
+            None => measured(bolt, &w, tip, [lower, upper], backend)?,
         },
-        _ => reach,
     };
-    Ok(reach.into(place.order[1]))
+    let in_the_way = match reach.kind() {
+        Some(true) => in_its_way(bolt, line, (&w, lower), backend)?,
+        _ => None,
+    };
+    Ok(in_the_way.unwrap_or(reach).into(place.order[1]))
 }
 
-/// How high the floor of the hole is at this place, where the tip of the bolt would be well under it.
-fn floor_over(bolt: Shank, place: &Place, tip: f64) -> Option<f64> {
-    let under = place.thread.iter();
-    let mut floors = under.filter(|s| s.floor() && s.high > tip + bolt.digs());
-    floors.next().map(|s| s.high)
-}
+/// What is no higher than a floor by more than this (mm) is that.
+const SAME_MM: f64 = 1e-3;
 
-/// Whether the core of a bolt with its tip there has more in common with the part `into` than it may have. (A mesh has no
-/// volume: then its floor says it.)
-fn is_met(
+/// The [`Reach::Floor`] of a bolt on this line, at `w`, whose core meets the part `into` before its head is down: has more
+/// in common with it than it may have.
+fn in_its_way(
     bolt: Shank,
-    (w, tip): (&Transform, f64),
-    into: Handle,
+    line: Line,
+    (w, into): (&Transform, Handle),
     backend: &mut impl GeometryBackend,
-) -> GeometryResult<bool> {
-    if !backend.mesh_triangles(into)?.is_empty() {
-        return Ok(true);
-    }
-    let core = backend.cylinder(bolt.core(), bolt.length)?;
-    let core = backend.translate(core, w.trans[0], w.trans[1], tip)?;
-    let common = backend.common_volume(core, into)?;
-    Ok(common > crate::assembly_collision::PRESS_FIT_ALLOWANCE)
+) -> GeometryResult<Option<Reach>> {
+    let tip = line.under_head - bolt.length;
+    let is_mesh = !backend.mesh_triangles(into)?.is_empty();
+    let floor = (line.thread.iter()).find(|s| s.floor() && s.high > tip + bolt.digs());
+    let here = crate::mechanism::place(backend, into, &w.inverse())?;
+    let top = |backend: &mut _, wide: f64| {
+        let disc = Footprint {
+            inner: 0.0,
+            outer: wide,
+        };
+        highest(backend, here, disc, line.under_head)
+    };
+    let (top, more) = if is_mesh {
+        // (A mesh has no volume. What is well within the core is in its way, and what closes the hole.)
+        let within = top(backend, bolt.core() - 4.0 * CHORD_MM)?;
+        let within = within.filter(|z| *z > tip + bolt.digs());
+        match within
+            .into_iter()
+            .chain(floor.map(|s| s.high))
+            .reduce(f64::max)
+        {
+            Some(top) => (top, 0.0),
+            None => return Ok(None),
+        }
+    } else {
+        let core = backend.cylinder(bolt.core(), bolt.length)?;
+        let core = backend.translate(core, w.trans[0], w.trans[1], tip)?;
+        let common = backend.common_volume(core, into)?;
+        if common <= crate::assembly_collision::PRESS_FIT_ALLOWANCE {
+            return Ok(None);
+        }
+        let top = top(backend, bolt.core())?.unwrap_or(line.under_head);
+        (top, common - crate::assembly_collision::PRESS_FIT_ALLOWANCE)
+    };
+    Ok(Some(Reach::Floor {
+        length: bolt.length,
+        room: line.under_head - top,
+        ledge: floor.is_none_or(|s| top - s.high > SAME_MM),
+        more,
+        to: 0,
+    }))
 }
 
 /// The [`InHoles`] of a bolt between both `parts`, which as a whole have this [`Order`].
@@ -787,6 +957,7 @@ fn in_their_holes(
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<InHoles> {
     let places = places(design, conn, bolt, parts, backend)?;
+    let first = places.first();
     let mut all: Vec<(Place, Reach)> = Vec::new();
     for place in places.all {
         let reach = at_a_place(bolt, &place, backend)?;
@@ -797,6 +968,7 @@ fn in_their_holes(
         kinds: places.kinds,
         unseen: places.unseen,
         limited: places.limited,
+        first,
     })
 }
 
@@ -819,47 +991,6 @@ impl InHoles {
         let mut hold = all.iter().map(|(_, reach)| reach.kind() == Some(true));
         let first = hold.next();
         hold.any(|holds| Some(holds) != first)
-    }
-
-    /// `known` of a bolt that holds at all of them, by its nut or insert ([`by_its_holder`]), where it has one.
-    fn by_their_holders(
-        &self,
-        bolt: Shank,
-        known: Reach,
-        to: usize,
-        backend: &mut impl GeometryBackend,
-    ) -> Reach {
-        if bolt.holder.is_none() {
-            return known;
-        }
-        let mut each: Vec<Reach> = Vec::new();
-        for (place, reach) in self.counting() {
-            let w = Transform::translation(place.at[0], place.at[1], 0.0);
-            let tip = place.seat + bolt.washer - bolt.length;
-            let line = (&w, tip);
-            match by_its_holder(bolt, reach.clone(), line, place.parts[1], backend) {
-                Ok(reach) => each.push(reach.into(to)),
-                Err(e) => {
-                    return not_known(&format!(
-                        "what its nut or insert holds could not be measured ({})",
-                        e.message
-                    ))
-                }
-            }
-        }
-        // (One of them that does not hold at all may be one with one that does: only the others count.)
-        let deep = |r: &Reach| match r {
-            Reach::Engaged { deep, .. } | Reach::Shallow { deep, .. } => *deep,
-            _ => f64::NEG_INFINITY,
-        };
-        let least = each.iter().min_by(|a, b| deep(a).total_cmp(&deep(b)));
-        match least {
-            Some(least) if each.iter().any(|r| r.kind() != least.kind()) => {
-                not_known("it holds at one of the holes both parts have, and not at another")
-            }
-            Some(least) => least.clone(),
-            None => known,
-        }
     }
 
     /// What they say of the bolt, all of them together. `None`: there are none.
@@ -900,7 +1031,7 @@ impl InHoles {
             // (Of several alike: the one it goes into the least, or that it misses by the least.)
             None => {
                 let by = |r: &Reach| match r {
-                    Reach::Engaged { deep, .. } => *deep,
+                    Reach::Engaged { deep, .. } | Reach::Shallow { deep, .. } => *deep,
                     Reach::Short { needed, .. } => needed.unwrap_or(f64::INFINITY),
                     _ => 0.0,
                 };
@@ -963,8 +1094,12 @@ fn wherever_it_is(
 ) -> Reach {
     let (length, washer) = (bolt.length, bolt.washer);
     let to = |begins: f64| upper.top - upper.bottom.min(begins) + washer;
-    let farthest = lowest_beginning(backend, bolt, (upper, lower)).map(to);
-    if let Some(whole) = farthest.filter(|whole| length - whole > bolt.turn - LEAST_MM) {
+    let farthest = match bolt.holder {
+        // (Its nut is no lower than all of the other one.)
+        Some(Holder::Nut { .. }) => Some(upper.top - upper.bottom.min(lower.bottom) + washer),
+        _ => lowest_beginning(backend, bolt, (upper, lower)).map(to),
+    };
+    if let Some(whole) = farthest.filter(|whole| bolt.is_a_turn(length - whole)) {
         return Reach::Engaged {
             deep: length - whole,
             turning: length - whole,

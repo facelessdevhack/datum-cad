@@ -311,8 +311,8 @@ struct HardwareRec {
     bench: bool,
     displaced: usize,
     legs: Vec<LegRec>,
-    /// (What holds a bolt, and how much of that there is.)
-    hold: Option<(u8, u64)>,
+    /// (What holds a bolt, how much of that there is, and the longer one that is enough.)
+    hold: Option<(u8, u64, Option<u64>)>,
     engaged: u64,
     turning: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -887,7 +887,8 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         bench: h.bench,
                         displaced: h.displaced,
                         legs: h.legs.iter().copied().map(leg_bits).collect(),
-                        hold: h.hold.map(|h| (h.by as u8, h.all.to_bits())),
+                        hold: (h.hold)
+                            .map(|h| (h.by as u8, h.all.to_bits(), h.longer.map(f64::to_bits))),
                         engaged: h.engaged.to_bits(),
                         turning: h.turning.to_bits(),
                         path: h.path.as_ref().map(|p| rigid_path_rec(0, p)),
@@ -1122,10 +1123,11 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         bench: h.bench,
                         displaced: h.displaced,
                         legs: h.legs.into_iter().map(leg_of_bits).collect(),
-                        hold: h.hold.and_then(|(by, all)| {
+                        hold: h.hold.and_then(|(by, all, longer)| {
                             Some(datum_core::insertion::Hold {
                                 by: datum_core::insertion::HoldBy::of(by)?,
                                 all: f64::from_bits(all),
+                                longer: longer.map(f64::from_bits),
                             })
                         }),
                         engaged: f64::from_bits(h.engaged),
@@ -1629,6 +1631,7 @@ mod tests {
                             hold: Some(datum_core::insertion::Hold {
                                 by: datum_core::insertion::HoldBy::Thread,
                                 all: tight,
+                                longer: Some(tight),
                             }),
                             engaged: tight,
                             turning: 2.0 * tight,

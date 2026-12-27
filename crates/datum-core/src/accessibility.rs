@@ -581,6 +581,8 @@ pub(crate) struct ToolRoom {
     pub length: f64,
     /// The conservative diameter against other parts ([`tool_clearance_dims`]).
     pub diameter: f64,
+    /// Where a bolt without a place of its own is taken to be for that ([`crate::stacked_bolt::on_the_axis`]).
+    pub stands: Option<crate::stacked_bolt::Stands>,
 }
 
 impl ToolRoom {
@@ -643,6 +645,7 @@ pub(crate) fn tool_room(
             axis,
             length: (length + washer - under_head).max(TOOL_STICKOUT_MM),
             diameter,
+            stands: None,
         });
     }
 
@@ -675,6 +678,7 @@ pub(crate) fn tool_room(
         axis: [0.0, 0.0, 1.0],
         length: length + (on.top - on.seat).max(0.0),
         diameter,
+        stands: Some(on),
     })
 }
 
