@@ -867,18 +867,39 @@ pub fn is_split_to_reverse_with_warn(
 // IsInternalFace & BOPAlgo_Tools::ClassifyFaces / FillInternals
 // ---------------------------------------------------------------------------
 
-/// `BOPTools_AlgoTools::IsInternalFace(face, edge, f1, f2, ctx)`: whether the face lies between the two faces of a solid
-/// that meet in the edge. `None` when that can not be told.
-/// Whether the first of two angles about an edge is nearly none, or nearly the other one.
-fn touches(angles: &[f64]) -> bool {
+/// The angle between the first of two directions about an edge and the nearest of the other one and the start.
+fn angle_beside(angles: &[f64]) -> f64 {
     let turn = 2.0 * std::f64::consts::PI;
-    let near = |a: f64| (a / turn - (a / turn).round()).abs() * turn < LEAST_ANGLE;
-    matches!(angles, [first, other] if near(*first) || near(first - other))
+    let from_none = |a: f64| (a / turn - (a / turn).round()).abs() * turn;
+    match angles {
+        [first, other] => from_none(*first).min(from_none(first - other)),
+        _ => turn,
+    }
+}
+
+/// How far the middle of the edge lies beside the farthest of the faces, as an angle seen from where [`get_face_off`]
+/// looks at them.
+fn angle_in_doubt(edge: &Edge, faces: [&Face; 3], ctx: &mut Context) -> Result<f64> {
+    let (Some(c3d), t1, t2) = brep_tool::curve_transformed(edge)? else { return Ok(0.0) };
+    let p = c3d.value(AlgoTools2D::intermediate_point(t1, t2))?;
+    let others = faces[1..].iter().map(|f| (edge.clone(), (*f).clone())).collect::<Vec<_>>();
+    let (dt, _) = min_step_3d(edge, faces[0], &others, &p, ctx)?;
+    let mut beside = 0.0_f64;
+    for f in faces {
+        beside = beside.max(ctx.project_point_on_face(&p, f)?.map_or(0.0, |(_, _, d, _)| d));
+    }
+    Ok(beside / dt)
 }
 
 /// Below this angle between two faces at an edge a point inside the face is asked where it lies.
 const LEAST_ANGLE: f64 = 1e-3;
 
+/// The largest angle in doubt: an edge is not farther from its faces than its tolerance, and they are looked at from twice
+/// that and the tolerance of the face away.
+const LARGEST_DOUBT: f64 = 0.5;
+
+/// `BOPTools_AlgoTools::IsInternalFace(face, edge, f1, f2, ctx)`: whether the face lies between the two faces of a solid
+/// that meet in the edge. `None` when that can not be told.
 fn is_internal_face_pair(face: &Face, edge: &Edge, f1: &Face, f2: &Face, ctx: &mut Context) -> Option<bool> {
     let mut e1 = BopdsAlgoTools::get_edge_on_face(edge, f1)?;
     let mut e2 = e1.clone();
@@ -889,12 +910,15 @@ fn is_internal_face_pair(face: &Face, edge: &Edge, f1: &Face, f2: &Face, ctx: &m
         e2 = BopdsAlgoTools::get_edge_on_face(edge, f2)?;
     }
     let lcs = [(edge.clone(), face.clone()), (e2, f2.clone())];
-    match face_off_and_angles(&e1, f1, &lcs, ctx) {
-        // (Not in OCCT: where the face touches one of the two along the edge, rounding decides on which side of it it lies.)
-        Ok((_, _, angles)) if touches(&angles) => None,
-        Ok((true, off, _)) => Some(off.is_some_and(|off| face.as_shape().is_equal(off.as_shape()))),
-        _ => None,
+    let Ok((is_certain, off, angles)) = face_off_and_angles(&e1, f1, &lcs, ctx) else { return None };
+    // (Not in OCCT: where the face touches one of the two along the edge, rounding decides on which side of it it lies. And
+    // where the edge lies beside the face, as one that is on it within the tolerance only, a face that comes nearer to one
+    // of the two may still be on its other side.)
+    let angle = angle_beside(&angles);
+    if angle < LEAST_ANGLE || (angle < LARGEST_DOUBT && angle < angle_in_doubt(edge, [face, f1, f2], ctx).ok()?) {
+        return None;
     }
+    is_certain.then(|| off.is_some_and(|off| face.as_shape().is_equal(off.as_shape())))
 }
 
 /// `BOPTools_AlgoTools::IsInternalFace(face, solid, mef, tol, ctx)`; `mef` holds the faces of the solid by their edges.

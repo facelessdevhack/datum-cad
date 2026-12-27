@@ -702,9 +702,9 @@ fn not_written(
 /// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within the footprint
 /// of the washer or of the head itself: a head in a counterbore, or on a low foot beside a
 /// wall, sits where the material under it ends, not on the part's highest point. A legacy
-/// (un-located) bolt stands on the `+Z` stack axis: with its head where the upper part carries it
-/// when both parts have their hole there ([`crate::stacked_bolt::head_over`]), else on top of
-/// the stack. The one pose both assembled STEPs and the parametric export place a fastener at.
+/// (un-located) bolt stands along `+Z` in the hole both parts have for it, with its head where the upper
+/// part carries it, or on the stack's axis on top of that where its hole is not known
+/// ([`crate::stacked_bolt::stands`]). The one pose both assembled STEPs and the parametric export place a fastener at.
 /// `solids`: the placed solids of the members `e.a` and `e.b`. `Err` carries the reason (the caller
 /// localizes it, `E0504`).
 pub fn fastener_pose(
@@ -751,23 +751,10 @@ pub fn fastener_pose(
             ],
         }
     } else {
-        let top = |m: usize| -> Option<f64> {
-            let tf = solved.placement(m)?;
-            let h = graph
-                .parts
-                .get(m)
-                .and_then(|p| crate::history::shape_height(design, p.shape))
-                .unwrap_or(0.0);
-            Some(tf.trans[2] + h)
-        };
-        let head_z = match (top(e.a), top(e.b)) {
-            (Some(x), Some(y)) => x.max(y),
-            (Some(x), None) | (None, Some(x)) => x,
-            (None, None) => return Err("the clamped parts have no pose".into()),
-        };
         let stack = ((graph, solved), conn, ([e.a, e.b], solids));
-        let head_z = crate::stacked_bolt::head_over(design, stack, head_z, backend);
-        Transform::translation(0.0, 0.0, head_z - shank_offset)
+        let on = crate::stacked_bolt::stands(design, stack, backend)
+            .ok_or("how high the clamped parts are could not be measured")?;
+        Transform::translation(on.at[0], on.at[1], on.seat - shank_offset)
     };
     Ok(pose)
 }

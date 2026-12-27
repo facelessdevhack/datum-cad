@@ -131,7 +131,7 @@ impl Bom {
         let mut referenced = vec![false; design.standard_parts.len()];
         for (c, connector) in design.connectors.iter().enumerate() {
             let counted = held.as_ref().is_none_or(|h| h.counts_connector(c));
-            for index in connector.fastener().into_iter().chain(connector.washer()) {
+            for index in connector.bought() {
                 if let Some(seen) = referenced.get_mut(index) {
                     *seen = true;
                 }
