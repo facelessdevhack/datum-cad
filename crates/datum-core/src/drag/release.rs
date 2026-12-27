@@ -70,7 +70,7 @@ impl Drag {
                 let Some(here) = here.filter(ranged) else {
                     continue;
                 };
-                let Some(built) = self.built(&scope, &held).filter(ranged) else {
+                let Some(built) = self.built(&scope, &held, &at.coordinates).filter(ranged) else {
                     continue;
                 };
                 if self.apart(&here, &built) <= SAME_POSE {
@@ -137,7 +137,13 @@ impl Drag {
 
     /// The pose the compiler gives with the `held` joints at their values, what else is in their
     /// blocks without a position, and everything outside as the source has it.
-    fn built(&self, scope: &Scope, held: &BTreeMap<usize, f64>) -> Option<Pose> {
+    /// The turn of a joint that closes a loop is the one next to `near`, as it was dragged there.
+    fn built(
+        &self,
+        scope: &Scope,
+        held: &BTreeMap<usize, f64>,
+        near: &Coordinates,
+    ) -> Option<Pose> {
         let mut design = self.design.clone();
         for (j, spec) in design.mech_joints.iter_mut().enumerate() {
             spec.at = match held.get(&j) {
@@ -147,7 +153,7 @@ impl Drag {
             };
         }
         let found = mechanism::solve_geometric_pose(&design, &self.graph, &[]);
-        let pose = self.pose(found.coords, None);
+        let pose = self.pose(found.coords, Some(near));
         let open = self.how_open(&pose.coordinates);
         let closed = open.iter().zip(&self.open).all(|(is, may)| is <= may);
         (closed && pose.members.iter().flatten().all(Transform::is_finite)).then_some(pose)

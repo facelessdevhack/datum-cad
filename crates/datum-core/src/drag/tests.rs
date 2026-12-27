@@ -1148,3 +1148,36 @@ fn what_is_no_pose_is_refused() {
     assert_eq!(drag.set(&home, 0, f64::INFINITY), Err(Refused::NoGoal));
     assert_eq!(drag.set(&home, 7, 0.0), Err(Refused::NoGoal));
 }
+
+// Value: protects=a door on two hinges with a whole turn of range can be opened and closed from
+// where the source has it; fails_when=the hinge that closes the loop reads 360 degrees there, the
+// other one 0, and each blocks one direction.
+#[test]
+fn two_hinges_at_the_start_of_a_full_turn() {
+    for at in [", 0deg", ""] {
+        let hung = machine(&format!(
+            r#"
+fn main() {{
+    process fdm;
+    let frame = body(1); let door = body(2); door.name = "door";
+    pivot(provide(frame.low, pin(), up(0mm, 0mm, 0mm)), provide(door.low, bore(), up(0mm, 0mm, 0mm)), 0deg, 360deg{at});
+    pivot(provide(frame.high, pin(), up(0mm, 0mm, 90mm)), provide(door.high, bore(), up(0mm, 0mm, 90mm)), 0deg, 360deg{at});
+    let hung = assembly(frame, door);
+    emit hung;
+}}
+"#
+        ));
+        let drag = hung.drag();
+        let home = &drag.home().coordinates;
+        assert_eq!((home[0][0], home[1][0]), (0.0, 0.0), "{at}");
+        let open = hung.set(&drag, home, 0, 80f64.to_radians());
+        assert_eq!(open.end, End::Reached, "{at}");
+        // Let go, and on from there, back to where it began.
+        let numbers = hung.let_go(&drag, &open.pose);
+        let shut = hung.set(&drag, &numbers.pose.coordinates, 0, 0.0);
+        assert_eq!(shut.end, End::Reached, "{at}");
+        let numbers = hung.let_go(&drag, &shut.pose);
+        let again = hung.set(&drag, &numbers.pose.coordinates, 0, 80f64.to_radians());
+        assert_eq!(again.end, End::Reached, "{at}");
+    }
+}
