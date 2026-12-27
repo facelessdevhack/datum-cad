@@ -58,7 +58,7 @@ use self::measure::{Act, Entry, Measure};
 use self::messages::{Attached, Draft, Refused};
 use self::model_only::ModelOnly;
 use self::mounting::{Stage, Tool};
-use self::moving::{Effect, Moving, Pending};
+use self::moving::{Effect, Moving};
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
 pub use self::screen::{Esc, ScreenNews};
@@ -486,6 +486,7 @@ impl ViewerApp {
                 }
             }
         }
+        self.end_let_go();
         let shown = self.scene.as_ref().filter(|_| !self.outlived);
         if let Some(b) = self.build.as_ref().filter(|b| {
             let runs = matches!(b.state, BuildState::Running { .. } | BuildState::Idle);
@@ -510,7 +511,6 @@ impl ViewerApp {
         if again {
             self.new_scene(scene);
         } else if same_design && self.moving.holds_scene(heard) {
-            self.moving.scene_waits(heard);
             self.waiting_scene = Some(scene);
         } else {
             self.waiting_scene = None;
@@ -527,9 +527,33 @@ impl ViewerApp {
         }
     }
 
+    /// The wait for the build of a let go pose ends when the server has the change and no build
+    /// runs: whether it started one for it or had one already. Asked after whatever arrived.
+    fn end_let_go(&mut self) {
+        let heard = self.params_panel.changes_heard();
+        let Some(build) = &self.build else { return };
+        let waited = self.moving.pending().is_some_and(|change| heard >= change);
+        if !waited || matches!(build.state, BuildState::Running { .. }) {
+            return;
+        }
+        let failed = !matches!(build.state, BuildState::Idle | BuildState::Done { .. });
+        if failed || self.params.as_ref().is_some_and(params::refused) {
+            self.let_go_failed();
+            return;
+        }
+        let newest = self.waiting_scene.as_ref().or(self.scene.as_ref());
+        // Its scene is still on the way.
+        if newest.map(|s| s.generation) < build.shown {
+            return;
+        }
+        self.moving.built(self.now);
+        self.before_let_go = None;
+        self.show_waiting();
+    }
+
     /// The build that was to show a let go pose did not come: back to the last one that did.
     fn let_go_failed(&mut self) {
-        self.moving.failed(self.now);
+        self.moving.built(self.now);
         self.before_let_go = None;
         self.show_waiting();
     }
@@ -695,13 +719,6 @@ impl ViewerApp {
                     self.tab = Tab::Parts;
                 }
                 self.params = params;
-                let pending = self.moving.pending();
-                let refused = (self.params.as_ref()).is_some_and(|p| {
-                    params::refused(p) && pending.is_some_and(|w| p.heard >= w.change)
-                });
-                if refused {
-                    self.let_go_failed();
-                }
             }
             ServerMsg::ParamsSaved {
                 path,
@@ -805,17 +822,7 @@ impl ViewerApp {
             self.problems = bad && (self.problems || !over);
             self.ended = Some(b.clone());
         }
-        let failed = !matches!(
-            b.state,
-            BuildState::Running { .. } | BuildState::Idle | BuildState::Done { .. }
-        );
-        let heard = self.params_panel.changes_heard();
-        let ours =
-            (self.moving.pending()).is_some_and(|w| heard >= w.change && b.generation > w.after);
         self.build = Some(b);
-        if failed && ours {
-            self.let_go_failed();
-        }
     }
 
     fn who(&self) -> problems::Who {
@@ -2178,7 +2185,7 @@ impl ViewerApp {
                     return;
                 };
                 let action = (self.params_panel).hold_again(params, before, scene.generation, now);
-                self.moving.failed(now);
+                self.moving.built(now);
                 self.wait_for_build();
                 self.act_on_session(&egui::Context::default(), action);
             }
@@ -2188,10 +2195,7 @@ impl ViewerApp {
 
     /// The change that just went out gets a build; until it is there the parts stay.
     fn wait_for_build(&mut self) {
-        self.moving.wait_for(Pending {
-            change: self.params_panel.changes_sent(),
-            after: self.build.as_ref().map_or(0, |b| b.generation),
-        });
+        self.moving.wait_for(self.params_panel.changes_sent());
     }
 
     /// The parts that are moved by hand: let them stand where they are by now, and ask what is

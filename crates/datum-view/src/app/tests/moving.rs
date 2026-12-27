@@ -1268,3 +1268,79 @@ fn save_says_that_joint_values_are_not_in_the_file() {
     rig.h
         .get_by_label_contains("2 joint values are not in the file");
 }
+
+/// Drag the head to 4 and let go; the build for it runs. Where the pointer is then.
+fn let_go_at_4(rig: &mut Rig) -> Pos2 {
+    let s = machine_scene(12);
+    let to = drag(rig, Vec2::new(40.0, 0.0));
+    answer(rig, Ok(reached(&s, 4.0)));
+    let_go(rig, to);
+    answer(rig, Ok(numbers(&s, 4.0)));
+    building(rig);
+    rig.settle();
+    rig.screen([PLATE[0] + 4.0, PLATE[1], PLATE[2]])
+}
+
+/// Take the head again, move it away and back, and let go: the numbers of before.
+fn let_go_at_4_again(rig: &mut Rig, at: Pos2, meanwhile: impl FnOnce(&mut Rig)) {
+    let s = machine_scene(12);
+    press(rig, at);
+    hover(rig, at + Vec2::new(30.0, 0.0));
+    answer(rig, Ok(reached(&s, 4.0)));
+    meanwhile(rig);
+    let_go(rig, at + Vec2::new(30.0, 0.0));
+    // The pointer is where it was asked for last, or one more step is taken first.
+    if matches!(last(rig).1, Query::Pull(_)) {
+        answer(rig, Ok(reached(&s, 4.0)));
+    }
+    answer(rig, Ok(numbers(&s, 4.0)));
+    assert_eq!(changes(rig).len(), 2);
+}
+
+/// The server has the change and starts no build for it.
+fn heard_only(rig: &mut Rig) {
+    let p = rig.server.get().params.clone().expect("rows");
+    rig.server.get().set_params(p);
+    rig.settle();
+}
+
+#[test]
+fn the_same_numbers_let_go_after_their_build_is_there_show_its_scene() {
+    let mut rig = ready();
+    let at = let_go_at_4(&mut rig);
+    let_go_at_4_again(&mut rig, at, |rig| built(rig));
+    assert_eq!(shown(&rig), 12);
+    heard_only(&mut rig);
+    assert_eq!(shown(&rig), 13);
+    assert!(!rig.app().view.displaced_in_view());
+}
+
+#[test]
+fn the_same_numbers_let_go_while_their_build_runs_go_back_if_it_fails() {
+    let mut rig = ready();
+    let at = let_go_at_4(&mut rig);
+    let_go_at_4_again(&mut rig, at, |_| {});
+    heard_only(&mut rig);
+    assert!(rig.app().view.displaced_in_view());
+    rig.server.get().failed();
+    rig.settle();
+    assert!(!rig.app().view.displaced_in_view());
+}
+
+#[test]
+fn a_scene_that_comes_before_the_word_of_the_change_is_shown() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    // A slow line: the scene and its bodies go out before the rows.
+    rig.server.get().tuning();
+    rig.settle();
+    built(&mut rig);
+    assert_eq!(shown(&rig), 12);
+    heard_only(&mut rig);
+    assert_eq!(shown(&rig), 13);
+    assert!(!rig.app().view.displaced_in_view());
+}

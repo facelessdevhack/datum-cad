@@ -146,15 +146,6 @@ struct Settling {
     start: Coordinates,
 }
 
-/// The build that was asked for after letting go.
-#[derive(Clone, Copy, Debug)]
-pub struct Pending {
-    /// The panel's number of that change.
-    pub change: u64,
-    /// The newest build there was then.
-    pub after: u64,
-}
-
 struct Glide {
     from: Arrangement,
     start: f64,
@@ -183,7 +174,8 @@ pub struct Moving {
     goal: Arrangement,
     drag: Option<Drag>,
     settling: Option<Settling>,
-    pending: Option<Pending>,
+    /// The panel's number of the change that was let go, until its build has come to an end.
+    pending: Option<u64>,
     /// The row that stopped short.
     ended: Option<RowOf>,
     /// The arrangement the view was last given.
@@ -222,13 +214,8 @@ impl Moving {
     /// A scene that arrives now is not to be shown yet. `heard`: how many changes of the
     /// parameters the server has.
     pub fn holds_scene(&self, heard: u64) -> bool {
-        let older = self.pending.is_some_and(|p| heard < p.change);
+        let older = self.pending.is_some_and(|change| heard < change);
         self.drag.is_some() || self.settling.is_some() || older
-    }
-
-    /// A scene that had to wait may be the one that was asked for.
-    pub fn scene_waits(&mut self, heard: u64) {
-        self.pending = self.pending.filter(|p| heard < p.change);
     }
 
     /// Whether the scene that waits has nothing left to wait for.
@@ -543,8 +530,18 @@ impl Moving {
         self.stand_at(now, 0.0);
     }
 
-    /// The build that was to show the numbers failed, or the values were refused.
-    pub fn failed(&mut self, now: f64) {
+    /// The change that is waited for, if one was let go.
+    pub fn pending(&self) -> Option<u64> {
+        self.pending
+    }
+
+    pub fn wait_for(&mut self, change: u64) {
+        self.pending = Some(change);
+    }
+
+    /// Nothing more is on its way for what was let go. The parts go back to where the scene on
+    /// screen has them; a part that is held stays where it is.
+    pub fn built(&mut self, now: f64) {
         self.pending = None;
         self.ended = None;
         let all: Vec<usize> = self.at.keys().copied().collect();
@@ -553,14 +550,6 @@ impl Moving {
                 self.home(machine, now);
             }
         }
-    }
-
-    pub fn pending(&self) -> Option<Pending> {
-        self.pending
-    }
-
-    pub fn wait_for(&mut self, pending: Pending) {
-        self.pending = Some(pending);
     }
 
     /// The tool that is open shows its own arrangement: no part is held, and none stands apart.
