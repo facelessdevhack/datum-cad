@@ -1,4 +1,5 @@
 //! Cuts that the kernel once gave up, against volumes that no kernel measured. Requires the default `occt` feature.
+#![cfg(feature = "occt")]
 
 use std::process::Command;
 
@@ -35,9 +36,13 @@ fn a_wall_of_a_loft_crosses_a_plane() {
          move(rotate(loft([rect_profile(20.774mm, 29.841mm), rect_profile(17.9046mm, 10.387mm)], 5.9mm, datum_z()), \
          0, 1, 0, 180deg), 10mm, -5mm, 11mm))",
     );
-    let line = said.lines().find_map(|l| l.trim().strip_prefix("volume "));
-    let line = line.unwrap_or_else(|| panic!("{code:?}: {said}"));
-    let volume: f64 = line.split(' ').next().unwrap().parse().unwrap();
+    let volumes = said
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("volume "));
+    let volumes: Vec<&str> = volumes.collect();
+    // (One body, and all of it measured.)
+    assert!(code == Some(0) && volumes.len() == 1, "{code:?}: {said}");
+    let volume: f64 = volumes[0].split(' ').next().unwrap().parse().unwrap();
     // The whole ring by its section and the way of its middle; what the loft takes by counted cells of it.
     let (flat, far) = (10.8f64, 10.8 / 30f64.to_radians().cos());
     let quarter = std::f64::consts::FRAC_PI_2;
