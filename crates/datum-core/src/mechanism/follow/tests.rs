@@ -45,7 +45,7 @@ fn machine(pins: &[(&str, P)], joints: &str, parts: &str) -> String {
         )
     };
     let pins: String = pins.iter().map(pin).collect();
-    let names = ["base", "crank", "rod", "rocker"];
+    let names = ["base", "crank", "rod", "rocker", "rod2", "rocker2", "third"];
     let bodies: String = (names.iter().enumerate())
         .filter(|(_, n)| parts.contains(*n))
         .map(|(k, n)| format!("    let {n} = move(box(4mm, 4mm, 1mm), 0mm, 0mm, {k}mm);\n"))
@@ -175,13 +175,17 @@ struct Tally {
 impl Tally {
     fn add(&mut self, found: &PoseSolution, margin: f64, off: f64, what: impl Fn() -> String) {
         let why = found.stop.as_ref().map(|s| s.why);
+        // Two poses that come close to each other on the way, and one so near the end of it that
+        // they are one place there.
+        let (close, end) = (margin.abs() < 2e-3, margin.abs() < 1e-6 && off < 0.1);
         match why {
             // Never a pose of the other branch, never one past an end.
-            None if found.converged && margin > -1e-9 && off < 1e-4 => self.right += 1,
+            None if found.converged && margin > -1e-9 && (off < 1e-4 || end) => self.right += 1,
             // An end is one: not on a way that is open all along.
             Some(Halt::Ends) if margin < 1e-9 => self.ends += 1,
-            // What is not decided has two poses that come close to each other on the way.
-            Some(Halt::TwoWays | Halt::OutOfWork) if margin.abs() < 1e-4 => self.open += 1,
+            Some(Halt::TwoWays) if close => self.open += 1,
+            // Work may run out in front of an end, never on a way that goes on.
+            Some(Halt::OutOfWork) if close || margin < 0.0 => self.open += 1,
             _ => self.wrong.push(format!(
                 "{why:?} converged {} margin {margin:.3e} off {off:.3e} {}",
                 found.converged,
@@ -506,4 +510,193 @@ fn a_linkage_drawn_in_a_dead_centre_can_go_two_ways() {
             .map(|s| s.why),
         Some(Halt::TwoWays)
     );
+}
+
+#[test]
+fn no_jump_leads_over_a_flat_pose_to_the_other_way() {
+    // Value: protects=a jump that starts before the flat pose of a parallelogram and ends on the
+    // folded way behind it is not sure, however even it looks at both ends; fails_when=the middle
+    // of a jump is judged where the solver's first step lands, half way to the crossing;
+    // why_new=one of 100,000 random sweeps passed that way; seam=Leg::sure
+    let l = FourBar {
+        ground: 72.98967650463779,
+        crank: 11.716437605270388,
+        rod: 72.98967650463779,
+        rocker: 11.716437605270388,
+        drawn: -0.9345330748009151,
+        side: -1.0,
+    };
+    let d = design_of(&l.source());
+    let g = build_graph(&d);
+    let many = rounds(10) * 10;
+    for k in 0..many {
+        let past = 0.035 + 3.0 * k as f64 / many as f64;
+        for by in [past - l.drawn, 0.9837080748009152 + 1e-6 * k as f64] {
+            let why = solved(&d, &g, (0, 0, by)).0.stop.map(|s| s.why);
+            assert_eq!(why, Some(Halt::TwoWays), "by {by}");
+        }
+    }
+}
+
+/// Two four-bar linkages, the rocker of the first one the crank of the second: the second ground
+/// pin lies at `beside` from the first rocker's, its input pin `ahead` of the rocker.
+#[derive(Clone, Copy, Debug)]
+struct Chain {
+    first: FourBar,
+    second: FourBar,
+    beside: f64,
+    ahead: f64,
+}
+
+impl Chain {
+    fn rocker(&self, crank: f64) -> f64 {
+        let (pin, rod) = self.first.pose(crank);
+        let far = [
+            pin[0] + self.first.rod * rod.cos(),
+            pin[1] + self.first.rod * rod.sin(),
+        ];
+        far[1].atan2(far[0] - self.first.ground)
+    }
+
+    /// The pin between the rocker and the second rod, and the direction of that rod.
+    fn second_rod(&self, rocker: f64) -> (P, f64) {
+        let (pin, rod) = self.second.pose(rocker + self.ahead - self.beside);
+        let (s, c) = self.beside.sin_cos();
+        let world = [
+            c * pin[0] - s * pin[1] + self.first.ground,
+            s * pin[0] + c * pin[1],
+        ];
+        (world, rod + self.beside)
+    }
+
+    fn source(&self) -> String {
+        let (l, m) = (&self.first, &self.second);
+        let (a, rod) = l.pose(l.drawn);
+        let b = [a[0] + l.rod * rod.cos(), a[1] + l.rod * rod.sin()];
+        let (a2, rod2) = self.second_rod(self.rocker(l.drawn));
+        let b2 = [a2[0] + m.rod * rod2.cos(), a2[1] + m.rod * rod2.sin()];
+        let (s, c) = self.beside.sin_cos();
+        let q2 = [l.ground + m.ground * c, m.ground * s];
+        let pins = [
+            ("o", [0.0; 2]),
+            ("q", [l.ground, 0.0]),
+            ("a", a),
+            ("b", b),
+            ("r", q2),
+            ("e", a2),
+            ("f", b2),
+        ];
+        let joints = pivot("base", "crank", "o", "")
+            + &pivot("base", "rocker", "q", "")
+            + &pivot("crank", "rod", "a", "")
+            + &pivot("rocker", "rod", "b", "")
+            + &pivot("base", "rocker2", "r", "")
+            + &pivot("rocker", "rod2", "e", "")
+            + &pivot("rocker2", "rod2", "f", "");
+        machine(&pins, &joints, "base, crank, rod, rocker, rod2, rocker2")
+    }
+}
+
+#[test]
+fn a_linkage_driven_by_another_one_is_followed_with_it() {
+    // Value: protects=loops in a row are followed together, the second one also where the first
+    // hands it a turn that slows down and comes back; fails_when=a loop the driver moves only
+    // through another one is left out, or judged on the first loop alone; why_new=every other
+    // linkage here is one loop; seam=Leg::moved_loops
+    let mut random = Random(0x5eed_0005);
+    let made = rounds(10);
+    let mut tally = Tally::default();
+    for _ in 0..made {
+        let l = Chain {
+            first: random_four_bar(&mut random),
+            second: random_four_bar(&mut random),
+            beside: random.between(-3.0, 3.0),
+            ahead: random.between(-3.0, 3.0),
+        };
+        let beta = l.rocker(l.first.drawn);
+        let second = FourBar {
+            drawn: beta + l.ahead - l.beside,
+            ..l.second
+        };
+        if second.margin(second.drawn, second.drawn) < 0.01 {
+            continue;
+        }
+        let d = design_of(&l.source());
+        let g = build_graph(&d);
+        for _ in 0..6 {
+            let by = random.between(*l.first.turning().start(), *l.first.turning().end());
+            // The rocker's way, turn by turn, and how near the second loop comes to its ends.
+            let mut margin = l.first.margin(l.first.drawn, l.first.drawn + by);
+            let mut turned = beta;
+            if margin > 0.0 {
+                for k in 0..=4000 {
+                    let at = l.rocker(l.first.drawn + by * f64::from(k) / 4000.0);
+                    turned += wrap_angle(at - turned);
+                    margin = margin.min(1.0 - second.cosine(turned + l.ahead - l.beside).abs());
+                }
+            }
+            if margin.abs() < 1e-4 {
+                continue;
+            }
+            let (found, placed) = solved(&d, &g, (0, 0, by));
+            let ((from, was), (to, is)) = (l.second_rod(beta), l.second_rod(turned));
+            let at = off(&placed[4], is - was, from, to);
+            tally.add(&found, margin, at, || format!("{l:?} by {by}"));
+        }
+    }
+    tally.checked("two in a row", made);
+}
+
+#[test]
+fn a_linkage_is_the_same_from_either_end_and_a_third_crank_leads_it_through() {
+    // Value: protects=the pose at one place does not depend on where the parts are drawn, and a
+    // linkage that a third crank keeps from folding goes through the flat pose of the other two;
+    // fails_when=the long way from one end lands elsewhere than the short one, or a flat pose is
+    // called undecided where only one way leads on; why_new=the same machine passed drawn in the
+    // middle and never ended drawn at one end; seam=Leg::follow
+    let bars = |drawn: f64| FourBar {
+        ground: 80.0,
+        crank: 49.5,
+        rod: 80.0,
+        rocker: 49.5,
+        drawn,
+        side: 1.0,
+    };
+    let (lo, hi) = (0.43, 2.71);
+    for drawn in [lo, 1.57, hi] {
+        let l = bars(drawn);
+        let d = design_of(&l.source());
+        let g = build_graph(&d);
+        for k in 0..=40 {
+            let at = lo + (hi - lo) * f64::from(k) / 40.0;
+            let (found, placed) = solved(&d, &g, (0, 0, at - drawn));
+            let off = off(&placed[2], 0.0, l.pose(drawn).0, l.pose(at).0);
+            assert!(
+                found.reached() && off < 1e-6,
+                "drawn {drawn}, at {at}: {off} {found:?}"
+            );
+        }
+    }
+    let l = bars(0.5);
+    let source = l.source();
+    let (a, up) = (l.pose(0.5).0, [40.0, 35.0]);
+    let third = [("t", up), ("u", [up[0] + a[0], up[1] + a[1]])].map(|(n, [x, y])| {
+        format!("let {n} = move(cylinder(1mm, 1mm, datum_z()), {x:.12}mm, {y:.12}mm, 0mm);\n")
+    });
+    let source = source.replace(
+        "    pivot(provide(base.o_a",
+        &format!(
+        "{}{}let third = move(box(4mm, 4mm, 1mm), 0mm, 0mm, 6mm);\n{}{}    pivot(provide(base.o_a",
+        third[0], third[1], pivot("base", "third", "t", ""), pivot("rod", "third", "u", ""),
+    ),
+    );
+    let source = source.replace("rod, rocker);", "rod, rocker, third);");
+    let d = design_of(&source);
+    let g = build_graph(&d);
+    let crank = d.mech_joints.len() - 4;
+    for by in [-0.5, -1.0, -3.0, 2.9] {
+        let (found, placed) = solved(&d, &g, (crank, 0, by));
+        let off = off(&placed[2], 0.0, a, l.pose(0.5 + by).0);
+        assert!(found.reached() && off < 1e-6, "by {by}: {off} {found:?}");
+    }
 }

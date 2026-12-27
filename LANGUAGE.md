@@ -3824,9 +3824,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   hold the pose: `lo < hi`, `at` inside, the modeled pose inside when there is no `at`; a pivot
   range is at most one turn (`E0773`).
 - **Loops are solved.** Joint coordinates inside a closed loop (a parallelogram linkage) are
-  solved so every loop-closing connector closes: damped Gauss-Newton from the modeled pose, the
-  drivers ramped in steps, bounded, deterministic. A loop that cannot close is `E0776` (naming the
-  connector and its residual); a ranged joint the drivers push past its range is `E0777`.
+  solved so every loop-closing connector closes. The linkage is FOLLOWED from the modeled pose to
+  the `at` values, and in a motion from there to every sample: it stays on the branch it is drawn on
+  and never comes out crossed, however far the drivers move; bounded, deterministic. A loop that
+  cannot close is `E0776` (naming the connector and its residual); a ranged joint the drivers push
+  past its range is `E0777`.
 - **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
   cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
   below the process `running_clearance` is `W0770`.
@@ -3877,7 +3879,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
-  every ranged joint checked against its range. Independent motions are each swept with the
+  every ranged joint checked against its range. A sample at which the loops do not close, or that
+  lies past the end of the linkage's way, is a failure. Past a pose where the linkage can go two ways
+  (a parallelogram with all its bars in one line can fold over) nothing is decided: those samples are
+  INDETERMINATE, with the driver value of that pose. End the range before it, or lead the linkage
+  through (a third crank out of line). Independent motions are each swept with the
   others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its

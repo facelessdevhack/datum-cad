@@ -34,9 +34,6 @@ const CLOSED_MM: f64 = CONVERGED_MM * 1e3;
 /// How much the loop equations' derivatives may change along a sure jump, relative to
 /// themselves: from 1 on they could vanish on the way, which is where poses meet.
 const SURE_CHANGE: f64 = 0.5;
-/// The most the way between two poses may lie beside the straight line between them, as a part
-/// of its length.
-const SURE_BEND: f64 = 0.25;
 /// The most a joint in a loop may turn in one jump (rad): the derivatives are looked at in the
 /// middle and at the end of it, which shows all they do only when they do not come round.
 const SURE_TURN: f64 = 1.0;
@@ -122,13 +119,30 @@ fn largest(r: &[f64]) -> f64 {
     r.iter().fold(0.0, |m, v| m.max(v.abs()))
 }
 
-/// Not less than how much the matrix can stretch a vector. (Independent loops do not add up.)
+/// Not less than what a matrix with entries up to those of `k` can stretch a vector by, lengths
+/// taken in whatever unit of each coordinate suits it best: a bound on the largest eigenvalue of
+/// the sizes of the entries, `max (|k| x) / x` for any `x > 0` (Collatz and Wielandt). So neither
+/// the arm a joint turns nor a loop that only follows another one makes it larger.
 fn stretch(k: &DMatrix<f64>) -> f64 {
-    let sum = |v: &mut dyn Iterator<Item = f64>| v.map(f64::abs).sum::<f64>();
-    let rows = k.row_iter().map(|r| sum(&mut r.iter().copied()));
-    let columns = k.column_iter().map(|c| sum(&mut c.iter().copied()));
-    let (row, column) = (rows.fold(0.0, f64::max), columns.fold(0.0, f64::max));
-    k.norm().min((row * column).sqrt())
+    let sizes = k.abs();
+    if !sizes.iter().all(|v| v.is_finite()) {
+        return f64::INFINITY;
+    }
+    let mut x = DVector::from_element(k.ncols(), 1.0);
+    let mut least = f64::INFINITY;
+    for _ in 0..24 {
+        let y = &sizes * &x;
+        let most = y.iter().zip(&x).map(|(y, x)| y / x).fold(0.0, f64::max);
+        least = least.min(most);
+        // (Towards the eigenvector, every coordinate kept above 0.)
+        x = &y + &x * (0.1 * most);
+        let size = x.amax();
+        if size.is_nan() || size <= f64::MIN_POSITIVE {
+            break;
+        }
+        x /= size;
+    }
+    least
 }
 
 /// Whether coordinate `c` of a joint is an angle.
@@ -475,8 +489,9 @@ impl<'a> Leg<'a> {
         self.apart(a, b) <= ONE_PLACE_MM.max(4.0 * FREE * self.arm)
     }
 
-    /// Whether no joint of a loop turns more than [`SURE_TURN`] from `a` to `b`.
-    fn turns_little(&self, a: &Place, b: &Place) -> bool {
+    /// Whether no joint of a loop turns more than [`SURE_TURN`] between the coordinates `a` and
+    /// `b`, reached with the drivers at `from` and at `to`.
+    fn turns_little(&self, (a, from): (&[Vec<f64>], f64), (b, to): (&[Vec<f64>], f64)) -> bool {
         let little = |j: usize, x: f64, y: f64, c: usize| match self.design.mech_joints[j].kind {
             MechKind::PathRail { rail } => self.design.path_rails.get(rail).is_some_and(|p| {
                 let turned = p.frames.0.turning(p.shown(x), p.shown(y));
@@ -484,7 +499,7 @@ impl<'a> Leg<'a> {
             }),
             kind => !turns(kind, c) || (y - x).abs() <= SURE_TURN,
         };
-        let (mut x, mut y) = (a.q.clone(), b.q.clone());
+        let (mut x, mut y) = (a.to_vec(), b.to_vec());
         self.walk.couple(self.design, &mut x);
         self.walk.couple(self.design, &mut y);
         let in_loops = |j: usize| {
@@ -500,9 +515,9 @@ impl<'a> Leg<'a> {
         tree && cuts
             .into_iter()
             .all(|(cut, driver)| match (cut.joint, driver) {
-                (Some(j), Some((from, to))) => {
-                    let at = |s: f64| from + (to - from) * s;
-                    little(j, at(a.s), at(b.s), 0)
+                (Some(j), Some((first, last))) => {
+                    let at = |s: f64| first + (last - first) * s;
+                    little(j, at(from), at(to), 0)
                 }
                 _ => true,
             })
@@ -510,27 +525,32 @@ impl<'a> Leg<'a> {
 
     /// Whether the linkage gets from `a` to `b` without another pose of it coming near.
     ///
-    /// Where the derivatives of the loop equations stay close to those at the ends all along the
-    /// way, the equations have exactly one solution near every point of it, and these solutions
-    /// join `a` to `b`. The way is looked at in its middle: on the straight line between the two
-    /// poses, and from there one step of the solver to the side, which is where the linkage
-    /// stands half way. The derivatives of a linkage are sines and cosines of its angles, so over
-    /// a turn below [`SURE_TURN`] the middle and the ends show how they change.
+    /// Where the derivatives of the loop equations stay close to those in `a` all along the way,
+    /// the equations have exactly one solution near every point of it, and these solutions join
+    /// `a` to `b`. The derivatives of a linkage are sines and cosines of its angles, so over a
+    /// turn below [`SURE_TURN`] the middle and the ends show how they change.
+    ///
+    /// The way runs beside the straight line between the two poses, most in its middle, `aside`
+    /// by the solver's first step from there. While the derivatives change by no more than half,
+    /// each further step is at most half the one before: the pose is less than twice `aside` away,
+    /// and it is the only one that near if they do so as far out as that. (Where two ways of a
+    /// linkage cross, this is what tells the way on from the one that bends off: the line to a
+    /// pose on the other way passes the crossing, and its derivatives are far off.)
     fn sure(&self, a: &Place, b: &Place) -> bool {
-        if !(b.settled() && a.rank == b.rank && self.turns_little(a, b)) {
+        if !(b.settled() && a.rank == b.rank && self.turns_little((&a.q, a.s), (&b.q, b.s))) {
             return false;
         }
-        let near = |base: &Place, other: &DMatrix<f64>| {
-            stretch(&(&base.inverse * (other - &base.jacobian))) <= SURE_CHANGE
-        };
-        if !(near(a, &b.jacobian) && near(b, &a.jacobian)) {
+        let change = |base: &Place, to: &DMatrix<f64>| &base.inverse * (to - &base.jacobian);
+        let along = change(a, &b.jacobian);
+        if !(stretch(&along) <= SURE_CHANGE && stretch(&change(b, &a.jacobian)) <= SURE_CHANGE) {
             return false;
         }
+        let s = 0.5 * (a.s + b.s);
         let mut q = a.q.clone();
         for (x, y) in q.iter_mut().flatten().zip(b.q.iter().flatten()) {
             *x = 0.5 * (*x + y);
         }
-        let walk = self.at(0.5 * (a.s + b.s), &mut q);
+        let walk = self.at(s, &mut q);
         let r = walk.residuals(self.design, &q);
         if r.len() != a.residuals.len() || r.len() != b.residuals.len() {
             return false;
@@ -539,17 +559,17 @@ impl<'a> Leg<'a> {
         let gaps = a.residuals.iter().zip(&b.residuals);
         let left = r.iter().zip(gaps).map(|(m, (a, b))| m - 0.5 * (a + b));
         let aside = &a.inverse * DVector::from_iterator(r.len(), left);
-        let line = (self.unknowns.iter())
-            .map(|&(j, c)| (b.q[j][c] - a.q[j][c]).abs() * self.scale((j, c)))
-            .fold(self.shift(b.s - a.s), f64::max);
-        if aside.amax() > SURE_BEND * line + CLOSED_MM {
+        let line = q.clone();
+        for (&(j, c), d) in self.unknowns.iter().zip(aside.iter()) {
+            q[j][c] -= 2.0 * d / self.scale((j, c));
+        }
+        if !self.turns_little((&line, s), (&q, s)) {
             return false;
         }
-        for (&(j, c), d) in self.unknowns.iter().zip(aside.iter()) {
-            q[j][c] -= d / self.scale((j, c));
-        }
         let r = walk.residuals(self.design, &q);
-        near(a, &self.derivatives(&walk, &q, &r))
+        // One unit per coordinate has to do for the middle and the end.
+        let middle = change(a, &self.derivatives(&walk, &q, &r));
+        stretch(&middle.zip_map(&along, |m, e| m.abs().max(e.abs()))) <= SURE_CHANGE
     }
 
     /// Follow the linkage from the pose `start` until the drivers are at their full value.
