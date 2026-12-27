@@ -1945,6 +1945,57 @@ fn a_machine_let_go_is_built_also_when_another_is_taken_before_its_numbers_came(
     }
 }
 
+/// `width` sets a joint in another machine too, which is shown as not following until it is built.
+#[test]
+fn what_a_shared_parameter_moves_in_another_machine_is_pale_until_the_build() {
+    let mut rig = panel(unready());
+    let s = machine_scene(12);
+    let mut two = movable(&s);
+    let [leg, _] = parts(&s).legs;
+    let mut other = two.machines[0].clone();
+    other.assembly = leg;
+    other.rows.truncate(1);
+    other.parts = vec![PartMoves {
+        node: leg,
+        moves: Moves::With { rows: vec![0] },
+    }];
+    two.machines[0].parts.retain(|p| p.node != leg);
+    two.machines.insert(0, other);
+    answer(&mut rig, Ok(Answer::Movable(two)));
+    let pale = |rig: &Rig| rig.app().moving.shown_pose().pale.clone();
+    let width = |rig: &Rig| {
+        let role = egui::accesskit::Role::SpinButton;
+        let field = rig.h.get_by_role_and_label(role, "width");
+        field.accesskit_node().numeric_value()
+    };
+
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    assert!(pale(&rig).is_empty(), "nothing has moved");
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    assert_eq!((pale(&rig), width(&rig)), (vec![leg], Some(4.0)));
+    rig.key(Key::Escape);
+    assert!(pale(&rig).is_empty());
+    let_go(&mut rig, to);
+
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    building(&mut rig);
+    rig.settle();
+    assert_eq!(pale(&rig), [leg]);
+    // The row moves the machine it was changed in.
+    set(&mut rig, "width", 5.0);
+    assert_eq!(moved_row(&rig).assembly, parts(&s).rig);
+    answer(&mut rig, Ok(reached(&s, 5.0)));
+    answer(&mut rig, Ok(numbers(&s, 5.0)));
+    assert_eq!(pale(&rig), [leg]);
+    building(&mut rig);
+    rig.settle();
+    built(&mut rig);
+    assert!(pale(&rig).is_empty());
+}
+
 fn too_late(rig: &mut Rig) {
     answer(rig, Err(QueryError::TimeLimit { seconds: 2.0 }));
 }

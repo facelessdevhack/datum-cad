@@ -39,13 +39,14 @@ Only the values of what you moved are set. One that you bring back to where the 
 taken back again. If somebody else has set another one meanwhile, that stays, and a note says where.
 Coil springs are squeezed or drawn out as you drag: their ends are exact, their wire looks squeezed
 too. What has another shape in the new pose, such as a string over a pulley or a leaf spring, cannot
-follow and turns pale until the build shows it. During the first seconds after the model this can
-also be a part that only stands there. Details of a part say which values move it, or that it is
-fixed or only set down on another part, or why nothing can be moved. The hand comes a few seconds
-after the model. There is none while you measure or while Explode or Mounting is open; a cut is not
-shown while parts are away from their places. A click still selects, and every other button, key and
-finger does what it did. On a phone or tablet parts cannot be dragged; use the sliders. Nor can they
-under `datum configure`, which shows one part alone.
+follow and turns pale until the build shows it. So does a part of another machine that the same
+parameter moves. During the first seconds after the model this can also be a part that only stands
+there. Details of a part say which values move it, or that it is fixed or only set down on another
+part, or why nothing can be moved. The hand comes a few seconds after the model. There is none while
+you measure or while Explode or Mounting is open; a cut is not shown while parts are away from their
+places. A click still selects, and every other button, key and finger does what it did. On a phone
+or tablet parts cannot be dragged; use the sliders. Nor can they under `datum configure`, which
+shows one part alone.
 
 A slider or number of **Parameters** that sets the position of a joint moves the parts at once, and
 builds when you let go, or a moment after the last press of an arrow key. A joint that no parameter

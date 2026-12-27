@@ -21,7 +21,8 @@ use std::sync::Arc;
 
 use datum_view_proto::{
     read_from_file, Answer, Arrangement, ClientMsg, Coordinates, JointPin, MachineRow, Movable,
-    MoveRow, Moves, Pull, Query, QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
+    MoveRow, Moves, PartMoves, Pull, Query, QueryError, RowOf, Scene, Settle, Settled, Sight,
+    Stand, StandEnd,
 };
 
 use super::toasts::Tone;
@@ -138,6 +139,7 @@ struct Before {
     at: Option<Coordinates>,
     values: Option<Vec<f64>>,
     stands: Option<Arrangement>,
+    led: BTreeMap<String, usize>,
     /// It had been let go and not yet settled: where that drag began. The question is asked
     /// again.
     resettle: Option<Coordinates>,
@@ -201,6 +203,8 @@ pub struct Moving {
     at: BTreeMap<usize, Coordinates>,
     values: BTreeMap<usize, Vec<f64>>,
     stands: BTreeMap<usize, Arrangement>,
+    /// By parameter, the machine it was changed in last. In the others only a build changes it.
+    led: BTreeMap<String, usize>,
     glide: Option<Glide>,
     goal: Arrangement,
     /// Per machine, what moves it: the hand, which has one at most, or a row, and what was let go
@@ -338,6 +342,7 @@ impl Moving {
             at: self.at.get(&machine).cloned(),
             values: self.values.get(&machine).cloned(),
             stands: self.stands.get(&machine).cloned(),
+            led: self.led.clone(),
             resettle: None,
         }
     }
@@ -506,12 +511,70 @@ impl Moving {
         Some(&m.rows.get(row as usize)?.of)
     }
 
+    /// The row in the machine it was changed in last, else in the first one that has it.
     fn find_row(&self, of: &RowOf) -> Option<(usize, u32)> {
-        let machines = &self.movable.as_ref()?.machines;
-        machines.iter().enumerate().find_map(|(m, machine)| {
+        let all = || self.rows_of(of);
+        let led = match of {
+            RowOf::Parameter { name } => self.led.get(name),
+            RowOf::Joint { .. } => None,
+        };
+        let changed = |(m, row): &(usize, u32)| {
+            let built = |b: f64| self.value(*m, *row).is_some_and(|v| (v - b).abs() > THERE);
+            self.built(*m, *row).is_some_and(built)
+        };
+        let led = led.and_then(|led| all().find(|(m, _)| m == led));
+        led.or_else(|| all().find(changed)).or_else(|| all().next())
+    }
+
+    /// Every machine with this row: one parameter can set joints in several.
+    fn rows_of<'a>(&'a self, of: &'a RowOf) -> impl Iterator<Item = (usize, u32)> + 'a {
+        let machines = self
+            .movable
+            .iter()
+            .flat_map(|m| m.machines.iter().enumerate());
+        machines.filter_map(|(m, machine)| {
             let row = machine.rows.iter().position(|r| r.of == *of)?;
             Some((m, row as u32))
         })
+    }
+
+    fn built(&self, machine: usize, row: u32) -> Option<f64> {
+        let machine = self.movable.as_ref()?.machines.get(machine)?;
+        Some(machine.rows.get(row as usize)?.value)
+    }
+
+    /// Where a row stands now.
+    fn value(&self, machine: usize, row: u32) -> Option<f64> {
+        let now = self.values.get(&machine).and_then(|v| v.get(row as usize));
+        now.copied().or_else(|| self.built(machine, row))
+    }
+
+    /// The parts that move with a parameter that was changed in another machine: here they stand as
+    /// before, and only the build puts them where they belong.
+    fn left_behind(&self) -> Vec<u32> {
+        let machines = self
+            .movable
+            .iter()
+            .flat_map(|m| m.machines.iter().enumerate());
+        let mut out = Vec::new();
+        for (m, machine) in machines {
+            let behind = |r: &u32| {
+                let row = machine.rows.get(*r as usize);
+                let shared = row.filter(|row| matches!(row.of, RowOf::Parameter { .. }));
+                let led = shared.and_then(|row| self.find_row(&row.of));
+                let led = led.filter(|(other, _)| *other != m);
+                let there = led.and_then(|(other, row)| self.value(other, row));
+                let here = self.value(m, *r);
+                there.zip(here).is_some_and(|(a, b)| (a - b).abs() > THERE)
+            };
+            let behind: BTreeSet<u32> = (0..machine.rows.len() as u32).filter(behind).collect();
+            let with = |part: &&PartMoves| match &part.moves {
+                Moves::With { rows } => rows.iter().any(|r| behind.contains(r)),
+                Moves::SetDown | Moves::Fixed => false,
+            };
+            out.extend(machine.parts.iter().filter(with).map(|part| part.node));
+        }
+        out
     }
 
     /// The button is up.
@@ -571,6 +634,7 @@ impl Moving {
         put(&mut self.at, machine, before.at);
         put(&mut self.values, machine, before.values);
         put(&mut self.stands, machine, before.stands);
+        self.led = before.led;
         self.stand_at(now, 0.0);
         if let Some(start) = before.resettle {
             self.settle(drag.number, machine, start);
@@ -583,6 +647,7 @@ impl Moving {
         self.at.remove(&machine);
         self.values.remove(&machine);
         self.stands.remove(&machine);
+        self.led.retain(|_, led| *led != machine);
         self.stand_at(now, 0.0);
     }
 
@@ -632,6 +697,7 @@ impl Moving {
         self.at.clear();
         self.values.clear();
         self.stands.clear();
+        self.led.clear();
         self.glide = None;
         self.goal = Arrangement::default();
         std::mem::take(&mut self.shown).displaces()
@@ -645,9 +711,11 @@ impl Moving {
             goal.squeezed.extend(&stands.squeezed);
             goal.pale.extend(&stands.pale);
         }
+        goal.pale.extend(self.left_behind());
         goal.moved.sort_by_key(|m| m.node);
         goal.squeezed.sort_by_key(|s| s.node);
         goal.pale.sort_unstable();
+        goal.pale.dedup();
         self.glide = (over > 0.0).then(|| Glide {
             from: self.arrangement(now),
             start: now,
@@ -799,6 +867,15 @@ impl Moving {
 
     /// Where a step has got to.
     fn take(&mut self, machine: usize, stand: Stand, now: f64, over: f64) {
+        let rows = self.movable.as_ref().map(|m| &m.machines[machine].rows);
+        for ((row, of), new) in (0..).zip(rows.into_iter().flatten()).zip(&stand.values) {
+            let changed = |old: f64| (old - new).abs() > THERE;
+            if let (RowOf::Parameter { name }, true) =
+                (&of.of, self.value(machine, row).is_some_and(changed))
+            {
+                self.led.insert(name.clone(), machine);
+            }
+        }
         self.at.insert(machine, stand.at);
         self.values.insert(machine, stand.values);
         let stands = Arrangement {
