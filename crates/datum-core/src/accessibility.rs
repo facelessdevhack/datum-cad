@@ -90,7 +90,7 @@
 //! prefilter's: a provably-apart member whose boolean would FAIL TO MEASURE is clear
 //! rather than indeterminate.
 
-use crate::assembly::{AssemblyGraph, SolveResult, Transform};
+use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
@@ -581,6 +581,8 @@ pub(crate) struct ToolRoom {
     pub length: f64,
     /// The conservative diameter against other parts ([`tool_clearance_dims`]).
     pub diameter: f64,
+    /// Where a bolt without a place of its own is taken to be for that ([`crate::stacked_bolt::on_the_axis`]).
+    pub stands: Option<crate::stacked_bolt::Stands>,
 }
 
 impl ToolRoom {
@@ -601,8 +603,7 @@ impl ToolRoom {
 /// screw head bears on the second operand, which lies on the `+Z` side of the mating plane).
 /// Its room starts under the head, or at the mating plane when the bearing face cannot be
 /// measured, and ends the screw's length, the washer and the stick-out beyond the mating
-/// plane. Any other bolt sits on the `+Z` stack axis with its head on top of the stack, or in its
-/// seat there ([`crate::stacked_bolt::head_over`]).
+/// plane. Any other bolt is taken to be on the `+Z` stack axis ([`crate::stacked_bolt::on_the_axis`]).
 pub(crate) fn tool_room(
     design: &Design,
     graph: &AssemblyGraph,
@@ -644,6 +645,7 @@ pub(crate) fn tool_room(
             axis,
             length: (length + washer - under_head).max(TOOL_STICKOUT_MM),
             diameter,
+            stands: None,
         });
     }
 
@@ -666,19 +668,17 @@ pub(crate) fn tool_room(
         );
     }
     let (diameter, length) = dims()?;
-    // Where the head FACE sits along +Z: the topmost extent of the two clamped
-    // members in their solved positions. The screw passes up through the stack and
-    // its head bears on the top face, so the tool reaches DOWN onto that face from
-    // above; we sweep the clearance cylinder from the head face OUTWARD (+Z).
-    let top = head_face_z(design, graph, solved, a, b)
-        .ok_or("could not derive the fastener head position from the solved assembly")?;
+    // The head bears on top of the stack, or in its seat there; the tool reaches down onto it from above, over the
+    // top of the stack: the clearance cylinder is swept from the head OUTWARD (+Z).
     let stack = ((graph, solved), conn, ([a, b], solids));
-    let seat = crate::stacked_bolt::head_over(design, stack, top, backend);
+    let on = crate::stacked_bolt::on_the_axis(design, stack, backend)
+        .ok_or("could not derive the fastener head position from the solved assembly")?;
     Ok(ToolRoom {
-        origin: [0.0, 0.0, seat + washer],
+        origin: [on.at[0], on.at[1], on.seat + washer],
         axis: [0.0, 0.0, 1.0],
-        length: length + (top - seat).max(0.0),
+        length: length + (on.top - on.seat).max(0.0),
         diameter,
+        stands: Some(on),
     })
 }
 
@@ -853,49 +853,6 @@ fn tool_clearance_dims(part: &StandardPart) -> Option<(f64, f64)> {
         return None;
     }
     Some((diameter, length))
-}
-
-/// The `+Z` height of the head FACE the tool bears on: the topmost `+Z` extent of
-/// the two clamped members in their SOLVED positions. The bolted stack is built
-/// along `+Z` (the second member sits on top of the first by its height), the screw
-/// passes up through both, and its head bears on the top face — so the tool reaches
-/// down onto the topmost face from above, and the clearance volume sweeps OUTWARD
-/// (+Z) from there. `None` if neither member has a solved position.
-fn head_face_z(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
-    a: usize,
-    b: usize,
-) -> Option<f64> {
-    let top_a = member_top_z(design, graph, solved, a);
-    let top_b = member_top_z(design, graph, solved, b);
-    match (top_a, top_b) {
-        (Some(x), Some(y)) => Some(x.max(y)),
-        (Some(x), None) => Some(x),
-        (None, Some(y)) => Some(y),
-        (None, None) => None,
-    }
-}
-
-/// The `+Z` coordinate of a member's TOP face in its solved position: its solved
-/// translation along `+Z` plus its own axial height (read from the IR). The current
-/// surface only produces pure-translation placements, so the solved `+Z` translation
-/// is the member's base `Z`. `None` if the member is unsolved.
-fn member_top_z(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
-    member: usize,
-) -> Option<f64> {
-    let tf: Transform = solved.placement(member)?;
-    let base_z = tf.trans[2];
-    let height = graph
-        .parts
-        .get(member)
-        .and_then(|p| crate::history::shape_height(design, p.shape))
-        .unwrap_or(0.0);
-    Some(base_z + height)
 }
 
 /// Build a tool-clearance cylinder: `diameter` × `length`, its base at `origin`, its axis
@@ -1262,12 +1219,14 @@ mod tests {
                     kind: crate::insertion::HardwareKind::Bolt {
                         screw: f.fastener,
                         washer: None,
+                        nut: None,
                     },
                     members: [f.joined.0, f.joined.1],
                     after,
                     bench,
                     displaced: 0,
                     legs: vec![([0.0, 0.0, 1.0], 100.0)],
+                    hold: None,
                     engaged: 0.0,
                     turning: 0.0,
                     path: None,
@@ -1294,6 +1253,7 @@ mod tests {
                 kind: crate::insertion::HardwareKind::Bolt {
                     screw: stuck.fastener,
                     washer: None,
+                    nut: None,
                 },
                 blocker: None,
                 why: "its way could not be measured".into(),

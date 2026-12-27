@@ -359,6 +359,7 @@ design: Design {
                 56.0,
             ),
             panel_nut: None,
+            nut: None,
             span: 1711..1746,
         },
     ],

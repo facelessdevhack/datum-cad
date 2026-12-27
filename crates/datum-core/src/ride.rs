@@ -174,7 +174,7 @@ fn setup_wheels(
 ) -> Result<Vec<WheelSetup>, Diagnostic> {
     let mut out = Vec::new();
     for (wi, w) in spec.wheels.iter().enumerate() {
-        let m = shape_member(design, graph, w.part).ok_or_else(|| {
+        let m = crate::assembly::member_of(design, graph, w.part).ok_or_else(|| {
             err(
                 "E0751",
                 "the wheel is not part of the emitted assembly",
@@ -402,15 +402,6 @@ fn mm(v: f64) -> String {
     crate::joint::num(v)
 }
 
-/// The member of `graph` whose construction history contains `shape`.
-fn shape_member(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Option<usize> {
-    let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
-    crate::assembly::member_owner_map(design, &members)
-        .get(shape.0)
-        .copied()
-        .flatten()
-}
-
 /// The display name of a member.
 fn name_of(names: &[String], m: usize) -> String {
     names
@@ -534,7 +525,7 @@ fn setup_one(
         None => None,
         Some(sh) => {
             let tspan = spec.tensioner.as_ref().map(|t| t.span).unwrap_or(spec.span);
-            let m = shape_member(design, graph, sh).ok_or_else(|| {
+            let m = crate::assembly::member_of(design, graph, sh).ok_or_else(|| {
                 err(
                     "E0751",
                     "the tensioner's idler is not part of the emitted assembly",

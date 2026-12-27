@@ -3564,6 +3564,7 @@ fn report_checks(
     let order = jobs.order.get();
     let covered = access.judge_in_order(design, graph, &order);
     report::diagnostics(&covered, source);
+    report::diagnostics(&order.grip_warnings(design, graph), source);
     if access.fasteners.is_empty() {
         report::line("accessibility: no bolted fasteners to check");
     } else {
@@ -4761,7 +4762,7 @@ fn robot_plan_infer(
             },
         ],
         edges: Vec::new(),
-        dangling: Vec::new(),
+        ..Default::default()
     };
     let solve = SolveResult {
         placements: vec![Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
