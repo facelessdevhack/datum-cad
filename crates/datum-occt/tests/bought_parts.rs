@@ -439,6 +439,9 @@ fn a_bought_part_between_two_parts_counts_beside_a_spring() {
     let (order, _) = mounted_by(&between, OrderSearch::Pruned);
     assert!(!order.is_ordered(), "{}", order.detail);
     assert!(named(&order, "servo"), "{}", order.detail);
+    // (#201: a design without bolts named its spring twice.)
+    let springs = order.detail.matches("spring #0 at").count();
+    assert_eq!(springs, 1, "{}", order.detail);
     // (A mouth as high as the chamber lets the sled in with it.)
     let wide = between.replace("box(41mm, 30mm, 12mm)", "box(41mm, 30mm, 30mm)");
     for source in [placed(&between, "servo"), wide] {
