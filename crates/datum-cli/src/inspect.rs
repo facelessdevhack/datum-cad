@@ -479,7 +479,7 @@ fn stl_bodies(
 /// run through themselves, face inwards, or make up bodies that overlap. This asks what `datum
 /// verify` asks for a `volume` ([`datum_core::geom::GeometryBackend::volume_overlaps`]), so neither
 /// tells a number that the other one has not. (Not of a plain surface: there the answer is certain,
-/// and to ask takes up to ten times as long as all the rest.)
+/// and to ask takes up to eight times as long as all the rest.)
 #[cfg(feature = "occt")]
 fn untold(
     backend: &mut datum_occt::OcctBackend,

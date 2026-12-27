@@ -1794,9 +1794,10 @@ pub fn mesh_bodies(tris: &[MeshTriangle]) -> Result<Vec<Vec<usize>>, String> {
 }
 
 /// Whether triangles are the surface of one plain body: one piece, facing outwards, with every edge
-/// between two of them that run along it one each way, and without two walls that lie back to back.
-/// Its volume is known unless the surface runs through itself (`Survey::open` says so). Of any
-/// other mesh `GeometryBackend::volume_overlaps` tells, which takes several times as long.
+/// between two of them that run along it one each way, and without two walls in one plane that face
+/// each other (they may lie back to back). Its volume is known unless the surface runs through
+/// itself (`Survey::open` says so). Of any other mesh `GeometryBackend::volume_overlaps` tells,
+/// which takes several times as long.
 pub fn is_plain_surface(tris: &[MeshTriangle]) -> bool {
     let vertices = numbered(tris);
     let edges = by_edge(&(0..tris.len()).collect::<Vec<_>>(), &vertices);
@@ -1811,40 +1812,31 @@ pub fn is_plain_surface(tris: &[MeshTriangle]) -> bool {
         return false;
     };
     let one_piece = (0..tris.len()).all(|i| sets.find(i) == 0);
-    one_piece && volume_from(from, tris) > 0.0 && !has_walls_back_to_back(tris)
+    one_piece && volume_from(from, tris) > 0.0 && !has_opposite_walls(tris)
 }
 
-/// Whether two of `tris` may lie in one plane, face each other and touch: looser than the kernel,
-/// to which 1e-7 mm are the same place, and true where that would take too long to tell.
-fn has_walls_back_to_back(tris: &[MeshTriangle]) -> bool {
+/// Whether two of `tris` may lie in one plane and face each other: looser than the kernel, to which
+/// 1e-7 mm are the same place, and true where it would take too long to tell.
+fn has_opposite_walls(tris: &[MeshTriangle]) -> bool {
     const NEAR: f64 = 1e-4;
     // Each by how far out from the origin its plane is, and the way it faces.
-    let mut walls: Vec<(f64, [f64; 3], &MeshTriangle)> = (tris.iter())
+    let mut walls: Vec<(f64, [f64; 3])> = (tris.iter())
         .map(|t| {
             let normal = unit(cross(sub(t[1], t[0]), sub(t[2], t[0])));
-            (dot(normal, t[0]), normal, t)
+            (dot(normal, t[0]), normal)
         })
         .collect();
     walls.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut most = 1000 * tris.len();
-    for (at, normal, t) in &walls {
+    for (at, normal) in &walls {
         let first = walls.partition_point(|w| w.0 < -at - NEAR);
         let there = walls.get(first..).unwrap_or_default();
-        for (_, other, s) in there.iter().take_while(|w| w.0 <= -at + NEAR) {
-            let Some(left) = most.checked_sub(1) else {
-                return true;
-            };
-            most = left;
-            if dot(*normal, *other) >= 0.0 || norm(cross(*normal, *other)) > 1e-5 {
-                continue;
-            }
-            let least = |t: &MeshTriangle, k: usize| t[0][k].min(t[1][k]).min(t[2][k]);
-            let greatest = |t: &MeshTriangle, k: usize| t[0][k].max(t[1][k]).max(t[2][k]);
-            if (0..3).all(|k| {
-                least(t, k) <= greatest(s, k) + NEAR && least(s, k) <= greatest(t, k) + NEAR
-            }) {
+        for (_, other) in there.iter().take_while(|w| w.0 <= -at + NEAR) {
+            let opposite = dot(*normal, *other) < 0.0 && norm(cross(*normal, *other)) <= 1e-5;
+            if opposite || most == 0 {
                 return true;
             }
+            most -= 1;
         }
     }
     false
@@ -2653,7 +2645,7 @@ mod tests {
 
     // Value: protects=only a mesh whose volume is certain is called plain, so that `datum inspect`
     // asks the kernel about any other; fails_when=one that faces inwards, is open, is several, or has
-    // two walls back to back passes; why_new=the question is new; seam=none; no_claim=a surface that
+    // two walls that may lie back to back passes; why_new=the question is new; seam=none; no_claim=a surface that
     // runs through itself, which the survey tells (facets_bodies.rs holds both against the kernel)
     #[test]
     fn a_plain_surface_is_one_whose_volume_is_certain() {
