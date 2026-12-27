@@ -295,10 +295,10 @@ fn an_eighth_of_a_ball_of_splines_with_weights_has_the_measures_of_a_ball() {
         // About the middle of the ball x^2 adds up to a fifth of r^2, and x y to r^5 / 15.
         let turned = 2.0 * (80.0 - 7.5 * 7.5) * volume;
         let across = 7.5 * 7.5 * volume - 3.2e6 / 15.0;
-        for i in 0..3 {
-            for j in 0..3 {
+        for (i, row) in body.inertia.iter().enumerate() {
+            for (j, got) in row.iter().enumerate() {
                 let want = if i == j { turned } else { across };
-                within(body.inertia[i][j], want, 1e-9 * turned, &what);
+                within(*got, want, 1e-9 * turned, &what);
             }
         }
     }

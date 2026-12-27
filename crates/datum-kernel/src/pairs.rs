@@ -689,6 +689,9 @@ pub(crate) fn counted_too_often(kept: &Operands, s: &Shape) -> Answer<Vec<Correc
     Ok(parts)
 }
 
+/// What a body shares with another one: the number of that, the volume they share, and how far (mm³) it is off.
+type SharedWith = (usize, Shape, f64);
+
 /// All bodies hold together what each one holds, less what it shares with those before it. That again are bodies that
 /// may overlap. One that lies in another adds nothing, and nobody has to ask what else it shares.
 fn shared_among(
@@ -697,9 +700,8 @@ fn shared_among(
     sign: f64,
     parts: &mut Vec<Correction>,
 ) -> Answer<()> {
-    // By number those that lie in no other one so far, each with what it shares with those before it and how far that
-    // is off.
-    let mut own: Vec<(usize, Vec<(usize, Shape, f64)>)> = Vec::new();
+    // By number those that lie in no other one so far, each with what it shares with those before it.
+    let mut own: Vec<(usize, Vec<SharedWith>)> = Vec::new();
     for (k, x) in bodies.iter().enumerate() {
         let (mut shares, mut within, mut gone) = (Vec::new(), false, Vec::new());
         for &(i, _) in &own {
