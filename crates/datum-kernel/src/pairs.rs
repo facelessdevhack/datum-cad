@@ -19,7 +19,7 @@ use crate::booleans::boolean_of_groups;
 use crate::bounds::wide_box;
 use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, Answer, Failure, Result};
-use crate::integral::Integral;
+use crate::integral::{volume_properties, Integral, MassProperties};
 use crate::operands::{common_room, Operands, Piece, Placed};
 use crate::second_look::{ball_in_both, ball_outside, is_little, off, Ball};
 use crate::skins::remedy_for;
@@ -641,6 +641,49 @@ impl OcctCtx {
             Ok(told)
         })
     }
+}
+
+/// So many places that several bodies share are looked at for one centre of mass.
+const MOST_SHARED: usize = 500;
+
+/// What has to be added (1) to the bodies of `s` one by one, or taken off them (-1), so that every place counts once.
+pub(crate) fn counted_too_often(kept: &Operands, s: &Shape) -> Answer<Vec<(f64, MassProperties)>> {
+    let mut parts = Vec::new();
+    let loose = Explorer::new(s, ShapeEnum::Face, ShapeEnum::Solid).more();
+    if loose || Explorer::find(s, ShapeEnum::Solid).take(2).count() > 1 {
+        shared_among(kept, &kept.bodies_that_add_up(s)?, -1.0, &mut parts)?;
+    }
+    Ok(parts)
+}
+
+/// All bodies hold together what each one holds, less what it shares with those before it. That again are bodies that
+/// may overlap.
+fn shared_among(
+    kept: &Operands,
+    bodies: &[Piece],
+    sign: f64,
+    parts: &mut Vec<(f64, MassProperties)>,
+) -> Answer<()> {
+    for (k, x) in bodies.iter().enumerate() {
+        let mut both = Vec::new();
+        for y in &bodies[..k] {
+            work::tick();
+            let shared = share(x, y, "centroid")?;
+            let Some(body) = &shared.body else { continue };
+            if shared.volume.value <= NOTHING_SHARED {
+                continue;
+            }
+            if parts.len() >= MOST_SHARED {
+                fail!("its bodies overlap in more than {MOST_SHARED} places");
+            }
+            let mut all = volume_properties(body)?;
+            all.mass.error = Overlap::of(&shared)?.error;
+            parts.push((sign, all));
+            both.append(&mut kept.pieces(&kept.of(body)?)?);
+        }
+        shared_among(kept, &both, -sign, parts)?;
+    }
+    Ok(())
 }
 
 /// Every two of `pieces`.

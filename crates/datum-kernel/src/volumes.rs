@@ -16,8 +16,9 @@ use crate::bounds::tight_box;
 use crate::context::OcctCtx;
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::{
-    area_integral, area_properties, volume_integral, volume_properties, Integral,
+    area_integral, area_properties, volume_integral, volume_properties, Integral, MassProperties,
 };
+use crate::pairs::counted_too_often;
 use crate::skins::runs_through_itself;
 use crate::types::{CentroidResult, MateResult};
 
@@ -327,25 +328,54 @@ fn survey_of(s: &Shape) -> Answer<Vec<f64>> {
 /// A centre that may be off by more than this (mm) is none.
 const CENTRE_ERROR: f64 = 1e-4;
 
-/// The centre of mass of shape `h`. An error where it is not known to [`CENTRE_ERROR`], or `h` bounds no volume.
+/// The centre of mass of what the bodies of shape `h` hold together: a place in two of them counts once. An error where
+/// it is not known to [`CENTRE_ERROR`], or `h` bounds no volume.
 pub fn centroid(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<CentroidResult> {
     called("centroid", || {
         let s = ctx.shape(h)?;
-        let measured = volume_properties(s)?;
-        if measured.mass.value <= 0.0 {
+        let whole = volume_properties(s)?;
+        if whole.mass.value <= 0.0 {
             fail!("the shape has no measurable volume");
         }
         if has_open_surface(s) {
             fail!("an open surface encloses nothing that has a middle");
         }
+        let others = counted_too_often(&ctx.operands, s)?;
+        let (centre, error) = middle_of(&whole, &others)?;
         // (So that an error that is no number is one too.)
-        let close = measured.centre_error <= CENTRE_ERROR;
+        let close = error <= CENTRE_ERROR;
         if !close {
             fail!("it could not be measured closely enough");
         }
-        let (x, y, z) = measured.centre.coord();
+        let (x, y, z) = centre.coord();
         Ok(CentroidResult { x, y, z })
     })
+}
+
+/// The middle of `whole` with the `others`, each times its sign, and how far it may be off.
+fn middle_of(whole: &MassProperties, others: &[(f64, MassProperties)]) -> Answer<(XYZ, f64)> {
+    if others.is_empty() {
+        return Ok((whole.centre, whole.centre_error));
+    }
+    let (mut mass, mut unsure) = (whole.mass.value, whole.mass.error);
+    let mut moment = XYZ::default();
+    for (sign, other) in others {
+        work::tick();
+        mass += sign * other.mass.value;
+        unsure += other.mass.error;
+        moment += (other.centre - whole.centre) * (sign * other.mass.value);
+    }
+    if mass <= unsure {
+        fail!("what its bodies share is not known closely enough");
+    }
+    let centre = whole.centre + moment * (1.0 / mass);
+    let off = |part: &MassProperties| {
+        part.mass.value * part.centre_error + part.mass.error * (part.centre - centre).modulus()
+    };
+    let error = others
+        .iter()
+        .fold(off(whole), |sum, (_, part)| sum + off(part));
+    Ok((centre, error / (mass - unsure)))
 }
 
 /// A face that a part can be mated by.

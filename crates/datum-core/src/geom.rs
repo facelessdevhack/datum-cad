@@ -2819,11 +2819,12 @@ pub trait GeometryBackend {
         self.measure_bbox(h)
     }
 
-    /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of solid `h`.
+    /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of `h`.
     /// The OCCT backend measures it over the same closed surface as [`GeometryBackend::volume`]
     /// (the shim's `measure.cpp`), so it is the geometry's real centroid, NOT the AABB midpoint.
-    /// A shape with an open surface ([`GeometryBackend::has_open_surface`]) has none, and one
-    /// that is not known to 1e-4 mm is none: an `Err`.
+    /// A place in several solids of `h` counts once. A shape with an open surface
+    /// ([`GeometryBackend::has_open_surface`]) has none, and one that is not known to 1e-4 mm is
+    /// none: an `Err`.
     ///
     /// This is the reference assembly-motion inference pins the mating-axis SIGN from (the
     /// moving centroid projected on the axis relative to the static one). The AABB midpoint is

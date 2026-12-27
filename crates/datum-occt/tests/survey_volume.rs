@@ -623,3 +623,44 @@ fn an_open_body_names_what_bounds_no_volume() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=a place in several solids of a shape counts once in its centroid; fails_when=the solids are added up (11.67 mm for two boxes that hold 0 to 25 together: the middle is pulled to what they share, and can point a mating axis the wrong way), or what three share is taken off three times; why_new=no test asked for the centroid of a shape of several solids; seam=none; no_claim=which commands put such shapes together (none today: `robot-plan --infer` asks solid by solid).
+#[test]
+fn a_place_in_several_solids_counts_once_in_the_centroid() {
+    let mut b = OcctBackend::new();
+    let mut block = |from: f64, to: f64, size: f64| {
+        let block = b.box3(to - from, size, size).expect("block");
+        b.translate(block, from, 0.0, 0.0).expect("place")
+    };
+    let first = block(0.0, 10.0, 10.0);
+    let second = block(5.0, 25.0, 10.0);
+    let (within, beside, far) = (
+        block(1.0, 3.0, 2.0),
+        block(25.0, 45.0, 10.0),
+        block(24.0, 44.0, 10.0),
+    );
+    let (across, wide) = (block(4.0, 8.0, 10.0), block(-1.0, 7.0, 10.0));
+    for (what, solids, middle) in [
+        ("two that overlap", vec![first, second], 12.5),
+        ("one in the other", vec![first, within], 5.0),
+        ("one twice", vec![second, second], 15.0),
+        ("two side by side", vec![second, beside], 25.0),
+        ("three in a row", vec![first, second, far], 22.0),
+        ("three in one place", vec![first, second, across], 12.5),
+        ("four in one place", vec![first, second, across, wide], 12.0),
+    ] {
+        let all = b.compound(&solids).expect("compound");
+        let got = b.centroid(all).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!((got[0] - middle).abs() < 1e-9, "{what}: {got:?}");
+    }
+
+    // A drum O20 on a plate, let 4 mm into it: 2 mm of the plate are below it.
+    let plate = b.box3(40.0, 40.0, 6.0).expect("plate");
+    let plate = b.translate(plate, -20.0, -20.0, 0.0).expect("place");
+    let drum = b.cylinder(20.0, 30.0).expect("drum");
+    let drum = b.translate(drum, 0.0, 0.0, 2.0).expect("place");
+    let all = b.compound(&[plate, drum]).expect("compound");
+    let (flat, above) = (9600.0, std::f64::consts::PI * 100.0 * 26.0);
+    let middle = (flat * 3.0 + above * 19.0) / (flat + above);
+    near(b.centroid(all).expect("centroid"), [0.0, 0.0, middle], 1e-7);
+}
