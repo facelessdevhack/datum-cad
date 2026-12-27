@@ -425,9 +425,12 @@ impl Around {
         each.fold(f64::INFINITY, f64::min) + h
     }
 
-    /// From where to where what it has beside the point goes. `None`: nothing is there.
-    fn ends(&self) -> Option<[f64; 2]> {
-        let walls = || self.near.iter().filter(|w| !w.level);
+    /// From where to where the walls go that it has within `r` of the point, or else the nearest ones: a pocket under the
+    /// hole, or a rib beside it, is none of that. `None`: nothing is there.
+    fn ends(&self, r: f64) -> Option<[f64; 2]> {
+        let upright = || self.near.iter().filter(|w| !w.level);
+        let nearest = upright().map(|w| w.far).reduce(f64::min)?;
+        let walls = || upright().filter(|w| w.far <= r.max(nearest + 1e-6));
         let low = walls().map(|w| w.low).reduce(f64::min)?;
         Some([low, walls().map(|w| w.high).reduce(f64::max)?])
     }
@@ -813,7 +816,7 @@ impl Proof {
             // The kernel is asked at the middle of what the square is in, and last at the smallest one itself.
             let at = match square.asked {
                 true => square.at,
-                false => self.middle(k, &square, height),
+                false => self.middle(k, &square, height, [true; 2]),
             };
             (square.last, square.asked) = (square.asked, true);
             if !square.last && self.is_done_at(k, &square, at) {
@@ -979,9 +982,19 @@ impl Proof {
         let Is::Open(height) = is else { return is };
         if square.tried < 3 && h < 0.25_f64.powi(1 + square.tried) * half {
             square.tried += 1;
-            let at = self.middle(k, square, height);
-            let by = long([at[0] - square.at[0], at[1] - square.at[1]]) + h;
-            if !self.goal.short && by <= half && self.holds(k, &square.near, at) {
+            let at = self.middle(k, square, height, [true; 2]);
+            let from = |at: [f64; 2]| long([at[0] - square.at[0], at[1] - square.at[1]]) + h;
+            let by = from(at);
+            // (Midway between two holes out of line it may touch both, and stand free in the middle of one.)
+            let holding = [[true; 2], [false, true], [true, false]].into_iter();
+            let holding = holding.filter(|_| !self.goal.short).find_map(|of| {
+                let at = match of {
+                    [true, true] => at,
+                    _ => self.middle(k, square, height, of),
+                };
+                (from(at) <= half && self.holds(k, &square.near, at)).then_some(at)
+            });
+            if let Some(at) = holding {
                 self.held[held].put(at);
                 return Is::Done;
             }
@@ -1002,17 +1015,19 @@ impl Proof {
         Is::Open(height)
     }
 
-    /// The point near the square's middle, less than half the bolt's width away, that is the farthest from the walls of
-    /// both parts: the middle of the hole it is in, at this height (`None`: of the upper part's).
-    fn middle(&self, k: usize, square: &Square, height: Option<f64>) -> [f64; 2] {
+    /// The point near the square's middle, less than half the bolt's width away, that is the farthest from the walls
+    /// `of` the upper part, the lower one, or both: the middle of the hole it is in, at this height (`None`: of the
+    /// upper part's).
+    fn middle(&self, k: usize, square: &Square, height: Option<f64>, of: [bool; 2]) -> [f64; 2] {
         let most = 0.49 * self.bolt.nominal - square.half * std::f64::consts::SQRT_2;
         let [upper, lower] = self.reaches();
         let u = self.around(k, 0, &square.near[0], square.at, upper);
         let l = self.around(k, 1, &square.near[1], square.at, lower);
-        let cuts: Vec<[[f64; 2]; 2]> = height.map_or(Vec::new(), |z| {
+        let cuts: Vec<[[f64; 2]; 2]> = height.filter(|_| of[1]).map_or(Vec::new(), |z| {
             l.near.iter().filter_map(|w| cut(&w.t, z)).collect()
         });
-        let covered: Vec<[[f64; 2]; 3]> = u.near.iter().map(|w| w.t.map(flat)).collect();
+        let walls = u.near.iter().filter(|_| of[0]);
+        let covered: Vec<[[f64; 2]; 3]> = walls.map(|w| w.t.map(flat)).collect();
         let free = |p: [f64; 2]| {
             let less = |q: [f64; 2]| [q[0] - p[0], q[1] - p[1]];
             let of_upper = covered.iter().map(|t| off(&t.map(less)).0);
@@ -1083,8 +1098,8 @@ impl Proof {
             (false, short) => {
                 let none = self.lets_none_in(k, l, &seat, h)
                     || short && self.is_short_in_the_open(k, l, &seat, (at, h));
-                // (Its tip may be below that part: then half way down.)
-                (!none).then(|| match l.ends() {
+                // (Its tip may be below the hole: then half way down that.)
+                (!none).then(|| match l.ends(0.5 * self.bolt.thread() + h) {
                     Some([low, high]) if seat.tip <= low => 0.5 * (low + high),
                     _ => seat.tip,
                 })

@@ -1112,3 +1112,39 @@ fn a_bolt_through_two_plates_a_little_out_of_line_is_ordered() {
         case("a thick plate", 6.0, small, small, [0.1, 0.0]),
     ]);
 }
+
+// Value: protects=two plates are ordered with any bolt that stands free in the middle of the lower hole, also where it
+// touches that midway between the two, over a pocket for its nut, and beside a rib; and not where the holes are so far
+// out of line that it does not get through; fails_when=that middle is looked for with the walls of both holes, or half
+// way down all that is near the bolt (INDETERMINATE), or a point counts that the bolt does not get to (ORDERED);
+// why_new=an M3 is found free beside the point midway, and nothing is near the holes of the other plates;
+// seam=none; no_claim=holes so far out of line that nothing of the two is one hole any more
+#[test]
+fn what_is_near_a_hole_out_of_line_leaves_the_bolt_ordered() {
+    // Two holes so wide in a lid, and in `base` two of these so far out of line with them.
+    let bolted = |(wide, off): (f64, f64), base: &str, hole: &str, (bolt, long): (&str, f64)| {
+        let two = |x: f64, hole: &str| [at(-x, 15.0, hole), at(x, 15.0, hole)];
+        let lid = cut(
+            "plate(80mm, 0mm, 2.5mm)",
+            &two(25.0, &square(wide, -20.0, 5.0)),
+        );
+        let body = held(&cut(base, &two(25.0 + off, hole)), &lid, long);
+        ordered(&body.replace("cap_screw(M3", &format!("cap_screw({bolt}")))
+    };
+    let (small, wide) = (square(3.2, -20.0, 5.0), square(5.2, -20.0, 5.0));
+    let nut = "move(extrude(regular_profile(6, 5.6mm), 10mm, datum_z()), 0mm, 0mm, -11.6mm)";
+    let trap = format!("fuse({small}, {nut})");
+    let [plain, thick] = ["plate(80mm, -3mm, 0mm)", "plate(80mm, -4mm, 0mm)"];
+    let rib = "fuse(plate(80mm, -3mm, 0mm), move(box(80mm, 2mm, 15mm), -40mm, 18.5mm, -15mm))";
+    let [yes, not_known] = [OrderOutcome::Ordered, OrderOutcome::Indeterminate];
+    let m3 = ("M3", 8.0);
+    let m5 = bolted((5.2, 0.18), plain, &wide, ("M5", 12.0));
+    is(&m5, yes, "free in the lower hole");
+    is(&bolted((3.2, 0.1), thick, &trap, m3), yes, "over a pocket");
+    is(&bolted((3.2, 0.1), rib, &small, m3), yes, "beside a rib");
+    is(
+        &bolted((3.2, 0.6), plain, &small, m3),
+        not_known,
+        "too far out",
+    );
+}
