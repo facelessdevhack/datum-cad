@@ -1778,6 +1778,25 @@ fn brought_back_after_the_build_of_the_first_drag_came() {
     assert_eq!((shown(&rig), displaced(&rig)), (14, false));
 }
 
+/// Another tab has set the width while the part was held. But the hand has moved that part since, to
+/// where the model on the screen has it: the last one counts.
+#[test]
+fn brought_back_after_another_tab_has_set_the_same_value() {
+    let mut rig = ready();
+    let at = let_go_at_4(&mut rig);
+    let there = pull_from_4(&mut rig, at, 0.0);
+    let mut p = rows();
+    let width = p.rows.iter_mut().find(|r| r.name == "width").unwrap();
+    width.pin = Some("8mm".into());
+    rig.server.get().set_params(p);
+    rig.settle();
+    let_go(&mut rig, there);
+    answer(&mut rig, Ok(brought_back(&machine_scene(12))));
+    assert_eq!(edited(&rig).0, ["width"]);
+    assert_eq!(changes(&rig)[1].0["width"], "120mm");
+    assert!(!rig.says("stay as they are set"));
+}
+
 /// Let go where it was taken, before and after the build for that place has come, and after it
 /// failed.
 #[test]
