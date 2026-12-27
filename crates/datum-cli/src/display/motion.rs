@@ -40,8 +40,9 @@ use crate::sources::Sources;
 /// Between two poses on the way to another way to stand no joint goes further than this, mm or
 /// rad: the page draws straight lines between them.
 const WAY_STEP: [f64; 2] = [5.0, 0.1];
-/// And there are no more of them.
-const WAY_STEPS: f64 = 40.0;
+/// And there are no more of them: through a closed loop each pose takes about 10 ms, and the whole
+/// answer has to stay far below the time a step may take.
+const WAY_STEPS: f64 = 24.0;
 
 /// What can be moved in the build of one folder.
 pub(super) struct Motion {

@@ -399,6 +399,7 @@ fn a_drag_of_a_few_points_moves_and_does_not_select() {
     let mut rig = ready();
     let to = drag(&mut rig, Vec2::new(4.0, 0.0));
     let_go(&mut rig, to);
+    answer(&mut rig, Ok(reached(&machine_scene(12), 0.5)));
     assert_eq!(kinds(&rig), ["movable", "pull", "settle"]);
     assert!(selected(&rig).is_empty());
 }
@@ -465,7 +466,9 @@ fn it_asks_on_while_underway_and_not_once_stopped_nearby() {
     let underway = stand(&s, 2.0, StandEnd::Underway, 3.0);
     answer(&mut rig, Ok(Answer::Stand(underway)));
     assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
-    let near = stand(&s, 3.0, StandEnd::Stopped { by: vec![] }, 0.5);
+    // Within a point of the screen: it is there for the eye, and no other way is looked for.
+    let pixel = pulled(&rig).sight.pixel;
+    let near = stand(&s, 3.0, StandEnd::Stopped { by: vec![] }, 0.5 * pixel);
     answer(&mut rig, Ok(Answer::Stand(near)));
     for _ in 0..4 {
         rig.settle();
@@ -475,6 +478,21 @@ fn it_asks_on_while_underway_and_not_once_stopped_nearby() {
         note(&rig).as_deref(),
         Some("width 3.00 mm, cannot go further")
     );
+}
+
+#[test]
+fn a_part_a_few_points_away_is_near_enough_to_try_another_way() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    let pixel = pulled(&rig).sight.pixel;
+    assert!(3.0 * pixel < 1.0, "well below a millimetre: {pixel}");
+    let near = stand(&s, 3.0, StandEnd::Stopped { by: vec![] }, 3.0 * pixel);
+    answer(&mut rig, Ok(Answer::Stand(near)));
+    for _ in 0..30 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig), ["movable", "pull", "other"]);
 }
 
 #[test]
@@ -622,6 +640,79 @@ fn a_second_drag_keeps_the_start_of_one_that_was_never_answered() {
         panic!("{:?}", kinds(&rig));
     };
     assert_eq!(settle.from, vec![vec![7.0]]);
+}
+
+/// Pressed and moved, and let go before the first answer.
+fn flick(rig: &mut Rig) -> Pos2 {
+    let to = drag(rig, Vec2::new(40.0, 0.0));
+    hover(rig, to + Vec2::new(30.0, 0.0));
+    let_go(rig, to + Vec2::new(30.0, 0.0));
+    to + Vec2::new(30.0, 0.0)
+}
+
+#[test]
+fn a_flick_let_go_before_the_first_answer_still_comes_to_the_pointer() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    flick(&mut rig);
+    assert_eq!(kinds(&rig), ["movable", "pull"], "the first is waited for");
+    let first = pulled(&rig);
+    let underway = stand(&s, 3.0, StandEnd::Underway, 2.0);
+    answer(&mut rig, Ok(Answer::Stand(underway)));
+    let second = pulled(&rig);
+    assert_ne!(second.sight, first.sight, "where the pointer was left");
+    let underway = stand(&s, 5.0, StandEnd::Underway, 1.0);
+    answer(&mut rig, Ok(Answer::Stand(underway)));
+    answer(&mut rig, Ok(reached(&s, 6.0)));
+    assert_eq!(kinds(&rig), ["movable", "pull", "pull", "pull", "settle"]);
+    let (_, Query::Settle(settle)) = last(&rig) else {
+        panic!("{:?}", kinds(&rig));
+    };
+    assert_eq!(settle.at, vec![vec![6.0]]);
+}
+
+#[test]
+fn a_part_that_never_arrives_is_settled_after_so_many_steps() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    flick(&mut rig);
+    for _ in 0..100 {
+        if kinds(&rig).last() == Some(&"settle") {
+            break;
+        }
+        let underway = stand(&s, 3.0, StandEnd::Underway, 2.0);
+        answer(&mut rig, Ok(Answer::Stand(underway)));
+    }
+    // The one from before letting go, and forty more.
+    assert_eq!(kinds(&rig).iter().filter(|k| **k == "pull").count(), 41);
+    assert_eq!(kinds(&rig).last(), Some(&"settle"));
+}
+
+#[test]
+fn esc_or_a_press_ends_the_way_to_the_pointer_at_once() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    flick(&mut rig);
+    let underway = stand(&s, 3.0, StandEnd::Underway, 2.0);
+    answer(&mut rig, Ok(Answer::Stand(underway.clone())));
+    let (asked, _) = last(&rig);
+    rig.key(Key::Escape);
+    let cancel = ClientMsg::Cancel { request: asked };
+    assert!(rig.server.get().heard.contains(&cancel));
+    assert!(!displaced(&rig), "back to where it was grabbed");
+    assert_eq!(kinds(&rig).last(), Some(&"pull"), "and no numbers");
+
+    flick(&mut rig);
+    answer(&mut rig, Ok(Answer::Stand(underway)));
+    let (asked, _) = last(&rig);
+    let beside = rig.screen(BESIDE);
+    press(&mut rig, beside);
+    let cancel = ClientMsg::Cancel { request: asked };
+    assert!(rig.server.get().heard.contains(&cancel));
+    let (_, Query::Settle(settle)) = last(&rig) else {
+        panic!("{:?}", kinds(&rig));
+    };
+    assert_eq!(settle.at, vec![vec![3.0]]);
 }
 
 #[test]

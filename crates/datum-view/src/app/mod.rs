@@ -1864,7 +1864,7 @@ impl ViewerApp {
         }
         let pressed_with = |keys, k| ui.input(|i| i.modifiers == keys && i.key_pressed(k));
         let pressed = |k| pressed_with(Modifiers::NONE, k);
-        if pressed(Key::Escape) {
+        if pressed(Key::Escape) && !self.moving.escape(self.now) {
             self.step_back();
         }
         if pressed_with(Modifiers::SHIFT, Key::F) {
@@ -2199,6 +2199,9 @@ impl ViewerApp {
     fn go_moving(&mut self, ui: &Ui) {
         if !ui.input(|i| i.pointer.any_down()) {
             self.moving.rows_let_go();
+        }
+        if ui.input(|i| i.pointer.any_pressed()) {
+            self.moving.pressed();
         }
         if self.moving.idle() {
             self.show_waiting();
