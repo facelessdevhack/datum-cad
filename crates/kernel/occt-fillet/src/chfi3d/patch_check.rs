@@ -234,19 +234,20 @@ fn from_edge(s: &Support, rail: &Rail, p: &XYZ) -> Option<f64> {
     beyond(p, &c, &[a, b], r).filter(|_| within)
 }
 
-/// How far `p` lies outside of the nearest of the balls on both faces and on a face and an edge. Nothing where the ball on
-/// both faces cannot be asked. Distances up to `enough` are not looked into. `last` as in [`from_faces`].
+/// How far `p` lies outside of the nearest of the balls on both faces and on a face and an edge. Nothing where none of them
+/// reaches `p`, or the ball on both faces is not found. Distances up to `enough` are not looked into. `last` as in
+/// [`from_faces`].
 fn beside(on: &[Support; 2], rails: &[Rail], p: &XYZ, enough: f64, last: &mut Option<Ball>) -> Option<f64> {
-    let mut off = from_faces(on, p, enough, last)?;
-    for rail in rails {
-        for s in on {
-            if off.abs() <= enough {
-                return Some(off);
-            }
-            off = from_edge(s, rail, p).filter(|o| o.abs() < off.abs()).unwrap_or(off);
+    let mut off = from_faces(on, p, enough, last);
+    // (The ball on a face and an edge touches lower than the one on both faces, and reaches places that this one does not.)
+    last.as_ref()?;
+    for (rail, s) in rails.iter().flat_map(|rail| on.iter().map(move |s| (rail, s))) {
+        if off.is_some_and(|off| off.abs() <= enough) {
+            break;
         }
+        off = off.into_iter().chain(from_edge(s, rail, p)).min_by(|a, b| a.abs().total_cmp(&b.abs()));
     }
-    Some(off)
+    off
 }
 
 /// The largest distance of `face`, a face of a round, from the ball that rolls, and where it is.

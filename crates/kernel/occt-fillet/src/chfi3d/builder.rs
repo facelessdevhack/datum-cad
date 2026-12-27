@@ -521,8 +521,9 @@ impl Builder {
                     continue;
                 }
                 // A surface on an edge has lost a face: it is that of the nearest surface that still has both.
-                let whole = set.iter().enumerate().filter(|(_, sd)| on_faces(sd));
-                let Some((_, whole)) = whole.min_by_key(|(j, _)| j.abs_diff(k)) else { continue };
+                let nearest = || (0..set.len()).filter(|&j| on_faces(&set[j])).min_by_key(|j| j.abs_diff(k));
+                let Some(whole) = (if on_faces(sd) { Some(k) } else { nearest() }) else { continue };
+                let whole = &set[whole];
                 let whole = whole.get();
                 let places = |fd: &ChFiDSSurfData, side: i32| -> Result<Vec<Pnt2d>> {
                     let line = fd.interference(side);
@@ -748,6 +749,7 @@ impl Builder {
         self.my_evi_map.clear();
         self.badstripes.clear();
         self.badvertices.clear();
+        self.patch_off = None;
 
         self.my_list_stripe.retain(|st| st.get().spine().is_some());
         for st in &self.my_list_stripe {

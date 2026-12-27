@@ -498,6 +498,66 @@ fn a_round_that_would_stick_out_over_the_next_face_is_refused() {
     assert!(out[0].max(out[1]) > 0.01, "{p:?} is {out:?} mm outside");
 }
 
+/// A block below z = 0 whose upper right edge goes along y from the front y = 0, and a region around that edge. With a
+/// `notch` the region has an inward edge below it too, with room for a round of 50 mm on each.
+fn a_block(mut c: Pin<&mut OcctCtx>, notch: bool) -> (usize, usize) {
+    let mut block = |x: f64, y: f64, size: [f64; 3]| {
+        let block = c.as_mut().box3(size[0], size[1], size[2]).unwrap();
+        c.as_mut().translate(block, x, y, x).unwrap()
+    };
+    let thin = [0.02, 400.0, 0.02];
+    let (body, region) = (block(-200.0, 0.0, [200.0; 3]), block(-0.01, -100.0, thin));
+    if !notch {
+        return (body, region);
+    }
+    let (step, inward) = (
+        block(-300.0, -100.0, [200.0, 400.0, 200.0]),
+        block(-100.01, -100.0, thin),
+    );
+    let body = c.as_mut().cut(body, step).unwrap();
+    (body, c.fuse(region, inward).unwrap())
+}
+
+/// The round of 50 mm on the outward edge of [`a_block`], when a slanting plane has cut its front end away. The kernel ends
+/// the round on the front, and the middle of that end goes `over` mm beyond the plane.
+fn assert_sticks_out(notch: bool, over: f64) {
+    let mut c = new_ctx(DIGESTS);
+    let (body, region) = a_block(c.pin_mut(), notch);
+    // The normal is (1, -1, 1), and the middle of the round lies at x = z = -(1 - 1 / sqrt 2) 50.
+    let (t, w) = ((1.0 / 3f64.sqrt()).acos(), -PI / 4.0);
+    let d = (2f64.sqrt() - 2.0) * 50.0 / 3f64.sqrt() - over;
+    let corner = beyond(c.pin_mut(), t, w, d);
+    let body = c.pin_mut().cut(body, corner).unwrap();
+    let Err(e) = c.pin_mut().round_in(body, region, 50.0, false) else {
+        panic!("this body was wrong whenever it was built: compare it with the plane")
+    };
+    assert!(e.what().contains(" runs into a wall "), "{}", e.what());
+    let out = above(t, w, d, place_named(e.what()));
+    assert!(out > 0.01 && out < over + 0.001, "{out} mm: {}", e.what());
+}
+
+/// Only 4.4 of the 90 degrees of the end stick out, less than the distance of 16 places along it.
+#[test]
+fn a_round_that_sticks_out_in_a_narrow_place_is_refused() {
+    assert_sticks_out(false, 0.03);
+}
+
+/// An inward edge in the same region does not hide that.
+#[test]
+fn an_inward_round_does_not_hide_an_outward_one_that_sticks_out() {
+    assert_sticks_out(true, 1.0);
+}
+
+/// The round of an inward edge ends beside the old front, and that is no fault. It adds what the outward one takes away.
+#[test]
+fn an_inward_round_may_end_beside_the_old_face() {
+    let mut c = new_ctx(DIGESTS);
+    let (body, region) = a_block(c.pin_mut(), true);
+    let round = c.pin_mut().round_in(body, region, 50.0, false).unwrap();
+    let volume = c.volume(round).unwrap();
+    assert!((volume - 6.0e6).abs() < 1.0, "{volume}");
+}
+
 /// Rounds of all edges and of edges by their keys name the place too, not only that the radius may be too large (#282).
 #[test]
 fn a_refused_round_without_a_region_names_the_place() {

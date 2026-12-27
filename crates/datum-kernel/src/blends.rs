@@ -444,7 +444,7 @@ impl OcctCtx {
             Some(first) => rounded(&solid, first, &edges, size, chamfer)?,
             None => fail!("the kernel does not take one of the edges"),
         };
-        let (result, blend) = match made {
+        let (result, mut blend) = match made {
             Ok(made) => made,
             Err((failure, blend)) => {
                 let selected = if keys.is_some() { "selected " } else { "" };
@@ -456,7 +456,7 @@ impl OcctCtx {
             }
         };
         if !chamfer {
-            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op())? {
+            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op_mut())? {
                 fail!(
                     "the round of {size} mm runs into a wall beside the edge, such as that of a hole, at \
                      ({x:.3}, {y:.3}, {z:.3}): make it smaller, or cut the hole after the round"
@@ -555,9 +555,9 @@ impl OcctCtx {
         if !is_valid(&solid)? {
             fail!("the input solid is not a valid B-rep (BRepCheck), so it cannot be rounded reliably");
         }
-        let (result, blend) = build_round(&solid, &selected, size, chamfer)?;
+        let (result, mut blend) = build_round(&solid, &selected, size, chamfer)?;
         if !chamfer {
-            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op())? {
+            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op_mut())? {
                 fail!(
                     "the round of {size} mm runs into a wall beside the edge, such as that of a hole, at \
                      ({x:.3}, {y:.3}, {z:.3}): make it smaller, or cut the hole after the round"
