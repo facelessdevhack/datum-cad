@@ -33,7 +33,6 @@ mod raster;
 mod same;
 #[cfg(feature = "occt")]
 mod sheet;
-#[cfg(feature = "occt")]
 pub(crate) mod source;
 #[cfg(test)]
 mod tests;

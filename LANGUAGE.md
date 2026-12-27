@@ -550,7 +550,9 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, running through
   itself, or with a closed surface inside another, such as a cavity) makes `interference` / `clearance`
   wherever it meets another body INDETERMINATE (exit `3`), never a pass. One that runs through itself
-  has no volume either: some places are in it twice, or in it the wrong way round. What a body made of
+  has no volume either: some places are in it twice, or in it the wrong way round. Corners of an STL that
+  differ only in their last digits are one where that closes the surface: up to 1e-5 mm, or 1e-6 of the largest
+  coordinate of the file, in each direction. What a body made of
   triangles (an STL, or a STEP of triangles only) shares with another is measured twice, by the kernel's
   boolean and on the faces alone. Where the two differ by more than they may be off, both `interference` and `clearance` are
   INDETERMINATE with the two numbers, and a `cut`, `fuse` or `intersect` with that body is `E0417`.
@@ -2361,6 +2363,13 @@ be known only between two bounds. (Within 0.01 mm of the answer this is not said
 obligation too near to its threshold leaves it open.) Where the compiler rejects each of the 16 values that are tried, `optimize`
 shows the errors at the lower end of the range; a value between two of them may still compile.
 
+`--var` names a `Length` (`--range` is in mm), a `Count` or a `Dimensionless` number; a parameter of
+another dimension is a usage error (exit `2`) that names it. A `Count` takes whole numbers only, and
+both ends of its range have to be whole and within ±9007199254740991 (exit `2`). Functions that take
+the variable from `fn main` with different dimensions are a usage error too (exit `2`). Up to 56 of them, every one is tried and the best is
+exact. Over a longer range the search starts from 16 evenly spaced whole numbers and steps over whole
+numbers; unless the answer is the end of the range in the direction asked for, it is `best known`.
+
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export
 and the bill of materials, and a bought part (a screw, a nut) only where the design emits nothing else.
@@ -2651,8 +2660,13 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   whatever order the members were written in. When no part leaves along a mate axis, a bounded
   search looks for a path with turns: a part or a group fastened together, with up to two ranged
   pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
-  mounting instructions list its poses; finding none leaves the verdict as it was (trapped:
-  exit `1`; not certified: exit `3`).
+  mounting instructions list its poses. A part still in then is tried along the faces round it: a
+  pocket is open along its own walls, however it is turned. A straight way is checked between its
+  samples too, also out of a coaxial seat, so a thin part does not pass a thin wall. (Unseen stays a
+  wall thinner than about 0.01 mm, or an overlap a few hundredths of a mm³ above the 1 mm³ of a fit.)
+  Finding no way leaves the verdict as it was (trapped: exit `1`); where a measurement failed on the
+  way, or a body the mesher cannot follow slides along another, it is not certified (exit `3`), and
+  the message names the two.
 - **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon as the
   parts it holds together are in, and later only where it would be in the way of another part. It has a way
   of its own, along its axis or, once it is off its thread, sideways, past everything that is in, its own

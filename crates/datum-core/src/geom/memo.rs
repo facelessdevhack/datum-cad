@@ -721,7 +721,8 @@ pub type GeomDigest = [u8; 32];
 /// blends — `fillet`, `chamfer`, `fillet_edges`, `chamfer_edges`, `fillet_in`, `chamfer_in`
 /// — and `shell` work on a private copy of their input), so a shape shared with something
 /// outside the subtree is simply built when that something needs it, and is the same shape
-/// whether or not the cached one was built beside it — plus each `fuse` / `union`
+/// whether or not the cached one was built beside it (nor do the two ever share a face: every parent
+/// of a shape has a copy of its own, `Lowerer::copy_for_another_parent`) — plus each `fuse` / `union`
 /// for which `compound_ok` holds (the caller's check that no member's recorded placement
 /// is ever read).
 /// The content digest of every shape (see [`content_digests`]) with every `fuse` /

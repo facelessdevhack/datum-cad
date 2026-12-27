@@ -7,8 +7,9 @@
 //! script as one `// DATUM-DOC {json}` line ([`manifest_line`]):
 //!
 //! - `fp` — the document's scripts, byte for byte, with the export identities taken out (they
-//!   hash the whole model, so they change with any change anywhere): equal = the document is
-//!   what datum would build now;
+//!   hash the whole model, so they change with any change anywhere) and the values of the
+//!   parameters it does not read ([`mask_unread`]): equal = the document is what datum would
+//!   build now;
 //! - `structure` — what the scripts BUILD, read as a syntax tree ([`structure_masking`]): datum's
 //!   helper functions left out, and only the numbers an update of the parameters changes or
 //!   checks masked — an explicit allow-list ([`call_mask`], [`table_mask`]): the value a free
@@ -33,14 +34,15 @@ use std::sync::OnceLock;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrayExpression, ArrowFunctionExpression, BinaryExpression, BinaryOperator, BindingPattern,
-    CallExpression, Expression, ExpressionStatement, FunctionBody, NewExpression, NumericLiteral,
-    Statement, StringLiteral, TemplateLiteral, UnaryExpression, UnaryOperator,
+    Argument, ArrayExpression, ArrowFunctionExpression, BinaryExpression, BinaryOperator,
+    BindingPattern, CallExpression, Expression, ExpressionStatement, FunctionBody, NewExpression,
+    NumericLiteral, Statement, StringLiteral, TemplateLiteral, UnaryExpression, UnaryOperator,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{walk, Visit};
-use oxc_parser::Parser;
-use oxc_span::{GetSpan, SourceType, Span};
+use oxc_span::{GetSpan, Span};
 
+use super::minify::parse;
 use super::writer::Stamps;
 use crate::model::{ComponentId, ParamModel, ParamRole};
 
@@ -181,17 +183,41 @@ pub(crate) fn chain(h: u64, s: &str) -> u64 {
     fnv(if h == 0 { FNV0 } else { h }, s)
 }
 
-/// `text` without its comment lines (the header: the mark, the run order, the manifest) and
-/// every `volatile` string (the export identities) taken out.
-fn content(text: &str, volatile: &[&str]) -> String {
-    let mut out = String::with_capacity(text.len());
-    for l in text.lines() {
-        if l.trim_start().starts_with("//") {
+/// `src[a..b]` with every one of `cuts` in it (from, to, what stands there instead) replaced; of two
+/// that overlap the one that starts first.
+fn replaced(src: &str, (a, b): (usize, usize), mut cuts: Vec<(usize, usize, &str)>) -> String {
+    cuts.retain(|&(s, e, _)| s >= a && e <= b);
+    cuts.sort_unstable();
+    let mut out = String::with_capacity(b.saturating_sub(a));
+    let mut at = a;
+    for (s, e, with) in cuts {
+        if s < at {
             continue;
         }
-        out.push_str(l);
-        out.push('\n');
+        out.push_str(src.get(at..s).unwrap_or(""));
+        out.push_str(with);
+        at = e;
     }
+    out.push_str(src.get(at..b).unwrap_or(""));
+    out
+}
+
+/// `text` without its comments (the header: the mark, the run order, the manifest; one alone on its
+/// line goes with the line) and every `volatile` string (the export identities) taken out.
+fn content(text: &str, volatile: &[&str]) -> String {
+    let alloc = Allocator::default();
+    let program = parse(&alloc, text);
+    let comments = program.iter().flat_map(|p| &p.comments).map(|c| {
+        let (s, e) = (c.span.start as usize, c.span.end as usize);
+        let before = text.get(..s).unwrap_or("");
+        let line = before.rfind('\n').map_or(0, |i| i + 1);
+        let ends = text.get(e..).is_some_and(|r| r.starts_with('\n'));
+        match before.get(line..).is_some_and(|b| b.trim().is_empty()) && ends {
+            true => (line, e + 1, ""),
+            false => (s, e, ""),
+        }
+    });
+    let mut out = replaced(text, (0, text.len()), comments.collect());
     for v in volatile.iter().filter(|v| !v.is_empty()) {
         out = out.replace(v, "");
     }
@@ -199,8 +225,8 @@ fn content(text: &str, volatile: &[&str]) -> String {
 }
 
 /// The content fingerprint of a document's scripts (16 hex digits): every script in run
-/// order, comment lines and the `volatile` export identities left out, and the values every
-/// parameter is DECLARED with masked ([`mask_declared`]: a part script declares every free
+/// order, comments and the `volatile` export identities left out, and what follows from the
+/// values of the parameters masked ([`mask_declared`]: a part script declares every free
 /// parameter of the export, also those it does not read) — the values of the parameters the
 /// document reads are `reads` (`name=value` lines, hashed as well).
 pub fn fingerprint(texts: &[&str], volatile: &[&str], reads: &[String]) -> String {
@@ -375,19 +401,18 @@ struct Shape {
 
 fn shape(src: &str, strings: &[String]) -> Shape {
     let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, src, SourceType::ts().with_script(true)).parse();
-    if parsed.fatal_error || parsed.diagnostics.has_errors() {
+    let Some(program) = parse(&alloc, src) else {
         return Shape {
             code: src.to_string(),
             tables: Vec::new(),
         };
-    }
+    };
     let helpers = helper_names();
     let mut out = Shape {
         code: String::new(),
         tables: Vec::new(),
     };
-    for st in &parsed.program.body {
+    for st in &program.body {
         if let Some((name, rows)) = table_of(st) {
             let rows = rows
                 .elements
@@ -467,8 +492,7 @@ fn helper_names() -> &'static BTreeSet<String> {
             super::brep::LIB_RUNTIME,
         ] {
             let alloc = Allocator::default();
-            let parsed = Parser::new(&alloc, src, SourceType::ts().with_script(true)).parse();
-            for st in &parsed.program.body {
+            for st in parse(&alloc, src).iter().flat_map(|p| &p.body) {
                 out.extend(declared_names(st).into_iter().map(str::to_string));
             }
         }
@@ -540,32 +564,13 @@ impl<'s> Masker<'s> {
     /// with the whitespace after it (so the text is the one the build without it has).
     fn text(&self, src: &str, span: Span) -> String {
         let (a, b) = (span.start as usize, span.end as usize);
-        let range = |s: &Span, drop: bool| (s.start as usize, s.end as usize, drop);
-        let mut cuts: Vec<(usize, usize, bool)> = self
-            .cuts
-            .iter()
-            .map(|s| range(s, false))
-            .chain(self.drops.iter().map(|s| range(s, true)))
-            .filter(|&(s, e, _)| s >= a && e <= b)
-            .collect();
-        cuts.sort_unstable();
-        let mut out = String::with_capacity(b.saturating_sub(a));
-        let mut at = a;
-        for (s, mut e, drop) in cuts {
-            if s < at {
-                continue;
-            }
-            out.push_str(src.get(at..s).unwrap_or(""));
-            if drop {
-                let rest = src.get(e..b).unwrap_or("");
-                e += rest.len() - rest.trim_start().len();
-            } else {
-                out.push('#');
-            }
-            at = e;
+        let mut cuts: Vec<(usize, usize, &str)> = self.cuts.iter().map(masked).collect();
+        for d in &self.drops {
+            let rest = src.get(d.end as usize..b).unwrap_or("");
+            let blank = rest.len() - rest.trim_start().len();
+            cuts.push((d.start as usize, d.end as usize + blank, ""));
         }
-        out.push_str(src.get(at..b).unwrap_or(""));
-        out
+        replaced(src, (a, b), cuts)
     }
 
     fn opaque(&mut self, f: impl FnOnce(&mut Self)) {
@@ -680,94 +685,89 @@ impl<'a> Visit<'a> for Masker<'_> {
     }
 }
 
-/// `code` with the VALUES the parameters are declared with written `#`: of `paramRef(datum,
-/// fusion, value, unit, note, expect)` the value and the expected internal value, of
-/// `param(…, expect)` (a derived parameter: its third argument is its expression) the
-/// expected value — what the content [`fingerprint`] leaves out (a part script declares every
-/// free parameter of the export, also those it does not read).
+/// A [`replaced`] cut that writes `#`.
+fn masked(s: &Span) -> (usize, usize, &'static str) {
+    (s.start as usize, s.end as usize, "#")
+}
+
+/// [`mask_unread`] of a document that reads no parameter: what the content [`fingerprint`] leaves
+/// out (the values of the ones it reads are hashed beside it).
 pub fn mask_declared(code: &str) -> String {
-    let b = code.as_bytes();
-    let mut out = String::with_capacity(code.len());
-    let mut i = 0;
-    // Inside a declaration call: (is paramRef, argument index, nesting depth).
-    let mut call: Option<(bool, usize, i32)> = None;
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
-    // The values a parameter is declared with.
-    let masked = |call: &Option<(bool, usize, i32)>| match call {
-        Some((r, n, 0)) => (*r && *n == 2) || *n == 5,
-        _ => false,
+    mask_unread(code, &[])
+}
+
+/// `code` with everything written `#` that follows from the value of a parameter outside `read`: of
+/// `paramRef(datum, fusion, value, unit, note, expect)` the value, the expected internal value and the
+/// value in datum's own note (`model::computed_note`; the description and the formula stay), of
+/// `param(…, expect)` (a derived parameter: its third argument is its expression) the expected
+/// value, and datum's conditions (`GUARDS`). A part script declares every free parameter of the export
+/// and checks every condition, also those that have nothing to do with the part, and the document
+/// holds none of these: a parameter follows the parameters document. Code that does not parse stays
+/// as it is.
+pub(super) fn mask_unread(code: &str, read: &[String]) -> String {
+    let alloc = Allocator::default();
+    let Some(program) = parse(&alloc, code) else {
+        return code.to_string();
     };
-    while i < b.len() {
-        let c = b[i];
-        if c == b'\'' || c == b'"' || c == b'`' {
-            let start = i;
-            i += 1;
-            while i < b.len() && b[i] != c {
-                if b[i] == b'\\' {
-                    i += 1;
-                }
-                i += 1;
-            }
-            i = (i + 1).min(b.len());
-            if masked(&call) {
-                out.push('#');
-            } else {
-                out.push_str(code.get(start..i).unwrap_or(""));
-            }
-            continue;
-        }
-        let num_start =
-            c.is_ascii_digit() || (c == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit());
-        if num_start && !out.as_bytes().last().copied().is_some_and(ident) {
-            let start = i;
-            while i < b.len()
-                && (b[i].is_ascii_alphanumeric()
-                    || b[i] == b'.'
-                    || ((b[i] == b'+' || b[i] == b'-') && matches!(b[i - 1], b'e' | b'E')))
-            {
-                i += 1;
-            }
-            if masked(&call) {
-                // a sign in front belongs to the value
-                if out.ends_with('-') {
-                    out.pop();
-                }
-                out.push('#');
-            } else {
-                out.push_str(code.get(start..i).unwrap_or(""));
-            }
-            continue;
-        }
-        if ident(c) {
-            let start = i;
-            while i < b.len() && ident(b[i]) {
-                i += 1;
-            }
-            let word = code.get(start..i).unwrap_or("");
-            out.push_str(word);
-            if (word == "paramRef" || word == "param") && b.get(i) == Some(&b'(') {
-                let prev = code[..start].bytes().next_back();
-                if !prev.is_some_and(|p| ident(p) || p == b'.') {
-                    out.push('(');
-                    i += 1;
-                    call = Some((word == "paramRef", 0, 0));
-                }
-            }
-            continue;
-        }
-        if let Some((_, n, depth)) = call.as_mut() {
-            match c {
-                b'(' | b'[' | b'{' => *depth += 1,
-                b')' | b']' | b'}' if *depth == 0 => call = None,
-                b')' | b']' | b'}' => *depth -= 1,
-                b',' if *depth == 0 => *n += 1,
-                _ => {}
+    let mut values = Values {
+        code,
+        read,
+        cuts: Vec::new(),
+    };
+    values.visit_program(&program);
+    let cuts = values.cuts.iter().map(masked).collect();
+    replaced(code, (0, code.len()), cuts)
+}
+
+/// Collects the spans [`mask_unread`] writes `#`.
+struct Values<'r> {
+    code: &'r str,
+    read: &'r [String],
+    cuts: Vec<Span>,
+}
+
+impl<'a> Visit<'a> for Values<'_> {
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        let args = &it.arguments;
+        let name = match args.first() {
+            Some(Argument::StringLiteral(s)) => s.value.as_str(),
+            _ => None,
+        };
+        let read = name.is_some_and(|n| self.read.iter().any(|r| r == n));
+        let call = match &it.callee {
+            Expression::Identifier(f) => f.name.as_str(),
+            _ => "",
+        };
+        let values: &[usize] = match call {
+            "paramRef" if !read => &[2, 5],
+            "param" => &[5],
+            _ => &[],
+        };
+        // (The prelude's `paramRef` hands on names, which are no values.)
+        let written = values.iter().filter_map(|&i| args.get(i));
+        let written = written.filter(|a| !matches!(a, Argument::Identifier(_)));
+        self.cuts.extend(written.map(|a| a.span()));
+        let note = args.get(4).filter(|_| call == "paramRef" && !read);
+        if let Some(note) = note.map(|n| n.span()) {
+            // (without its quotes)
+            let (start, end) = (note.start + 1, note.end.saturating_sub(1));
+            let said = self.code.get(start as usize..end as usize);
+            if let Some(value) = said.and_then(crate::model::computed_value) {
+                let at = |i: usize| start + i as u32;
+                self.cuts.push(Span::new(at(value.start), at(value.end)));
             }
         }
-        out.push(c as char);
-        i += 1;
+        walk::walk_call_expression(self, it);
     }
-    out
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        match (&it.id, &it.init) {
+            (BindingPattern::BindingIdentifier(id), Some(rows)) if id.name.as_str() == "GUARDS" => {
+                self.cuts.push(rows.span());
+            }
+            _ => walk::walk_variable_declarator(self, it),
+        }
+    }
 }
 
 /// The joint-origin NAMES and KEYS in the scripts of part `c` (every part: `None`, the
@@ -1332,6 +1332,9 @@ mod tests {
             mask_declared("paramRef('hx', 'hx', '20 mm', 'mm', '', -2);param('d', 'd', '{w} / 2', 'mm', '', 3);f(1)"),
             "paramRef('hx', 'hx', #, 'mm', '', #);param('d', 'd', '{w} / 2', 'mm', '', #);f(1)"
         );
+        let helper = "return param(datum, cand, cand + '_Ref', unit, note, expect);";
+        let helper = format!("function f() {{ {helper} }}");
+        assert_eq!(mask_declared(&helper), helper);
         // A constant inside an expression string is structure.
         let c = a.replace("'30 mm'", "'31 mm'");
         assert_ne!(structure_text(a), structure_text(&c));
@@ -1343,6 +1346,69 @@ mod tests {
             structure_text("x.param('a', 'b', 'c')"),
             "x.param('a', 'b', 'c')"
         );
+    }
+
+    // Value: protects=what follows from the value of a parameter is masked whatever stands before it: a
+    // quote in a comment, a pattern, a string or a template; nothing else is, and a part that reads the
+    // parameter keeps its value in its marks; fails_when=the text is read without its comments and
+    // patterns, so that from the first apostrophe on strings and code change places (issue #96);
+    // why_new=the test above has no comment; seam=sync::mask_unread, fingerprint; no_claim=Fusion
+    #[test]
+    fn a_quote_in_a_comment_or_a_pattern_starts_no_string() {
+        let code = "const MM = 0.1; // the API's lengths\n// it's \"so\nconst Q = /['\"`]/;\n\
+                    paramRef('w', 'w', '40 mm', 'mm', 'it\\'s', 4);\n\
+                    f('O\\'Brien', `a ${g('\"', 1)} '`, 40);\n\
+                    const GUARDS: any[][] = [['{w}', '>', '{d}', true]];\n";
+        let conditions = |s: &str| s.replace("[['{w}', '>', '{d}', true]]", "#");
+        let read = mask_unread(code, &["w".to_string()]);
+        assert_eq!(read, conditions(code));
+        let values = |s: &str| s.replace("'40 mm'", "#").replace(", 4);", ", #);");
+        assert_eq!(mask_declared(code), values(&read));
+
+        let known = |s: &str| fingerprint(&[s], &[], &[]);
+        for (what, with) in [
+            ("'40 mm', 'mm', 'it\\'s', 4", "'45 mm', 'mm', 'it\\'s', 4.5"),
+            ("true]", "false]"),
+            ("the API's lengths", "a length"),
+        ] {
+            assert!(code.contains(what));
+            assert_eq!(known(code), known(&code.replace(what, with)), "{what}");
+        }
+        for (what, with) in [("O\\'Brien", "O\\'Neill"), ("1)", "2)"), ("40);", "45);")] {
+            assert!(code.contains(what));
+            assert_ne!(known(code), known(&code.replace(what, with)), "{what}");
+        }
+    }
+
+    // Value: protects=the value that `fn main` computed is masked in what a parameter says of itself, too,
+    // and nothing else there: neither the description nor the formula; fails_when=a part that does not
+    // read the parameter gets another fingerprint with its value; why_new=the parameters above are
+    // written in the call; seam=sync::mask_unread, model::computed_value; no_claim=Fusion
+    #[test]
+    fn a_computed_value_is_masked_in_the_note_of_its_parameter() {
+        let call = |f: &str, value: &str, said: &str| {
+            format!(
+                "{f}('w', 'w', {value}, 'mm', 'It\\'s `a` = 3mm at export → plate [≥ 1 mm] · \
+                 computed in fn main: `2 * base` = {said} at export (the formula is not exported)', \
+                 {});",
+                if value == "#" { "#" } else { "8" }
+            )
+        };
+        let code = call("paramRef", "'80 mm'", "80mm");
+        assert_eq!(mask_declared(&code), call("paramRef", "#", "#"));
+        assert_eq!(mask_unread(&code, &["w".to_string()]), code);
+        let known = |s: &str| fingerprint(&[s], &[], &[]);
+        assert_eq!(
+            known(&code),
+            known(&call("paramRef", "'84.5 mm'", "84.5mm"))
+        );
+        for (what, with) in [("2 * base", "3 * base"), ("3mm", "4mm"), ("≥ 1", "≥ 2")] {
+            assert!(code.contains(what));
+            assert_ne!(known(&code), known(&code.replace(what, with)), "{what}");
+        }
+        // The parameters document has the value, and its note stays with it.
+        let own = call("param", "'80 mm'", "80mm");
+        assert_eq!(mask_declared(&own), own.replace(", 8);", ", #);"));
     }
 
     #[test]

@@ -156,6 +156,10 @@ jobs:
       - name: Clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings
+      # A CLI without a kernel compiles and checks designs (crates/datum-cli/Cargo.toml).
+      - name: Check, CLI without a kernel
+        if: ${{ !cancelled() }}
+        run: cargo check -p datum-cli --no-default-features
       - &wait-for-packages
         name: Wait for the other packages
         if: ${{ !cancelled() }}

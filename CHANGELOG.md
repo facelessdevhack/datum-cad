@@ -25,6 +25,81 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - The page and the server of the viewer speak a new version of their protocol: reload a page that is still open from before.
 
+## [0.45.29.0] - 2026-12-27
+
+### Changed
+
+- **`datum inspect` of an STL takes longer where two walls of a mesh lie in one plane**, about one file in five, because only the kernel can
+  tell whether they lie back to back: the worst of 179 files went from 1.6 to 8.8 s, all together take about twice as long.
+
+### Fixed
+
+- **A closed part is no longer read as "open" because corners in the STL differ in the last digits.** They are joined where that closes the
+  surface: up to 1e-5 mm, or 1e-6 of the largest coordinate. Everything else in the file stays as it is (#134).
+- **`datum inspect` states no volume that it does not know.** Bodies in one STL that touch, overlap or lie in one another are listed one by
+  one; a cube and a body on its edge were "one body of 1045 mm³". Where the material cannot be told, for example with all triangles there
+  twice, it says so and why, as `datum verify` does (#210, #212, #213).
+- **Whether an STL runs through itself no longer depends on the order of its triangles** (#214).
+- **STL files of large parts and of very thin walls keep their digits**: the coordinates had only seven, so a wall of 0.00008 mm far out was gone
+  when it was read back (#137).
+- **A binary STL whose first bytes look like text is read as binary** in `datum inspect`.
+- **`datum inspect` of a file with many bodies, or with many corners in nearly one place, ends in time.** 50,000 bodies were split in time that grows with
+  the square of their number, and a damaged file of 1.5 MB took 3.5 GB of memory.
+
+## [0.45.28.0] - 2026-12-27
+
+### Fixed
+
+- **A design gives the same answer whether its shapes were built or read back from the cache.** Two shapes made from one body shared
+  its faces when they were built, and did not when they were read back, and the kernel joined them in another way. What was kept
+  depended on the load of the machine, so files and proofs could change from run to run (#94).
+- **A joint is not proven over material whose volume nobody knows.** With a mesh that faces inwards in the room of the fingers, `intact`
+  and `free bodies` were PASS; both are INDETERMINATE now (#108).
+- **A dovetail or joint on a part whose solids only touch, or run through each other, is INDETERMINATE, with the advice to weld them
+  with `fuse`.** It was refused with an error that was not true (#95).
+- **A joint on a very large part is not proven over a hairline.** What counts as nothing was taken from the size of the whole part, so a stem of
+  0.25 mm² on a part of 700 mm passed as fused over the 3.24 mm² that it needs. It is held against the feature now, for contacts, for what a cut
+  leaves and for a part that must not spin (#95, #106).
+- **A disc is no longer free to spin, or held, because of a difference that is smaller than what the kernel can tell** (#106).
+
+## [0.45.27.0] - 2026-12-27
+
+### Fixed
+
+- **A thin part no longer goes through a thin wall.** `datum assembly` looked at a straight way every 2 mm at most, so a sheet of
+  1 mm that is shut in below a wall of 0.8 mm could be ORDERED. Between two looks it now finds where the bodies meet and
+  looks there as well (#188). What cannot be cleared is INDETERMINATE.
+- **Parts that stand askew find their way in.** Where nothing else gets a part out, it is tried along the faces round it, also in the
+  search with turns. A plain pocket that was turned by 30 degrees was NO-ORDER (#192, #193).
+- **A measurement that failed is no longer taken for a collision.** The answer is INDETERMINATE and names the two bodies (#170).
+
+## [0.45.26.0] - 2026-12-27
+
+### Fixed
+
+- **`datum fusion-push` leaves a part alone when a parameter changes that the part does not read.** The fingerprint of every part had the
+  values of all parameters in it, so each change made a new version of every part (#96). **The first push after this update still
+  updates every part of an export with parameters once.** After that only the parts that read the changed value are updated.
+- **Parameter checks that a push left out are made up for.** When a part failed, the checks (`--param-check`) were skipped, and the next
+  push did not know that they were still to be done. The assembly document now names the checks that are owed, from before the first step
+  until each of them has passed itself, and pushes fail until then. `--dry-run` says what is owed (#109).
+
+## [0.45.25.0] - 2026-12-27
+
+### Added
+
+- **`datum optimize` varies a `Count`** (teeth, ribs, bolts) over the whole numbers of the range. Up to 56 of them are all tried, and the
+  best one is exact; a longer range is searched in whole numbers and answers `best known`. A dimensionless number can be varied, too. Any
+  other dimension is refused by its name (#251).
+
+### Fixed
+
+- **A tilted gear train is warned about (W0420) whatever follows the `emit`.** A shape after it that nobody uses took the warning away (#252).
+- **`--range -30..60` works**, and so does a leading minus in the other arguments that take a number (#250).
+- **An obligation on a shape written in place says what to do**: `clearance(union(a, b), c)` was only "unsupported"; the message now has the
+  `let` that makes it measured (#268).
+- **The CLI compiles without a kernel again** (`--no-default-features`), and CI checks it (#253).
+
 ## [0.45.24.0] - 2026-12-27
 
 ### Fixed
