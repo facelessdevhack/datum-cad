@@ -90,8 +90,10 @@ fn sticks_out(
                         precision::confusion(),
                     )?),
                 };
-                for k in 0..=PLACES {
-                    let q = line.d0(first + (last - first) * f64::from(k) / f64::from(PLACES))?;
+                // (Not the ends: they lie on the border of the old face.)
+                for k in 0..PLACES {
+                    let part = (f64::from(k) + 0.5) / f64::from(PLACES);
+                    let q = line.d0(first + (last - first) * part)?;
                     if before.perform(&q, true)? != State::Out {
                         continue;
                     }

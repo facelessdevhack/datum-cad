@@ -349,23 +349,22 @@ fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool
         } else {
             build(blend)?
         };
-        match done {
-            Ok(result) => {
-                if let Some((off, [x, y, z])) = blends[at].patch_off() {
-                    let why = format!(
-                        "the surface of the round lies {off:.2} mm beside the rolling ball at \
-                         ({x:.3}, {y:.3}, {z:.3})"
-                    );
-                    failure = failure.or(Some(why));
-                    continue;
-                }
+        let beside = blends[at].patch_off().map(|(off, [x, y, z])| {
+            format!(
+                "the surface of the round lies {off:.2} mm beside the rolling ball at \
+                 ({x:.3}, {y:.3}, {z:.3})"
+            )
+        });
+        match (done, beside) {
+            (Ok(result), None) => {
                 let gap = gap(&result);
                 if gap <= enough && !(way.ball && blends[at].met_edge()) {
                     return Ok(Ok((result, blends.swap_remove(at))));
                 }
                 made.push((gap, result, at));
             }
-            Err(why) => failure = failure.or(Some(why)),
+            // (That tells more than that nothing came out: such a surface may be why.)
+            (_, Some(why)) | (Err(why), None) => failure = failure.or(Some(why)),
         }
     }
     made.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -441,12 +440,16 @@ impl OcctCtx {
             );
         }
         let made = match prepared(&solid, &edges, size, chamfer, WAYS[0]) {
-            Some(first) => rounded(&solid, first, &edges, size, chamfer)?.ok(),
-            None => None,
+            Some(first) => rounded(&solid, first, &edges, size, chamfer)?,
+            None => fail!("the kernel does not take one of the edges"),
         };
-        let Some((result, blend)) = made else {
-            let selected = if keys.is_some() { "selected " } else { "" };
-            fail!("the operation failed (the {what} is likely too large for the smallest {selected}edge)");
+        let (result, blend) = match made {
+            Ok(made) => made,
+            Err((failure, blend)) => {
+                let selected = if keys.is_some() { "selected " } else { "" };
+                let detail = fault_detail(&blend).unwrap_or_default();
+                fail!("the operation failed (the {what} is likely too large for the smallest {selected}edge): {failure}{detail}");
+            }
         };
         if !chamfer {
             if let Some([x, y, z]) = runs_into(&solid, &result, blend.op())? {

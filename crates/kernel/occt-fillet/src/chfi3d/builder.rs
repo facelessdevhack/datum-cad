@@ -528,18 +528,19 @@ impl Builder {
                     let Some(curve) = line.p_curve_on_face() else { return Ok(vec![]) };
                     let (first, last) = (line.first_parameter(), line.last_parameter());
                     // The middle first: near its ends the surface may be a longer one that the ball does not make.
-                    [4, 0, 1, 2, 3, 5, 6, 7, 8].iter().map(|&i| Ok(curve.d0(first + (last - first) * f64::from(i) / 8.0)?)).collect()
+                    let all = std::iter::once(8).chain(0..=16);
+                    all.map(|i| Ok(curve.d0(first + (last - first) * f64::from(i) / 16.0)?)).collect()
                 };
                 let face = |side: i32| brep_tool::surface_transformed(&face_in_ds(dstr, whole.index(side))?).map_err(Error::from);
                 let (Some(s1), Some(s2)) = (face(1)?, face(2)?) else { continue };
-                let on = [(&s1, places(&whole, 1)?), (&s2, places(&whole, 2)?)];
-                let Some(mut on) = patch_check::supports(on, radius)? else { continue };
+                let (p1, p2) = (places(&whole, 1)?, places(&whole, 2)?);
+                let Some(mut on) = patch_check::supports([(&s1, &p1), (&s2, &p2)], radius)? else { continue };
                 let mut rails = vec![];
                 for side in [1, 2] {
                     if fd.index_of_c(side) > 0 {
                         rails.push(Rail::whole(&topods::edge(&dstr.shape(fd.index_of_c(side), true))?)?);
                     } else if fd.index(side) == whole.index(side) {
-                        on[side as usize - 1].add(places(&fd, side)?);
+                        on[side as usize - 1].add(&places(&fd, side)?)?;
                     }
                 }
                 all.push((sd.clone(), on, rails));

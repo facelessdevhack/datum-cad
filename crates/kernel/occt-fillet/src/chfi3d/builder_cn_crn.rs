@@ -2344,10 +2344,10 @@ impl Builder {
             let Some(surface) = brep_tool::surface_transformed(&super::builder_c1::face_in_ds(top.dstr, shape)?)? else {
                 return Ok(None);
             };
-            on.push((surface, vec![end]));
+            on.push((surface, [end]));
         }
-        let [(s1, at1), (s2, at2)] = <[_; 2]>::try_from(on).map_err(|_| Error::Construction("a round without two faces"))?;
-        Ok(patch_check::supports([(&s1, at1), (&s2, at2)], radius)?.filter(patch_check::roll_on))
+        let on = [0, 1].map(|i: usize| (&on[i].0, on[i].1.as_slice()));
+        Ok(patch_check::supports(on, radius)?.filter(patch_check::roll_on))
     }
 
     /// The part of `PerformMoreThreeCorner` that approximates the plate, stores it, and finds its orientation.
@@ -2383,7 +2383,7 @@ impl Builder {
                 let e = topods::edge(&e)?;
                 let is_new = edges.iter().all(|other| !other.is_same(&e));
                 if is_new && !brep_tool::degenerated(&e) && !e.is_same(stripe_edge(top.stripe(0)?, top.isfirst(0))?.as_shape()) {
-                    rails.push(Rail::at_corner(&e, vertex_parameter(&top.v1, &e)?)?);
+                    rails.push(Rail::new(&e, &[vertex_parameter(&top.v1, &e)?])?);
                     edges.push(e);
                 }
             }
