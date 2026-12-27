@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.3.0] - 2026-12-27
+
+### Fixed
+
+- **The fit of a part in a pocket is measured against every copy.** With a pattern of trays and parts, or moved copies of such a group, only the
+  first pair was looked at, so a plug that stood in the wall of the next tray passed (#305).
+- **A pocket that is moved and then cut is measured as it is left.** A right design failed on a wall that the cut takes away (#306).
+- **`datum fusion-push --only <part>` no longer tells to delete the parts it leaves out.** Only parts that are gone from the design are named (#336).
+
 ## [0.46.2.0] - 2026-12-27
 
 ### Fixed
