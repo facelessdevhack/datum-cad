@@ -115,6 +115,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
         function: a.function.clone(),
         sets: a.set.clone(),
         wrapper: a.wrapper.clone(),
+        joints: None,
     };
     let compiled = compile_for_viewer(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.

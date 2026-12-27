@@ -1183,15 +1183,16 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// §11.4); a broken one rejects the compile with its own diagnostics (the result's source is
 /// then the calibration's files).
 fn compile_input(file: &Path) -> CompileResult {
-    compile_changed(file, load_calibration(file), |_| {})
+    compile_changed(file, load_calibration(file), |_| {}, None)
 }
 
 /// [`compile_input`] with the calibration `loaded` of `file`, and of the module as `change` leaves
-/// it.
+/// it. `joints`: positions to put in place of the source's ([`datum_core::joints`]).
 pub(crate) fn compile_changed(
     file: &Path,
     loaded: datum_core::calibration::discover::Loaded,
     change: impl Fn(&mut datum_core::module::LoadedModule) + Sync,
+    joints: Option<&datum_core::joints::JointValues>,
 ) -> CompileResult {
     if loaded.has_errors() {
         return CompileResult {
@@ -1204,14 +1205,27 @@ pub(crate) fn compile_changed(
     let calibration = loaded.calibration;
     let compile = || {
         let mut loaded = datum_core::module::load(file);
+        // The keys of the parameters as the source has them, before `change`.
+        let request = joints.map(|values| datum_core::joints::JointRequest {
+            parameters: datum_core::tune::discover(&loaded),
+            values: values.clone(),
+        });
         change(&mut loaded);
-        datum_core::pipeline::compile_loaded(
-            loaded,
-            file,
-            datum_core::pipeline::Phase::Check,
-            &std::collections::BTreeMap::new(),
-            &calibration,
-        )
+        match &request {
+            Some(request) => datum_core::pipeline::compile_loaded_with_joints(
+                loaded,
+                file,
+                request,
+                &calibration,
+            ),
+            None => datum_core::pipeline::compile_loaded(
+                loaded,
+                file,
+                datum_core::pipeline::Phase::Check,
+                &std::collections::BTreeMap::new(),
+                &calibration,
+            ),
+        }
     };
     let spawned = std::thread::scope(|scope| {
         std::thread::Builder::new()
