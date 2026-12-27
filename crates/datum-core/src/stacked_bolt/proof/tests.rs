@@ -108,7 +108,7 @@ fn proof(lid: &[Block], base: &[Block], threaded: bool, held: &[[f64; 2]]) -> Pr
     let there = [[-30.0, -15.0], [30.0, 15.0]];
     let goal = Goal {
         threaded,
-        short: false,
+        shows: Shows::Holds,
     };
     let mut proof = Proof::new(Some(vec![(parts, [0, 1])]), there, (bolt(8.0), goal));
     (held.iter()).for_each(|at| proof.takes_note(*at, threaded, true));
@@ -211,7 +211,7 @@ fn a_narrow_hole_of_a_mesh_may_be_a_round_one() {
     for (own, threaded) in [(thread, true), (open, false)] {
         let goal = Goal {
             threaded,
-            short: false,
+            shows: Shows::Holds,
         };
         let asks = |base: &[Block], a_mesh: bool| {
             let mut proof = of_facets(&lid, base, goal, a_mesh);
@@ -270,7 +270,7 @@ fn a_hole_of_many_facets_costs_what_is_at_each_height() {
         let there = [[-30.0, -15.0], [30.0, 15.0]];
         let goal = Goal {
             threaded: true,
-            short: false,
+            shows: Shows::Holds,
         };
         let mut proof = Proof::new(Some(vec![([lid, base], [0, 1])]), there, (bolt(8.0), goal));
         assert!(matches!(proof.next(), Step::Proven), "{rings}");
@@ -660,7 +660,7 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
         state ^= state << 17;
         (state >> 20) as usize % n
     };
-    let (mut met, mut short) = ([0; 4], [0; 4]);
+    let (mut met, mut short, mut places) = ([0; 4], [0; 4], [0; 4]);
     for case in 0..DESIGNS {
         let ([lid, base], length) = random_design(&mut random);
         let heights = |[low, high]: [f64; 2]| block([0.0; 2], [60.0, 30.0], [low, high]);
@@ -693,6 +693,7 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
         if sure != maybe {
             continue;
         }
+        let is_one = |at: &At, k: usize| at.stands[k] && (at.threaded[k] || at.open[k]);
         let counts =
             |at: &At, k: usize| at.stands[k] && if sure { at.threaded[k] } else { at.open[k] };
         let one = |p: [f64; 2], k: usize, by: f64| {
@@ -708,13 +709,13 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
         });
         let there = [[-30.0, -15.0], [30.0, 15.0]];
         let mut asked_for = 0;
-        // Whether it is shown that the bolt is long enough wherever it can be, or too `short`.
-        let mut shown = |short: bool| {
+        // Whether this is shown of the bolt.
+        let mut shown = |shows: Shows| {
             let parts =
                 [(wholes[0], &lid), (wholes[1], &base)].map(|(whole, cuts)| part(whole, cuts));
             let goal = Goal {
                 threaded: sure,
-                short,
+                shows,
             };
             let mut proof = Proof::new(Some(vec![(parts, [0, 1])]), there, (bolt(length), goal));
             loop {
@@ -724,6 +725,13 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
                     Step::Measure(p, _) => {
                         asked_for += 1;
                         let at = asked(&exact[0], &exact[1], p, length);
+                        if shows == Shows::NoPlace {
+                            if is_one(&at, 0) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        let short = shows == Shows::Not;
                         if !counts(&at, 0) || !proof.asks_for(sure) {
                             continue;
                         }
@@ -737,14 +745,14 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
                 }
             }
         };
-        let proven = shown(false);
+        let proven = shown(Shows::Holds);
         let holds = points
             .iter()
             .find(|(p, at)| counts(at, 0) && at.holds[0] && !falls(*p, 2.70, 2.68));
         let nowhere = points
             .iter()
             .all(|(p, at)| !counts(at, 1) || !at.holds[1] || falls(*p, 2.78, 2.40));
-        let too_short = shown(true);
+        let too_short = shown(Shows::Not);
         if let Some((p, _)) = holds {
             assert!(
                 !too_short,
@@ -757,6 +765,30 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
             (_, true, false) => 2,
             _ => 3,
         }] += 1;
+        // No place at all.
+        if !sure {
+            let (none, a_place) = (
+                shown(Shows::NoPlace),
+                points
+                    .iter()
+                    .find(|(p, at)| is_one(at, 0) && !falls(*p, 2.70, 2.68)),
+            );
+            if let Some((p, _)) = a_place {
+                assert!(
+                    !none,
+                    "{case}: no place, but one at {p:?}: M3x{length}, {lid:?}, {base:?}"
+                );
+            }
+            let nowhere = points
+                .iter()
+                .all(|(p, at)| !is_one(at, 1) || falls(*p, 2.78, 2.40));
+            places[match (a_place, nowhere, none) {
+                (Some(_), _, _) => 0,
+                (_, true, true) => 1,
+                (_, true, false) => 2,
+                _ => 3,
+            }] += 1;
+        }
         if let Some((p, _)) = bad {
             assert!(
                 !proven,
@@ -775,6 +807,7 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
     }
     println!("does not hold, proven, right but not proven, too close to say: {met:?}");
     println!("holds somewhere, shown to be too short, too short but not shown, too close to say: {short:?}");
+    println!("a place, shown to be none, none but not shown, too close to say: {places:?}");
     // (Some places are smaller than the grid is fine: there the proof is right to refuse.)
     let few = met[2] * 4 < DESIGNS;
     assert!(

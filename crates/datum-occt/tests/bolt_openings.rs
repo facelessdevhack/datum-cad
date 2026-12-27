@@ -1081,7 +1081,9 @@ fn a_narrow_hole_that_is_all_an_stl_has_leaves_the_bolt_undecided() {
     let body = format!("    let lid = {lid};\n{}", bolted(12.0));
     for (d, kind, outcome) in [
         (2.5, Some("stl"), OrderOutcome::Indeterminate),
-        (2.5, None, OrderOutcome::Ordered),
+        // (2.31 mm between two flats, and the core is 2.375 wide: whether it cuts its way in is not known.)
+        (2.5, None, OrderOutcome::Indeterminate),
+        (2.6, None, OrderOutcome::Ordered),
         (2.7, Some("stl"), OrderOutcome::Ordered),
     ] {
         let base = cut("plate(40mm, -4mm, 0mm)", &[of_eight(d)]);

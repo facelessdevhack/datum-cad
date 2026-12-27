@@ -27,7 +27,7 @@ use cells::{near, near_each};
 pub(crate) use openings::Points;
 use openings::{End, OnTheAxis, Sought};
 use proof::{falls_beside, Falls};
-pub(crate) use proof::{Goal, Proof, Step};
+pub(crate) use proof::{Goal, Proof, Shows, Step};
 
 /// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
 /// bolt's very diameter is one too.

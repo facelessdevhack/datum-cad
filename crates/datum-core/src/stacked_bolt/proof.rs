@@ -19,8 +19,9 @@
 //! A square that is not done is never left out: it is cut up, then measured by the kernel, and where that does not
 //! settle it the answer is that it is not known. So a mistake in the search costs an answer, and not a bolt.
 //!
-//! That a bolt is too short wherever it can be is shown the same way ([`Proof::short`]): then a square is done when there
-//! is no place at any point of it, or none where the bolt gets into its hole.
+//! That a bolt is too short wherever it can be is shown the same way ([`Shows::Not`]): then a square is done when there
+//! is no place at any point of it, or none where the bolt gets into its hole. And so is that there is no place for it at
+//! all ([`Shows::NoPlace`]), and why ([`Shows::NoWay`]): then a square is done only for the first two of these reasons.
 
 use super::openings::{Points, FEW_FACETS};
 use super::seen::Triangle;
@@ -616,8 +617,20 @@ fn outline(part: &Part) -> Vec<[f64; 2]> {
 pub(crate) struct Goal {
     /// Some place has a thread: one that is merely open is none then.
     pub threaded: bool,
-    /// That it is too short wherever it can be, and not that it is long enough.
-    pub short: bool,
+    pub shows: Shows,
+}
+
+/// What a [`Proof`] shows of a bolt, at every point of the plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shows {
+    /// It holds wherever it can be.
+    Holds,
+    /// It does so nowhere.
+    Not,
+    /// There is no place it can be at.
+    NoPlace,
+    /// Nor would there be one if its head held everywhere: its core gets into both parts nowhere.
+    NoWay,
 }
 
 /// The proof for one bolt. It goes on where it was after a point was measured.
@@ -919,9 +932,11 @@ impl Proof {
     }
 
     /// Less than this between its line and the lower part, and that has no hole for it there. (Of a mesh nobody knows
-    /// whether one that is a little too narrow is a round one of few facets.)
+    /// whether one that is a little too narrow is a round one of few facets, and of no part whether the bolt cuts its way
+    /// into that: then there may be a place.)
     fn room_in(&self, l: &Around) -> f64 {
-        match l.has_a_mesh {
+        let may_be = matches!(self.goal.shows, Shows::NoPlace | Shows::NoWay);
+        match l.has_a_mesh || may_be {
             true => 0.5 * FEW_FACETS * self.bolt.core(),
             false => self.core(),
         }
@@ -1002,7 +1017,7 @@ impl Proof {
         let core = self.core();
         let half = 0.5 * self.bolt.nominal;
         let held = usize::from(self.threaded);
-        if !self.goal.short && h < half && self.held[held].has_within(square.at, half - h) {
+        if self.goal.shows == Shows::Holds && h < half && self.held[held].has_within(square.at, half - h) {
             return Is::Done;
         }
         let covered = |u: &Around| u.nearest(h) < core || u.near.iter().any(|w| covers(&w));
@@ -1049,7 +1064,7 @@ impl Proof {
             let by = from(at);
             // (Midway between two holes out of line it may touch both, and stand free in the middle of one.)
             let holding = [[true; 2], [false, true], [true, false]].into_iter();
-            let holding = holding.filter(|_| !self.goal.short).find_map(|of| {
+            let holding = holding.filter(|_| self.goal.shows == Shows::Holds).find_map(|of| {
                 let at = match of {
                     [true, true] => at,
                     _ => self.middle(k, square, height, of),
@@ -1070,7 +1085,7 @@ impl Proof {
                 return Is::Done;
             }
             // (Where the thread is cut away, it may hold beside that.)
-            if !self.goal.short && self.finds_one_beside(k, &square.near, at, (square.at, h)) {
+            if self.goal.shows == Shows::Holds && self.finds_one_beside(k, &square.near, at, (square.at, h)) {
                 return Is::Done;
             }
         }
@@ -1143,35 +1158,40 @@ impl Proof {
     fn is(&self, k: usize, (u, l): (&Around, &Around), at: [f64; 2], h: f64) -> Is {
         let bears = 0.5 * self.bolt.bears;
         u.look(4 * u.near.len());
-        if u.near.iter().all(|w| w.far - w.off > bears + h) {
+        let shows = self.goal.shows;
+        let by_the_head = shows != Shows::NoWay;
+        if by_the_head && u.near.iter().all(|w| w.far - w.off > bears + h) {
             return Is::Done;
         }
         let seat = self.seat(k, u, h);
-        let height = match (self.threaded, self.goal.short) {
-            (true, false) => match self.thread(l, &seat, h, None) {
+        // (Where a hole is of which it is not asked how the bolt gets into it: half way down that, or at its tip.)
+        let in_it = || match l.ends(0.5 * self.bolt.thread() + h) {
+            Some([low, high]) if seat.tip <= low => 0.5 * (low + high),
+            _ => seat.tip,
+        };
+        let height = match (self.threaded, shows) {
+            (true, Shows::Holds) => match self.thread(l, &seat, h, None) {
                 Thread::Below(z) => Some(z),
                 _ => None,
             },
-            (true, true) => {
+            (true, Shows::Not) => {
                 let within = (h, self.bolt.thread(), self.room_in(l));
                 let over = self.over_the_tip(l, &seat, within);
                 over.filter(|_| self.thread(l, &seat, h, None) != Thread::None)
             }
-            (false, short) => {
+            (true, _) => (self.thread(l, &seat, h, None) != Thread::None).then(in_it),
+            (false, _) => {
                 let none = self.lets_none_in(k, l, &seat, h)
-                    || short && self.is_short_in_the_open(k, l, &seat, (at, h));
-                // (Its tip may be below the hole: then half way down that.)
-                (!none).then(|| match l.ends(0.5 * self.bolt.thread() + h) {
-                    Some([low, high]) if seat.tip <= low => 0.5 * (low + high),
-                    _ => seat.tip,
-                })
+                    || shows == Shows::Not && self.is_short_in_the_open(k, l, &seat, (at, h));
+                (!none).then(in_it)
             }
         };
         let done = height.is_none()
-            || !self.may_bear(u, h)
-            || self.plane(k).is_some_and(|plane| !plane.as_a_whole)
+            || by_the_head && !self.may_bear(u, h)
+            || by_the_head
+                && self.plane(k).is_some_and(|plane| !plane.as_a_whole)
                 && self.is_the_other_way(u, l, h)
-            || self.lets_the_head_fall(u, h)
+            || by_the_head && self.lets_the_head_fall(u, h)
             || !self.threaded && self.is_beside(k, at, h);
         match done {
             true => Is::Done,
@@ -1413,7 +1433,11 @@ impl Proof {
     fn lets_none_in(&self, k: usize, l: &Around, seat: &Seat, h: f64) -> bool {
         let beside = l.far_between([seat.tip + HOLDS_MM, seat.under[0]]);
         let mut beside = beside.map(|(far, off)| far + off + h);
-        if beside.any(|far| far < self.core()) {
+        let room = match self.goal.shows {
+            Shows::NoPlace | Shows::NoWay => self.room_in(l),
+            Shows::Holds | Shows::Not => self.core(),
+        };
+        if beside.any(|far| far < room) {
             return true;
         }
         let least = self.top_of_lower(k) - self.bolt.least_hole() + 0.02;

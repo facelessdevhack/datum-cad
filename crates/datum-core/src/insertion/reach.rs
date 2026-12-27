@@ -21,7 +21,7 @@ use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPartKind};
 use crate::stacked_bolt::{
     hole_from, place_at, places, proof, upper_and_lower, Goal, Level, Order, Place, Points, Proof,
-    Shank, Step, Unseen,
+    Shank, Shows, Step, Unseen,
 };
 
 /// Less than this (mm) of a bolt in its part is none.
@@ -50,6 +50,10 @@ pub(crate) enum Reach {
     Beside,
     /// Not at all, as that part lies behind its head: its thread points away from it.
     Behind,
+    /// Not at all, as there is no place for it in the two parts, of which `to` is the one it is screwed into: its
+    /// core gets into both nowhere, or (`falls`: how wide the head is, or the washer under it) only where the
+    /// other one does not hold its head.
+    NoPlace { falls: Option<f64>, to: usize },
     /// Not known: why.
     Unknown(String),
 }
@@ -96,6 +100,21 @@ impl Reach {
                     ),
                 ));
             }
+            Reach::NoPlace { falls, to } => {
+                let [into, clamped] = [members[*to], members[1 - to]].map(called);
+                let why = match falls {
+                    None => format!(
+                        "`{name}` cannot be put in: nowhere does its shank get through {clamped} and \
+                         into {into}. Their holes are not in line, or too narrow for it"
+                    ),
+                    Some(wide) => format!(
+                        "`{name}` holds nothing: wherever its shank gets through {clamped} and into \
+                         {into}, its head falls through {clamped} (it bears with a width of {} mm)",
+                        crate::mounting::fmt(*wide)
+                    ),
+                };
+                return Some((None, why));
+            }
             Reach::Engaged { .. } | Reach::Unknown(_) => return None,
         };
         let [into, clamped] = [members[*to], members[1 - to]].map(called);
@@ -118,6 +137,7 @@ impl Reach {
     fn into(self, to: usize) -> Reach {
         match self {
             Reach::Short { length, needed, .. } => Reach::Short { length, needed, to },
+            Reach::NoPlace { falls, .. } => Reach::NoPlace { falls, to },
             reach => reach,
         }
     }
@@ -366,7 +386,7 @@ fn stacked(
 
 /// `known` of a bolt at the holes that were `found`, once it is shown that no place was missed where it is otherwise
 /// ([`Proof`]): neither is it ordered, nor told to be too short, for the holes alone that the search came upon. What the
-/// proof finds is judged with the others.
+/// proof finds is judged with the others. Where the search found none, it is shown that there is none.
 fn proven(
     design: &Design,
     conn: &Connector,
@@ -382,16 +402,18 @@ fn proven(
         ))
     };
     let levels = (parts[order[0]], parts[order[1]]);
+    // (A reason why there may be one that is not looked for here stays.)
+    let no_place = |found: &InHoles| found.all.is_empty() && (found.unseen.is_none() || found.limited);
     let mut of: Option<(Goal, Proof)> = None;
     loop {
         let threaded = found.threaded();
-        if of
-            .as_ref()
-            .is_none_or(|(goal, _)| goal.threaded != threaded)
-        {
+        let none = no_place(&found) && known.kind() != Some(false);
+        if of.as_ref().is_none_or(|(goal, _)| {
+            goal.threaded != threaded || none != (goal.shows == Shows::NoPlace)
+        }) {
             // (A place that does not hold may be one with one that does.)
             let differ = found.differ();
-            if known.kind().is_none() && !differ {
+            if known.kind().is_none() && !differ && !none {
                 return known;
             }
             let short = known.kind() == Some(false) && !differ;
@@ -399,7 +421,12 @@ fn proven(
             if short && wherever_it_is(bolt, levels, backend).kind() == Some(false) {
                 return known;
             }
-            let goal = Goal { threaded, short };
+            let shows = match (none, short) {
+                (true, _) => Shows::NoPlace,
+                (false, true) => Shows::Not,
+                (false, false) => Shows::Holds,
+            };
+            let goal = Goal { threaded, shows };
             let mut new = match proof((parts, order), bolt, goal, backend) {
                 Ok(new) => new,
                 Err(e) => return lost(e),
@@ -415,17 +442,37 @@ fn proven(
             of = Some((goal, new));
         }
         known = found.known(bolt, (levels.0, levels.1, order[1]), None, backend);
-        let Some((goal, proof)) = of.as_mut().filter(|(g, _)| known.kind() == Some(!g.short))
-        else {
+        let says = |goal: &Goal| match goal.shows {
+            Shows::Holds => known.kind() == Some(true),
+            Shows::Not => known.kind() == Some(false),
+            Shows::NoPlace | Shows::NoWay => true,
+        };
+        let Some((goal, proof)) = of.as_mut().filter(|(goal, _)| says(goal)) else {
             return known;
         };
         match proof.next() {
+            Step::Proven if goal.shows == Shows::NoPlace => {
+                let falls = match no_way((parts, order), bolt, *goal, backend) {
+                    Ok(true) => None,
+                    Ok(false) => Some(bolt.bears),
+                    Err(e) => return lost(e),
+                };
+                return Reach::NoPlace {
+                    falls,
+                    to: order[1],
+                };
+            }
             Step::Proven => return known,
             Step::Open(why) => {
-                let is = if goal.short {
-                    "too short"
-                } else {
-                    "long enough"
+                let is = match goal.shows {
+                    Shows::Holds => "long enough",
+                    Shows::Not => "too short",
+                    Shows::NoPlace | Shows::NoWay => {
+                        return not_known(&format!(
+                            "no place was found where it gets through both parts and its head holds, but \
+                             there may be one: {why}"
+                        ))
+                    }
                 };
                 return not_known(&format!(
                     "it is {is} at every place that was found, but there may be another one: {why}"
@@ -452,6 +499,21 @@ fn proven(
             }
         }
     }
+}
+
+/// Whether the core of a bolt that has no place in both parts gets into them nowhere, whatever is under its head.
+fn no_way(
+    parts: ([Level; 2], Order),
+    bolt: Shank,
+    goal: Goal,
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<bool> {
+    let goal = Goal {
+        shows: Shows::NoWay,
+        ..goal
+    };
+    let step = proof(parts, bolt, goal, backend)?.next();
+    Ok(matches!(step, Step::Proven))
 }
 
 /// That the place of a bolt decides, and is not known.
