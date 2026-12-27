@@ -1482,9 +1482,10 @@ impl Poses {
             return unmeasured(UNRESOLVED.to_string());
         };
         let leaves: Vec<ShapeId> = pieces.iter().map(|piece| piece.shape).collect();
-        let measured = (|| -> Result<(Vec<crate::geom::SolidOverlap>, Option<String>), String> {
-            let c = backend.compound(&handles).map_err(|e| e.message)?;
-            let mut pairs = backend.interference_within(c).map_err(|e| e.message)?;
+        let measured = (|| -> GeometryResult<(Vec<crate::geom::SolidOverlap>, Option<String>)> {
+            let c = backend.compound(&handles)?;
+            // (What an error still tells, no less than nothing and no more than so much, holds without the threads too.)
+            let mut pairs = backend.interference_within(c)?;
             let mut unproven = None;
             let Some(i) = self.pose_of(told.root).filter(|_| design.check_view) else {
                 return Ok((pairs, unproven));
@@ -1507,15 +1508,19 @@ impl Poses {
                 }
                 let ex = self.poses[i]
                     .exemption(design, ci, backend)
-                    .ok_or_else(|| screw_zone_unbuilt(ci))?;
-                let outside = backend.cut(handles[lj], ex.region).map_err(|e| e.message)?;
-                let v = backend
-                    .common_volume(outside, handles[li])
-                    .map_err(|e| e.message)?;
+                    .ok_or_else(|| GeometryError::new(screw_zone_unbuilt(ci)))?;
+                let outside = backend.cut(handles[lj], ex.region)?;
+                let [low, high] = match backend.common_volume(outside, handles[li]) {
+                    Ok(v) => [v; 2],
+                    // (Of this pair alone.)
+                    Err(e) => e.between.ok_or(e)?,
+                };
                 let mut first = true;
                 for p in pairs.iter_mut().filter(|p| between(p)) {
-                    p.volume = if std::mem::take(&mut first) { v } else { 0.0 };
-                    p.error = 0.0;
+                    (p.volume, p.error) = match std::mem::take(&mut first) {
+                        true => (0.5 * (low + high), 0.5 * (high - low)),
+                        false => (0.0, 0.0),
+                    };
                 }
                 if let Some(why) = &ex.unbounded {
                     unproven.get_or_insert_with(|| unbounded_screw(ci, why));
@@ -1531,10 +1536,7 @@ impl Poses {
                 (tree.children).retain(|_| all.next().is_none_or(|leaf| leaves.contains(&leaf)));
                 within_result(obligation, pred, &pairs, Some(&tree), unproven.as_deref())
             }
-            Err(e) => unmeasured(format!(
-                "could not measure {}: {e}; left indeterminate, not silently passed",
-                pred.metric.name()
-            )),
+            Err(e) => unmeasured_result(obligation, pred, e),
         }
     }
 
@@ -2872,6 +2874,18 @@ fn layout_result(
             let tree = crate::step_names::named_tree(design, pred.a, "");
             within_result(obligation, pred, &pairs, tree.as_ref(), None)
         }
+        Err(e) => unmeasured_result(obligation, pred, e),
+    }
+}
+
+/// The result where nobody can tell what the solids share: what the error still tells may decide it ([`decided`]).
+fn unmeasured_result(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    e: GeometryError,
+) -> ObligationResult {
+    match decided(Err(e), |range| evaluate_between(range, pred)) {
+        Ok((range, status)) => decided_obligation(obligation, pred, range, status),
         Err(e) => indeterminate_obligation(
             obligation,
             &format!(
@@ -2880,6 +2894,19 @@ fn layout_result(
                 e.message
             ),
         ),
+    }
+}
+
+/// Between which two volumes (mm³) lies what all `pairs` share, added up: twice the same number where each one is known. Many
+/// small ones beside a large one are lost in the rounding of the sum, so that counts.
+fn shared_in_all(pairs: &[SolidOverlap]) -> [f64; 2] {
+    let volume: f64 = pairs.iter().map(|p| p.volume).sum();
+    let error: f64 = pairs.iter().map(|p| p.error).sum();
+    if error > 0.0 {
+        let off = error + (pairs.len() + 1) as f64 * f64::EPSILON * (volume + error);
+        [(volume - off).max(0.0), volume + off]
+    } else {
+        [volume; 2]
     }
 }
 
@@ -2894,12 +2921,7 @@ fn within_result(
     tree: Option<&crate::step_names::NamedNode>,
     unproven: Option<&str>,
 ) -> ObligationResult {
-    let volume: f64 = pairs.iter().map(|p| p.volume).sum();
-    let error: f64 = pairs.iter().map(|p| p.error).sum();
-    let measured @ [low, high] = match error > 0.0 {
-        true => [(volume - error).max(0.0), volume + error],
-        false => [volume; 2],
-    };
+    let measured @ [low, high] = shared_in_all(pairs);
     let mut status = evaluate_between(measured, pred);
     let mut detail = verdict_detail(status, measured, pred);
     let one_number = trim(low) == trim(high);
@@ -3071,11 +3093,10 @@ fn measure(
         // Measured pair by pair (with the pairs' names) by `discharge_within`.
         Metric::InterferenceWithin => {
             let pairs = backend.interference_within(a)?;
-            let volume: f64 = pairs.iter().map(|p| p.volume).sum();
-            let error: f64 = pairs.iter().map(|p| p.error).sum();
-            if error > 0.0 {
+            let range @ [volume, most] = shared_in_all(&pairs);
+            if volume < most {
                 let why = "no boolean could tell how much is shared";
-                Err(GeometryError::new(why).with_between([volume - error, volume + error]))
+                Err(GeometryError::new(why).with_between(range))
             } else {
                 Ok(volume)
             }
@@ -4641,6 +4662,13 @@ mod tests {
             self.distance
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted distance"))
         }
+        fn interference_within(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+            let error = GeometryError::new("no boolean tells");
+            Err(match self.common_between {
+                Some(between) => error.with_between(between),
+                None => error,
+            })
+        }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             if let Some(between) = self.common_between {
                 return Err(GeometryError::new("no boolean tells").with_between(between));
@@ -4895,7 +4923,14 @@ mod tests {
             );
             let both = format!("between {} and {}", trim(between[0]), trim(between[1]));
             assert!(within.detail.contains(&both), "{}", within.detail);
-            for r in [result, &within] {
+            // Nobody can say which pairs these are.
+            let group = layout_result(&d, &d.obligations[0], &pred, Handle(0), &mut b);
+            assert_eq!(
+                group.status, want,
+                "{between:?} {allowed}: {}",
+                group.detail
+            );
+            for r in [result, &within, &group] {
                 let told = want != Status::Indeterminate;
                 assert!(!told || r.detail.contains(&both), "{}", r.detail);
                 // (One of the two that were measured.)
