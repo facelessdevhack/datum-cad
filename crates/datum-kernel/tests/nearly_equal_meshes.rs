@@ -302,7 +302,7 @@ fn a_group_that_may_share_nothing_has_its_range() {
     let (low, high, why) = between(told.what());
     assert!(why.contains("E0519"), "{why}");
     assert!(
-        low == 0.0 && high >= 0.1 && high < 0.1001,
+        low == 0.0 && (0.1..0.1001).contains(&high),
         "{low} to {high}"
     );
 }

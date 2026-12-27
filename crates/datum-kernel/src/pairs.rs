@@ -380,7 +380,8 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
                 Err(why) => return Err(why),
             };
             if several && shared.body.is_some() {
-                let unsure = off_by(&shared)?;
+                // (A volume that is known is no error because nobody can say this of it.)
+                let unsure = off_by(&shared).unwrap_or(f64::INFINITY);
                 let shared = shared.volume.value;
                 let off = off(shared, unsure);
                 largest = largest.max((shared - off).next_down());
