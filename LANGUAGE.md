@@ -2634,8 +2634,11 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
   mounting instructions list its poses. A part still in then is tried along the faces round it: a
   pocket is open along its own walls, however it is turned. A straight way is checked between its
-  samples too, so a thin part does not pass a thin wall. Finding no way leaves the verdict as it
-  was (trapped: exit `1`); where a measurement failed on the way it is not certified (exit `3`).
+  samples too, also out of a coaxial seat, so a thin part does not pass a thin wall. (Unseen stays a
+  wall thinner than about 0.01 mm, or an overlap a few hundredths of a mm³ above the 1 mm³ of a fit.)
+  Finding no way leaves the verdict as it was (trapped: exit `1`); where a measurement failed on the
+  way, or a body the mesher cannot follow slides along another, it is not certified (exit `3`), and
+  the message names the two.
 - **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon as the
   parts it holds together are in, and later only where it would be in the way of another part. It has a way
   of its own, along its axis or, once it is off its thread, sideways, past everything that is in, its own

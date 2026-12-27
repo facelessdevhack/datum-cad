@@ -629,13 +629,17 @@ pass at the first clear preferred part. With located connectors a part held only
 connectors' mate axes (module docs "Located connectors: every mate axis, both ways"), so the
 verdict depends neither on a connector's operand order nor on which connector is declared first;
 each such candidate also sweeps its first step 8× finer. Between its samples every sweep looks where
-the meshes of the two bodies meet (`insertion/between.rs`), so nothing passes a wall in a gap; what the
-bound of that work leaves open is INDETERMINATE. When nothing leaves straight and no maneuver frees a part, both searches
+the meshes of the two bodies meet (`insertion/between.rs`), so nothing passes a wall in a gap but one
+thinner than about half the 0.02 mm step of that (`STEP_MM` in `collide/swept.rs` has the exact limit). A
+coaxial seat is excused at the seated pose alone: on the way out of it the overlap may shrink, not grow.
+Without a mesh only the measured distance clears a stretch. What that or the bound of the work leaves
+open is INDETERMINATE. When nothing leaves straight and no maneuver frees a part, both searches
 look for a path with turns (`insertion/advanced.rs`, module docs "A path with turns, when every
 straight way is blocked"; `datum-cli/tests/cli_rigid_paths.rs`): its limit counts work, never
 time, and finding none leaves the verdict as it was, or INDETERMINATE where a measurement failed on a leg
 nothing else blocks. Last of all the parts get the ways the faces round them lead
-(`insertion/leads.rs`), so an order found without those stays as it is. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
+(`insertion/leads.rs`), so an order found without those stays as it is; which ones (the largest twelve,
+with equal ones up to 24) does not depend on the member order, and a NO-ORDER counts those left out. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
 / `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
 only allowed differences: an unmeasurable sample on provably separated geometry is a
 proven clear sample (the collision prefilter's rule), and the reference takes a part out along

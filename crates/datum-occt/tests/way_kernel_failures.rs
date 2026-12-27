@@ -2,7 +2,10 @@
 //! blocked nor clear.
 
 use datum_core::assembly::{build_graph, solve};
-use datum_core::geom::{BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+use datum_core::geom::{
+    BBox, ConicalSpan, CylindricalSpan, GeometryBackend, GeometryError, GeometryResult, Handle,
+    PathSpec,
+};
 use datum_core::insertion::{solve_order, InsertionOrder, OrderOutcome};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
@@ -12,6 +15,8 @@ use datum_occt::OcctBackend;
 enum Distance {
     Measured,
     Fails,
+    /// Only for a body of 4 mm³.
+    FailsForTheKey,
     NoNumber,
 }
 
@@ -28,12 +33,60 @@ impl GeometryBackend for NoMesh {
     fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         match self.distance {
             Distance::Measured => self.inner.separation(a, b),
+            Distance::FailsForTheKey => {
+                for h in [a, b] {
+                    if (self.inner.volume(h)? - 4.0).abs() < 1e-6 {
+                        return Err(GeometryError::new("scripted: no distance"));
+                    }
+                }
+                self.inner.separation(a, b)
+            }
             Distance::Fails => Err(GeometryError::new("scripted: no distance")),
             Distance::NoNumber => Ok(f64::NAN),
         }
     }
     fn measure_bbox(&mut self, h: Handle) -> GeometryResult<BBox> {
         self.inner.measure_bbox(h)
+    }
+    fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.inner.intersect(a, b)
+    }
+    fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
+        self.inner.profile(polygon)
+    }
+    fn sweep(&mut self, h: Handle, path: &PathSpec) -> GeometryResult<Handle> {
+        self.inner.sweep(h, path)
+    }
+    fn valid_single_solid(&mut self, h: Handle) -> GeometryResult<bool> {
+        self.inner.valid_single_solid(h)
+    }
+    fn planar_bearing(
+        &mut self,
+        coil: Handle,
+        seat: Handle,
+        center: [f64; 3],
+        coil_outward: [f64; 3],
+        seat_inward: [f64; 3],
+        tolerance: f64,
+    ) -> GeometryResult<Option<(f64, Handle, f64)>> {
+        let on = &mut self.inner;
+        on.planar_bearing(coil, seat, center, coil_outward, seat_inward, tolerance)
+    }
+    fn cylindrical_spans(
+        &mut self,
+        h: Handle,
+        radius: f64,
+        bore: bool,
+    ) -> GeometryResult<Vec<CylindricalSpan>> {
+        self.inner.cylindrical_spans(h, radius, bore)
+    }
+    fn conical_spans(
+        &mut self,
+        h: Handle,
+        radius: f64,
+        bore: bool,
+    ) -> GeometryResult<Vec<ConicalSpan>> {
+        self.inner.conical_spans(h, radius, bore)
     }
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.inner.common_volume(a, b)
@@ -154,5 +207,40 @@ fn without_a_mesh_nothing_passes_on_samples_alone() {
         &slides,
         OrderOutcome::Indeterminate,
         "the way of `sheet` (part #1) past `frame` (part #0) could not be measured",
+    );
+}
+
+// Value: protects=the search with a spring tells of a distance it could not measure on a path with turns
+// too; fails_when=what its last, widest pass could not measure is dropped for the stall of the one before.
+#[test]
+fn beside_a_spring_it_blocks_no_way_either() {
+    let source = "
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let cage = cut(move(box(12mm, 12mm, 5mm), -12mm, 6mm, 3mm), move(box(10mm, 10mm, 3mm), -11mm, 7mm, 4mm));
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin, cage);
+    let key = move(box(4mm, 1mm, 1mm), -8mm, 11.5mm, 4.6mm);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let deck = move(marker, 44mm, 12mm, 36mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    let spot = move(marker, -6mm, 12mm, 4mm);
+    glue(provide(base.key, Seat { d: 1mm }, spot), provide(key.seat, Seat { d: 1mm }, spot));
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(rod, 0.7mm));
+    emit assembly(base, key, cap);
+}";
+    is(
+        &order(source, Distance::FailsForTheKey),
+        OrderOutcome::Indeterminate,
+        "how far `key` (part #1) is from `base` (part #0) could not be measured",
     );
 }

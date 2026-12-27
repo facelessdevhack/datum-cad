@@ -117,7 +117,7 @@
 //! ## Between the samples
 //!
 //! Every straight sweep, of every body, is checked between its samples too ([`between`]): a thin part
-//! does not pass a thin wall in the gap.
+//! does not pass a thin wall in the gap, nor a lip right over the coaxial seat it is excused in.
 //!
 //! ## Bolts, washers and panel nuts
 //!
