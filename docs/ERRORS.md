@@ -1767,7 +1767,7 @@ A proof could not be decided: a material with no tabulated permissible snap stra
 metal), the Lipschitz certifier's budget, a locked socket / collar printed in an orientation
 its lock's printability claim does not cover (`E0744`'s note), or (kernel) no kernel /
 `DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
-within its pose budget.
+within its pose budget, or a part with a mesh that faces inwards, whose volume is not known.
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
 `--allow-indeterminate`. A pull of the cross-check that the kernel cannot measure is still decided
 where the parts' collision meshes prove it blocked.

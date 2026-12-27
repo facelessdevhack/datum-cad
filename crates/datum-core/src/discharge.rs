@@ -3835,6 +3835,18 @@ pub fn body_volume(
     Ok(((sum - most - error).max(0.0), sum - least + error))
 }
 
+/// Whether nothing of the body `h` lies outside of what it shares `shared` mm³ with, but for `eps` mm³: only
+/// then a proof may leave the rest of it out. An error where its volume is not known.
+pub(crate) fn nothing_outside(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    h: Handle,
+    shared: f64,
+    eps: f64,
+) -> crate::geom::GeometryResult<bool> {
+    // (Solids that overlap add up to more than they hold, so the sum does not say it for them.)
+    Ok(body_volume(backend, h)?.1 - shared <= eps)
+}
+
 /// Whether the body `h` shares so much with each of `copies`, itself somewhere else, that `enough`
 /// holds: of the volume they share and that of the body. (`enough` may only become true as they share
 /// more, and false as the body holds more.) `None` where the volume of the body is not known closely

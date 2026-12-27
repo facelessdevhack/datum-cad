@@ -75,7 +75,7 @@ use std::cell::Cell;
 
 use crate::assembly::Transform;
 use crate::diag::Diagnostic;
-use crate::discharge::Status;
+use crate::discharge::{nothing_outside, Status};
 use crate::ir::{Design, ShapeId};
 use crate::material::Material;
 use crate::process::FdmSettings;
@@ -5294,10 +5294,10 @@ fn rest_of(
             let c = backend
                 .common_volume(whole, feat)
                 .map_err(|x| x.to_string())?;
-            if vw - c <= 1e-6 * vw.max(1.0) {
-                Ok(None)
-            } else {
-                Err(e.to_string())
+            match nothing_outside(backend, whole, c, 1e-6 * vw.max(1.0)) {
+                Ok(true) => Ok(None),
+                Ok(false) => Err(e.to_string()),
+                Err(unknown) => Err(unknown.to_string()),
             }
         }
     }
@@ -6880,7 +6880,7 @@ fn body_pieces(
                 let inner = backend.sphere(2.0 * a).ok()?;
                 let inner = backend.translate(inner, o[0], o[1], o[2]).ok()?;
                 let in_v = backend.common_volume(shell, inner).ok()?;
-                if backend.volume(shell).ok()? - in_v <= 1e-9 {
+                if nothing_outside(backend, shell, in_v, 1e-9).ok()? {
                     continue;
                 }
                 if in_v > 1e-9 {
@@ -7539,14 +7539,13 @@ fn split_at_height(
     let half = backend.box3(2.0 * big, 2.0 * big, big).ok()?;
     let half = backend.translate(half, -big, -big, h0).ok()?;
     let half = apply_transform(backend, half, w).ok()?;
-    let v = backend.volume(body).ok()?;
     let c = backend.common_volume(body, half).ok()?;
     let above = if wanted[1] && c > 1e-9 {
         Some(backend.intersect(body, half).ok()?)
     } else {
         None
     };
-    let below = if wanted[0] && v - c > 1e-9 {
+    let below = if wanted[0] && !nothing_outside(backend, body, c, 1e-9).ok()? {
         Some(backend.cut(body, half).ok()?)
     } else {
         None

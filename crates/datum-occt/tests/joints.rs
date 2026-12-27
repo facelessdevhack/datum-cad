@@ -3,10 +3,13 @@
 //! plus the keyed assembly turn — and the user's story in miniature: a hanging-ball
 //! chain link that is PROVEN retained, next to the open-cup original that is not.
 
+mod common;
+
+use common::{quads_of_boxes, scratch, stl_of_quads};
 use datum_core::assembly::{build_graph, loose_parts, solve};
 use datum_core::discharge::Status;
 use datum_core::insertion::{solve_order, OrderOutcome};
-use datum_core::pipeline::compile;
+use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
 
 fn design(src: &str) -> datum_core::ir::Design {
@@ -678,6 +681,30 @@ fn a_hairline_stem_is_not_an_attachment_e0741() {
         "{:#?}",
         r.rows[0].kernel
     );
+}
+
+// Value: protects=a part with a mesh that faces inwards proves nothing about its joint: the volume of such
+// a part is less than what it holds; fails_when=the part's volume is held against the one it shares with
+// the feature, the mesh counts as nothing, and a block in the room of the socket's fingers is "no other
+// material" (issue #108); why_new=the joints' parts were all solids; seam=rest_of, nothing_outside;
+// no_claim=a mesh that faces outwards, which the kernel cannot cut
+#[test]
+fn a_mesh_that_faces_inwards_is_not_left_out_of_a_joints_proofs() {
+    let dir = scratch("joint_mesh");
+    let block = ([15.0, -6.0, 4.0], [12.0; 3], true);
+    std::fs::write(dir.join("m.stl"), stl_of_quads(&quads_of_boxes(&[block]))).unwrap();
+    let cup =
+        "move(union(fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock), m), 0mm, 0mm, 0mm)";
+    let src = pair("process fdm;", SNAP, cup, "");
+    let path = dir.join("part.datum");
+    std::fs::write(&path, format!("import_geometry m \"m.stl\";\n{src}")).unwrap();
+    let r = report(&compile_path(&path).design.expect("design"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let kernel = &r.rows[0].kernel;
+    for line in [&kernel.intact, &kernel.free_bodies] {
+        assert_eq!(line.status, Status::Indeterminate, "{kernel:#?}");
+        assert!(line.detail.contains("faces inwards"), "{line:?}");
+    }
 }
 
 #[test]
