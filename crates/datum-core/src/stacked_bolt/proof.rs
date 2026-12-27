@@ -28,6 +28,7 @@ use super::{Order, Shank, Unseen};
 use crate::bearing::{highest_of_all, over, Footprint, CHORD_MM, ON_THE_LINE};
 use crate::geom::{GeometryBackend, GeometryResult, Handle};
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
 
@@ -643,33 +644,94 @@ impl Seat {
     }
 }
 
-/// Whether the head of a bolt falls through a part, that has these `walls` round the line (and how far each may be off),
-/// right beside every point within `h` of that: going away from the walls it comes to where nothing is under it.
+/// Whether the head of a bolt falls through a part right beside a point: then nothing holds it there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Falls {
+    Yes,
+    No,
+    /// It is too close to call.
+    Unknown,
+}
+
+/// So many squares are looked at for that at most.
+const MAX_FALLS: usize = 2000;
+
+/// Whether the head of a bolt [`Falls`] through a part, that has these `walls` round the line (and how far each may be
+/// off), right beside every point within `h` of that. `looked` is told how many walls were looked at.
+///
+/// What is right beside all of those is a disc, and the head falls through where a point of that is half the head's width
+/// away from every wall. From one point to another how far the walls are changes by no more than the points are apart: so
+/// the middle of a square speaks for all of it, or it is cut into four. (A way from wall to wall misses the window at the
+/// end of a slot.)
 pub(super) fn falls_beside<'a>(
-    walls: impl Iterator<Item = (&'a Triangle, f64)> + Clone,
+    walls: impl Iterator<Item = (&'a Triangle, f64)>,
     bolt: Shank,
     h: f64,
-) -> bool {
+    looked: impl Fn(usize),
+) -> Falls {
     let need = 0.5 * bolt.bears;
-    let mut p = [0.0; 2];
-    for _ in 0..24 {
-        let each = walls.clone().map(|(t, by)| {
-            let (far, at) = off(&t.map(|q| [q[0] - p[0], q[1] - p[1]]));
-            (far - by, at)
-        });
-        let Some((far, wall)) = each.min_by(|a, b| a.0.total_cmp(&b.0)) else {
-            return true;
-        };
-        if long(p) + h > bolt.beside_a_fall() || long(wall) < 1e-9 {
-            return false;
-        }
-        if far >= need {
-            return true;
-        }
-        let by = (need - far + 1e-4) / long(wall);
-        p = [p[0] - by * wall[0], p[1] - by * wall[1]];
+    let walls: Vec<([[f64; 2]; 3], f64)> = walls.map(|(t, by)| (t.map(flat), by)).collect();
+    if walls.is_empty() {
+        return Falls::Yes;
     }
-    false
+    let disc = bolt.beside_a_fall() - h;
+    if disc < 0.0 {
+        return Falls::Unknown;
+    }
+    // How far the nearest wall is from there at least, and at most: down to `enough`.
+    let room = |p: [f64; 2], enough: f64| {
+        let mut room = [f64::INFINITY; 2];
+        for (k, (t, by)) in walls.iter().enumerate() {
+            let far = off(&t.map(|q| [q[0] - p[0], q[1] - p[1]])).0;
+            room = [room[0].min(far - by), room[1].min(far + by)];
+            if room[1] < enough {
+                looked(k + 1);
+                return room;
+            }
+        }
+        looked(walls.len());
+        room
+    };
+    let mut told = Falls::No;
+    // (The wide ones first: mostly one of those is in the window.)
+    let mut open = VecDeque::from([([0.0; 2], disc)]);
+    let mut left = MAX_FALLS;
+    while let Some((at, half)) = open.pop_front() {
+        if left == 0 {
+            return Falls::Unknown;
+        }
+        left -= 1;
+        // (No point of the disc is farther from the one of it that is the nearest to the middle than from that.)
+        let by = long(at);
+        let p = at.map(|x| if by > disc { x * disc / by } else { x });
+        let around = half * std::f64::consts::SQRT_2;
+        // (One wall may leave no room in all of it, or say that so wide a square is to be cut.)
+        let enough = if around < need { need - around } else { need };
+        let [least, most] = room(p, enough);
+        if least >= need {
+            return Falls::Yes;
+        }
+        if most + around < need {
+            continue;
+        }
+        let smallest = half <= 0.5 * LEAST_MM;
+        if smallest || most >= need {
+            told = Falls::Unknown;
+        }
+        // (Then only one where it falls for sure is still looked for.)
+        if smallest || told == Falls::Unknown && least + around < need {
+            continue;
+        }
+        let half = 0.5 * half;
+        for turn in 0..4 {
+            let by = [turn % 2, turn / 2].map(|side| half * f64::from(2 * side - 1));
+            let at = [at[0] + by[0], at[1] + by[1]];
+            if long(at.map(|x| (x.abs() - half).max(0.0))) <= disc {
+                open.push_back((at, half));
+            }
+        }
+    }
+    told
 }
 
 /// What a square comes to.
@@ -1109,12 +1171,19 @@ impl Proof {
             || !self.may_bear(u, h)
             || self.plane(k).is_some_and(|plane| !plane.as_a_whole)
                 && self.is_the_other_way(u, l, h)
-            || falls_beside(u.near.iter().map(|w| (&w.t, w.off)), self.bolt, h)
+            || self.lets_the_head_fall(u, h)
             || !self.threaded && self.is_beside(k, at, h);
         match done {
             true => Is::Done,
             false => Is::Open(height),
         }
+    }
+
+    /// Whether the head surely falls through right beside every point within `h`. (Where that cannot be told the square is
+    /// not done.)
+    fn lets_the_head_fall(&self, u: &Around, h: f64) -> bool {
+        let walls = u.near.iter().map(|w| (&w.t, w.off));
+        falls_beside(walls, self.bolt, h, |n| u.look(n)) == Falls::Yes
     }
 
     /// Whether the bolt gets nowhere into the lower part where that is merely open, at every point within `h` of `at`: it

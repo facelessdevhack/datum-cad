@@ -90,9 +90,10 @@ impl Opening {
         }
     }
 
-    /// Whether the head bears on both sides of it there.
+    /// Whether the head bears on both sides of it there. (It falls through the keyhole from 1.82 mm past the end of its
+    /// slot on, and nothing holds it within 2.53 mm of that.)
     fn holds(&self, p: Point) -> bool {
-        self.shape != Shape::Keyhole || p[0] <= 0.5 * self.long - 0.7
+        self.shape != Shape::Keyhole || p[0] <= 0.5 * self.long - 0.75
     }
 
     /// Its middle, from end to end.
@@ -1006,6 +1007,88 @@ fn a_thread_under_the_corner_of_a_window_is_no_place() {
             "",
         ),
     ]);
+}
+
+// Value: protects=a hole beside the window at the end of a slot is no place of the bolt as far as the head falls through
+// right beside it, whichever way the slot runs, and is one farther in and in a slot without a window; fails_when=that is
+// looked for on a way from wall to wall, which goes to and fro between the two of the slot (a bolt that ends in the
+// recess of its own hole is ordered for the pilot of another screw), or no window is ever near enough;
+// why_new=in the corner of a window every way leads into it; seam=none; no_claim=what is right at the limit
+#[test]
+fn a_thread_beside_the_window_at_a_slots_end_is_no_place() {
+    let own = |hole: &str| at(30.0, 0.0, hole);
+    let to_the_right = |x: f64, long: f64, wide: f64| {
+        let y = -0.5 * wide;
+        format!("move(box({long}mm, {wide}mm, 6mm), {x}mm, {y}mm, -1mm)")
+    };
+    let lid = |window: &str| {
+        let openings = [
+            to_the_right(-12.0, 12.2, 4.0),
+            window.to_string(),
+            own(&round(3.4, -1.0, 5.0)),
+        ];
+        cut("plate(80mm, 0mm, 4mm)", &openings)
+    };
+    let window = to_the_right(0.0, 12.0, 16.0);
+    let base = |x: f64, y: f64| {
+        let pilot = at(x, y, &square(2.5, -18.0, 1.0));
+        let recess = own(&square(9.0, -8.0, 1.0));
+        let through = own(&round(3.4, -21.0, -7.0));
+        cut("plate(80mm, -20mm, 0mm)", &[pilot, recess, through])
+    };
+    let turned = |part: String| format!("rotate({part}, 0, 0, 1, 30deg)");
+    // The head falls through from where it is clear of both corners of the window on.
+    let falls = (2.75_f64.powi(2) - 2.0_f64.powi(2)).sqrt();
+    let beside = |by: f64| base(falls - by, 0.0);
+    // (Then its own hole decides, which it ends over, in a recess that a nut may be in.)
+    let (no, yes) = (OrderOutcome::Indeterminate, OrderOutcome::Ordered);
+    let case = |why, lid: String, base: String, outcome| {
+        let says = if outcome == no {
+            "width of its head"
+        } else {
+            ""
+        };
+        (why, lid, base, 8.0, outcome, says)
+    };
+    are(&[
+        case("0.25 in", lid(&window), base(-0.25, 0.0), no),
+        case("turned", turned(lid(&window)), turned(base(-0.25, 0.0)), no),
+        case("2.4 beside", lid(&window), beside(2.4), no),
+        case("2.6 beside", lid(&window), beside(2.6), yes),
+        case("3.5 beside", lid(&window), beside(3.5), yes),
+        case(
+            "a round end",
+            lid(&round(4.0, -1.0, 5.0)),
+            base(-0.25, 0.0),
+            yes,
+        ),
+        case("in its corner", lid(&window), base(1.3, 6.7), no),
+    ]);
+}
+
+// Value: protects=a hole of an STL that may be a round one of few facets leaves the bolt undecided, also where it is the
+// only one, as the guide says; fails_when=it is as good as none there (ORDERED, whatever the hole is); why_new=beside the
+// other narrow holes there is a good one; seam=none; no_claim=what the hole is
+#[test]
+fn a_narrow_hole_that_is_all_an_stl_has_leaves_the_bolt_undecided() {
+    // (Eight corners on a circle so wide.)
+    let of_eight = |d: f64| {
+        let wide = d * (std::f64::consts::PI / 8.0).cos();
+        let flat = square(wide, -5.0, 1.0);
+        format!("intersect({flat}, rotate({flat}, 0, 0, 1, 45deg))")
+    };
+    let lid = cut("plate(40mm, 0mm, 4mm)", &[round(3.4, -1.0, 5.0)]);
+    let body = format!("    let lid = {lid};\n{}", bolted(12.0));
+    for (d, kind, outcome) in [
+        (2.5, Some("stl"), OrderOutcome::Indeterminate),
+        (2.5, None, OrderOutcome::Ordered),
+        (2.7, Some("stl"), OrderOutcome::Ordered),
+    ] {
+        let base = cut("plate(40mm, -4mm, 0mm)", &[of_eight(d)]);
+        let parts = [("base", base.as_str()), ("top", "plate(1mm, 0mm, 1mm)")];
+        let order = ordered_as("bolt_of_eight", parts, [kind, None], &body);
+        is(&order, outcome, &format!("{d} {kind:?}"));
+    }
 }
 
 /// A square hole 2.5 mm wide at the height `top`, and wider from there down: 12.5 mm at 1.5 mm, and through a plate of

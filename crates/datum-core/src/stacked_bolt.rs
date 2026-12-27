@@ -26,7 +26,7 @@ use crate::mechanism::place;
 use cells::{near, near_each};
 pub(crate) use openings::Points;
 use openings::{End, OnTheAxis, Sought};
-use proof::falls_beside;
+use proof::{falls_beside, Falls};
 pub(crate) use proof::{Goal, Proof, Step};
 
 /// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
@@ -281,6 +281,9 @@ const TOO_MUCH: Unseen =
 /// Of a mesh below ([`openings::Openings::unsure`]).
 const FEW_FACETS: Unseen =
     "a hole of the mesh below is a little too narrow for its core, and may be a round one of few facets";
+/// Of a place that is one only if the head does not fall through beside it ([`Falls::Unknown`]).
+const MAY_FALL: Unseen =
+    "at one it is too close to call whether the head falls through right beside it";
 /// Of a mesh above ([`elsewhere`]).
 const ELSEWHERE: Unseen = "the part on top is a mesh, and the other one is open somewhere under it";
 
@@ -312,6 +315,8 @@ pub(crate) fn places(
     let mut found = round_lines(backend, (parts, order), bolt)?;
     let mut all: Vec<Place> = Vec::new();
     let mut shown = Shown::default();
+    // (Whether there is one, merely open or with a thread, where it cannot be told whether the head falls through.)
+    let mut doubts = [false; 2];
     // (Whether one of these has a thread, and those that are none.)
     let mut measure = |lines: Vec<Line>, backend: &mut _| -> GeometryResult<(bool, Vec<Line>)> {
         let at: Vec<[f64; 2]> = lines.iter().map(|l| l.at).collect();
@@ -321,10 +326,14 @@ pub(crate) fn places(
         for (line, (a, b)) in lines.into_iter().zip(a.into_iter().zip(b)) {
             let falls = shown.falls_beside(backend, (parts, line.order), bolt, line.at)?;
             let place = match falls {
-                true => None,
-                false => place_on(design, conn, bolt, parts, (line, [a, b]), backend)?,
+                Falls::Yes => None,
+                _ => place_on(design, conn, bolt, parts, (line, [a, b]), backend)?,
             };
             match place {
+                Some(place) if falls == Falls::Unknown => {
+                    doubts[usize::from(place.threaded)] = true;
+                    refused.push(line);
+                }
                 Some(place) => {
                     threaded |= place.threaded;
                     all.push(place);
@@ -368,9 +377,13 @@ pub(crate) fn places(
     let mut unseen = found.unseen;
     // (A limit hides no other reason: only that one is left to the proof.)
     let is_a_limit = |why: Unseen| [TOO_MANY, LEFT_OUT, TOO_MUCH].contains(&why);
-    // (Where that is all there is, it is as good as none.)
-    if unseen.is_none_or(is_a_limit) && found.unsure && !all.is_empty() {
+    if unseen.is_none_or(is_a_limit) && found.unsure {
         unseen = Some(FEW_FACETS);
+    }
+    // (One of those decides where there is no other one like it. Else the proof has to do without it.)
+    let decides = doubts[1] && !threaded || doubts[0] && all.is_empty();
+    if unseen.is_none_or(is_a_limit) && decides {
+        unseen = Some(MAY_FALL);
     }
     let solids = order.map(|k| parts[k].solid);
     if threaded {
@@ -391,15 +404,15 @@ pub(crate) fn places(
 struct Shown([Option<Vec<seen::Triangle>>; 2]);
 
 impl Shown {
-    /// Whether the head of a bolt at `at` falls through the upper part right beside that: then nothing holds it, and it is
-    /// no place, whatever is under it.
+    /// Whether the head of a bolt at `at` [`Falls`] through the upper part right beside that: then nothing holds it, and it
+    /// is no place, whatever is under it.
     fn falls_beside(
         &mut self,
         backend: &mut impl GeometryBackend,
         (parts, order): ([Level; 2], Order),
         bolt: Shank,
         at: [f64; 2],
-    ) -> GeometryResult<bool> {
+    ) -> GeometryResult<Falls> {
         let shown = &mut self.0[order[0]];
         if shown.is_none() {
             *shown = Some(in_triangles(backend, parts[order[0]].solid)?);
@@ -413,7 +426,12 @@ impl Shown {
         };
         let near = shown.iter().flatten().filter(is_near);
         let near: Vec<seen::Triangle> = near.map(|t| seen::moved(t, at)).collect();
-        Ok(falls_beside(near.iter().map(|t| (t, 0.0)), bolt, 0.0))
+        Ok(falls_beside(
+            near.iter().map(|t| (t, 0.0)),
+            bolt,
+            0.0,
+            |_| {},
+        ))
     }
 }
 
@@ -432,7 +450,8 @@ pub(crate) fn proof(
     Proof::of(backend, (solids, orders), there, (bolt, goal))
 }
 
-/// The [`Place`] at `at`, where the upper part is that of `over`. `kind`: a new one.
+/// The [`Place`] at `at`, where the upper part is that of `over`. `kind`: a new one. `None`: there is none for sure (then
+/// the proof says of itself that there is none, or that it does not know).
 pub(crate) fn place_at(
     design: &Design,
     conn: &Connector,
@@ -442,7 +461,7 @@ pub(crate) fn place_at(
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<Option<Place>> {
     if orders(backend, parts, bolt, &[at], order)?.first() != Some(&over)
-        || Shown::default().falls_beside(backend, (parts, over), bolt, at)?
+        || Shown::default().falls_beside(backend, (parts, over), bolt, at)? != Falls::No
     {
         return Ok(None);
     }
@@ -905,11 +924,12 @@ fn head_on_the_axis(
             let falls = (shown.borrow_mut())
                 .falls_beside(backend, (parts, line.order), bolt, line.at)
                 .ok()?;
-            if falls {
+            if falls == Falls::Yes {
                 return Some(None);
             }
             let here = [0, 1].map(|k| near(backend, parts[k].solid, line.at, bolt));
-            place_on(design, conn, bolt, parts, (line, here), backend).ok()
+            let place = place_on(design, conn, bolt, parts, (line, here), backend).ok()?;
+            (falls == Falls::No || place.is_none()).then_some(place)
         };
         // (Most have no hole there. One is the place as [`places`] has it when no other is as good.)
         let over = orders(backend, parts, bolt, &[axis], order).ok()?;
