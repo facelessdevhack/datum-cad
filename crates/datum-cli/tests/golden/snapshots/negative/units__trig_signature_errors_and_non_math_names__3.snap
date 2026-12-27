@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__3.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1129 bytes, sha256 42a4665cea7edbb101dc6d6e780e76c850e26e5f2e1c13d13cf2e264bca0941b
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 343 bytes, sha256 2086afaf2473e90db95f4a9b9bcc92d7fca1a9d283dcc465af42110ee33fe4c4
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 1 of `atan2` expects `Length`, found `Angle`
-   ╭─[ crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__3.datum:9:19 ]
-   │
- 9 │     let r = atan2(1deg, 1mm);
-   │                   ──┬─  
-   │                     ╰─── argument 1 of `atan2` expects `Length`, found `Angle`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__3.datum:9:19-23
+    9 |     let r = atan2(1deg, 1mm);
 error: `crates/datum-cli/tests/golden/negative/units__trig_signature_errors_and_non_math_names__3.datum` rejected with 1 error
 ----- end -----

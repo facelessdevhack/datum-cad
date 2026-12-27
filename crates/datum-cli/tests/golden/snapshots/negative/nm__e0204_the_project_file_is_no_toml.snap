@@ -4,17 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/nm__e0204_the_project_file_is_no_toml
 exit: 1
 stdout: 0 bytes
-stderr: 710 bytes, sha256 135934f89a5aeec799d730dbd1169a45c2d86b8a8a5154ea217f25483e39a03e
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 301 bytes, sha256 7a689ecf434c822a651f04f37166ec98edda23e1fb3b6d55231a62fed9415dbf
+----- stdout -----
+----- stderr -----
 [E0204] Error: the project file is not valid TOML: unclosed table, expected `]`
-   ╭─[ crates/datum-cli/tests/golden/negative/nm__e0204_the_project_file_is_no_toml/datum.toml:1:8 ]
-   │
- 1 │ [naming
-   │        │ 
-   │        ╰─ the project file is not valid TOML: unclosed table, expected `]`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/nm__e0204_the_project_file_is_no_toml/datum.toml:1:8
+    1 | [naming
 error: `crates/datum-cli/tests/golden/negative/nm__e0204_the_project_file_is_no_toml` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

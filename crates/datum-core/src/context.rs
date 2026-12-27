@@ -17,7 +17,7 @@
 //! ## Lowering (same IR)
 //!
 //! The context is sugar over ordinary parameters, so the evaluator, the IR and every
-//! tool downstream are unchanged (`AGENTS.md`, the same-IR invariant):
+//! tool downstream are unchanged (`docs/COMPILER.md`, the same-IR invariant):
 //!
 //! 1. The default becomes a private function `context#name() -> Type` of the
 //!    declaring module (the synthesized name holds a `#`, so no source can name it):

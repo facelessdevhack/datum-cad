@@ -5,9 +5,9 @@ $ datum check examples/cap_screw.datum
 exit: 0
 stdout: 78 bytes, sha256 118e81f4e66f769687c8be70e8b65b039e105423a1b5341c283422ab10af0db6
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: purchased_bolt [purchased] compiled; 0 obligations deferred to post-build
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: None
 deferred_obligations: 0

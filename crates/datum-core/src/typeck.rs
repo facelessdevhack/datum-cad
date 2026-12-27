@@ -414,7 +414,7 @@ impl Checker {
         // this.)
         // (The forms added after user programs existed — `screw`, `rest`, … — YIELD to a
         // user function of that name at every call site instead, so declaring one is fine.)
-        if shadows_builtin(&f.name.node) && !is_yielding_builtin(&f.name.node) {
+        if is_builtin_name(&f.name.node) && !is_yielding_builtin(&f.name.node) {
             self.error(
                 format!(
                     "`fn {}` shadows the builtin `{}` (builtins always win at the call \
@@ -3823,7 +3823,7 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
 /// Whether a user `fn` named `name` would be shadowed by a builtin the evaluator
 /// resolves FIRST (`eval_call`: reserved contract forms, standard-part builders,
 /// then every builtin) — the call-site resolution the declaration can never win.
-fn shadows_builtin(name: &str) -> bool {
+pub fn is_builtin_name(name: &str) -> bool {
     builtin(name).is_some()
         || matches!(
             name,

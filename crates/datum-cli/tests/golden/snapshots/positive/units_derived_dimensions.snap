@@ -5,10 +5,10 @@ $ datum check crates/datum-cli/tests/golden/positive/units_derived_dimensions.da
 exit: 0
 stdout: 135 bytes, sha256 6820bfb21fe7c28727c7221e8c17f687ca616215c4671916d26169b01ebd3802
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: beam [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for beam (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

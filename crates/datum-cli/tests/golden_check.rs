@@ -70,11 +70,9 @@
 //!   (not just a diagnostic) is caught.
 //!
 //! **Snapshot body.** The command, the exit status, then each stream's raw byte length +
-//! SHA-256, then each stream with its ANSI styling stripped (ariadne colours every
-//! character, which would make diffs unreadable). The hash covers the RAW bytes
-//! (styling included; the canonical workspace root, if it ever appears, is first
-//! replaced by `<ROOT>`), so the contract stays byte-for-byte while the diff stays
-//! readable: a styling-only change shows up as a hash change with identical text.
+//! SHA-256, then the stream itself, as it is written where no person watches a terminal
+//! (plain, `src/report.rs`). The canonical workspace root, if it ever appears, is first
+//! replaced by `<ROOT>`.
 //!
 //! **Value dump.** A successful `datum check` prints only a headline, so a change that
 //! silently shifts every computed length would leave stdout/stderr untouched. Whenever
@@ -318,11 +316,10 @@ fn run_check(root: &Path, arg: &str) -> String {
         }
     }
     for (label, bytes) in [("stdout", &stdout), ("stderr", &stderr)] {
-        let _ = writeln!(body, "----- {label} (ANSI styling stripped) -----");
+        let _ = writeln!(body, "----- {label} -----");
         let text = String::from_utf8_lossy(bytes);
-        let plain = console::strip_ansi_codes(&text);
-        body.push_str(&plain);
-        if !plain.is_empty() && !plain.ends_with('\n') {
+        body.push_str(&text);
+        if !text.is_empty() && !text.ends_with('\n') {
             body.push('\n');
         }
     }

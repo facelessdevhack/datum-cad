@@ -4,17 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w6__e0755_chain_too_long.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3333 bytes, sha256 2068e4fd6ef957d718db3345e473ef8a4ec175204c181780bfb554773d0ca476
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 653 bytes, sha256 01dfb6eb8d9e012f2e1051350ea4f6abb283bf20ba9f6f058f059ce36b9b85a9
+----- stdout -----
+----- stderr -----
 [E0755] Error: the chain loop cannot close inside the tensioner travel at the build phase (-6 mm..4 mm): best residual 41.296 mm at t = 4 mm (> 0 = chain too long, < 0 = too short; 49.078 mm at the travel's start, 41.296 mm at its end) — the chain is too LONG for the track even at the tensioner's extreme: remove a link, lengthen the track, or extend the tensioner travel
-    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0755_chain_too_long.datum:82:17 ]
-    │
- 82 │     let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -6mm, 4mm, post);
-    │                 ─────────────────────────────────┬────────────────────────────────  
-    │                                                  ╰────────────────────────────────── the chain loop cannot close inside the tensioner travel at the build phase (-6 mm..4 mm): best residual 41.296 mm at t = 4 mm (> 0 = chain too long, < 0 = too short; 49.078 mm at the travel's start, 41.296 mm at its end) — the chain is too LONG for the track even at the tensioner's extreme: remove a link, lengthen the track, or extend the tensioner travel
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w6__e0755_chain_too_long.datum:82:17-83
+    82 |     let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -6mm, 4mm, post);
 error: `crates/datum-cli/tests/golden/negative/w6__e0755_chain_too_long.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

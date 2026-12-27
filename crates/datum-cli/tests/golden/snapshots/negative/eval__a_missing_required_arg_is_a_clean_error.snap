@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/eval__a_missing_required_arg_is_a_clean_error.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1439 bytes, sha256 a8e673f07e6bc5b05778eb207b926ff6b596630ba06c777dc41645bf70667014
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 327 bytes, sha256 23d5985f33bea6dbaf0b82d3cda3f99c6548d12d064b5c470c543d588f0e191e
+----- stdout -----
+----- stderr -----
 [E0100] Error: `part` is missing argument(s): h
-   ╭─[ crates/datum-cli/tests/golden/negative/eval__a_missing_required_arg_is_a_clean_error.datum:6:30 ]
-   │
- 6 │             fn main() { emit part(10.0mm); }
-   │                              ──────┬─────  
-   │                                    ╰─────── `part` is missing argument(s): h
-───╯
-
+  at crates/datum-cli/tests/golden/negative/eval__a_missing_required_arg_is_a_clean_error.datum:6:30-42
+    6 |             fn main() { emit part(10.0mm); }
 error: `crates/datum-cli/tests/golden/negative/eval__a_missing_required_arg_is_a_clean_error.datum` rejected with 1 error
 ----- end -----
