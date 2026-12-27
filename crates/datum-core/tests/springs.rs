@@ -204,11 +204,40 @@ fn spring_scoping_requires_a_complete_placed_root() {
         &FIXTURE.replace("provide(base.spring_guide", "provide(zero.spring_guide"),
         "E0831",
     );
+    // Two members that are the seat's part in the same way: neither is meant more than the other.
     let repeated_owner = FIXTURE.replace(
         "emit assembly(base, cap);",
-        "let copy = move(base, 100mm, 0mm, 0mm); emit assembly(base, cap, copy);",
+        "emit assembly(cap, fillet(base, 1mm), chamfer(base, 1mm));",
     );
     expect_code(&repeated_owner, "E0831");
+}
+
+// Value: protects=a copy of a sprung part and a jig cut with it leave the spring on the part, in every order; fails_when=a seat's shape in two members is refused, or the first listed is taken; why_new=a jig beside a sprung part was E0831; seam=none; no_claim=does not press the spring
+#[test]
+fn a_spring_sits_on_the_part_beside_its_copy_and_a_jig() {
+    for (members, base, cap) in [
+        ("base, jig, copy, cap", 0, 3),
+        ("cap, copy, jig, base", 3, 0),
+    ] {
+        let source = FIXTURE.replace(
+            "emit assembly(base, cap);",
+            &format!(
+                "let copy = move(base, 100mm, 0mm, 0mm);
+    let jig = cut(move(box(40mm, 40mm, 6mm), -8mm, -8mm, -4mm), base);
+    emit assembly({members});"
+            ),
+        );
+        let result = compile(&source);
+        assert!(result.accepted(), "{members}: {:?}", result.diagnostics);
+        let design = result.design.as_ref().expect("an IR");
+        let root = result.emits[0].shape.expect("a deliverable");
+        let graph = build_graph_for(design, root);
+        let found = SpringBindings::new(design, &graph)
+            .resolve(&design.spring_sites[0])
+            .expect("one member for each seat")
+            .expect("both seats");
+        assert_eq!((found.a, found.b, found.guide), (base, cap, Some(base)));
+    }
 }
 
 #[test]

@@ -4,6 +4,83 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.22.0] - 2026-12-27
+
+### Fixed
+
+- **A connector seats the part it names, wherever that stands in the assembly.** With a moved copy, a pattern or a jig that was
+  cut with the part listed before it, the connector took that one: the STEP and the print files had the wrong part in the
+  seat, and datum said OK. The order of the members no longer decides anything (#262).
+- **A connector that cannot do what it says is an error, and the message says what to write.** Until now it was dropped without
+  a word, and `datum assembly` could say "no collisions" of parts inside each other. E0336: two members are meant in the same
+  way. E0337: a connector on a `union` in an assembly would have to move a group (#263). E0338: the parts are moved, cut or
+  fused as one group, as in `emit move(union(base, lid), …)` or a section view, and would stay where they were built;
+  or nothing joins them to the first part (#267). Where all parts stand in their seats already, nothing changes.
+- **`pocket_to_fit` cuts the pocket in the middle of its base**, also when the base is moved, turned, drilled or no box. It was
+  cut at the origin, and the fit gate passed with "957 mm" of clearance (#265). The gate also passed falsely where a
+  connector places the pocket or where the bought part is moved in the source. A pocket that removes nothing is E0456, and
+  so is one that cuts its base in pieces.
+
+**Whoever exported a design of one of these kinds should look at the files again.**
+
+## [0.45.21.0] - 2026-12-27
+
+### Fixed
+
+- **A round whose surface lies more than 0.01 mm beside the rolling ball, or that sticks out over the next face at its end, is
+  refused (E0430)** with the place, instead of giving a wrong body. Of 2000 random round ends 32 were built wrong without an
+  error, by up to 1.6 mm; now none is (#282).
+- **A plain `fillet()` that is refused says why and where**, as `fillet_in` does, not only that the radius is likely too large.
+
+## [0.45.20.0] - 2026-12-27
+
+### Fixed
+
+- **`attach` takes a group that is marked `reference(…)` as a whole again.** v0.45.18.0 and v0.45.19.0 refused a right design with
+  E0782 when the reference was a `union`.
+
+## [0.45.19.0] - 2026-12-27
+
+### Fixed
+
+- **A fine mesh is no longer refused by the limit of work.** An STL or a check with a small `--deflection` could end with E0519,
+  although the mesh was only large. A body may have 10 million triangles now. One that needs more, or more than some 2 million on
+  one face, ends with E0519, which names the deflection (#290).
+- Meshes of large faces take a third less memory, those of a long cone two thirds of the computing time. The triangles are the
+  same.
+
+## [0.45.18.0] - 2026-12-27
+
+### Fixed
+
+- **An obligation is measured on what is emitted, and on nothing else.** `clearance`, `interference`, `volume`, `mass` and
+  `weight` took a shape that no deliverable holds (a copy that was moved and never emitted, the blank before a cut), or
+  one where it stood before a connector moved its part, and could pass on it. Now one place in the program says for each
+  deliverable which pieces of an operand it holds and where they stand, and only those are measured. Holes and pieces of a
+  part are measured as before, and so are slices and regions that are cut out of an emitted part only to ask something
+  about them, where that part is emitted whole and stands where it was built. Of a blank only what is sure is told:
+  `clearance(blank, b) >= 5mm` can pass, because a cut only takes away. Everything else is INDETERMINATE, and the report
+  names what to ask for instead (#145, #146).
+- **Several deliverables no longer hide each other.** Each one is judged by itself, and the worst verdict counts. An
+  unused shape after the `emit`, or a part that is emitted once more by itself, leaves nothing open any more, and one
+  that cannot be built is told (exit 3).
+- **`datum optimize` and `datum verify` say the same.** A value is feasible if `datum verify` passes the design with it.
+  Before, `optimize` looked at the obligations alone, so joints, springs, laser-cut plates and parts that cannot be
+  built were missed (#144). Where a better value is only not known, the answer is `best known` and not `optimal`, and the
+  value is named (#147). A gap beside the best mass is found (#174), two solids that just touch are an answer (#175), and
+  a source that does not compile shows its errors (#99).
+- **Reference geometry has no mass and is not printed, wherever it stands.** One that was moved, mirrored, copied or in a
+  group with a part counted as made, in obligations, in `optimize` and in the STL and 3MF. An obligation on a group with
+  a `reference(…)` in it is measured without it and with it, and is decided where both say the same (#176, #177).
+- **A pocket and the part it is made for** are measured where the deliverable has them. A plug that the design itself puts
+  into the wall of its tray passed in some designs with connectors or a moved pocket.
+- **`weight(part) >= x` fails** where not even the solid part is as heavy as that (#102).
+
+### Changed
+
+- Some obligations that passed or failed before are INDETERMINATE now (exit 3), because they name a shape that is not
+  emitted. The report says which shape to name.
+
 ## [0.45.17.0] - 2026-12-27
 
 ### Fixed

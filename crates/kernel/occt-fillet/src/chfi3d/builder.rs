@@ -10,13 +10,13 @@ use std::rc::Rc;
 
 use occt_blend::blend_func::SectionShape;
 use occt_blend::chfids::{
-    ChFiDSCommonPoint, ChFiDSFaceInterference, ChFiDSMap, ChFiDSRegul, ChFiDSStripeMap, ChFiDSSurfData, ChamfMode,
+    AnySpine, ChFiDSCommonPoint, ChFiDSFaceInterference, ChFiDSMap, ChFiDSRegul, ChFiDSStripeMap, ChFiDSSurfData, ChamfMode,
     ErrorStatus, HSpine, HStripe, HSurfData, State as ChFiDSState,
 };
 use occt_blend::linear::{std_max, std_min};
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_shape;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
-use occt_geom::{HCurve, HSurface, Shape as GeomAbsShape};
+use occt_geom::{GeomAdaptorSurface, HCurve, HSurface, Shape as GeomAbsShape, SurfaceType};
 use occt_gp::{precision, Pnt, Pnt2d};
 use occt_shapefix::shapefix;
 use occt_topo::brep::tool as brep_tool;
@@ -25,8 +25,10 @@ use occt_topopebrep::ds::{Curve, CurveExplorer, DataStructure, HDataStructure, K
 use occt_topopebrep::HBuilder;
 
 use super::builder_0::{
-    compute_arete, fil_ds, index_of_surf_data, index_point_in_ds, number_of_sharp_edges, stripe_edge_inter,
+    compute_arete, fil_ds, index_of_surf_data, index_point_in_ds, number_of_sharp_edges, stripe_edge_inter, there,
 };
+use super::builder_c1::face_in_ds;
+use super::patch_check::{self, Rail, Support, ENOUGH};
 use crate::error::{Error, Result};
 
 /// What the classes below `ChFi3d_Builder` add to it.
@@ -95,7 +97,8 @@ pub struct Builder {
     pub(crate) rolls_on: bool,
     /// Has it rolled on past an end?
     pub(crate) rolled_on: bool,
-    /// How far the worst of the free patches at the ends of single rounds lies from the ball, and where.
+    /// How far the worst of the free surfaces of the rounds, and of the patches at the ends of single ones, lies from the
+    /// ball, and where.
     pub(crate) patch_off: Option<(f64, Pnt)>,
     /// A round had to roll on an edge, because the face beside it is too narrow. Those have OCCT's circles, always.
     pub(crate) met_edge: bool,
@@ -355,8 +358,8 @@ impl Builder {
         self.rolled_on
     }
 
-    /// How far (mm) the free patches at the ends of single rounds lie from the ball that rolls on, at the worst of the places
-    /// asked, and where that is. Nothing if there is no such patch, or none that can be asked.
+    /// How far (mm) the free surfaces of the rounds, and the free patches at the ends of single ones, lie from the ball
+    /// that rolls, at the worst of the places asked, and where that is. Nothing if there is none, or none that can be asked.
     pub fn patch_off(&self) -> Option<(f64, Pnt)> {
         self.patch_off
     }
@@ -409,6 +412,9 @@ impl Builder {
 
         self.fill_vertices()?;
         self.perform_stripes()?;
+
+        // (Before the ends: `PerformMoreSurfdata` takes surfaces out of the stripe.)
+        let rolled = if self.repaired && self.done { self.rolled_surfaces()? } else { Vec::new() };
 
         // construct fillets on each vertex + feed the Ds
         if self.done {
@@ -482,8 +488,74 @@ impl Builder {
                     shapefix::same_parameter(&f, false, same_par_tol, None)?;
                 }
             }
+            for (sd, on, rails) in &rolled {
+                // (Asked now: the end of a round may have put a longer surface in the place of the first one.)
+                for f in self.my_coup.new_faces(sd.get().surf())?.to_vec() {
+                    self.note_off(patch_check::worst_of_face(&topods::face(&f)?, on, rails, ENOUGH)?);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The free surfaces of all rounds with one radius, each with the two faces of the round and the edges it runs on.
+    fn rolled_surfaces(&self) -> Result<Vec<(HSurfData, [Support; 2], Vec<Rail>)>> {
+        let hds = self.hds();
+        let dstr = hds.ds();
+        let mut all = vec![];
+        for stripe in &self.my_list_stripe {
+            let stripe = stripe.get();
+            let radius = match &*there(stripe.spine().cloned(), "ChFiDS_Stripe::Spine")?.get() {
+                AnySpine::Fil(spine) if spine.is_constant() => spine.radius()?,
+                _ => continue,
+            };
+            let set = stripe.set_of_surf_data();
+            let on_faces = |sd: &HSurfData| {
+                let sd = sd.get();
+                [1, 2].iter().all(|&s| sd.index_of_c(s) <= 0 && sd.index(s) > 0)
+            };
+            for (k, sd) in set.iter().enumerate() {
+                let fd = sd.get();
+                let surface = there(dstr.surface(fd.surf()).surface().cloned(), "TopOpeBRepDS_Surface::Surface")?;
+                if GeomAdaptorSurface::new(&surface)?.get_type() != SurfaceType::BSplineSurface {
+                    continue;
+                }
+                // A surface on an edge has lost a face: it is that of the nearest surface that still has both.
+                let nearest = || (0..set.len()).filter(|&j| on_faces(&set[j])).min_by_key(|j| j.abs_diff(k));
+                let Some(whole) = (if on_faces(sd) { Some(k) } else { nearest() }) else { continue };
+                let whole = &set[whole];
+                let whole = whole.get();
+                let places = |fd: &ChFiDSSurfData, side: i32| -> Result<Vec<Pnt2d>> {
+                    let line = fd.interference(side);
+                    let Some(curve) = line.p_curve_on_face() else { return Ok(vec![]) };
+                    let (first, last) = (line.first_parameter(), line.last_parameter());
+                    // The middle first: near its ends the surface may be a longer one that the ball does not make.
+                    let all = std::iter::once(8).chain(0..=16);
+                    all.map(|i| Ok(curve.d0(first + (last - first) * f64::from(i) / 16.0)?)).collect()
+                };
+                let face = |side: i32| brep_tool::surface_transformed(&face_in_ds(dstr, whole.index(side))?).map_err(Error::from);
+                let (Some(s1), Some(s2)) = (face(1)?, face(2)?) else { continue };
+                let (p1, p2) = (places(&whole, 1)?, places(&whole, 2)?);
+                let Some(mut on) = patch_check::supports([(&s1, &p1), (&s2, &p2)], radius)? else { continue };
+                let mut rails = vec![];
+                for side in [1, 2] {
+                    if fd.index_of_c(side) > 0 {
+                        rails.push(Rail::whole(&topods::edge(&dstr.shape(fd.index_of_c(side), true))?)?);
+                    } else if fd.index(side) == whole.index(side) {
+                        on[side as usize - 1].add(&places(&fd, side)?)?;
+                    }
+                }
+                all.push((sd.clone(), on, rails));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Keeps the place that lies farthest from the ball.
+    pub(crate) fn note_off(&mut self, off: (f64, Pnt)) {
+        if self.patch_off.is_none_or(|worst| worst.0 < off.0) {
+            self.patch_off = Some(off);
+        }
     }
 
     /// The part of `Compute` that finds the contours at each vertex, and makes them longer where a corner needs it.
@@ -677,6 +749,7 @@ impl Builder {
         self.my_evi_map.clear();
         self.badstripes.clear();
         self.badvertices.clear();
+        self.patch_off = None;
 
         self.my_list_stripe.retain(|st| st.get().spine().is_some());
         for st in &self.my_list_stripe {

@@ -1669,9 +1669,8 @@ holds).
 > `+Z`** (which commutes with the `+Z` origin bore). What a `+Z` bore CANNOT see through is an **XY**
 > move (off the bore axis) or a **tilt** (rotation off `+Z`) — those, plus boring a `union`/imported
 > B-rep whose through-extent the IR cannot know, are a localized **`E0465`** (never a silent
-> shallow/mispositioned pocket); drill *before* the transform for those. (The `pocket_to_fit` base
-> placement reader (`base_box_extents`) is the one remaining non-transform-aware reader — a
-> documented follow-up.)
+> shallow/mispositioned pocket); drill *before* the transform for those. The base of a
+> `pocket_to_fit` may be moved, turned, cut or fused: the pocket goes by its measured extent.
 
 - `move(solid, dx, dy, dz)` **translates** `solid` by the three `Length` deltas (`+X`/`+Y`/`+Z`). Any
   finite delta is valid — zero (`move(s, 0mm, 0mm, 0mm)`, an identity) and negative deltas included;
@@ -2100,8 +2099,10 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 - `pocket_to_fit(base, mate, fit)` cuts a pocket in `base`, sized from the imported part's
   **measured** mate Ø (resolved off `mate`, a `.mate_*` FaceSet) plus the ISO `fit` class's
   clearance band (`fit.rs`). The pocket is the **`H7` datum hole**; you name a **shaft** class
-  (`g6`/`f7` running clearance, `k6` transition, `p6`/`s6` press) — a second hole is `E0452`. A
-  pocket past the base wall is `E0456`. `pocket_to_fit` **auto-emits** an `interference(pocket,
+  (`g6`/`f7` running clearance, `k6` transition, `p6`/`s6` press) — a second hole is `E0452`. The
+  pocket goes down along `Z` through the middle of the base's bounding box, right through the base,
+  wherever the base stands and whatever shape it has. A pocket past the base wall, or one where the
+  base has no material in its middle, is `E0456`. `pocket_to_fit` **auto-emits** an `interference(pocket,
   part) <= 0` gate + a `clearance(pocket, part) >= 0` companion, so the fit is *measured* against
   the real B-rep at `verify`/`build`, never hoped.
 - `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` adds a **lead-in chamfer** on
@@ -2273,7 +2274,10 @@ assembly names twice is one part and counts once. To these metrics a `union(...)
 its solids overlap, what they share counts once, and the report names the pairs. Members that
 connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
 does, as the measured part itself places them; where two deliverables place them differently, both
-count.
+count. The part, or each member of a `union(...)` that nobody emits, has to be emitted, as for a
+`clearance` (§9.7): of a blank an upper bound can only pass and a lower one only fail, and the `mass` or
+`weight` of a part that nobody emits is INDETERMINATE. Where a deliverable sets the members of such a union apart, only what is
+so whatever they share is told.
 
 Whatever the solids share, they hold together no more than all of them added up, and no less than
 the largest one. An obligation that both of these decide alike needs no more, and the report gives the
@@ -2313,11 +2317,20 @@ never a number; so is one on
 
 A solid whose surface passes through itself is not noticed: where it does, the volume counts twice.
 The determinism band is RELATIVE (one part in a million of the threshold). The mass is that
-of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, so on it only
-an upper bound (`<=` / `<`) can be proven — a `>=`, `>` or `==` claim is INDETERMINATE (named in the
-report), never a pass on an overstated value. An upper bound that the solid part exceeds is
-INDETERMINATE too: how much lighter the print is, datum does not know. It FAILS only where the members
-of an assembly without sparse infill exceed it alone. Masses report in grams, weights in N.
+of the SOLID part: an FDM part printed with sparse infill (`infill < 1`) weighs less, and how much less
+datum does not know. It weighs something between what the members of an assembly without sparse infill
+hold and that. So an upper bound (`<=` / `<`) passes where the solid part meets it, a lower bound (`>=` /
+`>`) FAILS where not even the solid part does, and either is decided where the members without sparse
+infill decide it alone. All else is INDETERMINATE (named in the report), never a pass on an overstated
+value. Masses report in grams, weights in N.
+
+`reference(…)` geometry (§9.5) in the measured part is not made, also where it is moved, mirrored or copied
+after it was marked, and in a design with printed screws or mechanism joints an import is not either. Whether the obligation means it (a carriage has to carry its
+workpiece) or not (the field a machine stands on), datum does not know. So `volume`, `mass` and `weight`
+are measured without it and with it, the report gives both and names it, and the obligation passes or
+fails only where both do; else it is INDETERMINATE. To decide it, ask for the part without its
+reference geometry, or for each by itself: a part that is nothing but reference geometry is measured as
+any other.
 
 `datum optimize` (`--material`, `--minimize mass`) and the size of a part in the viewer count what solids
 share in the same way. Where the volume lies between two bounds, the viewer gives both, and
@@ -2336,6 +2349,17 @@ best one, is not found, nor is one nearer than that to an end. Where the masses 
 two bounds, a value inside the range is the answer only if it is the best wherever between its bounds each
 mass lies. An end has to be that against the other end; against the values between them it is enough that it
 is the best at either bound.
+
+Two solids that enter each other by less than 0.001 mm share something between nothing and that. Where the
+best value is the one at which they just touch, it is the answer although a value beside it might be better
+by up to one part in ten thousand.
+
+A value is feasible if `datum verify` passes the design with that value written in: every obligation, joint,
+spring and laser-cut plate. Besides, all that it emits can be built. `best known` instead of `optimal`, and
+a line `not known: …`, say that a value is INDETERMINATE that would be better, or could be: a mass there may
+be known only between two bounds. (Within 0.01 mm of the answer this is not said where nothing but an
+obligation too near to its threshold leaves it open.) Where the compiler rejects each of the 16 values that are tried, `optimize`
+shows the errors at the lower end of the range; a value between two of them may still compile.
 
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export
@@ -2520,14 +2544,8 @@ Key semantics:
   `clearance(a, b)` is the measured gap between the two solids — `0` when they touch, overlap
   or one lies wholly INSIDE the other (a pin buried in a block has no clearance, though its
   surface is apart from the block's).
-  An operand is measured where the emitted deliverable places it. In a design without
-  connectors (every shape stays where it was built) an operand that is not a member of the
-  emitted `union` — the layout inside `emit move(layout, …)`, a sub-group of a member — is
-  measured on its own geometry, where it was built — so only when the deliverable moves both
-  operands alike: one a `move` / `rotate` / `mirror` / pattern of the deliverable places
-  differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`) leaves the
-  obligation INDETERMINATE; with connectors it must be a member of the emitted deliverable,
-  else the obligation is INDETERMINATE.
+  An obligation is measured on what is emitted, in the place where it is emitted, and on nothing else. What that means for
+  a blank, a slice that is cut out only to measure it, several deliverables and copies is in §9.7.
 - The two `connect`/`bolt`/`bayonet` operands must each be a **face with a `provide`d interface**
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
@@ -2575,6 +2593,24 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   shape, material of nothing, and is rejected instead of silently leaving its part unplaced. A
   whole part left out of the `emit` looks the same, so the message names both causes and both
   repairs (bind the feature once with `let`, or emit the part with the assembly).
+- **Which member a connector seats (`E0336`, `E0337`, checked by `datum check`, every connector
+  kind).** The member that IS the shape the interface was provided on; else the one made from it by
+  adding to it or cutting from it (`fuse`, `cut` as the body that is cut, `fillet`, …). A moved copy
+  of the part, then a pattern or a mirror image of it, counts only where neither is a member, and a
+  body that was only cut WITH the part (a jig, `cut(block, lid)`) only where nothing else is. The
+  ORDER of the members never decides. Two members that are the part in the same way (`fillet(lid, …)`
+  beside `chamfer(lid, …)`, two moved copies) are `E0336`: provide the interface on the one that is
+  meant. A connector on a `union` that is itself a member places nothing, because the assembly takes
+  the group apart: where it would move or turn the group from where it was built it is `E0337`.
+  Provide the interface on one of its parts and connect the others to that one, or make one body of
+  them with `fuse`. A group that was built where its connector puts it is accepted as it is.
+- **Only an assembly places parts (`E0338`, checked by `datum check`, every connector kind).** The
+  parts of an emitted `assembly(…)` or `union(…)` are placed by their connectors, from the first
+  member outward. The parts of a group that is moved, turned, mirrored, repeated, cut or fused as a
+  whole (`emit move(union(base, lid), …)`, a section view `cut(union(base, lid), …)`) stay where
+  they were built, and so do parts that nothing connects to the first member. A connector that would
+  move or turn such a part is `E0338`; where every part was built in its seat already, the design is
+  accepted as it is.
 - **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
@@ -3913,7 +3949,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   a plug's room, a bought servo); in a design with printed screws or mechanism joints, imports are
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
   References are assembled and checked like every part, shown in the global STEP, never printed,
-  never mounted. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
+  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. A
+  `union(part, field)` that is moved as a whole is printed without the field; a hole that is cut with a
+  reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
   not a reference).
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
@@ -3956,10 +3994,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   proof); a clearance between them is also measured on the real parts (the thread's own gap),
   the worse verdict reported. Every other obligation is measured on the real parts. Exports
   always use the real geometry.
-- **Obligations** of a mechanism design are measured within ONE emitted pose, never a member of
-  one pose against a member of another. An operand stands in every pose that holds it (a
-  member, a part of one, a `union(...)` of members — measured as the compound of their solved
-  geometry); a shape that belongs to no assembly stands where it was built, in every pose. The
+- **Obligations** of a mechanism design are measured as in every design (§9.7) within ONE emitted
+  pose, never a member of one pose against a member of another. An operand stands in every pose
+  that holds it as it is (a member or a `union(...)` of members, measured as the compound of their
+  solved geometry); a shape that belongs to no assembly stands where it was built, in every pose. The
   obligation is measured in each pose that holds its operands and the worst verdict is
   reported; two operands that only different poses hold are INDETERMINATE.
 
@@ -4457,6 +4495,117 @@ fn main() { process fdm; emit hinged_clip(); }
 
 [Printed living-hinge clip](examples/printed_living_hinge.datum)
 
+### 9.7 What an obligation is measured on
+
+An obligation speaks about what is emitted, and nothing else that stands in the source changes a
+verdict. An operand is measured where the emitted deliverables place it, and how much that says depends on
+what they hold of it:
+- **All of it**: a member, a piece of a `fuse`, a `union(...)` of such that need not be emitted itself, or
+  any of them below a `move` / `rotate` / `mirror` of the deliverable. So is the tool of a `cut`:
+  `clearance(hole_1, hole_2) >= 3mm` is the distance of two holes, and `volume(hole_1)` that of the tool.
+  Every verdict is decided.
+- **A part of it**: a body that a `cut` or an `intersect` takes something from on the way to the
+  deliverable, such as the blank of a part, or both parts of a section view `cut(union(a, b), half)`. It is
+  measured as it was before the cut. What is emitted is no nearer to anything than that, shares no more with it
+  and holds no more. So `clearance >= x`, `interference <= x`, and `volume`, `mass` or `weight <= x` pass
+  where they hold for the blank, and `clearance <= x`, `interference >= x`, and `volume`, `mass` or
+  `weight >= x` fail where they do not; so does an `==` that the blank misses on that side. The report says so.
+  Everything else is INDETERMINATE. To decide it, name what is emitted: with `let a2 = cut(a, …)` and
+  `emit assembly(a2, b)` ask for `clearance(a2, b)`.
+  A `mass` or a `weight` is INDETERMINATE where what is emitted of the operand is of another material. A copy
+  that has none of its own is of that of the operand; the infill is that of what is emitted (§8.2).
+- **Something else that was made from it**: a copy that is moved, rounded or hollowed out and not emitted, or
+  a body that is emitted with a `fillet`, a `chamfer`, a `shell`, … The obligation is INDETERMINATE, and the
+  report says what to name instead.
+
+**Measuring shapes.** To ask something of one region of a part, cut the region out and name it; nobody has to
+emit it. Such a shape is made by `intersect` and `cut` alone. It takes its material from the first operand of a
+`cut`, from ONE operand of an `intersect`, and from every member where that is a `union` or a `fuse`. The other
+operands of an `intersect` only say which region it is, whatever they are: a plain box, a `reference(...)`, the blank
+of another part. It is measured where it was built, and every verdict is decided, where the deliverable that is
+measured has EVERY one of the parts that it takes material from like this:
+1. whole: nothing is cut from it later, and it is not rounded or hollowed out. It may come from a second call of the
+   same function with the same numbers;
+2. where it was built: below no `move`, in no pattern, and moved by no connector (one that puts it where it was
+   built anyway does no harm);
+3. not as a `reference(...)` in one slice with parts that are made, not only seated in its pocket, and not joined
+   by a printed thread to what the shape is measured against (that overlaps the thread of its hole).
+
+Of an `intersect` of two emitted parts one that is there like this is enough, since all of the region is in it. But the
+other one must not stand somewhere else: `intersect(post, plate)` is INDETERMINATE with
+`emit union(post, move(plate, ...))`, and so is a region that is made from it, `intersect(post, cut(plate, ...))`.
+
+For `volume`, `mass` and `weight` a single part may stand anywhere; several have to stand to each other as they were
+built. Of a shape that is moved after it was cut out only these three are told: nobody emits it there.
+
+```datum
+let left = leg(30mm);
+let right = move(leg(30mm), 90mm, 0mm, 0mm);
+let sole = intersect(left, box(100mm, 100mm, 0.1mm));     // the lowest 0.1 mm of it: what it stands on
+obligation(volume(sole) >= 80 * 1mm * 1mm * 1mm, fdm);   // decided: at least 800 mm²
+obligation(clearance(sole, plate) >= 20mm, fdm);         // decided: `left` stands where it was built
+emit assembly(left, right, plate);
+```
+
+In every other case the obligation is INDETERMINATE, and the report names the part and what is wrong with it. With
+`emit assembly(move(left, 0mm, 0mm, 50mm), plate)` the volume is decided as before, but `clearance(sole, plate)` is
+not, since the sole is 50 mm higher than it was built. To decide it, cut the region out of the part that is moved
+already: `let up = move(left, ...); let sole = intersect(up, ...);` and `emit assembly(up, plate)`. The same goes for
+a slice of `fillet(left, 1mm)` where `left` is emitted, and for one of `union(left, spare)` where nobody emits
+`spare`.
+
+`interference(x)` of one such shape is always INDETERMINATE: a `cut` makes one body of all solids of a group, and that
+shares nothing with itself. Ask it of the group itself. A slice of a `reference(...)` is reference geometry, too: the
+`volume`, `mass` or `weight` of a `union` of it and slices of parts that are made is told without it and with it (§8.2).
+
+Of several deliverables one that lacks one of these parts, or has only something of it (a section view), says nothing
+of the shape where another one has them all whole. Those that have them all decide, and the worst verdict counts.
+
+A part from a second call of the same function with the same numbers (`let same = leg(30mm);` beside an emitted
+`leg(30mm)`) is told like the emitted one, where that stands where it was built: every verdict, or, if something is cut
+from it later, what a blank proves (above).
+
+A shape that the deliverable has as the tool of a `cut` is that tool, also if it was cut out of something before.
+The `volume` of a shape that has nothing of any deliverable is that of the shape itself, and the report says so ("of
+`x`, which no deliverable holds").
+
+Of several deliverables each is measured by itself, never a part of one against a part of another: the
+obligation is measured in every one that holds both operands, or something made from them, and the
+worst verdict is reported. So it FAILS where one deliverable violates it, whatever another one
+leaves open. With `emit assembly(plate, bolt)` and `emit assembly(plate, move(bolt, …))` the second one
+leaves `clearance(plate, bolt)` open. Of a deliverable that holds only some members of a union (`emit
+machine; emit unit;` with a subassembly of the machine) only what these violate counts: `clearance >= x`
+or `interference <= x` FAILS where two of them are too near or share too much there, and is INDETERMINATE
+where their places are not known. Else such a deliverable, or one with a single member of the union, says
+nothing, and the one that holds all of them decides. In a design without connectors every shape stays
+where it was built, so parts of different deliverables are measured there, unless they are moved
+differently. With connectors two parts that only different deliverables hold are INDETERMINATE, and so is
+a piece of a `fuse`, a blank or a hole of a part that a connector places, except against another one of
+the same part (in a mechanism design any of them: the parts of its screws and joints stand at several
+angles).
+Both operands have to be moved alike: one that a `move` / `rotate` / `mirror` / pattern of the
+deliverable places differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`)
+leaves the obligation INDETERMINATE, and so do the members of a union that nobody emits. A part and
+its copy are two parts: with `let b = move(a, …)` and `emit union(a, b)`, `a` is the one that was not
+moved, and so is a piece, the blank or a hole of it. Of a `linear_pattern` that is the first one; a
+`circular_pattern` moves all of them. (A pass says so where there is one more copy that no operand names.)
+A body that no deliverable has anything to do with, such as a keep-out room, is measured where it was
+built if the design has neither connectors nor an `assembly`; else it is INDETERMINATE (a mechanism
+design: §9.5).
+The part that a `pocket_to_fit` or its bevel is made for is where each deliverable has it: one that has the
+pocket and not the part has the part seated in its pocket, where it puts the pocket, in every copy of it; one
+that has the part has it where it puts it; one that has neither says nothing about it. (One that is only cut
+with it, a jig, does not have it.) So with `emit tray; emit plug;` the plug is seated in the tray, and `emit
+assembly(tray, move(plug, …))` fails where it stands in the wall. The pocket is measured as what is emitted of
+it, with its bevel, its rounded edges and the holes in the tray. Where something else was fused to it before
+that, it is measured as it was: what fails there FAILS, and of what holds only what is so the more the less
+there is of it passes (name the tray, `clearance(tray, plug)`, to have all of it measured). Several copies of
+the tray or the part are measured together, and only what is so for each is decided. (Where a connector
+places something, nothing says how a seated part stands to another body.)
+A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
+`weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the
+obligations on the others come to.
+
 ## 10. Standard (norm) parts
 
 Four builders take **bare norm-designation tokens** (an identifier like `M8`, or an integer
@@ -4931,7 +5080,8 @@ unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, 
 frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
 `E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
 `E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0368` connector to a shape in no emitted
-deliverable, `E0366`
+deliverable, `E0336`/`E0337` connector that means two parts / would move a whole group, `E0338` connector
+between parts that nothing places, `E0366`
 nested part not retained (`datum assembly`), `W0369` a bolt that a later part covers
 (`datum assembly`, a warning), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,

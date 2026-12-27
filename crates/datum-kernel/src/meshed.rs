@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use occt_geom::{GeomSurface, HSurface};
 use occt_gp::{Pnt, Pnt2d, XYZ};
-use occt_mesh::{IncrementalMesh, Parameters};
+use occt_mesh::mesh_algo::MOST_NODES;
+use occt_mesh::{Error, IncrementalMesh, Parameters};
 use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::poly::{HTriangulation, Triangulation};
@@ -16,10 +17,14 @@ use occt_topo::top_exp::{map_shapes, map_shapes_and_unique_ancestors};
 use occt_topo::top_tools::IndexedDataMapOfShapeListOfShape;
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Location, Orientation, Shape, ShapeEnum};
 
-use crate::error::{fail, Answer};
+use crate::error::{fail, Answer, Failure};
 use crate::integral::area_integral;
 
-/// No face gets more triangles than so many by splitting them.
+/// Of a face with more triangles than so many, a quarter of so many are split at once at most. So a split makes at most 6
+/// million triangles of 1.5 million, and 2.25 million more where there are more already: the six splits of `split_to` can
+/// bring a face to 17 million. The limit of the mesher for the whole body (`MOST_NODES`, 10 million triangles) does not
+/// count these, so each face can go beyond it by that much. That needs a mesh that is off by too much almost everywhere.
+/// (The mesher leaves few such triangles: in 30 meshes of twelve bodies the splits added 4 in 100 at most.)
 const MANY_TRIANGLES: usize = 1_500_000;
 
 /// What the mesher is asked for when triangles are to lie within `deflection` (mm) of the surface. It follows this on the
@@ -41,9 +46,9 @@ pub(crate) fn asked(deflection: f64) -> Parameters {
     out
 }
 
-pub(crate) fn mesh(s: &Shape, deflection: f64) -> Answer<()> {
-    IncrementalMesh::perform(s, asked(deflection))?;
-    Ok(())
+/// `told`: the deflection that the user knows, for the message.
+pub(crate) fn mesh(s: &Shape, deflection: f64, told: f64) -> Answer<()> {
+    meshed(s, asked(deflection), told)
 }
 
 /// The same with fewer triangles, for collisions: what is off by too much is split afterwards, where it is.
@@ -53,8 +58,26 @@ pub(crate) fn mesh_coarsely(s: &Shape, deflection: f64) -> Answer<()> {
         angle: 0.5,
         ..Parameters::default()
     };
-    IncrementalMesh::perform(s, given)?;
-    Ok(())
+    meshed(s, given, deflection)
+}
+
+fn meshed(s: &Shape, parameters: Parameters, told: f64) -> Answer<()> {
+    match IncrementalMesh::perform(s, parameters) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(not_meshed(e, told)),
+    }
+}
+
+pub(crate) fn not_meshed(e: Error, deflection: f64) -> Failure {
+    let Error::TooFine = e else { return e.into() };
+    Failure::Coded(
+        "E0519",
+        format!(
+            "the geometry kernel was stopped: a deflection of {deflection} mm needs more than {} million triangles on this \
+             body, or too much work on its faces: choose a larger one",
+            2 * MOST_NODES / 1_000_000
+        ),
+    )
 }
 
 /// A face with its triangles, both in the frame of the face itself.
@@ -154,7 +177,7 @@ impl MeshedFace {
         let (Some(surface), true) = (&self.surface, mesh.has_uv_nodes()) else {
             return Ok(false);
         };
-        if mesh.triangles.len() > MANY_TRIANGLES {
+        if mesh.triangles.len().min(4 * bad.len()) > MANY_TRIANGLES {
             return Ok(false);
         }
         let mut sides: Vec<Side> = bad
@@ -508,5 +531,68 @@ impl Triangles {
         }));
         self.faces.resize(self.triangles.len(), face);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use occt_geom::{CylindricalSurface, Surface};
+    use occt_gp::Ax3;
+    use occt_topo::Builder;
+
+    use super::*;
+
+    /// 1300 x 600 fields on a cylinder of radius 10, two triangles each, with `last` between the last two columns (rad).
+    fn cylinder(last: f64) -> MeshedFace {
+        const ROWS: usize = 600;
+        let columns: Vec<f64> = (0..1300)
+            .map(|i| f64::from(i) * 0.004)
+            .chain([1299.0 * 0.004 + last])
+            .collect();
+        let surface = HSurface::new(Surface::Cylinder(
+            CylindricalSurface::new(Ax3::default(), 10.0).unwrap(),
+        ));
+        let mut mesh = Triangulation::new(0, 0, true, false);
+        for &u in &columns {
+            for v in 0..=ROWS {
+                let v = v as f64 * 0.01;
+                mesh.nodes.push(surface.d0(u, v).unwrap());
+                mesh.uv_nodes.push(Pnt2d::new(u, v));
+            }
+        }
+        for i in 0..columns.len() - 1 {
+            for j in 1..=ROWS {
+                let (a, b) = (i * (ROWS + 1) + j, (i + 1) * (ROWS + 1) + j);
+                mesh.triangles.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+            }
+        }
+        MeshedFace {
+            face: Builder.make_face(Some(surface.clone()), 1e-7),
+            surface: Some(surface),
+            mesh: HTriangulation::new(mesh),
+            on_edges: Some(Vec::new()),
+        }
+    }
+
+    /// (Such a face was left as it was, and the whole shape meshed again and again until the kernel gave up.)
+    #[test]
+    fn a_face_with_very_many_triangles_gets_the_few_more_that_it_needs() {
+        let face = cylinder(0.05);
+        let before = face.mesh.read().triangles.len();
+        assert!(before > MANY_TRIANGLES);
+        let off = || -> Vec<usize> {
+            let strayed = face.strayed().unwrap();
+            (0..strayed.len()).filter(|&t| strayed[t] > 0.001).collect()
+        };
+        let few = off();
+        assert_eq!(few.len(), 1200);
+        assert!(face.split(&few).unwrap());
+        // The lines at both ends of the face stay as they are, with the triangles there.
+        assert!(off().len() < 10, "{}", off().len());
+        let more = face.mesh.read().triangles.len() - before;
+        assert!((1200..12_000).contains(&more), "{more}");
+        // But not where most of them would have to be split.
+        let all: Vec<usize> = (0..before).collect();
+        assert!(!face.split(&all).unwrap());
     }
 }

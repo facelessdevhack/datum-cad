@@ -8,13 +8,17 @@
 use crate::circle_tool::CircleTool;
 use crate::containers::{heap_sort, Cursor, IntBoolMap, Marks, PackedMap};
 use crate::ds::{DataStructureOfDelaun, MeshEdge, MeshTriangle, Selector};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::geom_tool::{int_seg_seg, IntFlag};
 use crate::vertex_tool::{DegreeOfFreedom, MeshVertex};
 use occt_bnd::{BndB2d, BndBox2d};
 use occt_gp::{precision, Pnt2d, Vec2d, XY};
 use std::collections::VecDeque;
 use std::f64::consts::PI;
+
+/// The most triangles that may be made for one face, those that later nodes take out again with them: about a minute of
+/// computing and 1.2 GB of memory. A node takes 13 to 25 of them, so the mesh of a face may have some 2 million triangles.
+const MOST_MADE: usize = 24_000_000;
 
 const ANG_DEVIATION_90_DEG: f64 = 90.0 * (PI / 180.0);
 const ANGLE_2PI: f64 = 2.0 * PI;
@@ -116,10 +120,10 @@ pub struct Delaun {
 }
 
 impl Delaun {
-    fn over(mesh_data: DataStructureOfDelaun, reserved: usize) -> Self {
+    fn over(mesh_data: DataStructureOfDelaun) -> Self {
         Delaun {
             mesh_data,
-            circles: CircleTool::new(reserved),
+            circles: CircleTool::default(),
             sup_vert: Vec::with_capacity(3),
             init_circles: false,
             sup_trian: MeshTriangle::default(),
@@ -130,7 +134,7 @@ impl Delaun {
     }
     /// BRepMesh_Delaun(OldMesh, CellsCountU, CellsCountV, FillCircles): a mesh that is there already.
     pub fn from_mesh(ds: DataStructureOfDelaun, cells_u: i32, cells_v: i32, fill_circles: bool) -> Result<Self> {
-        let mut d = Self::over(ds, 0);
+        let mut d = Self::over(ds);
         if fill_circles {
             d.init_circles_tool(cells_u, cells_v)?;
         }
@@ -142,7 +146,7 @@ impl Delaun {
     }
     /// BRepMesh_Delaun(OldMesh, Vertices)
     pub fn with_vertices(ds: DataStructureOfDelaun, vertices: &[MeshVertex]) -> Result<Self> {
-        let mut d = Self::over(ds, vertices.len());
+        let mut d = Self::over(ds);
         if vertices.len() > 2 {
             let mut indices: Vec<usize> = vertices.iter().map(|v| d.mesh_data.add_node(*v, false)).collect();
             d.perform(&mut indices, -1, -1)?;
@@ -151,7 +155,7 @@ impl Delaun {
     }
     /// BRepMesh_Delaun(OldMesh, VertexIndices, CellsCountU, CellsCountV)
     pub fn with_ds(ds: DataStructureOfDelaun, vertex_indices: &mut [usize], cells_u: i32, cells_v: i32) -> Result<Self> {
-        let mut d = Self::over(ds, vertex_indices.len());
+        let mut d = Self::over(ds);
         d.perform(vertex_indices, cells_u, cells_v)?;
         Ok(d)
     }
@@ -179,7 +183,7 @@ impl Delaun {
         for i in elements {
             let [a, b, c] = self.mesh_data.element_nodes(self.mesh_data.get_element(i));
             let (a, b, c) = (self.coord(a), self.coord(b), self.coord(c));
-            self.circles.bind_triangle(i, &a, &b, &c);
+            self.circles.bind_triangle(i, &a, &b, &c)?;
         }
         Ok(())
     }
@@ -352,6 +356,9 @@ impl Delaun {
         let mut loop_edges = IntBoolMap::new();
         let mut circles: Vec<usize> = Vec::new();
         for &vertex_index in vertex_indices {
+            if self.mesh_data.nb_elements() > MOST_MADE {
+                return Err(Error::TooFine);
+            }
             loop_edges.reset();
             let vertex = *self.mesh_data.get_node(vertex_index);
             circles.clear();
@@ -727,7 +734,7 @@ impl Delaun {
         let new = self.mesh_data.add_element(triangle)?;
         if self.init_circles {
             let [a, b, c] = nodes.map(|n| self.coord(n));
-            if !self.circles.bind_triangle(new, &a, &b, &c) {
+            if !self.circles.bind_triangle(new, &a, &b, &c)? {
                 self.mesh_data.remove_element(new);
             }
         }

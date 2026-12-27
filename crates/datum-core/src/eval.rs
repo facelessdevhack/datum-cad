@@ -12865,7 +12865,10 @@ impl<'a> Evaluator<'a> {
         let b = self.resolve_connect_operand(exprs[1], scope)?;
         self.check_located_pair("attach", a, b, span, true, false)?;
         let shape = self.design.interfaces[b].face.shape;
-        if !self.design.is_reference(shape) {
+        // A `union` is no part of its own, an assembly has its members; one that is marked is.
+        let is_part = !matches!(self.design.shapes[shape.0].kind, ShapeKind::Union)
+            || self.design.references.contains(&shape);
+        if !is_part || !self.design.is_reference(shape) {
             self.fatal(
                 "`attach` fixes REFERENCE geometry to a part: its second operand must be an \
                  interface on a `reference(…)` solid (a plug's room, a placeholder). Join a made \
@@ -15466,7 +15469,7 @@ fn placed_loft_section(value: &Value) -> Option<crate::ir::LoftSection> {
 /// Whether `name` is a built-in library function (geometry builder or measurement
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
 /// name takes precedence over a same-named user function (matching v1).
-fn is_builtin(name: &str) -> bool {
+pub(crate) fn is_builtin(name: &str) -> bool {
     matches!(
         name,
         "datum_z"
