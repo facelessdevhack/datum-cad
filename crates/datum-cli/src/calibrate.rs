@@ -221,7 +221,7 @@ fn record(req: &Record<'_>) -> ExitCode {
             Some(p) if diags.is_empty() => p,
             _ => {
                 let map = datum_core::diag::SourceMap::single(label.clone(), text);
-                eprint!("{}", datum_core::diag::render_all_mapped(&diags, &map));
+                crate::report::diagnostics(&diags, &map);
                 return refuse(format!(
                     "`{label}` is broken (above): fix it before recording into it"
                 ));
@@ -292,7 +292,7 @@ fn record(req: &Record<'_>) -> ExitCode {
     let (_, diags) = calibration::parse(&text, 0, &label);
     if !diags.is_empty() {
         let map = datum_core::diag::SourceMap::single(label.clone(), text);
-        eprint!("{}", datum_core::diag::render_all_mapped(&diags, &map));
+        crate::report::diagnostics(&diags, &map);
         return refuse(format!(
             "the recorded calibration would be broken: `{label}` unchanged"
         ));

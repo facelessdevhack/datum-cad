@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use datum_core::ast::{Block, Expr, ForIter, Item, Program, Stmt};
 use datum_core::build_chain::BuildStep;
 use datum_core::context::display_symbol;
-use datum_core::diag::{render_all_mapped, Severity, SourceMap};
+use datum_core::diag::{Severity, SourceMap, Style};
 use datum_core::ir::ShapeKind;
 use datum_core::Span;
 use datum_view_proto::{ChainStep, Diagnostic, SourceRef};
@@ -65,14 +65,13 @@ impl<'a> Places<'a> {
         }
         let (path, text, local) = self.map.locate(span);
         let found = text.get(local.start..local.end).map(|excerpt| {
-            let (line, column) = line_column(text, local.start);
-            let (end_line, end_column) = line_column(text, local.end);
+            let place = self.map.place(span);
             SourceRef {
                 file: self.shown(path),
-                line,
-                column,
-                end_line,
-                end_column,
+                line: place.line as u32,
+                column: place.column as u32,
+                end_line: place.end_line as u32,
+                end_column: place.end_column as u32,
                 excerpt: one_line(excerpt),
             }
         });
@@ -139,9 +138,9 @@ impl<'a> Places<'a> {
     }
 
     pub(crate) fn diagnostic(&mut self, d: &datum_core::Diagnostic) -> Diagnostic {
-        let mut rendered = without_colors(&render_all_mapped(std::slice::from_ref(d), self.map));
-        // About the whole design: the caret would point at whatever stands at its start.
-        if d.span == Span::new(0, 0) && d.labels.is_empty() {
+        let mut rendered = d.render_mapped(self.map, Style::Drawn);
+        // The caret would point at whatever stands at the design's start.
+        if d.is_unplaced() {
             rendered.truncate(rendered.find('\n').map_or(rendered.len(), |end| end + 1));
         }
         Diagnostic {
@@ -150,6 +149,7 @@ impl<'a> Places<'a> {
             message: d.message.clone(),
             source: self.at(d.span),
             rendered,
+            plain: d.render_mapped(self.map, Style::Plain),
         }
     }
 
@@ -209,14 +209,6 @@ fn beside(path: &Path, folder: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// 1-based line and column (in characters) of byte `at`.
-fn line_column(text: &str, at: usize) -> (u32, u32) {
-    let before = text.get(..at).unwrap_or(text);
-    let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
-    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-    (line as u32, column as u32)
-}
-
 /// Source text as one readable line.
 fn one_line(text: &str) -> String {
     let mut out = String::new();
@@ -236,24 +228,6 @@ fn one_line(text: &str) -> String {
     let mut short: String = out.chars().take(EXCERPT - 1).collect();
     short.push('…');
     short
-}
-
-/// `text` without ANSI colour sequences.
-fn without_colors(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// What an initialiser's value is called.

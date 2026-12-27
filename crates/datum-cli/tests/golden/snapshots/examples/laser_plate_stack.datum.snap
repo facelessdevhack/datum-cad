@@ -5,9 +5,9 @@ $ datum check examples/laser_plate_stack.datum
 exit: 0
 stdout: 198 bytes, sha256 dd3f5f92ba55aaf52f9c70d7a7ef7762a9269ba35281b351a4b320fd6dae6b73
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: window_plate_stack [laser_cut] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process laser_cut
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("laser_cut")
 deferred_obligations: 0

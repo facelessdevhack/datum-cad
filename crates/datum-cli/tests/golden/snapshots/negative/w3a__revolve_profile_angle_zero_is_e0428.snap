@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w3a__revolve_profile_angle_zero_is_e0428.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2055 bytes, sha256 952060a90c769a3e98e6e3553ceba50bfc170210a50f54c60e857ecc42804c3e
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 380 bytes, sha256 9907f9cb7d9384a53cddedcc481e3f2d6a96427a10c4762bdb8a027b11a77471
+----- stdout -----
+----- stderr -----
 [E0428] Error: invalid revolve: the revolve angle must be greater than 0 and at most 2π (got 0 rad)
-   ╭─[ crates/datum-cli/tests/golden/negative/w3a__revolve_profile_angle_zero_is_e0428.datum:4:10 ]
-   │
- 4 │     emit revolve(circle_profile(4.0mm), 0deg, 10.0mm);
-   │          ──────────────────────┬─────────────────────  
-   │                                ╰─────────────────────── invalid revolve: the revolve angle must be greater than 0 and at most 2π (got 0 rad)
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w3a__revolve_profile_angle_zero_is_e0428.datum:4:10-54
+    4 |     emit revolve(circle_profile(4.0mm), 0deg, 10.0mm);
 error: `crates/datum-cli/tests/golden/negative/w3a__revolve_profile_angle_zero_is_e0428.datum` rejected with 1 error
 ----- end -----

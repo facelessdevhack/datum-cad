@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w7__e0710_zero_print_up.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1303 bytes, sha256 21679934943adfa4a99dbadc1ce796331d20272716a9cbed1a18e58792e6a3ee
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 384 bytes, sha256 68f1fb0b6b2d2ef5282fe191f55f8bc049a32237715c76f027a016f730b13500
+----- stdout -----
+----- stderr -----
 [E0710] Error: `part.print_up` must be a non-zero, finite direction (the part-local direction that points up when printed, e.g. `(0, 0, -1)` to print it upside down)
-   ╭─[ crates/datum-cli/tests/golden/negative/w7__e0710_zero_print_up.datum:5:18 ]
-   │
- 5 │     b.print_up = (0, 0, 0);
-   │                  ────┬────  
-   │                      ╰────── `part.print_up` must be a non-zero, finite direction (the part-local direction that points up when printed, e.g. `(0, 0, -1)` to print it upside down)
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w7__e0710_zero_print_up.datum:5:18-27
+    5 |     b.print_up = (0, 0, 0);
 error: `crates/datum-cli/tests/golden/negative/w7__e0710_zero_print_up.datum` rejected with 1 error
 ----- end -----

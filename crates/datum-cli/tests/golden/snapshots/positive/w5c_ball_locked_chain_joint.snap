@@ -5,10 +5,10 @@ $ datum check crates/datum-cli/tests/golden/positive/w5c_ball_locked_chain_joint
 exit: 0
 stdout: 232 bytes, sha256 b02515d47adcc9e130893af4dd713f6dde06aa7c5b525c4f4bbc2d184b4f7763
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: assembly [fdm] {assembly: 3 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

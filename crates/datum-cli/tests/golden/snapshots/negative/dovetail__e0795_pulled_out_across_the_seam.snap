@@ -4,21 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/dovetail__e0795_pulled_out_across_the_seam.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2991 bytes, sha256 768b4e20cf5a1eb7ee1abfccc3fc97fafec620201efdce1bc5de5199ab093791
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 729 bytes, sha256 282fbc4c879b64ee3814f4728b2e81bb28a69ee90c8febbbee3ee52247f9aa28
+----- stdout -----
+----- stderr -----
 [E0795] Error: the tail can be PULLED OUT across the seam: at worst case its tip overlaps the socket's narrowest section by only -0.021mm per side (tail −0.2mm, socket +0.2mm, fit 0.25mm), below the 0.9mm retention margin — make the tail deeper (≥ 16.529mm at this angle) or the flank angle steeper
-    ╭─[ crates/datum-cli/tests/golden/negative/dovetail__e0795_pulled_out_across_the_seam.datum:11:5 ]
-    │
-  4 │     let d = dovetail_joint(10mm, 6mm, 6mm, 5deg, 60N);
-    │             ────────────────────┬────────────────────  
-    │                                 ╰────────────────────── the dovetail
-    │ 
- 11 │     joint(s, t);
-    │     ─────┬─────  
-    │          ╰─────── the tail can be PULLED OUT across the seam: at worst case its tip overlaps the socket's narrowest section by only -0.021mm per side (tail −0.2mm, socket +0.2mm, fit 0.25mm), below the 0.9mm retention margin — make the tail deeper (≥ 16.529mm at this angle) or the flank angle steeper
-────╯
-
+  at crates/datum-cli/tests/golden/negative/dovetail__e0795_pulled_out_across_the_seam.datum:11:5-16
+    11 |     joint(s, t);
+  at crates/datum-cli/tests/golden/negative/dovetail__e0795_pulled_out_across_the_seam.datum:4:13-54: the dovetail
+    4 |     let d = dovetail_joint(10mm, 6mm, 6mm, 5deg, 60N);
 error: `crates/datum-cli/tests/golden/negative/dovetail__e0795_pulled_out_across_the_seam.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

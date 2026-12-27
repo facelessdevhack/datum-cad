@@ -64,8 +64,8 @@
 //! - the cache format, the datum version and [`crate::gate_cache::SOURCE_HASH`] (every
 //!   compiler source, the kernel shim, the CLI, the dependency lock and manifests: any code or
 //!   dependency change misses), the build (debug / release, architecture, OS, the `occt`
-//!   feature), the version of the kernel ([`Program`]) and how the output is recorded
-//!   ([`Streams`]);
+//!   feature), the version of the kernel ([`Program`]), how the output is recorded
+//!   ([`Streams`]) and the form it is written in ([`crate::report::form`]);
 //! - the exact IR: SHA-256 of the design's `Debug` rendering plus every field it omits
 //!   (the manufacturing record, the member-name tables, the view flags), and the content of
 //!   every imported asset ([`fingerprints`]: read through the import's guard; nothing is
@@ -315,6 +315,7 @@ fn material(kind: &str, digest: &Digest, inputs: &dyn std::fmt::Debug) -> Option
         kind: &'a str,
         program: Program,
         streams: &'a str,
+        form: String,
         design_sha256: &'a str,
         assets: &'a [(String, String)],
         source_sha256: &'a str,
@@ -327,6 +328,8 @@ fn material(kind: &str, digest: &Digest, inputs: &dyn std::fmt::Debug) -> Option
         // How the output was recorded: an entry is replayed only to the same kind of
         // destination ([`Streams`]).
         streams: streams().map_or("unknown", Streams::name),
+        // Drawn or plain, `--brief`, `--json`.
+        form: crate::report::form(),
         design_sha256: &digest.design,
         assets: &digest.assets,
         source_sha256: &digest.source,

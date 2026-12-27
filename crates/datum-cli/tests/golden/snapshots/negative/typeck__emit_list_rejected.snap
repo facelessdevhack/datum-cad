@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__emit_list_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1346 bytes, sha256 2d776c8c589e0234b5517a99925e5704f2042b946c30bbdf60838cf759e0974e
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 313 bytes, sha256 055a65ae0cc23684b5ad708985d031d1092b46f39e8ae58258d2e8ce6316e65b
+----- stdout -----
+----- stderr -----
 [E0100] Error: `emit` expects a deliverable (a Solid or Part), found `[Length]`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__emit_list_rejected.datum:4:22 ]
-   │
- 4 │                 emit [2.0mm, 3.0mm];
-   │                      ───────┬──────  
-   │                             ╰──────── `emit` expects a deliverable (a Solid or Part), found `[Length]`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__emit_list_rejected.datum:4:22-36
+    4 |                 emit [2.0mm, 3.0mm];
 error: `crates/datum-cli/tests/golden/negative/typeck__emit_list_rejected.datum` rejected with 1 error
 ----- end -----

@@ -469,8 +469,10 @@ pub struct Diagnostic {
     pub error: bool,
     pub message: String,
     pub source: Option<SourceRef>,
-    /// The diagnostic as `datum check` prints it, without colour codes.
+    /// The diagnostic drawn as `datum check` draws it in a terminal, without colour codes.
     pub rendered: String,
+    /// The same as lines of text, for an agent.
+    pub plain: String,
 }
 
 /// A viewer message on its way to the agent and back.

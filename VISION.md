@@ -20,7 +20,7 @@ Everything below is the road to that sentence.
 ## Why this is possible *here* and not in a normal CAD package
 
 datum is not a GUI with a script console bolted on. It is a **compiler**, and the
-compiler's three invariants (see `CLAUDE.md` / `AGENTS.md`) are exactly the
+compiler's three invariants (see `AGENTS.md`) are exactly the
 properties an autonomous, AI-driven manufacturing pipeline needs:
 
 - **Determinism** — same source ⇒ same geometry, same drawing, same toolpath,

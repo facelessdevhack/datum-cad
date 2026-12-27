@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.45.14.0] - 2026-12-27
+## [0.45.16.0] - 2026-12-27
 
 ### Fixed
 
@@ -14,13 +14,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **The error for a join with a group that holds an imported mesh beside a solid counts that group**: "1 of the 2 bodies", not
   "0 of the 2" (E0446).
 
-## [0.45.13.1] - 2026-12-27
+## [0.45.15.1] - 2026-12-27
 
 ### Fixed
 
 - **A body gets its STL where a hole of a face touches the outline of the face in a point.** Two rings that cross, the middle of
   one as high as the top of the other, ended with E0519 after more than a minute of work, although `datum inspect` built the
   body (#281).
+
+## [0.45.15.0] - 2026-12-27
+
+### Added
+
+- **`--brief`** on `check`, `build`, `verify`, `assembly` and `export`: datum's own checks that passed are counted instead of listed,
+  and the assembly and mounting instructions are left out. Failures, whatever could not be measured, warnings and the design's own
+  requirements with their measured values stay.
+- **`--json`** on the same commands: JSON Lines, one object per diagnostic, check or line, the last one with the exit code.
+- **`datum help <name>`**: the passages of the manuals about one builtin, error code or section (`datum help compression_spring`, `E0422`,
+  `9.6`), out of the program itself. `datum help quickstart` and `datum help mechanisms` print two new short guides.
+- `docs/QUICKSTART.md` and `docs/MECHANISMS.md`: what an agent needs to write a part or a machine, instead of the long manuals.
+
+### Changed
+
+- **Diagnostics are drawn only for a person at a terminal.** In a pipe, a log or CI, and where an agent runs the command, the same facts come
+  as plain lines: the message, `at file:line:column-column` and the source line. It is found out, there is nothing to set. The viewer's tools
+  give an agent the plain text too. **A script that reads the box drawing from a pipe has to read the `at` line now**; the first line,
+  `[E0422] Error: …`, is as it was.
+- `AGENTS.md` is a short entry (6 KB instead of 170). The rest is in `docs/CLI.md`, `docs/COMPILER.md`, `docs/VIEWER_AGENT.md` and
+  `docs/FILING_ISSUES.md`.
+
+### Fixed
+
+- **`NO_COLOR` works.** It changed nothing before.
+- `drop_in`, `thread_from` and `reference` have their signature in the language reference.
 
 ## [0.45.12.0] - 2026-12-27
 

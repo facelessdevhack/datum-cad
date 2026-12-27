@@ -5,10 +5,10 @@ $ datum check examples/circular_pattern.datum
 exit: 0
 stdout: 149 bytes, sha256 1c592ada6956eeef0f228d35ef4e140283449cf288c61570e5c6ccc6e00b3c3e
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: boss_circle [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for boss_circle (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

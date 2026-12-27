@@ -4,21 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/dovetail__e0796_process_cannot_make_the_fit.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3226 bytes, sha256 0f92e44ee5582763e2b2b4307dd94a86733f204c5f3b80de9aaff4d211348bb0
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 838 bytes, sha256 f4021fdea3f2e6cb2ce653b1bda288af2faf2e158749f3dcf615e50cf308ff6a
+----- stdout -----
+----- stderr -----
 [E0796] Error: the fit is TOO LOOSE: 0.35mm per side is more than the process' running clearance 0.3mm (its own sliding fit); at worst case 0.65mm per side, the halves rattle 2.687mm apart and ±0.67mm along the seam — the process cannot make this sliding fit: its tolerance needs 0.35mm per side, more than its running clearance 0.3mm — tighten `xy_tolerance` / `z_tolerance` or raise `running_clearance`
-    ╭─[ crates/datum-cli/tests/golden/negative/dovetail__e0796_process_cannot_make_the_fit.datum:11:5 ]
-    │
-  4 │     let d = dovetail_joint(10mm, 9mm, 6mm, 14deg, 60N);
-    │             ─────────────────────┬────────────────────  
-    │                                  ╰────────────────────── the dovetail
-    │ 
- 11 │     joint(s, t);
-    │     ─────┬─────  
-    │          ╰─────── the fit is TOO LOOSE: 0.35mm per side is more than the process' running clearance 0.3mm (its own sliding fit); at worst case 0.65mm per side, the halves rattle 2.687mm apart and ±0.67mm along the seam — the process cannot make this sliding fit: its tolerance needs 0.35mm per side, more than its running clearance 0.3mm — tighten `xy_tolerance` / `z_tolerance` or raise `running_clearance`
-────╯
-
+  at crates/datum-cli/tests/golden/negative/dovetail__e0796_process_cannot_make_the_fit.datum:11:5-16
+    11 |     joint(s, t);
+  at crates/datum-cli/tests/golden/negative/dovetail__e0796_process_cannot_make_the_fit.datum:4:13-55: the dovetail
+    4 |     let d = dovetail_joint(10mm, 9mm, 6mm, 14deg, 60N);
 error: `crates/datum-cli/tests/golden/negative/dovetail__e0796_process_cannot_make_the_fit.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

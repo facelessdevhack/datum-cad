@@ -1420,6 +1420,15 @@ impl DovetailReport {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
+    /// The strength of every dovetail against the load the design states for it.
+    pub fn holds(&self) -> Vec<String> {
+        (self.rows.iter().enumerate())
+            .map(|(i, r)| {
+                let strength = &r.analytic.strength.detail;
+                format!("dovetail #{} {}: {strength}", i + 1, r.label)
+            })
+            .collect()
+    }
     /// The worst status over every proof.
     pub fn status(&self) -> Status {
         self.rows.iter().fold(Status::Pass, |a, r| {
