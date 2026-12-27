@@ -5120,8 +5120,20 @@ fn run_optimize(
 
     // `--range` holds plain numbers: millimetres for a length, else numbers without a unit.
     use datum_core::units::Dimension;
-    let dimension =
-        datum_core::optimize::variable_dimension(input, var).unwrap_or(Dimension::Length);
+    let declared = datum_core::optimize::variable_dimensions(input, var);
+    let dimension = declared.first().map_or(Dimension::Length, |(_, d)| *d);
+    if declared.iter().any(|(_, other)| *other != dimension) {
+        let each: Vec<String> = declared
+            .iter()
+            .map(|(function, d)| format!("`{function}` ({})", d.type_name()))
+            .collect();
+        report::error(format_args!(
+            "`optimize` gives `--var {var}` one value, and the functions that take `{var}` declare \
+             it with different dimensions: {}; give them different names",
+            each.join(", ")
+        ));
+        return ExitCode::from(2);
+    }
     if ![
         Dimension::Length,
         Dimension::Count,
@@ -5136,13 +5148,11 @@ fn run_optimize(
         ));
         return ExitCode::from(2);
     }
-    if dimension == Dimension::Count && (lo.fract() != 0.0 || hi.fract() != 0.0) {
-        report::error(format_args!(
-            "`{var}` is a Count: both ends of `--range` must be whole numbers (got {}..{})",
-            fmt(lo),
-            fmt(hi)
-        ));
-        return ExitCode::from(2);
+    if dimension == Dimension::Count {
+        if let Some(fault) = datum_core::optimize::count_range_fault(var, lo, hi) {
+            report::error(fault);
+            return ExitCode::from(2);
+        }
     }
     let config = datum_core::optimize::OptimizeConfig::from_input(input, var, lo, hi, objective)
         .with_dimension(dimension);

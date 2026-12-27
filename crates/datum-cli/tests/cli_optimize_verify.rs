@@ -3930,3 +3930,74 @@ fn main() { process fdm; emit rig(x: 0mm); }
     let (code, said) = datum(rig, &axis);
     assert_eq!(code, Some(0), "{said}");
 }
+
+// Value: protects=one `--var` that reaches parameters of two dimensions is refused by the names of the
+// functions, whatever stands first; fails_when=the first call declares the dimension, and a `Count` is
+// given 1.5; why_new=the tests above have one function; seam=variable_dimensions; no_claim=calls in a
+// loop or a branch, which take no override
+#[test]
+fn one_name_of_two_dimensions_is_refused_in_any_order() {
+    const TWO: &str = "fn scaled(n: Dimensionless) -> Solid {
+    return box(10mm * n, 10mm, 10mm);
+}
+fn counted(n: Count) -> Solid {
+    require(10mm * n >= 15mm);
+    return box(10mm, 10mm * n, 10mm);
+}
+fn main() {
+    process fdm;
+    FIRST
+    SECOND
+}
+";
+    let (a, b) = ("emit scaled(n: 1.0);", "emit counted(n: 2);");
+    let answers = [(a, b), (b, a), (a, "emit counted(n: 1);")].map(|(first, second)| {
+        let source = TWO.replace("FIRST", first).replace("SECOND", second);
+        let (code, said) = optimize(&source, "n", "1..16", ["--minimize", "param"]);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(
+            said.contains("`counted` (Count)") && said.contains("`scaled` (Dimensionless)"),
+            "{said}"
+        );
+        said
+    });
+    assert_eq!(answers[0], answers[1]);
+}
+
+// Value: protects=where every whole number is tried, the heaviest and the lightest are the measured
+// ones, also a few parts in ten million apart; fails_when=masses that are alike count as equal and the
+// first is told; why_new=the masses above differ by far more; seam=best_of_all
+#[test]
+fn every_whole_number_tried_is_compared_strictly() {
+    let slight = "fn part(n: Count) -> Solid { return box(10mm + n * 0.000005mm, 10mm, 10mm); }
+fn main() { process fdm; emit part(n: 1); }
+";
+    for (best, n) in [("--maximize", "2"), ("--minimize", "1")] {
+        let (code, said) = optimize(slight, "n", "1..2", [best, "mass"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains(&format!("optimal n = {n} [")), "{said}");
+    }
+}
+
+// Value: protects=a `Count` range whose ends cannot be told from their neighbours is refused;
+// fails_when=2^53+1 is read as 2^53 and called optimal; why_new=the ranges above are small;
+// seam=count_range_fault
+#[test]
+fn a_count_range_beyond_the_whole_numbers_is_refused() {
+    let any = "fn part(n: Count) -> Solid { require(n > 0); return box(10mm, 10mm, 10mm); }
+fn main() { process fdm; emit part(n: 1); }
+";
+    for range in [
+        "9007199254740992..9007199254740993",
+        "-9007199254740993..1",
+        "1..1e300",
+    ] {
+        let (code, said) = optimize(any, "n", range, ["--maximize", "param"]);
+        assert_eq!(code, Some(2), "{range}: {said}");
+        assert!(said.contains("9007199254740991"), "{range}: {said}");
+    }
+    let last = "9007199254740990..9007199254740991";
+    let (code, said) = optimize(any, "n", last, ["--maximize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal n = 9007199254740991 "), "{said}");
+}

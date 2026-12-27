@@ -321,14 +321,41 @@ impl<'a> OptimizeConfig<'a> {
     }
 }
 
-/// The dimension that `--var` is declared with in the design; `None` where the design does not tell
-/// (no argument of that name, or an error before the call that takes it).
-pub fn variable_dimension(input: CompileInput<'_>, variable: &str) -> Option<Dimension> {
-    let overrides = BTreeMap::from([(variable.to_string(), Quantity::count(1.0))]);
-    let result = input.compile_with_overrides(&overrides);
-    crate::eval::declared_dimensions(&result.program, &overrides, &result.calibration)
-        .get(variable)
-        .copied()
+/// The dimension that `--var` is declared with, for each function that takes it from `fn main`, by
+/// the function's name (in the order of their symbols). Empty where the design does not tell (no argument of that name, or an error
+/// before the calls can be read).
+pub fn variable_dimensions(input: CompileInput<'_>, variable: &str) -> Vec<(String, Dimension)> {
+    let result = input.compile_with_overrides(&BTreeMap::new());
+    crate::eval::declared_dimensions(&result.program, variable)
+        .into_iter()
+        .map(|(symbol, dim)| (crate::context::display_symbol(&symbol), dim))
+        .collect()
+}
+
+/// The largest `Count` that a range may hold: beyond it two neighbouring whole numbers are read as
+/// one.
+const MAX_COUNT: f64 = ((1_u64 << 53) - 1) as f64;
+
+/// Why `lo..hi` is no range of the `Count` `variable`, if it is none.
+pub fn count_range_fault(variable: &str, lo: f64, hi: f64) -> Option<String> {
+    let show = crate::ir::format_value;
+    // (An end that is too large is not shown: it was read as another number than was written.)
+    let fault = if lo.abs() > MAX_COUNT || hi.abs() > MAX_COUNT {
+        format!(
+            "both ends of its range must lie within -{max}..{max}: beyond that two whole numbers \
+             cannot be told apart",
+            max = show(MAX_COUNT)
+        )
+    } else if lo.fract() != 0.0 || hi.fract() != 0.0 {
+        format!(
+            "both ends of its range must be whole numbers (got {}..{})",
+            show(lo),
+            show(hi)
+        )
+    } else {
+        return None;
+    };
+    Some(format!("`{variable}` is a Count: {fault}"))
 }
 
 /// The reason an optimizer search returned NO feasible value, for a clear report.
@@ -816,11 +843,10 @@ where
         )));
     }
 
-    if config.whole() && (config.lo.fract() != 0.0 || config.hi.fract() != 0.0) {
-        return OptimizeOutcome::NoFeasible(NoFeasibleReason::InvalidConfig(format!(
-            "`{}` is a `Count`: both ends of its range must be whole numbers",
-            config.variable
-        )));
+    if config.whole() {
+        if let Some(fault) = count_range_fault(&config.variable, config.lo, config.hi) {
+            return OptimizeOutcome::NoFeasible(NoFeasibleReason::InvalidConfig(fault));
+        }
     }
 
     // -- (0b) Validate that `--var` names a real overridable argument ------
@@ -1820,6 +1846,26 @@ mod tests {
             feasibility_at(&config, 5.0, &mut make),
             Feasibility::Infeasible
         );
+    }
+
+    #[test]
+    fn a_count_is_never_overridden_by_a_fraction() {
+        // Also where the call passes a number of another kind, or the value another dimension.
+        let src = "fn part(n: Count) -> Solid { return box(10mm * n, 10mm, 10mm); }
+                   fn main() { process fdm; emit part(n: 2); }";
+        for value in [
+            Quantity::count(1.5),
+            Quantity::new(1.5, Dimension::Dimensionless),
+        ] {
+            let overrides = BTreeMap::from([("n".to_string(), value)]);
+            let result = crate::pipeline::compile_with_overrides(src, &overrides);
+            let code = |d: &crate::diag::Diagnostic| d.code.as_deref() == Some("E0362");
+            assert!(
+                result.diagnostics.iter().any(code),
+                "{:?}",
+                result.diagnostics
+            );
+        }
     }
 
     #[test]

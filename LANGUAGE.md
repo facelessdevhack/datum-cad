@@ -2362,7 +2362,8 @@ shows the errors at the lower end of the range; a value between two of them may 
 
 `--var` names a `Length` (`--range` is in mm), a `Count` or a `Dimensionless` number; a parameter of
 another dimension is a usage error (exit `2`) that names it. A `Count` takes whole numbers only, and
-both ends of its range have to be whole (exit `2`). Up to 56 of them, every one is tried and the best is
+both ends of its range have to be whole and within ±9007199254740991 (exit `2`). Functions that take
+the variable from `fn main` with different dimensions are a usage error too (exit `2`). Up to 56 of them, every one is tried and the best is
 exact. Over a longer range the search starts from 16 evenly spaced whole numbers and steps over whole
 numbers; unless the answer is the end of the range in the direction asked for, it is `best known`.
 

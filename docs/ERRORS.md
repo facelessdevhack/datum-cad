@@ -996,7 +996,7 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | Code | Condition | Message / fix |
 |---|---|---|
 | E0360 | optimizer/CLI override names no argument of `main`'s emitted calls | match an override name to a real argument |
-| E0362 | override dimension incompatible with the argument it replaces | give a same-dimension override value |
+| E0362 | override dimension incompatible with the argument it replaces, or a fraction for a `Count` | give a same-dimension override value, a whole number for a `Count` |
 | E0363 | override value is non-finite | give a finite value |
 | E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting`/`laser_cut` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |

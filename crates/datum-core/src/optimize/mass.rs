@@ -48,6 +48,14 @@ impl Point {
         self.mass.high <= other.mass.low || self.mass.is_like(other.mass)
     }
 
+    /// Whether it is as light or lighter, wherever between their bounds the two masses lie, or the
+    /// two are one mass but for [`ROUNDING`].
+    fn is_no_worse(&self, other: &Point) -> bool {
+        let same = |a: f64, b: f64| (a - b).abs() <= ROUNDING * a.abs().max(b.abs());
+        let (a, b) = (self.mass, other.mass);
+        a.high <= b.low || same(a.high, b.high) && same(a.low, b.low) && same(a.low, a.high)
+    }
+
     /// Whether `other` can be the better one by so little that it does not matter which of them is told
     /// ([`NO_MATTER`]).
     fn nearly_beats(&self, other: &Point) -> bool {
@@ -106,8 +114,12 @@ fn best_of(points: &[Point]) -> Result<usize, Open> {
     }
 }
 
-/// [`best_of`] for values with none between them: the first one that is as good as every other, without
-/// an assumption of how the mass runs from one to the next.
+/// The part of a mass by which two that are the same may differ by the rounding of the kernel's sums.
+const ROUNDING: f64 = 1e-12;
+
+/// [`best_of`] for values with none between them, without an assumption of how the mass runs from one
+/// to the next: the first one that no other is lighter than. Each was weighed, so masses that are only
+/// alike ([`Point::beats`]) do not count as equal; where there are bounds that do not tell, they do.
 fn best_of_all(points: &[Point]) -> Result<usize, Open> {
     let mut best = 0;
     for (i, p) in points.iter().enumerate() {
@@ -115,8 +127,14 @@ fn best_of_all(points: &[Point]) -> Result<usize, Open> {
             best = i;
         }
     }
-    let beats_all = |one: &Point| points.iter().all(|p| one.beats(p));
-    if let Some(first) = points.iter().position(beats_all) {
+    let surely = |one: &Point| points.iter().all(|p| one.is_no_worse(p));
+    let alike = |one: &Point| {
+        points
+            .iter()
+            .all(|p| one.beats(p) && (one.is_no_worse(p) || !p.is_no_worse(one)))
+    };
+    let first = points.iter().position(surely);
+    if let Some(first) = first.or_else(|| points.iter().position(alike)) {
         return Ok(first);
     }
     let best = &points[best];
@@ -303,14 +321,22 @@ where
         for at in unknown {
             let there = self.weigh(at).ok().map(|mass| Point { at, mass });
             let known = told.zip(there);
-            if known.is_some_and(|(told, there)| told.beats(&there))
+            // (Where every value is tried, one that is lighter by a little leaves it open too.)
+            let as_good = |(told, there): (Point, Point)| match config.tries_every_value() {
+                true => told.is_no_worse(&there),
+                false => told.beats(&there),
+            };
+            if known.is_some_and(as_good)
                 || !is_open(config, asked, self.all, at, &ends, self.make_backend)
             {
                 continue;
             }
             open = Some(OpenValue {
                 value: at,
-                better: known.is_some_and(|(told, there)| there.beats(&told)),
+                better: known.is_some_and(|(told, there)| match config.tries_every_value() {
+                    true => !told.is_no_worse(&there) && there.is_no_worse(&told),
+                    false => there.beats(&told),
+                }),
             });
             break;
         }

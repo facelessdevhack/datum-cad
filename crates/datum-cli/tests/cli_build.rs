@@ -4122,6 +4122,20 @@ fn a_shape_written_in_place_is_told_the_way_out() {
     let (code, said) = design("let g = 1;", "clearance(c, union(a, b))");
     assert_eq!(code, Some(3), "{said}");
     assert!(said.contains("`clearance(c, g2)`"), "{said}");
+    // None where the design would not work after the edit.
+    for measured in [
+        "clearance(union(a, b), c) + 1mm",
+        "clearance(union(a, b), c) + clearance(a, c)",
+    ] {
+        let (code, said) = design("", measured);
+        assert_eq!(code, Some(3), "{said}");
+        assert!(!said.contains("`let g"), "{said}");
+    }
+    let (code, said) = design("", "volume(union(a, b)) / 1mm / 1mm");
+    assert!(
+        code != Some(0) && said.contains("`let g = union(a, b);`"),
+        "{said}"
+    );
     // The way it names does work.
     let (code, said) = design("let g = union(a, b);", "clearance(g, c)");
     assert_eq!(code, Some(0), "{said}");
