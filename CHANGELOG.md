@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.16.1] - 2026-12-27
+
+### Fixed
+
+- **A fine mesh is no longer refused by the limit of work.** An STL or a check with a small `--deflection` could end with E0519,
+  although the mesh was only large. A body may have 10 million triangles now. One that needs more, or more than some 2 million on
+  one face, ends with E0519, which names the deflection (#290).
+- Meshes of large faces take a third less memory, those of a long cone two thirds of the computing time. The triangles are the
+  same.
+
 ## [0.45.16.0] - 2026-12-27
 
 ### Fixed
