@@ -26,7 +26,7 @@ use crate::discharge::Status;
 use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle, Placements};
 use crate::ride::RideSetup;
-use crate::ride_assembly::ChainAssembly;
+use crate::ride_assembly::{ChainAssembly, InLine};
 
 /// Of how many directions round a part, those of the largest faces first, the ways are tried.
 const MAX_SIDES: usize = 12;
@@ -406,9 +406,9 @@ impl Loads {
             let bodies = pieces.flat_map(|&(Piece::Member(x, _) | Piece::Hardware(x, _))| {
                 std::iter::once(x).chain(geom.aboard.on(x).iter().copied())
             });
-            let beside = line.as_ref().and_then(|(motions, parked)| {
-                in_the_line(geom, backend, s, (motions, *parked), (own, links), &there)
-            });
+            let beside = line.as_ref();
+            let beside =
+                beside.and_then(|to| in_the_line(geom, backend, (s, to), (own, links), &there));
             match beside.and_then(|line| off_in_the_line(&line, search, backend, own, &there)) {
                 Some(left) => {
                     there = left;
@@ -472,8 +472,7 @@ impl Loads {
 fn in_the_line<'g>(
     geom: &LocatedGeom<'g>,
     backend: &mut impl GeometryBackend,
-    s: &RideSetup,
-    (motions, parked): (&[Transform], Option<(usize, [f64; 3])>),
+    (s, (motions, parked)): (&RideSetup, &InLine),
     (own, links): (&Laden, &[Laden]),
     there: &[bool],
 ) -> Option<LocatedGeom<'g>> {
@@ -488,7 +487,7 @@ fn in_the_line<'g>(
     for link in links {
         let to_line = back.compose(motion(link.base)?);
         for &x in link.unit.iter().filter(|&&x| there[x]) {
-            let park = parked.filter(|c| c.0 == x).map(|(_, p)| p);
+            let park = parked.filter(|c| c.0 == x).map(|c| c.1);
             let mut to = (link.base != own.base).then_some(to_line);
             if let Some([x, y, z]) = park {
                 let park = Transform::translation(x, y, z);

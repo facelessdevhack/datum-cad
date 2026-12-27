@@ -1588,7 +1588,8 @@ fn solve_order_located_on(
     // into the track, closed by one snap — `ride_assembly`), never part by part in its
     // closed pose: its links and the parts they carry go in LAST, in chain order, and this
     // search orders the structure without them. What is bolted to a link goes on with its
-    // bolts while the link is still on the bench.
+    // bolts on the bench: when the chain is snapped together, where its way is clear of the other
+    // links in their straight line, too, else before its own link is snapped on ([`links::Loads`]).
     let mut chain_stuck: Vec<(Status, StuckHardware)> = Vec::new();
     // A bolt into a reference goes in when the chain is where it stays.
     let on_chain: Vec<usize> = (chain.iter().rev().copied())

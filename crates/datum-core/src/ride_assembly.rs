@@ -13,7 +13,9 @@
 //!     approaches along the joint's axis (a mover from its `+Z` side, a receiver from its
 //!     `−Z` side) and passes the receiver's CERTIFIED interference region only (the snap,
 //!     OV3), clear of every link already on the chain — the insertion search's sampled,
-//!     box-gated sweep. Its force is the joint's own (`≤ max_insert`, the joint proof).
+//!     box-gated sweep. Its force is the joint's own (`≤ max_insert`, the joint proof). Some of
+//!     what a link carries may go on later, when the chain is together (the insertion search
+//!     says what): where a snap is not clear with all of it, it is checked again without that.
 //!  2. **Into the track** — by the ride's assembly argument ([`crate::ir::RideAssembly`]):
 //!     - *laid in* (the default): every link, at its final (build-phase) pose, is lowered
 //!       along its own `up` into the track: its sweep from above must clear the STRUCTURE
@@ -647,15 +649,18 @@ pub(crate) fn straight(s: &RideSetup, p0: Transform) -> Vec<Transform> {
     layout
 }
 
-/// The open chain of `s`, snapped together, in its straight line beside the machine: the motion of
-/// every link, with what is on it, from its place in the assembly, and the collar that is still
-/// parked there (the closing joint's), with how far off its lock (world, in the assembly).
+/// An open chain in its straight line ([`in_line`]): the motion of every link, with what is on it,
+/// from its place in the assembly, and the collar that is still parked there (the closing joint's),
+/// with how far off its lock (world, in the assembly).
+pub(crate) type InLine = (Vec<Transform>, Option<(usize, [f64; 3])>);
+
+/// The open chain of `s`, snapped together beside the machine.
 pub(crate) fn in_line(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     s: &RideSetup,
-) -> Option<(Vec<Transform>, Option<(usize, [f64; 3])>)> {
+) -> Option<InLine> {
     let placed = s.links.iter().map(|&l| solved.placement(l));
     let placed: Vec<Transform> = placed.collect::<Option<_>>()?;
     let line = straight(s, *placed.first()?).into_iter().zip(&placed);
