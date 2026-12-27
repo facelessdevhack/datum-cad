@@ -87,8 +87,8 @@ pub struct LowerCx<'a, B: GeometryBackend> {
     /// Printed threads are lowered as the target's own ISO thread on their plain cylinder /
     /// bore ([`Self::use_native_threads`]); else as datum builds them (the helix sweep).
     pub(crate) native_threads: bool,
-    /// Connector poses for the global graph, or an explicit union deliverable's graph.
-    member_transforms: BTreeMap<Option<ShapeId>, MemberTransforms>,
+    /// Where the connectors of each deliverable put its members.
+    member_transforms: BTreeMap<ShapeId, MemberTransforms>,
     /// Built geometry in the modeling frame, shared by checks and B-rep descriptions.
     built: BTreeMap<ShapeId, (Handle, ArenaMark)>,
     /// Content keys and successful measurements shared within this export.
@@ -231,22 +231,13 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         self.native_threads = true;
     }
 
-    pub(crate) fn member_transforms(
-        &mut self,
-        root: ShapeId,
-        id: ShapeId,
-    ) -> impl Iterator<Item = Transform> + '_ {
-        let shape = &self.design.shapes[id.0];
-        let explicit_union = (matches!(shape.kind, ShapeKind::Union)
-            && matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
-        .then_some(root);
-        let transforms = self
-            .member_transforms
-            .entry(explicit_union)
-            .or_insert_with(|| {
-                MemberTransforms::new(self.design, explicit_union, explicit_union.is_some())
-            });
-        shape.inputs.iter().map(|&input| transforms.get(input))
+    /// Where the building of `root` puts each input of the `union` / `fuse` shape `id`
+    /// ([`datum_core::geom::member_transforms`]).
+    pub(crate) fn member_transforms(&mut self, root: ShapeId, id: ShapeId) -> Vec<Transform> {
+        let design = self.design;
+        let of_root = self.member_transforms.entry(root);
+        let transforms = of_root.or_insert_with(|| MemberTransforms::new(design, root));
+        transforms.inside(design, id)
     }
 
     /// Its parametric record.

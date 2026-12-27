@@ -834,7 +834,8 @@ nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no 
 
 #### E0364 — a mate frame cannot be carried into its assembly member (genuinely fires, `check`)
 The interface was provided on a shape inside a pattern or a `mirror` of the member, or on a
-shape reached through two operands with different transforms. **Fix:** provide the interface on the member's
+shape reached through two operands with different transforms, or on a `union` whose parts connectors of
+their own move inside the member. **Fix:** provide the interface on the member's
 FINAL solid, with the locator transformed the same way (e.g. apply the part's final `rotate` to the
 locator too).
 
@@ -912,28 +913,26 @@ emit assembly(base, feet);        // [E0337] `feet` is two parts
 ```
 **Fix:** provide the interface on one of the parts and connect the others to that one, or make one
 body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
-seated as one, also when `foot_a` and `foot_b` are listed beside it. It is this error only if the
-assembly moves one of these two by a connector of its own: it does so in the copy as well, and then
-nothing tells where the interface of the group is on it.
+seated as one, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
 
 #### E0338 — a connector between parts that nothing places (genuinely fires, `check`)
-Connectors place the parts of an emitted `assembly(…)` or `union(…)`, from its first member outward.
-Two kinds of parts are left where they were built: those in a group that is moved, turned, mirrored,
-repeated, cut or fused as a whole, and those that no connector joins, over any number of parts, to
-the first member. This is the error where a connector would move or turn such a part; the message
-says which one, and how far it is from its seat. Where every part was built in its seat, nothing is
-wrong and nothing is said. Nor is it where the assembly follows the connector and a group inside a
-member has a part only as a copy that you placed there: `assembly(base, fuse(lid, move(base, 28mm, 0mm,
-0mm)))` seats the fused body by its lid, and the second base stays where it was fused.
+Connectors place the parts of an emitted `assembly(…)` or `union(…)` from its first member outward, and
+in the same way those of a group that is fused, cut, moved, turned, mirrored or repeated as a whole
+(`fuse(base, lid)`, a section view `cut(union(base, lid), half)`). A part that no connector joins, over
+any number of parts of the same assembly or group, to the first one stays where it was built. This is
+the error where a connector would move or turn such a part; the message says which one, and how far it is
+from its seat. Where every part was built in its seat, nothing is wrong and nothing is said. Nor is it
+where the assembly follows the connector and a group inside a member has a part only as a copy that you
+placed there: `assembly(base, fuse(lid, move(base, 28mm, 0mm, 0mm)))` seats the fused body by its lid,
+and the second base stays where it was fused.
 ```
 glue(base.top, lid.bottom);                       // the lid was built at z = 0
-emit move(union(base, lid), 50mm, 0mm, 0mm);      // [E0338] the lid would stay in the base
-emit cut(union(base, lid), half);                 // [E0338] the same in a section view
+emit cut(union(base, lid), half);                 // right: the lid is on the base in the view, too
 emit assembly(post, base, lid);                   // [E0338] nothing joins base or lid to post
+emit cut(union(post, base, lid), half);           // [E0338] the same
 ```
-**Fix:** write `emit assembly(…)` with the parts. For a section view, or a group that has to be moved,
-build the part in its seat (`move(lid, 0mm, 0mm, 10mm)`, its locator with it). For parts beside the
-first member, connect one of them to it, or list one of them first.
+**Fix:** connect one of the two to the first part, or list one of them first; or build the part in its
+seat (`move(lid, 0mm, 0mm, 10mm)`, its locator with it).
 
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.

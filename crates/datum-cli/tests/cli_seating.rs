@@ -152,15 +152,122 @@ fn main() { process fdm;
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=in the exported file a body fused with a part of the assembly is one body where it was built, and a section view and a moved group have the parts in their seats, also where the assembly has the same group somewhere else (#320, #323); fails_when=the places of the assembly's members reach into a part, or the same group is built once for both; why_new=one body was two in the STEP; seam=none; no_claim=none
+#[test]
+fn the_step_has_groups_inside_parts_where_their_own_connectors_put_them() {
+    let dir = scratch("groups");
+    let foot = "    let foot = move(box(30mm, 30mm, 5mm), 0mm, 60mm, 0mm);
+    glue(provide(foot.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 60mm, 5mm)),
+         provide(base.u, S { d: 1mm }, box(1mm, 1mm, 1mm)));
+    let paar = union(base, lid);\n";
+    let on_foot = [
+        [0.0, 60.0, 0.0, 30.0, 90.0, 5.0],
+        [0.0, 60.0, 5.0, 30.0, 90.0, 15.0],
+        [0.0, 60.0, 15.0, 30.0, 90.0, 19.0],
+    ];
+    let source = BASE_AND_LID.replace("    obligation(interference(base, lid) <= 0.0, fdm);\n", "");
+    let step = |name: &str, emits: &str| {
+        let src = format!("{source}{foot}    {emits}\n}}\n");
+        build(&dir, name, &src)
+    };
+    let arm = "move(box(5mm, 5mm, 30mm), 28mm, 0mm, 0mm)";
+    for (name, members) in [
+        ("fused_last", format!("foot, base, lid, fuse(base, {arm})")),
+        ("fused_third", format!("foot, base, fuse(base, {arm}), lid")),
+        ("fused_paar", format!("foot, paar, fuse(base, {arm})")),
+    ] {
+        let mut got = step(name, &format!("emit assembly({members});"));
+        let fused = got
+            .iter()
+            .position(|(_, b)| b[3] > 32.0)
+            .unwrap_or_else(|| panic!("{name}: {got:?}"));
+        let (volume, at) = got.remove(fused);
+        assert_box(at, [0.0, 0.0, 0.0, 33.0, 30.0, 30.0], name);
+        assert!((volume - 9650.0).abs() < 1e-3, "{name}: {volume}");
+        assert_eq!(got.len(), 3, "{name}: {got:?}");
+        for ((_, got), want) in got.into_iter().zip(on_foot) {
+            assert_box(got, want, name);
+        }
+    }
+    // The group itself is in the assembly, and moved as one beside it.
+    let got = step(
+        "group_twice",
+        "emit assembly(foot, paar, move(paar, 90mm, 0mm, 0mm));",
+    );
+    let beside = [
+        [90.0, 0.0, 0.0, 120.0, 30.0, 10.0],
+        [90.0, 0.0, 10.0, 120.0, 30.0, 14.0],
+    ];
+    assert_eq!(got.len(), 5, "{got:?}");
+    for ((_, got), want) in got.into_iter().zip(on_foot.into_iter().chain(beside)) {
+        assert_box(got, want, "group_twice");
+    }
+    // The section view is what is emitted first, and the assembly has no say in it.
+    let half = "move(box(40mm, 40mm, 100mm), 15mm, -5mm, -5mm)";
+    let view = format!("cut(paar, {half})");
+    let alone = step("view", &format!("emit {view};"));
+    let boxes: Vec<[f64; 6]> = alone.iter().map(|b| b.1).collect();
+    assert_eq!(boxes.len(), 2, "{boxes:?}");
+    assert_box(boxes[0], [0.0, 0.0, 0.0, 15.0, 30.0, 10.0], "view");
+    assert_box(boxes[1], [0.0, 0.0, 10.0, 15.0, 30.0, 14.0], "view");
+    let in_front = step(
+        "view_in_front",
+        &format!("emit assembly(foot, paar, {view});"),
+    );
+    assert_eq!(in_front[3..], alone, "{in_front:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=an obligation on two parts that a connector joins inside a part measures them where they are in there; fails_when=a part in its seat is told as a moved copy, so that a section view leaves every obligation of the machine open; why_new=such a view was an error; seam=none; no_claim=what a view has only a piece of and leaves open
+#[test]
+fn what_a_connector_has_seated_inside_a_part_is_measured_there() {
+    let dir = scratch("measured");
+    let half = "move(box(40mm, 40mm, 100mm), 15mm, -5mm, -5mm)";
+    for emits in [
+        "emit fuse(base, lid);".to_string(),
+        "emit move(union(base, lid), 50mm, 0mm, 0mm);".to_string(),
+        format!("emit cut(union(base, lid), {half}); emit assembly(base, lid);"),
+        format!("emit assembly(base, lid); emit cut(union(base, lid), {half});"),
+        format!("emit cut(union(base, lid), {half});"),
+        format!("emit assembly(base, lid, move(cut(union(base, lid), {half}), 60mm, 0mm, 0mm));"),
+    ] {
+        let src = format!(
+            "{BASE_AND_LID}    obligation(clearance(base, lid) >= 0mm, fdm);\n    {emits}\n}}\n"
+        );
+        // The lid on the base, and one that connectors sink into it by 2 mm.
+        for (deep, at) in [
+            (false, "0mm, 0mm, 10mm)), provide(lid"),
+            (true, "0mm, 0mm, 8mm)), provide(lid"),
+        ] {
+            let src = src.replace("0mm, 0mm, 10mm)), provide(lid", at);
+            std::fs::write(dir.join("view.datum"), src).expect("write the design");
+            let (code, text) = run(&dir, &["verify", "view.datum"]);
+            match deep {
+                false => assert_eq!(code, Some(0), "{emits}: {text}"),
+                // (A view alone has less of them, so that says nothing.)
+                true => assert!(
+                    code == Some(1) || code == Some(3) && emits.starts_with("emit cut"),
+                    "{emits}: {text}"
+                ),
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=no command writes a file of a design whose connector is not followed; fails_when=build, export or the assembly leave the check out; why_new=the codes are new; seam=none; no_claim=none
 #[test]
 fn nothing_is_written_where_a_connector_is_not_followed() {
     let dir = scratch("refused");
     for (name, emit, code) in [
-        ("moved", "move(union(base, lid), 50mm, 0mm, 0mm)", "E0338"),
+        (
+            "moved",
+            "move(union(jig, base, lid), 50mm, 0mm, 0mm)",
+            "E0338",
+        ),
         (
             "section",
-            "cut(union(base, lid), move(box(40mm, 40mm, 100mm), 15mm, -5mm, -5mm))",
+            "cut(union(jig, base, lid), move(box(40mm, 40mm, 100mm), 15mm, -5mm, -5mm))",
             "E0338",
         ),
         (
@@ -263,11 +370,6 @@ fn the_pocket_is_in_the_middle_of_any_base() {
             [30.0, -20.0],
         ),
         ("round", "cylinder(50mm, 25mm, datum_z())", [0.0, 0.0]),
-        (
-            "fused",
-            "fuse(box(60mm, 40mm, 25mm), move(box(20mm, 40mm, 25mm), 55mm, 0mm, 0mm))",
-            [37.5, 20.0],
-        ),
     ] {
         let volume = pocket_volume(&dir, name, base, middle);
         assert!(

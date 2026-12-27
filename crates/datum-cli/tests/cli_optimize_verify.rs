@@ -362,14 +362,15 @@ fn reference_geometry_that_is_moved_is_not_made() {
         );
         assert_eq!(code, Some(3), "{all}\n{said}");
     }
-    // A hole that is made with the field is there, also where a connector puts the group that cuts it.
+    // A hole that is made with the field is there, where the group that cuts it was built: the connector
+    // moves the group as a member of the assembly, not in the jig.
     let jig = "struct Seat { d: Length }
         fn rig(w: Length) -> Part {
             let base = box(10mm, 10mm, 10mm);
             let field = reference(move(box(10mm, 10mm, 10mm), 0mm, 20mm, 0mm));
             let m = move(union(box(10mm, 10mm, 10mm), field), 0mm, 0mm, 40mm);
             let z = move(box(2mm, 2mm, 2mm), 90mm, 0mm, 0mm);
-            let jig = cut(box(w, 40mm, 25mm), union(m, z));
+            let jig = cut(move(box(w, 40mm, 25mm), 0mm, 0mm, 30mm), union(m, z));
             glue(provide(base.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
                 provide(m.foot, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 40mm)));
             let all = assembly(base, m, z, jig);
@@ -1135,15 +1136,6 @@ fn assert_says(source: &str, claims: &[(&str, &str)]) {
     assert_said(source, &verify(source).1, claims);
 }
 
-/// Assert that `verify` measures nothing and has this `code` for the design.
-fn assert_refused(source: &str, code: &str) {
-    let (exit, said) = verify(source);
-    assert!(
-        exit == Some(1) && said.contains(code),
-        "{code}\n{source}\n{said}"
-    );
-}
-
 /// [`assert_says`] where it `said` that of the `source`.
 fn assert_said(source: &str, said: &str, claims: &[(&str, &str)]) {
     for (claim, verdict) in claims {
@@ -1251,12 +1243,15 @@ fn some_members_of_a_union_only_violate_what_is_asked_of_it() {
 // deliverable; seam=Poses::pose_by_pose; no_claim=-
 #[test]
 fn a_moved_group_is_measured_in_every_deliverable() {
-    // By itself the group is no assembly: the connector in it would do nothing, which is an error.
-    for (emit, verdict) in [
-        ("assembly(a, b, group)", "PASS"),
-        ("group", "[E0338]"),
-        ("assembly(a, b, group); emit group", "[E0338]"),
-        ("group; emit assembly(a, b, group)", "[E0338]"),
+    // By itself the group is no assembly: there its own connector seats `b`, 2 mm deep in the second case.
+    for (emit, seat, verdict) in [
+        ("assembly(a, b, group)", "10mm", "PASS"),
+        ("group", "10mm", "PASS"),
+        ("assembly(a, b, group); emit group", "10mm", "PASS"),
+        ("group; emit assembly(a, b, group)", "10mm", "PASS"),
+        ("assembly(a, b, group)", "8mm", "FAIL"),
+        ("group", "8mm", "FAIL"),
+        ("group; emit assembly(a, b, group)", "8mm", "FAIL"),
     ] {
         let claims = [("interference(group) <= 0", verdict)];
         let told = obligations(&claims);
@@ -1266,17 +1261,14 @@ fn a_moved_group_is_measured_in_every_deliverable() {
                 process fdm;
                 let a = box(10mm, 10mm, 10mm);
                 let b = box(10mm, 10mm, 10mm);
-                glue(provide(a.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+                glue(provide(a.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, {seat})),
                     provide(b.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm)));
                 let group = move(union(a, b), 0mm, 0mm, 5mm);
                 {told}
                 emit {emit};
             }}"
         );
-        match verdict {
-            "PASS" => assert_says(&source, &claims),
-            _ => assert_refused(&source, verdict),
-        }
+        assert_says(&source, &claims);
     }
 }
 
@@ -2565,13 +2557,22 @@ fn a_member_that_a_connector_places_goes_before_its_pattern() {
         );
         assert_says(&source, &claims);
     }
-    // In a section view the connectors put nothing together, as they do with the union by itself: it is refused.
+    // In a section view the connectors put the same parts together. It has less of each, so what is so the
+    // more the less there is of them is proven, and the rest is open.
+    let claims = [
+        ("interference(machine) <= 0", "PASS"),
+        ("clearance(base, knob) >= 4mm", "PASS"),
+        ("clearance(knob, base) >= 6mm", "INDETERMINATE"),
+        ("clearance(machine, post) >= 9mm", "PASS"),
+        ("clearance(post, machine) >= 11mm", "INDETERMINATE"),
+    ];
+    let told = obligations(&claims);
     let source = format!(
         "struct Seat {{ d: Length }}
         fn main() {{ process fdm; {parts} {told}
             emit cut(union(machine, post), move(box(99mm, 99mm, 99mm), 20mm, -1mm, -1mm)); }}"
     );
-    assert_refused(&source, "[E0338]");
+    assert_says(&source, &claims);
 }
 
 // Value: protects=the first line says `best known` exactly where a better value is INDETERMINATE: also one

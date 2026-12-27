@@ -3127,8 +3127,6 @@ struct VolumeMemo {
     shared: std::collections::BTreeMap<String, Result<Vec<SolidOverlap>, String>>,
     /// The unions of a deliverable, or of a part by itself.
     layouts: std::collections::BTreeMap<ShapeId, std::rc::Rc<Layout>>,
-    /// Whether a leaf with unions inside stands in every deliverable as it is measured.
-    settled: std::collections::BTreeMap<ShapeId, Result<(), String>>,
 }
 
 /// A leaf member by itself.
@@ -3143,9 +3141,10 @@ struct Leaf {
 
 /// Where the lowering of one shape puts the members of the unions in it.
 struct Layout {
+    /// Those of the assembly that the shape is. (In a part they stand where the design has them.)
     poses: Result<crate::geom::MemberTransforms, String>,
-    /// The outermost unions of several members, each as its leaf members.
-    unions: Vec<std::collections::BTreeSet<ShapeId>>,
+    /// The outermost unions of several members, each as its leaf members, and whether it is the assembly.
+    unions: Vec<(std::collections::BTreeSet<ShapeId>, bool)>,
     /// Every shape the lowering builds.
     built: std::collections::BTreeSet<ShapeId>,
 }
@@ -3163,17 +3162,17 @@ impl Layout {
                 let members = crate::assembly::leaf_members(design, id);
                 open.extend(&members);
                 if members.len() > 1 {
-                    unions.push(members.into_iter().collect());
+                    unions.push((members.into_iter().collect(), id == root));
                 }
             } else {
                 open.extend(&shape.inputs);
             }
         }
         // (Where nothing is placed there is nothing to solve, and nothing that can fail.)
-        let poses = if unions.is_empty() || crate::geom::design_is_unplaced(design) {
+        let poses = if crate::geom::design_is_unplaced(design) {
             Ok(crate::geom::MemberTransforms::default())
         } else {
-            crate::geom::MemberTransforms::of_unions(design, Some(root)).map_err(|d| d.message)
+            crate::geom::MemberTransforms::to_lower(design, root).map_err(|d| d.message)
         };
         Layout {
             poses,
@@ -3182,11 +3181,17 @@ impl Layout {
         }
     }
 
-    /// How `members` stand to the first of them, and where that one stands.
-    fn arrangement(&self, members: &[ShapeId]) -> Result<Arrangement, String> {
+    /// How `members` stand to the first of them, and where that one stands: in the `assembly`, or in a
+    /// part.
+    fn arrangement(&self, members: &[ShapeId], assembly: bool) -> Result<Arrangement, String> {
         use crate::assembly::Transform;
-        let poses = self.poses.as_ref().map_err(String::clone)?;
-        let at: Vec<Transform> = members.iter().map(|&m| poses.get(m)).collect();
+        let at: Vec<Transform> = match assembly {
+            true => {
+                let poses = self.poses.as_ref().map_err(String::clone)?;
+                members.iter().map(|&m| poses.get(m)).collect()
+            }
+            false => vec![Transform::IDENTITY; members.len()],
+        };
         let first = at.first().copied().unwrap_or(Transform::IDENTITY);
         let back = first.inverse();
         let to_first = |t: Transform| match t == first {
@@ -3218,32 +3223,18 @@ impl Arrangement {
 }
 
 /// Equal numbers for shapes that are the same geometry when each is lowered by itself: those
-/// written alike ([`crate::joint::Canon`]), unless a connector moves the members of a union or a
-/// fuse inside one of them.
+/// written alike ([`crate::joint::Canon`]). A `union` may be an assembly then, whose connectors place its
+/// members, so it is like no other where there are any.
 fn same_geometry(design: &Design) -> Vec<usize> {
-    use crate::ir::ShapeKind;
     let canon = crate::joint::Canon::new(design);
-    let poses = (!crate::geom::design_is_unplaced(design))
-        .then(|| crate::geom::MemberTransforms::new(design, None, false));
-    let mut moved: Vec<bool> = Vec::with_capacity(design.shapes.len());
-    let mut same = Vec::with_capacity(design.shapes.len());
-    for (i, shape) in design.shapes.iter().enumerate() {
-        let placed = |id: &ShapeId| {
-            let at = poses.as_ref().map(|p| p.get(*id));
-            at.is_some_and(|at| at != crate::assembly::Transform::IDENTITY)
-        };
-        // (An input after its user is not known yet.)
-        let here = design.check_view
-            || shape.inputs.iter().any(|x| moved.get(x.0) != Some(&false))
-            || matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse)
-                && shape.inputs.iter().any(placed);
-        moved.push(here);
-        same.push(match canon.id(ShapeId(i)) {
-            Some(id) if !here => id,
-            _ => design.shapes.len() + i,
-        });
-    }
-    same
+    let unplaced = crate::geom::design_is_unplaced(design);
+    let n = design.shapes.len();
+    let same = |shape: &crate::ir::Shape| {
+        let id = shape.id;
+        let own = design.check_view || !unplaced && shape.kind == crate::ir::ShapeKind::Union;
+        canon.id(id).filter(|_| !own).unwrap_or(n + id.0)
+    };
+    design.shapes.iter().map(same).collect()
 }
 
 impl VolumeMemo {
@@ -3261,7 +3252,6 @@ impl VolumeMemo {
             leaves: std::collections::BTreeMap::new(),
             shared: std::collections::BTreeMap::new(),
             layouts: std::collections::BTreeMap::new(),
-            settled: std::collections::BTreeMap::new(),
         }
     }
 
@@ -3287,7 +3277,6 @@ impl VolumeMemo {
         backend: &mut impl GeometryBackend,
         shape: ShapeId,
     ) -> Result<Leaf, String> {
-        self.settled(design, shape)?;
         let key = self.same(design, shape);
         if let Some(hit) = self.leaves.get(&key) {
             return hit.clone();
@@ -3297,33 +3286,6 @@ impl VolumeMemo {
         let _ = backend.arena_truncate(mark);
         self.leaves.insert(key, measured.clone());
         measured
-    }
-
-    /// A leaf is measured as it is lowered by itself. A union inside it (below a `move`) must
-    /// then stand as in the deliverables that build the leaf.
-    fn settled(&mut self, design: &Design, leaf: ShapeId) -> Result<(), String> {
-        if let Some(hit) = self.settled.get(&leaf) {
-            return hit.clone();
-        }
-        let alone = self.layout(design, leaf);
-        let mut settled = Ok(());
-        for inner in &alone.unions {
-            let members: Vec<ShapeId> = inner.iter().copied().collect();
-            for root in self.roots.clone() {
-                let there = self.layout(design, root);
-                if settled.is_ok() && there.built.contains(&leaf) {
-                    settled = alone.arrangement(&members).and_then(|here| {
-                        if here.is_like(&there.arrangement(&members)?) {
-                            Ok(())
-                        } else {
-                            Err(UNSETTLED_UNION.to_string())
-                        }
-                    });
-                }
-            }
-        }
-        self.settled.insert(leaf, settled.clone());
-        settled
     }
 
     /// How the `members` (two or more) of one body of `parts` stand to each other: as in the
@@ -3339,9 +3301,11 @@ impl VolumeMemo {
         let mut out: Vec<Arrangement> = Vec::new();
         for root in self.roots.clone() {
             let layout = self.layout(design, root);
-            let holds = |u: &std::collections::BTreeSet<_>| members.iter().all(|m| u.contains(m));
-            if layout.unions.iter().any(holds) {
-                let here = layout.arrangement(members)?;
+            for (union, assembly) in &layout.unions {
+                if !members.iter().all(|m| union.contains(m)) {
+                    continue;
+                }
+                let here = layout.arrangement(members, *assembly)?;
                 if !out.iter().any(|a| a.is_like(&here)) {
                     out.push(here);
                 }
@@ -3350,7 +3314,10 @@ impl VolumeMemo {
         if out.is_empty() {
             let mut layouts = parts.iter().map(|&part| self.layout(design, part));
             let holder = layouts.find(|l| members.iter().all(|m| l.built.contains(m)));
-            out.push(holder.ok_or(SPLIT_BODY)?.arrangement(members)?);
+            let holder = holder.ok_or(SPLIT_BODY)?;
+            let mut unions = holder.unions.iter().filter(|(_, assembly)| *assembly);
+            let assembly = unions.any(|(union, _)| members.iter().all(|m| union.contains(m)));
+            out.push(holder.arrangement(members, assembly)?);
         }
         Ok(out)
     }
@@ -3399,10 +3366,6 @@ impl VolumeMemo {
         })
     }
 }
-
-/// Why a part is not measured whose lowering by itself is not what a deliverable holds.
-const UNSETTLED_UNION: &str = "connectors place the members of a union inside it, and an emitted \
-                               deliverable that holds it places them differently";
 
 /// Why it is not known what the unions of several deliverables share that have a solid in common.
 const SPLIT_BODY: &str =

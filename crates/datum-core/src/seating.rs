@@ -21,17 +21,28 @@
 //! that is an error (`E0336`), never a choice. A `union` that the assembly takes apart is no
 //! member, but a group of them, and no copy of it takes its connector.
 //!
-//! [`diagnostics`] then rejects each connector that no solve follows although it would move a part:
-//! one on a whole group (`E0337`), one between parts that are fused, moved or cut as one, and one
-//! between parts that nothing joins to the first part of the assembly (`E0338`). Parts that were
-//! built in their seats are right as they are, and a group inside a member has nothing to do with a
-//! connector that is followed elsewhere ([`Joined::followed_elsewhere`]).
+//! A group INSIDE a part (a `fuse`, or a `union` that is moved, cut, … as one) is placed by its own
+//! connectors and by nothing else: its first part stays where it was built, the parts that a connector
+//! joins to it, over any number of parts, stand in their seats, all others stay as they were built.
+//! What an assembly does with one of these shapes as a member of its own does not reach in there. The
+//! seats are known when the design is evaluated ([`seats`]), and a second evaluation builds each such
+//! group with its parts moved there ([`Design::seat_operands`]). So to everything that reads the
+//! design they are moves like those of the author, and there is one answer to where a part stands;
+//! only [`Design::seated`] tells them apart: such a part is still the part ([`step`]).
+//!
+//! [`diagnostics`] then rejects each connector that nothing follows although it would move a part: one
+//! on a whole group (`E0337`), and one between parts that nothing joins to the first part of their
+//! assembly or group (`E0338`). Parts that were built in their seats are right as they are, and a group
+//! inside a part has nothing to do with a connector that is followed elsewhere
+//! ([`Joined::followed_elsewhere`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, SubPart, Transform};
 use crate::diag::{Diagnostic, Label};
-use crate::ir::{Connector, Design, ShapeId, ShapeKind};
+use crate::ir::{Connector, Design, Shape, ShapeId, ShapeKind};
+use crate::span::Span;
+use crate::units::Quantity;
 
 /// The member of a deliverable that a shape belongs to ([`owners`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +69,7 @@ impl Owner {
 
 /// How one operand of a shape goes into it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(crate) enum Step {
     /// The shape is made from it: it is its material, added to or cut, where it was built.
     Made,
     Moved,
@@ -68,9 +79,11 @@ enum Step {
     Tool,
 }
 
-/// Every kind is named here, so that nobody adds one without a word on its operands.
-fn step(kind: &ShapeKind, operand: usize) -> Step {
-    match kind {
+/// Every kind is named here, so that nobody adds one without a word on its operands. A part in its seat
+/// inside a group is that part, although it was moved there.
+fn step(design: &Design, shape: &Shape, operand: usize) -> Step {
+    match &shape.kind {
+        _ if design.seated.contains_key(&shape.id) => Step::Made,
         ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => Step::Moved,
         ShapeKind::Mirror { .. } => Step::Copied,
         // (The second operand is the axis.)
@@ -124,12 +137,26 @@ fn step(kind: &ShapeKind, operand: usize) -> Step {
     }
 }
 
+/// The operands of a shape, and how each goes into it. A `union` whose parts were put into their seats
+/// is also made from the `union` that it stands for, which is none of its inputs.
+pub(crate) fn operands<'d>(
+    design: &'d Design,
+    shape: &'d Shape,
+) -> impl Iterator<Item = (Step, ShapeId)> + 'd {
+    let inputs = shape.inputs.iter().enumerate();
+    let own = inputs.map(|(operand, &input)| (step(design, shape, operand), input));
+    let group = design.seated.get(&shape.id).copied();
+    let group = group.filter(|_| matches!(shape.kind, ShapeKind::Union));
+    own.chain(group.map(|of| (Step::Made, of)))
+        .filter(|(_, input)| input.0 < shape.id.0)
+}
+
 /// How a member is related to a shape in its construction: how often the shape is cut away on the
 /// way (a jig cut with a plate is farther from the plate's own hole cutter than the plate), then one
 /// of the kinds below. Smaller is closer.
-type Kinship = usize;
+pub(crate) type Kinship = usize;
 
-const ITSELF: Kinship = 0;
+pub(crate) const ITSELF: Kinship = 0;
 const MADE: Kinship = 1;
 const MOVED: Kinship = 2;
 /// The shape is a `union` whose parts are members by themselves. No member is related so.
@@ -140,7 +167,7 @@ const KINDS: usize = 5;
 const MAX_TOOLS: usize = 3;
 const KINSHIPS: usize = KINDS * (MAX_TOOLS + 1);
 
-fn along(kinship: Kinship, step: Step) -> Kinship {
+pub(crate) fn along(kinship: Kinship, step: Step) -> Kinship {
     let (tools, kind) = (kinship / KINDS, kinship % KINDS);
     let (tools, kind) = match step {
         Step::Made => (tools, kind.max(MADE)),
@@ -206,7 +233,7 @@ fn holders(design: &Design, graph: &AssemblyGraph, of: &[ShapeId]) -> Vec<Held> 
         }
     }
     for (id, shape) in design.shapes.iter().enumerate() {
-        if shape.inputs.iter().any(|i| i.0 < id && slot[i.0].is_some()) {
+        if operands(design, shape).any(|(_, i)| slot[i.0].is_some()) {
             follow(&mut slot[id]);
         }
     }
@@ -219,11 +246,10 @@ fn holders(design: &Design, graph: &AssemblyGraph, of: &[ShapeId]) -> Vec<Held> 
     for (id, shape) in design.shapes.iter().enumerate().rev() {
         let Some(from) = slot[id] else { continue };
         let here = related[from];
-        for (operand, input) in shape.inputs.iter().enumerate() {
-            let Some(to) = slot_of(*input).filter(|_| input.0 < id) else {
+        for (step, input) in operands(design, shape) {
+            let Some(to) = slot_of(input) else {
                 continue;
             };
-            let step = step(&shape.kind, operand);
             for (kinship, found) in here.iter().enumerate() {
                 for &m in found.iter().flatten() {
                     relate(&mut related[to], along(kinship, step), m);
@@ -277,6 +303,10 @@ fn parts_are_members(design: &Design, members: &[ShapeId], shape: ShapeId) -> bo
     }
 }
 
+fn is_group(shape: &Shape) -> bool {
+    matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse)
+}
+
 fn is_union(design: &Design, shape: ShapeId) -> bool {
     let shape = design.shapes.get(shape.0);
     shape.is_some_and(|s| matches!(s.kind, ShapeKind::Union))
@@ -292,7 +322,7 @@ pub fn construction_of(design: &Design, roots: &[ShapeId]) -> Vec<bool> {
             _ => continue,
         }
         if let Some(shape) = design.shapes.get(id.0) {
-            open.extend(shape.inputs.iter().copied());
+            open.extend(operands(design, shape).map(|(_, input)| input));
         }
     }
     found
@@ -304,8 +334,7 @@ fn closest_members(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Ve
     let mut kin = vec![0u32; design.shapes.len()];
     for (id, made) in design.shapes.iter().enumerate().skip(shape.0) {
         let mut found = u32::from(id == shape.0) << ITSELF;
-        for (operand, input) in made.inputs.iter().enumerate().filter(|(_, i)| i.0 < id) {
-            let step = step(&made.kind, operand);
+        for (step, input) in operands(design, made) {
             let of_input = (0..KINSHIPS).filter(|k| kin[input.0] >> k & 1 == 1);
             found |= of_input.fold(0, |all, k| all | 1 << along(k, step));
         }
@@ -607,9 +636,8 @@ fn interface_name(design: &Design, interface: usize) -> &str {
 
 /// `E0336` and `E0337`: the connectors between the parts of one group with an interface that belongs
 /// to two of them alike, or to several as a whole. A connector on several as a whole is right where
-/// they stand in its seat already ([`group_off_seat`]); `pose` says where each part stands. One on a
-/// copy of several ([`is_torn`]) seats the copy, if it still is one.
-/// `unsolved` is the group where nothing places its parts: there a connector that could mean two of
+/// they stand in its seat already ([`group_off_seat`]); `pose` says where each part stands.
+/// `unsolved` is the group if it is one inside a part: there a connector that could mean two of
 /// them is right as well, if its two sides meet as they were built. The connectors in `elsewhere`
 /// have nothing to do with this group.
 fn unclear_owners(
@@ -623,13 +651,11 @@ fn unclear_owners(
     let mut diags = Vec::new();
     let connectors = design.connectors.iter().enumerate();
     for ((ci, conn), held) in connectors.zip(&group.sides) {
-        let mut sides = held.map(|h| h.by);
+        let sides = held.map(|h| h.by);
         if sides.contains(&Owner::Missing) || elsewhere.contains(&ci) {
             continue;
         }
-        let torn = [conn.a, conn.b].map(|i| is_torn(design, i, pose));
-        let clear = |o: &Owner| matches!(o, Owner::Member(_));
-        if sides.iter().all(clear) && (torn == [false; 2] || sides[0] == sides[1]) {
+        if sides.iter().all(|o| matches!(o, Owner::Member(_))) {
             continue;
         }
         let several = |o: &Owner| matches!(o, Owner::Several(..));
@@ -637,12 +663,6 @@ fn unclear_owners(
         if sides.iter().any(several) {
             if unsolved.is_some_and(|group| meet_as_built(design, group, conn)) {
                 continue;
-            }
-        } else if sides.iter().all(clear) {
-            for (side, torn) in sides.iter_mut().zip(torn) {
-                if torn {
-                    *side = Owner::Group;
-                }
             }
         } else {
             match group_off_seat(design, graph, ci, sides, pose) {
@@ -680,9 +700,8 @@ fn unclear_owners(
                         Some(off) => format!(
                             ": the group would stay where it was built, {off} from its seat"
                         ),
-                        None if torn.contains(&true) => ". The assembly moves its parts by \
-                            connectors of their own, so where this interface is on the group cannot \
-                            be told"
+                        None if is_torn(design, interface, pose) => ". Connectors of their own \
+                            move its parts, so where this interface is on the group cannot be told"
                             .to_string(),
                         None => String::new(),
                     };
@@ -708,9 +727,7 @@ fn unclear_owners(
     diags
 }
 
-/// Whether the interface was provided on a `union` and the assembly moves a part of it from where it
-/// was built. It does so in every copy of that `union` as well, so the place of the interface on the
-/// copy is not the one it was given.
+/// Whether the interface was provided on a `union` and a part of that does not stand where it was built.
 fn is_torn(design: &Design, interface: usize, pose: &dyn Fn(ShapeId) -> Transform) -> bool {
     let Some(shape) = design.interfaces.get(interface).map(|i| i.face.shape) else {
         return false;
@@ -799,11 +816,11 @@ fn meet_as_built(design: &Design, group: ShapeId, conn: &Connector) -> bool {
 
 /// The errors of one deliverable.
 ///
-/// `E0338`: the connectors that would move a part from where it was built, between parts that no
-/// solve places, because they are in a group that is no assembly, or because nothing joins them to
-/// the first part. Also `E0364` / `E0365` / `E0776` between such parts, which the check of the
-/// assembly itself cannot see. Silent where every part stands where its connectors would put it, and
-/// about connectors that are followed elsewhere.
+/// `E0338`: the connectors that would move a part from where it was built, between parts that nothing
+/// places, because no connector joins them to the first part of their assembly, or of the group
+/// inside a part that they are in. Also `E0364` / `E0365` / `E0776` between the parts of such a
+/// group, which the check of the assembly itself cannot see. Silent where every part stands where its
+/// connectors would put it, and about connectors that are followed elsewhere.
 fn of_deliverable(
     design: &Design,
     root: ShapeId,
@@ -813,39 +830,35 @@ fn of_deliverable(
     let mut groups = groups_in(design, root);
     groups.retain(|g| joined.groups.contains_key(g));
     let mut diags: Vec<Diagnostic> = Vec::new();
-    if groups.is_empty() {
-        return diags;
-    }
-    let top = crate::assembly::build_graph_for(design, root);
-    let solved = match solved.iter().find(|(g, _)| **g == top) {
-        Some((_, solved)) => solved,
-        None => &crate::assembly::solve(design, &top),
-    };
-    let placed: BTreeMap<ShapeId, Option<Transform>> = top
-        .parts
-        .iter()
-        .map(|p| (p.shape, solved.placement(p.index)))
-        .collect();
-    let pose = |s: ShapeId| {
-        let at = placed.get(&s).copied().flatten();
-        at.unwrap_or(Transform::IDENTITY)
-    };
     let mut named = BTreeSet::new();
     for (&id, group) in groups.iter().filter_map(|g| joined.groups.get_key_value(g)) {
-        let unsolved = (group.graph.parts != top.parts).then_some(id);
-        // (A group with a part that the assembly moves is no longer what its author built.)
-        let mut parts = group.graph.parts.iter();
-        let as_built = unsolved.is_some() && parts.all(|p| stands_as_built(&pose(p.shape)));
-        let elsewhere = match as_built {
-            true => joined.followed_elsewhere(design, id, group),
-            false => BTreeSet::new(),
+        let parts = &group.graph.parts;
+        // The assembly itself is the one group that a solve places when it is built. In a group
+        // inside a part each one stands where the design has it.
+        let is_assembly = id == root && is_union(design, root);
+        let solved = is_assembly.then(|| {
+            let known = solved.iter().find(|(g, _)| **g == group.graph);
+            let known = known.map(|(_, solved)| solved.clone());
+            known.unwrap_or_else(|| crate::assembly::solve(design, &group.graph))
+        });
+        let seated = seated_in(design, id);
+        let pose = |s: ShapeId| {
+            let part = parts.iter().find(|p| p.shape == s);
+            let solved = solved.as_ref().zip(part);
+            let placed = solved.and_then(|(solved, part)| solved.placement(part.index));
+            let at = placed.or_else(|| seated.get(&s).copied());
+            at.unwrap_or(Transform::IDENTITY)
+        };
+        let unsolved = (!is_assembly).then_some(id);
+        let elsewhere = match is_assembly {
+            true => BTreeSet::new(),
+            false => joined.followed_elsewhere(design, id, group),
         };
         diags.extend(unclear_owners(design, group, unsolved, &elsewhere, &pose));
-        let mut graph = group.graph.clone();
-        graph.edges.retain(|e| !elsewhere.contains(&e.connector));
-        for (_, joined) in joined_parts(&graph) {
-            let solved_here = |p: &SubPart| matches!(placed.get(&p.shape), Some(Some(_)));
-            if joined.parts.iter().all(solved_here) {
+        for (members, joined) in group.joined(&elsewhere) {
+            // (Those that are joined to the first part.)
+            let is_placed = members.first() == Some(&0);
+            if is_placed && is_assembly {
                 continue;
             }
             let (seats, parent) = crate::assembly::solve_with_parents(design, &joined);
@@ -867,9 +880,15 @@ fn of_deliverable(
                     continue;
                 };
                 if named.insert(edge.connector) {
-                    let on_top = [base, part].map(|p| placed.contains_key(&p.shape));
-                    let first = top.parts.first().filter(|_| on_top == [true; 2]);
-                    diags.push(would_move(design, edge, m, &joined, &off, first));
+                    let first = parts.first().filter(|_| !is_placed);
+                    diags.push(would_move(
+                        design,
+                        edge,
+                        m,
+                        &joined,
+                        &off,
+                        (first, is_assembly),
+                    ));
                 }
             }
             for d in crate::assembly::connector_frame_diagnostics(design, &joined, &seats) {
@@ -922,13 +941,15 @@ fn apart(seat: &Transform, built: &Transform, at: [f64; 3]) -> Option<String> {
     }
 }
 
+/// `E0338` for the part that `edge` would move. `first` is the first part of its assembly, or of its group,
+/// if nothing joins it to that one.
 fn would_move(
     design: &Design,
     edge: &AssemblyEdge,
     member: usize,
     graph: &AssemblyGraph,
     off: &str,
-    first: Option<&SubPart>,
+    (first, is_assembly): (Option<&SubPart>, bool),
 ) -> Diagnostic {
     let Some(conn) = design.connectors.get(edge.connector) else {
         return Diagnostic::error(
@@ -950,24 +971,30 @@ fn would_move(
         }
     };
     let (a, b, moved) = (part(edge.a), part(edge.b), part(member));
+    let first = first.map(
+        |first| match crate::assembly::source_name(design, first.shape) {
+            Some(n) => format!("`{n}`"),
+            None => "the first part".to_string(),
+        },
+    );
     let message = match first {
-        Some(first) => {
-            let first = match crate::assembly::source_name(design, first.shape) {
-                Some(n) => format!("`{n}`"),
-                None => "the first part".to_string(),
-            };
-            format!(
-                "this {what} joins {a} and {b}, but nothing joins either of them to {first}, from \
-                 which the parts of the assembly are placed: {moved} would stay where it was built, \
-                 {off} from its seat. Connect one of the two to {first} (or to a part that is \
-                 connected to it), or list one of them first"
-            )
-        }
+        Some(first) if is_assembly => format!(
+            "this {what} joins {a} and {b}, but nothing joins either of them to {first}, from \
+             which the parts of the assembly are placed: {moved} would stay where it was built, \
+             {off} from its seat. Connect one of the two to {first} (or to a part that is \
+             connected to it), or list one of them first"
+        ),
+        Some(first) => format!(
+            "this {what} joins {a} and {b}, which are fused, moved or cut as one group, but nothing \
+             joins either of them to {first}, from which the parts of that group are placed: \
+             {moved} would stay where it was built, {off} from its seat. Connect one of the two to \
+             {first} (or to a part that is connected to it), list one of them first, or build \
+             {moved} where the connector puts it"
+        ),
         None => format!(
-            "this {what} joins {a} and {b}, which are fused, moved or cut as one group, and only \
-             an `assembly` places parts by their connectors: {moved} would stay where it was \
-             built, {off} from its seat. Write `emit assembly(…)` with the parts, or build {moved} \
-             where the connector puts it"
+            "this {what} joins {a} and {b}, which are fused, moved or cut as one group, and no place \
+             for {moved} was found there that agrees with it: it would stay {off} from its seat. \
+             Build {moved} where the connector puts it"
         ),
     };
     let mut d = Diagnostic::error(message, conn.span).with_code("E0338");
@@ -979,6 +1006,203 @@ fn would_move(
         d = d.with_label(Label::new(shape.span, "it stays here, where it was built"));
     }
     d
+}
+
+/// Where the parts of the groups inside parts stand that their own connectors move: by group and by
+/// part, and where that group is written. The shapes are those of an evaluation without any seats.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Seats(BTreeMap<ShapeId, (Span, BTreeMap<ShapeId, Transform>)>);
+
+impl Seats {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// The parts of the `group` that stand in a seat in it, and where that is, by the shapes that were built.
+fn seated_in(design: &Design, group: ShapeId) -> BTreeMap<ShapeId, Transform> {
+    let inputs = design.shapes.get(group.0).map(|s| &s.inputs[..]);
+    let parts = crate::assembly::parts_of(design, inputs.unwrap_or_default());
+    let seat = |part: &ShapeId| {
+        let built = *design.seated.get(part)?;
+        let at = crate::assembly::path_transform(design, *part, built);
+        Some((built, at.ok()?))
+    };
+    parts.iter().filter_map(seat).collect()
+}
+
+/// The seats of the groups inside parts, `None` where every part of them stands in its seat: the rule of
+/// the module docs.
+pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<Seats> {
+    if design.connectors.is_empty() {
+        return None;
+    }
+    let mut inside = BTreeSet::new();
+    for shape in design.shapes.iter().filter(|s| s.kind != ShapeKind::Union) {
+        match shape.kind {
+            ShapeKind::Fuse => drop(inside.insert(shape.id)),
+            _ => inside.extend(shape.inputs.iter().filter(|i| is_union(design, **i))),
+        }
+    }
+    let shapes = connector_shapes(design);
+    if inside.is_disjoint(&joined_ids(design, &shapes)) {
+        return None;
+    }
+    let joined = Joined::new(design, roots);
+    let mut seats = Seats::default();
+    let mut is_open = false;
+    for (&id, group) in joined.groups.iter().filter(|(id, _)| inside.contains(id)) {
+        let elsewhere = joined.followed_elsewhere(design, id, group);
+        let joined = group.joined(&elsewhere).into_iter();
+        // (Only the parts that are joined to the first one, and none whose places no solve can tell.)
+        let placed = joined.filter(|(members, graph)| {
+            let trains = || crate::assembly::gear_train_diagnostics(design, graph);
+            members.first() == Some(&0) && trains().is_empty()
+        });
+        let mut wanted = BTreeMap::new();
+        for (_, graph) in placed {
+            let solved = crate::assembly::solve(design, &graph);
+            for part in &graph.parts {
+                let at = solved.placement(part.index);
+                let at = at.filter(|at| at.is_finite() && !stands_as_built(at));
+                wanted.extend(at.map(|at| (part.shape, at)));
+            }
+        }
+        let there = seated_in(design, id);
+        let differs = |part: &ShapeId| {
+            let [there, wanted] = [&there, &wanted].map(|all| all.get(part).copied());
+            let [there, wanted] = [there, wanted].map(|at| at.unwrap_or(Transform::IDENTITY));
+            apart(&wanted, &there, [0.0; 3]).is_some()
+        };
+        is_open |= there.keys().chain(wanted.keys()).any(differs);
+        if !wanted.is_empty() {
+            let stands_for = design.seated.get(&id).copied().unwrap_or(id);
+            let by_part = wanted
+                .into_iter()
+                .map(|(s, at)| (design.unseated_id(s), at));
+            let seats_of_it = (design.shapes[id.0].span, by_part.collect());
+            seats.0.insert(design.unseated_id(stands_for), seats_of_it);
+        }
+    }
+    is_open.then_some(seats)
+}
+
+impl Design {
+    /// The id that `shape` has where nothing is moved into a seat.
+    fn unseated_id(&self, shape: ShapeId) -> ShapeId {
+        ShapeId(shape.0 - self.seated.range(..shape).count())
+    }
+
+    /// Give a new part of this `kind` its operands with their parts in the seats that this evaluation
+    /// has for them ([`Design::seats`]): those of a `fuse`, which is one group, and those of each
+    /// `union` that another part is made from. A `union` itself stays as it is: it may be an assembly.
+    pub(crate) fn seat_operands(
+        &mut self,
+        kind: &mut ShapeKind,
+        span: Span,
+        inputs: &mut [ShapeId],
+    ) {
+        if *kind == ShapeKind::Union {
+            return;
+        }
+        let new = self.unseated_id(ShapeId(self.shapes.len()));
+        let mut made = BTreeMap::new();
+        for input in inputs {
+            let (group, written) = match kind {
+                ShapeKind::Fuse => (new, span),
+                _ if is_union(self, *input) => {
+                    made.clear();
+                    (self.unseated_id(*input), self.shapes[input.0].span)
+                }
+                _ => continue,
+            };
+            let seats = self.seats.0.get(&group).filter(|(at, _)| *at == written);
+            let Some((_, seats)) = seats.cloned() else {
+                continue;
+            };
+            let seated = self.seat(*input, &seats, &mut made);
+            for named in sub_shapes(kind).into_iter().filter(|s| *s == input) {
+                *named = seated;
+            }
+            *input = seated;
+        }
+    }
+
+    /// The `shape` of a group with its parts in these `seats`. `made` is what the group has of it so far:
+    /// a part that it has twice is one part.
+    fn seat(
+        &mut self,
+        shape: ShapeId,
+        seats: &BTreeMap<ShapeId, Transform>,
+        made: &mut BTreeMap<ShapeId, ShapeId>,
+    ) -> ShapeId {
+        if let Some(done) = made.get(&shape) {
+            return *done;
+        }
+        let seated = self.seat_anew(shape, seats, made);
+        made.insert(shape, seated);
+        seated
+    }
+
+    fn seat_anew(
+        &mut self,
+        shape: ShapeId,
+        seats: &BTreeMap<ShapeId, Transform>,
+        made: &mut BTreeMap<ShapeId, ShapeId>,
+    ) -> ShapeId {
+        let Shape { span, inputs, .. } = self.shapes[shape.0].clone();
+        if !is_union(self, shape) {
+            return match seats.get(&self.unseated_id(shape)) {
+                Some(at) => self.moved_to(shape, at, span),
+                None => shape,
+            };
+        }
+        let parts = inputs.iter().map(|&part| self.seat(part, seats, made));
+        let parts: Vec<ShapeId> = parts.collect();
+        if parts == inputs {
+            return shape;
+        }
+        let group = self.add_shape(ShapeKind::Union, span, parts);
+        self.seated.insert(group, shape);
+        if let Some(names) = self.union_names.get(&shape).cloned() {
+            self.union_names.insert(group, names);
+        }
+        if self.references.contains(&shape) {
+            self.references.push(group);
+        }
+        group
+    }
+
+    /// The part `shape` at this place: turned about the origin, then moved.
+    fn moved_to(&mut self, shape: ShapeId, at: &Transform, span: Span) -> ShapeId {
+        let mut part = shape;
+        // (What is no rotation the lowering refuses.)
+        let ([ax, ay, az], angle) = at.axis_angle().unwrap_or(([0.0, 0.0, 1.0], f64::NAN));
+        if angle != 0.0 {
+            let [ax, ay, az] = [ax, ay, az].map(Quantity::ratio);
+            let angle = Quantity::rad(angle);
+            part = self.add_shape(ShapeKind::Rotate { ax, ay, az, angle }, span, vec![part]);
+            self.seated.insert(part, shape);
+        }
+        if at.trans != [0.0; 3] {
+            let [dx, dy, dz] = at.trans.map(Quantity::mm);
+            part = self.add_shape(ShapeKind::Translate { dx, dy, dz }, span, vec![part]);
+            self.seated.insert(part, shape);
+        }
+        part
+    }
+}
+
+/// The shapes that the edges and faces in a `kind` are named on.
+fn sub_shapes(kind: &mut ShapeKind) -> Vec<&mut ShapeId> {
+    match kind {
+        ShapeKind::Shell { open, .. } => open.iter_mut().map(|r| &mut r.shape).collect(),
+        ShapeKind::FilletEdges { edges: r, .. }
+        | ShapeKind::ChamferEdges { edges: r, .. }
+        | ShapeKind::InsertionBevel { mouth: r, .. }
+        | ShapeKind::InsertionChannel { entry: r, .. } => vec![&mut r.shape],
+        _ => Vec::new(),
+    }
 }
 
 /// Every group of parts in the construction of `root`: a `union` or a `fuse`. A `union` among the
@@ -996,7 +1220,7 @@ fn groups_in(design: &Design, root: ShapeId) -> Vec<ShapeId> {
         let Some(shape) = design.shapes.get(id.0) else {
             continue;
         };
-        if matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse) {
+        if is_group(shape) {
             groups.push(id);
             open.extend(crate::assembly::parts_of(design, &shape.inputs));
         } else {
@@ -1013,32 +1237,50 @@ struct Group {
     sides: Vec<[Held; 2]>,
 }
 
+impl Group {
+    /// The parts that connectors join to each other, without the connectors in `elsewhere`.
+    fn joined(&self, elsewhere: &BTreeSet<usize>) -> Vec<(Vec<usize>, AssemblyGraph)> {
+        let mut graph = self.graph.clone();
+        graph.edges.retain(|e| !elsewhere.contains(&e.connector));
+        joined_parts(&graph)
+    }
+}
+
 /// The groups whose parts a connector joins.
 struct Joined {
     /// The interface shapes of every connector ([`connector_shapes`]).
     shapes: Vec<[ShapeId; 2]>,
     /// All of the design.
     groups: BTreeMap<ShapeId, Group>,
-    /// For each connector the groups of the deliverables in which it joins two parts, and these.
-    by: BTreeMap<usize, BTreeMap<ShapeId, [ShapeId; 2]>>,
+    /// For each connector the groups of the deliverables in which it joins two parts, and these; or all that
+    /// it could join, where that is not clear (`E0336`).
+    by: BTreeMap<usize, BTreeMap<ShapeId, Vec<ShapeId>>>,
 }
 
 impl Joined {
     fn new(design: &Design, roots: &[ShapeId]) -> Self {
         let shapes = connector_shapes(design);
         let groups = joined_groups(design, &shapes);
-        let mut by: BTreeMap<usize, BTreeMap<ShapeId, [ShapeId; 2]>> = BTreeMap::new();
+        let mut by: BTreeMap<usize, BTreeMap<ShapeId, Vec<ShapeId>>> = BTreeMap::new();
         let mut seen = BTreeSet::new();
         for &root in roots.iter().filter(|r| seen.insert(**r)) {
             for id in groups_in(design, root) {
-                let Some(graph) = groups.get(&id).map(|g| &g.graph) else {
+                let Some(Group { graph, sides }) = groups.get(&id) else {
                     continue;
                 };
-                for e in &graph.edges {
-                    if let (Some(a), Some(b)) = (graph.parts.get(e.a), graph.parts.get(e.b)) {
-                        let there = by.entry(e.connector).or_default();
-                        there.insert(id, [a.shape, b.shape]);
+                for (connector, (held, on)) in sides.iter().zip(&shapes).enumerate() {
+                    let holders = |side: usize| match held[side].by {
+                        Owner::Member(m) => vec![m],
+                        Owner::Several(..) => closest_members(design, graph, on[side]),
+                        Owner::Missing | Owner::Group => Vec::new(),
+                    };
+                    let (a, b) = (holders(0), holders(1));
+                    if a.is_empty() || b.is_empty() || a.len() == 1 && a == b {
+                        continue;
                     }
+                    let parts = a.iter().chain(&b).filter_map(|&m| graph.parts.get(m));
+                    let there = by.entry(connector).or_default();
+                    there.insert(id, parts.map(|p| p.shape).collect());
                 }
             }
         }
@@ -1062,6 +1304,7 @@ impl Joined {
             .shapes
             .get(id.0)
             .is_some_and(|s| matches!(s.kind, ShapeKind::Fuse));
+        let stands_for = design.seated.get(&id).copied().unwrap_or(id);
         let closeness = |g: &Group, connector: usize| {
             let sides = g.sides.get(connector)?;
             Some(sides.map(|h| h.kinship.max(MADE)))
@@ -1079,8 +1322,11 @@ impl Joined {
                 continue;
             };
             let is_copy = here.iter().any(|&k| k > MADE);
-            let is_side = self.shapes.get(connector).is_some_and(|s| s.contains(&id));
-            let followed = |(other, parts): (&ShapeId, &[ShapeId; 2])| {
+            let is_side = self
+                .shapes
+                .get(connector)
+                .is_some_and(|s| s.contains(&stands_for));
+            let followed = |(other, parts): (&ShapeId, &Vec<ShapeId>)| {
                 let closer = || {
                     let there = self.groups.get(other).and_then(|g| closeness(g, connector));
                     there.is_some_and(|t| t != here && t[0] <= here[0] && t[1] <= here[1])
@@ -1099,11 +1345,11 @@ impl Joined {
 
 /// Every `union` and `fuse` of the design whose parts a connector joins: its two sides are in the
 /// group, and not both in one part of it.
-fn joined_groups(design: &Design, shapes: &[[ShapeId; 2]]) -> BTreeMap<ShapeId, Group> {
+fn joined_ids(design: &Design, shapes: &[[ShapeId; 2]]) -> BTreeSet<ShapeId> {
     let n = design.shapes.len();
     let mut built_from_it: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (id, shape) in design.shapes.iter().enumerate() {
-        for input in shape.inputs.iter().filter(|i| i.0 < id) {
+        for (_, input) in operands(design, shape) {
             built_from_it[input.0].push(id);
         }
     }
@@ -1130,9 +1376,7 @@ fn joined_groups(design: &Design, shapes: &[[ShapeId; 2]]) -> BTreeMap<ShapeId, 
         }
         for &id in marked.iter().filter(|&&id| holds[id] == 3) {
             let shape = &design.shapes[id];
-            if joined.contains(&ShapeId(id))
-                || !matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse)
-            {
+            if joined.contains(&ShapeId(id)) || !is_group(shape) {
                 continue;
             }
             let parts = parts
@@ -1150,6 +1394,11 @@ fn joined_groups(design: &Design, shapes: &[[ShapeId; 2]]) -> BTreeMap<ShapeId, 
             holds[id] = 0;
         }
     }
+    joined
+}
+
+/// The groups of [`joined_ids`], and who holds the connectors in each.
+fn joined_groups(design: &Design, shapes: &[[ShapeId; 2]]) -> BTreeMap<ShapeId, Group> {
     let of_group = |id: ShapeId| {
         let shape = design.shapes.get(id.0)?;
         let graph = match shape.kind {
@@ -1159,7 +1408,8 @@ fn joined_groups(design: &Design, shapes: &[[ShapeId; 2]]) -> BTreeMap<ShapeId, 
         let sides = connector_sides(design, &graph, shapes);
         Some((id, Group { graph, sides }))
     };
-    joined.into_iter().filter_map(of_group).collect()
+    let ids = joined_ids(design, shapes).into_iter();
+    ids.filter_map(of_group).collect()
 }
 
 /// The parts of `graph` that its connectors join to each other, one graph for each such set of two

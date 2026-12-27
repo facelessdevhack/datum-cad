@@ -153,9 +153,15 @@ impl Held {
         if there.is_none_or(|x| x.seat.is_some() || !x.is_material()) {
             return Some(Ok(self.seated(design, root.shape, fit)));
         }
+        let group = group_with(design, root.shape, &[pocket, part]);
+        // (Connectors place nothing in a group inside a member.)
+        let is_assembly = crate::assembly::unions_of(design, root.shape).contains(&group);
         let group = Root {
-            shape: group_with(design, root.shape, &[pocket, part]),
-            connected: root.connected.clone(),
+            shape: group,
+            connected: match is_assembly {
+                true => root.connected.clone(),
+                false => BTreeSet::new(),
+            },
             screws: Vec::new(),
         };
         let frames = &deliverable_frames(design, std::iter::once(&group), &[]);

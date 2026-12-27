@@ -207,12 +207,12 @@ pub fn evaluate_entry_calibrated(
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
 ) -> EvalResult {
-    let ev = settled(|hints| {
+    let ev = settled(|again| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.overrides = overrides.clone();
         ev.require_entry_main = true;
         ev.calibration = calibration.clone();
-        ev.thread_hints = hints;
+        ev.built_with(again);
         ev.run();
         ev
     });
@@ -234,13 +234,13 @@ pub(crate) fn evaluate_call_overrides(
     call: Span,
     calibration: &crate::calibration::Calibration,
 ) -> EvalResult {
-    let ev = settled(|hints| {
+    let ev = settled(|again| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.overrides = overrides.clone();
         ev.override_call = Some(call);
         ev.require_entry_main = true;
         ev.calibration = calibration.clone();
-        ev.thread_hints = hints;
+        ev.built_with(again);
         ev.run();
         ev
     });
@@ -377,11 +377,11 @@ fn configure_eval(
     calibration: &crate::calibration::Calibration,
 ) -> ConfigureEval {
     let mut root = None;
-    let ev = settled(|hints| {
+    let ev = settled(|again| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.prov_active = true;
         ev.calibration = calibration.clone();
-        ev.thread_hints = hints;
+        ev.built_with(again);
         if let Some((process, settings, printers)) = build_process.clone() {
             ev.default_process = Some(process.clone());
             ev.design.manufacturing.default_process = Some(process);
@@ -408,20 +408,54 @@ fn configure_eval(
     }
 }
 
-/// Run an evaluation (`run`, from the printers and print orientations its printed threads
-/// are built for) and, when its calibrated threads are printed by another printer or in
-/// another orientation than they were built for ([`Evaluator::settle_thread_orientations`]),
-/// run it AGAIN with what it found — the evaluator is deterministic, so the second run builds
-/// the same threads in the same order. A second run that still finds another one (a clearance
-/// that changed what the design builds) is `E0712`. Without a calibration (or without such a
-/// thread) this is exactly one run.
-fn settled<'a>(mut run: impl FnMut(Vec<ThreadHint>) -> Evaluator<'a>) -> Evaluator<'a> {
-    let first = run(Vec::new());
+/// What a run found that the next one builds the design with ([`settled`]).
+#[derive(Clone, Debug, Default)]
+struct Again {
+    /// The printer and print orientation of each printed thread.
+    threads: Vec<ThreadHint>,
+    /// Where the connectors of the groups inside parts put their parts.
+    seats: crate::seating::Seats,
+}
+
+/// So many groups with connectors of their own can be inside each other: a run settles at least the
+/// innermost ones that are open, whose places the outer ones may depend on. What is open after that is
+/// `E0338`.
+const MAX_SEATINGS: usize = 16;
+
+/// Run an evaluation and run it AGAIN with what it found where that differs from what it was run with,
+/// so that the design is built with it: the evaluator is deterministic, and another run makes the same
+/// shapes in the same order. That is the printers and print orientations of its printed threads
+/// ([`threads_settled`]), and where the connectors of a group inside a part put its parts
+/// ([`crate::seating::seats`]). Without either this is exactly one run.
+fn settled<'a>(mut run: impl FnMut(&Again) -> Evaluator<'a>) -> Evaluator<'a> {
+    let mut again = Again::default();
+    let mut ev = threads_settled(&mut run, &mut again);
+    for _ in 0..MAX_SEATINGS {
+        let Some(seats) = ev.open_seats() else { break };
+        again.seats = seats;
+        drop(ev);
+        ev = threads_settled(&mut run, &mut again);
+    }
+    ev.design.seats = Default::default();
+    ev.bind_seats();
+    ev
+}
+
+/// [`settled`] for the printed threads: when the calibrated ones are printed by another printer or in
+/// another orientation than they were built for ([`Evaluator::settle_thread_orientations`]), a second
+/// run builds them for these. One that still finds another one (a clearance that changed what the
+/// design builds) is `E0712`.
+fn threads_settled<'a>(
+    run: &mut impl FnMut(&Again) -> Evaluator<'a>,
+    again: &mut Again,
+) -> Evaluator<'a> {
+    let first = run(again);
     let Some((hints, _)) = first.thread_rerun.clone() else {
         return first;
     };
     drop(first);
-    let mut second = run(hints);
+    again.threads = hints;
+    let mut second = run(again);
     if let Some((_, span)) = second.thread_rerun.take() {
         second.fatal(
             "the printer or print orientation of this printed thread did not settle: built for \
@@ -571,13 +605,13 @@ pub(crate) fn evaluate_entry_point(
         DEFAULT_FUEL
     };
     let mut out: (Option<Value>, Option<ShapeId>) = (None, None);
-    let mut ev = settled(|hints| {
+    let mut ev = settled(|again| {
         let mut ev = Evaluator::new(program, fuel);
         if track {
             ev.param = Some(ParamState::new(&spec.symbol).with_moved_widths(&spec.moved_widths));
         }
         ev.calibration = spec.calibration.clone();
-        ev.thread_hints = hints;
+        ev.built_with(again);
         out = if let Some(call) = spec.call {
             ev.entry = Some(spec.clone());
             ev.require_entry_main = true;
@@ -1669,6 +1703,40 @@ impl<'a> Evaluator<'a> {
             );
         }
         self.report_unmatched_overrides();
+    }
+
+    /// Build the design with what an earlier run found ([`settled`]).
+    fn built_with(&mut self, again: &Again) {
+        self.thread_hints.clone_from(&again.threads);
+        self.design.seats.clone_from(&again.seats);
+    }
+
+    /// The seats of the parts in groups inside parts, where this run has not built one there.
+    fn open_seats(&self) -> Option<crate::seating::Seats> {
+        let is_error = |d: &Diagnostic| d.severity == crate::diag::Severity::Error;
+        if self.aborted || self.diagnostics.iter().any(is_error) {
+            return None;
+        }
+        let mut roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
+        if roots.is_empty() {
+            roots.extend(crate::history::assembly_root(&self.design));
+        }
+        crate::seating::seats(&self.design, &roots)
+    }
+
+    /// The moves into those seats follow no parameter: a connector derives them.
+    fn bind_seats(&mut self) {
+        let Some(st) = self.param.as_mut() else {
+            return;
+        };
+        for &shape in self.design.seated.keys() {
+            let numbers = crate::param::slots::object_numbers(&self.design, IrObject::Shape(shape));
+            for (slot, _) in numbers {
+                if !st.is_bound(&slot) {
+                    st.bind(slot, Sym::Untracked, self.design.shapes[shape.0].span);
+                }
+            }
+        }
     }
 
     /// Report any OVERRIDE whose name matched no argument in `main`'s emitted

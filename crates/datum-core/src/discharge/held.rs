@@ -356,13 +356,15 @@ fn one_down(shape: &Shape, i: usize, way: &Frame, root: &Root) -> Frame {
         (_, Kept::Tool) => Kept::ChangedTool,
         _ => Kept::Changed,
     };
+    // (Connectors place the members of the unions that the assembly takes apart, and no others.)
+    let taken_apart = way.member && way.place.as_ref().is_some_and(|at| at.is_empty());
     way.member &= is_group;
     way.placed = matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse);
     way.further |= matches!(shape.kind, ShapeKind::LinearPattern { .. });
     match (&shape.kind, &mut way.place, input) {
         (kind, place, _) if copies(kind) => *place = None,
         (kind, Some(at), _) if moves(kind) => at.push(Step::Move(shape.id)),
-        (ShapeKind::Union | ShapeKind::Fuse, Some(at), Some(x)) if root.connected.contains(x) => {
+        (ShapeKind::Union, Some(at), Some(x)) if taken_apart && root.connected.contains(x) => {
             at.push(Step::Connector(*x));
         }
         _ => {}
@@ -579,7 +581,8 @@ impl Held {
                 scoped.to_mut().scope_root = root;
             }
             let (mut moved, screws) = turned(&scoped, root);
-            moved.extend(MemberTransforms::new(&scoped, root, false).moved());
+            let places = root.map(|root| MemberTransforms::new(&scoped, root));
+            moved.extend(places.iter().flat_map(MemberTransforms::moved));
             (moved, screws)
         };
         let root = |shape| {
@@ -651,6 +654,26 @@ impl Held {
             true => vec![id],
             false => leaves,
         }
+    }
+
+    /// [`Self::pieces`], each as the deliverable has it: a part that the deliverable has only in the seats of
+    /// groups inside parts ([`Design::seated`]) is the one in its seat there. (Not where there are two.)
+    fn pieces_there(&self, design: &Design, frames: &Frames, id: ShapeId) -> Vec<ShapeId> {
+        let in_seat = |piece: ShapeId| {
+            let frame = self.frame(frames, piece)?;
+            let moves = moves_of(&frame.place).unwrap_or_default();
+            let is_seat = |step: &Step| match step {
+                Step::Move(by) => design.seated.get(by) == Some(&piece),
+                Step::Connector(_) => false,
+            };
+            // (The outermost one: a part can be turned into its seat and then moved.)
+            match moves.iter().find(|step| is_seat(step)) {
+                Some(Step::Move(by)) => Some(*by),
+                _ => None,
+            }
+        };
+        let pieces = self.pieces(design, frames, id).into_iter();
+        pieces.map(|x| in_seat(x).unwrap_or(x)).collect()
     }
 
     /// Whether the deliverable with these `frames` is made from the operand, or from a member of it.
@@ -871,7 +894,7 @@ impl Held {
     ) -> Result<Told, NotHeld> {
         let mut stand = Vec::new();
         for id in operands(pred) {
-            for shape in self.pieces(design, frames, id) {
+            for shape in self.pieces_there(design, frames, id) {
                 stand.push(self.piece(design, (root, frames), pred, (shape, id))?);
             }
         }
@@ -902,7 +925,7 @@ impl Held {
         let mut all: Vec<Piece> = Vec::new();
         for id in operands(pred) {
             let before = there.len();
-            for shape in self.pieces(design, frames, id) {
+            for shape in self.pieces_there(design, frames, id) {
                 match self.frame(frames, shape).map(|frame| frame.kept) {
                     None if self.is_lacking(design, frames, shape) => {
                         partly = true;

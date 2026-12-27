@@ -2604,13 +2604,17 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   the group apart: where it would move or turn the group from where it was built it is `E0337`.
   Provide the interface on one of its parts and connect the others to that one, or make one body of
   them with `fuse`. A group that was built where its connector puts it is accepted as it is.
-- **Only an assembly places parts (`E0338`, checked by `datum check`, every connector kind).** The
-  parts of an emitted `assembly(…)` or `union(…)` are placed by their connectors, from the first
-  member outward. The parts of a group that is moved, turned, mirrored, repeated, cut or fused as a
-  whole (`emit move(union(base, lid), …)`, a section view `cut(union(base, lid), …)`) stay where
-  they were built, and so do parts that nothing connects to the first member. A connector that would
-  move or turn such a part is `E0338`; where every part was built in its seat already, the design is
-  accepted as it is.
+- **A group inside a part is placed by its own connectors (`E0338`, checked by `datum check`, every
+  connector kind).** The parts of an emitted `assembly(…)` or `union(…)` are placed by their
+  connectors, from the first member outward. The same holds in a group that is moved, turned, mirrored,
+  repeated, cut or fused as a whole (`fuse(base, lid)`, `move(union(base, lid), …)`, a section view
+  `cut(union(base, lid), …)`): its first part stays where it was built, those that connectors join to
+  it, over any number of parts of the group, stand in their seats. Nothing else places a part of the
+  group: what an assembly does with `base` as a member of its own does not reach in there, and the
+  order of the `emit` lines says nothing. The group as a whole moves as the member it is in. A copy
+  that you fused to a part (`assembly(base, fuse(lid, move(base, 28mm, 0mm, 0mm)))`) stays where you put
+  it if the assembly follows the connector. A part that nothing joins to the first one stays where it
+  was built; a connector that would move or turn it is `E0338`.
 - **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
