@@ -14,13 +14,14 @@ use crate::app::measure::{Entry, Run, Trust};
 use crate::app::{theme, ViewerApp};
 use crate::viewport::{Shape, Viewport};
 
-struct Rig {
-    h: Harness<'static, ViewerApp>,
-    server: Server,
+/// The app with the real 3D view.
+pub(super) struct Rig {
+    pub(super) h: Harness<'static, ViewerApp>,
+    pub(super) server: Server,
 }
 
 impl Rig {
-    fn new(scene: Scene) -> Rig {
+    pub(super) fn new(scene: Scene) -> Rig {
         let server = Server::new(FakeServer::with(scene));
         let app = ViewerApp::with(
             Link::new("ws://test/ws".into(), server.dial()),
@@ -52,18 +53,18 @@ impl Rig {
     }
 
     /// Until the camera stands still.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         for _ in 0..4 {
             self.h.step();
         }
         self.h.check_accessibility();
     }
 
-    fn app(&self) -> &ViewerApp {
+    pub(super) fn app(&self) -> &ViewerApp {
         self.h.state()
     }
 
-    fn key(&mut self, key: Key) {
+    pub(super) fn key(&mut self, key: Key) {
         self.h.key_press(key);
         self.settle();
     }
@@ -91,7 +92,7 @@ impl Rig {
         self.settle();
     }
 
-    fn look(&mut self, from: NamedView) {
+    pub(super) fn look(&mut self, from: NamedView) {
         self.h
             .state_mut()
             .act(&egui::Context::default(), crate::app::Action::Look(from));
@@ -102,7 +103,7 @@ impl Rig {
     }
 
     /// Where a point is seen. Only for parallel views.
-    fn screen(&self, p: V) -> Pos2 {
+    pub(super) fn screen(&self, p: V) -> Pos2 {
         let c = self.app().view.camera().expect("a camera");
         assert!(!c.perspective);
         let rect = self.app().view_rect;

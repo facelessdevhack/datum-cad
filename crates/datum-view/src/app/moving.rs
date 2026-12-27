@@ -1,0 +1,1036 @@
+//! Moving parts by hand: the pointer on a part, or the slider of a row, and the server's motion
+//! child ([`datum_view_proto::moving`]).
+//!
+//! ```text
+//!            grab, slider                   let go                  Numbers
+//!  idle ────────────────► moving ─────────────────────► settling ───────────► building ──► idle
+//!   ▲                      │ Pull / Move, one at a time    │ grabbed again          │ scene, or failed
+//!   └──────────────────────┴── Esc: where it was grabbed ◄─┘                        │
+//!   └───────────────────────────────────────────────────────────────────────────────┘
+//! ```
+//!
+//! The server keeps nothing of a drag: every question brings the coordinates it starts from. What
+//! stands apart from the scene is an [`Arrangement`], as when parts are pulled apart, and it
+//! glides from one answer to the next.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+
+use datum_view_proto::{
+    Answer, Arrangement, ClientMsg, Coordinates, JointPin, Movable, MoveRow, Moved, Moves, Pull,
+    Query, QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
+};
+
+use super::toasts::Tone;
+use crate::viewport::{Grab, GrabStep};
+
+/// Requests of this module have this bit, so they are not those of anybody else.
+const MINE: u64 = 1 << 62;
+
+/// The pointer rests this long before another way to stand is asked for.
+const REST: f64 = 0.3;
+/// Only for a part that is still further away than this, mm.
+const FAR: f64 = 1.0;
+/// The way there is shown in this long.
+const WAY: f64 = 0.5;
+/// A pose glides to the next for as long as the answer took, within these.
+const GLIDE: [f64; 2] = [0.03, 0.15];
+/// Nearer than this a row is at its value.
+const THERE: f64 = 1e-6;
+
+/// What an answer makes the app do.
+#[derive(Debug)]
+pub enum Effect {
+    /// Build with these numbers, over the pins the panel has.
+    Build {
+        pins: BTreeMap<String, String>,
+        joints: BTreeMap<String, JointPin>,
+        /// They put the linkage on its other side.
+        other_side: bool,
+    },
+    /// It stands as the scene has it. If numbers of an earlier pose are on their way, what was
+    /// held before them is to be built again.
+    Restore,
+    Say(Tone, String),
+}
+
+/// What a row of the panel has to know of the parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowSeen {
+    /// Its slider moves parts.
+    pub moves: bool,
+    /// The value to show in place of the built one.
+    pub value: Option<f64>,
+    /// It stopped short of what was asked.
+    pub at_end: bool,
+}
+
+#[derive(Debug)]
+struct Asked {
+    request: u64,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Pull,
+    OtherWay,
+    Move,
+}
+
+#[derive(Debug)]
+enum By {
+    Pointer {
+        /// The part that is held.
+        node: u32,
+        point: [f64; 3],
+        sight: Sight,
+        /// Since when the pointer has been there.
+        rested: f64,
+        /// Another way was asked for since it moved.
+        tried: bool,
+    },
+    Row {
+        row: u32,
+        value: f64,
+        held: bool,
+    },
+}
+
+/// Where a drag started, for Esc.
+#[derive(Debug, Default)]
+struct Before {
+    at: Option<Coordinates>,
+    values: Option<Vec<f64>>,
+    moved: Option<Vec<Moved>>,
+    /// It was let go and not yet settled: the question is asked again.
+    resettle: bool,
+}
+
+#[derive(Debug)]
+struct Drag {
+    number: u64,
+    machine: usize,
+    by: By,
+    before: Before,
+    asked: Option<Asked>,
+    /// The target changed since the last question.
+    news: bool,
+    /// How the last step ended.
+    end: Option<StandEnd>,
+    /// It left the part well away from the pointer.
+    far: bool,
+    /// The values at the start, to see which row changes most.
+    from: Vec<f64>,
+    /// The other way to stand, pose by pose, and when the next one is due.
+    way: VecDeque<Stand>,
+    each: f64,
+    /// When the last answer came, or when the next pose of the way is due.
+    next: f64,
+}
+
+#[derive(Debug)]
+struct Settling {
+    request: u64,
+    machine: usize,
+}
+
+/// The build that was asked for after letting go.
+#[derive(Clone, Copy, Debug)]
+pub struct Pending {
+    /// The panel's number of that change.
+    pub change: u64,
+    /// The newest build there was then.
+    pub after: u64,
+}
+
+struct Glide {
+    from: Arrangement,
+    start: f64,
+    over: f64,
+}
+
+#[derive(Default)]
+pub struct Moving {
+    /// The question for what can be moved, and the build it is about.
+    asked: Option<(u64, u64)>,
+    /// The build `movable` or `why` is about.
+    of: Option<u64>,
+    movable: Option<Movable>,
+    /// Why nothing can be moved in this build.
+    why: Option<String>,
+    /// For every node: the machine and the part of it that it belongs to.
+    part: Vec<Option<(usize, usize)>>,
+    hands: Arc<BTreeSet<u32>>,
+    requests: u64,
+    drags: u64,
+    /// Per machine, where it is now, what its rows are, and what stands apart.
+    at: BTreeMap<usize, Coordinates>,
+    values: BTreeMap<usize, Vec<f64>>,
+    moved: BTreeMap<usize, Vec<Moved>>,
+    glide: Option<Glide>,
+    goal: Arrangement,
+    drag: Option<Drag>,
+    settling: Option<Settling>,
+    pending: Option<Pending>,
+    /// The row that stopped short.
+    ended: Option<RowOf>,
+    /// The arrangement the view was last given.
+    shown: Arrangement,
+    out: Vec<ClientMsg>,
+}
+
+impl Moving {
+    /// A pointer has hold of a part.
+    pub fn held(&self) -> bool {
+        matches!(&self.drag, Some(d) if matches!(d.by, By::Pointer { .. }))
+    }
+
+    /// A scene that arrives now is not to be shown yet. `heard`: how many changes of the
+    /// parameters the server has.
+    pub fn holds_scene(&self, heard: u64) -> bool {
+        let older = self.pending.is_some_and(|p| heard < p.change);
+        self.drag.is_some() || self.settling.is_some() || older
+    }
+
+    /// A scene that had to wait may be the one that was asked for.
+    pub fn scene_waits(&mut self, heard: u64) {
+        self.pending = self.pending.filter(|p| heard < p.change);
+    }
+
+    /// Whether the scene that waits has nothing left to wait for.
+    pub fn idle(&self) -> bool {
+        self.drag.is_none() && self.settling.is_none() && self.pending.is_none()
+    }
+
+    /// Another scene is shown: all that was said of the old one is over.
+    pub fn rebuilt(&mut self) {
+        self.cancel_asked();
+        *self = Moving {
+            ended: self.ended.take(),
+            requests: self.requests,
+            drags: self.drags,
+            out: std::mem::take(&mut self.out),
+            ..Moving::default()
+        };
+    }
+
+    /// Another design: nothing said of the last one holds.
+    pub fn another_design(&mut self) {
+        self.rebuilt();
+        self.ended = None;
+    }
+
+    /// The connection is gone, and every question with it.
+    pub fn lost(&mut self) {
+        self.another_design();
+        self.out.clear();
+    }
+
+    fn cancel_asked(&mut self) {
+        let drag = self.drag.as_ref().and_then(|d| d.asked.as_ref());
+        let requests = [
+            drag.map(|a| a.request),
+            self.settling.as_ref().map(|s| s.request),
+            self.asked.map(|a| a.0),
+        ];
+        let cancel = |request| ClientMsg::Cancel { request };
+        self.out.extend(requests.into_iter().flatten().map(cancel));
+    }
+
+    fn request(&mut self) -> u64 {
+        self.requests += 1;
+        MINE | self.requests
+    }
+
+    fn ask(&mut self, generation: u64, query: Query) -> u64 {
+        let request = self.request();
+        self.out.push(ClientMsg::Query {
+            request,
+            generation,
+            query,
+        });
+        request
+    }
+
+    /// Where the machine stands now: what the last answer said, else as the scene has it.
+    fn coordinates(&self, machine: usize) -> Coordinates {
+        let home = || {
+            self.movable
+                .as_ref()
+                .map(|m| m.machines[machine].home.clone())
+        };
+        self.at
+            .get(&machine)
+            .cloned()
+            .or_else(home)
+            .unwrap_or_default()
+    }
+
+    fn before(&self, machine: usize) -> Before {
+        Before {
+            at: self.at.get(&machine).cloned(),
+            values: self.values.get(&machine).cloned(),
+            moved: self.moved.get(&machine).cloned(),
+            resettle: false,
+        }
+    }
+
+    /// A new drag of `machine`: a question of an earlier one is taken back.
+    fn begin(&mut self, machine: usize, by: By, now: f64) {
+        let mut before = self.before(machine);
+        if let Some(s) = self.settling.take() {
+            self.out.push(ClientMsg::Cancel { request: s.request });
+            match s.machine == machine {
+                true => before.resettle = true,
+                // Only the numbers of one machine are asked for at a time.
+                false => self.home(s.machine, now),
+            }
+        }
+        self.drags += 1;
+        self.ended = None;
+        let rows = self.movable.as_ref().map(|m| &m.machines[machine].rows);
+        let built = || rows.into_iter().flatten().map(|r| r.value).collect();
+        let from = before.values.clone().unwrap_or_else(built);
+        self.drag = Some(Drag {
+            number: self.drags,
+            machine,
+            by,
+            before,
+            asked: None,
+            news: true,
+            end: None,
+            far: false,
+            from,
+            way: VecDeque::new(),
+            each: 0.0,
+            next: now,
+        });
+    }
+
+    /// What the pointer does with a part.
+    pub fn grab(&mut self, grab: Grab, now: f64) {
+        match grab.step {
+            GrabStep::Start => {
+                let Some(&Some((machine, part))) = self.part.get(grab.node as usize) else {
+                    return;
+                };
+                let Some(m) = self.movable.as_ref().map(|m| &m.machines[machine]) else {
+                    return;
+                };
+                let node = m.parts[part].node;
+                let by = By::Pointer {
+                    node,
+                    point: grab.point,
+                    sight: grab.sight,
+                    rested: now,
+                    tried: false,
+                };
+                self.begin(machine, by, now);
+            }
+            GrabStep::Held => self.sight(grab.sight, now),
+            GrabStep::LetGo => {
+                self.sight(grab.sight, now);
+                if self.held() {
+                    self.let_go();
+                }
+            }
+            GrabStep::Back => {
+                if self.held() {
+                    self.go_back(now);
+                }
+            }
+        }
+    }
+
+    fn sight(&mut self, to: Sight, now: f64) {
+        let Some(drag) = &mut self.drag else { return };
+        let By::Pointer {
+            sight,
+            rested,
+            tried,
+            ..
+        } = &mut drag.by
+        else {
+            return;
+        };
+        if *sight != to {
+            *sight = to;
+            *rested = now;
+            *tried = false;
+            drag.news = true;
+        }
+    }
+
+    /// The slider or field of a row was set to `value`.
+    pub fn row(&mut self, of: &RowOf, value: f64, now: f64) {
+        if self.held() {
+            return;
+        }
+        let same = |d: &Drag| match d.by {
+            By::Row { row, .. } => self.row_of(d.machine, row) == Some(of),
+            By::Pointer { .. } => false,
+        };
+        if !self.drag.as_ref().is_some_and(same) {
+            let found = self.find_row(of);
+            let Some((machine, row)) = found else { return };
+            // The row before is let go: its numbers come with those of this one, if both are of
+            // one machine.
+            if let Some(d) = self.drag.take() {
+                if let Some(a) = d.asked {
+                    self.out.push(ClientMsg::Cancel { request: a.request });
+                }
+                if d.machine != machine {
+                    self.home(d.machine, now);
+                }
+            }
+            let by = By::Row {
+                row,
+                value,
+                held: true,
+            };
+            self.begin(machine, by, now);
+        }
+        if let Some(Drag {
+            by: By::Row {
+                value: v, held: h, ..
+            },
+            news,
+            ..
+        }) = &mut self.drag
+        {
+            *h = true;
+            // A slider says where the pointer is in every frame, also when the row cannot follow.
+            if *v != value {
+                (*v, *news) = (value, true);
+                self.ended = None;
+            }
+        }
+    }
+
+    /// No button is down any more.
+    pub fn rows_let_go(&mut self) {
+        if let Some(Drag {
+            by: By::Row { held, .. },
+            ..
+        }) = &mut self.drag
+        {
+            *held = false;
+        }
+    }
+
+    fn row_of(&self, machine: usize, row: u32) -> Option<&RowOf> {
+        let m = self.movable.as_ref()?.machines.get(machine)?;
+        Some(&m.rows.get(row as usize)?.of)
+    }
+
+    fn find_row(&self, of: &RowOf) -> Option<(usize, u32)> {
+        let machines = &self.movable.as_ref()?.machines;
+        machines.iter().enumerate().find_map(|(m, machine)| {
+            let row = machine.rows.iter().position(|r| r.of == *of)?;
+            Some((m, row as u32))
+        })
+    }
+
+    /// Ask for the numbers of where it stands.
+    fn let_go(&mut self) {
+        let Some(drag) = self.drag.take() else { return };
+        if let Some(a) = drag.asked {
+            self.out.push(ClientMsg::Cancel { request: a.request });
+        }
+        self.settle(drag.number, drag.machine);
+    }
+
+    fn settle(&mut self, drag: u64, machine: usize) {
+        let (Some(generation), Some(m)) = (self.of, &self.movable) else {
+            return;
+        };
+        let Some(assembly) = m.machines.get(machine).map(|m| m.assembly) else {
+            return;
+        };
+        let at = self.coordinates(machine);
+        let request = self.ask(generation, Query::Settle(Settle { drag, assembly, at }));
+        self.settling = Some(Settling { request, machine });
+    }
+
+    /// Esc: back to where it was taken.
+    fn go_back(&mut self, now: f64) {
+        let Some(drag) = self.drag.take() else { return };
+        if let Some(a) = &drag.asked {
+            self.out.push(ClientMsg::Cancel { request: a.request });
+        }
+        self.restore(drag.machine, drag.before, drag.number, now);
+    }
+
+    fn restore(&mut self, machine: usize, before: Before, drag: u64, now: f64) {
+        let resettle = before.resettle;
+        put(&mut self.at, machine, before.at);
+        put(&mut self.values, machine, before.values);
+        put(&mut self.moved, machine, before.moved);
+        self.stand_at(now, 0.0);
+        if resettle {
+            self.settle(drag, machine);
+        }
+    }
+
+    /// Everything of `machine` is where the scene has it.
+    fn home(&mut self, machine: usize, now: f64) {
+        self.at.remove(&machine);
+        self.values.remove(&machine);
+        self.moved.remove(&machine);
+        self.stand_at(now, 0.0);
+    }
+
+    /// The build that was to show the numbers failed, or the values were refused.
+    pub fn failed(&mut self, now: f64) {
+        self.pending = None;
+        self.ended = None;
+        let all: Vec<usize> = self.at.keys().copied().collect();
+        for machine in all {
+            if self.drag.as_ref().is_none_or(|d| d.machine != machine) {
+                self.home(machine, now);
+            }
+        }
+    }
+
+    pub fn pending(&self) -> Option<Pending> {
+        self.pending
+    }
+
+    pub fn wait_for(&mut self, pending: Pending) {
+        self.pending = Some(pending);
+    }
+
+    /// The tool that is open shows its own arrangement: no part is held, and none stands apart.
+    /// Whether one did.
+    pub fn drop_pose(&mut self) -> bool {
+        if let Some(d) = self.drag.take() {
+            if let Some(a) = d.asked {
+                self.out.push(ClientMsg::Cancel { request: a.request });
+            }
+        }
+        self.at.clear();
+        self.values.clear();
+        self.moved.clear();
+        self.glide = None;
+        self.goal = Arrangement::default();
+        std::mem::take(&mut self.shown).displaces()
+    }
+
+    /// Move there from where it is now, in `over` seconds.
+    fn stand_at(&mut self, now: f64, over: f64) {
+        let mut moved: Vec<Moved> = self.moved.values().flatten().copied().collect();
+        moved.sort_by_key(|m| m.node);
+        let goal = Arrangement {
+            moved,
+            ..Arrangement::default()
+        };
+        self.glide = (over > 0.0).then(|| Glide {
+            from: self.arrangement(now),
+            start: now,
+            over,
+        });
+        self.goal = goal;
+    }
+
+    fn arrangement(&self, now: f64) -> Arrangement {
+        match &self.glide {
+            Some(g) => g
+                .from
+                .toward(&self.goal, ((now - g.start) / g.over).max(0.0)),
+            None => self.goal.clone(),
+        }
+    }
+
+    /// How the view is to stand, if that is another way than it was last told.
+    pub fn pose(&mut self, now: f64) -> Option<Arrangement> {
+        let next = self.arrangement(now);
+        if self.glide.as_ref().is_some_and(|g| now - g.start >= g.over) {
+            self.glide = None;
+        }
+        (next != self.shown).then(|| {
+            self.shown = next.clone();
+            next
+        })
+    }
+
+    /// How the view was last told to stand.
+    #[cfg(test)]
+    pub fn shown_pose(&self) -> &Arrangement {
+        &self.shown
+    }
+
+    /// The next frame at which something happens without anything arriving.
+    pub fn wake(&self, now: f64) -> Option<f64> {
+        if self.glide.is_some() {
+            return Some(0.0);
+        }
+        let d = self.drag.as_ref()?;
+        if !d.way.is_empty() {
+            return Some((d.next - now).max(0.0));
+        }
+        match &d.by {
+            By::Pointer { rested, .. } if d.may_try_another() => {
+                Some((rested + REST - now).max(0.0))
+            }
+            _ => None,
+        }
+    }
+
+    /// Ask what is due: what can be moved in the build on screen, and the next step of a drag.
+    pub fn say(&mut self, scene: Option<&Scene>, online: bool, now: f64) -> Vec<ClientMsg> {
+        let scene = scene.filter(|s| !s.assemblies.is_empty());
+        if let (Some(scene), true) = (scene, online) {
+            let known = self.of == Some(scene.generation);
+            if !known && self.asked.is_none() {
+                let request = self.ask(scene.generation, Query::Movable);
+                self.asked = Some((request, scene.generation));
+            }
+        }
+        if online {
+            self.step(now);
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    fn step(&mut self, now: f64) {
+        let Some(generation) = self.of else { return };
+        let Some(mut drag) = self.drag.take() else {
+            return;
+        };
+        if !drag.way.is_empty() {
+            if now >= drag.next {
+                drag.next = now + drag.each;
+                if let Some(stand) = drag.way.pop_front() {
+                    self.take(drag.machine, stand, now, drag.each.min(GLIDE[1]));
+                }
+            }
+            // The pointer has moved on: from the pose it has got to.
+            if drag.news {
+                drag.way.clear();
+            } else if !drag.way.is_empty() {
+                self.drag = Some(drag);
+                return;
+            }
+        }
+        if drag.asked.is_none() {
+            let from = self.coordinates(drag.machine);
+            let underway = drag.end == Some(StandEnd::Underway);
+            let query = match &drag.by {
+                By::Pointer {
+                    node,
+                    point,
+                    sight,
+                    rested,
+                    ..
+                } => {
+                    let pull = Pull {
+                        drag: drag.number,
+                        node: *node,
+                        point: *point,
+                        from,
+                        sight: *sight,
+                    };
+                    if drag.news || underway {
+                        Some((Kind::Pull, Query::Pull(pull)))
+                    } else if drag.may_try_another() && now - rested >= REST {
+                        Some((Kind::OtherWay, Query::OtherWay(pull)))
+                    } else {
+                        None
+                    }
+                }
+                By::Row { row, value, .. } => {
+                    let assembly = self
+                        .movable
+                        .as_ref()
+                        .map(|m| m.machines[drag.machine].assembly);
+                    let ask = drag.news || underway;
+                    assembly.filter(|_| ask).map(|assembly| {
+                        let ask = MoveRow {
+                            drag: drag.number,
+                            assembly,
+                            row: *row,
+                            value: *value,
+                            from,
+                        };
+                        (Kind::Move, Query::Move(ask))
+                    })
+                }
+            };
+            if let Some((kind, query)) = query {
+                if let (Kind::OtherWay, By::Pointer { tried, .. }) = (kind, &mut drag.by) {
+                    *tried = true;
+                }
+                drag.news = false;
+                let request = self.ask(generation, query);
+                drag.asked = Some(Asked { request, kind });
+            }
+        }
+        let done =
+            drag.asked.is_none() && !drag.news && matches!(drag.by, By::Row { held: false, .. });
+        self.drag = Some(drag);
+        if done {
+            self.let_go();
+        }
+    }
+
+    /// Where a step has got to.
+    fn take(&mut self, machine: usize, stand: Stand, now: f64, over: f64) {
+        self.at.insert(machine, stand.at);
+        self.values.insert(machine, stand.values);
+        self.moved.insert(machine, stand.moved);
+        self.stand_at(now, over);
+    }
+
+    /// An answer. `None`: it was to a question of somebody else.
+    pub fn answer(
+        &mut self,
+        scene: &Scene,
+        request: u64,
+        result: &Result<Answer, QueryError>,
+        now: f64,
+    ) -> Option<Option<Effect>> {
+        if request & MINE == 0 {
+            return None;
+        }
+        if self.asked.is_some_and(|a| a.0 == request) {
+            let generation = self.asked.take().map(|a| a.1);
+            match result {
+                Ok(Answer::Movable(m)) => {
+                    self.of = generation;
+                    self.sort(scene, m.clone());
+                }
+                Err(QueryError::StaleRef { .. } | QueryError::NoScene) | Ok(_) => {}
+                Err(e) => {
+                    self.of = generation;
+                    self.why = Some(e.to_string());
+                }
+            }
+        } else if self.settling.as_ref().is_some_and(|s| s.request == request) {
+            return Some(self.settled(result, now));
+        } else if let Some(effect) = self.stood(request, result, now) {
+            return Some(effect);
+        }
+        // Of a drag that is over: nothing.
+        Some(None)
+    }
+
+    fn settled(&mut self, result: &Result<Answer, QueryError>, now: f64) -> Option<Effect> {
+        let s = self.settling.take()?;
+        match result {
+            Ok(Answer::Settled(Settled::Unchanged)) => {
+                self.home(s.machine, now);
+                Some(Effect::Restore)
+            }
+            Ok(Answer::Settled(Settled::Numbers {
+                pins,
+                joints,
+                stands,
+                other_side,
+            })) => {
+                self.take(s.machine, (**stands).clone(), now, GLIDE[1]);
+                Some(Effect::Build {
+                    pins: pins.clone(),
+                    joints: joints.clone(),
+                    other_side: *other_side,
+                })
+            }
+            Ok(Answer::Settled(Settled::Refused { diagnostics })) => {
+                self.home(s.machine, now);
+                let why = diagnostics.first().map_or("", |d| d.message.as_str());
+                let text = format!("The design does not build like that: {why}");
+                Some(Effect::Say(Tone::Bad, text))
+            }
+            Err(QueryError::StaleRef { .. } | QueryError::NoScene) | Ok(_) => {
+                self.home(s.machine, now);
+                None
+            }
+            Err(e) => Some(self.broke(s.machine, e, now)),
+        }
+    }
+
+    /// The motion child cannot go on: no part is moved in this build any more.
+    fn broke(&mut self, machine: usize, e: &QueryError, now: f64) -> Effect {
+        self.why = Some(e.to_string());
+        self.hands = Arc::default();
+        self.movable = None;
+        self.part.clear();
+        self.home(machine, now);
+        Effect::Say(Tone::Bad, format!("Parts cannot be moved: {e}"))
+    }
+
+    fn stood(
+        &mut self,
+        request: u64,
+        result: &Result<Answer, QueryError>,
+        now: f64,
+    ) -> Option<Option<Effect>> {
+        let mut drag = self.drag.take()?;
+        let Some(asked) = drag.asked.take_if(|a| a.request == request) else {
+            self.drag = Some(drag);
+            return None;
+        };
+        match result {
+            Ok(Answer::Stand(stand)) if asked.kind != Kind::OtherWay => {
+                drag.end = Some(stand.end.clone());
+                drag.far = stand.left > FAR;
+                if let By::Row { row, .. } = drag.by {
+                    let stopped = matches!(stand.end, StandEnd::Stopped { .. });
+                    if stopped && stand.left > THERE && !drag.news {
+                        self.ended = self.row_of(drag.machine, row).cloned();
+                    }
+                }
+                let over = (now - drag.next).clamp(GLIDE[0], GLIDE[1]);
+                drag.next = now;
+                self.take(drag.machine, stand.clone(), now, over);
+            }
+            Ok(Answer::OtherWay { way }) if asked.kind == Kind::OtherWay => {
+                drag.way = way.iter().cloned().collect();
+                drag.each = WAY / way.len().max(1) as f64;
+                drag.next = now;
+                // From where it gets to, one more step.
+                if !way.is_empty() {
+                    drag.end = Some(StandEnd::Underway);
+                }
+            }
+            // The child is replaced; the drag goes on with the next question.
+            Err(QueryError::TimeLimit { .. }) => drag.end = None,
+            Err(QueryError::StaleRef { .. } | QueryError::NoScene) | Ok(_) => {
+                self.restore(drag.machine, drag.before, drag.number, now);
+                return Some(None);
+            }
+            Err(e) => return Some(Some(self.broke(drag.machine, e, now))),
+        }
+        self.drag = Some(drag);
+        Some(None)
+    }
+
+    /// Which node belongs to which part, and which of them move.
+    fn sort(&mut self, scene: &Scene, movable: Movable) {
+        let listed: BTreeMap<u32, (usize, usize)> = (movable.machines.iter().enumerate())
+            .flat_map(|(m, machine)| {
+                let parts = machine.parts.iter().enumerate();
+                parts.map(move |(p, part)| (part.node, (m, p)))
+            })
+            .collect();
+        self.part = scene.nearest(|n| listed.get(&n).copied());
+        let moves = |at: &Option<(usize, usize)>| {
+            at.is_some_and(|(m, p)| {
+                matches!(movable.machines[m].parts[p].moves, Moves::With { .. })
+            })
+        };
+        let hands = (0u32..).zip(&self.part).filter(|(_, at)| moves(at));
+        self.hands = Arc::new(hands.map(|(n, _)| n).collect());
+        self.movable = Some(movable);
+    }
+
+    /// The nodes a left drag moves.
+    pub fn hands(&self) -> Arc<BTreeSet<u32>> {
+        self.hands.clone()
+    }
+
+    /// The part a node belongs to, if that one moves.
+    pub fn part(&self, node: u32) -> Option<u32> {
+        let (m, p) = self
+            .hands
+            .contains(&node)
+            .then(|| self.part[node as usize])??;
+        Some(self.movable.as_ref()?.machines[m].parts[p].node)
+    }
+
+    /// The part that is held.
+    pub fn holding(&self) -> Option<u32> {
+        match self.drag.as_ref()?.by {
+            By::Pointer { node, .. } => Some(node),
+            By::Row { .. } => None,
+        }
+    }
+
+    /// What is said beside the pointer while a part is held.
+    pub fn note(&self) -> Option<String> {
+        let drag = self.drag.as_ref()?;
+        let By::Pointer { node, .. } = drag.by else {
+            return None;
+        };
+        if let Some(StandEnd::Stopped { by }) = &drag.end {
+            if let Some(limit) = by.first() {
+                let at = amount(limit.value, &limit.unit);
+                return Some(format!("end of its range: {at}"));
+            }
+        }
+        let machine = &self.movable.as_ref()?.machines[drag.machine];
+        let &(_, part) = self.part.get(node as usize)?.as_ref()?;
+        let Moves::With { rows } = &machine.parts.get(part)?.moves else {
+            return None;
+        };
+        let now = self.values.get(&drag.machine)?;
+        let change = |i: u32| {
+            let i = i as usize;
+            let range = machine.rows.get(i).and_then(|r| r.range);
+            let size = range.map_or(1.0, |[a, b]| (b - a).max(1e-9));
+            let was = drag.from.get(i)?;
+            Some((now.get(i)? - was).abs() / size)
+        };
+        let change = |i| change(i).unwrap_or(0.0);
+        let parameter = |i: &u32| {
+            let row = machine.rows.get(*i as usize);
+            matches!(row.map(|r| &r.of), Some(RowOf::Parameter { .. }))
+        };
+        // The parameters of the design are what one knows; else the joint that goes furthest.
+        let mut said: Vec<u32> = rows.iter().copied().filter(parameter).collect();
+        if said.is_empty() {
+            let most = rows.iter().copied();
+            said.extend(most.max_by(|a, b| change(*a).total_cmp(&change(*b))));
+        }
+        let one = |i: u32| {
+            let row = machine.rows.get(i as usize)?;
+            let name = match &row.of {
+                RowOf::Parameter { name } => name.clone(),
+                RowOf::Joint { name } => short(name),
+            };
+            let value = now.get(i as usize)?;
+            Some(format!("{name} {}", amount(*value, &row.unit)))
+        };
+        let said: Vec<String> = said.into_iter().filter_map(one).collect();
+        let text = said.join(", ");
+        let further = matches!(&drag.end, Some(StandEnd::Stopped { by }) if by.is_empty());
+        match further && !text.is_empty() {
+            true => Some(format!("{text}, cannot go further")),
+            false => Some(text).filter(|t| !t.is_empty()),
+        }
+    }
+
+    /// What Details say about how the node moves.
+    pub fn details(&self, node: u32) -> Option<String> {
+        if let Some(why) = &self.why {
+            return Some(format!("Parts cannot be moved: {why}"));
+        }
+        let &(m, p) = self.part.get(node as usize)?.as_ref()?;
+        let machine = &self.movable.as_ref()?.machines[m];
+        Some(match &machine.parts.get(p)?.moves {
+            Moves::Fixed => "fixed".into(),
+            Moves::SetDown => "set down on another part, so it has no way of its own".to_owned(),
+            Moves::With { rows } => {
+                let one = |i: &u32| {
+                    let row = machine.rows.get(*i as usize)?;
+                    let name = match &row.of {
+                        RowOf::Parameter { name } => name.clone(),
+                        RowOf::Joint { name } => short(name),
+                    };
+                    // `0 … 9.28 mm`: a range is read, not measured.
+                    let short = |v: f64| (v * 100.0).round() / 100.0 + 0.0;
+                    Some(match row.range {
+                        Some([lo, hi]) => {
+                            let unit = match row.unit.as_str() {
+                                "deg" => "°".to_owned(),
+                                unit => format!(" {unit}"),
+                            };
+                            format!("{name}, {} … {}{unit}", short(lo), short(hi))
+                        }
+                        None => name,
+                    })
+                };
+                let rows: Vec<String> = rows.iter().filter_map(one).collect();
+                format!("moves with {}", rows.join("; "))
+            }
+        })
+    }
+
+    /// What a row of the panel shows, and whether its slider moves parts.
+    pub fn row_seen(&self, of: &RowOf) -> RowSeen {
+        let Some((machine, row)) = self.find_row(of) else {
+            return RowSeen::default();
+        };
+        let asked = match &self.drag {
+            Some(Drag {
+                machine: m,
+                by:
+                    By::Row {
+                        row: r,
+                        value,
+                        held,
+                    },
+                ..
+            }) if *m == machine && *r == row => Some((*value, *held)),
+            _ => None,
+        };
+        let at_end = self.ended.as_ref() == Some(of);
+        let stands = self.values.get(&machine);
+        let stands = stands.and_then(|v| v.get(row as usize).copied());
+        // Under the finger it shows what is asked for, and what it got to where that is less.
+        let value = match asked {
+            Some((value, true)) if !at_end => Some(value),
+            _ => stands.or(asked.map(|a| a.0)),
+        };
+        RowSeen {
+            moves: true,
+            value,
+            at_end,
+        }
+    }
+}
+
+impl Drag {
+    /// The pointer pulls at something that does not come.
+    fn may_try_another(&self) -> bool {
+        let stopped = matches!(self.end, Some(StandEnd::Stopped { .. }));
+        stopped
+            && self.far
+            && !self.news
+            && self.asked.is_none()
+            && matches!(self.by, By::Pointer { tried: false, .. })
+    }
+}
+
+fn put<T>(map: &mut BTreeMap<usize, T>, at: usize, value: Option<T>) {
+    match value {
+        Some(value) => map.insert(at, value),
+        None => map.remove(&at),
+    };
+}
+
+/// `9.28 mm`, `37.00°`.
+fn amount(value: f64, unit: &str) -> String {
+    match unit {
+        "deg" => format!("{value:.2}°"),
+        "" => format!("{value:.2}"),
+        unit => format!("{value:.2} {unit}"),
+    }
+}
+
+/// Of ``the joint between `arm` and `wrist` of `robot` `` what tells it apart: `arm – wrist`,
+/// with the numbers where two joints or two assemblies are called alike.
+pub fn short(name: &str) -> String {
+    let parts: Vec<&str> = name.split('`').collect();
+    match parts.as_slice() {
+        [_, a, _, b, of, _, copy] => {
+            let number = of.strip_suffix(" of ").unwrap_or_default();
+            format!("{a} – {b}{number}{copy}")
+        }
+        _ => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short;
+
+    // The names as the server writes them.
+    #[test]
+    fn a_joint_is_called_by_its_parts_and_numbers() {
+        for (name, said) in [
+            ("the joint between `a` and `b` of `r`", "a – b"),
+            (
+                "the joint between `a` and `b` (number 2) of `r`",
+                "a – b (number 2)",
+            ),
+            (
+                "the joint between `a` and `b` of `r` (number 3)",
+                "a – b (number 3)",
+            ),
+            ("hub", "hub"),
+        ] {
+            assert_eq!(short(name), said);
+        }
+    }
+}

@@ -25,6 +25,11 @@ pub trait View3d {
     /// The same, and nothing of the app lies over it.
     fn shows_clear(&self, look: &Look) -> bool;
     fn set_scrolling(&mut self, scrolling: Scrolling);
+    /// Whether it shows some body away from its place.
+    #[cfg(test)]
+    fn displaced_in_view(&self) -> bool {
+        false
+    }
 }
 
 impl View3d for Viewport {
@@ -63,6 +68,10 @@ impl View3d for Viewport {
     }
     fn set_scrolling(&mut self, scrolling: Scrolling) {
         Viewport::set_scrolling(self, scrolling);
+    }
+    #[cfg(test)]
+    fn displaced_in_view(&self) -> bool {
+        Viewport::displaced(self)
     }
 }
 
