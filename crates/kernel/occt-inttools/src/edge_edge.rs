@@ -329,23 +329,21 @@ impl EdgeEdge {
         Ok(())
     }
 
-    /// Not in OCCT: whether the two edges run beside each other in these parts of them. Where two circles touch in the point at
-    /// which both begin and end, the parts around it may add up to all of one of them.
-    fn runs_along(&self, parts: [(f64, f64); 2]) -> Result<bool> {
-        let curves = [held(self.my_geom1.as_ref())?, held(self.my_geom2.as_ref())?];
-        let ends = [self.my_range1.range(), self.my_range2.range()];
-        for (one, other) in [(0, 1), (1, 0)] {
-            let whole = match curves[other].as_ref() {
-                Curve::Line(_) | Curve::Circle(_) => None,
-                _ => Some(GeomAdaptorCurve::with_bounds(curves[other], ends[other].0, ends[other].1)?),
-            };
-            let mut proj = CurveProjector::new(curves[other], whole.as_ref(), ends[other].0, ends[other].1);
-            let (from, to) = parts[one];
-            for part in [0.25, 0.5, 0.75] {
-                let near = proj.project(&curves[one].d0(from + part * (to - from))?)?;
-                if near.is_some_and(|(d, _)| d > 10.0 * self.my_tol) {
-                    return Ok(false);
-                }
+    /// Not in OCCT: whether the first or the second edge runs beside the other one in this part of it. Where two circles touch in
+    /// the point at which both begin and end, the parts around it may add up to all of one of them.
+    fn runs_along(&self, is_first: bool, (from, to): (f64, f64)) -> Result<bool> {
+        let (one, other) = (held(self.my_geom1.as_ref())?, held(self.my_geom2.as_ref())?);
+        let (one, other, range) = if is_first { (one, other, self.my_range2) } else { (other, one, self.my_range1) };
+        let (first, last) = range.range();
+        let whole = match other.as_ref() {
+            Curve::Line(_) | Curve::Circle(_) => None,
+            _ => Some(GeomAdaptorCurve::with_bounds(other, first, last)?),
+        };
+        let mut proj = CurveProjector::new(other, whole.as_ref(), first, last);
+        for part in [0.25, 0.5, 0.75] {
+            let near = proj.project(&one.d0(from + part * (to - from))?)?;
+            if near.is_some_and(|(d, _)| d > 10.0 * self.my_tol) {
+                return Ok(false);
             }
         }
         Ok(true)
@@ -665,9 +663,10 @@ impl EdgeEdge {
                 j += 1;
             }
 
-            let is_whole = ((t11 - ti11).abs() < self.my_res1 && (t12 - ti12).abs() < self.my_res1)
-                || ((t21 - ti21).abs() < self.my_res2 && (t22 - ti22).abs() < self.my_res2);
-            if is_whole && self.runs_along([(ti11, ti12), (ti21, ti22)])? {
+            // (Of the other edge the part may be far too long: all of a circle, for an arc on it.)
+            let all_of_1 = (t11 - ti11).abs() < self.my_res1 && (t12 - ti12).abs() < self.my_res1;
+            let all_of_2 = (t21 - ti21).abs() < self.my_res2 && (t22 - ti22).abs() < self.my_res2;
+            if all_of_1 && self.runs_along(true, (ti11, ti12))? || all_of_2 && self.runs_along(false, (ti21, ti22))? {
                 a_type = ShapeEnum::Edge;
                 self.my_common_parts.clear();
             }
