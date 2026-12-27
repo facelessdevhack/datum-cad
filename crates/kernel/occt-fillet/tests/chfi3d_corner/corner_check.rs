@@ -4,6 +4,7 @@
 
 //! The distance of a point from the balls at a corner where three rounds meet.
 
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use occt_geom::{Plane, SphericalSurface, Surface};
@@ -29,9 +30,9 @@ fn corner(y: f64) -> Corner {
     let edge = (400f64 - 100.0).sqrt();
     let on_top = [Pnt2d::new(-edge, 0.0), Pnt2d::new(-10.0, a)];
     let on_side = [Pnt2d::new(0.0, -edge), Pnt2d::new(a, -10.0)];
-    let turn = a.atan2(-10.0).rem_euclid(2.0 * std::f64::consts::PI);
-    let above = [Pnt2d::new(std::f64::consts::PI, level(-10.0)), Pnt2d::new(turn, level(-10.0))];
-    let beside = [Pnt2d::new(y.signum().atan2(-0.6).rem_euclid(6.283185307179586), level(-14.0)), above[1]];
+    let turn = a.atan2(-10.0).rem_euclid(TAU);
+    let above = [Pnt2d::new(PI, level(-10.0)), Pnt2d::new(turn, level(-10.0))];
+    let beside = [Pnt2d::new(y.signum().atan2(-0.6).rem_euclid(TAU), level(-14.0)), above[1]];
     let straight = ([Pnt2d::new(0.0, -10.0), Pnt2d::new(a, -10.0)], [Pnt2d::new(-10.0, 0.0), Pnt2d::new(-10.0, a)]);
     let end = |one: (i32, &HSurface, [Pnt2d; 2]), two: (i32, &HSurface, [Pnt2d; 2])| End {
         faces: [one, two].map(|(number, s, at)| (number, s.clone(), at.to_vec())),
