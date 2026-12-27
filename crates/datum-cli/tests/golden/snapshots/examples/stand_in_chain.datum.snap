@@ -5,10 +5,10 @@ $ datum check examples/stand_in_chain.datum
 exit: 0
 stdout: 228 bytes, sha256 74695c682a194b788b1574cada1733f81b2afbdeb2273cab593a477415eff2d7
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: chain [fdm] {assembly: 10 parts joined by 17 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for chain (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

@@ -5,10 +5,10 @@ $ datum check examples/text_label.datum
 exit: 0
 stdout: 188 bytes, sha256 8bf70ac26ae42214b81ea4c6916c30aa6ada360f2057a3e76bfc3b2940ae390e
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: compiled 3 deliverables: plate [fdm], plate [fdm], tag [fdm]; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for plate (fdm), tag (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

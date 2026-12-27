@@ -5,9 +5,9 @@ $ datum check examples/ball_bearing.datum
 exit: 0
 stdout: 71 bytes, sha256 3abebf51205f0dfb49221eaa92b9a1e17fc8d994a0ed156cefccc9a4f373fb66
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: bearing [purchased] compiled; 0 obligations deferred to post-build
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: None
 deferred_obligations: 0

@@ -24,6 +24,8 @@ serde_json.workspace = true
 serde.workspace = true
 # Each lane of `datum assembly` runs its parallel batches on a pool of its own (src/phases.rs).
 rayon.workspace = true
+# Whether an agent runs the command: it gets plain text (src/report.rs).
+is-ai-agent = "0.10"
 # The gate-verdict cache key (src/gate_cache.rs).
 sha2 = "0.10"
 # A uniquely-named staging directory for `datum export` (never a pid-derived name).
@@ -70,13 +72,12 @@ occt = ["dep:datum-occt", "dep:datum-render"]
 opencascade = ["occt", "datum-occt/opencascade"]
 
 # Golden snapshot test (tests/golden_check.rs): insta stores, diffs and blesses one
-# snapshot per `datum check` case; console strips ariadne's ANSI styling for the
-# readable section; sha2 fingerprints the raw bytes so the contract stays byte-exact.
+# snapshot per `datum check` case; sha2 fingerprints the raw bytes so the contract stays
+# byte-exact.
 [dev-dependencies]
 insta = "1"
 # The viewer's camera and what it sees, to hold the pictures and the exact answers against.
 datum-render = { path = "../datum-render" }
-console = "0.16"
 sha2 = "0.10"
 # The browser's end of the viewer socket, in the server's tests.
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }

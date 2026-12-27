@@ -1,11 +1,10 @@
 # CLAUDE.md
 
-**The canonical agent guide is [`AGENTS.md`](AGENTS.md). Read it first.**
+**[`AGENTS.md`](AGENTS.md) is the entry for agents. Read it first: it is short and says where everything is.**
 
-It has two sections — *Writing datum source* (the generate → `datum check` →
-read E-code → repair loop, the CLI/exit-code tables, and the language hard
-limits) and *Working on the compiler* (module map, commands, rustdoc, invariants)
-— plus the full doc index. Do not duplicate it here.
+- Writing `.datum`: [`docs/QUICKSTART.md`](docs/QUICKSTART.md), and [`docs/MECHANISMS.md`](docs/MECHANISMS.md) for machines. Then
+  `datum help <name>` instead of reading the manuals from start to end.
+- Changing the compiler: [`docs/COMPILER.md`](docs/COMPILER.md) (module map, build and test, regression contracts).
 
 The most critical project gates, restated inline so they are never missed:
 
@@ -29,5 +28,5 @@ what you changed, push, and wait for the check `passed`.
 - **No silent failures** — every error is a localized E-code with a source span,
   never a panic / `unwrap` on a production path.
 
-See `AGENTS.md` for the rest (including the same-IR invariant and how to build the
-on-demand Rust API docs).
+See [`docs/COMPILER.md`](docs/COMPILER.md#project-invariants) for the rest (including the same-IR invariant and how to
+build the on-demand Rust API docs).

@@ -11,7 +11,8 @@ codex mcp add datum -- /abs/path/target/release/datum mcp              # Codex
 ```
 
 Check that `claude mcp list` says `Connected`, and tell the user to restart their session. How to
-write datum and use the viewer: [AGENTS.md](../AGENTS.md).
+write datum: [the quick start](QUICKSTART.md), or `datum help quickstart`. How to use the viewer:
+[VIEWER_AGENT.md](VIEWER_AGENT.md).
 
 `datum` needs Rust. Its geometry kernel is in Rust too ([`crates/kernel`](../crates/kernel)) and is compiled with it:
 no C++ is compiled and no OpenCASCADE is needed. The kernel is under the
@@ -77,4 +78,4 @@ cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
 
 [`docker/datum-tight-fem.Dockerfile`](../docker/datum-tight-fem.Dockerfile) is an
 optional containerised gate for CI only — see
-[AGENTS.md → Build / test / lint](../AGENTS.md#build--test--lint).
+[COMPILER.md → Build / test / lint](COMPILER.md#build--test--lint).

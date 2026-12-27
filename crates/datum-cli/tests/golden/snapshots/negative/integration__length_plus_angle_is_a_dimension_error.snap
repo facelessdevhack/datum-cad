@@ -4,18 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/integration__length_plus_angle_is_a_dimension_error.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1748 bytes, sha256 3d71990724c874cba906e8e89923b699167f311be3091222b9d680a3c0be4a90
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 498 bytes, sha256 6731065d75e81ab5f5b75e29e8becf5d67ec02429dbbf7e03f56321686fac783
+----- stdout -----
+----- stderr -----
 [E0100] Error: incompatible dimensions for `+`: `Length` and `Angle`
-   ╭─[ crates/datum-cli/tests/golden/negative/integration__length_plus_angle_is_a_dimension_error.datum:3:29 ]
-   │
- 3 │             let x: Length = 2.0mm + 20deg;
-   │                             ──────┬──────  
-   │                                   ╰──────── incompatible dimensions for `+`: `Length` and `Angle`
-   │                                   │        
-   │                                   ╰──────── `Length` here, `Angle` there
-───╯
-
+  at crates/datum-cli/tests/golden/negative/integration__length_plus_angle_is_a_dimension_error.datum:3:29-42
+    3 |             let x: Length = 2.0mm + 20deg;
+  at crates/datum-cli/tests/golden/negative/integration__length_plus_angle_is_a_dimension_error.datum:3:29-42: `Length` here, `Angle` there
 error: `crates/datum-cli/tests/golden/negative/integration__length_plus_angle_is_a_dimension_error.datum` rejected with 1 error
 ----- end -----

@@ -4,17 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5__e0725_no_fdm_process.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1595 bytes, sha256 6c1b04674a768c5eb2e6f654ae78e40084d64aa259efc34004eb5cc57b19b6ca
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 526 bytes, sha256 829e5963bdef8b3cf63460c5204b141aecbadee5d580281bae81a028a6c97e35
+----- stdout -----
+----- stderr -----
 [E0725] Error: ball keyed Ø10mm joint `cup` ⟵ `hanger`: the ball joint's part `cup` has no FDM process, so its fits cannot be checked (joints are sized from the FDM settings). Fix: declare `process fdm;` (optionally with settings) as the first statement of `fn main`, or give the part `part.process = fdm;`
-    ╭─[ crates/datum-cli/tests/golden/negative/w5__e0725_no_fdm_process.datum:11:5 ]
-    │
- 11 │     joint(sock, ball);
-    │     ────────┬────────  
-    │             ╰────────── ball keyed Ø10mm joint `cup` ⟵ `hanger`: the ball joint's part `cup` has no FDM process, so its fits cannot be checked (joints are sized from the FDM settings). Fix: declare `process fdm;` (optionally with settings) as the first statement of `fn main`, or give the part `part.process = fdm;`
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5__e0725_no_fdm_process.datum:11:5-22
+    11 |     joint(sock, ball);
 error: `crates/datum-cli/tests/golden/negative/w5__e0725_no_fdm_process.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: None

@@ -4,19 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/b14_mass_obligations.datum
 exit: 0
 stdout: 226 bytes, sha256 817b54ebd7a512fb79a96918ffe36b74bb5f04216c49677937c9b1cb8d2dd0b5
-stderr: 1973 bytes, sha256 117cc9486947a5e619475cf0c0cf55d8215ae0d36c7460ed787ba01034347da4
------ stdout (ANSI styling stripped) -----
+stderr: 199 bytes, sha256 29056e0fb6f8f3d6825f3dda097a492f3c04b8551ae66be99bc8a14fce047cde
+----- stdout -----
 OK: chain [fdm] {assembly: 2 parts joined by 0 connector(s); positions derived — see `datum assembly`} compiled; 4 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for chain (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [N0001] Advice: 4 obligations deferred to post-build
-    ╭─[ crates/datum-cli/tests/golden/positive/b14_mass_obligations.datum:16:5 ]
-    │
- 16 │     obligation(volume(a) <= 2880 * 1mm * 1mm * 1mm, fdm);
-    │     ──────────────────────────┬─────────────────────────  
-    │                               ╰─────────────────────────── 4 obligations deferred to post-build
-────╯
-
+  at crates/datum-cli/tests/golden/positive/b14_mass_obligations.datum:16:5-57
+    16 |     obligation(volume(a) <= 2880 * 1mm * 1mm * 1mm, fdm);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 4

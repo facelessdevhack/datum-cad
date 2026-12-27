@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__profile_builders_type_check_and_reject_bad_shapes__3.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2010 bytes, sha256 21b680604fc01f39f886794671075bc25b2e44ee0b53260756257f3e7468187f
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 434 bytes, sha256 44d43acf86418099b14baae02cf7d7e5cb4865155b137d27b8545e579a2f4f82
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 1 of `polygon_profile` expects `[(Length, Length)]`, found `(Length, Length)`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__profile_builders_type_check_and_reject_bad_shapes__3.datum:2:50 ]
-   │
- 2 │                 fn f() { let x = polygon_profile((0.0mm, 0.0mm)); }
-   │                                                  ───────┬──────  
-   │                                                         ╰──────── argument 1 of `polygon_profile` expects `[(Length, Length)]`, found `(Length, Length)`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__profile_builders_type_check_and_reject_bad_shapes__3.datum:2:50-64
+    2 |                 fn f() { let x = polygon_profile((0.0mm, 0.0mm)); }
 error: `crates/datum-cli/tests/golden/negative/typeck__profile_builders_type_check_and_reject_bad_shapes__3.datum` rejected with 1 error
 ----- end -----

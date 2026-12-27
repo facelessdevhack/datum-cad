@@ -4,25 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5__e0726_snap_without_material.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3006 bytes, sha256 ef839ae70807aa46b0efc0d14704096501d5271c67fc572304522f22261ae589
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 921 bytes, sha256 e2a9809ed224bd6b2a34d72f16a17e0bd5c0d27ca172e44e47c0a881b607e8a5
+----- stdout -----
+----- stderr -----
 [E0726] Error: ball snap Ø10mm joint `cup` ⟵ `hanger`: the snap ball joint's fingers are on `cup`, which has no material: the recoverable snap strain and the forces depend on it. Fix: give it a material: `cup.material = petg;` (or pla / abs)
-    ╭─[ crates/datum-cli/tests/golden/negative/w5__e0726_snap_without_material.datum:11:5 ]
-    │
- 11 │     joint(sock, ball);
-    │     ────────┬────────  
-    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: the snap ball joint's fingers are on `cup`, which has no material: the recoverable snap strain and the forces depend on it. Fix: give it a material: `cup.material = petg;` (or pla / abs)
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5__e0726_snap_without_material.datum:11:5-22
+    11 |     joint(sock, ball);
 [W0722] Warning: ball snap Ø10mm joint `cup` ⟵ `hanger`: its pull-out axis is vertical (it is pulled apart along gravity), yet only the DEFAULT hold of 0.5N is required — not derived from any load. Set `hold` (the builder's 6th argument) from the real load, e.g. the weight hanging below the joint with a safety factor
-    ╭─[ crates/datum-cli/tests/golden/negative/w5__e0726_snap_without_material.datum:11:5 ]
-    │
- 11 │     joint(sock, ball);
-    │     ────────┬────────  
-    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: its pull-out axis is vertical (it is pulled apart along gravity), yet only the DEFAULT hold of 0.5N is required — not derived from any load. Set `hold` (the builder's 6th argument) from the real load, e.g. the weight hanging below the joint with a safety factor
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5__e0726_snap_without_material.datum:11:5-22
+    11 |     joint(sock, ball);
 error: `crates/datum-cli/tests/golden/negative/w5__e0726_snap_without_material.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

@@ -2,10 +2,13 @@
 //! Plane faces inside of random outlines with straight sides that do not cross, some of them with holes. The triangles
 //! cover the face once: they have its area, there are as many as Euler's formula says, and all turn the same way.
 
+use std::sync::Arc;
+
 use occt_brepbuilder::{make_face, MakeFace, MakePolygon};
-use occt_gp::{Ax3, Pln, Pnt};
+use occt_geom::{geom2d::BSplineCurve2d, BSplineCurve, HSurface, Plane};
+use occt_gp::{Ax3, Pln, Pnt, Pnt2d};
 use occt_mesh::{IncrementalMesh, Parameters};
-use occt_topo::{brep::tool as bt, Face};
+use occt_topo::{brep::tool as bt, Builder, Face, Location, Orientation, Vertex};
 
 struct Random(u64);
 
@@ -122,4 +125,69 @@ fn triangles_cover_an_outline_once() {
         }
     }
     assert!(bad.is_empty(), "{} of {n} are wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A plane face made by hand of rows of straight edges, each from the one point to the other. A corner is a vertex that may
+/// serve several rows, and the ends of the edges may lie beside it.
+fn face_by_hand(rows: &[Vec<([f64; 2], &Vertex)>]) -> Face {
+    let plane: HSurface = Arc::new(Plane::new(Ax3::default()).into());
+    let face = Builder.make_face(Some(plane.clone()), 1e-7);
+    for row in rows {
+        let wire = Builder.make_wire();
+        for (k, (a, from)) in row.iter().enumerate() {
+            let (b, to) = &row[(k + 1) % row.len()];
+            let (knots, mults) = (vec![0.0, 1.0], vec![2, 2]);
+            let poles = [a, b].map(|p| Pnt::new(p[0], p[1], 0.0)).to_vec();
+            let line = BSplineCurve::new(poles, knots.clone(), mults.clone(), 1, false).unwrap();
+            let poles = [a, b].map(|p| Pnt2d::new(p[0], p[1])).to_vec();
+            let flat = BSplineCurve2d::new(poles, knots, mults, 1, false).unwrap();
+            let edge = Builder.make_edge(Some(Arc::new(line.into())), 1e-7);
+            Builder.add(edge.as_shape(), &from.as_shape().oriented(Orientation::Forward)).unwrap();
+            Builder.add(edge.as_shape(), &to.as_shape().oriented(Orientation::Reversed)).unwrap();
+            let place = Location::default();
+            Builder.update_edge_pcurve(&edge, Some(Arc::new(flat.into())), Some(&plane), &place, 1e-7).unwrap();
+            Builder.range(&edge, 0.0, 1.0, false).unwrap();
+            Builder.add(wire.as_shape(), edge.as_shape()).unwrap();
+        }
+        wire.as_shape().set_closed(true);
+        Builder.add(face.as_shape(), wire.as_shape()).unwrap();
+    }
+    face
+}
+
+/// A hole that begins at a vertex of the outline, known to `tolerance` only, where the outline ends at `end`. The side of
+/// the hole passes close to a second one, a square between the corners `near` and `far`. Whether the mesh is right.
+fn is_hole_left_where_it_is(tolerance: f64, end: [f64; 2], near: [f64; 2], far: [f64; 2]) -> bool {
+    let exact = |p: [f64; 2]| ([p[0], p[1]], Builder.make_vertex(&Pnt::new(p[0], p[1], 0.0), 1e-7));
+    let coarse = Builder.make_vertex(&Pnt::new(0.0, 0.0, 0.0), tolerance);
+    let outline = [[1.0, -3.0], [3.0, -3.0], [3.0, 3.0], [1.0, 3.0]].map(exact);
+    let triangle = [[1.0, 1.0], [1.0, -1.0]].map(exact);
+    let other = [[far[0], near[1]], far, [near[0], far[1]], near].map(exact);
+    fn with<'a>(first: Option<([f64; 2], &'a Vertex)>, rest: &'a [([f64; 2], Vertex)]) -> Vec<([f64; 2], &'a Vertex)> {
+        first.into_iter().chain(rest.iter().map(|(p, v)| (*p, v))).collect()
+    }
+    let face = face_by_hand(&[
+        with(Some((end, &coarse)), &outline),
+        with(Some(([0.0, 0.0], &coarse)), &triangle),
+        with(None, &other),
+    ]);
+    let mesh = IncrementalMesh::perform(&face, Parameters { deflection: 0.01, in_parallel: false, ..Parameters::default() });
+    let (0, Some(t)) = (mesh.unwrap().status_flags(), bt::triangulation(&face).0) else { return false };
+    let t = t.read();
+    let area: f64 = t.triangles.iter().map(|&[a, b, c]| {
+        let [a, b, c] = [a, b, c].map(|n| t.nodes[n - 1]);
+        ((b.x() - a.x()) * (c.y() - a.y()) - (c.x() - a.x()) * (b.y() - a.y())).abs() / 2.0
+    }).sum();
+    // The outline, less the triangle and the second hole.
+    let right = 12.0 + 3.0 * (1.0 - end[0]) - 1.0 - (near[0] - far[0]) * (far[1] - near[1]);
+    (area - right).abs() < 0.02
+}
+
+/// With its end moved to that of the outline the first hole would run into the second one.
+#[test]
+fn a_hole_is_not_moved_into_another_one() {
+    // By a vertex that is known to 0.005 mm: 0.004 mm of move, 0.0007 mm of room.
+    assert!(is_hole_left_where_it_is(0.005, [-0.004, 0.0], [0.55, 0.551], [0.45, 0.65]));
+    // By less than 1e-7 mm along each axis, but 1.4e-7 mm in all.
+    assert!(is_hole_left_where_it_is(1e-7, [-9.9e-8, 9.9e-8], [0.1, 0.10000015], [0.05, 0.15]));
 }

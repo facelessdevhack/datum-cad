@@ -4,25 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5c__w0724_unlocked_collar.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3061 bytes, sha256 a7308d51572631fba20c9d4de63a643b001def21ad650dc8b7eba82dee1b870a
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 941 bytes, sha256 1b12d88de99a6193d22d2668684be2388792b02d5890b5c52332af22918758af
+----- stdout -----
+----- stderr -----
 [E0732] Error: ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: NOT RETAINED firmly enough: pulling the joint apart needs only ≥ 0.425N (proven lower bound), less than the required 23.8N. Fix: use a larger joint, a stiffer material, or a lower required hold force (the builder's `hold` argument)
-    ╭─[ crates/datum-cli/tests/golden/negative/w5c__w0724_unlocked_collar.datum:12:5 ]
-    │
- 12 │     joint(sock, ball);
-    │     ────────┬────────  
-    │             ╰────────── ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: NOT RETAINED firmly enough: pulling the joint apart needs only ≥ 0.425N (proven lower bound), less than the required 23.8N. Fix: use a larger joint, a stiffer material, or a lower required hold force (the builder's `hold` argument)
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5c__w0724_unlocked_collar.datum:12:5-22
+    12 |     joint(sock, ball);
 [W0724] Warning: ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: UNLOCKED — its lock collar (`j.lock`) is not joined, so the joint is the elastic snap only: pull-out ≥ 0.425N (proven, elastic), not the locked hold. Place the collar and pass it as `joint`'s third operand: `joint(sock, ball, lock);`
-    ╭─[ crates/datum-cli/tests/golden/negative/w5c__w0724_unlocked_collar.datum:12:5 ]
-    │
- 12 │     joint(sock, ball);
-    │     ────────┬────────  
-    │             ╰────────── ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: UNLOCKED — its lock collar (`j.lock`) is not joined, so the joint is the elastic snap only: pull-out ≥ 0.425N (proven, elastic), not the locked hold. Place the collar and pass it as `joint`'s third operand: `joint(sock, ball, lock);`
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5c__w0724_unlocked_collar.datum:12:5-22
+    12 |     joint(sock, ball);
 error: `crates/datum-cli/tests/golden/negative/w5c__w0724_unlocked_collar.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

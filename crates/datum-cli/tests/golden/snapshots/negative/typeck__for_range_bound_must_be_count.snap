@@ -4,24 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__for_range_bound_must_be_count.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2599 bytes, sha256 422d73878147644e0afd7001a82ab3544dcb38df28893e6056aadfa09559fc09
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 549 bytes, sha256 50d4c8851a07d8f8e44b799fab5a971a504ba0ffd3cdfd54827b8c6fe0468dfc
+----- stdout -----
+----- stderr -----
 [E0111] Error: range bound must be an integer Count, found `Length`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__for_range_bound_must_be_count.datum:1:22 ]
-   │
- 1 │ fn f() { for i in 0..2.0mm { require(i); } }
-   │                      ──┬──  
-   │                        ╰──── range bound must be an integer Count, found `Length`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__for_range_bound_must_be_count.datum:1:22-27
+    1 | fn f() { for i in 0..2.0mm { require(i); } }
 [E0100] Error: `require` expects a boolean predicate, found `Count`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__for_range_bound_must_be_count.datum:1:38 ]
-   │
- 1 │ fn f() { for i in 0..2.0mm { require(i); } }
-   │                                      ┬  
-   │                                      ╰── `require` expects a boolean predicate, found `Count`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__for_range_bound_must_be_count.datum:1:38-39
+    1 | fn f() { for i in 0..2.0mm { require(i); } }
 error: `crates/datum-cli/tests/golden/negative/typeck__for_range_bound_must_be_count.datum` rejected with 2 errors
 ----- end -----

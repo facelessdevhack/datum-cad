@@ -158,6 +158,7 @@ async fn a_failed_build_keeps_the_last_scene() {
         message: "too thin".into(),
         source: None,
         rendered: "[E0402] too thin".into(),
+        plain: "[E0402] too thin".into(),
     }];
     bench.put("bad.json", &serde_json::to_vec(&diagnostics).unwrap());
     let cases = [

@@ -3138,24 +3138,6 @@ fn build_profiles_trig_mirror_example_to_step_exits_zero_without_warnings() {
 
 // ---- Diagnostics raised inside an IMPORTED file name that file + its own line ----
 
-/// Strip ANSI CSI colour sequences so a test can match ariadne's plain text.
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            for n in chars.by_ref() {
-                if n == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// A fresh directory holding an entry file `uses.datum` that imports
 /// `helpers/lib.datum` (a separate directory, so the entry stays a one-file module).
 fn imported_lib_dir(stem: &str, entry: &str, lib: &str) -> std::path::PathBuf {
@@ -3185,7 +3167,7 @@ fn a_warning_inside_an_imported_helper_names_the_helper_file_and_line() {
         "-o",
         out.to_str().unwrap(),
     ]);
-    let plain = strip_ansi(&stderr);
+    let plain = &stderr;
     assert_eq!(code, Some(0), "a warning never fails the build:\n{plain}");
     assert!(plain.contains("W0491"), "the warning is reported:\n{plain}");
     assert!(
@@ -3200,7 +3182,7 @@ fn a_warning_inside_an_imported_helper_names_the_helper_file_and_line() {
     let svg = dir.join("x.svg");
     let (_code, _stdout, stderr) =
         run_full(&["draw", entry.to_str().unwrap(), "-o", svg.to_str().unwrap()]);
-    let plain = strip_ansi(&stderr);
+    let plain = &stderr;
     assert!(
         plain.contains("lib.datum:3:12"),
         "draw names the helper too:\n{plain}"
@@ -3218,7 +3200,7 @@ fn an_error_and_a_failed_require_inside_an_imported_file_name_that_file() {
     );
     let entry = dir.join("uses.datum");
     let (code, _stdout, stderr) = run_full(&["check", entry.to_str().unwrap()]);
-    let plain = strip_ansi(&stderr);
+    let plain = &stderr;
     assert_eq!(code, Some(1), "the failed requirement rejects:\n{plain}");
     assert!(
         plain.contains("lib.datum:3:"),
@@ -3232,7 +3214,7 @@ fn an_error_and_a_failed_require_inside_an_imported_file_name_that_file() {
     )
     .unwrap();
     let (code, _stdout, stderr) = run_full(&["check", entry.to_str().unwrap()]);
-    let plain = strip_ansi(&stderr);
+    let plain = &stderr;
     assert_eq!(code, Some(1), "the unknown name rejects:\n{plain}");
     assert!(
         plain.contains("lib.datum:3:"),
@@ -3398,7 +3380,7 @@ fn a_broken_import_inside_an_imported_file_names_that_file() {
         "// helpers\nimport \"missing.datum\";\npub fn plate() -> Solid { return box(5.0mm, 5.0mm, 1.0mm); }\n",
     );
     let (code, _stdout, stderr) = run_full(&["check", dir.join("uses.datum").to_str().unwrap()]);
-    let plain = strip_ansi(&stderr);
+    let plain = &stderr;
     assert_eq!(code, Some(1), "{plain}");
     assert!(plain.contains("E0381"), "{plain}");
     assert!(

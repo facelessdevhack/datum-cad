@@ -150,6 +150,28 @@ fn replay_matches_fresh(case: &str, cache: &Path) -> (Run, Run, Run) {
     (a1, a2, v1)
 }
 
+// Value: protects=a report stored in one form is never shown in another: plain, `--brief` and
+// `--json` each get their own entry; fails_when=the form is not part of the key; why_new=new
+// forms; seam=none
+#[test]
+fn each_form_of_a_report_has_its_own_entry() {
+    let cache = tmp("forms");
+    let case = "examples/spring_plunger.datum";
+    let forms: [&[&str]; 3] = [&[], &["--brief"], &["--json"]];
+    let run = |form: &[&str]| datum(&[&["assembly", case], form].concat(), Some(&cache), &[]);
+    let first = forms.map(run);
+    for r in &first {
+        assert!(r.stored() > 0, "{}", r.profile);
+    }
+    for (form, first) in forms.iter().zip(&first) {
+        let again = run(form);
+        assert!(again.reused() > 0, "{form:?}: {}", again.profile);
+        assert_same(case, &format!("again {form:?}"), &again, first);
+    }
+    assert_ne!(first[0].stdout, first[1].stdout);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
 // Value: protects=a repeat `datum assembly` and a `datum verify` after it print exactly what
 // a fresh run prints — stdout, stderr, exit code — while reusing the stored reports (the
 // deliverables' reports, the spring checks `datum assembly` stored for each root);

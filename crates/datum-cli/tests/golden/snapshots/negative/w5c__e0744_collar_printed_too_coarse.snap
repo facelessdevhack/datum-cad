@@ -4,25 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5c__e0744_collar_printed_too_coarse.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3732 bytes, sha256 a360c0d74bbd7082d140a2dc08cead069c8407a9e7c488cbc9936af175f6780e
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 1132 bytes, sha256 fa1061f46897dd5cb825b31c137e46cd0b3de11967af2863719e3fc7ab01073a
+----- stdout -----
+----- stderr -----
 [E0730] Error: ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: NOT RETAINED when locked: with the fingers pushed out to the collar (0.614mm gap, worst case) the ball overhangs the opening by only 0.772mm — needs ≥ 0.9mm. Fix: the parts are printed less accurately than the joint was sized for: lower the parts' tolerances, or size the joint with the same settings
-    ╭─[ crates/datum-cli/tests/golden/negative/w5c__e0744_collar_printed_too_coarse.datum:15:5 ]
-    │
- 15 │     joint(sock, ball, lock);
-    │     ───────────┬───────────  
-    │                ╰───────────── ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: NOT RETAINED when locked: with the fingers pushed out to the collar (0.614mm gap, worst case) the ball overhangs the opening by only 0.772mm — needs ≥ 0.9mm. Fix: the parts are printed less accurately than the joint was sized for: lower the parts' tolerances, or size the joint with the same settings
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5c__e0744_collar_printed_too_coarse.datum:15:5-28
+    15 |     joint(sock, ball, lock);
 [E0744] Error: ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: LOCK NOT PROVEN: the collar's band does not fit between the pawls' detent bumps and stop ledges (-0.15mm, worst case): the collar cannot reach its locked position. Fix: the collar or the socket is printed less accurately than the joint was sized for: lower their tolerances (or size the joint with the same settings)
-    ╭─[ crates/datum-cli/tests/golden/negative/w5c__e0744_collar_printed_too_coarse.datum:15:5 ]
-    │
- 15 │     joint(sock, ball, lock);
-    │     ───────────┬───────────  
-    │                ╰───────────── ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: LOCK NOT PROVEN: the collar's band does not fit between the pawls' detent bumps and stop ledges (-0.15mm, worst case): the collar cannot reach its locked position. Fix: the collar or the socket is printed less accurately than the joint was sized for: lower their tolerances (or size the joint with the same settings)
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5c__e0744_collar_printed_too_coarse.datum:15:5-28
+    15 |     joint(sock, ball, lock);
 error: `crates/datum-cli/tests/golden/negative/w5c__e0744_collar_printed_too_coarse.datum` rejected with 2 errors
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

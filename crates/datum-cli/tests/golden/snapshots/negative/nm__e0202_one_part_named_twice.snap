@@ -4,20 +4,13 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/nm__e0202_one_part_named_twice.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1824 bytes, sha256 f521dd732fcc462bbc5803b69101f0496babe92f91c22022ca978ad4d3c10ace
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 531 bytes, sha256 20e820a073ec56e8ab5cef7dbe0a665cb4ee266153ea71a26da8832935f944ee
+----- stdout -----
+----- stderr -----
 [E0202] Error: this part is named `deckel` here, but the same part was already named `platte`; a part has one name — name each part once (or build a separate part)
-   ╭─[ crates/datum-cli/tests/golden/negative/nm__e0202_one_part_named_twice.datum:7:14 ]
-   │
- 5 │     a.name = "platte";
-   │              ────┬───  
-   │                  ╰───── named here first
-   │ 
- 7 │     b.name = "deckel";
-   │              ────┬───  
-   │                  ╰───── this part is named `deckel` here, but the same part was already named `platte`; a part has one name — name each part once (or build a separate part)
-───╯
-
+  at crates/datum-cli/tests/golden/negative/nm__e0202_one_part_named_twice.datum:7:14-22
+    7 |     b.name = "deckel";
+  at crates/datum-cli/tests/golden/negative/nm__e0202_one_part_named_twice.datum:5:14-22: named here first
+    5 |     a.name = "platte";
 error: `crates/datum-cli/tests/golden/negative/nm__e0202_one_part_named_twice.datum` rejected with 1 error
 ----- end -----
