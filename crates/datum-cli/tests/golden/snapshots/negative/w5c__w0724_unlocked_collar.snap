@@ -10278,6 +10278,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 600..617,
         },
     ],

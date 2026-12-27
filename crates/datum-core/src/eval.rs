@@ -5093,8 +5093,8 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             // Standard-part builders read bare designation tokens un-evaluated.
-            "cap_screw" | "hex_nut" | "plain_washer" | "ball_bearing" => (
-                Some(self.eval_standard_builder(&name, args, span)),
+            "cap_screw" | "hex_nut" | "plain_washer" | "thread_insert" | "ball_bearing" => (
+                Some(self.eval_standard_builder(&name, args, span, scope)),
                 Sym::Const,
             ),
             // FEM load cases (W4b) read their region arguments' NAMES too.
@@ -9583,9 +9583,9 @@ impl<'a> Evaluator<'a> {
 
     fn eval_bolt(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("bolt", args)?;
-        if !(3..=4).contains(&exprs.len()) {
+        if !(3..=5).contains(&exprs.len()) {
             self.fatal(
-                format!("`bolt` takes 3 or 4 arguments, found {}", exprs.len()),
+                format!("`bolt` takes 3 to 5 arguments, found {}", exprs.len()),
                 span,
                 "E0350",
             );
@@ -9608,43 +9608,86 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
-        let kind = if let Some(expr) = exprs.get(3) {
-            let Value::StandardPart(washer) = self.eval_expr(expr, scope)? else {
-                self.fatal(
-                    "fourth argument of `bolt` must be a plain washer",
-                    expr.span(),
-                    "E0351",
-                );
-                return Err(Abort);
-            };
-            let screw = &self.design.standard_parts[fastener];
-            let ring = &self.design.standard_parts[washer];
-            if screw.kind != StandardPartKind::CapScrew
-                || ring.kind != StandardPartKind::PlainWasher
-                || screw.dimensions.get("nominal") != ring.dimensions.get("nominal")
-            {
-                self.fatal(
-                    "`bolt` needs a cap screw and a plain washer of the same nominal size",
-                    expr.span(),
-                    "E0351",
-                );
-                return Err(Abort);
+        let [washer, nut] = self.eval_bolt_with(fastener, exprs.get(3..).unwrap_or(&[]), scope)?;
+        let kind = match washer {
+            Some(washer) => ConnectorKind::BoltedWithWasher { fastener, washer },
+            None => {
+                if self.design.standard_parts[fastener].kind == StandardPartKind::PlainWasher {
+                    self.fatal(
+                        "a washer is a further argument of `bolt`, after its cap screw",
+                        exprs[2].span(),
+                        "E0351",
+                    );
+                    return Err(Abort);
+                }
+                ConnectorKind::Bolted { fastener }
             }
-            ConnectorKind::BoltedWithWasher { fastener, washer }
-        } else {
-            if self.design.standard_parts[fastener].kind == StandardPartKind::PlainWasher {
-                self.fatal(
-                    "a washer belongs in the fourth argument of `bolt`, after its cap screw",
-                    exprs[2].span(),
-                    "E0351",
-                );
-                return Err(Abort);
-            }
-            ConnectorKind::Bolted { fastener }
         };
         self.check_located_pair("bolt", a, b, span, false, false)?;
-        self.design.add_connector(Connector::new(kind, a, b, span));
+        let connector = Connector {
+            nut,
+            ..Connector::new(kind, a, b, span)
+        };
+        if let Some(warning) = crate::insertion::short_insert(&self.design, &connector) {
+            self.diagnostics.push(warning);
+        }
+        self.design.add_connector(connector);
         Ok(Value::Unit)
+    }
+
+    /// What a `bolt` with the screw `fastener` is put together with, its arguments from the fourth on: a washer, and
+    /// a nut or a thread insert, told apart by their kind, at most one of each, all of the screw's size.
+    fn eval_bolt_with(
+        &mut self,
+        fastener: usize,
+        exprs: &[&Expr],
+        scope: &mut Scope,
+    ) -> EvalOut<[Option<usize>; 2]> {
+        let mut with = [None; 2];
+        for expr in exprs {
+            let value = self.eval_expr(expr, scope)?;
+            let part = match value {
+                Value::StandardPart(part) => Some(part),
+                _ => None,
+            };
+            let of = part.and_then(|i| self.design.standard_parts.get(i));
+            let (slot, what) = match of.map(|p| p.kind) {
+                Some(StandardPartKind::PlainWasher) => (0, "plain washer"),
+                Some(StandardPartKind::HexNut) => (1, "hex nut"),
+                Some(StandardPartKind::ThreadInsert) => (1, "thread insert"),
+                _ => {
+                    self.fatal(
+                        "a further argument of `bolt` must be a plain washer, a hex nut or a thread insert",
+                        expr.span(),
+                        "E0351",
+                    );
+                    return Err(Abort);
+                }
+            };
+            let nominal = |p: &crate::ir::StandardPart| p.dimensions.get("nominal").cloned();
+            let screw = self.design.standard_parts.get(fastener);
+            let fits = screw.is_some_and(|screw| {
+                screw.kind == StandardPartKind::CapScrew && nominal(screw) == of.and_then(nominal)
+            });
+            if !fits {
+                self.fatal(
+                    format!("`bolt` needs a cap screw and a {what} of the same nominal size"),
+                    expr.span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+            if with[slot].is_some() {
+                self.fatal(
+                    "`bolt` takes one plain washer at most, and one hex nut or thread insert",
+                    expr.span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+            with[slot] = part;
+        }
+        Ok(with)
     }
 
     /// `bayonet(a, b, angle)` — a coaxial seat LOCKED by a twist of `angle` about the
@@ -12952,7 +12995,13 @@ impl<'a> Evaluator<'a> {
 
     // -- standard-part builders --------------------------------------------
 
-    fn eval_standard_builder(&mut self, name: &str, args: &[Arg], span: Span) -> EvalOut<Value> {
+    fn eval_standard_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
         let exprs = self.positional_exprs(name, args)?;
         let part = match name {
             "cap_screw" => {
@@ -12984,6 +13033,29 @@ impl<'a> Evaluator<'a> {
                 } else {
                     crate::standard::hex_nut(&size, span)
                 }
+            }
+            "thread_insert" => {
+                let length = match exprs.get(1) {
+                    Some(length) if exprs.len() == 2 => self.eval_expr(length, scope)?,
+                    _ => {
+                        self.fatal(
+                            format!("`thread_insert` takes 2 arguments, found {}", exprs.len()),
+                            span,
+                            "E0341",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                let Value::Number(length, _) = length else {
+                    self.fatal(
+                        "the second argument of `thread_insert` is its length",
+                        exprs[1].span(),
+                        "E0341",
+                    );
+                    return Err(Abort);
+                };
+                let size = self.designation_token(exprs[0])?;
+                crate::standard::thread_insert(&size, length.value, span)
             }
             "ball_bearing" => {
                 if exprs.len() != 1 {

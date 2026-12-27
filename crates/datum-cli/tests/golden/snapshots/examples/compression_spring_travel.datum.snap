@@ -1906,6 +1906,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 650..773,
         },
         Connector {
@@ -1917,6 +1918,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 971..1089,
         },
         Connector {
@@ -1930,6 +1932,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 650..773,
         },
         Connector {
@@ -1941,6 +1944,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 971..1089,
         },
     ],

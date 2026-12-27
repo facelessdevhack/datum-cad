@@ -3014,17 +3014,22 @@ fn mate_step(
     // For a bolted joint, append the fastener's ISO designation.
     if let Some(fastener) = conn.and_then(|c| c.fastener()) {
         if let Some(part) = design.standard_parts.get(fastener) {
+            let nut = conn.and_then(|c| design.standard_parts.get(c.nut?));
+            let into = nut.map_or_else(String::new, |nut| {
+                let norm = nut.kind.norm_reference();
+                format!(" It goes into its {norm} {}.", nut.designation)
+            });
             if let Some(washer) = conn
                 .and_then(|c| c.washer())
                 .and_then(|i| design.standard_parts.get(i))
             {
                 return format!(
-                    "{base} Place the {} under the head of the {} and tighten.",
+                    "{base} Place the {} under the head of the {} and tighten.{into}",
                     fastener_designation(washer),
                     fastener_designation(part)
                 );
             }
-            return format!("{} Fasten with {}.", base, fastener_designation(part));
+            return format!("{} Fasten with {}.{into}", base, fastener_designation(part));
         }
     }
     base
