@@ -676,7 +676,7 @@ impl Builder {
 }
 
 /// The direction in which the edge of a spine leaves the vertex.
-fn direction_at(vtx: &Vertex, st: &HStripe, sens: i32) -> Result<Dir> {
+pub(crate) fn direction_at(vtx: &Vertex, st: &HStripe, sens: i32) -> Result<Dir> {
     let spine = spine_of(st)?.get();
     let e = spine.edges(if sens == 1 { 1 } else { spine.nb_edges() })?;
     let par = brep_tool::parameter(vtx, e)?;
