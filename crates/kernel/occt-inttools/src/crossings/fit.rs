@@ -197,24 +197,30 @@ fn off_its_way(two: &Two<'_>, end: &Point, next: &Point, k: usize) -> Option<f64
     off_the_way(end.way, ways).filter(|_| sine(&g.d) > 0.01)
 }
 
+/// The end `x` of a line that lies in the pole of a ball, with the angle of the line's way there, and by how much `x` has another
+/// one. `next`: a point of the line beside it. None where the end is in no pole, or its angle is another altogether.
+fn end_in_pole(two: &Two<'_>, x: Uv, next: Uv) -> Option<(Uv, f64)> {
+    let (g, h) = (two.ders(&x)?, two.ders(&next)?);
+    let k = [0, 2].into_iter().find(|&k| is_in_pole(&g.d[k]))?;
+    let like = sub(h.p, g.p);
+    let off = off_its_way(two, &Point::new(two, x, like)?, &Point::new(two, next, like)?, k)?;
+    let mut end = x;
+    end[k] += off;
+    Some((end, off))
+}
+
 /// Whether a curve comes to the pole of a ball at another angle than the line does. OCCT's curve is as near to the ball as any
 /// there, but the angle puts it on the wrong side of a line that comes the same way.
 pub(crate) fn comes_askew(two: &Two<'_>, c: &Curve3d) -> Result<bool> {
     let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok(false) };
     let (from, to) = (c3.first_parameter(), c3.last_parameter());
-    for (t, beside) in [(from, 0.99 * from + 0.01 * to), (to, 0.99 * to + 0.01 * from)] {
-        let at = |t: f64| -> Result<Uv> {
-            let (a, b) = (p1.d0(t)?, p2.d0(t)?);
-            Ok([a.x(), a.y(), b.x(), b.y()])
-        };
-        let (x, next) = (at(t)?, at(beside)?);
-        let (Some(g), Some(h)) = (two.ders(&x), two.ders(&next)) else { continue };
-        for k in [0, 2].into_iter().filter(|&k| is_in_pole(&g.d[k])) {
-            let (end, next) = (Point::new(two, x, sub(h.p, g.p)), Point::new(two, next, sub(h.p, g.p)));
-            let off = end.zip(next).and_then(|(end, next)| off_its_way(two, &end, &next, k));
-            if off.is_some_and(|off| off.abs() > ASKEW) {
-                return Ok(true);
-            }
+    let at = |t: f64| -> Result<Uv> {
+        let (a, b) = (p1.d0(t)?, p2.d0(t)?);
+        Ok([a.x(), a.y(), b.x(), b.y()])
+    };
+    for (end, beside) in [(from, 0.99 * from + 0.01 * to), (to, 0.99 * to + 0.01 * from)] {
+        if end_in_pole(two, at(end)?, at(beside)?).is_some_and(|(_, off)| off.abs() > ASKEW) {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -258,20 +264,26 @@ pub(crate) fn anew(two: &Two<'_>, c: &Curve3d, off: f64) -> Result<Option<Curve3
     let mut at = Vec::with_capacity(ts.len());
     for (i, t) in ts.iter().enumerate() {
         let (a, b, p) = (p1.d0(*t)?, p2.d0(*t)?, places[i]);
+        let x = [a.x(), a.y(), b.x(), b.y()];
+        // An end in the pole of a ball stays there, also where the other surface misses it by less than the tolerance.
+        let in_pole = if i == 0 || i == pieces {
+            let beside = ts[if i == 0 { 1 } else { pieces - 1 }];
+            let (a, b) = (p1.d0(beside)?, p2.d0(beside)?);
+            let end = end_in_pole(two, x, [a.x(), a.y(), b.x(), b.y()]).map(|(end, _)| end);
+            end.filter(|x| two.ders(x).is_some_and(|g| length(sub(g.p, g.q)) <= two.tol()))
+        } else {
+            None
+        };
         // (A ring ends in the very point where it begins.)
         let i = if i == pieces && length(sub(places[0], places[pieces])) < two.tol() { 0 } else { i };
         let way = sub(places[i + usize::from(i < pieces)], places[i.saturating_sub(1)]);
-        let x = [a.x(), a.y(), b.x(), b.y()];
         let ahead = Fix::Ahead(p, times(way, 1.0 / length(way)), 0.0);
-        // An end on the border of a face stays there: an edge of the face passes, and the two have to meet.
+        // So does one on the border of a face: an edge of the face passes, and the two have to meet.
         let border = (0..4).filter(|_| i == 0 || i == pieces).find_map(|k| {
             let speed = length(two.ders(&x)?.d[k]);
             [two.lo[k], two.hi[k]].into_iter().find(|end| (x[k] - end).abs() * speed <= off).map(|end| Fix::Param(k, end))
         });
-        // (So does one in the pole of a ball that the other surface misses by less than the tolerance: no angle solves that.)
-        let is_pole = (i == 0 || i == pieces)
-            && two.ders(&x).is_some_and(|g| [0, 2].iter().any(|&k| is_in_pole(&g.d[k])) && length(sub(g.p, g.q)) <= two.tol());
-        let on = if is_pole { Some(x) } else { border.and_then(|fix| two.solve(x, &fix)).or_else(|| two.solve(x, &ahead)) };
+        let on = in_pole.or_else(|| border.and_then(|fix| two.solve(x, &fix))).or_else(|| two.solve(x, &ahead));
         let Some((x, g)) = on.and_then(|x| Some((x, two.ders(&x)?))) else { return Ok(None) };
         if length(sub(g.p, p)) > 2.0 * off / sine(&g.d).max(1e-3) {
             return Ok(None);

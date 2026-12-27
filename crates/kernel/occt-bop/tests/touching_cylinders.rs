@@ -109,7 +109,7 @@ fn half_ball(r: f64, w: f64) -> f64 {
 fn a_ball_on_the_line_where_two_cylinders_touch() {
     let mut wrong = Vec::new();
     for angle in [30.0, 120.0, 210.0, 330.0] {
-        for (r1, r2, r) in [(8.0, 2.0, 1.5), (4.0, 1.0, 2.0), (6.0, 1.5, 2.5), (5.0, 4.0, 4.5), (7.0, 3.0, 1.5), (3.0, 7.0, 2.5)] {
+        for (r1, r2, r) in [(8.0, 2.0, 1.5), (4.0, 1.0, 2.0), (6.0, 1.5, 2.5), (5.0, 4.0, 4.5), (7.0, 3.0, 1.5), (3.0, 7.0, 3.0)] {
             let at = [5.5, -2.5];
             let one = cylinder(at, 0.0, r1, 12.0);
             let other = cylinder(place(at, angle, [r1 + r2, 0.0], 7), -1.0, r2, 14.0);
