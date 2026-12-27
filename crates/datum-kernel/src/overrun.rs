@@ -7,13 +7,19 @@
 
 use std::cell::OnceCell;
 
+use occt_blend::chfids::TypeOfConcavity;
 use occt_brepextrema::nearest::crossing_soon;
+use occt_classify::brep_class3d::SolidClassifier;
+use occt_classify::fclass2d::FClass2d;
 use occt_classify::pieces::Body;
 use occt_fillet::LocalOperation;
-use occt_gp::Trsf;
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::GeomSurface;
+use occt_gp::{precision, Trsf};
 use occt_parallel::work;
+use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::map_shapes;
-use occt_topo::{Explorer, IndexedMapOfShape, Shape, ShapeEnum};
+use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, State};
 
 use crate::bounds::wide_box;
 use crate::error::{fail, Answer};
@@ -39,8 +45,75 @@ fn body_of<'a>(face: &Shape, known: &'a OnceCell<Body>) -> Answer<&'a Body> {
     }
 }
 
-/// A place where a face that `blend` has made goes through another face of `result` that it has no corner with, or the middle
-/// of a hollow of `solid` that is not in `result`.
+/// So many places are asked along each border between a round and an old face.
+const PLACES: i32 = 16;
+
+/// So far (mm) from the solid before such a place may lie.
+const BESIDE: f64 = 1.0e-2;
+
+/// A place outside `solid` where one of the new faces with the edges `borders` ends on what is left of an old one.
+///
+/// Rounds on outward edges only take away. But the builder ends a round on one face, and where that ends as well before the
+/// round does, it goes on over the next face of the solid.
+fn sticks_out(
+    solid: &Shape,
+    borders: &IndexedMapOfShape,
+    blend: &dyn LocalOperation,
+) -> Answer<Option<[f64; 3]>> {
+    let rounds = blend.base();
+    for i in 1..=rounds.nb_elements() {
+        if rounds.value(i)?.get().type_of_concavity() != TypeOfConcavity::Convex {
+            return Ok(None);
+        }
+    }
+    let mut side = None;
+    for old in Explorer::find(solid, ShapeEnum::Face) {
+        let mut before = None;
+        for image in blend.modified(&old) {
+            let image = Face::from_shape_unchecked(image);
+            for edge in Explorer::find(&image, ShapeEnum::Edge) {
+                work::tick();
+                let edge = Edge::from_shape_unchecked(edge);
+                if !borders.contains(&edge) {
+                    continue;
+                }
+                let (Some(line), first, last, _) = bt::curve_on_surface(&edge, &image) else {
+                    continue;
+                };
+                let Some(surface) = bt::surface_transformed(&image)? else {
+                    continue;
+                };
+                let before = match &before {
+                    Some(before) => before,
+                    None => before.insert(FClass2d::new(
+                        &Face::from_shape_unchecked(old.clone()),
+                        precision::confusion(),
+                    )?),
+                };
+                for k in 0..=PLACES {
+                    let q = line.d0(first + (last - first) * f64::from(k) / f64::from(PLACES))?;
+                    if before.perform(&q, true)? != State::Out {
+                        continue;
+                    }
+                    // (Or the round has laid free a part of the surface that was inside, as that of a wall at its end.)
+                    let p = surface.d0(q.x(), q.y())?;
+                    let side = match &mut side {
+                        Some(side) => side,
+                        none => none.insert(SolidClassifier::new(solid)?),
+                    };
+                    side.perform(&p, BESIDE)?;
+                    if side.state() == State::Out {
+                        return Ok(Some([p.x(), p.y(), p.z()]));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A place where a face that `blend` has made goes through another face of `result` that it has no corner with, or out of
+/// `solid`, or the middle of a hollow of `solid` that is not in `result`.
 pub(crate) fn runs_into(
     solid: &Shape,
     result: &Shape,
@@ -77,6 +150,13 @@ pub(crate) fn runs_into(
             &mut made
         }
         .push(part);
+    }
+    let mut borders = IndexedMapOfShape::new();
+    for (round, ..) in &made {
+        map_shapes(round, ShapeEnum::Edge, &mut borders);
+    }
+    if let Some(place) = sticks_out(solid, &borders, blend)? {
+        return Ok(Some(place));
     }
     for (round, around, body) in &made {
         // (Corners and edges: a face that has one with the round was seen by the builder, and in most bodies there is no other.)
