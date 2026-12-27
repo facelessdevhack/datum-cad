@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__linear_pattern_wrong_count_dimension_is_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1787 bytes, sha256 d66ed7ca798668200c0b79fb445f43bb6689bff3776a5ba2dcb5ef154b93e93e
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 399 bytes, sha256 f55da75f13b258a9b418934f3e10e0833d459dc86532dd8c69b88ba1096f784b
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 2 of `linear_pattern` expects `Count`, found `Length`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__linear_pattern_wrong_count_dimension_is_rejected.datum:5:44 ]
-   │
- 5 │                 return linear_pattern(peg, 5.0mm, 10.0mm, axis);
-   │                                            ──┬──  
-   │                                              ╰──── argument 2 of `linear_pattern` expects `Count`, found `Length`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__linear_pattern_wrong_count_dimension_is_rejected.datum:5:44-49
+    5 |                 return linear_pattern(peg, 5.0mm, 10.0mm, axis);
 error: `crates/datum-cli/tests/golden/negative/typeck__linear_pattern_wrong_count_dimension_is_rejected.datum` rejected with 1 error
 ----- end -----

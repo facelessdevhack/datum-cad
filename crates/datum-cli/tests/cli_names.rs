@@ -18,7 +18,7 @@ fn scratch(stem: &str) -> PathBuf {
     d
 }
 
-/// Run `datum <args...>` in `dir`: (exit code, stdout, stderr without ANSI styling).
+/// Run `datum <args...>` in `dir`: (exit code, stdout, stderr).
 fn run(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args(args)
@@ -26,24 +26,8 @@ fn run(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
         .env("DATUM_GATE_CACHE", "off")
         .output()
         .expect("run datum");
-    let strip = |b: &[u8]| {
-        let s = String::from_utf8_lossy(b).into_owned();
-        let mut out = String::new();
-        let mut it = s.chars().peekable();
-        while let Some(c) = it.next() {
-            if c == '\u{1b}' {
-                for d in it.by_ref() {
-                    if d.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    };
-    (out.status.code(), strip(&out.stdout), strip(&out.stderr))
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
 }
 
 const PROJECT: &str = r#"[project]

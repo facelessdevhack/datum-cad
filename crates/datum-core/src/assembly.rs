@@ -1994,6 +1994,14 @@ impl LooseReason {
             LooseReason::SlidesOff => "free to slide off its pin / guide",
         }
     }
+
+    /// Whether such a part IS loose, or only not proven to be held.
+    pub fn status(self) -> crate::discharge::Status {
+        match self {
+            LooseReason::PendingRetention => crate::discharge::Status::Indeterminate,
+            _ => crate::discharge::Status::Fail,
+        }
+    }
 }
 
 /// What a nest leaves free that geometry must rule out.

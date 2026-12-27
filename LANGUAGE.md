@@ -1497,6 +1497,7 @@ All take **positional arguments only**.
 | `rotate(solid, ax, ay, az, angle)` | `(Solid, Number, Number, Number, Angle)` | `Solid` |
 | `mirror(solid, nx, ny, nz)` | `(Solid, Number, Number, Number)` | `Solid` |
 | `intersect(a, b)` | `(Solid, Solid)` | `Solid` |
+| `reference(solid)` | `(Solid)` | `Solid`, environment geometry: placed with the machine, never fabricated or mounted (§9.5) |
 | `fillet_edges(edges, radius)` | `(EdgeSet, Length)` | `Solid` |
 | `chamfer_edges(edges, distance)` | `(EdgeSet, Length)` | `Solid` |
 | `fillet_in(solid, radius, region)` | `(Solid, Length, Solid)` | `Solid` |
@@ -1557,7 +1558,6 @@ All take **positional arguments only**.
 | `printed_thread_hole_iso(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
-| `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
 - `cylinder`'s first argument is a **diameter**, not a radius. Diameter and height must be
@@ -3106,7 +3106,7 @@ retaining part) is unconditional. An undecidable proof is `W0721` (INDETERMINATE
 
 **Enforcement (D13).** `build -o`, `export` and `assembly -o` run every joint's proofs BEFORE
 writing (the proofs and the insertion order of an UNCHANGED design are reused from the
-gate-verdict cache, `DATUM_GATE_CACHE` — AGENTS.md; `note: gate verdict reused from cache`): a FAIL writes nothing (exit `1`); an INDETERMINATE writes nothing (exit `3`) unless
+gate-verdict cache, `DATUM_GATE_CACHE` — docs/COMPILER.md; `note: gate verdict reused from cache`): a FAIL writes nothing (exit `1`); an INDETERMINATE writes nothing (exit `3`) unless
 `--allow-indeterminate`. `verify` runs them too; `assembly` prints a per-joint proof table.
 Insertion: a keyed joint is assembled by turning to its assembly pose, then a straight push
 (the turn itself is swept); a snap joint passes its partner's hooks through a CERTIFIED
@@ -3407,6 +3407,8 @@ are never placed one by one, and never by a coordinate.
 | `tensioner(points, direction, lo, hi [, idler])` | `([Count], (n, n, n), Length, Length [, Solid])` | `Tensioner` |
 | `wheel(part, center, axis, pitch_radius)` | `(Solid, (Length, Length, Length), (n, n, n), Length)` | `Wheel` |
 | `ride(track, path, links, phase [, tensioner] [, wheels])` | `(Solid, Path, [Solid], Length [, Tensioner] [, [Wheel]])` | `()` (a statement) |
+| `drop_in(direction)` | `((n, n, n))` | `RideAssembly`, the last argument of `ride`: every link is lowered along `direction` |
+| `thread_from(entry [, direction])` | `(Length [, (n, n, n)])` | `RideAssembly`, the last argument of `ride`: the chain is threaded in at the arc length `entry` of the path |
 
 - **`track`** — the solid the path is DRAWN IN: the track part, or a feature it is built from
   (a channel cutter, a rail) — the path's points are FEATURE-LOCAL coordinates in its modelling
@@ -5049,6 +5051,12 @@ living hinge. See [the spring diagnostic catalog](docs/ERRORS.md#4f-springs--the
 
 Subcommands (each accepts a `.datum` file or a module directory):
 
+- `datum help [NAME]` — the passages of this reference and of `docs/ERRORS.md` about one builtin, one error code, one
+  section or one command (`datum help compression_spring`, `E0422`, `9.6`, `assembly`), or a short guide
+  (`datum help quickstart`, `datum help mechanisms`). An unknown name is exit `2`.
+- `--brief` and `--json` (`check`, `build`, `verify`, `assembly`, `export`) — a report without what passed, and a report as
+  JSON Lines. Colours and drawn carets appear only on a terminal that no agent uses, and `NO_COLOR` takes the colours away.
+  See `docs/CLI.md`.
 - `--printer <id>` (every subcommand) — the DEFAULT printer of the design's `datum-printer.toml`
   (§11.4): it prints every part whose source names no printer, over `[printer] default` of
   datum.toml. Every compiling command builds with the nearest `datum-printer.toml` walking up from
@@ -5097,7 +5105,7 @@ Subcommands (each accepts a `.datum` file or a module directory):
   is pushed as an update of a folder (an existing one with `--folder` / `--into`, else a new one
   in the project; with `--tree` a folder TREE by `datum.toml`'s `[tree]` rules, §7.5), and every
   build script ends with the datum check against datum's own build. Codes `E0925`, `E0926`, `E0928`–`E0930`, `E0951`–`E0953`, `E0955`, `E0956`
-  (`docs/ERRORS.md` §4e); every flag: `AGENTS.md`; the whole flow: `docs/targets/FUSION.md` §14–§15.
+  (`docs/ERRORS.md` §4e); every flag: `docs/CLI.md`; the whole flow: `docs/targets/FUSION.md` §14–§15.
 - `datum names list|register|rename|retire|rebind|csv|backfill PATH …` — the design's part names
   and the project's name registry (§7.5): `list` (every named part, the identity of its part, its
   registry status), `register` (record every unregistered name; the design must be accepted),
@@ -5243,7 +5251,7 @@ Subcommands (each accepts a `.datum` file or a module directory):
   (exit `2`, only `E0476` exit `1`): `docs/ERRORS.md` §6, `E0473`–`E0479`, `E0491`.
   Only numbers are set: a `Text` argument keeps its default ([§6.4](#64-texts-text)).
 - `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
-  MCP server on stdin / stdout, started by the agent's client (`AGENTS.md`, "Viewer").
+  MCP server on stdin / stdout, started by the agent's client (`docs/VIEWER_AGENT.md`).
 - `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip

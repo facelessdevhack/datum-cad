@@ -10,7 +10,7 @@
 .github/test-times.json holds [wall s, CPU s] of every test that takes LONG or more. Such a test
 gets a process of its own; the others share one per binary, up to CHUNK of them, on parallel threads
 as under `cargo test` (that is what runs the kernel's locks against each other, see "Kernel threads"
-in AGENTS.md). No test may count on sharing a process with another one.
+in docs/COMPILER.md). No test may count on sharing a process with another one.
 
 The processes go to the shard with the least CPU time so far, dearest first. A shard starts them
 longest first, the next one as soon as a core is idle, so several run side by side; what stands in

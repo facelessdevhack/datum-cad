@@ -4,21 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_jams.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3087 bytes, sha256 c82f7df19c8499c26dd38c469e3c2a3f86f8f81cd5dba6a9ac2a7b07da6447cb
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 635 bytes, sha256 eea8baf6fa3ebf93ec5c7e5f9def2c939b319128f0ba57f8b2119f30283bb763
+----- stdout -----
+----- stderr -----
 [E0796] Error: the fit JAMS: at worst case (tail +0.2mm, socket −0.2mm) a 0.1mm fit leaves -0.1mm per side, below the 0.05mm a printed sliding fit needs — use a fit of at least 0.25mm per side (or leave it out: it is derived from the process tolerance)
-    ╭─[ crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_jams.datum:11:5 ]
-    │
-  4 │     let d = dovetail_joint(10mm, 9mm, 6mm, 14deg, 60N, 0.1mm);
-    │             ────────────────────────┬────────────────────────  
-    │                                     ╰────────────────────────── the dovetail
-    │ 
- 11 │     joint(s, t);
-    │     ─────┬─────  
-    │          ╰─────── the fit JAMS: at worst case (tail +0.2mm, socket −0.2mm) a 0.1mm fit leaves -0.1mm per side, below the 0.05mm a printed sliding fit needs — use a fit of at least 0.25mm per side (or leave it out: it is derived from the process tolerance)
-────╯
-
+  at crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_jams.datum:11:5-16
+    11 |     joint(s, t);
+  at crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_jams.datum:4:13-62: the dovetail
+    4 |     let d = dovetail_joint(10mm, 9mm, 6mm, 14deg, 60N, 0.1mm);
 error: `crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_jams.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

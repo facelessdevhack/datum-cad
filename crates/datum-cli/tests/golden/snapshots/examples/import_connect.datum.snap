@@ -5,10 +5,10 @@ $ datum check examples/import_connect.datum
 exit: 0
 stdout: 247 bytes, sha256 1f74d0f696abc47ccb48442f3cd6b0c5ab6be9d1f52f9a43086a1d3f16937237
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: assembly [cnc_mill] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process cnc_mill
 DFM: manufacturability checks passed for assembly (cnc_mill)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("cnc_mill")
 deferred_obligations: 0

@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__tuple_index_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1121 bytes, sha256 e3c81bd45594dc59b2c1c0bee5fc2ec32aa96dfcbdc4b37c68e1d582129f215b
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 311 bytes, sha256 c9e841cede9f19df89222a87d0b0085c4fcf69401d7f701a208a750cf49e78dd
+----- stdout -----
+----- stderr -----
 [E0117] Error: a tuple cannot be indexed; destructure it with `let (a, b) = ...`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__tuple_index_rejected.datum:7:25 ]
-   │
- 7 │                 let x = t[0];
-   │                         ──┬─  
-   │                           ╰─── a tuple cannot be indexed; destructure it with `let (a, b) = ...`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__tuple_index_rejected.datum:7:25-29
+    7 |                 let x = t[0];
 error: `crates/datum-cli/tests/golden/negative/typeck__tuple_index_rejected.datum` rejected with 1 error
 ----- end -----

@@ -7683,6 +7683,55 @@ pub struct JointRow {
 }
 
 impl JointRow {
+    /// What the joint holds against what the design asks of it.
+    fn hold_shown(&self) -> Option<String> {
+        if self.altered() && self.analytic.snap.is_some() {
+            Some(format!(
+                "NOT PROVEN — the feature was altered (see `intact`) vs {}N required",
+                num(self.hold.0)
+            ))
+        } else if let Some(ln) = self
+            .analytic
+            .locked
+            .filter(|_| self.analytic.lock.is_some())
+        {
+            Some(format!(
+                "LOCKED pull-out ≥ {}N proven (by strength: {} first) vs {}N \
+                     required{}; with the collar open (unlocked) ≥ {}N (elastic); the collar's \
+                     detent holds ≥ {}N",
+                num(ln.locked.capacity),
+                ln.locked.mode,
+                num(self.hold.0),
+                if self.hold.1 {
+                    ""
+                } else {
+                    " (default, not derived from loads)"
+                },
+                num(ln.elastic),
+                num(ln.detent.hold)
+            ))
+        } else if let Some(sn) = &self.analytic.snap {
+            let spec_hold = self.hold;
+            let unlocked = if self.locked_unjoined {
+                " — UNLOCKED: the collar is not joined, elastic hold only [W0724]"
+            } else {
+                ""
+            };
+            Some(format!(
+                "pull-out ≥ {}N proven vs {}N required{}{unlocked}",
+                num(sn.pullout_force),
+                num(spec_hold.0),
+                if spec_hold.1 {
+                    ""
+                } else {
+                    " (default, not derived from loads)"
+                }
+            ))
+        } else {
+            None
+        }
+    }
+
     /// The joined status of every proof of the joint (the insertion verdict included,
     /// once applied).
     pub fn status(&self) -> Status {
@@ -7957,6 +8006,32 @@ impl JointReport {
         out
     }
 
+    /// What the joints hold against what the design asks of them: of several alike the first,
+    /// with how many more there are.
+    pub fn holds(&self) -> Vec<String> {
+        let mut found: Vec<(String, String, usize)> = Vec::new();
+        for (i, r) in self.rows.iter().enumerate() {
+            let Some(hold) = r.hold_shown() else { continue };
+            match found.iter_mut().find(|(_, h, _)| *h == hold) {
+                Some((_, _, more)) => *more += 1,
+                None => found.push((
+                    format!(
+                        "joint #{i} {} `{}` ⟵ `{}`",
+                        r.label, r.site.names.0, r.site.names.1
+                    ),
+                    hold,
+                    0,
+                )),
+            }
+        }
+        (found.into_iter())
+            .map(|(joint, hold, more)| match more {
+                0 => format!("{joint}: {hold}"),
+                n => format!("{joint} and {n} more like it: {hold}"),
+            })
+            .collect()
+    }
+
     /// The per-joint proof table (deterministic text).
     pub fn render_table(&self) -> String {
         let mut t = String::new();
@@ -7996,47 +8071,8 @@ impl JointReport {
                     l.detail
                 ));
             }
-            if r.altered() && r.analytic.snap.is_some() {
-                t.push_str(&format!(
-                    "    {:<13} NOT PROVEN — the feature was altered (see `intact`) vs {}N required\n",
-                    "hold",
-                    num(r.hold.0)
-                ));
-            } else if let Some(ln) = r.analytic.locked.filter(|_| r.analytic.lock.is_some()) {
-                t.push_str(&format!(
-                    "    {:<13} LOCKED pull-out ≥ {}N proven (by strength: {} first) vs {}N \
-                     required{}; with the collar open (unlocked) ≥ {}N (elastic); the collar's \
-                     detent holds ≥ {}N\n",
-                    "hold",
-                    num(ln.locked.capacity),
-                    ln.locked.mode,
-                    num(r.hold.0),
-                    if r.hold.1 {
-                        ""
-                    } else {
-                        " (default, not derived from loads)"
-                    },
-                    num(ln.elastic),
-                    num(ln.detent.hold)
-                ));
-            } else if let Some(sn) = &r.analytic.snap {
-                let spec_hold = r.hold;
-                let unlocked = if r.locked_unjoined {
-                    " — UNLOCKED: the collar is not joined, elastic hold only [W0724]"
-                } else {
-                    ""
-                };
-                t.push_str(&format!(
-                    "    {:<13} pull-out ≥ {}N proven vs {}N required{}{unlocked}\n",
-                    "hold",
-                    num(sn.pullout_force),
-                    num(spec_hold.0),
-                    if spec_hold.1 {
-                        ""
-                    } else {
-                        " (default, not derived from loads)"
-                    }
-                ));
+            if let Some(hold) = r.hold_shown() {
+                t.push_str(&format!("    {:<13} {hold}\n", "hold"));
             }
             if let Some(reach) = &r.analytic.reach {
                 t.push_str(&format!(

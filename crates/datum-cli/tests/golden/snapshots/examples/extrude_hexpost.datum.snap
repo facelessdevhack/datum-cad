@@ -5,10 +5,10 @@ $ datum check examples/extrude_hexpost.datum
 exit: 0
 stdout: 143 bytes, sha256 4f22e6a7249ebea336740fdde1f9c78e23497da08219ca2421c3951076789f20
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: hex_post [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for hex_post (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__box_with_a_non_length_extent_is_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1849 bytes, sha256 07534687df45c324fff233c7ecd1cc1f353527da8d37ae0122cf63404a6be074
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 377 bytes, sha256 d228552654f9d2277b277f1f39abf5dec6634605eb0656bd3900c54716fc9b7d
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 2 of `box` expects `Length`, found `Angle`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__box_with_a_non_length_extent_is_rejected.datum:2:54 ]
-   │
- 2 │             fn plate() -> Solid { return box(60.0mm, 20deg, 5.0mm); }
-   │                                                      ──┬──  
-   │                                                        ╰──── argument 2 of `box` expects `Length`, found `Angle`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__box_with_a_non_length_extent_is_rejected.datum:2:54-59
+    2 |             fn plate() -> Solid { return box(60.0mm, 20deg, 5.0mm); }
 error: `crates/datum-cli/tests/golden/negative/typeck__box_with_a_non_length_extent_is_rejected.datum` rejected with 1 error
 ----- end -----

@@ -4,21 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/connector__e0368_a_second_builder_call_fused_into_nothing.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3632 bytes, sha256 9c48a71a07b2f34a615da7e8d28e8e82496c822d8c557ca117e108455b7d276d
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 1042 bytes, sha256 60b409fc98117c4ba588c6bd53c9c237040fa0486745c41ebc7fb7769b63de52
+----- stdout -----
+----- stderr -----
 [E0368] Error: this printed screw joins a shape that is material of no emitted part: its placed `printed_thread` is fused into / cut from nothing — either a second call of a builder function (each call makes a NEW shape: a separate copy, not the feature in the part) or a whole part left out of the `emit`, so the connector would hold nothing in place — if it is a feature of a part, pass the shape you fused / cut into the part (bind it once with `let` and use that binding in both places); if it is a whole part, emit it with the assembly
-    ╭─[ crates/datum-cli/tests/golden/negative/connector__e0368_a_second_builder_call_fused_into_nothing.datum:14:5 ]
-    │
-  3 │ fn th() -> Solid { return printed_thread(6mm, 1mm, 5mm); }
-    │                           ──────────────┬──────────────  
-    │                                         ╰──────────────── built here; in no emitted part
-    │ 
- 14 │     screw(hole, th());
-    │     ────────┬────────  
-    │             ╰────────── this printed screw joins a shape that is material of no emitted part: its placed `printed_thread` is fused into / cut from nothing — either a second call of a builder function (each call makes a NEW shape: a separate copy, not the feature in the part) or a whole part left out of the `emit`, so the connector would hold nothing in place — if it is a feature of a part, pass the shape you fused / cut into the part (bind it once with `let` and use that binding in both places); if it is a whole part, emit it with the assembly
-────╯
-
+  at crates/datum-cli/tests/golden/negative/connector__e0368_a_second_builder_call_fused_into_nothing.datum:14:5-22
+    14 |     screw(hole, th());
+  at crates/datum-cli/tests/golden/negative/connector__e0368_a_second_builder_call_fused_into_nothing.datum:3:27-56: built here; in no emitted part
+    3 | fn th() -> Solid { return printed_thread(6mm, 1mm, 5mm); }
 error: `crates/datum-cli/tests/golden/negative/connector__e0368_a_second_builder_call_fused_into_nothing.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
