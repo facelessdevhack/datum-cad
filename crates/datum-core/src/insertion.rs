@@ -12207,7 +12207,7 @@ mod tests {
                 index: 0,
             }],
             edges: Vec::new(),
-            dangling: Vec::new(),
+            ..Default::default()
         };
         let solved = SolveResult {
             placements: vec![Some(crate::assembly::Transform {

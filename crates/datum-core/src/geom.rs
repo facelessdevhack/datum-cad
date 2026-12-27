@@ -10106,7 +10106,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 .with_code("E0456")
             })?;
         match cut_effect(self.backend, base, cutter, result) {
-            CutEffect::Removed => Ok(result),
+            CutEffect::Removed => self.whole_after_pocket(base, result, &site, pocket_d, span),
             CutEffect::Missed => Err(Diagnostic::error(
                 format!(
                     "the pocket removes nothing: it goes through the middle of the base's extent, \
@@ -10120,6 +10120,40 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .with_code("E0456")),
             effect => Err(cut_refused("pocket_to_fit", effect, span)),
         }
+    }
+
+    /// `E0456` where the pocket cut its base in pieces: the base is wide enough in its extent, but
+    /// not at the pocket (a slim bar that stands at an angle), so the pocket opens through its sides.
+    /// A hole or a slot that the pocket meets leaves the base in one piece, and is no fault.
+    fn whole_after_pocket(
+        &mut self,
+        base: Handle,
+        result: Handle,
+        site: &PocketSite,
+        pocket_d: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        // A backend without a kernel has no bodies to count.
+        let Ok(before) = self.backend.solids_of(base).map(|s| s.len()) else {
+            return Ok(result);
+        };
+        let problem = match self.backend.solids_of(result).map(|s| s.len()) {
+            Ok(after) if after <= before => return Ok(result),
+            Ok(after) => format!(
+                "the pocket cuts the base in pieces: it had {before} {} and has {after} with the \
+                 pocket. The pocket is {}mm wide and goes through the base at x = {}mm, y = {}mm, \
+                 where the base is too narrow to leave a wall round it. Make the base wider there",
+                if before == 1 { "body" } else { "bodies" },
+                crate::joint::num(pocket_d),
+                crate::joint::num(site.cx),
+                crate::joint::num(site.cy)
+            ),
+            Err(e) => format!(
+                "whether the pocket leaves the base in one piece could not be told (kernel: {})",
+                e.message
+            ),
+        };
+        Err(Diagnostic::error(problem, span).with_code("E0456"))
     }
 
     /// Lower an `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` (Pillar 5

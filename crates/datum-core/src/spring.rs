@@ -562,9 +562,8 @@ pub(crate) use crate::seating::Owner;
 impl<'a> SpringBindings<'a> {
     /// Look up the member of every interface, by the rule of the connector graph.
     pub fn new(design: &'a Design, graph: &'a AssemblyGraph) -> Self {
-        let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
         let shapes: Vec<ShapeId> = design.interfaces.iter().map(|i| i.face.shape).collect();
-        let owners = crate::seating::owners(design, &members, &shapes);
+        let owners = crate::seating::owners(design, graph, &shapes);
         Self {
             design,
             graph,

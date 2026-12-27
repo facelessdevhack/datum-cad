@@ -105,6 +105,53 @@ fn the_step_has_the_right_part_in_the_seat_in_every_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=the exported file has a body that is fused with a copy of the base on that base, and a moved group in the seat of its interface; fails_when=the group in the fused body is asked for the connector, or the parts listed beside the moved group are taken for it; why_new=the first was an error, the second stayed 50 mm off in silence; seam=none; no_claim=none
+#[test]
+fn the_step_has_a_fused_copy_and_a_moved_group_in_their_seats() {
+    let dir = scratch("copies");
+    let src = format!(
+        "{BASE_AND_LID}    emit assembly(base, fuse(lid, move(base, 28mm, 0mm, 0mm)));\n}}\n"
+    )
+    .replace("    obligation(interference(base, lid) <= 0.0, fdm);\n", "");
+    let got = build(&dir, "fused", &src);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_box(got[0].1, [0.0, 0.0, 0.0, 30.0, 30.0, 10.0], "the base");
+    assert_box(got[1].1, [0.0, 0.0, 10.0, 58.0, 30.0, 20.0], "the lid");
+    let got = build(
+        &dir,
+        "group",
+        "struct S { d: Length }
+fn main() { process fdm;
+    let base = box(30mm, 30mm, 10mm);
+    let a = move(box(5mm, 5mm, 5mm), 0mm, 0mm, 20mm);
+    let b = move(box(5mm, 5mm, 5mm), 10mm, 0mm, 20mm);
+    let pair = union(a, b);
+    glue(provide(base.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 10mm, 10mm)),
+         provide(pair.f, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 20mm)));
+    emit assembly(base, move(pair, 50mm, 0mm, 0mm), a, b);
+}
+",
+    );
+    let mut boxes: Vec<[f64; 6]> = got.iter().map(|b| b.1).collect();
+    boxes.sort_by(|p, q| {
+        p[1].total_cmp(&q[1])
+            .then(p[0].total_cmp(&q[0]))
+            .then(p[2].total_cmp(&q[2]))
+    });
+    let want = [
+        [0.0, 0.0, 0.0, 30.0, 30.0, 10.0],
+        [0.0, 0.0, 20.0, 5.0, 5.0, 25.0],
+        [10.0, 0.0, 20.0, 15.0, 5.0, 25.0],
+        [0.0, 10.0, 10.0, 5.0, 15.0, 15.0],
+        [10.0, 10.0, 10.0, 15.0, 15.0, 15.0],
+    ];
+    assert_eq!(boxes.len(), want.len(), "{boxes:?}");
+    for (got, want) in boxes.into_iter().zip(want) {
+        assert_box(got, want, "the pair");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=no command writes a file of a design whose connector is not followed; fails_when=build, export or the assembly leave the check out; why_new=the codes are new; seam=none; no_claim=none
 #[test]
 fn nothing_is_written_where_a_connector_is_not_followed() {
@@ -286,5 +333,71 @@ fn a_base_that_is_open_in_the_middle_is_refused() {
         text.contains("E0456") && text.contains("removes nothing"),
         "{text}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=a pocket that opens through both sides of a slim base is an error, a hole that it meets is none; fails_when=the wall is judged by the bounding box alone; why_new=a bar at 45 degrees was cut in two and accepted; seam=none; no_claim=a pocket that opens one side only is accepted
+#[test]
+fn a_pocket_that_cuts_its_base_in_pieces_is_refused() {
+    let dir = with_plug("pieces");
+    let bar = "rotate(box(60mm, 8mm, 25mm), 0, 0, 1, 45deg)";
+    let two = format!("union({bar}, move(box(4mm, 4mm, 25mm), 38mm, 0mm, 0mm))");
+    for (name, base, words) in [
+        ("bar", bar, "had 1 body and has 2"),
+        ("two", two.as_str(), "had 2 bodies and has 3"),
+    ] {
+        std::fs::write(dir.join("bar.datum"), pocketed(base, "g6")).expect("write the design");
+        let (code, text) = run(&dir, &["build", "bar.datum", "-o", "bar.step"]);
+        assert_eq!(code, Some(1), "{name}: {text}");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            text.contains("E0456") && text.contains(words),
+            "{name}: {text}"
+        );
+    }
+    // A screw hole that the pocket meets, and a base of two bodies that keeps both.
+    let hole = "cut(box(60mm, 40mm, 25mm), move(rotate(cylinder(4mm, 90mm, datum_z()), 0, 1, 0, 90deg), -9mm, 20mm, 12mm))";
+    let pair = "union(box(60mm, 40mm, 25mm), move(box(60mm, 2mm, 25mm), 0mm, 41mm, 0mm))";
+    for (name, base, bodies) in [("hole", hole, 1), ("pair", pair, 2)] {
+        assert_eq!(
+            build(&dir, name, &pocketed(base, "g6")).len(),
+            bodies,
+            "{name}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=the part that a pocket or a channel is made for is seated, not the body with the pocket; fails_when=the second operand counts as material of the body; why_new=the kernel-free test has no imported part; seam=none; no_claim=the bevel
+#[test]
+fn the_part_that_a_pocket_is_made_for_is_seated() {
+    let dir = with_plug("insert");
+    let foot = [-20.0, 0.0, 0.0, -10.0, 10.0, 5.0];
+    for (n, tray) in [
+        "pocket_to_fit(block, plug.mate_outer, g6)",
+        "insertion_channel(block, plug, block.face_top, 20mm, 0.3mm)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = format!(
+            "import_geometry plug \"plug.step\";
+struct S {{ d: Length }}
+fn main() {{ process fdm;
+    let foot = move(box(10mm, 10mm, 5mm), -20mm, 0mm, 0mm);
+    let block = box(60mm, 40mm, 30mm);
+    let tray = {tray};
+    glue(provide(foot.t, S {{ d: 1mm }}, move(box(1mm, 1mm, 1mm), -15mm, 5mm, 5mm)),
+         provide(plug.b, S {{ d: 1mm }}, box(1mm, 1mm, 1mm)));
+    emit assembly(foot, tray, fillet(plug, 0.5mm));
+}}
+"
+        );
+        let got = build(&dir, &format!("insert{n}"), &src);
+        assert_eq!(got.len(), 3, "{tray}: {got:?}");
+        assert_box(got[0].1, foot, tray);
+        assert_box(got[1].1, [0.0, 0.0, 0.0, 60.0, 40.0, 30.0], tray);
+        assert_box(got[2].1, [-21.0, -1.0, 5.0, -9.0, 11.0, 23.0], tray);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

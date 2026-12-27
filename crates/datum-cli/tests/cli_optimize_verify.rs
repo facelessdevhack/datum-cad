@@ -1135,6 +1135,15 @@ fn assert_says(source: &str, claims: &[(&str, &str)]) {
     assert_said(source, &verify(source).1, claims);
 }
 
+/// Assert that `verify` measures nothing and has this `code` for the design.
+fn assert_refused(source: &str, code: &str) {
+    let (exit, said) = verify(source);
+    assert!(
+        exit == Some(1) && said.contains(code),
+        "{code}\n{source}\n{said}"
+    );
+}
+
 /// [`assert_says`] where it `said` that of the `source`.
 fn assert_said(source: &str, said: &str, claims: &[(&str, &str)]) {
     for (claim, verdict) in claims {
@@ -1242,11 +1251,12 @@ fn some_members_of_a_union_only_violate_what_is_asked_of_it() {
 // deliverable; seam=Poses::pose_by_pose; no_claim=-
 #[test]
 fn a_moved_group_is_measured_in_every_deliverable() {
+    // By itself the group is no assembly: the connector in it would do nothing, which is an error.
     for (emit, verdict) in [
         ("assembly(a, b, group)", "PASS"),
-        ("group", "FAIL"),
-        ("assembly(a, b, group); emit group", "FAIL"),
-        ("group; emit assembly(a, b, group)", "FAIL"),
+        ("group", "[E0338]"),
+        ("assembly(a, b, group); emit group", "[E0338]"),
+        ("group; emit assembly(a, b, group)", "[E0338]"),
     ] {
         let claims = [("interference(group) <= 0", verdict)];
         let told = obligations(&claims);
@@ -1263,7 +1273,10 @@ fn a_moved_group_is_measured_in_every_deliverable() {
                 emit {emit};
             }}"
         );
-        assert_says(&source, &claims);
+        match verdict {
+            "PASS" => assert_says(&source, &claims),
+            _ => assert_refused(&source, verdict),
+        }
     }
 }
 
@@ -1937,7 +1950,9 @@ fn what_a_machine_asks_of_a_region_is_decided() {
     for (parts, emit, claims) in [
         (
             heads
-                + "let slides = move(box(60mm, 60mm, 5mm), -10mm, -10mm, -5mm);
+                + "let joint = move(cylinder(1mm, 1mm, datum_z()), 20mm, 10mm, 0mm);
+                glue(provide(head_a.joint, Seat { d: 1mm }, joint), provide(head_b.joint, Seat { d: 1mm }, joint));
+                let slides = move(box(60mm, 60mm, 5mm), -10mm, -10mm, -5mm);
                 let floor = move(box(99mm, 99mm, 0.2mm), -20mm, -20mm, 0mm);
                 let head_free = cut(union(head_a, head_b), floor);",
             "assembly(head_a, head_b, turns_a, turns_b, slides)",
@@ -1951,7 +1966,8 @@ fn what_a_machine_asks_of_a_region_is_decided() {
     ] {
         let told = obligations(claims);
         let source = format!(
-            "fn plate() -> Solid {{ return fuse(box(70mm, 40mm, 5mm), box(5mm, 40mm, 20mm)); }}
+            "struct Seat {{ d: Length }}
+            fn plate() -> Solid {{ return fuse(box(70mm, 40mm, 5mm), box(5mm, 40mm, 20mm)); }}
             fn washer(x: Length) -> Solid {{
                 return cut(move(cylinder(20mm, 2mm, datum_z()), x, 20mm, 5mm),
                     move(cylinder(10mm, 9mm, datum_z()), x, 20mm, 0mm));
@@ -2549,18 +2565,13 @@ fn a_member_that_a_connector_places_goes_before_its_pattern() {
         );
         assert_says(&source, &claims);
     }
-    // In a section view the connectors put nothing together, as they do with the union by itself: 20 mm between the two.
-    let claims = [
-        ("interference(machine) <= 0", "INDETERMINATE"),
-        ("clearance(base, knob) >= 19mm", "PASS"),
-    ];
-    let told = obligations(&claims);
+    // In a section view the connectors put nothing together, as they do with the union by itself: it is refused.
     let source = format!(
         "struct Seat {{ d: Length }}
         fn main() {{ process fdm; {parts} {told}
             emit cut(union(machine, post), move(box(99mm, 99mm, 99mm), 20mm, -1mm, -1mm)); }}"
     );
-    assert_says(&source, &claims);
+    assert_refused(&source, "[E0338]");
 }
 
 // Value: protects=the first line says `best known` exactly where a better value is INDETERMINATE: also one

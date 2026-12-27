@@ -140,7 +140,7 @@ fn plan(
                     b: 1,
                     connector: edge.connector,
                 }],
-                dangling: Vec::new(),
+                ..Default::default()
             };
             let subpose = SolveResult {
                 placements: indices.map(|i| solved.placement(i)).to_vec(),

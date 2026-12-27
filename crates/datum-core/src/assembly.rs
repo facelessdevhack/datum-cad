@@ -345,6 +345,12 @@ pub struct AssemblyEdge {
 pub struct AssemblyGraph {
     /// The sub-parts, in deterministic member order. `parts[0]` is the ground.
     pub parts: Vec<SubPart>,
+    /// The `union`s that were taken apart into `parts`, by shape id ([`taken_apart`]).
+    pub groups: Vec<ShapeId>,
+    /// The interface shapes that are in several `parts` in the same way, where these stand to each
+    /// other as they were built, so that each is as good as the other, and the one that is taken
+    /// ([`crate::seating::connect`]). By shape id.
+    pub settled: Vec<(ShapeId, usize)>,
     /// The connector edges between sub-parts, in connector source order. A
     /// connector whose two interfaces resolve to the SAME member, or to a member
     /// that is not in `parts`, is dropped (it cannot position anything) — recorded
@@ -382,9 +388,14 @@ impl AssemblyGraph {
 /// mapped to the two members that OWN its joined interfaces (an interface lives on
 /// a shape; [`crate::seating::owners`] says which member that is, whatever their order).
 ///
+/// The members are LEAF parts ([`leaf_members`]): a NESTED `assembly(...)` is flattened, and
+/// every connector, its inner ones too, is mapped onto the leaves, so it places correctly
+/// instead of collapsing one level. A design with no shapes has no members.
+///
 /// Deterministic and kernel-free.
 pub fn build_graph(design: &Design) -> AssemblyGraph {
-    graph_over(design, top_level_members(design))
+    let root = crate::history::assembly_root(design);
+    graph_over(design, root.as_slice())
 }
 
 /// The connector graph of ONE deliverable: exactly [`build_graph`], but over the leaf
@@ -394,58 +405,21 @@ pub fn build_graph(design: &Design) -> AssemblyGraph {
 /// by the per-part export so its members, names and panel nuts are the same ones the
 /// assembled STEP uses.
 pub fn build_graph_for(design: &Design, root: ShapeId) -> AssemblyGraph {
-    graph_over(design, leaf_members(design, root))
+    graph_over(design, &[root])
 }
 
-/// The graph over a given member list (see [`build_graph`]).
-pub(crate) fn graph_over(design: &Design, members: Vec<ShapeId>) -> AssemblyGraph {
-    let parts: Vec<SubPart> = members
-        .iter()
-        .enumerate()
-        .map(|(index, &shape)| SubPart { shape, index })
-        .collect();
-
-    let sides = crate::seating::connector_shapes(design);
-    let owners = crate::seating::owners(design, &members, sides.as_flattened());
-    let mut edges = Vec::new();
-    let mut dangling = Vec::new();
-    for (ci, side) in owners.as_chunks::<2>().0.iter().enumerate() {
-        match (side[0].member(), side[1].member()) {
-            (Some(a), Some(b)) if a != b => {
-                edges.push(AssemblyEdge {
-                    a,
-                    b,
-                    connector: ci,
-                });
-            }
-            // A self-loop or an interface with no single owner positions nothing
-            // ([`crate::seating::diagnostics`]).
-            _ => dangling.push(ci),
-        }
-    }
-
-    AssemblyGraph {
-        parts,
-        edges,
-        dangling,
-    }
-}
-
-/// The assembly's LEAF members, as shape ids in deterministic order.
-///
-/// If the design's deliverable root is a `union` (an `assembly(...)`), its inputs
-/// are the members — and a member that is ITSELF a union (a NESTED `assembly(...)`)
-/// is RECURSIVELY FLATTENED to its own leaf members, so the whole nested tree
-/// reduces to a flat list of leaf shapes. The connector graph then maps every
-/// connector (including the inner ones) onto these leaves ([`crate::seating::owners`]),
-/// so a nested assembly places correctly instead of collapsing one level. A single
-/// non-union root (e.g. a lone `bushing`) is itself the only member; a design with
-/// no shapes has no members.
-fn top_level_members(design: &Design) -> Vec<ShapeId> {
-    match crate::history::assembly_root(design) {
-        Some(root) => leaf_members(design, root),
-        None => Vec::new(),
-    }
+/// The graph over the leaf members of all `roots` together (see [`build_graph`]).
+pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
+    let (members, groups) = taken_apart(design, roots);
+    let parts = members.into_iter().enumerate();
+    let members = AssemblyGraph {
+        parts: parts
+            .map(|(index, shape)| SubPart { shape, index })
+            .collect(),
+        groups,
+        ..Default::default()
+    };
+    crate::seating::connect(design, members)
 }
 
 /// The LEAF members under `root`, in deterministic order: a `union` (what
@@ -459,12 +433,22 @@ pub fn leaf_members(design: &Design, root: ShapeId) -> Vec<ShapeId> {
 
 /// The leaf members of all `roots`, each once.
 pub fn parts_of(design: &Design, roots: &[ShapeId]) -> Vec<ShapeId> {
+    taken_apart(design, roots).0
+}
+
+/// The leaf members of all `roots`, each once, and the `union`s that were taken apart for them, by
+/// shape id. (Another `union` of the same parts is none of these.)
+fn taken_apart(design: &Design, roots: &[ShapeId]) -> (Vec<ShapeId>, Vec<ShapeId>) {
     let mut members = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for &root in roots {
         flatten_union_members(design, root, &mut members, &mut seen);
     }
-    members
+    let is_union = |id: &ShapeId| {
+        let shape = design.shapes.get(id.0);
+        shape.is_some_and(|s| matches!(s.kind, crate::ir::ShapeKind::Union))
+    };
+    (members, seen.into_iter().filter(is_union).collect())
 }
 
 /// Append the leaf members reachable from `shape`: a `union` contributes its inputs
@@ -1520,8 +1504,7 @@ pub(crate) fn shape_world_frame(
 
 /// The member of `graph` that `shape` belongs to ([`crate::seating::owners`]), if it is one.
 pub(crate) fn member_of(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Option<usize> {
-    let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
-    crate::seating::owners(design, &members, &[shape])
+    crate::seating::owners(design, graph, &[shape])
         .first()
         .and_then(|o| o.member())
 }
