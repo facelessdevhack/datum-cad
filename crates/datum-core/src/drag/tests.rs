@@ -945,6 +945,32 @@ fn main() {
     assert!((along - 100.0).abs() * half <= to.pixel, "{along}");
 }
 
+// Value: protects=a part that could go on in both directions is not said to be at the end of a
+// range; fails_when=a limit counts as active by how its multiplier compares with the others,
+// which without an active limit are all the noise of the solver.
+#[test]
+fn a_part_in_the_middle_of_its_range_is_at_no_end() {
+    let sled = machine(
+        r#"
+fn main() {
+    process fdm;
+    let track = body(1); let sled = body(2); sled.name = "sled";
+    rail(provide(track.r, pin(), along(0mm, 0mm, 0mm)), provide(sled.r, bore(), along(0mm, 0mm, 0mm)), 0mm, 300mm);
+    let machine = assembly(track, sled);
+    emit machine;
+}
+"#,
+    );
+    let drag = sled.drag();
+    let grab = sled.grab("sled", [0.0; 3]);
+    let home = &drag.home().coordinates;
+    for beside in [0.5, 5.0, 50.0] {
+        let pulled = sled.pull(&drag, home, &grab, &sight([100.0, beside, 0.0], ABOVE));
+        assert_eq!(pulled.end, End::Stopped { by: Vec::new() }, "{beside}");
+        assert!((pulled.pose.coordinates[0][0] - 100.0).abs() < 0.1);
+    }
+}
+
 // ---- The other kinds of joint ----
 
 // Value: protects=a carriage on a curved path is pulled along it and its pinion rolls with it,
