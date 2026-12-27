@@ -4541,6 +4541,11 @@ million triangles on the body or more than some 2 million on one face, or when t
 than their triangles should. Often that is seen before the triangles are made.
 **Fix:** choose a larger `--deflection`, or write large bodies one by one.
 
+What two bodies share (`interference`, collisions, the volume of a group) may take two billion steps for each pair of
+solids, whatever their size: one to two minutes of computing. A mesh in nearly the same place as another one, or in the
+body it was made from, can need more. Where no volume comes out, datum still knows a ball that lies in both and the volume
+of the smaller one. A check that these two decide passes or fails; any other is INDETERMINATE.
+
 ### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 
 All of these fire in plain `datum check` (the frames are computed without the kernel), with the

@@ -36,6 +36,8 @@ pub(crate) enum Failure {
     Whole(String),
     /// In the kernel's words: an error it returned, or its panic.
     Kernel(String),
+    /// A volume (mm³) that nobody can tell, but that lies between these two for certain; and why it cannot be told.
+    Between(f64, f64, Box<Failure>),
 }
 
 /// Every error of the kernel. (`Failure` is no `std::error::Error` itself, or this would clash with
@@ -52,7 +54,19 @@ impl Failure {
     pub(crate) fn without_code(self) -> Failure {
         match self {
             Failure::Coded(_, what) => Failure::Said(what),
+            Failure::Between(low, high, why) => {
+                Failure::Between(low, high, Box::new(why.without_code()))
+            }
             other => other,
+        }
+    }
+
+    /// The same for a volume of which it is known that it lies between these two (mm³), whatever was known before of a
+    /// part of it.
+    pub(crate) fn between(self, low: f64, high: f64) -> Failure {
+        match self {
+            Failure::Between(_, _, why) => Failure::Between(low, high, why),
+            why => Failure::Between(low, high, Box::new(why)),
         }
     }
 
@@ -67,6 +81,8 @@ impl Failure {
                 format!("{op}: the kernel lost a piece of this shape and has no result")
             }
             Failure::Kernel(what) => format!("the kernel, {op}: {what}"),
+            // (`message_err` of datum-occt reads it.)
+            Failure::Between(low, high, why) => format!("BETWEEN:{low}:{high}:{}", why.told(op)),
         }
     }
 }
@@ -138,6 +154,12 @@ pub(crate) fn set_limit(steps: u64, per_piece: u64) {
 /// The operation takes a shape of so many faces and edges, so it may work longer.
 pub(crate) fn allow_for(pieces: usize) {
     work::allow(pieces as u64 * PER_PIECE.load(Relaxed));
+}
+
+/// Runs a part of an operation that may do no more than `steps` of work, nor than is left for the operation, and is refused
+/// beyond them as the operation is.
+pub(crate) fn at_most<T>(steps: u64, part: impl FnOnce() -> Answer<T>) -> Answer<T> {
+    work::limited(steps.min(work::left()), part).unwrap_or_else(|stopped| Err(too_much(stopped)))
 }
 
 /// What one of several tries of an operation on so many pieces may do: a quarter of all.

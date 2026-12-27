@@ -586,6 +586,7 @@ fn build_round(
                     format!("the kernel failed: {what}")
                 }
                 Failure::Coded(_, what) => what,
+                e @ Failure::Between(..) => e.told("fillet"),
             });
         }
     }

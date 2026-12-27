@@ -440,3 +440,29 @@ fn an_stl_joined_with_a_solid_says_that_it_holds_none() {
         }
     }
 }
+
+// Value: protects=where no boolean tells what two bodies share, whoever asks still hears between which volumes it lies, so `interference(a, b) <= 1` of two balls in one place fails and is not left open (#238); fails_when=the kernel gives up on such a pair and says only why; why_new=the bounds came with OpenCASCADE's shim alone; seam=GeometryError::between; no_claim=that the kernel does not find the volume (then it has to be the right one)
+#[test]
+#[cfg(not(feature = "opencascade"))] // (OpenCASCADE takes minutes for this pair.)
+fn a_pair_that_no_boolean_tells_has_bounds() {
+    let mut b = OcctBackend::new();
+    let one = body(&mut b, &ball(22, 12.0), false);
+    let whole = b.volume(one).expect("volume");
+    let other = (b.locate(one, [0.0, 0.0, 1.0], 5e-5, [0.0; 3])).expect("placed");
+    for (who, told) in by_commons(&mut b, one, other) {
+        match told {
+            Ok(shared) => assert!(
+                (shared / whole - 1.0).abs() < 1e-3,
+                "{who}: {shared} of {whole}"
+            ),
+            Err(e) => {
+                let [low, high] = e.between.unwrap_or_else(|| panic!("{who}: {e:?}"));
+                assert!(
+                    low > 0.5 * whole && high < whole * (1.0 + 1e-6),
+                    "{who}: {e:?}"
+                );
+                assert!(high >= whole * (1.0 - 1e-6), "{who}: {e:?}");
+            }
+        }
+    }
+}

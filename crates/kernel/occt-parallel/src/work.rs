@@ -147,6 +147,11 @@ pub fn used() -> u64 {
     (LIMIT.get() - LATER.get() - SOON.get()) as u64
 }
 
+/// What the thread's operation may still do.
+pub fn left() -> u64 {
+    LATER.get().saturating_add(SOON.get()).max(0) as u64
+}
+
 /// The operation may do so much more: for one that learns the size of its operands on the way.
 pub fn allow(more: u64) {
     let more = i64::try_from(more).unwrap_or(NONE).min(NONE - LIMIT.get());
