@@ -5,7 +5,7 @@
 use super::{HardwareKind, HardwareStep, InsertionOrder};
 use crate::assembly::{member_display_names, member_in_words, AssemblyGraph};
 use crate::diag::Diagnostic;
-use crate::ir::Design;
+use crate::ir::{Connector, Design, StandardPartKind};
 use crate::mounting::fmt;
 
 /// Less than this (mm) short of what a bolt should have is nothing to tell.
@@ -18,14 +18,16 @@ pub enum HoldBy {
     Thread,
     /// Nothing that is modelled: its hole is wider than its thread there.
     Nothing,
+    /// The nut under that part, or the insert in its hole ([`crate::ir::Connector::nut`]).
+    Nut,
+    Insert,
 }
 
 impl HoldBy {
     /// The one with this number (`as u8`).
     pub fn of(number: u8) -> Option<HoldBy> {
-        [HoldBy::Thread, HoldBy::Nothing]
-            .into_iter()
-            .find(|by| *by as u8 == number)
+        let all = [HoldBy::Thread, HoldBy::Nothing, HoldBy::Nut, HoldBy::Insert];
+        all.into_iter().find(|by| *by as u8 == number)
     }
 }
 
@@ -81,15 +83,41 @@ fn of_equal_bolts(
     };
     let wants = screw.dimensions.get("nominal")?.value;
     let deep = step.engaged;
+    let more = hold.all.min(wants) - deep;
+    let length = screw.dimensions.get("length")?.value;
+    let longer = || {
+        let longer = more > LEAST_MM;
+        longer.then(|| format!("it has to be {} mm long at least", fmt(length + more)))
+    };
     let why = match hold.by {
-        HoldBy::Thread if wants - deep > LEAST_MM => {
-            let more = hold.all.min(wants) - deep;
-            let longer = (more > LEAST_MM).then(|| format!("take one {} mm longer", fmt(more)));
-            let thicker = (wants - hold.all > LEAST_MM)
-                .then(|| format!("the thread there is only {} mm long", fmt(hold.all)));
-            let what: Vec<String> = thicker.into_iter().chain(longer).collect();
+        HoldBy::Nothing => {
+            let size = crate::ir::format_value(wants).replace('.', "_");
             format!(
-                "{bolts} through {clamped} {are} only {} mm in the thread in {into}, less than the \
+                "nothing that is modelled holds {bolts} through {clamped} in {into}: the hole there is \
+                 wider than the thread. Say what does, `bolt(…, hex_nut(M{size}))` or `bolt(…, \
+                 thread_insert(M{size}, <length>))`, or make the hole narrower"
+            )
+        }
+        HoldBy::Nut if more > LEAST_MM => format!(
+            "{bolts} through {clamped} {are} only {} mm in the nut under {into}, which is {} mm high: {}",
+            fmt(deep),
+            fmt(hold.all),
+            longer()?
+        ),
+        HoldBy::Thread | HoldBy::Insert if wants - deep > LEAST_MM => {
+            let (thread, there) = match hold.by {
+                HoldBy::Insert => ("insert", "insert"),
+                _ => ("thread", "thread there"),
+            };
+            let shorter = (wants - hold.all > LEAST_MM)
+                .then(|| format!("the {there} is only {} mm long", fmt(hold.all)));
+            let what: Vec<String> = shorter.into_iter().chain(longer()).collect();
+            // (Of an insert that is too short on its own [`short_insert`] tells.)
+            if hold.by == HoldBy::Insert && more <= LEAST_MM {
+                return None;
+            }
+            format!(
+                "{bolts} through {clamped} {are} only {} mm in the {thread} in {into}, less than the \
                  diameter ({} mm), and may tear out: {}",
                 fmt(deep),
                 fmt(wants),
@@ -100,4 +128,22 @@ fn of_equal_bolts(
     };
     let span = design.connectors.get(step.connector)?.span;
     Some(Diagnostic::warning(why, span).with_code("W0560"))
+}
+
+/// The warning for a bolt whose insert is shorter than its diameter: however long the bolt is, no more of it is held.
+pub(crate) fn short_insert(design: &Design, connector: &Connector) -> Option<Diagnostic> {
+    let insert = design.standard_parts.get(connector.nut?)?;
+    let [length, wide] = ["length", "nominal"].map(|k| insert.dimensions.get(k).map(|q| q.value));
+    let (length, wide) = (length?, wide?);
+    let short = insert.kind == StandardPartKind::ThreadInsert && wide - length > LEAST_MM;
+    let why = || {
+        format!(
+            "the thread insert `{}` is only {} mm long: less of its bolt is in it than the diameter ({} \
+             mm), and it may tear out. Take a longer insert",
+            insert.designation,
+            fmt(length),
+            fmt(wide)
+        )
+    };
+    short.then(|| Diagnostic::warning(why(), connector.span).with_code("W0560"))
 }

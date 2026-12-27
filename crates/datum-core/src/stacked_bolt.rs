@@ -21,7 +21,7 @@ use crate::bearing::{
 };
 use crate::geom::display::{FaceSurface, PlacedMesh};
 use crate::geom::{BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
-use crate::ir::{Connector, Design};
+use crate::ir::{Connector, Design, StandardPartKind};
 use crate::mechanism::place;
 use cells::{near, near_each};
 pub(crate) use openings::Points;
@@ -32,6 +32,9 @@ pub(crate) use proof::{Goal, Proof, Shows, Step};
 /// How much wider (mm) than the bolt the footprint of its thread is: a hole drilled to the
 /// bolt's very diameter is one too.
 const PLAY_MM: f64 = 0.06;
+
+/// [`Shank::turn`] of a bolt that something else holds.
+const NEXT_TO_NOTHING_MM: f64 = 2.5e-4;
 
 /// How many lines that the upper part leaves open are measured in round holes, in other openings over a thread,
 /// and in any openings. Of more some stay unknown.
@@ -54,6 +57,19 @@ pub(crate) struct Shank {
     pub washer: f64,
     /// All that says where it sits, also of the head alone.
     pub seats: Washer,
+    /// So much of it (mm) has to be in the thread of the part it is screwed into: one turn, or next to nothing where a
+    /// nut or an insert holds it.
+    pub turn: f64,
+    pub holder: Option<Holder>,
+}
+
+/// What holds a bolt besides the part it is screwed into (mm).
+#[derive(Clone, Copy)]
+pub(crate) enum Holder {
+    /// A nut under that: how high it is, and how wide at least.
+    Nut { high: f64, wide: f64 },
+    /// An insert in its hole, from the mouth of that on: how long it is.
+    Insert { long: f64 },
 }
 
 impl Shank {
@@ -63,14 +79,30 @@ impl Shank {
         let dimension = |k: &str| screw.dimensions.get(k).map(|q| q.value);
         let ring = bears(design, conn).ok()??;
         let seats = Washer::of(design, conn, ring);
+        let pitch = dimension("pitch")?;
+        let holder = conn.nut.and_then(|i| {
+            let part = design.standard_parts.get(i)?;
+            let dimension = |k: &str| part.dimensions.get(k).map(|q| q.value);
+            match part.kind {
+                StandardPartKind::ThreadInsert => Some(Holder::Insert {
+                    long: dimension("length")?,
+                }),
+                _ => Some(Holder::Nut {
+                    high: dimension("thickness")?,
+                    wide: dimension("width_across_flats")?,
+                }),
+            }
+        });
         Some(Shank {
             length: dimension("length")?,
             nominal: dimension("nominal")?,
-            pitch: dimension("pitch")?,
+            pitch,
             head: dimension("head_diameter")?,
             bears: ring.outer,
             washer: seats.thick,
             seats,
+            turn: holder.map_or(pitch, |_| NEXT_TO_NOTHING_MM),
+            holder,
         })
     }
 

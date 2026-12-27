@@ -338,7 +338,7 @@ fn purchased_inventory(
         let Some(connector) = design.connectors.get(edge.connector) else {
             continue;
         };
-        for index in connector.fastener().into_iter().chain(connector.washer()) {
+        for index in connector.bought() {
             if let Some(part) = design.standard_parts.get(index) {
                 add(crate::bom::line_key(part));
             }

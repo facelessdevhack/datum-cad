@@ -1188,7 +1188,7 @@ impl Proof {
             },
             (true, Shows::Not) => {
                 let within = (h, self.bolt.thread(), self.room_in(l));
-                let turn = self.bolt.pitch - TURN_LESS_MM[1];
+                let turn = self.bolt.turn - TURN_LESS_MM[1];
                 let over = self.over_the_tip(l, &seat, within, turn);
                 over.filter(|_| {
                     self.floor_over_the_tip(l, &seat, h).is_none()
@@ -1336,7 +1336,7 @@ impl Proof {
     /// the head down. `but`: not in the hole that goes straight down at this height.
     fn thread(&self, l: &Around, seat: &Seat, h: f64, but: Option<f64>) -> Thread {
         let r = l.within(self.bolt.thread());
-        let turn = self.bolt.pitch - TURN_LESS_MM[0];
+        let turn = self.bolt.turn - TURN_LESS_MM[0];
         let in_thread = seat.tip + turn;
         let heights = l.heights(r + h, seat.under[1]);
         let within = (h, r, self.room_in(l));
@@ -1425,7 +1425,7 @@ impl Proof {
     /// Whether the thread is round every point within `h` over one turn at least, over the tip and under the head.
     fn is_a_turn_deep(&self, l: &Around, seat: &Seat, h: f64) -> bool {
         let r = l.within(self.bolt.thread());
-        let turn = self.bolt.pitch - TURN_LESS_MM[0];
+        let turn = self.bolt.turn - TURN_LESS_MM[0];
         let heights = l.heights(r + h, seat.under[0]);
         let (mut walls, off) = (Down::of(l), l.off_within(r));
         let mut deep = 0.0;

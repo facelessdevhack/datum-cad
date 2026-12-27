@@ -90,7 +90,7 @@
 //! prefilter's: a provably-apart member whose boolean would FAIL TO MEASURE is clear
 //! rather than indeterminate.
 
-use crate::assembly::{AssemblyGraph, SolveResult, Transform};
+use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
@@ -1215,6 +1215,7 @@ mod tests {
                     kind: crate::insertion::HardwareKind::Bolt {
                         screw: f.fastener,
                         washer: None,
+                        nut: None,
                     },
                     members: [f.joined.0, f.joined.1],
                     after,
@@ -1248,6 +1249,7 @@ mod tests {
                 kind: crate::insertion::HardwareKind::Bolt {
                     screw: stuck.fastener,
                     washer: None,
+                    nut: None,
                 },
                 blocker: None,
                 why: "its way could not be measured".into(),

@@ -67,7 +67,12 @@ use crate::ir::{Design, Envelope, Quantity, Signature};
 pub enum HardwareKind {
     /// A bolt: its screw and the washer under its head (indices into
     /// [`Design::standard_parts`]).
-    Bolt { screw: usize, washer: Option<usize> },
+    Bolt {
+        screw: usize,
+        washer: Option<usize>,
+        /// The nut or insert it is put into ([`crate::ir::Connector::nut`]).
+        nut: Option<usize>,
+    },
     /// The nut of a `panel_mount`.
     PanelNut,
 }
@@ -148,7 +153,9 @@ fn alike(
         Some((p.kind, &p.designation))
     };
     let parts = |kind: HardwareKind| match kind {
-        HardwareKind::Bolt { screw, washer } => Some((part(screw), washer.map(part))),
+        HardwareKind::Bolt { screw, washer, nut } => {
+            Some((part(screw), washer.map(part), nut.map(part)))
+        }
         HardwareKind::PanelNut => None,
     };
     a_members == b_members && parts(a).is_some() && parts(a) == parts(b)
@@ -287,6 +294,7 @@ pub(crate) fn hardware(
                 let kind = HardwareKind::Bolt {
                     screw,
                     washer: conn.washer(),
+                    nut: conn.nut,
                 };
                 (kind, frame, Some(reach))
             }

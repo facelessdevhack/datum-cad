@@ -613,6 +613,7 @@ fn main() {
                 kind: crate::insertion::HardwareKind::Bolt {
                     screw,
                     washer: None,
+                    nut: None,
                 },
                 members: [1, 2],
                 after: 4,
@@ -683,6 +684,7 @@ fn main() {
                 kind: crate::insertion::HardwareKind::Bolt {
                     screw: d.connectors[2].fastener().expect("a screw"),
                     washer: None,
+                    nut: None,
                 },
                 members: [1, 3],
                 after: 3,
@@ -747,6 +749,7 @@ fn main() {
             kind: crate::insertion::HardwareKind::Bolt {
                 screw: d.connectors[connector].fastener().unwrap(),
                 washer: None,
+                nut: None,
             },
             members: [1, 2],
             after,
@@ -1167,6 +1170,7 @@ fn main() {
         let kind = crate::insertion::HardwareKind::Bolt {
             screw,
             washer: None,
+            nut: None,
         };
         let order = InsertionOrder {
             order: vec![0, 1, 2, 3],

@@ -69,6 +69,7 @@ impl Stack<'_> {
             let kind = HardwareKind::Bolt {
                 screw,
                 washer: conn.washer(),
+                nut: conn.nut,
             };
             let members = [e.a, e.b];
             let parts = members.map(|m| {

@@ -88,6 +88,8 @@ fn bolt(length: f64) -> Shank {
         head: 5.5,
         bears: 5.5,
         washer: 0.0,
+        turn: 0.5,
+        holder: None,
         seats: Washer {
             ring,
             thick: 0.0,

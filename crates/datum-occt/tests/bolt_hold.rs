@@ -3,8 +3,12 @@
 
 mod common;
 
-use common::bolts::ordered;
+use common::bolts::{design, ordered};
+use datum_core::assembly::{build_graph, solve};
+use datum_core::assembly_export::plan_assembly_export;
+use datum_core::geom::GeometryBackend;
 use datum_core::insertion::OrderOutcome;
+use datum_occt::OcctBackend;
 
 /// The round hole (diameter, from, to) at `x`.
 fn hole(x: f64, [d, from, to]: [f64; 3]) -> String {
@@ -53,6 +57,28 @@ fn is(body: &str, outcome: OrderOutcome, why: &str) {
     let order = ordered(body);
     assert_eq!(order.outcome, outcome, "{body}: {}", order.detail);
     assert!(order.detail.contains(why), "{body}: {}", order.detail);
+}
+
+/// The warnings for what holds the bolts of an ordered assembly.
+fn warned(body: &str) -> Vec<String> {
+    let d = design(body);
+    let order = ordered(body);
+    assert!(order.is_ordered(), "{body}: {}", order.detail);
+    let warnings = order.grip_warnings(&d, &build_graph(&d));
+    warnings.into_iter().map(|w| w.message).collect()
+}
+
+/// That there is just one warning, with all of these words, or none.
+fn warns(body: &str, words: &[&str]) {
+    let told = warned(body);
+    assert_eq!(
+        told.len(),
+        usize::from(!words.is_empty()),
+        "{body}: {told:?}"
+    );
+    for word in words {
+        assert!(told[0].contains(word), "{body}: no {word:?} in {told:?}");
+    }
 }
 
 // Value: protects=a bolt without a locator that has no place in its two parts is refused, and told which of the two
@@ -178,6 +204,97 @@ fn a_bolt_has_to_be_as_deep_in_its_thread_as_it_is_wide() {
         plate([0.0, 10.0], &clear)
     );
     warns(&two, &["the 2 bolts `M3x12`", "are only 2 mm"]);
+}
+
+// Value: protects=a bolt in a hole wider than its thread is told to hold nothing, a nut or an insert that is stated
+// ends that, and the bolt has to get as far into that as it must; fails_when=nothing is said, or a nut that the bolt
+// does not reach is taken for one that holds; why_new=#204; seam=the parts are hand geometry; no_claim=room for a
+// spanner, or whether the insert fits its hole
+#[test]
+fn a_nut_or_an_insert_is_stated_or_missed() {
+    let with = |more: &str| format!("{M3X12}, {more}");
+    for at in BOTH {
+        // Through a base of 4 mm under a lid of 5 mm: 3 mm come out, and a nut is 2.4 mm high.
+        let through = |lid: f64, bolt: &str| {
+            let base = plate([-4.0, 0.0], &[hole(8.0, [3.4, -5.0, 1.0])]);
+            let lid = plate([0.0, lid], &[hole(8.0, [3.4, -1.0, lid + 1.0])]);
+            bolted(&base, &lid, bolt, at.map(|_| 8.0))
+        };
+        warns(
+            &through(5.0, M3X12),
+            &[
+                "nothing that is modelled holds",
+                "hex_nut(M3)",
+                "thread_insert(M3, <length>)",
+            ],
+        );
+        warns(&through(5.0, &with("hex_nut(M3)")), &[]);
+        warns(&through(5.0, &with("hex_nut(M3), plain_washer(M3)")), &[]);
+        warns(
+            &through(6.6, &with("hex_nut(M3)")),
+            &["only 1.4 mm in the nut under `base`", "13 mm long at least"],
+        );
+        let nut = "of it are in the nut under `base`";
+        is(
+            &through(7.8, &with("hex_nut(M3)")),
+            OrderOutcome::Blocked,
+            nut,
+        );
+        let none = "nothing of it is in the nut under `base`";
+        is(
+            &through(8.5, &with("hex_nut(M3)")),
+            OrderOutcome::Blocked,
+            none,
+        );
+        // A trap from below, 3 mm deep: the nut sits 1 mm under the top of the base.
+        let trap = [hole(8.0, [3.4, -5.0, 1.0]), hole(8.0, [6.5, -5.0, -1.0])];
+        let clear = plate([0.0, 8.5], &[hole(8.0, [3.4, -1.0, 9.5])]);
+        let trap = bolted(&plate([-4.0, 0.0], &trap), &clear, &with("hex_nut(M3)"), at);
+        warns(&trap, &[]);
+        // An insert flush with the top of the base: under a lid of 5 mm the bolt goes through all of it.
+        let insert = |thick: f64, long: f64| {
+            let bolt = with(&format!("thread_insert(M3, {long}mm)"));
+            stack([4.2, -15.0, 1.0], thick, &bolt, at)
+        };
+        warns(&insert(5.0, 5.7), &[]);
+        warns(
+            &insert(10.0, 5.7),
+            &["only 2 mm in the insert in `base`", "13 mm long at least"],
+        );
+        is(
+            &insert(11.8, 5.7),
+            OrderOutcome::Blocked,
+            "in the insert in `base`",
+        );
+    }
+}
+
+// Value: protects=the nut and the insert of a bolt are in its mounting step and in the list of what to buy;
+// fails_when=somebody who builds the machine is not told of them; why_new=#204; seam=none; no_claim=drawings of the steps
+#[test]
+fn a_nut_or_an_insert_is_listed_and_mounted() {
+    for (bolt, step, designation) in [
+        (
+            "cap_screw(M3, 30), hex_nut(M3)",
+            "Put in 1 x ISO 4762 M3x30, with its nut ISO 4032 M3 under `base`, and tighten",
+            "M3",
+        ),
+        (
+            "cap_screw(M3, 12), plain_washer(M3), thread_insert(M3, 5.7mm)",
+            "Put in 1 x ISO 4762 M3x12, with ISO 7089 M3 under the head, into its thread insert M3x5.7 in \
+             `base` (which goes in first), and tighten",
+            "M3x5.7",
+        ),
+    ] {
+        let body = stack([4.2, -21.0, 1.0], 5.0, bolt, Some(8.0));
+        let (d, order) = (design(&body), ordered(&body));
+        let g = build_graph(&d);
+        let told = datum_core::mounting::instructions(&d, &g, &solve(&d, &g), &order).render();
+        assert!(told.contains(step), "{told}");
+        let bom = datum_core::bom::Bom::of(&d);
+        let listed = |l: &datum_core::bom::BomLine| l.designation == designation && l.qty == 1;
+        assert!(bom.lines.iter().any(listed), "{bom:?}");
+    }
 }
 
 // Value: protects=a bolt without a locator is drawn in the hole it was measured in, with its head on the lid whatever that

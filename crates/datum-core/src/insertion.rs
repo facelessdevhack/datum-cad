@@ -225,6 +225,7 @@ use dismantle::{
     Judge, Pruned,
 };
 pub use fastener_path::{FastenerPath, FastenerPose};
+pub(crate) use grip::short_insert;
 pub use grip::{Hold, HoldBy};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};

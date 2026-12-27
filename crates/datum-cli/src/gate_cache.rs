@@ -299,6 +299,7 @@ type LegRec = ([u64; 3], u64);
 struct HardwareKindRec {
     screw: Option<usize>,
     washer: Option<usize>,
+    nut: Option<usize>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -549,11 +550,11 @@ fn joint_way_of(r: JointWayRec) -> datum_core::insertion::JointWay {
 
 fn hardware_kind_rec(kind: datum_core::insertion::HardwareKind) -> HardwareKindRec {
     use datum_core::insertion::HardwareKind;
-    let (screw, washer) = match kind {
-        HardwareKind::Bolt { screw, washer } => (Some(screw), washer),
-        HardwareKind::PanelNut => (None, None),
+    let (screw, washer, nut) = match kind {
+        HardwareKind::Bolt { screw, washer, nut } => (Some(screw), washer, nut),
+        HardwareKind::PanelNut => (None, None, None),
     };
-    HardwareKindRec { screw, washer }
+    HardwareKindRec { screw, washer, nut }
 }
 
 fn hardware_kind_of(r: HardwareKindRec) -> datum_core::insertion::HardwareKind {
@@ -562,6 +563,7 @@ fn hardware_kind_of(r: HardwareKindRec) -> datum_core::insertion::HardwareKind {
         Some(screw) => HardwareKind::Bolt {
             screw,
             washer: r.washer,
+            nut: r.nut,
         },
         None => HardwareKind::PanelNut,
     }
@@ -1617,6 +1619,7 @@ mod tests {
                             kind: datum_core::insertion::HardwareKind::Bolt {
                                 screw: 3,
                                 washer: Some(4),
+                                nut: Some(6),
                             },
                             members: [0, 2],
                             after: 2,
@@ -1659,6 +1662,7 @@ mod tests {
                         kind: datum_core::insertion::HardwareKind::Bolt {
                             screw: 1,
                             washer: None,
+                            nut: None,
                         },
                         blocker: Some(2),
                         why: "in the way".into(),
