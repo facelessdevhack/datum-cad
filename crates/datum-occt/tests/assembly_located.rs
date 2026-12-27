@@ -841,6 +841,11 @@ fn bolts_on_and_beside_a_rides_chain() {
                 let order = solve_order(&design, &graph, &solved, &mut OcctBackend::new());
                 assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
                 assert!(order.detail.contains(why), "{}", order.detail);
+                // (And only of the rest is it said that there is an order.)
+                let told = order.detail.matches("insertion order exists").count();
+                let rest =
+                    "the rest of the assembly orders: a collision-free insertion order exists";
+                assert_eq!(order.detail.matches(rest).count(), told, "{}", order.detail);
             });
         }
         // A bought tag: its bolt goes in when the chain is where it stays.

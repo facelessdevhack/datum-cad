@@ -1771,6 +1771,9 @@ fn solve_order_located_on(
                     Status::Fail => "no insertion order",
                     _ => "insertion order is indeterminate",
                 };
+                if outcome == OrderOutcome::Ordered {
+                    detail = format!("the rest of the assembly orders: {detail}");
+                }
                 detail = format!("{lead}: {why} ({detail})");
                 outcome = match (st, outcome) {
                     (_, OrderOutcome::Blocked) | (Status::Fail, _) => OrderOutcome::Blocked,
