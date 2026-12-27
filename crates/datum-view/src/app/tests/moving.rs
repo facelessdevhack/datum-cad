@@ -1593,19 +1593,8 @@ fn a_build_that_fails_while_the_part_is_held_again_leaves_nothing_to_go_back_to_
 
 #[test]
 fn nothing_moved_in_one_machine_takes_back_no_value_of_another() {
-    let mut rig = unready();
+    let mut rig = two_machines();
     let s = machine_scene(12);
-    // A second machine, with the other parameter.
-    let mut two = movable(&s);
-    let mut other = two.machines[0].clone();
-    other.assembly = parts(&s).legs[0];
-    other.rows.truncate(1);
-    other.rows[0].of = RowOf::Parameter {
-        name: "bore_d".into(),
-    };
-    other.parts.clear();
-    two.machines.push(other);
-    answer(&mut rig, Ok(Answer::Movable(two)));
     let_go_at_4(&mut rig);
     let mut rig = panel(rig);
     set(&mut rig, "bore_d", 7.0);
@@ -1701,6 +1690,95 @@ fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
                 Some(JointPin::Position("7.9375deg".into()))
             ),
         }
+    }
+}
+
+// ---- one drag after another -------------------------------------------------------------------
+
+fn settle(rig: &Rig) -> Settle {
+    match last(rig).1 {
+        Query::Settle(settle) => settle,
+        q => panic!("no numbers are asked for: {q:?}"),
+    }
+}
+
+/// Two machines: the head with `width`, and one whose row is `bore_d`.
+fn two_machines() -> Rig {
+    let mut rig = unready();
+    let s = machine_scene(12);
+    let mut two = movable(&s);
+    let mut other = two.machines[0].clone();
+    other.assembly = parts(&s).legs[0];
+    other.rows.truncate(1);
+    other.rows[0].of = RowOf::Parameter {
+        name: "bore_d".into(),
+    };
+    other.parts.clear();
+    two.machines.push(other);
+    answer(&mut rig, Ok(Answer::Movable(two)));
+    rig
+}
+
+/// The numbers of the second machine.
+fn of_the_other(s: &Scene, by: f64) -> Answer {
+    let mut stands = stand(s, by, StandEnd::Reached, 0.0);
+    stands.moved.clear();
+    Answer::Settled(Settled::Numbers {
+        pins: BTreeMap::from([("bore_d".to_owned(), format!("{by}mm"))]),
+        joints: BTreeMap::new(),
+        stands: Box::new(stands),
+        other_side: false,
+    })
+}
+
+#[test]
+fn a_machine_let_go_is_built_also_when_another_is_taken_before_its_numbers_came() {
+    let s = machine_scene(12);
+    for hand_first in [true, false] {
+        let mut rig = panel(two_machines());
+        let (first, second);
+        if hand_first {
+            let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+            answer(&mut rig, Ok(reached(&s, 4.0)));
+            let_go(&mut rig, to);
+            first = last(&rig).0;
+            set(&mut rig, "bore_d", 7.0);
+        } else {
+            set(&mut rig, "bore_d", 7.0);
+            // It is still on its way when the head is taken.
+            let underway = stand(&s, 3.0, StandEnd::Underway, 4.0);
+            answer(&mut rig, Ok(Answer::Stand(underway)));
+            let (step, _) = last(&rig);
+            let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+            let (pull, _) = last(&rig);
+            answer_to(&mut rig, step, Ok(reached(&s, 7.0)));
+            assert_eq!(settle(&rig).at, vec![vec![7.0]], "where it was set");
+            first = last(&rig).0;
+            answer_to(&mut rig, pull, Ok(reached(&s, 4.0)));
+            let_go(&mut rig, to);
+        }
+        let cancelled = |rig: &Rig| {
+            let server = rig.server.get();
+            let cancels = |m: &ClientMsg| matches!(m, ClientMsg::Cancel { .. });
+            server.heard.iter().any(cancels)
+        };
+        assert!(!cancelled(&rig), "the first goes on");
+        assert!(displaced(&rig) || !hand_first, "and stays where it is");
+        let numbers = |hand: bool| match hand {
+            true => numbers(&s, 4.0),
+            false => of_the_other(&s, 7.0),
+        };
+        answer_to(&mut rig, first, Ok(numbers(hand_first)));
+        assert_eq!(changes(&rig).len(), 1);
+        if hand_first {
+            answer(&mut rig, Ok(reached(&s, 7.0)));
+        }
+        second = last(&rig).0;
+        assert_ne!(first, second);
+        answer_to(&mut rig, second, Ok(numbers(!hand_first)));
+        let both = changes(&rig).pop().expect("sent").0;
+        assert_eq!((&*both["width"], &*both["bore_d"]), ("4mm", "7mm"));
+        assert_eq!(changes(&rig).len(), 2);
     }
 }
 
