@@ -2,6 +2,7 @@
 
 use super::tabs::Browser;
 use super::*;
+use crate::display::protocol::JointOwn;
 use datum_core::joints::{JointName, JointValue, JointValues};
 use datum_view_proto::{
     Answer, Assembly, ClientMsg, Joint, JointChange, JointEdit, JointPin, JointRow, Machine,
@@ -647,4 +648,101 @@ async fn the_agent_gets_the_positions() {
         .confirm();
     bench.show().await;
     assert!(given(&bench).0.is_empty());
+}
+
+/// The user sends the joint `number` turned to `to`, and the agent gets it.
+async fn sent(bench: &Bench, id: &str, number: u32, to: &str) {
+    let mut message = message(id, 1);
+    message.text.clear();
+    message.picks.clear();
+    message.joints = vec![JointChange {
+        joint: joint(number),
+        to: JointPin::Position(to.into()),
+    }];
+    bench.session.send_message(message).await.unwrap();
+    soon(bench.session.inbox(Duration::ZERO))
+        .await
+        .unwrap()
+        .confirm();
+}
+
+/// The build says the source puts joint 1 at `degrees`; `None`: the design has no such joint.
+fn source_has(bench: &Bench, degrees: Option<f64>) {
+    let own = degrees.map(|degrees| JointOwn {
+        name: name(1),
+        angular: true,
+        position: Some(degrees.to_radians()),
+        source: Some(SourceRef::default()),
+    });
+    let summary = Summary {
+        joints: Some(own.into_iter().collect()),
+        ..Summary::default()
+    };
+    bench.put("summary.json", &serde_json::to_vec(&summary).unwrap());
+}
+
+// Value: protects=the agent hears of a position it got and did not write, once, and nothing of one
+// that is in the source; fails_when=show is silent about joints, or the build is not asked for the
+// source's positions once no value is left to give it.
+#[tokio::test]
+async fn show_names_the_positions_the_source_does_not_have() {
+    let bench = robot(DESIGN, |_| {}).await;
+    bench.build(KEEPS);
+    moved(&bench).await;
+    let mut tab = Browser::connect(&bench).await;
+    for (id, source, missing) in [
+        ("old", Some(10.0), Some((Some("10deg"), false))),
+        ("written", Some(37.0), None),
+        ("gone", None, Some((None, true))),
+    ] {
+        tab.say(&give(1, "37deg", 1)).await;
+        rows(&mut tab, |p| p.joints[0].pin.is_some()).await;
+        sent(&bench, id, 1, "37deg").await;
+        source_has(&bench, source);
+        let shown = bench.show().await;
+        // Asked, although the build is given nothing.
+        assert!(bench.path("given.json").exists() && given(&bench).0.is_empty());
+        let said: Vec<_> = shown.not_taken.iter().collect();
+        match missing {
+            None => assert!(said.is_empty(), "{said:?}"),
+            Some((has, gone)) => {
+                assert_eq!(said.len(), 1, "{said:?}");
+                assert_eq!(said[0].name, joint(1).name);
+                assert_eq!((said[0].wanted.as_str(), said[0].gone), ("37deg", gone));
+                assert_eq!(said[0].has.as_deref(), has);
+            }
+        }
+        assert!(bench.show().await.not_taken.is_empty(), "said once");
+        rows(&mut tab, |p| p.joints[0].pin.is_none()).await;
+    }
+}
+
+// Value: protects=Save says how many positions of joints are not in the file; fails_when=they are
+// left out without a word. (The panel of a part function, with a child that says it has joints.)
+#[tokio::test]
+async fn save_says_how_many_joint_values_are_not_in_the_file() {
+    let bench = robot(DESIGN, |_| {}).await;
+    let panel = Panel {
+        function: Some("plate".into()),
+        output: bench.path("tuned.gen.datum"),
+        pins: pins(&[("w", "30mm")]),
+    };
+    let open = Open {
+        panel: Some(panel),
+        ..bench.plain()
+    };
+    bench.session.open(open).await.unwrap();
+    let shown = bench.show().await;
+    moved(&bench).await;
+    let mut tab = Browser::connect(&bench).await;
+    tab.say(&give(1, "37deg", shown.asked)).await;
+    rows(&mut tab, |p| p.joints.iter().any(|r| r.pin.is_some())).await;
+    soon(bench.session.save_params()).await.unwrap();
+    let left_out = tab.until(|msg| match msg {
+        ServerMsg::ParamsSaved {
+            joints_left_out, ..
+        } => Some(joints_left_out),
+        _ => None,
+    });
+    assert_eq!(left_out.await, 1);
 }
