@@ -58,8 +58,8 @@ fn inside(positions: &[f64], indices: &[u32]) -> f64 {
     let at = |i: u32| -> [f64; 3] { std::array::from_fn(|k| positions[3 * i as usize + k]) };
     let mut sides: BTreeMap<[[u64; 3]; 2], i32> = BTreeMap::new();
     let mut volume = 0.0;
-    for t in indices.chunks_exact(3) {
-        let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+    for t in indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(at);
         volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0]))
             / 6.0;
