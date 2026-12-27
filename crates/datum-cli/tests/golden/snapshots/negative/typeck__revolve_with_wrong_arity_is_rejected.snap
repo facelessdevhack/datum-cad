@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__revolve_with_wrong_arity_is_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1822 bytes, sha256 da84b91a41d1405f4e621b7a07c9a90b0c07551cfe7f11a3a5e538d9d60dcccb
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 341 bytes, sha256 b5dc9c1538b288f3e943548d43382c7454f2c49cf56275dfef924953a74bb811
+----- stdout -----
+----- stderr -----
 [E0100] Error: `revolve` takes 4 argument(s), found 3
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__revolve_with_wrong_arity_is_rejected.datum:4:24 ]
-   │
- 4 │                 return revolve(20.0mm, 6.0mm, 360deg);
-   │                        ───────────────┬──────────────  
-   │                                       ╰──────────────── `revolve` takes 4 argument(s), found 3
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__revolve_with_wrong_arity_is_rejected.datum:4:24-54
+    4 |                 return revolve(20.0mm, 6.0mm, 360deg);
 error: `crates/datum-cli/tests/golden/negative/typeck__revolve_with_wrong_arity_is_rejected.datum` rejected with 1 error
 ----- end -----

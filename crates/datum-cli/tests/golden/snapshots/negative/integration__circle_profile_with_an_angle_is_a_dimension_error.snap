@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/integration__circle_profile_with_an_angle_is_a_dimension_error.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2251 bytes, sha256 a5e946e0bc786f0a69f115e284c76d8d064be3dd8c172fe214cd91cc3c793f5b
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 437 bytes, sha256 ec039545036ecc61780d245d87f28c0830d4f012970c00124e4a49735badbd85
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 1 of `circle_profile` expects `Length`, found `Angle`
-   ╭─[ crates/datum-cli/tests/golden/negative/integration__circle_profile_with_an_angle_is_a_dimension_error.datum:2:62 ]
-   │
- 2 │         fn main() { process fdm; emit extrude(circle_profile(20deg), 10.0mm, datum_z()); }
-   │                                                              ──┬──  
-   │                                                                ╰──── argument 1 of `circle_profile` expects `Length`, found `Angle`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/integration__circle_profile_with_an_angle_is_a_dimension_error.datum:2:62-67
+    2 |         fn main() { process fdm; emit extrude(circle_profile(20deg), 10.0mm, datum_z()); }
 error: `crates/datum-cli/tests/golden/negative/integration__circle_profile_with_an_angle_is_a_dimension_error.datum` rejected with 1 error
 ----- end -----

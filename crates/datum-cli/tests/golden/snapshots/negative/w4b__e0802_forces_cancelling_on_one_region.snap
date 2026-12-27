@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w4b__e0802_forces_cancelling_on_one_region.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3770 bytes, sha256 bfff7c85978bced8773b5f177a048cc07786c8c141cf07bad4c8f69c53c8e9de
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 567 bytes, sha256 03588818d840b739e70adea112c7ab4cab185b73d5f72151ab81a8ceae6d4d98
+----- stdout -----
+----- stderr -----
 [E0802] Error: load case `bend`: the forces `tip` + `tip-2` act on ONE region and cancel (net zero): the part would be unloaded and report a false ~0 MPa; give the region its net force, or put opposite forces on different regions
-   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0802_forces_cancelling_on_one_region.datum:7:16 ]
-   │
- 7 │     let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -500N)), force(tip, (0N, 0N, 500N))]);
-   │                ─────────────────────────────────────────────┬─────────────────────────────────────────────  
-   │                                                             ╰─────────────────────────────────────────────── load case `bend`: the forces `tip` + `tip-2` act on ONE region and cancel (net zero): the part would be unloaded and report a false ~0 MPa; give the region its net force, or put opposite forces on different regions
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w4b__e0802_forces_cancelling_on_one_region.datum:7:16-107
+    7 |     let bend = load_case(body, [fixture(root)], [force(tip, (0N, 0N, -500N)), force(tip, (0N, 0N, 500N))]);
 error: `crates/datum-cli/tests/golden/negative/w4b__e0802_forces_cancelling_on_one_region.datum` rejected with 1 error
 ----- end -----

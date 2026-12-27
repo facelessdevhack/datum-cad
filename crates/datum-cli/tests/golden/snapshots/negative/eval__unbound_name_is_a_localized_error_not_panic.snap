@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/eval__unbound_name_is_a_localized_error_not_panic.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1297 bytes, sha256 aacab453ef210fb9721e5db16ec68ed0f73ae9d95ef5cbdbd81fb12ffac17846
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 322 bytes, sha256 57b2bb9049a0e388c70fbb7461349c4be57bfceb6b4d688d5247e1619616182b
+----- stdout -----
+----- stderr -----
 [E0100] Error: unknown name `mystery_value`
-   ╭─[ crates/datum-cli/tests/golden/negative/eval__unbound_name_is_a_localized_error_not_panic.datum:3:22 ]
-   │
- 3 │                 emit mystery_value;
-   │                      ──────┬──────  
-   │                            ╰──────── unknown name `mystery_value`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/eval__unbound_name_is_a_localized_error_not_panic.datum:3:22-35
+    3 |                 emit mystery_value;
 error: `crates/datum-cli/tests/golden/negative/eval__unbound_name_is_a_localized_error_not_panic.datum` rejected with 1 error
 ----- end -----

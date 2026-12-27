@@ -4,17 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w2__large_counts_stay_distinct_under_eq.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1304 bytes, sha256 b0b33398eedbd4605a06628d3921480d4fdbef4aa783904fdc9774a4acdf67c0
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 317 bytes, sha256 cab9514f9fe8f162741a11a8c7eb058cf86c2b025501633618ffd0d4653726a2
+----- stdout -----
+----- stderr -----
 [E0402] Error: requirement `1000000 == 1000001` does not hold
-   ╭─[ crates/datum-cli/tests/golden/negative/w2__large_counts_stay_distinct_under_eq.datum:4:13 ]
-   │
- 4 │     require(1000000 == 1000001);
-   │             ─────────┬────────  
-   │                      ╰────────── requirement `1000000 == 1000001` does not hold
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w2__large_counts_stay_distinct_under_eq.datum:4:13-31
+    4 |     require(1000000 == 1000001);
 error: `crates/datum-cli/tests/golden/negative/w2__large_counts_stay_distinct_under_eq.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

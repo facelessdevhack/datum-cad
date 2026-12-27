@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w4b__e0800_load_case_on_an_assembly.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1447 bytes, sha256 4769bb8082212d5e05c47b4d39f5ff3e50fce6b77bfa279ce6cbc2b54a41c17a
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 381 bytes, sha256 a001d9a19e48f507ad92373faa622993d58687d0efd8acbf75e1b35597a6ffb5
+----- stdout -----
+----- stderr -----
 [E0800] Error: FEM analyses ONE solid part, but this is an assembly; give each member its own `joint_tension(member, …)`
-   ╭─[ crates/datum-cli/tests/golden/negative/w4b__e0800_load_case_on_an_assembly.datum:7:27 ]
-   │
- 7 │     let c = joint_tension(both, a, b, 10N);
-   │                           ──┬─  
-   │                             ╰─── FEM analyses ONE solid part, but this is an assembly; give each member its own `joint_tension(member, …)`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w4b__e0800_load_case_on_an_assembly.datum:7:27-31
+    7 |     let c = joint_tension(both, a, b, 10N);
 error: `crates/datum-cli/tests/golden/negative/w4b__e0800_load_case_on_an_assembly.datum` rejected with 1 error
 ----- end -----

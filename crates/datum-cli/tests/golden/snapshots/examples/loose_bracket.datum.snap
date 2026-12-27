@@ -5,10 +5,10 @@ $ datum check examples/loose_bracket.datum
 exit: 0
 stdout: 242 bytes, sha256 a54498a9ce7e30cd9115881f4a450a665775a939501a1c1eac6b5e8110e87d00
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: loose_bracket [fdm] {assembly: 3 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for loose_bracket (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

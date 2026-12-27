@@ -4,17 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w6__e0762_no_slack_to_close.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3471 bytes, sha256 aa52fb7dc8779978726a2580059459d187bfd664db90d2fbb3687838e9589b9f
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 725 bytes, sha256 6549bb876b5e905b10bd8d7eb5695837e4d65762a370ba2106ffbaa1fbca38d3
+----- stdout -----
+----- stderr -----
 [E0762] Error: the chain cannot be closed: it is assembled open, laid into the track and shut by ONE snap (joint 0, b7 / a0) with the tensioner at its slack end, but there (t = -4 mm) the chain is only 8.39 mm longer than the loop — less than that joint's insertion stroke of 9.378 mm (lip top + ball radius), so its ball cannot be lifted out to snap it shut — extend the tensioner's travel toward the slack end (to about t = -4.503 mm)
-    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0762_no_slack_to_close.datum:82:17 ]
-    │
- 82 │     let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -4mm, 4mm, post);
-    │                 ─────────────────────────────────┬────────────────────────────────  
-    │                                                  ╰────────────────────────────────── the chain cannot be closed: it is assembled open, laid into the track and shut by ONE snap (joint 0, b7 / a0) with the tensioner at its slack end, but there (t = -4 mm) the chain is only 8.39 mm longer than the loop — less than that joint's insertion stroke of 9.378 mm (lip top + ball radius), so its ball cannot be lifted out to snap it shut — extend the tensioner's travel toward the slack end (to about t = -4.503 mm)
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w6__e0762_no_slack_to_close.datum:82:17-83
+    82 |     let slide = tensioner([0, 1, 2, 3, 4, 5, 6, 7, 8], (1, 0, 0), -4mm, 4mm, post);
 error: `crates/datum-cli/tests/golden/negative/w6__e0762_no_slack_to_close.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

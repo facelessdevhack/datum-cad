@@ -4,24 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/eval__for_over_non_list_runtime_is_e0393.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2122 bytes, sha256 a5110e09f3d06508c1ad44d8b9b8e88bc2fa463d8c467f149d391bdfbf72b9f3
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 511 bytes, sha256 522cf48791ec537d45d969b829be3cc8f350cbe0d2259af3a4bbb9071314af97
+----- stdout -----
+----- stderr -----
 [E0112] Error: `for` can only iterate a list or an integer range, found `Count`
-   ╭─[ crates/datum-cli/tests/golden/negative/eval__for_over_non_list_runtime_is_e0393.datum:5:26 ]
-   │
- 5 │                 for x in n {
-   │                          ┬  
-   │                          ╰── `for` can only iterate a list or an integer range, found `Count`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/eval__for_over_non_list_runtime_is_e0393.datum:5:26-27
+    5 |                 for x in n {
 [E0100] Error: unknown name `true`
-   ╭─[ crates/datum-cli/tests/golden/negative/eval__for_over_non_list_runtime_is_e0393.datum:6:29 ]
-   │
- 6 │                     require(true);
-   │                             ──┬─  
-   │                               ╰─── unknown name `true`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/eval__for_over_non_list_runtime_is_e0393.datum:6:29-33
+    6 |                     require(true);
 error: `crates/datum-cli/tests/golden/negative/eval__for_over_non_list_runtime_is_e0393.datum` rejected with 2 errors
 ----- end -----

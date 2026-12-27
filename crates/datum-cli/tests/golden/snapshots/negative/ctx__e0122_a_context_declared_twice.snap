@@ -4,19 +4,13 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/ctx__e0122_a_context_declared_twice.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1787 bytes, sha256 6b92a1e7eb19cf08c5efc48c81558399de523052bb6c506b453403cbf590ef51
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 472 bytes, sha256 95d2ef9edd1e16c7ed079d65af13c04cefe1576c5b9ae7c3529b717dacd97590
+----- stdout -----
+----- stderr -----
 [E0122] Error: context `c` is declared more than once in this module
-   ╭─[ crates/datum-cli/tests/golden/negative/ctx__e0122_a_context_declared_twice.datum:3:9 ]
-   │
- 2 │ context c: Cfg = Cfg { tb: 3mm };
-   │         ┬  
-   │         ╰── first declared here
- 3 │ context c: Cfg = Cfg { tb: 4mm };
-   │         ┬  
-   │         ╰── context `c` is declared more than once in this module
-───╯
-
+  at crates/datum-cli/tests/golden/negative/ctx__e0122_a_context_declared_twice.datum:3:9-10
+    3 | context c: Cfg = Cfg { tb: 4mm };
+  at crates/datum-cli/tests/golden/negative/ctx__e0122_a_context_declared_twice.datum:2:9-10: first declared here
+    2 | context c: Cfg = Cfg { tb: 3mm };
 error: `crates/datum-cli/tests/golden/negative/ctx__e0122_a_context_declared_twice.datum` rejected with 1 error
 ----- end -----

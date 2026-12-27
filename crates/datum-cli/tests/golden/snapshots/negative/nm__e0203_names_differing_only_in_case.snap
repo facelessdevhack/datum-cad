@@ -4,20 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/nm__e0203_names_differing_only_in_case.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1752 bytes, sha256 7da917c94b8a456594b9407e5567c27b13d416f3011002efac861b740f78b3d7
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 524 bytes, sha256 ec91df716f730114a420c48786cab30e55d0a765d181a5e6f3bd9478765ac4bd
+----- stdout -----
+----- stderr -----
 [E0203] Error: the name `platte` differs from `Platte` only in case — their files would collide on a case-insensitive file system
-   ╭─[ crates/datum-cli/tests/golden/negative/nm__e0203_names_differing_only_in_case.datum:7:14 ]
-   │
- 6 │     a.name = "Platte";
-   │              ────┬───  
-   │                  ╰───── `Platte` named here
- 7 │     b.name = "platte";
-   │              ────┬───  
-   │                  ╰───── the name `platte` differs from `Platte` only in case — their files would collide on a case-insensitive file system
-───╯
-
+  at crates/datum-cli/tests/golden/negative/nm__e0203_names_differing_only_in_case.datum:7:14-22
+    7 |     b.name = "platte";
+  at crates/datum-cli/tests/golden/negative/nm__e0203_names_differing_only_in_case.datum:6:14-22: `Platte` named here
+    6 |     a.name = "Platte";
 error: `crates/datum-cli/tests/golden/negative/nm__e0203_names_differing_only_in_case.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
