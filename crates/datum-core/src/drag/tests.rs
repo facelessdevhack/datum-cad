@@ -462,6 +462,127 @@ fn main() {
     assert_eq!(pulled.end, End::Reached);
 }
 
+/// [`four_bar`] with a range on the left crank, its one row. The crank goes all the way round, and
+/// near 100 degrees the coupler and the other crank are all but stretched: there the two branches
+/// of the linkage come within a millimetre of each other.
+fn crank_rocker() -> Machine {
+    machine(
+        r#"
+fn main() {
+    process fdm;
+    let base = body(1); let left = body(2); let right = body(3); let coupler = body(4);
+    base.name = "base"; left.name = "left"; right.name = "right"; coupler.name = "coupler";
+    pivot(provide(base.a, pin(), up(0mm, 0mm, 0mm)), provide(left.a, bore(), up(0mm, 0mm, 0mm)), -20deg, 130deg);
+    pivot(provide(base.b, pin(), up(60mm, 0mm, 0mm)), provide(right.b, bore(), up(60mm, 0mm, 0mm)));
+    pivot(provide(left.c, pin(), up(5mm, 30mm, 5mm)), provide(coupler.c, bore(), up(5mm, 30mm, 5mm)));
+    pivot(provide(right.d, pin(), up(55mm, 40mm, 5mm)), provide(coupler.d, bore(), up(55mm, 40mm, 5mm)));
+    let linkage = assembly(base, left, right, coupler);
+    emit linkage;
+}
+"#,
+    )
+}
+
+/// Which way round the triangle of the crank's pin, the other pin and the other bearing goes: the
+/// branch the linkage is in.
+fn branch(bars: &Machine, pose: &Pose) -> f64 {
+    let at = |name, to| Vector3::from(point(pose, &bars.grab(name, to)));
+    let crank = at("left", [5.0, 30.0, 5.0]);
+    let rocker = at("right", [55.0, 40.0, 5.0]) - crank;
+    let bearing = at("base", [60.0, 0.0, 5.0]) - crank;
+    rocker.cross(&bearing).z.signum()
+}
+
+// Value: protects=a point of a closed loop that first has to move away from the pointer gets there,
+// by a way the crank can go; fails_when=only steps that come nearer are tried in a loop, or the
+// glide leaves the closed poses.
+#[test]
+fn a_loop_gets_to_a_point_it_has_to_move_away_from() {
+    let bars = crank_rocker();
+    let drag = bars.drag();
+    let grab = bars.grab("left", [5.0, 30.0, 5.0]);
+    let home = drag.home().coordinates.clone();
+    let start = bars.set(&drag, &home, 0, 120f64.to_radians()).pose;
+    // Seen from the front only x counts. Where the pin is at home is right of here, and the pin
+    // goes left first.
+    let sight = sight(point(drag.home(), &grab), FRONT);
+    let stuck = bars.pull(&drag, &start.coordinates, &grab, &sight);
+    assert!(stuck.left > 20.0, "{stuck:?}");
+    let way = drag.other_way(&stuck.pose.coordinates, &grab, &sight);
+    let way = way.expect("an answer").expect("a way");
+    assert!(way.left <= sight.pixel, "{way:?}");
+    assert!(way.pose.coordinates[0][0].abs() < 0.02, "{way:?}");
+    let mut furthest = 0.0f64;
+    let mut last = stuck.pose.coordinates[0][0];
+    for part in 0..=50 {
+        let part = f64::from(part) / 50.0;
+        let pose = drag.glide(&stuck.pose.coordinates, &way.pose.coordinates, part);
+        let pose = pose.expect("a pose");
+        bars.judge(&drag, &pose);
+        assert_eq!(branch(&bars, &pose), branch(&bars, drag.home()), "{part}");
+        assert!(
+            (pose.coordinates[0][0] - last).abs() < 0.1,
+            "a jump at {part}"
+        );
+        last = pose.coordinates[0][0];
+        furthest = furthest.max((point(&pose, &grab)[0] - sight.from[0]).abs());
+    }
+    assert!(
+        furthest > stuck.left + 1.0,
+        "it never went away: {furthest}"
+    );
+    let end = drag.glide(&stuck.pose.coordinates, &way.pose.coordinates, 1.0);
+    assert_eq!(end.as_ref(), Ok(&way.pose));
+}
+
+// Value: protects=whatever another way gives for a loop is on the branch it started on, at every
+// pose of the glide, past the place where the branches nearly touch; fails_when=a pose is taken
+// from a start of its own, or a piece of the way is so long that the solver changes the branch.
+#[test]
+fn a_loop_never_changes_its_branch() {
+    let bars = crank_rocker();
+    let drag = bars.drag();
+    let grab = bars.grab("coupler", [20.0, 45.0, 5.0]);
+    let home = drag.home().coordinates.clone();
+    let of_home = branch(&bars, drag.home());
+    let (mut random, mut taken) = (Random(11), 0);
+    for _ in 0..40 {
+        let mut crank = || (-20.0 + 150.0 * random.next()).to_radians();
+        let from = bars.set(&drag, &home, 0, crank()).pose.coordinates;
+        let there = bars.set(&drag, &home, 0, crank()).pose;
+        let sight = sight(point(&there, &grab), FRONT);
+        let stuck = bars.pull(&drag, &from, &grab, &sight).pose.coordinates;
+        let Some(way) = drag.other_way(&stuck, &grab, &sight).expect("an answer") else {
+            continue;
+        };
+        taken += 1;
+        for part in 0..=20 {
+            let part = f64::from(part) / 20.0;
+            let pose = drag.glide(&stuck, &way.pose.coordinates, part);
+            let pose = pose.expect("a pose");
+            bars.judge(&drag, &pose);
+            assert_eq!(branch(&bars, &pose), of_home, "{part}");
+        }
+    }
+    assert!(taken > 0, "no target needed another way");
+}
+
+// Value: protects=a loop stays as it is for a pointer out of reach; fails_when=a pose that is only
+// somewhat nearer is taken.
+#[test]
+fn a_loop_does_not_flip_for_what_is_out_of_reach() {
+    let bars = crank_rocker();
+    let drag = bars.drag();
+    let grab = bars.grab("left", [5.0, 30.0, 5.0]);
+    let home = drag.home().coordinates.clone();
+    let start = bars.set(&drag, &home, 0, 120f64.to_radians()).pose;
+    let sight = sight([200.0, 0.0, 0.0], FRONT);
+    let there = bars.pull(&drag, &start.coordinates, &grab, &sight);
+    assert!(matches!(there.end, End::Stopped { .. }), "{there:?}");
+    let other = drag.other_way(&there.pose.coordinates, &grab, &sight);
+    assert_eq!(other, Ok(None));
+}
+
 /// A crank, a rod and a slider on a rail; `$` stands for the slider's position.
 const CRANK: &str = r#"
 fn press(s: Length) -> Part {
