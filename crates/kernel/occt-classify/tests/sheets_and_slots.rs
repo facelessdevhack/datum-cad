@@ -6,7 +6,7 @@ use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::{Curve, Line, Plane, Surface};
 use occt_gp::{Ax3, Dir, Pnt, Vec3};
 use occt_topo::top_abs::{Orientation, State};
-use occt_topo::{Builder, Face, Shape};
+use occt_topo::{Builder, Explorer, Face, Shape, ShapeEnum, Vertex};
 
 /// The rectangle of a box at its end `end` of the axis: its normal points out of the box, or into it (`turned`).
 fn wall(low: [f64; 3], high: [f64; 3], axis: usize, end: bool, turned: bool, tol: f64) -> Face {
@@ -131,4 +131,23 @@ fn two_ways_out_in_one_place_are_no_slot() {
         walls([1.0, 0.0, 0.0], far(10.00001), false, 1e-4),
     ]);
     check("two boxes", &body, &[(5.0, In), (12.0, Out), (17.0, In), (23.0, Out)]);
+}
+
+/// The face that is told is the wall that decided, also where that is not the first one that a line met.
+#[test]
+fn the_face_belongs_to_the_state() {
+    let plate = |turned| walls([5.0, 2.0, 2.0], [5.00001, 18.0, 18.0], turned, 1e-4);
+    let decided = |body: &Shape, x: f64| {
+        let mut c = SolidClassifier::new(body).unwrap();
+        c.perform(&Pnt::new(x, 9.3, 11.1), 1e-7).unwrap();
+        let corners = Explorer::find(c.face().expect("a face"), ShapeEnum::Vertex);
+        let corner = Vertex::from_shape_unchecked(corners.current().clone());
+        (c.state(), occt_topo::brep::tool::pnt(&corner).x())
+    };
+    // The slot lies on the way to the wall at 20.
+    assert_eq!(decided(&solid(&[walls(LOW, HIGH, false, 1e-7), plate(true)]), 2.0), (State::In, 20.0));
+    // Behind the plate is nothing: every line is in doubt, and the first one, on which OCCT decides, meets this side first.
+    for (x, near) in [(-3.0, 5.0), (8.0, 5.00001)] {
+        assert_eq!(decided(&solid(&[plate(false)]), x), (State::Out, near), "x = {x}");
+    }
 }

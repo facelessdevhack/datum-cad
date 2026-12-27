@@ -892,10 +892,10 @@ impl SolidExplorer {
         Ok(n)
     }
 
-    /// Not in OCCT: whether the line begins inside, told by the first wall that does not lie in one place with another one.
+    /// Not in OCCT: the first wall that does not lie in one place with another one: the line begins inside where it leaves there.
     /// None where no walls in one place come first: OCCT's answer stands. Some(None) where they do and the line is no good
     /// to look past them: also where it meets no other wall, because a shell may be inside out.
-    fn beyond_doubled_walls(&mut self, l: &Lin, backwards: bool) -> Result<Option<Option<bool>>> {
+    fn beyond_doubled_walls(&mut self, l: &Lin, backwards: bool) -> Result<Option<Option<Wall>>> {
         let mut walls = Vec::new();
         let mut clean = true;
         let ahead = if backwards { l.reversed() } else { *l };
@@ -907,7 +907,7 @@ impl SolidExplorer {
             walls.extend(walls_of(inter, k + 1));
         }
         let doubled = self.in_one_place(&ahead, &mut walls)?;
-        Ok((doubled > 0).then(|| walls.get(doubled).filter(|_| clean).map(|x| x.leaves)))
+        Ok((doubled > 0).then(|| walls.into_iter().nth(doubled).filter(|_| clean)))
     }
 
     fn bidon(p: &Pnt) -> Lin {
@@ -1168,7 +1168,10 @@ impl SolidClassifier {
                 ind_face = se.first_face;
             } else {
                 // (Where every line is in doubt, OCCT's answer to the first stays.)
-                self.state = doubtful.unwrap_or(1);
+                match doubtful {
+                    Some((state, face)) => (self.state, self.face) = (state, face),
+                    None => self.state = 1,
+                }
                 return Ok(());
             }
             match flag {
@@ -1326,9 +1329,13 @@ impl SolidClassifier {
                 walls.retain(|x| (x.w < 0.0) == (parmin < 0.0));
                 if parmin < 0.0 || se.in_one_place(&l, &mut walls)? > 0 {
                     match se.beyond_doubled_walls(&l, parmin < 0.0)? {
-                        Some(Some(inside)) => self.state = if inside { 3 } else { 4 },
+                        Some(Some(wall)) => {
+                            self.state = if wall.leaves { 3 } else { 4 };
+                            self.face = Some(se.inters[wall.inter - 1].face().clone());
+                        }
                         Some(None) => {
-                            doubtful.get_or_insert(self.state);
+                            let of_this_line = (self.state, self.face.take());
+                            doubtful.get_or_insert(of_this_line);
                             faulty = true;
                         }
                         None => {}
