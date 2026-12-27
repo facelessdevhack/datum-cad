@@ -205,29 +205,29 @@ const FREE_STEPS_PER_NODE: u64 = 100_000;
 /// 2.3 GB of memory and 2 minutes of computing; as STL text they are 2.3 GB too.)
 pub const MOST_NODES: usize = 5_000_000;
 
-/// The nodes that the faces of one mesh have got up to now, each face by itself.
-#[derive(Default)]
+/// The nodes that the faces of one mesh have got up to now, all together. They only get more, so once there are too many the
+/// mesh is refused in any case, and no face gets another one: faces that are meshed at the same time hold no more of them
+/// than one after the other.
 pub struct Nodes {
-    all: AtomicUsize,
-    of: Box<[AtomicUsize]>,
+    made: AtomicUsize,
+    most: usize,
+}
+
+impl Default for Nodes {
+    fn default() -> Self {
+        Self::up_to(MOST_NODES)
+    }
 }
 
 impl Nodes {
-    pub fn new(faces: usize) -> Self {
-        Nodes { all: AtomicUsize::new(0), of: (0..faces).map(|_| AtomicUsize::new(0)).collect() }
+    pub fn up_to(most: usize) -> Self {
+        Nodes { made: AtomicUsize::new(0), most }
     }
-    pub fn all(&self) -> usize {
-        self.all.load(Relaxed)
+    pub fn made(&self) -> usize {
+        self.made.load(Relaxed)
     }
-    /// Err where the face has too many together with those before it: that does not depend on which faces are meshed at the
-    /// same time.
-    fn count(&self, face: usize, more: usize) -> Result<()> {
-        if let Some(own) = self.of.get(face) {
-            own.fetch_add(more, Relaxed);
-        }
-        let all = self.all.fetch_add(more, Relaxed) + more;
-        let up_to_it = || self.of.iter().take(face + 1).map(|n| n.load(Relaxed)).sum::<usize>();
-        if all > MOST_NODES && (self.of.is_empty() || up_to_it() > MOST_NODES) {
+    fn count(&self, more: usize) -> Result<()> {
+        if self.made.fetch_add(more, Relaxed) + more > self.most {
             return Err(Error::TooFine);
         }
         Ok(())
@@ -393,7 +393,7 @@ impl Mesher<'_> {
             return Ok(false);
         }
         self.add_wires(face);
-        self.made.count(self.face_idx, self.nodes_map.len())?;
+        self.made.count(self.nodes_map.len())?;
         if self.algo.is_pre_process_surface_nodes {
             for uv in self.generate_surface_nodes(face)? {
                 self.register_surface_node(&uv)?;
@@ -472,7 +472,7 @@ impl Mesher<'_> {
         let p = splitter.point(uv)?;
         let before = self.nodes_map.len();
         let node = self.register_node(p, uv, DegreeOfFreedom::Free);
-        self.made.count(self.face_idx, self.nodes_map.len() - before)?;
+        self.made.count(self.nodes_map.len() - before)?;
         Ok(Some(node))
     }
 

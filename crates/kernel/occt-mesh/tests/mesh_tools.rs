@@ -15,8 +15,8 @@ use occt_geom::{
 };
 use occt_gp::{precision, Ax3, Dir, Pnt, Pnt2d, XY, XYZ};
 use occt_mesh::{
-    int_lin_lin, int_seg_seg, mesh_tool, normal, square_deflection_of_segment, CircleTool, Classifier, DegreeOfFreedom,
-    Delaun, IntFlag, MeshVertex, Triangulator,
+    int_lin_lin, int_seg_seg, mesh_tool, normal, square_deflection_of_segment, CircleTool, Classifier,
+    DataStructureOfDelaun, DegreeOfFreedom, Delaun, Error, IntFlag, MeshVertex, Triangulator,
 };
 use occt_testkit::{f, fa, golden, Agreement};
 use occt_topo::top_abs::{Orientation, State};
@@ -360,4 +360,16 @@ fn mesh_tool() {
         mesh_tool::clean_frontier_links(&mut d.mesh_data);
         check(&d, "cleaned");
     }
+}
+
+/// (One circle filled all of the cells before anybody asked how many there are: these three take 2 GB, and four times as
+/// many cells along each side fill the memory. After the last node nobody asked at all.)
+#[test]
+fn a_circle_that_reaches_too_many_cells_is_refused_before_it_fills_them() {
+    let mut ds = DataStructureOfDelaun::new(3);
+    let corner = |(x, y)| MeshVertex::new(XY::new(x, y), 0, DegreeOfFreedom::Free);
+    let mut nodes = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)].map(|p| ds.add_node(corner(p), false));
+    assert!(Delaun::with_ds(ds.clone(), &mut nodes, 1 << 6, 1 << 6).is_ok());
+    let told = Delaun::with_ds(ds, &mut nodes, 1 << 12, 1 << 12).err();
+    assert!(matches!(told, Some(Error::TooFine)), "{told:?}");
 }

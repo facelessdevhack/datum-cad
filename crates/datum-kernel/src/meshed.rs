@@ -70,7 +70,7 @@ pub(crate) fn not_meshed(e: Error, deflection: f64) -> Failure {
         "E0519",
         format!(
             "the geometry kernel was stopped: a deflection of {deflection} mm needs more than {} million triangles on this \
-             body, or too much work on one face of it: choose a larger one",
+             body, or too much work on its faces: choose a larger one",
             2 * MOST_NODES / 1_000_000
         ),
     )

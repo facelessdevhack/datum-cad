@@ -154,6 +154,15 @@ pub fn allow(more: u64) {
     LATER.set(LATER.get() + more);
 }
 
+/// The operation has ended and may do nothing more, as after [`TooMuchWork`]: for one that stops for another reason, at a
+/// place that depends on the threads. Without a limit nobody asks how much it was.
+pub fn use_up() {
+    if LIMIT.get() < NONE {
+        SOON.set(0);
+        LATER.set(0);
+    }
+}
+
 /// Runs `work`, whose first `steps` are not counted: for work that grows with a result that the caller asked for, and
 /// that the caller knows is made. What it does beyond them counts as ever, so work that makes no headway still ends.
 ///
@@ -448,6 +457,21 @@ mod tests {
         });
         assert_eq!(used, Ok(1401));
         assert_eq!(limited(1000, || aside(|| ticks(1001))), Err(TooMuchWork { limit: 1000 }));
+    }
+
+    #[test]
+    fn nothing_is_left_once_it_is_used_up() {
+        let then = |more| {
+            limited(1000, || {
+                ticks(3);
+                use_up();
+                ticks(more);
+                used()
+            })
+        };
+        assert_eq!(then(0), Ok(1000));
+        assert_eq!(then(1), Err(TooMuchWork { limit: 1000 }));
+        assert_eq!(limited(u64::MAX, || (use_up(), ticks(1), used()).2), Ok(1));
     }
 
     #[test]

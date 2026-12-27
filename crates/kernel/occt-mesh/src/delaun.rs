@@ -16,9 +16,6 @@ use occt_gp::{precision, Pnt2d, Vec2d, XY};
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-/// The most entries that the cells with the circles of one face may hold: half a gigabyte with the room beside them. The
-/// mesh of a ball with a million triangles has 2.4 million. Where all circles go through most of the cells it is many more.
-const MOST_CELL_ENTRIES: usize = 1 << 26;
 /// The most triangles that may be made for one face, those that later nodes take out again with them: half a minute of
 /// computing and 1.2 GB of memory. A node takes 13 to 25 of them, so the mesh of a face may have some 2 million triangles.
 const MOST_MADE: usize = 24_000_000;
@@ -186,7 +183,7 @@ impl Delaun {
         for i in elements {
             let [a, b, c] = self.mesh_data.element_nodes(self.mesh_data.get_element(i));
             let (a, b, c) = (self.coord(a), self.coord(b), self.coord(c));
-            self.circles.bind_triangle(i, &a, &b, &c);
+            self.circles.bind_triangle(i, &a, &b, &c)?;
         }
         Ok(())
     }
@@ -359,7 +356,7 @@ impl Delaun {
         let mut loop_edges = IntBoolMap::new();
         let mut circles: Vec<usize> = Vec::new();
         for &vertex_index in vertex_indices {
-            if self.circles.held() > MOST_CELL_ENTRIES || self.mesh_data.nb_elements() > MOST_MADE {
+            if self.mesh_data.nb_elements() > MOST_MADE {
                 return Err(Error::TooFine);
             }
             loop_edges.reset();
@@ -737,7 +734,7 @@ impl Delaun {
         let new = self.mesh_data.add_element(triangle)?;
         if self.init_circles {
             let [a, b, c] = nodes.map(|n| self.coord(n));
-            if !self.circles.bind_triangle(new, &a, &b, &c) {
+            if !self.circles.bind_triangle(new, &a, &b, &c)? {
                 self.mesh_data.remove_element(new);
             }
         }

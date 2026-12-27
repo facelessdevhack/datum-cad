@@ -8,8 +8,8 @@
 
 use crate::data::{FaceData, ModelData, Parameters, STATUS_FAILURE, STATUS_REUSED};
 use crate::edge_discret::insert_points;
-use crate::error::Result;
-use crate::mesh_algo::MeshAlgo;
+use crate::error::{Error, Result};
+use crate::mesh_algo::{MeshAlgo, MOST_NODES};
 use crate::model_healer::fix_face_boundaries;
 use occt_bndbase::bvh::{BoxSet, BvhBox3, PairTraverse};
 use occt_geom::SurfaceType;
@@ -307,6 +307,10 @@ pub fn uncross_faces(model: &mut ModelData, given: &Parameters) -> Result<bool> 
             if let Some(meshed) = meshed {
                 meshed?.store(face, edges);
             }
+        }
+        let nodes_of = |f: &FaceData| bt::triangulation(&f.face).0.map_or(0, |t| t.read().nodes.len());
+        if model.faces.iter().map(nodes_of).sum::<usize>() > MOST_NODES {
+            return Err(Error::TooFine);
         }
     }
     Ok(false)

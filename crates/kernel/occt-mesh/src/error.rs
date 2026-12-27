@@ -15,7 +15,7 @@ pub enum Error {
     /// Something below this crate is not ported.
     NotImplemented(String),
     OutOfRange(&'static str),
-    /// The deflection asks for more than [`crate::mesh_algo::MOST_NODES`] nodes.
+    /// The deflection asks for more than [`crate::mesh_algo::MOST_NODES`] nodes, or the faces took too much work or memory.
     TooFine,
     Failure(&'static str),
 }
