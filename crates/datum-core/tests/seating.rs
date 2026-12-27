@@ -1327,3 +1327,246 @@ fn random_groups_inside_parts_stand_by_their_own_connectors() {
         "{seated} seated, {as_built} as built, {rejected} rejected, {alone} alone"
     );
 }
+
+/// Where each box of the solid stands that a deliverable is, by its height: only what the design itself says
+/// (its moves), which is what the kernel builds.
+fn boxes_of(r: &CompileResult, emit: usize) -> Vec<(f64, Transform)> {
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let design = r.design.as_ref().expect("an IR");
+    let mut open = vec![(r.emits[emit].shape.expect("a solid"), STAYS)];
+    let mut boxes = Vec::new();
+    while let Some((shape, at)) = open.pop() {
+        let shape = &design.shapes[shape.0];
+        let moved = match &shape.kind {
+            ShapeKind::Box { dz, .. } => {
+                boxes.push((dz.value, at));
+                STAYS
+            }
+            ShapeKind::Translate { dx, dy, dz } => {
+                Transform::translation(dx.value, dy.value, dz.value)
+            }
+            ShapeKind::Rotate { ax, ay, az, angle } => {
+                Transform::rotation(ax.value, ay.value, az.value, angle.value).expect("an axis")
+            }
+            _ => STAYS,
+        };
+        let inputs = match shape.kind {
+            ShapeKind::Cut => &shape.inputs[..1],
+            _ => &shape.inputs,
+        };
+        open.extend(inputs.iter().map(|&input| (input, at.compose(&moved))));
+    }
+    boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    boxes
+}
+
+/// `n` groups inside one another, each with one more part on the one before it; the second part is glued 10 mm up.
+fn tower(n: usize) -> String {
+    let marker = "box(1mm, 1mm, 1mm)";
+    let mut src = "    let a0 = box(10mm, 10mm, 10mm);\n    let g0 = a0;\n".to_string();
+    for i in 1..=n {
+        let (below, seat) = (i - 1, if i == 1 { 10 } else { 0 });
+        src += &format!(
+            "    let a{i} = box(10mm, 10mm, {}mm);
+    glue(provide(a{below}.t{i}, S {{ d: 1mm }}, move({marker}, 0mm, 0mm, {seat}mm)), provide(a{i}.b, S {{ d: 1mm }}, {marker}));
+    let g{i} = fuse(g{below}, a{i});\n",
+            10 + i
+        );
+    }
+    src
+}
+
+// Value: protects=a part is seated in a group however deep that is inside others, and one that is too deep is an error of its own; fails_when=the number of evaluations has a bound that a design reaches in silence, or that is told as a connector nothing follows; why_new=the 17th group was E0338; seam=eval::settled; no_claim=none
+#[test]
+fn groups_inside_groups_are_seated_to_any_depth_that_is_built() {
+    for depth in [1, 16, 17, 60, 128] {
+        let r = design(&format!("{}    emit g{depth};\n", tower(depth)));
+        for (height, at) in boxes_of(&r, 0) {
+            let up = if height == 10.0 { 0.0 } else { 10.0 };
+            assert_eq!(at, lifted(up), "{depth}: the box of {height} mm");
+        }
+    }
+    let src = format!("{}    emit g129;\n", tower(129));
+    let r = design(&src);
+    let (code, text) = error(&r);
+    assert_eq!(code, "E0335", "{text}");
+    // It is told of the group in which a part is still off its seat.
+    let at = r.diagnostics.iter().find(|d| d.code.is_some());
+    let at = at.expect("the error").span;
+    let told = &format!("{HEAD}{src}}}\n")[at.start..at.end];
+    assert!(told.starts_with("fuse(g1"), "{told}");
+}
+
+// Value: protects=whoever evaluates a program without the pipeline gets the parts in their seats, too; fails_when=one of the ways into the evaluator runs it once; why_new=`evaluate` left the lid in the base and said nothing; seam=eval::evaluate_with; no_claim=none
+#[test]
+fn every_way_into_the_evaluator_seats_the_parts() {
+    let src = format!(
+        "{HEAD}{BASE_AND_LID}    emit stack(width: 5mm, body: move(union(base, lid), 50mm, 0mm, 0mm));\n}}
+fn stack(width: Length, body: Part) -> Part {{ return cut(body, box(width, 1mm, 1mm)); }}\n"
+    );
+    let program = compile(&src).program;
+    let overrides = [("width".to_string(), datum_core::units::Quantity::mm(7.0))];
+    for r in [
+        datum_core::eval::evaluate(&program),
+        datum_core::eval::evaluate_with_overrides(&program, &overrides.into()),
+    ] {
+        assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+        let design = &r.design;
+        let root = r.emits[0].shape.expect("a solid");
+        let cut = &design.shapes[root.0];
+        let group = design.shapes[cut.inputs[0].0].inputs[0];
+        assert_eq!(parts_in(design, root, group), [STAYS, lifted(10.0)]);
+    }
+}
+
+/// A part of the random designs with groups inside groups, or one of those groups.
+enum Node {
+    Part(usize),
+    Group { wrap: usize, of: Vec<Node> },
+}
+
+/// The ways to make one part of a group. The last one is none: a `union` in another group is a list of its parts.
+const WRAPS: [&str; 6] = [
+    "fuse(OF)",
+    "cut(union(OF), box(1mm, 1mm, 1mm))",
+    "cut(fuse(OF), box(1mm, 1mm, 1mm))",
+    "move(rotate(union(OF), 0, 0, 1, 90deg), 7mm, -3mm, 11mm)",
+    "move(rotate(fuse(OF), 0, 0, 1, 90deg), 7mm, -3mm, 11mm)",
+    "union(OF)",
+];
+
+impl Node {
+    /// What it is among the parts of another group: itself, or the parts of a `union`.
+    fn members(&self) -> Vec<&Node> {
+        match self {
+            Node::Group { wrap: 5, of } => of.iter().flat_map(Node::members).collect(),
+            _ => vec![self],
+        }
+    }
+
+    /// The parts in it with where each stands in it. `right` is where a part belongs, from where it was built, and
+    /// `None` for one that no connector joins to anything.
+    fn places(&self, right: &[Option<Transform>]) -> Vec<(usize, Transform)> {
+        let (wrap, of) = match self {
+            Node::Part(i) => return vec![(*i, STAYS)],
+            Node::Group { wrap, of } => (*wrap, of),
+        };
+        let members = of.iter().flat_map(Node::members);
+        let members: Vec<_> = members.map(|member| member.places(right)).collect();
+        // Where the finished machine stands, as a member has it that a connector joins to something.
+        let machine = |member: &[(usize, Transform)]| {
+            let mut joined = member.iter();
+            joined.find_map(|&(i, at)| Some(at.compose(&right[i]?.inverse())))
+        };
+        let first = machine(&members[0]);
+        let wrapped = Place {
+            quarters: usize::from(matches!(wrap, 3 | 4)),
+            at: match wrap {
+                3 | 4 => [7.0, -3.0, 11.0],
+                _ => [0.0; 3],
+            },
+        };
+        let mut all = Vec::new();
+        for member in members {
+            let seat = first.zip(machine(&member));
+            let seat = seat.map_or(STAYS, |(first, own)| first.compose(&own.inverse()));
+            let seat = wrapped.transform().compose(&seat);
+            all.extend(member.iter().map(|(i, at)| (*i, seat.compose(at))));
+        }
+        all
+    }
+}
+
+/// Machines of boxes with a known right place, built up over 3 to 6 groups inside one another, each with one or two
+/// more parts than the one in it, in any order and wrapping; some parts are joined to nothing. Every one of these
+/// groups is emitted. In each the first part stays, those that are joined to it stand to it as in the finished
+/// machine, and the others are where they were built.
+// Value: protects=the seats of the inner groups are what the outer ones are seated by, over several depths; fails_when=a run takes a seat from before an inner group was built, or forgets one that it had; why_new=the other random test has one depth; seam=none; no_claim=glue only, boxes only, no group with parts that nothing places (E0338, in the other test)
+#[test]
+fn random_groups_inside_groups_stand_by_their_own_connectors() {
+    let mut r = Random(0x0335);
+    let mut moved = 0;
+    for case in 0..150 {
+        let depth = 3 + r.below(4);
+        let mut src = String::new();
+        // For each part where it is built, and where it belongs from there.
+        let (mut built, mut right): (Vec<Transform>, Vec<Option<Transform>>) = Default::default();
+        let mut inner: Option<(String, Node)> = None;
+        let mut wanted = Vec::new();
+        for level in 0..depth {
+            let mut names = Vec::new();
+            let more = 1 + r.below(2) + usize::from(level == 0);
+            for i in built.len()..built.len() + more {
+                let place = Place {
+                    quarters: r.below(4),
+                    at: r.at(),
+                };
+                src += &format!(
+                    "    let m{i} = {};\n",
+                    place.source(&format!("box(9mm, 8mm, {}mm)", 10 + i))
+                );
+                built.push(place.transform());
+                let others: Vec<usize> = (0..i).filter(|&j| right[j].is_some()).collect();
+                let is_alone = i > 0 && r.chance(5);
+                let finished = Place {
+                    quarters: r.below(4),
+                    at: r.at(),
+                };
+                let there = finished.transform().compose(&built[i].inverse());
+                right.push((!is_alone).then_some(there));
+                if !is_alone && i > 0 {
+                    let j = others[r.below(others.len())];
+                    let world = Place {
+                        quarters: r.below(4),
+                        at: r.at(),
+                    };
+                    let [a, b] = [j, i].map(|k| {
+                        let back = right[k].expect("joined").inverse();
+                        let marker = seen_from(&STAYS, &back.compose(&world.transform()));
+                        let marker = marker.source("box(1mm, 1mm, 1mm)");
+                        format!("provide(m{k}.f{i}, S {{ d: 1mm }}, {marker})")
+                    });
+                    src += &format!("    glue({a}, {b});\n");
+                }
+                names.push((format!("m{i}"), Node::Part(i)));
+            }
+            names.extend(inner.take());
+            let order = shuffled(&mut r, names.len());
+            let mut names: Vec<Option<(String, Node)>> = names.into_iter().map(Some).collect();
+            let mut names: Vec<(String, Node)> =
+                order.iter().filter_map(|&k| names[k].take()).collect();
+            // (Nothing is joined to a part that is joined to nothing.)
+            let holds =
+                |(_, node): &(String, Node)| !matches!(node, Node::Part(i) if right[*i].is_none());
+            let first = names.iter().position(holds).expect("one is joined");
+            names.swap(0, first);
+            let wrap = r.below(WRAPS.len() - usize::from(level + 1 == depth));
+            let (names, of): (Vec<String>, Vec<Node>) = names.into_iter().unzip();
+            let made = WRAPS[wrap].replace("OF", &names.join(", "));
+            src += &format!("    let g{level} = {made};\n");
+            let node = Node::Group { wrap, of };
+            if wrap != 5 {
+                src += &format!("    emit g{level};\n");
+                wanted.push(node.places(&right));
+            }
+            inner = Some((format!("g{level}"), node));
+        }
+        let d = design(&src);
+        assert!(d.accepted(), "case {case}: {:?}\n{src}", d.diagnostics);
+        assert_eq!(d.emits.len(), wanted.len(), "case {case}");
+        for (emit, mut wanted) in wanted.into_iter().enumerate() {
+            wanted.sort_by_key(|(i, _)| *i);
+            let got = boxes_of(&d, emit);
+            assert_eq!(got.len(), wanted.len(), "case {case}: {emit}\n{src}");
+            for ((_, got), (i, seat)) in got.iter().zip(wanted) {
+                let at = seat.compose(&built[i]);
+                assert!(
+                    close(got, &at),
+                    "case {case}: m{i} in {emit}: {got:?}, not {at:?}\n{src}"
+                );
+                moved += usize::from(seat != STAYS);
+            }
+        }
+    }
+    assert!(moved > 1500, "{moved}");
+}

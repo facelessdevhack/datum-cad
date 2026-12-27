@@ -879,6 +879,16 @@ connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E079
 pass the same binding to the connector — or, if the other side is a whole part, emit it with
 the assembly.
 
+#### E0335 — too many groups inside one another (genuinely fires, `check`)
+Connectors place the parts of a group inside a part (`E0338`), and the groups in it come first. Each group
+that is inside another one costs one more evaluation of the design, and after 128 of them this is the error,
+at a group that still has a part off its seat. (100 take about a second.)
+```
+let g1 = fuse(a0, a1);
+let g2 = fuse(g1, a2);             // … and so on: [E0335] at `g129`, if each `a` is glued to the one before
+```
+**Fix:** connect the parts in fewer groups: `fuse(a0, a1, a2, …)`, not one `fuse` inside the other.
+
 #### E0336 — a connector could mean two parts of the assembly (genuinely fires, `check`)
 The shape that provides the interface is in two members in the same way, so which one the connector
 seats cannot be told. The closest member counts, whatever the order of the list: the part itself;
@@ -5130,7 +5140,7 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 |---|---|
 | `E0007` | not a real code — it appears only in a doc-comment example in `diag.rs` |
 | `E0115` | gap in the `E011x` typeck band |
-| `E0333`–`E0335` | gap in the contract-forms band |
+| `E0333`, `E0334` | gap in the contract-forms band |
 | `E0348`, `E0349` | gap in the standard-part band |
 | `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |

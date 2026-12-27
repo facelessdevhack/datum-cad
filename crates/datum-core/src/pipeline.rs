@@ -239,11 +239,11 @@ fn run_semantic_phases(
     // ENTRY compilation (the CLI / pipeline always build a deliverable), so a
     // missing `fn main` — or a `main` that emits nothing — is a HARD ERROR here, not
     // a silent "OK; 0 obligations".
-    let (mut eval, positions) = crate::eval::evaluate_entry_positions(
+    let (eval, applied) = crate::eval::evaluate_entry_with_joints(
         &result.program,
         overrides,
         &result.calibration,
-        joints.is_some(),
+        joints.map(|request| (request, result.source.as_str())),
     );
     result.diagnostics.extend(eval.diagnostics);
     result.emits = eval.emits;
@@ -253,14 +253,7 @@ fn run_semantic_phases(
         return;
     }
     // Before anything solves the machine.
-    if let Some(request) = joints {
-        let applied = crate::joints::apply(
-            request,
-            &mut eval.design,
-            &result.emits,
-            &result.source,
-            &positions,
-        );
+    if let Some(applied) = applied {
         result.joints = Some(applied.report);
         result.diagnostics.extend(applied.diagnostics);
         if result.has_errors() {

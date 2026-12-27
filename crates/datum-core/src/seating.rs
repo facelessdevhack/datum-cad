@@ -25,10 +25,11 @@
 //! connectors and by nothing else: its first part stays where it was built, the parts that a connector
 //! joins to it, over any number of parts, stand in their seats, all others stay as they were built.
 //! What an assembly does with one of these shapes as a member of its own does not reach in there. The
-//! seats are known when the design is evaluated ([`seats`]), and a second evaluation builds each such
-//! group with its parts moved there ([`Design::seat_operands`]). So to everything that reads the
-//! design they are moves like those of the author, and there is one answer to where a part stands;
-//! only [`Design::seated`] tells them apart: such a part is still the part ([`step`]).
+//! seats are known when the design is evaluated ([`seats`]), and another evaluation builds each such
+//! group with its parts moved there ([`Design::seat_operands`]), one more for each group that is inside
+//! another one (`E0335`). So to everything that reads the design they are moves like those of the
+//! author, and there is one answer to where a part stands; only [`Design::seated`] tells them apart:
+//! such a part is still the part ([`step`]).
 //!
 //! [`diagnostics`] then rejects each connector that nothing follows although it would move a part: one
 //! on a whole group (`E0337`), and one between parts that nothing joins to the first part of their
@@ -1088,9 +1089,9 @@ pub(crate) fn seated_in(design: &Design, group: ShapeId) -> BTreeMap<ShapeId, Tr
     parts.iter().filter_map(seat).collect()
 }
 
-/// The seats of the groups inside parts, `None` where every part of them stands in its seat: the rule of
-/// the module docs.
-pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<Seats> {
+/// The seats of the groups inside parts and where the last group is written that has a part off its seat, `None` where
+/// every part of them stands in its seat: the rule of the module docs.
+pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<(Seats, Span)> {
     if design.connectors.is_empty() {
         return None;
     }
@@ -1107,7 +1108,7 @@ pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<Seats> {
     }
     let joined = Joined::new(design, roots);
     let mut seats = Seats::default();
-    let mut is_open = false;
+    let mut open = None;
     for (&id, group) in joined.groups.iter().filter(|(id, _)| inside.contains(id)) {
         let elsewhere = joined.followed_elsewhere(design, id, group);
         let joined = group.joined(&elsewhere).into_iter();
@@ -1131,7 +1132,9 @@ pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<Seats> {
             let [there, wanted] = [there, wanted].map(|at| at.unwrap_or(Transform::IDENTITY));
             apart(&wanted, &there, [0.0; 3]).is_some()
         };
-        is_open |= there.keys().chain(wanted.keys()).any(differs);
+        if there.keys().chain(wanted.keys()).any(differs) {
+            open = Some(design.shapes[id.0].span);
+        }
         if !wanted.is_empty() {
             let stands_for = design.seated.get(&id).copied().unwrap_or(id);
             let by_part = wanted
@@ -1141,7 +1144,7 @@ pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<Seats> {
             seats.0.insert(design.unseated_id(stands_for), seats_of_it);
         }
     }
-    is_open.then_some(seats)
+    Some((seats, open?))
 }
 
 impl Design {

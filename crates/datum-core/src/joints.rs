@@ -2,7 +2,7 @@
 //! which number of the source sets its position, and positions given in place of the source's.
 //!
 //! Asked for with [`crate::pipeline::compile_loaded_with_joints`]; an ordinary compile does none
-//! of this. A given position takes the place of the joint's `at` after evaluation and before
+//! of this. A given position takes the place of the joint's `at` at the end of the evaluation, before
 //! anything solves the machine, so every check sees it as if it stood in the source.
 
 use std::collections::{BTreeMap, BTreeSet};

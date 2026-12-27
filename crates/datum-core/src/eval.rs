@@ -207,7 +207,7 @@ pub fn evaluate_entry_calibrated(
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
 ) -> EvalResult {
-    evaluate_entry_positions(program, overrides, calibration, false).0
+    evaluate_entry_with_joints(program, overrides, calibration, None).0
 }
 
 /// The position argument a mechanism joint was given.
@@ -219,22 +219,29 @@ pub(crate) struct Position {
     pub written: Written,
 }
 
-/// [`evaluate_entry_calibrated`], with `joint_sources` also telling each mechanism joint's
-/// position argument, beside [`Design::mech_joints`] (else an empty list).
-pub(crate) fn evaluate_entry_positions(
+/// [`evaluate_entry_calibrated`] that also tells the mechanism joints of the design and puts the values into it that
+/// they are given (`joints`: the request and the source), if it has no error. That is a part of the evaluation, since
+/// the groups inside parts are built with their parts where the joints put them ([`settled`]).
+pub(crate) fn evaluate_entry_with_joints(
     program: &Program,
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
-    joint_sources: bool,
-) -> (EvalResult, Vec<Option<Position>>) {
+    joints: Option<(&crate::joints::JointRequest, &str)>,
+) -> (EvalResult, Option<crate::joints::Applied>) {
+    let mut applied = None;
     let ev = settled(|again| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.overrides = overrides.clone();
         ev.require_entry_main = true;
         ev.calibration = calibration.clone();
         ev.built_with(again);
-        ev.joint_sources = joint_sources;
+        ev.joint_sources = joints.is_some();
         ev.run();
+        applied = joints
+            .filter(|_| !ev.has_errors())
+            .map(|(request, source)| {
+                crate::joints::apply(request, &mut ev.design, &ev.emits, source, &ev.positions)
+            });
         ev
     });
     let result = EvalResult {
@@ -243,7 +250,7 @@ pub(crate) fn evaluate_entry_positions(
         emits: ev.emits,
         default_process: ev.default_process,
     };
-    (result, ev.positions)
+    (result, applied)
 }
 
 /// Why `at` is no pose of a `kind` joint with the range `lo .. hi` (`E0773`).
@@ -440,9 +447,13 @@ pub fn evaluate_with(
     fuel: u64,
     overrides: &BTreeMap<String, Quantity>,
 ) -> EvalResult {
-    let mut ev = Evaluator::new(program, fuel);
-    ev.overrides = overrides.clone();
-    ev.run();
+    let ev = settled(|again| {
+        let mut ev = Evaluator::new(program, fuel);
+        ev.overrides = overrides.clone();
+        ev.built_with(again);
+        ev.run();
+        ev
+    });
     EvalResult {
         design: ev.design,
         diagnostics: ev.diagnostics,
@@ -567,21 +578,39 @@ struct Again {
     seats: crate::seating::Seats,
 }
 
-/// So many groups with connectors of their own can be inside each other: a run settles at least the
-/// innermost ones that are open, whose places the outer ones may depend on. What is open after that is
-/// `E0338`.
-const MAX_SEATINGS: usize = 16;
+/// So often is a design built anew for the groups inside its parts. Each run settles at least the innermost ones that
+/// are open, whose places the outer ones may depend on. So that many groups with connectors of their own can be inside
+/// one another; more of them are `E0335`.
+const MAX_SEATINGS: usize = 128;
 
 /// Run an evaluation and run it AGAIN with what it found where that differs from what it was run with,
 /// so that the design is built with it: the evaluator is deterministic, and another run makes the same
 /// shapes in the same order. That is the printers and print orientations of its printed threads
 /// ([`threads_settled`]), and where the connectors of a group inside a part put its parts
-/// ([`crate::seating::seats`]). Without either this is exactly one run.
+/// ([`crate::seating::seats`]). Without either this is exactly one run. Whoever evaluates a design that
+/// is built or measured goes through here.
 fn settled<'a>(mut run: impl FnMut(&Again) -> Evaluator<'a>) -> Evaluator<'a> {
     let mut again = Again::default();
     let mut ev = threads_settled(&mut run, &mut again);
-    for _ in 0..MAX_SEATINGS {
-        let Some(seats) = ev.open_seats() else { break };
+    let mut runs = 0;
+    while let Some((seats, open)) = ev.open_seats() {
+        // (Another run would build the same: that part has no seat, `E0338`.)
+        if seats == again.seats {
+            break;
+        }
+        if runs == MAX_SEATINGS {
+            ev.fatal(
+                format!(
+                    "more than {MAX_SEATINGS} groups with connectors of their own are inside one another \
+                     here, and a part of this one is not in its seat yet. Connect the parts in fewer \
+                     groups: one `fuse` or `union` of many parts, not one inside the other"
+                ),
+                open,
+                "E0335",
+            );
+            break;
+        }
+        runs += 1;
         again.seats = seats;
         drop(ev);
         ev = threads_settled(&mut run, &mut again);
@@ -1861,16 +1890,21 @@ impl<'a> Evaluator<'a> {
         self.report_unmatched_overrides();
     }
 
+    fn has_errors(&self) -> bool {
+        let is_error = |d: &Diagnostic| d.severity == crate::diag::Severity::Error;
+        self.diagnostics.iter().any(is_error)
+    }
+
     /// Build the design with what an earlier run found ([`settled`]).
     fn built_with(&mut self, again: &Again) {
         self.thread_hints.clone_from(&again.threads);
         self.design.seats.clone_from(&again.seats);
     }
 
-    /// The seats of the parts in groups inside parts, where this run has not built one there.
-    fn open_seats(&self) -> Option<crate::seating::Seats> {
-        let is_error = |d: &Diagnostic| d.severity == crate::diag::Severity::Error;
-        if self.aborted || self.diagnostics.iter().any(is_error) {
+    /// The seats of the parts in groups inside parts, where this run has not built one there, and the outermost
+    /// group of which that is so.
+    fn open_seats(&self) -> Option<(crate::seating::Seats, Span)> {
+        if self.aborted || self.has_errors() {
             return None;
         }
         let mut roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
