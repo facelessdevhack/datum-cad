@@ -827,11 +827,15 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #138 to #140,
-#142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #189 to #191, #194 to #203, #206 to #208, #217, #218, #220,
-#229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306, #310, #311, #313, #317 to #324, #326 to #333, #336
-to #338, #340 to #347. Worst first: wrong geometry or results that pass (#310, #189, #190).
+#142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #189, #190, #195 to #199, #201 to #203, #206 to #208, #217,
+#218, #220, #229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306, #310, #311, #313, #317 to #324, #327
+to #333, #336 to #338, #340, #341, #343 to #347, #352 to #354, #356. Worst first: wrong geometry or results that pass (#310, #189, #190).
 
 ## Completed
+
+- **[P2] Mounting steps of chains, robot plan, swept bodies without a mesh (#191, #194, #200, #326, #342)** — **Completed:** v0.45.31.0 (2026-12-27). Every load of a link is checked in the state of its step, `robot-plan` takes the emitted assembly, and walls of one patch have their bounds, so ramps have a collision mesh.
+
+- **[P1] Viewer: spikes on parts that their body places somewhere (#351)** — **Completed:** v0.45.30.0 (2026-12-27). `LocalFace::of` copies a face without its place and puts the place into its coordinates, so points, normals and the kind of a wall are right.
 
 - **[P2] STL files: read, written, inspected (#134, #137, #210, #212, #213, #214)** — **Completed:** v0.45.29.0 (2026-12-27). `stl.rs` joins corners where that closes the surface, `inspect` splits a mesh into closed surfaces and asks what `verify` asks before it states a volume.
 

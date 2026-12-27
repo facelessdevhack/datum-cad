@@ -3023,17 +3023,8 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
     // WHICH assembly: the EMITTED deliverable(s), never a non-emitted last-built shape
     // (each analysed on the design scoped to it, `Design::scoped_to`).
     let targets = assembly_targets(&result, design);
-    if let (Some(out), true) = (output, targets.len() > 1) {
-        let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
-        report::error(format_args!(
-            "`-o {}` is ambiguous: the program emits {} assemblies ({}), and one \
-             assembled STEP names one of them. Emit one assembly per file (or run `datum \
-             assembly` without `-o` to check them all).",
-            out.display(),
-            names.len(),
-            names.join(", ")
-        ));
-        return ExitCode::from(2);
+    if let Some(code) = output.and_then(|out| ambiguous_output(&targets, out, "assembled STEP")) {
+        return code;
     }
     // The verdict cache: the laser plates, then each deliverable's report, are reused on an
     // unchanged design (and the spring checks a later `verify` / `export` runs are stored as
@@ -3183,6 +3174,22 @@ fn assembly_targets(
     } else {
         emitted.into_iter().take(1).collect()
     }
+}
+
+/// Exit 2 when `-o` holds one assembly (`what` it is written as) and there are several.
+fn ambiguous_output(targets: &[AssemblyTarget], out: &Path, what: &str) -> Option<ExitCode> {
+    if targets.len() <= 1 {
+        return None;
+    }
+    let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
+    report::error(format_args!(
+        "`-o {}` is ambiguous: the program emits {} assemblies ({}), and one {what} holds one of \
+         them. Emit one assembly per file (or run `datum assembly` without `-o` to check them all).",
+        out.display(),
+        names.len(),
+        names.join(", ")
+    ));
+    Some(ExitCode::from(2))
 }
 
 /// `datum assembly` for ONE deliverable: `design` is scoped to it (its root graph,
@@ -4331,7 +4338,17 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
                 }
             };
         }
-        match robot_plan(design, output, &source) {
+        // The EMITTED assembly, as `datum assembly` picks it: never what else the program built.
+        let targets = assembly_targets(&result, design);
+        if let Some(code) = ambiguous_output(&targets, output, "robot plan") {
+            return code;
+        }
+        let target = targets.first();
+        if let Some(t) = target.filter(|_| result.emits.len() > 1) {
+            report::note(format_args!("the plan is for `{}`", t.name));
+        }
+        let design = datum_core::joint::scoped_design(design, target.and_then(|t| t.root));
+        match robot_plan(&design, output, &source) {
             Ok(message) => {
                 println!("{message}");
                 ExitCode::SUCCESS
