@@ -5,10 +5,10 @@ $ datum check examples/dfm_min_wall_ok.datum
 exit: 0
 stdout: 135 bytes, sha256 5ec083be801940a6ed467550a721c31f8b41492f57111b3448621b68e194196d
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: tube [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for tube (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

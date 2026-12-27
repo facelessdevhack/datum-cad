@@ -5,10 +5,10 @@ $ datum check crates/datum-cli/tests/golden/positive/units_every_suffix.datum
 exit: 0
 stdout: 205 bytes, sha256 34b720d37a962c14064084ede6393246abcacee22844a575630d3598e4eff40b
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: compiled 3 deliverables: block [fdm], ring [fdm], spring [fdm]; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for block (fdm), ring (fdm), spring (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

@@ -4,19 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/w5c_snap_peg.datum
 exit: 0
 stdout: 232 bytes, sha256 b02515d47adcc9e130893af4dd713f6dde06aa7c5b525c4f4bbc2d184b4f7763
-stderr: 1657 bytes, sha256 cf0223231929bb8b34c6144d683f108614a1f771fb457024a727a9e1ffb1b059
------ stdout (ANSI styling stripped) -----
+stderr: 438 bytes, sha256 cf736aaee5010a887ac327c27b00112fb8d59ded587f5cfb7e81a485c0f2323e
+----- stdout -----
 OK: assembly [fdm] {assembly: 3 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [W0725] Warning: peg snap_locked Ø14mm joint `link` ⟵ `paddle`: the peg is held within its fit play — up to 5.179° of tilt and ±4.785° of twist at worst-case tolerances (its key fins in their slots); every proof covers that play (free motion, the collar), but the part is not clamped: a paddle on it can rock by that much
-    ╭─[ crates/datum-cli/tests/golden/positive/w5c_snap_peg.datum:14:5 ]
-    │
- 14 │     joint(sock, peg, lock);
-    │     ───────────┬──────────  
-    │                ╰──────────── peg snap_locked Ø14mm joint `link` ⟵ `paddle`: the peg is held within its fit play — up to 5.179° of tilt and ±4.785° of twist at worst-case tolerances (its key fins in their slots); every proof covers that play (free motion, the collar), but the part is not clamped: a paddle on it can rock by that much
-────╯
-
+  at crates/datum-cli/tests/golden/positive/w5c_snap_peg.datum:14:5-27
+    14 |     joint(sock, peg, lock);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0
