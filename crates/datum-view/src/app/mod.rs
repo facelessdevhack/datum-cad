@@ -182,6 +182,8 @@ pub struct ViewerApp {
     refused: Vec<Refused>,
     /// What this connection was told by [`ClientMsg::RefersTo`].
     referred: BTreeSet<u64>,
+    /// And which of them it was told are shown or held back.
+    referred_scenes: BTreeSet<u64>,
     /// Makes `client_id`s unique among all tabs and page loads.
     instance: String,
     sent: u64,
@@ -401,6 +403,7 @@ impl ViewerApp {
             outbox: Vec::new(),
             refused: Vec::new(),
             referred: BTreeSet::new(),
+            referred_scenes: BTreeSet::new(),
             instance,
             sent: 0,
             params_panel: ParamsPanel::default(),
@@ -1266,21 +1269,24 @@ impl ViewerApp {
         if self.outlived {
             return;
         }
-        let shown = self.scene.iter().map(|s| s.generation);
+        let shown = self.scene.iter().chain(&self.waiting_scene);
+        let scenes: BTreeSet<u64> = shown.map(|s| s.generation).filter(|b| *b > 0).collect();
         let kept = self.draft.kept.iter().map(|p| p.generation);
         let measured = self.draft.measured.iter().map(|a| a.context.generation);
         let refused = self.refused.iter().map(|r| &r.message);
         let sent = self.outbox.iter().chain(refused);
         let sent = sent.flat_map(ViewerMessage::builds);
         // What is selected is of the build on screen.
-        let all = shown.chain(kept).chain(measured).chain(sent);
-        let waiting = self.waiting_scene.iter().map(|s| s.generation);
-        let builds: BTreeSet<u64> = all.chain(waiting).filter(|b| *b > 0).collect();
+        let all = scenes.iter().copied();
+        let all = all.chain(kept).chain(measured).chain(sent);
+        let builds: BTreeSet<u64> = all.filter(|b| *b > 0).collect();
         let msg = ClientMsg::RefersTo {
             builds: builds.iter().copied().collect(),
+            scenes: scenes.iter().copied().collect(),
         };
-        if builds != self.referred && self.link.send(&msg) {
-            self.referred = builds;
+        let news = builds != self.referred || scenes != self.referred_scenes;
+        if news && self.link.send(&msg) {
+            (self.referred, self.referred_scenes) = (builds, scenes);
         }
     }
 

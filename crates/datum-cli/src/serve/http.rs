@@ -334,7 +334,7 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
                 outbox.event(ServerMsg::Refused { client_id, why });
             }
         }
-        ClientMsg::RefersTo { builds } => tab.refers_to(builds),
+        ClientMsg::RefersTo { builds, scenes } => tab.refers_to(builds, scenes),
         ClientMsg::Unusable { chunks, again } => tab.unusable(chunks, again),
         ClientMsg::Query {
             request,

@@ -1011,10 +1011,12 @@ fn a_measurement_goes_along_with_a_message_only_when_asked_to() {
     let sent = server.sent()[1].clone();
     // The server kept the build while the user was writing, or nobody could draw it any more.
     let told = server.heard.iter().filter_map(|m| match m {
-        ClientMsg::RefersTo { builds } => Some(builds.clone()),
+        ClientMsg::RefersTo { builds, scenes } => Some((builds.clone(), scenes.clone())),
         _ => None,
     });
-    assert_eq!(told.collect::<Vec<_>>()[..2], [vec![12], vec![12, 13]]);
+    let told: Vec<_> = told.collect();
+    // The pick of build 12 is kept, but no part of it can be moved any more.
+    assert_eq!(told[..2], [(vec![12], vec![12]), (vec![12, 13], vec![13])]);
     drop(server);
     assert_eq!(sent.measurements.len(), 1);
     let d = &sent.measurements[0];

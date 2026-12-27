@@ -37,7 +37,10 @@ pub enum ClientMsg {
     /// The builds this tab still refers to: the one it shows, and those of the picks in a
     /// message that is being written or on its way. The server keeps their geometry until the
     /// next list or the end of the connection.
-    RefersTo { builds: Vec<u64> },
+    ///
+    /// `scenes`: those of them whose scene it shows or holds back. Only of these may parts still
+    /// be moved.
+    RefersTo { builds: Vec<u64>, scenes: Vec<u64> },
     /// An exact query; answered by [`ServerMsg::Answer`] with the same `request`.
     Query {
         request: u64,

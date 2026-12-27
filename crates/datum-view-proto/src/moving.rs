@@ -12,7 +12,8 @@
 //!
 //! All of them are [`Query`]s: they carry the generation they are about, the answer comes with the
 //! same `request`, and [`ClientMsg::Cancel`] takes one back. That may be a build that is not the
-//! newest any more: as long as a tab names it in [`ClientMsg::RefersTo`] its parts can be moved.
+//! newest any more: as long as a tab names its scene in [`ClientMsg::RefersTo`] its parts can be
+//! moved.
 //!
 //! **Nobody keeps the state of a drag but the tab.** Every question brings the [`Coordinates`] it
 //! starts from and every answer the ones it got to. The tab does not read them, it hands them back.

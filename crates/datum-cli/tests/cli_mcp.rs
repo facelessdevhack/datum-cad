@@ -1528,7 +1528,10 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
     };
     let picks = [pick(1, 0), pick(3, 1)];
     let view = picks[1].view.clone().unwrap();
-    tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![1],
+        scenes: vec![1],
+    }).await;
     for _ in 0..2 {
         agent.ok("show", json!({})).await;
     }
@@ -1549,7 +1552,10 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
         );
     }
 
-    tab.say(&ClientMsg::RefersTo { builds: vec![3] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![3],
+        scenes: vec![3],
+    }).await;
     agent
         .ok("reply", json!({"message_id": 1, "text": "Done."}))
         .await;
@@ -1621,7 +1627,10 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
         numbers: Measurement::default(),
         view: Some(there.clone()),
     };
-    tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![1],
+        scenes: vec![1],
+    }).await;
     for _ in 0..2 {
         agent.ok("show", json!({})).await;
     }
@@ -1640,7 +1649,10 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
     })))
     .await;
     // Another tab is of the last build. The message alone keeps the first one now.
-    tab.say(&ClientMsg::RefersTo { builds: vec![3] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![3],
+        scenes: vec![3],
+    }).await;
     let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
     let offer = "To see it, and what they measured (2 pictures): user_view(message_id = 1).";
     assert!(said.contains(offer), "{said}");
@@ -3295,6 +3307,7 @@ async fn dragged_and_built(design: &str, changing: &[&str], drags: &[Held]) {
     for (number, held) in drags.iter().enumerate() {
         tab.say(&ClientMsg::RefersTo {
             builds: vec![scene.generation],
+            scenes: vec![scene.generation],
         })
         .await;
         let Answer::Movable(movable) = tab.answer(&scene, Query::Movable).await else {
