@@ -97,3 +97,31 @@ fn a_bolt_with_no_place_at_all_is_refused() {
     is(&bolted(&tapped, &lid(6.5, 8.0), washer, None), ordered, "");
     is(&out_of_line(0.2), ordered, "");
 }
+
+// Value: protects=a bolt without a locator that meets the floor of its hole before its head is down is refused, and is
+// undecided where another of its holes is deep enough; fails_when=only a bolt with a locator is moved into its hole;
+// why_new=#257; seam=the holes are made here; no_claim=a floor that is no plane
+#[test]
+fn a_bolt_on_the_floor_of_its_hole_is_refused() {
+    // (Under a lid of 5 mm 7 mm of it are in the base.)
+    let floor = "from under its head to the floor it is 8 mm";
+    for wide in [2.5, 3.4] {
+        let short = stack([wide, -3.0, 1.0], 5.0, M3X12, None);
+        is(&short, OrderOutcome::Blocked, floor);
+        let deep = stack([wide, -7.0, 1.0], 5.0, M3X12, None);
+        is(&deep, OrderOutcome::Ordered, "");
+    }
+    let two = [hole(8.0, [3.4, -3.0, 1.0]), hole(-8.0, [3.4, -15.0, 1.0])];
+    let lid = [8.0, -8.0].map(|x| hole(x, [3.4, -1.0, 6.0]));
+    let body = bolted(
+        &plate([-20.0, 0.0], &two),
+        &plate([0.0, 5.0], &lid),
+        M3X12,
+        None,
+    );
+    is(
+        &body,
+        OrderOutcome::Indeterminate,
+        "it holds at one of the holes",
+    );
+}

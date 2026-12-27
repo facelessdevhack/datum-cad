@@ -13,7 +13,7 @@
 //! - the upper part does not let the bolt's core through, or has nothing under its head on both sides, or lets the
 //!   head fall through right beside that;
 //! - or the lower part has no hole for the thread, where there is one with a thread elsewhere, or none at all;
-//! - or the bolt is long enough;
+//! - or the bolt is long enough, and meets no floor before its head is down;
 //! - or it is one place with one that is: within half its width of a point where it holds for sure.
 //!
 //! A square that is not done is never left out: it is cut up, then measured by the kernel, and where that does not
@@ -1172,17 +1172,23 @@ impl Proof {
         let height = match (self.threaded, shows) {
             (true, Shows::Holds) => match self.thread(l, &seat, h, None) {
                 Thread::Below(z) => Some(z),
+                Thread::Held if self.may_meet_a_floor(l, &seat, h) => Some(in_it()),
                 _ => None,
             },
             (true, Shows::Not) => {
                 let within = (h, self.bolt.thread(), self.room_in(l));
                 let over = self.over_the_tip(l, &seat, within);
-                over.filter(|_| self.thread(l, &seat, h, None) != Thread::None)
+                over.filter(|_| {
+                    self.floor_over_the_tip(l, &seat, h).is_none()
+                        && self.thread(l, &seat, h, None) != Thread::None
+                })
             }
             (true, _) => (self.thread(l, &seat, h, None) != Thread::None).then(in_it),
             (false, _) => {
                 let none = self.lets_none_in(k, l, &seat, h)
-                    || shows == Shows::Not && self.is_short_in_the_open(k, l, &seat, (at, h));
+                    || shows == Shows::Not
+                        && (self.is_short_in_the_open(k, l, &seat, (at, h))
+                            || self.floor_over_the_tip(l, &seat, h).is_some());
                 (!none).then(in_it)
             }
         };
@@ -1428,10 +1434,39 @@ impl Proof {
         })
     }
 
-    /// Whether at no point within `h` the lower part is open for the bolt: its core would cut into it over the tip,
-    /// or there is nothing of it but the top of a floor.
+    /// How high the floor of the lower part is that the bolt meets at every point within `h` before its head is down.
+    /// `None`: there is none for sure.
+    fn floor_over_the_tip(&self, l: &Around, seat: &Seat, h: f64) -> Option<f64> {
+        let [low, high] = [seat.tip + self.bolt.digs() + HOLDS_MM, seat.under[0]];
+        let heights = l.heights(0.5 * self.bolt.thread() + h, high);
+        let mut walls = Down::of(l);
+        let mut each = heights.windows(2).take_while(|z| z[0] - low > 1e-5);
+        each.find_map(|z| {
+            let ends = [z[1].max(low), z[0]];
+            walls.to(ends);
+            walls.is_solid(0.5 * (ends[0] + ends[1]), h).then_some(z[0])
+        })
+    }
+
+    /// Whether the bolt may meet a floor before its head is down at any point within `h`: there is a face that looks up
+    /// within its core. (The mouth of its hole is one, too, where that is beside the point.)
+    fn may_meet_a_floor(&self, l: &Around, seat: &Seat, h: f64) -> bool {
+        let low = seat.lowest_tip(self.bolt) + self.bolt.digs() - HOLDS_MM;
+        let core = 0.5 * self.bolt.core() + h;
+        l.look(l.near.len());
+        let mut there = l.near.iter().filter(|w| {
+            w.far - w.off <= core && w.high + w.lean > low && w.low - w.lean < seat.under[1]
+        });
+        there.any(|w| super::seen::normal(&w.t).is_none_or(|n| n[2] > 1e-9))
+    }
+
+    /// Whether at no point within `h` the lower part is open for the bolt: its core would cut into its walls over the
+    /// tip, or there is nothing of it but the top of a floor. (Over the floor of a hole that is not deep enough it is.)
     fn lets_none_in(&self, k: usize, l: &Around, seat: &Seat, h: f64) -> bool {
-        let beside = l.far_between([seat.tip + HOLDS_MM, seat.under[0]]);
+        let floor = self.floor_over_the_tip(l, seat, h);
+        let over_it = floor.map(|z| z + self.bolt.least_hole());
+        let from = (seat.tip + HOLDS_MM).max(over_it.unwrap_or(f64::NEG_INFINITY));
+        let beside = l.far_between([from, seat.under[0]]);
         let mut beside = beside.map(|(far, off)| far + off + h);
         let room = match self.goal.shows {
             Shows::NoPlace | Shows::NoWay => self.room_in(l),
@@ -1528,9 +1563,11 @@ impl Proof {
         let least = self.bolt.least_hole() + 0.02;
         let in_a_thread = self.closing(&l, &seat, (0.0, self.bolt.thread()), all_round);
         let ends = |z: f64| [z - least, seat.under[1]];
+        let to_the_tip = [seat.tip + self.bolt.digs(), seat.under[1]];
         if in_a_thread
             .into_iter()
             .any(|z| clear(&l, ends(z), self.core()))
+            && clear(&l, to_the_tip, self.core())
         {
             return true;
         }

@@ -44,6 +44,9 @@ pub(crate) enum Reach {
         needed: Option<f64>,
         to: usize,
     },
+    /// Not to where its head is down: how long it is, and how far (mm) it is from under its head to the floor of its
+    /// hole, in the member `to`. (Only of a bolt without a place of its own: another one is moved into its hole.)
+    Floor { length: f64, room: f64, to: usize },
     /// Not at all, as the part under its head has no hole for it on the way.
     NoHole,
     /// Not at all, as it stands beside the part it is screwed into.
@@ -100,6 +103,18 @@ impl Reach {
                     ),
                 ));
             }
+            Reach::Floor { length, room, to } => {
+                let into = called(members[*to]);
+                let [length, room] = [*length, *room].map(crate::mounting::fmt);
+                return Some((
+                    Some(members[*to]),
+                    format!(
+                        "`{name}` meets the floor of its hole in {into} before its head is down: it is \
+                         {length} mm long, and from under its head to the floor it is {room} mm. Make \
+                         the hole deeper, or take a shorter bolt"
+                    ),
+                ));
+            }
             Reach::NoPlace { falls, to } => {
                 let [into, clamped] = [members[*to], members[1 - to]].map(called);
                 let why = match falls {
@@ -138,6 +153,7 @@ impl Reach {
         match self {
             Reach::Short { length, needed, .. } => Reach::Short { length, needed, to },
             Reach::NoPlace { falls, .. } => Reach::NoPlace { falls, to },
+            Reach::Floor { length, room, .. } => Reach::Floor { length, room, to },
             reach => reach,
         }
     }
@@ -547,7 +563,40 @@ fn at_a_place(
         Some(reach) => reach,
         None => measured(bolt, &w, tip, [lower, upper], backend)?,
     };
+    let floor = floor_over(bolt, place, tip).filter(|_| reach.kind() == Some(true));
+    let reach = match floor {
+        Some(floor) if is_met(bolt, (&w, tip), lower, backend)? => Reach::Floor {
+            length: bolt.length,
+            room: tip + bolt.length - floor,
+            to: 0,
+        },
+        _ => reach,
+    };
     Ok(reach.into(place.order[1]))
+}
+
+/// How high the floor of the hole is at this place, where the tip of the bolt would be well under it.
+fn floor_over(bolt: Shank, place: &Place, tip: f64) -> Option<f64> {
+    let under = place.thread.iter();
+    let mut floors = under.filter(|s| s.floor() && s.high > tip + bolt.digs());
+    floors.next().map(|s| s.high)
+}
+
+/// Whether the core of a bolt with its tip there has more in common with the part `into` than it may have. (A mesh has no
+/// volume: then its floor says it.)
+fn is_met(
+    bolt: Shank,
+    (w, tip): (&Transform, f64),
+    into: Handle,
+    backend: &mut impl GeometryBackend,
+) -> GeometryResult<bool> {
+    if !backend.mesh_triangles(into)?.is_empty() {
+        return Ok(true);
+    }
+    let core = backend.cylinder(bolt.core(), bolt.length)?;
+    let core = backend.translate(core, w.trans[0], w.trans[1], tip)?;
+    let common = backend.common_volume(core, into)?;
+    Ok(common > crate::assembly_collision::PRESS_FIT_ALLOWANCE)
 }
 
 /// The [`InHoles`] of a bolt between both `parts`, which as a whole have this [`Order`].

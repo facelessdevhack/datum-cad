@@ -95,6 +95,13 @@ impl Shank {
         1.6 * (0.5 * self.bears - self.room())
     }
 
+    /// So far (mm) its tip may be under the floor of its hole: no more than the common volume that a bolt with a place
+    /// of its own may have with a part.
+    pub(crate) fn digs(&self) -> f64 {
+        let across = 0.25 * std::f64::consts::PI * self.core().powi(2);
+        crate::assembly_collision::PRESS_FIT_ALLOWANCE / across.max(1e-9)
+    }
+
     /// Less than this of a hole is the floor of one.
     pub(crate) fn least_hole(&self) -> f64 {
         1.5 * self.pitch
