@@ -319,3 +319,30 @@ fn without_effect(joint: &Joint, value: JointValue) -> bool {
 fn other_joint(name: &str) -> String {
     format!("the source has other joints now; the position given for {name} is dropped")
 }
+
+/// The joints as a tab gives them and a build gets them, for the test of random drags
+/// (`display/motion/drags.rs`).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Tried(JointPanel);
+
+#[cfg(test)]
+impl Tried {
+    pub fn movable(&mut self, movable: &Movable, generation: u64) {
+        self.0.movable(movable, generation);
+    }
+
+    pub fn give(&mut self, pins: &BTreeMap<String, JointPin>, built: u64) {
+        let edit = |(name, pin): (&String, &JointPin)| {
+            let to = Some(pin.clone());
+            (name.clone(), JointEdit { to, built })
+        };
+        let edits = JointEdits::Of(pins.iter().map(edit).collect());
+        assert_eq!(self.0.late(&edits), Vec::<String>::new());
+        self.0.set(&edits).unwrap();
+    }
+
+    pub fn for_build(&self) -> JointValues {
+        values(self.0.pins())
+    }
+}

@@ -658,6 +658,8 @@ fn said(why: &str) -> Diagnostic {
 }
 
 #[cfg(test)]
+mod drags;
+#[cfg(test)]
 mod tests {
     use super::super::build::{construct, BuildArgs, Outcome};
     use super::*;
@@ -687,19 +689,19 @@ fn machine(hub: Length, du: Length = 10mm) -> Part {
 fn main() { process fdm; emit machine(4.5mm); }
 "#;
 
-    struct Left {
-        _dir: tempfile::TempDir,
-        made: Made,
-        scene: Scene,
-        known: Members,
-        sources: Sources,
+    pub(super) struct Left {
+        pub _dir: tempfile::TempDir,
+        pub made: Made,
+        pub scene: Scene,
+        pub known: Members,
+        pub sources: Sources,
     }
 
     fn built(args: BuildArgs) -> Left {
         built_of(LIFT, args)
     }
 
-    fn built_of(source: &str, args: BuildArgs) -> Left {
+    pub(super) fn built_of(source: &str, args: BuildArgs) -> Left {
         let dir = tempfile::tempdir().unwrap();
         // Its own project file, so one further up is not looked for.
         std::fs::write(dir.path().join("datum.toml"), "").unwrap();
@@ -725,7 +727,7 @@ fn main() { process fdm; emit machine(4.5mm); }
             Motion::of(self.made.clone(), self.known.clone(), self.sources.clone())
         }
 
-        fn node(&self, name: &str) -> u32 {
+        pub(super) fn node(&self, name: &str) -> u32 {
             let mut found = self.known.assemblies.iter().filter_map(|nodes| {
                 let member = nodes.names.iter().position(|n| n == name)?;
                 nodes.placed.members[member]
@@ -894,7 +896,7 @@ fn main() { process fdm; emit machine(4.5mm); }
     /// A gripper: its second finger follows the first by a formula. An
     /// arm that turns almost all the way round. A door on two hinges with a
     /// position each.
-    const MORE: &str = r#"
+    pub(super) const MORE: &str = r#"
 struct Seat { d: Length }
 fn body(n: Count) -> Solid { return box(10mm + 1mm * n, 10mm, 4mm); }
 fn up(x: Length, y: Length, z: Length) -> Solid { return move(cylinder(6mm, 4mm, datum_z()), x, y, z); }
