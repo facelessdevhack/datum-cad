@@ -188,15 +188,15 @@ impl ChainAssembly {
         steps.all(|s| s.status == Status::Pass)
     }
 
-    /// The open chain checked once more, with the members `absent` not on it yet and only that
-    /// hardware on the others that is on them in `placements`.
+    /// The open chain checked once more, without what is `absent` yet: links, each with those of its
+    /// bodies (members and hardware, which is not in `placements` either).
     pub(crate) fn snap_without(
         &mut self,
         design: &Design,
         graph: &AssemblyGraph,
         solved: &SolveResult,
         placements: &Placements,
-        absent: &[usize],
+        absent: &[(usize, Vec<usize>)],
         backend: &mut impl GeometryBackend,
     ) {
         let setups = crate::ride::setups(design, graph);
@@ -1183,8 +1183,8 @@ fn closing_snap(
 type OpenChain = (Vec<ChainStep>, Vec<ChainStep>);
 
 /// The snaps (links `1 … n-1`) and the locks right after them (see the module docs, step 1), with
-/// the members `absent` not on their links yet (and no hardware of theirs in `placements`), or why
-/// they could not be checked at all.
+/// what is `absent` not on its link yet ([`ChainAssembly::snap_without`]), or why they could not be
+/// checked at all.
 #[allow(clippy::too_many_arguments)]
 fn open_chain(
     design: &Design,
@@ -1194,14 +1194,20 @@ fn open_chain(
     backend: &mut impl GeometryBackend,
     s: &RideSetup,
     carriers: &[Carrier],
-    absent: &[usize],
+    absent: &[(usize, Vec<usize>)],
 ) -> Result<OpenChain, String> {
     let n = s.links.len();
     let handle = placed_handles(graph, placements);
     let place = |m: usize| solved.placement(m);
+    let mut there = vec![true; carriers.len()];
+    for &x in absent.iter().flat_map(|(_, bodies)| bodies) {
+        if let Some(there) = there.get_mut(x) {
+            *there = false;
+        }
+    }
     let group = |k: usize| {
         let mut on_it = link_group(s, carriers, k);
-        on_it.retain(|m| !absent.contains(m));
+        on_it.retain(|&m| there[m]);
         on_it
     };
     let resolver = design.manufacturing_resolver();
@@ -1238,16 +1244,25 @@ fn open_chain(
         _ => None,
     };
     let canon_of = |m: usize| graph.parts.get(m).and_then(|p| canon.id(p.shape));
+    // (Links of one kind may differ in what is not on them yet. A load is on its link or is not, as a
+    // whole.)
+    let mut bare: Vec<Vec<String>> = vec![Vec::new(); n];
+    for (link, bodies) in absent {
+        let Some(of_link) = link_of(*link).and_then(|k| bare.get_mut(k)) else {
+            continue;
+        };
+        of_link.extend(bodies.iter().map(|&x| match x < carriers.len() {
+            true => canon_of(x).map_or(format!("only #{x}"), |id| format!("{id:?}")),
+            false => "hardware".to_string(),
+        }));
+        of_link.sort();
+    }
     let mut memo: std::collections::BTreeMap<String, Status> = Default::default();
     let mut reused = (0usize, 0usize);
     // A window key: the kinds of links `lo ..= k`, the reached parts as (k − link, canon,
     // role), sorted; `None` when a reached part is not on the chain (never shared).
     let window_key =
         |what: &str, k: usize, reached: &[(usize, &'static str)], extra: &str| -> Option<String> {
-            // (Links of one kind may differ in what is not on them yet.)
-            if !absent.is_empty() {
-                return None;
-            }
             let mut lo = k;
             let mut rel = Vec::with_capacity(reached.len());
             for &(m, role) in reached {
@@ -1259,7 +1274,8 @@ fn open_chain(
                 rel.push(format!("{}:{:?}:{role}", k - l, canon_of(m)?));
             }
             rel.sort();
-            Some(format!("{what}|{:?}|{extra}|{rel:?}", &kinds[lo..=k]))
+            let (kinds, bare) = (&kinds[lo..=k], &bare[lo..=k]);
+            Some(format!("{what}|{kinds:?}|{bare:?}|{extra}|{rel:?}"))
         };
     // The group of link k moved from the build pose to its layout pose, its collars
     // parked; plus each collar's LOCKED layout body (member → body).

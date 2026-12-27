@@ -3635,8 +3635,9 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
    two parts fastened together as one); a part that finds no way onto its link, with nothing else
    there, is no order. The steps put it on when the chain is snapped together, where its way is
    clear of the links beside its own, too, in the straight layout. Where that is not shown (or it goes on
-   with turns) the link is taken on its own, gets what it carries, and is snapped on with it. Where
-   it cannot be snapped on so either, the order is INDETERMINATE (`W0750`).
+   with turns) the link is taken on its own, gets what it carries, past its lock collars where they are
+   parked, and is snapped on with it. Where it does not go on past those, or the link cannot be
+   snapped on with it, the order is INDETERMINATE (`W0750` for a snap).
 2. **Into the track**, by the ride's assembly argument:
    - *laid in* (the default) — every link (with the parts it carries), at its final pose,
      lowered along its own `up` into the track, clear of the structure (the track, idler,

@@ -916,8 +916,9 @@ fn bolts_on_and_beside_a_rides_chain() {
 // is by then (#191): in its straight line, the links beside that one in place; where that is blocked
 // it goes on before its link is snapped on, and where the loaded link cannot be snapped on either
 // there is no order and no proof that there is none; fails_when=the steps snap the chain together
-// first and then slide a tag along it through the lugs of the links beside, or a hood that is in the
-// way of the next link is refused although it goes on afterwards; why_new=each load was judged past
+// first and then slide a tag along it through the lugs of the links beside, or its bolt through a slot
+// too narrow for the shank that no sample of the way meets, or a hood that is in the way of the next
+// link is refused although it goes on afterwards, bolted or glued; why_new=each load was judged past
 // its own link alone; seam=none; no_claim=whether the loads clear each other all the way round
 #[test]
 fn what_a_link_carries_goes_on_past_the_links_beside_it() {
@@ -1015,7 +1016,63 @@ fn hood(j: Joint) -> Solid {
             ),
         ],
     );
-    // And a wall on `b5` is in the way of that from the side.
+    let only_glued = edit(
+        &over_the_next,
+        &[("    bolt(a4.hole, hood4.hole, cap_screw(M3, 6));\n", "")],
+    );
+    // A roof over the tag's bolt, which goes on along the chain above the tag: through a slot in a thin
+    // wall on `b1`, or into the wall without one on `b5`. (Just where it stands between two samples 2 mm
+    // apart.)
+    let through_a_slot = |wide: &str| {
+        let slot = format!("(b1, b1r, b1f) = walled(j, pitch, {wide})");
+        edit(
+            &one_load,
+            &[
+                ("(b1, b1r, b1f) = ball_link(j, pitch)", &slot),
+                (
+                    "(b5, b5r, b5f) = ball_link(j, pitch)",
+                    "(b5, b5r, b5f) = walled(j, pitch, 0mm)",
+                ),
+                ("(b3, b3r, b3f) = ball_link", "(b3, b3r, b3f) = roofed"),
+                ("glue(b5.pin, tag5.pin)", "glue(b3.pin, tag5.pin)"),
+                (
+                    "bolt(b5.hole, tag5.hole, cap_screw(M3, 8))",
+                    "bolt(b3.hole, tag5.hole, cap_screw(M3, 25))",
+                ),
+                // (`b3` stands straight in the track, and the structure is out of the way.)
+                ("b7], 0mm, slide", "b7], -1mm, slide"),
+                ("top + 11mm", "top + 60mm"),
+                ("top + 17mm", "top + 71mm"),
+                (
+                    "/// Keeps what a bolt holds from turning.",
+                    "fn walled(j: Joint, pitch: Length, slot: Length) -> (Solid, Solid, Solid) {
+    let (link, rear, front) = ball_link(j, pitch);
+    let top = j.mover_top + 4mm;
+    let foot = move(box(6mm, 18mm, 4mm), 9.4mm, -9mm, top - 4mm);
+    let wall = move(box(0.25mm, 18mm, 30mm), 12.4mm, -9mm, top - 1mm);
+    let under = move(box(6mm, 8.6mm, 6mm), 9.4mm, -4.3mm, top);
+    let open = move(box(6mm, slot + 0.001mm, 40mm), 9.4mm, -slot / 2, top);
+    return (fuse(fuse(link, foot), cut(wall, fuse(under, open))), rear, front);
+}
+
+fn roofed(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let (link, rear, front) = ball_link(j, pitch);
+    let top = j.mover_top + 4mm;
+    let house = move(box(10mm, 12mm, 57mm), 8mm, -6mm, top - 4mm);
+    let raw = fuse(link, cut(house, move(box(10mm, 8.6mm, 51mm), 8mm, -4.3mm, top)));
+    let body = cut(raw, move(cylinder(2.5mm, 4mm, datum_z()), 13mm, 0mm, top - 4mm));
+    provide(body.hole, Hole { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 13mm, 0mm, top));
+    provide(body.pin, Hole { d: 1mm }, move(pin(), 10mm, 0mm, top));
+    return (body, rear, front);
+}
+
+/// Keeps what a bolt holds from turning.",
+                ),
+            ],
+        )
+    };
+    let [wide_slot, narrow_slot] = ["4.2mm", "2.66mm"].map(through_a_slot);
+    // And a wall on `b5` is in the way of the hood from the side.
     let walled_in = edit(
         &over_the_next,
         &[(
@@ -1078,6 +1135,39 @@ fn hood(j: Joint) -> Solid {
             );
         });
         s.spawn(|| {
+            in_turn(
+                &only_glued,
+                [
+                    "Snap the 8 links",
+                    "Snap the 8 links",
+                    "Bond `hood4` to `a4`",
+                    "Put the open chain into its track",
+                ],
+            );
+        });
+        s.spawn(|| {
+            in_turn(
+                &wide_slot,
+                [
+                    "Snap the 8 links",
+                    "Bond `tag5` to `b3`",
+                    "holds `tag5` to `b3`",
+                    "Put the open chain into its track",
+                ],
+            );
+        });
+        s.spawn(|| {
+            in_turn(
+                &narrow_slot,
+                [
+                    "Take `b3` on its own",
+                    "Bond `tag5` to `b3`",
+                    "holds `tag5` to `b3`",
+                    "Snap the 8 links",
+                ],
+            );
+        });
+        s.spawn(|| {
             let (order, _) = solved(&walled_in);
             assert!(
                 order.is_indeterminate(),
@@ -1090,5 +1180,110 @@ fn hood(j: Joint) -> Solid {
             let codes: Vec<_> = order.chain_diagnostics.iter().map(|d| &d.code).collect();
             assert_eq!(codes, [&Some("W0750".to_string())]);
         });
+    });
+}
+
+// Value: protects=what a link carries before it is snapped on goes on past the lock collars of that
+// link as the snap needs them, parked, whether it has a step of its own or is told with its link;
+// fails_when=a tag is slid along the link through the place where the collar waits; why_new=the bench
+// had each collar in its lock, where it only gets after the snap; seam=none; no_claim=whether the lugs
+// let the joints of the closed chain turn
+#[test]
+fn a_link_is_loaded_past_its_parked_lock_collars() {
+    let chain = include_str!("../../../examples/stand_in_locked_chain.datum");
+    // The channel for a tag beside `a4` leads past both its sockets, `inner` from the middle of them (a
+    // collar reaches 12.8 mm); lugs on `b3` and `b5` end it when the chain is together.
+    let beside = |inner: &str, fastened: &str| {
+        let inner = format!("    let pitch = 32mm;\n    let inner = {inner};");
+        let tag = format!(
+            "    let tag4 = tag(inner);\n    tag4.material = pla;\n    glue(a4.pin, tag4.pin);
+{fastened}    let c0 = collar(j, pitch);"
+        );
+        let edits = [
+            (
+                "struct Seat { d: Length }",
+                "struct Seat { d: Length }\nstruct Hole { d: Length }",
+            ),
+            ("(b3, b3r, b3f) = ball_link", "(b3, b3r, b3f) = lugged"),
+            ("(b5, b5r, b5f) = ball_link", "(b5, b5r, b5f) = lugged"),
+            (
+                "(a4, a4r, a4f) = cup_link(j, pitch)",
+                "(a4, a4r, a4f) = channelled(j, pitch, inner)",
+            ),
+            ("    let pitch = 32mm;", &inner),
+            ("    let c0 = collar(j, pitch);", &tag),
+            ("a4, b5, a6, b7, c0", "a4, tag4, b5, a6, b7, c0"),
+            (
+                "/// The joint-centre line",
+                "fn lugged(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let (link, rear, front) = ball_link(j, pitch);
+    let low = 6mm - j.receiver_bottom;
+    let arm = move(box(4mm, 24mm, 4mm), 14mm, -24mm, j.mover_top);
+    let lug = move(box(4mm, 9mm, j.mover_top + 4mm - low), 14mm, -24mm, low);
+    return (fuse(link, fuse(arm, lug)), rear, front);
+}
+
+fn seat() -> Solid {
+    return move(cylinder(3mm, 1mm, datum_z()), 16mm, -17mm, 9mm);
+}
+
+fn pin() -> Solid {
+    return move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 13mm, -17mm, 9mm);
+}
+
+fn channelled(j: Joint, pitch: Length, inner: Length) -> (Solid, Solid, Solid) {
+    let (link, rear, front) = cup_link(j, pitch);
+    let foot = move(box(10mm, 24mm, 4mm), 11mm, -24mm, 0mm);
+    let block = move(box(10mm, 26mm - inner, 11mm), 11mm, -24mm, 4mm);
+    let slot = move(box(10mm, 22.4mm - inner, 3.4mm), 11mm, -22.2mm, 9mm);
+    let open = move(cylinder(7mm, 6mm, datum_z()), 16mm, -17mm, 9mm);
+    let hole = move(cylinder(2.5mm, 6mm, datum_z()), 16mm, -17mm, 3mm);
+    let body = cut(fuse(link, fuse(foot, block)), fuse(fuse(slot, open), hole));
+    provide(body.hole, Hole { d: 3mm }, seat());
+    provide(body.pin, Hole { d: 1mm }, pin());
+    return (body, rear, front);
+}
+
+fn tag(inner: Length) -> Solid {
+    let plate = move(box(10mm, 22mm - inner, 3mm), 11mm, -22mm, 9mm);
+    let body = cut(plate, move(cylinder(3.4mm, 5mm, datum_z()), 16mm, -17mm, 8mm));
+    provide(body.hole, Hole { d: 3mm }, seat());
+    provide(body.pin, Hole { d: 1mm }, pin());
+    return body;
+}
+
+/// The joint-centre line",
+            ),
+        ];
+        edits.iter().fold(chain.to_string(), |src, (from, to)| {
+            assert!(src.contains(from), "the example changed: {from}");
+            src.replace(from, to)
+        })
+    };
+    let bolted = "    bolt(a4.hole, tag4.hole, cap_screw(M3, 8));\n";
+    std::thread::scope(|s| {
+        for (inner, fastened) in [("11.3mm", bolted), ("11.3mm", ""), ("13.2mm", bolted)] {
+            s.spawn(move || {
+                let design = design_of(&beside(inner, fastened));
+                let graph = build_graph(&design);
+                let solved = solve(&design, &graph);
+                let order = solve_order(&design, &graph, &solved, &mut OcctBackend::new());
+                let detail = &order.detail;
+                if inner == "11.3mm" {
+                    assert!(order.is_indeterminate(), "{:?}: {detail}", order.outcome);
+                    let told = "with the lock collars of the link parked, as its snaps need them";
+                    assert!(detail.contains("`tag4`"), "{detail}");
+                    assert!(detail.contains(told), "{detail}");
+                    return;
+                }
+                assert!(order.is_ordered(), "{detail}");
+                let steps = instructions(&design, &graph, &solved, &order).steps;
+                let at = ["Take `a4` on its own", "holds `tag4`", "Snap the 8 links"].map(|what| {
+                    let step = steps.iter().position(|s| s.text.contains(what));
+                    step.unwrap_or_else(|| panic!("no {what:?}: {steps:#?}"))
+                });
+                assert!(at.is_sorted(), "{at:?}: {steps:#?}");
+            });
+        }
     });
 }

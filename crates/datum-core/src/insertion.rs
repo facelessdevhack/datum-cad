@@ -1077,7 +1077,7 @@ fn solve_order_located(
             backend,
             uncertified,
             (search, seed_trials),
-            count,
+            (count, false),
             &mut untraced,
         )
     };
@@ -1108,7 +1108,8 @@ fn solve_order_located(
 }
 
 /// [`solve_order_located`] before its [`fold_untraced`]: its lowering records the screwed
-/// parts the view could not turn in `untraced`.
+/// parts the view could not turn in `untraced`. `each`: whatever a link of a chain carries has a step
+/// of its own, also what only hangs on it.
 #[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
     design: &Design,
@@ -1117,7 +1118,7 @@ fn solve_order_located_on(
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
     (search, seed_trials): (OrderSearch, bool),
-    count: Count,
+    (count, each): (Count, bool),
     untraced: &mut Vec<crate::mechanism::UntracedTurn>,
 ) -> InsertionOrder {
     let n = graph.parts.len();
@@ -1242,10 +1243,12 @@ fn solve_order_located_on(
     let slides = crate::joint::lock_slides(design, graph, solved);
     let (collars, slides): (Vec<_>, Vec<_>) =
         (slides.into_iter()).partition(|sl| chain.contains(&sl.lock));
-    let collars: Vec<usize> = collars.iter().map(|sl| sl.lock).collect();
+    let collars: Vec<links::Park> = (collars.iter())
+        .map(|sl| (sl.lock, sl.axis.map(|x| x * sl.travel)))
+        .collect();
     let mut skip = vec![false; n];
     let its_own = links.iter().filter_map(|link| link.first());
-    for &m in its_own.chain(&collars) {
+    for &m in its_own.chain(collars.iter().map(|(collar, _)| collar)) {
         if let Some(x) = skip.get_mut(m) {
             *x = true;
         }
@@ -1627,6 +1630,7 @@ fn solve_order_located_on(
     let mut shut_in: Vec<(Status, String)> = Vec::new();
     let rides = crate::ride::setups(design, graph);
     let mut loads: BTreeMap<usize, links::Loads> = BTreeMap::new();
+    let mut hanging = false;
     for s in rides.iter().rev().flatten() {
         let mut laden: Vec<links::Laden> = Vec::new();
         for link in links.iter().rev() {
@@ -1646,39 +1650,44 @@ fn solve_order_located_on(
             let mut found = links::OnTheLink::default();
             if !shut_in.iter().any(|(st, _)| *st == Status::Fail) {
                 let of_link = (base, &unit[..], &collars[..]);
-                found = links::take_apart(&mut geom, solved, &mut judge, backend, of_link);
+                let judge = (&mut judge, search);
+                found = links::take_apart(&mut geom, solved, judge, backend, of_link);
             }
+            chain_stuck.append(&mut found.stuck);
+            shut_in.append(&mut found.shut_in);
             // What only hangs on its link is told with the link: where nothing is bolted there, nor led
             // on round a corner, no step has to come before another.
-            if hardware.is_empty() && found.paths.is_empty() && found.steps.is_empty() {
-                found.off.clear();
-            }
-            rigid_paths.extend(found.paths);
-            subassemblies.extend(found.groups);
-            chain_stuck.extend(found.stuck);
-            shut_in.extend(found.shut_in);
-            let off = found.off;
+            let alone = hardware.is_empty() && found.paths.is_empty() && found.steps.is_empty();
             laden.push(links::Laden {
                 base,
                 members: on_it,
                 unit,
-                off,
+                found,
+                hangs: alone && !each,
             });
         }
         // (Nothing is told of a chain that something does not go onto.)
-        let of_ride = match chain_stuck.is_empty() && shut_in.is_empty() {
-            true => links::Loads::of(&geom, solved, s, search, backend, &laden),
-            false => links::Loads::default(),
-        };
+        let mut of_ride = links::Loads::default();
+        if chain_stuck.is_empty() && shut_in.is_empty() {
+            let ride = (s, &collars[..]);
+            of_ride = links::Loads::of(&geom, solved, ride, search, backend, &mut laden);
+            hanging |= laden.iter().any(|l| l.hangs && !l.found.off.is_empty());
+        }
+        let open = of_ride.open.drain(..);
+        shut_in.extend(open.map(|why| (Status::Indeterminate, why)));
+        for own in &mut laden {
+            rigid_paths.extend(own.found.paths.drain(..));
+            subassemblies.append(&mut own.found.groups);
+        }
         let (first, last): (Vec<_>, Vec<_>) =
             (laden.iter()).partition(|l| of_ride.first.contains(&l.base));
         for own in last {
-            let pieces = own.off.clone();
+            let pieces = own.off().to_vec();
             take_off_the_bench(&geom, &mut state, pieces, 0, &mut chosen, &mut chosen_pre);
         }
         for own in &laden {
             if first.iter().any(|l| l.base == own.base) {
-                let pieces = own.off.clone();
+                let pieces = own.off().to_vec();
                 take_off_the_bench(&geom, &mut state, pieces, 0, &mut chosen, &mut chosen_pre);
             }
             // (Also what became hardware to put in when a bought part on the link came apart.)
@@ -1741,6 +1750,23 @@ fn solve_order_located_on(
                         (Vec::new(), Vec::new())
                     }
                 };
+                // What hangs on a link may be all that keeps the chain from being snapped together:
+                // once more, with a step of its own for that as well.
+                let open = |ca: &crate::ride_assembly::ChainAssembly| {
+                    ca.unavailable.is_none() && !ca.snaps_together()
+                };
+                if hanging && checked.iter().any(open) {
+                    return solve_order_located_on(
+                        design,
+                        graph,
+                        solved,
+                        backend,
+                        uncertified,
+                        (search, seed_trials),
+                        (count, true),
+                        untraced,
+                    );
+                }
                 for (h, way) in last {
                     // (It goes in after the chain it would be in the way of.)
                     let Some(connector) = geom.item(h).map(|i| i.connector) else {

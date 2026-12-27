@@ -21,6 +21,16 @@ pub(super) enum Piece {
     Hardware(usize, usize),
 }
 
+impl Piece {
+    /// The body and its candidate way, if it goes along one.
+    pub(super) fn way(self) -> Option<(usize, usize)> {
+        match self {
+            Piece::Member(m, way) => Some((m, way?)),
+            Piece::Hardware(h, way) => Some((h, way)),
+        }
+    }
+}
+
 /// What is no part of the order but was on the group before the rest of it was put together:
 /// environment geometry, and hardware that fastens it and is not in the order there.
 pub(super) struct Bought {
