@@ -391,9 +391,10 @@ impl Tried {
         self.0.movable(movable, generation);
     }
 
-    pub fn give(&mut self, pins: &BTreeMap<String, JointPin>, built: u64) {
-        let edit = |(name, pin): (&String, &JointPin)| {
-            let to = Some(pin.clone());
+    /// `None`: what the source says counts again.
+    pub fn give(&mut self, pins: &BTreeMap<String, Option<JointPin>>, built: u64) {
+        let edit = |(name, pin): (&String, &Option<JointPin>)| {
+            let to = pin.clone();
             (name.clone(), JointEdit { to, built })
         };
         let edits = JointEdits::Of(pins.iter().map(edit).collect());

@@ -53,15 +53,29 @@ pub enum Effect {
     Build {
         /// Whose numbers these are.
         machine: usize,
-        pins: BTreeMap<String, String>,
-        joints: BTreeMap<String, JointPin>,
+        numbers: Numbers,
         /// They put the linkage on its other side.
         other_side: bool,
     },
-    /// The machine stands as the scene has it. If numbers of an earlier pose of it are on their
-    /// way, what was held before them is to be built again.
-    Restore(usize),
     Say(Tone, String),
+}
+
+/// The numbers of a pose, by name, as [`Settled::Numbers`] has them.
+#[derive(Debug, Default)]
+pub struct Numbers {
+    pub pins: BTreeMap<String, Option<String>>,
+    pub joints: BTreeMap<String, Option<JointPin>>,
+    pub still: BTreeMap<String, Option<JointPin>>,
+}
+
+impl Numbers {
+    /// Whether they say something of this row.
+    fn have(&self, of: &RowOf) -> bool {
+        match of {
+            RowOf::Parameter { name } => self.pins.contains_key(name),
+            RowOf::Joint { name } => self.joints.contains_key(name),
+        }
+    }
 }
 
 /// What a row of the panel has to know of the parts.
@@ -515,12 +529,14 @@ impl Moving {
         let Some(assembly) = m.machines.get(machine).map(|m| m.assembly) else {
             return;
         };
+        let typed = self.wanted.range((machine, 0)..=(machine, u32::MAX));
         let start = from.clone();
         let ask = Settle {
             drag,
             assembly,
             from,
             at: self.coordinates(machine),
+            typed: typed.map(|(&(_, row), &value)| (row, value)).collect(),
         };
         let request = self.ask(generation, Query::Settle(ask));
         self.settling.insert(machine, Settling { request, start });
@@ -834,25 +850,35 @@ impl Moving {
         result: &Result<Answer, QueryError>,
         now: f64,
     ) -> Option<Effect> {
-        self.settling.remove(&machine)?;
+        let start = self.settling.remove(&machine)?.start;
         match result {
+            // It stands where it was taken: in the scene, or where an earlier drag has put it and
+            // the build for that is still to come.
             Ok(Answer::Settled(Settled::Unchanged)) => {
-                self.home(machine, now);
-                Some(Effect::Restore(machine))
+                let scene = self.movable.as_ref();
+                let scene = scene.is_none_or(|m| m.machines[machine].home == start);
+                match scene || self.pending.is_none() {
+                    true => self.home(machine, now),
+                    false => self.set_no_more(machine),
+                }
+                None
             }
             Ok(Answer::Settled(Settled::Numbers {
                 pins,
                 joints,
+                still,
                 stands,
                 other_side,
             })) => {
-                let (mut pins, mut joints) = (pins.clone(), joints.clone());
-                self.as_asked(machine, &mut pins, &mut joints);
+                self.set_no_more(machine);
                 self.take(machine, (**stands).clone(), now, GLIDE[1]);
                 Some(Effect::Build {
                     machine,
-                    pins,
-                    joints,
+                    numbers: Numbers {
+                        pins: pins.clone(),
+                        joints: joints.clone(),
+                        still: still.clone(),
+                    },
                     other_side: *other_side,
                 })
             }
@@ -870,42 +896,33 @@ impl Moving {
         }
     }
 
-    /// A row that got where it was set is built with that number, not with the one the pose is
-    /// rounded to: a typed 7.9375 stays 7.9375.
-    fn as_asked(
-        &mut self,
+    /// The rows of a machine that stand elsewhere than they are held, but for those that have just
+    /// got `numbers`: what each is called and where `held` has it. Somebody has set them since, and
+    /// the build shows them there.
+    pub fn held_elsewhere(
+        &self,
         machine: usize,
-        pins: &mut BTreeMap<String, String>,
-        joints: &mut BTreeMap<String, JointPin>,
-    ) {
+        numbers: &Numbers,
+        held: impl Fn(&RowOf) -> Option<f64>,
+    ) -> Vec<String> {
         let (Some(m), Some(values)) = (&self.movable, self.values.get(&machine)) else {
-            return;
+            return Vec::new();
         };
-        for (&(_, row), &wanted) in self.wanted.range((machine, 0)..=(machine, u32::MAX)) {
-            let row = row as usize;
-            let Some((of, reached)) = m.machines[machine].rows.get(row).zip(values.get(row)) else {
-                continue;
+        let rows = &m.machines[machine].rows;
+        let left = rows
+            .iter()
+            .zip(values)
+            .filter(|(r, _)| !numbers.have(&r.of));
+        let elsewhere = left.filter_map(|(row, stands)| {
+            let held = held(&row.of)?;
+            let way = match row.unit.as_str() {
+                "deg" => (held - stands + 180.0).rem_euclid(360.0) - 180.0,
+                _ => held - stands,
             };
-            if (reached - wanted).abs() > THERE {
-                continue;
-            }
-            let pin = match &of.of {
-                RowOf::Parameter { name } => pins.get_mut(name),
-                RowOf::Joint { name } => match joints.get_mut(name) {
-                    Some(JointPin::Position(text)) => Some(text),
-                    _ => None,
-                },
-            };
-            // Rounded as the panel rounds, and to the inside of a range: less than one step.
-            let near = |text: &str| {
-                let settled = super::params::typed(text, &of.unit);
-                settled.is_some_and(|v| (v - wanted).abs() < step(&of.unit))
-            };
-            if let Some(pin) = pin.filter(|pin| near(pin)) {
-                *pin = format!("{wanted}{}", of.unit);
-            }
-        }
-        self.wanted.retain(|&(m, _), _| m != machine);
+            let there = way.abs() < step(&row.unit);
+            (!there).then(|| format!("{} at {}", called(row, rows), amount(held, &row.unit)))
+        });
+        elsewhere.collect()
     }
 
     /// Whether the server has another child for the next question after this failure.

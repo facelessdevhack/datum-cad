@@ -289,8 +289,19 @@ async fn numbers_that_are_none_start_no_child() {
     far.from = vec![vec![1e300]];
     let mut other = good;
     other.node = 3;
-    for bad in [nowhere, far, other] {
-        let answer = soon(bench.session.query(Some(1), Query::Pull(bad))).await;
+    let typed = Query::Settle(Settle {
+        drag: 1,
+        assembly: 0,
+        from: Vec::new(),
+        at: Vec::new(),
+        typed: vec![(0, 1e300)],
+    });
+    for bad in [nowhere, far, other]
+        .map(Query::Pull)
+        .into_iter()
+        .chain([typed])
+    {
+        let answer = soon(bench.session.query(Some(1), bad)).await;
         assert!(
             matches!(answer, Err(QueryError::Kernel { .. })),
             "{answer:?}"
@@ -590,8 +601,9 @@ async fn letting_go_wins_over_a_running_build_and_another_tab() {
     };
     assert_eq!(one.until(answered(2)).await.map(mover), Ok(child));
     let numbers = Settled::Numbers {
-        pins: pins(&[("plate.w", "25mm")]),
-        joints: BTreeMap::from([(joint(1).name, JointPin::Position("40deg".into()))]),
+        pins: BTreeMap::from([("plate.w".into(), Some("25mm".into()))]),
+        joints: BTreeMap::from([(joint(1).name, Some(JointPin::Position("40deg".into())))]),
+        still: BTreeMap::new(),
         stands: Box::new(Stand {
             at: Vec::new(),
             moved: Vec::new(),
@@ -610,6 +622,7 @@ async fn letting_go_wins_over_a_running_build_and_another_tab() {
         assembly: 0,
         from: Vec::new(),
         at: Vec::new(),
+        typed: Vec::new(),
     });
     one.say(&ClientMsg::Query {
         request: 3,

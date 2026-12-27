@@ -139,7 +139,13 @@ pub(super) fn check_motion(query: &Query, counts: Counts) -> Result<(), String> 
         Query::Settle(settle) => {
             known(settle.assembly)?;
             pose(&settle.from)?;
-            pose(&settle.at)
+            pose(&settle.at)?;
+            let typed = &settle.typed;
+            let good = typed.iter().all(|(_, value)| value.abs() <= FARTHEST);
+            match good && typed.len() <= MOST_COORDINATES {
+                true => Ok(()),
+                false => Err("that is no position of a joint".to_string()),
+            }
         }
         _ => Ok(()),
     }

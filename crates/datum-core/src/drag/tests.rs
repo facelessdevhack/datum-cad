@@ -162,7 +162,7 @@ impl Machine {
     /// say, within 1 µm, and that is where it was dragged but for the rounding.
     fn let_go(&self, drag: &Drag, at: &Pose) -> Numbers {
         let numbers = drag
-            .let_go(&at.coordinates)
+            .let_go(&at.coordinates, &BTreeMap::new())
             .expect("a pose")
             .expect("numbers");
         let (parameters, joints) = self.values(drag, &numbers);
@@ -403,7 +403,9 @@ fn the_same_question_has_the_same_answer() {
         if let Some(way) = other.expect("an answer") {
             add(&mut bits, &way.pose.coordinates);
         }
-        let numbers = drag.let_go(&pulled.pose.coordinates).expect("a pose");
+        let numbers = drag
+            .let_go(&pulled.pose.coordinates, &BTreeMap::new())
+            .expect("a pose");
         let numbers = numbers.expect("numbers");
         bits.extend(numbers.rows.iter().map(|(_, v)| v.to_bits()));
         add(&mut bits, &numbers.pose.coordinates);
@@ -924,6 +926,44 @@ fn main() {
     assert_eq!(refused, Err(vec!["E0776".to_string()]));
 }
 
+// Value: protects=a number somebody has typed, or that stood there before the drag, is not rounded,
+// but for one its range does not allow, and what stands at home is numbered only on request;
+// fails_when=letting go rounds every number, or gives one that the compiler refuses.
+#[test]
+fn an_exact_number_is_kept_where_it_may_be() {
+    let flaps = machine(
+        r#"
+fn flaps(one: Angle, two: Angle) -> Part {
+    let base = body(1); let left = body(2); let right = body(3);
+    pivot(provide(base.a, pin(), up(0mm, 0mm, 0mm)), provide(left.a, bore(), up(0mm, 0mm, 0mm)), 0deg, 90deg, one);
+    pivot(provide(base.b, pin(), up(200mm, 0mm, 0mm)), provide(right.b, bore(), up(200mm, 0mm, 0mm)), 0deg, 90deg, two);
+    return assembly(base, left, right);
+}
+fn main() { process fdm; emit flaps(10deg, 20deg); }
+"#,
+    );
+    let drag = flaps.drag();
+    let home = &drag.home().coordinates;
+    let numbers = |to: f64, exact: &[(usize, f64)]| {
+        let there = flaps.set(&drag, home, 0, to.to_radians());
+        let exact = exact.iter().copied().collect();
+        let numbers = drag.let_go(&there.pose.coordinates, &exact);
+        numbers.expect("a pose").expect("numbers").rows
+    };
+    assert_eq!(numbers(33.3333, &[]), [(0, 33.33)]);
+    assert_eq!(numbers(33.3333, &[(0, 33.3333)]), [(0, 33.3333)]);
+    assert_eq!(numbers(90.0, &[(0, 90.000_000_5)]), [(0, 90.0)]);
+    let both = [(0, 33.3333), (1, 20.0)];
+    assert_eq!(numbers(33.3333, &[(1, 20.0)]), [(0, 33.33), (1, 20.0)]);
+    assert_eq!(numbers(33.3333, &both), both);
+
+    let there = flaps.set(&drag, home, 0, 0.5).pose.coordinates;
+    let moved = |a, b| drag.moved_between(a, b).expect("poses");
+    let joint = drag.rows()[0].joint;
+    assert_eq!(moved(home, &there), BTreeSet::from([joint]));
+    assert!(moved(&there, &there).is_empty());
+}
+
 // Value: protects=joints that one parameter sets have one value in every pose, whichever is
 // pulled, and one row; fails_when=they are pulled as two joints ([`Machine::judge`] compares).
 #[test]
@@ -1137,7 +1177,7 @@ fn what_is_no_pose_is_refused() {
     none[0][0] = f64::NAN;
     for wrong in [open, none, home[1..].to_vec()] {
         assert_eq!(drag.pull(&wrong, &grab, &ahead), Err(Refused::NoPose));
-        assert_eq!(drag.let_go(&wrong), Err(Refused::NoPose));
+        assert_eq!(drag.let_go(&wrong, &BTreeMap::new()), Err(Refused::NoPose));
     }
     let nobody = Grab { member: 99, ..grab };
     assert_eq!(drag.pull(&home, &nobody, &ahead), Err(Refused::NoGoal));

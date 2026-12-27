@@ -236,6 +236,7 @@ mod tests {
                 assembly: 4,
                 from: Vec::new(),
                 at: Vec::new(),
+                typed: Vec::new(),
             });
             let numbers = Answer::Settled(Settled::Refused {
                 diagnostics: Vec::new(),

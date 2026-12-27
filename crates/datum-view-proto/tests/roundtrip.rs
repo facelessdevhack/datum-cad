@@ -428,12 +428,18 @@ fn the_messages_of_a_drag_survive_json() {
         },
         Answer::Settled(Settled::Unchanged),
         Answer::Settled(Settled::Numbers {
-            pins: [("hub".to_string(), "4.64mm".to_string())].into(),
-            joints: [
-                (joint.name.clone(), position.clone()),
-                ("another".into(), JointPin::Released),
+            pins: [
+                ("hub".to_string(), Some("4.64mm".to_string())),
+                ("reach".to_string(), None),
             ]
             .into(),
+            joints: [
+                (joint.name.clone(), Some(position.clone())),
+                ("another".into(), Some(JointPin::Released)),
+                ("a third".into(), None),
+            ]
+            .into(),
+            still: [("a fourth".into(), Some(position.clone()))].into(),
             stands: Box::new(stand(StandEnd::Reached)),
             other_side: false,
         }),
@@ -474,6 +480,7 @@ fn the_messages_of_a_drag_survive_json() {
             assembly: 1,
             from: vec![vec![0.5]],
             at: at(0.6),
+            typed: vec![(0, 7.9375)],
         }),
     ];
     let mut said: Vec<ClientMsg> = queries

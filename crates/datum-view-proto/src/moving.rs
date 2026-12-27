@@ -270,28 +270,44 @@ pub struct Settle {
     pub drag: u64,
     /// [`Machine::assembly`]
     pub assembly: u32,
-    /// Where everything was when this drag began: the `from` of its first question. A joint with
-    /// a formula that stands the same in both has not been moved by hand.
+    /// Where everything was when this drag began: the `from` of its first question. Of a drag
+    /// whose question was taken back, that of the one before. What stands the same in both has
+    /// not been moved by hand.
     pub from: Coordinates,
     /// What the last answer said.
     pub at: Coordinates,
+    /// The rows somebody has set to a number and where that puts them, into [`Machine::rows`]:
+    /// one that got there is built with that number, not with the one the pose is rounded to, if
+    /// its range and the loops allow it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typed: Vec<(u32, f64)>,
 }
 
 /// The answer to [`Settle`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "settled", rename_all = "snake_case")]
 pub enum Settled {
-    /// It stands as in the scene. There is nothing to build.
+    /// The drag has moved nothing: it stands as at [`Settle::from`]. There is nothing to send.
     Unchanged,
     /// Send them with [`crate::ClientMsg::SetParams`], not `live`, and show the parts at `stands`
     /// until the scene of that build is there.
+    ///
+    /// These are the values this drag has moved, and no others: what an earlier one has set, or
+    /// another tab, stays as the server has it. `None`: it was brought back to where the scene
+    /// has it, and the source says again what it is.
     Numbers {
         /// By [`crate::ParamRow::name`], as typed (`4.64mm`). To be put over the pins the tab
         /// has.
-        pins: BTreeMap<String, String>,
+        pins: BTreeMap<String, Option<String>>,
         /// By [`Joint::name`].
-        joints: BTreeMap<String, JointPin>,
-        /// Where a build with these numbers puts everything, and the values it gives.
+        joints: BTreeMap<String, Option<JointPin>>,
+        /// Joints that have not moved, but that nothing in the source holds while others of their
+        /// loop move. To be sent like the others, but for one that has been given another position
+        /// than `stands` has.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        still: BTreeMap<String, Option<JointPin>>,
+        /// Where a build with these numbers, and those of the drags before, puts everything, and
+        /// the values it gives.
         stands: Box<Stand>,
         /// These numbers put the linkage on its other side: it was dragged past a dead point, and
         /// nothing in the source can say so. The parts then go where `stands` has them, with a

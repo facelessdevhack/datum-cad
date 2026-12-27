@@ -190,8 +190,6 @@ pub struct ViewerApp {
     params_panel: ParamsPanel,
     /// Parts moved by hand.
     moving: Moving,
-    /// What was held before a part was let go, while its build is on the way, per machine.
-    before_let_go: BTreeMap<usize, params::Held>,
     /// The rows that the changes still waited for have set: only they can refuse them.
     let_go_set: BTreeSet<String>,
     /// A scene that came while a part was held, or was older than the one that was asked for.
@@ -414,7 +412,6 @@ impl ViewerApp {
             sent: 0,
             params_panel: ParamsPanel::default(),
             moving: Moving::default(),
-            before_let_go: BTreeMap::new(),
             let_go_set: BTreeSet::new(),
             waiting_scene: None,
             tree: Tree::default(),
@@ -528,7 +525,6 @@ impl ViewerApp {
         } else {
             self.waiting_scene = None;
             self.moving.rebuilt();
-            self.before_let_go.clear();
             self.new_scene(scene);
         }
     }
@@ -564,14 +560,12 @@ impl ViewerApp {
             Some(_) => self.moving.wait_over(),
             None => self.moving.put_back(self.now),
         }
-        self.before_let_go.clear();
         self.show_waiting();
     }
 
     /// The build that was to show a let go pose did not come: back to the last one that did.
     fn let_go_failed(&mut self) {
         self.moving.put_back(self.now);
-        self.before_let_go.clear();
         self.show_waiting();
     }
 
@@ -898,7 +892,6 @@ impl ViewerApp {
             self.arranged = None;
             self.params_panel.forget();
             self.moving.another_design();
-            self.before_let_go.clear();
             self.waiting_scene = None;
             self.outgrown = false;
             self.reframe = true;
@@ -2206,26 +2199,24 @@ impl ViewerApp {
         match effect {
             Effect::Build {
                 machine,
-                pins,
-                joints,
+                numbers,
                 other_side,
             } => {
-                let (action, before) =
-                    (self.params_panel).pose(params, &pins, &joints, scene.generation, now);
-                self.before_let_go.entry(machine).or_default().and(before);
+                let stands = |of: &RowOf| self.moving.row_seen(of).value;
+                let panel = &mut self.params_panel;
+                let action = panel.pose(params, &numbers, stands, scene.generation, now);
+                let held = |of: &RowOf| panel.held_at(params, of);
+                let elsewhere = self.moving.held_elsewhere(machine, &numbers, held);
                 self.wait_for_build(&action);
                 if other_side {
                     let text = "These numbers put the linkage on its other side.";
                     self.toasts.add(now, Tone::Info, text);
                 }
-                self.act_on_session(&egui::Context::default(), action);
-            }
-            Effect::Restore(machine) => {
-                let Some(before) = self.before_let_go.remove(&machine) else {
-                    return;
-                };
-                let action = (self.params_panel).hold_again(params, before, scene.generation, now);
-                self.wait_for_build(&action);
+                if !elsewhere.is_empty() {
+                    let all = elsewhere.join(", ");
+                    let text = format!("The other values stay as they are set: {all}.");
+                    self.toasts.add(now, Tone::Info, text);
+                }
                 self.act_on_session(&egui::Context::default(), action);
             }
             Effect::Say(tone, text) => self.toasts.add(now, tone, text),
