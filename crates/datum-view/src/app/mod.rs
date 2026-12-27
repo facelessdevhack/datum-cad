@@ -190,6 +190,8 @@ pub struct ViewerApp {
     moving: Moving,
     /// What was held before a part was let go, while its build is on the way, per machine.
     before_let_go: BTreeMap<usize, params::Held>,
+    /// The rows that the changes still waited for have set: only they can refuse them.
+    let_go_set: BTreeSet<String>,
     /// A scene that came while a part was held, or was older than the one that was asked for.
     waiting_scene: Option<Arc<Scene>>,
 
@@ -404,6 +406,7 @@ impl ViewerApp {
             params_panel: ParamsPanel::default(),
             moving: Moving::default(),
             before_let_go: BTreeMap::new(),
+            let_go_set: BTreeSet::new(),
             waiting_scene: None,
             tree: Tree::default(),
             toasts: Toasts::default(),
@@ -537,7 +540,8 @@ impl ViewerApp {
             return;
         }
         let failed = !matches!(build.state, BuildState::Idle | BuildState::Done { .. });
-        if failed || self.params.as_ref().is_some_and(params::refused) {
+        let refused = |p| params::refused_of(p, &self.let_go_set);
+        if failed || self.params.as_ref().is_some_and(refused) {
             self.let_go_failed();
             return;
         }
@@ -2176,7 +2180,7 @@ impl ViewerApp {
                 let (action, before) =
                     (self.params_panel).pose(params, &pins, &joints, scene.generation, now);
                 self.before_let_go.entry(machine).or_default().and(before);
-                self.wait_for_build();
+                self.wait_for_build(&action);
                 if other_side {
                     let text = "These numbers put the linkage on its other side.";
                     self.toasts.add(now, Tone::Info, text);
@@ -2188,7 +2192,7 @@ impl ViewerApp {
                     return;
                 };
                 let action = (self.params_panel).hold_again(params, before, scene.generation, now);
-                self.wait_for_build();
+                self.wait_for_build(&action);
                 self.act_on_session(&egui::Context::default(), action);
             }
             Effect::Say(tone, text) => self.toasts.add(now, tone, text),
@@ -2196,7 +2200,14 @@ impl ViewerApp {
     }
 
     /// The change that just went out gets a build; until it is there the parts stay.
-    fn wait_for_build(&mut self) {
+    fn wait_for_build(&mut self, change: &Action) {
+        if self.moving.pending().is_none() {
+            self.let_go_set.clear();
+        }
+        if let Action::SetParams { edited, joints, .. } = change {
+            let names = edited.keys().chain(joints.keys()).cloned();
+            self.let_go_set.extend(names);
+        }
         self.moving.wait_for(self.params_panel.changes_sent());
     }
 

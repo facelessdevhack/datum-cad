@@ -14,7 +14,7 @@
 //! ([`super::moving`]), and letting go builds.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use datum_view_proto::{
     JointChange, JointEdit, JointPin, JointRow, ParamChange, ParamRow, Params, ParamsOf, RowOf,
@@ -1187,6 +1187,13 @@ fn sent<'a>(
 fn missing<'a>(panel: &ParamsPanel, p: &'a Params) -> Vec<&'a str> {
     let missing = p.rows.iter().filter(|r| required(r, panel.pin(r)));
     missing.map(|r| r.name.as_str()).collect()
+}
+
+/// Whether one of the rows of these names is marked red.
+pub fn refused_of(p: &Params, names: &BTreeSet<String>) -> bool {
+    let rows = |r: &ParamRow| r.error.is_some() && names.contains(&r.name);
+    let joints = |r: &JointRow| r.error.is_some() && names.contains(&r.joint.name);
+    p.rows.iter().any(rows) || p.joints.iter().any(joints)
 }
 
 pub fn refused(p: &Params) -> bool {

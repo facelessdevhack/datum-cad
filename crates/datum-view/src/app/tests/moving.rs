@@ -7,6 +7,7 @@ use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::demo;
+use super::fakes::done;
 use super::parameters::params;
 use super::pointing::Rig;
 use crate::app::geo::V;
@@ -1417,4 +1418,20 @@ fn nothing_moved_after_all_leaves_what_was_typed_meanwhile() {
     let back = &sent.last().expect("sent").0;
     assert_eq!(back["width"], "120mm", "as before the first");
     assert_eq!(back["bore_d"], "7mm", "typed since");
+}
+
+#[test]
+fn a_row_marked_red_before_does_not_take_back_another_drag() {
+    let mut rig = ready();
+    let mut p = with_a_joint();
+    p.joints[0].joint.name = "another joint".into();
+    p.joints[0].error = Some("this position is not in its range".into());
+    rig.server.get().set_params(p);
+    rig.settle();
+    let_go_at_4(&mut rig);
+    assert!(rig.app().view.displaced_in_view());
+    // The word of its end is there before its scene is.
+    rig.server.get().status(done(13));
+    rig.settle();
+    assert!(rig.app().view.displaced_in_view());
 }
