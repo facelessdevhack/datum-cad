@@ -961,7 +961,8 @@ after 16.00mm, and nothing is in its way over those 16.00mm`` (the `LOOSE:` line
 off its pin / guide`). The pin, the guide and the bore are measured over everything rigidly fixed to
 them, and the way is certified between the samples, so this error means the part does come off.
 
-What is not known is `INDETERMINATE` (exit `3`), and its line says which case it is:
+What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts with `UNPROVEN:`, not
+`LOOSE:`), and its line says which case it is:
 - ``it runs into part #… , but the finished geometry does not show …``: the guide cannot be measured
   (a groove the carriage can lift out of, a pin that is no solid on the axis). Give the guide a shape
   that holds the part sideways, or put the locator on the axis of the pin.
