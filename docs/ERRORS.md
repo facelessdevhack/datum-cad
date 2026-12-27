@@ -993,12 +993,12 @@ straight way for the tool), widen the hole, or use a shorter bolt.
 
 #### W0560 — a bolt is held by little, or by nothing that is modelled (warning; `datum assembly`)
 A bolt should be in its thread by its diameter at least (an M3 by 3 mm), or by all of the height of its nut.
-With less the design is accepted, exit `0`, and this warning says how much it is and how long the bolt has
-to be. (With less than one turn there is no order.) The same warning tells of a bolt in a hole wider than
-its thread, where the design states no nut and no insert. Equal bolts of one pair of parts are told once.
+With less the design is accepted, exit `0`, and this warning says how much it is and which standard length
+is enough, or that none is and the hole is the reason. (With less than one turn there is no order.) The same warning tells of a bolt in a hole wider than
+its thread, where the design states no nut and no insert. Equal bolts of one pair of parts, with equal nuts or inserts, are told once.
 ```
 warning[W0560]: the 2 bolts `M3x12` through `lid` (part #1) are only 2 mm in the thread in `base`
-(part #0), less than the diameter (3 mm), and may tear out: it has to be 13 mm long at least
+(part #0), less than the diameter (3 mm), and may tear out: take a length of 16 mm
 ```
 `datum check` gives it for a `thread_insert` that is shorter than the diameter of its bolt.
 **Fix:** a longer bolt, or more thread. Where a nut or an insert holds the bolt, state it:
@@ -2217,7 +2217,8 @@ A `screw(hole, thread)` / `bolt(a, b, fastener)` of the assembly becomes a faste
 hole's thread surfaces (the screw sits in its hole where the connector says) and the screw must
 touch another member at or before its hole entry (some face of its head, shoulder or shank
 outside the thread zone within the contact distance of a member — a screw that touches nothing
-there floats: it clamps nothing); a bolt needs its mate frame (an un-located bolt has none), the
+there floats: it clamps nothing); a bolt needs its mate frame (an un-located bolt has none, also where the
+assembly draws it in its hole), the
 clamped member's face under its head and the base member's hole wall along its shank. This holds
 in every joint model (`contact()` and `tied()`). A printed screw that does touch a member but has
 no FLAT head face bearing on one ahead of the hole entry (a conical / countersunk head, a
@@ -2226,7 +2227,7 @@ it is analysed (its force unmeasured, a note), under a preloaded `contact()` it 
 Exit 1, at the `load_case(...)`. Messages: `` fastener `screw-1` cannot be modelled: its thread
 zone holds no hole surface … `` / `` fastener `screw-1` cannot be modelled: the screw touches no
 other member: no face of it at or before the hole entry … `` / `` fastener `bolt-1` cannot be
-modelled: an un-located bolt has no mate frame … `` / `` … no head-bearing (the clamped part's
+modelled: a load case takes the axis of a bolt from its mate frame alone … `` / `` … no head-bearing (the clamped part's
 face under the head) surface found ``. **Fix:** locate the bolt's interfaces (§9.1), make the head
 bear on the clamped member and the shank reach into the base member, or seat the printed screw in
 its hole with its head on the clamped member.

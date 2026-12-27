@@ -2632,9 +2632,11 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   from there, it lies under that roof. Bolt and washer are tried as one piece: where that does not fit, but
   the washer alone gets under the roof from the side and the bolt alone after it, the result is
   INDETERMINATE. The bolt has to be one turn (one pitch) in its thread at least, else it is `OBSTRUCTED`;
-  with less than its diameter in it there is a warning (`W0560`). In a hole wider than the thread it only
+  with less than its diameter in it there is a warning (`W0560`). Both name the shortest standard length
+  that holds there, or say that the hole is the reason. In a hole wider than the thread it only
   has to get into that, and the same warning says that nothing holds it, until the design states a nut or
-  an insert (`bolt(a, b, screw, hex_nut(M3))`): then what is in that counts, all of the nut's height. Where it ends in such a stretch and a hole of its own width begins
+  an insert (`bolt(a, b, screw, hex_nut(M3))`): then what is in that counts, all of the nut's height, and
+  what the bare hole would hold does not. Without one, where it ends in such a stretch and a hole of its own width begins
   farther in, the result is INDETERMINATE; also where the hole is wider than its head (a nut trap) and no
   thread follows. (Where one does, the wide stretch is a recess, and the bolt too short.) A bolt that stands
   beside that part, all of it on one side, is `OBSTRUCTED`, however near it is, also where its thread
@@ -2660,13 +2662,15 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   bolt holds there too). Right beside a spot where its head falls through the upper part nothing holds it:
   not at the wall of a wide window or bore, nor in a corner of one, nor beside the round end of a keyhole
   (so a hole under that does not count, with a thread or without). And where there is no thread, it is not
-  where its core would cut into the walls of the lower part before its tip is in place. A bolt that meets
-  the floor of its hole before its head is down is `OBSTRUCTED`. So is one with no such place at all: its
+  where its core would cut into the walls of the lower part before its tip is in place. A hole
+  counts from one turn of depth on. A bolt whose core meets the floor of its hole before its head is down, or
+  a ledge on one side of it, is `OBSTRUCTED`. So is one with no such place at all: its
   shank gets through the upper part and into the lower one nowhere, or only where its head falls through;
   the report says which. The bolt is drawn with its head in its seat on the stack's
   axis where that is its place and no other is as good (none at all, or only others along the same slot
   with the head as high), else at its place, the first by its coordinates of several that are alike, else on
-  the axis on top of the stack. The room for its tool is always measured on the axis. Where the holes could not be measured, it is long enough, or too short, when
+  the axis on top of the stack. Its head is in the way of other parts there, and they in its way (where
+  another place is alike: INDETERMINATE). The room for its tool is always measured on the axis. Where the holes could not be measured, it is long enough, or too short, when
   it is so wherever its hole is: also at the bottom of a recess of the lower part. Else, and where one of several places would do and another not (a slot that is over a thread
   at one end and over a deep recess at the other), or it may hang in a bore wider than its head, the result
   is INDETERMINATE: a locator says where the hole is. Before a bolt is ordered it is shown that no place
@@ -4505,7 +4509,8 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   usual collision allowance. A size or family mismatch is `E0351`.
 - **What a bolt is put into**, where the first part has no thread for it: `bolt(base.hole, cover.hole,
   cap_screw(M3, 12), hex_nut(M3))` has a nut under the base, on the lowest face it meets there, and
-  `thread_insert(M3, 5.7mm)` an insert in the base, flush with the mouth of its hole. The BOM and the
+  `thread_insert(M3, 5.7mm)` an insert in the base, flush with the mouth of its hole, whatever bore is
+  under it. Of several holes the nut or insert has to hold at each. The BOM and the
   mounting steps list both with their bolt. Neither is drawn, and no room for a spanner is checked.
   [Westfield Fasteners ISO 7089 dimension table](https://www.nutbolt.org/Datasheets/Washer_ISO7089_M.pdf)
 
