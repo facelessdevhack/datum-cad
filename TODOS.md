@@ -801,7 +801,7 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #94 to #96, #98, #99, #102 to #106, #108 to #110,
 #129, #133, #134, #137 to #140, #142 to #151, #153 to #155, #157, #162, #169, #170, #172, #174 to #179, #181 to #186, #188 to #204, #206 to #208,
 #210, #212 to #214, #217 to #220, #227, #229, #231 to #234, #238, #239, #243, #244, #246, #250 to #253, #256 to #260, #262 to #268, #271, #281, #282,
-#290, #295, #297. Worst first: wrong geometry or results that pass (#262, #265, #267, #263, #188, #189, #190, #256, #144).
+#290, #295, #300. Worst first: wrong geometry or results that pass (#262, #265, #267, #263, #188, #189, #190, #256, #144).
 
 ## Completed
 

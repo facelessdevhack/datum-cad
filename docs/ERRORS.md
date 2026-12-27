@@ -4383,9 +4383,10 @@ disambiguation.
   The message names the boolean and the volume, the operand and a point on the face, or a point on the line.
   It has four causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
-    each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
-    group returned without it. The message then says so and names the operand. **Fix:** weld the group with
-    `fuse` first. A group of separate solids is fine.
+    each other, and the kernel is OpenCASCADE (the feature `opencascade`). It never splits the solids of one operand
+    against each other: a `fuse` with such a group returned without it. The message then says so and names the operand.
+    **Fix:** weld the group with `fuse` first. A group of separate solids is fine. (The kernel of a plain build is given
+    each solid by itself.)
   - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
     the tool and closes nothing. **Fix:** import the part as STEP.
   - **An operand is made of triangles.** Of two such bodies that lie nearly in one place the kernel can lose

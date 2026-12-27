@@ -1,5 +1,6 @@
-//! Booleans whose operands have several solids, against formulas: solids that overlap count once, and solids
-//! that touch stay the bodies they are. (Which face each face was: the tests in `src/groups.rs`.)
+//! Booleans whose operands have several solids, against formulas: each solid stays a body of its own in a cut and an
+//! intersect, a fuse makes one of them, and what two of them share counts once in the whole. (Which face each face was: the
+//! tests in `src/groups.rs`.)
 
 use std::f64::consts::PI;
 
@@ -49,6 +50,31 @@ impl Build {
         }
         .unwrap()
     }
+    /// The solids of `h`, which overlap or touch, as one body.
+    fn welded(&mut self, h: usize) -> usize {
+        let solids = self.0.pin_mut().solids_of(h).unwrap();
+        match solids[..] {
+            [only] => only,
+            _ => self.0.pin_mut().fuse_many(&solids).unwrap(),
+        }
+    }
+    /// The volume of each solid of `h`.
+    fn volumes(&mut self, h: usize) -> Vec<f64> {
+        if self.0.face_total(h).unwrap() == 0 {
+            return Vec::new();
+        }
+        let solids = self.0.pin_mut().solids_of(h).unwrap();
+        solids.iter().map(|&s| self.0.volume(s).unwrap()).collect()
+    }
+    /// `h` has solids of these volumes, in this order.
+    #[track_caller]
+    fn has(&mut self, h: usize, volumes: &[f64]) {
+        let got = self.volumes(h);
+        assert_eq!(got.len(), volumes.len(), "{got:?} is not {volumes:?}");
+        for (x, y) in got.iter().zip(volumes) {
+            near(*x, *y);
+        }
+    }
     /// Volume, area, solids and faces of `h`, which is valid.
     #[track_caller]
     fn is(&mut self, h: usize, volume: f64, area: f64, solids: usize, faces: usize) {
@@ -67,7 +93,7 @@ impl Build {
 /// Two boxes of 20 x 20 x 20 that run through each other by 10 x 15 x 15, and a pin of 6 mm along z through
 /// both: over a height of 20 through the one, from 5 to 25 through the other.
 #[test]
-fn two_boxes_through_each_other_are_cut_and_fused_and_intersected_as_one_body() {
+fn two_boxes_through_each_other_are_cut_and_intersected_each_and_fused_into_one() {
     let b = &mut Build(ctx());
     let one = b.cube([0.0; 3], [20.0; 3]);
     let two = b.cube([10.0, 5.0, 5.0], [20.0; 3]);
@@ -80,8 +106,13 @@ fn two_boxes_through_each_other_are_cut_and_fused_and_intersected_as_one_body() 
     let faces = 12;
 
     let cut = b.boolean(CUT, both, pin);
+    b.has(cut, &[8000.0 - 20.0 * disc, 8000.0 - 20.0 * disc]);
+    let walls = 4800.0 - 4.0 * disc + 40.0 * wall;
+    b.is(cut, 16000.0 - 40.0 * disc, walls, 2, faces + 2);
+    // Together: one bore, whose wall is of the one, of both, and of the other.
+    let cut = b.welded(cut);
     let bored = area - 2.0 * disc + 25.0 * wall;
-    b.is(cut, volume - 25.0 * disc, bored, 1, faces + 1);
+    b.is(cut, volume - 25.0 * disc, bored, 1, faces + 3);
     let left = b.boolean(CUT, pin, both);
     b.is(left, 35.0 * disc, 4.0 * disc + 35.0 * wall, 2, 6);
     let fused = [b.boolean(FUSE, both, pin), b.boolean(FUSE, pin, both)];
@@ -89,10 +120,13 @@ fn two_boxes_through_each_other_are_cut_and_fused_and_intersected_as_one_body() 
     for fused in fused {
         b.is(fused, volume + 35.0 * disc, grown, 1, faces + 4);
     }
-    // The pin within both, whose wall is one face.
+    // The pin within each, and within both together.
     for (x, y) in [(both, pin), (pin, both)] {
         let shared = b.boolean(INTERSECT, x, y);
-        b.is(shared, 25.0 * disc, 2.0 * disc + 25.0 * wall, 1, 3);
+        b.has(shared, &[20.0 * disc, 20.0 * disc]);
+        b.is(shared, 40.0 * disc, 4.0 * disc + 40.0 * wall, 2, 6);
+        let shared = b.welded(shared);
+        b.is(shared, 25.0 * disc, 2.0 * disc + 25.0 * wall, 1, 5);
     }
 }
 
@@ -118,13 +152,15 @@ fn a_slot_of_two_boxes_and_a_bore_through_a_doubled_hub_are_cut_whole() {
     let bored = b.boolean(CUT, doubled, bore);
     // The arm, and the half of the hub beside it.
     let whole = 38.0 * 14.0 * 2.0 + PI * 4.5 * 4.5;
-    near(b.0.volume(bored).unwrap(), whole - PI * 4.0 * 2.0);
-    assert_eq!(b.0.pin_mut().solids_of(bored).unwrap().len(), 1);
+    let plug = PI * 4.0 * 2.0;
+    b.has(bored, &[whole - plug, PI * 4.5 * 4.5 * 2.0 - plug]);
+    let together = b.welded(bored);
+    b.has(together, &[whole - plug]);
     let pin = b.pin([0.0; 3], 3.0, 2.0);
     let shared = b.boolean(INTERSECT, bored, pin);
     near(b.0.volume(shared).unwrap(), 0.0);
 
-    // A box and three boxes that overlap each other in it: 3 x 3 x 1 of nine cells of 1.
+    // A box and three boxes that overlap each other in it: 6, 4 and 6 of its nine cells of 1, and together all.
     let plate = b.cube([0.0; 3], [3.0, 3.0, 1.0]);
     let three = [
         b.cube([-1.0, 0.0, -1.0], [3.0, 3.0, 3.0]),
@@ -134,19 +170,24 @@ fn a_slot_of_two_boxes_and_a_bore_through_a_doubled_hub_are_cut_whole() {
     let three = b.union(&three);
     for (x, y) in [(plate, three), (three, plate)] {
         let shared = b.boolean(INTERSECT, x, y);
-        near(b.0.volume(shared).unwrap(), 9.0);
+        b.has(shared, &[6.0, 4.0, 6.0]);
+        let shared = b.welded(shared);
+        b.has(shared, &[9.0]);
         near(b.0.pin_mut().surface_area(shared).unwrap(), 18.0 + 12.0);
-        assert_eq!(b.0.pin_mut().solids_of(shared).unwrap().len(), 1);
     }
 }
 
-/// A ball within a box, and boxes within each other: the inner one adds nothing, wherever the tool is.
+/// A ball within a box, and boxes within each other: each stays, and the inner one adds nothing to the whole, wherever the
+/// tool is.
 #[test]
-fn a_solid_inside_another_one_of_its_operand_is_no_matter() {
+fn a_solid_inside_another_one_of_its_operand_stays_and_adds_nothing() {
     let b = &mut Build(ctx());
     let outer = b.cube([-10.0; 3], [20.0; 3]);
     let ball = b.0.pin_mut().sphere(8.0).unwrap();
     let inner = b.cube([-3.0; 3], [6.0; 3]);
+    // What a round hole of 2 mm takes from the middle of the ball: its bore, and a cap at each end.
+    let half = 15_f64.sqrt();
+    let from_ball = 4.0 / 3.0 * PI * (64.0 - half.powi(3));
     for (x, y) in [
         (outer, ball),
         (ball, outer),
@@ -155,23 +196,41 @@ fn a_solid_inside_another_one_of_its_operand_is_no_matter() {
         (outer, outer),
     ] {
         let both = b.union(&[x, y]);
-        // Beside the inner one, through its middle, and only its corner.
-        for (at, length) in [([7.0, 7.0, -20.0], 20.0), ([0.0, 0.0, -20.0], 20.0)] {
+        // Beside the inner one, and through its middle.
+        for (at, middle) in [([7.0, 7.0, -20.0], false), ([0.0, 0.0, -20.0], true)] {
             let pin = b.pin(at, 2.0, 40.0);
+            let taken = |solid: usize| match solid {
+                _ if solid == outer => 20.0 * PI,
+                _ if !middle => 0.0,
+                _ if solid == ball => from_ball,
+                _ => 6.0 * PI,
+            };
+            let taken = [taken(x), taken(y)];
+            let before = [b.0.volume(x).unwrap(), b.0.volume(y).unwrap()];
             let cut = b.boolean(CUT, both, pin);
-            b.is(
-                cut,
-                8000.0 - PI * length,
-                2400.0 + 2.0 * PI * (length - 1.0),
-                1,
-                7,
-            );
+            b.has(cut, &[before[0] - taken[0], before[1] - taken[1]]);
+            for (part, solid) in
+                b.0.pin_mut()
+                    .solids_of(cut)
+                    .unwrap()
+                    .into_iter()
+                    .zip([x, y])
+            {
+                if solid == outer {
+                    b.is(part, 8000.0 - 20.0 * PI, 2400.0 + 38.0 * PI, 1, 7);
+                }
+            }
+            let cut = b.welded(cut);
+            b.has(cut, &[8000.0 - 20.0 * PI]);
+            near(b.0.pin_mut().surface_area(cut).unwrap(), 2400.0 + 38.0 * PI);
+
             let shared = b.boolean(INTERSECT, both, pin);
-            near(b.0.volume(shared).unwrap(), PI * length);
-            assert_eq!(b.0.pin_mut().solids_of(shared).unwrap().len(), 1);
+            let there: Vec<f64> = taken.into_iter().filter(|v| *v > 0.0).collect();
+            b.has(shared, &there);
+            let shared = b.welded(shared);
+            b.has(shared, &[20.0 * PI]);
             let fused = b.boolean(FUSE, both, pin);
-            near(b.0.volume(fused).unwrap(), 8000.0 + PI * length);
-            assert_eq!(b.0.pin_mut().solids_of(fused).unwrap().len(), 1);
+            b.has(fused, &[8000.0 + 20.0 * PI]);
         }
     }
 }
@@ -269,7 +328,25 @@ fn a_swept_body_and_the_pieces_of_a_shape() {
     assert!(single(block) && single(hollow) && !single(two));
 }
 
-/// A union is a group of solids. Some of them only touch each other: no operand of the kernel may be such a group.
+/// How many of the `cells` hang together by their sides, piece by piece.
+fn pieces(mut cells: Vec<[i32; 3]>) -> Vec<f64> {
+    let mut pieces = Vec::new();
+    while let Some(first) = cells.pop() {
+        let mut piece = vec![first];
+        let mut at = 0;
+        while let Some(&[x, y, z]) = piece.get(at) {
+            at += 1;
+            let beside =
+                |c: &mut [i32; 3]| (c[0] - x).abs() + (c[1] - y).abs() + (c[2] - z).abs() == 1;
+            piece.extend(cells.extract_if(.., beside));
+        }
+        pieces.push(piece.len() as f64);
+    }
+    pieces
+}
+
+/// A union is a group of solids. Some of them only touch each other, some overlap: each is cut and clipped by itself, and
+/// what all of them hold together is what the cells say.
 #[test]
 fn a_box_and_a_group_of_boxes_that_touch_or_overlap() {
     type Block = [i32; 6];
@@ -285,7 +362,7 @@ fn a_box_and_a_group_of_boxes_that_touch_or_overlap() {
     };
     let mut wrong = Vec::new();
     for k in 0..160 {
-        let mut c = ctx();
+        let b = &mut Build(ctx());
         let all: [Block; 4] = std::array::from_fn(|_| {
             [
                 number(1, 5),
@@ -296,36 +373,61 @@ fn a_box_and_a_group_of_boxes_that_touch_or_overlap() {
                 number(0, 4),
             ]
         });
-        let made = all.map(|b| {
-            let [x, y, z, dx, dy, dz] = b.map(f64::from);
-            let block = c.pin_mut().box3(x, y, z).unwrap();
-            c.pin_mut().translate(block, dx, dy, dz).unwrap()
+        let made = all.map(|block| {
+            let [x, y, z, dx, dy, dz] = block.map(f64::from);
+            b.cube([dx, dy, dz], [x, y, z])
         });
-        let group = c.pin_mut().compound(&made[1..]).unwrap();
+        let group = b.union(&made[1..]);
         // By turns the group is what is cut from the box, what it is cut from, and either side of what is shared.
-        let result = match k % 4 {
-            0 => c.pin_mut().intersect(group, made[0]),
-            1 => c.pin_mut().cut(made[0], group),
-            2 => c.pin_mut().intersect(made[0], group),
-            _ => c.pin_mut().cut(group, made[0]),
+        let (op, x, y) = match k % 4 {
+            0 => (INTERSECT, group, made[0]),
+            1 => (CUT, made[0], group),
+            2 => (INTERSECT, made[0], group),
+            _ => (CUT, group, made[0]),
         };
-        let cells = (0..1000).map(|n| [n % 10, n / 10 % 10, n / 100]);
-        let (mut right, mut shared) = (0.0, false);
-        for at in cells {
-            let (a, b) = (holds(all[0], at), all[1..].iter().any(|&b| holds(b, at)));
-            shared |= a && b;
-            right += f64::from(u8::from([a && b, a && !b, a && b, b && !a][k % 4]));
+        let cells = |holds: &dyn Fn([i32; 3]) -> bool| {
+            let cells = (0..1000).map(|n| [n % 10, n / 10 % 10, n / 100]);
+            cells.filter(|&at| holds(at)).collect::<Vec<_>>()
+        };
+        let in_box = |at| holds(all[0], at);
+        // The volumes of the solids, and of all together.
+        let (mut solids, whole) = if k % 4 == 1 {
+            let left = cells(&|at| in_box(at) && !all[1..].iter().any(|&b| holds(b, at)));
+            let whole = left.len();
+            (pieces(left), whole)
+        } else {
+            let keeps = |at, block| holds(block, at) && in_box(at) == (k % 4 != 3);
+            let each = all[1..]
+                .iter()
+                .flat_map(|&block| pieces(cells(&|at| keeps(at, block))));
+            let whole = cells(&|at| all[1..].iter().any(|&block| keeps(at, block)));
+            (each.collect(), whole.len())
+        };
+        let mut c = b.0.pin_mut();
+        let result = match op {
+            CUT => c.as_mut().cut(x, y),
+            _ => c.as_mut().intersect(x, y),
+        };
+        let result = match result {
+            Ok(h) => h,
+            Err(e) => {
+                wrong.push(format!("{k} {all:?}: {}", e.what()));
+                continue;
+            }
+        };
+        let mut got = b.volumes(result);
+        got.sort_by(f64::total_cmp);
+        solids.sort_by(f64::total_cmp);
+        let fits = |x: &f64, y: &f64| (x - y).abs() < 1e-6;
+        if got.len() != solids.len() || !got.iter().zip(&solids).all(|(x, y)| fits(x, y)) {
+            wrong.push(format!("{k} {all:?}: solids of {got:?}, not {solids:?}"));
         }
-        if !shared && k % 4 == 3 {
-            // (The group stays as it is then, with what its boxes share counted twice.)
-            continue;
-        }
-        match result.and_then(|h| c.volume(h)) {
-            Ok(volume) if (volume - right).abs() < 1e-6 => {}
-            // (Nothing is left, and that has no volume.)
-            Err(e) if right == 0.0 && !e.what().contains("wrong solid") => {}
-            Ok(volume) => wrong.push(format!("{k} {all:?}: {volume} instead of {right}")),
-            Err(e) => wrong.push(format!("{k} {all:?}: {} instead of {right}", e.what())),
+        if !solids.is_empty() {
+            let together = b.welded(result);
+            let together = b.0.volume(together).unwrap();
+            if !fits(&together, &(whole as f64)) {
+                wrong.push(format!("{k} {all:?}: {together} instead of {whole}"));
+            }
         }
     }
     assert!(
