@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::{Curve, Line, Plane, Surface};
-use occt_gp::{Ax3, Dir, Pnt, Vec3};
+use occt_gp::{Ax1, Ax3, Dir, Pnt, Trsf, Vec3};
 use occt_topo::top_abs::{Orientation, State};
-use occt_topo::{Builder, Explorer, Face, Shape, ShapeEnum, Vertex};
+use occt_topo::{Builder, Explorer, Face, Location, Shape, ShapeEnum, Vertex};
 
 /// The rectangle of a box at its end `end` of the axis: its normal points out of the box, or into it (`turned`).
 fn wall(low: [f64; 3], high: [f64; 3], axis: usize, end: bool, turned: bool, tol: f64) -> Face {
@@ -150,4 +150,72 @@ fn the_face_belongs_to_the_state() {
     for (x, near) in [(-3.0, 5.0), (8.0, 5.00001)] {
         assert_eq!(decided(&solid(&[plate(false)]), x), (State::Out, near), "x = {x}");
     }
+}
+
+struct Rng(u64);
+impl Rng {
+    fn within(&mut self, a: f64, b: f64) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        a + (b - a) * ((z ^ (z >> 31)) >> 11) as f64 / 9007199254740992.0
+    }
+    fn one_in(&mut self, n: f64) -> bool {
+        self.within(0.0, n) < 1.0
+    }
+}
+
+/// Turned boxes, half of them with a slot, and up to three sheets that lie in them, beside them or through a wall. Whether a
+/// point is in the body is known by its coordinates, and no sheet changes it.
+#[test]
+fn points_in_turned_boxes_with_sheets() {
+    let mut rng = Rng(227);
+    let (mut inside, mut outside) = (0, 0);
+    for body in 0..600 {
+        let mut shells = vec![walls(LOW, HIGH, false, 1e-7)];
+        let slot = rng.one_in(2.0).then(|| {
+            let (width, tol) = if rng.one_in(2.0) { (1e-5, 1e-4) } else { (rng.within(0.5, 4.0), 1e-7) };
+            let low = [rng.within(3.0, 12.0), rng.within(1.0, 5.0), rng.within(1.0, 5.0)];
+            let high = [low[0] + width, rng.within(12.0, 19.0), rng.within(12.0, 19.0)];
+            shells.push(walls(low, high, true, tol));
+            (low, high)
+        });
+        let mut sheets = Vec::new();
+        for _ in 0..body % 4 {
+            let axis = rng.within(0.0, 3.0) as usize;
+            let low = [(); 3].map(|()| rng.within(-6.0, 12.0));
+            let mut high = low.map(|x| x + rng.within(2.0, 14.0));
+            high[axis] = low[axis];
+            sheets.push((axis, low[axis]));
+            let orientation = if rng.one_in(4.0) { Orientation::External } else { Orientation::Internal };
+            let sheet = wall(low, high, axis, true, rng.one_in(2.0), 1e-7).oriented(orientation).into_shape();
+            // (In the shell of the walls, or in a shell of its own before or behind it.)
+            if rng.one_in(3.0) {
+                shells[0].push(sheet);
+            } else if rng.one_in(2.0) {
+                shells.push(vec![sheet]);
+            } else {
+                shells.insert(0, vec![sheet]);
+            }
+        }
+        let axis = Dir::new(rng.within(0.1, 1.0), rng.within(-1.0, 1.0), rng.within(-1.0, 1.0)).unwrap();
+        let turn = Trsf::rotation(&Ax1::new(Pnt::new(0.0, 0.0, 0.0), axis), rng.within(0.0, 6.0));
+        let mut c = SolidClassifier::new(&solid(&shells).moved(&Location::new(&turn))).unwrap();
+        for _ in 0..12 {
+            let p = [(); 3].map(|()| rng.within(-4.0, 24.0));
+            let near = |x: f64, y: f64| (x - y).abs() < 1e-3;
+            let at_box = |(low, high): &([f64; 3], [f64; 3])| (0..3).any(|i| near(p[i], low[i]) || near(p[i], high[i]));
+            if at_box(&(LOW, HIGH)) || slot.iter().any(at_box) || sheets.iter().any(|&(axis, at)| near(p[axis], at)) {
+                continue;
+            }
+            let is_in = |(low, high): &([f64; 3], [f64; 3])| (0..3).all(|i| p[i] > low[i] && p[i] < high[i]);
+            let wanted = if is_in(&(LOW, HIGH)) && !slot.iter().any(is_in) { State::In } else { State::Out };
+            c.perform(&Pnt::new(p[0], p[1], p[2]).transformed(&turn), 1e-7).unwrap();
+            assert_eq!(c.state(), wanted, "body {body}, point {p:?}");
+            *if wanted == State::In { &mut inside } else { &mut outside } += 1;
+        }
+        c.perform_infinite_point().unwrap();
+        assert_eq!(c.state(), State::Out, "body {body}, the point at infinity");
+    }
+    assert!(inside > 2000 && outside > 2000, "{inside} points inside, {outside} outside");
 }
