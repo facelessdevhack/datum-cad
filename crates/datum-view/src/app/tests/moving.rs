@@ -100,6 +100,8 @@ fn stand(s: &Scene, by: f64, end: StandEnd, left: f64) -> Stand {
             node: parts(s).head,
             pose: Pose::shifted([by, 0.0, 0.0]),
         }],
+        squeezed: vec![],
+        pale: vec![],
         values: vec![by, 0.0],
         left,
         end,
@@ -510,6 +512,59 @@ fn a_scene_that_comes_during_a_drag_waits_for_its_end() {
     let_go(&mut rig, to);
     assert_eq!(shown(&rig), 13);
     assert!(!displaced(&rig));
+}
+
+/// A spring that is squeezed and a part that is pale: from the first answer until the scene of the
+/// build is there, and nothing of it once the part is put back.
+#[test]
+fn shapes_that_change_are_shown_from_the_first_answer_until_the_new_scene() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let p = parts(&s);
+    let shaped = |by: f64| Stand {
+        squeezed: vec![Squeezed {
+            node: p.legs[0],
+            seat: [0.0, 0.0, 60.0],
+            axis: [0.0, 0.0, -1.0],
+            length: [60.0, 60.0 - by],
+        }],
+        pale: vec![p.screw],
+        ..stand(&s, by, StandEnd::Reached, 0.0)
+    };
+    let seen = |rig: &Rig| {
+        let shown = rig.app().moving.shown_pose();
+        let lengths: Vec<f64> = shown.squeezed.iter().map(|s| s.length[1]).collect();
+        (lengths, shown.pale.clone())
+    };
+    let nothing = (vec![], vec![]);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    assert_eq!(seen(&rig), nothing);
+    answer(&mut rig, Ok(Answer::Stand(shaped(4.0))));
+    assert_eq!(seen(&rig), (vec![56.0], vec![p.screw]));
+    rig.h.key_press(Key::Escape);
+    rig.settle();
+    assert_eq!(seen(&rig), nothing);
+    let_go(&mut rig, to);
+
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(Answer::Stand(shaped(4.0))));
+    let_go(&mut rig, to);
+    assert_eq!(seen(&rig), (vec![56.0], vec![p.screw]));
+    let Answer::Settled(Settled::Numbers { pins, joints, .. }) = numbers(&s, 5.0) else {
+        panic!("numbers");
+    };
+    let numbers = Settled::Numbers {
+        pins,
+        joints,
+        stands: Box::new(shaped(5.0)),
+        other_side: false,
+    };
+    answer(&mut rig, Ok(Answer::Settled(numbers)));
+    building(&mut rig);
+    rig.settle();
+    assert_eq!(seen(&rig), (vec![55.0], vec![p.screw]));
+    built(&mut rig);
+    assert_eq!((shown(&rig), seen(&rig)), (13, nothing));
 }
 
 #[test]

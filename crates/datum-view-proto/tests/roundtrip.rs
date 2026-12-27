@@ -381,6 +381,13 @@ fn the_messages_of_a_drag_survive_json() {
             node: 3,
             pose: Pose::shifted([0.0, 0.0, 4.64]),
         }],
+        squeezed: vec![Squeezed {
+            node: 4,
+            seat: [0.0, 0.0, 30.0],
+            axis: [0.0, 0.0, -1.0],
+            length: [22.0, 17.36],
+        }],
+        pale: vec![5],
         values: vec![4.64],
         left: 0.0,
         end,

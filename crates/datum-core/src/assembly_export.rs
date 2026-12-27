@@ -76,6 +76,8 @@ pub struct ExportPlan {
     pub springs: usize,
     /// The site of each of those springs, in item order.
     pub spring_sites: Vec<crate::spring::SpringSiteId>,
+    /// And between which seats it is a coil ([`SpringBody::coil_ends`]).
+    pub coil_ends: Vec<Option<[Transform; 2]>>,
     /// Where the source makes the assembly: what cannot be written is reported there.
     pub span: Span,
 }
@@ -117,6 +119,15 @@ impl SpringBody {
         match self {
             Self::Compression(p) => p.mount_frames[0],
             Self::General(p) => p.frame,
+        }
+    }
+
+    /// The finished seats of a straight coil, in the world: it begins at the first and goes along
+    /// its +Z as far as the second is. `None` for a spring of another shape.
+    pub fn coil_ends(&self) -> Option<[Transform; 2]> {
+        match self {
+            Self::Compression(p) => Some(p.mount_frames),
+            Self::General(p) => p.is_coil().then_some(p.frames),
         }
     }
 
@@ -549,6 +560,7 @@ pub fn plan_deliverable(
                 nuts: 0,
                 springs: 0,
                 spring_sites: Vec::new(),
+                coil_ends: Vec::new(),
                 span: span_of(design, &graph),
             };
             (alone, why)
@@ -649,6 +661,7 @@ fn plan_placed(
     )?;
     let n_springs = springs.len();
     let spring_sites = springs.iter().map(|s| s.pose.site()).collect();
+    let coil_ends = springs.iter().map(|s| s.pose.coil_ends()).collect();
     for spring in springs {
         let local = lower_spring_body(design, &spring.pose, backend)?;
         let handle = place(backend, local, &spring.pose.frame())
@@ -669,6 +682,7 @@ fn plan_placed(
         nuts: n_nuts,
         springs: n_springs,
         spring_sites,
+        coil_ends,
         span: span_of(design, graph),
     })
 }

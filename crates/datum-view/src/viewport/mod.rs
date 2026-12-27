@@ -1545,8 +1545,7 @@ impl Viewport {
         let apart = self.seen.as_ref().and_then(|s| s.shown.apart.as_ref());
         let model = self.model.as_ref();
         let stood = model.zip(apart).and_then(|(m, a)| a.body_of(m, node));
-        let pose = stood.and_then(|s| s.pose);
-        pose.map_or(p, |(pose, _)| pose.point(p))
+        stood.map_or(p, |s| s.seen(p))
     }
 
     /// The measurement that is going on.
@@ -1648,8 +1647,8 @@ fn corners(model: &Model, shown: Option<&Shown>, wanted: Option<&[bool]>) -> Vec
         .flat_map(|(i, _)| {
             let corners = model.face_box[i].corners();
             let apart = shown.and_then(|s| s.apart.as_ref());
-            match apart.and_then(|a| a.bodies[model.face_slot[i] as usize].pose) {
-                Some((pose, _)) => corners.map(|c| pose.point(c)),
+            match apart.map(|a| &a.bodies[model.face_slot[i] as usize]) {
+                Some(stood) => corners.map(|c| stood.seen(c)),
                 None => corners,
             }
         })

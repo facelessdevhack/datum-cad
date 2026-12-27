@@ -9,9 +9,13 @@
 //!  Settle ─► the numbers ─► compile with them ─► where that build has everything ─► Settled
 //! ```
 //!
+//! Which shapes cannot be right while parts are away from their places is found in [`shapes`].
+//!
 //! What is kept here is of the build alone. Every question brings the pose it starts from, so an
 //! answer nobody waited for leaves nothing behind. `datum_core::drag` does the moving; this file
 //! says which node is which member and which row is which joint.
+
+mod shapes;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -36,6 +40,7 @@ use super::mounting::{
 use super::protocol::{DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};
 use super::source::Places;
 use crate::sources::Sources;
+use shapes::{Search, Shapes};
 
 /// Between two poses on the way to another way to stand no joint goes further than this, mm or
 /// rad: the page draws straight lines between them.
@@ -67,6 +72,8 @@ struct Mechanism {
     /// The joints of the emitted assemblies by number, with their names.
     joints: BTreeMap<usize, JointName>,
     limits: BTreeMap<usize, Limit>,
+    /// `None`: nothing in it moves.
+    shapes: Option<Shapes>,
 }
 
 /// The row of a joint: what is written for a value of it.
@@ -83,7 +90,21 @@ impl Motion {
         let made: Made = read(dir, DESIGN_FILE)?;
         let known: Members = read(dir, MEMBERS_FILE)?;
         let sources: Sources = read(dir, SOURCES_FILE)?;
-        Motion::of(made, known, sources)
+        let motion = Motion::of(made, known, sources)?;
+        let searches = motion.searches();
+        // Nobody waits for it, and it ends with the process.
+        std::thread::spawn(move || searches.iter().for_each(Search::run));
+        Ok(motion)
+    }
+
+    /// What is still to be found out about the shapes.
+    fn searches(&self) -> Vec<Search> {
+        let machines = self.machines.iter();
+        let of = |m: &Mechanism| {
+            let (shapes, drag) = (m.shapes.as_ref()?, m.drag.as_ref()?);
+            shapes.search(&self.made, &self.sources, drag)
+        };
+        machines.filter_map(of).collect()
     }
 
     fn of(mut made: Made, known: Members, sources: Sources) -> Result<Motion, QueryError> {
@@ -236,10 +257,17 @@ impl Motion {
                 stands.pose = pose;
             }
         }
+        let mut stand = machine.stand(drag, &stands);
+        // This compile is what will be built, so it knows better than the others.
+        let poses = machine.poses(drag, &stands.pose.members);
+        let shapes = machine.shapes.as_ref();
+        if let Some(pale) = shapes.and_then(|s| s.pale_in(&poses, &compiled)) {
+            stand.pale = pale;
+        }
         Ok(Settled::Numbers {
             pins,
             joints,
-            stands: Box::new(machine.stand(drag, &stands)),
+            stands: Box::new(stand),
             other_side: numbers.other_side,
         })
     }
@@ -375,8 +403,22 @@ impl Mechanism {
                     .collect(),
             },
         };
+        let poses = self.poses(drag, &moved.pose.members);
+        let followed = self.shapes.as_ref();
+        let followed = followed.map(|s| s.follow(&poses, &drag.home().coordinates, &at));
+        let mut with_parts = self.moved(&poses);
+        let (mut squeezed, mut pale) = (Vec::new(), Vec::new());
+        if let Some(followed) = followed {
+            with_parts.extend(followed.moved);
+            with_parts.sort_by_key(|m| m.node);
+            squeezed = followed.squeezed;
+            squeezed.sort_by_key(|s| s.node);
+            pale.extend(followed.pale);
+        }
         Stand {
-            moved: self.moved(drag, &moved.pose.members),
+            moved: with_parts,
+            squeezed,
+            pale,
             values: drag.rows().iter().map(|row| value(row.joint)).collect(),
             left: moved.left,
             end,
@@ -384,23 +426,25 @@ impl Mechanism {
         }
     }
 
-    /// Where the nodes are when the members stand `there`, seen from their places in the scene.
-    fn moved(&self, drag: &Drag, there: &[Option<Transform>]) -> Vec<proto::Moved> {
+    /// Where the members are when they stand `there`, seen from their places in the scene.
+    fn poses(&self, drag: &Drag, there: &[Option<Transform>]) -> Vec<Option<Pose>> {
+        let pairs = drag.home().members.iter().zip(there);
+        pairs
+            .map(|(home, there)| {
+                let [home, there] = [home, there].map(|t| t.as_ref().and_then(pose_of));
+                Some(home?.inverse().then(&there?))
+            })
+            .collect()
+    }
+
+    /// The nodes that are away from their places when the members are.
+    fn moved(&self, poses: &[Option<Pose>]) -> Vec<proto::Moved> {
         let mut out = Vec::new();
-        for ((nodes, home), there) in (self.nodes.iter()).zip(&drag.home().members).zip(there) {
-            let poses = home
-                .as_ref()
-                .and_then(pose_of)
-                .zip(there.as_ref().and_then(pose_of));
-            let Some((home, there)) = poses else {
-                continue;
-            };
-            let pose = home.inverse().then(&there);
-            if !pose.is_still() {
+        for (nodes, pose) in self.nodes.iter().zip(poses) {
+            if let Some(pose) = pose.filter(|p| !p.is_still()) {
                 out.extend(nodes.iter().map(|&node| proto::Moved { node, pose }));
             }
         }
-        out.sort_by_key(|m| m.node);
         out
     }
 }
@@ -466,6 +510,7 @@ fn mechanism(
             .map(|(name, j)| (*j, name.clone()))
             .collect(),
         limits: BTreeMap::new(),
+        shapes: None,
     };
     let mut machine = Machine {
         assembly: assembled.node,
@@ -550,6 +595,7 @@ fn mechanism(
             });
         }
         machine.home = drag.home().coordinates.clone();
+        mechanism.shapes = Some(Shapes::new(assembled, &emitted, compiled, drag));
     }
     let does = drag.as_ref().map_or(&fixed[..], |drag| drag.mobility());
     for (member, nodes) in mechanism.nodes.iter().enumerate() {
@@ -733,7 +779,7 @@ fn main() { process fdm; emit machine(4.5mm); }
     }
 
     impl Left {
-        fn motion(&self) -> Result<Motion, QueryError> {
+        pub fn motion(&self) -> Result<Motion, QueryError> {
             Motion::of(self.made.clone(), self.known.clone(), self.sources.clone())
         }
 
@@ -966,7 +1012,13 @@ fn hung() -> Part {
 fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
 "#;
 
-    fn row_to(motion: &Motion, machine: usize, row: u32, value: f64, from: &Coordinates) -> Stand {
+    pub(super) fn row_to(
+        motion: &Motion,
+        machine: usize,
+        row: u32,
+        value: f64,
+        from: &Coordinates,
+    ) -> Stand {
         let to = MoveRow {
             drag: 1,
             assembly: motion.movable.machines[machine].assembly,
@@ -982,13 +1034,18 @@ fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
         stand
     }
 
-    type Numbered = (
+    pub(super) type Numbered = (
         BTreeMap<String, String>,
         BTreeMap<String, JointPin>,
         Box<Stand>,
     );
 
-    fn settled(motion: &Motion, machine: usize, from: &Coordinates, at: &Coordinates) -> Numbered {
+    pub(super) fn settled(
+        motion: &Motion,
+        machine: usize,
+        from: &Coordinates,
+        at: &Coordinates,
+    ) -> Numbered {
         let settle = Settle {
             drag: 1,
             assembly: motion.movable.machines[machine].assembly,

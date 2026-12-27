@@ -21,8 +21,9 @@
 //!
 //! **Frames.** Everything is in the coordinates of the scene, mm. Where a part stands is a
 //! [`crate::Pose`] seen from its place in the scene of that build, as when parts are pulled apart: a
-//! body without one stands as the scene shows it. **Values** of rows are in the unit of their row, `mm`
-//! or `deg`.
+//! body without one stands as the scene shows it. **Shapes** stay as the scene has them, but for the
+//! coil springs ([`Stand::squeezed`]); what cannot be right is named ([`Stand::pale`]). **Values** of
+//! rows are in the unit of their row, `mm` or `deg`.
 //!
 //! When a question fails: [`QueryError::TimeLimit`] — the step took too long, the drag goes on
 //! from the last pose the tab has, with the next question; [`QueryError::StaleRef`] and
@@ -41,7 +42,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Diagnostic, Moved, SourceRef};
+use crate::{Diagnostic, Moved, SourceRef, Squeezed};
 
 /// The place of every joint of a machine. Only for handing back.
 pub type Coordinates = Vec<Vec<f64>>;
@@ -212,6 +213,15 @@ pub struct Stand {
     /// Ascending by node, of this machine alone: a part that is not here stands where the scene
     /// has it, also when an earlier answer had moved it.
     pub moved: Vec<Moved>,
+    /// The coil springs of it that are not as long as in the scene, ascending by node. Where they
+    /// stand is in `moved`.
+    #[serde(default)]
+    pub squeezed: Vec<Squeezed>,
+    /// The parts and springs of it that have another shape in this pose than in the scene, which
+    /// only a build can show, ascending: a string that is laid round a pulley, a leaf spring that is
+    /// bent. Until the child knows which parts these are, all that only stand there belong to them.
+    #[serde(default)]
+    pub pale: Vec<u32>,
     /// The value of every row, in its unit.
     pub values: Vec<f64>,
     /// How far it is still away: the point from the line of sight in mm, a row from its value in

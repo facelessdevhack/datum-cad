@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    Answer, Arrangement, ClientMsg, Coordinates, JointPin, Movable, MoveRow, Moved, Moves, Pull,
-    Query, QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
+    Answer, Arrangement, ClientMsg, Coordinates, JointPin, Movable, MoveRow, Moves, Pull, Query,
+    QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
 };
 
 use super::toasts::Tone;
@@ -108,7 +108,7 @@ enum By {
 struct Before {
     at: Option<Coordinates>,
     values: Option<Vec<f64>>,
-    moved: Option<Vec<Moved>>,
+    stands: Option<Arrangement>,
     /// It had been let go and not yet settled: where that drag began. The question is asked
     /// again.
     resettle: Option<Coordinates>,
@@ -178,7 +178,7 @@ pub struct Moving {
     /// Per machine, where it is now, what its rows are, and what stands apart.
     at: BTreeMap<usize, Coordinates>,
     values: BTreeMap<usize, Vec<f64>>,
-    moved: BTreeMap<usize, Vec<Moved>>,
+    stands: BTreeMap<usize, Arrangement>,
     glide: Option<Glide>,
     goal: Arrangement,
     drag: Option<Drag>,
@@ -304,7 +304,7 @@ impl Moving {
         Before {
             at: self.at.get(&machine).cloned(),
             values: self.values.get(&machine).cloned(),
-            moved: self.moved.get(&machine).cloned(),
+            stands: self.stands.get(&machine).cloned(),
             resettle: None,
         }
     }
@@ -528,7 +528,7 @@ impl Moving {
         let resettle = before.resettle;
         put(&mut self.at, machine, before.at);
         put(&mut self.values, machine, before.values);
-        put(&mut self.moved, machine, before.moved);
+        put(&mut self.stands, machine, before.stands);
         self.stand_at(now, 0.0);
         if let Some(start) = resettle {
             self.settle(drag, machine, start);
@@ -539,7 +539,7 @@ impl Moving {
     fn home(&mut self, machine: usize, now: f64) {
         self.at.remove(&machine);
         self.values.remove(&machine);
-        self.moved.remove(&machine);
+        self.stands.remove(&machine);
         self.stand_at(now, 0.0);
     }
 
@@ -573,7 +573,7 @@ impl Moving {
         }
         self.at.clear();
         self.values.clear();
-        self.moved.clear();
+        self.stands.clear();
         self.glide = None;
         self.goal = Arrangement::default();
         std::mem::take(&mut self.shown).displaces()
@@ -581,12 +581,15 @@ impl Moving {
 
     /// Move there from where it is now, in `over` seconds.
     fn stand_at(&mut self, now: f64, over: f64) {
-        let mut moved: Vec<Moved> = self.moved.values().flatten().copied().collect();
-        moved.sort_by_key(|m| m.node);
-        let goal = Arrangement {
-            moved,
-            ..Arrangement::default()
-        };
+        let mut goal = Arrangement::default();
+        for stands in self.stands.values() {
+            goal.moved.extend(&stands.moved);
+            goal.squeezed.extend(&stands.squeezed);
+            goal.pale.extend(&stands.pale);
+        }
+        goal.moved.sort_by_key(|m| m.node);
+        goal.squeezed.sort_by_key(|s| s.node);
+        goal.pale.sort_unstable();
         self.glide = (over > 0.0).then(|| Glide {
             from: self.arrangement(now),
             start: now,
@@ -746,7 +749,13 @@ impl Moving {
     fn take(&mut self, machine: usize, stand: Stand, now: f64, over: f64) {
         self.at.insert(machine, stand.at);
         self.values.insert(machine, stand.values);
-        self.moved.insert(machine, stand.moved);
+        let stands = Arrangement {
+            moved: stand.moved,
+            squeezed: stand.squeezed,
+            pale: stand.pale,
+            ..Arrangement::default()
+        };
+        self.stands.insert(machine, stands);
         self.stand_at(now, over);
     }
 

@@ -195,6 +195,8 @@ mod tests {
         Answer::Stand(Stand {
             at: Vec::new(),
             moved: Vec::new(),
+            squeezed: Vec::new(),
+            pale: Vec::new(),
             values: Vec::new(),
             left: 10.0,
             end: StandEnd::Stopped {

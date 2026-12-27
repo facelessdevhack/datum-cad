@@ -579,6 +579,8 @@ async fn letting_go_wins_over_a_running_build_and_another_tab() {
             moved: Vec::new(),
             values: Vec::new(),
             left: 0.0,
+            squeezed: Vec::new(),
+            pale: Vec::new(),
             end: StandEnd::Reached,
         }),
         other_side: false,

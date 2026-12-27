@@ -212,7 +212,7 @@ fn rotation_preserves_z(ax: f64, ay: f64, az: f64, angle: f64) -> bool {
 /// format). Stops at the first non-transform kind (returning its id) and returns
 /// `id` unchanged if it is not transformed. Iterative, BOUNDED by
 /// `design.shapes.len() + 1`.
-pub(crate) fn strip_rigid_transforms(design: &Design, id: ShapeId) -> ShapeId {
+pub fn strip_rigid_transforms(design: &Design, id: ShapeId) -> ShapeId {
     let mut cur = id;
     let mut guard = design.shapes.len() + 1;
     loop {

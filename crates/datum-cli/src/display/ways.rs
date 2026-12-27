@@ -54,6 +54,18 @@ pub(crate) struct PlacedSpring {
     pub node: u32,
     /// Into [`datum_core::ir::Design::spring_sites`].
     pub site: usize,
+    /// `None`: it is no straight coil.
+    pub coil: Option<Coil>,
+}
+
+/// Where a coil is between its two finished seats, in the coordinates of the scene.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Coil {
+    /// On the first seat, and from there into the coil.
+    pub seat: [f64; 3],
+    pub axis: [f64; 3],
+    /// On the second seat. The coil is as long as this is far along `axis`.
+    pub end: [f64; 3],
 }
 
 /// A bolt, washer, nut or spring on its way into the list.
