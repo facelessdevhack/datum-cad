@@ -37,7 +37,7 @@ use super::packing::Packing;
 use super::protocol::{Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, Tree};
-use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
+use super::ways::{self, Coil, Placed, PlacedFastener, PlacedNut, PlacedSpring};
 use crate::sources::{name, Folder, Link, LookedFor, Program, Source, Sources};
 
 /// What to build.
@@ -315,6 +315,13 @@ impl Compiled {
         let is_error = |d: &datum_core::Diagnostic| d.severity == Severity::Error;
         let design = (self.design.as_ref()).filter(|_| !self.diagnostics.iter().any(is_error))?;
         Some((design, self.emits.iter().filter_map(|e| e.shape).collect()))
+    }
+
+    /// The design as the source describes it, and the shape of every `emit`, also when a check has found
+    /// something wrong with it. `None` where evaluating it ended in an error.
+    pub(super) fn evaluated(&self) -> Option<(&Design, Vec<Option<ShapeId>>)> {
+        let shapes = self.emits.iter().map(|e| e.shape).collect();
+        Some((self.design.as_ref()?, shapes))
     }
 
     /// What its joints are; `None` when [`BuildArgs::joints`] did not ask.
@@ -801,7 +808,8 @@ impl Assembling<'_> {
             });
             new.push(NewBody::of(node, made_from, item.handle));
         }
-        for (site, item) in plan.spring_sites.iter().zip(&mut items) {
+        let sites = plan.spring_sites.iter().zip(&plan.coil_ends);
+        for ((site, ends), item) in sites.zip(&mut items) {
             let span = tree.design().spring_sites[site.0].span;
             let source = tree.places.at(span);
             // `<product>\t<instance>` in the STEP; people read it as `instance «product»`.
@@ -810,7 +818,13 @@ impl Assembling<'_> {
                 None => item.name.clone(),
             };
             let node = tree.add_part(top.group, NodeRole::Part, &name, "spring".into(), source);
-            placed.springs.push(PlacedSpring { node, site: site.0 });
+            let coil = ends.map(|[a, b]| Coil {
+                seat: a.trans,
+                axis: a.z_axis(),
+                end: b.trans,
+            });
+            let site = site.0;
+            placed.springs.push(PlacedSpring { node, site, coil });
             new.push(NewBody::of(node, None, item.handle));
         }
         if let Some(group) = top.group {
