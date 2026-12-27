@@ -46,7 +46,8 @@ every computer and with any number of threads.
    the reason is written down. Shapes: `occt_shapediff` against `BRepTools::Write`'s text.
 3. Numbers made on another version of the C library differ in the last digits: its sine and cosine changed. Make them new.
 4. Small answer files (up to 300 kB) go to `goldens/`. Tests that need a larger one are `#[ignore = "needs OCCT_GOLDENS"]`;
-   `OCCT_GOLDENS` names the folder that holds all of them.
+   `OCCT_GOLDENS` names the folder that holds all of them. Cases with a spline above degree 14 are left out
+   (`occt_testkit::has_high_degree`): OCCT's points are off there.
 5. Equal to OCCT is not yet right. Check results also against what needs no kernel: a formula, points inside and outside.
 
 ## Traps
