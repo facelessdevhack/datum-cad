@@ -25,18 +25,21 @@ use std::collections::BTreeSet;
 use nalgebra::Vector3;
 
 use crate::assembly::{AssemblyGraph, Transform};
-use crate::ir::{Design, MechKind};
+use crate::ir::Design;
 use crate::mechanism::{near_range, read_coordinates, wrap_angle, CoordinateReach, FastWalk};
 
 mod model;
 mod release;
 mod step;
+mod way;
 
 pub use release::Numbers;
 use step::Goal;
 
 /// A pose is shown only if every loop closes this well (mm; turns on a 10 mm arm).
 pub const CLOSED_MM: f64 = 1e-6;
+/// What two poses may be apart and still count as one (mm).
+const SAME_POSE: f64 = 1e-3;
 /// How far past its range a coordinate counts as inside, as for `E0777`.
 const RANGE_SLACK: f64 = 1e-7;
 /// Steps per question. More bring nothing: the next question goes on where this one ended.
@@ -397,94 +400,6 @@ impl Drag {
             end = End::Reached;
         }
         Moved { pose, left, end }
-    }
-
-    /// For a pointer that rests with the part still away from it: another way to stand with the
-    /// point there, if there is one. Only for an open chain, such as an arm that has run into the
-    /// end of a range; a loop in another branch is another machine. [`Drag::glide`] goes there.
-    pub fn other_way(
-        &self,
-        from: &Coordinates,
-        grab: &Grab,
-        sight: &Sight,
-    ) -> Result<Option<Moved>, Refused> {
-        let left = self.pull(from, grab, sight)?.left;
-        let from = self.pose_of(from)?;
-        let scope = self.behind(grab.member);
-        if !scope.cuts.is_empty() || left <= sight.pixel {
-            return Ok(None);
-        }
-        // Eight ways to start: each joint at a quarter or at three quarters of its range, so
-        // that any three of the first and any two of all come together in every way.
-        const PATTERN: [u32; 7] = [1, 2, 4, 7, 3, 5, 6];
-        let mut joints: Vec<(usize, f64, f64)> = Vec::new();
-        for &(j, _) in &scope.unknowns.of {
-            let turns = self.design.mech_joints[j].kind == MechKind::Pivot;
-            let half = std::f64::consts::PI;
-            match self.range(j) {
-                Some((low, high)) => joints.push((j, low, high)),
-                None if turns => joints.push((j, -half, half)),
-                None => {}
-            }
-        }
-        let start = |s: u32, only: &dyn Fn(usize) -> bool| {
-            let mut q = from.coordinates.clone();
-            for (i, &(j, low, high)) in joints.iter().enumerate() {
-                let far = (s & PATTERN[i % PATTERN.len()]).count_ones() % 2 == 1;
-                if only(j) {
-                    q[j][0] = low + (high - low) * if far { 0.75 } else { 0.25 };
-                }
-            }
-            for joints in &self.shared {
-                let one = q[joints[0]][0];
-                joints.iter().for_each(|&j| q[j][0] = one);
-            }
-            self.pose(q, None)
-        };
-        // A joint whose axis goes through the point turns the part and leaves the point.
-        let mut moving = BTreeSet::new();
-        for s in 0..8 {
-            let slope = self.point_slope(&start(s, &|_| true), &scope.unknowns, grab);
-            for (k, column) in slope.column_iter().enumerate() {
-                if column.amax() > 0.0 {
-                    moving.insert(scope.unknowns.of[k].0);
-                }
-            }
-        }
-        let goal = Goal::Point(grab, *sight);
-        let mut best: Option<(bool, f64, Moved)> = None;
-        for s in 0..8 {
-            let at = start(s, &|j| moving.contains(&j));
-            let inside = scope
-                .joints
-                .iter()
-                .all(|&j| self.inside(j, at.coordinates[j][0]));
-            if !inside {
-                continue;
-            }
-            let found = self.towards(at, &scope, &goal, 0.1 * sight.pixel, 200);
-            // A target out of reach never gets that near, so nothing flips for it.
-            if found.left >= 0.1 * left {
-                continue;
-            }
-            let way = self.way(&scope.unknowns, &from, &found.pose);
-            let rank = (found.left > sight.pixel, way);
-            if best.as_ref().is_none_or(|(a, b, _)| rank < (*a, *b)) {
-                best = Some((rank.0, rank.1, found));
-            }
-        }
-        Ok(best.map(|(_, _, found)| found))
-    }
-
-    /// `part` (0 to 1) of the way between two poses of an open chain, all joints turning evenly.
-    /// Every pose on the way is in all ranges, because both ends are.
-    pub fn glide(&self, from: &Coordinates, to: &Coordinates, part: f64) -> Result<Pose, Refused> {
-        let (from, to) = (self.pose_of(from)?, self.pose_of(to)?);
-        let mut q = from.coordinates.clone();
-        for (q, to) in q.iter_mut().flatten().zip(to.coordinates.iter().flatten()) {
-            *q += (to - *q) * part.clamp(0.0, 1.0);
-        }
-        self.pose_of(&q)
     }
 }
 

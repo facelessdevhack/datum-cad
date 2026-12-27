@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::step::AT_END;
-use super::{Coordinates, Drag, Pose, Refused, Scope, CLOSED_MM, RANGE_SLACK};
+use super::{Coordinates, Drag, Pose, Refused, Scope, CLOSED_MM, RANGE_SLACK, SAME_POSE};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::ir::Design;
 use crate::mechanism::{self, wrap_angle, EdgeMotion, FastWalk};
@@ -22,9 +22,6 @@ pub struct Numbers {
     /// A linkage was dragged past its dead point: the numbers put it on its other side.
     pub other_side: bool,
 }
-
-/// What two poses may be apart and still count as one (mm).
-const SAME_POSE: f64 = 1e-3;
 
 impl Drag {
     /// The numbers for a pose, rounded as the panel rounds (0.001 mm, 0.01°) and to the inside of
