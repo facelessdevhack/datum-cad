@@ -224,6 +224,7 @@ pub mod joint;
 // snap locked by a captive collar, retained by the hooks' strength.
 pub mod joint_lock;
 pub mod joint_tongue;
+pub mod joints;
 // DOVETAILS: `dovetail_joint` — a split part's halves joined by a tail sliding into a
 // socket onto a 45° stop ledge; the undercut / fit / strength / printability proofs.
 pub mod dovetail;

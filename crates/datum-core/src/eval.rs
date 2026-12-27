@@ -41,7 +41,7 @@ use crate::ir::{
 };
 use crate::material::WireMaterialId;
 use crate::param::slots::{IrMark, IrObject};
-use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym};
+use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym, Written};
 use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
 use crate::spring::{
@@ -207,20 +207,68 @@ pub fn evaluate_entry_calibrated(
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
 ) -> EvalResult {
+    evaluate_entry_positions(program, overrides, calibration, false).0
+}
+
+/// The position argument a mechanism joint was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Position {
+    /// The argument in the joint's call.
+    pub argument: Span,
+    /// What made its number; the argument itself when nothing on the way says more.
+    pub written: Written,
+}
+
+/// [`evaluate_entry_calibrated`], with `joint_sources` also telling each mechanism joint's
+/// position argument, beside [`Design::mech_joints`] (else an empty list).
+pub(crate) fn evaluate_entry_positions(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+    joint_sources: bool,
+) -> (EvalResult, Vec<Option<Position>>) {
     let ev = settled(|hints| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.overrides = overrides.clone();
         ev.require_entry_main = true;
         ev.calibration = calibration.clone();
         ev.thread_hints = hints;
+        ev.joint_sources = joint_sources;
         ev.run();
         ev
     });
-    EvalResult {
+    let result = EvalResult {
         design: ev.design,
         diagnostics: ev.diagnostics,
         emits: ev.emits,
         default_process: ev.default_process,
+    };
+    (result, ev.positions)
+}
+
+/// Why `at` is no pose of a `kind` joint with the range `lo .. hi` (`E0773`).
+pub(crate) fn pose_outside_range(
+    kind: crate::ir::MechKind,
+    (lo, hi): (f64, f64),
+    at: f64,
+) -> Option<String> {
+    (at < lo - 1e-12 || at > hi + 1e-12).then(|| {
+        format!(
+            "the pose `at` = {} of `{}` lies outside its range {} .. {}",
+            show_coordinate(kind, at),
+            kind.form(),
+            show_coordinate(kind, lo),
+            show_coordinate(kind, hi)
+        )
+    })
+}
+
+/// A joint's coordinate as source has it.
+fn show_coordinate(kind: crate::ir::MechKind, v: f64) -> String {
+    if kind.is_angular() {
+        format!("{}deg", fmt_mm(v.to_degrees()))
+    } else {
+        format!("{}mm", fmt_mm(v))
     }
 }
 
@@ -1178,6 +1226,10 @@ struct Evaluator<'a> {
     fonts: BTreeMap<String, crate::text::Font>,
     /// The design graph being built.
     design: Design,
+    /// Whether numbers remember where they were written ([`Sym::Written`]).
+    joint_sources: bool,
+    /// The position argument of each mechanism joint, beside [`Design::mech_joints`].
+    positions: Vec<Option<Position>>,
     /// Accumulated diagnostics.
     diagnostics: Vec<Diagnostic>,
     /// Declared deliverables (from `emit` in `main`), in source order.
@@ -1421,6 +1473,8 @@ impl<'a> Evaluator<'a> {
             providing_face: false,
             pending_spread_names: None,
             resolved_args: BTreeMap::new(),
+            joint_sources: false,
+            positions: Vec::new(),
             param: None,
             entry: None,
             entry_value: None,
@@ -4153,6 +4207,29 @@ impl<'a> Evaluator<'a> {
             }
         };
         self.expr_depth -= 1;
+        let mut result = result;
+        if self.joint_sources {
+            if let Ok(Value::Number(_, sym)) = &mut result {
+                // What only hands a number on keeps where it was written.
+                let makes = match expr {
+                    Expr::Number { .. }
+                    | Expr::Int { .. }
+                    | Expr::Unary { .. }
+                    | Expr::Binary { .. } => true,
+                    Expr::Call { callee, .. } => {
+                        !matches!(callee.as_ref(), Expr::Ident { name, .. }
+                            if self.fns.contains_key(name))
+                    }
+                    _ => false,
+                };
+                if makes {
+                    *sym = Sym::Written(Written {
+                        at: expr.span(),
+                        constant: crate::configure::is_constant(expr),
+                    });
+                }
+            }
+        }
         result
     }
 
@@ -8422,9 +8499,13 @@ impl<'a> Evaluator<'a> {
                     true,
                     false,
                 )?;
+                let mut position = None;
                 let at = match pose {
                     [] => None,
-                    [(Value::Number(q, _), _)] => Some(q.value),
+                    [(Value::Number(q, sym), argument)] => {
+                        position = Some(Position::of(*argument, *sym));
+                        Some(q.value)
+                    }
                     [(other, at), ..] => {
                         let at = *at;
                         let message = if pose.len() > 1 {
@@ -8454,6 +8535,7 @@ impl<'a> Evaluator<'a> {
                 let site = SpringSiteId(self.design.spring_sites.len());
                 let value =
                     self.register_spring_site(*spring, a, b, SpringMount::Flexure { joint }, span)?;
+                self.positions.push(position);
                 self.design.mech_joints.push(crate::ir::MechJoint {
                     kind: crate::ir::MechKind::Flexure { site },
                     range: Some((lo, hi)),
@@ -11988,9 +12070,15 @@ impl<'a> Evaluator<'a> {
             (Dimension::Length, "a length")
         };
         let mut nums: Vec<f64> = Vec::new();
-        for e in exprs.iter().skip(2) {
+        let mut position = None;
+        for (i, e) in exprs.iter().enumerate().skip(2) {
             match self.eval_expr(e, scope)? {
-                Value::Number(q, _) if q.dim == dim && q.value.is_finite() => nums.push(q.value),
+                Value::Number(q, sym) if q.dim == dim && q.value.is_finite() => {
+                    nums.push(q.value);
+                    if i == 4 {
+                        position = Some(Position::of(e.span(), sym));
+                    }
+                }
                 other => {
                     self.fatal(
                         format!(
@@ -12004,13 +12092,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let show = |v: f64| {
-            if kind == MechKind::Pivot {
-                format!("{}deg", fmt_mm(v.to_degrees()))
-            } else {
-                format!("{}mm", fmt_mm(v))
-            }
-        };
+        let show = |v: f64| show_coordinate(kind, v);
         let range = if nums.len() >= 2 {
             Some((nums[0], nums[1]))
         } else {
@@ -12043,20 +12125,11 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
+            if let Some(why) = at.and_then(|v| pose_outside_range(kind, (lo, hi), v)) {
+                self.fatal(why, span, "E0773");
+                return Err(Abort);
+            }
             match at {
-                Some(v) if v < lo - 1e-12 || v > hi + 1e-12 => {
-                    self.fatal(
-                        format!(
-                            "the pose `at` = {} of `{form}` lies outside its range {} .. {}",
-                            show(v),
-                            show(lo),
-                            show(hi)
-                        ),
-                        span,
-                        "E0773",
-                    );
-                    return Err(Abort);
-                }
                 None if lo > 1e-12 || hi < -1e-12 => {
                     self.fatal(
                         format!(
@@ -12107,6 +12180,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         let j = self.design.mech_joints.len();
+        self.positions.push(position);
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind,
             range,
@@ -12199,12 +12273,16 @@ impl<'a> Evaluator<'a> {
             }
         };
         let mut nums: Vec<f64> = Vec::new();
-        for e in exprs.iter().skip(3) {
+        let mut position = None;
+        for (i, e) in exprs.iter().enumerate().skip(3) {
             match self.eval_expr(e, scope)? {
-                Value::Number(q, _)
+                Value::Number(q, sym)
                     if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
                 {
-                    nums.push(q.value)
+                    nums.push(q.value);
+                    if i == 5 {
+                        position = Some(Position::of(e.span(), sym));
+                    }
                 }
                 other => {
                     self.fatal(
@@ -12433,6 +12511,7 @@ impl<'a> Evaluator<'a> {
             span,
         });
         let j = self.design.mech_joints.len();
+        self.positions.push(position);
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind: crate::ir::MechKind::PathRail { rail: k },
             range: Some((lo - home, hi - home)),
@@ -15215,6 +15294,20 @@ impl Scope {
         if let Some(slot) = self.bindings.iter_mut().rev().find(|(n, _)| n == name) {
             slot.1 = value;
         }
+    }
+}
+
+impl Position {
+    fn of(argument: Span, sym: Sym<ExprId>) -> Position {
+        // A loop's counter and the like were made by no expression that says more.
+        let written = match sym {
+            Sym::Written(written) => written,
+            _ => Written {
+                at: argument,
+                constant: false,
+            },
+        };
+        Position { argument, written }
     }
 }
 
