@@ -19,6 +19,7 @@ writes them there.
 | turn the model freely, as in Rhino: about the axes of the screen, around the middle of the picture. It can be tilted and turned upside down | drag with the right button | two fingers pressed and dragged |
 | turn it as in Fusion: around the point under the pointer, and Z stays up. A tilted model stands up again | Shift and drag with the right button (not in Firefox, which opens its own menu then) | Shift and two fingers |
 | move it | drag with the middle button, or Shift and drag | two fingers |
+| move a part of a machine, see below | drag it with the left button, with no key | the same, pressed and dragged with one finger |
 | zoom to the pointer | wheel | pinch |
 | move the cut (S opens one) | drag its arrow, with Shift finely | the same |
 | go one step back (deselect, stop measuring, put a dragged cut back) | Esc or Backspace | the same |
@@ -27,6 +28,23 @@ writes them there.
 | show or hide the parts, the details | P, D | the same |
 
 Otherwise dragging with the left button alone does nothing.
+
+**Moving parts.** A machine can be taken in the hand: over a part that moves, the pointer is an open
+hand and the part lights up. Drag it, and it follows together with everything connected to it, as far
+as its joints let it. The value stands at the pointer (`hub 4.64 mm`); at the end of a range it stops
+and says so (`end of its range: 9.28 mm`). Esc puts it back where you took it. Let go, and datum
+rounds the numbers (0.001 mm, 0.01 degrees), gives them to the parameters as if you had typed them,
+and builds; the parts stay where they are until the build is there, and go back if it fails. Details
+of a part say which values move it, or that it is fixed or only set down on another part, or why
+nothing can be moved. The hand comes a few seconds after the model. There is none while you measure or
+while Explode or Mounting is open; a cut is not shown while parts are away from their places. A click
+still selects, and every other button, key and finger does what it did. On a phone or tablet parts
+cannot be dragged; use the sliders.
+
+A slider or number of **Parameters** that sets the position of a joint moves the parts at once, and
+builds when you let go. A joint that no parameter sets has a row of its own under **Joints**, with its
+value and a slider over its range. It is no parameter: the source does not know it by name, **Send to
+agent** hands the value over, and **Save** leaves it out of the file.
 
 After F, a standard view or a zoom to a part, the middle that the right button turns around is the
 middle of what was framed. It stays the same point while you only turn. Once you have moved or

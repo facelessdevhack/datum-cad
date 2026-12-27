@@ -1,0 +1,969 @@
+//! Moving parts by hand, with the real 3D view and a server that answers when the test says so.
+
+use std::collections::BTreeMap;
+
+use datum_view_proto::*;
+use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Vec2};
+use egui_kittest::kittest::{NodeT, Queryable};
+
+use super::demo;
+use super::parameters::params;
+use super::pointing::Rig;
+use crate::app::geo::V;
+
+/// A point on the plate of the head, seen from above, and one beside the model.
+const PLATE: V = [60.0, 20.0, 72.0];
+const BESIDE: V = [150.0, 40.0, 72.0];
+const WRIST: &str = "the joint between `leg` and `wrist` of `robot`";
+
+struct Parts {
+    rig: u32,
+    head: u32,
+    legs: [u32; 2],
+    screw: u32,
+}
+
+fn parts(s: &Scene) -> Parts {
+    Parts {
+        rig: demo::node(s, "kopf_assembly", 0),
+        head: demo::node(s, "2101_kopf", 0),
+        legs: [0, 1].map(|n| demo::node(s, "2102_leg", n)),
+        screw: demo::node(s, "M6x20_ISO4762", 0),
+    }
+}
+
+fn machine_scene(generation: u64) -> Scene {
+    let mut s = demo::scene(generation);
+    let p = parts(&s);
+    let mounted = [p.head, p.legs[0], p.legs[1], p.screw];
+    s.assemblies = vec![Assembly {
+        node: p.rig,
+        // Each onto the first, as a base: only that they are an assembly counts here.
+        ways: mounted
+            .iter()
+            .map(|&node| Way {
+                node,
+                onto: (node != p.head).then_some(p.head),
+                out: (node != p.head).then_some([0.0, 0.0, 1.0]),
+                ..Way::default()
+            })
+            .collect(),
+        groups: vec![],
+        references: vec![],
+    }];
+    s
+}
+
+/// The head moves with the parameter `width` and one with the joint of the wrist.
+fn movable(s: &Scene) -> Movable {
+    let p = parts(s);
+    let row = |of, range| MachineRow {
+        of,
+        unit: "mm".into(),
+        value: 0.0,
+        range,
+        source: None,
+    };
+    let part = |node, moves| PartMoves { node, moves };
+    let mut parts = vec![
+        part(p.head, Moves::With { rows: vec![0, 1] }),
+        part(p.legs[0], Moves::Fixed),
+        part(p.legs[1], Moves::Fixed),
+        part(p.screw, Moves::SetDown),
+    ];
+    parts.sort_by_key(|p| p.node);
+    Movable {
+        machines: vec![Machine {
+            assembly: p.rig,
+            home: vec![vec![0.0]],
+            rows: vec![
+                row(
+                    RowOf::Parameter {
+                        name: "width".into(),
+                    },
+                    Some([0.0, 9.28]),
+                ),
+                row(RowOf::Joint { name: WRIST.into() }, None),
+            ],
+            parts,
+            joints: vec![],
+        }],
+    }
+}
+
+/// The head is `by` further along X, with `width` at the same number.
+fn stand(s: &Scene, by: f64, end: StandEnd, left: f64) -> Stand {
+    Stand {
+        at: vec![vec![by]],
+        moved: vec![Moved {
+            node: parts(s).head,
+            pose: Pose::shifted([by, 0.0, 0.0]),
+        }],
+        values: vec![by, 0.0],
+        left,
+        end,
+    }
+}
+
+fn reached(s: &Scene, by: f64) -> Answer {
+    Answer::Stand(stand(s, by, StandEnd::Reached, 0.0))
+}
+
+fn numbers(s: &Scene, by: f64) -> Answer {
+    Answer::Settled(Settled::Numbers {
+        pins: BTreeMap::from([("width".to_owned(), format!("{by}mm"))]),
+        joints: BTreeMap::from([(WRIST.to_owned(), JointPin::Released)]),
+        stands: Box::new(stand(s, by, StandEnd::Reached, 0.0)),
+        other_side: false,
+    })
+}
+
+/// Everything the page asked about moving parts.
+fn asked(rig: &Rig) -> Vec<(u64, Query)> {
+    let server = rig.server.get();
+    let of = |m: &ClientMsg| match m {
+        ClientMsg::Query { request, query, .. } => Some((*request, query.clone())),
+        _ => None,
+    };
+    let moving = |q: &Query| {
+        matches!(
+            q,
+            Query::Movable
+                | Query::Pull(_)
+                | Query::OtherWay(_)
+                | Query::Move(_)
+                | Query::Settle(_)
+        )
+    };
+    let all = server.heard.iter().filter_map(of);
+    all.filter(|(_, q)| moving(q)).collect()
+}
+
+/// What each was, in a word.
+fn kinds(rig: &Rig) -> Vec<&'static str> {
+    let kind = |q: &Query| match q {
+        Query::Movable => "movable",
+        Query::Pull(_) => "pull",
+        Query::OtherWay(_) => "other",
+        Query::Move(_) => "move",
+        Query::Settle(_) => "settle",
+        _ => "",
+    };
+    asked(rig).iter().map(|(_, q)| kind(q)).collect()
+}
+
+fn last(rig: &Rig) -> (u64, Query) {
+    asked(rig).pop().expect("a question")
+}
+
+fn pulled(rig: &Rig) -> Pull {
+    match last(rig).1 {
+        Query::Pull(p) | Query::OtherWay(p) => p,
+        q => panic!("not a pull: {q:?}"),
+    }
+}
+
+/// Answer the question that was asked last.
+fn answer(rig: &mut Rig, result: Result<Answer, QueryError>) {
+    let request = last(rig).0;
+    answer_to(rig, request, result);
+}
+
+fn answer_to(rig: &mut Rig, request: u64, result: Result<Answer, QueryError>) {
+    rig.server.get().say(ServerMsg::Answer { request, result });
+    rig.settle();
+}
+
+type Change = (BTreeMap<String, String>, bool, BTreeMap<String, JointEdit>);
+
+fn changes(rig: &Rig) -> Vec<Change> {
+    let server = rig.server.get();
+    let of = |m: &ClientMsg| match m {
+        ClientMsg::SetParams {
+            pins, live, joints, ..
+        } => Some((pins.clone(), *live, joints.clone())),
+        _ => None,
+    };
+    server.heard.iter().filter_map(of).collect()
+}
+
+/// The rows of the panel, none of them marked red: then nothing would be built.
+fn rows() -> Params {
+    let mut p = params();
+    p.rows.iter_mut().for_each(|r| r.error = None);
+    p
+}
+
+/// The page with a machine, seen from above; the server has not said yet what moves.
+fn unready() -> Rig {
+    let mut rig = Rig::new(machine_scene(12));
+    rig.server.get().set_params(rows());
+    rig.look(NamedView::Top);
+    rig.settle();
+    rig
+}
+
+/// The same, ready to take hold of the head.
+fn ready() -> Rig {
+    let mut rig = unready();
+    let s = machine_scene(12);
+    answer(&mut rig, Ok(Answer::Movable(movable(&s))));
+    rig
+}
+
+fn hover(rig: &mut Rig, at: Pos2) {
+    rig.h.input_mut().events.push(Event::PointerMoved(at));
+    rig.settle();
+}
+
+fn button(rig: &mut Rig, at: Pos2, button: PointerButton, pressed: bool, keys: Modifiers) {
+    rig.h.input_mut().events.push(Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: keys,
+    });
+    rig.settle();
+}
+
+fn press(rig: &mut Rig, at: Pos2) {
+    hover(rig, at);
+    button(rig, at, PointerButton::Primary, true, Modifiers::NONE);
+}
+
+fn let_go(rig: &mut Rig, at: Pos2) {
+    button(rig, at, PointerButton::Primary, false, Modifiers::NONE);
+}
+
+/// A press and release soon enough to be a click.
+fn click(rig: &mut Rig, at: Pos2) {
+    hover(rig, at);
+    for pressed in [true, false] {
+        rig.h.input_mut().events.push(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        rig.h.step();
+    }
+    rig.settle();
+}
+
+/// Take hold of the head and move the pointer by `by`; where it is then.
+fn drag(rig: &mut Rig, by: Vec2) -> Pos2 {
+    let from = rig.screen(PLATE);
+    press(rig, from);
+    hover(rig, from + by);
+    from + by
+}
+
+fn displaced(rig: &Rig) -> bool {
+    rig.app().moving.shown_pose().displaces()
+}
+
+fn cursor(rig: &Rig) -> CursorIcon {
+    rig.h.output().platform_output.cursor_icon
+}
+
+fn selected(rig: &Rig) -> Vec<u32> {
+    rig.app().selection.picks.iter().map(|p| p.node).collect()
+}
+
+fn note(rig: &Rig) -> Option<String> {
+    rig.app().look.held_note.clone()
+}
+
+/// The server has heard the change and builds it.
+fn building(rig: &mut Rig) {
+    let mut server = rig.server.get();
+    let p = server.params.clone().expect("rows");
+    server.set_params(p);
+    server.tuning();
+}
+
+fn built(rig: &mut Rig) {
+    let generation = rig.server.get().build.generation;
+    rig.server.get().rebuilt(machine_scene(generation));
+    rig.settle();
+}
+
+fn shown(rig: &Rig) -> u64 {
+    rig.app().scene.as_ref().expect("a scene").generation
+}
+
+#[test]
+fn what_can_be_moved_is_asked_once_and_there_is_no_hand_before_the_answer() {
+    let mut rig = unready();
+    assert_eq!(kinds(&rig), ["movable"]);
+    let at = rig.screen(PLATE);
+    hover(&mut rig, at);
+    assert_ne!(cursor(&rig), CursorIcon::Grab);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    assert_eq!(kinds(&rig), ["movable"], "a drag does nothing yet");
+    let_go(&mut rig, at);
+    let s = machine_scene(12);
+    answer(&mut rig, Ok(Answer::Movable(movable(&s))));
+    hover(&mut rig, at);
+    assert_eq!(cursor(&rig), CursorIcon::Grab);
+    let head = parts(&s).head;
+    assert_eq!(
+        rig.app().look.hovered,
+        Some(crate::viewport::Marked::Node(head)),
+        "the whole part lights up"
+    );
+    let beside = rig.screen(BESIDE);
+    hover(&mut rig, beside);
+    assert_ne!(cursor(&rig), CursorIcon::Grab);
+}
+
+#[test]
+fn a_part_is_pulled_one_question_at_a_time_and_built_when_let_go() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    assert_eq!(cursor(&rig), CursorIcon::Grabbing);
+    let first = pulled(&rig);
+    assert_eq!(first.node, parts(&s).head);
+    assert_eq!(first.from, vec![vec![0.0]]);
+    assert!((first.point[2] - 72.0).abs() < 1e-6, "{:?}", first.point);
+    assert!((first.point[0] - 60.0).abs() < 1.0, "as the scene has it");
+    assert!(first.sight.pixel > 0.0);
+    hover(&mut rig, to + Vec2::new(30.0, 0.0));
+    assert_eq!(kinds(&rig), ["movable", "pull"], "never two at once");
+
+    answer(&mut rig, Ok(reached(&s, 4.64)));
+    assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
+    let second = pulled(&rig);
+    assert_eq!(second.from, vec![vec![4.64]]);
+    assert_eq!(second.point, first.point);
+    assert_ne!(second.sight, first.sight);
+    assert!(displaced(&rig));
+    assert_eq!(note(&rig).as_deref(), Some("width 4.64 mm"));
+
+    answer(&mut rig, Ok(reached(&s, 6.0)));
+    assert_eq!(kinds(&rig).len(), 3, "the pointer rests: nothing to ask");
+    let_go(&mut rig, to + Vec2::new(30.0, 0.0));
+    let (_, Query::Settle(settle)) = last(&rig) else {
+        panic!("{:?}", kinds(&rig));
+    };
+    assert_eq!(settle.at, vec![vec![6.0]]);
+    assert_eq!(settle.drag, second.drag);
+    assert!(changes(&rig).is_empty());
+
+    answer(&mut rig, Ok(numbers(&s, 6.0)));
+    let sent = changes(&rig);
+    assert_eq!(sent.len(), 1);
+    let (pins, live, joints) = &sent[0];
+    assert_eq!(pins["width"], "6mm");
+    assert!(!live);
+    let edit = JointEdit {
+        to: Some(JointPin::Released),
+        built: 12,
+    };
+    assert_eq!(joints[WRIST], edit);
+    assert!(displaced(&rig), "the pose stays until the build is there");
+
+    building(&mut rig);
+    rig.settle();
+    assert!(displaced(&rig));
+    built(&mut rig);
+    assert_eq!(shown(&rig), 13);
+    assert!(!displaced(&rig));
+}
+
+#[test]
+fn a_click_still_selects_and_three_points_are_no_drag() {
+    let mut rig = ready();
+    let at = rig.screen(PLATE);
+    hover(&mut rig, at);
+    for (pressed, to) in [(true, at), (false, at + Vec2::new(2.0, 2.0))] {
+        rig.h.input_mut().events.push(Event::PointerMoved(to));
+        rig.h.input_mut().events.push(Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        rig.h.step();
+    }
+    rig.settle();
+    assert_eq!(kinds(&rig), ["movable"]);
+    assert_eq!(selected(&rig).len(), 1);
+}
+
+#[test]
+fn a_drag_of_a_few_points_moves_and_does_not_select() {
+    let mut rig = ready();
+    let to = drag(&mut rig, Vec2::new(4.0, 0.0));
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig), ["movable", "pull", "settle"]);
+    assert!(selected(&rig).is_empty());
+}
+
+#[test]
+fn esc_puts_it_back_and_what_comes_late_is_ignored() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    // Something is selected, which Esc must not take away while a part is held.
+    let at = rig.screen(PLATE);
+    click(&mut rig, at);
+    let before = selected(&rig);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    hover(&mut rig, to + Vec2::new(20.0, 0.0));
+    let (late, _) = last(&rig);
+    rig.key(Key::Escape);
+    assert!(!displaced(&rig));
+    assert_eq!(selected(&rig), before);
+    assert_eq!(note(&rig), None);
+    answer_to(&mut rig, late, Ok(reached(&s, 9.0)));
+    assert!(!displaced(&rig), "of a drag that is over");
+    hover(&mut rig, to + Vec2::new(50.0, 0.0));
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
+}
+
+#[test]
+fn a_stop_names_the_end_and_a_resting_pointer_tries_another_way_once() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    let by = vec![Limit {
+        row: Some(0),
+        name: "width".into(),
+        value: 9.28,
+        unit: "mm".into(),
+        source: None,
+    }];
+    let stopped = stand(&s, 9.28, StandEnd::Stopped { by }, 5.0);
+    answer(&mut rig, Ok(Answer::Stand(stopped)));
+    assert_eq!(note(&rig).as_deref(), Some("end of its range: 9.28 mm"));
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig), ["movable", "pull", "other"]);
+    let way = vec![
+        stand(&s, 3.0, StandEnd::Reached, 0.0),
+        stand(&s, 7.0, StandEnd::Reached, 0.0),
+    ];
+    answer(&mut rig, Ok(Answer::OtherWay { way }));
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig), ["movable", "pull", "other", "pull"]);
+    assert_eq!(pulled(&rig).from, vec![vec![7.0]]);
+}
+
+#[test]
+fn it_asks_on_while_underway_and_not_once_stopped_nearby() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    let underway = stand(&s, 2.0, StandEnd::Underway, 3.0);
+    answer(&mut rig, Ok(Answer::Stand(underway)));
+    assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
+    let near = stand(&s, 3.0, StandEnd::Stopped { by: vec![] }, 0.5);
+    answer(&mut rig, Ok(Answer::Stand(near)));
+    for _ in 0..4 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
+    assert_eq!(
+        note(&rig).as_deref(),
+        Some("width 3.00 mm, cannot go further")
+    );
+}
+
+#[test]
+fn a_scene_that_comes_during_a_drag_waits_for_its_end() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    rig.server.get().rebuilt(machine_scene(13));
+    rig.settle();
+    assert_eq!(shown(&rig), 12);
+    let (pull, _) = last(&rig);
+    answer_to(&mut rig, pull, Ok(reached(&s, 4.0)));
+    assert!(displaced(&rig));
+    rig.key(Key::Escape);
+    let_go(&mut rig, to);
+    assert_eq!(shown(&rig), 13);
+    assert!(!displaced(&rig));
+}
+
+#[test]
+fn a_build_from_before_the_change_is_never_shown() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    rig.server.get().tuning();
+    rig.settle();
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    // Sent, not yet heard: what was built meanwhile is older.
+    rig.server.get().rebuilt(machine_scene(13));
+    rig.settle();
+    assert_eq!(shown(&rig), 12);
+    assert!(displaced(&rig));
+    building(&mut rig);
+    rig.settle();
+    built(&mut rig);
+    assert_eq!(shown(&rig), 14);
+    assert!(!displaced(&rig));
+}
+
+#[test]
+fn a_build_that_fails_puts_the_parts_back() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    building(&mut rig);
+    rig.settle();
+    assert!(displaced(&rig));
+    rig.server.get().failed();
+    rig.settle();
+    assert!(!displaced(&rig));
+    assert_eq!(shown(&rig), 12);
+}
+
+#[test]
+fn press_move_esc_press_and_let_go_while_a_build_runs() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    building(&mut rig);
+    rig.settle();
+
+    // Grabbed again where it stands now, and given up.
+    let at = rig.screen([PLATE[0] + 4.0, PLATE[1], PLATE[2]]);
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    let again = pulled(&rig);
+    assert_eq!(again.from, vec![vec![4.0]]);
+    assert!((again.point[0] - 60.0).abs() < 1.0, "as the scene has it");
+    answer(&mut rig, Ok(reached(&s, 8.0)));
+    rig.key(Key::Escape);
+    assert_eq!(rig.app().moving.shown_pose().moved[0].pose.shift[0], 4.0);
+    let_go(&mut rig, at);
+
+    // Once more, and let go: this replaces the build that runs.
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 7.0)));
+    let_go(&mut rig, at + Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(numbers(&s, 7.0)));
+    let pins: Vec<String> = changes(&rig).iter().map(|c| c.0["width"].clone()).collect();
+    assert_eq!(pins, ["4mm", "7mm"]);
+    building(&mut rig);
+    rig.settle();
+    built(&mut rig);
+    assert!(!displaced(&rig));
+}
+
+#[test]
+fn grabbed_again_before_the_numbers_came_the_question_is_taken_back() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    let (first, _) = last(&rig);
+    let at = rig.screen([PLATE[0] + 4.0, PLATE[1], PLATE[2]]);
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    let cancel = ClientMsg::Cancel { request: first };
+    assert!(rig.server.get().heard.contains(&cancel));
+    answer_to(&mut rig, first, Ok(numbers(&s, 4.0)));
+    assert!(changes(&rig).is_empty());
+    // Esc: back to where it was grabbed, which has no build yet: it is asked for again.
+    rig.key(Key::Escape);
+    let (_, Query::Settle(settle)) = last(&rig) else {
+        panic!("{:?}", kinds(&rig));
+    };
+    assert_eq!(settle.at, vec![vec![4.0]]);
+}
+
+#[test]
+fn nothing_moved_after_all_builds_what_was_on_screen() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    building(&mut rig);
+    rig.settle();
+    let at = rig.screen([PLATE[0] + 4.0, PLATE[1], PLATE[2]]);
+    press(&mut rig, at);
+    hover(&mut rig, at - Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 0.0)));
+    let_go(&mut rig, at - Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(Answer::Settled(Settled::Unchanged)));
+    let sent = changes(&rig);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].0["width"], "120mm", "as before the first");
+    assert_eq!(sent[1].2[WRIST].to, None);
+    assert!(!displaced(&rig));
+}
+
+#[test]
+fn a_lost_connection_ends_the_drag_where_it_began() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    rig.server.get().down = true;
+    rig.server.get().hang_up();
+    rig.settle();
+    assert!(!displaced(&rig));
+    hover(&mut rig, to + Vec2::new(30.0, 0.0));
+    let_go(&mut rig, to);
+    assert!(changes(&rig).is_empty());
+}
+
+#[test]
+fn a_child_that_fails_stops_dragging_and_details_say_why() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let at = rig.screen(PLATE);
+    click(&mut rig, at);
+    rig.h.get_by_label_contains("moves with width, 0 … 9.28 mm");
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    hover(&mut rig, to + Vec2::new(10.0, 0.0));
+    let why = "the process died".to_owned();
+    answer(&mut rig, Err(QueryError::Kernel { why }));
+    assert!(!displaced(&rig));
+    let_go(&mut rig, to);
+    // Once as a note, once in Details.
+    let why = "Parts cannot be moved: the process died";
+    assert_eq!(rig.h.query_all_by_label_contains(why).count(), 2);
+    let asked = kinds(&rig).len();
+    hover(&mut rig, at);
+    assert_ne!(cursor(&rig), CursorIcon::Grab);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig).len(), asked);
+}
+
+#[test]
+fn a_step_that_took_too_long_leaves_the_drag_on() {
+    let mut rig = ready();
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Err(QueryError::TimeLimit { seconds: 2.0 }));
+    assert_eq!(kinds(&rig), ["movable", "pull"]);
+    hover(&mut rig, to + Vec2::new(10.0, 0.0));
+    assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
+}
+
+#[test]
+fn a_fixed_part_has_no_hand() {
+    let mut rig = ready();
+    rig.look(NamedView::Front);
+    let at = rig.screen([15.0, 30.0, 30.0]);
+    hover(&mut rig, at);
+    assert_ne!(cursor(&rig), CursorIcon::Grab);
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(40.0, 0.0));
+    let_go(&mut rig, at + Vec2::new(40.0, 0.0));
+    assert_eq!(kinds(&rig), ["movable"]);
+}
+
+#[test]
+fn while_measuring_there_is_no_hand() {
+    let mut rig = ready();
+    rig.key(Key::M);
+    let at = rig.screen(PLATE);
+    hover(&mut rig, at);
+    assert_ne!(cursor(&rig), CursorIcon::Grab);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig), ["movable"]);
+}
+
+/// Where the camera is and what is selected after `do_it`, with and without movable parts.
+fn untouched(do_it: impl Fn(&mut Rig)) {
+    let mut outcomes = Vec::new();
+    for with in [false, true] {
+        let mut rig = if with { ready() } else { unready() };
+        do_it(&mut rig);
+        rig.settle();
+        let camera = rig.app().view.camera().expect("a camera");
+        outcomes.push((camera, selected(&rig)));
+        assert_eq!(kinds(&rig), ["movable"], "no part was taken");
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+}
+
+fn swipe(rig: &mut Rig, from: V, which: PointerButton, keys: Modifiers) {
+    let from = rig.screen(from);
+    rig.h.input_mut().events.push(Event::ModifiersChanged(keys));
+    hover(rig, from);
+    button(rig, from, which, true, keys);
+    hover(rig, from + Vec2::new(30.0, 10.0));
+    hover(rig, from + Vec2::new(60.0, 20.0));
+    button(rig, from + Vec2::new(60.0, 20.0), which, false, keys);
+}
+
+#[test]
+fn every_other_use_of_the_mouse_is_as_it_was() {
+    use PointerButton::{Middle, Primary, Secondary};
+    let none = Modifiers::NONE;
+    untouched(|r| swipe(r, BESIDE, Primary, none));
+    for keys in [
+        Modifiers::SHIFT,
+        Modifiers::CTRL,
+        Modifiers::ALT,
+        Modifiers::COMMAND,
+    ] {
+        untouched(|r| swipe(r, PLATE, Primary, keys));
+    }
+    for which in [Secondary, Middle] {
+        for keys in [none, Modifiers::SHIFT] {
+            untouched(|r| swipe(r, PLATE, which, keys));
+        }
+    }
+    untouched(|r| {
+        let at = r.screen(PLATE);
+        hover(r, at);
+        r.h.input_mut().events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 2.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        for _ in 0..8 {
+            r.settle();
+        }
+    });
+    untouched(|r| {
+        let at = r.screen(PLATE);
+        click(r, at);
+    });
+}
+
+#[test]
+fn a_finger_never_takes_hold_of_a_part() {
+    untouched(|r| {
+        let from = r.screen(PLATE);
+        let touch = |r: &mut Rig, phase, pos: Pos2| {
+            r.h.input_mut().events.push(Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase,
+                pos,
+                force: None,
+            });
+        };
+        touch(r, egui::TouchPhase::Start, from);
+        press(r, from);
+        let to = from + Vec2::new(60.0, 20.0);
+        touch(r, egui::TouchPhase::Move, to);
+        hover(r, to);
+        touch(r, egui::TouchPhase::End, to);
+        let_go(r, to);
+    });
+}
+
+#[test]
+fn a_wheel_or_another_button_while_a_part_is_held_does_nothing() {
+    let mut rig = ready();
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    let camera = rig.app().view.camera();
+    rig.h.input_mut().events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 2.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    rig.settle();
+    button(
+        &mut rig,
+        to,
+        PointerButton::Secondary,
+        true,
+        Modifiers::NONE,
+    );
+    hover(&mut rig, to + Vec2::new(50.0, 40.0));
+    button(
+        &mut rig,
+        to,
+        PointerButton::Secondary,
+        false,
+        Modifiers::NONE,
+    );
+    assert_eq!(rig.app().view.camera(), camera);
+}
+
+#[test]
+fn a_page_with_nothing_on_its_way_draws_no_more() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    building(&mut rig);
+    rig.settle();
+    built(&mut rig);
+    for _ in 0..40 {
+        rig.h.step();
+    }
+    assert!(!rig.h.ctx.has_requested_repaint());
+}
+
+// ---- the rows of the panel --------------------------------------------------------------------
+
+fn panel(mut rig: Rig) -> Rig {
+    rig.h.get_by_label_contains("Parameters").click();
+    rig.settle();
+    rig
+}
+
+fn set(rig: &mut Rig, name: &str, value: f64) {
+    rig.h
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, name)
+        .set_value_accesskit(value);
+    rig.settle();
+}
+
+fn moved_row(rig: &Rig) -> MoveRow {
+    match last(rig).1 {
+        Query::Move(m) => m,
+        q => panic!("not a move: {q:?}"),
+    }
+}
+
+#[test]
+fn a_row_that_moves_parts_moves_them_and_builds_when_let_go() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    set(&mut rig, "width", 4.0);
+    let ask = moved_row(&rig);
+    assert_eq!((ask.row, ask.value), (0, 4.0));
+    assert_eq!(ask.assembly, parts(&s).rig);
+    assert!(changes(&rig).is_empty(), "no build per value");
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    assert!(displaced(&rig));
+    let (_, Query::Settle(settle)) = last(&rig) else {
+        panic!("{:?}", kinds(&rig));
+    };
+    assert_eq!(settle.at, vec![vec![4.0]]);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    assert_eq!(changes(&rig)[0].0["width"], "4mm");
+}
+
+#[test]
+fn a_row_that_cannot_get_there_takes_what_it_reached_and_says_so() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    set(&mut rig, "width", 20.0);
+    let stopped = stand(&s, 9.28, StandEnd::Stopped { by: vec![] }, 10.72);
+    answer(&mut rig, Ok(Answer::Stand(stopped)));
+    rig.h.get_by_label("end of its range");
+    let field = rig
+        .h
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "width");
+    assert_eq!(field.accesskit_node().numeric_value(), Some(9.28));
+    assert_eq!(kinds(&rig).last(), Some(&"settle"));
+}
+
+#[test]
+fn without_a_ready_child_a_row_builds_as_ever() {
+    let mut rig = panel(unready());
+    set(&mut rig, "width", 4.0);
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig), ["movable"]);
+    assert_eq!(changes(&rig).last().expect("built").0["width"], "4mm");
+}
+
+fn with_a_joint() -> Params {
+    let joint = Joint {
+        name: WRIST.into(),
+        assembly: "robot".into(),
+        members: ["leg".into(), "wrist".into()],
+        source: None,
+        position: None,
+        own: Some(10.0),
+        formula: Some("2 * reach".into()),
+        unit: "deg".into(),
+        unranged: false,
+    };
+    Params {
+        joints: vec![JointRow {
+            joint,
+            value: Some(10.0),
+            pin: None,
+            range: Some([-90.0, 90.0]),
+            error: None,
+        }],
+        ..rows()
+    }
+}
+
+#[test]
+fn a_joint_has_a_row_and_its_value_goes_to_the_agent() {
+    let mut rig = ready();
+    rig.server.get().set_params(with_a_joint());
+    rig.settle();
+    let mut rig = panel(rig);
+    rig.h.get_by_label("Joints");
+    rig.h.get_by_label("follows  2 * reach");
+    // It moves parts: the slider asks them to, and the build comes after.
+    set(&mut rig, WRIST, 30.0);
+    let ask = moved_row(&rig);
+    assert_eq!((ask.row, ask.value), (1, 30.0));
+    let mut p = with_a_joint();
+    p.joints[0].pin = Some(JointPin::Position("30deg".into()));
+    rig.server.get().set_params(p);
+    rig.settle();
+    rig.h.get_by_label_contains("Send to agent").click();
+    rig.settle();
+    rig.settle();
+    let sent = rig.server.get().sent().last().map(|m| (*m).clone());
+    let joints = sent.expect("sent").joints;
+    assert_eq!(joints.len(), 1);
+    assert_eq!(joints[0].to, JointPin::Position("30deg".into()));
+    assert_eq!(joints[0].joint.name, WRIST);
+}
+
+#[test]
+fn a_joint_row_without_a_ready_child_sends_its_value() {
+    let mut rig = unready();
+    rig.server.get().set_params(with_a_joint());
+    rig.settle();
+    let mut rig = panel(rig);
+    set(&mut rig, WRIST, 30.0);
+    for _ in 0..3 {
+        rig.settle();
+    }
+    let edit = JointEdit {
+        to: Some(JointPin::Position("30deg".into())),
+        built: 12,
+    };
+    assert_eq!(changes(&rig).last().expect("sent").2[WRIST], edit);
+}
+
+#[test]
+fn save_says_that_joint_values_are_not_in_the_file() {
+    let mut rig = ready();
+    rig.server.get().say(ServerMsg::ParamsSaved {
+        path: "a.datum".into(),
+        joints_left_out: 2,
+    });
+    rig.settle();
+    rig.h
+        .get_by_label_contains("2 joint values are not in the file");
+}

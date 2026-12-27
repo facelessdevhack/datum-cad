@@ -20,6 +20,7 @@ mod measure;
 mod messages;
 mod model_only;
 mod mounting;
+mod moving;
 mod overlay;
 mod panels;
 mod params;
@@ -43,9 +44,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Early, Layout,
-    MeasureContext, MessageRecord, NamedView, ParamChange, Params, PickContext, Scene, ServerMsg,
-    Shape, Target, Trigger, ViewState, ViewerMessage, MAX_CLIENT_FRAME,
+    AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Early, JointChange,
+    JointEdit, Layout, MeasureContext, MessageRecord, NamedView, ParamChange, Params, ParamsOf,
+    PickContext, RowOf, Scene, ServerMsg, Shape, Target, Trigger, ViewState, ViewerMessage,
+    MAX_CLIENT_FRAME,
 };
 use egui::{Key, Modifiers, Panel, Rect, Ui};
 
@@ -56,6 +58,7 @@ use self::measure::{Act, Entry, Measure};
 use self::messages::{Attached, Draft, Refused};
 use self::model_only::ModelOnly;
 use self::mounting::{Stage, Tool};
+use self::moving::{Effect, Moving, Pending};
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
 pub use self::screen::{Esc, ScreenNews};
@@ -183,6 +186,12 @@ pub struct ViewerApp {
     instance: String,
     sent: u64,
     params_panel: ParamsPanel,
+    /// Parts moved by hand.
+    moving: Moving,
+    /// What was held before a part was let go, while its build is on the way.
+    before_let_go: Option<params::Held>,
+    /// A scene that came while a part was held, or was older than the one that was asked for.
+    waiting_scene: Option<Arc<Scene>>,
 
     // The window.
     tree: Tree,
@@ -290,9 +299,12 @@ enum Action {
         pins: BTreeMap<String, String>,
         live: bool,
         edited: BTreeMap<String, u64>,
+        joints: BTreeMap<String, JointEdit>,
     },
+    /// The slider or the field of a row that moves parts.
+    MoveRow(RowOf, f64),
     /// "Send to agent" in the panel.
-    SendParams(Vec<ParamChange>),
+    SendParams(Vec<ParamChange>, Vec<JointChange>),
     ResetParams,
     SaveParams,
     ShowProblems(bool),
@@ -390,6 +402,9 @@ impl ViewerApp {
             instance,
             sent: 0,
             params_panel: ParamsPanel::default(),
+            moving: Moving::default(),
+            before_let_go: None,
+            waiting_scene: None,
             tree: Tree::default(),
             toasts: Toasts::default(),
             left: Side::new(At::Left),
@@ -450,7 +465,7 @@ impl ViewerApp {
                 LinkEvent::Scene(s) => {
                     // What it lacked has come.
                     self.toasts.forget(UNREADABLE);
-                    self.new_scene(s);
+                    self.scene_came(s);
                 }
                 LinkEvent::Early {
                     generation,
@@ -458,6 +473,8 @@ impl ViewerApp {
                     shape,
                 } => self.early_body(generation, body, *shape),
                 LinkEvent::Lost => {
+                    self.moving.lost();
+                    self.show_waiting();
                     self.measure.forget_asked();
                     self.stage.search.forget_asked();
                 }
@@ -483,6 +500,40 @@ impl ViewerApp {
         self.show_early(ctx);
     }
 
+    /// Not yet, while a part is held or a newer one has been asked for.
+    fn scene_came(&mut self, scene: Arc<Scene>) {
+        let heard = self.params_panel.changes_heard();
+        // The same again, after the connection came back: nothing changed.
+        let again = self.scene.as_ref().is_some_and(|s| Arc::ptr_eq(s, &scene));
+        let same_design = (self.scene.as_ref())
+            .is_some_and(|s| s.title == scene.title && !again && !self.outlived);
+        if again {
+            self.new_scene(scene);
+        } else if same_design && self.moving.holds_scene(heard) {
+            self.moving.scene_waits(heard);
+            self.waiting_scene = Some(scene);
+        } else {
+            self.waiting_scene = None;
+            self.moving.rebuilt();
+            self.before_let_go = None;
+            self.new_scene(scene);
+        }
+    }
+
+    /// Nothing is held and nothing is on its way any more: what waited is shown.
+    fn show_waiting(&mut self) {
+        if let Some(scene) = self.waiting_scene.take() {
+            self.scene_came(scene);
+        }
+    }
+
+    /// The build that was to show a let go pose did not come: back to the last one that did.
+    fn let_go_failed(&mut self) {
+        self.moving.failed(self.now);
+        self.before_let_go = None;
+        self.show_waiting();
+    }
+
     fn early_body(&mut self, generation: u64, body: Early, shape: Shape) {
         let build = self.build.as_ref().filter(|b| b.generation == generation);
         let runs = build.is_some_and(|b| matches!(b.state, BuildState::Running { .. }));
@@ -498,7 +549,7 @@ impl ViewerApp {
 
     fn show_early(&mut self, ctx: &egui::Context) {
         // Where a new part belongs when they are pulled apart is known with the whole build.
-        if self.stage.is_apart() {
+        if self.stage.is_apart() || self.moving.held() {
             if self.early.take().is_some() {
                 self.view.set_early(None);
             }
@@ -624,6 +675,12 @@ impl ViewerApp {
             }
             ServerMsg::Answer { request, result } => {
                 if let Some(scene) = self.scene.clone() {
+                    if let Some(effect) = self.moving.answer(&scene, request, &result, self.now) {
+                        if let Some(effect) = effect {
+                            self.moved(&scene, effect);
+                        }
+                        return;
+                    }
                     if self.stage.search.answer(&scene, request, &result) {
                         self.order_known(&scene);
                         return;
@@ -638,10 +695,25 @@ impl ViewerApp {
                     self.tab = Tab::Parts;
                 }
                 self.params = params;
+                let pending = self.moving.pending();
+                let refused = (self.params.as_ref()).is_some_and(|p| {
+                    params::refused(p) && pending.is_some_and(|w| p.heard >= w.change)
+                });
+                if refused {
+                    self.let_go_failed();
+                }
             }
-            ServerMsg::ParamsSaved { path, .. } => {
+            ServerMsg::ParamsSaved {
+                path,
+                joints_left_out,
+            } => {
+                let left = match joints_left_out {
+                    0 => String::new(),
+                    1 => ". 1 joint value is not in the file".into(),
+                    n => format!(". {n} joint values are not in the file"),
+                };
                 self.toasts
-                    .add(self.now, Tone::Good, format!("Saved to {path}"));
+                    .add(self.now, Tone::Good, format!("Saved to {path}{left}"));
             }
             ServerMsg::Failed { what, why } => self.failed(&what, &why),
             ServerMsg::Refused { client_id, why } => self.refused(&client_id, why),
@@ -733,7 +805,17 @@ impl ViewerApp {
             self.problems = bad && (self.problems || !over);
             self.ended = Some(b.clone());
         }
+        let failed = !matches!(
+            b.state,
+            BuildState::Running { .. } | BuildState::Idle | BuildState::Done { .. }
+        );
+        let heard = self.params_panel.changes_heard();
+        let ours =
+            (self.moving.pending()).is_some_and(|w| heard >= w.change && b.generation > w.after);
         self.build = Some(b);
+        if failed && ours {
+            self.let_go_failed();
+        }
     }
 
     fn who(&self) -> problems::Who {
@@ -775,6 +857,9 @@ impl ViewerApp {
             self.look.highlight.clear();
             self.arranged = None;
             self.params_panel.forget();
+            self.moving.another_design();
+            self.before_let_go = None;
+            self.waiting_scene = None;
             self.outgrown = false;
             self.reframe = true;
             self.early = None;
@@ -1035,6 +1120,7 @@ impl ViewerApp {
         for a in out {
             self.act(ui.ctx(), a);
         }
+        self.go_moving(ui);
         self.fit_outgrown();
         self.ask_for_sizes();
         self.ask_for_the_order(ui.ctx());
@@ -1174,7 +1260,8 @@ impl ViewerApp {
         let sent = sent.flat_map(ViewerMessage::builds);
         // What is selected is of the build on screen.
         let all = shown.chain(kept).chain(measured).chain(sent);
-        let builds: BTreeSet<u64> = all.filter(|b| *b > 0).collect();
+        let waiting = self.waiting_scene.iter().map(|s| s.generation);
+        let builds: BTreeSet<u64> = all.chain(waiting).filter(|b| *b > 0).collect();
         let msg = ClientMsg::RefersTo {
             builds: builds.iter().copied().collect(),
         };
@@ -1306,6 +1393,7 @@ impl ViewerApp {
                 let hints = inspector::Hints {
                     alone: self.alone,
                     scrolling: self.scrolling,
+                    moves: (self.selection.picks.last()).and_then(|p| self.moving.details(p.node)),
                 };
                 inspector::show(ui, s, &self.selection, &hints, out);
             }
@@ -1317,6 +1405,7 @@ impl ViewerApp {
 
     /// The tree or the parameters; returns the node the pointer is on.
     fn left_panel(&mut self, ui: &mut Ui, out: &mut Vec<Action>) -> Option<u32> {
+        let may = self.may_move();
         if let Some(p) = &self.params {
             let held = self.params_panel.pinned(p);
             ui.horizontal(|ui| {
@@ -1336,6 +1425,8 @@ impl ViewerApp {
                 });
                 let ended = self.agent == Some(AgentLink::Ended);
                 let around = params::Around {
+                    moving: may.then_some(&self.moving),
+                    built: self.scene.as_ref().map_or(0, |s| s.generation),
                     online: self.link.online() && !ended,
                     alone: self.alone,
                     ended,
@@ -1391,6 +1482,12 @@ impl ViewerApp {
         }
         self.look.section = self.section.plane();
         self.look.arrow = self.section.arrow();
+        let may = self.may_move();
+        self.look.movable = match may {
+            true => self.moving.hands(),
+            false => Arc::default(),
+        };
+        self.look.held_note = self.moving.note().filter(|_| may);
         self.look.covered.top = self.covered(ui, self.room.width());
         self.clear_of_the_steps(ui, rect);
         self.arrange(ui);
@@ -1573,15 +1670,23 @@ impl ViewerApp {
             return;
         };
         let name = |n: u32| scene.nodes.get(n as usize).map(|n| n.name.as_str());
+        if let Some(grab) = output.grab {
+            self.moving.grab(grab, self.now);
+        }
         if in_tree.is_none() {
-            let alt = ui.input(|i| i.modifiers.alt);
+            let (alt, plain) = ui.input(|i| (i.modifiers.alt, i.modifiers.is_none()));
+            // A part that can be moved lights up as a whole.
+            let part = |n: u32| plain.then(|| self.moving.part(n)).flatten();
             self.look.hovered = output.hover.map(|h| match (self.measure.on, h.snap) {
                 (true, Snap::Corner(at)) => Marked::PointOn { node: h.node, at },
                 (true, Snap::Edge(e)) => Marked::Edge(e),
                 (true, Snap::Face(f)) => Marked::Face(f),
                 (false, _) if alt => Marked::Face(h.face),
-                (false, _) => Marked::Node(h.node),
+                (false, _) => Marked::Node(part(h.node).unwrap_or(h.node)),
             });
+            if let Some(node) = self.moving.holding() {
+                self.look.hovered = Some(Marked::Node(node));
+            }
         }
         let spot = output.spot.filter(|_| in_tree.is_none());
         self.readout = match output.hover {
@@ -1742,7 +1847,8 @@ impl ViewerApp {
             self.write_to_agent(false);
         }
         // While the arrow of the cut is held, Esc is the arrow's and no key may move the view.
-        if self.keys_taken || ui.ctx().text_edit_focused() || self.section.held() {
+        let held = self.section.held() || self.moving.held();
+        if self.keys_taken || ui.ctx().text_edit_focused() || held {
             return;
         }
         // By the character, not the key: on many keyboards "/" is Shift and 7.
@@ -1988,17 +2094,28 @@ impl ViewerApp {
             Action::Reload => {
                 self.link.send(&ClientMsg::Reload);
             }
-            Action::SetParams { pins, live, edited } => {
+            Action::SetParams {
+                pins,
+                live,
+                edited,
+                joints,
+            } => {
                 let edited = Some(edited);
                 self.link.send(&ClientMsg::SetParams {
                     pins,
                     live,
                     edited,
-                    joints: BTreeMap::new(),
+                    joints,
                 });
             }
-            Action::SendParams(values) => {
+            Action::MoveRow(of, value) => {
+                if self.may_move() {
+                    self.moving.row(&of, value, self.now);
+                }
+            }
+            Action::SendParams(values, joints) => {
                 let note = self.sent_note();
+                let values = (values, joints);
                 if self.send(String::new(), vec![], vec![], values) && self.only.on {
                     self.toasts.add(self.now, Tone::Good, note);
                 }
@@ -2019,6 +2136,91 @@ impl ViewerApp {
             }
             Action::Scrolling(how) => self.scroll_with(how),
             _ => {}
+        }
+    }
+
+    /// Parts can be taken hold of: not while a tool shows them its own way, and not while nobody
+    /// can be asked.
+    fn may_move(&self) -> bool {
+        let online = self.link.online() && !self.outlived;
+        online && self.stage.tool.is_none() && !self.measure.on
+    }
+
+    /// What an answer about moved parts asks for.
+    fn moved(&mut self, scene: &Scene, effect: Effect) {
+        let none = Params {
+            of: ParamsOf::Design,
+            rows: Vec::new(),
+            joints: Vec::new(),
+            heard: 0,
+        };
+        let params = self.params.as_ref().unwrap_or(&none);
+        let now = self.now;
+        match effect {
+            Effect::Build {
+                pins,
+                joints,
+                other_side,
+            } => {
+                let (action, before) =
+                    (self.params_panel).pose(params, &pins, &joints, scene.generation, now);
+                // Of a build that is on the way the one before it counts: it is on screen.
+                self.before_let_go.get_or_insert(before);
+                self.wait_for_build();
+                if other_side {
+                    let text = "These numbers put the linkage on its other side.";
+                    self.toasts.add(now, Tone::Info, text);
+                }
+                self.act_on_session(&egui::Context::default(), action);
+            }
+            Effect::Restore => {
+                let Some(before) = self.before_let_go.take() else {
+                    return;
+                };
+                let action = (self.params_panel).hold_again(params, before, scene.generation, now);
+                self.moving.failed(now);
+                self.wait_for_build();
+                self.act_on_session(&egui::Context::default(), action);
+            }
+            Effect::Say(tone, text) => self.toasts.add(now, tone, text),
+        }
+    }
+
+    /// The change that just went out gets a build; until it is there the parts stay.
+    fn wait_for_build(&mut self) {
+        self.moving.wait_for(Pending {
+            change: self.params_panel.changes_sent(),
+            after: self.build.as_ref().map_or(0, |b| b.generation),
+        });
+    }
+
+    /// The parts that are moved by hand: let them stand where they are by now, and ask what is
+    /// due.
+    fn go_moving(&mut self, ui: &Ui) {
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.moving.rows_let_go();
+        }
+        if self.moving.idle() {
+            self.show_waiting();
+        }
+        if self.stage.tool.is_some() || self.measure.on {
+            if self.moving.drop_pose() {
+                self.put_in_place();
+                ui.ctx().request_repaint();
+            }
+        } else if let Some(pose) = self.moving.pose(self.now) {
+            self.view.set_arrangement(&pose);
+            ui.ctx().request_repaint();
+        }
+        let shown = self.scene.as_deref().filter(|_| !self.outlived);
+        let online = self.link.online();
+        for msg in self.moving.say(shown, online, self.now) {
+            self.link.send(&msg);
+        }
+        match self.moving.wake(self.now) {
+            Some(0.0) => ui.ctx().request_repaint(),
+            Some(later) => ui.ctx().request_repaint_after_secs(later as f32),
+            None => {}
         }
     }
 
@@ -2098,7 +2300,7 @@ impl ViewerApp {
         self.date_back();
         let picks = self.draft.picks(&self.selection);
         let measured = self.draft.measured.iter().map(|a| a.context.clone());
-        if self.send(text, picks, measured.collect(), Vec::new()) {
+        if self.send(text, picks, measured.collect(), Default::default()) {
             self.draft.text.clear();
             self.draft.kept.clear();
             self.draft.measured.clear();
@@ -2116,7 +2318,7 @@ impl ViewerApp {
         text: String,
         picks: Vec<PickContext>,
         measurements: Vec<MeasureContext>,
-        parameters: Vec<ParamChange>,
+        (parameters, joints): (Vec<ParamChange>, Vec<JointChange>),
     ) -> bool {
         self.sent += 1;
         let msg = ViewerMessage {
@@ -2125,11 +2327,11 @@ impl ViewerApp {
             picks,
             measurements,
             parameters,
+            joints,
             view: match self.outlived {
                 true => ViewState::default(),
                 false => self.view_state(),
             },
-            joints: Vec::new(),
         };
         // The server would not say which message it was that it could not read.
         self.toasts.forget(TOO_LARGE);
@@ -2161,15 +2363,18 @@ fn asked<'a>(
 ) -> Option<params::Asked<'a>> {
     let on_its_way = outbox.iter().rev().map(|m| params::Asked {
         values: &m.parameters,
+        joints: &m.joints,
         state: messages::outbox_state(online),
         answered: false,
     });
     let there = messages.iter().rev().map(|m| params::Asked {
         values: &m.message.parameters,
+        joints: &m.message.joints,
         state: words::message_state(m.state, link),
         answered: m.state == datum_view_proto::MessageState::Answered,
     });
-    on_its_way.chain(there).find(|a| !a.values.is_empty())
+    let mut all = on_its_way.chain(there);
+    all.find(|a| !a.values.is_empty() || !a.joints.is_empty())
 }
 
 /// The server whose build this was clicked on is gone. What the user saw stays true, the numbers

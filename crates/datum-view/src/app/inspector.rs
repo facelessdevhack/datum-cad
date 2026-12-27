@@ -14,6 +14,8 @@ pub struct Hints {
     /// There is no agent to write to.
     pub alone: bool,
     pub scrolling: Scrolling,
+    /// How what is selected moves.
+    pub moves: Option<String>,
 }
 
 pub fn show(
@@ -45,6 +47,9 @@ pub fn show(
     let title = title(scene, pick, node);
     ui.add(egui::Label::new(RichText::new(title).heading().color(t.strong)).wrap());
     ui.label(RichText::new(what_it_is(scene, pick, node)).color(t.weak));
+    if let Some(moves) = &hints.moves {
+        ui.add(egui::Label::new(RichText::new(moves).color(t.weak)).wrap());
+    }
     if let (Some(f), true) = (
         face,
         of_face || node.role == datum_view_proto::NodeRole::Feature,
