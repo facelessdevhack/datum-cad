@@ -30,6 +30,7 @@ use nalgebra::{DMatrix, DVector, Matrix3, RowDVector, Vector3};
 
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::ir::{Design, MechKind};
+use crate::joints::{JointSource, SetBy};
 use crate::mechanism::{
     self, coordinate_count, jacobian, levenberg_marquardt, near_range, read_coordinates,
     wrap_angle, CoordinateReach, EdgeMotion, FastWalk, FD_STEP,
@@ -120,6 +121,7 @@ pub struct Row {
     pub joint: usize,
     /// The joints that take the value: this one, and those with the same parameter.
     pub joints: Vec<usize>,
+    /// The key of the parameter that sets it unchanged ([`SetBy::Parameter`]).
     pub parameter: Option<String>,
 }
 
@@ -240,13 +242,15 @@ pub struct Drag {
 
 impl Drag {
     /// What can be moved in the deliverable `graph` of `design`, from the pose the source gives it.
-    /// `parameters` names, by joint, the parameter that sets its position unchanged. `None` when
+    /// `sources` says what sets the joints ([`crate::joints::JointReport::sources`]). `None` when
     /// no joint can move.
-    pub fn new(
-        design: &Design,
-        graph: &AssemblyGraph,
-        parameters: &[Option<String>],
-    ) -> Option<Drag> {
+    pub fn new(design: &Design, graph: &AssemblyGraph, sources: &[JointSource]) -> Option<Drag> {
+        let parameters: Vec<Option<&str>> = (sources.iter())
+            .map(|source| match &source.set_by {
+                SetBy::Parameter { key, .. } => Some(key.as_str()),
+                _ => None,
+            })
+            .collect();
         let solved = crate::assembly::solve(design, graph);
         let mut free = design.clone();
         for joint in &mut free.mech_joints {
@@ -328,7 +332,7 @@ impl Drag {
             .cloned()
             .collect();
         drag.find_blocks(&loops);
-        drag.find_rows(&in_graph, parameters);
+        drag.find_rows(&in_graph, &parameters);
         Some(drag)
     }
 
@@ -751,7 +755,7 @@ impl Drag {
     }
 
     /// Choose the rows, lock what they leave open, and say what moves with which row.
-    fn find_rows(&mut self, joints: &[usize], parameters: &[Option<String>]) {
+    fn find_rows(&mut self, joints: &[usize], parameters: &[Option<&str>]) {
         let scope = self.scope(|_| true);
         let home = self.linear(&self.home, &scope.unknowns, joints);
         let free_at_home = self.freedom(&home);
@@ -760,7 +764,7 @@ impl Drag {
         let free_beside = self.freedom(&beside);
 
         let driven = |j: usize| self.walk.couplings.iter().any(|c| c.pivot == j);
-        let named = |j: usize| parameters.get(j).cloned().flatten();
+        let named = |j: usize| parameters.get(j).copied().flatten();
         let (first, then): (Vec<usize>, Vec<usize>) = (joints.iter().copied())
             .filter(|&j| !driven(j))
             .partition(|&j| named(j).is_some());
@@ -799,7 +803,7 @@ impl Drag {
                     Some(shared) => shared.clone(),
                     None => vec![joint],
                 },
-                parameter: named(joint),
+                parameter: named(joint).map(str::to_string),
             })
             .collect();
         let poses = [
@@ -1716,3 +1720,6 @@ fn either(pairs: &[[f64; 2]]) -> Vec<Vec<f64>> {
     out.dedup();
     out
 }
+
+#[cfg(test)]
+mod tests;
