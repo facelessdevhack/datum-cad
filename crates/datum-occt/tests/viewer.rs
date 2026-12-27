@@ -241,6 +241,13 @@ fn check(name: &str, b: &mut OcctBackend, h: Handle, m: &DisplayMesh, deflection
         for v in t {
             let was = owner[*v as usize].replace(f);
             assert!(was.is_none_or(|w| w == f), "{name}: faces share a vertex");
+            let (face, at) = (&m.faces[f as usize], wide(m.positions[*v as usize]));
+            let inside =
+                |k: usize| face.bbox_min[k] - 0.01 < at[k] && at[k] < face.bbox_max[k] + 0.01;
+            assert!(
+                (0..3).all(inside),
+                "{name}: face {f} has a corner at {at:?}"
+            );
             let normal = wide(m.normals[*v as usize]);
             assert!((len(normal) - 1.0).abs() < 1e-6, "{name}: {normal:?}");
             assert!(
