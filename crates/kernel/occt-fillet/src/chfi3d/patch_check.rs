@@ -16,7 +16,7 @@ use occt_extrema2::gen_ext_ps::ExtAlgo;
 use occt_geom::{GeomAdaptorSurface, HSurface};
 use occt_gp::{precision, Pnt, Pnt2d, XYZ};
 use occt_topo::brep::tool as brep_tool;
-use occt_topo::{Edge, Face, State};
+use occt_topo::{topods, Edge, Explorer, Face, ShapeEnum, State};
 
 use crate::error::Result;
 
@@ -81,8 +81,8 @@ impl Rail {
     }
 }
 
-/// Both faces, if a ball of the radius `r` rolls on them past the places where the round ends. The two places need not belong to
-/// one position of the ball: the round may end earlier on one face.
+/// Both faces, each with the side on which a ball of the radius `r` lies: the one where its first places on both fit together
+/// best. They need not belong to one position of the ball: the round may end earlier on one face.
 pub(super) fn supports(on: [(&HSurface, Vec<Pnt2d>); 2], r: f64) -> Result<Option<[Support; 2]>> {
     let mut best: Option<(f64, [Support; 2])> = None;
     for sides in [[r, r], [r, -r], [-r, r], [-r, -r]] {
@@ -98,11 +98,15 @@ pub(super) fn supports(on: [(&HSurface, Vec<Pnt2d>); 2], r: f64) -> Result<Optio
             best = Some((apart, both));
         }
     }
-    let rolls = |on: &[Support; 2]| {
-        let mut ends = on.iter().map(|s| Some(s.ball(s.places[0].x(), s.places[0].y())?.0));
-        ends.all(|p| p.and_then(|p| from_faces(on, &p)).is_some_and(|off| off.abs() < 1.0e-3))
-    };
-    Ok(best.map(|b| b.1).filter(rolls))
+    Ok(best.map(|b| b.1))
+}
+
+/// Whether a ball rolls on both faces past the first of their places.
+pub(super) fn roll_on(on: &[Support; 2]) -> bool {
+    on.iter().all(|s| {
+        let foot = s.places.first().and_then(|q| s.ball(q.x(), q.y()));
+        foot.and_then(|(p, _)| from_faces(on, &p)).is_some_and(|off| off.abs() < 1.0e-3)
+    })
 }
 
 /// Where `f` is nothing, near `x`: Newton's way, with differences for the derivatives.
@@ -217,14 +221,27 @@ pub(super) fn worst_of_face(face: &Face, on: &[Support; 2], rails: &[Rail], enou
     let surface = BRepAdaptorSurface::new(face, true)?;
     let (u0, u1, v0, v1) = uv_bounds(face)?;
     let within = FClass2d::new(face, precision::confusion())?;
-    let mut found = (0.0, Pnt::default());
+    let part = |i: i32| (f64::from(i) + 0.5) / f64::from(PLACES);
+    let mut places = vec![];
     for k in 0..PLACES * PLACES {
-        let part = |i: i32| (f64::from(i) + 0.5) / f64::from(PLACES);
         let (u, v) = (u0 + (u1 - u0) * part(k / PLACES), v0 + (v1 - v0) * part(k % PLACES));
-        if within.perform(&Pnt2d::new(u, v), true)? == State::Out {
-            continue;
+        if within.perform(&Pnt2d::new(u, v), true)? != State::Out {
+            places.push(surface.d0(u, v)?);
         }
-        let p = surface.d0(u, v)?;
+    }
+    // A long round may leave the ball only in a corner of its end, between all the places inside.
+    for edge in Explorer::find(face, ShapeEnum::Edge) {
+        let edge = topods::edge(&edge)?;
+        if !brep_tool::degenerated(&edge) {
+            let curve = BRepAdaptorCurve::new(&edge)?;
+            let (first, last) = (curve.first_parameter(), curve.last_parameter());
+            for i in 0..PLACES {
+                places.push(curve.d0(first + (last - first) * part(i))?);
+            }
+        }
+    }
+    let mut found = (0.0, Pnt::default());
+    for p in places {
         if let Some(off) = beside(on, rails, &p.xyz(), enough).filter(|off| off.abs() > found.0) {
             found = (off.abs(), p);
         }

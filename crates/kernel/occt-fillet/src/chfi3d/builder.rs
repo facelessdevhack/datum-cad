@@ -526,7 +526,8 @@ impl Builder {
                     let line = fd.interference(side);
                     let Some(curve) = line.p_curve_on_face() else { return Ok(vec![]) };
                     let (first, last) = (line.first_parameter(), line.last_parameter());
-                    (0..=8).map(|i| Ok(curve.d0(first + (last - first) * f64::from(i) / 8.0)?)).collect()
+                    // The middle first: near its ends the surface may be a longer one that the ball does not make.
+                    [4, 0, 1, 2, 3, 5, 6, 7, 8].iter().map(|&i| Ok(curve.d0(first + (last - first) * f64::from(i) / 8.0)?)).collect()
                 };
                 let face = |side: i32| brep_tool::surface_transformed(&face_in_ds(dstr, whole.index(side))?).map_err(Error::from);
                 let (Some(s1), Some(s2)) = (face(1)?, face(2)?) else { continue };

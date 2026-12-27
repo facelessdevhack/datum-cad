@@ -2347,7 +2347,7 @@ impl Builder {
             on.push((surface, vec![end]));
         }
         let [(s1, at1), (s2, at2)] = <[_; 2]>::try_from(on).map_err(|_| Error::Construction("a round without two faces"))?;
-        patch_check::supports([(&s1, at1), (&s2, at2)], radius)
+        Ok(patch_check::supports([(&s1, at1), (&s2, at2)], radius)?.filter(patch_check::roll_on))
     }
 
     /// The part of `PerformMoreThreeCorner` that approximates the plate, stores it, and finds its orientation.
