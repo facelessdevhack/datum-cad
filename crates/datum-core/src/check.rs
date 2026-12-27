@@ -122,8 +122,8 @@ impl Checker<'_> {
         );
     }
 
-    /// `E0783`: what a `place(…)` names is a member of an assembly, and not the part the others are
-    /// put on. (One that is emitted nowhere touches no deliverable, like a connector there: a library
+    /// `E0783`: what a `place(…)` names is a member of an assembly, bought there too, and not the part
+    /// the others are put on. (One that is emitted nowhere touches no deliverable, like a connector there: a library
     /// that builds the machine is used for a picture of one part of it, too.)
     fn check_places(&mut self, roots: &[ShapeId]) {
         let design = self.design;
@@ -132,6 +132,10 @@ impl Checker<'_> {
         }
         let inferred = crate::history::assembly_root(design).filter(|_| roots.is_empty());
         let roots: Vec<ShapeId> = roots.iter().copied().chain(inferred).collect();
+        // (The mark of a group counts for its members where that group is the member.)
+        let bought = |id| design.is_reference(id);
+        let bought = crate::part_plan::reference_only(design, roots.iter().copied(), bought);
+        let emitted = crate::assembly::parts_of(design, &roots);
         for place in &design.places {
             let shape = design.shapes.get(place.shape.0);
             let built = shape.map(|s| Label::new(s.span, "built here"));
@@ -146,6 +150,17 @@ impl Checker<'_> {
                      put it into the `assembly(…)`, or name the copy that is in there (what `move` \
                      and `rotate` give back is another one)",
                 );
+                continue;
+            }
+            let mut members = place.members.iter();
+            if let Some(m) = members.find(|m| emitted.contains(m) && !bought.contains(m)) {
+                let name = crate::assembly::source_name(design, *m);
+                let name = name.map_or("one of its members".to_string(), |n| format!("`{n}`"));
+                error(&format!(
+                    "`place` names what the machine stands in, and that is bought, but {name} is a part \
+                     that the design makes: the assembly has it as a member without a mark of its own. It \
+                     counts wherever it is: leave it out of `place`, or mark the part itself `reference(…)`",
+                ));
                 continue;
             }
             let grounded = roots.iter().any(|&root| {

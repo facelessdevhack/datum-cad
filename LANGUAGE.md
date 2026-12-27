@@ -3999,11 +3999,13 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   place(field);
   ```
   The machine is put together outside of it and set into it at the end; how it gets in there is not
-  searched, and the report says so. Every check of the finished machine (collision, clearance, motion)
-  counts it. `x` is a bought member of the assembly or a group of them; name each if there are several.
-  A part that the design makes, a shape that is no member, and the first part of the assembly, which the
-  others are put onto, are `E0783`. Where a machine goes together only without a bought part that it
-  could stand in, the message names that part and the word.
+  searched, and the report says so. What is fixed to it is still checked: a bolt into it goes in past all
+  of the place. Every check of the finished machine (collision, clearance, motion) counts it. `x` is a
+  bought member of the assembly or a group of them; name each if there are several. A part that the design
+  makes (also in a group, where the assembly has it by itself: `place(reference(union(part, field)))`), a
+  shape that is no member, and the first part of the assembly, which the others are put onto, are `E0783`.
+  Where a machine goes together only without a bought part that it could stand in, the message names that
+  part and the word.
 - **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
   several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
   provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the

@@ -1742,7 +1742,8 @@ interface on a `reference(…)` solid. **Fix:** join made parts with a real conn
 #### E0783 — `place` names nothing the machine can stand in (eval, check)
 `place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and the
 insertion order leaves `x` out. So `x` is a bought member of the assembly (`reference(…)`, an import) or a
-group of them. Refused are a part that the design makes, a shape that is in no `assembly(…)` (also the
+group of them. Refused are a part that the design makes (also where `x` is `reference(union(part, field))`
+and the assembly has `part` by itself, without a mark), a shape that is in no `assembly(…)` (also the
 original of a copy that `move` or `rotate` made), and the first part of the assembly: the others are put
 onto that one. **Fix:** name the member itself, and put a part of the machine first in `assembly(…)`. A
 bought part of the machine (a motor, a servo) needs no word: it counts.

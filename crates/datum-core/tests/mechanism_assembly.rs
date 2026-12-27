@@ -379,6 +379,12 @@ fn main() {{
             "assembly(base, lid, around)",
         ),
         ("place(field);", "field"),
+        // (The mark of a group counts for what is in it, where the group is the member.)
+        (
+            "let around = reference(union(move(box(5mm, 5mm, 5mm), 50mm, 0mm, 0mm), move(box(5mm, 5mm, 5mm), 60mm, 0mm, 0mm)));
+    place(around);",
+            "assembly(base, lid, around)",
+        ),
         // (A picture of the place alone, and one of a part of the machine.)
         ("place(field); place(post);", "assembly(field, post)"),
         (
@@ -394,6 +400,12 @@ fn main() {{
             "place(union(field, lid));",
             all,
             "a part that the design makes",
+        ),
+        // (A mark on another group than the assembly makes `lid` no bought part.)
+        (
+            "place(reference(union(lid, field)));",
+            all,
+            "`lid` is a part that the design makes",
         ),
         (
             "place(field);",
