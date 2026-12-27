@@ -24,6 +24,7 @@ use crate::context::private_copy;
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::meshed::mesh_coarsely;
 use crate::operands::Operands;
+use crate::regions::LENGTH_ERROR;
 
 /// A walk has arrived when its last step was shorter than this, mm.
 const ARRIVED: f64 = 1e-10;
@@ -347,7 +348,8 @@ fn on_edge(ctx: &OcctCtx, edge: &Edge, rule: &PointRuleRaw, near: XYZ) -> Answer
     match rule.kind {
         PointKindRaw::Middle => {
             let spans = c.spans(Continuity::CN)?;
-            let length = |s: &[f64]| AbscissaPoint::length_over(&c, s, s[0], s[1], None);
+            let error = Some(LENGTH_ERROR);
+            let length = |s: &[f64]| AbscissaPoint::length_over(&c, s, s[0], s[1], error);
             let lengths = spans
                 .windows(2)
                 .map(length)
@@ -361,7 +363,7 @@ fn on_edge(ctx: &OcctCtx, edge: &Edge, rule: &PointRuleRaw, near: XYZ) -> Answer
                 left -= length;
                 start = next;
             }
-            let there = AbscissaPoint::new(&c, left, start)?.parameter()?;
+            let there = AbscissaPoint::new_tol(LENGTH_ERROR, &c, left, start)?.parameter()?;
             value(&c, there)
         }
         PointKindRaw::Plane => {

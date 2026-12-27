@@ -108,12 +108,17 @@ pub(crate) fn curve_of(edge: &Edge) -> Answer<Option<(GeomAdaptorCurve, f64, f64
     Ok(Some((curve, first, last)))
 }
 
+/// The length of each span is measured with ever more points until two results differ by no more than this (mm). (One rule
+/// of ten points for a whole ellipse, as the kernel takes it, is up to 2 % off.)
+pub(crate) const LENGTH_ERROR: f64 = 1e-9;
+
 /// How long a curve is, measured from knot to knot.
 pub(crate) fn length_of(curve: &GeomAdaptorCurve) -> Answer<f64> {
     let spans = curve.spans(Continuity::CN)?;
     let (first, last) = (curve.first_parameter(), curve.last_parameter());
+    let error = Some(LENGTH_ERROR);
     Ok(AbscissaPoint::length_over(
-        curve, &spans, first, last, None,
+        curve, &spans, first, last, error,
     )?)
 }
 

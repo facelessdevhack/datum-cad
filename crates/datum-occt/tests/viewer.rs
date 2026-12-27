@@ -1285,6 +1285,51 @@ fn edges_know_their_exact_ends() {
     }
 }
 
+// Value: protects=an edge on an ellipse has its length and its middle, whole or a part of it; fails_when=one rule of ten points measures all of it (51.85 mm for 51.47 here); why_new=every edge with a formula was a line or a circle; seam=none; no_claim=the length of an edge that is no curve of one formula.
+#[test]
+fn an_edge_on_an_ellipse_has_its_length_and_its_middle() {
+    use std::f64::consts::PI;
+    let mut b = OcctBackend::new();
+    let section = b.profile_ellipse(12.0, 3.0).expect("ellipse");
+    let whole = b.extrude(section, 5.0).expect("extruded");
+    let corner = b.box3(30.0, 30.0, 5.0).expect("box");
+    let corner = b.translate(corner, -32.0, -1.0, 0.0).expect("moved");
+    let part = b.intersect(whole, corner).expect("cut");
+    // From x = -2 through (-12, 0) to y = -1.
+    let (low, high) = (f64::acos(-2.0 / 12.0), PI + f64::asin(1.0 / 3.0));
+    // Simpson's rule, exact to 1e-12 mm here.
+    let length = |from: f64, to: f64| {
+        let speed = |t: f64| (12.0 * t.sin()).hypot(3.0 * t.cos());
+        let n = 20_000;
+        let step = (to - from) / f64::from(n);
+        let at = |i: i32| {
+            let times = [2.0, 4.0][(i % 2) as usize];
+            speed(from + f64::from(i) * step) * if i == 0 || i == n { 1.0 } else { times }
+        };
+        (0..=n).map(at).sum::<f64>() * step / 3.0
+    };
+    for (h, from, to) in [(whole, 0.0, 2.0 * PI), (part, low, high)] {
+        let mut seen = 0;
+        let mesh = b.display_mesh(h, 0.1).expect("mesh");
+        for (k, e) in mesh.edges.iter().enumerate() {
+            if !matches!(&e.curve, EdgeCurve::Other { kind } if kind == "ellipse") {
+                continue;
+            }
+            seen += 1;
+            let want = length(from, to);
+            assert!((e.length - want).abs() < 1e-8, "{} for {want}", e.length);
+            let on = SubShape::Edge(h, k as u32);
+            let [x, y, _] = b
+                .point_on(on, PointRule::Middle, [0.0; 3])
+                .expect("a middle");
+            let middle = f64::atan2(y / 3.0, x / 12.0).rem_euclid(2.0 * PI);
+            let half = length(from, middle);
+            assert!((half - 0.5 * want).abs() < 1e-7, "{half} of {want}");
+        }
+        assert_eq!(seen, 2, "one below and one above");
+    }
+}
+
 /// On the flank of a real thread, which has no formula: every answer lies on the surface (or the
 /// edge), keeps its other condition, and is the one near the point that was asked with.
 #[test]
