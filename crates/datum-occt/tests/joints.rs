@@ -683,6 +683,51 @@ fn a_hairline_stem_is_not_an_attachment_e0741() {
     );
 }
 
+// Value: protects=a part whose bodies a `union` only puts together is neither proven attached to its joint
+// feature nor proven loose, and a contact that is too small stays a failure where nothing went uncounted;
+// fails_when=the area of contact is read from the surfaces of solids that touch (no common face: "shares
+// NO face with the rest") or run through each other (the wall inside is counted as contact); why_new=
+// issue #95, the parts tested above are welded, or stand apart; seam=volume_of_solids_apart,
+// contact_not_counted; no_claim=how such a part holds once it is printed
+#[test]
+fn bodies_that_a_union_puts_together_do_not_tell_how_a_feature_is_attached() {
+    let plate = "move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm)";
+    let moved = |bodies: &str| format!("move(union({bodies}), 0mm, 0mm, 0mm)");
+    let touching = moved(&format!("{plate}, sock"));
+    let through = moved(&format!("fuse({plate}, sock), {plate}"));
+    for (cup, why) in [
+        (touching, "solids of it only touch each other"),
+        (through, "solids of it run through each other"),
+    ] {
+        let r = report(&design(&pair("process fdm;", SNAP, &cup, "")));
+        let kernel = &r.rows[0].kernel;
+        assert_eq!(kernel.intact.status, Status::Pass, "{cup}: {kernel:#?}");
+        let attached = &kernel.attached;
+        assert_eq!(
+            attached.status,
+            Status::Indeterminate,
+            "{cup}: {attached:?}"
+        );
+        assert!(attached.detail.contains(why), "{attached:?}");
+        assert!(attached.detail.contains("with `fuse`"), "{attached:?}");
+        assert_eq!(r.rows[0].status(), Status::Indeterminate);
+    }
+    // The socket on a stem, and a second plate that touches nothing but the first.
+    let stem = "move(box(0.5mm, 0.5mm, 1.2mm), 9.75mm, -0.25mm, 3.9mm)";
+    let cup = moved(&format!(
+        "fuse({plate}, move(sock, 0mm, 0mm, 0mm), {stem}), move(box(5mm, 12mm, 4mm), 20mm, -6mm, 0mm)"
+    ));
+    let src = pair("process fdm;", SNAP, &cup, "");
+    let r = report(&design(
+        &src.replace("4mm + j.receiver_bottom", "5mm + j.receiver_bottom"),
+    ));
+    assert_eq!(
+        r.rows[0].kernel.attached.code, "E0741",
+        "{:#?}",
+        r.rows[0].kernel
+    );
+}
+
 // Value: protects=a part with a mesh that faces inwards proves nothing about its joint: the volume of such
 // a part is less than what it holds; fails_when=the part's volume is held against the one it shares with
 // the feature, the mesh counts as nothing, and a block in the room of the socket's fingers is "no other

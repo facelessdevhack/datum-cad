@@ -1580,7 +1580,8 @@ whole designed face is attached as well as the joint can be):
 
 The floor rules out hairline / edge / point contact; it is not a strength proof of the part
 (model that with a `load_case`, LANGUAGE.md §9.2). The message names the feature, the
-measured contact and the floor.
+measured contact and the floor. Where solids of the part that a `union` put together touch the feature
+or run through each other, the surfaces do not tell the contact: that is INDETERMINATE (`W0721`).
 **Fix:** fuse the feature onto the part's body over its attachment face (or embed it
 deeper).
 
@@ -1767,7 +1768,8 @@ A proof could not be decided: a material with no tabulated permissible snap stra
 metal), the Lipschitz certifier's budget, a locked socket / collar printed in an orientation
 its lock's printability claim does not cover (`E0744`'s note), or (kernel) no kernel /
 `DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
-within its pose budget, or a part with a mesh that faces inwards, whose volume is not known.
+within its pose budget, or a part whose rest cannot be told from its joint feature: solids that a
+`union` put together (weld them with `fuse`), or a mesh that faces inwards.
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
 `--allow-indeterminate`. A pull of the cross-check that the kernel cannot measure is still decided
 where the parts' collision meshes prove it blocked.
@@ -1989,8 +1991,9 @@ A `dovetail_joint` whose features no `joint(socket, tail)` joins: none of its pr
 
 #### W0789 — a measured dovetail proof not decided (`datum assembly`; exit 3)
 
-The kernel could not build or measure the halves / features (or no kernel: the stub backend).
-Never a pass. **Fix:** the detail names what was not measured.
+The kernel could not build or measure the halves / features (or no kernel: the stub backend), or a half is
+made of solids that a `union` put together, so how far its tail is attached cannot be told: weld them with
+`fuse`. Never a pass. **Fix:** the detail names what was not measured.
 
 ---
 

@@ -7,6 +7,7 @@ use datum_core::assembly::{build_graph, loose_parts, solve, LooseReason};
 use datum_core::discharge::Status;
 use datum_core::geom::{
     ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle, OutlinePoint,
+    SolidOverlap,
 };
 use datum_core::insertion::{solve_order, OrderOutcome};
 use datum_core::joint::ProofLine;
@@ -808,6 +809,18 @@ impl GeometryBackend for BadCut {
     }
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
         self.inner.volume(h)
+    }
+    fn volume_error(&mut self, h: Handle) -> GeometryResult<f64> {
+        self.inner.volume_error(h)
+    }
+    fn has_open_surface(&mut self, h: Handle) -> GeometryResult<bool> {
+        self.inner.has_open_surface(h)
+    }
+    fn volume_overlaps(&mut self, h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+        self.inner.volume_overlaps(h)
+    }
+    fn solids_of(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
+        self.inner.solids_of(h)
     }
     fn surface_area(&mut self, h: Handle) -> GeometryResult<f64> {
         self.inner.surface_area(h)

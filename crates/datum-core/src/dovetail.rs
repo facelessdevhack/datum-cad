@@ -1685,6 +1685,7 @@ pub fn report_with(
 struct PartMeasures {
     keep: bool,
     volume: BTreeMap<Handle, GeometryResult<f64>>,
+    volume_apart: BTreeMap<Handle, GeometryResult<f64>>,
     area: BTreeMap<Handle, GeometryResult<f64>>,
     pieces: BTreeMap<Handle, GeometryResult<usize>>,
     bed_box: BTreeMap<ShapeId, Option<BBox>>,
@@ -1695,6 +1696,7 @@ impl PartMeasures {
         PartMeasures {
             keep,
             volume: BTreeMap::new(),
+            volume_apart: BTreeMap::new(),
             area: BTreeMap::new(),
             pieces: BTreeMap::new(),
             bed_box: BTreeMap::new(),
@@ -1710,6 +1712,20 @@ impl PartMeasures {
             .entry(h)
             .or_insert_with(|| backend.volume(h))
             .clone()
+    }
+
+    /// The volume of the half `h`, an error where it is not known or its solids run through each other
+    /// ([`crate::discharge::volume_of_solids_apart`]).
+    fn volume_apart(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        h: Handle,
+    ) -> GeometryResult<f64> {
+        let mut measure = || crate::discharge::volume_of_solids_apart(backend, h);
+        if !self.keep {
+            return measure();
+        }
+        self.volume_apart.entry(h).or_insert_with(measure).clone()
     }
 
     /// [`GeometryBackend::surface_area`] of the half `h`.
@@ -1919,16 +1935,14 @@ fn tail_attached(
     let mark = backend.arena_mark();
     let res = (|| -> Result<Result<String, ProofLine>, String> {
         let e = |e: crate::geom::GeometryError| e.to_string();
-        let vp = parts.volume(backend, part).map_err(e)?;
+        let vp = parts.volume_apart(backend, part).map_err(e)?;
         // The rest of the part: an empty difference may surface as a kernel error — the part
         // is then the tail alone, which only the volumes may say.
         let measured =
             measured.unwrap_or_else(|| crate::geom::cut_measure_serial(backend, part, tail));
         // The rest and the tail's share (`inside`) must add up to the part, or the cut is not
         // trusted: a boolean that kept or dropped the tail is off by its volume.
-        let adds_up = |vr: f64, vp: f64| {
-            (vr + inside - vp).abs() <= CLEAR_MM3.max(1e-3 * inside).max(1e-6 * vp)
-        };
+        let adds_up = |vr: f64, vp: f64| crate::discharge::adds_up((vr, vr), inside, (vp, vp));
         let trusted =
             matches!(&measured, Ok(VolumeArea { volume: Ok(vr), .. }) if adds_up(*vr, vp));
         // The kernel can fail on a large part, or cut it wrong, far from the tail. Clip the
@@ -2021,6 +2035,11 @@ fn tail_attached(
             ));
         }
         let contact = contact.max(0.0);
+        if contact + slack < need * (1.0 - 1e-6) && parts.pieces(backend, part).map_err(e)? == 1 {
+            if let Some(why) = crate::discharge::contact_not_counted(backend, part, tail) {
+                return Err(why);
+            }
+        }
         if contact <= slack {
             return Ok(Err(ProofLine::fail(
                 "E0799",

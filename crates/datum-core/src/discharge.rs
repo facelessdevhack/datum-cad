@@ -3847,6 +3847,64 @@ pub(crate) fn nothing_outside(
     Ok(body_volume(backend, h)?.1 - shared <= eps)
 }
 
+/// Whether a part is what a cut left of it, `rest`, and what it shared with the feature that was cut from
+/// it, `inside` (mm³; the volumes at least and at most, as of [`body_volume`]). If not, the cut kept or
+/// dropped some of the feature, and its result is not the rest of the part.
+pub(crate) fn adds_up(rest: (f64, f64), inside: f64, whole: (f64, f64)) -> bool {
+    let allowed = (crate::insertion::MOTION_CLEARANCE_ALLOWANCE)
+        .max(1e-3 * inside)
+        .max(PHYSICAL_RELATIVE_EPSILON * whole.1);
+    let off = |rest: f64, whole: f64| (rest + inside - whole).abs();
+    off(rest.0, whole.1).max(off(rest.1, whole.0)) <= allowed
+}
+
+/// What to do about a part whose rest cannot be told from its joint feature.
+pub(crate) const WELD_IT: &str = "weld its bodies with `fuse` (a `union` keeps them apart)";
+
+/// The volume (mm³) of `part`, no two solids of which share anything. An error where some do: the faces of
+/// one then lie inside another, and its surface does not tell how far a feature is joined to the rest.
+pub(crate) fn volume_of_solids_apart(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    part: Handle,
+) -> crate::geom::GeometryResult<f64> {
+    let (sum, _) = added_up(backend, part)?;
+    if backend.volume_overlaps(part)?.is_empty() {
+        return Ok(sum);
+    }
+    let why = format!("solids of it run through each other: {WELD_IT}");
+    Err(crate::geom::GeometryError::new(why))
+}
+
+/// Why a contact between `feature` and the rest of `part` that was found too small is no proof: a solid that
+/// only touches the feature has no face in common with it, so where it does is not counted. `None` where no
+/// solid but the feature's own is there.
+pub(crate) fn contact_not_counted(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    part: Handle,
+    feature: Handle,
+) -> Option<String> {
+    let mark = backend.arena_mark();
+    let others = (|| {
+        let solids = backend.solids_of(part)?;
+        let (mut own, mut touching) = (0, 0);
+        for &solid in solids.iter().filter(|_| solids.len() > 1) {
+            if backend.common_volume(feature, solid)? > crate::insertion::MOTION_CLEARANCE_ALLOWANCE
+            {
+                own += 1;
+            } else if backend.distance(feature, solid)? <= crate::ride_motion::CONTACT_TOL {
+                touching += 1;
+            }
+        }
+        Ok::<_, crate::geom::GeometryError>(own > 1 || touching > 0)
+    })();
+    let _ = backend.arena_truncate(mark);
+    match others {
+        Ok(false) => None,
+        Ok(true) => Some(format!("solids of it only touch each other: {WELD_IT}")),
+        Err(e) => Some(e.message),
+    }
+}
+
 /// Whether the body `h` shares so much with each of `copies`, itself somewhere else, that `enough`
 /// holds: of the volume they share and that of the body. (`enough` may only become true as they share
 /// more, and false as the body holds more.) `None` where the volume of the body is not known closely
@@ -4660,6 +4718,28 @@ mod tests {
         let report = discharge(&d, &mut b);
         assert_eq!(report.results[0].status, Status::Fail);
         assert!(!report.is_all_pass(), "tangent blanks must not pass clean");
+    }
+
+    // Value: protects=what a cut left of a part is its rest only where it and the feature add up to the
+    // part; fails_when=a cut that hands the part back, or loses some of it, is taken for the rest;
+    // why_new=issue #95 (17673 mm³ of the part were in the keep-out space, and all of it was the part
+    // itself), which the kernel no longer does; seam=adds_up; no_claim=which cuts go wrong
+    #[test]
+    fn a_rest_and_its_feature_add_up_to_the_part() {
+        let part = (18_500.0, 18_500.0);
+        let feature = 826.8;
+        let rest = part.0 - feature;
+        assert!(adds_up((rest, rest), feature, part));
+        assert!(adds_up((rest - 0.5, rest + 0.5), feature, part));
+        assert!(!adds_up(part, feature, part), "the part handed back");
+        assert!(!adds_up((rest - 2.0, rest - 2.0), feature, part), "a loss");
+        // How much there is of either is not known well enough.
+        assert!(!adds_up((rest - 2.0, rest + 2.0), feature, part));
+        assert!(!adds_up(
+            (rest, rest),
+            feature,
+            (part.0 - 2.0, part.1 + 2.0)
+        ));
     }
 
     #[test]
