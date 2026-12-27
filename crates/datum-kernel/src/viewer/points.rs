@@ -24,7 +24,7 @@ use crate::context::private_copy;
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::meshed::mesh_coarsely;
 use crate::operands::Operands;
-use crate::regions::LENGTH_ERROR;
+use crate::regions::{length_between, LENGTH_ERROR};
 
 /// A walk has arrived when its last step was shorter than this, mm.
 const ARRIVED: f64 = 1e-10;
@@ -348,12 +348,8 @@ fn on_edge(ctx: &OcctCtx, edge: &Edge, rule: &PointRuleRaw, near: XYZ) -> Answer
     match rule.kind {
         PointKindRaw::Middle => {
             let spans = c.spans(Continuity::CN)?;
-            let error = Some(LENGTH_ERROR);
-            let length = |s: &[f64]| AbscissaPoint::length_over(&c, s, s[0], s[1], error);
-            let lengths = spans
-                .windows(2)
-                .map(length)
-                .collect::<std::result::Result<Vec<f64>, _>>()?;
+            let length = |span: &[f64]| length_between(&c, span[0], span[1]);
+            let lengths = spans.windows(2).map(length).collect::<Answer<Vec<f64>>>()?;
             // The span with the middle, and how far behind its start that lies.
             let (mut start, mut left) = (spans[0], 0.5 * lengths.iter().sum::<f64>());
             for (length, &next) in lengths.iter().zip(&spans[1..spans.len() - 1]) {

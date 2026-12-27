@@ -10,7 +10,7 @@ use occt_brepextrema::DistShapeShape;
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_classify::fclass2d::FClass2d;
 use occt_classify::inter::Inter;
-use occt_extrema::gcpnts::AbscissaPoint;
+use occt_extrema::gcpnts::{AbscissaPoint, GcCurve};
 use occt_extrema2::gen_ext_ps::{ExtAlgo, ExtFlag};
 use occt_geom::adaptor::GeomAdaptorCurve;
 use occt_geom::lprop::SLProps;
@@ -108,18 +108,47 @@ pub(crate) fn curve_of(edge: &Edge) -> Answer<Option<(GeomAdaptorCurve, f64, f64
     Ok(Some((curve, first, last)))
 }
 
-/// The length of each span is measured with ever more points until two results differ by no more than this (mm). (One rule
-/// of ten points for a whole ellipse, as the kernel takes it, is up to 2 % off.)
+/// Two results for a length that differ by no more than this (mm) agree.
 pub(crate) const LENGTH_ERROR: f64 = 1e-9;
+
+/// So often a span is halved for its length.
+const MOST_HALVINGS: u32 = 13;
+
+/// How long a curve is between two parameters without a knot between them. (One rule of ten points for a whole ellipse, as
+/// the kernel takes it, is up to 2 % off.) It is measured in 1, 2, 4... pieces until three results in a row agree: two may do
+/// so by chance.
+pub(crate) fn length_between<C: GcCurve + ?Sized>(curve: &C, from: f64, to: f64) -> Answer<f64> {
+    let in_pieces = |halvings: u32| {
+        work::tick();
+        let count = 1 << halvings;
+        let end = |k: u32| from + (to - from) * f64::from(k) / f64::from(count);
+        let ends: Vec<f64> = (0..=count).map(end).collect();
+        AbscissaPoint::length_over(curve, &ends, from, to, None)
+    };
+    let mut before = in_pieces(0)?;
+    if matches!(curve.get_type(), CurveType::Line | CurveType::Circle) {
+        return Ok(before);
+    }
+    let agree = |a: f64, b: f64| (a - b).abs() <= LENGTH_ERROR;
+    let mut length = in_pieces(1)?;
+    for halvings in 2..=MOST_HALVINGS {
+        let next = in_pieces(halvings)?;
+        let done = agree(before, length) && agree(length, next);
+        (before, length) = (length, next);
+        if done {
+            break;
+        }
+    }
+    Ok(length)
+}
 
 /// How long a curve is, measured from knot to knot.
 pub(crate) fn length_of(curve: &GeomAdaptorCurve) -> Answer<f64> {
     let spans = curve.spans(Continuity::CN)?;
-    let (first, last) = (curve.first_parameter(), curve.last_parameter());
-    let error = Some(LENGTH_ERROR);
-    Ok(AbscissaPoint::length_over(
-        curve, &spans, first, last, error,
-    )?)
+    let lengths = spans
+        .windows(2)
+        .map(|span| length_between(curve, span[0], span[1]));
+    lengths.sum()
 }
 
 /// Whether the whole of `edge` lies in or on the solid: the middle of every piece between its crossings with
@@ -596,5 +625,43 @@ impl OcctCtx {
             out.extend([radius, if sharp { 1.0 } else { 0.0 }]);
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use occt_geom::{Curve, Ellipse};
+    use occt_gp::Ax2;
+
+    use super::*;
+
+    // Value: protects=the length of a curve is not taken from two results that agree by chance; fails_when=the first two agree and nobody looks on (24.6274 mm for 24.6180 on this arc of a flat ellipse); why_new=no other curve has two that agree by chance; seam=none; no_claim=a curve with a kink inside of a span.
+    #[test]
+    fn two_lengths_that_agree_by_chance_are_no_length() {
+        let (from, to) = (0.9663651480031304, std::f64::consts::PI + 1.0);
+        let ellipse = Ellipse::new(Ax2::default(), 12.0, 1.0).expect("ellipse");
+        let curve = Arc::new(Curve::from(ellipse));
+        let arc = GeomAdaptorCurve::with_bounds(&curve, from, to).expect("arc");
+        // Simpson's rule, exact to 1e-11 mm here.
+        let steps: i32 = 100_000;
+        let step = (to - from) / f64::from(steps);
+        let speed = |t: f64| (12.0 * t.sin()).hypot(t.cos());
+        let sum: f64 = (0..=steps)
+            .map(|k| {
+                let ends = k == 0 || k == steps;
+                let times = if ends {
+                    1.0
+                } else {
+                    [2.0, 4.0][k as usize % 2]
+                };
+                times * speed(from + f64::from(k) * step)
+            })
+            .sum();
+        let want = sum * step / 3.0;
+        assert!((want - 24.617960138).abs() < 1e-8, "{want}");
+        let got = length_of(&arc).expect("length");
+        assert!((got - want).abs() < 1e-8, "{got} for {want}");
     }
 }
