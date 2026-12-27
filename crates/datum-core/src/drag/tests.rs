@@ -360,11 +360,15 @@ fn an_arm_is_built_where_it_was_dragged() {
     }
 }
 
-// Value: protects=one question has one answer, to the last bit; fails_when=Clarabel or anything
-// around it depends on more than its input (a clock, threads, the order of a map).
+// Value: protects=one question has one answer, to the last bit, for an open chain, for loops and
+// for every kind of question; fails_when=Clarabel or anything around it depends on more than its
+// input (a clock, threads, the order of a map).
 #[test]
 fn the_same_question_has_the_same_answer() {
-    let run = || {
+    fn add(bits: &mut Vec<u64>, q: &Coordinates) {
+        bits.extend(q.iter().flatten().map(|v| v.to_bits()));
+    }
+    let arm = || {
         let arm = alone(ARM);
         let drag = arm.drag();
         let tool = arm.grab("flange", [20.0, 0.0, 15.0]);
@@ -377,11 +381,53 @@ fn the_same_question_has_the_same_answer() {
                 .expect("an answer")
                 .pose
                 .coordinates;
-            bits.extend(at.iter().flatten().map(|v| v.to_bits()));
+            add(&mut bits, &at);
         }
         bits
     };
-    assert_eq!(run(), run());
+    // Every question there is, on the lift with its loops.
+    let lifted = || {
+        let machine = machine(LIFT);
+        let drag = machine.drag();
+        let grab = machine.grab("left/board", [3.0, 4.0, 5.0]);
+        let sight = sight([10.0, 0.0, 60.0], FRONT);
+        let home = drag.home().coordinates.clone();
+        let mut bits = Vec::new();
+        let set = drag.set(&home, 0, 0.6 * lift()).expect("an answer");
+        add(&mut bits, &set.pose.coordinates);
+        let pulled = drag
+            .pull(&set.pose.coordinates, &grab, &sight)
+            .expect("an answer");
+        add(&mut bits, &pulled.pose.coordinates);
+        let other = drag.other_way(&pulled.pose.coordinates, &grab, &sight);
+        if let Some(way) = other.expect("an answer") {
+            add(&mut bits, &way.pose.coordinates);
+        }
+        let numbers = drag.let_go(&pulled.pose.coordinates).expect("a pose");
+        let numbers = numbers.expect("numbers");
+        bits.extend(numbers.rows.iter().map(|(_, v)| v.to_bits()));
+        add(&mut bits, &numbers.pose.coordinates);
+        bits
+    };
+    // And a loop that has another way, as in [`a_loop_gets_to_a_point_it_has_to_move_away_from`].
+    let other_way = || {
+        let bars = crank_rocker();
+        let drag = bars.drag();
+        let grab = bars.grab("left", [5.0, 30.0, 5.0]);
+        let home = drag.home().coordinates.clone();
+        let start = bars.set(&drag, &home, 0, 120f64.to_radians()).pose;
+        let sight = sight(point(drag.home(), &grab), FRONT);
+        let stuck = bars.pull(&drag, &start.coordinates, &grab, &sight).pose;
+        let way = drag.other_way(&stuck.coordinates, &grab, &sight);
+        let way = way.expect("an answer").expect("a way");
+        let mut bits = Vec::new();
+        add(&mut bits, &stuck.coordinates);
+        add(&mut bits, &way.pose.coordinates);
+        bits
+    };
+    assert_eq!(arm(), arm());
+    assert_eq!(lifted(), lifted());
+    assert_eq!(other_way(), other_way());
 }
 
 // ---- Loops ----
