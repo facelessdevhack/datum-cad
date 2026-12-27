@@ -63,6 +63,9 @@
 //! Pure `f64` arithmetic in fixed orders; `Vec`s and `BTreeSet`s, never a hash map. The
 //! same meshes and poses give the same verdict.
 
+mod swept;
+pub(crate) use swept::Between;
+
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
