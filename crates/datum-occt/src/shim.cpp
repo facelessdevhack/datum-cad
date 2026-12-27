@@ -13306,7 +13306,7 @@ rust::Vec<double> OcctCtx::survey(std::size_t h) {
 // extrusion / revolution its exact rational B-spline (pcurves dropped when that changes the
 // parameters); a B-spline EDGE curve is segmented to the edge's range (exact knot insertion,
 // parameters unchanged). Only per-shape geometry is read or built — no process-global
-// kernel state, so no lock is needed (AGENTS.md "Kernel threads").
+// kernel state, so no lock is needed (docs/COMPILER.md "Kernel threads").
 namespace {
 
 const double BREP_DESC_VERSION = 1.0;

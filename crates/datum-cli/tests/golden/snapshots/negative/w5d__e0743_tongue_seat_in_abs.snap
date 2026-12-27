@@ -4,33 +4,18 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5d__e0743_tongue_seat_in_abs.datum
 exit: 1
 stdout: 0 bytes
-stderr: 4643 bytes, sha256 5736b1f0eee3f7bfc165296eeddd00f832581f28b861784a8db12c894618715d
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 1545 bytes, sha256 af4305fc23ff6d0d9d5d29e25227289ba5e375f04d03c110e0cfffd07fef7323
+----- stdout -----
+----- stderr -----
 [E0728] Error: tongue snap_locked 5mm joint `link` ⟵ `paddle`: the arms of `link` bend 1.064% while the tongue passes — more than the 1.03% permissible snap strain (abs, across layers). Fix: print the seat with its arms in the layer plane, use a material with a higher permissible strain, or size the joint with the same settings
-    ╭─[ crates/datum-cli/tests/golden/negative/w5d__e0743_tongue_seat_in_abs.datum:16:5 ]
-    │
- 16 │     joint(seat, t);
-    │     ───────┬──────  
-    │            ╰──────── tongue snap_locked 5mm joint `link` ⟵ `paddle`: the arms of `link` bend 1.064% while the tongue passes — more than the 1.03% permissible snap strain (abs, across layers). Fix: print the seat with its arms in the layer plane, use a material with a higher permissible strain, or size the joint with the same settings
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5d__e0743_tongue_seat_in_abs.datum:16:5-19
+    16 |     joint(seat, t);
 [E0743] Error: tongue snap_locked 5mm joint `link` ⟵ `paddle`: LOCKED HOLD TOO WEAK: the arms (compression + bending) break at 16.933N (proven lower bound, by strength at 70% of the tabulated strength, K_t included, one hook bearing), less than 1.25 × the required 26N. Fix: use a stronger material, a thicker tongue or a lower required hold; print the seat with its arms in the layer plane
-    ╭─[ crates/datum-cli/tests/golden/negative/w5d__e0743_tongue_seat_in_abs.datum:16:5 ]
-    │
- 16 │     joint(seat, t);
-    │     ───────┬──────  
-    │            ╰──────── tongue snap_locked 5mm joint `link` ⟵ `paddle`: LOCKED HOLD TOO WEAK: the arms (compression + bending) break at 16.933N (proven lower bound, by strength at 70% of the tabulated strength, K_t included, one hook bearing), less than 1.25 × the required 26N. Fix: use a stronger material, a thicker tongue or a lower required hold; print the seat with its arms in the layer plane
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5d__e0743_tongue_seat_in_abs.datum:16:5-19
+    16 |     joint(seat, t);
 [W0725] Warning: tongue snap_locked 5mm joint `link` ⟵ `paddle`: the tongue is held within its fit play — up to 2.002° of tilt, ±6.044° of twist and 1.05mm along its axis at worst-case tolerances (the slot, the posts' grooves, the hooks and the ceilings); every proof covers that play, but the part is not clamped: a paddle on it can rock by that much
-    ╭─[ crates/datum-cli/tests/golden/negative/w5d__e0743_tongue_seat_in_abs.datum:16:5 ]
-    │
- 16 │     joint(seat, t);
-    │     ───────┬──────  
-    │            ╰──────── tongue snap_locked 5mm joint `link` ⟵ `paddle`: the tongue is held within its fit play — up to 2.002° of tilt, ±6.044° of twist and 1.05mm along its axis at worst-case tolerances (the slot, the posts' grooves, the hooks and the ceilings); every proof covers that play, but the part is not clamped: a paddle on it can rock by that much
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5d__e0743_tongue_seat_in_abs.datum:16:5-19
+    16 |     joint(seat, t);
 error: `crates/datum-cli/tests/golden/negative/w5d__e0743_tongue_seat_in_abs.datum` rejected with 2 errors
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

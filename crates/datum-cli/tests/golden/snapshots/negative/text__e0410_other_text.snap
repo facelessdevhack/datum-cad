@@ -4,21 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/text__e0410_other_text.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2813 bytes, sha256 b09da27b41e584be9dfef9c7fa7fa1a386b7ab10441ba0ffa7f6acd89c2fade2
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 478 bytes, sha256 3301389c06c220b4c10b48a28eb18ca7195949ef21a70006f368da74c1f1a63e
+----- stdout -----
+----- stderr -----
 [E0410] Error: `Seat` interfaces do not unify: field `name` is `"left \"A\""` ≠ `"B"`
-    ╭─[ crates/datum-cli/tests/golden/negative/text__e0410_other_text.datum:15:5 ]
-    │
- 12 │     provide(b.axis, Seat { name: "B", d: 10mm });
-    │     ──────────────────────┬─────────────────────  
-    │                           ╰─────────────────────── second interface declared here
-    │ 
- 15 │     connect(a.axis, b.axis);
-    │     ───────────┬───────────  
-    │                ╰───────────── `Seat` interfaces do not unify: field `name` is `"left \"A\""` ≠ `"B"`
-────╯
-
+  at crates/datum-cli/tests/golden/negative/text__e0410_other_text.datum:15:5-28
+    15 |     connect(a.axis, b.axis);
+  at crates/datum-cli/tests/golden/negative/text__e0410_other_text.datum:12:5-49: second interface declared here
+    12 |     provide(b.axis, Seat { name: "B", d: 10mm });
 error: `crates/datum-cli/tests/golden/negative/text__e0410_other_text.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

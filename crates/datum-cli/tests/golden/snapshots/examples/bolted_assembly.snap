@@ -5,10 +5,10 @@ $ datum check examples/bolted_assembly
 exit: 0
 stdout: 261 bytes, sha256 49aea1aab6447df0c0d1d614f88a42ba18db18751759eb4b7fb7ba128048076a
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: bolted_assembly [cnc_mill] {assembly: 2 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process cnc_mill
 DFM: manufacturability checks passed for bolted_assembly (cnc_mill)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("cnc_mill")
 deferred_obligations: 0

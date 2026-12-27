@@ -10,6 +10,7 @@ fn diagnostic(error: bool) -> Diagnostic {
         error,
         message: "a Length is needed here, this is an Angle".into(),
         rendered: "E0402: a Length is needed here, this is an Angle\n   ╭─[ kopf.datum:28:17 ]\n   │\n28 │ let plate = box(120deg, 80mm, 12mm);\n   │                 ───┬──\n   │                    ╰──── an Angle\n───╯".into(),
+        plain: String::new(),
         source: Some(source),
     }
 }

@@ -4,24 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__a_positional_after_a_named_arg_is_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2950 bytes, sha256 5e608b5be96da2b21ba4818e96baea6810527f0cd4ee85adf3a8e5793588c00b
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 578 bytes, sha256 f2700b3bfde41dd0e4d6a94a245c4c22cfd0feedf10b5abb5b577edc83650a0e
+----- stdout -----
+----- stderr -----
 [E0100] Error: `gear` is missing argument(s): teeth
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_positional_after_a_named_arg_is_rejected.datum:7:24 ]
-   │
- 7 │                 return gear(module: 2.0mm, 17);
-   │                        ───────────┬───────────  
-   │                                   ╰───────────── `gear` is missing argument(s): teeth
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__a_positional_after_a_named_arg_is_rejected.datum:7:24-47
+    7 |                 return gear(module: 2.0mm, 17);
 [E0100] Error: a positional argument cannot follow a named argument
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__a_positional_after_a_named_arg_is_rejected.datum:7:44 ]
-   │
- 7 │                 return gear(module: 2.0mm, 17);
-   │                                            ─┬  
-   │                                             ╰── a positional argument cannot follow a named argument
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__a_positional_after_a_named_arg_is_rejected.datum:7:44-46
+    7 |                 return gear(module: 2.0mm, 17);
 error: `crates/datum-cli/tests/golden/negative/typeck__a_positional_after_a_named_arg_is_rejected.datum` rejected with 2 errors
 ----- end -----

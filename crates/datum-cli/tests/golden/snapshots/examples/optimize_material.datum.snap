@@ -5,10 +5,10 @@ $ datum check examples/optimize_material.datum
 exit: 0
 stdout: 141 bytes, sha256 c344207c6e4ce4ea9b1146bb7ca837cda5dd380d480b3e4a4ecdd12a207dc39d
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: bushing [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for bushing (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

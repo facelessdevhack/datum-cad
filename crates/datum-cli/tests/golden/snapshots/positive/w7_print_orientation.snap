@@ -5,10 +5,10 @@ $ datum check crates/datum-cli/tests/golden/positive/w7_print_orientation.datum
 exit: 0
 stdout: 282 bytes, sha256 a04fd5004f57822a66ae425d9ac1b8aa2b408294e8100b12bc3dd84c1bfafe16
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: compiled 3 deliverables: a [fdm], side [fdm], pair [fdm] {assembly: 2 parts joined by 0 connector(s); positions derived — see `datum assembly`}; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for a (fdm), pair (fdm), side (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

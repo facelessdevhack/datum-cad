@@ -50,7 +50,7 @@ After F, a standard view or a zoom to a part, the middle that the right button t
 middle of what was framed. It stays the same point while you only turn. Once you have moved or
 zoomed, it is what lies in the middle of the picture then.
 
-**On a phone or a tablet** (open the same link; `--bind`, see [AGENTS.md → Viewer](../AGENTS.md#viewer))
+**On a phone or a tablet** (open the same link; `--bind`, see [VIEWER_AGENT.md](VIEWER_AGENT.md))
 everything one can touch is as large as a fingertip:
 
 | To | Fingers |
@@ -122,7 +122,7 @@ full screen: Firefox from 151, Safari from 26.4, and Chrome or Edge for pages ov
 same computer. In Chrome over plain http, Esc only ends full screen, and the key for a step back is
 Backspace. The list of keys in the viewer names the one that works.
 
-Chrome and a page from another machine over plain http (`--bind 0.0.0.0:8123`, see AGENTS.md):
+Chrome and a page from another machine over plain http (`--bind 0.0.0.0:8123`, see VIEWER_AGENT.md):
 
 | To | Do this once | Checked |
 | --- | --- | --- |
@@ -142,5 +142,5 @@ codex mcp add datum -- "$PWD/target/release/datum" mcp      # Codex
 ```
 
 The tools, how your messages reach the agent and what to do when something is wrong:
-[AGENTS.md → Viewer](../AGENTS.md#viewer). Without an agent, `datum configure` opens the same
+[VIEWER_AGENT.md](VIEWER_AGENT.md). Without an agent, `datum configure` opens the same
 viewer to try the arguments of one part, and Save writes them into a file.

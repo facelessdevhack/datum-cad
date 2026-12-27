@@ -24,7 +24,7 @@ use super::{
     lookup, picture, ColorDrawArgs, DisplayBuildArgs, DisplayCommand, DisplayRenderArgs,
     LookupArgs, SheetArgs,
 };
-use crate::EXIT_INDETERMINATE;
+use crate::{report, EXIT_INDETERMINATE};
 
 /// The size of a picture `datum draw --color-by` writes: four views of 800 x 600, large
 /// enough for a small part and small enough for a vision model to take whole.
@@ -287,7 +287,10 @@ fn build_here(design: &Path) -> Result<Exact, Failed> {
 }
 
 fn print(all: &[Diagnostic]) {
-    all.iter().for_each(|d| eprint!("{}", d.rendered));
+    let plain = report::style() == report::Style::Plain;
+    for d in all {
+        eprint!("{}", if plain { &d.plain } else { &d.rendered });
+    }
 }
 
 /// The diagnostics of a build go to stderr, and one that is rejected or emits nothing ends the

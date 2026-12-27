@@ -55,7 +55,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 #[cfg(feature = "occt")]
-use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::diag::SourceMap;
 #[cfg(feature = "occt")]
 use datum_core::units::Quantity;
 
@@ -159,14 +159,14 @@ fn explain_frozen(model: &datum_param::model::ParamModel) {
                 }
                 None => "no B-rep".to_string(),
             };
-            eprintln!(
-                "note: frozen in `{}`: {} ({}): {why} — {cost}",
+            crate::report::note(format_args!(
+                "frozen in `{}`: {} ({}): {why} — {cost}",
                 c.name, f.name, fz.geometry.id
-            );
+            ));
         }
     }
     if n == 0 {
-        eprintln!("note: nothing is frozen");
+        crate::report::note("nothing is frozen");
     }
 }
 
@@ -197,20 +197,20 @@ fn pins(args: &TargetArgs<'_>) -> Result<Pins, ExitCode> {
     ) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("error: [{}] {}", e.code(), e.message());
+            crate::report::error(format_args!("[{}] {}", e.code(), e.message()));
             return Err(ExitCode::from(2));
         }
     };
     let model = match datum_core::configure::discover_args(&loaded.program, &target.symbol) {
         Ok(m) => m.for_target(&target),
         Err(e) => {
-            eprintln!("error: [{}] {}", e.code(), e.message());
+            crate::report::error(format_args!("[{}] {}", e.code(), e.message()));
             return Err(ExitCode::from(2));
         }
     };
     let parse = |spec: &String| {
         crate::parse_set(spec, &model).map_err(|msg| {
-            eprintln!("error: [E0477] {msg}");
+            crate::report::error(format_args!("[E0477] {msg}"));
             ExitCode::from(2)
         })
     };
@@ -247,10 +247,10 @@ pub fn run(args: &TargetArgs<'_>) -> ExitCode {
 
 #[cfg(not(feature = "occt"))]
 fn run_inner(_args: &TargetArgs<'_>) -> ExitCode {
-    eprintln!(
-        "error: this `datum` was built without a geometry kernel (--no-default-features); the parametric \
+    crate::report::error(
+        "this `datum` was built without a geometry kernel (--no-default-features); the parametric \
          export needs the `occt` feature (its frozen bodies are the kernel's exact B-rep) — \
-         nothing was written"
+         nothing was written",
     );
     ExitCode::FAILURE
 }
@@ -271,16 +271,16 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     export_profile("compile (check)", t0);
     let source: SourceMap = result.source_map(&filename);
     if !result.accepted() {
-        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+        crate::report::diagnostics(&result.diagnostics, &source);
         let errors = result
             .diagnostics
             .iter()
             .filter(|d| d.severity == datum_core::Severity::Error)
             .count();
-        eprintln!(
-            "error: `{filename}` rejected with {errors} error{}",
+        crate::report::error(format_args!(
+            "`{filename}` rejected with {errors} error{}",
             if errors == 1 { "" } else { "s" }
-        );
+        ));
         return ExitCode::FAILURE;
     }
     if let Err(code) = crate::names_gate(&result, &source) {
@@ -311,8 +311,10 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             ..p
         },
         Err(diags) => {
-            eprint!("{}", render_all_mapped(&diags, &source));
-            eprintln!("error: the parametric compile of `{filename}` failed — nothing was written");
+            crate::report::diagnostics(&diags, &source);
+            crate::report::error(format_args!(
+                "the parametric compile of `{filename}` failed — nothing was written"
+            ));
             return exit_of(&diags);
         }
     };
@@ -324,9 +326,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         .filter(|d| d.severity != datum_core::Severity::Error)
         .cloned()
         .collect();
-    if !compile_warnings.is_empty() {
-        eprint!("{}", render_all_mapped(&compile_warnings, &source));
-    }
+    crate::report::diagnostics(&compile_warnings, &source);
     let name = prepared.model_name();
     let pinned_list: Vec<String> = prepared
         .compile
@@ -334,7 +334,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         .iter()
         .map(|(n, q)| format!("{n} = {}", datum_core::ir::format_quantity(q)))
         .collect();
-    println!(
+    crate::report::line(format_args!(
         "export: `{name}` to {} ({})",
         args.target.tag(),
         if pinned_list.is_empty() {
@@ -342,7 +342,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         } else {
             pinned_list.join(", ")
         }
-    );
+    ));
     // Several `emit`s of the function: the first is the exported deliverable.
     if let Some(entry) = prepared
         .compile
@@ -375,13 +375,13 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 texts.join(", ")
             )
         };
-        println!(
+        crate::report::line(format_args!(
             "note: `fn main` emits `{name}` {} times; exported: the first ({}) — the others ({}) \
              are other deliverables of the build ({how})",
             entry.others.len() + 1,
             line(entry.span),
             others.join(", ")
-        );
+        ));
     }
 
     // The pre-write gate, on the EXPORTED design (every deliverable of it the ordinary
@@ -407,10 +407,10 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             ) {
                 Ok(p) => p,
                 Err(diags) => {
-                    eprint!("{}", render_all_mapped(&diags, &source));
-                    eprintln!(
-                        "error: the parametric export of `{name}` failed — nothing was written"
-                    );
+                    crate::report::diagnostics(&diags, &source);
+                    crate::report::error(format_args!(
+                        "the parametric export of `{name}` failed — nothing was written"
+                    ));
                     return exit_of(&diags);
                 }
             };
@@ -421,7 +421,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                     .map(|c| format!("`{c}`"))
                     .collect();
                 let d = unknown_part(want, &name, &names);
-                eprint!("{}", render_all_mapped(&d, &source));
+                crate::report::diagnostics(&d, &source);
                 return exit_of(&d);
             };
             components
@@ -443,15 +443,13 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     for &root in &built {
         match datum_core::geom::lower_shape_to_memoized(design, &mut backend, root) {
             Ok(built) => {
-                if !built.warnings.is_empty() {
-                    eprint!("{}", render_all_mapped(&built.warnings, &source));
-                }
+                crate::report::diagnostics(&built.warnings, &source);
             }
             Err(diags) => {
-                eprint!("{}", render_all_mapped(&diags, &source));
-                eprintln!(
-                    "error: datum's geometry build of the exported design failed (as `datum \
-                     build` fails at these values) — nothing was written"
+                crate::report::diagnostics(&diags, &source);
+                crate::report::error(
+                    "datum's geometry build of the exported design failed (as `datum \
+                     build` fails at these values) — nothing was written",
                 );
                 return ExitCode::FAILURE;
             }
@@ -467,7 +465,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         args.fem,
         None,
     ) {
-        eprintln!("error: the design was refused before writing — nothing was written");
+        crate::report::error("the design was refused before writing — nothing was written");
         return code;
     }
     export_profile("pre-write gate (joint proofs + insertion)", t0);
@@ -484,18 +482,18 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             )
         });
         if code != ExitCode::SUCCESS {
-            eprintln!(
-                "error: the design's obligations did not all pass (see above) — nothing was \
-                 written"
+            crate::report::error(
+                "the design's obligations did not all pass (see above) — nothing was \
+                 written",
             );
             return code;
         }
     } else {
         let n = design.obligations.len();
-        println!(
+        crate::report::line(format_args!(
             "note: {n} obligation{} not discharged (--no-check-obligations)",
             if n == 1 { "" } else { "s" }
-        );
+        ));
     }
 
     export_profile("discharge obligations", t0);
@@ -554,15 +552,15 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     ) {
         Ok(x) => x,
         Err(diags) => {
-            eprint!("{}", render_all_mapped(&diags, &source));
-            eprintln!("error: the parametric export of `{name}` failed — nothing was written");
+            crate::report::diagnostics(&diags, &source);
+            crate::report::error(format_args!(
+                "the parametric export of `{name}` failed — nothing was written"
+            ));
             return exit_of(&diags);
         }
     };
     export_profile("lower and validate Fusion export", t0);
-    if !lowered.diagnostics.is_empty() {
-        eprint!("{}", render_all_mapped(&lowered.diagnostics, &source));
-    }
+    crate::report::diagnostics(&lowered.diagnostics, &source);
     let model = &lowered.model;
     if args.explain_frozen {
         explain_frozen(model);
@@ -572,7 +570,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     let scope = match scope_of(model) {
         Ok(s) => s,
         Err(diags) => {
-            eprint!("{}", render_all_mapped(&diags, &source));
+            crate::report::diagnostics(&diags, &source);
             return exit_of(&diags);
         }
     };
@@ -587,18 +585,18 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         export_profile(&format!("lower parameter check `{p}`"), t0);
         match lowered2 {
             Ok(model) => {
-                eprintln!(
-                    "note: parameter check {p} = {}: datum's build and solve there recorded",
+                crate::report::note(format_args!(
+                    "parameter check {p} = {}: datum's build and solve there recorded",
                     datum_core::ir::format_quantity(v)
-                );
+                ));
                 moved.push((p.clone(), *v, model));
             }
             Err(diags) => {
-                eprint!("{}", render_all_mapped(&diags, &source));
-                eprintln!(
-                    "error: the design does not build at {p} = {} — nothing was written",
+                crate::report::diagnostics(&diags, &source);
+                crate::report::error(format_args!(
+                    "the design does not build at {p} = {} — nothing was written",
                     datum_core::ir::format_quantity(v)
-                );
+                ));
                 return exit_of(&diags);
             }
         }
@@ -620,14 +618,17 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         // The folder TREE (`[tree]` of datum.toml, FUSION.md §15): each document's folder.
         let tree = tree_placement(model, &name, result.project.as_ref(), &sites);
         if let Some(t) = &tree {
-            if !t.warnings.is_empty() {
-                eprint!("{}", render_all_mapped(&t.warnings, &source));
-            }
+            crate::report::diagnostics(&t.warnings, &source);
         }
         match documents_files(model, &stem, tag, &target, &moved, &sites, tree.as_ref()) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("[E0922] Error: the documents export could not be written: {e} — nothing was written");
+                crate::report::refused(
+                    "E0922",
+                    format_args!(
+                        "the documents export could not be written: {e} — nothing was written"
+                    ),
+                );
                 return ExitCode::FAILURE;
             }
         }
@@ -646,9 +647,12 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         ) {
             Ok(s) => out.push((format!("{file_stem}.params.ts"), s)),
             Err(e) => {
-                eprintln!(
-                    "[E0922] Error: the parameters script could not be written: {e} — nothing \
+                crate::report::refused(
+                    "E0922",
+                    format_args!(
+                        "the parameters script could not be written: {e} — nothing \
                      was written"
+                    ),
                 );
                 return ExitCode::FAILURE;
             }
@@ -744,9 +748,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             );
         }
     }
-    if !target_warnings.is_empty() {
-        eprint!("{}", render_all_mapped(&target_warnings, &source));
-    }
+    crate::report::diagnostics(&target_warnings, &source);
 
     // --strict: any fallback refuses the export.
     if args.strict {
@@ -779,8 +781,8 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 datum_core::span::Span::new(0, 0),
             )
             .with_code("E0920");
-            eprint!("{}", render_all_mapped(&[d], &source));
-            eprintln!("error: refused by --strict — nothing was written");
+            crate::report::diagnostics(&[d], &source);
+            crate::report::error("refused by --strict — nothing was written");
             return ExitCode::FAILURE;
         }
     }
@@ -805,37 +807,39 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     let (written, removed) = match crate::part_export::write_files(output, &bytes, &ours) {
         Ok(w) => w,
         Err(err) => {
-            if !err.diags.is_empty() {
-                eprint!("{}", render_all_mapped(&err.diags, &source));
-            }
-            eprintln!("{}", err.message);
+            crate::report::diagnostics(&err.diags, &source);
+            crate::report::failed(&err.message);
             return err.code;
         }
     };
     summary(model, &lowered, &scope);
     for (p, (_, contents)) in written.iter().zip(&out) {
-        println!("wrote {} ({} bytes)", p.display(), contents.len());
+        crate::report::line(format_args!(
+            "wrote {} ({} bytes)",
+            p.display(),
+            contents.len()
+        ));
     }
     for p in &removed {
-        println!(
+        crate::report::line(format_args!(
             "removed {} (an earlier export's, not written now)",
             p.display()
-        );
+        ));
     }
     for p in kept.borrow().iter() {
-        println!(
+        crate::report::line(format_args!(
             "note: kept {}: named like this export's files, but not one an export wrote or \
              it was edited since (its first line is no unchanged `// datum export` mark) — \
              remove it yourself if it is stale",
             p.display()
-        );
+        ));
     }
-    println!(
+    crate::report::line(format_args!(
         "OK: wrote {} file{} to {}",
         written.len(),
         if written.len() == 1 { "" } else { "s" },
         output.display()
-    );
+    ));
     crate::gated_exit(ExitCode::SUCCESS)
 }
 
@@ -1430,7 +1434,7 @@ fn summary(
             .filter(|(_, _, o)| o.component.0 == ci)
             .map(|(_, n, _)| format!("`{n}`"))
             .collect();
-        println!(
+        crate::report::line(format_args!(
             "component `{}` ({role}): {} occurrence{}{}; {} feature{}{}",
             c.name,
             occ.len(),
@@ -1447,12 +1451,12 @@ fn summary(
             } else {
                 String::new()
             }
-        );
+        ));
     }
     if matches!(scope, datum_param::target::Scope::Assembly) {
         let n = model.connectors.len();
         let j = model.joints.len();
-        println!(
+        crate::report::line(format_args!(
             "{} component{}, {} occurrence{}, {} connector{}, {} joint{}, {} fixed number{}",
             model.components.len(),
             if model.components.len() == 1 { "" } else { "s" },
@@ -1464,7 +1468,7 @@ fn summary(
             if j == 1 { "" } else { "s" },
             model.fixed.len(),
             if model.fixed.len() == 1 { "" } else { "s" }
-        );
+        ));
         for jt in &model.joints {
             let limits = jt
                 .limits
@@ -1488,12 +1492,12 @@ fn summary(
                     }
                 })
                 .unwrap_or_default();
-            println!(
+            crate::report::line(format_args!(
                 "joint `{}` ({}{limits}): {}",
                 jt.name,
                 jt.kind.name(),
                 jt.note
-            );
+            ));
         }
     }
     let _ = lowered;

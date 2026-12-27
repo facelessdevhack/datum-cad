@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity__1.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1589 bytes, sha256 26e2ad268c2f7703b91275bc1245b42bb0fdc2da6432503ce3b29e17eb9ef646
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 422 bytes, sha256 6ee17805d3d9c5b5825d2f83f2ca570c50de4de9e15c3e2f821960fbc2e31385
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 2 of `fillet_in` expects `Length`, found `Angle`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity__1.datum:4:41 ]
-   │
- 4 │                     return fillet_in(b, 20deg, b);
-   │                                         ──┬──  
-   │                                           ╰──── argument 2 of `fillet_in` expects `Length`, found `Angle`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity__1.datum:4:41-46
+    4 |                     return fillet_in(b, 20deg, b);
 error: `crates/datum-cli/tests/golden/negative/typeck__fillet_in_rejects_an_angle_radius_an_axis_region_and_a_wrong_arity__1.datum` rejected with 1 error
 ----- end -----

@@ -4,27 +4,17 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/w5_hinge_keyed_and_snap.datum
 exit: 0
 stdout: 232 bytes, sha256 b02515d47adcc9e130893af4dd713f6dde06aa7c5b525c4f4bbc2d184b4f7763
-stderr: 3173 bytes, sha256 9301edfc4c8d6c94be1c15989bfd3b3cdcc9cab8ab7195325adcbe6c333ce1ee
------ stdout (ANSI styling stripped) -----
+stderr: 933 bytes, sha256 b1f77f87f69e2ff7f6fd56f3dbd3346e8cd8eb4c6913749928f7346b095417f2
+----- stdout -----
 OK: assembly [fdm] {assembly: 3 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [W0720] Warning: hinge keyed Ø8mm × 12mm joint `base` ⟵ `arm`: retention is CONDITIONAL — it comes apart if turned to 90° (retention is lost outside -44.84°..44.84°, 14.84° past the -30°..30° operating range). Inside the range it is proven retained; off the track it can come apart by hand. Use `snap` (or a retaining part) where the parts must survive handling
-    ╭─[ crates/datum-cli/tests/golden/positive/w5_hinge_keyed_and_snap.datum:14:5 ]
-    │
- 14 │     joint(barrel, pin);
-    │     ─────────┬────────  
-    │              ╰────────── hinge keyed Ø8mm × 12mm joint `base` ⟵ `arm`: retention is CONDITIONAL — it comes apart if turned to 90° (retention is lost outside -44.84°..44.84°, 14.84° past the -30°..30° operating range). Inside the range it is proven retained; off the track it can come apart by hand. Use `snap` (or a retaining part) where the parts must survive handling
-────╯
-
+  at crates/datum-cli/tests/golden/positive/w5_hinge_keyed_and_snap.datum:14:5-23
+    14 |     joint(barrel, pin);
 [W0722] Warning: hinge snap Ø10mm × 12mm joint `arm` ⟵ `lid`: its pull-out axis is vertical (it is pulled apart along gravity), yet only the DEFAULT hold of 0.5N is required — not derived from any load. Set `hold` (the builder's 6th argument) from the real load, e.g. the weight hanging below the joint with a safety factor
-    ╭─[ crates/datum-cli/tests/golden/positive/w5_hinge_keyed_and_snap.datum:15:5 ]
-    │
- 15 │     joint(clip, pin2);
-    │     ────────┬────────  
-    │             ╰────────── hinge snap Ø10mm × 12mm joint `arm` ⟵ `lid`: its pull-out axis is vertical (it is pulled apart along gravity), yet only the DEFAULT hold of 0.5N is required — not derived from any load. Set `hold` (the builder's 6th argument) from the real load, e.g. the weight hanging below the joint with a safety factor
-────╯
-
+  at crates/datum-cli/tests/golden/positive/w5_hinge_keyed_and_snap.datum:15:5-22
+    15 |     joint(clip, pin2);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

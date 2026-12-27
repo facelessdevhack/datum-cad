@@ -1133,10 +1133,10 @@ fn diagnostics_text(all: &[Diagnostic]) -> String {
         .iter()
         .take(LISTED)
         .map(|d| {
-            if d.rendered.trim().is_empty() {
+            if d.plain.is_empty() {
                 d.message.as_str()
             } else {
-                d.rendered.trim_end()
+                d.plain.trim_end()
             }
         })
         .collect();

@@ -828,7 +828,7 @@ async fn a_layout_that_fits_nothing_costs_open_only_a_note() {
     let agent = Agent::new().await;
     agent.build(
         r#"echo '[{"code":"E0100","error":true,"message":"bad","source":null,
-            "rendered":"[E0100] bad"}]' > "$out/diagnostics.json"; exit 1"#,
+            "rendered":"[E0100] bad","plain":"[E0100] bad"}]' > "$out/diagnostics.json"; exit 1"#,
     );
     let open = |layout: Value| json!({"design": agent.design(), "layout": layout});
     let said = agent
@@ -1758,7 +1758,8 @@ async fn a_rejected_source_is_an_error_with_the_diagnostics_and_the_old_scene_st
     agent.build(
         r#"cat > "$out/diagnostics.json" <<'END'
 [{"code":"E0100","error":true,"message":"unknown function `bx`","source":null,
-  "rendered":"[E0100] Error: unknown function `bx`\n  9 | bx(1mm)"}]
+  "rendered":"the drawing for the person",
+  "plain":"[E0100] Error: unknown function `bx`\n  9 | bx(1mm)"}]
 END
 exit 1"#,
     );
@@ -1768,6 +1769,7 @@ exit 1"#,
         why.contains("[E0100] Error: unknown function `bx`\n  9 | bx(1mm)"),
         "{why}"
     );
+    assert!(!why.contains("the drawing"), "{why}");
     assert!(why.contains("still shows build 1"), "{why}");
 
     // Questions are still answered, about the build before, and say so.

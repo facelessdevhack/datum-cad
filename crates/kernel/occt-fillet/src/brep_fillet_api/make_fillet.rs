@@ -11,7 +11,7 @@ use std::rc::Rc;
 use occt_blend::chfids::{ChFiDSCircSection, ErrorStatus};
 use occt_geom::{HSurface, Shape as GeomAbsShape};
 use occt_geomfill::law::HLawFunction;
-use occt_gp::{precision, Pnt2d, XY};
+use occt_gp::{precision, Pnt, Pnt2d, XY};
 use occt_topo::{Edge, Shape, Vertex};
 
 use super::{LocalOperation, MakeShape};
@@ -95,6 +95,11 @@ impl MakeFillet {
     /// See [`Builder::rolled_on`](crate::chfi3d::Builder::rolled_on).
     pub fn rolled_on(&self) -> bool {
         self.builder.rolled_on()
+    }
+
+    /// See [`Builder::patch_off`](crate::chfi3d::Builder::patch_off).
+    pub fn patch_off(&self) -> Option<(f64, Pnt)> {
+        self.builder.patch_off()
     }
 
     /// `SetContinuity(InternalContinuity, AngularTolerance)`.
