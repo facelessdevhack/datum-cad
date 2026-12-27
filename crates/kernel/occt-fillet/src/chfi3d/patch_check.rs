@@ -8,12 +8,14 @@
 //! corner that is left of the other. A point of the patch is held for right where one of these says so, and also where it
 //! cannot be asked.
 
+use std::f64::consts::PI;
+
 use occt_bndbase::uv_bounds::uv_bounds;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_classify::fclass2d::FClass2d;
 use occt_extrema2::ext_ps::ProjectPointOnSurf;
 use occt_extrema2::gen_ext_ps::ExtAlgo;
-use occt_geom::{GeomAdaptorSurface, HSurface, Surface};
+use occt_geom::{GeomAdaptorSurface, HSurface, Surface, SurfaceType};
 use occt_gp::{precision, Pnt, Pnt2d, XYZ};
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{topods, Edge, Explorer, Face, ShapeEnum, State};
@@ -22,6 +24,9 @@ use crate::error::Result;
 
 /// So many places are asked along each side of the box around the patch.
 const PLACES: i32 = 16;
+
+/// So many steps are made from a place that is off to the top beside it.
+const STEPS: usize = 12;
 
 /// So near (mm) to one ball a point is not asked against the next one.
 pub(super) const ENOUGH: f64 = 1.0e-3;
@@ -32,6 +37,9 @@ const SAME: f64 = 1.0e-4;
 /// One of the two faces of the round, made larger.
 pub(super) struct Support {
     surface: GeomAdaptorSurface,
+    /// The middle of a sphere, and 1 or -1 where its normal goes out or in. A sphere has poles: the derivatives tell no normal
+    /// there, and beyond them the opposite one.
+    sphere: Option<(XYZ, f64)>,
     /// Where the round touches it: at least one place. The search for the ball beside a point starts at the nearest.
     places: Vec<(Pnt2d, XYZ)>,
     /// The radius, with the sign of the side of the normal on which the ball is.
@@ -40,7 +48,10 @@ pub(super) struct Support {
 
 impl Support {
     pub(super) fn new(surface: &HSurface, places: &[Pnt2d], side: f64) -> Result<Support> {
-        let mut made = Support { surface: GeomAdaptorSurface::new(surface)?, places: vec![], side };
+        let surface = GeomAdaptorSurface::new(surface)?;
+        let sphere = (surface.get_type() == SurfaceType::Sphere).then(|| surface.sphere()).transpose()?;
+        let sphere = sphere.map(|s| (s.location().xyz(), if s.position().direct() { 1.0 } else { -1.0 }));
+        let mut made = Support { surface, sphere, places: vec![], side };
         made.add(places)?;
         Ok(made)
     }
@@ -61,8 +72,15 @@ impl Support {
         self.side * other.side > 0.0
     }
 
-    /// The foot of `c` on the face, and how far `c` lies from it to the side of the ball.
+    /// The centre of the ball that touches the face at the foot of `c`, and how far `c` lies from the foot to its side.
     pub(super) fn depth(&self, c: &XYZ) -> Option<(XYZ, f64)> {
+        if let Some((middle, sense)) = self.sphere {
+            let far = (*c - middle).modulus();
+            let out = (*c - middle) * (1.0 / far.max(1.0e-12));
+            let radius = (self.places.first()?.1 - middle).modulus();
+            let side = sense * self.side;
+            return Some((middle + out * (radius + side), (far - radius) * side.signum()));
+        }
         let at = nearest(&self.places, c)?;
         let x = root::<2>(
             &|x| {
@@ -74,7 +92,7 @@ impl Support {
             [at.x(), at.y()],
         )?;
         let (touch, centre) = self.ball(x[0], x[1])?;
-        Some((touch, (*c - touch).dot(centre - touch) / self.side.abs()))
+        Some((centre, (*c - touch).dot(centre - touch) / self.side.abs()))
     }
 
     /// Places on the same face where another part of the round touches it.
@@ -88,7 +106,10 @@ impl Support {
     /// Where the ball touches the face, and its centre.
     pub(super) fn ball(&self, u: f64, v: f64) -> Option<(XYZ, XYZ)> {
         let d = self.surface.d1(u, v).ok()?;
-        let n = d.d1u.crossed(&d.d1v).xyz();
+        let n = match self.sphere {
+            Some((middle, sense)) => (d.p.xyz() - middle) * sense,
+            None => d.d1u.crossed(&d.d1v).xyz(),
+        };
         let long = n.modulus();
         (long > 1.0e-12).then(|| (d.p.xyz(), d.p.xyz() + n * (self.side / long)))
     }
@@ -206,19 +227,31 @@ pub(super) struct Ball {
     way: XYZ,
 }
 
-/// The ball with the centre `c` that touches at `a` and `b`: how far `p` lies outside it (below 0: inside), or nothing where
-/// the round does not reach `p`.
-fn beyond(p: &XYZ, c: &XYZ, [a, b]: &[XYZ; 2], r: f64) -> Option<f64> {
+impl Ball {
+    /// How much of the way to the one touch, and of that to the other, makes the way to `p`, times something above 0. Both
+    /// are above 0 where the round is between the centre and `p`.
+    pub(super) fn parts(&self, p: &XYZ) -> [f64; 2] {
+        parts(p, &self.centre, &self.touches)
+    }
+}
+
+/// See [`Ball::parts`].
+fn parts(p: &XYZ, c: &XYZ, [a, b]: &[XYZ; 2]) -> [f64; 2] {
     let (a, b, d) = (*a - *c, *b - *c, *p - *c);
     // d = x a + y b, by its products with both.
     let (aa, ab, bb, da, db) = (a.dot(a), a.dot(b), b.dot(b), d.dot(a), d.dot(b));
-    let (x, y) = (da * bb - db * ab, db * aa - da * ab);
-    let least = -1.0e-3 * aa * bb;
-    (x >= least && y >= least).then(|| d.modulus() - r)
+    [da * bb - db * ab, db * aa - da * ab]
+}
+
+/// The ball with the centre `c` that touches at two places: how far `p` lies outside it (below 0: inside), or nothing where
+/// the round does not reach `p`.
+fn beyond(p: &XYZ, c: &XYZ, touches: &[XYZ; 2], r: f64) -> Option<f64> {
+    let least = -1.0e-3 * r.powi(4);
+    parts(p, c, touches).iter().all(|&part| part >= least).then(|| (*p - *c).modulus() - r)
 }
 
 /// The position in which the ball on both faces is beside `p`.
-fn ball_beside(on: [&Support; 2], p: &XYZ) -> Option<Ball> {
+pub(super) fn ball_beside(on: [&Support; 2], p: &XYZ) -> Option<Ball> {
     let [s, t] = on;
     let (at, to) = (nearest(&s.places, p)?, nearest(&t.places, p)?);
     let across = |a: XYZ, b: XYZ, c: XYZ, e: XYZ| {
@@ -285,35 +318,76 @@ fn beside(on: &[Support; 2], rails: &[Rail], p: &XYZ, enough: f64, last: &mut Op
     off
 }
 
-/// [`PLACES`] places between `a` and `b`, or more: in each piece between two of the `knots` one more than its `degree`, so
-/// that the surface can do nothing between them that they do not show.
+/// [`PLACES`] places between `a` and `b`, in equal steps.
+fn even(a: f64, b: f64) -> Vec<f64> {
+    (0..PLACES).map(|i| a + (b - a) * (f64::from(i) + 0.5) / f64::from(PLACES)).collect()
+}
+
+/// [`PLACES`] places between `a` and `b`, or more: in each piece between two of the `knots` more than its `degree`, and at
+/// the zeros of a polynomial of Chebyshev. What a polynomial of that degree shows there is about a third at least of
+/// what it is anywhere in the piece. (With equal steps it can swing to a thousand times as much near the ends.)
 fn between(a: f64, b: f64, knots: &[f64], degree: i32) -> Vec<f64> {
     let mut ends = vec![a];
     ends.extend(knots.iter().copied().filter(|&k| k > a && k < b));
     ends.push(b);
     let pieces = ends.len() as i32 - 1;
     let each = (PLACES + pieces - 1).div_euclid(pieces).max(degree + 1);
-    let part = |i: i32| (f64::from(i) + 0.5) / f64::from(each);
+    let part = |i: i32| (1.0 - (PI * (f64::from(i) + 0.5) / f64::from(each)).cos()) / 2.0;
     ends.windows(2).flat_map(|e| (0..each).map(move |i| e[0] + (e[1] - e[0]) * part(i))).collect()
 }
 
-/// Places on `face`, inside and on its border. `all_pieces`: enough of them for each piece of its surface.
-pub(super) fn places_of(face: &Face, all_pieces: bool) -> Result<Vec<Pnt>> {
+/// The largest distance that `off` tells for a place on `face`, and where it is.
+///
+/// The places are inside and on the border; with `all_pieces` there are enough of them for each piece of the surface. From
+/// each that is more than [`ENOUGH`] off, and not less than those around it, the way goes on to the top between them.
+pub(super) fn farthest(face: &Face, all_pieces: bool, mut off: impl FnMut(&XYZ) -> Option<f64>) -> Result<(f64, Pnt)> {
     let surface = BRepAdaptorSurface::new(face, true)?;
     let (u0, u1, v0, v1) = uv_bounds(face)?;
     let within = FClass2d::new(face, precision::confusion())?;
-    let part = |i: i32| (f64::from(i) + 0.5) / f64::from(PLACES);
     let (us, vs) = match surface.geom_surface().map(|s| &**s) {
         Some(Surface::BSpline(s)) if all_pieces => {
             (between(u0, u1, s.u_knots(), s.u_degree()), between(v0, v1, s.v_knots(), s.v_degree()))
         }
-        _ => (between(u0, u1, &[], 0), between(v0, v1, &[], 0)),
+        _ => (even(u0, u1), even(v0, v1)),
     };
-    let mut places = vec![];
+    let mut found = (0.0, Pnt::default());
+    let mut ask = |u: f64, v: f64| -> Result<f64> {
+        if within.perform(&Pnt2d::new(u, v), true)? == State::Out {
+            return Ok(0.0);
+        }
+        let p = surface.d0(u, v)?;
+        let told = off(&p.xyz()).unwrap_or(0.0).abs();
+        if told > found.0 {
+            found = (told, p);
+        }
+        Ok(told)
+    };
     // (The sections of a round are its curves of one v.)
+    let mut told = vec![];
     for (&v, &u) in vs.iter().flat_map(|v| us.iter().map(move |u| (v, u))) {
-        if within.perform(&Pnt2d::new(u, v), true)? != State::Out {
-            places.push(surface.d0(u, v)?);
+        told.push(ask(u, v)?);
+    }
+    let around = |i: usize, n: usize| i.saturating_sub(1)..(i + 2).min(n);
+    for (j, i) in (0..vs.len()).flat_map(|j| (0..us.len()).map(move |i| (j, i))) {
+        let mut top = told[j * us.len() + i];
+        let is_less = |k: usize, l: usize| told[k * us.len() + l] <= top;
+        if top <= ENOUGH || !around(j, vs.len()).all(|k| around(i, us.len()).all(|l| is_less(k, l))) {
+            continue;
+        }
+        let step = |all: &[f64], i: usize| all[around(i, all.len())].windows(2).map(|e| e[1] - e[0]).fold(0.0, f64::max) / 2.0;
+        let (mut u, mut v, mut du, mut dv) = (us[i], vs[j], step(&us, i), step(&vs, j));
+        for _ in 0..STEPS {
+            let mut next = None;
+            for (a, b) in [(u - du, v), (u + du, v), (u, v - dv), (u, v + dv)] {
+                let here = ask(a, b)?;
+                if here > top {
+                    (top, next) = (here, Some((a, b)));
+                }
+            }
+            match next {
+                Some(to) => (u, v) = to,
+                None => (du, dv) = (du / 2.0, dv / 2.0),
+            }
         }
     }
     // A long round may leave the ball only in a corner of its end, between all the places inside.
@@ -321,25 +395,21 @@ pub(super) fn places_of(face: &Face, all_pieces: bool) -> Result<Vec<Pnt>> {
         let edge = topods::edge(&edge)?;
         if !brep_tool::degenerated(&edge) {
             let curve = BRepAdaptorCurve::new(&edge)?;
-            let (first, last) = (curve.first_parameter(), curve.last_parameter());
-            for i in 0..PLACES {
-                places.push(curve.d0(first + (last - first) * part(i))?);
+            for t in even(curve.first_parameter(), curve.last_parameter()) {
+                let p = curve.d0(t)?;
+                if let Some(off) = off(&p.xyz()).filter(|off| off.abs() > found.0) {
+                    found = (off.abs(), p);
+                }
             }
         }
     }
-    Ok(places)
+    Ok(found)
 }
 
 /// The largest distance of `face`, a face of a round, from the ball that rolls, and where it is.
 pub(super) fn worst_of_face(face: &Face, on: &[Support; 2], rails: &[Rail], enough: f64) -> Result<(f64, Pnt)> {
-    let places = places_of(face, false)?;
-    let (mut found, mut last) = ((0.0, Pnt::default()), None);
-    for p in places {
-        if let Some(off) = beside(on, rails, &p.xyz(), enough, &mut last).filter(|off| off.abs() > found.0) {
-            found = (off.abs(), p);
-        }
-    }
-    Ok(found)
+    let mut last = None;
+    farthest(face, false, |p| beside(on, rails, p, enough, &mut last))
 }
 
 /// The largest distance of the patch `surface` with the `border` from the ball that rolls on, and where it is. `rails` and

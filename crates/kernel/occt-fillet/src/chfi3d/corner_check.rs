@@ -7,7 +7,7 @@
 use occt_gp::{Pnt, Pnt2d, XYZ};
 use occt_topo::Face;
 
-use super::patch_check::{from_edge, from_faces, places_of, root, supports, Ball, Rail, Support, ENOUGH};
+use super::patch_check::{ball_beside, farthest, from_edge, from_faces, root, supports, Ball, Rail, Support, ENOUGH};
 use crate::error::Result;
 use occt_geom::HSurface;
 
@@ -23,18 +23,37 @@ pub(super) struct End {
 /// The balls that may lie beside the surface of a corner.
 pub(super) struct Corner {
     on: Vec<Support>,
-    /// Where a round ends at this corner on each of the faces.
+    /// Where a round ends at this corner on each of them.
     starts: Vec<Pnt2d>,
+    /// Those that the balls may touch.
+    touched: Vec<usize>,
     /// The balls that roll on two of them.
     pairs: Vec<[usize; 2]>,
     /// The balls that touch three faces: the centre, and where they touch.
     still: Vec<(XYZ, [XYZ; 3])>,
     /// Sharp edges at the corner that get no round: the ball may roll on them.
     rails: Vec<Rail>,
-    /// All sharp edges get a round, and all rounds are on one side of the faces. Then a ball may stand wherever it is not
-    /// nearer to any of the faces than its radius, and nowhere else.
+    turns: Vec<Turn>,
+    /// All sharp edges get a round, and all rounds but those of the `turns` are on one side of the faces. Then a ball may
+    /// stand wherever it is not nearer to what is left of the body than its radius, and nowhere else.
     whole: bool,
     r: f64,
+}
+
+/// A round that bends the other way than those beside it. For the ball of these its two faces and it are one surface: the
+/// ball touches a face up to where the round begins, and then the round.
+struct Turn {
+    /// Its two faces, on the side of its own ball.
+    own: [usize; 2],
+    /// The same two on the side of the other balls.
+    walls: [usize; 2],
+    round: usize,
+}
+
+impl Turn {
+    fn has(&self, k: usize) -> bool {
+        self.walls.contains(&k) || self.round == k
+    }
 }
 
 /// Where the first of the faces of a round is among all, and that of its ball.
@@ -79,30 +98,42 @@ impl Corner {
         let shared = |a: &Known, b: &Known| a.faces.iter().any(|f| b.faces.contains(f));
         let beside = |a: &Known, b: &Known| a.on.iter().any(|f| b.on.contains(f));
         let others = |k: usize| (0..known.len()).filter(move |&j| j != k);
-        let turned = |k: usize| others(k).filter(|&j| shared(&known[k], &known[j]) && !beside(&known[k], &known[j])).count();
+        let is_turned = |k: usize, j: usize| shared(&known[k], &known[j]) && !beside(&known[k], &known[j]);
+        let turned = |k: usize| others(k).filter(|&j| is_turned(k, j)).count();
         let is_pivot = |k: usize| turned(k) > 1 && others(k).all(|j| !beside(&known[k], &known[j]));
         let pivots: Vec<usize> = (0..known.len()).filter(|&k| is_pivot(k)).collect();
-        let any_turned = (0..known.len()).any(|k| turned(k) > 0);
         if (0..known.len()).any(|k| turned(k) > 0 && !is_pivot(k) && !others(k).any(|j| pivots.contains(&j))) {
             return Ok(None);
         }
 
-        let whole = rails.is_empty() && !any_turned;
-        let mut pairs: Vec<[usize; 2]> = if whole {
-            (0..on.len()).flat_map(|i| (i + 1..on.len()).map(move |j| [i, j])).collect()
-        } else {
-            known.iter().map(|k| k.on).collect()
-        };
         // The ball of the other rounds rolls over the round of the pivot, not on its two faces.
         let of_faces = on.len();
+        let mut turns = vec![];
+        let mut pairs: Vec<[usize; 2]> = known.iter().map(|k| k.on).collect();
         for &k in &pivots {
             let (surface, places) = &ends[k].round;
             let Some(round) = Support::on_round(surface, places, r, &middles[k])? else { return Ok(None) };
-            on.push(round);
             let far = |f: &usize| !known[k].faces.contains(&numbers[*f]) && others(k).any(|j| known[j].on.contains(f));
-            pairs.extend((0..of_faces).filter(far).map(|f| [f, on.len() - 1]));
+            pairs.extend((0..of_faces).filter(far).map(|f| [f, on.len()]));
+            let own = known[k].on;
+            let [one, other] = own.map(|i| (0..of_faces).find(|&j| numbers[j] == numbers[i] && !on[j].is_beside(&on[i])));
+            if let (Some(one), Some(other)) = (one, other) {
+                turns.push(Turn { own, walls: [one, other], round: on.len() });
+            }
+            starts.push(places.get(1).copied().unwrap_or_default());
+            on.push(round);
         }
-        let mut corner = Corner { on, starts, pairs, still: vec![], rails, whole, r };
+        // Where a pivot lies beside another one, or a face of it has no other round, it is not known what is left.
+        let is_known = |k: usize| others(k).all(|j| !is_turned(k, j) || is_pivot(j) != is_pivot(k));
+        let whole = rails.is_empty() && turns.len() == pivots.len() && (0..known.len()).all(is_known);
+        let mut touched: Vec<usize> = (0..on.len()).collect();
+        if whole {
+            touched.retain(|k| turns.iter().all(|turn| !turn.own.contains(k)));
+            let apart = |i: usize, j: usize| turns.iter().all(|turn| !(turn.has(i) && turn.has(j)));
+            let two = touched.iter().enumerate().flat_map(|(n, &i)| touched[n + 1..].iter().map(move |&j| [i, j]));
+            pairs = two.filter(|&[i, j]| apart(i, j)).collect();
+        }
+        let mut corner = Corner { on, starts, touched, pairs, still: vec![], rails, turns, whole, r };
         if whole {
             corner.stand();
         }
@@ -111,22 +142,33 @@ impl Corner {
 
     /// Finds the balls that touch three faces.
     fn stand(&mut self) {
-        let n = self.on.len();
         let mut still = vec![];
-        for (i, j, k) in (0..n).flat_map(|i| (i + 1..n).flat_map(move |j| (j + 1..n).map(move |k| (i, j, k)))) {
-            let three = [i, j, k].map(|i| &self.on[i]);
-            // (Two planes and a ball have such a ball at each end of their edges: the search begins at this corner.)
-            let [a, b, c] = [i, j, k].map(|i| self.starts[i]);
-            let start = [a.x(), a.y(), b.x(), b.y(), c.x(), c.y()];
-            still.extend(on_three(three, start).filter(|(c, _)| self.may_stand(c, &[i, j, k])));
+        for &[i, j] in &self.pairs {
+            for &k in self.touched.iter().filter(|&&k| k > j && self.pairs.contains(&[i, k]) && self.pairs.contains(&[j, k])) {
+                let three = [i, j, k].map(|i| &self.on[i]);
+                // (Two planes and a ball have such a ball at each end of their edges: the search begins at this corner.)
+                let [a, b, c] = [i, j, k].map(|i| self.starts[i]);
+                let start = [a.x(), a.y(), b.x(), b.y(), c.x(), c.y()];
+                still.extend(on_three(three, start).filter(|(c, _)| self.may_stand(c, &[i, j, k])));
+            }
         }
         self.still = still;
     }
 
-    /// Whether the ball about `c` keeps its distance from all faces. It touches those in `but`.
+    /// Whether the ball about `c` keeps its distance from what is left of the body. It touches those in `but`.
     fn may_stand(&self, c: &XYZ, but: &[usize]) -> bool {
-        let free = |s: &Support| s.depth(c).is_none_or(|(_, deep)| deep > self.r - ENOUGH);
-        self.on.iter().enumerate().all(|(k, s)| but.contains(&k) || free(s))
+        let free = |k: usize| but.contains(&k) || self.on[k].depth(c).is_none_or(|(_, deep)| deep > self.r - ENOUGH);
+        let past = |turn: &Turn| {
+            let Some(own) = ball_beside(turn.own.map(|k| &self.on[k]), c) else { return false };
+            // Beside the round, or beside one of its faces.
+            let [a, b] = own.parts(c);
+            if a >= 0.0 && b >= 0.0 {
+                return (*c - own.centre).modulus() > 2.0 * self.r - ENOUGH;
+            }
+            free(turn.walls[usize::from(a < b)])
+        };
+        let alone = |k: &&usize| !self.turns.iter().any(|turn| turn.has(**k));
+        self.touched.iter().filter(alone).all(|&k| free(k)) && self.turns.iter().all(past)
     }
 
     /// How far `p` lies outside of the ball beside it (below 0: inside). Nothing where none is found. `last`: for each of
@@ -151,12 +193,10 @@ impl Corner {
                 return best;
             }
         }
-        // On a face that is left. (The foot may be one on the far side of a round face, with the middle of its ball between.)
-        for (k, s) in self.on.iter().enumerate() {
-            let Some((touch, deep)) = s.depth(p) else { continue };
-            let centre = || touch + (*p - touch) * (self.r / deep);
-            let stands = !self.whole || deep.abs() > 1.0e-9 && self.may_stand(&centre(), &[k]);
-            if offer(Some((deep - self.r).abs() - self.r).filter(|_| stands)) {
+        // On a face that is left.
+        for &k in &self.touched {
+            let Some((centre, _)) = self.on[k].depth(p) else { continue };
+            if offer(Some((*p - centre).modulus() - self.r).filter(|_| !self.whole || self.may_stand(&centre, &[k]))) {
                 return best;
             }
         }
@@ -171,13 +211,7 @@ impl Corner {
     /// The largest distance of `face`, the face at the corner, from the balls, and where it is.
     pub(super) fn worst(&self, face: &Face) -> Result<(f64, Pnt)> {
         let mut last: Vec<Option<Ball>> = self.pairs.iter().map(|_| None).collect();
-        let mut found = (0.0, Pnt::default());
-        for p in places_of(face, true)? {
-            if let Some(off) = self.off(&p.xyz(), &mut last).filter(|off| off.abs() > found.0) {
-                found = (off.abs(), p);
-            }
-        }
-        Ok(found)
+        farthest(face, true, |p| self.off(p, &mut last))
     }
 }
 
