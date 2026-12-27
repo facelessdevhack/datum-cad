@@ -653,6 +653,7 @@ fn said(why: &str) -> Diagnostic {
         message: why.to_string(),
         source: None,
         rendered: format!("error: {why}"),
+        plain: format!("error: {why}"),
     }
 }
 
