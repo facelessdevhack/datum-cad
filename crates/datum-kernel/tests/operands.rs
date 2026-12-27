@@ -293,6 +293,20 @@ fn a_swept_body_and_the_pieces_of_a_shape() {
     let slanted = b.0.pin_mut().prism_solid(block, 1.0, 1.0, 1.0).unwrap();
     near(b.0.volume(slanted).unwrap(), 24.0 + 12.0 + 8.0 + 6.0);
     assert!(b.0.pin_mut().prism_solid(block, 0.0, 0.0, 0.0).is_err());
+    // Along each edge of a box, both ways, less far than the box is long, just so far, and farther (issue #169).
+    let bar = b.cube([0.0; 3], [10.0, 20.0, 30.0]);
+    for (axis, long) in [10.0, 20.0, 30.0].into_iter().enumerate() {
+        for by in [5.0, long, 200.0, -5.0, -long, -200.0] {
+            let mut way = [0.0; 3];
+            way[axis] = by;
+            let [x, y, z] = way;
+            let swept = b.0.pin_mut().prism_solid(bar, x, y, z).unwrap();
+            near(
+                b.0.volume(swept).unwrap(),
+                6000.0 / long * (long + by.abs()),
+            );
+        }
+    }
     // A post along its axis, and askew, where its wall looks both ahead and back.
     let post = b.pin([0.0; 3], 10.0, 10.0);
     let longer = b.0.pin_mut().prism_solid(post, 0.0, 0.0, -5.0).unwrap();
