@@ -330,3 +330,7 @@ pub(super) fn worst(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+#[path = "../../tests/chfi3d_corner/patch_check.rs"]
+mod tests;
