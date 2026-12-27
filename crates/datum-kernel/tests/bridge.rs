@@ -95,13 +95,14 @@ fn a_kept_shape_and_its_instances_share_nothing() {
     c.pairs_share(&[a, one, a, a], &[one, two, moved, 77], 3, &mut shared)
         .unwrap();
     assert_eq!(shared, [0, 0, 1, 1]);
-    // An instance has the bytes of what was kept, also one of an empty cut.
-    let nothing = c.pin_mut().cut(a, a).unwrap();
-    for (kept, instance) in [(a, one), (a, two), (nothing, nothing)] {
+    // An instance has the bytes of what was kept, also one of an empty cut. (A cut marks its operands as parts of another
+    // shape, which the bytes tell: so nothing that is compared here is one.)
+    let whole = c.pin_mut().cylinder(5.0, 6.0).unwrap();
+    let nothing = c.pin_mut().cut(whole, whole).unwrap();
+    for kept in [a, nothing] {
         let slot = c.pin_mut().memo_keep(kept).unwrap();
         let again = c.pin_mut().memo_instance(slot).unwrap();
-        let bytes = c.brep_bytes(kept).unwrap();
-        assert!(c.brep_bytes(instance).unwrap() == bytes && c.brep_bytes(again).unwrap() == bytes);
+        assert!(c.brep_bytes(again).unwrap() == c.brep_bytes(kept).unwrap());
         c.pairs_share(&[kept], &[again], 1, &mut shared).unwrap();
         assert_eq!(shared.pop(), Some(0));
     }
