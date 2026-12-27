@@ -1939,32 +1939,24 @@ pub(crate) fn solve_geometric_pose(
 
     let to = full_coords(design, &[]);
     let drivers = cuts(&drawn, &fixed, &to);
-    let mut leg = Leg::new(
-        design,
-        &walk,
-        fixed.clone(),
-        drawn.clone(),
-        to.clone(),
-        drivers,
-    );
-    let (q, stop) = match leg.follow(drawn.clone()) {
+    let (first, goal) = (drawn.clone(), to.clone());
+    let leg = Leg::new(design, &walk, fixed.clone(), first, goal, drivers);
+    let (mut built, stop) = match leg.follow(drawn.clone()) {
         Ok(q) => (q, None),
-        Err((_, why)) => (
-            leg.ramp(drawn.clone()),
-            Some(Stop {
-                why,
-                at: Vec::new(),
-            }),
-        ),
+        Err((_, why)) => {
+            let at = Vec::new();
+            (leg.ramp(drawn.clone()), Some(Stop { why, at }))
+        }
     };
-    let built = leg.solution(q, stop);
     if overrides.is_empty() {
-        return built;
+        return leg.solution(built, stop);
     }
 
     // From a pose that does not close nothing can be followed: from the drawn one, then.
-    let mut from = if built.converged { built.coords } else { drawn };
-    let mut to = if built.converged { from.clone() } else { to };
+    let closed = leg.closes(&built);
+    walk.couple(design, &mut built);
+    let mut from = if closed { built } else { drawn };
+    let mut to = if closed { from.clone() } else { to };
     for &(j, c, v) in overrides {
         if let (Some(from), Some(to), Some(f)) = (
             from.get_mut(j).and_then(|q| q.get_mut(c)),
@@ -1975,19 +1967,18 @@ pub(crate) fn solve_geometric_pose(
         }
     }
     let drivers = cuts(&from, &fixed, &to);
-    let mut leg = Leg::new(design, &walk, fixed, from.clone(), to, drivers);
-    if !built.converged {
+    let leg = Leg::new(design, &walk, fixed, from.clone(), to, drivers);
+    if !closed {
         return leg.solution(leg.ramp(from), None);
     }
     match leg.follow(from.clone()) {
         Ok(q) => leg.solution(q, None),
         Err((s, why)) => {
-            let at = (overrides.iter()).map(|&(j, c, _)| (j, c, leg.driver(j, c, s)));
-            let stop = Stop {
-                why,
-                at: at.collect(),
-            };
-            leg.solution(leg.ramp(from), Some(stop))
+            let at = overrides
+                .iter()
+                .map(|&(j, c, _)| (j, c, leg.driver(j, c, s)))
+                .collect();
+            leg.solution(leg.ramp(from), Some(Stop { why, at }))
         }
     }
 }

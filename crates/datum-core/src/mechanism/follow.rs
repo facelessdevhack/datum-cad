@@ -77,7 +77,7 @@ pub struct Stop {
 /// The equations of one motion of the drivers from `from` to `to`; `s` in `0..=1` is how far.
 pub(super) struct Leg<'a> {
     design: &'a Design,
-    walk: &'a FastWalk,
+    walk: FastWalk,
     /// Which coordinates are drivers (or follow one).
     fixed: Vec<Vec<bool>>,
     from: Vec<Vec<f64>>,
@@ -141,7 +141,7 @@ impl<'a> Leg<'a> {
     /// `cuts` has the first and the last value of every driver that closes a loop.
     pub(super) fn new(
         design: &'a Design,
-        walk: &'a FastWalk,
+        walk: &FastWalk,
         mut fixed: Vec<Vec<bool>>,
         mut from: Vec<Vec<f64>>,
         mut to: Vec<Vec<f64>>,
@@ -174,7 +174,7 @@ impl<'a> Leg<'a> {
         let still = from == to && cuts.iter().flatten().all(|(a, b)| a == b);
         Leg {
             design,
-            walk,
+            walk: walk.clone(),
             fixed,
             from,
             to,
@@ -232,6 +232,13 @@ impl<'a> Leg<'a> {
         q
     }
 
+    /// Whether the loops are closed in `q` with every driver at its full value.
+    pub(super) fn closes(&self, q: &[Vec<f64>]) -> bool {
+        let mut q = q.to_vec();
+        let walk = self.at(1.0, &mut q);
+        largest(&walk.residuals(self.design, &q)) <= CLOSED_MM
+    }
+
     /// The solution `q` with every driver at its full value.
     pub(super) fn solution(&self, mut q: Vec<Vec<f64>>, stop: Option<Stop>) -> PoseSolution {
         let walk = self.at(1.0, &mut q);
@@ -256,12 +263,99 @@ impl<'a> Leg<'a> {
         }
     }
 
-    /// Whether the drivers move anything a loop has to follow.
-    fn moves_a_loop(&self) -> bool {
-        let moved = |j: usize| self.from[j] != self.to[j];
-        !self.unknowns.is_empty()
-            && (self.cuts.iter().flatten().any(|(a, b)| a != b)
-                || (0..self.from.len()).any(|j| moved(j) && !self.walk.reach(j).cuts.is_empty()))
+    /// The loops (cuts) that feel joint `joint` turn: one side of the cut is carried along and
+    /// the other is not, or not by the same edge.
+    fn felt_by(&self, joint: usize) -> Vec<usize> {
+        let driven = |j: usize| {
+            let mut all = self.walk.couplings.iter();
+            all.any(|c| c.rail == joint && c.pivot == j)
+        };
+        let mut felt = vec![false; self.walk.cuts.len()];
+        for (k, e) in self.walk.tree.iter().enumerate() {
+            if !matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if j == joint || driven(j)) {
+                continue;
+            }
+            let mut below = vec![false; self.walk.n];
+            below[e.child] = true;
+            for e in &self.walk.tree[k + 1..] {
+                below[e.child] |= below[e.parent];
+            }
+            for (felt, c) in felt.iter_mut().zip(&self.walk.cuts) {
+                *felt |= below[c.member_a] != below[c.member_b];
+            }
+        }
+        (0..felt.len()).filter(|&c| felt[c]).collect()
+    }
+
+    /// The same motion with nothing but the loops the drivers move, directly or through another
+    /// loop. `None`: they move none.
+    fn moved_loops(&self) -> Option<Leg<'a>> {
+        let mut moved = vec![false; self.walk.cuts.len()];
+        for (moved, driver) in moved.iter_mut().zip(&self.cuts) {
+            *moved = driver.is_some_and(|(from, to)| from != to);
+        }
+        for j in (0..self.from.len()).filter(|&j| self.from[j] != self.to[j]) {
+            if self.fixed[j].iter().any(|f| *f) {
+                self.felt_by(j).into_iter().for_each(|c| moved[c] = true);
+            }
+        }
+        let felt: Vec<Vec<usize>> = self
+            .unknowns
+            .iter()
+            .map(|&(j, _)| self.felt_by(j))
+            .collect();
+        loop {
+            let before = moved.iter().filter(|m| **m).count();
+            for felt in &felt {
+                if felt.iter().any(|&c| moved[c]) {
+                    felt.iter().for_each(|&c| moved[c] = true);
+                }
+            }
+            if moved.iter().filter(|m| **m).count() == before {
+                break;
+            }
+        }
+        let of_moved = |k: usize| felt[k].iter().any(|&c| moved[c]);
+        let unknowns: Vec<(usize, usize)> = (0..self.unknowns.len())
+            .filter(|&k| of_moved(k))
+            .map(|k| self.unknowns[k])
+            .collect();
+        if unknowns.is_empty() {
+            return None;
+        }
+        let kept = |c: &usize| moved[*c];
+        let cuts: Vec<usize> = (0..moved.len()).filter(kept).collect();
+        // Of the tree what leads to these loops.
+        let mut leads = vec![false; self.walk.n];
+        for c in cuts.iter().map(|&c| &self.walk.cuts[c]) {
+            (leads[c.member_a], leads[c.member_b]) = (true, true);
+        }
+        let mut tree = Vec::new();
+        for e in self.walk.tree.iter().rev().filter(|e| {
+            leads[e.parent] |= leads[e.child];
+            leads[e.child]
+        }) {
+            tree.push(e.clone());
+        }
+        tree.reverse();
+        let walk = FastWalk {
+            n: self.walk.n,
+            tree,
+            cuts: cuts.iter().map(|&c| self.walk.cuts[c].clone()).collect(),
+            couplings: self.walk.couplings.clone(),
+        };
+        Some(Leg {
+            design: self.design,
+            fixed: self.fixed.clone(),
+            from: self.from.clone(),
+            to: self.to.clone(),
+            cuts: cuts.iter().map(|&c| self.cuts[c]).collect(),
+            reach: unknowns.iter().map(|&(j, _)| walk.reach(j)).collect(),
+            unknowns,
+            walk,
+            arm: self.arm,
+            ramp: self.ramp,
+        })
     }
 
     /// What one unit of a coordinate counts in mm.
@@ -393,9 +487,13 @@ impl<'a> Leg<'a> {
         let (mut x, mut y) = (a.q.clone(), b.q.clone());
         self.walk.couple(self.design, &mut x);
         self.walk.couple(self.design, &mut y);
+        let in_loops = |j: usize| {
+            let mut tree = self.walk.tree.iter();
+            tree.any(|e| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == j))
+        };
         let tree = (0..x.len()).all(|j| {
             x[j] == y[j]
-                || self.walk.reach(j).cuts.is_empty()
+                || !in_loops(j)
                 || (x[j].iter().zip(&y[j]).enumerate()).all(|(c, (x, y))| little(j, *x, *y, c))
         });
         let cuts = self.walk.cuts.iter().zip(&self.cuts);
@@ -454,32 +552,69 @@ impl<'a> Leg<'a> {
         near(a, &self.derivatives(&walk, &q, &r))
     }
 
-    /// Follow the linkage from the closed pose `start` until the drivers are at their full
-    /// value. `Err`: how far they got, and why not further.
-    pub(super) fn follow(&mut self, start: Vec<Vec<f64>>) -> Result<Vec<Vec<f64>>, (f64, Halt)> {
-        if !self.moves_a_loop() {
+    /// Follow the linkage from the pose `start` until the drivers are at their full value.
+    /// `Err`: how far they got, and why not further.
+    pub(super) fn follow(&self, start: Vec<Vec<f64>>) -> Result<Vec<Vec<f64>>, (f64, Halt)> {
+        let Some(mut loops) = self.moved_loops() else {
             return Ok(self.ramp(start));
-        }
-        let Some(first) = self.place(0.0, start.clone()) else {
-            return Err((0.0, Halt::OutOfWork));
         };
-        // The arm, read off the derivatives themselves: a point turns by its distance.
-        for (column, &(j, c)) in first.jacobian.column_iter().zip(&self.unknowns) {
-            if turns(self.design.mech_joints[j].kind, c) {
-                self.arm = self.arm.max(column.norm() * ROT_SCALE_MM);
-            }
+        let mut closed = start.clone();
+        let walk = self.at(0.0, &mut closed);
+        let gap = largest(&walk.residuals(self.design, &closed));
+        if gap > CONVERGED_MM {
+            self.close(&walk, &mut closed, MAX_ITERATIONS);
         }
-        let Some(mut here) = self.place(0.0, start.clone()) else {
-            return Err((0.0, Halt::OutOfWork));
-        };
-        if !here.closed() {
+        loops.measure_arm(&closed);
+        if gap > CLOSED_MM {
             // Drawn with a gap: it starts where the loops close, if that is sure to be the same
             // pose. If not, there is none the linkage could be followed from.
-            match self.solved(start.clone(), 0.0, MAX_ITERATIONS).0 {
-                Some(there) if there.closed() && self.sure(&here, &there) => here = there,
-                _ => return Ok(self.ramp(start)),
+            let (drawn, first) = (
+                loops.place(0.0, start.clone()),
+                loops.place(0.0, closed.clone()),
+            );
+            let sure = drawn
+                .zip(first)
+                .is_some_and(|(a, b)| b.closed() && loops.sure(&a, &b));
+            if !sure {
+                return Ok(self.ramp(start));
             }
         }
+        let Some(here) = loops.place(0.0, closed) else {
+            return Err((0.0, Halt::OutOfWork));
+        };
+        let (end, unsteady) = loops.follow_from(here)?;
+        // Coordinates the loops leave free, and a pose where two ways meet, come out a little
+        // different for other jumps. Where the equal ones lead to the same place, they decide.
+        if unsteady {
+            let even = self.ramp(start);
+            if let Some(place) = loops.place(1.0, even.clone()) {
+                let same = loops.one_place(&end, &place) || loops.sure(&end, &place);
+                if place.closed() && same {
+                    return Ok(even);
+                }
+            }
+        }
+        Ok(end.q)
+    }
+
+    /// The longest arm of the loops, read off their derivatives: a point turns by its distance.
+    fn measure_arm(&mut self, q: &[Vec<f64>]) {
+        let mut q = q.to_vec();
+        let walk = self.at(0.0, &mut q);
+        let r = walk.residuals(self.design, &q);
+        let jacobian = self.derivatives(&walk, &q, &r);
+        let mut arm = self.arm;
+        for (column, &(j, c)) in jacobian.column_iter().zip(&self.unknowns) {
+            let length = column.norm() * self.scale((j, c));
+            if turns(self.design.mech_joints[j].kind, c) && length.is_finite() {
+                arm = arm.max(length);
+            }
+        }
+        self.arm = arm;
+    }
+
+    /// The jumps from `here` to the end, and whether other jumps would end a little elsewhere.
+    fn follow_from(&self, mut here: Place) -> Result<(Place, bool), (f64, Halt)> {
         let mut work = 0;
         let mut halved = false;
         let mut met = false;
@@ -525,17 +660,8 @@ impl<'a> Leg<'a> {
         if !here.closed() {
             return Err((1.0, Halt::Ends));
         }
-        // Coordinates the loops leave free, and a pose where two ways meet, come out a little
-        // different for other jumps. Where the equal ones lead to the same place, they decide.
-        if halved && (here.rank < self.unknowns.len() || met) {
-            if let Some(even) = self.place(1.0, self.ramp(start)) {
-                let same = self.one_place(&here, &even) || self.sure(&here, &even);
-                if even.closed() && same {
-                    return Ok(even.q);
-                }
-            }
-        }
-        Ok(here.q)
+        let unsteady = halved && (here.rank < self.unknowns.len() || met);
+        Ok((here, unsteady))
     }
 
     /// What is there past the pose `here`, which no short jump leads on from: closed poses near
