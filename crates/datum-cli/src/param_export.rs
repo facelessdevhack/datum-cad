@@ -932,6 +932,14 @@ fn documents_files(
         // Its identity and fingerprints, in its main script's header (FUSION.md §14).
         let volatile = [part_identity.as_str(), identity.as_str()];
         let texts: Vec<&str> = files.iter().map(|f| f.contents.as_str()).collect();
+        // Its fingerprint is of the whole build: where that is cut for the size of a call moves with
+        // the length of a value, also of a parameter it does not read. (Without parameters nothing
+        // moves the cut, and the parts of older exports carry the fingerprint of the pieces.)
+        let whole = parameters.as_ref().map(|_| match target.minify {
+            true => datum_param::targets::fusion::minify::minify(&resume),
+            false => resume.clone(),
+        });
+        let build = whole.as_ref().map_or(texts.clone(), |w| vec![w.as_str()]);
         let reads: Vec<String> = sync::part_reads(model, *id)
             .iter()
             .map(|(d, _, v)| format!("{d}={v}"))
@@ -943,7 +951,7 @@ fn documents_files(
             name: name.clone(),
             legacy: Some(legacy),
             identity: part_identity.clone(),
-            fp: sync::fingerprint(&texts, &volatile, &reads),
+            fp: sync::fingerprint(&build, &volatile, &reads),
             // its own name (a string literal) out of the structure: a rename alone is an
             // update (checked, stamped, renamed), never a rebuild
             structure: {

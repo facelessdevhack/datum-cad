@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub use explode::{clear_along, clear_beyond, explode, Explosion, GROUPS_APART};
-pub use pose::Pose;
+pub use pose::{Pose, Squeezed};
 
 use crate::{NodeRole, ProtoError, Scene};
 
@@ -261,6 +261,13 @@ pub struct Arrangement {
     pub hidden: Vec<u32>,
     /// What the step is about, ascending.
     pub marked: Vec<u32>,
+    /// Ascending by node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub squeezed: Vec<Squeezed>,
+    /// What has another shape than it should have, and is drawn pale until it is built again,
+    /// ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pale: Vec<u32>,
 }
 
 /// A body away from its place, with everything below its node.
@@ -271,10 +278,10 @@ pub struct Moved {
 }
 
 impl Arrangement {
-    /// Whether anything is away from its place. Where a face or an edge lies in the picture is
-    /// then not where it is in the design.
+    /// Whether anything is away from its place, or not in its shape. Where a face or an edge lies in
+    /// the picture is then not where it is in the design.
     pub fn displaces(&self) -> bool {
-        !self.moved.is_empty()
+        !(self.moved.is_empty() && self.squeezed.is_empty() && self.pale.is_empty())
     }
 
     /// Where `node` itself was moved to; [`Self::by_node`] knows about those above it too.
@@ -288,8 +295,8 @@ impl Arrangement {
         scene.nearest(|n| self.pose(n).copied())
     }
 
-    /// On the way to another one, from 0 to 1: the poses glide, what is hidden and marked is
-    /// already as there.
+    /// On the way to another one, from 0 to 1: poses and lengths glide, what is hidden, marked and
+    /// pale is already as there.
     pub fn toward(&self, to: &Arrangement, t: f64) -> Arrangement {
         if t >= 1.0 {
             return to.clone();
@@ -302,10 +309,23 @@ impl Arrangement {
             node,
             pose: of(self, node).toward(&of(to, node), t),
         });
+        // One that only one of the two knows of has the length of the scene in the other.
+        let lengths = |a: &Arrangement| -> BTreeMap<u32, Squeezed> {
+            a.squeezed.iter().map(|s| (s.node, *s)).collect()
+        };
+        let (from, there) = (lengths(self), lengths(to));
+        let mut squeezed: BTreeMap<u32, Squeezed> = BTreeMap::new();
+        for (node, s) in from.iter().chain(&there) {
+            let [a, b] = [&from, &there].map(|l| l.get(node).map_or(s.length[0], |s| s.length[1]));
+            let length = [s.length[0], a + (b - a) * t.max(0.0)];
+            squeezed.insert(*node, Squeezed { length, ..*s });
+        }
         Arrangement {
             moved: moved.filter(|m| !m.pose.is_still()).collect(),
             hidden: to.hidden.clone(),
             marked: to.marked.clone(),
+            squeezed: squeezed.into_values().filter(|s| !s.is_still()).collect(),
+            pale: to.pale.clone(),
         }
     }
 }
@@ -349,6 +369,7 @@ pub fn pose_at(scene: &Scene, mounting: &Mounting, step: usize, u: f64) -> Arran
         moved,
         hidden: hidden.collect(),
         marked: marked.difference(&references).copied().collect(),
+        ..Arrangement::default()
     }
 }
 

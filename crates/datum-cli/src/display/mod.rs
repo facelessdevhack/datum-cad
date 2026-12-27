@@ -18,6 +18,8 @@ mod commands;
 mod lookup;
 mod math;
 #[cfg(feature = "occt")]
+mod motion;
+#[cfg(feature = "occt")]
 mod mounting;
 #[cfg(feature = "occt")]
 mod packing;
@@ -31,7 +33,6 @@ mod raster;
 mod same;
 #[cfg(feature = "occt")]
 mod sheet;
-#[cfg(feature = "occt")]
 pub(crate) mod source;
 #[cfg(test)]
 mod tests;
@@ -106,6 +107,9 @@ pub(crate) struct DisplayBuildArgs {
     /// a parameter of the design (`c.tb=4mm`). Repeatable.
     #[arg(long = "set")]
     set: Vec<String>,
+    /// Positions of joints in place of the source's, a file.
+    #[arg(long)]
+    joints: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -156,6 +160,7 @@ pub(crate) enum DisplayCommand {
     Build(DisplayBuildArgs),
     Query { dir: PathBuf },
     Mounting { dir: PathBuf },
+    Motion { dir: PathBuf },
     Render(DisplayRenderArgs),
     Lookup(LookupArgs),
     Draw(ColorDrawArgs),

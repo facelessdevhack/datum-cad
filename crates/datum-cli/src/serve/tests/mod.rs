@@ -5,6 +5,7 @@
 mod builds;
 mod messages;
 mod mounting;
+mod moving;
 mod params;
 mod queries;
 mod render;
@@ -227,6 +228,7 @@ fn message(id: &str, generation: u64) -> ViewerMessage {
         measurements: vec![],
         parameters: vec![],
         view: ViewState::default(),
+        joints: Vec::new(),
     }
 }
 

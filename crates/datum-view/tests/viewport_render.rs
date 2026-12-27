@@ -12,7 +12,7 @@ use std::sync::Arc;
 use datum_view::viewport::plane::Plane;
 use datum_view::viewport::{node_colors, Dimension, EarlyBodies, Grid, Look, Marked, Viewport};
 use datum_view_proto::{
-    Arrangement, Camera, ColorBy, Moved, NamedView, NodeRole, Pose, Scene, SectionPlane,
+    Arrangement, Camera, ColorBy, Moved, NamedView, NodeRole, Pose, Scene, SectionPlane, Squeezed,
 };
 use headless::{Headless, Picture};
 
@@ -735,6 +735,87 @@ fn what_stays_is_drawn_the_same_beside_what_is_moved() {
     s.view
         .set_arrangement(&moved(&[(inside, Pose::shifted([1.0, 0.0, 0.0]))]));
     assert!(s.shoot(&look).rgba == before.rgba);
+}
+
+/// The ends, the slopes and the light on them: as if it had been built that long, whichever way it
+/// lies.
+#[test]
+fn a_squeezed_body_looks_as_if_it_were_built_that_long() {
+    let lying = Pose::about(
+        [0.0; 3],
+        Pose::turned([0.7, 0.4, 0.0]).turn,
+        [-3.0, 0.0, 6.0],
+    );
+    for (pose, length) in [(Pose::STILL, 9.0), (lying, 13.0), (lying, 26.0)] {
+        let mut built = Stage::new(demo::spool(length, &pose), NamedView::Iso, false);
+        let mut other = Stage::new(demo::spool(20.0, &Pose::STILL), NamedView::Iso, false);
+        let moved = (!pose.is_still()).then_some(Moved { node: 1, pose });
+        other.view.set_arrangement(&Arrangement {
+            moved: moved.into_iter().collect(),
+            squeezed: vec![Squeezed {
+                node: 1,
+                seat: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                length: [20.0, length],
+            }],
+            ..Arrangement::default()
+        });
+        for look in [
+            Look::default(),
+            Look {
+                selected: vec![Marked::Node(1)],
+                ..Look::default()
+            },
+        ] {
+            let as_built = built.shoot(&look);
+            other.view.set_camera(built.view.camera().unwrap());
+            let n = unlike(&as_built, &other.shoot(&look));
+            assert!(n < 60, "{length}: {n} pixels");
+        }
+        other.view.set_arrangement(&Arrangement::default());
+        let long = other.shoot(&Look::default());
+        assert!(unlike(&built.shoot(&Look::default()), &long) > 500);
+    }
+}
+
+/// By brightness, so that nobody has to tell colours apart: away from that of the part and towards
+/// what is behind it, on a light page and on a dark one, and whatever stands beside it.
+#[test]
+fn a_pale_part_is_told_by_its_brightness() {
+    let light = |c: [f64; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    for dark in [false, true] {
+        let mut s = Stage::new(parts(), NamedView::Top, dark);
+        let (left, right) = ([-8.0, 0.0, 20.0], [17.0, 0.0, 20.0]);
+        let nothing = [[2, 2], [SIZE[0] - 3, SIZE[1] - 3]];
+        for color_by in [ColorBy::Part, ColorBy::Plain] {
+            let look = Look {
+                color_by,
+                ..Look::default()
+            };
+            let chosen = Look {
+                selected: vec![Marked::Node(s.node("left"))],
+                ..look.clone()
+            };
+            s.view.set_arrangement(&Arrangement::default());
+            let before = s.shoot(&look);
+            let was = light(s.color(&before, right));
+            s.view.set_arrangement(&Arrangement {
+                pale: vec![s.node("right")],
+                ..Arrangement::default()
+            });
+            let after = s.shoot(&look);
+            let is = light(s.color(&after, right));
+            let page = nothing.map(|[x, y]| light(before.at(x, y).map(f64::from)));
+            let page = 0.5 * (page[0] + page[1]);
+            assert!((is - was) * (page - was) > 0.0, "{was} {is} {page}");
+            assert!((is - was).abs() > 25.0, "{dark} {color_by:?}: {was} {is}");
+            assert!((is - page).abs() > 8.0, "{dark}: it is still there");
+            assert_eq!(s.color(&after, left), s.color(&before, left));
+            let beside = s.shoot(&chosen);
+            let marked = light(s.color(&beside, left));
+            assert!((marked - is).abs() > 25.0, "{dark}: {marked} {is}");
+        }
+    }
 }
 
 /// Faces, edges, silhouettes, selections and marks: all as if the parts had been built there.

@@ -4,8 +4,8 @@
 //! The edges of a body are cut into lines first, all together. That settles the points that neighbouring faces share. Then
 //! every face is meshed for itself, from its LOCAL FACE: a copy of the face and of its border as they would be with the
 //! reference point of the surface at the origin, every coordinate rounded to a fine grid. A face that only stands elsewhere in
-//! the body has the same local face, although moving it rounded each of its numbers anew. What is made of a local face is a
-//! function of its bytes, and they are its key.
+//! the body has the same local face, although moving it rounded each of its numbers anew. A local face has no location: that
+//! of a component is in its coordinates. What is made of a local face is a function of its bytes, and they are its key.
 
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
 use occt_brepbuilder2::modifier::{CopyModification, Modification, Modifier, NewSurface};
@@ -124,7 +124,14 @@ fn anchor_of(face: &Face) -> Answer<XYZ> {
 
 /// Copies a face to where the anchor is the origin, its coordinates on the grid. The poles and reference points of the usual
 /// curves and surfaces are rounded. Any other keeps the digits it has, and is then found again only where it stood before.
-struct ToLocal(XYZ);
+///
+/// A face can have a place (a location) in the body: that of a component in a STEP file, that of an operand it was taken from.
+/// It is given without it, as `place`. For the modifier gives a copy the place of its source, and the nodes of a mesh are
+/// those of a face without its place: they would be where the component is by itself, and not where it stands.
+struct ToLocal {
+    anchor: XYZ,
+    place: Location,
+}
 
 const COPY: CopyModification = CopyModification {
     copy_geom: true,
@@ -135,13 +142,13 @@ type Built<T> = std::result::Result<T, occt_brepbuilder2::Error>;
 
 impl ToLocal {
     fn point(&self, p: &Pnt) -> Pnt {
-        let [x, y, z] = (p.xyz() - self.0).to_array().map(|x| on_grid(x, GRID));
+        let [x, y, z] = (p.xyz() - self.anchor).to_array().map(|x| on_grid(x, GRID));
         Pnt::new(x, y, z)
     }
 
     fn back(&self) -> Trsf {
         let mut out = Trsf::default();
-        out.set_translation(&Vec3::from_xyz(-self.0));
+        out.set_translation(&Vec3::from_xyz(-self.anchor));
         out
     }
 
@@ -202,7 +209,7 @@ fn net(u: i32, v: i32) -> impl Iterator<Item = (i32, i32)> {
 
 impl Modification for ToLocal {
     fn new_surface(&self, f: &Face) -> Built<Option<NewSurface>> {
-        let (surface, at) = tool::surface(f);
+        let (surface, at) = tool::surface(&f.moved(&self.place));
         let surface = surface.map(|s| self.surface(&s, &at)).transpose()?;
         Ok(Some(NewSurface {
             surface: surface.map(Into::into),
@@ -213,7 +220,7 @@ impl Modification for ToLocal {
         }))
     }
     fn new_curve(&self, e: &Edge) -> Built<Option<(Option<HCurve>, Location, f64)>> {
-        let (curve, at, _, _) = tool::curve(e);
+        let (curve, at, _, _) = tool::curve(&e.moved(&self.place));
         let curve = curve.map(|c| self.curve(&c, &at)).transpose()?;
         let tolerance = rounded_up(tool::tolerance_edge(e));
         Ok(Some((
@@ -224,7 +231,10 @@ impl Modification for ToLocal {
     }
     fn new_point(&self, v: &Vertex) -> Built<Option<(Pnt, f64)>> {
         let tolerance = rounded_up(tool::tolerance_vertex(v));
-        Ok(Some((self.point(&tool::pnt(v)), tolerance)))
+        Ok(Some((
+            self.point(&tool::pnt(&v.moved(&self.place))),
+            tolerance,
+        )))
     }
     fn new_curve2d(
         &self,
@@ -279,10 +289,14 @@ impl LocalFace {
             fail!("face {k} could not be meshed");
         }
         let face = Face::from_shape_unchecked(m.faces.find_key(k + 1).clone());
-        let local = ToLocal(anchor_of(&face)?);
-        let mut copy = Modifier::new(&face);
+        let local = ToLocal {
+            anchor: anchor_of(&face)?,
+            place: face.location().clone(),
+        };
+        let own = face.located(Location::default());
+        let mut copy = Modifier::new(&own);
         copy.perform(&local)?;
-        let face = Face::from_shape_unchecked(copy.modified_shape(&face)?.clone());
+        let face = Face::from_shape_unchecked(copy.modified_shape(&own)?.clone());
 
         let mut model = ModelData::new(face.clone().into());
         // Always forward, as the mesher takes the faces of a shape.

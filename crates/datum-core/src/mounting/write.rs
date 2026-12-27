@@ -34,7 +34,9 @@ enum LineKind {
     },
     /// The undoing of a maneuver (its number).
     Undo(usize),
-    /// A ride's open chain going into its track.
+    /// The links of a ride's chain snapped together.
+    Snapped,
+    /// The open chain going into its track.
     Chain,
     /// Its last joint closed, and the chain then run on to its place.
     Closing,
@@ -256,6 +258,13 @@ impl<'a> Writer<'a> {
     fn put_on_a_link(&self, m: usize) -> bool {
         let straight = self.order.withdrawals.get(m).is_some_and(Option::is_some);
         straight || self.order.rigid_paths.contains_key(&m)
+    }
+
+    /// Whether `m` is on a link that gets what has a step of its own when the chain is together.
+    fn loaded_later(&self, m: usize) -> bool {
+        let mut ways = self.order.chain_ways.iter();
+        let link = self.link(m);
+        link.is_some_and(|l| !ways.any(|way| way.loaded.contains(&l)))
     }
 
     /// Parts besides the base.
@@ -752,14 +761,23 @@ impl<'a> Writer<'a> {
     fn numbered(&mut self) -> Vec<Step> {
         // Stable order: by assembly position; a part's line before an undo at the same place, and
         // hardware between the undo steps it went in between. A chain goes in after what was
-        // fastened to its links on the bench, and before what goes in after it.
+        // fastened to its links on the bench, before or after they were snapped together, and
+        // before what goes in after it.
         let last = self.order.maneuvers.len();
         let end = self.order.order.len().saturating_sub(1);
         let chained = !self.links.is_empty();
+        let fastened = self.fastening.iter();
+        let later = fastened.filter(|f| f.holds.iter().any(|&m| self.loaded_later(m)));
+        let later: Vec<usize> = later.map(|f| f.number).collect();
         self.lines.sort_by_key(|line| {
             let step = match line.kind {
                 LineKind::Part | LineKind::Group => (0, 0),
-                LineKind::Hardware { bench: true, .. } => (0, 0),
+                LineKind::Hardware {
+                    bench: true,
+                    number,
+                    ..
+                } => (0, 2 * usize::from(later.contains(&number))),
+                LineKind::Snapped => (0, 1),
                 LineKind::Hardware { .. } if chained && line.at == end => (3, 0),
                 LineKind::Hardware { displaced, .. } => (1, 2 * (last - displaced.min(last))),
                 LineKind::Undo(i) => (1, 2 * (last - i) - 1),

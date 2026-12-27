@@ -2265,7 +2265,7 @@ pub struct Ensure {
 /// GENERATED but NOT discharged (no geometry). Milestone 2 (the discharge engine,
 /// [`crate::discharge`]) builds the geometry, MEASURES it, and reports pass/fail.
 /// The compiler reports how many are deferred to post-build.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Obligation {
     /// A human-readable description of the predicate
     /// (e.g. "clearance(g1, g2) >= 0.2mm").
@@ -2280,6 +2280,31 @@ pub struct Obligation {
     pub predicate: Option<ObligationPredicate>,
     /// The source span of the `obligation(...)` call.
     pub span: Span,
+    /// Why there is no `predicate` and how to get one, where the evaluator can tell: a shape
+    /// written in place in a measurement call.
+    pub way_out: Option<String>,
+}
+
+impl std::fmt::Debug for Obligation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // As derived, but without a `way_out` that is not there (the golden IR dumps).
+        let Obligation {
+            description,
+            target,
+            predicate,
+            span,
+            way_out,
+        } = self;
+        let mut out = f.debug_struct("Obligation");
+        out.field("description", description)
+            .field("target", target)
+            .field("predicate", predicate)
+            .field("span", span);
+        if let Some(way_out) = way_out {
+            out.field("way_out", way_out);
+        }
+        out.finish()
+    }
 }
 
 /// A normalized, machine-dischargeable obligation predicate.

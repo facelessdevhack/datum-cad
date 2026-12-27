@@ -323,13 +323,13 @@ function run() {
   // ---- component peg (in the root)
   let b1_0: BRepBody[] = [];
   // pin: primitive
-  TLM(0, '75649d983b676a40');
+  TLM(0, '71c083c6e401451d');
   const s1_0 = frame(root, root.xYConstructionPlane, 'pin sketch', [0, 0, 0], [1, 0, 0], [0, 1, 0]);
   circle(s1_0, 0, 0, 6, '', '', '{peg_d}');
   const f1_0 = extrude(root, s1_0, profileOf(s1_0, 1), '{peg_h}', true, 0, null);
   b1_0 = named(bodiesOf(f1_0), 'peg');
   // datum's Z-up frame turned to Fusion's Y-up (FUSION.md §12)
-  TLM(1, '5d9142ae61a9bfcc', true);
+  TLM(1, 'a89fe027cb752535', true);
   upright(root);
   DESIGN.computeAll();
   checkHealth();

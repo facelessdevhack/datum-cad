@@ -271,7 +271,9 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
                     self.builder.derived_expr(&decl.name, id).map(|_| ())
                 }
                 // (what a constant would drive are constants: `ParamKind::Derived`)
-                ParamKind::Derived { expr: Sym::Const } => {
+                ParamKind::Derived {
+                    expr: Sym::Const | Sym::Written(_),
+                } => {
                     let why = format!("the derived parameter `{}` follows nothing", decl.name);
                     return Err(internal(why, Span::new(0, 0)));
                 }
@@ -313,14 +315,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             } = &decl.origin
             {
                 self.builder
-                    .comment(
-                        &decl.name,
-                        &format!(
-                            "computed in fn main: `{src}` = {} at export (the formula is not \
-                             exported)",
-                            datum_core::ir::format_quantity(&decl.value)
-                        ),
-                    )
+                    .comment(&decl.name, &crate::model::computed_note(src, &decl.value))
                     .map_err(|e| {
                         internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0))
                     })?;
@@ -580,7 +575,9 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
         } else {
             match binding {
                 Some(Sym::Tracked(e)) => self.translate(e)?,
-                Some(Sym::Const | Sym::Untracked | Sym::WithLetters(_)) => self.constant(value)?,
+                Some(Sym::Const | Sym::Written(_) | Sym::Untracked | Sym::WithLetters(_)) => {
+                    self.constant(value)?
+                }
                 None => {
                     return Err(internal(
                         format!("the number {} has no binding", slot.describe(self.design)),

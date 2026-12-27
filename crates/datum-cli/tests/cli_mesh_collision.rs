@@ -90,9 +90,10 @@ fn the_mesh_judge_really_runs_in_the_default_mode() {
         judged.apart > 0 && judged.touch > 0,
         "no pose was decided on the meshes: {line}"
     );
-    // Switched off, nothing is meshed: the parity test's two runs differ.
+    // Switched off, no pose is judged on a mesh (they only tell where between two samples the kernel has
+    // to look): the parity test's two runs differ.
     let (judged, line) = judge_counts(pivot, false);
-    assert_eq!(judged, Judged::default(), "{line}");
+    assert_eq!((judged.apart, judged.touch), (0, 0), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

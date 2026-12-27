@@ -24,11 +24,14 @@ use datum_view_proto::{
     encode_scene, AgentLink, Arrived, Assembler, BuildState, BuildStatus, ClientMsg, MessageRecord,
     MessageState, PickContext, Scene, ServerMsg, ViewState, ViewerMessage, PROTO_VERSION,
 };
+#[cfg(feature = "occt")]
+use datum_view_proto::{
+    Answer, JointEdit, MoveRow, Moved, Pose, Pull, Query, SectionPlane, Settle, Settled, Sight,
+    Surface,
+};
 use datum_view_proto::{
     MeasureContext, MeasureKind, MeasuredEnd, Measurement, PickScope, PickedNode, SnapKind,
 };
-#[cfg(feature = "occt")]
-use datum_view_proto::{SectionPlane, Surface};
 use futures_util::{SinkExt, StreamExt};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig,
@@ -342,14 +345,15 @@ impl Tab {
         picks: Vec<PickContext>,
         view: ViewState,
     ) {
-        self.say(&ClientMsg::Send(ViewerMessage {
+        self.say(&ClientMsg::Send(Box::new(ViewerMessage {
             client_id: client_id.into(),
             text: text.into(),
             picks,
             measurements: vec![],
             parameters: vec![],
             view,
-        }))
+            joints: Vec::new(),
+        })))
         .await;
     }
 
@@ -363,6 +367,8 @@ impl Tab {
             pins,
             live: false,
             edited: None,
+            joints: Default::default(),
+            pose: false,
         })
         .await;
         self.until(|m| match m {
@@ -382,6 +388,8 @@ impl Tab {
             pins: [(name.to_string(), value.to_string())].into(),
             live: false,
             edited: None,
+            joints: Default::default(),
+            pose: false,
         })
         .await;
         let rejected = |b: &BuildStatus| matches!(b.state, BuildState::Rejected { .. });
@@ -394,7 +402,7 @@ impl Tab {
 
     /// "Send to agent": what the panel holds, as the page puts it together from its rows.
     async fn asks_for_what_it_tries(&mut self, client_id: &str, status: &BuildStatus) {
-        self.say(&ClientMsg::Send(ViewerMessage {
+        self.say(&ClientMsg::Send(Box::new(ViewerMessage {
             client_id: client_id.into(),
             text: String::new(),
             picks: vec![],
@@ -404,7 +412,8 @@ impl Tab {
                 generation: status.generation,
                 ..ViewState::default()
             },
-        }))
+            joints: Vec::new(),
+        })))
         .await;
     }
 
@@ -864,12 +873,14 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
         pins,
         live: false,
         edited: None,
+        joints: Default::default(),
+        pose: false,
     })
     .await;
     tab.built(2).await;
     tab.say(&ClientMsg::SaveParams).await;
     let saved = |m| match m {
-        ServerMsg::ParamsSaved { path } => Some(path),
+        ServerMsg::ParamsSaved { path, .. } => Some(path),
         ServerMsg::Failed { why, .. } => panic!("{why}"),
         _ => None,
     };
@@ -1120,13 +1131,15 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
                 pins,
                 live: false,
                 edited: None,
+                joints: Default::default(),
+                pose: false,
             })
             .await;
         }
         tab.say(&ClientMsg::SaveParams).await;
         let path = tab
             .until(|m| match m {
-                ServerMsg::ParamsSaved { path } => Some(path),
+                ServerMsg::ParamsSaved { path, .. } => Some(path),
                 ServerMsg::Failed { why, .. } => panic!("{why}"),
                 _ => None,
             })
@@ -1519,7 +1532,11 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
     };
     let picks = [pick(1, 0), pick(3, 1)];
     let view = picks[1].view.clone().unwrap();
-    tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![1],
+        scenes: vec![1],
+    })
+    .await;
     for _ in 0..2 {
         agent.ok("show", json!({})).await;
     }
@@ -1540,7 +1557,11 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
         );
     }
 
-    tab.say(&ClientMsg::RefersTo { builds: vec![3] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![3],
+        scenes: vec![3],
+    })
+    .await;
     agent
         .ok("reply", json!({"message_id": 1, "text": "Done."}))
         .await;
@@ -1612,7 +1633,11 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
         numbers: Measurement::default(),
         view: Some(there.clone()),
     };
-    tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![1],
+        scenes: vec![1],
+    })
+    .await;
     for _ in 0..2 {
         agent.ok("show", json!({})).await;
     }
@@ -1620,17 +1645,22 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
         generation: 3,
         ..seen_from(&before, [1.0, -1.0, 1.0], [1000.0, 700.0], false)
     };
-    tab.say(&ClientMsg::Send(ViewerMessage {
+    tab.say(&ClientMsg::Send(Box::new(ViewerMessage {
         client_id: "a".into(),
         text: "make this 150".into(),
         picks: vec![],
         measurements: vec![measured],
         parameters: vec![],
         view: now,
-    }))
+        joints: Vec::new(),
+    })))
     .await;
     // Another tab is of the last build. The message alone keeps the first one now.
-    tab.say(&ClientMsg::RefersTo { builds: vec![3] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![3],
+        scenes: vec![3],
+    })
+    .await;
     let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
     let offer = "To see it, and what they measured (2 pictures): user_view(message_id = 1).";
     assert!(said.contains(offer), "{said}");
@@ -3188,4 +3218,238 @@ async fn the_protocol_revision_without_channels_is_refused() {
     );
     drop(input);
     assert!(soon(server.wait()).await.unwrap().success());
+}
+
+/// One drag of [`dragged_and_built`].
+#[cfg(feature = "occt")]
+enum Held {
+    /// The part of this name, pulled this far over the screen, seen along `from`.
+    Part(&'static str, [f64; 3], [f64; 3]),
+    /// The first row, moved to this value.
+    Row(f64),
+}
+
+#[cfg(feature = "occt")]
+impl Tab {
+    async fn answer(&mut self, scene: &Scene, query: Query) -> Answer {
+        self.say(&ClientMsg::Query {
+            request: 1,
+            generation: scene.generation,
+            query,
+        })
+        .await;
+        let answer = self.until(|msg| match msg {
+            ServerMsg::Answer { result, .. } => Some(result),
+            _ => None,
+        });
+        answer.await.unwrap()
+    }
+}
+
+/// The node at or above `node` that `moved` has.
+#[cfg(feature = "occt")]
+fn moved_with(scene: &Scene, moved: &[Moved], node: u32) -> Option<Pose> {
+    let mut at = Some(node);
+    while let Some(n) = at {
+        if let Some(found) = moved.iter().find(|m| m.node == n) {
+            return Some(found.pose);
+        }
+        at = scene.nodes[n as usize].parent;
+    }
+    None
+}
+
+/// Every body of `after` is where the body of `before` is after it has `moved`: each of its points,
+/// within 1e-3 mm. Returns the largest distance. The shapes of the nodes named in `changing` are
+/// others in another pose.
+#[cfg(feature = "occt")]
+fn stands_where_said(before: &Scene, moved: &[Moved], after: &Scene, changing: &[&str]) -> f64 {
+    assert_eq!(before.bodies.len(), after.bodies.len());
+    let mut most: f64 = 0.0;
+    for (old, new) in before.bodies.iter().zip(&after.bodies) {
+        let name = &before.nodes[old.node as usize].name;
+        assert_eq!(
+            (old.node, name),
+            (new.node, &after.nodes[new.node as usize].name)
+        );
+        let mut at = Some(old.node);
+        let changes = std::iter::from_fn(|| {
+            let node = &before.nodes[at? as usize];
+            at = node.parent;
+            Some(node.name.as_str())
+        })
+        .any(|name| changing.contains(&name));
+        if changes {
+            continue;
+        }
+        let pose = moved_with(before, moved, old.node).unwrap_or_default();
+        let points = |scene: &Scene, range: &std::ops::Range<u32>| {
+            let range = range.start as usize..range.end as usize;
+            let of = scene.mesh.positions[range].iter();
+            of.map(|p| p.map(f64::from)).collect::<Vec<_>>()
+        };
+        let (old, new) = (points(before, &old.vertices), points(after, &new.vertices));
+        assert_eq!(old.len(), new.len(), "{name}");
+        for (old, new) in old.into_iter().zip(new) {
+            let said = pose.point(old);
+            let off: f64 = (0..3).map(|k| (said[k] - new[k]).powi(2)).sum();
+            let off = off.sqrt();
+            assert!(off <= 1e-3, "{name}: {new:?} is {off} mm from {said:?}");
+            most = most.max(off);
+        }
+    }
+    most
+}
+
+/// Drag after drag through the server, each built: the parts of every new scene stand where
+/// `Settle` said, also their bolts, washers and nuts.
+#[cfg(feature = "occt")]
+async fn dragged_and_built(design: &str, changing: &[&str], drags: &[Held]) {
+    let agent = Agent::with(false, false).await;
+    agent.put("plate.datum", design);
+    let (_, data) = agent.ok("open", json!({"design": agent.design()})).await;
+    let mut tab = Tab::connect(data["url"].as_str().unwrap()).await;
+    let mut scene = tab.scene().await;
+    let mut pins = std::collections::BTreeMap::new();
+    let mut most: f64 = 0.0;
+    for (number, held) in drags.iter().enumerate() {
+        tab.say(&ClientMsg::RefersTo {
+            builds: vec![scene.generation],
+            scenes: vec![scene.generation],
+        })
+        .await;
+        let Answer::Movable(movable) = tab.answer(&scene, Query::Movable).await else {
+            panic!("movable");
+        };
+        let machine = &movable.machines[0];
+        let drag = number as u64 + 1;
+        let mut at = machine.home.clone();
+        let steps = 3;
+        for step in 1..=steps {
+            let part = f64::from(step) / f64::from(steps);
+            let query = match held {
+                Held::Part(name, way, direction) => {
+                    let node = machine.parts.iter().find_map(|p| {
+                        (scene.nodes[p.node as usize].name == *name).then_some(p.node)
+                    });
+                    let node = node.expect(name);
+                    let bbox = scene.nodes[node as usize].bbox.unwrap();
+                    let point = bbox.max;
+                    Query::Pull(Pull {
+                        drag,
+                        node,
+                        point,
+                        from: at.clone(),
+                        sight: Sight {
+                            from: [0, 1, 2]
+                                .map(|k| point[k] + way[k] * part - 500.0 * direction[k]),
+                            direction: *direction,
+                            pixel: 0.2,
+                        },
+                    })
+                }
+                Held::Row(value) => Query::Move(MoveRow {
+                    drag,
+                    assembly: machine.assembly,
+                    row: 0,
+                    value: *value * part,
+                    from: at.clone(),
+                }),
+            };
+            let Answer::Stand(stand) = tab.answer(&scene, query).await else {
+                panic!("stand");
+            };
+            at = stand.at;
+        }
+        let settle = Query::Settle(Settle {
+            drag,
+            assembly: machine.assembly,
+            from: machine.home.clone(),
+            at,
+            typed: Vec::new(),
+        });
+        let Answer::Settled(Settled::Numbers {
+            pins: more,
+            joints,
+            still,
+            stands,
+            other_side,
+        }) = tab.answer(&scene, settle).await
+        else {
+            panic!("drag {drag} gave no numbers");
+        };
+        assert!(!other_side);
+        for (name, to) in more {
+            pins.insert(name, to.expect("it is nowhere it was before"));
+        }
+        let built = scene.generation;
+        let joints = joints.into_iter().chain(still);
+        let joints = joints.map(|(name, to)| {
+            (
+                name,
+                JointEdit {
+                    to,
+                    built,
+                    still: None,
+                },
+            )
+        });
+        tab.say(&ClientMsg::SetParams {
+            pins: pins.clone(),
+            live: false,
+            edited: None,
+            joints: joints.collect(),
+            pose: false,
+        })
+        .await;
+        let next = tab.scene().await;
+        assert!(next.generation > built);
+        assert!(!stands.moved.is_empty(), "drag {drag} moved nothing");
+        most = most.max(stands_where_said(&scene, &stands.moved, &next, changing));
+        scene = next;
+    }
+    eprintln!("{} builds, {most} mm at most", drags.len());
+    agent.close().await;
+}
+
+#[cfg(feature = "occt")]
+const ALONG_Y: [f64; 3] = [0.0, 1.0, 0.0];
+#[cfg(feature = "occt")]
+const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
+
+#[cfg(feature = "occt")]
+#[tokio::test]
+async fn the_arm_is_dragged_and_built() {
+    let design = include_str!("../../../examples/robot_arm.datum");
+    let drags = [
+        Held::Part("flange", [-60.0, 0.0, -40.0], ALONG_Y),
+        Held::Part("forearm", [-30.0, 50.0, 0.0], DOWN),
+        Held::Row(-60.0),
+    ];
+    dragged_and_built(design, &[], &drags).await;
+}
+
+#[cfg(feature = "occt")]
+#[tokio::test]
+async fn the_four_bar_is_dragged_and_built() {
+    let design = include_str!("designs/four_bar.datum").replace(", POST", "");
+    let drags = [
+        Held::Part("koppel", [-8.0, 15.0, 0.0], DOWN),
+        Held::Part("k2", [15.0, -20.0, 0.0], DOWN),
+    ];
+    dragged_and_built(&design, &[], &drags).await;
+}
+
+#[cfg(feature = "occt")]
+#[tokio::test]
+async fn the_small_machine_is_dragged_and_built() {
+    let design = include_str!("designs/small_machine.datum");
+    // Up, where the source narrows the range; further up in the new build; and down again.
+    let drags = [
+        Held::Part("yoke", [0.0, 0.0, 5.0], ALONG_Y),
+        Held::Part("lid", [0.0, 0.0, 20.0], ALONG_Y),
+        Held::Row(2.0),
+    ];
+    // The strap is built for its height, the spring for its length.
+    dragged_and_built(design, &["strap", "spring-1"], &drags).await;
 }

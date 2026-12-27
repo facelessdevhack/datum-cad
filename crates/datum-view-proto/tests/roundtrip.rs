@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use datum_view_proto::*;
 
 fn scene() -> Scene {
@@ -180,6 +182,7 @@ fn session_messages_are_json_both_ways() {
                     since: 2,
                 }],
                 heard: 3,
+                joints: Vec::new(),
             }),
         },
         ServerMsg::Agent {
@@ -239,6 +242,8 @@ fn session_messages_are_json_both_ways() {
         pins: [("c.tb".to_string(), "4mm".to_string())].into(),
         live: true,
         edited,
+        joints: BTreeMap::new(),
+        pose: false,
     };
     for c in [
         set(None),
@@ -325,11 +330,12 @@ fn a_message_arrives_with_every_view_and_measurement() {
             view: Some(view(0.4)),
         }],
         view: view(1e9),
+        joints: Vec::new(),
     };
     assert_eq!(sent.builds().collect::<Vec<_>>(), [7, 7, 6]);
-    let text = serde_json::to_string(&ClientMsg::Send(sent.clone())).unwrap();
+    let text = serde_json::to_string(&ClientMsg::Send(Box::new(sent.clone()))).unwrap();
     let got = serde_json::from_str::<ClientMsg>(&text).unwrap();
-    assert_eq!(got, ClientMsg::Send(sent.clone()));
+    assert_eq!(got, ClientMsg::Send(Box::new(sent.clone())));
     let about_all = ViewerMessage {
         picks: Vec::new(),
         ..sent
@@ -343,4 +349,159 @@ fn a_page_can_take_a_question_back() {
     let text = serde_json::to_string(&cancel).unwrap();
     assert_eq!(text, r#"{"type":"cancel","request":7}"#);
     assert_eq!(serde_json::from_str::<ClientMsg>(&text).unwrap(), cancel);
+}
+
+/// Everything a drag needs, from the question what moves to the numbers of its end.
+#[test]
+fn the_messages_of_a_drag_survive_json() {
+    let at = |row: f64| vec![vec![row], vec![]];
+    let joint = Joint {
+        name: "the joint between `arm` and `wrist` of `robot`".into(),
+        assembly: "robot".into(),
+        copy: 2,
+        copies: 2,
+        number: 1,
+        members: ["arm".into(), "wrist".into()],
+        source: None,
+        position: None,
+        own: None,
+        formula: Some("2 * lift".into()),
+        unit: "deg".into(),
+        unranged: true,
+    };
+    let limit = Limit {
+        row: None,
+        name: "hub".into(),
+        value: 9.278,
+        unit: "mm".into(),
+        source: None,
+    };
+    let stand = |end| Stand {
+        at: at(0.1),
+        moved: vec![Moved {
+            node: 3,
+            pose: Pose::shifted([0.0, 0.0, 4.64]),
+        }],
+        squeezed: vec![Squeezed {
+            node: 4,
+            seat: [0.0, 0.0, 30.0],
+            axis: [0.0, 0.0, -1.0],
+            length: [22.0, 17.36],
+        }],
+        pale: vec![5],
+        values: vec![4.64],
+        left: 0.0,
+        end,
+    };
+    let machine = Machine {
+        assembly: 1,
+        home: at(0.0),
+        rows: vec![MachineRow {
+            of: RowOf::Joint {
+                name: joint.name.clone(),
+            },
+            unit: "deg".into(),
+            value: 0.0,
+            range: Some([-90.0, 90.0]),
+            drawn: true,
+            source: None,
+        }],
+        parts: vec![
+            PartMoves {
+                node: 2,
+                moves: Moves::Fixed,
+            },
+            PartMoves {
+                node: 3,
+                moves: Moves::With { rows: vec![0] },
+            },
+        ],
+        joints: vec![joint.clone()],
+    };
+    let position = JointPin::Position("37deg".into());
+    let answers = [
+        Answer::Movable(Movable {
+            machines: vec![machine],
+        }),
+        Answer::Stand(stand(StandEnd::Stopped { by: vec![limit] })),
+        Answer::OtherWay {
+            way: vec![stand(StandEnd::Underway), stand(StandEnd::Reached)],
+        },
+        Answer::Settled(Settled::Unchanged),
+        Answer::Settled(Settled::Numbers {
+            pins: [
+                ("hub".to_string(), Some("4.64mm".to_string())),
+                ("reach".to_string(), None),
+            ]
+            .into(),
+            joints: [
+                (joint.name.clone(), Some(position.clone())),
+                ("another".into(), Some(JointPin::Released)),
+                ("a third".into(), None),
+            ]
+            .into(),
+            still: [("a fourth".into(), Some(position.clone()))].into(),
+            stands: Box::new(stand(StandEnd::Reached)),
+            other_side: false,
+        }),
+    ];
+    for answer in answers {
+        let text = serde_json::to_string(&answer).unwrap();
+        assert_eq!(serde_json::from_str::<Answer>(&text).unwrap(), answer);
+    }
+
+    let pull = Pull {
+        drag: 7,
+        node: 3,
+        point: [1.0, 2.0, 3.0],
+        from: at(0.0),
+        sight: Sight {
+            from: [0.0, -100.0, 3.0],
+            direction: [0.0, 1.0, 0.0],
+            pixel: 0.2,
+        },
+    };
+    let edit = JointEdit {
+        to: Some(position.clone()),
+        built: 4,
+        // Not the same as none.
+        still: Some(Still { pin: None }),
+    };
+    let queries = [
+        Query::Movable,
+        Query::Pull(pull.clone()),
+        Query::OtherWay(pull),
+        Query::Move(MoveRow {
+            drag: 8,
+            assembly: 1,
+            row: 0,
+            value: 37.0,
+            from: at(0.0),
+        }),
+        Query::Settle(Settle {
+            drag: 8,
+            assembly: 1,
+            from: vec![vec![0.5]],
+            at: at(0.6),
+            typed: vec![(0, 7.9375)],
+        }),
+    ];
+    let mut said: Vec<ClientMsg> = queries
+        .map(|query| ClientMsg::Query {
+            request: 1,
+            generation: 4,
+            query,
+        })
+        .into();
+    said.push(ClientMsg::SetParams {
+        pins: BTreeMap::new(),
+        live: false,
+        edited: None,
+        joints: [(joint.name.clone(), edit)].into(),
+        pose: true,
+    });
+    for msg in said {
+        let text = serde_json::to_string(&msg).unwrap();
+        assert_eq!(serde_json::from_str::<ClientMsg>(&text).unwrap(), msg);
+    }
 }
