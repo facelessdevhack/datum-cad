@@ -203,13 +203,17 @@ impl Triangles {
     }
 }
 
-/// An STL file as text, with seven digits for each number.
+/// An STL file as text, with seven digits for each number, and with more from 1000 on: all are within 1e-4 mm.
 fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()> {
     fn put(text: &mut String, p: [f64; 3]) {
         for x in p {
             work::tick();
             // As C writes `% 12e`: a sign or a space, and an exponent of two digits at least.
-            let number = format!("{x:.6e}");
+            let mut number = format!("{x:.6e}");
+            let power = number.split_once('e').and_then(|(_, p)| p.parse().ok());
+            if let Some(more @ 3_usize..) = power {
+                number = format!("{x:.*e}", 4 + more.min(12));
+            }
             let (digits, power) = number.split_once('e').unwrap_or((&number, "0"));
             let (sign, power) = match power.strip_prefix('-') {
                 Some(power) => ('-', power),
@@ -438,6 +442,22 @@ mod tests {
                      vertex  1.200000e+01  0.000000e+00  1.500000e+00\n     \
                      vertex  0.000000e+00  1.250000e-07  1.500000e+00\n   endloop\n endfacet\nendsolid\n";
         assert_eq!(written, right);
+        // (Seven digits of the last two would be 1.1e-4 and 5e-4 mm off.)
+        let far = text(
+            &[
+                [999.99994, 999.99996, 0.0],
+                [1234.56789, 0.0, 0.0],
+                [-20000.0006, 0.0, 0.0],
+            ],
+            vec![[0, 1, 2]],
+        );
+        for number in [
+            "  9.999999e+02  9.9999996e+02  0.000000e+00",
+            "  1.2345679e+03  0",
+            " -2.00000006e+04  0",
+        ] {
+            assert!(far.contains(number), "{number}: {far}");
+        }
     }
 
     #[test]
