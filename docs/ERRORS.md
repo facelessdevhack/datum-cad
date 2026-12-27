@@ -935,6 +935,19 @@ emit cut(union(post, base, lid), half);           // [E0338] the same
 **Fix:** connect one of the two to the first part, or list one of them first; or build the part in its
 seat (`move(lid, 0mm, 0mm, 10mm)`, its locator with it).
 
+#### E0339 — a connector joins a part to itself (genuinely fires, `check`)
+Both interfaces of the connector are on one part, in every emitted deliverable and in every group inside
+a part, so it holds nothing in place and the other part stays where it was built. Usually one of the
+two was meant to be on that one.
+```
+glue(base.top, base.bottom);       // [E0339] `lid.bottom` was meant
+emit assembly(base, lid);
+```
+No error: two parts that are one body in a deliverable (`fuse(base, lid)`), and a connector between two
+points of a body that was split into several members and that meet there. A joint or dovetail that joins
+nothing keeps its own `E0723` / `E0794`.
+**Fix:** provide the interface on the other part, or leave the connector out.
+
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
@@ -5103,7 +5116,7 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 |---|---|
 | `E0007` | not a real code — it appears only in a doc-comment example in `diag.rs` |
 | `E0115` | gap in the `E011x` typeck band |
-| `E0333`–`E0335`, `E0339` | gap in the contract-forms band |
+| `E0333`–`E0335` | gap in the contract-forms band |
 | `E0348`, `E0349` | gap in the standard-part band |
 | `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |

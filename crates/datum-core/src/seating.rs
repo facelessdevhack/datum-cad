@@ -605,24 +605,73 @@ fn connector_shapes(design: &Design) -> Vec<[ShapeId; 2]> {
 
 /// The errors of the connectors that do not do what they say in one of the deliverables `roots`:
 /// see the module docs. Each connector is named once for each code. `solved` has the pose of each
-/// deliverable's graph, so that none is solved twice.
+/// deliverable's graph, so that none is solved twice. The second list is for the connectors that join
+/// a part to itself ([`on_one_part`]), which an error of the connector's own kind may say better.
 pub(crate) fn diagnostics(
     design: &Design,
     roots: &[ShapeId],
     solved: &[(&AssemblyGraph, SolveResult)],
-) -> Vec<Diagnostic> {
-    let mut diags: Vec<Diagnostic> = Vec::new();
+) -> [Vec<Diagnostic>; 2] {
+    let mut found = [Vec::new(), Vec::new()];
     if design.connectors.is_empty() {
-        return diags;
+        return found;
     }
     let joined = Joined::new(design, roots);
     let mut seen = BTreeSet::new();
     for &root in roots.iter().filter(|r| seen.insert(**r)) {
-        for d in of_deliverable(design, root, &joined, solved) {
-            if !diags.iter().any(|o| o.code == d.code && o.span == d.span) {
-                diags.push(d);
+        let here = [
+            of_deliverable(design, root, &joined, solved),
+            on_one_part(design, root, &joined),
+        ];
+        for (diags, here) in found.iter_mut().zip(here) {
+            for d in here {
+                let known = |o: &Diagnostic| o.code == d.code && o.span == d.span;
+                if !diags.iter().any(known) {
+                    diags.push(d);
+                }
             }
         }
+    }
+    found
+}
+
+/// `E0339`: the connectors with both sides on one part of the deliverable `root`, which join no two parts
+/// anywhere, in no deliverable and in no group inside a part. (Not one between two points of a body that
+/// was split into several parts and that meet: whichever part was taken for them, it is in its seat.)
+fn on_one_part(design: &Design, root: ShapeId, joined: &Joined) -> Vec<Diagnostic> {
+    let graph = crate::assembly::build_graph_for(design, root);
+    let sides = connector_sides(design, &graph, &joined.shapes);
+    let names = crate::assembly::member_display_names(design, &graph);
+    let mut diags = Vec::new();
+    for (ci, (conn, held)) in design.connectors.iter().zip(sides).enumerate() {
+        let [Owner::Member(a), Owner::Member(b)] = held.map(|h| h.by) else {
+            continue;
+        };
+        let of_split = |s: &ShapeId| graph.settled.iter().any(|(of, _)| of == s);
+        if a != b || joined.between.contains(&ci) || joined.shapes[ci].iter().all(of_split) {
+            continue;
+        }
+        let part = match graph.parts.len() {
+            1 => "the one part of this deliverable".to_string(),
+            _ => crate::assembly::member_in_words(&names, a),
+        };
+        let [first, second] = [conn.a, conn.b].map(|i| interface_name(design, i));
+        let mut d = Diagnostic::error(
+            format!(
+                "this {} joins {part} to itself: its interfaces `{first}` and `{second}` are both on \
+                 that part, so it holds nothing in place. One of them was probably meant to be on \
+                 the other part: provide it there",
+                conn.kind.name()
+            ),
+            conn.span,
+        )
+        .with_code("E0339");
+        for (interface, name) in [(conn.a, first), (conn.b, second)] {
+            if let Some(i) = design.interfaces.get(interface) {
+                d = d.with_label(Label::new(i.span, format!("`{name}` is provided here")));
+            }
+        }
+        diags.push(d);
     }
     diags
 }
@@ -1255,6 +1304,8 @@ struct Joined {
     /// For each connector the groups of the deliverables in which it joins two parts, and these; or all that
     /// it could join, where that is not clear (`E0336`).
     by: BTreeMap<usize, BTreeMap<ShapeId, Vec<ShapeId>>>,
+    /// The connectors whose sides some group of the deliverables has, but not both in one part.
+    between: BTreeSet<usize>,
 }
 
 impl Joined {
@@ -1262,6 +1313,7 @@ impl Joined {
         let shapes = connector_shapes(design);
         let groups = joined_groups(design, &shapes);
         let mut by: BTreeMap<usize, BTreeMap<ShapeId, Vec<ShapeId>>> = BTreeMap::new();
+        let mut between = BTreeSet::new();
         let mut seen = BTreeSet::new();
         for &root in roots.iter().filter(|r| seen.insert(**r)) {
             for id in groups_in(design, root) {
@@ -1269,6 +1321,11 @@ impl Joined {
                     continue;
                 };
                 for (connector, (held, on)) in sides.iter().zip(&shapes).enumerate() {
+                    let [this, other] = held.map(|h| h.by);
+                    let is_one = this == other && this.member().is_some();
+                    if !is_one && ![this, other].contains(&Owner::Missing) {
+                        between.insert(connector);
+                    }
                     let holders = |side: usize| match held[side].by {
                         Owner::Member(m) => vec![m],
                         Owner::Several(..) => closest_members(design, graph, on[side]),
@@ -1284,7 +1341,12 @@ impl Joined {
                 }
             }
         }
-        Self { shapes, groups, by }
+        Self {
+            shapes,
+            groups,
+            by,
+            between,
+        }
     }
 
     /// The connectors that `group`, inside a member with all its parts as they were built, has

@@ -2617,6 +2617,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   that you fused to a part (`assembly(base, fuse(lid, move(base, 28mm, 0mm, 0mm)))`) stays where you put
   it if the assembly follows the connector. A part that nothing joins to the first one stays where it
   was built; a connector that would move or turn it is `E0338`.
+- **A connector joins two parts (`E0339`, checked by `datum check`, every connector kind).** One with
+  both interfaces on one part, in every deliverable and every group, holds nothing in place.
 - **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
@@ -5087,7 +5089,7 @@ frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/
 `E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
 `E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0368` connector to a shape in no emitted
 deliverable, `E0336`/`E0337` connector that means two parts / would move a whole group, `E0338` connector
-between parts that nothing places, `E0366`
+between parts that nothing places, `E0339` connector with both interfaces on one part, `E0366`
 nested part not retained (`datum assembly`), `W0369` a bolt that a later part covers
 (`datum assembly`, a warning), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,

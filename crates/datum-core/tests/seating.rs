@@ -1127,6 +1127,41 @@ fn the_part_itself_is_seated_and_not_a_copy_that_it_was_made_with() {
     }
 }
 
+// Value: protects=a connector whose two interfaces are on one part is an error that names the part (#311); fails_when=the connector is counted and does nothing; why_new=new code; seam=none; no_claim=none
+#[test]
+fn a_connector_that_joins_a_part_to_itself_is_e0339() {
+    let parts = "    let base = box(30mm, 30mm, 10mm);
+    let lid = move(box(30mm, 30mm, 4mm), 0mm, 0mm, 40mm);
+    glue(provide(base.oben, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)), provide(base.unten, S { d: 1mm }, box(1mm, 1mm, 1mm)));\n";
+    for (emit, part) in [
+        ("assembly(base, lid)", "`base`"),
+        ("assembly(lid, fillet(base, 1mm))", "`fillet`"),
+        ("assembly(lid, base); emit base", "`base`"),
+        ("fuse(base, lid)", "the one part"),
+        ("base", "the one part"),
+    ] {
+        let r = design(&format!("{parts}    emit {emit};\n"));
+        let (code, text) = error(&r);
+        assert_eq!(code, "E0339", "{emit}: {text}");
+        for word in [part, "`oben`", "`unten`", "the other part"] {
+            assert!(text.contains(word), "{emit}: {text}");
+        }
+    }
+    // Two parts that are one body somewhere are joined in there, or in the other deliverable.
+    let two = parts.replace("base.unten", "lid.unten").replace(
+        "move(box(30mm, 30mm, 4mm), 0mm, 0mm, 40mm)",
+        "box(30mm, 30mm, 4mm)",
+    );
+    for emit in [
+        "fuse(base, lid)",
+        "assembly(box(5mm, 5mm, 5mm), cut(fuse(base, lid), box(5mm, 5mm, 5mm)))",
+        "fuse(base, lid); emit assembly(base, lid)",
+    ] {
+        let r = design(&format!("{two}    emit {emit};\n"));
+        assert!(r.accepted(), "{emit}: {:?}", r.diagnostics);
+    }
+}
+
 /// Machines of boxes with a known right place, as an assembly, and beside it groups of some of the parts
 /// inside other parts (a fused body, a section view, a moved group), as members of the assembly or emitted
 /// by themselves, in any order. In each group the first part stays, those that are connected to it over
