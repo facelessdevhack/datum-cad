@@ -140,7 +140,9 @@ impl JointPanel {
             }
         };
         for (name, edit) in edits {
-            let known = self.find(name).map(|known| (known.since, known.joint.clone()));
+            let known = self
+                .find(name)
+                .map(|known| (known.since, known.joint.clone()));
             // Meant for a joint that had the name before: told by `late`.
             if known.as_ref().is_some_and(|(since, _)| edit.built < *since) {
                 continue;
@@ -256,7 +258,8 @@ impl JointPanel {
             let name = &known.joint.name;
             // One of another joint of this name stays as it is: the build says that it is gone.
             let held = self.pins.get_mut(name);
-            let Some(held) = held.filter(|held| name_of(&held.joint) == name_of(&known.joint)) else {
+            let Some(held) = held.filter(|held| name_of(&held.joint) == name_of(&known.joint))
+            else {
                 continue;
             };
             held.joint = known.joint.clone();

@@ -28,9 +28,9 @@ use datum_core::mechanism::joint_values;
 use datum_core::mounting_pose::Deliverable;
 use datum_core::Span;
 use datum_view_proto::{
-    self as proto, Answer, Coordinates, Joint, JointPin, Limit, Machine, MachineRow,
-    Movable, MoveRow, Moves, PartMoves, Pose, Pull, Query, QueryError, RowOf, Settle, Settled,
-    Sight, Stand, StandEnd,
+    self as proto, Answer, Coordinates, Joint, JointPin, Limit, Machine, MachineRow, Movable,
+    MoveRow, Moves, PartMoves, Pose, Pull, Query, QueryError, RowOf, Settle, Settled, Sight, Stand,
+    StandEnd,
 };
 
 use super::build::{compile_for_viewer, Compiled};

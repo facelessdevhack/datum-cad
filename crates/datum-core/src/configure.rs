@@ -2157,11 +2157,13 @@ fn part_configured() -> Solid {
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
-                text += PIECES.get(state as usize % (PIECES.len() + 3)).unwrap_or(&"");
+                text += PIECES
+                    .get(state as usize % (PIECES.len() + 3))
+                    .unwrap_or(&"");
             }
-            let every = (1..=text.len()).rev().find_map(|end| {
-                Some((text.get(..end)?.parse::<f64>().ok()?, end))
-            });
+            let every = (1..=text.len())
+                .rev()
+                .find_map(|end| Some((text.get(..end)?.parse::<f64>().ok()?, end)));
             // (`NaN` is not equal to itself.)
             let bits = |found: Option<(f64, usize)>| found.map(|(v, end)| (v.to_bits(), end));
             assert_eq!(bits(leading_number(&text)), bits(every), "{text:?}");
