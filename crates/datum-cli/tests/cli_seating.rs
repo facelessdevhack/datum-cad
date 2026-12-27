@@ -370,6 +370,22 @@ fn the_pocket_is_in_the_middle_of_any_base() {
             [30.0, -20.0],
         ),
         ("round", "cylinder(50mm, 25mm, datum_z())", [0.0, 0.0]),
+        // A bore that leaves the ends of the box, and one that takes a whole end away (#313).
+        (
+            "bored",
+            "bore_hole(box(60mm, 40mm, 25mm), 8mm, datum_z())",
+            [30.0, 20.0],
+        ),
+        (
+            "bored_open",
+            "bore_hole(box(100mm, 40mm, 25mm), 82mm, datum_z())",
+            [54.5, 20.0],
+        ),
+        (
+            "fused",
+            "fuse(box(60mm, 40mm, 25mm), move(box(20mm, 40mm, 25mm), 55mm, 0mm, 0mm))",
+            [37.5, 20.0],
+        ),
     ] {
         let volume = pocket_volume(&dir, name, base, middle);
         assert!(

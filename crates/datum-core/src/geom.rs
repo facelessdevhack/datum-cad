@@ -9651,12 +9651,21 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// `None` if the chain does not bottom out in a `box` (then [`Self::pocket_site`] measures
     /// the base, and an insertion channel is refused, `E0461`).
     fn base_box_extents(&self, id: ShapeId) -> Option<(f64, f64, f64)> {
+        self.base_box(id).map(|(extents, _)| extents)
+    }
+
+    /// [`Self::base_box_extents`], and whether a bore is on the way: it can take away a whole end of the
+    /// box.
+    fn base_box(&self, id: ShapeId) -> Option<((f64, f64, f64), bool)> {
         let mut cur = id;
+        let mut bored = false;
         // Bounded walk (the IR is acyclic; cap defensively at the shape count).
         for _ in 0..=self.design.shapes.len() {
             let s = self.design.shapes.get(cur.0)?;
             match &s.kind {
-                ShapeKind::Box { dx, dy, dz } => return Some((dx.value, dy.value, dz.value)),
+                ShapeKind::Box { dx, dy, dz } => {
+                    return Some(((dx.value, dy.value, dz.value), bored));
+                }
                 ShapeKind::Shell { .. }
                 | ShapeKind::Fillet { .. }
                 | ShapeKind::Chamfer { .. }
@@ -9667,6 +9676,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 | ShapeKind::BoreHole { .. }
                 | ShapeKind::PocketToFit { .. }
                 | ShapeKind::InsertionBevel { .. } => {
+                    bored |= matches!(s.kind, ShapeKind::BoreHole { .. });
                     cur = *s.inputs.first()?;
                 }
                 _ => return None,
@@ -9939,16 +9949,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     }
 
     /// The one place that says where a pocket goes. A plain `box` (edited in place or not) has its
-    /// extents in the design; any other base (moved, turned, cut, fused, …) is built and measured.
+    /// extents in the design; any other base (moved, turned, cut, fused, …) is built and measured, and
+    /// so is a box with a bore, which has its own extents if the bore leaves them.
     fn pocket_site(&mut self, base_id: ShapeId, span: Span) -> Result<PocketSite, Diagnostic> {
-        if let Some((dx, dy, dz)) = self.base_box_extents(base_id) {
-            return Ok(PocketSite {
-                cx: dx / 2.0,
-                cy: dy / 2.0,
-                top_z: dz,
-                depth: dz,
-                footprint: dx.min(dy),
-            });
+        let in_design = self.base_box(base_id);
+        let of_box = |(dx, dy, dz): (f64, f64, f64)| PocketSite {
+            cx: dx / 2.0,
+            cy: dy / 2.0,
+            top_z: dz,
+            depth: dz,
+            footprint: dx.min(dy),
+        };
+        if let Some((extents, false)) = in_design {
+            return Ok(of_box(extents));
         }
         let base = self.lower_pocket_base(base_id, span)?;
         let b = self.backend.measure_bbox_tight(base).map_err(|e| {
@@ -9967,6 +9980,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             b.max[1] - b.min[1],
             b.max[2] - b.min[2],
         );
+        if let Some((extents @ (x, y, z), _)) = in_design {
+            let off = [dx - x, dy - y, dz - z].into_iter().chain(b.min);
+            if off.map(f64::abs).fold(0.0, f64::max) <= 1e-4 {
+                return Ok(of_box(extents));
+            }
+        }
         Ok(PocketSite {
             cx: b.min[0] + dx / 2.0,
             cy: b.min[1] + dy / 2.0,
