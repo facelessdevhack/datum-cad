@@ -6,6 +6,16 @@ use datum_kernel::{
 };
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The limits of work belong to the whole program: one test after the other, and each begins with those of the kernel.
+fn limits() -> MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let turn = ONE_AT_A_TIME.lock();
+    set_work_limit(1_000_000_000, 1_000_000);
+    set_shared_work_limit(2_000_000_000);
+    turn.unwrap_or_else(PoisonError::into_inner)
+}
 
 fn ctx() -> UniquePtr<OcctCtx> {
     new_ctx(Digests {
@@ -97,9 +107,9 @@ fn between(told: &str) -> (f64, f64, &str) {
     (number(), number(), parts.next().unwrap())
 }
 
-/// One test, because the limits of work belong to the whole program.
 #[test]
 fn what_nearly_equal_bodies_share() {
+    let _turn = limits();
     let mut c = ctx();
 
     // (#181) A mesh and the same one turned by a hair: corners that lie side by side were joined, then those beside them, and
@@ -177,5 +187,92 @@ fn what_nearly_equal_bodies_share() {
     assert!(
         (pair[0] - pair[1] - low).abs() < 1e-6 && unknown[0].contains("E0519"),
         "{pair:?} {unknown:?}"
+    );
+
+    // The boolean may use up all the work of its operation: what is certain is told all the same, also of the pairs that
+    // come after it.
+    let away = [inside, ball].map(|h| c.pin_mut().translate(h, 100.0, 0.0, 0.0).unwrap());
+    let two = [[inside, away[0]], [ball, away[1]]].map(|of| c.pin_mut().compound(&of).unwrap());
+    let four = c.pin_mut().compound(&two).unwrap();
+    set_shared_work_limit(2_000_000_000);
+    set_work_limit(1_000_000, 0);
+    let told = c.common_volume(inside, ball).unwrap_err();
+    assert_eq!(between(told.what()).0, low, "{}", told.what());
+    assert_eq!(between(told.what()).1, high, "{}", told.what());
+    let told = c.common_volume(two[0], two[1]).unwrap_err();
+    let (least, most, why) = between(told.what());
+    assert!(
+        why.contains("E0519") && least == low && (most - 2.0 * high).abs() < 1e-6,
+        "{}",
+        told.what()
+    );
+    let pairs = c.pin_mut().interference_within(four).unwrap();
+    // (By pair eleven numbers, two volumes and two paths of two solids with their lengths.)
+    let of = |pairs: &[f64], k: usize| {
+        [
+            pairs[19 * k] - pairs[19 * k + 1],
+            pairs[19 * k] + pairs[19 * k + 1],
+        ]
+    };
+    assert_eq!(pairs.len(), 38, "{pairs:?}");
+    let mut unknown = Vec::new();
+    let added_up = c.volume_overlaps(four, &mut unknown).unwrap();
+    assert_eq!(unknown.len(), 2, "{unknown:?}");
+    for k in 0..2 {
+        assert!(
+            unknown[k].contains("E0519") && unknown[k].contains("after 1 million"),
+            "{unknown:?}"
+        );
+        for [least, most] in [of(&pairs, k), of(&added_up, k)] {
+            assert!(
+                (least - low).abs() < 1e-6 && (most - high).abs() < 1e-6,
+                "{least} to {most}"
+            );
+        }
+    }
+}
+
+/// A large block and thousands of small ones in a hall, one of them on its wall, where only a boolean could tell what the
+/// two share, and none may run: each small one is less than half of the last digit of the sum.
+#[test]
+fn a_range_holds_what_many_small_ones_add_to_a_large_one() {
+    let _turn = limits();
+    let mut c = ctx();
+    let side = 0.03125;
+    let mut blocks = vec![c.pin_mut().box3(1e4, 1e4, 1e4).unwrap()];
+    let small = c.pin_mut().box3(side, side, side).unwrap();
+    for k in 0..4096_u32 {
+        let at = [k % 64, k / 64].map(|k| 1.0 + f64::from(k));
+        blocks.push(c.pin_mut().translate(small, at[0], at[1], -1.0).unwrap());
+    }
+    blocks.push(c.pin_mut().translate(small, 1.0, 1.0, -10.0).unwrap());
+    let blocks = c.pin_mut().compound(&blocks).unwrap();
+    let hall = c.pin_mut().box3(10020.0, 10020.0, 10020.0).unwrap();
+    let hall = c.pin_mut().translate(hall, -10.0, -10.0, -10.0).unwrap();
+    set_shared_work_limit(0);
+    let told = c.common_volume(blocks, hall).unwrap_err();
+    let (low, high, _) = between(told.what());
+    // (The large one is a whole number, and so is that times 32768 of the others: this subtraction is exact.)
+    let small_ones = 4097.0 * side * side * side;
+    // Nor is the range wider than the 1e-11 of the volume that any sum of the kernel may be off by.
+    assert!(low <= 1e12 && 1e12 - low < 11.0, "{low}");
+    assert!(high - 1e12 >= small_ones && high - 1e12 < 11.0, "{high}");
+}
+
+/// Two plates in one place, too thin for a ball: they may share nothing, and never more than one of them.
+#[test]
+fn a_group_that_may_share_nothing_has_its_range() {
+    let _turn = limits();
+    let mut c = ctx();
+    let plate = c.pin_mut().box3(10.0, 10.0, 0.001).unwrap();
+    let other = c.pin_mut().translate(plate, 0.0, 0.0, 0.0).unwrap();
+    let group = c.pin_mut().compound(&[plate, other]).unwrap();
+    set_shared_work_limit(0);
+    let told = c.pin_mut().interference_within(group).unwrap_err();
+    let (low, high, why) = between(told.what());
+    assert!(why.contains("E0519"), "{why}");
+    assert!(
+        low == 0.0 && high >= 0.1 && high < 0.1001,
+        "{low} to {high}"
     );
 }

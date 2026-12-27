@@ -2,7 +2,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Once, OnceLock};
 
@@ -62,11 +62,15 @@ impl Failure {
     }
 
     /// The same for a volume of which it is known that it lies between these two (mm³), whatever was known before of a
-    /// part of it.
+    /// part of it. (Nothing is known where no number is the upper one.)
     pub(crate) fn between(self, low: f64, high: f64) -> Failure {
-        match self {
-            Failure::Between(_, _, why) => Failure::Between(low, high, why),
-            why => Failure::Between(low, high, Box::new(why)),
+        let why = match self {
+            Failure::Between(_, _, why) => why,
+            why => Box::new(why),
+        };
+        match high.is_finite() {
+            true => Failure::Between(low, high, why),
+            false => *why,
         }
     }
 
@@ -137,6 +141,21 @@ pub(crate) fn message<T>(
     .map_err(|failure| failure.told(op))
 }
 
+/// Runs a part of an operation whose failure is one of the answers: in words, also where the kernel panics.
+pub(crate) fn in_words<T>(
+    op: &str,
+    part: impl FnOnce() -> Answer<T>,
+) -> std::result::Result<T, String> {
+    let done = catch_unwind(AssertUnwindSafe(part)).unwrap_or_else(|panic| {
+        if panic.is::<work::TooMuchWork>() {
+            // The end of the whole operation.
+            resume_unwind(panic);
+        }
+        Err(Failure::Kernel(said_by(panic.as_ref())))
+    });
+    done.map_err(|failure| failure.told(op))
+}
+
 /// The steps of work (`occt_parallel::work`) that every operation may do. A step takes 30 to 90 ns, so this is about a
 /// minute. The largest one of the examples and of the tests needs a twentieth of what it may do with [`allow_for`].
 const STEPS: u64 = 1_000_000_000;
@@ -156,10 +175,26 @@ pub(crate) fn allow_for(pieces: usize) {
     work::allow(pieces as u64 * PER_PIECE.load(Relaxed));
 }
 
-/// Runs a part of an operation that may do no more than `steps` of work, nor than is left for the operation, and is refused
-/// beyond them as the operation is.
+/// The work that is kept for what an operation still tells when a part of it was stopped: 3 to 9 seconds. A volume and the
+/// points deep in a solid are made once for each solid, and a few rays and distances from there take some thousand steps.
+const RESERVE: u64 = 100_000_000;
+
+/// The operation has parts that [`at_most`] may stop. What it tells then has work of its own, whatever they used up.
+pub(crate) fn keep_a_reserve() {
+    work::allow(RESERVE);
+}
+
+/// Runs a part of an operation that may do no more than `steps` of work, nor than is left for the operation without its
+/// reserve ([`keep_a_reserve`]), and is refused beyond them as the operation is.
 pub(crate) fn at_most<T>(steps: u64, part: impl FnOnce() -> Answer<T>) -> Answer<T> {
-    work::limited(steps.min(work::left()), part).unwrap_or_else(|stopped| Err(too_much(stopped)))
+    let left = work::left().saturating_sub(RESERVE);
+    // (Where the operation ends it, all that this one may do is what it had not finished after.)
+    let limit = match steps < left {
+        true => steps,
+        false => (work::used() + work::left()).saturating_sub(RESERVE),
+    };
+    work::limited(steps.min(left), part)
+        .unwrap_or_else(|_| Err(too_much(work::TooMuchWork { limit })))
 }
 
 /// What one of several tries of an operation on so many pieces may do: a quarter of all.
@@ -173,7 +208,7 @@ pub(crate) fn allow_for_bytes(bytes: usize) {
 }
 
 fn too_much(stopped: work::TooMuchWork) -> Failure {
-    let steps = stopped.limit / 1_000_000;
+    let steps = (stopped.limit + 500_000) / 1_000_000;
     Failure::Coded(
         "E0519",
         format!(

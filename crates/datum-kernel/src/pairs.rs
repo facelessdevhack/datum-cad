@@ -19,7 +19,9 @@ use crate::batch::side_by_side;
 use crate::booleans::boolean_of_groups;
 use crate::bounds::wide_box;
 use crate::context::{OcctCtx, UniquePtr};
-use crate::error::{at_most, called, fail, message, Answer, Failure, Result};
+use crate::error::{
+    at_most, called, fail, in_words, keep_a_reserve, message, Answer, Failure, Result,
+};
 use crate::integral::Integral;
 use crate::operands::{common_room, Operands, Piece, Placed};
 use crate::second_look::{ball_in_both, ball_outside, is_little, off, Ball};
@@ -153,7 +155,8 @@ fn in_both(xs: &[Placed], ys: &[Placed]) -> Answer<Shared> {
     })
 }
 
-/// What two solids share.
+/// What two solids share. For an operation that keeps a reserve ([`keep_a_reserve`]): where the boolean uses up all the work,
+/// it still tells between which volumes that lies.
 fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
     // (Where that cannot be told the boolean has to say it.)
     if apart(a, b, TOUCHING).unwrap_or(false) {
@@ -178,6 +181,8 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
             (true, true) => {}
         }
     }
+    // (Kept for later, so it is not made with what is left for this boolean. An error is told where the volume is needed.)
+    let _ = (a.known.volume(), b.known.volume());
     let shared = || {
         require_few_faces(a, b)?;
         let shared = in_both(from_ref(a), from_ref(b))?;
@@ -202,12 +207,12 @@ pub(crate) fn set_shared_work(steps: u64) {
 fn still_known(a: &Placed, b: &Placed, why: Failure) -> Failure {
     let bounds = || -> Answer<(f64, f64)> {
         let of = [a.known.volume()?, b.known.volume()?];
-        let most = of.map(|of| of.value + of.error);
+        let most = of.map(|of| (of.value + off(of.value, of.error)).next_up());
         let least = ball_in_both(a, b)?.map_or(0.0, |ball| 0.99 * ball.volume());
         Ok((least, f64::min(most[0], most[1])))
     };
     match bounds() {
-        Ok((least, most)) if least <= most && most.is_finite() => why.between(least, most),
+        Ok((least, most)) if least <= most => why.between(least, most),
         _ => why,
     }
 }
@@ -350,30 +355,38 @@ fn share(x: &Piece, y: &Piece, what: &str) -> Answer<Shared> {
 /// Where that cannot be told for two of their solids, the error says between which volumes the whole lies: it is no less
 /// than what any two share, and no more than all pairs together do.
 fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
+    keep_a_reserve();
     let pieces = |s: &Shape| kept.pieces(&kept.of(s)?);
     let (xs, ys) = (pieces(a)?, pieces(b)?);
     // Solid by solid: one boolean of two compounds of many solids takes far more memory.
     let mut total = 0.0;
-    let (mut largest, mut untold) = (0.0_f64, None);
+    // Of the range: how much two share at least, and all together at most (with how far each volume may be off, and every
+    // sum rounded up: thousands of small ones are lost beside a large one). With one pair nobody asks.
+    let (mut largest, mut most, mut untold) = (0.0_f64, 0.0_f64, None);
+    let several = xs.len() * ys.len() > 1;
     let (mut of_x, mut of_y) = (vec![Vec::new(); xs.len()], vec![Vec::new(); ys.len()]);
     for (i, x) in xs.iter().enumerate() {
         work::tick();
         for (j, y) in ys.iter().enumerate() {
             work::tick();
             let shared = match share(x, y, "common_volume") {
-                Ok(shared) => shared.volume,
+                Ok(shared) => shared,
                 Err(Failure::Between(low, high, why)) => {
                     largest = largest.max(low);
-                    total += high;
+                    most = (most + high).next_up();
                     untold = untold.or(Some(*why));
                     continue;
                 }
                 Err(why) => return Err(why),
             };
-            if shared.error.is_finite() {
-                largest = largest.max(shared.value - shared.error);
+            if several && shared.body.is_some() {
+                let unsure = off_by(&shared)?;
+                let shared = shared.volume.value;
+                let off = off(shared, unsure);
+                largest = largest.max((shared - off).next_down());
+                most = (most + (shared + off).next_up()).next_up();
             }
-            let shared = shared.value;
+            let shared = shared.volume.value;
             total += shared;
             if shared > NOTHING_SHARED {
                 of_x[i].push(j);
@@ -381,7 +394,7 @@ fn common_volume_of(kept: &Operands, a: &Shape, b: &Shape) -> Answer<f64> {
             }
         }
     }
-    let within_all = |why: Failure| why.between(largest, total);
+    let within_all = |why: Failure| why.between(largest, most);
     if let Some(why) = untold {
         return Err(within_all(why));
     }
@@ -636,31 +649,42 @@ impl OcctCtx {
     /// Every two solids of `h` that share volume. (`lib.rs`, `decode_overlaps` reads the numbers.)
     pub fn interference_within(&mut self, h: usize) -> Result<Vec<f64>> {
         called("interference", || {
+            keep_a_reserve();
             let pieces = self.operands.pieces(&self.operand(h)?)?;
-            let mut told = Vec::new();
-            let (mut is_certain, mut untold) = (false, None);
+            let (mut found, mut untold) = (Vec::new(), None);
             for (x, y) in pairs_of(&pieces).filter(|(x, y)| x.path != y.path) {
                 work::tick();
                 let overlap = match share(x, y, "interference") {
                     Ok(shared) if shared.volume.value <= NOTHING_SHARED => continue,
-                    Ok(shared) => Overlap {
-                        error: 0.0,
-                        ..Overlap::of(&shared)?
-                    },
+                    Ok(shared) => Overlap::of(&shared)?,
                     Err(Failure::Between(low, high, why)) => {
                         untold = untold.or(Some(*why));
                         Overlap::between(low, high)
                     }
                     Err(why) => return Err(why),
                 };
-                is_certain |= overlap.volume - overlap.error > NOTHING_SHARED;
-                overlap.tell([&x.path, &y.path], [0.0; 2], &mut told);
+                found.push(([&x.path[..], &y.path], overlap));
             }
-            // (Where no two overlap for certain, the reason says more than a range that begins at nothing.)
-            match untold {
-                Some(why) if !is_certain => Err(why),
-                _ => Ok(told),
+            // (How far a volume may be off is told only beside one that is not known.)
+            let is_told = untold.is_none();
+            if let Some(why) = untold {
+                // Where no two overlap for certain, the reason says more than the pairs, and all together no more than this.
+                let ends = |o: &Overlap| [o.volume - o.error, o.volume + o.error];
+                if found.iter().all(|(_, o)| ends(o)[0] <= NOTHING_SHARED) {
+                    let most = |sum: f64, (_, o): &(_, Overlap)| (sum + ends(o)[1]).next_up();
+                    return Err(why.between(0.0, found.iter().fold(0.0, most)));
+                }
             }
+            let mut told = Vec::new();
+            for (paths, mut overlap) in found {
+                work::tick();
+                overlap.error = match is_told {
+                    true => 0.0,
+                    false => off(overlap.volume, overlap.error),
+                };
+                overlap.tell(paths, [0.0; 2], &mut told);
+            }
+            Ok(told)
         })
     }
 
@@ -668,6 +692,7 @@ impl OcctCtx {
     /// they share. `unknown`: why a pair could not be measured, else empty.
     pub fn volume_overlaps(&self, h: usize, unknown: &mut Vec<String>) -> Result<Vec<f64>> {
         called("volume_overlaps", || {
+            keep_a_reserve();
             let whole = self.shape(h)?;
             let loose = Explorer::new(whole, ShapeEnum::Face, ShapeEnum::Solid).more();
             if !loose && Explorer::find(whole, ShapeEnum::Solid).take(2).count() < 2 {
@@ -680,9 +705,9 @@ impl OcctCtx {
                 let (Ok(a), Ok(b)) = (&x.body, &y.body) else {
                     continue;
                 };
-                let measured = message("volume", || match shared_by(a, b) {
+                let measured = in_words("volume", || match shared_by(a, b) {
                     Ok(shared) if shared.volume.value > 0.0 => {
-                        Ok(Some((Overlap::of(&shared)?, String::new())))
+                        Ok(Some((Overlap::or_nothing(&shared)?, String::new())))
                     }
                     Ok(_) => Ok(None),
                     Err(Failure::Between(low, high, why)) => {
@@ -747,6 +772,17 @@ fn in_tolerances(s: &Shape) -> Answer<f64> {
     Ok(hidden)
 }
 
+/// How far (mm³) the volume that two bodies share may be off: by its integral, and an edge that a boolean made may be no
+/// better than its tolerance.
+fn off_by(shared: &Shared) -> Answer<f64> {
+    let Integral { value, error } = shared.volume;
+    let hidden = match &shared.body {
+        Some(body) if value > 0.0 => f64::min(in_tolerances(body)?, MOST_IN_TOLERANCES * value),
+        _ => 0.0,
+    };
+    Ok(error + hidden)
+}
+
 impl Overlap {
     fn of(shared: &Shared) -> Answer<Overlap> {
         let Some(body) = &shared.body else {
@@ -754,19 +790,23 @@ impl Overlap {
         };
         let centre = centre_of(body)?;
         let (x0, y0, z0, x1, y1, z1) = wide_box(body)?.get()?;
-        let Integral { value, error } = shared.volume;
-        let thin = value <= 0.5 * SLIVER * area_of(body)?;
         Ok(Overlap {
-            volume: value,
-            // (An edge that a boolean made may be no better than its tolerance.)
-            error: if thin {
-                value
-            } else {
-                error + f64::min(in_tolerances(body)?, MOST_IN_TOLERANCES * value)
-            },
+            volume: shared.volume.value,
+            error: off_by(shared)?,
             centre: [centre.x(), centre.y(), centre.z()],
             around: [x0, y0, z0, x1, y1, z1],
         })
+    }
+
+    /// The same, and where that is very thin it may be nothing at all.
+    fn or_nothing(shared: &Shared) -> Answer<Overlap> {
+        let mut told = Overlap::of(shared)?;
+        if let Some(body) = &shared.body {
+            if told.volume <= 0.5 * SLIVER * area_of(body)? {
+                told.error = told.volume;
+            }
+        }
+        Ok(told)
     }
 
     /// A volume between these two, anywhere.
@@ -774,7 +814,8 @@ impl Overlap {
         let far = f64::INFINITY;
         Overlap {
             volume: 0.5 * (low + high),
-            error: 0.5 * (high - low),
+            // (With what the two numbers here may be rounded by, and their sum and difference again.)
+            error: 0.5 * (high - low) + 2.0 * f64::EPSILON * high,
             centre: [0.0; 3],
             around: [-far, -far, -far, far, far, far],
         }
