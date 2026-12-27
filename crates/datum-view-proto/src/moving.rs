@@ -228,8 +228,8 @@ pub enum StandEnd {
     /// The same question from here comes nearer: ask on, also when the pointer rests.
     Underway,
     /// Nothing comes nearer: do not ask again before the pointer moves. For a [`Pull`] with more
-    /// than 1 mm `left`, [`crate::Query::OtherWay`] may know better once the pointer has rested
-    /// for 0.3 s.
+    /// than [`Sight::pixel`] `left`, [`crate::Query::OtherWay`] may know better once the pointer
+    /// has rested for 0.3 s.
     Stopped {
         /// What is at the end of its range and holds it back. Empty: nothing in particular, the
         /// point is out of reach.

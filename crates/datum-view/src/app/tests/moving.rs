@@ -466,7 +466,9 @@ fn it_asks_on_while_underway_and_not_once_stopped_nearby() {
     let underway = stand(&s, 2.0, StandEnd::Underway, 3.0);
     answer(&mut rig, Ok(Answer::Stand(underway)));
     assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
-    let near = stand(&s, 3.0, StandEnd::Stopped { by: vec![] }, 0.5);
+    // Within a point of the screen: it is there for the eye, and no other way is looked for.
+    let pixel = pulled(&rig).sight.pixel;
+    let near = stand(&s, 3.0, StandEnd::Stopped { by: vec![] }, 0.5 * pixel);
     answer(&mut rig, Ok(Answer::Stand(near)));
     for _ in 0..4 {
         rig.settle();
@@ -476,6 +478,21 @@ fn it_asks_on_while_underway_and_not_once_stopped_nearby() {
         note(&rig).as_deref(),
         Some("width 3.00 mm, cannot go further")
     );
+}
+
+#[test]
+fn a_part_a_few_points_away_is_near_enough_to_try_another_way() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    let pixel = pulled(&rig).sight.pixel;
+    assert!(3.0 * pixel < 1.0, "well below a millimetre: {pixel}");
+    let near = stand(&s, 3.0, StandEnd::Stopped { by: vec![] }, 3.0 * pixel);
+    answer(&mut rig, Ok(Answer::Stand(near)));
+    for _ in 0..30 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig), ["movable", "pull", "other"]);
 }
 
 #[test]

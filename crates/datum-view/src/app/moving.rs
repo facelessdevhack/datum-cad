@@ -29,10 +29,9 @@ use crate::viewport::{Grab, GrabStep};
 /// Requests of this module have this bit, so they are not those of anybody else.
 const MINE: u64 = 1 << 62;
 
-/// The pointer rests this long before another way to stand is asked for.
+/// The pointer rests this long before another way to stand is asked for, for a part that is still
+/// further from it than a point of the screen.
 const REST: f64 = 0.3;
-/// Only for a part that is still further away than this, mm.
-const FAR: f64 = 1.0;
 /// The way there is shown in this long.
 const WAY: f64 = 0.5;
 /// A pose glides to the next for as long as the answer took, within these.
@@ -842,7 +841,7 @@ impl Moving {
         match result {
             Ok(Answer::Stand(stand)) if asked.kind != Kind::OtherWay => {
                 drag.end = Some(stand.end.clone());
-                drag.far = stand.left > FAR;
+                drag.far = matches!(drag.by, By::Pointer { sight, .. } if stand.left > sight.pixel);
                 if let By::Row { row, .. } = drag.by {
                     let stopped = matches!(stand.end, StandEnd::Stopped { .. });
                     if stopped && stand.left > THERE && !drag.news {
