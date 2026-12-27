@@ -935,6 +935,11 @@ impl Session {
             let gone = &built.summary.gone;
             let why = self.panel.as_mut().map(|p| {
                 p.joints.source_says(built.summary.joints.as_deref());
+                // Nothing asks what moves in a design without an assembly, so no answer would
+                // take the rows of the last one away.
+                if built.scene.assemblies.is_empty() {
+                    p.joints.movable(&Movable::default(), ended.generation);
+                }
                 p.joints.gone(gone)
             });
             for why in why.unwrap_or_default() {

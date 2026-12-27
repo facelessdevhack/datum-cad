@@ -748,3 +748,28 @@ async fn save_says_how_many_joint_values_are_not_in_the_file() {
     });
     assert_eq!(left_out.await, 1);
 }
+
+// Value: protects=the joint rows go with the joints: a design that emits no assembly any more is
+// never asked what moves in it; fails_when=the rows of the last assembly stay in the panel.
+#[tokio::test]
+async fn the_rows_of_an_assembly_that_is_gone_go_with_it() {
+    for design in [DESIGN, FIXED] {
+        let bench = robot(design, |_| {}).await;
+        moved(&bench).await;
+        let mut tab = Browser::connect(&bench).await;
+        rows(&mut tab, |p| !p.joints.is_empty()).await;
+        let plate = Scene {
+            nodes: vec![node(None, NodeRole::Part, "plate", 1)],
+            ..Scene::default()
+        };
+        bench.put("scene.bin", &encode_scene(&plate).unwrap());
+        bench.show().await;
+        let gone = |msg| match msg {
+            ServerMsg::Params { params } => params
+                .is_none_or(|p| p.joints.is_empty())
+                .then_some(()),
+            _ => None,
+        };
+        tab.until(gone).await;
+    }
+}
