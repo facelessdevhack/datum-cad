@@ -4038,3 +4038,50 @@ fn a_cut_of_two_turned_cones_comes_back() {
     assert!(cut > 1.0 && cut < 755.0, "{cut}");
     assert!((cut - same).abs() < 1e-3, "{cut} and {same}");
 }
+
+/// The exit code of `datum <command>` on `source`, and all it said.
+fn command_on(source: &str, command: &str) -> (Option<i32>, String) {
+    let file = unique_tmp("datum_cli_source", "datum");
+    std::fs::write(&file, source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args([command, file.to_str().unwrap()])
+        .env("NO_COLOR", "1")
+        .env("DATUM_GATE_CACHE", "off")
+        .env("DATUM_GEOM_CACHE", "off")
+        .output()
+        .expect("run datum");
+    let _ = std::fs::remove_file(&file);
+    let said = [out.stdout, out.stderr].map(|b| String::from_utf8(b).unwrap());
+    (out.status.code(), said.concat())
+}
+
+// Value: protects=a bent gear train is told about wherever its `emit` stands, also where it is not the
+// only one (issue #252); fails_when=the warning is asked of the last shape of the source, which is one
+// that nobody emits or another deliverable; why_new=no test ran the warning with something after the
+// emit; seam=emit_layout_warnings; no_claim=how far off the gear is
+#[test]
+fn a_tilted_gear_train_is_told_whatever_follows_the_emit() {
+    const TRAIN: &str = "struct GearMesh { module: Length, pa: Angle, teeth: Count }
+fn gear(teeth: Count) -> Solid {
+    let blank = cylinder(2mm * teeth, 6mm, datum_z());
+    provide(blank.axis, GearMesh { module: 2mm, pa: 20deg, teeth: teeth });
+    return blank;
+}
+fn main() {
+    process fdm;
+    let g1 = gear(20); let g2 = gear(20); let g3 = gear(20);
+    connect(mesh(g1), mesh(g2));
+    connect(mesh(g2), mesh(g3));
+    emit assembly(g1, g2, g3);
+    AFTER
+}
+";
+    for after in [
+        "",
+        "let _ = box(1mm, 1mm, 1mm);",
+        "emit box(1mm, 1mm, 1mm);",
+    ] {
+        let (_, said) = command_on(&TRAIN.replace("AFTER", after), "verify");
+        assert_eq!(said.matches("[W0420]").count(), 1, "{after}: {said}");
+    }
+}

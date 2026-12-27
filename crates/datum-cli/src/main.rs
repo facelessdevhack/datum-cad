@@ -1643,7 +1643,7 @@ fn run_build(
     // tilted the layout off-axis, warn BEFORE writing so the bent train isn't shipped
     // silently (the meshes are still interference-free — this is a pose, not a mesh,
     // defect).
-    emit_layout_warnings(design, &source);
+    emit_layout_warnings(design, &emit_roots(&result), &source);
 
     // D13: the shared pre-write gate runs BEFORE the file is written.
     let roots = emit_roots(&result);
@@ -2321,7 +2321,7 @@ fn run_export(
         );
         return ExitCode::from(2);
     }
-    emit_layout_warnings(design, &source);
+    emit_layout_warnings(design, &emit_roots(&result), &source);
 
     match part_export::export_parts(
         design,
@@ -2538,7 +2538,7 @@ fn verify_design(
     }
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
-    emit_layout_warnings(design, source);
+    emit_layout_warnings(design, roots, source);
     // D13: `verify` writes nothing, so it runs the retained-joint proofs directly.
     let (joints, orders) = gate_verdict(design, roots);
     let jointed_roots: Vec<_> = orders
@@ -5994,13 +5994,28 @@ type Built = (String, Vec<datum_core::Diagnostic>);
 /// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
 /// so `build`/`verify` no longer SILENTLY emit a bent train when an even-tooth
 /// driven gear phases the closed-form layout off-axis (only `datum assembly`'s
-/// insertion check noticed it before). Kernel-free; never flips the exit code (a
+/// insertion check noticed it before). It looks at what is emitted, each of the `roots` on its
+/// own, never at the last shape of the source. Kernel-free; never flips the exit code (a
 /// warning, not an error) — the meshes themselves stay interference-free.
-fn emit_layout_warnings(design: &datum_core::ir::Design, source: &SourceMap) {
-    use datum_core::assembly::{build_graph, layout_warnings, solve};
-    let graph = build_graph(design);
-    let solved = solve(design, &graph);
-    let diags = layout_warnings(design, &graph, &solved);
+fn emit_layout_warnings(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+    source: &SourceMap,
+) {
+    use datum_core::assembly::{layout_warnings, solve};
+    if roots.is_empty() {
+        return;
+    }
+    let mut diags = Vec::new();
+    for graph in datum_core::joint::deliverable_graphs(design, roots) {
+        let solved = solve(design, &graph);
+        for warning in layout_warnings(design, &graph, &solved) {
+            // (A sub-assembly emitted on its own and in a bigger one is told about once.)
+            if !diags.contains(&warning) {
+                diags.push(warning);
+            }
+        }
+    }
     report::diagnostics(&diags, source);
 }
 
