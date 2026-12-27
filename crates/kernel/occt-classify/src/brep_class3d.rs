@@ -1259,8 +1259,7 @@ impl SolidClassifier {
                         }
                         continue;
                     }
-                    // (Not in OCCT: a sheet only says whether the point lies on it, and that by its distance, not by that along
-                    // the line.)
+                    // (Not in OCCT: a sheet only says whether the point lies on it, by its distance or by that along the line.)
                     if !is_wall(f) || (inter.nb_pnt() == 0 && inter.is_parallel()) {
                         let surf = BRepAdaptorSurface::new(f, false)?.to_surface();
                         let tol_uv = precision::p_confusion();
@@ -1286,12 +1285,14 @@ impl SolidClassifier {
                             }
                         }
                     }
-                    if !is_wall(f) {
-                        continue;
+                    if is_wall(f) {
+                        walls.extend(walls_of(inter, k));
                     }
-                    walls.extend(walls_of(inter, k));
                     for i in 1..=inter.nb_pnt() {
                         if inter.w_parameter(i).abs() >= parmin.abs() - precision::p_confusion() {
+                            continue;
+                        }
+                        if !is_wall(f) && inter.w_parameter(i).abs() > tol {
                             continue;
                         }
                         parmin = inter.w_parameter(i);

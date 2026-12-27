@@ -122,6 +122,12 @@ fn a_sheet_has_the_points_within_the_tolerance() {
             assert_eq!(c.state(), wanted, "{beside} tolerances beside the sheet");
         }
     }
+    // Beyond the rim by 0.0001, where the nearest place of the plane is no longer in the sheet. The first line, along x, meets
+    // the sheet 0.0008 away.
+    let mut c = SolidClassifier::new(&solid(&[walls(LOW, HIGH, false, 1e-7), vec![slanting]])).unwrap();
+    let [x, y] = [-normal[1], normal[0]].map(|along| 10.0 + 9.0001 * along);
+    c.perform(&Pnt::new(x - 4e-4 * normal[0], y - 4e-4 * normal[1], 11.1), 1e-3).unwrap();
+    assert_eq!(c.state(), State::On, "beyond the rim of the sheet");
 }
 
 /// The line goes through the slot, whose sides are nearer to each other than their tolerances, and then through the sheet.
