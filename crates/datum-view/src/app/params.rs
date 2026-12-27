@@ -271,11 +271,6 @@ impl ParamsPanel {
         number.trim().parse().ok().filter(|v: &f64| v.is_finite())
     }
 
-    /// The number to show: the pin, else the built value.
-    fn value(&self, row: &ParamRow) -> Option<f64> {
-        self.number(row).or(row.value)
-    }
-
     /// Whether the user holds something else than the source says.
     fn changed(&self, row: &ParamRow) -> bool {
         let same = row.own.is_some() && self.number(row) == row.own;
@@ -948,6 +943,7 @@ fn row(
     let elsewhere = |v| moving::differs(v, r.own.or(r.value), &r.unit);
     let changed = panel.changed(r) || seen.value.is_some_and(elsewhere);
     let follows = r.formula.is_some() && !held && seen.value.is_none();
+    let value = moving::said(seen.value, panel.number(r), &r.unit).or(r.value);
     // Below a heading it needs no more than its own name.
     let name = r.group.as_ref().map_or(&r.name, |(_, name)| name);
     let n = Number {
@@ -955,7 +951,7 @@ fn row(
         name,
         unit: &r.unit,
         dimension: &r.dimension,
-        value: seen.value.or(panel.value(r)).unwrap_or(0.0),
+        value: value.unwrap_or(0.0),
         ends: r.range,
         reset_tip: match r.formula {
             Some(_) => "Let it follow its formula again",
@@ -1046,20 +1042,20 @@ fn joint_rows(
     let of = |r: &JointRow| (r.joint.assembly.clone(), r.joint.copy);
     let several = p.joints.iter().any(|r| of(r) != of(&p.joints[0]));
     let mut above = None;
-    if !several {
-        ui.label(RichText::new("Joints").strong().color(t.strong));
-    }
     for r in rows {
-        ui.separator();
-        if several && above != Some(of(r)) {
-            let number = match r.joint.copies {
-                1 => String::new(),
-                _ => format!(" (number {})", r.joint.copy),
+        if above.as_ref() != Some(&of(r)) {
+            let heading = match (several, r.joint.copies) {
+                (false, _) => "Joints".to_owned(),
+                (true, 1) => format!("Joints of {}", r.joint.assembly),
+                (true, _) => format!("Joints of {} (number {})", r.joint.assembly, r.joint.copy),
             };
-            let heading = format!("Joints of {}{number}", r.joint.assembly);
+            if above.is_some() {
+                ui.separator();
+            }
             ui.label(RichText::new(heading).strong().color(t.strong));
             above = Some(of(r));
         }
+        ui.separator();
         ui.push_id(&r.joint.name, |ui| {
             let u = joint_row(ui, panel, r, around, reveal, out);
             used(&r.joint.name, r.range, u);
@@ -1090,7 +1086,8 @@ fn joint_row(
         _ => "Length",
     };
     let name = moving::short(&joint.name);
-    let value = seen.value.or(panel.position(r)).or(r.value).or(joint.own);
+    let value = moving::said(seen.value, panel.position(r), &joint.unit);
+    let value = value.or(r.value).or(joint.own);
     let n = Number {
         called: &joint.name,
         name: &name,

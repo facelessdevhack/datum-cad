@@ -58,9 +58,9 @@ fn machine_scene(generation: u64) -> Scene {
 /// The head moves with the parameter `width` and one with the joint of the wrist.
 fn movable(s: &Scene) -> Movable {
     let p = parts(s);
-    let row = |of, range| MachineRow {
+    let row = |of, unit: &str, range| MachineRow {
         of,
-        unit: "mm".into(),
+        unit: unit.into(),
         value: 0.0,
         range,
         drawn: false,
@@ -83,9 +83,10 @@ fn movable(s: &Scene) -> Movable {
                     RowOf::Parameter {
                         name: "width".into(),
                     },
+                    "mm",
                     Some([0.0, 9.28]),
                 ),
-                row(RowOf::Joint { name: WRIST.into() }, None),
+                row(RowOf::Joint { name: WRIST.into() }, "deg", None),
             ],
             parts,
             joints: vec![],
@@ -665,7 +666,6 @@ fn a_build_that_fails_puts_the_parts_back() {
     assert_eq!(shown(&rig), 12);
 }
 
-#[test]
 /// The list of its problems pushes the model aside, and would pull the held part along.
 #[test]
 fn a_build_that_fails_does_not_move_the_model_under_the_hand() {
@@ -689,6 +689,7 @@ fn a_build_that_fails_does_not_move_the_model_under_the_hand() {
     assert!(rig.app().view_rect.height() < room.height(), "now it is");
 }
 
+#[test]
 fn press_move_esc_press_and_let_go_while_a_build_runs() {
     let mut rig = ready();
     let s = machine_scene(12);
@@ -1665,7 +1666,7 @@ fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
         let mut got = stand(&s, 0.0, StandEnd::Reached, 0.0);
         got.values[row] = 7.9375;
         answer(&mut rig, Ok(Answer::Stand(got)));
-        let rounded = "7.938mm".to_owned();
+        let rounded = format!("7.938{}", ["mm", "deg"][row]);
         let (pins, joints) = match row {
             0 => (
                 BTreeMap::from([(name.to_owned(), rounded)]),
@@ -1676,19 +1677,28 @@ fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
                 BTreeMap::from([(name.to_owned(), JointPin::Position(rounded))]),
             ),
         };
+        let mut stands = stand(&s, 0.0, StandEnd::Reached, 0.0);
+        stands.values[row] = 7.938;
         let numbers = Settled::Numbers {
             pins,
             joints,
-            stands: Box::new(stand(&s, 0.0, StandEnd::Reached, 0.0)),
+            stands: Box::new(stands),
             other_side: false,
         };
+        let field = |rig: &Rig| {
+            let role = egui::accesskit::Role::SpinButton;
+            let field = rig.h.get_by_role_and_label(role, name);
+            field.accesskit_node().numeric_value()
+        };
+        assert_eq!(field(&rig), Some(7.9375), "{name}, before the numbers");
         answer(&mut rig, Ok(Answer::Settled(numbers)));
+        assert_eq!(field(&rig), Some(7.9375), "{name}, while it builds");
         let sent = changes(&rig).pop().expect("built");
         match row {
             0 => assert_eq!(sent.0["width"], "7.9375mm"),
             _ => assert_eq!(
                 sent.2[WRIST].to,
-                Some(JointPin::Position("7.9375mm".into()))
+                Some(JointPin::Position("7.9375deg".into()))
             ),
         }
     }

@@ -887,10 +887,9 @@ impl Moving {
                 },
             };
             // Rounded as the panel rounds, and to the inside of a range: less than one step.
-            let step = if of.unit == "deg" { 0.01 } else { 0.001 };
             let near = |text: &str| {
                 let settled = super::params::typed(text, &of.unit);
-                settled.is_some_and(|v| (v - wanted).abs() < step)
+                settled.is_some_and(|v| (v - wanted).abs() < step(&of.unit))
             };
             if let Some(pin) = pin.filter(|pin| near(pin)) {
                 *pin = format!("{wanted}{}", of.unit);
@@ -1121,8 +1120,13 @@ impl Moving {
         let unit = (self.movable.as_ref()).map(|m| &m.machines[machine].rows[row as usize].unit);
         let stands = self.values.get(&machine);
         let stands = stands.and_then(|v| v.get(row as usize).copied());
-        // As it is rounded when it is let go: with all its digits it would jitter.
-        let stands = stands.map(|v| rounded(v, unit.map_or("", |u| u)));
+        // As it is rounded when it is let go, with all its digits it would jitter; and as it was set
+        // where it got there.
+        let wanted = self.wanted.get(&(machine, row)).copied();
+        let stands = stands.map(|v| match wanted.filter(|w| (v - w).abs() <= THERE) {
+            Some(wanted) => wanted,
+            None => rounded(v, unit.map_or("", |u| u)),
+        });
         // Until it is there it shows what is asked for, from which the next press of a key goes on,
         // and what it got to where that is less.
         let value = match asked {
@@ -1212,6 +1216,13 @@ fn step(unit: &str) -> f64 {
     } else {
         0.001
     }
+}
+
+/// Of where a joint stands and the number the user holds it at the latter, if they are the same but
+/// for the rounding: a typed 7.9375 stays that.
+pub fn said(stands: Option<f64>, held: Option<f64>, unit: &str) -> Option<f64> {
+    let rounded = |v: &f64| held.is_some_and(|held| (v - held).abs() < step(unit));
+    stands.filter(|v| !rounded(v)).or(held)
 }
 
 /// `value` is another number than `own`. How exactly a joint comes to stand depends on how the
