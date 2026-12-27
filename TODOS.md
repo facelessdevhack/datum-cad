@@ -486,7 +486,7 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   CI job) can plant a PASS.  
   _Fix: drop guards that release the slots and cancel the workers; freeze the pair operands
   first, as `cut_measures` does; key the settle cache by content or document the contract; say in
-  AGENTS.md that the cache directory is trusted. A prepared patch passed the Verschalung oracle._  
+  docs/COMPILER.md that the cache directory is trusted. A prepared patch passed the Verschalung oracle._  
   _Source: issue #28 /ship pre-landing review, Claude adversarial (2026-12-09)._
 
 - **[P3] Verdict cache: an imported file swapped during the run**  
