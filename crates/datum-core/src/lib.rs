@@ -206,6 +206,8 @@ pub mod retention;
 // Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
 // solver and the closure residuals.
 pub mod mechanism;
+// Moving a mechanism by hand: from a pose and a pull on one part to the next pose.
+pub mod drag;
 pub mod spring;
 pub mod spring_mount;
 pub mod spring_pose;
