@@ -44,6 +44,8 @@ const RANGE_SLACK: f64 = 1e-7;
 const AT_END: f64 = 1e-6;
 /// The furthest one step moves an unknown, as a part of [`Drag::arm`]: 0.35 rad.
 const STEP_LIMIT: f64 = 0.35;
+/// A step in which nothing moves further than this (mm) is none.
+const STILL: f64 = 1e-7;
 /// Steps per question. More bring nothing: the next question goes on where this one ended.
 const STEPS: usize = 4;
 /// How often a step that closes no loop or comes no nearer is halved.
@@ -222,8 +224,10 @@ pub struct Drag {
     /// The design, without a position for the joints.
     design: Design,
     graph: AssemblyGraph,
-    /// The positions the source gives.
+    /// The positions of the joints in the design.
     given: Vec<Option<f64>>,
+    /// Whether the source gives one, also where a tried value took its place.
+    placed: Vec<bool>,
     walk: FastWalk,
     unknowns: Unknowns,
     followers: Vec<Follower>,
@@ -268,6 +272,12 @@ impl Drag {
 
         let mut drag = Drag {
             given: design.mech_joints.iter().map(|m| m.at).collect(),
+            placed: (design.mech_joints.iter().enumerate())
+                .map(|(j, m)| match sources.get(j) {
+                    Some(source) => source.position.is_some(),
+                    None => m.at.is_some(),
+                })
+                .collect(),
             graph: graph.clone(),
             unknowns: Unknowns::default(),
             followers: followers(&walk),
@@ -742,16 +752,29 @@ impl Drag {
         let mut pose = self.home.clone();
         for direction in freedom.column_iter() {
             let step = 0.05 * self.arm / direction.amax().max(1e-9);
-            // One way may be past the end of a range.
-            let moved = [step, -step].iter().find_map(|step| {
-                let x = direction * *step;
-                self.closed(&pose, scope, &x, BTreeMap::new())
-            });
-            if let Some(moved) = moved {
-                pose = moved;
+            // One way may be past the end of a range: the one that gets further.
+            let mut furthest = 0.0;
+            let mut next = None;
+            for step in [step, -step] {
+                let moved = self.closed(&pose, scope, &(direction * step), BTreeMap::new());
+                let Some(moved) = moved else { continue };
+                let way = self.way(&scope.unknowns, &pose, &moved);
+                if way > furthest {
+                    furthest = way;
+                    next = Some(moved);
+                }
             }
+            pose = next.unwrap_or(pose);
         }
         pose
+    }
+
+    /// How far these unknowns are from one pose to another: the sum of the squares of `x`.
+    fn way(&self, unknowns: &Unknowns, from: &Pose, to: &Pose) -> f64 {
+        let way = |(&(j, c), w): (&(usize, usize), &f64)| {
+            ((to.coordinates[j][c] - from.coordinates[j][c]) * w).powi(2)
+        };
+        unknowns.of.iter().zip(&unknowns.weight).map(way).sum()
     }
 
     /// Choose the rows, lock what they leave open, and say what moves with which row.
@@ -1097,6 +1120,10 @@ impl Drag {
             }
         }
 
+        // Less than that is what the solver leaves of nothing.
+        if x.amax() < STILL {
+            return Err(by);
+        }
         let before = goal.left(at);
         let mut part = 1.0;
         for _ in 0..HALVINGS {
@@ -1421,12 +1448,6 @@ impl Drag {
             }
         }
         let goal = Goal::Point(grab, *sight);
-        let far = |pose: &Pose| -> f64 {
-            let way = |&(j, c): &(usize, usize)| {
-                (pose.coordinates[j][c] - from.coordinates[j][c]) * self.weight(j)
-            };
-            scope.unknowns.of.iter().map(|k| way(k).powi(2)).sum()
-        };
         let mut best: Option<(bool, f64, Moved)> = None;
         for s in 0..8 {
             let at = start(s, &|j| moving.contains(&j));
@@ -1442,7 +1463,8 @@ impl Drag {
             if found.left >= 0.1 * left {
                 continue;
             }
-            let rank = (found.left > sight.pixel, far(&found.pose));
+            let way = self.way(&scope.unknowns, &from, &found.pose);
+            let rank = (found.left > sight.pixel, way);
             if best.as_ref().is_none_or(|(a, b, _)| rank < (*a, *b)) {
                 best = Some((rank.0, rank.1, found));
             }
@@ -1581,7 +1603,7 @@ impl Drag {
             .copied()
             .collect();
         let released: Vec<usize> = (scope.joints.iter().copied())
-            .filter(|j| self.given[*j].is_some() && !set.contains(j))
+            .filter(|j| self.placed[*j] && !set.contains(j))
             .collect();
         let mut other_side = None;
         for more in 0..=6 {
@@ -1633,7 +1655,11 @@ impl Drag {
         }
         let shown = self.shown(joint, now);
         let grid = 10f64.powi(if turns { 2 } else { 3 } + more);
-        let inside = |v: f64| self.inside(joint, self.coordinate(joint, v));
+        // To the last digit, as `E0773` has it.
+        let inside = |v: f64| {
+            let v = self.coordinate(joint, v);
+            (self.range(joint)).is_none_or(|(low, high)| low - 1e-12 <= v && v <= high + 1e-12)
+        };
         let (below, above) = ((shown * grid).floor() / grid, (shown * grid).ceil() / grid);
         let (near, far) = if shown - below <= above - shown {
             (below, above)

@@ -2,7 +2,7 @@
 // the next part turning on it, and a cap with two screws that keeps it there.
 //
 //   datum assembly examples/robot_arm.datum     turns every axis through its range, finds a mounting order
-//   datum serve examples/robot_arm.datum        the 3D view
+//   datum bom examples/robot_arm.datum          what to buy and what to print
 //
 // The axes have ranges and no position: the arm stands as it is drawn, the upper arm up and the
 // forearm forward.
