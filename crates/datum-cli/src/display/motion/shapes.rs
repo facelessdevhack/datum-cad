@@ -339,6 +339,14 @@ impl Search {
             let joined = compiles.into_iter().map(|c| c.join().ok().flatten());
             joined.collect()
         });
+        let silent = found.iter().filter(|f| f.is_none()).count();
+        if silent > 0 {
+            eprintln!(
+                "{silent} of {} other values cannot be compared, so what only stands there counts \
+                 as built from them",
+                SHARES.len()
+            );
+        }
         let unknown = || self.built.loose.clone();
         found
             .into_iter()
@@ -482,10 +490,10 @@ fn main() { process fdm; emit press(32mm); }
     #[test]
     fn a_spring_that_is_no_coil_is_pale_once_its_parts_move_apart() {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-        for (design, to) in [
-            ("printed_leaf_stem", 30.0),
-            ("printed_living_hinge", 15.0),
-            ("torsion_spring", 20.0),
+        for (design, to, pale) in [
+            ("printed_leaf_stem", 30.0, "base"),
+            ("printed_living_hinge", 15.0, "living-hinge-web-1"),
+            ("torsion_spring", 20.0, "spring-1"),
         ] {
             let source = std::fs::read_to_string(examples.join(format!("{design}.datum")));
             let before = built_of(&source.unwrap(), BuildArgs::default());
@@ -494,11 +502,7 @@ fn main() { process fdm; emit press(32mm); }
             let machine = &motion.movable.machines[0];
             let away = row_to(&motion, 0, 0, to, &machine.home);
             assert_eq!(away.squeezed, [], "{design}");
-            println!(
-                "{design}: {:?} {:?}",
-                machine.rows,
-                named(&before, &away.pale)
-            );
+            assert_eq!(named(&before, &away.pale), [pale], "{design}");
             let back = row_to(&motion, 0, 0, machine.rows[0].value, &away.at);
             assert_eq!(back.pale, [0; 0], "{design}");
         }
