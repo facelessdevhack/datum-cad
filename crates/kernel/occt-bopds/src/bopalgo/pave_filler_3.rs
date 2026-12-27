@@ -26,7 +26,7 @@ use crate::boptools::AlgoTools;
 use crate::error::{Error, Result};
 
 /// `BOPAlgo_EdgeEdge::Perform`: the common parts of two edges. Edges far from the origin are intersected near it.
-fn edge_edge(e: [&Edge; 2], r: [(f64, f64); 2], boxes: &[BndBox; 2], fuzz: f64, quick: bool) -> Result<Vec<CommonPrt>> {
+pub(crate) fn edge_edge(e: [&Edge; 2], r: [(f64, f64); 2], boxes: &[BndBox; 2], fuzz: f64, quick: bool) -> Result<Vec<CommonPrt>> {
     let trsf = AlgoToolsBOP::trsf_to_point(&boxes[0], &boxes[1]);
     let place = trsf.as_ref().map(Location::new);
     let [e1, e2] = e.map(|e| place.as_ref().map_or_else(|| e.clone(), |l| e.moved(l)));
