@@ -329,8 +329,9 @@ impl PanelState {
     /// The values the agent had got before it called `show` that the source on screen has not.
     /// Said once.
     pub fn not_taken(&mut self) -> Vec<NotTaken> {
+        let mut joints = self.joints.not_taken();
         if self.unread {
-            return Vec::new();
+            return joints;
         }
         let given = std::mem::take(&mut self.given);
         let has = |change: &ParamChange| {
@@ -338,7 +339,7 @@ impl PanelState {
             row.is_some_and(|row| row.comes_to(&change.to))
         };
         let missing = given.into_iter().filter(|change| !has(change));
-        missing
+        let mut missing: Vec<NotTaken> = missing
             .map(|change| {
                 let row = self.row(&change.name);
                 NotTaken {
@@ -349,7 +350,9 @@ impl PanelState {
                     wanted: change.to,
                 }
             })
-            .collect()
+            .collect();
+        missing.append(&mut joints);
+        missing
     }
 
     /// What `pins` change, as far as the rows are known.

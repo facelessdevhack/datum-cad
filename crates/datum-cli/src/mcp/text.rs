@@ -680,7 +680,7 @@ pub fn values_may_fail(build: u64, values: &[ParamChange]) -> Option<String> {
 pub fn not_taken(values: &[NotTaken]) -> Option<String> {
     let one = |v: &NotTaken| {
         let has = match &v.has {
-            _ if v.gone => "the source has no parameter of that name now".to_string(),
+            _ if v.gone => "the source has nothing of that name now".to_string(),
             Some(has) => format!("the source has {has}"),
             None => "nothing in the source sets it".to_string(),
         };
@@ -1227,7 +1227,7 @@ mod tests {
             gone: true,
         };
         let said = not_taken(&[gone]).unwrap();
-        let named = "you c.tb = 4mm (the source has no parameter of that name now).";
+        let named = "you c.tb = 4mm (the source has nothing of that name now).";
         assert!(said.contains(named), "{said}");
     }
 
