@@ -2193,3 +2193,28 @@ fn a_last_step_that_takes_too_long_at_the_end_of_all_steps_gives_up() {
     assert!(!displaced(&rig), "back to where it was taken");
     assert!(changes(&rig).is_empty());
 }
+
+/// Typed and reached, but taken by hand before its numbers came: Esc gives it back with its digits.
+#[test]
+fn esc_gives_a_typed_number_back_as_it_was_typed() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    set(&mut rig, "width", 7.9375);
+    answer(&mut rig, Ok(reached(&s, 7.9375)));
+    assert_eq!(settle(&rig).typed, [(0, 7.9375)]);
+    let at = rig.screen([PLATE[0] + 7.9375, PLATE[1], PLATE[2]]);
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 9.0)));
+    rig.key(Key::Escape);
+    let ask = settle(&rig);
+    assert_eq!((ask.from, ask.at), (vec![vec![0.0]], vec![vec![7.9375]]));
+    assert_eq!(ask.typed, [(0, 7.9375)]);
+    let_go(&mut rig, at + Vec2::new(30.0, 0.0));
+    // Let go elsewhere, what was typed is over.
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 9.0)));
+    let_go(&mut rig, at + Vec2::new(30.0, 0.0));
+    assert_eq!(settle(&rig).typed, []);
+}

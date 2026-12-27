@@ -140,6 +140,8 @@ struct Before {
     values: Option<Vec<f64>>,
     stands: Option<Arrangement>,
     led: BTreeMap<String, usize>,
+    /// [`Moving::wanted`] of its rows.
+    wanted: Vec<(u32, f64)>,
     /// It had been let go and not yet settled: where that drag began. The question is asked
     /// again.
     resettle: Option<Coordinates>,
@@ -340,12 +342,19 @@ impl Moving {
             .unwrap_or_default()
     }
 
+    /// What the rows of a machine were set to.
+    fn wanted_of(&self, machine: usize) -> Vec<(u32, f64)> {
+        let wanted = self.wanted.range((machine, 0)..=(machine, u32::MAX));
+        wanted.map(|(&(_, row), &value)| (row, value)).collect()
+    }
+
     fn before(&self, machine: usize) -> Before {
         Before {
             at: self.at.get(&machine).cloned(),
             values: self.values.get(&machine).cloned(),
             stands: self.stands.get(&machine).cloned(),
             led: self.led.clone(),
+            wanted: self.wanted_of(machine),
             resettle: None,
         }
     }
@@ -610,14 +619,13 @@ impl Moving {
         let Some(assembly) = m.machines.get(machine).map(|m| m.assembly) else {
             return;
         };
-        let typed = self.wanted.range((machine, 0)..=(machine, u32::MAX));
         let start = from.clone();
         let ask = Settle {
             drag,
             assembly,
             from,
             at: self.coordinates(machine),
-            typed: typed.map(|(&(_, row), &value)| (row, value)).collect(),
+            typed: self.wanted_of(machine),
         };
         let request = self.ask(generation, Query::Settle(ask));
         self.settling.insert(machine, Settling { request, start });
@@ -638,6 +646,9 @@ impl Moving {
         put(&mut self.values, machine, before.values);
         put(&mut self.stands, machine, before.stands);
         self.led = before.led;
+        self.set_no_more(machine);
+        let wanted = before.wanted.into_iter();
+        (self.wanted).extend(wanted.map(|(row, value)| ((machine, row), value)));
         self.stand_at(now, 0.0);
         if let Some(start) = before.resettle {
             self.settle(drag.number, machine, start);
@@ -1117,9 +1128,6 @@ impl Moving {
             By::Pointer { .. } => None,
         };
         let to = to.unwrap_or_else(|| "The part".into());
-        if let By::Row { row, .. } = drag.by {
-            self.wanted.remove(&(machine, row));
-        }
         self.restore(machine, drag, now);
         Effect::Say(Tone::Bad, format!("{to} could not be reached: {why}"))
     }
