@@ -8,8 +8,8 @@
 
 use crate::MAX_DEGREE;
 
-/// Up to this degree everything is OCCT's: 14 is the highest that it makes itself, and there a surface is off by less than
-/// 1e-7 of its size.
+/// Up to this degree everything is OCCT's, and there a surface is off by less than 1e-7 of its size. Its approximations go no
+/// higher. A face that is extended for a fillet may have 21, a filling the degree that is asked for, and a file any up to 25.
 pub const MOST_FOR_POWERS: i32 = 14;
 
 /// What `Bohm` gives: the value and the derivatives 1 to `n` at `u` in place of the first of the local `poles`, each
