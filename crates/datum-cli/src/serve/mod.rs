@@ -26,6 +26,8 @@ mod handle;
 mod host;
 mod http;
 mod joints;
+#[cfg(test)]
+pub(crate) use joints::Tried;
 mod layout;
 mod log;
 mod messages;
