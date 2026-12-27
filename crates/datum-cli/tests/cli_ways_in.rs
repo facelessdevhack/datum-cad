@@ -18,6 +18,12 @@ fn assembly(name: &str, source: &str) -> (Option<i32>, String) {
     (out.status.code(), said.concat())
 }
 
+fn ordered(name: &str, source: &str) {
+    let (code, said) = assembly(name, source);
+    assert_eq!(code, Some(0), "{source}\n{said}");
+    assert!(said.contains("ORDERED: "), "{said}");
+}
+
 fn shut_in(name: &str, source: &str) {
     let (code, said) = assembly(name, source);
     assert_eq!(code, Some(1), "{source}\n{said}");
@@ -44,5 +50,100 @@ fn main() {{
 }}"
             ),
         );
+    }
+}
+
+// Value: protects=a part whose marker does not point along its pocket goes in along the walls of that,
+// at any angle; fails_when=only the mates and the axes of the world are tried.
+#[test]
+fn a_pocket_is_open_along_its_own_walls() {
+    for angle in [15, 30, 60] {
+        ordered(
+            &format!("pocket_{angle}"),
+            &format!(
+                "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let body = rotate(cut(move(box(12mm, 8mm, 8mm), 7mm, -4mm, -0.5mm), move(box(12mm, 5mm, 5mm), 8.5mm, -2.5mm, 1mm)), 0, 0, 1, {angle}deg);
+    let pill = rotate(move(box(7mm, 4mm, 4mm), 9mm, -2mm, 1mm), 0, 0, 1, {angle}deg);
+    let q = rotate(move(m, 13mm, 0mm, 1mm), 0, 0, 1, {angle}deg);
+    glue(provide(body.q, Seat {{ d: 1mm }}, q), provide(pill.q, Seat {{ d: 1mm }}, q));
+    emit assembly(body, pill);
+}}"
+            ),
+        );
+    }
+}
+
+// Value: protects=a path with turns is found for parts that stand askew as for those along the axes of
+// the world; fails_when=the search turns and steps along the axes of the world alone.
+#[test]
+fn a_capsule_is_turned_out_of_a_frame_that_stands_askew() {
+    ordered(
+        "capsule",
+        "struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let floor = move(box(12mm, 12mm, 3mm), -6mm, -6mm, -2mm);
+    let roof = move(box(12mm, 12mm, 2.5mm), -6mm, -6mm, 4.5mm);
+    let left = move(box(1mm, 12mm, 8mm), -6mm, -6mm, -1.5mm);
+    let right = move(box(1mm, 12mm, 8mm), 5mm, -6mm, -1.5mm);
+    let back = move(box(12mm, 1mm, 8mm), -6mm, -6mm, -1.5mm);
+    let face_a = move(box(4.75mm, 1mm, 8mm), -6mm, 5mm, -1.5mm);
+    let face_b = move(box(4.75mm, 1mm, 8mm), 1.25mm, 5mm, -1.5mm);
+    let frame = rotate(fuse(floor, roof, left, right, back, face_a, face_b), 0, 0, 1, 30deg);
+    let capsule = rotate(move(box(5mm, 2mm, 3.1mm), -2.5mm, -1mm, 1.2mm), 0, 0, 1, 30deg);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    glue(provide(frame.seat, Seat { d: 1mm }, marker), provide(capsule.seat, Seat { d: 1mm }, marker));
+    emit assembly(frame, capsule);
+}",
+    );
+}
+
+// Value: protects=random pockets at random angles against the answer worked out by hand: free along the
+// pocket, or shut by a wall from 0.3 mm on somewhere across it; fails_when=a wall is missed between two
+// samples, or the way along a turned pocket is not found.
+#[test]
+fn a_random_pocket_is_open_exactly_when_nothing_stands_across_it() {
+    let mut state = 20_261_227_u64;
+    let mut next = |from: f64, to: f64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let part = (state >> 40) as f64 / (1_u64 << 24) as f64;
+        ((from + part * (to - from)) * 100.0).round() / 100.0
+    };
+    for case in 0..12 {
+        // Open along +x: the pocket (`wide` x `high`), the part in it with a gap all round, and the wall.
+        let (wide, high, long) = (next(4.0, 12.0), next(4.0, 12.0), next(20.0, 50.0));
+        let (gap, thick, wall) = (next(0.1, 0.5), next(0.5, 4.0), next(0.3, 1.2));
+        let at = next(thick + 0.5, long - 2.0);
+        // (Few of them: that nothing gets out is a long search.)
+        let shut = case % 3 == 0;
+        // (An open one has a sill the part passes over.)
+        let up = if shut { high } else { gap / 2.0 };
+        let turn = ["0, 0, 1", "0, 1, 0", "1, 2, 3"][case / 3 % 3];
+        let turn = format!("{turn}, {}deg", next(0.0, 360.0));
+        let source = format!(
+            "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let pocket = move(box({long}mm, {wide}mm, {high}mm), 0mm, {y}mm, 0mm);
+    let block = move(box({x}mm, {wide}mm + 6mm, {high}mm + 6mm), -3mm, {y}mm - 3mm, -3mm);
+    let wall = move(box({wall}mm, {wide}mm + 1mm, {up}mm + 1mm), {at}mm, {y}mm - 0.5mm, -1mm);
+    let body = rotate(fuse(cut(block, pocket), wall), {turn});
+    let part = rotate(move(box({thick}mm, {wide}mm - {gap}mm * 2, {high}mm - {gap}mm * 2), 0.1mm, {y}mm + {gap}mm, {gap}mm), {turn});
+    let q = rotate(cylinder(1mm, 1mm, datum_z()), {turn});
+    glue(provide(body.q, Seat {{ d: 1mm }}, q), provide(part.q, Seat {{ d: 1mm }}, q));
+    emit assembly(body, part);
+}}",
+            y = -wide / 2.0,
+            x = long + 2.0,
+        );
+        match shut {
+            true => shut_in(&format!("random_{case}"), &source),
+            false => ordered(&format!("random_{case}"), &source),
+        }
     }
 }

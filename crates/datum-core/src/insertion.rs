@@ -109,6 +109,15 @@
 //! counted and bounded, and the poses go into the mounting instructions
 //! ([`InsertionOrder::rigid_paths`]). It can only turn a trapped part into an ordered one.
 //! Finding no path proves nothing new, so the verdict stays what the straight search said.
+//! Only where a measurement failed on a leg nothing else blocks is it INDETERMINATE.
+//!
+//! What is stuck even then is tried where the faces round it lead ([`leads`]), straight on and with
+//! turns: last, so that an order found without stays as it is.
+//!
+//! ## Between the samples
+//!
+//! Every straight sweep, of every body, is checked between its samples too ([`between`]): a thin part
+//! does not pass a thin wall in the gap.
 //!
 //! ## Bolts, washers and panel nuts
 //!
@@ -212,6 +221,7 @@ mod between;
 mod dismantle;
 mod fastener_path;
 pub(crate) mod hardware;
+mod leads;
 mod links;
 mod pieces;
 mod reach;
@@ -1334,16 +1344,6 @@ fn solve_order_located_on(
             }
         })
         .collect();
-    let straight_on = |cands: &mut Vec<Candidate>, m: usize, w: [f64; 3]| {
-        let same = |c: &Candidate| c.pre.is_none() && fastener_path::dot(c.axis, w) > 1.0 - 1e-9;
-        if !cands.iter().any(same) {
-            cands.push(Candidate {
-                axis: w,
-                retraction: retraction_along(&boxes, &reach[m], w),
-                pre: None,
-            });
-        }
-    };
     // (What a link carries goes on where what is round it there leads it, however that stands in the
     // track.)
     let mut between: Vec<Vec<[f64; 3]>> = vec![Vec::new(); n];
@@ -1357,16 +1357,10 @@ fn solve_order_located_on(
             continue;
         }
         let bodies: Vec<(usize, Handle)> = link.iter().map(|&m| (m, handles[m])).collect();
-        let leads = links::Leads::read(backend, &bodies);
+        let leads = leads::Leads::read(backend, &bodies);
         for &m in &carried {
             let ways = leads.ways(m, &boxes[m]);
-            // (The largest faces round it are those of its link, and tell how that stands.)
-            let (major, others) = ways.faces.split_at(ways.faces.len().min(links::MAJOR_WAYS));
-            major.iter().for_each(|&w| straight_on(&mut cands[m], m, w));
-            let from = cands[m].len();
-            let others = others.iter().chain(&ways.between);
-            others.for_each(|&w| straight_on(&mut cands[m], m, w));
-            minor[m] = from..cands[m].len();
+            minor[m] = ways.add_to(&mut cands[m], &boxes, &reach[m]);
             between[m] = ways.between;
         }
     }
@@ -1466,7 +1460,7 @@ fn solve_order_located_on(
             // The world axes as straight withdrawals too (a part whose connectors are all
             // gone still drops out downward).
             for w in WORLD {
-                straight_on(&mut cands[m], m, w);
+                leads::straight_on(&mut cands[m], &boxes, &reach[m], w);
             }
             // First legs: along every straight axis (mate axes and world axes) by the part's
             // own extent + 2 mm; second legs: the world axes across it — then the four
@@ -1534,6 +1528,7 @@ fn solve_order_located_on(
         sboxes: boxes.iter().map(trusted_box).collect(),
         handles,
         boxes,
+        by_faces: vec![usize::MAX; cands.len()],
         cands,
         minor,
         slid,
@@ -1573,6 +1568,7 @@ fn solve_order_located_on(
     let mut rigid_paths = BTreeMap::new();
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
     let mut subassemblies = Vec::new();
+    let mut faces_followed = false;
     // Whether something could not be measured with every bought part on its part ([`aboard`]).
     let mut unsure_aboard = false;
     // The parts that lost their hold when another one was threaded out, each with that one.
@@ -2033,9 +2029,14 @@ fn solve_order_located_on(
             chosen_pre[m] = way.and_then(|c| c.pre);
             continue;
         }
-        if let Some((h, lead, path)) = advanced::hardware_path(&geom, backend, &state.present) {
+        let unmeasured = Default::default();
+        let found = advanced::hardware_path(&geom, backend, &state.present, &unmeasured);
+        if let Some((h, lead, path)) = found {
             state.take_hardware_along(&geom, h, lead, path, maneuvers.len());
             continue;
+        }
+        if let Some(what) = advanced::unmeasured(&geom, &unmeasured) {
+            no_path = advanced::NoPath::NotMeasured(what);
         }
         any_indeterminate |=
             hardware_status(&geom, &mut judge, backend, &state.present) == Status::Indeterminate;
@@ -2049,7 +2050,25 @@ fn solve_order_located_on(
                 continue;
             }
         }
-        any_indeterminate |= unsure_aboard;
+        // Nothing gets out along its mates or round a corner from there: where the faces round a
+        // part lead it.
+        if unapplied.is_none() && !faces_followed {
+            faces_followed = true;
+            let turned = geom.follow_the_faces(&mut judge, backend, &state.present);
+            let mut free = judge.in_the_way(&geom, backend, &state.present).is_some();
+            for &m in &remaining {
+                if free {
+                    break;
+                }
+                let status = judge.leave(&geom, backend, m, &state.present).status;
+                free = status == Status::Pass;
+                any_indeterminate |= status == Status::Indeterminate;
+            }
+            if free || turned {
+                continue;
+            }
+        }
+        any_indeterminate |= unsure_aboard || matches!(no_path, advanced::NoPath::NotMeasured(_));
         let stuck = stuck_hardware(&geom, &mut judge, backend, &state.present);
         // (Profiling only: time the chain's assembly anyway — its verdict is not used.)
         if crate::ride_assembly::profiling() && !chain.is_empty() {
@@ -2093,9 +2112,14 @@ fn solve_order_located_on(
             )
         } else if any_indeterminate {
             let measured = (stuck.iter()).any(|s| s.why.ends_with(dismantle::WASHER_FIRST));
-            let why = match measured {
-                true => "",
-                false => " (some sample overlap could not be measured — e.g. no kernel)",
+            let why = match (&no_path, measured) {
+                (advanced::NoPath::NotMeasured(what), _) => {
+                    format!(" (on a path with turns, {what} could not be measured)")
+                }
+                (_, true) => String::new(),
+                (_, false) => {
+                    " (some sample overlap could not be measured — e.g. no kernel)".to_string()
+                }
             };
             (
                 OrderOutcome::Indeterminate,
@@ -2123,7 +2147,7 @@ fn solve_order_located_on(
                      mate axis without colliding with the others{}{}",
                     member_list(&remaining),
                     match no_path {
-                        advanced::NoPath::NotSearched => "",
+                        advanced::NoPath::NotSearched | advanced::NoPath::NotMeasured(_) => "",
                         advanced::NoPath::NoneFound => {
                             ", and a bounded search for a path with turns found no way out"
                         }
@@ -2462,6 +2486,8 @@ fn solve_spring_order(
         carry_refusals: BTreeMap::new(),
         carry_blockers: BTreeMap::new(),
         rigid_budget: rigid_path::Budget::full(),
+        leads: None,
+        unmeasured_path: None,
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
@@ -3087,6 +3113,10 @@ struct SpringSearch<'a> {
     /// Parts witnessed obstructing a carry, by closing member. These only order trials.
     carry_blockers: BTreeMap<usize, BTreeSet<usize>>,
     rigid_budget: rigid_path::Budget,
+    /// The faces of all the parts, for the paths with turns ([`leads`]).
+    leads: Option<leads::Leads>,
+    /// Why a path with turns is neither found nor ruled out: a measurement failed.
+    unmeasured_path: Option<crate::diag::Diagnostic>,
     /// The work limit of every bench assembly together ([`Self::subassembly`]), so that
     /// what was spent on the machine cannot keep a group from being put together.
     bench_budget: rigid_path::Budget,
@@ -3229,6 +3259,9 @@ impl SpringSearch<'_> {
                         &tried_groups,
                     )? {
                         return Ok(());
+                    }
+                    if let Some(d) = self.unmeasured_path.take() {
+                        unresolved.get_or_insert(d);
                     }
                     continue;
                 }
@@ -3884,7 +3917,16 @@ impl SpringSearch<'_> {
                 let Some(pivot) = rigid_path::center(&moving) else {
                     continue;
                 };
-                let axes = group_axes(self.geom, group);
+                let mut axes = group_axes(self.geom, group);
+                let leads = self.leads.get_or_insert_with(|| {
+                    let members = 0..self.geom.graph.parts.len();
+                    let bodies: Vec<_> = members.map(|m| (m, self.geom.handles[m])).collect();
+                    leads::Leads::read(backend, &bodies)
+                });
+                for &m in group {
+                    axes.extend(leads.major(m, &self.geom.boxes[m]));
+                }
+                let unmeasured = Default::default();
                 let mark = backend.arena_mark();
                 let path = rigid_path::Search {
                     moving: &moving,
@@ -3894,12 +3936,18 @@ impl SpringSearch<'_> {
                     pivot,
                     preferred: &axes,
                     budget: &self.rigid_budget,
+                    turned: None,
+                    unmeasured: &unmeasured,
                 }
                 .find(backend, RigidWaypoint::default(), false, seed_only);
                 if let Err(e) = backend.arena_truncate(mark) {
                     return Err(self.warning(&e.message));
                 }
                 let Some(path) = path else {
+                    if let Some(what) = advanced::unmeasured(self.geom, &unmeasured) {
+                        let why = format!("on a path with turns, {what} could not be measured");
+                        self.unmeasured_path = Some(self.warning(&why));
+                    }
                     continue;
                 };
                 let base = group_base(self.geom, group);
@@ -3959,6 +4007,8 @@ impl SpringSearch<'_> {
                         pivot: lead.pivot,
                         preferred: &[lead.outward],
                         budget: &self.rigid_budget,
+                        turned: None,
+                        unmeasured: &Default::default(),
                     };
                     let start = RigidWaypoint {
                         offset: lead.outward.map(|d| d * lead.lead),
@@ -6502,8 +6552,10 @@ enum Slide {
     Clear,
     /// A measured pose overlaps above the allowance.
     Collide,
-    /// Not certified (unmeasurable, or the pose budget spent).
+    /// Not certified (the pose budget spent, or a value too near the allowance).
     Open,
+    /// A pose the kernel could not measure.
+    Failed,
     /// A pose (its offset) where the bodies touch, within the allowance.
     Contact(f64),
 }
@@ -6548,15 +6600,35 @@ pub(crate) fn continuous_slide_status(
     allowance: f64,
     excused: bool,
 ) -> Status {
-    let mut budget = allowance;
-    slide_split(
+    let way = (axis, travel);
+    slide_status(
+        backend,
+        (moving, mbox),
+        (stat, sbox),
+        way,
+        (allowance, excused),
+    )
+    .0
+}
+
+/// [`continuous_slide_status`], and whether a measurement failed on the way to it.
+fn slide_status(
+    backend: &mut impl GeometryBackend,
+    (moving, mbox): (Handle, &BBox),
+    (stat, sbox): (Handle, &BBox),
+    (axis, travel): ([f64; 3], f64),
+    (allowance, excused): (f64, bool),
+) -> (Status, bool) {
+    let (mut budget, mut failed) = (allowance, false);
+    let status = slide_split(
         backend,
         (moving, *mbox),
         (stat, *sbox),
         axis,
         (travel, allowance, excused),
-        (&mut Vec::new(), &mut budget),
-    )
+        (&mut Vec::new(), &mut budget, &mut failed),
+    );
+    (status, failed)
 }
 
 /// One node of [`continuous_slide_status`]'s split tree (`limits`: its travel, allowance and
@@ -6569,7 +6641,7 @@ fn slide_split(
     (stat, sbox): (Handle, BBox),
     axis: [f64; 3],
     limits: (f64, f64, bool),
-    (planes, budget): (&mut Vec<([f64; 3], f64)>, &mut f64),
+    (planes, budget, failed): (&mut Vec<([f64; 3], f64)>, &mut f64, &mut bool),
 ) -> Status {
     let (travel, allowance, excused) = limits;
     let at = match slide_level(
@@ -6578,6 +6650,10 @@ fn slide_split(
         Slide::Clear => return Status::Pass,
         Slide::Collide => return Status::Fail,
         Slide::Open => return Status::Indeterminate,
+        Slide::Failed => {
+            *failed = true;
+            return Status::Indeterminate;
+        }
         Slide::Contact(at) => at,
     };
     if planes.len() >= SLIDE_SPLIT_DEPTH {
@@ -6621,6 +6697,7 @@ fn slide_split(
         clip(backend, stat, &sbox, n, c + eps),
         clip(backend, moving, &mbox, neg, -(c - eps)),
     ) else {
+        *failed = true;
         return Status::Indeterminate;
     };
     planes.push((n, c));
@@ -6634,7 +6711,7 @@ fn slide_split(
                 upper,
                 axis,
                 limits,
-                (&mut *planes, &mut *budget),
+                (&mut *planes, &mut *budget, &mut *failed),
             ),
         );
     }
@@ -6648,7 +6725,7 @@ fn slide_split(
                     (stat, sbox),
                     axis,
                     limits,
-                    (&mut *planes, &mut *budget),
+                    (&mut *planes, &mut *budget, &mut *failed),
                 ),
             );
         }
@@ -6760,7 +6837,7 @@ fn slide_level(
             SlidePose::Halve => return Slide::Open,
             // An excused seat's overlap (or its unmeasured one) is not judged, as the
             // sampled sweeps skip it; a contact there is still split.
-            SlidePose::Stop(Slide::Collide | Slide::Open) if excused => {}
+            SlidePose::Stop(Slide::Collide | Slide::Open | Slide::Failed) if excused => {}
             SlidePose::Stop(s) => return s,
         }
     }
@@ -6835,7 +6912,7 @@ fn slide_pose(
     if backend.arena_truncate(mark).is_err() {
         return SlidePose::Stop(Slide::Open);
     }
-    probe.unwrap_or(SlidePose::Stop(Slide::Open))
+    probe.unwrap_or(SlidePose::Stop(Slide::Failed))
 }
 
 /// Rotate `handle` about the mating-axis LINE — the axis DIRECTION `axis_dir` passing through
@@ -7467,8 +7544,10 @@ struct LocatedGeom<'a> {
     /// collar's slide travel.
     cands: Vec<Vec<Candidate>>,
     /// Which of each member's candidates lead along minor faces round it on its link only
-    /// ([`links::Leads`]).
+    /// ([`leads`]).
     minor: Vec<std::ops::Range<usize>>,
+    /// Where the ways start that [`Self::follow_the_faces`] gave each member ([`Self::allowance`]).
+    by_faces: Vec<usize>,
     /// Whether the member's retraction is a lock collar's slide travel (constant).
     slid: Vec<bool>,
     /// Where each member's DIAGONAL second legs start in `cands` (its length when it has
@@ -8838,6 +8917,7 @@ impl LocatedGeom<'_> {
         if pre == Status::Fail {
             return Status::Fail;
         }
+        let allowance = self.allowance((m, k));
         let mut swept = sweep_overlap_status(
             backend,
             moving,
@@ -8847,22 +8927,14 @@ impl LocatedGeom<'_> {
             &statics,
             &excused,
             false,
-            PRESS_FIT_ALLOWANCE,
+            allowance,
         );
         if self.both_ways[m] && swept != Status::Fail {
             let (travel, samples) = near_seat(retraction);
             swept = worst(
                 swept,
                 sweep_overlap_status(
-                    backend,
-                    moving,
-                    d,
-                    travel,
-                    samples,
-                    &statics,
-                    &excused,
-                    false,
-                    PRESS_FIT_ALLOWANCE,
+                    backend, moving, d, travel, samples, &statics, &excused, false, allowance,
                 ),
             );
         }
@@ -8881,7 +8953,7 @@ impl LocatedGeom<'_> {
                     &[h],
                     &[ex],
                     false,
-                    PRESS_FIT_ALLOWANCE,
+                    allowance,
                 ),
             );
             if self.both_ways[m] && swept != Status::Fail {
@@ -8897,7 +8969,7 @@ impl LocatedGeom<'_> {
                         &[h],
                         &[ex],
                         false,
-                        PRESS_FIT_ALLOWANCE,
+                        allowance,
                     ),
                 );
             }
@@ -9287,6 +9359,7 @@ impl LocatedGeom<'_> {
             pre,
         } = self.cands[way.0][way.1];
         let excused = self.coax.contains(m, o);
+        let allowance = self.allowance(way);
         let spec = |from, mbox, axis, travel, samples, excused| SweepSpec {
             from,
             mbox,
@@ -9296,7 +9369,7 @@ impl LocatedGeom<'_> {
             stat,
             sbox,
             excused,
-            allowance: PRESS_FIT_ALLOWANCE,
+            allowance,
         };
         let mut sweeps = Vec::with_capacity(4);
         sweeps.extend(self.tool_spec(m, o));
@@ -9332,7 +9405,7 @@ impl LocatedGeom<'_> {
                     stat: whole,
                     sbox: wbox,
                     excused: false,
-                    allowance: PRESS_FIT_ALLOWANCE,
+                    allowance,
                 });
             }
             None => {
@@ -14056,6 +14129,7 @@ mod tests {
                 n
             ],
             minor: vec![0..0; n],
+            by_faces: vec![usize::MAX; n],
             slid: vec![false; n],
             diag_from: vec![1; n],
             both_ways: vec![false; n],
@@ -14688,7 +14762,7 @@ fn main() {
                 (h[0], sb),
                 [1.0, 0.0, 0.0],
                 (100.0, PRESS_FIT_ALLOWANCE, false),
-                (planes, &mut budget),
+                (planes, &mut budget, &mut false),
             )
         };
         assert_eq!(run(&mut Vec::new()), Status::Pass);

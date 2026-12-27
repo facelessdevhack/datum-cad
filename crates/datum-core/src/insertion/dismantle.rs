@@ -38,6 +38,16 @@ impl Judge {
         }
     }
 
+    /// Make room for the ways parts were given since.
+    pub(super) fn grow(&mut self, geom: &LocatedGeom<'_>) {
+        let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(1);
+        if let Some(p) = &mut self.pruned {
+            while p.memos.len() < slots {
+                p.memos.push(PairMemo::new(geom.handles.len()));
+            }
+        }
+    }
+
     /// Whether `m` can leave the state `present` along one of its ways.
     pub(super) fn status(
         &mut self,
@@ -569,7 +579,12 @@ pub(super) fn hopeless_bolts(
             .collect();
         let found = cannot_leave(geom, &mut judge, backend, h, &own);
         let found = found.filter(|(status, _)| *status == Status::Fail);
-        let round = |backend: &mut _| super::advanced::hardware_path(geom, backend, &own).is_some();
+        // (Round a corner, or past what could not be measured.)
+        let round = |backend: &mut _| {
+            let unmeasured = Default::default();
+            super::advanced::hardware_path(geom, backend, &own, &unmeasured).is_some()
+                || unmeasured.get().is_some()
+        };
         if let Some((_, why)) = found.filter(|_| !round(backend)) {
             stuck.push(why);
         }

@@ -1,6 +1,6 @@
 //! Bounded search over rigid poses, optionally with independently moving joints.
 
-use super::{continuous_slide_status, retraction_along};
+use super::{retraction_along, slide_status};
 use crate::assembly::Transform;
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
@@ -70,6 +70,10 @@ const SLIDE_WORK: usize = 500;
 /// (never in time: the same design always gets the same answer).
 pub(super) struct Budget(std::cell::Cell<usize>);
 
+/// The first two bodies whose distance could not be measured where nothing else was in the way: a path
+/// may lead past them, so finding none says nothing.
+pub(super) type Unmeasured = std::cell::Cell<Option<(Handle, Handle)>>;
+
 impl Budget {
     /// The two-bend shaft of `cli_rigid_paths` takes about two thirds of it.
     const FULL: usize = 400_000;
@@ -81,6 +85,11 @@ impl Budget {
     /// The limit of one of `n` searches: a full one each for two, the same together for more.
     pub(super) fn one_of(n: usize) -> Self {
         Self(std::cell::Cell::new(Self::FULL * 2 / n.max(2)))
+    }
+
+    /// Another one, with as much left as this has.
+    pub(super) fn same(&self) -> Self {
+        Self(self.0.clone())
     }
 
     pub(super) fn spent(&self) -> bool {
@@ -121,6 +130,18 @@ pub(super) struct Search<'a> {
     pub pivot: [f64; 3],
     pub preferred: &'a [[f64; 3]],
     pub budget: &'a Budget,
+    /// The limit of the same search along the parts' own faces, where they stand askew.
+    pub turned: Option<&'a Budget>,
+    pub unmeasured: &'a Unmeasured,
+}
+
+/// What is known of two bodies on one leg.
+#[derive(Clone, Copy, PartialEq)]
+enum Past {
+    Clear,
+    Blocked,
+    /// A measurement failed.
+    Unknown,
 }
 
 fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
@@ -276,16 +297,16 @@ fn pair_clear(
     (b, pb): (Solid, Leg),
     meshes: &Meshes,
     budget: &Budget,
-) -> bool {
+) -> Past {
     let speed = pa.speed(a.1) + pb.speed(b.1);
     let mut intervals = vec![(0.0_f64, 1.0_f64, 0)];
     for _ in 0..MAX_INTERVALS {
         let Some((lo, hi, depth)) = intervals.pop() else {
-            return true;
+            return Past::Clear;
         };
         let t = (lo + hi) * 0.5;
         let (Some(at), Some(bt)) = (pa.sample(t), pb.sample(t)) else {
-            return false;
+            return Past::Blocked;
         };
         let reach = (hi - lo) * 0.5 * speed + MARGIN;
         if gap(transformed(a.1, at), transformed(b.1, bt)) > reach {
@@ -295,11 +316,11 @@ fn pair_clear(
             use crate::collide::{judge_quick, Quick, Verdict};
             let (am, bm) = (am.moved(&at), bm.moved(&bt));
             if !budget.take(1, (a.0, b.0), meshes) {
-                return false;
+                return Past::Blocked;
             }
             match judge_quick(&am, &bm, 0.0, reach + 0.1) {
                 Quick::Done(Verdict::Apart(gap)) if gap > reach => continue,
-                Quick::Done(Verdict::Collide) | Quick::Deep(_) => return false,
+                Quick::Done(Verdict::Collide) | Quick::Deep(_) => return Past::Blocked,
                 // Proven apart here, but not by enough for the whole interval. The gap clears
                 // the poses within `gap / speed` of this one: only what lies beyond them is
                 // left. The kernel is asked only within the meshes' own deviations, or when
@@ -313,7 +334,7 @@ fn pair_clear(
             }
         }
         if !budget.take(KERNEL_WORK, (a.0, b.0), meshes) {
-            return false;
+            return Past::Blocked;
         }
         let mark = backend.arena_mark();
         let measured = (|| {
@@ -325,20 +346,23 @@ fn pair_clear(
             Some((false, backend.separation_exceeds(x, y, MARGIN).ok()?))
         })();
         if backend.arena_truncate(mark).is_err() {
-            return false;
+            return Past::Unknown;
         }
         let Some((clear, separated)) = measured else {
-            return false;
+            return Past::Unknown;
         };
         if clear {
             continue;
         }
         if !separated || depth >= MAX_KERNEL_SPLITS {
-            return false;
+            return Past::Blocked;
         }
         intervals.extend([(t, hi, depth + 1), (lo, t, depth + 1)]);
     }
-    intervals.is_empty()
+    match intervals.is_empty() {
+        true => Past::Clear,
+        false => Past::Blocked,
+    }
 }
 
 fn envelope_clear(bounds: BBox, leg: Leg, obstacle: BBox) -> bool {
@@ -409,17 +433,26 @@ impl Search<'_> {
         } else {
             Meshes::new()
         };
+        let world = [AXES[0], AXES[2], AXES[4]];
+        let grid = |search, frame, resolution: f64| Grid {
+            search,
+            frame,
+            meshes: &meshes,
+            bounds,
+            scene: &scene,
+            axes: &axes,
+            start,
+            step: (size / 5.0).clamp(0.5, 6.0) * resolution,
+            angle: std::f64::consts::FRAC_PI_6 * resolution,
+        };
+        let certified = |poses| RigidPath {
+            pivot: self.pivot,
+            threaded_lead,
+            joints: self.joints.iter().map(|j| j.motion.clone()).collect(),
+            poses,
+        };
         for resolution in [1.0, 0.5] {
-            let grid = Grid {
-                search: self,
-                meshes: &meshes,
-                bounds,
-                scene: &scene,
-                axes: &axes,
-                start,
-                step: (size / 5.0).clamp(0.5, 6.0) * resolution,
-                angle: std::f64::consts::FRAC_PI_6 * resolution,
-            };
+            let grid = grid(self, world, resolution);
             let seed = if resolution == 1.0 {
                 grid.seed(backend)
             } else {
@@ -427,18 +460,19 @@ impl Search<'_> {
             };
             if let Some(poses) = seed.or_else(|| (!seed_only).then(|| grid.find(backend)).flatten())
             {
-                return Some(RigidPath {
-                    pivot: self.pivot,
-                    threaded_lead,
-                    joints: self.joints.iter().map(|j| j.motion.clone()).collect(),
-                    poses,
-                });
+                return Some(certified(poses));
             }
             if seed_only {
-                break;
+                return None;
             }
         }
-        None
+        // The steps of that went along the axes of the world. The same along the parts' own faces.
+        let (budget, frame) = self.turned.zip(own_frame(&axes))?;
+        let search = Search { budget, ..*self };
+        [1.0, 0.5]
+            .into_iter()
+            .find_map(|resolution| grid(&search, frame, resolution).find(backend))
+            .map(certified)
     }
 
     /// Whether the meshes show a pose reaching deeper into another body than a contact.
@@ -493,6 +527,8 @@ impl Search<'_> {
         let Some(leg) = Leg::rigid(self.pivot, a, b) else {
             return false;
         };
+        // (Told only of a leg nothing else is in the way of.)
+        let mut unknown = None;
         for &body in self.moving {
             if !self
                 .envelopes
@@ -502,14 +538,14 @@ impl Search<'_> {
                 return false;
             }
             for &fixed in self.fixed {
-                if pair_clear(
-                    backend,
-                    (body, leg),
-                    (fixed, Leg::STILL),
-                    meshes,
-                    self.budget,
-                ) {
-                    continue;
+                let still = (fixed, Leg::STILL);
+                match pair_clear(backend, (body, leg), still, meshes, self.budget) {
+                    Past::Clear => continue,
+                    Past::Unknown => {
+                        unknown.get_or_insert((body.0, fixed.0));
+                        continue;
+                    }
+                    Past::Blocked => {}
                 }
                 // A free part can lift or slide along a certified planar contact.
                 // Rotating legs require positive separation throughout.
@@ -534,29 +570,51 @@ impl Search<'_> {
                     return false;
                 }
                 let mark = backend.arena_mark();
-                let pass = crate::mechanism::place(backend, body.0, &at).is_ok_and(|h| {
-                    if backend.separation_exceeds(h, fixed.0, MARGIN) != Ok(false)
-                        || !self.budget.take(SLIDE_WORK, pair, meshes)
-                    {
-                        return false;
+                let past = (|| {
+                    let Ok(h) = crate::mechanism::place(backend, body.0, &at) else {
+                        return Past::Unknown;
+                    };
+                    match backend.separation_exceeds(h, fixed.0, MARGIN) {
+                        Ok(false) => {}
+                        Ok(true) => return Past::Blocked,
+                        Err(_) => return Past::Unknown,
                     }
-                    continuous_slide_status(
-                        backend,
-                        h,
-                        &transformed(body.1, at),
-                        fixed.0,
-                        &fixed.1,
-                        scale(leg.travel, 1.0 / length),
-                        length,
-                        super::MOTION_CLEARANCE_ALLOWANCE,
-                        false,
-                    ) == Status::Pass
-                });
-                if backend.arena_truncate(mark).is_err() || !pass {
-                    return false;
+                    if !self.budget.take(SLIDE_WORK, pair, meshes) {
+                        return Past::Blocked;
+                    }
+                    let way = (scale(leg.travel, 1.0 / length), length);
+                    let still = (fixed.0, &fixed.1);
+                    let limits = (super::MOTION_CLEARANCE_ALLOWANCE, false);
+                    match slide_status(backend, (h, &transformed(body.1, at)), still, way, limits) {
+                        (Status::Pass, _) => Past::Clear,
+                        (Status::Indeterminate, true) => Past::Unknown,
+                        _ => Past::Blocked,
+                    }
+                })();
+                match past {
+                    _ if backend.arena_truncate(mark).is_err() => return false,
+                    Past::Clear => {}
+                    Past::Unknown => {
+                        unknown.get_or_insert(pair);
+                    }
+                    Past::Blocked => return false,
                 }
             }
         }
+        let mut clear = |backend: &mut _, a: (Solid, Leg), b: (Solid, Leg)| match pair_clear(
+            backend,
+            a,
+            b,
+            meshes,
+            self.budget,
+        ) {
+            Past::Clear => true,
+            Past::Blocked => false,
+            Past::Unknown => {
+                unknown.get_or_insert((a.0 .0, b.0 .0));
+                true
+            }
+        };
         let mut previous: Vec<(&[Solid], Leg)> = Vec::new();
         for (i, j) in self.joints.iter().enumerate() {
             let Some(other) = Leg::joint(j.motion, a.joints[i], b.joints[i]) else {
@@ -566,36 +624,57 @@ impl Search<'_> {
                 if !self
                     .moving
                     .iter()
-                    .all(|&m| pair_clear(backend, (m, leg), (body, other), meshes, self.budget))
+                    .all(|&m| clear(backend, (m, leg), (body, other)))
                 {
                     return false;
                 }
                 if a.joints[i] != b.joints[i]
-                    && (!self.fixed.iter().all(|&f| {
-                        pair_clear(backend, (body, other), (f, Leg::STILL), meshes, self.budget)
-                    }) || !self
-                        .envelopes
+                    && (!self
+                        .fixed
                         .iter()
-                        .all(|&e| envelope_clear(body.1, other, e)))
+                        .all(|&f| clear(backend, (body, other), (f, Leg::STILL)))
+                        || !self
+                            .envelopes
+                            .iter()
+                            .all(|&e| envelope_clear(body.1, other, e)))
                 {
                     return false;
                 }
                 if !previous.iter().all(|&(other_bodies, path)| {
-                    other_bodies.iter().all(|&f| {
-                        pair_clear(backend, (body, other), (f, path), meshes, self.budget)
-                    })
+                    other_bodies
+                        .iter()
+                        .all(|&f| clear(backend, (body, other), (f, path)))
                 }) {
                     return false;
                 }
             }
             previous.push((j.bodies, other));
         }
-        true
+        if unknown.is_some() && self.unmeasured.get().is_none() {
+            self.unmeasured.set(unknown);
+        }
+        unknown.is_none()
     }
+}
+
+/// Three directions square to each other out of `axes`, the first of which is no axis of the world:
+/// how the parts stand that do not stand along those. `None` when all of them do.
+fn own_frame(axes: &[[f64; 3]]) -> Option<[[f64; 3]; 3]> {
+    let square = |a: [f64; 3], b: [f64; 3]| dot(a, b).abs() < 1e-6;
+    let askew = |a: &&[f64; 3]| !AXES.iter().any(|&w| dot(**a, w) > 1.0 - 1e-6);
+    let a = *axes.iter().find(askew)?;
+    let b = *(axes.iter().chain(&AXES)).find(|&&b| square(a, b))?;
+    let c = [0, 1, 2].map(|k| {
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        a[i] * b[j] - a[j] * b[i]
+    });
+    Some([a, b, c])
 }
 
 struct Grid<'a> {
     search: &'a Search<'a>,
+    /// The directions of its steps.
+    frame: [[f64; 3]; 3],
     meshes: &'a Meshes,
     bounds: BBox,
     scene: &'a [BBox],
@@ -605,11 +684,17 @@ struct Grid<'a> {
     angle: f64,
 }
 
-// The first three coordinates are world translations. The next three sample
+// The first three coordinates are translations along the grid's frame. The next three sample
 // rotation vectors. The last two sample blocker positions within their joint ranges.
 type Node = [i8; 8];
 
 impl Grid<'_> {
+    /// So many times `each` along the directions of the frame.
+    fn along(&self, n: &[i8], each: f64) -> [f64; 3] {
+        let way = |i: usize| scale(self.frame[i], f64::from(n[i]) * each);
+        add(add(way(0), way(1)), way(2))
+    }
+
     fn pose(&self, n: Node) -> RigidWaypoint {
         let joints = std::array::from_fn(|i| {
             self.search.joints.get(i).map_or(0.0, |j| {
@@ -619,8 +704,8 @@ impl Grid<'_> {
             })
         });
         RigidWaypoint {
-            offset: std::array::from_fn(|i| self.start.offset[i] + f64::from(n[i]) * self.step),
-            rotation: std::array::from_fn(|i| f64::from(n[i + 3]) * self.angle),
+            offset: add(self.start.offset, self.along(&n[..3], self.step)),
+            rotation: self.along(&n[3..6], self.angle),
             joints,
         }
     }
@@ -690,12 +775,18 @@ impl Grid<'_> {
                 }
             }
         }
-        for angle in [90.0_f64, 45.0, 30.0, 60.0] {
-            for axis in AXES {
-                seeds.push(RigidWaypoint {
-                    rotation: scale(axis, angle.to_radians()),
-                    ..self.start
-                });
+        // (Along the axes of the world first, then along those of the parts' own.)
+        let own =
+            (self.axes.iter().copied()).filter(|a| !AXES.iter().any(|&w| dot(*a, w) > 0.99999));
+        let own: Vec<[f64; 3]> = own.collect();
+        for axes in [&AXES[..], &own] {
+            for angle in [90.0_f64, 45.0, 30.0, 60.0] {
+                for &axis in axes {
+                    seeds.push(RigidWaypoint {
+                        rotation: scale(axis, angle.to_radians()),
+                        ..self.start
+                    });
+                }
             }
         }
         for pose in seeds {
@@ -704,7 +795,7 @@ impl Grid<'_> {
                     return Some([self.start, pose].into_iter().chain(exit).collect());
                 }
                 if pose.joints != [0.0; 2] {
-                    for axis in AXES {
+                    for &axis in AXES.iter().chain(&own) {
                         for distance in [self.step, self.step * 0.5, self.step * 2.0] {
                             let shifted = RigidWaypoint {
                                 offset: add(pose.offset, scale(axis, distance)),
@@ -822,20 +913,26 @@ mod tests {
             ..Leg::STILL
         };
         let meshes = Meshes::new();
-        assert!(!pair_clear(
-            &mut backend,
-            (bodies[0], moving),
-            (bodies[1], Leg::STILL),
-            &meshes,
-            &Budget::full()
-        ));
-        assert!(pair_clear(
-            &mut backend,
-            (bodies[0], moving),
-            (bodies[1], moving),
-            &meshes,
-            &Budget::full()
-        ));
+        assert!(
+            Past::Clear
+                != pair_clear(
+                    &mut backend,
+                    (bodies[0], moving),
+                    (bodies[1], Leg::STILL),
+                    &meshes,
+                    &Budget::full()
+                )
+        );
+        assert!(
+            Past::Clear
+                == pair_clear(
+                    &mut backend,
+                    (bodies[0], moving),
+                    (bodies[1], moving),
+                    &meshes,
+                    &Budget::full()
+                )
+        );
     }
 
     #[test]
@@ -879,6 +976,8 @@ mod tests {
             pivot: [0.0; 3],
             preferred: &[],
             budget: &Budget::full(),
+            turned: None,
+            unmeasured: &Default::default(),
         };
         let end = RigidWaypoint {
             joints: [3.0, -3.0],
@@ -935,6 +1034,8 @@ mod tests {
             pivot: [0.5, 0.75, 0.75],
             preferred: &[],
             budget: &Budget::full(),
+            turned: None,
+            unmeasured: &Default::default(),
         };
         let without_second_slide = Search {
             fixed: &bodies[2..],
