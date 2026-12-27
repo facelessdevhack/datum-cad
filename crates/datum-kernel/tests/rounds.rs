@@ -328,6 +328,93 @@ fn the_round_of_a_cut_ball_is_that_of_the_ball() {
     assert_points_of_the_ball(&mut c, round, R, &inner);
 }
 
+/// Three rounds of 14 mm meet at each corner of what two crossing cylinders and a slanting plane share (#317). The edge
+/// between two of the corners is shorter than the ball's way past them. The rounds ended before the ball that touches all
+/// three faces, and the corners became free surfaces, up to 0.31 mm beside it.
+#[test]
+fn a_corner_behind_the_end_of_a_short_edge_is_part_of_the_ball() {
+    const R: f64 = 14.0;
+    let mut c = new_ctx(DIGESTS);
+    let [one, two] = [66.0, 64.0].map(|d| {
+        let k = c.pin_mut().cylinder(d, 200.0).unwrap();
+        c.pin_mut().translate(k, 0.0, 0.0, -100.0).unwrap()
+    });
+    let (lean, tilt, turn) = (77f64.to_radians(), 95f64.to_radians(), 47f64.to_radians());
+    let two = c.pin_mut().rotate(two, 0.0, 1.0, 0.0, lean).unwrap();
+    let body = c.pin_mut().intersect(one, two).unwrap();
+    let beyond = c.pin_mut().box3(400.0, 400.0, 400.0).unwrap();
+    let beyond = (c.pin_mut().translate(beyond, -200.0, -200.0, 17.0)).unwrap();
+    let beyond = c.pin_mut().rotate(beyond, 0.0, 1.0, 0.0, tilt).unwrap();
+    let beyond = c.pin_mut().rotate(beyond, 0.0, 0.0, 1.0, turn).unwrap();
+    let body = c.pin_mut().cut(body, beyond).unwrap();
+    let round = c.pin_mut().fillet(body, R).unwrap();
+    let normal = [tilt.sin() * turn.cos(), tilt.sin() * turn.sin(), tilt.cos()];
+    let inner: [&dyn Fn([f64; 3]) -> [f64; 3]; 3] = [
+        &within_of([0.0, 0.0, 1.0], 33.0 - R),
+        &within_of([lean.sin(), 0.0, lean.cos()], 32.0 - R),
+        &below(normal, 17.0 - R),
+    ];
+    assert_points_of_the_ball(&mut c, round, R, &inner);
+}
+
+/// A ball of the diameter `size` without all beyond some planes: the distance of each from the middle, and the angles in
+/// degrees by which its normal is turned from Z about Y, and then about Z. The second part gives these normals.
+fn ball_with_flats(
+    c: &mut datum_kernel::UniquePtr<datum_kernel::OcctCtx>,
+    size: f64,
+    flats: &[[f64; 3]],
+) -> (usize, Vec<[f64; 3]>) {
+    let mut body = c.pin_mut().sphere(size).unwrap();
+    let mut normals = vec![];
+    for &[d, tilt, turn] in flats {
+        let (tilt, turn) = (tilt.to_radians(), turn.to_radians());
+        let block = c.pin_mut().box3(400.0, 400.0, 400.0).unwrap();
+        let block = c.pin_mut().translate(block, -200.0, -200.0, d).unwrap();
+        let block = c.pin_mut().rotate(block, 0.0, 1.0, 0.0, tilt).unwrap();
+        let block = c.pin_mut().rotate(block, 0.0, 0.0, 1.0, turn).unwrap();
+        body = c.pin_mut().cut(body, block).unwrap();
+        normals.push([tilt.sin() * turn.cos(), tilt.sin() * turn.sin(), tilt.cos()]);
+    }
+    (body, normals)
+}
+
+/// The lines of these rounds cross at a corner within 0.00002 mm. A corner was part of the ball only where they cross within
+/// 0.00001 mm: a free surface was drawn there, 1.8 mm inside the ball (#317).
+#[test]
+fn a_corner_whose_rounds_meet_by_a_hair_is_part_of_the_ball() {
+    const R: f64 = 7.5;
+    const SIZE: f64 = 33.6;
+    let flats = [[6.0, 0.0, 0.0], [1.3, 93.2, 94.1], [6.9, 100.5, 208.5]];
+    let mut c = new_ctx(DIGESTS);
+    let (body, normals) = ball_with_flats(&mut c, SIZE, &flats);
+    let round = c.pin_mut().fillet(body, R).unwrap();
+    let ball = |p: [f64; 3]| {
+        let far = p.iter().map(|x| x * x).sum::<f64>().sqrt();
+        p.map(|x| x * f64::min((SIZE / 2.0 - R) / far, 1.0))
+    };
+    let sides: Vec<_> = (0..flats.len())
+        .map(|i| below(normals[i], flats[i][0] - R))
+        .collect();
+    let mut inner: Vec<&dyn Fn([f64; 3]) -> [f64; 3]> = vec![&ball];
+    inner.extend(
+        sides
+            .iter()
+            .map(|side| side as &dyn Fn([f64; 3]) -> [f64; 3]),
+    );
+    assert_points_of_the_ball(&mut c, round, R, &inner);
+}
+
+/// The free surface that closed a corner here lay up to 0.77 mm beside the ball, and nothing said so (#317).
+#[test]
+fn a_free_surface_beside_the_ball_at_a_corner_of_three_rounds_is_refused() {
+    let mut c = new_ctx(DIGESTS);
+    let flats = [[6.9, 0.0, 0.0], [8.8, 83.5, 316.5], [3.8, 71.1, 292.9]];
+    let (body, _) = ball_with_flats(&mut c, 60.0, &flats);
+    let place = place_beside_the_ball(c.pin_mut().fillet(body, 14.0));
+    // At the corner below, where the ball and two of the flat sides meet.
+    assert!(place[2] < -15.0, "{place:?}");
+}
+
 /// What two crossing cylinders share, with a flat side (#283).
 #[test]
 fn the_round_of_crossed_cylinders_is_that_of_the_ball() {

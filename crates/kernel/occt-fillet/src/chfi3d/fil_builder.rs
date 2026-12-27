@@ -26,13 +26,18 @@ use occt_brepadaptor::{BRepAdaptorSurface, CurveAdaptor, CurveOnSurface};
 use occt_geom::geom2d::GeomCurve2d;
 use occt_geom::{GeomAdaptorSurface, GeomCurve, GeomSurface, HCurve, SurfaceType};
 use occt_geomfill::law::{HLawFunction, LawFunc, LawFunction};
-use occt_gp::{elslib, precision, Circ, Pnt, Pnt2d, XY};
+use occt_gp::{elslib, precision, Circ, Pnt, Pnt2d, XY, XYZ};
 use occt_math::function::Function;
 use occt_math::{FunctionRoot, Vector};
+use occt_topo::brep::tool as brep_tool;
 use occt_topo::{topods, Builder as BRepBuilder, Edge, Face, Orientation, Shape, State, Vertex};
 
-use super::builder_0::{edge_from_v1, evalconti, index_of_surf_data};
+use super::builder_0::{edge_from_v1, evalconti, index_of_surf_data, vertex_pnt};
 use super::builder_6::fil_vertex;
+use super::corner_check::on_three;
+use super::fil_builder_c2::direction_at;
+use super::fil_builder_c3::one_radius;
+use super::patch_check::Support;
 use super::{Builder, BuilderKind, FilletShape, SearchSing};
 use crate::brep_blend::{
     CurvPointRadInv, HArc, HDomain, Line, RstRstConstRad, RstRstEvolRad, SurfCurvConstRadInv, SurfCurvEvolRadInv,
@@ -1509,6 +1514,7 @@ impl Builder {
     /// one that ends on the same face stays as long as it is.
     pub fn fil_extent_three_corner(&mut self, v: &Vertex, ls: &[HStripe]) -> Result<()> {
         let coeff = 0.1;
+        let ball = if self.repaired { self.ball_in_corner(v, ls)? } else { None };
         for (k, stripe) in ls.iter().enumerate() {
             let mut sens = 0;
             index_of_surf_data(v, stripe, &mut sens)?;
@@ -1523,6 +1529,16 @@ impl Builder {
             }
             let d_u = whole_length(&spine)?;
             if sp.type_of_concavity() != TypeOfConcavity::Convex || sp.status(start) != ChFiDSState::OnSame {
+                // The round must reach the ball that touches all three faces, and a little more for its lines to cross.
+                if let Some((from_vertex, r)) = ball {
+                    let along = direction_at(v, stripe, sens)?;
+                    let more = 0.1 * r - from_vertex.dot(along.xyz());
+                    if more > d_u * coeff && more < 4.0 * r {
+                        let (par, tgt) = if start { (-more, 0.0) } else { (d_u + more, d_u) };
+                        longer(&spine, start, par, tgt)?;
+                        continue;
+                    }
+                }
                 if start {
                     longer(&spine, true, -d_u * coeff, 0.0)?;
                 } else {
@@ -1531,6 +1547,37 @@ impl Builder {
             }
         }
         Ok(())
+    }
+
+    /// The centre of the ball that touches all three faces at the vertex `v`, seen from there, and its radius, where the
+    /// rounds `ls` have one radius and are all in hollows or all on ridges.
+    fn ball_in_corner(&self, v: &Vertex, ls: &[HStripe]) -> Result<Option<(XYZ, f64)>> {
+        let Some(r) = one_radius(ls)? else { return Ok(None) };
+        let kinds = ls.iter().map(|s| Ok(spine_of(s)?.get().type_of_concavity())).collect::<Result<Vec<_>>>()?;
+        let sign = if kinds.iter().all(|&kind| kind == TypeOfConcavity::Convex) {
+            -1.0
+        } else if kinds.iter().all(|&kind| kind == TypeOfConcavity::Concave) {
+            1.0
+        } else {
+            return Ok(None);
+        };
+        let mut faces: Vec<Face> = vec![];
+        for f in self.my_vf_map.find_from_key(v)? {
+            if faces.iter().all(|other| !other.is_same(f)) {
+                faces.push(topods::face(f)?);
+            }
+        }
+        let (mut on, mut start) = (vec![], [0.0; 6]);
+        for (k, f) in faces.iter().enumerate().take(3) {
+            let Some(surface) = brep_tool::surface_transformed(f)? else { return Ok(None) };
+            let at = brep_tool::parameters(v, f)?;
+            [start[2 * k], start[2 * k + 1]] = [at.x(), at.y()];
+            let outside = if f.orientation() == Orientation::Reversed { -r } else { r };
+            on.push(Support::new(&surface, &[at], sign * outside)?);
+        }
+        let ([a, b, c], 3) = (&on[..], faces.len()) else { return Ok(None) };
+        let vertex = vertex_pnt(v)?.xyz();
+        Ok(on_three([a, b, c], start).map(|(centre, _)| (centre - vertex, r)))
     }
 
     /// `ChFi3d_FilBuilder::SetRegul`, ChFi3d_FilBuilder.cxx line 2595: writes on the edges of the result how smooth the

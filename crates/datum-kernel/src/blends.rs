@@ -78,7 +78,7 @@ const GUIDE_SAG: f64 = 1.0e-3;
 /// How far apart (mm) the faces of a round may lie where they meet, for it to be taken without a look at the other ways:
 /// a hundred times what the kernel is asked for.
 const GAP: f64 = 1.0e-2;
-/// How far (mm) a free surface of a round, or the one that closes its end, may lie from the ball that rolls.
+/// How far (mm) a free surface of a round, or the one that closes its end or a corner, may lie from the ball that rolls.
 const PATCH: f64 = 1.0e-2;
 /// The deflection of the triangles that prove a round with a wider gap.
 const PROOF_DEFLECTION: f64 = 1.0e-2;

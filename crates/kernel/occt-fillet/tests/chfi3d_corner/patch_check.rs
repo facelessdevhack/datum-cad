@@ -31,7 +31,7 @@ fn a_ball_on_an_edge_is_asked_below_the_one_on_both_faces() {
     // The ball about (-10, 10, -15) touches the edge at (0, 0, -20), and this lies between that and z = 0.
     let p = XYZ::new(-1.0, 1.0, -18.0);
     let off = 171f64.sqrt() - 15.0;
-    assert!(from_faces(&on, &p, ENOUGH, &mut None).is_none());
+    assert!(from_faces(on.each_ref(), &p, ENOUGH, &mut None).is_none());
     let told = beside(&on, &[rail], &p, ENOUGH, &mut None);
     assert!(told.is_some_and(|told| (told - off).abs() < 1.0e-6), "{told:?}, not {off}");
 }
