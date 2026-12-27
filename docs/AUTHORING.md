@@ -193,8 +193,9 @@ fit **compiler-verified**, not hoped. You **never type the foreign part's size**
 - **`pocket_to_fit(base, mate, fit)`** sizes a coaxial pocket in `base` from the part's
   **measured** mate Ø + the `fit`'s clearance band. The pocket is the `H7` datum hole;
   `fit` is a single **shaft** class — `g6`/`f7` (a running clearance), `k6` (transition),
-  `p6`/`s6` (a press). An invalid fit (a *hole* where a shaft is wanted) is `E0452`; a
-  pocket that would exceed the base wall is `E0456`.
+  `p6`/`s6` (a press). It goes through the middle of the base, wherever the base stands. An
+  invalid fit (a *hole* where a shaft is wanted) is `E0452`; a pocket that would exceed the
+  base wall is `E0456`.
 - **`insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)`** ramps the pocket
   `mouth` edges so the part self-guides in; the chamfer setback is **derived** from
   `clearance` + `lead_in` (not an authored raw setback). A non-positive/too-deep
@@ -539,6 +540,7 @@ These take **bare norm tokens** (an identifier like `M8`, or an integer like `60
 |---|---|---|
 | `cap_screw(size, length)` | `StandardPart` | `cap_screw(M8, 20)` → ISO 4762 M8x20 (length is **required**) |
 | `plain_washer(size)` | `StandardPart` | `plain_washer(M8)` → ISO 7089 plain washer for an M8 screw |
+| `thread_insert(size, length)` | `StandardPart` | `thread_insert(M3, 5.7mm)` → a thread insert, further argument of `bolt` |
 | `hex_nut(size)` | `StandardPart` | `hex_nut(M8)` → ISO 4032 (must **not** carry a length) |
 | `ball_bearing(designation)` | `StandardPart` | `ball_bearing(608)` → ISO 15 / DIN 625 |
 
@@ -573,7 +575,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `nest(pocket: Face, part: Face)` | form-fit nest — located, NOT fastened; must be retained by a part closed over it | `nest(bin.coil_seat, coil.seat);` |
 | `panel_mount(hole: Face, part: Face[, nut])` | bought part through a panel hole, clamped by its own nut (all 6 DOF); the optional `nut` (`hex_nut(M…)` or a nut `Solid`) is placed under the panel, exported and collision-checked — needs `t: Length` in the hole's signature | `panel_mount(bin.socket_hole, socket.flange, hex_nut(M8));` |
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
-| `bolt(a: Face, b: Face, fastener: StandardPart[, washer: StandardPart])` | join two interfaces through a fastener, optionally seating a matching washer beneath a cap screw head | `bolt(plate_a.inner, plate_b.inner, cap_screw(M8, 20), plain_washer(M8));` |
+| `bolt(a: Face, b: Face, fastener: StandardPart[, washer: StandardPart][, nut: StandardPart])` | join two interfaces through a fastener, optionally with a matching washer beneath a cap screw head, and a `hex_nut` or `thread_insert` it is put into | `bolt(plate_a.inner, plate_b.inner, cap_screw(M8, 20), plain_washer(M8));` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 | `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` / `tongue_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
 | `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.16) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
@@ -1976,7 +1978,8 @@ Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/p
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
 not carried into its member, `E0365` a redundant located connector that does not line up (a
 mis-drilled hole pattern), `E0368` a connector to a shape in no emitted deliverable (a second
-builder call fused into nothing, or a whole part left out of the `emit`), `E0366` (`datum assembly`) a nested part not retained,
+builder call fused into nothing, or a whole part left out of the `emit`), `E0336` a connector that
+could mean two members, `E0337` one that would move a whole group, `E0338` one between parts that nothing places, `E0366` (`datum assembly`) a nested part not retained,
 `W0369` (`datum assembly`, a warning) a bolt that a later part covers, `E0367`
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part

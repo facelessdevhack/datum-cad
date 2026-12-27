@@ -38,6 +38,7 @@ const NO_VERTEX: Error = Error::NoSuchObject("TopoDS::Vertex: another shape");
 pub struct DS {
     arguments: Vec<Shape>,
     nb_source_shapes: usize,
+    source_tolerances: Vec<f64>,
     ranges: Vec<IndexRange>,
     lines: Vec<ShapeInfo>,
     /// Keyed by same-shape identity `(tshape_ptr, location_hash)` via `ShapeMapHasher`.
@@ -82,6 +83,11 @@ impl std::hash::Hash for ShapeKey {
     }
 }
 
+fn tolerance_of(s: &Shape) -> f64 {
+    let vertex = s.as_vertex().map(|v| bt::tolerance_vertex(&v));
+    vertex.or_else(|| s.as_edge().map(|e| bt::tolerance_edge(&e))).unwrap_or(0.0)
+}
+
 impl Default for DS {
     fn default() -> Self {
         Self::new()
@@ -97,6 +103,7 @@ impl DS {
         Self {
             arguments: Vec::new(),
             nb_source_shapes: 0,
+            source_tolerances: Vec::new(),
             ranges: Vec::new(),
             lines: Vec::new(),
             map_shape_index: HashMap::new(),
@@ -122,6 +129,7 @@ impl DS {
 
     pub fn clear(&mut self) {
         self.nb_source_shapes = 0;
+        self.source_tolerances.clear();
         self.arguments.clear();
         self.ranges.clear();
         self.lines.clear();
@@ -161,6 +169,12 @@ impl DS {
     #[inline]
     pub fn nb_source_shapes(&self) -> usize {
         self.nb_source_shapes
+    }
+
+    /// Not in OCCT: the tolerance that an edge or a vertex of the arguments had at the beginning. (Without
+    /// `set_non_destructive` the arguments themselves get the larger tolerances.)
+    pub fn source_tolerance(&self, index: i32) -> f64 {
+        usize::try_from(index).ok().and_then(|i| self.source_tolerances.get(i)).copied().unwrap_or(0.0)
     }
 
     #[inline]
@@ -255,6 +269,7 @@ impl DS {
         }
 
         self.nb_source_shapes = self.nb_shapes();
+        self.source_tolerances = self.lines.iter().map(|line| tolerance_of(line.shape_unwrap())).collect();
 
         let additional_tol = fuzz.max(precision::confusion()) * 0.5;
         self.prepare_vertices(additional_tol);

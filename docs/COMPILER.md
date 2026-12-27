@@ -39,13 +39,14 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     tree_walk.rs             the walk down the tree of a part that knows where each shape stands, through `move`, `rotate`, `mirror` and patterns (printed threads, texts)
     assembly.rs              connector-pair graph solver
+    seating.rs               which member a connector seats (the one rule every reader of the graph asks), and the connectors that would move a part or a group but place none (E0336–E0338)
     assembly_collision.rs    collision detection
     retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays; retention/travel.rs: the run-off proof of a `rail_along` carriage, or of the track over a fixed one (a stop before either end of its path, its capture in the path's sections); retention/follow.rs: that capture between two sections, the guide's walls followed along the path by exact rays
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
     insertion/hardware.rs    bolts (with washer) and panel nuts as items of the order: their places (`Hardware`, shared with the spring search), ways, tool room, threads; `HardwareStep`, `StuckHardware`
     insertion/dismantle.rs   the state of a located assembly taken apart: verdicts (`Judge`), what has left in which order (`Dismantling`), hardware moved to its earliest place
     insertion/reach.rs       whether a bolt gets as far as the part it is screwed into, from where its head sits (`Reach`): the one rule of all three searches, asked before any of them
-    insertion/stack.rs       bolts without a position (on the `+Z` stack axis) brought into the order of an un-located assembly
+    insertion/stack.rs       bolts without a position (tool on the `+Z` stack axis, head where it is drawn) brought into the order of an un-located assembly
     insertion/aboard.rs      `reference(…)` geometry fixed to a part or nested with it goes along with it and is in the way wherever that is (`Aboard`; one rule for every search: ask `with_hardware` / `along` what moves, `present` what is in the way); set apart, with a step of its own, where nothing gets in otherwise. `LocatedGeom::reload` is the one place that changes what goes along: it brings ways, hardware and memos up to date
     insertion/bench.rs       a group put together on its own before it goes in as one unit: how each part and each bolt comes off it there, past what else is on it (bought parts included)
     insertion/between.rs     a straight way without gaps: where between two samples of a sweep the bodies may meet, and one more sample there (collide/swept.rs says where: the common volume of two meshes on every pose of a stretch, `Between`)

@@ -472,7 +472,14 @@ impl PaveFiller {
                     self.put_ef_paves_on_curve(&vnc, nc, &mi, &mv_ef, &mut mv_tol, &mut dm_vlv)?;
                 }
                 if nc.curve().has_bounds() {
-                    let lbv = self.put_bound_pave_on_curve(&f1, &f2, nc)?;
+                    // (OCCT's answer is kept for callers that want it, and where a body is checked against itself: faces of one
+                    // argument meet only there.)
+                    let mut lbv = if self.is_as_occt || self.ds().rank(nf1) == self.ds().rank(nf2) {
+                        Vec::new()
+                    } else {
+                        self.put_lost_ends_on_curve([&f1, &f2], nc, &mpb_on_in, &mv_common)?
+                    };
+                    lbv.extend(self.put_bound_pave_on_curve(&f1, &f2, nc)?);
                     if !lbv.is_empty() {
                         mv_bounds.extend(lbv.iter().copied());
                         dmbv.insert(j as i32, lbv);

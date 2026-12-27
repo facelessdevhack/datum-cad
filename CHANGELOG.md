@@ -4,6 +4,84 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.26.0] - 2026-12-27
+
+### Fixed
+
+- **`datum fusion-push` leaves a part alone when a parameter changes that the part does not read.** The fingerprint of every part had the
+  values of all parameters in it, so each change made a new version of every part (#96). **The first push after this update still
+  updates every part of an export with parameters once.** After that only the parts that read the changed value are updated.
+- **Parameter checks that a push left out are made up for.** When a part failed, the checks (`--param-check`) were skipped, and the next
+  push did not know that they were still to be done. The assembly document now names the checks that are owed, from before the first step
+  until each of them has passed itself, and pushes fail until then. `--dry-run` says what is owed (#109).
+
+## [0.45.25.0] - 2026-12-27
+
+### Added
+
+- **`datum optimize` varies a `Count`** (teeth, ribs, bolts) over the whole numbers of the range. Up to 56 of them are all tried, and the
+  best one is exact; a longer range is searched in whole numbers and answers `best known`. A dimensionless number can be varied, too. Any
+  other dimension is refused by its name (#251).
+
+### Fixed
+
+- **A tilted gear train is warned about (W0420) whatever follows the `emit`.** A shape after it that nobody uses took the warning away (#252).
+- **`--range -30..60` works**, and so does a leading minus in the other arguments that take a number (#250).
+- **An obligation on a shape written in place says what to do**: `clearance(union(a, b), c)` was only "unsupported"; the message now has the
+  `let` that makes it measured (#268).
+- **The CLI compiles without a kernel again** (`--no-default-features`), and CI checks it (#253).
+
+## [0.45.24.0] - 2026-12-27
+
+### Fixed
+
+- **A rail in a banked groove, and a dovetail whose upper face lies nearly flush with its block, fuse.** Where two faces
+  cross at a very flat angle, their crossing line lost its end at the border of a face, and the bodies were refused with E0417
+  (#227).
+- **A flat film between two bodies that are nearly flush is no longer lost.** Where a body leaned over another one by some hundredths
+  of a degree, `fuse` could leave out what stood above it by up to 0.001 mm, without an error.
+
+## [0.45.23.0] - 2026-12-27
+
+### Added
+
+- **`bolt` takes a nut or a thread insert**: `bolt(a, b, cap_screw(M3, 12), hex_nut(M3))` or `thread_insert(M3, 5.7mm)`, beside the
+  washer and in any order. It is in the parts list and in the mounting step, and the length of the bolt is measured
+  with it (#204).
+- **Warning W0560 for a bolt that hardly holds**: nothing that is modelled holds it (its hole is wider than its thread, and no
+  nut or insert is stated, #204), or less than its diameter is in the thread (#219). It changes no exit code; equal bolts
+  are told once.
+
+### Fixed
+
+- **`datum assembly` refuses a bolt that cannot hold**, and says why: its head falls through every opening of the upper part
+  (#256), its shank does not get through both parts (#300, also where no holes are modelled), it meets a ledge or the floor
+  of its hole before its head is down (#257), another part covers its head, or less than one turn is in the thread (#219).
+  All of them were ORDERED. Where a bolt could go into several holes, its nut or insert has to hold at each of them.
+- **The length that a message recommends is one that can be bought and that holds.** It was a plain subtraction ("14.5 mm long
+  at least"). Where no length helps, because the hole is too shallow, the message says so.
+- **The head of a bolt without a locator is drawn where the bolt goes in**, not inside a lid that has a hole. The STEP, the
+  collision check and the FEM take the same place (#259).
+
+## [0.45.22.0] - 2026-12-27
+
+### Fixed
+
+- **A connector seats the part it names, wherever that stands in the assembly.** With a moved copy, a pattern or a jig that was
+  cut with the part listed before it, the connector took that one: the STEP and the print files had the wrong part in the
+  seat, and datum said OK. The order of the members no longer decides anything (#262).
+- **A connector that cannot do what it says is an error, and the message says what to write.** Until now it was dropped without
+  a word, and `datum assembly` could say "no collisions" of parts inside each other. E0336: two members are meant in the same
+  way. E0337: a connector on a `union` in an assembly would have to move a group (#263). E0338: the parts are moved, cut or
+  fused as one group, as in `emit move(union(base, lid), …)` or a section view, and would stay where they were built;
+  or nothing joins them to the first part (#267). Where all parts stand in their seats already, nothing changes.
+- **`pocket_to_fit` cuts the pocket in the middle of its base**, also when the base is moved, turned, drilled or no box. It was
+  cut at the origin, and the fit gate passed with "957 mm" of clearance (#265). The gate also passed falsely where a
+  connector places the pocket or where the bought part is moved in the source. A pocket that removes nothing is E0456, and
+  so is one that cuts its base in pieces.
+
+**Whoever exported a design of one of these kinds should look at the files again.**
+
 ## [0.45.21.0] - 2026-12-27
 
 ### Fixed

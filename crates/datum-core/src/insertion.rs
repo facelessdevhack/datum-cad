@@ -220,6 +220,7 @@ mod bench;
 mod between;
 mod dismantle;
 mod fastener_path;
+mod grip;
 pub(crate) mod hardware;
 mod leads;
 mod links;
@@ -235,6 +236,8 @@ use dismantle::{
     Judge, Pruned,
 };
 pub use fastener_path::{FastenerPath, FastenerPose};
+pub(crate) use grip::short_insert;
+pub use grip::{Hold, HoldBy};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 
@@ -2812,6 +2815,7 @@ impl Mounted {
                 bench,
                 displaced: 0,
                 legs: c.pre.into_iter().chain([(c.axis, c.retraction)]).collect(),
+                hold: item.hold,
                 engaged: item.engaged[0],
                 turning: item.engaged[1],
                 path: None,
@@ -6088,11 +6092,7 @@ fn joint_motions(
             continue;
         }
         // The receiver is the member owning the connector's first interface.
-        let recv = if crate::assembly::interface_owner(design, conn.a) == Some(edge.b) {
-            edge.b
-        } else {
-            edge.a
-        };
+        let recv = edge.a;
         let partner = if edge.a == m { edge.b } else { edge.a };
         let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, recv)
         else {
@@ -12459,7 +12459,7 @@ mod tests {
                 index: 0,
             }],
             edges: Vec::new(),
-            dangling: Vec::new(),
+            ..Default::default()
         };
         let solved = SolveResult {
             placements: vec![Some(crate::assembly::Transform {

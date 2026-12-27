@@ -11,7 +11,7 @@
 //! An opening costs as much as it has different places, not as much as its walls have facets: a wall whose
 //! middle is known is passed over, and along a slot it is looked again where something round it changes.
 
-use super::look::{Look, Two, NEAR_MM};
+use super::look::{drawn_as, Look, Two, NEAR_MM};
 use super::seen::{
     cross, dot, less, middle, on, outwards, Middle, Seen, Triangle, Work, BOTH_SIDES,
 };
@@ -49,6 +49,18 @@ pub(super) struct Kind {
     pub sure: bool,
     /// Whether they are in the opening of the upper part that the stack's axis is in.
     pub on_the_axis: bool,
+    /// What a drawing of the bolt depends on ([`Look::drawn`]). `None`: it is not the same at all of them.
+    pub drawn: Option<Vec<f64>>,
+}
+
+/// Whether it is the same at the places of all these kinds.
+pub(super) fn drawn_alike<'a>(mut kinds: impl Iterator<Item = Option<&'a Vec<f64>>>) -> bool {
+    match kinds.next() {
+        None => true,
+        Some(first) => {
+            first.is_some_and(|a| kinds.all(|other| other.is_some_and(|b| drawn_as(a, b))))
+        }
+    }
 }
 
 /// What places are looked for. (Most parts that are bolted have many openings, and a few holes with a thread:
@@ -535,7 +547,7 @@ impl Two {
             return Some((at, look));
         }
         let work = &self.work;
-        let over = look.floor + self.bolt.least_hole();
+        let over = look.floor + self.bolt.turn();
         let of_lower = middle(&[(&self.lower, over)], at, (BOTH_SIDES, most), work);
         let Some(m) = of_lower.filter(|m| beside(&m.at, &at, most)) else {
             return Some((at, look));
@@ -591,6 +603,8 @@ impl Found {
         }
         let mut once = Points::new(1e-6);
         found.retain(|at| once.add(*at));
+        let drawn = || self.looked.iter().map(|(_, look)| Some(&look.drawn));
+        let drawn = drawn().next().flatten().filter(|_| drawn_alike(drawn()));
         let least = self
             .looked
             .iter()
@@ -603,6 +617,7 @@ impl Found {
             threaded: self.looked.iter().any(|(_, look)| look.threaded),
             sure: self.looked.iter().all(|(_, look)| look.sure),
             on_the_axis,
+            drawn: drawn.cloned(),
         }
     }
 }
@@ -642,7 +657,7 @@ pub(super) fn openings(
         shadow,
         near,
         step,
-        storey: 0.5 * bolt.least_hole(),
+        storey: 0.5 * bolt.turn(),
         most,
         reach: two.reach(),
     };
@@ -769,6 +784,7 @@ pub(super) fn openings(
                             threaded: look_here.threaded,
                             sure: look_here.sure,
                             on_the_axis,
+                            drawn: None,
                         };
                         return Ok(Openings {
                             kinds: vec![kind],

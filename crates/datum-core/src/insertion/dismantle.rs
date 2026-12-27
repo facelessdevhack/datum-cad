@@ -379,6 +379,7 @@ impl Dismantling {
                 bench: false,
                 displaced,
                 legs,
+                hold: item.hold,
                 engaged: item.engaged[0],
                 turning: item.engaged[1],
                 path,

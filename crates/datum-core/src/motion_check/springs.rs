@@ -964,7 +964,9 @@ impl Scene<'_> {
             use crate::spring::Owner;
             match [bindings.owner(stop.support), bindings.owner(stop.hit)] {
                 [Owner::Member(a), Owner::Member(b)] => link(a, b),
-                [Owner::Ambiguous, _] | [_, Owner::Ambiguous] => return none,
+                [Owner::Several(..) | Owner::Group, _] | [_, Owner::Several(..) | Owner::Group] => {
+                    return none
+                }
                 _ => {}
             }
         }
