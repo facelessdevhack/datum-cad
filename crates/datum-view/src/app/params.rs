@@ -23,7 +23,7 @@ use datum_view_proto::{
 use egui::{RichText, Ui};
 
 use super::icons::{self, Icon};
-use super::moving::{self, Moving, RowSeen};
+use super::moving::{self, InForce, Moving, RowSeen};
 use super::theme::{self, tokens};
 use super::{words, Action};
 
@@ -347,13 +347,30 @@ impl ParamsPanel {
         self.take_edits(p, &pins.collect(), now, false)
     }
 
-    /// The number the user holds a row that moves parts at, or anybody else.
-    pub fn held_at(&self, p: &Params, of: &RowOf) -> Option<f64> {
-        match of {
-            RowOf::Parameter { name } => self.number(p.rows.iter().find(|r| r.name == *name)?),
-            RowOf::Joint { name } => {
-                self.position(p.joints.iter().find(|r| r.joint.name == *name)?)
+    /// What puts a row that moves parts where it is: the value somebody holds it at, else the source.
+    pub fn in_force(&self, p: &Params, of: &RowOf) -> Option<InForce> {
+        let (held, at, own, value, formula) = match of {
+            RowOf::Parameter { name } => {
+                let r = p.rows.iter().find(|r| r.name == *name)?;
+                let held = self.pin(r).is_some();
+                (held, self.number(r), r.own, r.value, &r.formula)
             }
+            RowOf::Joint { name } => {
+                let r = p.joints.iter().find(|r| r.joint.name == *name)?;
+                let held = self.joint(r).is_some();
+                (
+                    held,
+                    self.position(r),
+                    r.joint.own,
+                    r.value,
+                    &r.joint.formula,
+                )
+            }
+        };
+        match own.filter(|_| formula.is_none()) {
+            _ if held => at.map(InForce::Value),
+            Some(own) => Some(InForce::Value(own)),
+            None => value.map(InForce::Follows),
         }
     }
 

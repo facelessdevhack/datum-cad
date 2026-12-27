@@ -2154,6 +2154,58 @@ fn a_build_the_server_has_no_more_is_not_asked_about_again() {
 
 // ---- what the last review found ----------------------------------------------------------------
 
+/// Another tab has taken a value back while a part of the machine was held here. The model on the
+/// screen still has it, and the build of what is let go does not.
+#[test]
+fn a_value_that_another_tab_has_taken_back_is_said() {
+    let s = machine_scene(12);
+    // By the default and the formula of the row: what the source gives without the value, what the
+    // newest build has, where the part stands, and whether that is another place.
+    for (own, formula, value, stands, said) in [
+        (Some(0.0), None, 4.0, 4.0, Some("width at 0.00 mm")),
+        (Some(4.0), None, 9.0, 4.0, None),
+        (
+            Some(6.0),
+            Some("2 * reach"),
+            6.0,
+            0.0,
+            Some("width at 6.00 mm"),
+        ),
+        // It has moved with what the formula takes; what it comes to is known after the build.
+        (Some(6.0), Some("2 * reach"), 6.0, 4.0, None),
+    ] {
+        let mut rig = ready();
+        let at = let_go_at_4(&mut rig);
+        let there = pull_from_4(&mut rig, at, stands);
+        let mut p = with_a_joint();
+        let row = p.rows.iter_mut().find(|r| r.name == "width").unwrap();
+        (row.own, row.value, row.pin) = (own, Some(value), None);
+        row.formula = formula.map(str::to_owned);
+        // It counts as heard, so what this page has set does not stand in for it any more.
+        rig.server.get().set_params(p);
+        rig.settle();
+        let_go(&mut rig, there);
+        let mut stand = stand(&s, stands, StandEnd::Reached, 0.0);
+        stand.values[1] = 30.0;
+        let to = Some(JointPin::Position("30deg".into()));
+        answer(
+            &mut rig,
+            Ok(Answer::Settled(Settled::Numbers {
+                pins: BTreeMap::new(),
+                joints: BTreeMap::from([(WRIST.to_owned(), to)]),
+                still: BTreeMap::new(),
+                stands: Box::new(stand),
+                other_side: false,
+            })),
+        );
+        let what = format!("{own:?} {formula:?} {stands}");
+        match said {
+            Some(said) => assert!(rig.says(&format!("stay as they are set: {said}")), "{what}"),
+            None => assert!(!rig.says("stay as they are set"), "{what}"),
+        }
+    }
+}
+
 /// The place it was let go at took too long, and is asked for again: no press elsewhere makes the
 /// place in between do for it.
 #[test]

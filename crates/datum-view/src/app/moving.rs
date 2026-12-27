@@ -84,6 +84,15 @@ impl Numbers {
     }
 }
 
+/// What the next build puts a row at that this drag leaves alone, as far as the page can know.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InForce {
+    /// Somebody holds it there, or the source has this value.
+    Value(f64),
+    /// A formula or the other joints put it somewhere; in the newest build it was there.
+    Follows(f64),
+}
+
 /// What a row of the panel has to know of the parts.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowSeen {
@@ -1005,14 +1014,14 @@ impl Moving {
         }
     }
 
-    /// The rows of a machine that stand elsewhere than they are held, but for those that have just
-    /// got `numbers`: what each is called and where `held` has it. Somebody has set them since, and
-    /// the build shows them there.
-    pub fn held_elsewhere(
+    /// The rows of a machine that stand elsewhere than what is `in_force` puts them, but for those
+    /// that have just got `numbers`: what each is called and where it will be. Somebody has set them
+    /// or taken their value back since, and the build shows them there.
+    pub fn elsewhere(
         &self,
         machine: usize,
         numbers: &Numbers,
-        held: impl Fn(&RowOf) -> Option<f64>,
+        in_force: impl Fn(&RowOf) -> Option<InForce>,
     ) -> Vec<String> {
         let (Some(m), Some(values)) = (&self.movable, self.values.get(&machine)) else {
             return Vec::new();
@@ -1023,13 +1032,20 @@ impl Moving {
             .zip(values)
             .filter(|(r, _)| !numbers.have(&r.of));
         let elsewhere = left.filter_map(|(row, stands)| {
-            let held = held(&row.of)?;
-            let way = match row.unit.as_str() {
-                "deg" => (held - stands + 180.0).rem_euclid(360.0) - 180.0,
-                _ => held - stands,
+            let is_at = |at: f64| {
+                let way = match row.unit.as_str() {
+                    "deg" => (at - stands + 180.0).rem_euclid(360.0) - 180.0,
+                    _ => at - stands,
+                };
+                way.abs() < step(&row.unit)
             };
-            let there = way.abs() < step(&row.unit);
-            (!there).then(|| format!("{} at {}", called(row, rows), amount(held, &row.unit)))
+            let to = match in_force(&row.of)? {
+                InForce::Value(to) => to,
+                // What has moved here may have moved with that.
+                InForce::Follows(to) if is_at(row.value) => to,
+                InForce::Follows(_) => return None,
+            };
+            (!is_at(to)).then(|| format!("{} at {}", called(row, rows), amount(to, &row.unit)))
         });
         elsewhere.collect()
     }

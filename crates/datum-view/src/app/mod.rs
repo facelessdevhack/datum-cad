@@ -2205,8 +2205,8 @@ impl ViewerApp {
                 let stands = |of: &RowOf| self.moving.row_seen(of).value;
                 let panel = &mut self.params_panel;
                 let action = panel.pose(params, &numbers, stands, scene.generation, now);
-                let held = |of: &RowOf| panel.held_at(params, of);
-                let elsewhere = self.moving.held_elsewhere(machine, &numbers, held);
+                let in_force = |of: &RowOf| panel.in_force(params, of);
+                let elsewhere = self.moving.elsewhere(machine, &numbers, in_force);
                 self.wait_for_build(&action);
                 if other_side {
                     let text = "These numbers put the linkage on its other side.";
