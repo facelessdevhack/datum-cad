@@ -1,0 +1,359 @@
+//! What a command says, in the form its reader needs. Everything `check`, `build`, `verify`,
+//! `assembly` and `export` report goes through here, and the diagnostics of every command.
+//!
+//! - WHO reads it is found out, never asked: carets, boxes and colour are for a person at a
+//!   terminal ([`style_for`]); a program, a log or an agent gets the same facts as plain lines.
+//! - `--brief`: datum's own checks that passed are counted instead of listed, and the
+//!   instructions for putting the machine together are left out. What failed, what could not be
+//!   measured, every warning and every requirement of the design stay.
+//! - `--json`: one JSON object per line on stdout, the last one `{"kind":"result","exit":N}`.
+
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::io::IsTerminal as _;
+use std::process::ExitCode;
+use std::sync::{Mutex, OnceLock};
+
+use datum_core::diag::{in_source_order, render_all_mapped, Diagnostic, Severity, SourceMap};
+use datum_core::discharge::Status;
+use datum_core::pipeline::CompileResult;
+use datum_core::Span;
+use serde_json::{json, Value};
+
+pub(crate) use datum_core::diag::Style;
+
+/// `--brief` and `--json`.
+#[derive(clap::Args, Clone, Copy, Debug, Default)]
+pub(crate) struct Flags {
+    /// Count datum's own passed checks (pairs of parts, washers, access to screws, …) instead
+    /// of listing them, and leave the assembly and mounting instructions out. Failures,
+    /// warnings, whatever could not be measured and the design's own requirements stay.
+    #[arg(long)]
+    brief: bool,
+
+    /// Print JSON Lines on stdout: one object per diagnostic, check or line, the last one
+    /// `{"kind":"result","exit":N}`. Goes together with `--brief`.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+static FLAGS: OnceLock<Flags> = OnceLock::new();
+
+/// Once, at the start of the command.
+pub(crate) fn set(flags: Flags) {
+    let _ = FLAGS.set(flags);
+}
+
+fn flags() -> Flags {
+    FLAGS.get().copied().unwrap_or_default()
+}
+
+/// How diagnostics look on this run's stderr.
+pub(crate) fn style() -> Style {
+    static STYLE: OnceLock<Style> = OnceLock::new();
+    *STYLE.get_or_init(|| {
+        style_for(std::io::stderr().is_terminal(), |name| {
+            std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+        })
+    })
+}
+
+/// A drawing is for a person at a terminal. An agent may sit at one too (some run their commands
+/// in a pseudo-terminal): its tool says so in the environment, without anybody setting it up.
+fn style_for(terminal: bool, env: impl Fn(&str) -> Option<String>) -> Style {
+    let agent = is_ai_agent::Detector::from_env(&env).is_ai_agent();
+    if !terminal || agent || env("TERM").as_deref() == Some("dumb") {
+        Style::Plain
+    } else if env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        Style::Drawn
+    } else {
+        Style::Colour
+    }
+}
+
+/// Everything here that changes what the same report looks like (part of the verdict cache's
+/// key: it stores what was printed).
+pub(crate) fn form() -> String {
+    format!("{:?} {:?}", style(), flags())
+}
+
+fn object(value: Value) {
+    println!("{value}");
+}
+
+/// A headline, a sum or a result, on stdout.
+pub(crate) fn line(text: impl Display) {
+    if flags().json {
+        object(json!({ "kind": "line", "text": text.to_string() }));
+    } else {
+        println!("{text}");
+    }
+}
+
+/// Several such lines, ready to print.
+pub(crate) fn text(text: &str) {
+    text.lines().for_each(line);
+}
+
+/// `error: …` on stderr: why the command ends the way it does.
+pub(crate) fn error(text: impl Display) {
+    aside("error", text);
+}
+
+/// [`error`] for a message that comes with its `error: ` or its code.
+pub(crate) fn failed(message: &str) {
+    if flags().json {
+        error(message.strip_prefix("error: ").unwrap_or(message));
+    } else {
+        eprintln!("{message}");
+    }
+}
+
+/// `warning: …` on stderr.
+pub(crate) fn warning(text: impl Display) {
+    aside("warning", text);
+}
+
+/// `note: …` on stderr in every form: about the run (what a cache did), not about the design.
+pub(crate) fn note(text: impl Display) {
+    eprintln!("note: {text}");
+}
+
+fn aside(level: &str, text: impl Display) {
+    if flags().json {
+        object(json!({ "kind": level, "text": text.to_string() }));
+    } else {
+        eprintln!("{level}: {text}");
+    }
+}
+
+/// `[E0508] Error: …` on stderr: the invocation is wrong, no place in the source is.
+pub(crate) fn refused(code: &str, text: impl Display) {
+    if flags().json {
+        object(json!({ "kind": "error", "code": code, "text": text.to_string() }));
+    } else {
+        eprintln!("[{code}] Error: {text}");
+    }
+}
+
+/// Diagnostics on stderr, in source order. Nothing for none.
+pub(crate) fn diagnostics(all: &[Diagnostic], source: &SourceMap) {
+    let shown: Vec<Diagnostic> = all
+        .iter()
+        .filter(|d| !(flags().brief && d.severity == Severity::Note))
+        .cloned()
+        .collect();
+    if flags().json {
+        for d in in_source_order(&shown) {
+            object(diagnostic_json(d, source));
+        }
+    } else if !shown.is_empty() {
+        eprint!("{}", render_all_mapped(&shown, source, style()));
+    }
+}
+
+fn diagnostic_json(d: &Diagnostic, source: &SourceMap) -> Value {
+    let place = |span: Span| {
+        let p = source.place(span);
+        json!({
+            "file": p.file,
+            "line": p.line,
+            "column": p.column,
+            "end_line": p.end_line,
+            "end_column": p.end_column,
+        })
+    };
+    let mut out = if d.is_unplaced() {
+        json!({ "file": source.place(d.span).file })
+    } else {
+        place(d.span)
+    };
+    out["kind"] = "diagnostic".into();
+    out["severity"] = d.severity.name().to_lowercase().into();
+    out["code"] = d.code.clone().into();
+    out["message"] = d.message.clone().into();
+    if !d.labels.is_empty() {
+        out["labels"] = d
+            .labels
+            .iter()
+            .map(|l| {
+                let mut label = place(l.span);
+                label["message"] = l.message.clone().into();
+                label
+            })
+            .collect();
+    }
+    out
+}
+
+/// The design was rejected: its diagnostics, how many errors, exit `1`.
+pub(crate) fn rejected(result: &CompileResult, source: &SourceMap, filename: &str) -> ExitCode {
+    diagnostics(&result.diagnostics, source);
+    let errors = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    let plural = if errors == 1 { "" } else { "s" };
+    error(format_args!(
+        "`{filename}` rejected with {errors} error{plural}"
+    ));
+    ExitCode::FAILURE
+}
+
+/// What `--brief` did not show since the last [`omitted`].
+#[derive(Default)]
+struct Omitted {
+    /// How many of each check passed.
+    passed: BTreeMap<&'static str, usize>,
+    steps: Vec<&'static str>,
+}
+
+static OMITTED: Mutex<Option<Omitted>> = Mutex::new(None);
+
+fn omit(what: impl FnOnce(&mut Omitted)) {
+    let mut omitted = OMITTED.lock().unwrap_or_else(|p| p.into_inner());
+    what(omitted.get_or_insert_with(Omitted::default));
+}
+
+/// One of the checks datum makes of its own accord (`what`: which), as `TAG: text`.
+pub(crate) fn check(what: &'static str, status: Status, tag: &str, text: impl Display) {
+    if flags().brief && status == Status::Pass {
+        omit(|o| *o.passed.entry(what).or_default() += 1);
+    } else {
+        finding(what, status, tag, text);
+    }
+}
+
+/// A verdict that is always listed, passed or not: on something the design itself asks for (an
+/// obligation, a motion), or one that says something about the machine (the insertion order).
+pub(crate) fn finding(what: &str, status: Status, tag: &str, text: impl Display) {
+    if flags().json {
+        object(json!({
+            "kind": "check",
+            "check": what,
+            "status": status.tag().to_lowercase(),
+            "text": text.to_string(),
+        }));
+    } else {
+        println!("{tag}: {text}");
+    }
+}
+
+/// `LOOSE: …` on stderr: a part that nothing holds.
+pub(crate) fn loose(text: impl Display) {
+    if flags().json {
+        finding("loose parts", Status::Fail, "LOOSE", text);
+    } else {
+        eprintln!("LOOSE: {text}");
+    }
+}
+
+/// A table of `rows` proofs, ready to print; `status` is the worst among them.
+pub(crate) fn table(what: &'static str, status: Status, rows: usize, table: &str) {
+    if flags().brief && status == Status::Pass {
+        omit(|o| *o.passed.entry(what).or_default() += rows);
+    } else if flags().json {
+        object(json!({
+            "kind": "table",
+            "check": what,
+            "status": status.tag().to_lowercase(),
+            "lines": lines(table),
+        }));
+    } else {
+        print!("{table}");
+    }
+}
+
+/// Instructions for whoever puts the machine together, one step a line.
+pub(crate) fn steps(title: &'static str, steps: &str) {
+    if flags().brief {
+        omit(|o| o.steps.push(title));
+    } else if flags().json {
+        object(json!({ "kind": "steps", "title": title, "steps": lines(steps) }));
+    } else {
+        println!("{title}:");
+        print!("{steps}");
+    }
+}
+
+fn lines(text: &str) -> Vec<&str> {
+    text.lines().collect()
+}
+
+/// Say what `--brief` left out since the last time.
+pub(crate) fn omitted() {
+    let omitted = OMITTED.lock().unwrap_or_else(|p| p.into_inner()).take();
+    let Some(Omitted { passed, steps }) = omitted else {
+        return;
+    };
+    if flags().json {
+        object(json!({ "kind": "omitted", "passed": passed, "steps": steps }));
+        return;
+    }
+    let counts: Vec<String> = passed
+        .iter()
+        .map(|(what, n)| format!("{what} {n}"))
+        .collect();
+    if !counts.is_empty() {
+        println!("passed, not listed: {}", counts.join(", "));
+    }
+    if !steps.is_empty() {
+        println!("left out by --brief: {}", steps.join(", "));
+    }
+}
+
+/// The end of the command: what was left out, and with `--json` the exit code.
+pub(crate) fn finish(code: ExitCode) -> ExitCode {
+    omitted();
+    if flags().json {
+        // `ExitCode` does not say its number.
+        let exit = (0..=u8::MAX).find(|n| code == ExitCode::from(*n));
+        object(json!({ "kind": "result", "exit": exit }));
+    }
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(terminal: bool, env: &[(&str, &str)]) -> Style {
+        style_for(terminal, |name| {
+            let found = env.iter().find(|(k, _)| *k == name);
+            found.map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn a_person_at_a_terminal_gets_the_drawing() {
+        let xterm = ("TERM", "xterm-256color");
+        assert_eq!(style(true, &[xterm]), Style::Colour);
+        assert_eq!(style(true, &[xterm, ("NO_COLOR", "1")]), Style::Drawn);
+        // https://no-color.org: only when it is not empty.
+        assert_eq!(style(true, &[xterm, ("NO_COLOR", "")]), Style::Colour);
+        // A person in the terminal of an editor with an agent in it.
+        assert_eq!(
+            style(true, &[xterm, ("CURSOR_TRACE_ID", "a")]),
+            Style::Colour
+        );
+    }
+
+    #[test]
+    fn nobody_else_does() {
+        assert_eq!(style(false, &[("TERM", "xterm-256color")]), Style::Plain);
+        assert_eq!(style(true, &[("TERM", "dumb")]), Style::Plain);
+        // Agents that run their commands in a pseudo-terminal.
+        for agent in [
+            ("CLAUDECODE", "1"),
+            ("AI_AGENT", "claude-code"),
+            ("CODEX_CI", "1"),
+            ("CODEX_THREAD_ID", "0198"),
+            ("GEMINI_CLI", "1"),
+            ("CURSOR_AGENT", "1"),
+        ] {
+            let env = [("TERM", "xterm-256color"), agent];
+            assert_eq!(style(true, &env), Style::Plain, "{agent:?}");
+        }
+    }
+}

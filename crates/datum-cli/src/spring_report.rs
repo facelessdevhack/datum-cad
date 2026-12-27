@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use datum_core::assembly;
 use datum_core::assembly_collision::{measure_spring_collisions, SpringCollisionReport};
-use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::diag::SourceMap;
 use datum_core::discharge::{self, Status};
 use datum_core::insertion::InsertionOrder;
 use datum_core::ir::{Design, ShapeId};
@@ -23,7 +23,9 @@ static INDETERMINATE_ALLOWED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn written_exit(code: ExitCode) -> ExitCode {
     if code == ExitCode::SUCCESS && INDETERMINATE_ALLOWED.load(Ordering::Relaxed) {
-        eprintln!("error: written with --allow-indeterminate, but a spring check is INDETERMINATE");
+        crate::report::error(
+            "written with --allow-indeterminate, but a spring check is INDETERMINATE",
+        );
         crate::status_exit(Status::Indeterminate)
     } else {
         code
@@ -34,18 +36,18 @@ pub(crate) fn allow_write(status: Status) -> Result<(), ExitCode> {
     match status {
         Status::Pass => Ok(()),
         Status::Fail => {
-            eprintln!("error: a spring check failed — nothing was written");
+            crate::report::error("a spring check failed — nothing was written");
             Err(ExitCode::FAILURE)
         }
         Status::Indeterminate if crate::ALLOW_INDETERMINATE.load(Ordering::Relaxed) => {
             INDETERMINATE_ALLOWED.store(true, Ordering::Relaxed);
-            eprintln!(
-                "warning: a spring check is INDETERMINATE; writing anyway (--allow-indeterminate)"
+            crate::report::warning(
+                "a spring check is INDETERMINATE; writing anyway (--allow-indeterminate)",
             );
             Ok(())
         }
         Status::Indeterminate => {
-            eprintln!("error: a spring check is INDETERMINATE — nothing was written (pass --allow-indeterminate to write anyway)");
+            crate::report::error("a spring check is INDETERMINATE — nothing was written (pass --allow-indeterminate to write anyway)");
             Err(crate::status_exit(status))
         }
     }
@@ -521,25 +523,23 @@ impl RootReport<'_> {
     /// Print the root (its header when `several` roots were emitted) and return its verdict.
     fn report(&self, source: &SourceMap, several: bool) -> Status {
         if several {
-            println!("Springs in emitted pose #{}:", self.index + 1);
+            crate::report::line(format_args!("Springs in emitted pose #{}:", self.index + 1));
         }
         if !self.motion.sweeps.is_empty() {
             crate::print_motion(self.scoped, self.graph, self.motion);
         }
         let mut status = Status::Pass;
         if let Some(retention) = self.retention {
-            if !retention.diagnostics.is_empty() {
-                eprint!("{}", render_all_mapped(&retention.diagnostics, source));
-            }
+            crate::report::diagnostics(&retention.diagnostics, source);
             if retention.definite_loose {
-                eprintln!("error: the settled assembly has loose parts");
+                crate::report::error("the settled assembly has loose parts");
                 status = Status::Fail;
             } else if retention.pending {
                 status = Status::Indeterminate;
             }
         }
         if let Some(order) = self.order.filter(|o| o.mounting_pose.is_some()) {
-            println!("mounting order: {}", order.detail);
+            crate::report::line(format_args!("mounting order: {}", order.detail));
         }
         joint::worst(
             status,
@@ -737,11 +737,10 @@ pub(crate) fn render(
             }
         }
     }
-    if !diags.is_empty() {
-        eprint!("{}", render_all_mapped(&diags, source));
-    }
+    crate::report::diagnostics(&diags, source);
 
     for pose in &collision.poses {
+        let mut said = String::new();
         let effort_unit = match pose.force {
             Effort::Force(_) => "N",
             Effort::Torque(_) => "N·mm",
@@ -774,7 +773,7 @@ pub(crate) fn render(
                 Some(SpringKind::Leaf(leaf)) => (leaf.travel(pose.length), " deflection"),
                 _ => (pose.length, ""),
             };
-            print!(
+            said += &format!(
                 "spring #{} ({label}): {effort} at {deformation:.6} {unit}{suffix} | {} {}, clearance {}",
                 pose.site.0,
                 if label == "living hinge" { "roots" } else { "bearing" },
@@ -787,7 +786,7 @@ pub(crate) fn render(
                 } else {
                     " MPa"
                 };
-                print!(
+                said += &format!(
                     ", strength {} ({:.6}/{:.6}{measure})",
                     pose.strength.tag(),
                     pose.corrected_stress,
@@ -798,7 +797,7 @@ pub(crate) fn render(
             let guide = pose
                 .guide
                 .map_or(String::new(), |s| format!(", guide {}", s.tag()));
-            print!(
+            said += &format!(
             "spring #{}: {:.6} N at {:.6} mm | bearing {}, clearance {}, strength {} ({:.6}/{:.6} MPa){guide}",
             pose.site.0, force, pose.length, pose.bearing.tag(), pose.clearance.tag(),
             pose.strength.tag(), pose.corrected_stress, pose.stress_limit
@@ -833,7 +832,7 @@ pub(crate) fn render(
             let [min, max] = range.force;
             let [at_min, at_max] = range.force_at;
             if pose.force == Effort::GeometryOnly {
-                print!(
+                said += &format!(
                     " | {evidence} gland height for {} #{}: {:.6}..{:.6} mm",
                     driver.kind.form(),
                     sweep.joint,
@@ -847,7 +846,7 @@ pub(crate) fn render(
             } else {
                 "force"
             };
-            print!(
+            said += &format!(
                 " | {evidence} {metric} range for {} #{}: {min:.6} {effort_unit} at {} to {max:.6} {effort_unit} at {}",
                 driver.kind.form(),
                 sweep.joint,
@@ -856,11 +855,12 @@ pub(crate) fn render(
             );
         }
         if !swept && motion.status() == Status::Pass && collision.status() == Status::Pass {
-            print!(" | fixed at this pose");
+            said += &format!(" | fixed at this pose");
         }
-        println!();
+        crate::report::line(said);
     }
     for stop in &motion.statics.stops {
+        let mut said = String::new();
         let s = &stop.state;
         let effort =
             if let Some(value) = s.reaction.value().filter(|_| stop.bearing == Status::Pass) {
@@ -875,7 +875,7 @@ pub(crate) fn render(
         } else {
             "open"
         };
-        print!(
+        said += &format!(
             "stop #{}: {effort} | {contact}, finished gap {:.6} mm, bearing {}",
             s.site.0,
             s.gap,
@@ -883,28 +883,29 @@ pub(crate) fn render(
         );
         if stop.bearing == Status::Pass {
             if let Some(upper) = s.bounds.upper {
-                print!(" | pose bounds {:.6}..{upper:.6} N", s.bounds.lower);
+                said += &format!(" | pose bounds {:.6}..{upper:.6} N", s.bounds.lower);
             }
             for sweep in &motion.sweeps {
                 for bound in &sweep.statics {
                     if let StaticsRange::Stop { site, lower, upper } = bound {
                         if *site == s.site {
-                            print!(" | certified {lower:.6}..{upper:.6} N over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
+                            said += &format!(" | certified {lower:.6}..{upper:.6} N over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
                         }
                     }
                 }
             }
         }
-        println!();
+        crate::report::line(said);
     }
     if let Some(eq) = &motion.statics.equilibrium {
         for d in &eq.drivers {
+            let mut said = String::new();
             let unit = if d.rotational { "N·mm" } else { "N" };
             let effort = d.effort.value().map_or_else(
                 || "indeterminate effort".to_string(),
                 |v| format!("{v:.6} {unit}"),
             );
-            print!("drive #{}: {effort}", d.joint);
+            said += &format!("drive #{}: {effort}", d.joint);
             for sweep in &motion.sweeps {
                 for bound in &sweep.statics {
                     if let StaticsRange::Drive {
@@ -914,12 +915,12 @@ pub(crate) fn render(
                     } = bound
                     {
                         if effort.joint == d.joint && effort.component == d.component {
-                            print!(" | certified {lower:.6}..{upper:.6} {unit} over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
+                            said += &format!(" | certified {lower:.6}..{upper:.6} {unit} over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
                         }
                     }
                 }
             }
-            println!();
+            crate::report::line(said);
         }
     }
     status
@@ -975,9 +976,7 @@ pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &Sou
     if report.results.is_empty() {
         return Status::Pass;
     }
-    if !report.warnings.is_empty() {
-        eprint!("{}", render_all_mapped(&report.warnings, source));
-    }
+    crate::report::diagnostics(&report.warnings, source);
     crate::print_obligation_results(&report, source);
     if report.has_hard_failure() {
         Status::Fail
@@ -1011,15 +1010,15 @@ pub(crate) fn fem_status(
         match check.result {
             Ok(r) => {
                 if let Some(analytic) = r.analytical_root_strain {
-                    println!(
-                        "PASS: spring #{} FEM | root strain {:.6} (analytic {analytic:.6}), deflection {:.6} mm (analytic {:.6} mm), observed safety factor {:.6}",
+                    crate::report::finding("spring FEM", Status::Pass, Status::Pass.tag(), format_args!(
+                        "spring #{} FEM | root strain {:.6} (analytic {analytic:.6}), deflection {:.6} mm (analytic {:.6} mm), observed safety factor {:.6}",
                         r.site.0, r.strain_screen, r.displacement, r.analytical_displacement, r.safety_factor,
-                    );
+                    ));
                 } else {
-                    println!(
-                        "PASS: spring #{} FEM | deflection {:.6} mm (analytic {:.6} mm), strain {:.6}, safety factor {:.6}",
+                    crate::report::finding("spring FEM", Status::Pass, Status::Pass.tag(), format_args!(
+                        "spring #{} FEM | deflection {:.6} mm (analytic {:.6} mm), strain {:.6}, safety factor {:.6}",
                         r.site.0, r.displacement, r.analytical_displacement, r.strain_screen, r.safety_factor,
-                    );
+                    ));
                 }
             }
             Err(d) => {
@@ -1030,16 +1029,16 @@ pub(crate) fn fem_status(
                 };
                 status = joint::worst(status, verdict);
                 if !(check.geometry_finding && spring_checks_run) {
-                    eprint!("{}", render_all_mapped(&[d], source));
+                    crate::report::diagnostics(&[d], source);
                 }
             }
         }
         // The field export, as `datum simulate -o DIR` reports a load case's.
         match check.vtu {
-            Some(Ok(path)) => println!("wrote {}", path.display()),
+            Some(Ok(path)) => crate::report::line(format_args!("wrote {}", path.display())),
             Some(Err(d)) => {
                 status = Status::Fail;
-                eprint!("{}", render_all_mapped(&[d], source));
+                crate::report::diagnostics(&[d], source);
             }
             None => {}
         }

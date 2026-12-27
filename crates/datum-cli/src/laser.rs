@@ -2,7 +2,6 @@
 use datum_core::assembly::build_graph_for;
 use datum_core::assembly_export::panel_nut_sites;
 #[cfg(feature = "occt")]
-use datum_core::diag::render_all_mapped;
 use datum_core::diag::SourceMap;
 use datum_core::ir::{Design, NutRef, ShapeId};
 use std::collections::BTreeMap;
@@ -64,13 +63,13 @@ pub fn verify(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Result<
                 },
             );
             if let Err(diags) = result {
-                eprint!("{}", render_all_mapped(&diags, source));
+                crate::report::diagnostics(&diags, source);
                 return Err(ExitCode::FAILURE);
             }
         }
-        println!(
+        crate::report::line(format_args!(
             "laser cutting: verified {count} plate(s) for through cutting at the declared kerf"
-        );
+        ));
         Ok(())
     }
 }

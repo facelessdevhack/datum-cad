@@ -11,34 +11,58 @@ use datum_core::configure::{
     discover_args, parse_generated_wrapper, parse_value, render_wrapper, resolve_target, ArgModel,
     GENERATED_HEADER,
 };
-use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::diag::{render_all_mapped, SourceMap, Style};
 use datum_core::module::{resolve_entry, EntryImport, LoadedModule};
 use datum_core::units::Quantity;
 use datum_core::Diagnostic;
 
+use crate::report;
 use crate::serve::sources::{datum_files, name};
 
 /// Why nothing was written.
 #[derive(Debug)]
 pub(crate) struct Fail {
-    /// What the command prints on stderr: diagnostics with their carets, then one `error:`
-    /// line. Ends with a newline.
-    pub report: String,
+    /// What is wrong in the source, and that source.
+    diagnostics: Vec<Diagnostic>,
+    sources: SourceMap,
+    /// The `error:` line below them.
+    why: String,
     /// 1: the source is wrong; 2: the invocation is.
     pub exit: u8,
 }
 
 impl Fail {
-    fn usage(line: String) -> Self {
+    fn usage(why: String) -> Self {
         Fail {
-            report: format!("error: {line}\n"),
+            diagnostics: Vec::new(),
+            sources: SourceMap::default(),
+            why,
             exit: 2,
         }
     }
 
+    fn rejected(diagnostics: &[Diagnostic], sources: &SourceMap, why: String) -> Self {
+        Fail {
+            diagnostics: diagnostics.to_vec(),
+            sources: sources.clone(),
+            why,
+            exit: 1,
+        }
+    }
+
     pub(crate) fn print(&self) -> ExitCode {
-        eprint!("{}", self.report);
+        report::diagnostics(&self.diagnostics, &self.sources);
+        report::error(&self.why);
         ExitCode::from(self.exit)
+    }
+
+    /// The same for the viewer's panel, which shows by itself that it is an error.
+    pub(crate) fn drawn(&self) -> String {
+        if self.diagnostics.is_empty() {
+            return self.why.clone();
+        }
+        let drawn = render_all_mapped(&self.diagnostics, &self.sources, Style::Drawn);
+        format!("{drawn}error: {}", self.why)
     }
 }
 
@@ -81,13 +105,11 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
         loaded.files.clone(),
     );
     if loaded.has_errors() {
-        return Err(Fail {
-            report: format!(
-                "{}error: `{filename}` rejected at load/parse time\n",
-                render_all_mapped(&loaded.diagnostics, &sources)
-            ),
-            exit: 1,
-        });
+        return Err(Fail::rejected(
+            &loaded.diagnostics,
+            &sources,
+            format!("`{filename}` rejected at load/parse time"),
+        ));
     }
     let program = loaded.program;
 
@@ -98,13 +120,11 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
         return Err(Fail::usage(why.clone()));
     }
     if printers.has_errors() {
-        return Err(Fail {
-            report: format!(
-                "{}error: `{filename}` rejected: its printer calibration is broken\n",
-                render_all_mapped(&printers.diagnostics, &printers.source_map())
-            ),
-            exit: 1,
-        });
+        return Err(Fail::rejected(
+            &printers.diagnostics,
+            &printers.source_map(),
+            format!("`{filename}` rejected: its printer calibration is broken"),
+        ));
     }
 
     // Resolve the part function: `--fn` (local or `alias::name`), else the FIRST
@@ -298,14 +318,11 @@ impl Target {
 
     /// The part's source does not evaluate with these pins.
     fn rejected(&self, errors: &[Diagnostic], what: &str) -> Fail {
-        Fail {
-            report: format!(
-                "{}error: `{}` rejected — {what}\n",
-                render_all_mapped(errors, &self.sources),
-                self.filename
-            ),
-            exit: 1,
-        }
+        Fail::rejected(
+            errors,
+            &self.sources,
+            format!("`{}` rejected — {what}", self.filename),
+        )
     }
 }
 
@@ -750,15 +767,14 @@ pub(crate) fn write_wrapper(
         calibration,
     );
     if !check.accepted() {
-        return Err(Fail {
-            report: format!(
-                "{}error: [E0476] the generated wrapper does not compile against `{filename}` — \
-                 put the part in its own single-module directory so the Go-style sibling \
-                 resolves it\n",
-                render_all_mapped(&check.diagnostics, &check.source_map(filename))
+        return Err(Fail::rejected(
+            &check.diagnostics,
+            &check.source_map(filename),
+            format!(
+                "[E0476] the generated wrapper does not compile against `{filename}` — put the \
+                 part in its own single-module directory so the Go-style sibling resolves it"
             ),
-            exit: 1,
-        });
+        ));
     }
 
     std::fs::write(output, &text)
@@ -831,8 +847,8 @@ pub(crate) fn render(
         return Err(target.rejected(&errors, "the part does not build with these values"));
     }
     let failed = |what: &str, e: &dyn std::fmt::Display| Fail {
-        report: format!("error: {what}: {e}\n"),
         exit: 1,
+        ..Fail::usage(format!("{what}: {e}"))
     };
     let root = (eval.root).ok_or_else(|| failed("nothing to draw", &"the part is empty"))?;
 
@@ -873,9 +889,8 @@ pub(crate) fn render(
         pictures.push((name, png));
     }
 
-    let io = |path: &Path, e: std::io::Error| Fail {
-        report: format!("error: cannot write `{}`: {e}\n", path.display()),
-        exit: 2,
+    let io = |path: &Path, e: std::io::Error| {
+        Fail::usage(format!("cannot write `{}`: {e}", path.display()))
     };
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     (pictures.into_iter())

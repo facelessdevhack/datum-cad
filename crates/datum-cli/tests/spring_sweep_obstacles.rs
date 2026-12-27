@@ -12,7 +12,7 @@ const BLOCK: &str = include_str!("fixtures/spring_still_block.datum");
 const ROCKER: &str = include_str!("fixtures/spring_passive_rocker.datum");
 const HELD: &str = include_str!("fixtures/spring_held_driver.datum");
 
-/// `datum assembly` on `source`: (exit code, stdout, stderr), ANSI colours stripped.
+/// `datum assembly` on `source`: (exit code, stdout, stderr).
 fn assembly(source: &str) -> (Option<i32>, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("spring.datum");
@@ -25,27 +25,11 @@ fn assembly(source: &str) -> (Option<i32>, String, String) {
         .env("NO_COLOR", "1")
         .output()
         .unwrap();
-    let strip = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(bytes);
-        let mut out = String::with_capacity(text.len());
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (
         output.status.code(),
-        strip(&output.stdout),
-        strip(&output.stderr),
+        text(&output.stdout),
+        text(&output.stderr),
     )
 }
 

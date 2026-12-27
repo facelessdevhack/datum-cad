@@ -1,0 +1,558 @@
+//! `datum help <name>`: what the manuals say about ONE thing. They are far too long to read for
+//! a signature, so they are part of the program and only the passages about the name are printed:
+//! a builtin or any other name of the language, an error code, a section (`9.6`), a command, or
+//! one of the two short guides.
+
+use std::process::ExitCode;
+
+use crate::report;
+
+/// The guides, printed whole.
+const GUIDES: [(&str, &str); 2] = [
+    ("quickstart", include_str!("../../../docs/QUICKSTART.md")),
+    ("mechanisms", include_str!("../../../docs/MECHANISMS.md")),
+];
+
+const LANGUAGE: Manual = Manual {
+    name: "LANGUAGE.md",
+    text: include_str!("../../../LANGUAGE.md"),
+};
+const AUTHORING: Manual = Manual {
+    name: "AUTHORING.md",
+    text: include_str!("../../../docs/AUTHORING.md"),
+};
+const ERRORS: Manual = Manual {
+    name: "ERRORS.md",
+    text: include_str!("../../../docs/ERRORS.md"),
+};
+
+/// About how many bytes are printed of what the manuals say about a name (`--all`: everything).
+const ENOUGH: usize = 3500;
+
+struct Manual {
+    name: &'static str,
+    text: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// A table row with its cells.
+    Row,
+    /// A paragraph, or an item of a list with everything indented below it.
+    Text,
+    /// The inside of a fence.
+    Code,
+}
+
+/// A piece of a manual that makes sense by itself.
+#[derive(Clone, Copy, Debug)]
+struct Block {
+    manual: &'static str,
+    /// The heading it stands under, without the `#`s.
+    section: &'static str,
+    kind: Kind,
+    text: &'static str,
+}
+
+impl Manual {
+    fn blocks(&self) -> Vec<Block> {
+        let mut out = Vec::new();
+        let mut section = "";
+        let mut at = 0;
+        while at < self.text.len() {
+            let rest = &self.text[at..];
+            let line = first_line(rest);
+            let (kind, text, len) = if line.starts_with("```") {
+                let inside = line.len() + 1;
+                let end = rest[inside..].find("\n```").unwrap_or(rest.len() - inside);
+                let closing = inside + end + 1;
+                let len = closing + first_line(rest.get(closing..).unwrap_or("")).len() + 1;
+                (Kind::Code, &rest[inside..inside + end], len)
+            } else if let Some(title) = heading(line) {
+                section = title;
+                at += line.len() + 1;
+                continue;
+            } else if line.trim().is_empty() || line.trim() == "---" {
+                at += line.len() + 1;
+                continue;
+            } else if line.starts_with('|') {
+                (Kind::Row, line, line.len() + 1)
+            } else {
+                let len = text_len(rest);
+                (Kind::Text, rest[..len].trim_end(), len)
+            };
+            if !(kind == Kind::Row && text.starts_with("|--")) {
+                out.push(Block {
+                    manual: self.name,
+                    section,
+                    kind,
+                    text,
+                });
+            }
+            at += len;
+        }
+        out
+    }
+
+    /// The text of the section numbered `number`, its subsections with it.
+    fn section(&self, number: &str) -> Option<&'static str> {
+        let mut start = None;
+        let mut fenced = false;
+        let mut at = 0;
+        for line in self.text.split_inclusive('\n') {
+            fenced ^= line.starts_with("```");
+            let level = line.bytes().take_while(|b| *b == b'#').count();
+            if !fenced && level > 0 {
+                match start {
+                    Some((from, above)) if level <= above => return Some(&self.text[from..at]),
+                    None if section_number(line.trim_start_matches('#').trim()) == number => {
+                        start = Some((at, level));
+                    }
+                    _ => {}
+                }
+            }
+            at += line.len();
+        }
+        start.map(|(from, _)| &self.text[from..])
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.split('\n').next().unwrap_or("")
+}
+
+fn heading(line: &str) -> Option<&str> {
+    let title = line.trim_start_matches('#');
+    (title.len() < line.len() && title.starts_with(' ')).then(|| title.trim())
+}
+
+fn item(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    line.starts_with("- ") || (digits > 0 && line[digits..].starts_with(". "))
+}
+
+/// How long the paragraph or list item is that `text` begins with.
+fn text_len(text: &str) -> usize {
+    let mut len = 0;
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        len += line.len();
+        let Some(next) = lines.peek() else { break };
+        if line.trim().is_empty() {
+            // Past a blank line only what is indented still belongs to it.
+            if !next.starts_with("  ") {
+                break;
+            }
+        } else if item(next)
+            || next.starts_with("```")
+            || next.starts_with('|')
+            || heading(next).is_some()
+        {
+            break;
+        }
+    }
+    len
+}
+
+/// `9.6` of `9.6 Springs`, `0` of `0. Limits`.
+fn section_number(title: &str) -> &str {
+    title
+        .split(' ')
+        .next()
+        .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or("")
+        .trim_end_matches('.')
+}
+
+impl Block {
+    /// The code spans of `text`.
+    fn spans(text: &'static str) -> impl Iterator<Item = &'static str> {
+        text.split('`').skip(1).step_by(2)
+    }
+
+    /// What it is about: the names its first cell holds, or the one its text begins with.
+    fn subjects(&self) -> Vec<&'static str> {
+        match self.kind {
+            Kind::Code => Vec::new(),
+            Kind::Row => {
+                let cell = self.text.trim_start_matches('|');
+                let end = cell_end(cell);
+                let cell = &cell[..end];
+                if cell.contains('`') {
+                    Self::spans(cell).map(head).collect()
+                } else {
+                    vec![cell.trim().trim_matches('*')]
+                }
+            }
+            Kind::Text => {
+                let start = self
+                    .text
+                    .trim_start_matches(|c: char| c.is_ascii_digit() || "-*. ".contains(c));
+                match start.strip_prefix('`') {
+                    Some(_) => Self::spans(start).take(1).map(head).collect(),
+                    None => Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// How often `name` is written as code in it.
+    fn mentions(&self, name: &str) -> usize {
+        match self.kind {
+            Kind::Code => self
+                .text
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|word| *word == name)
+                .count(),
+            _ => Self::spans(self.text).filter(|s| head(s) == name).count(),
+        }
+    }
+
+    fn print(&self) -> String {
+        match self.kind {
+            Kind::Row => {
+                let mut rest = self.text.trim_matches('|');
+                let mut cells = Vec::new();
+                while !rest.is_empty() {
+                    let end = cell_end(rest);
+                    cells.push(rest[..end].trim());
+                    rest = rest.get(end + 1..).unwrap_or("");
+                }
+                format!("  {}\n", unlinked(&cells.join(" | ")).replace("\\|", "|"))
+            }
+            Kind::Text => indented(&unlinked(self.text)),
+            Kind::Code => indented(self.text),
+        }
+    }
+}
+
+/// Where the first cell of a table row ends (`\|` is part of it).
+fn cell_end(row: &str) -> usize {
+    let bytes = row.as_bytes();
+    (0..bytes.len())
+        .find(|&i| bytes[i] == b'|' && (i == 0 || bytes[i - 1] != b'\\'))
+        .unwrap_or(bytes.len())
+}
+
+/// The name a code span begins with: `bolt` of `bolt(a, b, screw)`.
+fn head(span: &str) -> &str {
+    let end = span
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(span.len());
+    if end == 0 {
+        span
+    } else {
+        &span[..end]
+    }
+}
+
+fn indented(text: &str) -> String {
+    text.lines()
+        .map(|l| {
+            if l.is_empty() {
+                "\n".to_string()
+            } else {
+                format!("  {l}\n")
+            }
+        })
+        .collect()
+}
+
+/// `[§8.5](#85-text-on-parts)` → `§8.5`: a link leads nowhere on a command line.
+fn unlinked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find("](").and_then(|mid| {
+            let end = after[mid..].find(')')? + mid;
+            let label = &after[..mid];
+            // Not `[Length, …]` with a link somewhere behind it.
+            (!label.contains('[')).then_some((label, end))
+        });
+        out.push_str(&rest[..open]);
+        match link {
+            Some((label, end)) => {
+                out.push_str(label);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out + rest
+}
+
+fn is_code(topic: &str) -> bool {
+    let b = topic.as_bytes();
+    b.len() == 5 && b"EWDN".contains(&b[0]) && b[1..].iter().all(u8::is_ascii_digit)
+}
+
+/// What the manuals say about `name`, best first; `true`: more than a mention.
+fn passages(name: &str) -> Vec<(Block, bool)> {
+    let code = is_code(name);
+    let blocks: Vec<Block> = if code {
+        [&ERRORS, &LANGUAGE].map(Manual::blocks).concat()
+    } else {
+        [&LANGUAGE, &AUTHORING].map(Manual::blocks).concat()
+    };
+    let mut about: Vec<(usize, Block)> = Vec::new();
+    let mut mentions: Vec<(usize, Block)> = Vec::new();
+    for b in blocks {
+        // `### E0110 — …`: the whole section; `### E0122–E0128`: an introduction to many.
+        let titled = code
+            && b.manual == ERRORS.name
+            && b.section
+                .split('—')
+                .next()
+                .is_some_and(|t| t.contains(name) && !t.contains('–'));
+        let subject = b.subjects().contains(&name);
+        let n = b.mentions(name);
+        if titled {
+            about.push((0, b));
+        } else if subject {
+            let said_shorter = |(_, a): &&mut (usize, Block)| {
+                a.kind == Kind::Row && b.kind == Kind::Row && a.subjects() == b.subjects()
+            };
+            // The manuals repeat a signature in several tables: the one that says most.
+            match about.iter_mut().find(said_shorter).filter(|_| !code) {
+                Some((_, a)) if a.text.len() < b.text.len() => *a = b,
+                Some(_) => {}
+                None => about.push((if b.kind == Kind::Row { 1 } else { 2 }, b)),
+            }
+        } else if n > 0 {
+            let in_its_section = Block::spans(b.section).any(|s| head(s) == name);
+            mentions.push((n + if in_its_section { 100 } else { 0 }, b));
+        }
+    }
+    about.sort_by_key(|(rank, _)| *rank);
+    mentions.sort_by_key(|(n, b)| (std::cmp::Reverse(*n), b.text.len()));
+    let about = about.into_iter().map(|(_, b)| (b, true));
+    about
+        .chain(mentions.into_iter().map(|(_, b)| (b, false)))
+        .collect()
+}
+
+/// The passages about `name` as text; `None` if the manuals do not know it.
+fn about(name: &str, all: bool) -> Option<String> {
+    let found = passages(name);
+    if found.is_empty() {
+        return None;
+    }
+    let mut shown: Vec<Block> = Vec::new();
+    let mut size = 0;
+    for (b, defines) in &found {
+        // A mention adds something only while little is said, and a program that happens to use
+        // the name never does.
+        let tells =
+            *defines || (b.kind != Kind::Code && size < ENOUGH / 3 && b.mentions(name) >= 2);
+        let fits = size + b.text.len() <= ENOUGH;
+        if all || shown.is_empty() || (tells && fits) {
+            size += b.text.len();
+            shown.push(*b);
+        }
+    }
+    // One example, the shortest there is, unless the text has one beside the signature.
+    let call = format!("{name}(");
+    let has_example = shown.iter().any(|b| b.text.matches(&call).count() >= 2);
+    let example = (found.iter().map(|(b, _)| *b))
+        .filter(|b| b.kind == Kind::Code && b.text.contains(&call) && !has_example)
+        .min_by_key(|b| b.text.len());
+    shown.extend(example);
+    let example = example.map(|e| e.text);
+    let mut out = String::new();
+    let mut under = ("", "");
+    for b in &shown {
+        if (b.manual, b.section) != under {
+            under = (b.manual, b.section);
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out += &format!("{}: {}\n", b.manual, unlinked(b.section));
+        }
+        if example.is_some_and(|e| std::ptr::eq(b.text, e)) {
+            out += "  Example:\n";
+        }
+        out += &b.print();
+    }
+    let left = found.len() - shown.len();
+    if left > 0 {
+        let plural = if left == 1 { "" } else { "s" };
+        out += &format!("\n{left} more passage{plural}: datum help {name} --all\n");
+    }
+    Some(out)
+}
+
+/// The names `datum help` knows, for a word it does not.
+fn close_to(word: &str) -> Vec<String> {
+    let blocks = [&LANGUAGE, &AUTHORING].map(Manual::blocks).concat();
+    let mut names: Vec<&str> = blocks
+        .iter()
+        .filter(|b| b.kind == Kind::Row)
+        .flat_map(Block::subjects)
+        .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_') && n.len() > 1)
+        .chain(GUIDES.map(|(name, _)| name))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let word = word.to_lowercase();
+    let mut near: Vec<(f64, &str)> = names
+        .into_iter()
+        .map(|n| {
+            let part = if n.contains(&word) { 0.5 } else { 0.0 };
+            (strsim::jaro_winkler(&word, &n.to_lowercase()) + part, n)
+        })
+        .filter(|(score, _)| *score > 0.8)
+        .collect();
+    near.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+    near.into_iter()
+        .take(6)
+        .map(|(_, n)| format!("`{n}`"))
+        .collect()
+}
+
+/// `command`: the command line, for `datum help build`.
+pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> ExitCode {
+    let [first, rest @ ..] = topic else {
+        print!("{}", command.render_help());
+        println!(
+            "\n`datum help <name>` also knows every builtin (`cylinder`), every error code (`E0422`), the \
+             sections of the\nlanguage reference (`9.6`), and two short guides: `quickstart` and \
+             `mechanisms`."
+        );
+        return ExitCode::SUCCESS;
+    };
+    let mut said = false;
+    if let Some((_, guide)) = GUIDES.iter().find(|(name, _)| name == first) {
+        print!("{guide}");
+        return ExitCode::SUCCESS;
+    }
+    // `datum help calibrate record`.
+    command.build();
+    let mut sub = command.find_subcommand(first).filter(|c| !c.is_hide_set());
+    for word in rest {
+        sub = sub.and_then(|c| c.find_subcommand(word));
+    }
+    if let Some(sub) = sub {
+        print!("{}", sub.clone().render_long_help());
+        said = true;
+    }
+    if rest.is_empty() {
+        let upper = first.to_uppercase();
+        let name = if is_code(&upper) { &upper } else { first };
+        let number = name.trim_start_matches('§');
+        let found = match LANGUAGE.section(number).filter(|_| !number.is_empty()) {
+            Some(section) => Some(unlinked(section)),
+            None => about(name, all),
+        };
+        if let Some(found) = found {
+            if said {
+                println!();
+            }
+            print!("{found}");
+            said = true;
+        }
+    }
+    if said {
+        return ExitCode::SUCCESS;
+    }
+    let word = topic.join(" ");
+    let near = close_to(&word);
+    report::error(format_args!("the manuals have nothing on `{word}`"));
+    if !near.is_empty() {
+        eprintln!("close to it: {}", near.join(", "));
+    }
+    ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every name the type checker reserves for a builtin: whichever of the words quoted in its
+    /// source it says yes to.
+    fn builtins() -> Vec<&'static str> {
+        let source = include_str!("../../datum-core/src/typeck.rs");
+        let mut names: Vec<&str> = source
+            .split('"')
+            .filter(|w| {
+                !w.is_empty()
+                    && w.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
+            })
+            .filter(|w| datum_core::typeck::is_builtin_name(w))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    #[test]
+    fn every_builtin_has_an_entry_of_its_own() {
+        let names = builtins();
+        assert!(names.len() > 120, "{}", names.len());
+        let without: Vec<&str> = names
+            .into_iter()
+            .filter(|name| !passages(name).iter().any(|(_, defines)| *defines))
+            .collect();
+        assert!(without.is_empty(), "only mentioned: {without:?}");
+    }
+
+    #[test]
+    fn an_answer_stays_short() {
+        for name in builtins() {
+            let text = about(name, false).expect(name);
+            assert!(text.len() < 3 * ENOUGH, "{name}: {} bytes", text.len());
+        }
+    }
+
+    #[test]
+    fn every_documented_code_has_an_entry() {
+        let mut codes: Vec<&str> = ERRORS
+            .text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| is_code(w))
+            .collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert!(codes.len() > 300, "{}", codes.len());
+        for code in codes {
+            assert!(about(code, false).is_some(), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_signature_comes_first_and_links_are_gone() {
+        let text = about("compression_spring", false).unwrap();
+        assert!(
+            text.starts_with(
+                "LANGUAGE.md: 9.6 Springs\n  `compression_spring(d, D, L0, n, wire)` | `Length`"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("]("), "{text}");
+    }
+
+    #[test]
+    fn a_section_ends_before_the_next_of_its_level() {
+        let springs = LANGUAGE.section("9.6").unwrap();
+        assert!(springs.starts_with("### 9.6 Springs\n"));
+        assert!(springs.contains("#### General spring kinds"));
+        assert!(!springs.contains("## 10. Standard"));
+        assert!(LANGUAGE.section("99").is_none());
+        // `# separator = ";"` in an example is a comment, no heading.
+        assert!(LANGUAGE
+            .section("7.5")
+            .unwrap()
+            .contains("[partlist.creator]"));
+    }
+
+    #[test]
+    fn a_wrong_word_leads_to_the_right_one() {
+        assert_eq!(close_to("compresion_spring")[0], "`compression_spring`");
+        assert_eq!(close_to("rounded_rect")[0], "`rounded_rect_profile`");
+        assert!(about("no_such_builtin", false).is_none());
+    }
+}

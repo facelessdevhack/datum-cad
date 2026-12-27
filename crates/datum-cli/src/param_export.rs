@@ -55,7 +55,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 #[cfg(feature = "occt")]
-use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::diag::SourceMap;
 #[cfg(feature = "occt")]
 use datum_core::units::Quantity;
 
@@ -271,7 +271,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     export_profile("compile (check)", t0);
     let source: SourceMap = result.source_map(&filename);
     if !result.accepted() {
-        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
+        crate::report::diagnostics(&result.diagnostics, &source);
         let errors = result
             .diagnostics
             .iter()
@@ -311,7 +311,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             ..p
         },
         Err(diags) => {
-            eprint!("{}", render_all_mapped(&diags, &source));
+            crate::report::diagnostics(&diags, &source);
             eprintln!("error: the parametric compile of `{filename}` failed — nothing was written");
             return exit_of(&diags);
         }
@@ -324,9 +324,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         .filter(|d| d.severity != datum_core::Severity::Error)
         .cloned()
         .collect();
-    if !compile_warnings.is_empty() {
-        eprint!("{}", render_all_mapped(&compile_warnings, &source));
-    }
+    crate::report::diagnostics(&compile_warnings, &source);
     let name = prepared.model_name();
     let pinned_list: Vec<String> = prepared
         .compile
@@ -407,7 +405,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             ) {
                 Ok(p) => p,
                 Err(diags) => {
-                    eprint!("{}", render_all_mapped(&diags, &source));
+                    crate::report::diagnostics(&diags, &source);
                     eprintln!(
                         "error: the parametric export of `{name}` failed — nothing was written"
                     );
@@ -421,7 +419,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                     .map(|c| format!("`{c}`"))
                     .collect();
                 let d = unknown_part(want, &name, &names);
-                eprint!("{}", render_all_mapped(&d, &source));
+                crate::report::diagnostics(&d, &source);
                 return exit_of(&d);
             };
             components
@@ -443,12 +441,10 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     for &root in &built {
         match datum_core::geom::lower_shape_to_memoized(design, &mut backend, root) {
             Ok(built) => {
-                if !built.warnings.is_empty() {
-                    eprint!("{}", render_all_mapped(&built.warnings, &source));
-                }
+                crate::report::diagnostics(&built.warnings, &source);
             }
             Err(diags) => {
-                eprint!("{}", render_all_mapped(&diags, &source));
+                crate::report::diagnostics(&diags, &source);
                 eprintln!(
                     "error: datum's geometry build of the exported design failed (as `datum \
                      build` fails at these values) — nothing was written"
@@ -554,15 +550,13 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     ) {
         Ok(x) => x,
         Err(diags) => {
-            eprint!("{}", render_all_mapped(&diags, &source));
+            crate::report::diagnostics(&diags, &source);
             eprintln!("error: the parametric export of `{name}` failed — nothing was written");
             return exit_of(&diags);
         }
     };
     export_profile("lower and validate Fusion export", t0);
-    if !lowered.diagnostics.is_empty() {
-        eprint!("{}", render_all_mapped(&lowered.diagnostics, &source));
-    }
+    crate::report::diagnostics(&lowered.diagnostics, &source);
     let model = &lowered.model;
     if args.explain_frozen {
         explain_frozen(model);
@@ -572,7 +566,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     let scope = match scope_of(model) {
         Ok(s) => s,
         Err(diags) => {
-            eprint!("{}", render_all_mapped(&diags, &source));
+            crate::report::diagnostics(&diags, &source);
             return exit_of(&diags);
         }
     };
@@ -594,7 +588,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 moved.push((p.clone(), *v, model));
             }
             Err(diags) => {
-                eprint!("{}", render_all_mapped(&diags, &source));
+                crate::report::diagnostics(&diags, &source);
                 eprintln!(
                     "error: the design does not build at {p} = {} — nothing was written",
                     datum_core::ir::format_quantity(v)
@@ -620,9 +614,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         // The folder TREE (`[tree]` of datum.toml, FUSION.md §15): each document's folder.
         let tree = tree_placement(model, &name, result.project.as_ref(), &sites);
         if let Some(t) = &tree {
-            if !t.warnings.is_empty() {
-                eprint!("{}", render_all_mapped(&t.warnings, &source));
-            }
+            crate::report::diagnostics(&t.warnings, &source);
         }
         match documents_files(model, &stem, tag, &target, &moved, &sites, tree.as_ref()) {
             Ok(v) => v,
@@ -744,9 +736,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             );
         }
     }
-    if !target_warnings.is_empty() {
-        eprint!("{}", render_all_mapped(&target_warnings, &source));
-    }
+    crate::report::diagnostics(&target_warnings, &source);
 
     // --strict: any fallback refuses the export.
     if args.strict {
@@ -779,7 +769,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 datum_core::span::Span::new(0, 0),
             )
             .with_code("E0920");
-            eprint!("{}", render_all_mapped(&[d], &source));
+            crate::report::diagnostics(&[d], &source);
             eprintln!("error: refused by --strict — nothing was written");
             return ExitCode::FAILURE;
         }
@@ -805,9 +795,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     let (written, removed) = match crate::part_export::write_files(output, &bytes, &ours) {
         Ok(w) => w,
         Err(err) => {
-            if !err.diags.is_empty() {
-                eprint!("{}", render_all_mapped(&err.diags, &source));
-            }
+            crate::report::diagnostics(&err.diags, &source);
             eprintln!("{}", err.message);
             return err.code;
         }
