@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.30.0] - 2026-12-27
+
+### Fixed
+
+- **The viewer draws curved faces of placed parts where they are.** Long spikes shot out of parts of an imported STEP assembly, and out of some
+  printed springs: the points inside of a curved face were drawn where the part would be without its place. Pictures of `datum render` come from
+  the same meshes, so they are right, too (#351).
+- **Whether a round wall is a bore or a pin is told rightly for such parts**, where the wall goes less than all round (#351).
+
 ## [0.45.29.0] - 2026-12-27
 
 ### Changed
