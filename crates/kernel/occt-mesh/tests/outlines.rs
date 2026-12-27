@@ -155,32 +155,39 @@ fn face_by_hand(rows: &[Vec<([f64; 2], &Vertex)>]) -> Face {
     face
 }
 
-/// A hole that begins at a vertex of the outline which is known to 0.005 mm only. The outline ends 0.004 mm beside it. The side
-/// of the hole passes a second hole at 0.0007 mm: with its end moved to that of the outline it would run into it.
-#[test]
-fn a_hole_is_not_moved_into_another_one_by_a_coarse_vertex() {
+/// A hole that begins at a vertex of the outline, known to `tolerance` only, where the outline ends at `end`. The side of
+/// the hole passes close to a second one, a square between the corners `near` and `far`. Whether the mesh is right.
+fn is_hole_left_where_it_is(tolerance: f64, end: [f64; 2], near: [f64; 2], far: [f64; 2]) -> bool {
     let exact = |p: [f64; 2]| ([p[0], p[1]], Builder.make_vertex(&Pnt::new(p[0], p[1], 0.0), 1e-7));
-    let coarse = Builder.make_vertex(&Pnt::new(0.0, 0.0, 0.0), 0.005);
+    let coarse = Builder.make_vertex(&Pnt::new(0.0, 0.0, 0.0), tolerance);
     let outline = [[1.0, -3.0], [3.0, -3.0], [3.0, 3.0], [1.0, 3.0]].map(exact);
     let triangle = [[1.0, 1.0], [1.0, -1.0]].map(exact);
-    let other = [[0.45, 0.551], [0.45, 0.65], [0.55, 0.65], [0.55, 0.551]].map(exact);
+    let other = [[far[0], near[1]], far, [near[0], far[1]], near].map(exact);
     fn with<'a>(first: Option<([f64; 2], &'a Vertex)>, rest: &'a [([f64; 2], Vertex)]) -> Vec<([f64; 2], &'a Vertex)> {
         first.into_iter().chain(rest.iter().map(|(p, v)| (*p, v))).collect()
     }
     let face = face_by_hand(&[
-        with(Some(([-0.004, 0.0], &coarse)), &outline),
+        with(Some((end, &coarse)), &outline),
         with(Some(([0.0, 0.0], &coarse)), &triangle),
         with(None, &other),
     ]);
     let mesh = IncrementalMesh::perform(&face, Parameters { deflection: 0.01, in_parallel: false, ..Parameters::default() });
-    assert_eq!(mesh.unwrap().status_flags(), 0);
-    let t = bt::triangulation(&face).0.expect("triangles");
+    let (0, Some(t)) = (mesh.unwrap().status_flags(), bt::triangulation(&face).0) else { return false };
     let t = t.read();
     let area: f64 = t.triangles.iter().map(|&[a, b, c]| {
         let [a, b, c] = [a, b, c].map(|n| t.nodes[n - 1]);
         ((b.x() - a.x()) * (c.y() - a.y()) - (c.x() - a.x()) * (b.y() - a.y())).abs() / 2.0
     }).sum();
-    // The outline, less the triangle and the small hole.
-    let right = 12.0 + 1.004 * 3.0 - 1.0 - 0.1 * 0.099;
-    assert!((area - right).abs() < 0.02, "{area} for {right}");
+    // The outline, less the triangle and the second hole.
+    let right = 12.0 + 3.0 * (1.0 - end[0]) - 1.0 - (near[0] - far[0]) * (far[1] - near[1]);
+    (area - right).abs() < 0.02
+}
+
+/// With its end moved to that of the outline the first hole would run into the second one.
+#[test]
+fn a_hole_is_not_moved_into_another_one() {
+    // By a vertex that is known to 0.005 mm: 0.004 mm of move, 0.0007 mm of room.
+    assert!(is_hole_left_where_it_is(0.005, [-0.004, 0.0], [0.55, 0.551], [0.45, 0.65]));
+    // By less than 1e-7 mm along each axis, but 1.4e-7 mm in all.
+    assert!(is_hole_left_where_it_is(1e-7, [-9.9e-8, 9.9e-8], [0.1, 0.10000015], [0.05, 0.15]));
 }

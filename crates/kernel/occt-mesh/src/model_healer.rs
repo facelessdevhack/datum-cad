@@ -290,7 +290,7 @@ fn join_wires_that_touch(face: &FaceData, face_idx: usize, edges: &mut [EdgeData
                 let (du, dv) = (surface.u_resolution(tolerance), surface.v_resolution(tolerance));
                 let index = vertices.add(vertex);
                 places.resize_with(places.len().max(index), Vec::new);
-                let is_same = |p: &Pnt2d| (p.x() - at.x()).abs() <= du && (p.y() - at.y()).abs() <= dv;
+                let is_same = |p: &Pnt2d| ((p.x() - at.x()) / du).hypot((p.y() - at.y()) / dv) <= 1.0;
                 work::ticks(places[index - 1].len());
                 match places[index - 1].iter().find(|(_, p)| is_same(p)) {
                     Some(&(before, p)) if before != w => *end.at(edges) = p,
