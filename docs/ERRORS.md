@@ -889,10 +889,13 @@ emit assembly(base, fillet(lid, 1mm), chamfer(lid, 1mm));   // [E0336] which of 
 
 #### E0337 — a connector joins a group, not a part (genuinely fires, `check`)
 The interface was provided on a `union` that is a member of the emitted assembly. The assembly takes
-the group apart into its parts, and a connector seats one part, so it would have no effect.
+the group apart into its parts, and a connector seats one part, so it has no effect. This is the error
+where it would move or turn the group from where it was built (the message says how far); a group that
+was built in its seat is accepted as it is, but nothing holds it there, so `datum assembly` calls its
+parts loose.
 ```
 let feet = union(foot_a, foot_b);
-glue(base.bottom, feet.top);
+glue(base.bottom, feet.top);      // the feet were built somewhere else
 emit assembly(base, feet);        // [E0337] `feet` is two parts
 ```
 **Fix:** provide the interface on one of the parts and connect the others to that one, or make one

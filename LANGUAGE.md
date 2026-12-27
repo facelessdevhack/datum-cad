@@ -2583,9 +2583,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   body that was only cut WITH the part (a jig, `cut(block, lid)`) only where nothing else is. The
   ORDER of the members never decides. Two members that are the part in the same way (`fillet(lid, …)`
   beside `chamfer(lid, …)`, two moved copies) are `E0336`: provide the interface on the one that is
-  meant. A connector on a `union` that is itself a member is `E0337`, because the assembly takes the
-  group apart: provide the interface on one of its parts and connect the others to that one, or make
-  one body of them with `fuse`.
+  meant. A connector on a `union` that is itself a member places nothing, because the assembly takes
+  the group apart: where it would move or turn the group from where it was built it is `E0337`.
+  Provide the interface on one of its parts and connect the others to that one, or make one body of
+  them with `fuse`. A group that was built where its connector puts it is accepted as it is.
 - **Only an assembly places parts (`E0338`, checked by `datum check`, every connector kind).** The
   parts of an emitted `assembly(…)` or `union(…)` are placed by their connectors, from the first
   member outward. The parts of a group that is moved, turned, mirrored, repeated, cut or fused as a
@@ -4916,7 +4917,7 @@ unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, 
 frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
 `E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
 `E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0368` connector to a shape in no emitted
-deliverable, `E0336`/`E0337` connector that means two parts / a whole group, `E0338` connector
+deliverable, `E0336`/`E0337` connector that means two parts / would move a whole group, `E0338` connector
 between parts that nothing places, `E0366`
 nested part not retained (`datum assembly`), `W0369` a bolt that a later part covers
 (`datum assembly`, a warning), `E0367` robot-plan on located connectors,

@@ -4537,10 +4537,11 @@ mod tests {
     }
 
     #[test]
-    fn an_interface_on_a_group_inside_the_deliverable_is_e0337_not_e0368() {
-        // An interface provided on a `union` group that is itself in the emitted assembly:
-        // the shape IS emitted, it only belongs to no single member. Not a copy fused into
-        // nothing, so outside E0368's rule; the connector seats nothing, which is E0337.
+    fn e0368_stays_silent_for_an_interface_on_a_group_inside_the_deliverable() {
+        // An interface provided on a `union` group that is itself in the emitted assembly
+        // (an environment picture, like issue #28's bb0016e `fahrweg_bild`): the shape IS
+        // emitted, it only belongs to no single member. Not a copy fused into nothing, so
+        // outside E0368's rule (the graph still cannot map it onto one member).
         let src = r#"
             struct Sitz { d: Length }
             fn marke() -> Solid { return cylinder(1mm, 1mm, datum_z()); }
@@ -4558,7 +4559,8 @@ mod tests {
             }
         "#;
         let r = compile(src);
-        let codes: Vec<_> = r.diagnostics.iter().map(|d| d.code.as_deref()).collect();
-        assert_eq!(codes, [Some("E0337")], "{:?}", r.diagnostics);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let design = r.design.expect("an IR");
+        assert_eq!(build_graph(&design).dangling, vec![1]);
     }
 }

@@ -16,9 +16,10 @@
 //! The closest member is the owner. Where two are equally close, the connector could mean either,
 //! and that is an error (`E0336`), never a choice.
 //!
-//! [`diagnostics`] then rejects each connector that no solve follows although it says where a part
-//! belongs: one on a whole group (`E0337`), one between parts that are fused, moved or cut as one,
-//! and one between parts that nothing joins to the first part of the assembly (`E0338`).
+//! [`diagnostics`] then rejects each connector that no solve follows although it would move a part:
+//! one on a whole group (`E0337`), one between parts that are fused, moved or cut as one, and one
+//! between parts that nothing joins to the first part of the assembly (`E0338`). Parts that were
+//! built in their seats are right as they are.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -245,25 +246,39 @@ fn interface_name(design: &Design, interface: usize) -> &str {
 }
 
 /// `E0336` and `E0337`: the connectors between the parts of one group with an interface that belongs
-/// to two of them alike, or to several as a whole. `unsolved` is the group where nothing places
-/// its parts: there a connector whose two sides meet as they were built is right as it is.
+/// to two of them alike, or to several as a whole. A connector on several as a whole is right where
+/// they stand in its seat already ([`group_off_seat`]); `pose` says where each part stands.
+/// `unsolved` is the group where nothing places its parts: there a connector that could mean two of
+/// them is right as well, if its two sides meet as they were built.
 fn unclear_owners(
     design: &Design,
     graph: &AssemblyGraph,
     unsolved: Option<ShapeId>,
+    pose: &dyn Fn(ShapeId) -> Transform,
 ) -> Vec<Diagnostic> {
     let members: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).collect();
     let shapes = connector_shapes(design);
     let found = owners(design, &members, shapes.as_flattened());
     let mut diags = Vec::new();
-    for (conn, sides) in design.connectors.iter().zip(found.as_chunks::<2>().0) {
+    let connectors = design.connectors.iter().enumerate();
+    for ((ci, conn), sides) in connectors.zip(found.as_chunks::<2>().0) {
         let clear = |o: &Owner| matches!(o, Owner::Member(_));
         if sides.contains(&Owner::Missing) || sides.iter().all(clear) {
             continue;
         }
-        if unsolved.is_some_and(|group| meet_as_built(design, group, conn)) {
-            continue;
-        }
+        let several = |o: &Owner| matches!(o, Owner::Several(..));
+        let off = if sides.iter().any(several) {
+            if unsolved.is_some_and(|group| meet_as_built(design, group, conn)) {
+                continue;
+            }
+            None
+        } else {
+            match group_off_seat(design, graph, ci, *sides, pose) {
+                Seat::Right => continue,
+                Seat::Off(off) => Some(off),
+                Seat::Unknown => None,
+            }
+        };
         for (interface, owner) in [conn.a, conn.b].into_iter().zip(sides) {
             let name = interface_name(design, interface);
             let what = conn.kind.name();
@@ -289,12 +304,18 @@ fn unclear_owners(
                         Some(g) => format!("the group `{g}`"),
                         None => "a group".to_string(),
                     };
+                    let stays = match &off {
+                        Some(off) => format!(
+                            ": the group would stay where it was built, {off} from its seat"
+                        ),
+                        None => String::new(),
+                    };
                     (
                         format!(
                             "this {what} joins {group} of several parts by its interface `{name}`, \
-                             and a connector seats one part, not a group. Provide the interface on \
-                             one of its parts and connect the others to that one, or make one body \
-                             of them with `fuse`"
+                             and a connector seats one part, not a group{stays}. Provide the \
+                             interface on one of its parts and connect the others to that one, or \
+                             make one body of them with `fuse`"
                         ),
                         "E0337",
                     )
@@ -309,6 +330,74 @@ fn unclear_owners(
         }
     }
     diags
+}
+
+/// Where a group stands to the seat its connector gives it.
+enum Seat {
+    Right,
+    /// This far from it, in words.
+    Off(String),
+    /// Its parts do not stand to each other as they were built, or the seat cannot be derived.
+    Unknown,
+}
+
+/// Where connector `ci`, with a group as one of its `sides` or as both, would put it: the two
+/// sides are solved like the parts of an assembly of their own, a group as the one body it was
+/// built as.
+fn group_off_seat(
+    design: &Design,
+    graph: &AssemblyGraph,
+    ci: usize,
+    sides: [Owner; 2],
+    pose: &dyn Fn(ShapeId) -> Transform,
+) -> Seat {
+    let Some(conn) = design.connectors.get(ci) else {
+        return Seat::Unknown;
+    };
+    // Each side's shape and where it stands.
+    let body = |interface: usize, owner: Owner| match owner {
+        Owner::Member(m) => graph.parts.get(m).map(|p| (p.shape, pose(p.shape))),
+        Owner::Group => {
+            let group = design.interfaces.get(interface)?.face.shape;
+            let mut parts = crate::assembly::leaf_members(design, group).into_iter();
+            let at = pose(parts.next()?);
+            parts
+                .all(|p| apart(&at, &pose(p), [0.0; 3]).is_none())
+                .then_some((group, at))
+        }
+        Owner::Missing | Owner::Several(..) => None,
+    };
+    let (Some(a), Some(b)) = (body(conn.a, sides[0]), body(conn.b, sides[1])) else {
+        return Seat::Unknown;
+    };
+    // The part comes first, so that the group is what is placed.
+    let group_first = sides[0] == Owner::Group;
+    let (from, to) = if group_first { (b, a) } else { (a, b) };
+    let edge = AssemblyEdge {
+        a: usize::from(group_first),
+        b: usize::from(!group_first),
+        connector: ci,
+    };
+    let pair = AssemblyGraph {
+        parts: [from.0, to.0]
+            .into_iter()
+            .enumerate()
+            .map(|(index, shape)| SubPart { shape, index })
+            .collect(),
+        edges: vec![edge],
+        dangling: Vec::new(),
+    };
+    let solved = crate::assembly::solve(design, &pair);
+    let underivable = crate::assembly::connector_frame_diagnostics(design, &pair, &solved)
+        .iter()
+        .any(|d| d.code.as_deref() == Some("E0364"));
+    let Some(seat) = solved.placement(1).filter(|_| !underivable) else {
+        return Seat::Unknown;
+    };
+    match distance(design, &edge, 1, to.0, &from.1.compose(&seat), &to.1) {
+        Some(off) => Seat::Off(off),
+        None => Seat::Right,
+    }
 }
 
 /// Whether the two mate frames of `conn` lie in each other where `group` has them, nothing placed.
@@ -359,7 +448,7 @@ fn of_deliverable(
     let mut named = BTreeSet::new();
     for (group, graph) in groups.iter().filter_map(|g| joined.get_key_value(g)) {
         let unsolved = (graph.parts != top.parts).then_some(*group);
-        diags.extend(unclear_owners(design, graph, unsolved));
+        diags.extend(unclear_owners(design, graph, unsolved, &pose));
         for joined in joined_parts(graph) {
             let solved_here = |p: &SubPart| matches!(placed.get(&p.shape), Some(Some(_)));
             if joined.parts.iter().all(solved_here) {

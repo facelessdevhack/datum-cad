@@ -162,13 +162,16 @@ fn two_equal_members_are_e0336_and_both_are_named() {
     }
 }
 
-// Value: protects=a connector on a group that the assembly takes apart is an error; fails_when=the connector is dropped; why_new=new code; seam=none; no_claim=none
-#[test]
-fn a_connector_on_a_group_in_the_assembly_is_e0337() {
-    let body = "    let base = box(30mm, 30mm, 10mm);
+/// A group of two parts, built on the ground, that a connector puts on the base.
+const PAIR_ON_BASE: &str = "    let base = box(30mm, 30mm, 10mm);
     let paar = union(box(4mm, 4mm, 4mm), move(box(4mm, 4mm, 4mm), 6mm, 0mm, 0mm));
     glue(provide(base.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)),
          provide(paar.fuss, S { d: 1mm }, box(1mm, 1mm, 1mm)));\n";
+
+// Value: protects=a connector that would move or turn a group which the assembly takes apart is an error; fails_when=the connector is dropped; why_new=new code; seam=none; no_claim=none
+#[test]
+fn a_connector_that_would_move_a_group_is_e0337() {
+    let body = PAIR_ON_BASE;
     for emit in [
         "assembly(base, paar)",
         "assembly(paar, base)",
@@ -181,13 +184,68 @@ fn a_connector_on_a_group_in_the_assembly_is_e0337() {
         assert_eq!(code, "E0337", "{emit}: {text}");
         assert!(text.contains("paar`") && text.contains("`fuss`"), "{text}");
         assert!(text.contains("fuse"), "{text}");
+        assert!(text.contains("10mm from its seat"), "{text}");
     }
+    // In its place, but turned; and in its place beside a base that a connector takes away.
+    let turned = in_its_seat(body).replace(
+        "provide(paar.fuss, S { d: 1mm }, move(box(1mm, 1mm, 1mm)",
+        "provide(paar.fuss, S { d: 1mm }, move(rotate(box(1mm, 1mm, 1mm), 0, 0, 1, 90deg)",
+    );
+    let r = design(&format!("{turned}    emit assembly(base, paar);\n"));
+    let (code, text) = error(&r);
+    assert_eq!(code, "E0337", "{text}");
+    assert!(text.contains(", 90° from its seat"), "{text}");
+    let seated = in_its_seat(body);
+    let carried = "    let foot = box(30mm, 30mm, 5mm);
+    glue(provide(foot.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 5mm)),
+         provide(base.b, S { d: 1mm }, box(1mm, 1mm, 1mm)));\n";
+    let r = design(&format!(
+        "{seated}{carried}    emit assembly(foot, base, paar);\n"
+    ));
+    let (code, text) = error(&r);
+    assert_eq!(code, "E0337", "{text}");
+    assert!(text.contains("5mm from its seat"), "{text}");
     // As one body it is a part.
     let r = design(&format!("{body}    emit base;\n    emit paar;\n"));
     assert!(r.accepted(), "{:?}", r.diagnostics);
     let one = body.replace("union(", "fuse(");
     let r = design(&format!("{one}    emit assembly(base, paar);\n"));
     assert_eq!(poses(&r), [HERE, up(10.0)]);
+}
+
+/// The design of the group on the base with the group built where the connector puts it.
+fn in_its_seat(body: &str) -> String {
+    let built = body
+        .replace("union(box(4mm, 4mm, 4mm), move(box(4mm, 4mm, 4mm), 6mm, 0mm, 0mm))",
+                 "union(move(box(4mm, 4mm, 4mm), 0mm, 0mm, 10mm), move(box(4mm, 4mm, 4mm), 6mm, 0mm, 10mm))")
+        .replace("provide(paar.fuss, S { d: 1mm }, box(1mm, 1mm, 1mm))",
+                 "provide(paar.fuss, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm))");
+    assert_ne!(built, body);
+    built
+}
+
+// Value: protects=a group that was built where its connector puts it is accepted and stays there; fails_when=every connector on a group is an error; why_new=the rule for groups is new; seam=none; no_claim=the group is not held by the connector, `datum assembly` calls its parts loose
+#[test]
+fn a_group_that_stands_in_its_seat_is_accepted() {
+    let body = in_its_seat(PAIR_ON_BASE);
+    for (emit, at) in [
+        ("assembly(base, paar)", vec![HERE, None, None]),
+        ("assembly(base, assembly(paar))", vec![HERE, None, None]),
+        ("move(union(base, paar), 50mm, 0mm, 0mm)", vec![HERE]),
+    ] {
+        let r = design(&format!("{body}    emit {emit};\n"));
+        assert_eq!(poses(&r), at, "{emit}");
+    }
+    // Its parts were seated by connectors of their own, and the group's connector agrees.
+    let parts = "    let eins = box(4mm, 4mm, 4mm);
+    let zwei = box(4mm, 4mm, 4mm);
+    let base = box(30mm, 30mm, 10mm);
+    let paar = union(eins, zwei);
+    glue(provide(base.e, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)), provide(eins.b, S { d: 1mm }, eins));
+    glue(provide(base.z, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)), provide(zwei.b, S { d: 1mm }, zwei));
+    glue(provide(base.p, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)), provide(paar.b, S { d: 1mm }, box(1mm, 1mm, 1mm)));
+    emit assembly(base, paar);\n";
+    assert_eq!(poses(&design(parts)), [HERE, up(10.0), up(10.0)]);
 }
 
 /// The ways a group gets into a deliverable without being its assembly.
