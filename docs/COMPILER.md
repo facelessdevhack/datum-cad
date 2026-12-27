@@ -713,7 +713,8 @@ from `discharge::body_volume` (a body that is built already) or `discharge::part
 two bounds, which are one number unless three solids may share a place or the kernel gets wrong what two
 share. They refuse what `volume` counts wrongly: an open surface, a mesh that runs through itself, and one
 that faces inwards, which it takes off the rest. A check that lies
-between the bounds is undecided. Whether a body still fills its own place after a motion, `discharge::fills_own_place`
+between the bounds is undecided. `datum inspect` tells the volume of a mesh only where `volume_overlaps` finds nothing
+shared. Whether a body still fills its own place after a motion, `discharge::fills_own_place`
 says. What solids share can take minutes to measure (printed threads): the viewer has a child of its own
 for that (`Query::Volume`), so that nobody who measures something else waits. Tests:
 `datum-occt/tests/shared_volume.rs`.

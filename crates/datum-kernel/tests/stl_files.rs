@@ -395,3 +395,82 @@ fn what_is_small_or_thin_stays_as_it_is() {
         }
     }
 }
+
+/// The four triangles of these corners, facing outwards.
+fn tetrahedron([a, b, c, d]: [[f64; 3]; 4]) -> Vec<Triangle> {
+    let mesh = vec![[a, b, c], [a, c, d], [a, d, b], [b, d, c]];
+    match measured(&mesh).0 > 0.0 {
+        true => mesh,
+        false => turned_over(mesh),
+    }
+}
+
+fn turned_over(mesh: Vec<Triangle>) -> Vec<Triangle> {
+    mesh.into_iter().map(|[a, b, c]| [a, c, b]).collect()
+}
+
+/// A box of 10 mm and in it a tetrahedron, with which it shares an edge: a body in it, a hollow in it, or a body beside it
+/// that touches it there.
+#[test]
+fn a_surface_that_shares_an_edge_with_one_around_it_is_in_the_body_twice() {
+    let mut n = Numbers(213);
+    for k in 0..90 {
+        let mut inside = || [0; 3].map(|_| n.between(0.5, 9.5));
+        let (mut c, mut d) = (inside(), inside());
+        let (a, b) = ([0.0; 3], [10.0, 0.0, 0.0]);
+        // (On the other side of the edge.)
+        if k % 3 == 2 {
+            (c, d) = ([c[0], -c[1], c[2]], [d[0], -d[1], -d[2]]);
+        }
+        let mut small = tetrahedron([a, b, c, d]);
+        let held = measured(&small).0;
+        if held < 1.0 {
+            continue;
+        }
+        let volume = match k % 3 {
+            0 => 0.0,
+            1 => {
+                small = turned_over(small);
+                1000.0 - held
+            }
+            _ => 1000.0 + held,
+        };
+        let mut mesh = cuboid([0.0; 3], [10.0; 3]);
+        mesh.extend(small);
+        // Every second one the other way round, and askew.
+        if k % 2 == 1 {
+            mesh.reverse();
+        }
+        for p in mesh.iter_mut().flatten() {
+            let [x, y, z] = *p;
+            *p = [0.6 * x - 0.8 * z + 3.0, y, 0.8 * x + 0.6 * z].map(|x| x as f32 as f64);
+        }
+        let told = read_text("edge", &text_of(&mesh, |x| format!("{x:?}")));
+        assert_eq!(told.through_itself, k % 3 == 0, "{k}: {told:?}");
+        assert!(
+            (told.volume - volume).abs() < 1e-3,
+            "{k}: {volume}, {told:?}"
+        );
+    }
+    // One box in the corner of another, whose walls have its corners: they share edges, and triangles too.
+    let grid = |count: usize, size: f64| {
+        let step = size / count as f64;
+        let cells =
+            (0..count * count * count).map(|k| [k % count, k / count % count, k / count / count]);
+        let sides = cells.flat_map(|at| cuboid(at.map(|i| i as f64 * step), [step; 3]));
+        // (Only what is on the outside.)
+        let out =
+            |t: &Triangle| (0..3).any(|i| [0.0, size].iter().any(|x| t.iter().all(|p| p[i] == *x)));
+        sides.filter(out).collect::<Vec<_>>()
+    };
+    for count in [1, 2] {
+        let mut mesh = grid(4, 10.0);
+        assert!((measured(&mesh).0 - 1000.0).abs() < 1e-9);
+        mesh.extend(grid(count, 5.0));
+        let told = read_text("corner", &text_of(&mesh, |x| format!("{x:?}")));
+        assert!(
+            told.through_itself && told.volume == 0.0,
+            "{count}: {told:?}"
+        );
+    }
+}

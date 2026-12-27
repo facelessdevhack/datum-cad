@@ -1875,7 +1875,7 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    with their radius), `--ray x,y,z:dx,dy,dz` where a line enters and leaves, and `--thread`
    the thread of each body (pitch, Ø, flank angles, hand, the ISO 68-1 profile it matches) plus
    the flank gap and axial play of every screw / hole pair of the same pitch and hand. An STL's
-   bodies are its separate mesh pieces (a hollow part stays one body). A measurement the kernel
+   bodies are its closed surfaces (a hollow part stays one body). A measurement the kernel
    cannot make is `E0792` on stderr and exit `3` — check the file, not the source. Analysing a
    supplier's or a tester's STEP is a `datum inspect` run — never a hand-written kernel or mesh
    script.

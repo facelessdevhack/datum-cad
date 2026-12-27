@@ -10,11 +10,12 @@
 //!
 //! One surface may run through itself: a top that is drawn in below the bottom. Every edge of it still has two
 //! triangles, but some places are in it twice, or in it the wrong way round. Those lie beside the lines where triangles
-//! that are no neighbours cross, or where an edge of one lies on another. So those lines are looked for, and the places
-//! around each are asked how often the surface goes round them. Most of them need not be asked, however many there
-//! are: [`Doubts`] tells where nothing can be wrong.
+//! that are no neighbours cross, or where an edge of one lies on another, or where more than two triangles share an edge.
+//! So those lines are looked for, and the places around each are asked how often the surface goes round them. Most of them
+//! need not be asked, however many there are: [`Doubts`] tells where nothing can be wrong.
 
 use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::f64::consts::PI;
 
 use occt_gp::XYZ;
@@ -97,7 +98,7 @@ fn crossing(a: &Corners, b: &Corners) -> Option<Line> {
     let along = na.crossed(nb);
     let sine = along.modulus() / (la * lb);
     // (Not a number, or none.)
-    if sine.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+    if sine.partial_cmp(&0.0) != Some(Ordering::Greater) {
         return None;
     }
     let along = unit(along);
@@ -288,6 +289,30 @@ impl<'a> ClosedMesh<'a> {
         }
     }
 
+    /// The sides that more than two triangles share.
+    fn crowded_sides(&self) -> Vec<Line> {
+        let mut sides: Vec<[[f64; 3]; 2]> = Vec::with_capacity(3 * self.triangles.len());
+        for i in 0..self.triangles.len() {
+            work::tick();
+            // (By their places: the corners of a mesh of loose faces have a number for each face. 0 and -0 are one.)
+            let [a, b, c] = self.at(i).map(|p| p.to_array().map(|x| x + 0.0));
+            sides
+                .extend([[a, b], [b, c], [c, a]].map(|[p, q]| if p < q { [p, q] } else { [q, p] }));
+        }
+        sides.sort_unstable_by(|p, q| {
+            let numbers = p.as_flattened().iter().zip(q.as_flattened());
+            let mut orders = numbers.map(|(x, y)| x.total_cmp(y));
+            orders.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+        });
+        let crowded = sides.chunk_by(|p, q| p == q).filter(|uses| uses.len() > 2);
+        let ends = crowded.map(|uses| uses[0].map(|[x, y, z]| XYZ::new(x, y, z)));
+        ends.map(|[p, q]| Line {
+            middle: (p + q) * 0.5,
+            along: unit(q - p),
+        })
+        .collect()
+    }
+
     fn runs_through(&self, other: &ClosedMesh) -> bool {
         let cross = |i: usize, j: usize| {
             let (a, b) = (self.at(i), other.at(j));
@@ -445,6 +470,14 @@ impl<'m> Itself<'m> {
     }
 
     fn is_double(&mut self) -> bool {
+        // (Two that share an edge pass for neighbours below. Of four that do, two may belong to a body in the other.)
+        for side in self.mesh.crowded_sides() {
+            work::tick();
+            self.look_for_doubts_in_time();
+            if self.shows_around(&side) {
+                return true;
+            }
+        }
         let passes = |d: [f64; 3]| {
             let (least, most) = least_and_most(d);
             least <= TOUCH && most >= -TOUCH && (least < -TOUCH || most > TOUCH)
@@ -464,15 +497,16 @@ impl<'m> Itself<'m> {
             if !passes(db) {
                 return false;
             }
-            // (It takes as long as to ask about one or two places for each triangle.)
-            if self.doubts.is_none() && 4 * self.asked > self.flats.len() {
-                self.look_for_doubts();
-            }
+            self.look_for_doubts_in_time();
             self.is_double_at(&a, &b, da, db)
         })
     }
 
-    fn look_for_doubts(&mut self) {
+    /// Once so many places were asked that it is worth it: it takes as long as to ask about one or two for each triangle.
+    fn look_for_doubts_in_time(&mut self) {
+        if self.doubts.is_some() || 4 * self.asked <= self.flats.len() {
+            return;
+        }
         let mesh = self.mesh;
         let flats = &self.flats;
         let right = if mesh.volume < 0.0 { -1 } else { 0 };
