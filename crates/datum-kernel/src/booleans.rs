@@ -108,13 +108,17 @@ pub(crate) fn boolean_of_groups(
     if !op.is_done() {
         let errors = op.report().errors();
         if errors.iter().any(|e| e.kind == BopAlertKind::BopNotAllowed) {
-            let is_solid = |s: &Shape| Explorer::find(s, ShapeEnum::Solid).more();
+            // (A group may hold a surface beside its solids.)
+            let is_solid = |s: &Shape| {
+                Explorer::find(s, ShapeEnum::Solid).more()
+                    && !Explorer::new(s, ShapeEnum::Face, ShapeEnum::Solid).more()
+            };
             let given = || objects.iter().chain(&tools);
             let (surfaces, all) = (given().filter(|s| !is_solid(s)).count(), given().count());
             fail!(
                 code "E0446",
-                "{surfaces} of the {all} bodies to join, cut or intersect hold no solid, only a surface, as an imported STL \
-                 does: import them as STEP files that hold solids"
+                "{surfaces} of the {all} bodies to join, cut or intersect hold a surface that bounds no solid, as an \
+                 imported STL does: import it as a STEP file that holds solids"
             );
         }
         let kinds: Vec<&str> = errors.iter().map(|e| e.kind.as_str()).collect();
