@@ -589,6 +589,32 @@ fn a_part_with_two_equal_lands_is_seated_by_the_one_that_was_measured() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=a pocket whose part has no seat stays open, also where another pocket seats the same part; fails_when=the seats are told by the part alone; why_new=the fit of a flat face passed in the seat of the pocket below it; seam=Lowered::seat; no_claim=none
+#[test]
+fn a_pocket_never_uses_the_seat_of_another_one() {
+    let dir = scratch("two_pockets");
+    build(
+        &dir,
+        "plug",
+        "fn main() { process fdm;
+    emit fuse(cylinder(12mm, 18mm, datum_z()), move(cylinder(20mm, 2mm, datum_z()), 0mm, 0mm, 18mm));
+}
+",
+    );
+    let src = pocketed("box(60mm, 40mm, 25mm)", "g6").replace(
+        "emit pocket;",
+        "emit pocket_to_fit(pocket, plug.mate_face, g6);",
+    );
+    std::fs::write(dir.join("two.datum"), src).expect("write the design");
+    let (code, text) = run(&dir, &["verify", "two.datum"]);
+    assert_eq!(code, Some(3), "{text}");
+    assert!(
+        text.contains("2 passed, 0 failed, 2 indeterminate"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=a pocket that would remove nothing is an error; fails_when=the empty cut is accepted; why_new=a base open in its middle was cut at the origin; seam=none; no_claim=none
 #[test]
 fn a_base_that_is_open_in_the_middle_is_refused() {

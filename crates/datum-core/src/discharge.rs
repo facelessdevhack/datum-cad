@@ -1399,14 +1399,21 @@ impl Poses {
         let there = match piece.at {
             At::Seated(pocket) => {
                 // (The pocket and the part in it are both there then.)
-                let seat = crate::geom::lower_shape_to_with_warnings(design, backend, pocket);
-                let (placed, unseated) =
-                    seat.map(|l| (l.placements, l.unseated)).unwrap_or_default();
-                self.unseated.extend(unseated);
-                for &(shape, h) in &placed {
-                    self.alone.entry((shape, piece.at)).or_insert(Some(h));
+                let lowered = crate::geom::lower_shape_to_with_warnings(design, backend, pocket);
+                let mut there = std::collections::BTreeMap::new();
+                if let Ok(lowered) = lowered {
+                    there.insert(pocket, lowered.handle);
+                    match lowered.seat {
+                        Some(Ok((part, h))) => drop(there.insert(part, h)),
+                        Some(Err(why)) => drop(self.unseated.insert(pocket, why)),
+                        None => {}
+                    }
                 }
-                placement_of(&placed, id)
+                let both = there
+                    .iter()
+                    .map(|(&shape, &h)| ((shape, piece.at), Some(h)));
+                self.alone.extend(both);
+                there.get(&id).copied()
             }
             At::With(body) => held::moved_with(design, body, id).and_then(|(design, moved)| {
                 let lowered = crate::geom::lower_shape_to(&design, backend, moved);

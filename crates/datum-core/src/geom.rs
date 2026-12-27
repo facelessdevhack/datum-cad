@@ -6839,8 +6839,10 @@ pub struct Lowered {
     /// Every analysis of the view reads them — a verdict that rests on one is
     /// INDETERMINATE, never a pass. Empty off a view.
     pub untraced: Vec<crate::mechanism::UntracedTurn>,
-    /// The pockets whose bought part could not be seated in them, so that it has no placement, and why.
-    pub unseated: Vec<(ShapeId, String)>,
+    /// Where the root is a `pocket_to_fit` or its `insertion_bevel` that an obligation holds against the part it is made
+    /// for: that part in it, or why it is not known where it stands. No other pocket's part is told here, and none is
+    /// among the placements.
+    pub seat: Option<Result<(ShapeId, Handle), String>>,
 }
 
 /// [`lower_with_placements`], also returning the lowering's non-fatal warnings (the
@@ -6917,7 +6919,7 @@ fn lower_purchased_deliverable(
                 placements: Vec::new(),
                 warnings: Vec::new(),
                 untraced: Vec::new(),
-                unseated: Vec::new(),
+                seat: None,
             })
             .map_err(|e| vec![e.into_diagnostic(part.span)]);
     }
@@ -7010,13 +7012,12 @@ fn lower_root(
                 lowerer.placements.push((root, h));
             }
             // Make the auto-emitted Pillar-5 fit obligations MEASURABLE: place each
-            // operand they reference (the derived pocket/bevel and the foreign part) at a
+            // operand they reference (the derived pocket/bevel, and in it the foreign part) at a
             // handle the discharge engine can measure. This is the load-bearing step that
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
-            lowerer.place_fit_obligation_operands();
+            let seat = lowerer.place_fit_obligation_operands();
             let mut placements = std::mem::take(&mut lowerer.placements);
             let mut warnings = std::mem::take(&mut lowerer.warnings);
-            let unseated = std::mem::take(&mut lowerer.unseated);
             for part in centres::parts_to_measure(design, root) {
                 let Some(placed) = placement_of(&placements, part) else {
                     continue;
@@ -7057,7 +7058,7 @@ fn lower_root(
                 }
             }
             Ok(Lowered {
-                unseated,
+                seat,
                 handle,
                 placements,
                 warnings,
@@ -7526,8 +7527,6 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// Where the connectors put its members, if it is an assembly. Everything else is built where the design has it, so
     /// `cache` says nothing about where a shape stands in the assembly.
     poses: MemberTransforms,
-    /// See [`Lowered::unseated`].
-    unseated: Vec<(ShapeId, String)>,
     /// The unions that the assembly takes apart, with their members placed.
     assemblies: std::collections::BTreeMap<ShapeId, Handle>,
     /// Whether this walker may hand independent sub-trees to worker backends
@@ -7576,7 +7575,6 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             unpinned: std::collections::BTreeSet::new(),
             root: None,
             poses: MemberTransforms::default(),
-            unseated: Vec::new(),
             assemblies: std::collections::BTreeMap::new(),
             may_fork: true,
             jobs: None,
@@ -9827,31 +9825,26 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// engine can MEASURE the fit against the real foreign B-rep — the load-bearing step
     /// that makes the fit a COMPILER GATE rather than a hope (§3.4).
     ///
-    /// For each obligation on a `pocket_to_fit` / `insertion_bevel` node and the part that it
-    /// is made for ([`Design::fit_pair`]), we:
-    ///  - record the pocket/bevel at its built (cached) handle, and
-    ///  - record the FOREIGN part at a copy seated inside the pocket
-    ///    ([`Self::seat_imported_in_pocket`]). THEN
-    ///    `interference(pocket, part)` measures whether the part overlaps the pocket walls
-    ///    (a correctly-sized pocket clears the seated part → ~0, a too-tight one overlaps
-    ///    → a positive volume that HARD-FAILS), and `clearance(pocket, part)` the gap.
+    /// Every pocket and bevel that an obligation holds against the part it is made for
+    /// ([`Design::fit_pair`]) is recorded at its built (cached) handle. Where the root is one of
+    /// them, a copy of the FOREIGN part is seated in it ([`Self::seat_imported_in_pocket`]) and
+    /// returned ([`Lowered::seat`]): a pocket is asked for its part by a lowering of its own, so
+    /// each one has a seat of its own, or a reason why it has none. THEN `interference(pocket,
+    /// part)` measures whether the part overlaps the pocket walls (a correctly-sized pocket clears
+    /// the seated part → ~0, a too-tight one overlaps → a positive volume that HARD-FAILS), and
+    /// `clearance(pocket, part)` the gap.
     ///
-    /// A part already given a connector-derived placement keeps it (the lookup finds the
-    /// first match; this only fills sub-shapes with no placement). Deterministic:
-    /// obligations are a `Vec`, walked in source order; the translate is a pure function
-    /// of the pocket geometry.
-    fn place_fit_obligation_operands(&mut self) {
-        // Collect the (pocket_node, imported_node) pairs to place first, so we do not hold
+    /// Deterministic: obligations are a `Vec`, walked in source order; the seat is a pure function
+    /// of the pocket geometry and the part.
+    fn place_fit_obligation_operands(&mut self) -> Option<Result<(ShapeId, Handle), String>> {
+        // Collect the (pocket_node, imported_node) pairs first, so we do not hold
         // a borrow of `self.design.obligations` across the `&mut self` placement calls.
-        let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
-        for ob in &self.design.obligations {
-            if let Some(pred) = &ob.predicate {
-                pairs.extend(self.design.fit_pair(pred.a, pred.b));
-            }
-        }
-        // (Of two pockets for one part the one that is asked for seats it.)
-        pairs.sort_by_key(|(pocket_id, _)| Some(*pocket_id) != self.root);
-        for (pocket_id, imported_id) in pairs {
+        let predicates = self.design.obligations.iter();
+        let predicates = predicates.filter_map(|ob| ob.predicate.as_ref());
+        let pairs: std::collections::BTreeMap<ShapeId, ShapeId> = predicates
+            .filter_map(|pred| self.design.fit_pair(pred.a, pred.b))
+            .collect();
+        for &pocket_id in pairs.keys() {
             // Record the pocket/bevel at its built handle: it is the design root or a
             // sub-shape. A sub-shape of a root that the geometry cache read back whole was not
             // walked, so it is lowered here (one that fails leaves the obligation
@@ -9864,17 +9857,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     }
                 }
             }
-            // Record the foreign part seated in the pocket. One whose seat cannot be told is measured
-            // nowhere: where it stands in its file it says nothing about the pocket. (A pocket that
-            // is not in the root seats nothing.)
-            let is_there = placement_of(&self.placements, pocket_id).is_some();
-            if is_there && placement_of(&self.placements, imported_id).is_none() {
-                match self.seat_imported_in_pocket(pocket_id, imported_id) {
-                    Ok(handle) => self.placements.push((imported_id, handle)),
-                    Err(why) => self.unseated.push((pocket_id, why)),
-                }
-            }
         }
+        let pocket_id = self.root?;
+        let imported_id = *pairs.get(&pocket_id)?;
+        let seat = self.seat_imported_in_pocket(pocket_id, imported_id);
+        Some(seat.map(|handle| (imported_id, handle)))
     }
 
     /// Whether shape `id` is `root` or in its sub-tree.
@@ -9935,10 +9922,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             };
             crate::mechanism::place(self.backend, imported, &there)
         };
-        // A pocket that a connector placed is measured there, so its part goes along.
-        let pose = self.poses.get(pocket_id);
-        self.apply_transform(seated.map_err(kernel)?, &pose, span)
-            .map_err(|d| d.message)
+        seated.map_err(kernel)
     }
 
     /// The bought `part` as its file has it, the motion that stands it on the `+Z` axis with the lower end
