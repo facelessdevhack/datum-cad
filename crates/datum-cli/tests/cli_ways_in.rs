@@ -122,6 +122,57 @@ fn main() {{
     }
 }
 
+// Value: protects=which of the faces round it a part is tried along does not hang on the order of the
+// parts: the slider's way out, along its bore, is as good as the twelfth and the thirteenth direction,
+// for the bore of a second housing beside it has the same size; fails_when=the first of two equal ones is
+// kept (NO-ORDER with that housing first, ORDERED with it second).
+#[test]
+fn the_way_out_does_not_hang_on_the_order_of_the_parts() {
+    // Eleven larger rods round it: the axis and the angle they are turned by, and where they are (mm).
+    let rods = [
+        [0.48640, -0.42829, 139.6023, 7.512, -6.338, -10.793],
+        [-0.46493, 0.79275, 66.7851, 6.548, 9.635, -8.181],
+        [0.70136, 0.00850, 44.5402, -4.773, -6.485, -9.755],
+        [-0.17334, -0.40321, 26.0330, 9.727, -4.443, 8.443],
+        [-0.73111, -0.33662, 53.5991, 7.291, 10.533, 1.954],
+        [-0.85048, 0.36800, 67.9239, -4.157, 12.563, 0.318],
+        [0.04275, -0.93529, 110.5660, -12.201, 3.921, 4.507],
+        [0.43365, -0.71467, 56.7146, 12.014, -8.960, -5.831],
+        [0.78471, -0.00764, 128.3025, 2.940, -0.518, 11.058],
+        [0.37731, 0.69872, 52.5687, -11.595, 9.007, 10.777],
+        [0.86244, -0.11488, 60.4659, 1.567, -6.702, -9.321],
+    ];
+    let rods = rods.map(|[ax, ay, turn, x, y, z]| {
+        format!("move(rotate(rod(), {ax}, {ay}, 0, {turn}deg), {x}mm, {y}mm, {z}mm)")
+    });
+    for (case, order) in ["bored, across", "across, bored"].iter().enumerate() {
+        ordered(
+            &format!("equal_bores_{case}"),
+            &format!(
+                "struct Seat {{ d: Length }}
+fn housing() -> Solid {{
+    return cut(sphere(12mm), move(cylinder(6.4mm, 20mm, datum_z()), 0mm, 0mm, -4mm));
+}}
+fn rod() -> Solid {{
+    return fuse(move(cylinder(5mm, 18mm, datum_z()), 0mm, 0mm, -9mm), move(sphere(5mm), 0mm, 0mm, -9mm), move(sphere(5mm), 0mm, 0mm, 9mm));
+}}
+fn main() {{
+    process fdm;
+    let bored = fuse(move(rotate(housing(), -1, 1, 0, 54.7356deg), 0.577mm, 0.577mm, 0.577mm), {});
+    let across = move(rotate(housing(), 1, -0.6, 0, 21deg), -5.838mm, -6.874mm, 8.154mm);
+    let slider = move(box(3.6mm, 3.6mm, 3.6mm), -1.655mm, -1.655mm, -1.655mm);
+    let m = cylinder(1mm, 1mm, datum_z());
+    let n = move(m, -5.838mm, -6.874mm, 8.154mm);
+    glue(provide(bored.b, Seat {{ d: 1mm }}, m), provide(slider.b, Seat {{ d: 1mm }}, m));
+    glue(provide(bored.c, Seat {{ d: 1mm }}, n), provide(across.c, Seat {{ d: 1mm }}, n));
+    emit assembly({order}, slider);
+}}",
+                rods.join(", ")
+            ),
+        );
+    }
+}
+
 // Value: protects=a path with turns is found for parts that stand askew as for those along the axes of
 // the world; fails_when=the search turns and steps along the axes of the world alone.
 #[test]
