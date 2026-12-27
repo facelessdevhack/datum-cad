@@ -505,6 +505,7 @@ fn a_scene_that_comes_during_a_drag_waits_for_its_end() {
     rig.server.get().rebuilt(machine_scene(13));
     rig.settle();
     assert_eq!(shown(&rig), 12);
+    assert!(!rig.says("receiving the model"), "it is here and waits");
     let (pull, _) = last(&rig);
     answer_to(&mut rig, pull, Ok(reached(&s, 4.0)));
     assert!(displaced(&rig));
