@@ -470,6 +470,7 @@ hole = { standing = \"0mm\" }
             copies: 1,
             members: ["a".into(), "b".into()],
             number: 1,
+            angular: true,
         };
         let args = BuildArgs {
             joints: Some(vec![(name.clone(), JointValue::Position(1.0))].into()),

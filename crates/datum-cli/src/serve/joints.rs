@@ -254,7 +254,9 @@ impl JointPanel {
         // The lines may be others now, and the source may have the value itself.
         for known in &self.known {
             let name = &known.joint.name;
-            let Some(held) = self.pins.get_mut(name) else {
+            // One of another joint of this name stays as it is: the build says that it is gone.
+            let held = self.pins.get_mut(name);
+            let Some(held) = held.filter(|held| name_of(&held.joint) == name_of(&known.joint)) else {
                 continue;
             };
             held.joint = known.joint.clone();
@@ -394,6 +396,7 @@ fn name_of(joint: &Joint) -> JointName {
         copies: joint.copies,
         members: joint.members.clone(),
         number: joint.number,
+        angular: joint.unit == "deg",
     }
 }
 

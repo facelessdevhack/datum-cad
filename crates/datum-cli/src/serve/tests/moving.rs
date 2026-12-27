@@ -37,6 +37,7 @@ fn name(number: u32) -> JointName {
         copies: 1,
         members: ["arm".into(), "hand".into()],
         number,
+        angular: true,
     }
 }
 
