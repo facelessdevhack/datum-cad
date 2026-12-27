@@ -50,7 +50,7 @@ fn tracked(r: &ParametricCompile) -> Vec<String> {
                 );
                 rec.arena.display(*e)
             }
-            Sym::Const => "const".to_string(),
+            Sym::Const | Sym::Written(_) => "const".to_string(),
             Sym::Untracked | Sym::WithLetters(_) => "untracked".to_string(),
         })
         .collect()
@@ -89,7 +89,7 @@ fn predicts(src: &str, f: &str, base: &[(&str, Quantity)], moved: &[(&str, Quant
                 );
                 assert!(!same(*q0, *q1), "the moved point should move this value");
             }
-            Sym::Const => assert!(same(*q0, *q1)),
+            Sym::Const | Sym::Written(_) => assert!(same(*q0, *q1)),
             Sym::Untracked | Sym::WithLetters(_) => {}
         }
     }

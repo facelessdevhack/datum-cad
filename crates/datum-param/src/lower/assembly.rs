@@ -203,7 +203,7 @@ fn signature(
             let deps = frozen.get(&slot).map(|d| (*d).clone()).unwrap_or_default();
             out.push(match bindings.get(&slot).map(|b| b.sym) {
                 Some(Sym::Tracked(e)) => (0, Some(e), deps),
-                Some(Sym::Const) => (1, None, deps),
+                Some(Sym::Const | Sym::Written(_)) => (1, None, deps),
                 Some(Sym::Untracked | Sym::WithLetters(_)) | None => (2, None, deps),
             });
         }

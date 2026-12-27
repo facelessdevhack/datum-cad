@@ -21,6 +21,7 @@ use datum_core::geom::display::PlacedMesh;
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower_standard_part, GeometryBackend, GeometryError, Handle};
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
+use datum_core::joints::{JointReport, JointValues};
 use datum_core::module::{AssetPath, LoadedModule};
 use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
@@ -51,6 +52,9 @@ pub(crate) struct BuildArgs {
     pub sets: Vec<String>,
     /// The wrapper the panel saves to: an earlier one is left out.
     pub wrapper: Option<PathBuf>,
+    /// Positions of joints of the whole design in place of the source's. `Some`, also empty,
+    /// asks what its joints are ([`Compiled::joints`]).
+    pub joints: Option<JointValues>,
 }
 
 pub(crate) enum Outcome {
@@ -132,8 +136,12 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
     let sought = std::mem::take(&mut printers.sought);
     let mut compiled = match &args.function {
         None => {
-            let r =
-                crate::compile_changed(design, printers, |loaded| try_values(loaded, &args.sets));
+            let r = crate::compile_changed(
+                design,
+                printers,
+                |loaded| try_values(loaded, &args.sets),
+                args.joints.as_ref(),
+            );
             let project = r.project.as_ref();
             Compiled {
                 source: r.source_map(&name),
@@ -153,6 +161,7 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                 asset_paths: r.asset_paths,
                 diagnostics: r.diagnostics,
                 design: r.design,
+                joints: r.joints,
                 sought: Vec::new(),
             }
         }
@@ -218,6 +227,14 @@ pub(crate) fn construct(
             .cloned()
             .collect::<Vec<_>>(),
     );
+    let gone = compiled.joints.iter().flat_map(|joints| &joints.gone);
+    let gone: Vec<_> = gone
+        .map(|name| {
+            let message = format!("{name} is gone: the position given for it is not used");
+            datum_core::Diagnostic::warning(message, Span::new(0, 0))
+        })
+        .collect();
+    warnings.extend(places.diagnostics(&gone));
     let names = Names::of(&compiled.program);
     let mut scene = Assembling {
         scene: Scene {
@@ -293,6 +310,8 @@ pub(crate) struct Compiled {
     sought: Vec<Sought>,
     /// Where the project would have its name registry.
     no_registry: Option<PathBuf>,
+    /// What [`BuildArgs::joints`] asked for.
+    joints: Option<JointReport>,
 }
 
 impl Compiled {
@@ -530,6 +549,11 @@ fn compile_function(
         emits: Vec::new(),
         sought: Vec::new(),
         no_registry: None,
+        // A part function alone has none of the design's joints.
+        joints: args.joints.as_ref().map(|values| JointReport {
+            gone: values.0.keys().cloned().collect(),
+            ..JointReport::default()
+        }),
     };
     if loaded.has_errors() {
         return out;
