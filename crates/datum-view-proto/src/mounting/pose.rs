@@ -158,6 +158,54 @@ impl Pose {
     }
 }
 
+/// A body that is no longer as long as the scene has it: a coil spring between two parts that moved.
+/// All of it is pressed together or drawn out evenly along its axis, so both its ends are exact and
+/// its wire is not.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Squeezed {
+    pub node: u32,
+    /// Its first end, as the scene has it. Where the body stands is said beside this, by a
+    /// [`Pose`]: it is squeezed first and then moved.
+    pub seat: Vec3,
+    /// From there to the other end, a unit vector.
+    pub axis: Vec3,
+    /// In the scene and now, mm.
+    pub length: [f64; 2],
+}
+
+impl Squeezed {
+    /// How much longer it is than in the scene.
+    pub fn by(&self) -> f64 {
+        self.length[1] / self.length[0]
+    }
+
+    /// Back to its length in the scene.
+    pub fn inverse(&self) -> Squeezed {
+        let [scene, now] = self.length;
+        Squeezed {
+            length: [now, scene],
+            ..*self
+        }
+    }
+
+    pub fn point(&self, p: Vec3) -> Vec3 {
+        let from = self.direction(std::array::from_fn(|k| p[k] - self.seat[k]));
+        std::array::from_fn(|k| self.seat[k] + from[k])
+    }
+
+    /// From one point of it to another. Not as long as before.
+    pub fn direction(&self, v: Vec3) -> Vec3 {
+        let along: f64 = (0..3).map(|k| v[k] * self.axis[k]).sum();
+        let more = along * (self.by() - 1.0);
+        std::array::from_fn(|k| v[k] + self.axis[k] * more)
+    }
+
+    /// So little that nobody could tell.
+    pub fn is_still(&self) -> bool {
+        (self.length[1] - self.length[0]).abs() <= 1e-6
+    }
+}
+
 /// How far two turns are apart: the cosine of half the angle, 1 for the same.
 pub(super) fn likeness(a: [f64; 4], b: [f64; 4]) -> f64 {
     (0..4).map(|k| a[k] * b[k]).sum::<f64>().abs()

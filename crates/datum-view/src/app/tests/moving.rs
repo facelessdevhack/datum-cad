@@ -100,6 +100,8 @@ fn stand(s: &Scene, by: f64, end: StandEnd, left: f64) -> Stand {
             node: parts(s).head,
             pose: Pose::shifted([by, 0.0, 0.0]),
         }],
+        squeezed: vec![],
+        pale: vec![],
         values: vec![by, 0.0],
         left,
         end,

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::pose::likeness;
 use super::{
-    Apart, ApartWhy, Arrangement, Assembly, Mounting, Mountings, Moved, Pose, Step, Track, Way,
-    END_MM, MAX_KEYS, MAX_STEPS,
+    Apart, ApartWhy, Arrangement, Assembly, Mounting, Mountings, Moved, Pose, Squeezed, Step,
+    Track, Way, END_MM, MAX_KEYS, MAX_STEPS,
 };
 use crate::codec::bad;
 use crate::ProtoError;
@@ -218,13 +218,23 @@ fn moved(all: &[Moved], count: usize) -> Checked {
     need(fits && all.iter().all(|m| rigid(&m.pose)), "a moved body")
 }
 
+fn squeezed(s: &Squeezed) -> bool {
+    let long = |l: &f64| (END_MM..=FARTHEST).contains(l);
+    near(&s.seat) && unit(&s.axis) && s.length.iter().all(long)
+}
+
 impl Arrangement {
     /// Whether it can be drawn. `count`: the nodes of its scene.
     pub fn check(&self, count: usize) -> Checked {
         moved(&self.moved, count)?;
-        let known = [&self.hidden, &self.marked];
+        let known = [&self.hidden, &self.marked, &self.pale];
         let known = known.iter().all(|n| listed(n.iter().copied(), count));
-        need(known, "a hidden or a marked body")
+        need(known, "a hidden, a marked or a pale body")?;
+        let fits = listed(self.squeezed.iter().map(|s| s.node), count);
+        need(
+            fits && self.squeezed.iter().all(squeezed),
+            "a squeezed body",
+        )
     }
 }
 

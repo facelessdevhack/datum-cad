@@ -376,6 +376,8 @@ impl Mechanism {
         };
         Stand {
             moved: self.moved(drag, &moved.pose.members),
+            squeezed: Vec::new(),
+            pale: Vec::new(),
             values: drag.rows().iter().map(|row| value(row.joint)).collect(),
             left: moved.left,
             end,
