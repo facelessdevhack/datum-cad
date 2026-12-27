@@ -253,3 +253,42 @@ fn far_outside_a_curve_is_infinite_and_still_a_number() {
         }
     }
 }
+
+/// A patch far from 0 has the place of its parameter, however few digits that has left over the patch.
+#[test]
+fn a_patch_far_from_zero_keeps_its_places() {
+    let (start, step) = (2f64.powi(32), 2f64.powi(-20));
+    let poles: Vec<Pnt> = (0..=15).flat_map(|i| [0, 1].map(|j| Pnt::new(f64::from(i), f64::from(j), 0.0))).collect();
+    let ends = [start, start + 1025.0 * step];
+    let surface = BSplineSurface::new(&poles, 2, &ends, &[0.0, 1.0], &[16, 16], &[2, 2], 15, 1, false, false).unwrap();
+    let surface = Arc::new(Surface::from(surface));
+    let of_surface = GeomAdaptorSurface::with_bounds(&surface, ends[0], ends[1], 0.0, 1.0, 0.0, 0.0).unwrap();
+    for k in [0, 1, 511, 512, 513, 1024, 1025] {
+        let u = start + f64::from(k) * step;
+        let want = [15.0 * f64::from(k) / 1025.0, 0.5, 0.0];
+        near(of_surface.d0(u, 0.5).unwrap().xyz().to_array(), want, 1e-12, &format!("place {k}"));
+        near(of_surface.d1(u, 0.5).unwrap().p.xyz().to_array(), want, 1e-12, &format!("place {k}, with derivatives"));
+    }
+    let (us, vs) = ([0, 1, 511, 512, 513, 1025].map(|k| start + f64::from(k) * step), [0.0, 0.25, 0.5, 1.0]);
+    let grid = occt_geom::grid_eval::surface_grid_geom(&surface, &us, &vs).unwrap();
+    for (i, k) in [0, 1, 511, 512, 513, 1025].into_iter().enumerate() {
+        let want = [15.0 * f64::from(k) / 1025.0, 0.25, 0.0];
+        near(grid.value(i + 1, 2).xyz().to_array(), want, 1e-12, &format!("place {k} of a grid"));
+    }
+}
+
+/// Where all poles have one height the curve has no slope, over the shortest span.
+#[test]
+fn a_level_curve_has_no_slope() {
+    for degree in [15, 25] {
+        let poles = (0..=degree).map(|i| Pnt::new(f64::from(i), 100.0, 0.0)).collect();
+        let curve = BSplineCurve::new(poles, vec![0.0, 1.0 / 4096.0], vec![degree + 1; 2], degree, false).unwrap();
+        let curve = GeomAdaptorCurve::new(&Arc::new(Curve::from(curve))).unwrap();
+        for t in places() {
+            let got = curve.d3(t / 4096.0).unwrap();
+            let slopes = [got.d1.y(), got.d2.y(), got.d3.y()];
+            assert!(slopes.iter().all(|y| y.abs() < 1e-9), "degree {degree} at {t}: {slopes:?}");
+            near(got.d1.xyz().to_array(), [4096.0 * f64::from(degree), 0.0, 0.0], 1e-8, &format!("degree {degree} at {t}"));
+        }
+    }
+}

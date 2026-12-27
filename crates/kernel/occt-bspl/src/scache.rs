@@ -115,10 +115,16 @@ impl SurfaceCache {
         let nu = self.params_u.periodic_normalization(u);
         let nv = self.params_v.periodic_normalization(v);
         let slu = 0.5 * self.params_u.span_length;
-        let ssu = self.params_u.span_start + slu;
         let slv = 0.5 * self.params_v.span_length;
-        let ssv = self.params_v.span_start + slv;
-        ((nu - ssu) / slu, (nv - ssv) / slv)
+        (self.from_middle(&self.params_u, nu) / slu, self.from_middle(&self.params_v, nv) / slv)
+    }
+
+    /// How far a parameter is from the middle of its span. (That may have no more digits than the parameter: with the poles of
+    /// the patch, whose ends are places of their own, it is counted from the start.)
+    #[inline(always)]
+    fn from_middle(&self, params: &CacheParams, x: f64) -> f64 {
+        let half = 0.5 * params.span_length;
+        if self.has_poles() { (x - params.span_start) - half } else { x - (params.span_start + half) }
     }
 
     /// toLocalParams: (local u, local v, 1/half span u, 1/half span v).
@@ -126,17 +132,14 @@ impl SurfaceCache {
     fn local(&self, u: f64, v: f64) -> (f64, f64, f64, f64) {
         let nu = self.params_u.periodic_normalization(u);
         let nv = self.params_v.periodic_normalization(v);
-        let slu = 0.5 * self.params_u.span_length;
-        let ssu = self.params_u.span_start + slu;
-        let slv = 0.5 * self.params_v.span_length;
-        let ssv = self.params_v.span_start + slv;
-        let iu = 1.0 / slu;
-        let iv = 1.0 / slv;
-        ((nu - ssu) * iu, (nv - ssv) * iv, iu, iv)
+        let iu = 1.0 / (0.5 * self.params_u.span_length);
+        let iv = 1.0 / (0.5 * self.params_v.span_length);
+        (self.from_middle(&self.params_u, nu) * iu, self.from_middle(&self.params_v, nv) * iv, iu, iv)
     }
 
+    /// Whether it holds the poles of the patch, not the powers of the parameters.
     #[inline(always)]
-    fn has_poles(&self) -> bool {
+    pub fn has_poles(&self) -> bool {
         self.params_u.degree.max(self.params_v.degree) > MOST_FOR_POWERS
     }
 

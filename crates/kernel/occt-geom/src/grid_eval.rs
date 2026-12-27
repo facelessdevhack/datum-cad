@@ -419,11 +419,8 @@ fn bspline_surface_grid(bs: &BSplineSurface, us: &[f64], vs: &[f64]) -> Result<G
             let p = if use_cache {
                 let lu = (adj_u - us_mid) / us_half;
                 let lv = (adj_v - vs_mid) / vs_half;
-                if let Some(sc) = shared_cache {
-                    sc.d0_local(lu, lv)
-                } else {
-                    fallback_cache.as_ref().unwrap().d0_local(lu, lv)
-                }
+                let sc = shared_cache.unwrap_or_else(|| fallback_cache.as_ref().unwrap());
+                if sc.has_poles() { sc.d0(adj_u, adj_v) } else { sc.d0_local(lu, lv) }
             } else {
                 bsplslib::d0(adj_u, adj_v, uspan, vspan, &sl)?
             };

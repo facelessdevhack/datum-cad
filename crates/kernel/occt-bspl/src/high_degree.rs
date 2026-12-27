@@ -50,13 +50,16 @@ fn scaled(x: f64, scale: f64, n: usize) -> f64 {
 }
 
 /// One round of de Boor's scheme: every pole from `round` on becomes a mean of itself and the one before it, over `scale`.
+/// The mean of two that are the same is that one, and so is the one at either end.
 fn mix(u: f64, degree: usize, round: usize, scale: f64, knots: &[f64], dim: usize, poles: &mut [f64]) {
     for j in (round..=degree).rev() {
         let (low, high) = (knots[j - 1], knots[j + degree - round]);
         let part = (u - low) / (high - low);
-        let (before, after) = ((1.0 - part) / scale, part / scale);
+        let (near_first, other) = (part <= 0.5, (1.0 - part) / scale);
         for c in j * dim..(j + 1) * dim {
-            poles[c] = before * poles[c - dim] + after * poles[c];
+            let (first, last) = (poles[c - dim], poles[c]);
+            let way = last - first;
+            poles[c] = if near_first { first / scale + part / scale * way } else { last / scale - other * way };
         }
     }
 }
@@ -82,13 +85,10 @@ pub(crate) fn evaluate(t: f64, last: i32, degree: i32, dim: usize, poles: &[f64]
     let degree = degree as usize;
     let scale = t.abs().max((1.0 - t).abs()).max(1.0);
     let (before_t, after_t) = ((1.0 - t) / scale, t / scale);
-    for (k, out) in out.chunks_exact_mut(dim).take(last as usize + 1).enumerate() {
-        out.fill(0.0);
-        if k > degree {
-            continue;
-        }
-        // How much of each pole is in it. Those of a derivative are differences of one degree less.
-        let mut parts = [0.0; MAX_DEGREE + 1];
+    let last = last as usize;
+    // How much of each pole is in the value, and of each pole of a derivative in that. Those have one degree less each.
+    let mut parts = [[0.0; MAX_DEGREE + 1]; 4];
+    for (k, parts) in parts.iter_mut().enumerate().take(last.min(degree) + 1) {
         parts[0] = 1.0;
         for d in 1..=degree - k {
             for j in (0..=d).rev() {
@@ -96,17 +96,25 @@ pub(crate) fn evaluate(t: f64, last: i32, degree: i32, dim: usize, poles: &[f64]
                 parts[j] = before_t * parts[j] + after_t * before;
             }
         }
-        for d in degree - k + 1..=degree {
-            for j in (0..=d).rev() {
-                let before = if j > 0 { parts[j - 1] } else { 0.0 };
-                parts[j] = d as f64 * (before - parts[j]);
-            }
+    }
+    let mut own = [0.0; MAX_DEGREE + 1];
+    for c in 0..dim {
+        for (own, pole) in own.iter_mut().zip(poles.chunks_exact(dim)).take(degree + 1) {
+            *own = pole[c];
         }
-        for (part, pole) in parts.iter().zip(poles.chunks_exact(dim)).take(degree + 1) {
-            for (out, x) in out.iter_mut().zip(pole) {
-                *out += part * x;
+        for k in 0..=last {
+            if k > degree {
+                out[k * dim + c] = 0.0;
+                continue;
             }
+            // (The differences of the poles, not of their parts: poles that are the same have none.)
+            if k > 0 {
+                for i in 0..=degree - k {
+                    own[i] = (degree + 1 - k) as f64 * (own[i + 1] - own[i]);
+                }
+            }
+            let sum: f64 = own.iter().zip(&parts[k]).take(degree + 1 - k).map(|(x, part)| part * x).sum();
+            out[k * dim + c] = scaled(sum, scale, degree - k);
         }
-        out.iter_mut().for_each(|x| *x = scaled(*x, scale, degree - k));
     }
 }
