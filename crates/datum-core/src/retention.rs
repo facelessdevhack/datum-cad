@@ -1225,6 +1225,8 @@ fn connector_clusters_where(
 /// How far outside a hub's / carriage's bore radius (mm) [`rod_engagement`] samples its
 /// material.
 const BORE_RING_MM: f64 = 0.3;
+/// How far (mm) a pin must reach into a bore to be in it at all (the accepted geometry tolerance).
+const BORE_OVERLAP_MM: f64 = 1e-3;
 /// Rays per ring of [`rod_engagement`].
 const RING_RAYS: usize = 8;
 
@@ -1354,19 +1356,19 @@ fn rod_engagement(
         });
     }
     let ring = ring?;
-    // Relative positions `t` of the hub (along +Z) at which a bore stretch overlaps a pin one.
+    // Relative positions `t` of the hub (along +Z) at which a bore stretch overlaps a pin one. The
+    // hub goes on from one pair of stretches to the next only where both overlap for real: a pin
+    // that leaves its bore at the very place where it meets the lid is held by neither.
     let mut engaged = Vec::new();
     for &(a, b) in &pin_set {
         for &(p, q) in &ring {
-            if b - p > a - q {
-                engaged.push((a - q, b - p));
-            }
+            engaged.push((a - q + BORE_OVERLAP_MM, b - p - BORE_OVERLAP_MM));
         }
     }
     let &(t0, t1) = merge_spans(engaged)
         .iter()
         .find(|&&(t0, t1)| t0 < 0.0 && t1 > 0.0)?;
-    Some((-t0, t1))
+    Some((BORE_OVERLAP_MM - t0, t1 + BORE_OVERLAP_MM))
 }
 
 /// Radial rays per section of [`groove_engagement`] (from a candidate centre, and from the
@@ -1640,10 +1642,9 @@ fn groove_search(
             let Some(found) = groove_try(backend, (guide, carriage), chunk, u, &frame) else {
                 break 'stations;
             };
-            held.extend(found.into_iter().map(|(range, cert, p)| Held {
+            held.extend(found.into_iter().map(|(range, found)| Held {
                 range,
-                cert,
-                p,
+                found,
                 ends: *ends,
             }));
         }
@@ -1660,35 +1661,31 @@ fn groove_search(
     let mut ranges: Vec<(f64, f64)> = held.iter().map(|h| h.range).collect();
     for h in follow.into_iter().filter(|_| wide).map(|k| &held[k]) {
         let bodies = (guide, carriage);
-        ranges.extend(sections::reach(
-            backend, bodies, &h.cert, h.p, h.ends, &frame,
-        ));
+        ranges.extend(sections::reach(backend, bodies, &h.found, h.ends, &frame));
     }
     ranges
         .into_iter()
         .reduce(|(a, b), (against, along)| (a.max(against), b.max(along)))
 }
 
-/// A capture found by [`groove_search`]: its range, the certificate, its centre and the extent
-/// along the axis of the carriage part it was found in.
+/// A capture found by [`groove_search`], its range in the section it was found in, and the extent
+/// along the axis of the carriage part that section is of.
 struct Held {
     range: (f64, f64),
-    cert: groove::Capture,
-    p: [f64; 2],
+    found: sections::Found,
     ends: (f64, f64),
 }
 
 /// Measures [`groove_engagement`]'s candidate centres `cands` at axial position `u` (one
 /// batch of kernel queries per body) and returns the engagement of every one that proves
 /// a capture (in candidate order); `None` when the kernel cannot answer.
-#[allow(clippy::type_complexity)]
 fn groove_try(
     backend: &mut impl GeometryBackend,
     (guide, carriage): (&Body, &Body),
     cands: &[[f64; 2]],
     u: f64,
     frame: &sections::Frame,
-) -> Option<Vec<((f64, f64), groove::Capture, [f64; 2])>> {
+) -> Option<Vec<((f64, f64), sections::Found)>> {
     let dirs = frame.dirs;
     // The centres in the carriage and outside the guide.
     let pts: Vec<[f64; 3]> = cands.iter().map(|&p| (frame.at)(u, p)).collect();
@@ -1738,7 +1735,7 @@ fn groove_try(
             continue;
         };
         if let Some(r) = groove_length(backend, (guide, carriage), &cert, p, u, frame) {
-            found.push((r, cert, p));
+            found.push((r, sections::Found { p, cert }));
         }
     }
     Some(found)

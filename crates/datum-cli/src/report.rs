@@ -263,12 +263,17 @@ pub(crate) fn finding(what: &str, status: Status, tag: &str, text: impl Display)
     }
 }
 
-/// `LOOSE: …` on stderr: a part that nothing holds, or that is not proven to be held.
+/// `LOOSE: …` on stderr, a part that nothing holds; `UNPROVEN: …`, one that is not shown to be
+/// held, nor to be loose.
 pub(crate) fn loose(status: Status, text: impl Display) {
+    let tag = match status {
+        Status::Indeterminate => "UNPROVEN",
+        _ => "LOOSE",
+    };
     if flags().json {
-        finding("loose parts", status, "LOOSE", text);
+        finding("loose parts", status, tag, text);
     } else {
-        eprintln!("LOOSE: {text}");
+        eprintln!("{tag}: {text}");
     }
 }
 

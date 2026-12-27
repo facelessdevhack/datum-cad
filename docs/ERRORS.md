@@ -956,8 +956,22 @@ held to it — must be stopped in BOTH directions along the axis before it leave
 the pin's / guide's own part (a screw head, a shoulder) or by a member held independently of it.
 This diagnostic names the connector, its partner and the direction, e.g. ``part #2 can slide off
 its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 0.000, 1.000) —
-nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
-off its pin / guide`).
+nothing stops it from sliding off its pin / guide this way: part #2 (`arm`) is off part #1 (`post`)
+after 16.00mm, and nothing is in its way over those 16.00mm`` (the `LOOSE:` line reads `free to slide
+off its pin / guide`). The pin, the guide and the bore are measured over everything rigidly fixed to
+them, and the way is certified between the samples, so this error means the part does come off.
+
+What is not known is `INDETERMINATE` (exit `3`), and its line says which case it is:
+- ``it runs into part #… , but the finished geometry does not show …``: the guide cannot be measured
+  (a groove the carriage can lift out of, a pin that is no solid on the axis). Give the guide a shape
+  that holds the part sideways, or put the locator on the axis of the pin.
+- ``… but its locators declare only …mm of guide``: the same, and the stop lies past the locator. Make
+  the locator as long as the guide.
+- ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the groove
+  is no longer shown to hold the carriage. Move the stop nearer or make the groove longer.
+- ``… is not decided between the samples`` / ``… never share more than 1mm³ there``: the two graze each
+  other on the way. Give them play, or make the stop a real face.
+- ``part #… is in the way, but its own retention is not proven``: hold that part first.
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
 its range it — with what is rigidly fixed to it — is driven on along the path (and past its end,
@@ -985,7 +999,7 @@ mounted after the two are threaded together.
 
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
 measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
-beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
+beyond it, before the carriage is clear of the parts round it, is `INDETERMINATE` (unproven, never a
 pass), not this error. With nothing in the way at all, the carriage slides off (`E0366`).
 
 Exit `1`. (Without a kernel the proof is `INDETERMINATE` — exit `3`, never a pass.)

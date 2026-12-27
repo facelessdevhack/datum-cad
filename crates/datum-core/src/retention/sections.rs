@@ -35,16 +35,25 @@ pub(super) struct Frame<'a> {
     pub u0: f64,
 }
 
+/// A capture and the centre it was found from.
+pub(super) struct Found {
+    pub p: [f64; 2],
+    pub cert: Capture,
+}
+
 /// How far the carriage may move `(against, along)` the axis from its place while the chain of
-/// `cert`, found from the centre `p`, stays closed. `ends`: the carriage's extent along the axis.
+/// `found` stays closed. `ends`: the carriage's extent along the axis.
+///
+/// The chain goes round by all of its guide points: where one of two lips ends, so does it, though
+/// the other lip may hold the carriage alone.
 pub(super) fn reach(
     backend: &mut impl GeometryBackend,
     (guide, carriage): (&Body, &Body),
-    cert: &Capture,
-    p: [f64; 2],
+    found: &Found,
     ends: (f64, f64),
     frame: &Frame,
 ) -> Option<(f64, f64)> {
+    let Found { p, cert } = found;
     let axial = |points: &[[f64; 2]]| -> Vec<[f64; 6]> {
         points
             .iter()
@@ -79,7 +88,7 @@ pub(super) fn reach(
     sections.retain(|u| u.is_finite());
     sections.sort_by(f64::total_cmp);
     sections.dedup();
-    let rays: Vec<[f64; 6]> = sections.iter().flat_map(|&u| (frame.fan)(u, p)).collect();
+    let rays: Vec<[f64; 6]> = sections.iter().flat_map(|&u| (frame.fan)(u, *p)).collect();
     let hits = carriage.hits(backend, &rays, &mut spent)?;
     let n = frame.dirs.len();
     // Whether section `s` of the carriage is material from the centre out past `l` along `d`. (The
@@ -89,6 +98,7 @@ pub(super) fn reach(
         let hit = ray.and_then(|k| hits.get(s * n + k)?.as_ref());
         hit.is_some_and(|t| t.len() % 2 == 1 && t[0] >= l + 0.5 * GROOVE_MARGIN_MM)
     };
+    // The moves at which every guide point of the chain has such a section.
     let mut held: Option<Vec<(f64, f64)>> = None;
     for (wall, uses) in walls.iter().zip(&cert.uses) {
         let mut moves = Vec::new();

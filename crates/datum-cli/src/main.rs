@@ -3896,10 +3896,7 @@ fn report_checks(
                 report::warning("a dovetail's proof could not be decided (indeterminate)");
             }
             if loose.has_pending() {
-                report::warning(
-                    "a nested part's retention could not be confidently proven \
-                     (indeterminate)",
-                );
+                report::warning("a part is not proven to be held, nor to be loose (indeterminate)");
             }
             if collision.indeterminate() > 0 {
                 report::warning(format_args!(
