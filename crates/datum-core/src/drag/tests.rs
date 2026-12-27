@@ -624,8 +624,8 @@ fn a_lift_stops_at_the_end_of_its_range() {
         panic!("{:?}", top.end);
     };
     assert!(by.contains(&0), "{by:?}");
-    for joint in 0..3 {
-        assert!((top.pose.coordinates[joint][0] - lift()).abs() <= 1e-6);
+    for guide in &top.pose.coordinates[..3] {
+        assert!((guide[0] - lift()).abs() <= 1e-6);
     }
     let numbers = machine.let_go(&drag, &top.pose);
     let down = (lift() * 1000.0).floor() / 1000.0;
