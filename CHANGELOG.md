@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.23.0] - 2026-12-27
+
+### Added
+
+- **`bolt` takes a nut or a thread insert**: `bolt(a, b, cap_screw(M3, 12), hex_nut(M3))` or `thread_insert(M3, 5.7mm)`, beside the
+  washer and in any order. It is in the parts list and in the mounting step, and the length of the bolt is measured
+  with it (#204).
+- **Warning W0560 for a bolt that hardly holds**: nothing that is modelled holds it (its hole is wider than its thread, and no
+  nut or insert is stated, #204), or less than its diameter is in the thread (#219). It changes no exit code; equal bolts
+  are told once.
+
+### Fixed
+
+- **`datum assembly` refuses a bolt that cannot hold**, and says why: its head falls through every opening of the upper part
+  (#256), its shank does not get through both parts (#300, also where no holes are modelled), it meets a ledge or the floor
+  of its hole before its head is down (#257), another part covers its head, or less than one turn is in the thread (#219).
+  All of them were ORDERED. Where a bolt could go into several holes, its nut or insert has to hold at each of them.
+- **The length that a message recommends is one that can be bought and that holds.** It was a plain subtraction ("14.5 mm long
+  at least"). Where no length helps, because the hole is too shallow, the message says so.
+- **The head of a bolt without a locator is drawn where the bolt goes in**, not inside a lid that has a hole. The STEP, the
+  collision check and the FEM take the same place (#259).
+
 ## [0.45.22.0] - 2026-12-27
 
 ### Fixed

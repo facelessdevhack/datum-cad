@@ -1090,8 +1090,8 @@ fn main() {{
     let stone = reference(move(box(8mm, 8mm, 8mm), 40mm, 0mm, 0mm));
     let mast = move(box(5mm, 5mm, 9mm), 50mm, 0mm, 0mm);
     let foot = ring(10mm, 8mm);
-    let field = reference(ring(6mm, 8mm));
-    let wall = reference(ring(6mm, 40mm));
+    let field = reference(ring(6mm, 8.5mm));
+    let wall = reference(ring(10mm, 14mm));
     {main}
 }}
 "
@@ -1100,9 +1100,10 @@ fn main() {{
     let bolted = "\
     bolt(foot.a, field.a, cap_screw(M8, 40));
     bolt(foot.b, field.b, cap_screw(M8, 40));";
+    // (Larger ones: a head rests on its part, and does not fall through.)
     let walled = "\
-    bolt(field.a, wall.a, cap_screw(M8, 25));
-    bolt(field.b, wall.b, cap_screw(M8, 25));";
+    bolt(field.a, wall.a, cap_screw(M10, 16));
+    bolt(field.b, wall.b, cap_screw(M10, 16));";
     let on_field = format!("{bolted}\n    emit assembly(foot, field, mast);");
     let on_both = format!("{bolted}\n{walled}\n    emit assembly(foot, field, wall);");
     let bolts = &["ISO 4762 M8x40", "ISO 4762 M8x40-2"][..];
