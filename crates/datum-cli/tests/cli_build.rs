@@ -4140,3 +4140,19 @@ fn a_shape_written_in_place_is_told_the_way_out() {
     let (code, said) = design("let g = union(a, b);", "clearance(g, c)");
     assert_eq!(code, Some(0), "{said}");
 }
+
+// Value: protects=the command that checks a machine says that a cut missed; fails_when=`assembly` drops a warning of its build; why_new=only `build` and `verify` had it (#182); seam=none; no_claim=nothing about a design with no member at all.
+#[test]
+fn assembly_reports_a_missing_cut_opt_as_w0491() {
+    let src = unique_tmp("cut_opt_miss_assembly", "datum");
+    std::fs::write(
+        &src,
+        "fn a() -> Solid { return cut_opt(box(10mm,10mm,10mm), \
+         move(box(2mm,2mm,2mm), 50mm, 0mm, 0mm)); }\n\
+         fn main() { process fdm; emit assembly(a()); }\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_full(&["assembly", src.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stderr.matches("[W0491]").count(), 1, "{stderr}");
+}

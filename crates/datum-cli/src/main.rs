@@ -3567,7 +3567,7 @@ fn report_checks(
         .map(|u| u.warning(design))
         .collect();
     report::diagnostics(&turn_warnings, source);
-    report::diagnostics(&collision.left_out, source);
+    report::diagnostics(&collision.warnings, source);
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
