@@ -384,6 +384,9 @@ fn a_connector_that_the_assembly_follows_is_no_business_of_a_group_in_a_member()
         format!("move(union(base, fuse(lid, {copy})), 50mm, 0mm, 0mm)"),
         format!("fuse(base, move(lid, 0mm, 0mm, 5mm));\n    emit fuse(lid, {copy})"),
         "assembly(base, move(union(base, lid), 50mm, 0mm, 0mm))".into(),
+        // An assembly emitted beside the group places nothing in it.
+        "fuse(base, lid);\n    emit assembly(base, lid)".into(),
+        "assembly(box(5mm, 5mm, 5mm), move(union(base, lid), 50mm, 0mm, 0mm));\n    emit assembly(base, lid)".into(),
         // The assembly moves the lid in this body too, and leaves the copy behind.
         format!("assembly(base, lid, fuse(lid, {copy}))"),
     ] {
