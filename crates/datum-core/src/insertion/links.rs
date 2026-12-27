@@ -9,17 +9,24 @@
 //! A part goes on straight along its mates or where what is round it leads it: the faces of the link,
 //! of the other parts on that, and its own ([`Leads`]). A thin sheet may pass a thin wall between two of
 //! the search's samples, so the way of a plain part is looked at between them too ([`hits_between`]).
+//!
+//! What has a step of its own goes on when the chain is snapped together, past the links beside its own
+//! in their straight line ([`Loads`]). Where that is not shown it goes on before its link is snapped on,
+//! which is what the chain's own proof has.
 
 use super::advanced::RigidAssembly;
 use super::bench::{Piece, Workbench};
 use super::dismantle::{called, cannot_leave};
 use super::{
-    aboard, fastener_path::dot, Judge, LocatedGeom, RigidPath, StuckHardware, Subassembly,
+    aboard, fastener_path::dot, hardware, Judge, LocatedGeom, OrderSearch, RigidPath,
+    StuckHardware, Subassembly,
 };
-use crate::assembly::SolveResult;
+use crate::assembly::{SolveResult, Transform};
 use crate::discharge::Status;
 use crate::geom::display::FaceSurface;
-use crate::geom::{BBox, GeometryBackend, Handle};
+use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle, Placements};
+use crate::ride::RideSetup;
+use crate::ride_assembly::ChainAssembly;
 
 /// Of how many directions round a part, those of the largest faces first, the ways are tried.
 const MAX_SIDES: usize = 12;
@@ -351,4 +358,182 @@ fn hits_between(
     }
     let _ = backend.arena_truncate(mark);
     hits
+}
+
+/// A link and what is on it.
+pub(super) struct Laden {
+    pub base: usize,
+    /// The link, and the parts on it that have a step of their own on the machine.
+    pub members: Vec<usize>,
+    /// Those, what goes along with them and the hardware between them.
+    pub unit: Vec<usize>,
+    /// What of that has a step of its own, in the order it comes off.
+    pub off: Vec<Piece>,
+}
+
+/// When what the links of a chain carry goes on, of what has a step of its own.
+#[derive(Default)]
+pub(super) struct Loads {
+    /// The links that get theirs before they are snapped on.
+    pub first: Vec<usize>,
+    /// The bodies on those.
+    before: Vec<usize>,
+    /// The bodies that go on when the chain is together.
+    later: Vec<usize>,
+}
+
+impl Loads {
+    /// The loads of the chain of `s`, whose `links` are taken apart in this order.
+    pub(super) fn of(
+        geom: &LocatedGeom<'_>,
+        solved: &SolveResult,
+        s: &RideSetup,
+        search: OrderSearch,
+        backend: &mut impl GeometryBackend,
+        links: &[Laden],
+    ) -> Loads {
+        let mut loads = Loads::default();
+        if links.iter().all(|l| l.off.is_empty()) {
+            return loads;
+        }
+        let line = crate::ride_assembly::in_line(geom.design, geom.graph, solved, s);
+        let mut there = vec![false; geom.handles.len()];
+        for &x in links.iter().flat_map(|l| &l.unit) {
+            there[x] = true;
+        }
+        for own in links.iter().filter(|l| !l.off.is_empty()) {
+            let pieces = own.off.iter();
+            let bodies = pieces.flat_map(|&(Piece::Member(x, _) | Piece::Hardware(x, _))| {
+                std::iter::once(x).chain(geom.aboard.on(x).iter().copied())
+            });
+            let beside = line.as_ref().and_then(|(motions, parked)| {
+                in_the_line(geom, backend, s, (motions, *parked), (own, links), &there)
+            });
+            match beside.and_then(|line| off_in_the_line(&line, search, backend, own, &there)) {
+                Some(left) => {
+                    there = left;
+                    loads.later.extend(bodies);
+                }
+                None => {
+                    loads.first.push(own.base);
+                    loads.before.extend(bodies);
+                }
+            }
+        }
+        loads
+    }
+
+    /// The chain of `ca`, where it is not shown to go together with all that is ever on it, as the
+    /// steps have it: without what goes on when it is together. What then stands in the way on a link
+    /// is no proof that there is no order: it is not shown to go on later, no more. `early`: what is
+    /// in when the chain is.
+    pub(super) fn snap_as_mounted(
+        &self,
+        geom: &LocatedGeom<'_>,
+        solved: &SolveResult,
+        (placements, early): (&Placements, &[bool]),
+        ca: &mut ChainAssembly,
+        backend: &mut impl GeometryBackend,
+    ) -> GeometryResult<()> {
+        let mut without = |ca: &mut ChainAssembly, absent: &[usize]| -> GeometryResult<()> {
+            let mut on = early.to_vec();
+            absent.iter().for_each(|&x| on[x] = false);
+            let (design, graph) = (geom.design, geom.graph);
+            let on = geom.standing_fittings(&on);
+            let on = hardware::on_members(design, graph, placements.clone(), &on, backend)?;
+            ca.snap_without(design, graph, solved, &on, absent, backend);
+            Ok(())
+        };
+        if ca.unavailable.is_none() && !ca.snaps_together() && !self.later.is_empty() {
+            without(ca, &self.later)?;
+        }
+        if ca.unavailable.is_some() || ca.snaps_together() || self.before.is_empty() {
+            return Ok(());
+        }
+        let mut bare = ca.clone();
+        without(&mut bare, &[&self.before[..], &self.later].concat())?;
+        let snaps = ca.snaps.iter_mut().zip(&bare.snaps);
+        for (step, bare) in snaps.chain(ca.locks.iter_mut().zip(&bare.locks)) {
+            if step.status == Status::Fail && bare.status == Status::Pass {
+                step.status = Status::Indeterminate;
+                step.detail.push_str(
+                    "; that is with what the links carry on them, which is not shown to go on \
+                     past the links beside its own when the chain is together, either",
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `geom` with the chain in its straight line, seen from the link `own`, which stays where it is with
+/// all that is on it: the other links with what is `there` on them are moved there, and the collar
+/// that is still parked. The ways lead past all of that.
+fn in_the_line<'g>(
+    geom: &LocatedGeom<'g>,
+    backend: &mut impl GeometryBackend,
+    s: &RideSetup,
+    (motions, parked): (&[Transform], Option<(usize, [f64; 3])>),
+    (own, links): (&Laden, &[Laden]),
+    there: &[bool],
+) -> Option<LocatedGeom<'g>> {
+    let motion = |link: usize| {
+        let at = s.links.iter().position(|&l| l == link)?;
+        motions.get(at)
+    };
+    let back = motion(own.base)?.inverse();
+    let mut line = geom.clone();
+    // (The structure is not there.)
+    line.boxes = vec![geom.boxes[own.base]; geom.boxes.len()];
+    for link in links {
+        let to_line = back.compose(motion(link.base)?);
+        for &x in link.unit.iter().filter(|&&x| there[x]) {
+            let park = parked.filter(|c| c.0 == x).map(|(_, p)| p);
+            let mut to = (link.base != own.base).then_some(to_line);
+            if let Some([x, y, z]) = park {
+                let park = Transform::translation(x, y, z);
+                to = Some(to.unwrap_or(Transform::IDENTITY).compose(&park));
+            }
+            line.boxes[x] = geom.boxes[x];
+            if let Some(to) = to {
+                line.handles[x] =
+                    crate::joint::apply_transform(backend, geom.handles[x], &to).ok()?;
+                line.boxes[x] = crate::motion_check::moved_box(&geom.boxes[x], &to);
+                line.sboxes[x] = super::trusted_box(&line.boxes[x]);
+            }
+        }
+    }
+    let reach = line.aboard.reach(&line.boxes);
+    for &x in &own.unit {
+        line.lead_past_everything(x, &reach[x], false);
+    }
+    Some(line)
+}
+
+/// What is left of the state `there` when all that has a step of its own on the link `own` is off it,
+/// each piece along its way past everything else in `line` ([`in_the_line`]). `None`: not shown, or a
+/// piece has another way than a straight one.
+fn off_in_the_line(
+    line: &LocatedGeom<'_>,
+    search: OrderSearch,
+    backend: &mut impl GeometryBackend,
+    own: &Laden,
+    there: &[bool],
+) -> Option<Vec<bool>> {
+    let mut judge = Judge::new(line, search);
+    let mut left = there.to_vec();
+    for &piece in &own.off {
+        let (way, is_part) = match piece {
+            Piece::Member(m, way) => ((m, way?), true),
+            Piece::Hardware(h, way) => ((h, way), false),
+        };
+        let past = line.with_own_reference(way.0, &left);
+        if judge.along(line, backend, way, &past) != Status::Pass
+            || is_part && hits_between(line, backend, way, &past)
+        {
+            return None;
+        }
+        left = line.without(way.0, &left);
+    }
+    Some(left)
 }

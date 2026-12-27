@@ -876,3 +876,184 @@ fn bolts_on_and_beside_a_rides_chain() {
         }
     });
 }
+
+// Value: protects=a step that puts something onto a link of a chain is checked with the chain as it
+// is by then (#191): in its straight line, the links beside that one in place; where that is blocked
+// it goes on before its link is snapped on, and where the loaded link cannot be snapped on either
+// there is no order and no proof that there is none; fails_when=the steps snap the chain together
+// first and then slide a tag along it through the lugs of the links beside, or a hood that is in the
+// way of the next link is refused although it goes on afterwards; why_new=each load was judged past
+// its own link alone; seam=none; no_claim=whether the loads clear each other all the way round
+#[test]
+fn what_a_link_carries_goes_on_past_the_links_beside_it() {
+    let fixture = include_str!("../../datum-cli/tests/fixtures/mounting/bolted_chain.datum");
+    let edit = |src: &str, edits: &[(&str, &str)]| {
+        edits.iter().fold(src.to_string(), |src, (from, to)| {
+            assert!(src.contains(from), "the fixture changed: {from}");
+            src.replace(from, to)
+        })
+    };
+    let one_load = edit(
+        fixture,
+        &[
+            ("b1, arm1, pad1, a2", "b1, a2"),
+            ("tag5, cap5, a6, b7, tag7", "tag5, a6, b7"),
+            ("    glue(b1.pin, arm1.pin);\n", ""),
+            ("    glue(arm1.end, pad1.end);\n", ""),
+            ("    bolt(arm1.hole, pad1.hole, cap_screw(M3, 6));\n", ""),
+            ("    glue(tag5.rim, cap5.rim);\n", ""),
+            ("    glue(b7.pin, tag7.pin);\n", ""),
+            ("    bolt(b7.hole, tag7.hole, cap_screw(M3, 8));\n", ""),
+        ],
+    );
+    // The tag of `b5` goes into a channel along the chain, and `b3` and `b7` have a lug as high.
+    let in_a_channel = edit(
+        &one_load,
+        &[
+            ("(b3, b3r, b3f) = ball_link", "(b3, b3r, b3f) = lugged"),
+            ("(b7, b7r, b7f) = ball_link", "(b7, b7r, b7f) = lugged"),
+            ("(b5, b5r, b5f) = ball_link", "(b5, b5r, b5f) = channelled"),
+            (
+                "/// Keeps what a bolt holds from turning.",
+                "fn lugged(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let (link, rear, front) = ball_link(j, pitch);
+    return (fuse(link, move(box(4mm, 8mm, 5mm), 11mm, -4mm, j.mover_top + 4mm)), rear, front);
+}
+
+fn channelled(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
+    let (link, rear, front) = ball_link(j, pitch);
+    let top = j.mover_top + 4mm;
+    let inside = move(box(10mm, 8.4mm, 3.4mm), 8mm, -4.2mm, top);
+    let channel = cut(move(box(10mm, 14mm, 7mm), 8mm, -7mm, top - 2mm), inside);
+    let open = cut(channel, move(cylinder(7mm, 6mm, datum_z()), 13mm, 0mm, top));
+    let body = cut(fuse(link, open), move(cylinder(2.5mm, 4mm, datum_z()), 13mm, 0mm, top - 4mm));
+    provide(body.hole, Hole { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 13mm, 0mm, top));
+    provide(body.pin, Hole { d: 1mm }, move(pin(), 10mm, 0mm, top));
+    return (body, rear, front);
+}
+
+/// Keeps what a bolt holds from turning.",
+            ),
+        ],
+    );
+    // What is bolted on below `a4` reaches over the bar of `b5`, which comes down onto `a4`.
+    let over_the_next = edit(
+        &one_load,
+        &[
+            ("- 4.5mm;", "- 12mm;"),
+            ("a4, b5, tag5, a6", "a4, hood4, b5, a6"),
+            ("    let tag5 = tag(top);\n", ""),
+            ("    glue(b5.pin, tag5.pin);\n", ""),
+            ("    let cap5 = cap(top);\n", ""),
+            (
+                "    bolt(b5.hole, tag5.hole, cap_screw(M3, 8));\n",
+                "    let hood4 = hood(j);
+    glue(a4.pin, hood4.pin);
+    bolt(a4.hole, hood4.hole, cap_screw(M3, 6));\n",
+            ),
+            (
+                "    let (a4, a4r, a4f) = cup_link(j, pitch);",
+                "    let (raw4, a4r, a4f) = cup_link(j, pitch);
+    let a4 = cut(raw4, move(cylinder(2.5mm, 4mm, datum_z()), 13mm, 0mm, 0mm));
+    provide(a4.hole, Hole { d: 3mm }, below());
+    provide(a4.pin, Hole { d: 1mm }, move(pin(), 10mm, 0mm, 0mm));",
+            ),
+            (
+                "/// Keeps what a bolt holds from turning.",
+                "fn below() -> Solid {
+    return move(rotate(cylinder(3mm, 1mm, datum_z()), 1, 0, 0, 180deg), 13mm, 0mm, 0mm);
+}
+
+fn hood(j: Joint) -> Solid {
+    let over = 4mm + j.receiver_bottom + j.mover_top + 4.5mm;
+    let foot = move(box(8mm, 13mm, 3mm), 9mm, -9mm, -3mm);
+    let column = move(box(8mm, 4mm, over + 6mm), 9mm, -9mm, -3mm);
+    let plate = move(box(23mm, 13mm, 3mm), 9mm, -9mm, over);
+    let hole = move(cylinder(3.4mm, 5mm, datum_z()), 13mm, 0mm, -4mm);
+    let body = cut(fuse(fuse(foot, column), plate), hole);
+    provide(body.hole, Hole { d: 3mm }, below());
+    provide(body.pin, Hole { d: 1mm }, move(pin(), 10mm, 0mm, 0mm));
+    return body;
+}
+
+/// Keeps what a bolt holds from turning.",
+            ),
+        ],
+    );
+    // And a wall on `b5` is in the way of that from the side.
+    let walled_in = edit(
+        &over_the_next,
+        &[(
+            "    let (b5, b5r, b5f) = ball_link(j, pitch);",
+            "    let (raw5, b5r, b5f) = ball_link(j, pitch);
+    let wall = move(box(9mm, 1.5mm, 8mm), 2mm, -11.5mm, j.mover_top);
+    let b5 = fuse(fuse(raw5, move(box(3mm, 8mm, 4mm), 8mm, -11.5mm, j.mover_top)), wall);",
+        )],
+    );
+    let solved = |src: &str| {
+        let design = design_of(src);
+        let graph = build_graph(&design);
+        let solved = solve(&design, &graph);
+        let order = solve_order(&design, &graph, &solved, &mut OcctBackend::new());
+        let steps = instructions(&design, &graph, &solved, &order).steps;
+        (order, steps)
+    };
+    let in_turn = |src: &str, wanted: [&str; 4]| {
+        let (order, steps) = solved(src);
+        assert!(order.is_ordered(), "{}", order.detail);
+        let at = wanted.map(|what| {
+            let step = steps.iter().position(|s| s.text.contains(what));
+            step.unwrap_or_else(|| panic!("no {what:?}: {steps:#?}"))
+        });
+        assert!(at.is_sorted(), "{at:?}: {steps:#?}");
+    };
+    std::thread::scope(|s| {
+        // (Down past everything beside it.)
+        s.spawn(|| {
+            in_turn(
+                &one_load,
+                [
+                    "Snap the 8 links",
+                    "Bond `tag5` to `b5`",
+                    "holds `tag5` to `b5`",
+                    "Put the open chain into its track",
+                ],
+            );
+        });
+        s.spawn(|| {
+            in_turn(
+                &in_a_channel,
+                [
+                    "Take `b5` on its own",
+                    "Bond `tag5` to `b5`",
+                    "holds `tag5` to `b5`",
+                    "Snap the 8 links",
+                ],
+            );
+        });
+        s.spawn(|| {
+            in_turn(
+                &over_the_next,
+                [
+                    "Snap the 8 links",
+                    "Bond `hood4` to `a4`",
+                    "holds `hood4` to `a4`",
+                    "Put the open chain into its track",
+                ],
+            );
+        });
+        s.spawn(|| {
+            let (order, _) = solved(&walled_in);
+            assert!(
+                order.is_indeterminate(),
+                "{:?}: {}",
+                order.outcome,
+                order.detail
+            );
+            let told = "not shown to go on past the links beside its own";
+            assert!(order.detail.contains(told), "{}", order.detail);
+            let codes: Vec<_> = order.chain_diagnostics.iter().map(|d| &d.code).collect();
+            assert_eq!(codes, [&Some("W0750".to_string())]);
+        });
+    });
+}

@@ -95,6 +95,9 @@ pub struct ChainStep {
 pub struct ChainWay {
     /// The ride (index into [`Design::rides`]).
     pub ride: usize,
+    /// The links that get what they carry before they are snapped on; the others get theirs in
+    /// the straight line beside the machine, when the chain is together.
+    pub loaded: Vec<usize>,
     pub into: ChainInto,
 }
 
@@ -173,6 +176,43 @@ impl ChainAssembly {
             .chain(&self.locks)
             .map(|s| s.status)
             .fold(thread, crate::joint::worst)
+    }
+
+    /// Whether every snap of the open chain is shown, and every collar locked with one. (The one of
+    /// link 0 is the closing joint's.)
+    pub(crate) fn snaps_together(&self) -> bool {
+        let locks = self.locks.iter().filter(|s| s.link != 0);
+        let mut steps = self.snaps.iter().chain(locks);
+        steps.all(|s| s.status == Status::Pass)
+    }
+
+    /// The open chain checked once more, with the members `absent` not on it yet and only that
+    /// hardware on the others that is on them in `placements`.
+    pub(crate) fn snap_without(
+        &mut self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        solved: &SolveResult,
+        placements: &Placements,
+        absent: &[usize],
+        backend: &mut impl GeometryBackend,
+    ) {
+        let setups = crate::ride::setups(design, graph);
+        let Some(Ok(s)) = setups.get(self.ride) else {
+            return;
+        };
+        let carriers = crate::ride_motion::ride_groups(design, graph, s).carriers;
+        let carriers = &carriers[..];
+        match open_chain(
+            design, graph, solved, placements, backend, s, carriers, absent,
+        ) {
+            Ok((snaps, locks)) => {
+                let closing = self.locks.drain(..).filter(|l| l.link == 0);
+                self.locks = locks.into_iter().chain(closing).collect();
+                self.snaps = snaps;
+            }
+            Err(why) => self.unavailable = Some(why),
+        }
     }
 
     /// One line for the insertion-order detail / the assembly report.
@@ -605,6 +645,24 @@ pub(crate) fn straight(s: &RideSetup, p0: Transform) -> Vec<Transform> {
         layout.push(before.compose(&rj.prev_member_frame).compose(&next));
     }
     layout
+}
+
+/// The open chain of `s`, snapped together, in its straight line beside the machine: the motion of
+/// every link, with what is on it, from its place in the assembly, and the collar that is still
+/// parked there (the closing joint's), with how far off its lock (world, in the assembly).
+pub(crate) fn in_line(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    s: &RideSetup,
+) -> Option<(Vec<Transform>, Option<(usize, [f64; 3])>)> {
+    let placed = s.links.iter().map(|&l| solved.placement(l));
+    let placed: Vec<Transform> = placed.collect::<Option<_>>()?;
+    let line = straight(s, *placed.first()?).into_iter().zip(&placed);
+    let motions = line.map(|(l, p)| l.compose(&p.inverse())).collect();
+    let collars = collars(design, graph, solved, s);
+    let parked = collars.iter().find(|c| c.joint == 0);
+    Some((motions, parked.map(|c| (c.member, c.park))))
 }
 
 /// A body: its handle at the build pose and its box.
@@ -1116,46 +1174,30 @@ fn closing_snap(
     })
 }
 
+/// The steps of an open chain: its snaps, and the locks of the collars that go with them.
+type OpenChain = (Vec<ChainStep>, Vec<ChainStep>);
+
+/// The snaps (links `1 … n-1`) and the locks right after them (see the module docs, step 1), with
+/// the members `absent` not on their links yet (and no hardware of theirs in `placements`), or why
+/// they could not be checked at all.
 #[allow(clippy::too_many_arguments)]
-fn check_one(
+fn open_chain(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     placements: &Placements,
     backend: &mut impl GeometryBackend,
-    r: usize,
     s: &RideSetup,
     carriers: &[Carrier],
-) -> ChainAssembly {
+    absent: &[usize],
+) -> Result<OpenChain, String> {
     let n = s.links.len();
-    let nm = graph.parts.len();
-    let mode = design
-        .rides
-        .get(r)
-        .map(|x| x.assembly.clone())
-        .unwrap_or(RideAssembly::LayIn);
-    let unavailable = |why: String| ChainAssembly {
-        ride: r,
-        snaps: Vec::new(),
-        mode: mode.clone(),
-        lay_in: Vec::new(),
-        thread: None,
-        closing: None,
-        locks: Vec::new(),
-        unavailable: Some(why),
-        way: None,
-    };
-    // Each member's placed handle (build pose) and world placement.
-    let mut handle = Vec::with_capacity(nm);
-    for p in &graph.parts {
-        handle.push(crate::geom::placement_of(placements, p.shape));
-    }
+    let handle = placed_handles(graph, placements);
     let place = |m: usize| solved.placement(m);
-    // The members of each link's group (the link + the parts it carries).
-    let group = |k: usize| -> Vec<usize> {
-        (0..nm)
-            .filter(|&m| m == s.links[k] || carriers[m] == Carrier::Link(k))
-            .collect()
+    let group = |k: usize| {
+        let mut on_it = link_group(s, carriers, k);
+        on_it.retain(|m| !absent.contains(m));
+        on_it
     };
     let resolver = design.manufacturing_resolver();
     let tol = |m: usize, spec: &crate::joint::JointSpec| {
@@ -1167,7 +1209,7 @@ fn check_one(
             .unwrap_or_else(|| crate::joint::size_tolerance(&spec.sizing))
     };
     let Some(p0) = place(s.links[0]) else {
-        return unavailable("link 0 is not placed".into());
+        return Err("link 0 is not placed".into());
     };
     let layout = straight(s, p0);
     // W5c — the chain's LOCK collars ([`collars`]): every collar is PARKED on its socket
@@ -1197,6 +1239,10 @@ fn check_one(
     // role), sorted; `None` when a reached part is not on the chain (never shared).
     let window_key =
         |what: &str, k: usize, reached: &[(usize, &'static str)], extra: &str| -> Option<String> {
+            // (Links of one kind may differ in what is not on them yet.)
+            if !absent.is_empty() {
+                return None;
+            }
             let mut lo = k;
             let mut rel = Vec::with_capacity(reached.len());
             for &(m, role) in reached {
@@ -1247,7 +1293,7 @@ fn check_one(
             chain.extend(g);
             locked_body.extend(l);
         }
-        None => return unavailable("a chain part could not be placed in the kernel".into()),
+        None => return Err("a chain part could not be placed in the kernel".into()),
     }
     let t_open = std::time::Instant::now();
     for k in 1..n {
@@ -1445,6 +1491,61 @@ fn check_one(
     }
     note("open chain (every snap and lock)", t_open);
     let _ = backend.arena_truncate(mark);
+    Ok((snaps, locks))
+}
+
+/// Every member's placed handle (build pose).
+fn placed_handles(graph: &AssemblyGraph, placements: &Placements) -> Vec<Option<Handle>> {
+    let parts = graph.parts.iter();
+    parts
+        .map(|p| crate::geom::placement_of(placements, p.shape))
+        .collect()
+}
+
+/// The members of link `k`'s group: the link and the parts it carries.
+fn link_group(s: &RideSetup, carriers: &[Carrier], k: usize) -> Vec<usize> {
+    (0..carriers.len())
+        .filter(|&m| m == s.links[k] || carriers[m] == Carrier::Link(k))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_one(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    placements: &Placements,
+    backend: &mut impl GeometryBackend,
+    r: usize,
+    s: &RideSetup,
+    carriers: &[Carrier],
+) -> ChainAssembly {
+    let n = s.links.len();
+    let mode = design
+        .rides
+        .get(r)
+        .map(|x| x.assembly.clone())
+        .unwrap_or(RideAssembly::LayIn);
+    let unavailable = |why: String| ChainAssembly {
+        ride: r,
+        snaps: Vec::new(),
+        mode: mode.clone(),
+        lay_in: Vec::new(),
+        thread: None,
+        closing: None,
+        locks: Vec::new(),
+        unavailable: Some(why),
+        way: None,
+    };
+    let (snaps, locks) =
+        match open_chain(design, graph, solved, placements, backend, s, carriers, &[]) {
+            Ok(done) => done,
+            Err(why) => return unavailable(why),
+        };
+    let handle = placed_handles(graph, placements);
+    let place = |m: usize| solved.placement(m);
+    let group = |k: usize| link_group(s, carriers, k);
+    let collars = collars(design, graph, solved, s);
     // The closing joint's collar (joint 0): parked through the lay-in; it locks after the
     // closing snap ([`closing_lock`]).
     let closing = collars.iter().find(|c| c.joint == 0);
@@ -1500,6 +1601,7 @@ fn check_one(
         });
         let way = ChainWay {
             ride: r,
+            loaded: Vec::new(),
             into: ChainInto::Threaded {
                 entry: *entry,
                 out,
@@ -1613,6 +1715,7 @@ fn check_one(
         unavailable: None,
         way: Some(ChainWay {
             ride: r,
+            loaded: Vec::new(),
             into: ChainInto::Lowered(ways),
         }),
     }
