@@ -4750,7 +4750,7 @@ fn robot_plan_infer(
             },
         ],
         edges: Vec::new(),
-        dangling: Vec::new(),
+        ..Default::default()
     };
     let solve = SolveResult {
         placements: vec![Some(Transform::IDENTITY), Some(Transform::IDENTITY)],

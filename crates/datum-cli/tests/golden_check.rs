@@ -261,7 +261,24 @@ fn value_dump(root: &Path, arg: &str) -> Option<String> {
         let args = datum_core::configure::discover_args(&result.program, &emit.name);
         let _ = writeln!(out, "args of `{}`: {args:#?}", emit.name);
     }
-    let _ = writeln!(out, "assembly_graph: {graph:#?}");
+    // (What the member list was made from, and which of several equal members was taken, only where
+    // there is a choice, so that every other snapshot stays byte-identical.)
+    #[derive(Debug)]
+    #[allow(dead_code)] // read by `Debug`
+    struct AssemblyGraph<'a> {
+        parts: &'a [datum_core::assembly::SubPart],
+        edges: &'a [datum_core::assembly::AssemblyEdge],
+        dangling: &'a [usize],
+    }
+    let joined = AssemblyGraph {
+        parts: &graph.parts,
+        edges: &graph.edges,
+        dangling: &graph.dangling,
+    };
+    let _ = writeln!(out, "assembly_graph: {joined:#?}");
+    if !graph.settled.is_empty() {
+        let _ = writeln!(out, "assembly_settled: {:#?}", graph.settled);
+    }
     let _ = writeln!(out, "assembly_solve: {solved:#?}");
     let _ = writeln!(out, "design: {design:#?}");
     // W2: each part's RESOLVED manufacturing (process, full FDM settings, material and
