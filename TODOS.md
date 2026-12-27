@@ -799,11 +799,13 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #94, #95, #98, #103 to #106, #108, #110, #129,
-#133, #134, #137 to #140, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #170, #172, #178, #179, #181 to #186, #188 to #203, #206 to #208,
-#210, #212 to #214, #217, #218, #220, #229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306, #310, #311,
-#313, #317 to #324, #326 to #333, #336, #337. Worst first: wrong geometry or results that pass (#310, #188, #189, #190).
+#133, #134, #137 to #140, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #189 to #191, #194 to #203, #206
+to #208, #210, #212 to #214, #217, #218, #220, #229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306,
+#310, #311, #313, #317 to #324, #326 to #333, #336, #337. Worst first: wrong geometry or results that pass (#310, #189, #190).
 
 ## Completed
+
+- **[P1] The ways a part goes in: thin walls, askew parts, failed measurements (#170, #188, #192, #193)** — **Completed:** v0.45.27.0 (2026-12-27). Every straight way is looked at where the bodies meet (`collide/swept.rs`, `insertion/between.rs`), and the directions of the faces round a part are tried.
 
 - **[P2] Fusion push: fingerprints that change for nothing, checks that never run (#96, #109)** — **Completed:** v0.45.26.0 (2026-12-27). The fingerprint leaves out the values a part does not read (`sync.rs`, by the syntax tree), and the assembly document remembers parameter checks that are owed.
 

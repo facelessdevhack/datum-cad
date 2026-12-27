@@ -1833,8 +1833,8 @@ pub(super) mod tests {
     // Value: protects=a member's later approach past an installed general spring is certified
     // between the sampled sweep's samples: a member thinner than the sample step crossing a wire
     // the samples straddle meets the spring, while a path that stays clear does not, and a path
-    // the probes cannot certify counts as meeting it; fails_when=`approach_meets` keeps the
-    // sampled verdict alone (`sweep_pair` passes the crossing: no sample lands on the wire), or
+    // the probes cannot certify counts as meeting it; fails_when=the sweep or `approach_meets` keeps the
+    // verdict of the samples alone (none lands on the wire), or
     // an unfinished certification reads as clear; why_new=reviews found the sampled approach
     // check passing a thin member through a coil wire between samples; seam=none (the
     // analytic box backend measures exactly); no_claim=OCCT's separation on curved bodies and
@@ -1863,8 +1863,8 @@ pub(super) mod tests {
         );
         assert_eq!(
             sampled,
-            crate::discharge::Status::Pass,
-            "this case lost its point: a sample lands on the wire"
+            crate::discharge::Status::Fail,
+            "the sweep looks between its samples too"
         );
         assert!(
             approach_gaps_meet(&mut b, (member, &mbox), axis, travel, (wire, &wbox))

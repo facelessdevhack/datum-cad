@@ -49,7 +49,9 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion/stack.rs       bolts without a position (tool on the `+Z` stack axis, head where it is drawn) brought into the order of an un-located assembly
     insertion/aboard.rs      `reference(…)` geometry fixed to a part or nested with it goes along with it and is in the way wherever that is (`Aboard`; one rule for every search: ask `with_hardware` / `along` what moves, `present` what is in the way); set apart, with a step of its own, where nothing gets in otherwise. `LocatedGeom::reload` is the one place that changes what goes along: it brings ways, hardware and memos up to date
     insertion/bench.rs       a group put together on its own before it goes in as one unit: how each part and each bolt comes off it there, past what else is on it (bought parts included)
-    insertion/links.rs       a link of a ride's chain put together with what it carries, on the bench, along its mates or where the faces round a part lead it (`Leads`)
+    insertion/between.rs     a straight way without gaps: where between two samples of a sweep the bodies may meet, and one more sample there (collide/swept.rs says where: the common volume of two meshes on every pose of a stretch, `Between`)
+    insertion/leads.rs       where the faces round a part lead it (`Leads`): the ways of what a link carries, of every part nothing else gets out, and of the search for a path with turns
+    insertion/links.rs       a link of a ride's chain put together with what it carries, on the bench, along its mates or where the faces round a part lead it
     insertion/threading.rs   a `rail_along` carriage threaded out along its path to an open end, or the track off its carriage(s), alone or as one unit with what it still carries (put together on the bench first), the bolts between and the environment geometry on them included; only what leaves moves, posed without the solver (certified by motion_check::travel_clearance); `Replay`, the same run for the mounting steps
     insertion/pieces.rs      pieces of a body without a collision mesh (an import with a face the mesher cannot follow), cut out once for all sweeps in one place
     insertion/rigid_path.rs  the last resort of a stalled order: a bounded search for a path with turns, certified over every interval (work counted in mesh judgements)
@@ -627,11 +629,19 @@ pass at the first clear preferred part. With located connectors a part held only
 (`glue` / `nest` / `bolt` / `panel_mount`) is tried along both directions of every one of its
 connectors' mate axes (module docs "Located connectors: every mate axis, both ways"), so the
 verdict depends neither on a connector's operand order nor on which connector is declared first;
-each such candidate also sweeps its first step 8× finer (a thin pair cannot tunnel through a
-partner it touches). When nothing leaves straight and no maneuver frees a part, both searches
+each such candidate also sweeps its first step 8× finer. Between its samples every sweep looks where
+the meshes of the two bodies meet (`insertion/between.rs`), so nothing passes a wall in a gap but one
+thinner than about half the 0.02 mm step of that (`STEP_MM` in `collide/swept.rs` has the exact limit). A
+coaxial seat is excused at the seated pose alone: on the way out of it the overlap may shrink, not grow.
+Without a mesh only the measured distance clears a stretch, or the two boxes where they share too little
+to matter. What that or the bound of the work leaves
+open is INDETERMINATE. When nothing leaves straight and no maneuver frees a part, both searches
 look for a path with turns (`insertion/advanced.rs`, module docs "A path with turns, when every
 straight way is blocked"; `datum-cli/tests/cli_rigid_paths.rs`): its limit counts work, never
-time, and finding none leaves the verdict as it was. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
+time, and finding none leaves the verdict as it was, or INDETERMINATE where a measurement failed on a leg
+nothing else blocks. Last of all the parts get the ways the faces round them lead
+(`insertion/leads.rs`), so an order found without those stays as it is; which ones (the largest twelve,
+with equal ones up to 24) does not depend on the member order, and a NO-ORDER counts those left out. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
 / `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
 only allowed differences: an unmeasurable sample on provably separated geometry is a
 proven clear sample (the collision prefilter's rule), and the reference takes a part out along

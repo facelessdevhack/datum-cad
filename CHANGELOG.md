@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.27.0] - 2026-12-27
+
+### Fixed
+
+- **A thin part no longer goes through a thin wall.** `datum assembly` looked at a straight way every 2 mm at most, so a sheet of
+  1 mm that is shut in below a wall of 0.8 mm could be ORDERED. Between two looks it now finds where the bodies meet and
+  looks there as well (#188). What cannot be cleared is INDETERMINATE.
+- **Parts that stand askew find their way in.** Where nothing else gets a part out, it is tried along the faces round it, also in the
+  search with turns. A plain pocket that was turned by 30 degrees was NO-ORDER (#192, #193).
+- **A measurement that failed is no longer taken for a collision.** The answer is INDETERMINATE and names the two bodies (#170).
+
 ## [0.45.26.0] - 2026-12-27
 
 ### Fixed
