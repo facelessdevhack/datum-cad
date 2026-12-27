@@ -773,3 +773,20 @@ async fn the_rows_of_an_assembly_that_is_gone_go_with_it() {
         tab.until(gone).await;
     }
 }
+
+// Value: protects=an assembly in which nothing moves costs no process for as long as its build is on
+// screen, and is still answered; fails_when=the child is kept, or a second one is started for the
+// same question.
+#[tokio::test]
+async fn nothing_that_moves_keeps_no_child() {
+    let bench = robot(DESIGN, |_| {}).await;
+    let still = Movable {
+        machines: vec![Machine::default()],
+    };
+    bench.can_move(&still);
+    moved(&bench).await;
+    let child = *bench.movers().last().unwrap();
+    gone(child).await;
+    moved(&bench).await;
+    assert_eq!(bench.movers(), [child]);
+}
