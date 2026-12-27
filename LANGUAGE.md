@@ -550,7 +550,9 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, running through
   itself, or with a closed surface inside another, such as a cavity) makes `interference` / `clearance`
   wherever it meets another body INDETERMINATE (exit `3`), never a pass. One that runs through itself
-  has no volume either: some places are in it twice, or in it the wrong way round. What a body made of
+  has no volume either: some places are in it twice, or in it the wrong way round. Corners of an STL that
+  differ only in their last digits are one where that closes the surface: up to 1e-5 mm, or 1e-6 of the largest
+  coordinate of the file, in each direction. What a body made of
   triangles (an STL, or a STEP of triangles only) shares with another is measured twice, by the kernel's
   boolean and on the faces alone. Where the two differ by more than they may be off, both `interference` and `clearance` are
   INDETERMINATE with the two numbers, and a `cut`, `fuse` or `intersect` with that body is `E0417`.
