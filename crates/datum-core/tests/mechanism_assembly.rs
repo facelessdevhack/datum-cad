@@ -317,6 +317,34 @@ fn main() {
     assert!(codes(&made).contains(&"E0782".to_string()));
 }
 
+/// Value: protects=a group that is marked `reference(…)` as a whole is one part, and `attach` takes it (a union of
+/// references that is not marked is no part); fails_when=`attach` looks only at the kind of the shape.
+#[test]
+fn attach_takes_a_group_that_is_marked_as_a_whole() {
+    let source = |note: &str| {
+        format!(
+            r#"
+struct S {{ d: Length }}
+fn main() {{
+    process fdm;
+    let plate = box(20mm, 20mm, 5mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 5mm);
+    let one = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 7mm);
+    let two = move(box(4mm, 4mm, 4mm), 8mm, 0mm, 7mm);
+    let note = {note};
+    attach(provide(plate.top, S {{ d: 1mm }}, at), provide(note.under, S {{ d: 1mm }}, at));
+    emit assembly(plate, note);
+}}
+"#
+        )
+    };
+    accepted(&source("reference(union(one, two))"));
+    accepted(&source("reference(fuse(one, two))"));
+    accepted(&source("move(reference(union(one, two)), 0mm, 0mm, 1mm)"));
+    let parts = source("union(reference(one), reference(two))");
+    assert!(codes(&parts).contains(&"E0782".to_string()));
+}
+
 #[test]
 fn repeated_located_interfaces_on_one_face() {
     let src = r#"

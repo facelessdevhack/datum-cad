@@ -13,6 +13,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   error, by up to 1.6 mm; now none is (#282).
 - **A plain `fillet()` that is refused says why and where**, as `fillet_in` does, not only that the radius is likely too large.
 
+## [0.45.20.0] - 2026-12-27
+
+### Fixed
+
+- **`attach` takes a group that is marked `reference(…)` as a whole again.** v0.45.18.0 and v0.45.19.0 refused a right design with
+  E0782 when the reference was a `union`.
+
 ## [0.45.19.0] - 2026-12-27
 
 ### Fixed
