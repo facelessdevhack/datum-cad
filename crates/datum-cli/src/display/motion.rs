@@ -182,7 +182,7 @@ impl Motion {
         let mut pins = BTreeMap::new();
         let mut joints = BTreeMap::new();
         let mut args = self.made.args.clone();
-        let follows = self.follows(machine, drag, &numbers)?;
+        let follows = self.follows(machine, drag, settle, &numbers)?;
         let tried = args.joints.get_or_insert_default();
         for &(row, value) in &numbers.rows {
             let (Some(shown), Some(of)) = (machine.rows.get(row), drag.rows().get(row)) else {
@@ -243,15 +243,27 @@ impl Motion {
         })
     }
 
-    /// The rows of formulas that come to these numbers by themselves, once the others have theirs.
-    /// They have moved because an earlier [`Settle`] of this build has moved them, and nobody has
-    /// put a value in the place of the formula.
+    /// Of the rows that have a number now, those whose formula had brought them to it before this
+    /// drag began: an earlier [`Settle`] of the same build has said so. Nobody has put a value in the
+    /// place of the formula, so it goes on.
     fn follows(
         &self,
         machine: &Mechanism,
         drag: &Drag,
-        numbers: &Numbers,
+        settle: &Settle,
+        now: &Numbers,
     ) -> Result<Vec<usize>, QueryError> {
+        let still = |row: usize| {
+            let joint = drag.rows().get(row).map(|r| r.joint);
+            joint.is_some_and(|j| settle.from.get(j) == settle.at.get(j))
+        };
+        let formula = |row: usize| machine.rows.get(row).is_some_and(|r| r.formula);
+        if !now.rows.iter().any(|&(row, _)| formula(row) && still(row)) {
+            return Ok(Vec::new());
+        }
+        let Some(numbers) = drag.let_go(&settle.from).map_err(refused)? else {
+            return Ok(Vec::new());
+        };
         let mut args = self.made.args.clone();
         let tried = args.joints.get_or_insert_default();
         let mut formulas = Vec::new();
@@ -262,7 +274,7 @@ impl Motion {
             let text = format!("{value}{}", shown.unit);
             match (&shown.of, machine.joints.get(&of.joint)) {
                 (RowOf::Parameter { name }, _) => set(&mut args.sets, name, &text),
-                (_, Some(name)) if shown.formula && !tried.0.contains_key(name) => {
+                (_, Some(name)) if shown.formula && still(row) && !tried.0.contains_key(name) => {
                     formulas.push((row, of.joint, value));
                 }
                 (_, Some(name)) => {
@@ -405,7 +417,11 @@ fn as_built(assembled: &Assembled, drag: &Drag, built: &Deliverable<'_>) -> Opti
     let coordinates = read.map(|(q, home)| q.unwrap_or_else(|| home.clone()));
     let pose = drag.pose_of(&coordinates.collect()).ok()?;
     let near = |(a, b): (&Option<Transform>, &Option<Transform>)| match (a, b) {
-        (Some(a), Some(b)) => a.trans.iter().zip(b.trans).all(|(a, b)| (a - b).abs() <= SAME_PLACE),
+        (Some(a), Some(b)) => a
+            .trans
+            .iter()
+            .zip(b.trans)
+            .all(|(a, b)| (a - b).abs() <= SAME_PLACE),
         (a, b) => a.is_none() == b.is_none(),
     };
     let mut places = pose.members.iter().zip(&built.solved.placements);
@@ -679,11 +695,15 @@ fn main() { process fdm; emit machine(4.5mm); }
     }
 
     fn built(args: BuildArgs) -> Left {
+        built_of(LIFT, args)
+    }
+
+    fn built_of(source: &str, args: BuildArgs) -> Left {
         let dir = tempfile::tempdir().unwrap();
         // Its own project file, so one further up is not looked for.
         std::fs::write(dir.path().join("datum.toml"), "").unwrap();
         let design = dir.path().join("lift.datum");
-        std::fs::write(&design, LIFT).unwrap();
+        std::fs::write(&design, source).unwrap();
         let compiled = compile_for_viewer(&design, &args);
         let sources = compiled.sources(&design, None);
         let built = match construct(&design, &args, &compiled, None) {
@@ -705,9 +725,11 @@ fn main() { process fdm; emit machine(4.5mm); }
         }
 
         fn node(&self, name: &str) -> u32 {
-            let nodes = &self.known.assemblies[0];
-            let member = nodes.names.iter().position(|n| n == name).unwrap();
-            nodes.placed.members[member].unwrap()
+            let mut found = self.known.assemblies.iter().filter_map(|nodes| {
+                let member = nodes.names.iter().position(|n| n == name)?;
+                nodes.placed.members[member]
+            });
+            found.next().unwrap()
         }
 
         fn bbox(&self, name: &str) -> BBox {
@@ -782,6 +804,7 @@ fn main() { process fdm; emit machine(4.5mm); }
         let settled = motion.settle(&Settle {
             drag: 2,
             assembly: machine.assembly,
+            from: machine.home.clone(),
             at: turned.at,
         });
         let Settled::Numbers {
@@ -830,6 +853,7 @@ fn main() { process fdm; emit machine(4.5mm); }
         let still = Settle {
             drag: 3,
             assembly: machine.assembly,
+            from: machine.home.clone(),
             at: machine.home.clone(),
         };
         assert_eq!(motion.settle(&still).unwrap(), Settled::Unchanged);
@@ -859,9 +883,218 @@ fn main() { process fdm; emit machine(4.5mm); }
         let settled = motion.settle(&Settle {
             drag: 1,
             assembly: machine.assembly,
+            from: machine.home.clone(),
             at: moved.unwrap().at,
         });
         assert_eq!(settled, Err(QueryError::SourceChanged));
         assert_eq!(left.motion().err(), Some(QueryError::SourceChanged));
+    }
+
+    /// A gripper: its second finger follows the first by a formula. An
+    /// arm that turns almost all the way round. A door on two hinges with a
+    /// position each.
+    const MORE: &str = r#"
+struct Seat { d: Length }
+fn body(n: Count) -> Solid { return box(10mm + 1mm * n, 10mm, 4mm); }
+fn up(x: Length, y: Length, z: Length) -> Solid { return move(cylinder(6mm, 4mm, datum_z()), x, y, z); }
+fn along(y: Length) -> Solid { return move(rotate(cylinder(6mm, 4mm, datum_z()), 0, 1, 0, 90deg), 0mm, y, 0mm); }
+fn pin() -> Seat { return Seat { d: 6mm }; }
+fn bore() -> Seat { return Seat { d: 6.6mm }; }
+fn gripper(open: Length) -> Part {
+    let base = body(1); base.name = "base";
+    let one = move(body(2), 0mm, 30mm, 0mm); one.name = "one";
+    let two = move(body(3), 0mm, 60mm, 0mm); two.name = "two";
+    rail(provide(base.a, pin(), along(30mm)), provide(one.a, bore(), along(30mm)), 0mm, 20mm, open);
+    rail(provide(base.b, pin(), along(60mm)), provide(two.b, bore(), along(60mm)), -20mm, 20mm, 1mm - open);
+    return assembly(base, one, two);
+}
+fn arm() -> Part {
+    let foot = move(body(4), 0mm, 200mm, 0mm); foot.name = "foot";
+    let upper = move(body(5), 0mm, 200mm, 10mm); upper.name = "upper";
+    let hand = move(body(6), 50mm, 200mm, 20mm); hand.name = "hand";
+    pivot(provide(foot.a, pin(), up(0mm, 200mm, 0mm)), provide(upper.a, bore(), up(0mm, 200mm, 0mm)), -170deg, 170deg, 0deg);
+    pivot(provide(upper.b, pin(), up(30mm, 200mm, 10mm)), provide(hand.b, bore(), up(30mm, 200mm, 10mm)), -170deg, 170deg, 90deg);
+    return assembly(foot, upper, hand);
+}
+fn hung() -> Part {
+    let frame = move(body(7), 0mm, 400mm, 0mm); frame.name = "frame";
+    let door = move(body(8), 0mm, 400mm, 10mm); door.name = "door";
+    pivot(provide(frame.low, pin(), up(0mm, 400mm, 0mm)), provide(door.low, bore(), up(0mm, 400mm, 0mm)), 0deg, 110deg, 30deg);
+    pivot(provide(frame.high, pin(), up(0mm, 400mm, 90mm)), provide(door.high, bore(), up(0mm, 400mm, 90mm)), 0deg, 110deg, 30deg);
+    return assembly(frame, door);
+}
+fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
+"#;
+
+    fn row_to(motion: &Motion, machine: usize, row: u32, value: f64, from: &Coordinates) -> Stand {
+        let to = MoveRow {
+            drag: 1,
+            assembly: motion.movable.machines[machine].assembly,
+            row,
+            value,
+            from: from.clone(),
+        };
+        let mut stand = motion.move_row(&to).unwrap();
+        while stand.end == StandEnd::Underway {
+            let from = stand.at.clone();
+            stand = motion.move_row(&MoveRow { from, ..to.clone() }).unwrap();
+        }
+        stand
+    }
+
+    type Numbered = (
+        BTreeMap<String, String>,
+        BTreeMap<String, JointPin>,
+        Box<Stand>,
+    );
+
+    fn settled(motion: &Motion, machine: usize, from: &Coordinates, at: &Coordinates) -> Numbered {
+        let settle = Settle {
+            drag: 1,
+            assembly: motion.movable.machines[machine].assembly,
+            from: from.clone(),
+            at: at.clone(),
+        };
+        match motion.settle(&settle).unwrap() {
+            Settled::Numbers {
+                pins,
+                joints,
+                stands,
+                ..
+            } => (pins, joints, stands),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // Value: protects=a part grabbed again before the new scene is there starts where it stands,
+    // also one that a formula has moved, and dragging the others does not put a number in the place
+    // of the formula; fails_when=Settle answers two poses, or pins what only followed.
+    #[test]
+    fn what_a_formula_moves_stands_in_one_pose_and_stays_a_formula() {
+        let before = built_of(MORE, BuildArgs::default());
+        let motion = before.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        let (open, _) = row(machine, "open");
+        let (other, _) = row(machine, "`two`");
+        let there = row_to(&motion, 0, open, 9.0, &machine.home);
+        let (pins, joints, stands) = settled(&motion, 0, &machine.home, &there.at);
+        assert_eq!((pins.len(), joints.len()), (1, 0), "{joints:?}");
+        let two = before.node("two");
+        let x = |stand: &Stand| {
+            let two = stand.moved.iter().find(|m| m.node == two);
+            two.unwrap().pose.shift[0]
+        };
+        assert!((x(&stands) + 5.0).abs() < 1e-6, "{stands:?}");
+        assert!((stands.values[other as usize] + 8.0).abs() < 1e-6);
+
+        // From there the same machine goes on without a jump.
+        let from = stands.at.clone();
+        let on = row_to(&motion, 0, open, 9.5, &from);
+        assert!((x(&on) - x(&stands)).abs() < 1e-6, "{on:?}");
+        let (pins, joints, stands) = settled(&motion, 0, &from, &on.at);
+        assert_eq!((pins.len(), joints.len()), (1, 0), "{joints:?}");
+        assert!((x(&stands) + 5.5).abs() < 1e-6, "{stands:?}");
+
+        // Somebody who pulls at the second finger wants its number.
+        let on = row_to(&motion, 0, other, 7.0, &stands.at);
+        let (_, joints, _) = settled(&motion, 0, &stands.at, &on.at);
+        assert_eq!(
+            joints.values().next(),
+            Some(&JointPin::Position("7mm".into()))
+        );
+    }
+
+    // Value: protects=of two hinges with a position each one gets the number and the other is
+    // released, and a build with both is good; fails_when=the released one is not told.
+    #[test]
+    fn the_second_hinge_is_released() {
+        let before = built_of(MORE, BuildArgs::default());
+        let motion = before.motion().unwrap();
+        let machine = &motion.movable.machines[2];
+        let there = row_to(&motion, 2, 0, 70.0, &machine.home);
+        let (_, joints, _) = settled(&motion, 2, &machine.home, &there.at);
+        let names = motion.machines[2].joints.values();
+        let names: Vec<_> = names.filter(|n| n.assembly == "hung").collect();
+        let pins: Vec<_> = names.iter().map(|n| &joints[&n.to_string()]).collect();
+        assert_eq!(
+            pins,
+            [&JointPin::Position("70deg".into()), &JointPin::Released]
+        );
+        let tried = motion.machines[2]
+            .joints
+            .values()
+            .zip(pins)
+            .map(|(name, pin)| {
+                let value = match pin {
+                    JointPin::Position(text) => JointValue::typed(text, "deg").unwrap(),
+                    JointPin::Released => JointValue::Released,
+                };
+                (name.clone(), value)
+            });
+        // (`built_of` panics when it is rejected.)
+        built_of(
+            MORE,
+            BuildArgs {
+                joints: Some(tried.collect::<Vec<_>>().into()),
+                ..BuildArgs::default()
+            },
+        );
+    }
+
+    // Value: protects=a part that is stuck at the end of a range gets to the pointer another way, in
+    // steps a page can draw; fails_when=there is no way, or it jumps.
+    #[test]
+    fn a_stuck_part_goes_another_way_in_small_steps() {
+        let before = built_of(MORE, BuildArgs::default());
+        let motion = before.motion().unwrap();
+        let machine = &motion.movable.machines[1];
+        // Almost half a turn to one side, and the pointer is on the other: the range ends in between.
+        let bent = row_to(&motion, 1, 0, 165.0, &machine.home);
+        let goal = row_to(&motion, 1, 0, -165.0, &machine.home);
+        let held = before.bbox("upper").max;
+        let upper = before.node("upper");
+        let pose = goal.moved.iter().find(|m| m.node == upper).unwrap().pose;
+        let there = pose.point(held);
+        let pull = Pull {
+            drag: 1,
+            node: upper,
+            point: held,
+            from: bent.at.clone(),
+            sight: Sight {
+                from: [there[0], there[1], 500.0],
+                direction: [0.0, 0.0, -1.0],
+                pixel: 0.1,
+            },
+        };
+        let mut stuck = motion.pull(&pull).unwrap();
+        while stuck.end == StandEnd::Underway {
+            let from = stuck.at.clone();
+            stuck = motion
+                .pull(&Pull {
+                    from,
+                    ..pull.clone()
+                })
+                .unwrap();
+        }
+        assert!(stuck.left > 1.0, "{stuck:?}");
+        let from = stuck.at.clone();
+        let way = motion
+            .other_way(&Pull {
+                from: from.clone(),
+                ..pull
+            })
+            .unwrap();
+        let last = way.last().unwrap();
+        assert!(last.left < stuck.left / 10.0, "{last:?}");
+        let ends = from.iter().flatten().zip(last.at.iter().flatten());
+        let far = ends.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        let most = WAY_STEP[1].max(far / WAY_STEPS);
+        let mut at = &from;
+        for stand in &way {
+            for (a, b) in at.iter().flatten().zip(stand.at.iter().flatten()) {
+                assert!((a - b).abs() <= most + 1e-9, "{a} {b}");
+            }
+            at = &stand.at;
+        }
     }
 }
