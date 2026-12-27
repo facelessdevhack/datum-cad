@@ -15,7 +15,6 @@ use occt_classify::fclass2d::FClass2d;
 use occt_extrema::gcpnts::AbscissaPoint;
 use occt_geom::Shape as Continuity;
 use occt_gp::{precision, Pnt, Pnt2d, XY, XYZ};
-use occt_mesh::IncrementalMesh;
 use occt_parallel::work;
 use occt_topo::brep::tool::{self, degenerated};
 use occt_topo::{top_exp, Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEnum, State};
@@ -23,6 +22,7 @@ use occt_topo::{top_exp, Edge, Explorer, Face, IndexedMapOfShape, Shape, ShapeEn
 use super::{ClosestRaw, OcctCtx, PointKindRaw, PointRaw, PointRuleRaw, SubKindRaw, SubShapeRaw};
 use crate::context::private_copy;
 use crate::error::{called, fail, Answer, Failure, Result};
+use crate::meshed::mesh_coarsely;
 use crate::operands::Operands;
 
 /// A walk has arrived when its last step was shorter than this, mm.
@@ -253,9 +253,8 @@ fn on_triangle(p: XYZ, c: &[XYZ; 3]) -> [f64; 3] {
 /// The parameters of `face` about where its mesh is nearest to `p`.
 fn start_on(face: &Shape, p: XYZ) -> Answer<XY> {
     let copy = private_copy(face)?;
-    let mesher = IncrementalMesh::new(&copy, 0.05, false, 0.5);
+    mesh_coarsely(&copy, 0.05)?;
     let (mesh, place) = tool::triangulation(&Face::from_shape_unchecked(copy.clone()));
-    drop(mesher);
     let Some(mesh) = mesh else {
         fail!("the face could not be meshed");
     };

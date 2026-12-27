@@ -56,7 +56,7 @@ pub(crate) fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> 
         if round > 0 {
             clean(&own, false)?;
         }
-        mesh(&own, asked)?;
+        mesh(&own, asked, deflection)?;
         let faces = MeshedFace::all(&own)?;
         strayed = for_faces(&faces, |face| face.split_to(deflection))?
             .into_iter()

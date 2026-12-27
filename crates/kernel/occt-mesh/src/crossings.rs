@@ -8,8 +8,8 @@
 
 use crate::data::{FaceData, ModelData, Parameters, STATUS_FAILURE, STATUS_REUSED};
 use crate::edge_discret::insert_points;
-use crate::error::Result;
-use crate::mesh_algo::MeshAlgo;
+use crate::error::{Error, Result};
+use crate::mesh_algo::{MeshAlgo, MOST_NODES};
 use crate::model_healer::fix_face_boundaries;
 use occt_bndbase::bvh::{BoxSet, BvhBox3, PairTraverse};
 use occt_geom::SurfaceType;
@@ -74,14 +74,14 @@ pub fn crossing(a: &Corners, b: &Corners, touch: f64) -> Option<[XYZ; 2]> {
     ((to - from) * sine > touch).then(|| [on + along * from, on + along * to])
 }
 
-/// Pairs of boxes that meet. `is_same`: of one set, each pair once.
-struct Overlaps<'a> {
+/// Shows `see` the pairs of boxes that meet. `is_same`: of one set, each pair once.
+struct Overlaps<'a, F> {
     sets: [&'a BoxSet<u32>; 2],
     is_same: bool,
-    out: Vec<(u32, u32)>,
+    see: F,
 }
 
-impl PairTraverse for Overlaps<'_> {
+impl<F: FnMut(u32, u32)> PairTraverse for Overlaps<'_, F> {
     type Metric = ();
     fn look(&mut self, amin: &[f64; 3], amax: &[f64; 3], bmin: &[f64; 3], bmax: &[f64; 3]) -> Option<()> {
         (0..3).all(|k| amin[k] <= bmax[k] && bmin[k] <= amax[k]).then_some(())
@@ -90,20 +90,20 @@ impl PairTraverse for Overlaps<'_> {
         let (a, b) = (*self.sets[0].element(i), *self.sets[1].element(j));
         let meets = !(self.is_same && a >= b) && !self.sets[0].bvh_box(i).is_out(self.sets[1].bvh_box(j));
         if meets {
-            // Triangles that lie over one another in thousands give millions of pairs: they count, and for their memory.
+            // Triangles that lie over one another in thousands give millions of pairs: they count.
             occt_parallel::ticks(16);
-            self.out.push((a, b));
+            (self.see)(a, b);
         }
         meets
     }
 }
 
-fn overlaps(a: &BoxSet<u32>, b: &BoxSet<u32>, is_same: bool) -> Vec<(u32, u32)> {
-    let mut found = Overlaps { sets: [a, b], is_same, out: Vec::new() };
-    a.select_pairs(b, &mut found);
-    found.out.sort_unstable();
-    found.out
+fn overlaps(a: &BoxSet<u32>, b: &BoxSet<u32>, is_same: bool, see: impl FnMut(u32, u32)) {
+    a.select_pairs(b, &mut Overlaps { sets: [a, b], is_same, see });
 }
+
+/// The steps of work that a crossing counts for: for the points that it asks for, and for its memory.
+const STEPS_PER_CROSSING: usize = 2_000;
 
 /// The triangles of a face.
 #[derive(Default)]
@@ -134,7 +134,8 @@ pub fn crossings(sheets: &[Sheet], touch: f64, in_parallel: bool) -> Vec<Cross> 
         set
     };
     let around = set_of(&mut sheets.iter().map(|s| all_places(&s.triangles)));
-    let mut pairs = overlaps(&around, &around, true);
+    let mut pairs = Vec::new();
+    overlaps(&around, &around, true, |a, b| pairs.push((a, b)));
     pairs.extend((0..sheets.len()).filter(|&i| sheets[i].may_curl).map(|i| (i as u32, i as u32)));
     pairs.retain(|&(a, b)| {
         let (a, b) = (&sheets[a as usize], &sheets[b as usize]);
@@ -150,12 +151,18 @@ pub fn crossings(sheets: &[Sheet], touch: f64, in_parallel: bool) -> Vec<Cross> 
     let found = occt_parallel::map_mut(in_parallel, false, &mut pairs, &mut (), || (), |_, _, &mut (a, b)| {
         let (a, b) = (a as usize, b as usize);
         let (Some(first), Some(second)) = (&trees[a], &trees[b]) else { return Vec::new() };
-        let cross = |(i, j): (u32, u32)| {
+        // (Only what crosses is kept: the boxes that meet can be a thousand times as many.)
+        let mut out: Vec<Cross> = Vec::new();
+        overlaps(first, second, a == b, |i, j| {
             occt_parallel::ticks(4);
             let (i, j) = (i as usize, j as usize);
-            crossing(&sheets[a].triangles[i], &sheets[b].triangles[j], touch).map(|line| ([(a, i), (b, j)], line))
-        };
-        overlaps(first, second, a == b).into_iter().filter_map(cross).collect()
+            if let Some(line) = crossing(&sheets[a].triangles[i], &sheets[b].triangles[j], touch) {
+                occt_parallel::ticks(STEPS_PER_CROSSING);
+                out.push(([(a, i), (b, j)], line));
+            }
+        });
+        out.sort_unstable_by_key(|found| found.0);
+        out
     });
     found.into_iter().flatten().collect()
 }
@@ -301,12 +308,16 @@ pub fn uncross_faces(model: &mut ModelData, given: &Parameters) -> Result<bool> 
         let shared: &[crate::data::EdgeData] = edges;
         let found = occt_parallel::map_mut(given.in_parallel, true, faces, &mut (), || (), |_, i, face| {
             let surface = face.surface.as_ref().filter(|_| changed.contains(&i))?;
-            Some(MeshAlgo::get_algo(surface.get_type(), given).perform(face, i, shared, given))
+            Some(MeshAlgo::get_algo(surface.get_type(), given).perform_again(face, i, shared, given))
         });
         for (face, meshed) in faces.iter_mut().zip(found) {
             if let Some(meshed) = meshed {
-                meshed.store(face, edges);
+                meshed?.store(face, edges);
             }
+        }
+        let nodes_of = |f: &FaceData| bt::triangulation(&f.face).0.map_or(0, |t| t.read().nodes.len());
+        if model.faces.iter().map(nodes_of).sum::<usize>() > MOST_NODES {
+            return Err(Error::TooFine);
         }
     }
     Ok(false)
