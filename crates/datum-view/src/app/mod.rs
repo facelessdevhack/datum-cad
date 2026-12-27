@@ -301,8 +301,12 @@ enum Action {
         edited: BTreeMap<String, u64>,
         joints: BTreeMap<String, JointEdit>,
     },
-    /// The slider or the field of a row that moves parts.
-    MoveRow(RowOf, f64),
+    /// The slider or the field of a row that moves parts; `by_key`: an arrow key did it.
+    MoveRow {
+        row: RowOf,
+        to: f64,
+        by_key: bool,
+    },
     /// "Send to agent" in the panel.
     SendParams(Vec<ParamChange>, Vec<JointChange>),
     ResetParams,
@@ -2108,9 +2112,9 @@ impl ViewerApp {
                     joints,
                 });
             }
-            Action::MoveRow(of, value) => {
+            Action::MoveRow { row, to, by_key } => {
                 if self.may_move() {
-                    self.moving.row(&of, value, self.now);
+                    self.moving.row(&row, to, by_key, self.now);
                 }
             }
             Action::SendParams(values, joints) => {

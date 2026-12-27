@@ -100,6 +100,8 @@ enum By {
         row: u32,
         value: f64,
         held: bool,
+        /// Its numbers are not asked for before this: the next press of the key may follow.
+        until: f64,
     },
 }
 
@@ -408,11 +410,12 @@ impl Moving {
         }
     }
 
-    /// The slider or field of a row was set to `value`.
-    pub fn row(&mut self, of: &RowOf, value: f64, now: f64) {
+    /// The slider or field of a row was set to `value`, `by_key` with an arrow key.
+    pub fn row(&mut self, of: &RowOf, value: f64, by_key: bool, now: f64) {
         if self.held() {
             return;
         }
+        let after = if by_key { now + REST } else { now };
         let same = |d: &Drag| match d.by {
             By::Row { row, .. } => self.row_of(d.machine, row) == Some(of),
             By::Pointer { .. } => false,
@@ -426,18 +429,23 @@ impl Moving {
                 row,
                 value,
                 held: true,
+                until: after,
             };
             self.begin(machine, by, now);
         }
         if let Some(Drag {
-            by: By::Row {
-                value: v, held: h, ..
-            },
+            by:
+                By::Row {
+                    value: v,
+                    held: h,
+                    until,
+                    ..
+                },
             news,
             ..
         }) = &mut self.drag
         {
-            *h = true;
+            (*h, *until) = (true, after);
             // A slider says where the pointer is in every frame, also when the row cannot follow.
             if *v != value {
                 (*v, *news) = (value, true);
@@ -638,6 +646,9 @@ impl Moving {
             By::Pointer { rested, .. } if d.may_try_another() => {
                 Some((rested + REST - now).max(0.0))
             }
+            By::Row {
+                held: false, until, ..
+            } if d.asked.is_none() => Some((until - now).max(0.0)),
             _ => None,
         }
     }
@@ -737,7 +748,7 @@ impl Moving {
         let done = drag.asked.is_none()
             && match drag.by {
                 By::Pointer { after, .. } => after.is_some(),
-                By::Row { held, .. } => !held && !drag.news,
+                By::Row { held, until, .. } => !held && !drag.news && now >= until,
             };
         self.drag = Some(drag);
         if done {
@@ -1012,6 +1023,7 @@ impl Moving {
         let Some((machine, row)) = self.find_row(of) else {
             return RowSeen::default();
         };
+        // What was asked for of this row, and whether it is still on its way there.
         let asked = match &self.drag {
             Some(Drag {
                 machine: m,
@@ -1020,9 +1032,16 @@ impl Moving {
                         row: r,
                         value,
                         held,
+                        ..
                     },
+                asked,
+                news,
+                end,
                 ..
-            }) if *m == machine && *r == row => Some((*value, *held)),
+            }) if *m == machine && *r == row => {
+                let going = *news || asked.is_some() || *end == Some(StandEnd::Underway);
+                Some((*value, *held || going))
+            }
             _ => None,
         };
         let at_end = self.ended.as_ref() == Some(of);
@@ -1031,7 +1050,8 @@ impl Moving {
         let stands = stands.and_then(|v| v.get(row as usize).copied());
         // As it is rounded when it is let go: with all its digits it would jitter.
         let stands = stands.map(|v| rounded(v, unit.map_or("", |u| u)));
-        // Under the finger it shows what is asked for, and what it got to where that is less.
+        // Until it is there it shows what is asked for, from which the next press of a key goes on,
+        // and what it got to where that is less.
         let value = match asked {
             Some((value, true)) if !at_end => Some(value),
             _ => stands.or(asked.map(|a| a.0)),

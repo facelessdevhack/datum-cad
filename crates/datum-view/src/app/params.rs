@@ -802,6 +802,8 @@ struct Entered {
     typed: Option<String>,
     /// Another number than the one that was shown, rounded where it was dragged.
     set: Option<f64>,
+    /// An arrow key did it.
+    by_key: bool,
 }
 
 /// `reveal`: scroll to it if it is written in.
@@ -892,7 +894,10 @@ fn number(ui: &mut Ui, panel: &ParamsPanel, n: &Number, reveal: bool) -> Entered
         used.done |= s.drag_stopped();
     }
     let set = (v != before).then(|| if dragged { snapped(v, n.dimension) } else { v });
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let arrows = [ArrowDown, ArrowLeft, ArrowRight, ArrowUp];
     Entered {
+        by_key: set.is_some() && ui.input(|i| arrows.iter().any(|k| i.key_pressed(*k))),
         used,
         reset: reset_clicked,
         typed: entered,
@@ -953,7 +958,13 @@ fn row(
         used.done = true;
     }
     // A row that moves parts moves them there; the build comes when they are let go.
-    let mut to = |v: f64| out.push(Action::MoveRow(of.clone(), v));
+    let mut to = |v: f64| {
+        out.push(Action::MoveRow {
+            row: of.clone(),
+            to: v,
+            by_key: entered.by_key,
+        })
+    };
     if let Some(text) = entered.typed {
         match typed(&text, &r.unit) {
             Some(v) if seen.moves => to(v),
@@ -1072,7 +1083,11 @@ fn joint_row(
     let text = entered.typed;
     let v = (text.as_deref()).map_or(entered.set, |text| typed(text, &joint.unit));
     match v {
-        Some(v) if seen.moves => out.push(Action::MoveRow(of, v)),
+        Some(v) if seen.moves => out.push(Action::MoveRow {
+            row: of,
+            to: v,
+            by_key: entered.by_key,
+        }),
         v => {
             let text = (v.map(|v| format!("{v}{}", joint.unit)))
                 .or_else(|| text.map(|t| t.trim().to_owned()));

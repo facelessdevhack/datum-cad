@@ -1176,6 +1176,49 @@ fn a_slider_held_moves_the_parts_and_nothing_is_built_until_it_is_let_go() {
     assert_eq!(kinds(&rig).last(), Some(&"settle"));
 }
 
+/// An arrow key held down is faster than the answers can be.
+#[test]
+fn every_press_of_an_arrow_key_counts_and_its_numbers_are_asked_for_after_the_last() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    let slider = rig.h.get_by_label("width slider");
+    let start = slider.accesskit_node().numeric_value().unwrap();
+    slider.focus();
+    rig.settle();
+    let presses = |rig: &mut Rig, n: usize| {
+        for _ in 0..n {
+            rig.h.key_press(Key::ArrowRight);
+            rig.h.step();
+        }
+    };
+    let reply = |rig: &mut Rig| {
+        let (request, by) = (last(rig).0, moved_row(rig).value);
+        let result = Ok(reached(&s, by));
+        let msg = ServerMsg::Answer { request, result };
+        rig.server.get().say(msg);
+        rig.h.step();
+    };
+    rig.h.key_down(Key::ArrowRight);
+    rig.h.step();
+    let one = moved_row(&rig).value;
+    assert!(one > start);
+    reply(&mut rig);
+    assert_eq!(kinds(&rig), ["movable", "move"], "another press may come");
+    rig.h.key_up(Key::ArrowRight);
+    presses(&mut rig, 5);
+    let moves = kinds(&rig).into_iter().filter(|k| *k == "move");
+    assert_eq!(moves.count(), 2, "one at a time");
+    reply(&mut rig);
+    let all = moved_row(&rig).value;
+    let presses = (all - start) / (one - start);
+    assert!((presses - 6.0).abs() < 0.1, "{start} {one} {all}");
+    reply(&mut rig);
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig).last(), Some(&"settle"));
+}
+
 #[test]
 fn without_a_ready_child_a_row_builds_as_ever() {
     let mut rig = panel(unready());
