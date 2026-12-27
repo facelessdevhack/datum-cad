@@ -143,7 +143,7 @@ impl Drag {
     }
 
     /// The joints of this deliverable that have a value: all but the rests.
-    fn joints_here(&self) -> Vec<usize> {
+    pub(super) fn joints_here(&self) -> Vec<usize> {
         let on_the_way = self.walk.tree.iter().filter_map(|e| match e.motion {
             EdgeMotion::Joint { joint, .. } => Some(joint),
             EdgeMotion::Fixed(_) => None,

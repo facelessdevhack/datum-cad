@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::step::AT_END;
 use super::{Coordinates, Drag, Pose, Refused, Scope, CLOSED_MM, RANGE_SLACK, SAME_POSE};
 use crate::assembly::{AssemblyGraph, Transform};
+use crate::diag::Diagnostic;
+use crate::eval::pose_outside_range;
 use crate::ir::Design;
 use crate::mechanism::{self, wrap_angle, EdgeMotion, FastWalk};
 
@@ -84,6 +86,29 @@ impl Drag {
             }
         }
         Ok(other_side)
+    }
+
+    /// Why [`Drag::let_go`] has no numbers for `at`, at the joint it is about: one that is
+    /// outside of its range there (`E0773`), else one that closes a loop (`E0776`). `None`:
+    /// nothing has a position.
+    pub fn no_numbers(&self, at: &Coordinates) -> Option<Diagnostic> {
+        let outside = self.joints_here().into_iter().find_map(|j| {
+            let spec = &self.design.mech_joints[j];
+            let now = at.get(j)?.first().copied()?;
+            let (low, high) = spec.range.filter(|_| !self.inside(j, now))?;
+            // As the source writes it: a `rail_along`'s lengths along the path.
+            let drawn = mechanism::shown_value(&self.design, j, 0.0);
+            let why = pose_outside_range(spec.kind, (low + drawn, high + drawn), now + drawn)?;
+            Some(Diagnostic::error(why, spec.span).with_code("E0773"))
+        });
+        outside.or_else(|| {
+            let closing = self.walk.cuts.iter().find_map(|c| c.joint);
+            let j = closing.or_else(|| self.joints_here().first().copied())?;
+            let why = "no rounded numbers give this pose: the loops of the linkage do not close, \
+                       or a joint they move leaves its range";
+            let span = self.design.mech_joints.get(j)?.span;
+            Some(Diagnostic::error(why, span).with_code("E0776"))
+        })
     }
 
     /// The two values with this many digits more than the panel shows that are next to where the

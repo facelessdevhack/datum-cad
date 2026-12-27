@@ -28,7 +28,7 @@ use datum_core::mechanism::joint_values;
 use datum_core::mounting_pose::Deliverable;
 use datum_core::Span;
 use datum_view_proto::{
-    self as proto, Answer, Coordinates, Diagnostic, Joint, JointPin, Limit, Machine, MachineRow,
+    self as proto, Answer, Coordinates, Joint, JointPin, Limit, Machine, MachineRow,
     Movable, MoveRow, Moves, PartMoves, Pose, Pull, Query, QueryError, RowOf, Settle, Settled,
     Sight, Stand, StandEnd,
 };
@@ -192,10 +192,17 @@ impl Motion {
     fn settle(&self, settle: &Settle) -> Result<Settled, QueryError> {
         let (machine, drag) = self.machine(settle.assembly)?;
         let Some(numbers) = drag.let_go(&settle.at).map_err(refused)? else {
-            let why = "no rounded numbers give this pose: the loops of the linkage do not close, \
-                       or a joint leaves its range";
+            // Read again, for the lines: only a refusal says where in the source it stands.
+            let compiled = compile_for_viewer(&self.made.design, &self.made.args);
+            let wrapper = self.made.args.wrapper.as_deref();
+            if !(compiled.sources(&self.made.design, wrapper)).same_as(&self.sources) {
+                return Err(QueryError::SourceChanged);
+            }
+            let why = drag.no_numbers(&settle.at);
+            let why = why.ok_or_else(|| internal("nothing has a position".to_string()))?;
+            let mut places = compiled.places(&self.made.design);
             return Ok(Settled::Refused {
-                diagnostics: vec![said(why)],
+                diagnostics: vec![places.diagnostic(&why)],
             });
         };
         if numbers.rows.is_empty() {
@@ -707,17 +714,6 @@ fn refused(why: Refused) -> QueryError {
     }
 }
 
-fn said(why: &str) -> Diagnostic {
-    Diagnostic {
-        code: None,
-        error: true,
-        message: why.to_string(),
-        source: None,
-        rendered: format!("error: {why}"),
-        plain: format!("error: {why}"),
-    }
-}
-
 #[cfg(test)]
 mod drags;
 #[cfg(test)]
@@ -959,6 +955,33 @@ fn main() { process fdm; emit machine(4.5mm); }
         let lifted = row_to(&motion, 0, hub, 2.0, &stands.at);
         let (pins, _, _) = settled(&motion, 0, &stands.at, &lifted.at);
         assert_eq!(pins.len(), 1);
+    }
+
+    // Value: protects=a release that is refused says which joint and why, with its code and its line;
+    // fails_when=the error has neither.
+    #[test]
+    fn a_refused_release_names_the_joint() {
+        let left = built(BuildArgs::default());
+        let motion = left.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        let mut at = machine.home.clone();
+        // The arm, which its range keeps within 90 degrees.
+        at[2][0] = 2.0;
+        let settled = motion.settle(&Settle {
+            drag: 1,
+            assembly: machine.assembly,
+            from: machine.home.clone(),
+            at,
+        });
+        let Settled::Refused { diagnostics } = settled.unwrap() else {
+            panic!("refused")
+        };
+        let [why] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        assert_eq!(why.code.as_deref(), Some("E0773"), "{why:?}");
+        let source = why.source.as_ref().expect("a place");
+        assert!(source.excerpt.contains("pivot("), "{source:?}");
     }
 
     // Value: protects=parts are moved only in the model the page shows; fails_when=a changed source,
