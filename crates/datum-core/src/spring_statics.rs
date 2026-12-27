@@ -1495,6 +1495,15 @@ impl Model<'_> {
                 "E0842",
             ));
         }
+        // The built pose is what it is; one with moved drivers must be one it gets to.
+        if let Some(stop) = pose.stop.as_ref().filter(|_| !overrides.is_empty()) {
+            let (why, code) = match stop.why {
+                mechanism::Halt::Ends => ("the linkage ends before it", "E0842"),
+                mechanism::Halt::TwoWays => ("the linkage can go two ways before it", "W0830"),
+                mechanism::Halt::OutOfWork => ("the linkage could not be followed to it", "W0830"),
+            };
+            return Err(proof_location(self.design, self.graph, why, code));
+        }
         let base = pose.coords.clone();
         let mut seed: Vec<_> = self
             .walk

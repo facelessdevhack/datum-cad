@@ -5678,6 +5678,14 @@ fn print_motion(
                 format_args!("the loops do not close at driver {}", unit(*q)),
             );
         }
+        for u in &s.undecided {
+            report::finding(
+                "motion",
+                Status::Indeterminate,
+                &format!("  {}", Status::Indeterminate.tag()),
+                format_args!("{}", u.text(unit)),
+            );
+        }
     }
     if r.sweeps.len() > 1 {
         report::line(format_args!(

@@ -24,6 +24,10 @@ use crate::diag::{Diagnostic, Label};
 use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 use crate::path_rail::ON_RACK_MM;
 
+mod follow;
+use follow::Leg;
+pub use follow::{Halt, Stop};
+
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
     match kind {
@@ -261,11 +265,6 @@ pub fn check_diagnostics(design: &Design) -> Vec<crate::diag::Diagnostic> {
 /// The characteristic length (mm) that weighs a rotation residual against a position
 /// residual (an angle error of 1e-3 rad counts like 0.01 mm).
 const ROT_SCALE_MM: f64 = 10.0;
-/// Driver ramp: the drivers move from the modeled pose to their `at` in this many steps
-/// (continuation, so the solver follows the mechanism instead of jumping branches).
-const RAMP_STEPS: usize = 8;
-/// Gauss-Newton / Levenberg-Marquardt iterations per ramp step (a hard bound: total).
-const MAX_ITERATIONS: usize = 60;
 /// Converged when every position residual is below this (mm) and every scaled rotation
 /// residual too.
 const CONVERGED_MM: f64 = 1e-9;
@@ -294,8 +293,19 @@ pub struct PoseSolution {
     /// Whether the solver converged (`residual` below `CONVERGED_MM`·10³). A loop that
     /// does not close is reported by `frame_diagnostics` (E0776) from the placement.
     pub converged: bool,
+    /// Set when the linkage could not be FOLLOWED to these driver values: `coords` is then a
+    /// pose the solver found, not one the linkage is known to get to ([`Self::reached`]).
+    pub stop: Option<Stop>,
     /// A spring statics failure at this pose, when a force balance was requested.
     pub statics_diagnostic: Option<crate::diag::Diagnostic>,
+}
+
+impl PoseSolution {
+    /// Whether the linkage gets to this pose from the one the parts are built in, and its loops
+    /// are closed there: what a pose with moved drivers must be to be measured.
+    pub fn reached(&self) -> bool {
+        self.converged && self.stop.is_none()
+    }
 }
 
 /// One tree edge of the fast walk.
@@ -380,6 +390,14 @@ pub(crate) struct CutEdge {
 }
 
 impl CutEdge {
+    /// The coordinate of its mechanism joint `j` at the placements `p` (near `guess` on a path).
+    fn read(&self, design: &Design, j: usize, p: &[Option<Transform>], guess: f64) -> Option<f64> {
+        let a = p.get(self.member_a).copied()??.compose(&self.f_a);
+        let b = p.get(self.member_b).copied()??.compose(&self.f_b);
+        let read = read_coordinates(design, j, &a.inverse().compose(&b), Some(guess));
+        read.first().copied()
+    }
+
     fn error(&self, a: &Transform, b: &Transform) -> Transform {
         let e = self.k_inv.compose(&a.inverse()).compose(b);
         if let Some(path) = &self.path {
@@ -1863,10 +1881,11 @@ pub fn full_coords(design: &Design, coords: &[Vec<f64>]) -> Vec<Vec<f64>> {
 
 /// SOLVE the mechanism's joint coordinates for one pose: every joint with an `at` (and
 /// every `overrides` entry) is a DRIVER held at its value; every other coordinate of a
-/// spanning-tree joint is moved so every loop-closing connector closes. The drivers are
-/// ramped from the modeled pose in `RAMP_STEPS` steps (continuation); each step runs a
-/// damped Gauss-Newton (Levenberg-Marquardt) with a finite-difference Jacobian and a
-/// dense in-crate solver. Bounded (`MAX_ITERATIONS` per step), deterministic.
+/// spanning-tree joint is moved so every loop-closing connector closes. The drivers move from
+/// the modeled pose to their `at` (the BUILT pose) and from there to their `overrides`, and the
+/// linkage is followed on the way ([`follow`]), so that it does not end on another branch than
+/// the one it is on. Each jump runs a damped Gauss-Newton (Levenberg-Marquardt) with a
+/// finite-difference Jacobian and a dense in-crate solver. Bounded, deterministic.
 pub fn solve_pose(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
@@ -1894,117 +1913,95 @@ pub(crate) fn solve_geometric_pose(
     graph: &crate::assembly::AssemblyGraph,
     overrides: &[CoordOverride],
 ) -> PoseSolution {
-    let nj = design.mech_joints.len();
-    // The target pose of the drivers; the start = the modeled pose (0).
-    let mut target = full_coords(design, &[]);
-    let mut fixed: Vec<Vec<bool>> = (0..nj)
-        .map(|j| {
-            let spec = &design.mech_joints[j];
-            let n = coordinate_count(spec.kind);
-            vec![spec.at.is_some() && spec.kind != MechKind::Rest; n]
-        })
+    let drawn: Vec<Vec<f64>> = (design.mech_joints.iter())
+        .map(|m| vec![0.0; coordinate_count(m.kind)])
         .collect();
-    for &(j, c, v) in overrides {
-        if let (Some(t), Some(f)) = (
-            target.get_mut(j).and_then(|q| q.get_mut(c)),
-            fixed.get_mut(j).and_then(|q| q.get_mut(c)),
-        ) {
-            *t = v;
-            *f = true;
-        }
-    }
-    let zero: Vec<Vec<f64>> = (0..nj)
-        .map(|j| vec![0.0; coordinate_count(design.mech_joints[j].kind)])
+    let mut fixed: Vec<Vec<bool>> = (design.mech_joints.iter().zip(&drawn))
+        .map(|(m, q)| vec![m.at.is_some() && m.kind != MechKind::Rest; q.len()])
         .collect();
-    let walk = FastWalk::build(design, graph, &zero);
-    // A `rack_drive`n pivot is no unknown: its coordinate follows its rail's.
-    for c in &walk.couplings {
-        if let Some(f) = fixed.get_mut(c.pivot).and_then(|v| v.first_mut()) {
-            *f = true;
-        }
-        if let Some(t) = target.get_mut(c.pivot).and_then(|v| v.first_mut()) {
-            *t = 0.0;
-        }
-    }
-    // The unknowns: every not-fixed coordinate of a TREE mechanism joint.
-    let mut unknowns: Vec<(usize, usize)> = Vec::new();
-    for e in &walk.tree {
-        if let EdgeMotion::Joint { joint, .. } = e.motion {
-            for (c, &is_fixed) in fixed[joint].iter().enumerate() {
-                if !is_fixed && !unknowns.contains(&(joint, c)) {
-                    unknowns.push((joint, c));
-                }
-            }
-        }
-    }
-    let mut q = zero.clone();
-    // Cut joints with an `at` read it from their own equation; pin the fixed tree ones.
-    let set_drivers = |q: &mut Vec<Vec<f64>>, s: f64| {
-        for j in 0..nj {
-            for c in 0..q[j].len() {
-                if fixed[j][c] {
-                    q[j][c] = target[j][c] * s;
-                }
-            }
-        }
-    };
-    let mut sol = PoseSolution {
-        unknowns: unknowns.len(),
-        ..PoseSolution::default()
-    };
-    // A loop-closing (cut) joint is not a tree coordinate: its driver — its `at`, or the
-    // override that fixes it (the motion sweep drives a ranged joint that may close a
-    // loop) — is the extra equation of its cut. A rest has no driver.
-    let cut_driver: Vec<Option<f64>> = walk
-        .cuts
-        .iter()
-        .map(|cut| {
+    let walk = FastWalk::build(design, graph, &drawn);
+    // The way of every driver that closes a loop, from where it is read in the pose `q`.
+    let cuts = |q: &[Vec<f64>], fixed: &[Vec<bool>], to: &[Vec<f64>]| -> Vec<Option<(f64, f64)>> {
+        let placed = walk.place(design, q);
+        let way = |cut: &CutEdge| {
             let j = cut.joint?;
-            if design.mech_joints.get(j)?.kind == MechKind::Rest {
+            if design.mech_joints.get(j)?.kind == MechKind::Rest || !*fixed.get(j)?.first()? {
                 return None;
             }
-            match (fixed.get(j)?.first(), target.get(j)?.first()) {
-                (Some(true), Some(&v)) => Some(v),
-                _ => None,
-            }
-        })
-        .collect();
-    // What each unknown moves, for the Jacobian's columns.
-    let reach: Vec<CoordinateReach> = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
-    let mut walk_cuts_at = walk.clone();
-    let ramp = if target.iter().flatten().any(|v| *v != 0.0) {
-        RAMP_STEPS
-    } else {
-        1
+            let to = *to.get(j)?.first()?;
+            let from = cut
+                .read(design, j, &placed, to)
+                .map(|x| start_of(design, j, x, to));
+            Some((from.unwrap_or(to), to))
+        };
+        walk.cuts.iter().map(way).collect()
     };
-    for step in 1..=ramp {
-        let s = step as f64 / ramp as f64;
-        set_drivers(&mut q, s);
-        // A cut joint's driver is ramped as well.
-        for (c, driver) in walk_cuts_at.cuts.iter_mut().zip(cut_driver.iter()) {
-            c.at = driver.map(|a| a * s);
-        }
-        if unknowns.is_empty() {
-            continue;
-        }
-        let found = (&unknowns[..], &reach[..]);
-        levenberg_marquardt(design, &walk_cuts_at, &mut q, found, MAX_ITERATIONS);
+
+    let to = full_coords(design, &[]);
+    let drivers = cuts(&drawn, &fixed, &to);
+    let mut leg = Leg::new(
+        design,
+        &walk,
+        fixed.clone(),
+        drawn.clone(),
+        to.clone(),
+        drivers,
+    );
+    let (q, stop) = match leg.follow(drawn.clone()) {
+        Ok(q) => (q, None),
+        Err((_, why)) => (
+            leg.ramp(drawn.clone()),
+            Some(Stop {
+                why,
+                at: Vec::new(),
+            }),
+        ),
+    };
+    let built = leg.solution(q, stop);
+    if overrides.is_empty() {
+        return built;
     }
-    // Judged with every driver at its full value (the last ramp step's equations).
-    let r = walk_cuts_at.residuals(design, &q);
-    sol.equations = r.len();
-    sol.residual = r.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    sol.converged = sol.residual <= CONVERGED_MM * 1e3;
-    if !unknowns.is_empty() && !r.is_empty() {
-        let jac = jacobian(design, &walk_cuts_at, &q, (&unknowns, &reach), &r);
-        sol.rank = numeric_rank(&jac, r.len(), unknowns.len());
+
+    // From a pose that does not close nothing can be followed: from the drawn one, then.
+    let mut from = if built.converged { built.coords } else { drawn };
+    let mut to = if built.converged { from.clone() } else { to };
+    for &(j, c, v) in overrides {
+        if let (Some(from), Some(to), Some(f)) = (
+            from.get_mut(j).and_then(|q| q.get_mut(c)),
+            to.get_mut(j).and_then(|q| q.get_mut(c)),
+            fixed.get_mut(j).and_then(|q| q.get_mut(c)),
+        ) {
+            (*from, *to, *f) = (start_of(design, j, *from, v), v, true);
+        }
     }
-    // Keep the overrides' / drivers' exact values (not ramped float noise).
-    set_drivers(&mut q, 1.0);
-    let _ = &mut target;
-    walk.couple(design, &mut q);
-    sol.coords = q;
-    sol
+    let drivers = cuts(&from, &fixed, &to);
+    let mut leg = Leg::new(design, &walk, fixed, from.clone(), to, drivers);
+    if !built.converged {
+        return leg.solution(leg.ramp(from), None);
+    }
+    match leg.follow(from.clone()) {
+        Ok(q) => leg.solution(q, None),
+        Err((s, why)) => {
+            let at = (overrides.iter()).map(|&(j, c, _)| (j, c, leg.driver(j, c, s)));
+            let stop = Stop {
+                why,
+                at: at.collect(),
+            };
+            leg.solution(leg.ramp(from), Some(stop))
+        }
+    }
+}
+
+/// Where a driver that is read at `x` starts to `to`: a pivot's turn is the same a full turn
+/// further, so it is taken in its range, and `to` itself when it stands there.
+fn start_of(design: &Design, j: usize, x: f64, to: f64) -> f64 {
+    let Some(spec) = design.mech_joints.get(j) else {
+        return x;
+    };
+    if spec.kind == MechKind::Pivot && wrap_angle(x - to).abs() <= 1e-9 {
+        return to;
+    }
+    near_range(spec, x)
 }
 
 /// The forward-difference Jacobian (row-major, `m × n`) of the residuals `r0` at `q`
@@ -2080,21 +2077,22 @@ pub(crate) fn jacobian(
     jac
 }
 
-/// Damped Gauss-Newton on the unknown coordinates (in place), at most `iterations` steps.
+/// Damped Gauss-Newton on the unknown coordinates (in place), at most `iterations` steps;
+/// how many it took.
 pub(crate) fn levenberg_marquardt(
     design: &Design,
     walk: &FastWalk,
     q: &mut [Vec<f64>],
     (unknowns, reach): (&[(usize, usize)], &[CoordinateReach]),
     iterations: usize,
-) {
+) -> usize {
     let n = unknowns.len();
     let mut r = walk.residuals(design, q);
     let mut cost: f64 = r.iter().map(|v| v * v).sum();
     let mut lambda = 1e-6;
-    for _ in 0..iterations {
+    for taken in 0..iterations {
         if r.iter().all(|v| v.abs() <= CONVERGED_MM) {
-            return;
+            return taken;
         }
         let m = r.len();
         let jac = jacobian(design, walk, q, (unknowns, reach), &r);
@@ -2143,9 +2141,10 @@ pub(crate) fn levenberg_marquardt(
             lambda *= 10.0;
         }
         if !improved {
-            return;
+            return taken + 1;
         }
     }
+    iterations
 }
 
 /// Solve the dense `n × n` system `a·x = b` (Gaussian elimination, partial pivoting).

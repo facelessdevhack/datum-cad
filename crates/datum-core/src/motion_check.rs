@@ -27,6 +27,11 @@
 //! (`E0777`). A long motion can reach the cap with steps still above [`MOTION_STEP_MM`]: such
 //! an interval is COARSE for a pair one of whose members moves more than the step across it.
 //!
+//! A sample counts only when the linkage can be FOLLOWED to it from the built pose
+//! ([`crate::mechanism::Stop`]). Loops shown not to close there are a failure; a pose past a
+//! place where the linkage can go two ways (a parallelogram in its flat pose), or one that took
+//! more work than one pose may, is [`Undecided`]: INDETERMINATE.
+//!
 //! ## Pairs
 //!
 //! Only pairs whose relative pose CHANGES are checked (two parts screwed together never
@@ -108,12 +113,14 @@ pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 mod along;
 mod springs;
 mod statics;
+mod undecided;
 #[cfg(test)]
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
+pub use undecided::Undecided;
 
 /// One pair's verdict over one sweep.
 #[derive(Clone, Debug, PartialEq)]
@@ -145,6 +152,8 @@ pub struct Sweep {
     pub out_of_range: Vec<(usize, f64, f64)>,
     /// The samples at which the loops did not close (driver values).
     pub unsolved: Vec<f64>,
+    /// The samples whose pose is not decided.
+    pub undecided: Vec<Undecided>,
     /// Bounds for each applicable spring, in stable site order.
     pub springs: Vec<SpringRange>,
     pub statics: Vec<StaticsRange>,
@@ -157,6 +166,9 @@ impl Sweep {
         let mut st = Status::Pass;
         if !self.out_of_range.is_empty() || !self.unsolved.is_empty() {
             return Status::Fail;
+        }
+        if !self.undecided.is_empty() {
+            st = Status::Indeterminate;
         }
         for p in &self.pairs {
             match p.status {
@@ -206,8 +218,8 @@ impl MotionReport {
     }
 }
 
-/// The placements of every member at the driver overrides (`None` when a loop does not
-/// close there).
+/// The placements of every member at the driver overrides (`None` when the linkage is not
+/// known to get there: [`crate::mechanism::PoseSolution::reached`]).
 fn placements_at(
     design: &Design,
     graph: &AssemblyGraph,
@@ -215,7 +227,7 @@ fn placements_at(
 ) -> (Option<Vec<Option<Transform>>>, crate::assembly::SolveResult) {
     let sol = crate::mechanism::solve_pose(design, graph, overrides);
     let (solved, _) = crate::assembly::walk_with(design, graph, &sol.coords);
-    let ok = sol.converged;
+    let ok = sol.reached();
     (ok.then(|| solved.placements.clone()), solved)
 }
 
@@ -1235,6 +1247,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 pairs: Vec::new(),
                 out_of_range: Vec::new(),
                 unsolved: Vec::new(),
+                undecided: Vec::new(),
                 springs: Vec::new(),
                 statics: Vec::new(),
                 spring_diagnostics: Vec::new(),
@@ -1273,6 +1286,15 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                         sweep.out_of_range.push((k, *q, x));
                     }
                 }
+            }
+            if !sweep.unsolved.is_empty() {
+                let of = if finished.is_some() { actual } else { design };
+                let stop = |q: f64| {
+                    let mut o = fixed.clone();
+                    o.push((j, 0, q));
+                    crate::mechanism::solve_geometric_pose(of, graph, &o).stop
+                };
+                (sweep.unsolved, sweep.undecided) = undecided::sorted_out(j, &sweep.unsolved, stop);
             }
             let mut plan = SweepPlan {
                 joint: j,

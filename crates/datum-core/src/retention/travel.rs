@@ -146,7 +146,7 @@ impl Posed<'_> {
     /// The placements with the carriage at coordinate `u` (`None`: not solved, not placed).
     fn at(&self, u: f64) -> Option<SolveResult> {
         let sol = crate::mechanism::solve_pose(self.design, self.graph, &[(self.j, 0, u)]);
-        if !sol.converged {
+        if !sol.reached() {
             return None;
         }
         let (mut placed, _) = crate::assembly::walk_with(self.design, self.graph, &sol.coords);
