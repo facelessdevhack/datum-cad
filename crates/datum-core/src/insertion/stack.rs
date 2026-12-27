@@ -217,7 +217,9 @@ impl Stack<'_> {
         let ranks = super::hardware::ranks(self.design, &all);
         let mut backwards: Vec<usize> = (0..bolts.len()).collect();
         backwards.sort_by_key(|&i| std::cmp::Reverse((ranks[i], i)));
-        let mut present = vec![true; n];
+        // (Not the place the machine stands in.)
+        let parts = self.graph.parts.iter();
+        let mut present: Vec<bool> = parts.map(|p| !self.design.is_place(p.shape)).collect();
         let mut fitted = vec![true; bolts.len()];
         let mut taken: Vec<Result<usize, usize>> = Vec::new(); // a member, or (`Err`) a bolt
         let mut open = false;

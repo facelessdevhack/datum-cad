@@ -86,6 +86,7 @@ pub fn check_design_for_roots(
     cx.check_ensures();
     cx.check_dimensions(&roots);
     cx.check_connections();
+    cx.check_places(&roots);
     if cx.diagnostics.is_empty()
         && (!design.spring_sites.is_empty() || crate::spring_statics::requested(design))
     {
@@ -119,6 +120,47 @@ impl Checker<'_> {
                 .with_code(code)
                 .with_label(label),
         );
+    }
+
+    /// `E0783`: what a `place(…)` names is a member of an assembly, and not the part the others are
+    /// put on. (One that is emitted nowhere touches no deliverable, like a connector there: a library
+    /// that builds the machine is used for a picture of one part of it, too.)
+    fn check_places(&mut self, roots: &[ShapeId]) {
+        let design = self.design;
+        if design.places.is_empty() {
+            return;
+        }
+        let inferred = crate::history::assembly_root(design).filter(|_| roots.is_empty());
+        let roots: Vec<ShapeId> = roots.iter().copied().chain(inferred).collect();
+        for place in &design.places {
+            let shape = design.shapes.get(place.shape.0);
+            let built = shape.map(|s| Label::new(s.span, "built here"));
+            let mut error = |why: &str| {
+                let mut d = Diagnostic::error(why, place.span).with_code("E0783");
+                d.labels.extend(built.clone());
+                self.diagnostics.push(d);
+            };
+            if !crate::assembly::is_in_an_assembly(design, place.shape, &roots) {
+                error(
+                    "`place` names what the machine stands in, but this is a member of no assembly: \
+                     put it into the `assembly(…)`, or name the copy that is in there (what `move` \
+                     and `rotate` give back is another one)",
+                );
+                continue;
+            }
+            let grounded = roots.iter().any(|&root| {
+                let members = crate::assembly::leaf_members(design, root);
+                let first = members.first().is_some_and(|m| place.members.contains(m));
+                first && members.iter().any(|&m| !design.is_place(m))
+            });
+            if grounded {
+                error(
+                    "`place` says that the machine is put together outside of this and set into it at \
+                     the end, but it is the first part of the assembly, the one that the others are put \
+                     onto: name a part of the machine first in `assembly(…)`, or leave `place` out",
+                );
+            }
+        }
     }
 
     /// Check every force element in each emit that contains both seats. Partial

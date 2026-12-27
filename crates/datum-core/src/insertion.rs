@@ -125,8 +125,8 @@
 //!
 //! Environment geometry (`reference(…)`, an import in a mechanism design) is never mounted. What is
 //! rigidly fixed to a part is on it from the start: it goes along on every way of that part and is in
-//! the way of whatever comes later ([`aboard`]). What stands without being fixed to a part is left
-//! out.
+//! the way of whatever comes later ([`aboard`]). What nothing fixes has a step of its own. The place the
+//! machine stands in (`place(…)`) is left out.
 //!
 //! ## Determinism
 //!
@@ -706,7 +706,7 @@ pub fn solve_order_with_search(
         search,
         &mut untraced,
     );
-    fold_untraced(design, graph.parts.len(), order, &untraced)
+    fold_untraced(design, graph.parts.len(), order, &untraced).outside_the_place(design, graph)
 }
 
 /// A search outcome on a view with screwed parts it could not turn (`untraced`, `W0771`):
@@ -884,7 +884,8 @@ fn solve_order_legacy(
     // clear insertion). At most `n` passes (one part per pass), so the loop always
     // terminates — no motion search, no backtracking.
     loop {
-        let remaining: Vec<usize> = (0..n).filter(|&m| !placed[m]).collect();
+        let left = (0..n).filter(|&m| !placed[m] && !design.is_place(graph.parts[m].shape));
+        let remaining: Vec<usize> = left.collect();
         if remaining.is_empty() {
             // Every part placed: a full collision-free order exists, if the bolts fit in.
             let stack = stack::Stack {
@@ -1042,41 +1043,40 @@ fn solve_order_located(
     seed_trials: bool,
 ) -> InsertionOrder {
     let mut untraced = Vec::new();
-    let mut solve = |count: Count, backend: &mut _| {
-        solve_order_located_on(
-            design,
-            graph,
-            solved,
-            backend,
-            uncertified,
-            (search, seed_trials),
-            count,
-            &mut untraced,
-        )
-    };
-    let mut order = solve(Count::Aboard, backend);
-    // The search with springs has no way back to a bought part that has to go on later than its
-    // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
-    let springs = !design.spring_sites.is_empty();
-    let bought = Aboard::read(design, graph);
-    if springs && bought.any() {
-        let several = bought.of_several_bodies(design, graph);
-        for count in [Some(Count::Apart), several.then_some(Count::Each)] {
-            let Some(count) = count.filter(|_| !order.is_ordered()) else {
-                break;
-            };
-            let with_steps = solve(count, backend);
-            if with_steps.is_ordered() {
-                order = with_steps;
+    let mut solve = |design: &Design, backend: &mut _| {
+        let mut solve = |count: Count| {
+            solve_order_located_on(
+                design,
+                graph,
+                solved,
+                backend,
+                uncertified,
+                (search, seed_trials),
+                count,
+                &mut untraced,
+            )
+        };
+        let mut order = solve(Count::Aboard);
+        // The search with springs has no way back to a bought part that has to go on later than its
+        // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
+        let springs = !design.spring_sites.is_empty();
+        let bought = Aboard::read(design, graph);
+        if springs && bought.any() {
+            let several = bought.of_several_bodies(design, graph);
+            for count in [Some(Count::Apart), several.then_some(Count::Each)] {
+                let Some(count) = count.filter(|_| !order.is_ordered()) else {
+                    break;
+                };
+                let with_steps = solve(count);
+                if with_steps.is_ordered() {
+                    order = with_steps;
+                }
             }
         }
-    }
-    let place = bought.maybe_the_place(design, graph);
-    if let Some(place) = place.filter(|_| !order.is_ordered()) {
-        if solve(Count::WithoutThePlace, backend).is_ordered() {
-            order = order.but_for(&place);
-        }
-    }
+        order
+    };
+    let order = solve(design, backend);
+    let order = aboard::in_a_place(design, graph, order, |design| solve(design, backend));
     fold_untraced(design, graph.parts.len(), order, &untraced)
 }
 
@@ -1578,9 +1578,9 @@ fn solve_order_located_on(
     // The parts that lost their hold when another one was threaded out, each with that one.
     let mut left_behind: Vec<(usize, usize)> = Vec::new();
     let held_together = crate::retention::rigid_clusters(design, graph);
-    // ENVIRONMENT geometry (`reference(…)`, imports) is not mounted. What stands about (the field,
-    // the workpieces) is absent from the search and the order; what is fixed to a part is there
-    // with that part and has no step of its own ([`aboard`]).
+    // The place the machine stands in is absent from the search and the order. The rest of the
+    // ENVIRONMENT geometry (`reference(…)`, imports) counts: what is fixed to a part is there with that
+    // part and has no step of its own ([`aboard`]).
     for m in (1..n).filter(|&m| geom.aboard.stands(m)) {
         state.present[m] = false;
     }
@@ -2465,10 +2465,9 @@ fn solve_spring_order(
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
-    // ENVIRONMENT geometry that stands about (the field, a string drawn for one pose) is absent
-    // from this search as from the rigid one ([`solve_order_located_on`]), unless a spring bears on
-    // it, whose seat must stay where the spring is installed. What is aboard a part is there with it
-    // ([`aboard`]).
+    // The place the machine stands in is absent from this search as from the rigid one
+    // ([`solve_order_located_on`]), unless a spring bears on it, whose seat must stay where the spring is
+    // installed. What is aboard a part is there with it ([`aboard`]).
     let present: Vec<bool> = (0..n)
         .map(|m| !search.geom.aboard.stands(m) || search.scene.is_spring_seat(m))
         .chain(geom.pieces().map(|h| geom.is_in(h)))

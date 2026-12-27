@@ -28,6 +28,19 @@ fn ordered(src: &str) -> bool {
     order.is_ordered()
 }
 
+/// `src` with the word that the machine stands in its member `name`.
+fn placed(src: &str, name: &str) -> String {
+    let emit = src.rfind("    emit ").expect("an emit");
+    format!("{}    place({name});\n{}", &src[..emit], &src[emit..])
+}
+
+/// How the message ends that says that `name` keeps the machine from going together.
+fn named(order: &InsertionOrder, name: &str) -> bool {
+    let only = format!("there is an order only without `{name}` (part #");
+    let word = format!("if the machine stands in it, write `place({name});`");
+    order.detail.contains(&only) && order.detail.ends_with(&word)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum As {
     Own,
@@ -317,19 +330,88 @@ fn a_bought_body_passes_where_a_fused_one_or_a_part_of_its_own_does() {
     });
 }
 
-// Value: protects=what is attached to the ground part (the field, a string drawn for one pose) and
-// what only rests on a part (a workpiece) is no obstacle; fails_when=the field a machine stands in
-// keeps its parts out; why_new=the search with springs alone had a test of it; seam=none
+// Value: protects=a bought part that only rests on another counts as well, unless the design names it with
+// `place(…)`: on the ground part it keeps a tunnel off, and the message names it with the word; on a sled that
+// goes in it is put on in a step of its own; fails_when=what rests somewhere is left out without a word
+// (ORDERED through it); why_new=it was, as a workpiece; seam=none
 #[test]
-fn the_place_a_machine_stands_in_is_no_obstacle() {
-    let low = tunnel(&mut Draw(1), -2.0);
-    assert!(!ordered(&low.source(As::Bought("glue"), true, false)));
-    assert!(ordered(&low.source(As::Bought("attach"), true, false)));
-    assert!(ordered(&low.source(As::Bought("rest"), false, true)));
+fn a_bought_part_that_only_rests_counts() {
+    let low = tunnel(&mut Draw(1), -2.0).source(As::Bought("rest"), true, false);
+    let (order, _) = mounted_by(&low, OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    assert!(named(&order, "servo"), "{}", order.detail);
+    assert!(ordered(&placed(&low, "servo")));
+    let high = tunnel(&mut Draw(1), 2.0).source(As::Bought("rest"), false, false);
+    let (order, text) = mounted_by(&high, OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert!(text.contains("Set `servo` down on `sled`"), "{text}");
+}
+
+/// A sled in a tunnel along X, whose mouth is 12 mm high and the chamber behind it 30 mm. `more`: what is
+/// on the sled.
+fn sled_in_a_tunnel(more: &str) -> String {
+    format!(
+        "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let side = rotate(m, 0, 1, 0, 90deg);
+    let mouth = move(box(41mm, 30mm, 12mm), -1mm, 5mm, 5mm);
+    let tunnel = cut(box(80mm, 40mm, 45mm), fuse(mouth, move(box(35mm, 30mm, 30mm), 40mm, 5mm, 5mm)));
+    let sled = move(box(20mm, 20mm, 6mm), 55mm, 10mm, 5mm);
+    let servo = reference(move(box(10mm, 10mm, 12mm), 60mm, 15mm, 11mm));
+    let back = move(side, 75mm, 20mm, 8mm);
+    glue(provide(tunnel.back, Seat {{ d: 1mm }}, back), provide(sled.back, Seat {{ d: 1mm }}, back));
+    let top = move(m, 65mm, 20mm, 11mm);
+{more}}}
+"
+    )
+}
+
+// Value: protects=the machines of #189: a servo attached to the ground part keeps the tunnel off it, and a bought
+// panel that the ground part's neck goes through keeps the hood off, unless the design names them as the place;
+// fails_when=what the ground part is attached to, or goes through, is left out without a word (ORDERED); why_new=it
+// was documented so; seam=none
+#[test]
+fn what_the_ground_part_is_attached_to_or_goes_through_counts() {
+    let servo = sled_in_a_tunnel(
+        "    attach(provide(sled.top, Seat { d: 1mm }, top), provide(servo.foot, Seat { d: 1mm }, top));
+    emit assembly(sled, tunnel, servo);
+",
+    );
+    let panel = "struct Seat { d: Length }
+struct Panel { d: Length, t: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let neck = move(cylinder(8mm, 12mm, z), 50mm, 30mm, 11mm);
+    let base = fuse(box(100mm, 60mm, 5mm), move(cylinder(20mm, 6mm, z), 50mm, 30mm, 5mm), neck);
+    let bore = move(cylinder(8.4mm, 6mm, z), 50mm, 30mm, 10mm);
+    let panel = reference(cut(move(box(30mm, 30mm, 4mm), 35mm, 15mm, 11mm), bore));
+    let room = fuse(move(box(40mm, 40mm, 25mm), 30mm, 10mm, 9.5mm), move(cylinder(22mm, 10mm, z), 50mm, 30mm, 3mm));
+    let hood = fuse(cut(move(box(60mm, 50mm, 40mm), 20mm, 5mm, 7mm), room), move(box(5mm, 5mm, 2mm), 22mm, 7mm, 5mm));
+    let at = move(cylinder(8mm, 1mm, z), 50mm, 30mm, 11mm);
+    panel_mount(provide(panel.h, Panel { d: 8mm, t: 4mm }, at), provide(base.h, Panel { d: 8mm, t: 4mm }, at));
+    let b = move(m, 24mm, 9mm, 5mm);
+    glue(provide(base.b, Seat { d: 1mm }, b), provide(hood.b, Seat { d: 1mm }, b));
+    emit assembly(base, panel, hood);
+}
+";
+    for (source, name) in [(servo.as_str(), "servo"), (panel, "panel")] {
+        let (order, _) = mounted_by(source, OrderSearch::Pruned);
+        assert!(order.has_no_order(), "{name}: {}", order.detail);
+        assert!(named(&order, name), "{}", order.detail);
+        let (order, _) = mounted_by(&placed(source, name), OrderSearch::Pruned);
+        assert!(order.is_ordered(), "{name}: {}", order.detail);
+        let outside = format!("put together outside `{name}`, where it stands in the end");
+        assert!(order.detail.contains(&outside), "{}", order.detail);
+    }
 }
 
 // Value: protects=a bought body that sits over a boss of its part goes along with it like one in a pocket of
-// it, and one the ground part sits in is named as what may be the place; fails_when=the body with the pocket
+// it, and one the ground part sits in is named with the word for the place; fails_when=the body with the pocket
 // is taken to be on nothing (ORDERED through a collar that is too narrow, #67); why_new=only the second operand
 // of a `nest` counted; seam=none
 #[test]
@@ -349,17 +431,15 @@ fn a_bought_body_is_on_its_part_whichever_of_the_two_has_the_pocket() {
     }
     let wide = over(&lid(&mut draw, -1.5), true);
     let (order, _) = mounted_by(&wide, OrderSearch::Pruned);
-    assert!(order.is_indeterminate(), "{}", order.detail);
-    let why = "only without `servo`";
-    assert!(order.detail.contains(why), "{}", order.detail);
+    assert!(order.has_no_order(), "{}", order.detail);
+    assert!(named(&order, "servo"), "{}", order.detail);
 }
 
 // Value: protects=a bought motor held on the ground part by its own tapped holes is no field: where a part
-// does not pass it the order is undecided and names it, where one does the machine is ordered; the table a
-// machine is screwed onto goes on last; fails_when=what the ground part is screwed to is left out without a
-// word (ORDERED through the motor), or is on the machine from the start (NO-ORDER for a cover under it);
-// why_new=the first operand of a bolt has the thread, so a motor cannot be fixed any other way; seam=none;
-// no_claim=which of the two a design means
+// does not pass it there is no order, and the message names it; where one does the machine is ordered; the
+// table a machine is screwed onto goes on last; fails_when=what the ground part is screwed to is left out
+// without a word (ORDERED through the motor), or is on the machine from the start (NO-ORDER for a cover under
+// it); why_new=the first operand of a bolt has the thread, so a motor cannot be fixed any other way; seam=none
 #[test]
 fn what_the_ground_part_is_screwed_to_is_not_left_out_without_a_word() {
     // The motor stands on a bracket, screwed on from below. A hood goes over it, whose opening is
@@ -387,9 +467,8 @@ fn what_the_ground_part_is_screwed_to_is_not_left_out_without_a_word() {
         )
     };
     let (order, _) = hooded("14mm");
-    assert!(order.is_indeterminate(), "{}", order.detail);
-    let why = "there is one only without `motor` (part #1), which the ground part is screwed to";
-    assert!(order.detail.contains(why), "{}", order.detail);
+    assert!(order.has_no_order(), "{}", order.detail);
+    assert!(named(&order, "motor"), "{}", order.detail);
     let (order, text) = hooded("44mm");
     assert!(order.is_ordered(), "{}", order.detail);
     let said = "1. Place `bracket` (the base). Every way in was checked with `motor` in place";

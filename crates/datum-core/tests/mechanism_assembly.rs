@@ -345,6 +345,94 @@ fn main() {{
     assert!(codes(&parts).contains(&"E0782".to_string()));
 }
 
+// Value: protects=`place(…)` takes a bought member of the assembly, or a group of them, once or again, also in a
+// library whose machine is not emitted; a part the design makes, a shape that is no member, and the part the
+// others are put on are an error where the word stands; fails_when=the word says nothing (the field counts, or
+// a servo does not) without an error; why_new=the word is; seam=no kernel; no_claim=the order (bought_parts.rs)
+#[test]
+fn place_takes_a_bought_member_of_the_assembly() {
+    let source = |lines: &str, members: &str| {
+        format!(
+            r#"
+struct S {{ d: Length }}
+fn main() {{
+    process fdm;
+    let base = box(20mm, 20mm, 5mm);
+    let at = cylinder(1mm, 1mm, datum_z());
+    let lid = move(box(20mm, 20mm, 5mm), 0mm, 0mm, 5mm);
+    let field = reference(move(box(90mm, 90mm, 5mm), 0mm, 0mm, -5mm));
+    let post = reference(move(box(4mm, 4mm, 40mm), 30mm, 0mm, 0mm));
+    glue(provide(base.lid, S {{ d: 1mm }}, at), provide(lid.base, S {{ d: 1mm }}, at));
+    {lines}
+    emit {members};
+}}
+"#
+        )
+    };
+    let all = "assembly(base, lid, field, post)";
+    for (lines, members) in [
+        ("place(field);", all),
+        ("place(field); place(post); place(field);", all),
+        ("place(union(field, post));", all),
+        (
+            "let around = assembly(field, post); place(around);",
+            "assembly(base, lid, around)",
+        ),
+        ("place(field);", "field"),
+        // (A picture of the place alone, and one of a part of the machine.)
+        ("place(field); place(post);", "assembly(field, post)"),
+        (
+            "place(field); let machine = assembly(base, lid, field);",
+            "lid",
+        ),
+    ] {
+        accepted(&source(lines, members));
+    }
+    for (lines, members, said) in [
+        ("place(lid);", all, "a part that the design makes"),
+        (
+            "place(union(field, lid));",
+            all,
+            "a part that the design makes",
+        ),
+        (
+            "place(field);",
+            "assembly(base, lid)",
+            "a member of no assembly",
+        ),
+        (
+            "place(union(field, post));",
+            "assembly(base, lid, field)",
+            "a member of no assembly",
+        ),
+        (
+            "place(move(field, 0mm, 0mm, 1mm));",
+            all,
+            "a member of no assembly",
+        ),
+        (
+            "place(field);",
+            "assembly(field, base, lid)",
+            "the first part of the assembly",
+        ),
+    ] {
+        let source = source(lines, members);
+        let result = compile(&source);
+        let mut errors = result.diagnostics.iter().filter(|d| d.code.is_some());
+        let error = errors
+            .next()
+            .unwrap_or_else(|| panic!("accepted: {source}"));
+        assert_eq!(error.code.as_deref(), Some("E0783"), "{}", error.message);
+        assert!(error.message.contains(said), "{}", error.message);
+        let word = source.find("place(").expect("the word");
+        assert!(
+            (word..word + lines.len()).contains(&error.span.start),
+            "{:?}",
+            error.span
+        );
+    }
+}
+
 #[test]
 fn repeated_located_interfaces_on_one_face() {
     let src = r#"

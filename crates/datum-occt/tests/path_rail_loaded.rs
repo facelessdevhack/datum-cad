@@ -333,7 +333,7 @@ fn what_is_fixed_to_a_carriage_is_in_the_way_though_it_is_never_mounted() {
             assert!(order.detail.contains(&why), "{}", order.detail);
         }
     }
-    // Lying on the carriage it is put on once the machine stands.
+    // Lying on the carriage it is put on once that is in, in a step of its own.
     let (order, text) = mounted(&[
         ("ROOF", &rib("11.5mm")),
         ("LOOKS", "reference"),
@@ -341,7 +341,7 @@ fn what_is_fixed_to_a_carriage_is_in_the_way_though_it_is_never_mounted() {
     ]);
     assert!(order.is_ordered(), "{order:#?}");
     assert_eq!(threaded(&order), [(1, 0.0)]);
-    assert!(!text.contains("plate"), "{text}");
+    assert!(text.contains("3. Set `plate` down on `carriage`"), "{text}");
     // Low enough, it goes along, and the step says so.
     let (order, text) = mounted(&[("ROOF", &rib("12.5mm")), ("LOOKS", "reference")]);
     assert!(order.is_ordered(), "{order:#?}");

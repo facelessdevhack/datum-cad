@@ -2858,6 +2858,8 @@ pub struct Design {
     /// Shapes marked `reference(…)`: ENVIRONMENT geometry (a field, a fixture), assembled
     /// and checked but never exported as a print part. Rendered only when non-empty.
     pub references: Vec<ShapeId>,
+    /// Every `place(…)`: what the machine stands in. Rendered only when non-empty.
+    pub places: Vec<Place>,
     /// The names of the elements an `assembly(...)` spread brings in (`brett 3`): a
     /// presentation table (the mechanism designs' instructions, reports and STEP names read
     /// it); not rendered.
@@ -2880,6 +2882,19 @@ pub struct Design {
     /// The calls and loop passes each shape was built in ([`Design::build_chain`]), filled by
     /// [`Design::add_shape`]. Never rendered.
     pub(crate) build_chains: crate::build_chain::BuildChains,
+}
+
+/// One `place(x);`: the machine stands in `x`. It is put together outside and set into it at the end,
+/// so the insertion order leaves it out ([`Design::is_place`]); every check of the finished machine
+/// counts it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// The bought part, or the group of them, as it was named.
+    pub shape: ShapeId,
+    /// The assembly members that is ([`crate::assembly::leaf_members`]).
+    pub members: Vec<ShapeId>,
+    /// The `place(…)` call.
+    pub span: Span,
 }
 
 /// One named shape's NAME and every place in the source that wrote it (LANGUAGE.md §7.5).
@@ -3020,10 +3035,16 @@ impl Design {
 
     /// Whether member shape `id` stands where the assembly is put together and is not mounted
     /// itself: marked `reference(…)`, or an imported solid in a design that gets mounting
-    /// instructions ([`crate::mounting::applies`]), or a group of such alone. In any other design an import (a
-    /// bought bearing glued in) is a part like the others.
+    /// instructions ([`crate::mounting::applies`]), or a group of such alone, or the place the machine
+    /// stands in ([`Self::is_place`]). In any other design an import (a bought bearing glued in) is a part
+    /// like the others.
     pub fn is_environment(&self, id: ShapeId) -> bool {
-        self.is_nothing_but_references(id, crate::mounting::applies(self))
+        self.is_place(id) || self.is_nothing_but_references(id, crate::mounting::applies(self))
+    }
+
+    /// Whether the machine stands in member shape `id`: the design says so (`place(…)`).
+    pub fn is_place(&self, id: ShapeId) -> bool {
+        self.places.iter().any(|p| p.members.contains(&id))
     }
 
     /// A copy of this design whose single-root analyses (the assembly graph, the
@@ -3083,6 +3104,7 @@ impl std::fmt::Debug for Design {
             check_view: _,
             view_subset: _,
             references,
+            places,
             spread_names: _,
             param,
             part_names,
@@ -3174,6 +3196,9 @@ impl std::fmt::Debug for Design {
         }
         if !references.is_empty() {
             d.field("references", references);
+        }
+        if !places.is_empty() {
+            d.field("places", places);
         }
         // Never set by the compiler (only on an analysis copy, `Design::scoped_to`).
         if let Some(root) = scope_root {
