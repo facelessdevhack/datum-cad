@@ -358,6 +358,7 @@ fn the_messages_of_a_drag_survive_json() {
         name: "the joint between `arm` and `wrist` of `robot`".into(),
         assembly: "robot".into(),
         copy: 2,
+        copies: 2,
         number: 1,
         members: ["arm".into(), "wrist".into()],
         source: None,
@@ -464,6 +465,7 @@ fn the_messages_of_a_drag_survive_json() {
         Query::Settle(Settle {
             drag: 8,
             assembly: 1,
+            from: vec![vec![0.5]],
             at: at(0.6),
         }),
     ];

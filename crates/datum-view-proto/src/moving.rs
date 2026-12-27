@@ -259,6 +259,9 @@ pub struct Settle {
     pub drag: u64,
     /// [`Machine::assembly`]
     pub assembly: u32,
+    /// Where everything was when this drag began: the `from` of its first question. A joint with
+    /// a formula that stands the same in both has not been moved by hand.
+    pub from: Coordinates,
     /// What the last answer said.
     pub at: Coordinates,
 }
