@@ -1,0 +1,176 @@
+// A small robot arm with six axes, to print. Every axis is built the same way: a pin on one part,
+// the next part turning on it, and a cap with two screws that keeps it there.
+//
+//   datum assembly examples/robot_arm.datum     turns every axis through its range, finds a mounting order
+//   datum serve examples/robot_arm.datum        the 3D view
+//
+// The axes have ranges and no position: the arm stands as it is drawn, the upper arm up and the
+// forearm forward.
+
+fn main() {
+    process fdm;
+    emit robot_arm();
+}
+
+pub fn robot_arm() -> Part {
+    let base = base();
+    let turret = turret();
+    let upper_arm = upper_arm();
+    let forearm = forearm();
+    let wrist = wrist();
+    let hand = hand();
+    let flange = flange();
+    base.name = "base"; turret.name = "turret"; upper_arm.name = "upper_arm"; forearm.name = "forearm";
+    wrist.name = "wrist"; hand.name = "hand"; flange.name = "flange";
+
+    let cap_1 = axis(base, waist(), turret, big(), -170deg, 170deg);
+    let cap_2 = axis(turret, shoulder(), upper_arm, big(), -95deg, 60deg);
+    let cap_3 = axis(upper_arm, elbow(), forearm, big(), -55deg, 130deg);
+    let cap_4 = axis(forearm, roll(), wrist, small(), -170deg, 170deg);
+    let cap_5 = axis(wrist, bend(), hand, small(), -100deg, 100deg);
+    let cap_6 = axis(hand, turn(), flange, small(), -175deg, 175deg);
+    return assembly(base, turret, upper_arm, forearm, wrist, hand, flange, cap_1, cap_2, cap_3, cap_4, cap_5, cap_6);
+}
+
+// ---- Where the axes are ----
+//
+// Every part is drawn from its own axis: that is z, and z = 0 is the face of the part before it.
+// So the place of an axis is a place on the part before.
+
+/// Turned about x, then about y, then moved
+struct Place { x: Length, y: Length, z: Length, about_x: Angle, about_y: Angle }
+
+fn at(p: Place, part: Solid) -> Solid {
+    return move(rotate(rotate(part, 1, 0, 0, p.about_x), 0, 1, 0, p.about_y), p.x, p.y, p.z);
+}
+
+fn waist() -> Place { return Place { x: 0mm, y: 0mm, z: 60mm, about_x: 0deg, about_y: 0deg }; }
+fn shoulder() -> Place { return Place { x: 0mm, y: 18mm, z: 66mm, about_x: 90deg, about_y: 0deg }; }
+fn elbow() -> Place { return Place { x: 0mm, y: 140mm, z: front(big()), about_x: 0deg, about_y: 0deg }; }
+fn roll() -> Place { return Place { x: 100mm, y: 0mm, z: middle(big()), about_x: 0deg, about_y: 90deg }; }
+fn bend() -> Place { return Place { x: 0mm, y: 15mm, z: 44mm, about_x: 90deg, about_y: 0deg }; }
+fn turn() -> Place { return Place { x: 0mm, y: 38mm, z: middle(small()), about_x: -90deg, about_y: 0deg }; }
+
+// ---- One axis ----
+
+struct Size {
+    pin: Length,     /// Diameter of the pin
+    hub: Length,     /// Thickness of the part that turns on it
+    apart: Length,   /// Distance of the two screws in the cap
+}
+fn big() -> Size { return Size { pin: 26mm, hub: 14mm, apart: 15mm }; }
+fn small() -> Size { return Size { pin: 18mm, hub: 10mm, apart: 9mm }; }
+
+fn play() -> Length { return fdm.running_clearance; }
+/// The front face of the part that turns, and the middle of it
+fn front(a: Size) -> Length { return play() + a.hub; }
+fn middle(a: Size) -> Length { return play() + a.hub / 2; }
+/// The end of the pin, where the cap lies on it
+fn pin_end(a: Size) -> Length { return front(a) + play(); }
+
+struct Seat { d: Length }
+
+/// `part` turns on the pin that `base` has there, from `lo` to `hi`. Returns the cap.
+fn axis(base: Solid, place: Place, part: Solid, a: Size, lo: Angle, hi: Angle) -> Solid {
+    let on_pin = post(a.pin, play(), front(a));
+    pivot(provide(base.pin, Seat { d: a.pin }, at(place, on_pin)),
+          provide(part.bore, Seat { d: a.pin + 2 * play() }, on_pin), lo, hi);
+    let cap = cap(a);
+    if a.pin == big().pin { cap.name = "cap_big"; } else { cap.name = "cap_small"; }
+    for x in [-a.apart / 2, a.apart / 2] {
+        let thread = post(3mm, pin_end(a), pin_end(a) + 1mm, x);
+        bolt(provide(base.thread, Seat { d: 3mm }, at(place, thread)), provide(cap.hole, Seat { d: 3mm }, thread),
+             cap_screw(M3, 10), plain_washer(M3));
+    }
+    return cap;
+}
+
+/// The part before the axis, with the pin on it
+fn with_pin(part: Solid, place: Place, a: Size) -> Solid {
+    let threads = [post(2.5mm, pin_end(a) - 8mm, pin_end(a) + 1mm, x) for x in [-a.apart / 2, a.apart / 2]];
+    return cut(fuse(part, at(place, post(a.pin, -2mm, pin_end(a)))), at(place, union(..threads)));
+}
+
+/// The part that turns, with the bore for the pin
+fn with_bore(part: Solid, a: Size) -> Solid {
+    return cut(part, post(a.pin + 2 * play(), play() - 1mm, front(a) + 1mm));
+}
+
+fn cap(a: Size) -> Solid {
+    let disc = move(chamfer(cylinder(a.pin + 8mm, 4mm, datum_z()), 0.6mm), 0mm, 0mm, pin_end(a));
+    return cut(disc, union(..[post(3.4mm, pin_end(a) - 1mm, pin_end(a) + 5mm, x) for x in [-a.apart / 2, a.apart / 2]]));
+}
+
+// ---- Small shapes ----
+
+/// A round post over the point (`x`, 0), from one height to another
+fn post(d: Length, from: Length, to: Length, x: Length = 0mm) -> Solid {
+    return move(cylinder(d, to - from, datum_z()), x, 0mm, from);
+}
+
+/// A slab of this outline with its edges broken, from one height to another
+fn slab(outline: Profile, from: Length, to: Length) -> Solid {
+    return move(chamfer(extrude(outline, to - from, datum_z()), 0.8mm), 0mm, 0mm, from);
+}
+
+/// A cheek that stands up from a round hub to the height `up` and carries the next axis on its
+/// inner face, at `place`
+fn cheek(place: Place, wide: Length, from: Length, thick: Length) -> Solid {
+    let side = fillet_profile(polygon_profile([(-wide / 2, from), (wide / 2, from), (wide / 2, place.z + wide / 2),
+                                               (-wide / 2, place.z + wide / 2)]), [0mm, 0mm, wide / 2 - 0.5mm, wide / 2 - 0.5mm]);
+    return move(rotate(slab(side, 0mm, thick), 1, 0, 0, 90deg), 0mm, place.y + thick, 0mm);
+}
+
+// ---- The parts ----
+
+fn base() -> Solid {
+    let plate = slab(rounded_rect_profile(130mm, 130mm, 15mm), 0mm, 8mm);
+    let foot = post(64mm, 7mm, waist().z);
+    let holes = [rotate(post(6.6mm, -1mm, 9mm, 70mm), 0, 0, 1, 45deg + 90deg * i) for i in 0..4];
+    return with_pin(cut(fuse(plate, foot), union(..holes)), waist(), big());
+}
+
+fn turret() -> Solid {
+    let a = big();
+    let hub = post(76mm, play(), front(a));
+    return with_pin(with_bore(fuse(hub, cheek(shoulder(), 50mm, play(), 14mm)), a), shoulder(), a);
+}
+
+/// From the shoulder up to the elbow
+fn upper_arm() -> Solid {
+    let a = big();
+    let bar = move(slab(rounded_rect_profile(44mm, elbow().y + 44mm, 21.9mm), play(), front(a)), 0mm, elbow().y / 2, 0mm);
+    return with_pin(with_bore(bar, a), elbow(), a);
+}
+
+/// From the elbow forward to the wrist, with a plate across its end for the next axis
+fn forearm() -> Solid {
+    let a = big();
+    let long = roll().x - 4mm + 22mm;
+    let bar = move(slab(rounded_rect_profile(long, 44mm, 21.9mm), play(), front(a)), long / 2 - 22mm, 0mm, 0mm);
+    let square_end = move(box(40mm, 30mm, a.hub), roll().x - 42mm, -15mm, play());
+    let across = move(box(8mm, 34mm, 34mm), roll().x - 8mm, -17mm, middle(a) - 17mm);
+    return with_pin(with_bore(fuse(bar, square_end, across), a), roll(), small());
+}
+
+fn wrist() -> Solid {
+    let a = small();
+    let hub = post(52mm, play(), front(a));
+    return with_pin(with_bore(fuse(hub, cheek(bend(), 32mm, play(), 10mm)), a), bend(), a);
+}
+
+/// From the bend to the last axis, again with a plate across its end
+fn hand() -> Solid {
+    let a = small();
+    let bar = fuse(post(32mm, play(), front(a)), move(box(28mm, turn().y - 1mm, a.hub), -14mm, 0mm, play()));
+    let across = move(box(30mm, 7mm, 30mm), -15mm, turn().y - 7mm, middle(a) - 15mm);
+    return with_pin(with_bore(fuse(bar, across), a), turn(), a);
+}
+
+/// What the tool is screwed to: four M4 on a circle of 40 mm, and a pin that says where its front is
+fn flange() -> Solid {
+    let a = small();
+    let disc = slab(circle_profile(52mm), play(), front(a));
+    let holes = [rotate(post(3.3mm, play() - 1mm, front(a) + 1mm, 20mm), 0, 0, 1, 45deg + 90deg * i) for i in 0..4];
+    return with_bore(cut(fuse(disc, post(4mm, front(a) - 2mm, front(a) + 5mm, 20mm)), union(..holes)), a);
+}
