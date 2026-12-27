@@ -3893,8 +3893,8 @@ disambiguation.
   the round reaches past the end of the face it ends on, and would stick out over the next one. The message names a
   place there. **Fix:** a smaller radius, or round first and `cut` the hole from the rounded body.
   It also says that `the surface of the round lies … mm beside the rolling ball`: the round leaves one of its two faces,
-  or the edge ends where several faces meet, and the kernel has only a surface there that is more than 0.01 mm off. The
-  message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take
+  or the edge ends where several faces or several rounds meet, and the kernel has only a surface there that is more than
+  0.01 mm off. The message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take
   another radius.
 - **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
   `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
