@@ -1,0 +1,32 @@
+{
+  "area": {
+    "kernel": ["1d76db", "A shape inside the design is built or measured wrong: fuse, cut, fillet, offset, sweep, volume"],
+    "STEP/STL": ["1d76db", "STEP, STL and 3MF read, written or read back, drawings, laser files, datum inspect"],
+    "mounting": ["1d76db", "datum assembly: collisions, connectors that place parts, order, bolts, washers, mounting steps"],
+    "joints and springs": ["1d76db", "Proofs of dovetails, snap joints, pivots, nests and rides; springs and printed leaves"],
+    "verify/optimize": ["1d76db", "datum verify, optimize and simulate: obligations, mass and weight, the best value of a parameter"],
+    "viewer": ["1d76db", "The viewer in the browser, its server and datum mcp"],
+    "fusion": ["1d76db", "Autodesk Fusion: export and push"],
+    "language and CLI": ["1d76db", "Syntax, types, units, compiler warnings, datum check and configure, options, building datum"]
+  },
+  "kind": {
+    "false pass": ["b60205", "Something wrong is called right (passed, ordered, no collision), or a check could miss it"],
+    "false fail": ["d93f0b", "Something right is refused, called wrong, or left INDETERMINATE"],
+    "wrong result": ["d93f0b", "A wrong body, number, place or file, and nothing says so"],
+    "crash or hang": ["b60205", "datum crashes, or never ends"],
+    "slow": ["fbca04", "Right in the end, but it takes too long or makes too large a file"],
+    "message": ["fbca04", "Only the words are at fault: a message or warning is missing, wrong, unclear or without a code"],
+    "nondeterministic": ["d93f0b", "The same input gives another answer on another run, or in another order"],
+    "flaky test": ["fbca04", "A test of datum itself fails now and then"],
+    "enhancement": ["a2eeef", "New feature or request"]
+  },
+  "priority": {
+    "P1": ["b60205", "A wrong part or a wrong pass without an error, or a crash"],
+    "P2": ["d93f0b", "It stops a normal design"],
+    "P3": ["fbca04", "The rest"],
+    "P4": ["c2e0c6", "No normal design meets it"]
+  },
+  "missing": {
+    "needs repro": ["d876e3", "Nobody can run it yet: only read in the code, or what shows it is not in the issue"]
+  }
+}
