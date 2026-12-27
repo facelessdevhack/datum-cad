@@ -179,3 +179,44 @@ fn a_bolt_has_to_be_as_deep_in_its_thread_as_it_is_wide() {
     );
     warns(&two, &["the 2 bolts `M3x12`", "are only 2 mm"]);
 }
+
+// Value: protects=a bolt without a locator is drawn in the hole it was measured in, with its head on the lid whatever that
+// is made of, and on top of the stack where its holes differ; fails_when=it stands on the stack's axis with its head
+// inside a lid that is a cut part; why_new=#259; seam=the STEP's bodies are measured; no_claim=which of equal holes
+#[test]
+fn a_bolt_without_a_locator_is_drawn_in_its_hole() {
+    let drawn = |body: &str| {
+        let d = design(body);
+        let (g, mut b) = (build_graph(&d), OcctBackend::new());
+        let plan = plan_assembly_export(&d, &g, &solve(&d, &g), &mut b).expect("a plan");
+        let screw = plan.items.iter().find(|i| i.name.starts_with("ISO 4762"));
+        let at = b
+            .measure_bbox_tight(screw.expect("a screw").handle)
+            .unwrap();
+        [0.5 * (at.min[0] + at.max[0]), at.min[2], at.max[2]]
+    };
+    let near = |body: &str, want: [f64; 3]| {
+        let found = drawn(body);
+        let off = (0..3)
+            .map(|k| (found[k] - want[k]).abs())
+            .fold(0.0, f64::max);
+        assert!(off < 1e-3, "{body}: {found:?}, not {want:?}");
+    };
+    // (The head of an M3 is 3 mm high.)
+    near(
+        &stack(TAPPED, 4.0, "cap_screw(M3, 10)", None),
+        [8.0, -6.0, 7.0],
+    );
+    let two = |depths: [f64; 2]| {
+        let [a, b] = [(8.0, depths[0]), (-8.0, depths[1])].map(|(x, z)| hole(x, [2.5, z, 1.0]));
+        let lid = [8.0, -8.0].map(|x| hole(x, [3.4, -1.0, 5.0]));
+        bolted(
+            &plate([-20.0, 0.0], &[a, b]),
+            &plate([0.0, 4.0], &lid),
+            "cap_screw(M3, 10)",
+            None,
+        )
+    };
+    near(&two([-15.0, -15.0]), [-8.0, -6.0, 7.0]);
+    near(&two([-15.0, -10.0]), [0.0, -6.0, 7.0]);
+}

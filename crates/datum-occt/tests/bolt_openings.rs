@@ -573,19 +573,20 @@ fn plain_designs_with_slots_are_decided() {
         if why != "a seat" {
             continue;
         }
-        let top = head_ends_at(&body);
+        let [_, top] = head_ends_at(&body);
         assert!((top - 6.0).abs() < 1e-4, "its head ends at {top}");
     }
 }
 
 /// How high the head of the one bolt of `body` ends where that is drawn.
-fn head_ends_at(body: &str) -> f64 {
+fn head_ends_at(body: &str) -> [f64; 2] {
     let d = design(body);
     let (g, mut b) = (build_graph(&d), OcctBackend::new());
     let plan = plan_assembly_export(&d, &g, &solve(&d, &g), &mut b).expect("a plan");
     let screw = plan.items.iter().find(|i| i.name.starts_with("ISO 4762"));
     let screw = screw.expect("a screw").handle;
-    b.measure_bbox_tight(screw).unwrap().max[2]
+    let at = b.measure_bbox_tight(screw).unwrap();
+    [0.5 * (at.min[0] + at.max[0]), at.max[2]]
 }
 
 /// The solid `made`, moved along X and Y.
@@ -641,7 +642,7 @@ fn a_few_hundredths_decide() {
     let base = |holes: [String; 2], recesses: [String; 2]| {
         cut("plate(50mm, -25mm, 0mm)", &[holes, recesses].concat())
     };
-    // The tip of an M3x8 is 4 mm below the lid.
+    // The tip of an M3x8 is 4 mm below the lid, and one turn of it is 0.5 mm.
     for (a, b, outcome) in [
         (3.495, 3.505, OrderOutcome::Indeterminate),
         (3.485, 3.495, OrderOutcome::Ordered),
@@ -677,9 +678,9 @@ fn a_few_hundredths_decide() {
 // another opening, however high the seat of that is, and none over a thread anywhere; fails_when=places whose head
 // sits as high as on the axis are left out before it is asked where they are and whether they have a thread (the
 // drawing and the tool room take the hole over a cable's bore, the length the thread); why_new=the other cases have
-// one opening; seam=none; no_claim=where on top of the stack is for a part that is cut
+// one opening; seam=none; no_claim=where a bolt is drawn whose places differ
 #[test]
-fn a_head_is_drawn_on_the_axis_only_when_that_is_its_place() {
+fn a_head_is_drawn_in_its_seat_on_the_axis_or_beside_it() {
     let seated = |hole: String, seat: String| [hole, seat];
     let on_the_axis = seated(round(3.4, -1.0, 6.0), round(6.4, 3.0, 6.0));
     let beside = seated(square(3.4, -1.0, 6.0), square(6.4, 3.0, 6.0));
@@ -695,19 +696,20 @@ fn a_head_is_drawn_on_the_axis_only_when_that_is_its_place() {
     let thread = at(15.0, 0.0, &square(2.5, -15.0, 1.0));
     let clear = at(15.0, 0.0, &square(3.4, -21.0, 1.0));
     let on_axis = |d: f64| round(d, -21.0, 1.0);
-    for (why, base, lid, in_its_seat) in [
-        ("alone", base(&[on_axis(3.4)]), &alone, true),
+    for (why, base, lid, x) in [
+        ("alone", base(&[on_axis(3.4)]), &alone, 0.0),
         (
             "a thread beside",
             base(&[on_axis(10.0), thread]),
             &both,
-            false,
+            15.0,
         ),
-        ("a hole beside", base(&[on_axis(3.4), clear]), &both, false),
-        ("a slot", base(&[slot(9.0, 2.5, -15.0, 1.0)]), &along, true),
+        ("a hole beside", base(&[on_axis(3.4), clear]), &both, 0.0),
+        ("a slot", base(&[slot(9.0, 2.5, -15.0, 1.0)]), &along, 0.0),
     ] {
-        let top = head_ends_at(&held(&base, lid, 10.0));
-        assert_eq!((top - 6.0).abs() < 1e-4, in_its_seat, "{why}: {top}");
+        let [at, top] = head_ends_at(&held(&base, lid, 10.0));
+        let in_its_seat = (at - x).abs() < 1e-3 && (top - 6.0).abs() < 1e-4;
+        assert!(in_its_seat, "{why}: {at}, {top}");
     }
 }
 

@@ -1,11 +1,11 @@
 //! A bolt WITHOUT a place of its own: one of its interfaces has no locator, so nothing says where its
-//! hole is. It is drawn on the stack's `+Z` axis.
+//! hole is.
 //!
 //! What the two parts have is asked instead ([`places`]): every line along `+Z` on which the upper one
 //! lets the shank through and carries the head or its washer, and the lower one has a hole. One with a hole of the
 //! thread's width comes before one that is merely open (a cable's bore, a shaft's). Where that leaves
 //! the axis alone, the bolt is there, and its head sits where the part under it carries it
-//! ([`head_over`]): the one place its length, its tool and its drawing are all read from.
+//! ([`stands`]): the one place its drawing is read from.
 
 mod cells;
 mod look;
@@ -900,16 +900,94 @@ pub(crate) type Bolted<'a> = (
     ([usize; 2], [Option<Handle>; 2]),
 );
 
-/// [`head_on_the_axis`], or `top`, the top of the stack, where that says nothing (or the same, but for
-/// the kernel's tolerance).
-pub(crate) fn head_over(
+/// Where the head of a bolt, or the washer under it, sits, and how high its stack is there.
+#[derive(Clone, Copy)]
+pub(crate) struct Stands {
+    pub at: [f64; 2],
+    pub seat: f64,
+    pub top: f64,
+    is_its_place: bool,
+}
+
+/// Where a bolt without a place of its own is drawn: on the stack's axis where that is its place, else at the first of
+/// its places ([`first_of_all`]), else [`on_the_axis`] on top of the stack. `None`: nobody knows how high that is.
+pub(crate) fn stands(
     design: &Design,
     bolted: Bolted<'_>,
-    top: f64,
     backend: &mut impl GeometryBackend,
-) -> f64 {
+) -> Option<Stands> {
+    let axis = on_the_axis(design, bolted, backend)?;
+    if axis.is_its_place {
+        return Some(axis);
+    }
+    let first = first_of_all(design, bolted, backend);
+    Some(first.map_or(axis, |(at, seat)| Stands { at, seat, ..axis }))
+}
+
+/// The bolt on the stack's axis, where its tool is looked for: with its head in its seat where that is its place
+/// ([`head_on_the_axis`]), else on top of the stack.
+pub(crate) fn on_the_axis(
+    design: &Design,
+    bolted: Bolted<'_>,
+    backend: &mut impl GeometryBackend,
+) -> Option<Stands> {
+    let ((graph, solved), _, (members, solids)) = bolted;
+    let mut top = |k: usize| {
+        let measured = level(design, graph, solved, members[k], solids[k], backend);
+        measured.map(|l| l.top).or_else(|| {
+            // (Without a solid the design may still say it.)
+            let part = graph.parts.get(members[k])?;
+            let height = crate::history::shape_height(design, part.shape)?;
+            Some(solved.placement(members[k])?.trans[2] + height)
+        })
+    };
+    let top = [top(0), top(1)].into_iter().flatten().reduce(f64::max)?;
     let seat = head_on_the_axis(design, bolted, backend);
-    seat.filter(|z| (z - top).abs() > 1e-6).unwrap_or(top)
+    Some(Stands {
+        at: [0.0; 2],
+        // (The same but for the kernel's tolerance.)
+        seat: seat.filter(|z| (z - top).abs() > 1e-6).unwrap_or(top),
+        top,
+        is_its_place: seat.is_some(),
+    })
+}
+
+/// The first place of a bolt by its coordinates, and how high its head sits there, where that is the only one or all
+/// are alike. `None`: they are not, or nobody knows whether there are others.
+fn first_of_all(
+    design: &Design,
+    ((graph, solved), conn, (members, solids)): Bolted<'_>,
+    backend: &mut impl GeometryBackend,
+) -> Option<([f64; 2], f64)> {
+    let bolt = Shank::of(design, conn)?;
+    let mark = backend.arena_mark();
+    let mut found = || {
+        let mut at = |k: usize| level(design, graph, solved, members[k], solids[k], backend);
+        let parts = [at(0)?, at(1)?];
+        let order = upper_and_lower(backend, parts).ok()?;
+        places(design, conn, bolt, (parts, order), backend).ok()
+    };
+    let found = found();
+    let _ = backend.arena_truncate(mark);
+    let found = found.filter(|places| places.unseen.is_none())?;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let alike = |a: &Place, b: &Place| {
+        let mut both = a.thread.iter().zip(&b.thread);
+        let same = |(s, t): (&Stretch, &Stretch)| {
+            s.round == t.round && near(s.low, t.low) && near(s.high, t.high)
+        };
+        near(a.seat, b.seat)
+            && a.order == b.order
+            && a.thread.len() == b.thread.len()
+            && both.all(same)
+    };
+    let by = |a: &&Place, b: &&Place| {
+        let [x, y] = [0, 1].map(|k| a.at[k].total_cmp(&b.at[k]));
+        x.then(y)
+    };
+    let first = found.all.iter().min_by(by)?;
+    let all_alike = found.all.iter().all(|place| alike(first, place));
+    all_alike.then_some((first.at, first.seat))
 }
 
 /// How high (mm) the head of the bolt of `conn`, or the washer under it, sits, where the stack's axis is
