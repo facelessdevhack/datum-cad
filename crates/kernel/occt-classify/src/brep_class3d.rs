@@ -291,6 +291,12 @@ fn trans(parmin: f64, tran: &mut TransitionOnCurve, state: &mut i32) {
     *state = if *tran == TransitionOnCurve::Out { 3 } else { 4 };
 }
 
+/// Not in OCCT: whether a face bounds the solid. An internal or external one is a sheet in it or beside it: a line is on the
+/// same side of the solid before and after it.
+fn is_wall(f: &Shape) -> bool {
+    !matches!(f.orientation(), Orientation::Internal | Orientation::External)
+}
+
 /// Not in OCCT: a place where a line goes through a wall of the solid.
 struct Wall {
     w: f64,
@@ -370,6 +376,13 @@ fn faces_of(s: &Shape) -> Vec<Face> {
     v
 }
 
+/// Not in OCCT: the walls of a shape. OCCT takes its sheets for walls, too.
+fn walls_in(s: &Shape) -> Vec<Face> {
+    let mut faces = faces_of(s);
+    faces.retain(|f| is_wall(f));
+    faces
+}
+
 impl SolidExplorer {
     /// BRepClass3d_SolidExplorer(S) = InitShape(S)
     pub fn new(s: &Shape) -> Result<SolidExplorer> {
@@ -396,7 +409,7 @@ impl SolidExplorer {
             me.reject = false;
         }
         for f in &faces {
-            if matches!(f.orientation(), Orientation::Internal | Orientation::External) {
+            if !is_wall(f) {
                 continue;
             }
             let mut exe = Explorer::find(f, ShapeEnum::Edge);
@@ -689,7 +702,10 @@ impl SolidExplorer {
         loop {
             occt_parallel::tick();
             self.first_face += 1;
-            let faces = faces_of(&self.shape);
+            let mut faces = walls_in(&self.shape);
+            if faces.is_empty() {
+                faces = faces_of(&self.shape);
+            }
             for face0 in faces.iter().skip((self.first_face - 1).max(0) as usize) {
                 if test_invert {
                     let cls = FClass2d::with_corners(face0, precision::confusion())?;
@@ -883,7 +899,7 @@ impl SolidExplorer {
         let mut walls = Vec::new();
         let mut clean = true;
         let ahead = if backwards { l.reversed() } else { *l };
-        for (k, inter) in self.inters.iter_mut().enumerate() {
+        for (k, inter) in self.inters.iter_mut().enumerate().filter(|(_, inter)| is_wall(inter.face())) {
             let around = inter.bounding();
             let far = if around.is_void() { REAL_LAST } else { get_add_to_param(&ahead, 0.0, &around) };
             inter.perform(&ahead, 0.0, far)?;
@@ -1195,9 +1211,8 @@ impl SolidClassifier {
                         m
                     });
                     let ffs = map_ef.seek(ee.as_shape()).ok_or(Error::NoSuchObject("mapEF.FindFromKey"))?;
-                    let [f1, f2] = &ffs[..] else { continue };
-                    let f1 = Face::from_shape_unchecked(f1.clone());
-                    let f2 = Face::from_shape_unchecked(f2.clone());
+                    let mut ffs = ffs.iter().filter(|f| is_wall(f)).map(|f| Face::from_shape_unchecked(f.clone()));
+                    let (Some(f1), Some(f2), None) = (ffs.next(), ffs.next(), ffs.next()) else { continue };
                     let (v1, v2) = top_exp::vertices(ee, false);
                     if met.contains(v1.as_shape()) || met.contains(v2.as_shape()) {
                         continue;
@@ -1236,7 +1251,9 @@ impl SolidClassifier {
                         break;
                     }
                     if !inter.is_done() {
-                        self.state = 1;
+                        if is_wall(f) {
+                            self.state = 1;
+                        }
                         continue;
                     }
                     if inter.nb_pnt() == 0 && inter.is_parallel() {
@@ -1264,9 +1281,15 @@ impl SolidClassifier {
                             }
                         }
                     }
-                    walls.extend(walls_of(inter, k));
+                    if is_wall(f) {
+                        walls.extend(walls_of(inter, k));
+                    }
                     for i in 1..=inter.nb_pnt() {
                         if inter.w_parameter(i).abs() >= parmin.abs() - precision::p_confusion() {
+                            continue;
+                        }
+                        // (Not in OCCT: a sheet only says whether the point lies on it.)
+                        if !is_wall(f) && inter.w_parameter(i).abs() > tol {
                             continue;
                         }
                         parmin = inter.w_parameter(i);
@@ -1332,8 +1355,9 @@ impl SolidClassifier {
         let mut rng = BullardGenerator::default();
         self.face = None;
         self.doubled = false;
-        self.state = 2;
-        let faces: Vec<Face> = shells_of(&se.shape).into_iter().flatten().collect();
+        let faces: Vec<Face> = shells_of(&se.shape).into_iter().flatten().filter(|f| is_wall(f)).collect();
+        // (Sheets alone have no inside.)
+        self.state = if faces.is_empty() { 4 } else { 2 };
         for _ in 0..10 {
             for f in &faces {
                 let param = 0.1 + 0.8 * rng.next_real();
