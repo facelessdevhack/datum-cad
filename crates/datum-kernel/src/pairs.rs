@@ -246,7 +246,7 @@ fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<Option<Ball>> 
 
 /// A place where a face of the one goes through the other, by a search of its own that ends soon. (The boolean looks for all
 /// of them, and says so itself when it cannot tell.)
-fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
+pub(crate) fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
     let place = crossing(&a.known.body, &b.known.body, &a.towards(b))?;
     let point = place.map(|place| place.points[0].transformed(a.place().transformation()));
     Ok(point.map(|p| [p.x(), p.y(), p.z()]))

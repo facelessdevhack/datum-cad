@@ -24,13 +24,13 @@ use occt_topo::brep::tool as bt;
 use occt_topo::top_exp::map_shapes_and_ancestors;
 use occt_topo::{Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, Shape, ShapeEnum, State};
 
-use crate::booleans::{boolean, boolean_of_groups, compound_of};
+use crate::booleans::{boolean, boolean_of_groups, compound_of, require_volume_of};
 use crate::bounds::wide_box;
 use crate::context::OcctCtx;
 use crate::error::{called, fail, Answer, Result};
 use crate::history::faces_of;
 use crate::integral::{area_integral, area_properties};
-use crate::pairs::apart;
+use crate::pairs::{apart, where_they_cross};
 use crate::viewer::display::{meet_smoothly, normal_on_edge};
 use crate::volumes::signed_volume;
 
@@ -325,6 +325,7 @@ fn disjoint(kept: &OcctCtx, solids: &[RegionSolid]) -> Answer<Vec<Shape>> {
             1 => out.extend(members),
             _ => {
                 let merged = boolean(Operation::Fuse, &members)?;
+                require_volume_of(Operation::Fuse, &members, merged.shape())?;
                 let before = out.len();
                 out.extend(Explorer::find(merged.shape(), ShapeEnum::Solid));
                 if out.len() == before {
@@ -334,6 +335,21 @@ fn disjoint(kept: &OcctCtx, solids: &[RegionSolid]) -> Answer<Vec<Shape>> {
         }
     }
     Ok(out)
+}
+
+/// An error where `solid` holds some of the surface of `part` for certain, of which the boolean says none.
+fn require_none_held(kept: &OcctCtx, part: &Shape, solid: &Shape) -> Answer<()> {
+    let (part, solid) = (kept.operands.of(part)?, kept.operands.of(solid)?);
+    if let Some([x, y, z]) = where_they_cross(&part, &solid)? {
+        fail!(
+            "the boolean says that the region holds nothing of the part's surface, but the faces of the two cross at \
+             ({x:.4}, {y:.4}, {z:.4})"
+        );
+    }
+    if solid.holds(&part)? {
+        fail!("the boolean says that the region holds nothing of the part's surface, but a corner of the part lies in it");
+    }
+    Ok(())
 }
 
 /// The smallest distance from `p` to `s`, and where on `s`, if it is within `reach`.
@@ -452,19 +468,18 @@ impl OcctCtx {
             for solid in disjoint(self, &solids)? {
                 work::tick();
                 let common =
-                    boolean_of_groups(Operation::Common, vec![faces.clone()], vec![solid])?;
+                    boolean_of_groups(Operation::Common, vec![faces.clone()], vec![solid.clone()])?;
                 let shared = common.shape();
-                if shared.is_null() {
-                    continue;
-                }
-                let part = area_integral(shared)?;
-                if !part.value.is_finite() {
+                let held = area_integral(shared)?;
+                if !held.value.is_finite() {
                     fail!("the overlap area is not finite");
                 }
-                error += part.error;
-                if part.value > 0.0 {
-                    area += part.value;
+                error += held.error;
+                if held.value > 0.0 {
+                    area += held.value;
                     add_optimal(shared, &mut around, false, false)?;
+                } else {
+                    require_none_held(self, part, &solid)?;
                 }
             }
             out.extend([area, error]);
