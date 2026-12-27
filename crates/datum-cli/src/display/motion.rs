@@ -37,7 +37,7 @@ use super::build::{compile_for_viewer, Compiled};
 use super::mounting::{
     compiled_again, internal, read, same_bodies, unchanged_since, Assembled, Made, Members,
 };
-use super::protocol::{DESIGN_FILE, MEMBERS_FILE, SOURCES_FILE};
+use super::protocol::{DESIGN_FILE, MEMBERS_FILE, REMARK, SOURCES_FILE};
 use super::source::Places;
 use crate::sources::Sources;
 use shapes::{Search, Shapes};
@@ -615,7 +615,7 @@ fn mechanism(
     machine.parts.sort_by_key(|p| p.node);
     let ranged = machine.rows.iter().filter(|r| r.drawn).count();
     eprintln!(
-        "{}: {} joints, {} rows, {ranged} with the range of the drawn pose",
+        "{REMARK}{}: {} joints, {} rows, {ranged} with the range of the drawn pose",
         assembled.names.first().map_or("?", String::as_str),
         machine.joints.len(),
         machine.rows.len(),
@@ -646,7 +646,7 @@ fn widen(drag: &mut Drag, made: &Made, assembled: &Assembled, report: &JointRepo
         }
         let compiled = compile_for_viewer(&made.design, &args);
         let Some((design, _)) = compiled.emitted() else {
-            eprintln!("as drawn (joints {joints:?}) the design does not compile");
+            eprintln!("{REMARK}as drawn (joints {joints:?}) the design does not compile");
             return None;
         };
         let there = Deliverable::new(design, Some(ShapeId(assembled.shape)));

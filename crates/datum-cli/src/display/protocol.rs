@@ -64,6 +64,10 @@ pub const BODIES_FILE: &str = "bodies.json";
 /// A list of what is [`Missing`].
 pub const MISSING_FILE: &str = "missing.json";
 
+/// Begins what a child writes to its log for whoever reads that. When it dies, its last words are
+/// the last line without this.
+pub const REMARK: &str = "note: ";
+
 /// What was built and how, to compile it once more ([`super::mounting`]).
 pub const DESIGN_FILE: &str = "design.json";
 /// Which node of the scene every part, bolt, nut and spring of the assemblies is.

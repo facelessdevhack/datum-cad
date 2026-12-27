@@ -26,6 +26,7 @@ use datum_view_proto::{Moved, Pose, Squeezed, END_MM};
 
 use super::super::build::{compile_for_viewer, Compiled};
 use super::super::mounting::{Assembled, Made};
+use super::super::protocol::REMARK;
 use super::super::ways::Coil;
 use crate::sources::Sources;
 
@@ -324,7 +325,7 @@ impl Search {
                 .iter()
                 .filter_map(|m| self.built.names.get(*m));
             let names: Vec<&str> = names.map(String::as_str).collect();
-            eprintln!("built from {}: {}", one.parameter, names.join(", "));
+            eprintln!("{REMARK}built from {}: {}", one.parameter, names.join(", "));
         }
         // Nobody else sets it.
         let _ = self.are.set(by_row);
@@ -342,7 +343,7 @@ impl Search {
         let silent = found.iter().filter(|f| f.is_none()).count();
         if silent > 0 {
             eprintln!(
-                "{silent} of {} other values cannot be compared, so what only stands there counts \
+                "{REMARK}{silent} of {} other values cannot be compared, so what only stands there counts \
                  as built from them",
                 SHARES.len()
             );

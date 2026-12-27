@@ -2,7 +2,7 @@
 
 use super::tabs::Browser;
 use super::*;
-use crate::display::protocol::JointOwn;
+use crate::display::protocol::{JointOwn, REMARK};
 use datum_core::joints::{JointName, JointValue, JointValues};
 use datum_view_proto::{
     Answer, Assembly, ClientMsg, Joint, JointChange, JointEdit, JointPin, JointRow, Machine,
@@ -200,7 +200,9 @@ async fn a_step_that_hangs_replaces_the_child() {
 #[tokio::test]
 async fn a_child_that_dies_is_started_again_twice() {
     let bench = robot(DESIGN, |_| {}).await;
-    bench.motion("moves meet step");
+    bench.motion(&format!(
+        "echo lost >&2; echo '{REMARK}6 joints' >&2; moves meet step"
+    ));
     let paused = bench.pause_point("step");
     for death in 1..=3 {
         let step = bench.step(1, 1);
@@ -210,14 +212,14 @@ async fn a_child_that_dies_is_started_again_twice() {
         unsafe { libc::kill(child, libc::SIGKILL) };
         let why = made(step).await.unwrap_err().to_string();
         assert!(
-            why.contains("the process that moves the parts died"),
+            why.contains("the process that moves the parts died") && why.ends_with("it said: lost"),
             "{why}"
         );
         assert_eq!(bench.movers().len(), death);
     }
     let off = made(bench.step(1, 1)).await.unwrap_err().to_string();
     assert!(
-        off.contains("died 3 times and is not started again"),
+        off.ends_with("died 3 times and is not started again; it said: lost"),
         "{off}"
     );
     assert_eq!(bench.movers().len(), 3);

@@ -19,7 +19,7 @@ use super::child::{self, Child, Spawner};
 use super::drags::Drags;
 use super::handle::Answered;
 use super::workdir::GenDir;
-use crate::display::protocol::{Ask, Missing, Reply};
+use crate::display::protocol::{Ask, Missing, Reply, REMARK};
 
 type Asker = oneshot::Sender<Result<Answered, QueryError>>;
 
@@ -360,8 +360,7 @@ async fn answer(
     }
     let moves = setup.work == Work::Motion;
     if moves && *deaths > RESTARTS {
-        let said = child::stderr_tail(&setup.work.log(&setup.dir));
-        let said = said.lines().last().unwrap_or("nothing");
+        let said = last_words(setup);
         return Err(QueryError::Kernel {
             why: format!(
                 "{} died {deaths} times and is not started again; it said: {said}",
@@ -400,8 +399,7 @@ async fn answer(
             *deaths += 1;
             let status = line.child.kill().await;
             let status = status.map_or_else(|e| e.to_string(), child::describe);
-            let said = child::stderr_tail(&setup.work.log(&setup.dir));
-            let said = said.lines().last().unwrap_or("nothing");
+            let said = last_words(setup);
             QueryError::Kernel {
                 why: format!(
                     "{} died ({e}; {status}); it said: {said}",
@@ -460,6 +458,13 @@ async fn exchange(
         return Err(io::Error::other("it answered another question"));
     }
     Ok(reply.result.map(|answer| (answer, reply.missing)))
+}
+
+/// What a child that is gone said last, but for its remarks.
+fn last_words(setup: &Setup) -> String {
+    let said = child::stderr_tail(&setup.work.log(&setup.dir));
+    let last = said.lines().rev().find(|l| !l.starts_with(REMARK));
+    last.unwrap_or("nothing").to_string()
 }
 
 #[cfg(test)]
