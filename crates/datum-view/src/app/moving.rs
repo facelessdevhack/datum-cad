@@ -236,24 +236,27 @@ impl Moving {
         drags.find(|(_, d)| held(d)).map(|(machine, _)| *machine)
     }
 
-    /// The machine of a part that was let go and is still on its way to the pointer.
-    fn coming(&self) -> Option<usize> {
-        let mut drags = self.drags.iter();
+    /// The machines of the parts that were let go and are still on their way to the pointer.
+    fn coming(&self) -> impl Iterator<Item = (usize, &Drag)> {
         let comes = |d: &Drag| matches!(d.by, By::Pointer { after: Some(_), .. });
-        drags.find(|(_, d)| comes(d)).map(|(machine, _)| *machine)
+        let drags = self.drags.iter().map(|(machine, d)| (*machine, d));
+        drags.filter(move |(_, d)| comes(d))
     }
 
-    /// Another press: it stays where it has got to.
+    /// Another press: it stays where it has got to. But one whose last step took too long is not
+    /// where it was let go, and goes on.
     pub fn pressed(&mut self) {
-        if let Some(machine) = self.coming() {
+        let stays = self.coming().filter(|(_, d)| d.late == 0);
+        for machine in stays.map(|(machine, _)| machine).collect::<Vec<_>>() {
             self.let_go(machine);
         }
     }
 
     /// Esc after letting go, and before its numbers were asked for: back to where it was taken,
-    /// as while it is held. Whether there was such a part.
+    /// as while it is held. Of several the last one. Whether there was such a part.
     pub fn escape(&mut self, now: f64) -> bool {
-        let coming = self.coming();
+        let coming = self.coming().max_by_key(|(_, d)| d.number);
+        let coming = coming.map(|(machine, _)| machine);
         if let Some(machine) = coming {
             self.go_back(machine, now);
         }
@@ -1070,8 +1073,7 @@ impl Moving {
                 let over = (now - drag.next).clamp(GLIDE[0], GLIDE[1]);
                 drag.next = now;
                 self.take(machine, stand.clone(), now, over);
-                let spent = matches!(drag.by, By::Row { after: 0, .. });
-                if spent && drag.goes_on() {
+                if matches!(drag.by, By::Row { .. }) && drag.is_spent() && drag.goes_on() {
                     return Some(self.gives_up(machine, drag, "it is too far away", now));
                 }
             }
@@ -1088,7 +1090,8 @@ impl Moving {
             Err(e @ QueryError::TimeLimit { .. }) => {
                 drag.end = None;
                 drag.late += u32::from(asked.kind != Kind::OtherWay);
-                if drag.is_free() && !drag.news && drag.late > TOO_LATE {
+                let last = drag.late > TOO_LATE || drag.is_spent();
+                if drag.is_free() && !drag.news && last {
                     return Some(self.gives_up(machine, drag, &e.to_string(), now));
                 }
             }
@@ -1292,6 +1295,14 @@ impl Drag {
         match self.by {
             By::Pointer { after, .. } => after.is_some(),
             By::Row { held, .. } => !held,
+        }
+    }
+
+    /// It has taken all the steps it may take once the button is up.
+    fn is_spent(&self) -> bool {
+        match self.by {
+            By::Pointer { after, .. } => after == Some(0),
+            By::Row { after, .. } => after == 0,
         }
     }
 

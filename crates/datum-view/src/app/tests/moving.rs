@@ -2151,3 +2151,45 @@ fn a_build_the_server_has_no_more_is_not_asked_about_again() {
     }
     assert_eq!(kinds(&rig), ["movable"]);
 }
+
+// ---- what the last review found ----------------------------------------------------------------
+
+/// The place it was let go at took too long, and is asked for again: no press elsewhere makes the
+/// place in between do for it.
+#[test]
+fn a_press_elsewhere_leaves_a_last_step_that_took_too_long_on_its_way() {
+    let s = machine_scene(12);
+    let mut rig = ready();
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    hover(&mut rig, to + Vec2::new(30.0, 0.0));
+    let_go(&mut rig, to + Vec2::new(30.0, 0.0));
+    too_late(&mut rig);
+    let again = last(&rig);
+    let beside = rig.screen(BESIDE);
+    press(&mut rig, beside);
+    let_go(&mut rig, beside);
+    assert_eq!(last(&rig), again, "it is waited for");
+    let cancel = ClientMsg::Cancel { request: again.0 };
+    assert!(!rig.server.get().heard.contains(&cancel));
+    answer(&mut rig, Ok(reached(&s, 9.0)));
+    assert_eq!(settle(&rig).at, vec![vec![9.0]]);
+}
+
+/// The fortieth step after letting go takes too long.
+#[test]
+fn a_last_step_that_takes_too_long_at_the_end_of_all_steps_gives_up() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    flick(&mut rig);
+    for _ in 0..40 {
+        let underway = stand(&s, 3.0, StandEnd::Underway, 2.0);
+        answer(&mut rig, Ok(Answer::Stand(underway)));
+    }
+    assert_eq!(kinds(&rig).iter().filter(|k| **k == "pull").count(), 41);
+    too_late(&mut rig);
+    assert_eq!(kinds(&rig).last(), Some(&"pull"), "no numbers");
+    assert!(rig.says("could not be reached: it took longer than 2 s"));
+    assert!(!displaced(&rig), "back to where it was taken");
+    assert!(changes(&rig).is_empty());
+}
