@@ -307,6 +307,14 @@ fn is_group(shape: &Shape) -> bool {
     matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse)
 }
 
+/// The parts of a group, none of any other shape. (Those in it that are seated are what was moved there.)
+pub(crate) fn parts_of_group(design: &Design, shape: &Shape) -> Vec<ShapeId> {
+    match is_group(shape) {
+        true => crate::assembly::parts_of(design, &shape.inputs),
+        false => Vec::new(),
+    }
+}
+
 fn is_union(design: &Design, shape: ShapeId) -> bool {
     let shape = design.shapes.get(shape.0);
     shape.is_some_and(|s| matches!(s.kind, ShapeKind::Union))
@@ -1069,7 +1077,7 @@ impl Seats {
 }
 
 /// The parts of the `group` that stand in a seat in it, and where that is, by the shapes that were built.
-fn seated_in(design: &Design, group: ShapeId) -> BTreeMap<ShapeId, Transform> {
+pub(crate) fn seated_in(design: &Design, group: ShapeId) -> BTreeMap<ShapeId, Transform> {
     let inputs = design.shapes.get(group.0).map(|s| &s.inputs[..]);
     let parts = crate::assembly::parts_of(design, inputs.unwrap_or_default());
     let seat = |part: &ShapeId| {

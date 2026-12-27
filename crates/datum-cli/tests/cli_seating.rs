@@ -255,6 +255,143 @@ fn what_a_connector_has_seated_inside_a_part_is_measured_there() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What `datum verify` says of each obligation of the design, in their order: the first word, and what it is about.
+fn verdicts(dir: &Path, src: &str) -> Vec<(String, String)> {
+    std::fs::write(dir.join("verdicts.datum"), src).expect("write the design");
+    let (_, text) = run(dir, &["verify", "verdicts.datum"]);
+    let told = text.lines().filter_map(|line| {
+        let (verdict, about) = line.split_once(": ")?;
+        let about = about.split_once(" [fdm]")?.0;
+        let is = ["PASS", "FAIL", "INDETERMINATE"].contains(&verdict);
+        is.then(|| (verdict.to_string(), about.to_string()))
+    });
+    let told: Vec<_> = told.collect();
+    assert_eq!(
+        told.len(),
+        src.matches("obligation(").count(),
+        "{src}\n{text}"
+    );
+    told
+}
+
+/// Three parts on top of each other, 1 mm apart or 5 mm into each other, and one beside them. The second and the
+/// third are either written there, or somewhere else with connectors that put them there.
+fn stack(apart: bool, built: Option<[&str; 2]>, obligations: &str, emits: &str) -> String {
+    let marker = "box(1mm, 1mm, 1mm)";
+    let (b, e) = if apart { (11, 22) } else { (5, 9) };
+    let parts = match built {
+        None => format!(
+            "    let b = move(box(10mm, 10mm, 10.5mm), 0mm, 0mm, {b}mm);
+    let e = move(box(10mm, 10mm, 11mm), 0mm, 0mm, {e}mm);\n"
+        ),
+        Some([at_b, at_e]) => format!(
+            "    let b = move(box(10mm, 10mm, 10.5mm), {at_b});
+    let e = move(box(10mm, 10mm, 11mm), {at_e});
+    glue(provide(a.t, S {{ d: 1mm }}, move({marker}, 0mm, 0mm, {b}mm)), provide(b.b, S {{ d: 1mm }}, move({marker}, {at_b})));
+    glue(provide(b.t, S {{ d: 1mm }}, move(move({marker}, 0mm, 0mm, {}mm), {at_b})), provide(e.b, S {{ d: 1mm }}, move({marker}, {at_e})));\n",
+            e - b
+        ),
+    };
+    format!(
+        "struct S {{ d: Length }}
+fn main() {{ process fdm;
+    let a = box(10mm, 10mm, 10mm);
+{parts}    let c = move(box(10mm, 10mm, 12mm), 0mm, 40mm, 0mm);
+    let nick = move(box(1mm, 1mm, 1mm), 0mm, 40mm, 0mm);
+    a.material = pla; b.material = pla; e.material = pla;
+    let ab = union(a, b);
+    let ae = union(a, e);
+    let abe = union(a, b, e);
+{obligations}    {emits}
+}}
+"
+    )
+}
+
+/// Where the parts are built that connectors move: somewhere, or both in the first part.
+const BUILT: [[&str; 2]; 2] = [
+    ["3mm, 80mm, 7mm", "-60mm, 0mm, 7mm"],
+    ["0mm, 0mm, 0mm", "0mm, 0mm, 0mm"],
+];
+
+// Value: protects=a group that an obligation names is measured with its parts in the seats that connectors give them, in every part it is in; fails_when=what the solids share is measured where they were built, or left open since they were moved; why_new=two cubes 1 mm apart had a volume between 1000 and 2000 mm³ (INDETERMINATE), then a `fuse` that is all of the deliverable one of 2000 where they overlap (a false pass); seam=discharge::Layout; no_claim=a measuring shape, which is cut where the parts are built
+#[test]
+fn an_obligation_on_a_group_sees_its_parts_in_their_seats() {
+    let dir = scratch("named");
+    let mm3 = "1mm * 1mm * 1mm, fdm);\n";
+    let obligations = format!(
+        "    obligation(volume(ab) >= 2000 * {mm3}    obligation(volume(ab) <= 2000 * {mm3}    obligation(volume(ae) >= 2090 * {mm3}    obligation(volume(ae) <= 2050 * {mm3}    obligation(volume(abe) <= 3000 * {mm3}    obligation(mass(ab) <= 0.024N / standard_gravity(), fdm);
+    obligation(interference(ab) <= 0.0, fdm);
+    obligation(interference(abe) <= 0.0, fdm);
+    obligation(clearance(a, b) >= 0.9mm, fdm);
+    obligation(clearance(ab, c) >= 29mm, fdm);\n"
+    );
+    let mut decided = 0;
+    for emits in [
+        "emit fuse(a, b, e, c);",
+        "emit fuse(union(ab, e), c);",
+        "emit move(union(abe, c), 50mm, 0mm, 0mm);",
+        "emit cut(union(a, b, e, c), nick);",
+        "emit cut(union(abe, c), nick); emit assembly(abe, c);",
+        "emit cut(union(abe, c), nick); emit move(rotate(union(abe, c), 1, 2, 3, 40deg), 9mm, 0mm, 0mm);",
+        "emit assembly(c, move(abe, 0mm, 0mm, 3mm));",
+    ] {
+        for apart in [true, false] {
+            let by_hand = verdicts(&dir, &stack(apart, None, &obligations, emits));
+            for built in BUILT {
+                let seated = verdicts(&dir, &stack(apart, Some(built), &obligations, emits));
+                for (seated, by_hand) in seated.iter().zip(&by_hand) {
+                    // (Two copies that the author moves are more than one place, whoever puts their parts together.)
+                    let open = by_hand.0 == "INDETERMINATE";
+                    decided += usize::from(!open);
+                    assert!(open || seated == by_hand, "{apart} {built:?} {emits}: {seated:?}, {by_hand:?}");
+                }
+            }
+        }
+    }
+    assert!(decided > 150, "{decided}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=parts that are in different groups inside one another are never measured as they were built; fails_when=a move into a seat is left out although no group has both parts; why_new=a proposal for the test above passed `volume(ae) <= 2050` of two solids 12 mm apart (2100); seam=held::is_one_group; no_claim=that such a volume is known: it may stay open
+#[test]
+fn parts_of_groups_inside_groups_are_never_measured_where_they_were_built() {
+    let dir = scratch("nested");
+    let mm3 = "1mm * 1mm * 1mm, fdm);\n";
+    let obligations = format!(
+        "    obligation(volume(ae) <= 2050 * {mm3}    obligation(volume(ae) >= 2090 * {mm3}    obligation(volume(ab) <= 2000 * {mm3}    obligation(volume(ab) >= 2000 * {mm3}    obligation(volume(abe) <= 3000 * {mm3}    obligation(interference(ae) <= 0.0, fdm);
+    obligation(interference(abe) <= 0.0, fdm);
+    obligation(clearance(a, e) >= 0.9mm, fdm);
+    obligation(clearance(ab, e) >= 0.9mm, fdm);\n"
+    );
+    let mut decided = 0;
+    for emits in [
+        "emit fuse(fuse(a, b), e, c);",
+        "emit fuse(a, fuse(b, e), c);",
+        "emit cut(union(fuse(a, b), e, c), nick); emit assembly(fuse(a, b), e, c);",
+        "emit fuse(c, fuse(fuse(fuse(a, b), move(nick, 0mm, 20mm, 0mm)), e));",
+        "emit fuse(fuse(a, b), e, c); emit assembly(a, b, e, c);",
+        "emit fuse(a, b, c); emit fuse(b, e);",
+    ] {
+        for apart in [true, false] {
+            let by_hand = verdicts(&dir, &stack(apart, None, &obligations, emits));
+            for built in BUILT {
+                let seated = verdicts(&dir, &stack(apart, Some(built), &obligations, emits));
+                for (seated, by_hand) in seated.iter().zip(&by_hand) {
+                    let open = seated.0 == "INDETERMINATE";
+                    assert!(
+                        open || seated == by_hand,
+                        "{apart} {built:?} {emits}: {seated:?}, {by_hand:?}"
+                    );
+                    decided += usize::from(!open);
+                }
+            }
+        }
+    }
+    assert!(decided > 100, "{decided}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=no command writes a file of a design whose connector is not followed; fails_when=build, export or the assembly leave the check out; why_new=the codes are new; seam=none; no_claim=none
 #[test]
 fn nothing_is_written_where_a_connector_is_not_followed() {

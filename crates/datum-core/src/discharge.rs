@@ -1552,7 +1552,11 @@ impl Poses {
             Ok((pairs, unproven)) => {
                 let mut tree = crate::step_names::flat_tree(design, x, "");
                 let mut all = crate::assembly::leaf_members(design, x).into_iter();
-                (tree.children).retain(|_| all.next().is_none_or(|leaf| leaves.contains(&leaf)));
+                // (A part in its seat has the name of the part.)
+                let named = |x: &ShapeId| design.seated.get(x).copied();
+                let is = |x: &ShapeId, leaf| *x == leaf || named(x) == Some(leaf);
+                let has = |leaf| leaves.iter().any(|x| is(x, leaf));
+                (tree.children).retain(|_| all.next().is_none_or(has));
                 within_result(obligation, pred, &pairs, Some(&tree), unproven.as_deref())
             }
             Err(e) => unmeasured(format!(
@@ -3172,29 +3176,47 @@ struct Leaf {
 struct Layout {
     /// Those of the assembly that the shape is. (In a part they stand where the design has them.)
     poses: Result<crate::geom::MemberTransforms, String>,
-    /// The outermost unions of several members, each as its leaf members, and whether it is the assembly.
-    unions: Vec<(std::collections::BTreeSet<ShapeId>, bool)>,
+    /// The groups of several members.
+    groups: Vec<Members>,
     /// Every shape the lowering builds.
     built: std::collections::BTreeSet<ShapeId>,
 }
 
+/// The leaf members of a group: of an outermost union, or of a `fuse`.
+struct Members {
+    /// Each by the shape that the design has for it, and where its seat is ([`Design::seated`]).
+    at: std::collections::BTreeMap<ShapeId, crate::assembly::Transform>,
+    /// It is the assembly, whose connectors place them ([`Layout::poses`]).
+    assembly: bool,
+}
+
+impl Members {
+    fn has_all(&self, members: &[ShapeId]) -> bool {
+        members.iter().all(|m| self.at.contains_key(m))
+    }
+}
+
 impl Layout {
     fn new(design: &Design, root: ShapeId) -> Self {
-        let mut unions = Vec::new();
+        let mut groups = Vec::new();
         let mut built = std::collections::BTreeSet::new();
         let mut open = vec![root];
         while let Some(id) = open.pop() {
             let Some(shape) = design.shapes.get(id.0).filter(|_| built.insert(id)) else {
                 continue;
             };
-            if matches!(shape.kind, crate::ir::ShapeKind::Union) {
-                let members = crate::assembly::leaf_members(design, id);
-                open.extend(&members);
-                if members.len() > 1 {
-                    unions.push((members.into_iter().collect(), id == root));
-                }
-            } else {
-                open.extend(&shape.inputs);
+            let is_union = matches!(shape.kind, crate::ir::ShapeKind::Union);
+            let members = crate::seating::parts_of_group(design, shape);
+            open.extend(if is_union { &members } else { &shape.inputs });
+            if members.len() > 1 {
+                let seats = crate::seating::seated_in(design, id);
+                let named = |m: &ShapeId| design.seated.get(m).copied().unwrap_or(*m);
+                let home = crate::assembly::Transform::IDENTITY;
+                let seat = |m| (m, seats.get(&m).copied().unwrap_or(home));
+                groups.push(Members {
+                    at: members.iter().map(named).map(seat).collect(),
+                    assembly: is_union && id == root,
+                });
             }
         }
         // (Where nothing is placed there is nothing to solve, and nothing that can fail.)
@@ -3205,21 +3227,28 @@ impl Layout {
         };
         Layout {
             poses,
-            unions,
+            groups,
             built,
         }
     }
 
-    /// How `members` stand to the first of them, and where that one stands: in the `assembly`, or in a
-    /// part.
-    fn arrangement(&self, members: &[ShapeId], assembly: bool) -> Result<Arrangement, String> {
+    /// How `members` stand to the first of them, and where that one stands: in this `group`, or as they were built.
+    fn arrangement(
+        &self,
+        members: &[ShapeId],
+        group: Option<&Members>,
+    ) -> Result<Arrangement, String> {
         use crate::assembly::Transform;
-        let at: Vec<Transform> = match assembly {
-            true => {
+        let at: Vec<Transform> = match group {
+            Some(group) if group.assembly => {
                 let poses = self.poses.as_ref().map_err(String::clone)?;
                 members.iter().map(|&m| poses.get(m)).collect()
             }
-            false => vec![Transform::IDENTITY; members.len()],
+            Some(group) => {
+                let at = members.iter().map(|m| group.at.get(m).copied());
+                at.map(|at| at.unwrap_or(Transform::IDENTITY)).collect()
+            }
+            None => vec![Transform::IDENTITY; members.len()],
         };
         let first = at.first().copied().unwrap_or(Transform::IDENTITY);
         let back = first.inverse();
@@ -3318,7 +3347,7 @@ impl VolumeMemo {
     }
 
     /// How the `members` (two or more) of one body of `parts` stand to each other: as in the
-    /// emitted deliverables that put all of them into one union, each arrangement once, and in
+    /// emitted deliverables that put all of them into one group, each arrangement once, and in
     /// none as the part that holds them places them. (A deliverable that holds only some of them
     /// says nothing about how they stand to the others.)
     fn arrangements(
@@ -3330,11 +3359,8 @@ impl VolumeMemo {
         let mut out: Vec<Arrangement> = Vec::new();
         for root in self.roots.clone() {
             let layout = self.layout(design, root);
-            for (union, assembly) in &layout.unions {
-                if !members.iter().all(|m| union.contains(m)) {
-                    continue;
-                }
-                let here = layout.arrangement(members, *assembly)?;
+            for group in layout.groups.iter().filter(|g| g.has_all(members)) {
+                let here = layout.arrangement(members, Some(group))?;
                 if !out.iter().any(|a| a.is_like(&here)) {
                     out.push(here);
                 }
@@ -3344,8 +3370,8 @@ impl VolumeMemo {
             let mut layouts = parts.iter().map(|&part| self.layout(design, part));
             let holder = layouts.find(|l| members.iter().all(|m| l.built.contains(m)));
             let holder = holder.ok_or(SPLIT_BODY)?;
-            let mut unions = holder.unions.iter().filter(|(_, assembly)| *assembly);
-            let assembly = unions.any(|(union, _)| members.iter().all(|m| union.contains(m)));
+            let mut groups = holder.groups.iter().filter(|group| group.assembly);
+            let assembly = groups.find(|group| group.has_all(members));
             out.push(holder.arrangement(members, assembly)?);
         }
         Ok(out)

@@ -542,6 +542,17 @@ impl Stand<'_> {
     }
 }
 
+/// Whether one group of the deliverable with these frames has all of these as its own parts, not in further groups.
+fn is_one_group(design: &Design, frames: &Frames, these: &[(ShapeId, Stand<'_>)]) -> bool {
+    let mut groups = frames.keys().filter_map(|id| design.shapes.get(id.0));
+    groups.any(|group| {
+        let parts = crate::seating::parts_of_group(design, group);
+        let is = |part: &ShapeId, x: ShapeId| *part == x || design.seated.get(part) == Some(&x);
+        let mut these = these.iter();
+        these.all(|(x, _)| parts.iter().any(|part| is(part, *x)))
+    })
+}
+
 /// What a measurement of these pieces is sure of.
 fn sure(stand: &[Stand<'_>]) -> Sure {
     let cut = stand.iter().find(|s| s.kept == Kept::Part);
@@ -1126,7 +1137,7 @@ impl Held {
             let mut bodies = bodies.iter();
             bodies.any(|body| !self.is_one_body(design, (root, frames), pred, body))
         };
-        let mut apart = is_apart(None, all);
+        let mut apart = false;
         let mut stand = Vec::new();
         for &piece in bodies.iter().flatten() {
             stand.push(anywhere(piece)?);
@@ -1142,6 +1153,10 @@ impl Held {
             if let (Ok(stand), None | Some(Sure::ForLess(_))) = (stand, at_once) {
                 at_once = Some(sure(&stand));
             }
+        }
+        // (Each deliverable has seats of its own, so where one has them all these are not held against each other.)
+        if at_once.is_none() || design.seated.is_empty() {
+            apart |= is_apart(None, all);
         }
         Ok(told(at_once.unwrap_or_else(|| sure(&stand)), apart))
     }
@@ -1161,7 +1176,7 @@ impl Held {
     }
 
     /// Whether those of the members of a `body` that a deliverable has stand to each other as they are measured. (Where
-    /// connectors put the members of a deliverable the measurement asks itself.)
+    /// connectors put the members of a deliverable, or of a group inside a part, the measurement asks itself.)
     fn is_one_body(
         &self,
         design: &Design,
@@ -1169,8 +1184,28 @@ impl Held {
         pred: &ObligationPredicate,
         body: &[ShapeId],
     ) -> bool {
-        let stand = |&piece| self.emitted(design, there, pred, (piece, pred.a)).ok();
-        let there: Vec<Stand<'_>> = body.iter().filter_map(stand).collect();
+        let stand = |&part| {
+            Some((
+                part,
+                self.emitted(design, there, pred, (part, pred.a)).ok()?,
+            ))
+        };
+        let mut stand: Vec<(ShapeId, Stand<'_>)> = body.iter().filter_map(stand).collect();
+        // (The seats of a group that has all of them are known. Another move into a seat is one like any other.)
+        let is_seat = |step: &Step, part: &ShapeId| matches!(step, Step::Move(by) if design.seated.get(by) == Some(part));
+        let mut steps = stand.iter().flat_map(|(part, s)| {
+            let steps = s.place.iter().flatten();
+            steps.map(move |step| (step, part))
+        });
+        let seated = steps.any(|(step, part)| is_seat(step, part));
+        if seated && is_one_group(design, there.1, &stand) {
+            for (part, s) in &mut stand {
+                if let Some(place) = s.place.to_mut() {
+                    place.retain(|step| !is_seat(step, part));
+                }
+            }
+        }
+        let there: Vec<Stand<'_>> = stand.into_iter().map(|(_, s)| s).collect();
         let Some((first, others)) = there.split_first() else {
             return true;
         };
