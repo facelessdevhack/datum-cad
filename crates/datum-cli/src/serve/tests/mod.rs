@@ -5,6 +5,7 @@
 mod builds;
 mod messages;
 mod mounting;
+mod moving;
 mod params;
 mod queries;
 mod render;

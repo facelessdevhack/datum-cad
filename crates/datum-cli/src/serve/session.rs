@@ -580,9 +580,7 @@ impl Session {
                 let shown = self.shows.as_ref().filter(|s| s.generation == generation);
                 let kept = match shown {
                     Some(shows) => Some(Kept::Scene(shows.scene.clone())),
-                    None => {
-                        (self.kept.get(&generation)).map(|kept| Kept::Files(kept.dir.clone()))
-                    }
+                    None => (self.kept.get(&generation)).map(|kept| Kept::Files(kept.dir.clone())),
                 };
                 let _ = reply.send(kept);
             }
@@ -751,7 +749,14 @@ impl Session {
         let held = self.panel.as_ref().map(|p| p.joints.pins().clone());
         self.built_joints = held.unwrap_or_default();
         let (pins, joints) = (self.built_with.len(), self.built_joints.len());
-        tracing::info!(generation, ?trigger, replaced, pins, joints, "build started");
+        tracing::info!(
+            generation,
+            ?trigger,
+            replaced,
+            pins,
+            joints,
+            "build started"
+        );
         if !design.exists() {
             let path = design.display().to_string();
             self.finish(
@@ -1414,8 +1419,7 @@ impl Session {
         // Each by itself: what is wrong with one is no reason to forget the other.
         let of_joints = panel.joints.set(joints);
         (panel.set(pins, edited).and(of_joints)).map_err(SessionError::Refused)?;
-        let built =
-            *panel.pins() == self.built_with && *panel.joints.pins() == self.built_joints;
+        let built = *panel.pins() == self.built_with && *panel.joints.pins() == self.built_joints;
         let done = matches!(self.status.state, BuildState::Done { .. });
         if built && (self.running.is_some() || done) {
             // They let go of a slider that stands where it stood: the build for it is there, or on

@@ -57,7 +57,11 @@ impl Drags {
             Query::Settle(settle) => (settle.drag, format!("node {}", settle.assembly)),
             _ => return,
         };
-        if self.open.get(&tab).is_some_and(|drag| drag.number != number) {
+        if self
+            .open
+            .get(&tab)
+            .is_some_and(|drag| drag.number != number)
+        {
             self.end(tab, "given up");
         }
         let drag = self.open.entry(tab).or_insert_with(|| Drag {
@@ -86,8 +90,16 @@ impl Drags {
                     joints,
                     other_side,
                     ..
-                } => tracing::info!(generation, ?tab, drag = number, ms, ?pins, ?joints,
-                    other_side, "numbers of the pose"),
+                } => tracing::info!(
+                    generation,
+                    ?tab,
+                    drag = number,
+                    ms,
+                    ?pins,
+                    ?joints,
+                    other_side,
+                    "numbers of the pose"
+                ),
                 Settled::Refused { diagnostics } => {
                     let why: Vec<_> = diagnostics.iter().map(|d| &d.message).collect();
                     tracing::info!(generation, ?tab, drag = number, ms, ?why, "no numbers");

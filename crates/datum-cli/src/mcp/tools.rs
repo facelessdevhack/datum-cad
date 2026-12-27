@@ -1579,7 +1579,10 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>, tried: &Tried) -> 
             true => vec![format!("{}{ask}", lines[0])],
             false => vec![lines.remove(0), ask.to_string()],
         };
-        let wanted = [text::wanted(&m.parameters), text::wanted_of_joints(m)];
+        let wanted = [
+            text::wanted(&m.parameters),
+            text::wanted_of_joints(&m.joints, m.parameters.len()),
+        ];
         let wanted = wanted.iter().filter(|part| !part.is_empty());
         lines.extend(wanted.map(|part| indented(part, "  ")));
         lines.push(format!(

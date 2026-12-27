@@ -188,9 +188,10 @@ impl JointPanel {
                 }
             }
             self.known.extend(machine.joints.iter().map(|joint| {
-                let row = machine.rows.iter().find(
-                    |row| matches!(&row.of, RowOf::Joint { name } if *name == joint.name),
-                );
+                let row = machine
+                    .rows
+                    .iter()
+                    .find(|row| matches!(&row.of, RowOf::Joint { name } if *name == joint.name));
                 let same = |old: &&Known| name_of(&old.joint) == name_of(joint);
                 Known {
                     joint: joint.clone(),
@@ -222,7 +223,11 @@ impl JointPanel {
             let name = &change.joint.name;
             if !arrived {
                 self.received.remove(name);
-            } else if self.pins.get(name).is_some_and(|held| held.pin == change.to) {
+            } else if self
+                .pins
+                .get(name)
+                .is_some_and(|held| held.pin == change.to)
+            {
                 self.received.insert(name.clone());
             }
         }
@@ -240,9 +245,8 @@ impl JointPanel {
         let shown = known.filter(|k| k.row.is_some() || self.typed(&k.joint.name).is_some());
         let rows = shown.map(|known| {
             let name = &known.joint.name;
-            let (range, value) = (known.row.as_ref()).map_or((None, None), |row| {
-                (row.range, Some(row.value))
-            });
+            let (range, value) =
+                (known.row.as_ref()).map_or((None, None), |row| (row.range, Some(row.value)));
             JointRow {
                 joint: known.joint.clone(),
                 value,

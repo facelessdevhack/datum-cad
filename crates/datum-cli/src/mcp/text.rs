@@ -3,9 +3,9 @@
 
 use datum_view_proto::{
     read_from_file, BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, FreePlane, JointChange,
-    JointPin, MeasureContext,
-    MeasureKind, MeasuredEnd, Measurement, NodeRole, ParamChange, PickContext, PickScope,
-    PickedNode, Scene, SectionPlane, SnapKind, SourceRef, Surface, ViewState, ViewerMessage,
+    JointPin, MeasureContext, MeasureKind, MeasuredEnd, Measurement, NodeRole, ParamChange,
+    PickContext, PickScope, PickedNode, Scene, SectionPlane, SnapKind, SourceRef, Surface,
+    ViewState,
 };
 use serde_json::{json, Value};
 
@@ -718,9 +718,9 @@ pub fn wanted(values: &[ParamChange]) -> String {
     all.join("\n")
 }
 
-/// The positions of joints a message asks for, counted on after its parameters. No parameter sets
+/// The positions of joints a message asks for, counted on after its `parameters`. No parameter sets
 /// them, so what to write is an argument of the joint's call.
-pub fn wanted_of_joints(m: &ViewerMessage) -> String {
+pub fn wanted_of_joints(joints: &[JointChange], parameters: usize) -> String {
     let one = |(i, c): (usize, &JointChange)| {
         let joint = &c.joint;
         let own = joint.own.map(|own| spelled(own, &joint.unit));
@@ -732,7 +732,7 @@ pub fn wanted_of_joints(m: &ViewerMessage) -> String {
             (JointPin::Released, Some(own)) => format!("{}: no position, not {own}", joint.name),
             (JointPin::Released, None) => format!("{}: no position", joint.name),
         };
-        let mut lines = vec![format!("{}. {first}", m.parameters.len() + i + 1)];
+        let mut lines = vec![format!("{}. {first}", parameters + i + 1)];
         lines.push(match &joint.source {
             Some(s) => format!("   the joint is at {}", place_and_excerpt(s)),
             None => "   the viewer does not know where the joint is written".to_string(),
@@ -757,12 +757,13 @@ pub fn wanted_of_joints(m: &ViewerMessage) -> String {
             lines.push(format!("   {why}"));
         }
         if given && joint.unranged {
-            let why = "the joint has no range, and it needs one to hold a position: write a range too";
+            let why =
+                "the joint has no range, and it needs one to hold a position: write a range too";
             lines.push(format!("   {why}"));
         }
         lines.join("\n")
     };
-    let all: Vec<String> = m.joints.iter().enumerate().map(one).collect();
+    let all: Vec<String> = joints.iter().enumerate().map(one).collect();
     all.join("\n")
 }
 
@@ -919,6 +920,62 @@ pub fn indented(text: &str, by: &str) -> String {
 mod tests {
     use super::*;
     use crate::mcp::sample;
+    use datum_view_proto::Joint;
+
+    // Value: protects=an agent that gets the position of a joint knows which joint it is, where to
+    // write it, and what else it has to change; fails_when=the formula, the range that is missing or
+    // a released position is not said.
+    #[test]
+    fn a_wanted_position_says_all_there_is_to_change() {
+        let at = |line, excerpt: &str| {
+            Some(SourceRef {
+                file: "arm.datum".into(),
+                line,
+                end_line: line,
+                excerpt: excerpt.into(),
+                ..SourceRef::default()
+            })
+        };
+        let joint = |number: u32, formula: Option<&str>| Joint {
+            name: format!("joint {number}"),
+            assembly: "arm".into(),
+            copy: 1,
+            copies: 1,
+            members: ["foot".into(), "hand".into()],
+            number,
+            source: at(7, "pivot(a, b, turn * 2)"),
+            position: at(8, "turn * 2"),
+            own: Some(10.0),
+            formula: formula.map(str::to_string),
+            unit: "deg".into(),
+            unranged: true,
+        };
+        let position = JointChange {
+            joint: joint(1, Some("turn * 2")),
+            to: JointPin::Position("37deg".into()),
+        };
+        let released = JointChange {
+            joint: joint(2, None),
+            to: JointPin::Released,
+        };
+        let joints = [position, released];
+        let text = wanted_of_joints(&joints, 2);
+        let (one, two) = text.split_once("\n4. ").unwrap();
+        for said in [
+            "3. joint 1: position 37deg instead of 10deg",
+            "arm.datum:7",
+            "arm.datum:8",
+            "`turn * 2`; with the value",
+            "write a range too",
+        ] {
+            assert!(one.contains(said), "{said}: {one}");
+        }
+        assert!(two.starts_with("joint 2: no position, not 10deg"), "{two}");
+        assert!(!two.contains("range"), "{two}");
+        let json = joints_json(&joints);
+        assert_eq!(json[0]["needs_a_range"], true);
+        assert_eq!(json[1]["released"], true);
+    }
 
     #[test]
     fn numbers_read_like_a_drawing() {

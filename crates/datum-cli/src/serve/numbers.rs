@@ -4,8 +4,8 @@
 //! by the process that answers it, which gets them from the agent too.)
 
 use datum_view_proto::{
-    Apart, Camera, Coordinates, Query, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS, MAX_PARAMETERS,
-    MAX_PICKS,
+    Apart, Camera, Coordinates, Query, SectionPlane, ViewState, ViewerMessage, MAX_MEASUREMENTS,
+    MAX_PARAMETERS, MAX_PICKS,
 };
 
 /// How wide or high a 3D view can be, points.
@@ -136,7 +136,11 @@ pub(super) fn check_motion(query: &Query, counts: Counts) -> Result<(), String> 
                 false => Err("that is no position of a joint".to_string()),
             }
         }
-        Query::Settle(settle) => known(settle.assembly).and_then(|()| pose(&settle.at)),
+        Query::Settle(settle) => {
+            known(settle.assembly)?;
+            pose(&settle.from)?;
+            pose(&settle.at)
+        }
         _ => Ok(()),
     }
 }
