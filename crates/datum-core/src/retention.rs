@@ -45,8 +45,9 @@
 //! transform) taints the claim INDETERMINATE — never a pass. A claim with no
 //! blocker that qualifies or may (above) and no taint is a confident FAIL → the part is loose
 //! (`E0366`).
-//! Sampling under-estimates the swept volume, so a missed thin blocker can only
-//! report a part loose that is in fact retained — the safe direction.
+//! Sampling under-estimates a lift's swept volume, so a missed thin blocker can only
+//! report a part loose that is in fact retained — the safe direction. A pivot's, slide's or
+//! rail's slide along its pin / guide is certified between the samples ([`slide_off`]).
 //!
 //! Determinism: members are scanned in member order, samples in a fixed order, the
 //! fixpoint in member order; everything is a `Vec`.
@@ -1528,7 +1529,7 @@ fn groove_search(
                 let Some(((s0, s1), ends)) = beside(g, c) else {
                     continue;
                 };
-                for f in [0.5, 0.1, 0.9] {
+                for f in [0.5, 0.02, 0.98, 0.1, 0.9] {
                     let u = s0 + f * (s1 - s0);
                     if planes.len() < GROOVE_PLANES
                         && planes.iter().all(|&(v, _)| (u - v).abs() > GROOVE_APART_MM)

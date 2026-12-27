@@ -464,50 +464,52 @@ fn main() {
 }
 "#;
 
-// Value: protects=a groove capture holds only while the ONE section it was certified in (the
-// carriage's spokes are exact material only there) still faces the guide's walls: the
-// rearmost section station of the tenon (x = 21.25) leaves the 40 mm groove after 18.75 mm,
-// so the end block 19.5 mm ahead is no proven stop (no RETAINED), but the tenon may still be
-// held when it meets it, so that side is no slide-off either (INDETERMINATE, no E0366); the
-// open end stays NOT RETAINED, E0366; fails_when=the engagement credits the carriage's other
-// sections, known only at sampled points, while they still face the walls (review finding
-// outside-voice#5: `(cb - ga, gb - ca)` gives 20 mm, the block counts — RETAINED), or the
-// groove's lower bound is read as the slide-off distance (pass-2 outside-voice#2: a second
-// NOT RETAINED / E0366 at the block); why_new=outside-voice#5, p2 outside-voice#2;
-// seam=the kernel's rays and point classifier; no_claim=this uniform tenon is in fact still
-// 0.5 mm deep in the groove at the block — the bound is conservative there, a stop past the
-// last certified section's exit is never counted
+// Value: protects=a groove capture holds as far as a measured section of the tenon still faces the
+// guide's walls, and no farther: the tenon's tail leaves the 40 mm groove after 20 mm, so the end
+// block 19.5 mm ahead stops it (RETAINED) and one 20.5 mm ahead does not (INDETERMINATE, the
+// groove's length is a lower bound: no E0366 either); the open end stays NOT RETAINED, E0366;
+// fails_when=only the section the capture was found in counts (the tenon is let go after 18.75 mm:
+// undecided at 19.5), or the capture is carried past the tenon's tail (RETAINED at 20.5), or the
+// lower bound is read as the slide-off distance (a second E0366 at the block); why_new=review
+// findings outside-voice#5 and p2 outside-voice#2; seam=the kernel's rays and point classifier;
+// no_claim=a tenon that changes its section (datum-occt's slide_off tests)
 #[test]
-fn a_groove_capture_holds_only_while_its_certified_section_faces_the_walls() {
+fn a_groove_capture_holds_only_while_a_measured_section_faces_the_walls() {
     let dir = scratch("keyhole_short");
-    let f = write(&dir, "short.datum", KEYHOLE_SHORT);
-    let (code, out) = run(&["assembly", &f]);
-    assert_eq!(code, Some(1), "{out}");
-    assert!(
-        !out.contains("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0"),
-        "the block lies past where the certified section leaves the groove's walls:\n{out}"
-    );
-    assert!(
-        out.contains(
-            "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from sliding off \
-             its pin / guide this way"
-        ) && out.contains("[E0366]"),
-        "the open end:\n{out}"
-    );
-    // The block side: the tenon may still be held there, so neither a stop nor a slide-off.
-    assert_eq!(
-        out.matches("NOT RETAINED: part #1").count(),
-        1,
-        "only the open end slides off:\n{out}"
-    );
-    assert_eq!(out.matches("[E0366]").count(), 1, "{out}");
-    assert!(
-        out.contains(
-            "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 beyond the \
-             length its tenon is proven held in a groove of its guide"
-        ),
-        "the block side is undecided:\n{out}"
-    );
+    let farther = KEYHOLE_SHORT
+        .replace("49.5mm", "50.5mm")
+        .replace("54.5mm", "55.5mm");
+    for (block, src) in [("19.5", KEYHOLE_SHORT), ("20.5", &farther)] {
+        let f = write(&dir, "short.datum", src);
+        let (code, out) = run(&["assembly", &f]);
+        assert_eq!(code, Some(1), "{block}:\n{out}");
+        assert_eq!(
+            out.matches("RETAINED: part #1 on its pin / guide slide-off — stopped by part #0")
+                .count(),
+            usize::from(block == "19.5"),
+            "a block {block} mm ahead:\n{out}"
+        );
+        assert_eq!(
+            out.matches(
+                "INDETERMINATE: part #1 on its pin / guide slide-off — it runs into part #0 beyond \
+                 the length its tenon is proven held in a groove of its guide"
+            )
+            .count(),
+            usize::from(block == "20.5"),
+            "a block {block} mm ahead:\n{out}"
+        );
+        // The open end alone slides off.
+        assert_eq!(
+            out.matches(
+                "NOT RETAINED: part #1 on its pin / guide slide-off — nothing stops it from \
+                 sliding off its pin / guide this way"
+            )
+            .count(),
+            1,
+            "{block}:\n{out}"
+        );
+        assert_eq!(out.matches("[E0366]").count(), 1, "{block}:\n{out}");
+    }
 }
 
 /// A Ø6 round tenon (x = 20..30) on a 1.6 mm neck in a Ø6.6 keyhole channel under a 2 mm

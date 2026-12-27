@@ -347,6 +347,16 @@ pub(super) fn probe_axial(
         .max(declared.unwrap_or(0.0));
     let (stop, at) = match way(scene, backend, shared, (&own, &theirs), d, to) {
         Way::Clear => {
+            // (A pin that is not found where the locators say: that comes first.)
+            let conn = scene.design.connectors.get(claim.connector);
+            let pivot = conn.is_some_and(|c| matches!(c.kind, ConnectorKind::Pivot { .. }));
+            if let (true, AxialLimit::Unmeasured { why, .. }) = (pivot, &limit) {
+                let why = format!(
+                    "nothing is in its way over {to:.2}mm, but {why}, so how far it is on its pin \
+                     is not known"
+                );
+                return undecided(probe, Some(why));
+            }
             probe.unproven = Some(format!(
                 "{FREE}: nothing is in the way of {me} over {to:.2}mm, until it is clear of {other}"
             ));

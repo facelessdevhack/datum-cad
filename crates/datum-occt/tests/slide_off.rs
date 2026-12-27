@@ -204,11 +204,18 @@ fn tenon_in_a_groove(r: &mut Random) -> Drawn {
     }
     let mut along: Vec<(f64, f64)> = lips.iter().map(|&(_, a, b)| (a, b)).collect();
     along.sort_by(|p, q| p.0.total_cmp(&q.0));
-    let off = leaves((-len, 0.0), &along, 0.0);
+    // The tenon's wings, all along the carriage or at one end of it: they alone are held.
+    let wing = r.mm(2.0, len / 2.0);
+    let wings = match r.next() % 4 {
+        0 => (-wing, 0.0),
+        1 => (-len, wing - len),
+        _ => (-len, 0.0),
+    };
+    let off = leaves(wings, &along, 0.0);
     // Shown where both lips hold the carriage, and over a gap where enough of it is on either side.
     let both = |side: usize| {
         let own = lips.iter().filter(|l| l.0 == side).map(|l| (l.1, l.2));
-        leaves((-len, 0.0), &own.collect::<Vec<_>>(), len / 8.0)
+        leaves(wings, &own.collect::<Vec<_>>(), len / 8.0)
     };
     let proven = both(0).min(both(1));
     let (thick, gap) = (r.mm(0.1, 3.0), r.mm(0.2, off + 5.0));
@@ -241,7 +248,8 @@ fn tenon_in_a_groove(r: &mut Random) -> Drawn {
     }
     body += &format!("    let base = {};\n", one_part(&base, r));
     body += &format!(
-        "    let car = fuse(slab(-{len}mm, 0mm, -10mm, 10mm, 5.2mm, 12mm), slab(-{len}mm, 0mm, -6mm, 6mm, 6mm, 30mm));\n"
+        "    let car = fuse(slab({}mm, {}mm, -10mm, 10mm, 5.2mm, 12mm), slab(-{len}mm, 0mm, -6mm, 6mm, 6mm, 30mm));\n",
+        wings.0, wings.1
     );
     let said = r.mm(1.0, 90.0);
     body += &format!(
