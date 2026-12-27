@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.14.0] - 2026-12-27
+
+### Fixed
+
+- **A boolean with a loft no longer ends in "where two faces cross is not known"** where a flat face meets a wall of the loft. The
+  search for the crossing line cut the flat face into ever thinner strips, for a number that was only rounding, until it gave
+  up.
+- **The error for a join with a group that holds an imported mesh beside a solid counts that group**: "1 of the 2 bodies", not
+  "0 of the 2" (E0446).
+
+## [0.45.13.1] - 2026-12-27
+
+### Fixed
+
+- **A body gets its STL where a hole of a face touches the outline of the face in a point.** Two rings that cross, the middle of
+  one as high as the top of the other, ended with E0519 after more than a minute of work, although `datum inspect` built the
+  body (#281).
+
+## [0.45.12.0] - 2026-12-27
+
+### Fixed
+
+- **A round whose end can only be closed with a surface more than 0.01 mm beside the rolling ball is refused (E0430)** with the
+  place, instead of giving a wrong body (#282, in part).
+
+## [0.45.11.0] - 2026-12-27
+
+### Fixed
+
+- **`interference` finds solids that lie in each other also after something was cut from their group.** Since v0.45.0.0 a `cut` or
+  an `intersect` of a `union` or a pattern welded those of its solids that overlap into one body, so the check passed with
+  0 mm³. **Whoever checked such a group with v0.45.0.0 to v0.45.10.0 should run `datum verify` again.** Each solid of a group is
+  cut by itself now and stays a body of its own, as the language says.
+
 ## [0.45.10.1] - 2026-12-27
 
 ### Added

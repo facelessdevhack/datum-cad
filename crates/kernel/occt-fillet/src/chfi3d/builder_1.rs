@@ -90,6 +90,7 @@ impl Builder {
             rolls: false,
             rolls_on: false,
             rolled_on: false,
+            patch_off: None,
             met_edge: false,
         };
         b.set_params(ta, 1.0e-4, 1.0e-5, 1.0e-4, 1.0e-5, 1.0e-3);
