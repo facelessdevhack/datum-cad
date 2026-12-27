@@ -20,7 +20,11 @@ use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Location, Orientation, 
 use crate::error::{fail, Answer, Failure};
 use crate::integral::area_integral;
 
-/// No face gets more triangles than so many by splitting them. One whose mesh is larger may have as many of them split.
+/// Of a face with more triangles than so many, a quarter of so many are split at once at most. So a split makes at most 6
+/// million triangles of 1.5 million, and 2.25 million more where there are more already: the six splits of `split_to` can
+/// bring a face to 17 million. The limit of the mesher for the whole body (`MOST_NODES`, 10 million triangles) does not
+/// count these, so each face can go beyond it by that much. That needs a mesh that is off by too much almost everywhere.
+/// (The mesher leaves few such triangles: in 30 meshes of twelve bodies the splits added 4 in 100 at most.)
 const MANY_TRIANGLES: usize = 1_500_000;
 
 /// What the mesher is asked for when triangles are to lie within `deflection` (mm) of the surface. It follows this on the

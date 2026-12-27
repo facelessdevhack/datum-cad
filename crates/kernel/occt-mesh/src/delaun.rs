@@ -16,7 +16,7 @@ use occt_gp::{precision, Pnt2d, Vec2d, XY};
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-/// The most triangles that may be made for one face, those that later nodes take out again with them: half a minute of
+/// The most triangles that may be made for one face, those that later nodes take out again with them: about a minute of
 /// computing and 1.2 GB of memory. A node takes 13 to 25 of them, so the mesh of a face may have some 2 million triangles.
 const MOST_MADE: usize = 24_000_000;
 
