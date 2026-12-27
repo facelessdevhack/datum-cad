@@ -945,11 +945,10 @@ impl Builder {
                             continue;
                         }
                     }
-                    if !grown.is_empty() && has_bounds_apart(&grown, [f1, f2], &mut self.context, self.fuzzy_value) {
-                        continue;
-                    }
                     if cp1 && mf_planar.contains(&ShapeKey(f2.clone())) {
-                        fill_map(f1, f2, &mut dmsls);
+                        if grown.is_empty() || !has_bounds_apart(&grown, [f1, f2], &mut self.context, self.fuzzy_value) {
+                            fill_map(f1, f2, &mut dmsls);
+                        }
                     } else if let (Some(ff1), Some(ff2)) = (f1.as_face(), f2.as_face()) {
                         to_check.push((ff1, ff2));
                     }
@@ -2140,7 +2139,7 @@ fn grown_edges(ds: &DS) -> HashMap<ShapeKey, f64> {
     sources
 }
 
-/// Not in OCCT: whether two pieces have the same bounds only because an edge has got a larger tolerance on the way. Then the
+/// Not in OCCT: whether two flat pieces have the same bounds only because an edge has got a larger tolerance on the way. Then the
 /// edge lies on one of them, and beside the other one by more than the edge of the argument is exact. (Two edges between the
 /// same vertices are made one within the tolerance of these, which grows by much where a section line of two nearly parallel
 /// faces ends.) Taken for one, the two pieces lose the film between them without a word.
