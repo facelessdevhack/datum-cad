@@ -700,6 +700,7 @@ fn a_wrong_solid_of_a_banked_rail_is_still_an_error() {
     let mut caught = 0;
     for rail in [
         "rail(15deg, 40mm, 4.0)",
+        "rail(25deg, 0mm, 7.0)",
         "rail(40deg, 0mm, 4.0)",
         "rail(40deg, 20mm, 7.0)",
     ] {
