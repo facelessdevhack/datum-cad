@@ -5,10 +5,10 @@ $ datum check examples/robot_arm.datum
 exit: 0
 stdout: 236 bytes, sha256 7603ccee48f36f57f3a1e2d1fa1c17fae949cb5e9bdf7113e1620f72d50f7a3d
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: robot_arm [fdm] {assembly: 13 parts joined by 18 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for robot_arm (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0
