@@ -4,6 +4,48 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.4.0] - 2026-12-28
+
+### Added
+
+- **`place(x);` says what a machine stands in** (a field, a base plate, a rack; #189). It is left out of the search for the order of assembly. The
+  finished machine is checked against it as before, and so are the bolts that go into it.
+
+### Changed
+
+- **Every other bought part is an obstacle now**, also one that is attached to the ground part, that the ground part goes through, or that stands
+  between two parts beside springs. They were left out without a word, so parts were led through them (#189, #190). A bought part that nothing fixes gets
+  a step of its own.
+- **Designs that stand in something need the new word.** Without it the order can be NO-ORDER or take longer; the message names the part and the
+  line to write, `place(<name>);`.
+
+### Fixed
+
+- **A bolt into the place is checked against all of it**: one with a beam of the place over its head was called reachable.
+- **The wire of a spring that lies wholly inside an obstacle is no longer called clear** (#233).
+- **The messages about parts that keep a machine apart name the ones that are really in the way** (#201, #202).
+
+## [0.46.3.0] - 2026-12-27
+
+### Fixed
+
+- **The fit of a part in a pocket is measured against every copy.** With a pattern of trays and parts, or moved copies of such a group, only the
+  first pair was looked at, so a plug that stood in the wall of the next tray passed (#305).
+- **A pocket that is moved and then cut is measured as it is left.** A right design failed on a wall that the cut takes away (#306).
+- **`datum fusion-push --only <part>` no longer tells to delete the parts it leaves out.** Only parts that are gone from the design are named (#336).
+
+## [0.46.2.0] - 2026-12-27
+
+### Fixed
+
+- **A corner where several rounds meet is right, or an error.** It could be up to 0.8 mm beside the ball, and nothing said so: of 345
+  random bodies that were built seven were off, and 20 of 37 that were fused on one ground. The surface at such a corner is measured against the balls that may stand there now, and more than 0.01 mm off is
+  E0430. Most of these corners are made as a piece of the ball itself (#317).
+- **More rounds can be built**: rounds whose lines nearly meet, and rounds in a hollow of bodies that are fused on one ground. Of 500 random
+  bodies 392 are built instead of 345, of 195 fused ones 101 instead of 37 (#317).
+
+**Whoever exported a body with such a corner should look at the file again.**
+
 ## [0.46.1.0] - 2026-12-27
 
 ### Added

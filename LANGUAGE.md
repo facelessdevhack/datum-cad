@@ -2439,7 +2439,7 @@ Results are plain `f64` std-library math (deterministic). A wrong dimension or a
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
 The exception is the forms added after user programs existed — `label`, `text_profile`, `text_width`, `screw`, `turning`, `pivot`, `slide`,
-`rail`, `rest`, `attach`, `reference`, `line_to`, `arc_through`, `outline_profile` and
+`rail`, `rest`, `attach`, `reference`, `place`, `line_to`, `arc_through`, `outline_profile` and
 `sector_profile`. A user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
@@ -2542,6 +2542,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (holding one `rack_along` / one `spur_gear`) | the pinion's free `pivot` is turned by the `rail_along` on the rack's path so it ROLLS on the rack (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
+| `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, so the insertion order leaves `x` out (§9.5); joins nothing |
 | `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite` (§9.6) |
 
 Key semantics:
@@ -3949,11 +3950,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   its path" above) what hangs on the carriage, track or unit that is run — by any connector but a
   `rest`, directly or through other parts — goes along, with the bolts that hold it. In the way is
   what hangs on a carriage that stands, and what is RIGIDLY fixed (glue, `attach`, a bolt, a screw)
-  to any other part that is in (not the place the machine stands in, below). One that does
+  to any other part that is in (not the `place` the machine stands in, below). One that does
   not pass is INDETERMINATE and named; one on the carriage or the unit that does pass has to be on
   before, and the instructions say so ("The way in was checked with `servo` in place: put it there
-  first"). Ignored is what only RESTS on a part (a workpiece: it is put on once the machine
-  stands). (A bushing of the carriage on a rod of the track goes along.) What is on a unit is also
+  first"). What only RESTS on a part (a workpiece) has a step of its own, and goes on later where it
+  can. (A bushing of the carriage on a rod of the track goes along.) What is on a unit is also
   in the way of the unit's own parts and bolts that go on after it on the bench. The bolts that
   hold it there are swept with it, and go in when the unit is in its place (a bolt into a reference
   always does, §9.1).
@@ -3985,18 +3986,26 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   body by itself: a part between two bought ones goes in between, and the bolts that hold the two
   together are put in after it, so they have to reach their thread.) Else the instructions name it in
   the step of its part, as the way in was checked with it in place (not what is only `attach`ed, which
-  may be the room a plug needs). Left out is what does not stay on a part (what only rests somewhere, turns or slides: a
-  workpiece) and the place the machine stands in, with what is drawn there for one pose (the field,
-  a string): what is `attach`ed to the GROUND part (the first one), or what that part goes through
-  like through a panel (`panel_mount(plate, base)`). **A bought part ON the ground part is therefore
-  glued, nested or bolted to it to be counted**, also where the ground part is a reference itself.
-  What the ground part is screwed to (`bolt(motor, base)`: the first one has the thread) or sits in
-  (`nest(table, base)`) counts too: it may be a motor with tapped holes, or a table under the machine.
-  Where the machine goes together
-  only without it, the order is INDETERMINATE and names it: `attach` it if it is the place. A design
-  with springs also leaves out what is fixed between parts that are held without it (a plate the
-  machine's legs stand on). Reference geometry fixed to a part that is screwed in by turning is not
-  followed round: the order is INDETERMINATE, unless it can go on later.
+  may be the room a plug needs). What nothing fixes (it only rests somewhere, turns or slides: a
+  battery in its tray, a workpiece) is a part like the others, with a step of its own. Reference geometry
+  fixed to a part that is screwed in by turning is not followed round: the order is INDETERMINATE, unless
+  it can go on later.
+- **The place the machine stands in.** Every bought part counts in the insertion order, also one that is
+  `attach`ed to the ground part (the first one), that the ground part goes through like through a panel,
+  or that several parts stand on. Only what `place(x);` names does not: the field, the table, the plate on
+  the floor, and what is drawn there for one pose (a string).
+  ```
+  attach(provide(base.field, Seat { d: 1mm }, at), provide(field.base, Seat { d: 1mm }, at));
+  place(field);
+  ```
+  The machine is put together outside of it and set into it at the end; how it gets in there is not
+  searched, and the report says so. What is fixed to it is still checked: a bolt into it goes in past all
+  of the place. Every check of the finished machine (collision, clearance, motion) counts it. `x` is a
+  bought member of the assembly or a group of them; name each if there are several. A part that the design
+  makes (also in a group, where the assembly has it by itself: `place(reference(union(part, field)))`), a
+  shape that is no member, and the first part of the assembly, which the others are put onto, are `E0783`.
+  Where a machine goes together only without a bought part that it could stand in, the message names that
+  part and the word.
 - **Repeated interfaces.** `provide(...)` returns the interface it registers. A face may carry
   several LOCATED interfaces, each with its own locator (sixteen seats on one head: `let seat =
   provide(kopf.auflage, Seat { d: 1mm }, marker_i);`); naming such a face is then ambiguous and the
@@ -4616,11 +4625,16 @@ pocket and not the part has the part seated in its pocket, where it puts the poc
 that has the part has it where it puts it; one that has neither says nothing about it. (One that is only cut
 with it, a jig, does not have it.) So with `emit tray; emit plug;` the plug is seated in the tray, and `emit
 assembly(tray, move(plug, …))` fails where it stands in the wall. The pocket is measured as what is emitted of
-it, with its bevel, its rounded edges and the holes in the tray. Where something else was fused to it before
-that, it is measured as it was: what fails there FAILS, and of what holds only what is so the more the less
-there is of it passes (name the tray, `clearance(tray, plug)`, to have all of it measured). Several copies of
-the tray or the part are measured together, and only what is so for each is decided. (Where a connector
-places something, nothing says how a seated part stands to another body.)
+it, with its bevel, its rounded edges and the holes in the tray, also where a `move` stood in between. Where
+something else was fused to it, or a pattern copied it, before a cut, it is measured as it was: what fails there
+FAILS, and of what holds only what is so the more the less there is of it passes (name the tray,
+`clearance(tray, plug)`, to have all of it measured). Several copies of the tray or the part are measured
+together, and only what is so for each is decided. Where a pattern or several `move`s copy both as one group,
+every part is held against every tray for what a part too near violates (`interference <= x`, `clearance >= x`,
+`== x`); that a part is near enough (`clearance <= x`) is said of its own tray. What one tray and its part fail by
+themselves FAILS whatever stands beside them, and `== x` has to hold of them, too. If one tray sees the others at
+more than 2048 places, the first three are INDETERMINATE unless one tray fails them. (Where a connector places something, nothing says how
+a seated part stands to another body.)
 A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
 `weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the
 obligations on the others come to.

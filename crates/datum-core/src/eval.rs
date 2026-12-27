@@ -6877,6 +6877,30 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(Some(Value::Shape(id)))
             }
+            // What the machine stands in: left out of the insertion order. (Whether it is a member
+            // of the assembly is checked when that is known, `Checker::check_places`.)
+            "place" => {
+                let id = self.arg_shape(name, argv, 0, span)?;
+                if !self.design.is_reference(id) {
+                    self.fatal(
+                        "`place` names what the machine stands in, and that is bought: a \
+                         `reference(…)`, an import, or a group of nothing else. This is a part that the \
+                         design makes, and it counts wherever it is",
+                        argv.first().map_or(span, |(_, s)| *s),
+                        "E0783",
+                    );
+                    return Err(Abort);
+                }
+                if !self.design.places.iter().any(|p| p.shape == id) {
+                    let members = crate::assembly::leaf_members(&self.design, id);
+                    self.design.places.push(crate::ir::Place {
+                        shape: id,
+                        members,
+                        span,
+                    });
+                }
+                Ok(Some(Value::Unit))
+            }
             "helical_gear" => {
                 let module = self.arg_number(name, argv, 0, span)?;
                 let teeth = self.arg_number(name, argv, 1, span)?;
@@ -15883,6 +15907,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
             | "printed_thread_iso"
             | "printed_thread_hole_iso"
             | "reference"
+            | "place"
             | "union"
             | "fuse"
             | "linear_pattern"
