@@ -498,6 +498,35 @@ fn a_round_that_would_stick_out_over_the_next_face_is_refused() {
     assert!(out[0].max(out[1]) > 0.01, "{p:?} is {out:?} mm outside");
 }
 
+/// Rounds of all edges and of edges by their keys name the place too, not only that the radius may be too large (#282).
+#[test]
+fn a_refused_round_without_a_region_names_the_place() {
+    let mut c = new_ctx(DIGESTS);
+    // The lying hole reaches from x = 12 past the wall, and takes the flat side z = 0 away there. That ends on the rim
+    // where 12² + y² = 20².
+    let hole = c.pin_mut().cylinder(8.8, 200.0).unwrap();
+    let hole = c.pin_mut().translate(hole, 0.0, 0.0, -100.0).unwrap();
+    let hole = c.pin_mut().rotate(hole, 1.0, 0.0, 0.0, PI / 2.0).unwrap();
+    let hole = c.pin_mut().translate(hole, 16.4, 0.0, 0.0).unwrap();
+    let body = c.pin_mut().cylinder(40.0, 30.0).unwrap();
+    let body = c.pin_mut().cut(body, hole).unwrap();
+    let Err(e) = c.pin_mut().fillet(body, 11.3) else {
+        panic!("this body was refused: compare it with the ball")
+    };
+    let [x, y, z] = place_named(e.what());
+    let off = (x - 12.0).hypot(y.abs() - 16.0).hypot(z);
+    assert!(off < 1e-3, "{}", e.what());
+
+    // The rim of a_round_that_comes_back_beside_the_ball_is_refused, by its middle and its length.
+    let beyond = beyond(c.pin_mut(), 1.602, 0.0, 29.459);
+    let (body, _) = half_a_ball(c.pin_mut(), 85.37, beyond);
+    let half = PI - (29.459 / 1.602f64.sin() / 42.685).acos();
+    let rim = [-42.685 * half.sin() / half, 0.0, 0.0, 2.0 * 42.685 * half];
+    let p = place_beside_the_ball(c.pin_mut().fillet_edges(body, &rim, 11.3689));
+    let off = half_ball_rounded(42.685, 11.3689, p).max(above(1.602, 0.0, 29.459, p));
+    assert!(off.abs() > 0.01, "{p:?} is {off} mm outside");
+}
+
 /// Two planes, each as `[t, w]` of [`beyond`]: the first one goes through the point (`x`, 0, 0), the other one passes it at
 /// the distance `beside`.
 fn roof(x: f64, one: [f64; 2], other: [f64; 2], beside: f64) -> [(f64, f64, f64); 2] {
