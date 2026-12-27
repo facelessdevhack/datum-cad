@@ -1083,6 +1083,36 @@ pub fn display_unit(dim: Dimension) -> ValueUnit {
     value_units(dim).first().copied().unwrap_or(canon(""))
 }
 
+/// The longest prefix of `t` that parses as an `f64`, and where it ends. In time that grows with
+/// the length of `t` and no faster: a page may send a number of millions of digits.
+fn leading_number(t: &str) -> Option<(f64, usize)> {
+    // How far a number could go on: a sign, then `infinity` or `nan`, or digits with one point
+    // and after them one exponent. Nothing longer than this parses.
+    let bytes = t.as_bytes();
+    let sign = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let mut reach = sign;
+    if matches!(bytes.get(sign), Some(b'i' | b'I' | b'n' | b'N')) {
+        reach += "infinity".len();
+    } else {
+        let (mut digit, mut point, mut exponent) = (false, false, false);
+        while let Some(&byte) = bytes.get(reach) {
+            match byte {
+                b'0'..=b'9' => digit = true,
+                b'.' if !point && !exponent => point = true,
+                b'e' | b'E' if digit && !exponent => exponent = true,
+                b'+' | b'-' if matches!(bytes[reach - 1], b'e' | b'E') => {}
+                _ => break,
+            }
+            reach += 1;
+        }
+    }
+    // Only an unfinished end (`1e+`, `infin`) makes it try more than once. A boundary that is
+    // none is inside a letter that is no part of a number.
+    (1..=reach.min(t.len()))
+        .rev()
+        .find_map(|end| Some((t.get(..end)?.parse().ok()?, end)))
+}
+
 /// Parse one `--set` value (`20N`, `2.5kN`, `30MPa`, `12mm²`, `2kg`, `0.35`, `20 N`)
 /// for the argument `name` of dimension `dim` into a canonical [`Quantity`].
 ///
@@ -1093,14 +1123,7 @@ pub fn display_unit(dim: Dimension) -> ValueUnit {
 /// `Force`), an unknown unit, or a conversion that overflows.
 pub fn parse_value(name: &str, text: &str, dim: Dimension) -> Result<Quantity, String> {
     let t = text.trim();
-    // The longest numeric prefix (char boundaries, longest first).
-    let mut ends: Vec<usize> = t.char_indices().map(|(i, _)| i).skip(1).collect();
-    ends.push(t.len());
-    let split = ends
-        .into_iter()
-        .rev()
-        .find_map(|end| t[..end].parse::<f64>().ok().map(|v| (v, end)));
-    let Some((value, end)) = split else {
+    let Some((value, end)) = leading_number(t) else {
         return Err(format!("`{text}` is not a number"));
     };
     // A non-finite pin (`NaN`, `inf`, `-inf`) must not enter the pinned map: it would
@@ -2117,6 +2140,50 @@ fn part_configured() -> Solid {
         for v in [7.85, 1.24, 2.7, 0.001, 19.3] {
             assert_eq!(gcc.from_canonical(gcc.to_canonical(v)), v);
         }
+    }
+
+    // Value: protects=the number of a typed value is the longest prefix that parses, as trying every
+    // prefix finds it; fails_when=the bounded scan stops short of one.
+    #[test]
+    fn a_leading_number_is_the_longest_prefix_that_parses() {
+        const PIECES: &[&str] = &[
+            "0", "1", "9", ".", "e", "E", "+", "-", "inf", "inity", "nan", "i", "a", "n", "m", " ",
+            "µ",
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        for _ in 0..200_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                text += PIECES.get(state as usize % (PIECES.len() + 3)).unwrap_or(&"");
+            }
+            let every = (1..=text.len()).rev().find_map(|end| {
+                Some((text.get(..end)?.parse::<f64>().ok()?, end))
+            });
+            // (`NaN` is not equal to itself.)
+            let bits = |found: Option<(f64, usize)>| found.map(|(v, end)| (v.to_bits(), end));
+            assert_eq!(bits(leading_number(&text)), bits(every), "{text:?}");
+        }
+    }
+
+    // Value: protects=a page cannot stop the server with a long value; fails_when=the time grows
+    // with the square of the length, hours for this one.
+    #[test]
+    fn a_long_number_is_read_at_once() {
+        let began = std::time::Instant::now();
+        for text in [
+            "0".repeat(1_000_000) + &"x".repeat(1_000_000),
+            "0".repeat(1_000_000) + &"e".repeat(1_000_000),
+            "1e".to_string() + &"+".repeat(1_000_000),
+        ] {
+            assert!(parse_value("x", &text, Dimension::Length).is_err());
+        }
+        let long = "0".repeat(1_000_000) + "7mm";
+        let read = parse_value("x", &long, Dimension::Length).map(|q| q.value);
+        assert_eq!(read, Ok(7.0));
+        assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
     }
 }
 
