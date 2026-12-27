@@ -467,31 +467,28 @@ fn taken_apart(design: &Design, roots: &[ShapeId]) -> (Vec<ShapeId>, Vec<ShapeId
     (members, seen.into_iter().collect())
 }
 
-/// Append the leaf members reachable from `shape`: a `union` contributes its inputs
-/// (recursing into any nested `union`); any other shape is a leaf member. The
-/// `seen` set guards against a cyclic IR (acyclic by construction, but this runs
-/// before the checker's acyclicity guard) so it can never loop or stack-overflow.
+/// Append the leaf members reachable from `shape`, in the order in which they are written: a `union`
+/// contributes its inputs, those of any `union` in it included; any other shape is a leaf member. The
+/// `seen` set guards against a cyclic IR (acyclic by construction, but this runs before the checker's
+/// acyclicity guard) so it can never loop, and the walk is a list, since unions may be inside one
+/// another to any depth.
 fn flatten_union_members(
     design: &Design,
     shape: ShapeId,
     members: &mut Vec<ShapeId>,
     seen: &mut std::collections::BTreeSet<ShapeId>,
 ) {
-    if !seen.insert(shape) {
-        return;
-    }
-    match design.shapes.get(shape.0).map(|s| &s.kind) {
-        Some(crate::ir::ShapeKind::Union) => {
-            let inputs = design
-                .shapes
-                .get(shape.0)
-                .map(|s| s.inputs.clone())
-                .unwrap_or_default();
-            for input in inputs {
-                flatten_union_members(design, input, members, seen);
-            }
+    let mut open = vec![shape];
+    while let Some(shape) = open.pop() {
+        if !seen.insert(shape) {
+            continue;
         }
-        _ => members.push(shape),
+        match design.shapes.get(shape.0) {
+            Some(s) if matches!(s.kind, crate::ir::ShapeKind::Union) => {
+                open.extend(s.inputs.iter().rev());
+            }
+            _ => members.push(shape),
+        }
     }
 }
 

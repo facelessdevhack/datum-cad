@@ -1570,3 +1570,35 @@ fn random_groups_inside_groups_stand_by_their_own_connectors() {
     }
     assert!(moved > 1500, "{moved}");
 }
+
+// Value: protects=the evaluator works on any stack: what `let` puts one inside another is as deep as the design is long; fails_when=a walk through groups calls itself for each union in a union (the leaf members, or the parts that are put into their seats); why_new=the bound of 128 nested groups came after such a walk, which ran out of the 2 MiB of a worker thread; seam=assembly::taken_apart, Design::seat; no_claim=how long a check or a build of it takes
+#[test]
+fn a_hundred_thousand_unions_in_a_row_need_no_deep_stack() {
+    let mut src =
+        format!("{HEAD}{BASE_AND_LID}    let u0 = box(1mm, 1mm, 1mm);\n    let u1 = lid;\n");
+    // (Each is made of the last two, since a name that was bound long ago takes long to look up.)
+    for i in 2..100_002 {
+        src += &format!("    let u{i} = union(u{}, u{});\n", i - 2, i - 1);
+    }
+    src += "    emit fuse(base, u100001);\n}\n";
+    let parsed = datum_core::parser::parse(datum_core::lexer::lex(&src).tokens, src.len());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let small = std::thread::Builder::new().stack_size(2 << 20);
+    let evaluated = move || {
+        let r = datum_core::eval::evaluate_with_fuel(&parsed.program, 10_000_000);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        // The lid is moved onto the base in all of the unions, and the parts have stayed in their order.
+        let made = &r.design.shapes[r.emits[0].shape.expect("a part").0];
+        assert_eq!(made.kind, ShapeKind::Fuse);
+        let parts = datum_core::assembly::parts_of(&r.design, &made.inputs);
+        let kinds = parts.iter().map(|part| &r.design.shapes[part.0].kind);
+        let size = |kind: &ShapeKind| match kind {
+            ShapeKind::Box { dx, .. } => dx.value,
+            ShapeKind::Translate { dz, .. } => dz.value,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(kinds.map(size).collect::<Vec<_>>(), [30.0, 10.0, 1.0]);
+    };
+    let done = small.spawn(evaluated).expect("a thread").join();
+    done.expect("it was evaluated");
+}

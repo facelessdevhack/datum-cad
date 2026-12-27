@@ -1189,26 +1189,40 @@ impl Design {
     }
 
     /// The `shape` of a group with its parts in these `seats`. `made` is what the group has of it so far:
-    /// a part that it has twice is one part.
+    /// a part that it has twice is one part. (Unions may be inside one another to any depth, so the
+    /// walk is a list: the parts of a `union` in their order, and then it.)
     fn seat(
         &mut self,
         shape: ShapeId,
         seats: &BTreeMap<ShapeId, Transform>,
         made: &mut BTreeMap<ShapeId, ShapeId>,
     ) -> ShapeId {
-        if let Some(done) = made.get(&shape) {
-            return *done;
+        let mut open = vec![shape];
+        while let Some(&id) = open.last() {
+            if made.contains_key(&id) {
+                open.pop();
+                continue;
+            }
+            let before = open.len();
+            if is_union(self, id) {
+                // (The inputs of a shape come before it, so this ends.)
+                let inputs = self.shapes[id.0].inputs.iter().rev();
+                open.extend(inputs.filter(|x| **x < id && !made.contains_key(x)));
+            }
+            if open.len() == before {
+                let seated = self.seat_anew(id, seats, made);
+                made.insert(id, seated);
+            }
         }
-        let seated = self.seat_anew(shape, seats, made);
-        made.insert(shape, seated);
-        seated
+        made.get(&shape).copied().unwrap_or(shape)
     }
 
+    /// [`Self::seat`] of a shape whose own parts are all `made`.
     fn seat_anew(
         &mut self,
         shape: ShapeId,
         seats: &BTreeMap<ShapeId, Transform>,
-        made: &mut BTreeMap<ShapeId, ShapeId>,
+        made: &BTreeMap<ShapeId, ShapeId>,
     ) -> ShapeId {
         let Shape { span, inputs, .. } = self.shapes[shape.0].clone();
         if !is_union(self, shape) {
@@ -1217,8 +1231,8 @@ impl Design {
                 None => shape,
             };
         }
-        let parts = inputs.iter().map(|&part| self.seat(part, seats, made));
-        let parts: Vec<ShapeId> = parts.collect();
+        let seated = |part: &ShapeId| made.get(part).copied().unwrap_or(*part);
+        let parts: Vec<ShapeId> = inputs.iter().map(seated).collect();
         if parts == inputs {
             return shape;
         }
