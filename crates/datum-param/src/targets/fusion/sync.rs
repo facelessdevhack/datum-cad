@@ -740,8 +740,10 @@ impl<'a> Visit<'a> for Values<'_> {
             "param" => &[5],
             _ => &[],
         };
-        let spans = values.iter().filter_map(|&i| args.get(i));
-        self.cuts.extend(spans.map(|a| a.span()));
+        // (The prelude's `paramRef` hands on names, which are no values.)
+        let written = values.iter().filter_map(|&i| args.get(i));
+        let written = written.filter(|a| !matches!(a, Argument::Identifier(_)));
+        self.cuts.extend(written.map(|a| a.span()));
         walk::walk_call_expression(self, it);
     }
 
@@ -1317,6 +1319,9 @@ mod tests {
             mask_declared("paramRef('hx', 'hx', '20 mm', 'mm', '', -2);param('d', 'd', '{w} / 2', 'mm', '', 3);f(1)"),
             "paramRef('hx', 'hx', #, 'mm', '', #);param('d', 'd', '{w} / 2', 'mm', '', #);f(1)"
         );
+        let helper = "return param(datum, cand, cand + '_Ref', unit, note, expect);";
+        let helper = format!("function f() {{ {helper} }}");
+        assert_eq!(mask_declared(&helper), helper);
         // A constant inside an expression string is structure.
         let c = a.replace("'30 mm'", "'31 mm'");
         assert_ne!(structure_text(a), structure_text(&c));
