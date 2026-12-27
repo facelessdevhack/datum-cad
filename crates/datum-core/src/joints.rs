@@ -232,12 +232,15 @@ pub(crate) fn apply(
         };
         let at = match *value {
             JointValue::Released => None,
-            JointValue::Position(at) => {
-                let at = at - drawn;
+            JointValue::Position(given) => {
+                let at = given - drawn;
                 let why = if !at.is_finite() {
                     Some(format!("the position given for {name} is no number"))
                 } else {
-                    (joint.range).and_then(|range| pose_outside_range(joint.kind, range, at))
+                    // Said as the source writes it: a `rail_along`'s lengths along the path.
+                    (joint.range).and_then(|(low, high)| {
+                        pose_outside_range(joint.kind, (low + drawn, high + drawn), given)
+                    })
                 };
                 if let Some(why) = why {
                     diagnostics.push(Diagnostic::error(why, joint.span).with_code("E0773"));

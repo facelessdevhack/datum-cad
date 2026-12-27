@@ -3666,6 +3666,34 @@ fn frames_coincide(a: &Transform, b: &Transform) -> bool {
 mod tests {
     use super::*;
 
+    // Value: protects=a loop through a pinion that its `rail_along` turns is closed: a slider on a
+    // link from the pinion's crank can be put anywhere the crank lets it; fails_when=the slope of
+    // the travel does not turn the pinion with it: the design is refused with `E0776` (a debug
+    // build stops at the solver's check of its slopes before that).
+    #[test]
+    fn a_loop_through_a_driven_pinion_closes() {
+        let drive = include_str!("../../../examples/path_rail_drive.datum");
+        for at in ["1mm", "2mm", "3mm", "-2mm"] {
+            let parts = format!(
+                r#"
+    let link = on_path(move(box(5mm, 6mm, 7mm), 0mm, 40mm, 0mm), path, home); link.name = "link";
+    let slider = on_path(move(box(5mm, 6mm, 8mm), 0mm, 60mm, 0mm), path, home); slider.name = "slider";
+    let ma = on_path(up_marker(10.25mm, 30mm), path, home);
+    let mb = on_path(move(up_marker(5.25mm, 30mm), 0mm, 0mm, 20mm), path, home);
+    let mc = on_path(move(cylinder(6mm, 4mm, datum_z()), 5.25mm, 30mm, 20mm), path, home);
+    pivot(provide(pinion.crank, Seat {{ d: 3mm }}, ma), provide(link.a, Seat {{ d: 3.6mm }}, ma));
+    pivot(provide(link.b, Seat {{ d: 3mm }}, mb), provide(slider.b, Seat {{ d: 3.6mm }}, mb));
+    rail(provide(carriage.guide, Seat {{ d: 6mm }}, mc), provide(slider.guide, Seat {{ d: 6.6mm }}, mc), -4.5mm, 4.5mm, {at});
+    let stop = on_path("#
+            );
+            let source = drive
+                .replace("let stop = on_path(", &parts)
+                .replace("cap, stop);", "cap, stop, link, slider);");
+            let result = crate::pipeline::compile(&source);
+            assert!(result.accepted(), "{at}: {:#?}", result.diagnostics);
+        }
+    }
+
     #[test]
     fn residual_ignores_each_joints_free_motion() {
         let want = Transform::IDENTITY;

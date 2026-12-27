@@ -124,8 +124,10 @@ impl Machine {
             .collect();
         assert!(out.is_empty(), "{out:?}");
         for joints in self.report.by_parameter().values() {
-            let first = pose.coordinates[joints[0]][0];
-            assert!(joints.iter().all(|&j| pose.coordinates[j][0] == first));
+            // As the source has them: each path rail counts its travel from a home of its own.
+            let shown = |j: usize| drag.shown(j, pose.coordinates[j][0]);
+            let first = shown(joints[0]);
+            assert!(joints.iter().all(|&j| (shown(j) - first).abs() <= 1e-9));
         }
     }
 
@@ -358,11 +360,15 @@ fn an_arm_is_built_where_it_was_dragged() {
     }
 }
 
-// Value: protects=one question has one answer, to the last bit; fails_when=Clarabel or anything
-// around it depends on more than its input (a clock, threads, the order of a map).
+// Value: protects=one question has one answer, to the last bit, for an open chain, for loops and
+// for every kind of question; fails_when=Clarabel or anything around it depends on more than its
+// input (a clock, threads, the order of a map).
 #[test]
 fn the_same_question_has_the_same_answer() {
-    let run = || {
+    fn add(bits: &mut Vec<u64>, q: &Coordinates) {
+        bits.extend(q.iter().flatten().map(|v| v.to_bits()));
+    }
+    let arm = || {
         let arm = alone(ARM);
         let drag = arm.drag();
         let tool = arm.grab("flange", [20.0, 0.0, 15.0]);
@@ -375,11 +381,53 @@ fn the_same_question_has_the_same_answer() {
                 .expect("an answer")
                 .pose
                 .coordinates;
-            bits.extend(at.iter().flatten().map(|v| v.to_bits()));
+            add(&mut bits, &at);
         }
         bits
     };
-    assert_eq!(run(), run());
+    // Every question there is, on the lift with its loops.
+    let lifted = || {
+        let machine = machine(LIFT);
+        let drag = machine.drag();
+        let grab = machine.grab("left/board", [3.0, 4.0, 5.0]);
+        let sight = sight([10.0, 0.0, 60.0], FRONT);
+        let home = drag.home().coordinates.clone();
+        let mut bits = Vec::new();
+        let set = drag.set(&home, 0, 0.6 * lift()).expect("an answer");
+        add(&mut bits, &set.pose.coordinates);
+        let pulled = drag
+            .pull(&set.pose.coordinates, &grab, &sight)
+            .expect("an answer");
+        add(&mut bits, &pulled.pose.coordinates);
+        let other = drag.other_way(&pulled.pose.coordinates, &grab, &sight);
+        if let Some(way) = other.expect("an answer") {
+            add(&mut bits, &way.pose.coordinates);
+        }
+        let numbers = drag.let_go(&pulled.pose.coordinates).expect("a pose");
+        let numbers = numbers.expect("numbers");
+        bits.extend(numbers.rows.iter().map(|(_, v)| v.to_bits()));
+        add(&mut bits, &numbers.pose.coordinates);
+        bits
+    };
+    // And a loop that has another way, as in [`a_loop_gets_to_a_point_it_has_to_move_away_from`].
+    let other_way = || {
+        let bars = crank_rocker();
+        let drag = bars.drag();
+        let grab = bars.grab("left", [5.0, 30.0, 5.0]);
+        let home = drag.home().coordinates.clone();
+        let start = bars.set(&drag, &home, 0, 120f64.to_radians()).pose;
+        let sight = sight(point(drag.home(), &grab), FRONT);
+        let stuck = bars.pull(&drag, &start.coordinates, &grab, &sight).pose;
+        let way = drag.other_way(&stuck.coordinates, &grab, &sight);
+        let way = way.expect("an answer").expect("a way");
+        let mut bits = Vec::new();
+        add(&mut bits, &stuck.coordinates);
+        add(&mut bits, &way.pose.coordinates);
+        bits
+    };
+    assert_eq!(arm(), arm());
+    assert_eq!(lifted(), lifted());
+    assert_eq!(other_way(), other_way());
 }
 
 // ---- Loops ----
@@ -943,6 +991,83 @@ fn main() {
     assert_eq!(pulled.end, End::Reached);
     let along = pulled.pose.coordinates[0][0];
     assert!((along - 100.0).abs() * half <= to.pixel, "{along}");
+}
+
+// Value: protects=a part that could go on in both directions is not said to be at the end of a
+// range; fails_when=a limit counts as active by how its multiplier compares with the others,
+// which without an active limit are all the noise of the solver.
+#[test]
+fn a_part_in_the_middle_of_its_range_is_at_no_end() {
+    let sled = machine(
+        r#"
+fn main() {
+    process fdm;
+    let track = body(1); let sled = body(2); sled.name = "sled";
+    rail(provide(track.r, pin(), along(0mm, 0mm, 0mm)), provide(sled.r, bore(), along(0mm, 0mm, 0mm)), 0mm, 300mm);
+    let machine = assembly(track, sled);
+    emit machine;
+}
+"#,
+    );
+    let drag = sled.drag();
+    let grab = sled.grab("sled", [0.0; 3]);
+    let home = &drag.home().coordinates;
+    for beside in [0.5, 5.0, 50.0] {
+        let pulled = sled.pull(&drag, home, &grab, &sight([100.0, beside, 0.0], ABOVE));
+        assert_eq!(pulled.end, End::Stopped { by: Vec::new() }, "{beside}");
+        assert!((pulled.pose.coordinates[0][0] - 100.0).abs() < 0.1);
+    }
+}
+
+// Value: protects=joints of one parameter move together when a path rail is one of them: the
+// parameter is a length along the path, the path rail's coordinate a travel from where its
+// carriage is drawn; fails_when=the joints are given one coordinate.
+#[test]
+fn a_parameter_of_a_path_rail_and_another_joint_moves_both() {
+    let slide = "rail(provide(track.r, pin(), along(0mm, 30mm, 0mm)), \
+                 provide(sled.r, bore(), along(0mm, 30mm, 0mm)), 0mm, 100mm, s);";
+    let second = "let frame = on_path(cylinder(0.2mm, 0.1mm, datum_z()), path, 30mm);\n\
+                  rail_along(track, provide(sled.rail, Seat { d: 1mm }, frame), path, 10mm, 90mm, s);";
+    for other in [slide, second] {
+        let machine = machine(&format!(
+            r#"
+fn main() {{ process fdm; emit carriages(45mm); }}
+fn carriages(s: Length) -> Part {{
+    let path = point_path([(100.0mm * i / 4, 0mm, 0mm) for i in 0..5], (0, 0, 1));
+    let track = sweep(polygon_profile([(-9mm, -3mm), (9mm, -3mm), (9mm, 0mm), (-9mm, 0mm)]), path);
+    let carriage = on_path(move(box(10mm, 3mm, 10mm), -5mm, 0.5mm, -5mm), path, 40mm);
+    let frame = on_path(cylinder(0.1mm, 0.1mm, datum_z()), path, 40mm);
+    rail_along(track, provide(carriage.rail, Seat {{ d: 1mm }}, frame), path, 20mm, 80mm, s);
+    let sled = box(5mm, 6mm, 7mm); sled.name = "sled";
+    {other}
+    return assembly(track, carriage, sled);
+}}
+"#
+        ));
+        let drag = machine.drag();
+        assert_eq!(drag.rows().len(), 1);
+        assert_eq!(drag.rows()[0].joints, [0, 1]);
+        let home = drag.home().coordinates.clone();
+        let lengths = |pose: &Pose| [0, 1].map(|j| drag.shown(j, pose.coordinates[j][0]));
+        assert_eq!(lengths(drag.home()), [45.0, 45.0]);
+
+        let row = drag.rows()[0].joint;
+        let set = machine.set(&drag, &home, 0, drag.coordinate(row, 50.0));
+        assert_eq!(set.end, End::Reached);
+        assert_eq!(lengths(&set.pose), [50.0, 50.0]);
+        for name in ["carriage", "sled"] {
+            let grab = machine.grab(name, [0.0; 3]);
+            let there = machine
+                .set(&drag, &home, 0, drag.coordinate(row, 60.0))
+                .pose;
+            let to = sight(point(&there, &grab), ABOVE);
+            let pulled = machine.pull(&drag, &home, &grab, &to);
+            assert_eq!(pulled.end, End::Reached, "{name}");
+            assert!((lengths(&pulled.pose)[0] - 60.0).abs() < 0.1, "{name}");
+            let numbers = machine.let_go(&drag, &pulled.pose);
+            assert!(!numbers.other_side);
+        }
+    }
 }
 
 // ---- The other kinds of joint ----

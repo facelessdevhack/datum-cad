@@ -42,6 +42,8 @@ pub const CLOSED_MM: f64 = 1e-6;
 const SAME_POSE: f64 = 1e-3;
 /// How far past its range a coordinate counts as inside, as for `E0777`.
 const RANGE_SLACK: f64 = 1e-7;
+/// How near (mm or rad) to the end of its range a joint that holds a part back stands.
+const NAMED_END: f64 = 1e-4;
 /// Steps per question. More bring nothing: the next question goes on where this one ended.
 const STEPS: usize = 4;
 /// Which equations and joints depend on others.
@@ -318,6 +320,16 @@ impl Drag {
         out
     }
 
+    /// The coordinate joint `to` has where joint `of`, which one parameter sets with it, has
+    /// `value`: the parameter is the same, and a `rail_along` counts from its carriage's home.
+    fn beside(&self, of: usize, value: f64, to: usize) -> f64 {
+        if of == to {
+            return value;
+        }
+        let home = |j| crate::mechanism::shown_value(&self.design, j, 0.0);
+        value + (home(of) - home(to))
+    }
+
     /// The factor that makes a coordinate of `joint` an `x`.
     fn weight(&self, joint: usize) -> f64 {
         if self.design.mech_joints[joint].kind.is_angular() {
@@ -398,6 +410,15 @@ impl Drag {
         }
         if left <= near {
             end = End::Reached;
+        }
+        // Where no limit holds anything back, the solver's multipliers are all noise, and one of
+        // them looks like a limit: only a joint that stands at an end is at one.
+        if let End::Stopped { by } = &mut end {
+            by.retain(|&j| {
+                let now = pose.coordinates[j][0];
+                (self.range(j))
+                    .is_some_and(|(low, high)| now - low <= NAMED_END || high - now <= NAMED_END)
+            });
         }
         Moved { pose, left, end }
     }

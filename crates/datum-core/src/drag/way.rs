@@ -93,7 +93,9 @@ impl Drag {
             }
             for joints in &self.shared {
                 let one = q[joints[0]][0];
-                joints.iter().for_each(|&j| q[j][0] = one);
+                joints
+                    .iter()
+                    .for_each(|&j| q[j][0] = self.beside(joints[0], one, j));
             }
             self.pose(q, None)
         };
@@ -221,7 +223,8 @@ impl Drag {
             let held: BTreeMap<usize, f64> = (rows.iter())
                 .flat_map(|&(r, a, b)| {
                     let value = a + (b - a) * mark;
-                    self.rows[r].joints.iter().map(move |&j| (j, value))
+                    let row = &self.rows[r];
+                    (row.joints.iter()).map(move |&j| (j, self.beside(row.joint, value, j)))
                 })
                 .collect();
             // As the piece before went: that keeps the branch where two of them cross.

@@ -291,6 +291,14 @@ fn a_length_along_a_path_is_given_as_the_source_writes_it() {
     let given = compile(&machine(""), &[(name, typed)]);
     assert_eq!(at(&given), at(&written));
     assert!(JointValue::typed("55deg", "mm").is_err());
+
+    // Refused, it is said in the same lengths.
+    let past = JointValue::typed("80.0001mm", "mm").expect("a length");
+    let refused = compile(&machine(""), &[(report(&written).names[0].0.clone(), past)]);
+    assert_eq!(codes(&refused), ["E0773"], "{:#?}", refused.diagnostics);
+    let message = &refused.diagnostics[0].message;
+    let said = "`at` = 80.0001mm of `rail_along` lies outside its range 20mm .. 80mm";
+    assert!(message.contains(said), "{message}");
 }
 
 // Value: protects=asking about the joints changes nothing of the design; fails_when=recording
