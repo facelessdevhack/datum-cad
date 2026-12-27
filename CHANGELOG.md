@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.20.0] - 2026-12-27
+
+### Fixed
+
+- **A rail in a banked groove, and a dovetail whose upper face lies nearly flush with its block, fuse.** Where two faces
+  cross at a very flat angle, their crossing line lost its end at the border of a face, and the bodies were refused with E0417
+  (#227).
+
 ## [0.45.19.0] - 2026-12-27
 
 ### Fixed
