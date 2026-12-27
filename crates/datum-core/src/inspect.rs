@@ -1481,109 +1481,10 @@ pub fn fit_pair(screw: &ThreadFit, hole: &ThreadFit) -> Result<PairFit, String> 
     })
 }
 
-/// One triangle of an STL mesh: its three corners (mm), exactly as the file stores them.
+/// One triangle of an STL mesh: its three corners (mm), as the kernel read them.
 pub type MeshTriangle = [[f64; 3]; 3];
 
-/// The size of a binary STL holding one facet (an 80-byte header, the facet count, one
-/// 50-byte facet). A shorter file is ASCII, and so is a longer one whose first this many
-/// bytes are all printable ASCII — the kernel's (OCCT `RWStl_Reader::IsAscii`) rule, so the
-/// mesh split here reads the file the way the kernel does.
-const STL_MIN_BINARY: usize = 134;
-
-/// The triangles of an STL file's bytes, binary or ASCII (told apart like the kernel does,
-/// [`STL_MIN_BINARY`]), in file order. An ASCII file may hold several `solid … endsolid`
-/// blocks. `Err` names what is malformed (a facet without three corners, a bad number, a
-/// binary file shorter than its facet count says).
-pub fn parse_stl(bytes: &[u8]) -> Result<Vec<MeshTriangle>, String> {
-    let ascii = bytes.len() < STL_MIN_BINARY || bytes[..STL_MIN_BINARY].iter().all(|&b| b <= b'~');
-    if ascii {
-        parse_ascii_stl(bytes)
-    } else {
-        parse_binary_stl(bytes)
-    }
-}
-
-fn parse_binary_stl(bytes: &[u8]) -> Result<Vec<MeshTriangle>, String> {
-    let count = bytes
-        .get(80..84)
-        .and_then(|b| <[u8; 4]>::try_from(b).ok())
-        .map(u32::from_le_bytes)
-        .ok_or("a binary STL shorter than its 84-byte header")? as usize;
-    let end = count
-        .checked_mul(50)
-        .and_then(|n| n.checked_add(84))
-        .filter(|&end| end <= bytes.len())
-        .ok_or_else(|| format!("a binary STL announcing {count} facets is shorter than that"))?;
-    let mut out = Vec::with_capacity(count);
-    for facet in bytes[84..end].as_chunks::<50>().0 {
-        let mut tri = [[0.0; 3]; 3];
-        for (c, corner) in tri.iter_mut().enumerate() {
-            for (k, x) in corner.iter_mut().enumerate() {
-                // Corner `c` starts after the 12-byte normal.
-                let at = 12 + 12 * c + 4 * k;
-                let raw = facet
-                    .get(at..at + 4)
-                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
-                    .ok_or("a truncated binary STL facet")?;
-                let v = f64::from(f32::from_le_bytes(raw));
-                if !v.is_finite() {
-                    return Err("a binary STL corner that is not a finite number".into());
-                }
-                *x = v;
-            }
-        }
-        out.push(tri);
-    }
-    Ok(out)
-}
-
-/// An ASCII STL, line by line like the kernel's reader: a line's FIRST word is its keyword
-/// (`facet` opens a facet, `vertex x y z` is a corner, `endfacet` closes it); every other
-/// line (`solid <name>`, `outer loop`, `endloop`, `endsolid`) carries no geometry.
-fn parse_ascii_stl(bytes: &[u8]) -> Result<Vec<MeshTriangle>, String> {
-    let mut out = Vec::new();
-    let mut corners: Option<Vec<[f64; 3]>> = None;
-    for (n, line) in bytes.split(|&b| b == b'\n').enumerate() {
-        let mut words = line
-            .split(|b| b.is_ascii_whitespace())
-            .filter(|t| !t.is_empty());
-        let Some(key) = words.next() else { continue };
-        let at = |what: &str| format!("line {}: {what}", n + 1);
-        if key.eq_ignore_ascii_case(b"facet") {
-            if corners.is_some() {
-                return Err(at("a `facet` inside another facet"));
-            }
-            corners = Some(Vec::with_capacity(3));
-        } else if key.eq_ignore_ascii_case(b"vertex") {
-            let facet = corners
-                .as_mut()
-                .ok_or_else(|| at("a `vertex` outside a facet"))?;
-            let mut p = [0.0; 3];
-            for x in &mut p {
-                *x = words
-                    .next()
-                    .and_then(|w| std::str::from_utf8(w).ok())
-                    .and_then(|w| w.parse::<f64>().ok())
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| at("a `vertex` without three finite numbers"))?;
-            }
-            facet.push(p);
-        } else if key.eq_ignore_ascii_case(b"endfacet") {
-            match corners.take().as_deref() {
-                Some(&[a, b, c]) => out.push([a, b, c]),
-                Some(_) => return Err(at("a facet without exactly three corners")),
-                None => return Err(at("an `endfacet` without its facet")),
-            }
-        }
-    }
-    if corners.is_some() {
-        return Err("an ASCII STL facet that never ends".into());
-    }
-    Ok(out)
-}
-
-/// A corner as an exact key: its coordinates' bits, `-0.0` read as `0.0` (equal corners
-/// are one vertex, as the kernel merges them).
+/// A corner as an exact key: its coordinates' bits, `-0.0` read as `0.0`.
 fn corner_key(p: [f64; 3]) -> [u64; 3] {
     p.map(|x| {
         if x == 0.0 {
@@ -1593,11 +1494,6 @@ fn corner_key(p: [f64; 3]) -> [u64; 3] {
         }
     })
 }
-
-/// The kernel's sewing tolerance when it reads an STL (mm): OCCT's `StlAPI_Reader` sews the
-/// file's triangle faces at `1e-6`, so corners closer than this are one vertex, and a
-/// triangle no taller than this has no area.
-pub const STL_SEW_TOLERANCE: f64 = 1e-6;
 
 /// A union-find over `0..n` (the root of a set is its smallest member: deterministic).
 struct Sets(Vec<usize>);
@@ -1625,15 +1521,6 @@ impl Sets {
             *slot = a.min(b);
         }
     }
-}
-
-/// Whether the triangle has no area at the kernel's tolerance: its height over its longest
-/// edge is at most [`STL_SEW_TOLERANCE`] (collinear or coincident corners).
-fn zero_area(t: &MeshTriangle) -> bool {
-    let [a, b, c] = *t;
-    let twice_area = norm(cross(sub(b, a), sub(c, a)));
-    let longest = norm(sub(b, a)).max(norm(sub(c, b))).max(norm(sub(a, c)));
-    twice_area <= STL_SEW_TOLERANCE * longest
 }
 
 /// Whether the ray `o + t · d` (`d` a unit vector, `t > 0`) crosses the triangle: `Ok(true)`
@@ -1680,197 +1567,219 @@ fn inside_mesh(p: [f64; 3], tris: &[&MeshTriangle]) -> Option<bool> {
     first
 }
 
-/// One connected component of a mesh, as [`mesh_bodies`] reads it.
+/// How far (mm) a cavity may reach through the wall that it touches: files round their corners.
+const TOUCH: f64 = 1e-4;
+
+/// One closed surface of a mesh, or triangles that hang together and close nothing, as
+/// [`mesh_bodies`] reads them.
 struct Component {
     /// Its triangles (indices into the mesh, file order).
     tris: Vec<usize>,
-    /// Its lowest corner (x, then y, then z).
-    low: [f64; 3],
+    /// Its distinct corners, the lowest (x, then y, then z) first: a containment is probed from
+    /// them.
+    corners: Vec<[f64; 3]>,
     /// Its corner box (lowest, highest).
     lo: [f64; 3],
     hi: [f64; 3],
-    /// Its distinct corners, in file order (the points a containment is probed from).
-    probes: Vec<[f64; 3]>,
     /// Every edge is shared by an even number of its triangles: it bounds a volume.
     closed: bool,
     /// Its signed volume (positive when its triangles are wound outward).
     volume: f64,
 }
 
-/// The BODIES of a triangle mesh, each as the indices of its triangles in file order —
-/// read the way the kernel reads the STL. Corners within [`STL_SEW_TOLERANCE`] are one
-/// vertex (the kernel sews at that tolerance), and triangles that share a vertex are one
-/// connected component. A triangle without area (no taller than the tolerance: two corners
-/// on one vertex, or all three on a line) joins nothing and belongs to no body, as the
-/// kernel drops it.
-/// A component that lies INSIDE another, closed one (a corner of it inside by ray parity)
-/// and is wound the other way is a CAVITY: one body with its innermost container, so a
-/// hollow part is one body (a component inside a cavity is a body of its own again). The
-/// bodies are ordered by their lowest corner (x, then y, then z), which no two bodies
-/// share: deterministic for a given mesh, whatever the order of its triangles. `Err` when
-/// whether a component lies inside another cannot be decided from any of its corners.
-pub fn mesh_bodies(tris: &[MeshTriangle]) -> Result<Vec<Vec<usize>>, String> {
-    use std::collections::{BTreeMap, BTreeSet};
-    const TOL: f64 = STL_SEW_TOLERANCE;
-    // The distinct corners (exact), then one vertex for corners within the tolerance.
-    let mut index: BTreeMap<[u64; 3], usize> = BTreeMap::new();
-    let mut corners: Vec<[f64; 3]> = Vec::new();
-    let tri_c: Vec<[usize; 3]> = tris
-        .iter()
-        .map(|t| {
-            t.map(|p| {
-                *index.entry(corner_key(p)).or_insert_with(|| {
-                    corners.push(p);
-                    corners.len() - 1
-                })
-            })
-        })
-        .collect();
-    let mut sets = Sets::new(corners.len());
-    let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
-    for (i, &p) in corners.iter().enumerate() {
-        // `as` saturates: an absurdly far corner shares a cell, it is never lost.
-        let cell = p.map(|x| (x / TOL).floor() as i64);
-        for dx in -1i64..=1 {
-            for dy in -1i64..=1 {
-                for dz in -1i64..=1 {
-                    let key = [
-                        cell[0].saturating_add(dx),
-                        cell[1].saturating_add(dy),
-                        cell[2].saturating_add(dz),
-                    ];
-                    for &j in grid.get(&key).into_iter().flatten() {
-                        if corners.get(j).is_some_and(|&q| norm(sub(q, p)) <= TOL) {
-                            sets.join(i, j);
-                        }
-                    }
-                }
-            }
+/// x, then y, then z.
+fn lower(a: &[f64; 3], b: &[f64; 3]) -> std::cmp::Ordering {
+    let [x, y, z] = [0, 1, 2].map(|k| a[k].total_cmp(&b[k]));
+    x.then(y).then(z)
+}
+
+/// The corners of each triangle as numbers, the same one for equal corners.
+fn numbered(tris: &[MeshTriangle]) -> Vec<[usize; 3]> {
+    let mut index = std::collections::BTreeMap::new();
+    let mut number = |p| {
+        let next = index.len();
+        *index.entry(corner_key(p)).or_insert(next)
+    };
+    tris.iter().map(|t| t.map(&mut number)).collect()
+}
+
+/// The volume (mm³) that triangles bound, about a point near them; negative where they face inwards.
+fn volume_from<'a>(p: [f64; 3], tris: impl IntoIterator<Item = &'a MeshTriangle>) -> f64 {
+    let sixth = |t: &MeshTriangle| {
+        let [a, b, c] = t.map(|q| sub(q, p));
+        dot(a, cross(b, c)) / 6.0
+    };
+    tris.into_iter().map(sixth).sum()
+}
+
+/// Which of `tris`, by their places in that list, run along each edge, the lower corner of it first,
+/// each with whether it runs upwards there. `corners`: those of all triangles, as numbers.
+fn by_edge(
+    tris: &[usize],
+    corners: &[[usize; 3]],
+) -> std::collections::BTreeMap<(usize, usize), Vec<(usize, bool)>> {
+    let mut edges = std::collections::BTreeMap::<_, Vec<_>>::new();
+    let listed = tris.iter().enumerate();
+    let known = listed.filter_map(|(n, &i)| Some((n, *corners.get(i)?)));
+    for (n, [a, b, c]) in known {
+        for (a, b) in [(a, b), (b, c), (c, a)] {
+            edges
+                .entry((a.min(b), a.max(b)))
+                .or_default()
+                .push((n, a < b));
         }
-        grid.entry(cell).or_default().push(i);
     }
-    let vertex: Vec<usize> = (0..corners.len()).map(|i| sets.find(i)).collect();
-    let kept: Vec<Option<[usize; 3]>> = tri_c
-        .iter()
-        .zip(tris)
-        .map(|(c, t)| {
-            let v = c.map(|i| vertex.get(i).copied().unwrap_or(i));
-            (v[0] != v[1] && v[1] != v[2] && v[0] != v[2] && !zero_area(t)).then_some(v)
-        })
-        .collect();
-    // Connected components: vertices joined through every kept triangle.
-    for v in kept.iter().flatten() {
+    edges
+}
+
+/// `tris`, which share corners, as the closed surfaces they are: bodies that touch in a corner or an
+/// edge, or lie in one another and do so. Triangles on the two sides of an edge that no other has
+/// belong together. Where these make up surfaces that all close, each edge between two triangles of
+/// a surface that run along it one each way, it is certain which belong to which; else they stay one.
+fn closed_surfaces(tris: Vec<usize>, corners: &[[usize; 3]]) -> Vec<Vec<usize>> {
+    let edges = by_edge(&tris, corners);
+    let mut sets = Sets::new(tris.len());
+    for on in edges.values() {
+        if let [(a, _), (b, _)] = on[..] {
+            sets.join(a, b);
+        }
+    }
+    let closes = |on: &Vec<(usize, bool)>, sets: &mut Sets| {
+        let mut on: Vec<(usize, bool)> = on.iter().map(|&(n, up)| (sets.find(n), up)).collect();
+        on.sort_unstable();
+        let (pairs, rest) = on.as_chunks::<2>();
+        // (Sorted, one that runs down comes before one that runs up.)
+        let one_each = pairs.iter().all(|[a, b]| a.0 == b.0 && a.1 != b.1);
+        rest.is_empty() && one_each && pairs.windows(2).all(|w| w[0][0].0 != w[1][0].0)
+    };
+    if !edges.values().all(|on| closes(on, &mut sets)) {
+        return vec![tris];
+    }
+    let mut out = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    for (n, i) in tris.into_iter().enumerate() {
+        out.entry(sets.find(n)).or_default().push(i);
+    }
+    out.into_values().collect()
+}
+
+/// The BODIES of a triangle mesh, each as the indices of its triangles in file order. The
+/// triangles are those the kernel read (`GeometryBackend::mesh_triangles`), so corners that are one
+/// are equal. Triangles that share a corner are one body, unless they are certainly several
+/// surfaces that each close and only touch one another ([`closed_surfaces`]).
+/// A closed surface that lies INSIDE another (a corner of it inside by ray parity) and is
+/// wound the other way is a CAVITY: one body with its innermost container, so a
+/// hollow part is one body (a component inside a cavity is a body of its own again). The
+/// bodies are ordered by their lowest corners (x, then y, then z): deterministic for a given
+/// mesh, whatever the order of its triangles. `Err` when
+/// whether a cavity lies inside another surface cannot be decided from any of its corners.
+pub fn mesh_bodies(tris: &[MeshTriangle]) -> Result<Vec<Vec<usize>>, String> {
+    use std::collections::BTreeMap;
+    let vertices = numbered(tris);
+    let mut sets = Sets::new(vertices.iter().flatten().max().map_or(0, |most| most + 1));
+    for v in &vertices {
         sets.join(v[0], v[1]);
         sets.join(v[0], v[2]);
     }
-    let lower = |a: [f64; 3], b: [f64; 3]| {
-        a[0].total_cmp(&b[0])
-            .then(a[1].total_cmp(&b[1]))
-            .then(a[2].total_cmp(&b[2]))
-    };
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (i, v) in kept.iter().enumerate() {
-        if let Some(v) = v {
-            groups.entry(sets.find(v[0])).or_default().push(i);
-        }
+    for (i, v) in vertices.iter().enumerate() {
+        groups.entry(sets.find(v[0])).or_default().push(i);
     }
-    let mut comps: Vec<Component> = groups
+    let surfaces = groups
         .into_values()
+        .flat_map(|ts| closed_surfaces(ts, &vertices));
+    let mut comps: Vec<Component> = surfaces
         .map(|ts| {
-            let mut seen: BTreeSet<[u64; 3]> = BTreeSet::new();
-            let mut probes = Vec::new();
-            let mut edges: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-            for &i in &ts {
-                for p in tris.get(i).into_iter().flatten() {
-                    if seen.insert(corner_key(*p)) {
-                        probes.push(*p);
-                    }
-                }
-                if let Some(Some(v)) = kept.get(i) {
-                    for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
-                        *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
-                    }
-                }
-            }
-            let low = probes
+            let of = |&i: &usize| tris.get(i);
+            let mut corners: Vec<[f64; 3]> = ts
                 .iter()
-                .copied()
-                .min_by(|&a, &b| lower(a, b))
-                .unwrap_or_default();
+                .filter_map(of)
+                .flatten()
+                .map(|p| p.map(|x| x + 0.0))
+                .collect();
+            corners.sort_unstable_by(lower);
+            corners.dedup();
+            let low = corners.first().copied().unwrap_or_default();
             let mut lo = [f64::INFINITY; 3];
             let mut hi = [f64::NEG_INFINITY; 3];
-            for p in &probes {
+            for p in &corners {
                 for k in 0..3 {
                     lo[k] = lo[k].min(p[k]);
                     hi[k] = hi[k].max(p[k]);
                 }
             }
-            let volume = ts
-                .iter()
-                .filter_map(|&i| tris.get(i))
-                .map(|t| {
-                    let [a, b, c] = t.map(|p| sub(p, low));
-                    dot(a, cross(b, c)) / 6.0
-                })
-                .sum();
+            let edges = by_edge(&ts, &vertices);
             Component {
+                closed: !edges.is_empty() && edges.values().all(|on| on.len() % 2 == 0),
+                volume: volume_from(low, ts.iter().filter_map(of)),
                 tris: ts,
-                low,
+                corners,
                 lo,
                 hi,
-                probes,
-                closed: !edges.is_empty() && edges.values().all(|n| n % 2 == 0),
-                volume,
             }
         })
         .collect();
-    comps.sort_by(|a, b| lower(a.low, b.low));
+    comps.sort_by(|a, b| {
+        let both = a.corners.iter().zip(&b.corners);
+        let first = both.map(|(p, q)| lower(p, q)).find(|o| o.is_ne());
+        first.unwrap_or(a.corners.len().cmp(&b.corners.len()))
+    });
     // The closed components each one lies inside: its corner box within theirs, then a
-    // corner of it inside by parity (the first corner the parity decides).
+    // corner of it inside by parity (the first corner the parity decides), or where all corners lie
+    // on the other the middle of any triangle: when others are outside, the two run through one
+    // another, and the kernel says so of the body. (Only a cavity faces another way than what is
+    // around it: without one nothing is to be asked, and between two that face one way nothing
+    // hangs on an answer that nobody has.)
+    let inwards = |c: &Component| c.volume < 0.0;
+    let mixed = comps.iter().any(inwards) && !comps.iter().all(inwards);
     let mut containers: Vec<Vec<usize>> = vec![Vec::new(); comps.len()];
-    for (c, inner) in comps.iter().enumerate() {
+    for (c, inner) in comps.iter().enumerate().filter(|_| mixed) {
         for (a, outer) in comps.iter().enumerate() {
             let boxed = (0..3)
-                .all(|k| inner.lo[k] >= outer.lo[k] - TOL && inner.hi[k] <= outer.hi[k] + TOL);
+                .all(|k| inner.lo[k] >= outer.lo[k] - TOUCH && inner.hi[k] <= outer.hi[k] + TOUCH);
             if a == c || !outer.closed || !boxed {
                 continue;
             }
             let shell: Vec<&MeshTriangle> =
                 outer.tris.iter().filter_map(|&i| tris.get(i)).collect();
-            let inside = inner
-                .probes
+            let cavity = inwards(inner) != inwards(outer);
+            let of_cavity = inner
+                .tris
                 .iter()
-                .find_map(|&p| inside_mesh(p, &shell))
-                .ok_or_else(|| {
-                    format!(
-                        "whether the mesh component at ({:.4}, {:.4}, {:.4}) lies inside the \
-                         one at ({:.4}, {:.4}, {:.4}) is undecided (every parity ray grazes it)",
-                        inner.low[0],
-                        inner.low[1],
-                        inner.low[2],
-                        outer.low[0],
-                        outer.low[1],
-                        outer.low[2]
-                    )
-                })?;
-            if inside {
-                containers[c].push(a);
+                .filter(|_| cavity)
+                .filter_map(|&i| tris.get(i));
+            let middles = of_cavity.map(|[a, b, c]| [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0));
+            let mut corners = inner.corners.iter().copied();
+            let of_corners = corners.find_map(|p| inside_mesh(p, &shell));
+            let is_inside = of_corners.or_else(|| {
+                let mut known = middles.filter_map(|p| inside_mesh(p, &shell));
+                known.next().map(|first| first || known.any(|is| is))
+            });
+            match is_inside {
+                Some(true) => containers[c].push(a),
+                Some(false) => {}
+                None if !cavity => {}
+                None => {
+                    let low = |c: &Component| c.corners.first().copied().unwrap_or_default();
+                    let ([x, y, z], [u, v, w]) = (low(inner), low(outer));
+                    return Err(format!(
+                        "whether the mesh component at ({x:.4}, {y:.4}, {z:.4}) lies inside the \
+                         one at ({u:.4}, {v:.4}, {w:.4}) is undecided (every parity ray grazes it)"
+                    ));
+                }
             }
         }
     }
     // A cavity: inside a closed component that is no cavity itself (its innermost container,
-    // the one inside the most others), wound the other way. Decided outermost first.
-    let depth: Vec<usize> = containers.iter().map(Vec::len).collect();
+    // the smallest), wound the other way. Decided outermost first.
+    let size = |c: usize| comps[c].volume.abs();
     let mut order: Vec<usize> = (0..comps.len()).collect();
-    order.sort_by_key(|&c| depth[c]);
+    order.sort_by(|&a, &b| size(b).total_cmp(&size(a)));
     let mut host: Vec<Option<usize>> = vec![None; comps.len()];
     for c in order {
-        let innermost = containers[c]
-            .iter()
-            .copied()
-            .max_by_key(|&a| (depth[a], std::cmp::Reverse(a)));
+        let around = containers[c].iter().copied();
+        let innermost = around.min_by(|&a, &b| size(a).total_cmp(&size(b)));
         host[c] =
-            innermost.filter(|&p| host[p].is_none() && comps[c].volume * comps[p].volume < 0.0);
+            innermost.filter(|&p| host[p].is_none() && inwards(&comps[c]) != inwards(&comps[p]));
     }
     let mut bodies: Vec<Vec<usize>> = Vec::new();
     let mut body_of: Vec<usize> = vec![0; comps.len()];
@@ -1889,6 +1798,55 @@ pub fn mesh_bodies(tris: &[MeshTriangle]) -> Result<Vec<Vec<usize>>, String> {
         b.sort_unstable();
     }
     Ok(bodies)
+}
+
+/// Whether triangles are the surface of one plain body: one piece, facing outwards, with every edge
+/// between two of them that run along it one each way, and without two walls in one plane that face
+/// each other (they may lie back to back). Its volume is known unless the surface runs through
+/// itself (`Survey::open` says so). Of any other mesh `GeometryBackend::volume_overlaps` tells,
+/// which takes several times as long.
+pub fn is_plain_surface(tris: &[MeshTriangle]) -> bool {
+    let vertices = numbered(tris);
+    let edges = by_edge(&(0..tris.len()).collect::<Vec<_>>(), &vertices);
+    let mut sets = Sets::new(tris.len());
+    for on in edges.values() {
+        match on[..] {
+            [(a, up), (b, down)] if up != down => sets.join(a, b),
+            _ => return false,
+        }
+    }
+    let Some(&[from, ..]) = tris.first() else {
+        return false;
+    };
+    let one_piece = (0..tris.len()).all(|i| sets.find(i) == 0);
+    one_piece && volume_from(from, tris) > 0.0 && !has_opposite_walls(tris)
+}
+
+/// Whether two of `tris` may lie in one plane and face each other: looser than the kernel, to which
+/// 1e-7 mm are the same place, and true where it would take too long to tell.
+fn has_opposite_walls(tris: &[MeshTriangle]) -> bool {
+    const NEAR: f64 = 1e-4;
+    // Each by how far out from the origin its plane is, and the way it faces.
+    let mut walls: Vec<(f64, [f64; 3])> = (tris.iter())
+        .map(|t| {
+            let normal = unit(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+            (dot(normal, t[0]), normal)
+        })
+        .collect();
+    walls.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut most = 1000 * tris.len();
+    for (at, normal) in &walls {
+        let first = walls.partition_point(|w| w.0 < -at - NEAR);
+        let there = walls.get(first..).unwrap_or_default();
+        for (_, other) in there.iter().take_while(|w| w.0 <= -at + NEAR) {
+            let opposite = dot(*normal, *other) < 0.0 && norm(cross(*normal, *other)) <= 1e-5;
+            if opposite || most == 0 {
+                return true;
+            }
+            most -= 1;
+        }
+    }
+    false
 }
 
 /// An ASCII STL of the triangles `body` of `tris` (one [`mesh_bodies`] entry), every
@@ -2528,20 +2486,19 @@ mod tests {
     }
 
     // Value: protects=a mesh splits into its corner-connected bodies, ordered by their lowest
-    // corner whatever the file order, with degenerate triangles joining nothing and `-0.0` one
+    // corner whatever the file order, with `-0.0` one
     // corner with `0.0`; fails_when=the split joins by triangle adjacency in file order, keeps
-    // file order, lets a degenerate triangle (dropped by the kernel) bridge two bodies, or
+    // file order, or
     // tells `-0.0` from `0.0`; why_new=no test split a mesh; seam=none; no_claim=what the
-    // kernel measures on each body (cli_inspect_stl_bodies covers that).
+    // kernel measures on each body, and which corners it takes for one (cli_inspect_stl_bodies
+    // covers that).
     #[test]
     fn a_mesh_splits_into_its_connected_bodies_in_a_fixed_order() {
-        // The far body first in the file, then a degenerate triangle touching both bodies,
-        // then the near body.
+        // The far body first in the file, then the near body.
         let mut tris = tetra([10.0, 0.0, 0.0]);
-        tris.push([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [10.0, 0.0, 0.0]]);
         tris.extend(tetra([0.0, 0.0, 0.0]));
         let bodies = mesh_bodies(&tris).expect("decided");
-        assert_eq!(bodies, [vec![5, 6, 7, 8], vec![0, 1, 2, 3]]);
+        assert_eq!(bodies, [vec![4, 5, 6, 7], vec![0, 1, 2, 3]]);
         // Reordering the triangles keeps the bodies' order.
         let mut rev = tris.clone();
         rev.reverse();
@@ -2590,13 +2547,13 @@ mod tests {
 
     // Value: protects=a hollow mesh (a closed shell wound inward inside a closed one) is ONE
     // body, a loose part inside its cavity and an outward solid inside another its own
-    // bodies, a zero-area facet makes no body, and corners within the kernel's sewing
-    // tolerance are one vertex; fails_when=every connected component is its own body (the
-    // cavity a second body), a collinear facet or a crack below 1e-6 splits the mesh;
-    // why_new=no test had a cavity, a collinear facet or near-equal corners; seam=none;
-    // no_claim=what the kernel measures on each body (cli_inspect_stl_bodies covers that).
+    // bodies; fails_when=every connected component is its own body (the
+    // cavity a second body);
+    // why_new=no test had a cavity; seam=none;
+    // no_claim=what the kernel measures on each body, a facet without area and a crack
+    // (cli_inspect_stl_bodies covers that).
     #[test]
-    fn a_cavity_is_part_of_its_body_and_a_flat_facet_or_a_crack_is_nothing() {
+    fn a_cavity_is_part_of_its_body() {
         let cube = box_tris([0.0; 3], [10.0; 3], true);
         let void = box_tris([3.0; 3], [4.0; 3], false);
         let mut hollow = void.clone();
@@ -2620,38 +2577,206 @@ mod tests {
             mesh_bodies(&nested),
             Ok(vec![(0..12).collect::<Vec<usize>>(), (12..24).collect()])
         );
-        // A facet whose three distinct corners lie on one line, far off: no body.
-        let mut flat = cube.clone();
-        flat.push([[50.0, 0.0, 0.0], [51.0, 1.0, 1.0], [53.0, 3.0, 3.0]]);
+        // A cavity all of whose corners lie on the wall is one all the same.
+        let [a, b, c, d] = [
+            [5.0, 5.0, 0.0],
+            [10.0, 5.0, 5.0],
+            [5.0, 10.0, 5.0],
+            [0.0, 4.0, 5.0],
+        ];
+        let mut touching = cube.clone();
+        touching.extend([[a, b, c], [a, c, d], [a, d, b], [b, d, c]]);
         assert_eq!(
-            mesh_bodies(&flat),
-            Ok(vec![(0..12).collect::<Vec<usize>>()])
-        );
-        // The top side's corners written 1e-7 higher (its two triangles share no exact corner
-        // with the rest): the same vertices, one body.
-        let cracked: Vec<MeshTriangle> = cube
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                if i >= 10 {
-                    t.map(|p| [p[0], p[1], p[2] + 1e-7])
-                } else {
-                    *t
-                }
-            })
-            .collect();
-        assert_eq!(
-            mesh_bodies(&cracked),
-            Ok(vec![(0..12).collect::<Vec<usize>>()])
+            mesh_bodies(&touching),
+            Ok(vec![(0..16).collect::<Vec<usize>>()])
         );
     }
 
-    // Value: protects=an STL body written back by `ascii_stl` reads as the very same corners
-    // (bit for bit), and binary and ASCII files are told apart by the kernel's rule;
-    // fails_when=the writer rounds coordinates, or a binary file starting `solid` is read as
-    // ASCII; why_new=no test parsed STL bytes; seam=none; no_claim=files the kernel rejects.
+    // Value: protects=closed surfaces that only touch, in a corner or an edge, are a body each,
+    // also where one lies in the other, and a cavity that touches the wall so stays a part of its
+    // body; fails_when=one shared corner makes them one body, whose volume counts a place twice,
+    // or an edge that four triangles share takes a surface apart that closes only as a whole;
+    // why_new=no test had surfaces that touch; seam=none; no_claim=surfaces that share
+    // triangles, or lie on one another without a common corner.
     #[test]
-    fn an_stl_body_round_trips_exactly_and_both_formats_parse() {
+    fn closed_surfaces_that_only_touch_are_bodies_of_their_own() {
+        let cube = box_tris([0.0; 3], [10.0; 3], true);
+        let one = |n: std::ops::Range<usize>| n.collect::<Vec<usize>>();
+        for (at, size) in [
+            // In a corner and along an edge, from outside and from inside.
+            ([10.0; 3], [5.0; 3]),
+            ([10.0, 10.0, 0.0], [5.0, 5.0, 10.0]),
+        ] {
+            let mut both = cube.clone();
+            both.extend(box_tris(at, size, true));
+            assert_eq!(mesh_bodies(&both), Ok(vec![one(0..12), one(12..24)]));
+        }
+        let tetrahedron =
+            |[a, b, c, d]: [[f64; 3]; 4]| [[a, c, b], [a, b, d], [a, d, c], [b, c, d]];
+        let turned = |t: [MeshTriangle; 4]| t.map(|[a, b, c]| [a, c, b]);
+        let (o, x) = ([0.0; 3], [10.0, 0.0, 0.0]);
+        for small in [
+            tetrahedron([o, [5.0, 1.0, 1.0], [1.0, 5.0, 1.0], [1.0, 1.0, 5.0]]),
+            tetrahedron([o, x, [8.0, 6.0, 3.0], [2.0, 3.0, 6.0]]),
+        ] {
+            for (small, cavity) in [(small, false), (turned(small), true)] {
+                let mut both = small.to_vec();
+                both.extend(&cube);
+                // (The cube has the lower second corner.)
+                let right = match cavity {
+                    true => vec![one(0..16)],
+                    false => vec![one(4..16), one(0..4)],
+                };
+                assert_eq!(mesh_bodies(&both), Ok(right));
+            }
+        }
+        // A ring of boxes, without the walls between them, that is open but for an edge in which its
+        // ends touch: one surface.
+        let mut ring = Vec::new();
+        for at in [
+            [0.0, 1.0],
+            [0.0, 2.0],
+            [1.0, 2.0],
+            [2.0, 2.0],
+            [2.0, 1.0],
+            [2.0, 0.0],
+            [1.0, 0.0],
+        ] {
+            ring.extend(box_tris([at[0], at[1], 0.0], [1.0; 3], true));
+        }
+        let same = |s: &MeshTriangle, t: &MeshTriangle| s.iter().all(|p| t.contains(p));
+        let is_wall = |t: &MeshTriangle| ring.iter().filter(|s| same(s, t)).count() > 1;
+        let ring: Vec<MeshTriangle> = ring.iter().copied().filter(|t| !is_wall(t)).collect();
+        assert_eq!(mesh_bodies(&ring), Ok(vec![one(0..ring.len())]));
+    }
+
+    // Value: protects=a file of very many bodies is split in the time that its triangles take;
+    // fails_when=each surface gets a table for all triangles of the file (10^10 numbers here: minutes);
+    // why_new=no test had more than a few bodies; seam=none; no_claim=how long the kernel takes for them
+    #[test]
+    fn many_bodies_are_split_in_time() {
+        const COUNT: usize = 50_000;
+        let mesh: Vec<MeshTriangle> = (0..COUNT)
+            .flat_map(|k| {
+                let at = [k % 40, k / 40 % 40, k / 1600].map(|x| 3.0 * x as f64);
+                let [a, b, c, d] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                    .map(|p| [0, 1, 2].map(|i| at[i] + p[i]));
+                [[a, c, b], [a, b, d], [a, d, c], [b, c, d]]
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let bodies = mesh_bodies(&mesh).expect("decided");
+        assert!(t.elapsed().as_secs() < 20, "it took {:?}", t.elapsed());
+        assert!(bodies.len() == COUNT && bodies.iter().all(|b| b.len() == 4));
+    }
+
+    // Value: protects=whether a surface that faces inwards is a cavity does not depend on which of its
+    // triangles comes first; fails_when=the first triangle that is certain decides, though the surface
+    // runs through the wall and others lie on the other side; why_new=every cavity lay on one side;
+    // seam=none; no_claim=what the kernel then says of the body (facets_bodies.rs)
+    #[test]
+    fn a_surface_that_runs_through_the_wall_is_the_same_body_in_any_order() {
+        // A block with a notch, and in it a tetrahedron that has all its corners on its walls and
+        // reaches into the notch.
+        let outline = [
+            (0, 0),
+            (10, 0),
+            (10, 10),
+            (6, 10),
+            (6, 5),
+            (4, 5),
+            (4, 10),
+            (0, 10),
+        ];
+        let at = |k: usize, y: f64| [f64::from(outline[k].0), y, f64::from(outline[k].1)];
+        let ends = [
+            [0, 1, 4],
+            [1, 2, 3],
+            [1, 3, 4],
+            [0, 4, 5],
+            [0, 5, 7],
+            [5, 6, 7],
+        ];
+        let mut block: Vec<MeshTriangle> = Vec::new();
+        for [a, b, c] in ends {
+            block.push([at(a, 0.0), at(b, 0.0), at(c, 0.0)]);
+            block.push([at(a, 10.0), at(c, 10.0), at(b, 10.0)]);
+        }
+        for a in 0..8 {
+            let b = (a + 1) % 8;
+            block.push([at(a, 0.0), at(a, 10.0), at(b, 10.0)]);
+            block.push([at(a, 0.0), at(b, 10.0), at(b, 0.0)]);
+        }
+        assert!((volume_from([0.0; 3], &block) - 900.0).abs() < 1e-9);
+        let [a, b, c, d] = [
+            [0.0, 2.0, 7.0],
+            [10.0, 2.0, 7.0],
+            [5.0, 0.0, 2.0],
+            [2.0, 10.0, 9.0],
+        ];
+        let mut inwards = [[a, b, c], [a, c, d], [a, d, b], [b, d, c]];
+        assert!(volume_from(a, &inwards) < 0.0);
+        for first in 0..4 {
+            let mesh = [&block[..], &inwards].concat();
+            assert_eq!(
+                mesh_bodies(&mesh),
+                Ok(vec![(0..mesh.len()).collect::<Vec<usize>>()]),
+                "{first}"
+            );
+            inwards.rotate_left(1);
+        }
+    }
+
+    // Value: protects=only a mesh whose volume is certain is called plain, so that `datum inspect`
+    // asks the kernel about any other; fails_when=one that faces inwards, is open, is several, or has
+    // two walls that may lie back to back passes; why_new=the question is new; seam=none; no_claim=a surface that
+    // runs through itself, which the survey tells (facets_bodies.rs holds both against the kernel)
+    #[test]
+    fn a_plain_surface_is_one_whose_volume_is_certain() {
+        let cube = box_tris([0.0; 3], [10.0; 3], true);
+        assert!(is_plain_surface(&cube));
+        assert!(!is_plain_surface(&box_tris([0.0; 3], [10.0; 3], false)));
+        assert!(!is_plain_surface(&cube[1..]) && !is_plain_surface(&[]));
+        let two = |at: f64| [&cube[..], &box_tris([at; 3], [1.0; 3], true)].concat();
+        assert!(!is_plain_surface(&two(3.0)) && !is_plain_surface(&two(10.0)));
+        // A ring of boxes without the walls between them. The last one ends in the middle of the wall
+        // of the first, or a little before it.
+        let places = [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (2, 1),
+            (2, 2),
+            (1, 2),
+            (0, 2),
+            (0, 1),
+        ];
+        for (gap, plain) in [(0.0, false), (0.01, true)] {
+            let mut ring = Vec::new();
+            for (x, y) in places {
+                ring.extend(box_tris([f64::from(x), f64::from(y), 0.0], [1.0; 3], true));
+            }
+            for p in ring
+                .iter_mut()
+                .skip(7 * 12)
+                .flatten()
+                .filter(|p| p[1] == 1.0)
+            {
+                *p = [0.25 + 0.5 * p[0], 1.0 + gap, 0.25 + 0.5 * p[2]];
+            }
+            let same = |s: &MeshTriangle, t: &MeshTriangle| s.iter().all(|p| t.contains(p));
+            let is_wall = |t: &MeshTriangle| ring.iter().filter(|s| same(s, t)).count() > 1;
+            let ring: Vec<_> = ring.iter().copied().filter(|t| !is_wall(t)).collect();
+            assert_eq!(ring.len(), 8 * 12 - 7 * 4);
+            assert_eq!(is_plain_surface(&ring), plain, "{gap}");
+        }
+    }
+
+    // Value: protects=an STL body written back by `ascii_stl` has the very same corners
+    // (bit for bit); fails_when=the writer rounds coordinates; why_new=no test read them back;
+    // seam=none; no_claim=how the kernel reads the file (cli_inspect_stl_bodies.rs).
+    #[test]
+    fn an_stl_body_is_written_exactly() {
         let tris: Vec<MeshTriangle> = vec![
             [
                 [0.1, -2.5e-7, 1.0 / 3.0],
@@ -2665,34 +2790,17 @@ mod tests {
             ],
         ];
         let text = ascii_stl(&tris, &[0, 1]);
-        let back = parse_stl(text.as_bytes()).expect("parse");
-        assert_eq!(back.len(), 2);
-        for (a, b) in back.iter().zip(&tris) {
-            for (p, q) in a.iter().zip(b) {
-                assert_eq!(corner_key(*p), corner_key(*q), "{p:?} vs {q:?}");
-            }
-        }
-        // A binary STL whose header starts with `solid` (as many exporters write it).
-        let mut bin = b"solid binary".to_vec();
-        bin.resize(80, b' ');
-        bin.extend(2u32.to_le_bytes());
-        for t in tetra([1.0, 2.0, 3.0]).iter().take(2) {
-            bin.extend([0u8; 12]);
-            for p in t {
-                for x in p {
-                    bin.extend((*x as f32).to_le_bytes());
-                }
-            }
-            bin.extend([0u8; 2]);
-        }
-        // The facet bytes hold a byte above `~` (an f32 of 1.0 is 0x3F800000).
-        let got = parse_stl(&bin).expect("binary");
-        assert_eq!(got, tetra([1.0, 2.0, 3.0])[..2]);
-        // A binary file shorter than its facet count says is refused, not misread.
-        let short = &bin[..bin.len() - 10];
-        assert!(parse_stl(short).is_err());
-        // An ASCII facet missing a corner is refused.
-        let bad = "solid x\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nendloop\nendfacet\nendsolid x\n";
-        assert!(parse_stl(bad.as_bytes()).is_err());
+        let vertices = text
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("vertex "));
+        let numbers = vertices.flat_map(|l| l.split(' ').map(|x| x.parse::<f64>().expect("one")));
+        let written: Vec<u64> = numbers.map(f64::to_bits).collect();
+        let right: Vec<u64> = tris
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|x| x.to_bits())
+            .collect();
+        assert_eq!(written, right);
     }
 }

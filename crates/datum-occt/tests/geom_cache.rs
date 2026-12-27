@@ -121,3 +121,98 @@ fn damaged_entries_are_misses_never_wrong_shapes() {
         entries.len()
     );
 }
+
+/// A part whose bodies stand under several parents: seed `n`.
+fn of_shared_bodies(n: u64) -> String {
+    // (xorshift: the same parts on every machine)
+    let mut state = n.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut pick = move |of: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % of
+    };
+    let body = |pick: &mut dyn FnMut(u64) -> u64| {
+        let size = |p: &mut dyn FnMut(u64) -> u64| 6 + p(12);
+        let made = match pick(5) {
+            0 => format!("box({}mm, {}mm, {}mm)", size(pick), size(pick), size(pick)),
+            1 | 2 => format!("cylinder({}mm, {}mm, datum_z())", size(pick), size(pick)),
+            3 => format!("sphere({}mm)", size(pick)),
+            _ => format!(
+                "cone({}mm, {}mm, {}mm)",
+                size(pick),
+                2 + pick(4),
+                size(pick)
+            ),
+        };
+        let turned = match pick(3) {
+            0 => made,
+            1 => format!("rotate({made}, 1, 0, 0, 90deg)"),
+            _ => format!("rotate({made}, 0, 1, 0, {}deg)", 5 * pick(18)),
+        };
+        let at = |p: &mut dyn FnMut(u64) -> u64| p(9) as i64 - 4;
+        format!(
+            "move({turned}, {}mm, {}mm, {}mm)",
+            at(pick),
+            at(pick),
+            at(pick)
+        )
+    };
+    let mut lines = vec![
+        format!("let s0 = {};", body(&mut pick)),
+        format!("let s1 = {};", body(&mut pick)),
+        format!("let s2 = {};", body(&mut pick)),
+    ];
+    for k in 3..8u64 {
+        let (a, b) = (pick(k), pick(k));
+        let made = match pick(5) {
+            0 | 1 => format!("fuse(s{a}, s{b})"),
+            2 => format!("cut(s{a}, s{b})"),
+            3 => format!("move(union(s{a}, s{b}), 0mm, 0mm, 0mm)"),
+            _ => format!("intersect(s{a}, s{b})"),
+        };
+        lines.push(format!("let s{k} = {made};"));
+    }
+    format!(
+        "fn main() {{\n    {}\n    emit s7;\n}}\n",
+        lines.join("\n    ")
+    )
+}
+
+// Value: protects=a shape is the same whether it was built or read back, also where two shapes made of
+// one body meet again, and whatever part of the design is kept; fails_when=shapes of a lowering share
+// faces of the kernel (issue #94: read back they never do, and the kernel joins them in another way);
+// why_new=every other design of the cache's tests uses a body once, or is kept whole; seam=
+// Lowerer::copy_for_another_parent; no_claim=which of these parts the kernel can build
+#[test]
+fn a_body_under_several_parents_reads_back_like_the_one_built() {
+    let base = scratch("shared");
+    let mut built = 0;
+    // (The last four are those of the first 3000 that differed.)
+    for n in (0..24).chain([309, 328, 970, 2328]) {
+        let src = of_shared_bodies(n);
+        let Some(design) = compile(&src).design else {
+            continue; // (a cone with two ends of one size)
+        };
+        let (off, _) = observe(&design, None, &base.join("off"));
+        built += usize::from(off.step.is_some());
+        // Nothing kept, everything, and only what one of its bodies is made of.
+        for kept in [7, 7, 6, 5, 4, 3] {
+            let cache = base.join(format!("{n}-{kept}"));
+            if kept < 7 {
+                let part = compile(&src.replace("emit s7", &format!("emit s{kept}"))).design;
+                observe(
+                    &part.expect("a part of it"),
+                    Some(&cache),
+                    &base.join("part"),
+                );
+            }
+            let (seen, _) = observe(&design, Some(&cache), &base.join("seen"));
+            assert_eq!(seen.lowering, off.lowering, "{n}, s{kept} kept: {src}");
+            let files = seen.step == off.step && seen.stl == off.stl;
+            assert!(files, "{n}, s{kept} kept: other files: {src}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(built > 8, "{built} of these parts can be built");
+}

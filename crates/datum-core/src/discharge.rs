@@ -2763,8 +2763,13 @@ fn discharge_one(
             metric: None,
             detail: format!(
                 "unsupported obligation predicate (no measurement defined for `{}`); \
-                 left indeterminate, not silently passed",
-                obligation.description
+                 {}left indeterminate, not silently passed",
+                obligation.description,
+                obligation
+                    .way_out
+                    .as_ref()
+                    .map(|way| format!("{way}; "))
+                    .unwrap_or_default()
             ),
             span: obligation.span,
             code: None,
@@ -3835,6 +3840,113 @@ pub fn body_volume(
     Ok(((sum - most - error).max(0.0), sum - least + error))
 }
 
+/// Whether nothing of the body `h` lies outside of what it shares `shared` mm³ with, but for `eps` mm³: only
+/// then a proof may leave the rest of it out. An error where its volume is not known.
+pub(crate) fn nothing_outside(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    h: Handle,
+    shared: f64,
+    eps: f64,
+) -> crate::geom::GeometryResult<bool> {
+    // (Solids that overlap add up to more than they hold, so the sum does not say it for them.)
+    Ok(body_volume(backend, h)?.1 - shared <= eps)
+}
+
+/// Whether a part is what a cut left of it, `rest`, and what it shared with the feature that was cut from
+/// it, `inside` (mm³; the volumes at least and at most, as of [`body_volume`]). If not, the cut kept or
+/// dropped some of the feature, and its result is not the rest of the part.
+pub(crate) fn adds_up(rest: (f64, f64), inside: f64, whole: (f64, f64)) -> bool {
+    // (Of a part much larger than its feature the volume may be known less closely. But a cut that went
+    // wrong is off by some of the feature, however large the part: no more than a hundredth of that.)
+    let of_whole = (PHYSICAL_RELATIVE_EPSILON * whole.1).min(1e-2 * inside);
+    let allowed = (crate::insertion::MOTION_CLEARANCE_ALLOWANCE)
+        .max(1e-3 * inside)
+        .max(of_whole);
+    let off = |rest: f64, whole: f64| (rest + inside - whole).abs();
+    off(rest.0, whole.1).max(off(rest.1, whole.0)) <= allowed
+}
+
+/// What to do about a part whose rest cannot be told from its joint feature.
+pub(crate) const WELD_IT: &str = "weld its bodies with `fuse` (a `union` keeps them apart)";
+
+/// The volume (mm³) of `part`, no two solids of which share anything. An error where some do: the faces of
+/// one then lie inside another, and its surface does not tell how far a feature is joined to the rest.
+pub(crate) fn volume_of_solids_apart(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    part: Handle,
+) -> crate::geom::GeometryResult<f64> {
+    let (sum, _) = added_up(backend, part)?;
+    if backend.volume_overlaps(part)?.is_empty() {
+        return Ok(sum);
+    }
+    let why = format!("solids of it run through each other: {WELD_IT}");
+    Err(crate::geom::GeometryError::new(why))
+}
+
+/// Whether `feature` shares the `need` mm² that it has to with the rest of `part`, of which the surfaces say
+/// `contact` ± `slack`. An error where they do not tell it: `slack` grows with the part, and a solid that only
+/// touches the feature has no face in common with it, so where it does is not counted.
+pub(crate) fn contact_is_enough(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    part: Handle,
+    feature: Handle,
+    (contact, slack): (f64, f64),
+    need: f64,
+) -> Result<bool, String> {
+    // (A feature that is fused over its whole designed face may have just what it needs.)
+    if contact + slack.min(1e-2 * need) >= need * (1.0 - 1e-6) {
+        return Ok(true);
+    }
+    if contact + slack >= need * (1.0 - 1e-6) {
+        return Err(format!(
+            "the part is too large to tell a contact of {contact:.3}mm² from its surface"
+        ));
+    }
+    let mark = backend.arena_mark();
+    let others = (|| {
+        let solids = backend.solids_of(part)?;
+        let (mut own, mut touching) = (0, 0);
+        for &solid in solids.iter().filter(|_| solids.len() > 1) {
+            if backend.common_volume(feature, solid)? > crate::insertion::MOTION_CLEARANCE_ALLOWANCE
+            {
+                own += 1;
+            } else if backend.distance(feature, solid)? <= crate::ride_motion::CONTACT_TOL {
+                touching += 1;
+            }
+        }
+        Ok::<_, crate::geom::GeometryError>(own > 1 || touching > 0)
+    })();
+    let _ = backend.arena_truncate(mark);
+    match others {
+        Ok(false) => Ok(false),
+        Ok(true) => Err(format!("solids of it only touch each other: {WELD_IT}")),
+        Err(e) => Err(e.message),
+    }
+}
+
+/// The area (mm²) at most over which `feature` touches `rest`, the rest of its part: all the surface that this
+/// has where the feature is, whether its solids are welded, only touch or run through each other. `None`: not
+/// known, also where it has none there, for the rest of a part that is one piece touches the feature.
+pub(crate) fn contact_at_most(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    rest: Handle,
+    feature: Handle,
+) -> Option<f64> {
+    /// How far around the feature (mm) is looked, so that no face of the contact is on the edge of it.
+    const AROUND: f64 = 0.01;
+    let mark = backend.arena_mark();
+    let area = (|| {
+        let crate::geom::BBox { min, max } = backend.measure_bbox(feature)?;
+        let [x, y, z] = std::array::from_fn(|k| max[k] - min[k] + 2.0 * AROUND);
+        let near = backend.box3(x, y, z)?;
+        let near = backend.translate(near, min[0] - AROUND, min[1] - AROUND, min[2] - AROUND)?;
+        let near = backend.intersect(rest, near)?;
+        backend.surface_area(near)
+    })();
+    let _ = backend.arena_truncate(mark);
+    area.ok().filter(|area| *area > 0.0)
+}
+
 /// Whether the body `h` shares so much with each of `copies`, itself somewhere else, that `enough`
 /// holds: of the volume they share and that of the body. (`enough` may only become true as they share
 /// more, and false as the body holds more.) `None` where the volume of the body is not known closely
@@ -3845,30 +3957,59 @@ pub(crate) fn fills_own_place(
     copies: &[Handle],
     enough: impl Fn(f64, f64) -> bool,
 ) -> crate::geom::GeometryResult<Option<bool>> {
-    let (sum, _) = added_up(backend, h)?;
-    let mut shared = f64::INFINITY;
-    for &copy in copies {
-        let v = backend.common_volume(h, copy)?;
-        if !(v.is_finite() && sum > 0.0) {
-            let why = format!("a body of {sum} mm³ shares {v} mm³ with its copy");
-            return Err(crate::geom::GeometryError::new(why));
+    OwnPlace::measure(backend, h, copies)?.filled(backend, enough)
+}
+
+/// What a body shares with copies of it somewhere else ([`fills_own_place`]), for more than one question.
+pub(crate) struct OwnPlace {
+    h: Handle,
+    /// The volumes of its solids added up (mm³).
+    sum: f64,
+    /// The least that it shares with a copy (mm³).
+    shared: f64,
+}
+
+impl OwnPlace {
+    pub(crate) fn measure(
+        backend: &mut impl GeometryBackend,
+        h: Handle,
+        copies: &[Handle],
+    ) -> crate::geom::GeometryResult<OwnPlace> {
+        let (sum, _) = added_up(backend, h)?;
+        let mut shared = f64::INFINITY;
+        for &copy in copies {
+            let v = backend.common_volume(h, copy)?;
+            if !(v.is_finite() && sum > 0.0) {
+                let why = format!("a body of {sum} mm³ shares {v} mm³ with its copy");
+                return Err(crate::geom::GeometryError::new(why));
+            }
+            shared = shared.min(v);
         }
-        shared = shared.min(v);
+        Ok(OwnPlace { h, sum, shared })
     }
-    // The solids together hold no more than one by one. (Looking for what they share takes long.)
-    if enough(shared, sum) {
-        backend.volume_adds_up(h)?;
-        return Ok(Some(true));
+
+    /// [`fills_own_place`]'s answer.
+    pub(crate) fn filled(
+        &self,
+        backend: &mut impl GeometryBackend,
+        enough: impl Fn(f64, f64) -> bool,
+    ) -> crate::geom::GeometryResult<Option<bool>> {
+        let OwnPlace { h, sum, shared } = *self;
+        // The solids together hold no more than one by one. (Looking for what they share takes long.)
+        if enough(shared, sum) {
+            backend.volume_adds_up(h)?;
+            return Ok(Some(true));
+        }
+        let (low, high) = body_volume(backend, h)?;
+        if enough(shared, low) == enough(shared, high) {
+            return Ok(Some(enough(shared, high)));
+        }
+        // What the body shares with itself is its volume, found in the way `shared` was: a copy that
+        // shares less does not fill its place. (It is not believed for a yes: the kernel may lose some of
+        // it.)
+        let own = backend.common_volume(h, h)?;
+        Ok((own.is_finite() && !enough(shared, own)).then_some(false))
     }
-    let (low, high) = body_volume(backend, h)?;
-    if enough(shared, low) == enough(shared, high) {
-        return Ok(Some(enough(shared, high)));
-    }
-    // What the body shares with itself is its volume, found in the way `shared` was: a copy that
-    // shares less does not fill its place. (It is not believed for a yes: the kernel may lose some of
-    // it.)
-    let own = backend.common_volume(h, h)?;
-    Ok((own.is_finite() && !enough(shared, own)).then_some(false))
 }
 
 /// Discharge a `volume` / `mass` / `weight` obligation (B14): every leaf member of the
@@ -4648,6 +4789,34 @@ mod tests {
         let report = discharge(&d, &mut b);
         assert_eq!(report.results[0].status, Status::Fail);
         assert!(!report.is_all_pass(), "tangent blanks must not pass clean");
+    }
+
+    // Value: protects=what a cut left of a part is its rest only where it and the feature add up to the
+    // part; fails_when=a cut that hands the part back, or loses some of it, is taken for the rest;
+    // why_new=issue #95 (17673 mm³ of the part were in the keep-out space, and all of it was the part
+    // itself), which the kernel no longer does; seam=adds_up; no_claim=which cuts go wrong
+    #[test]
+    fn a_rest_and_its_feature_add_up_to_the_part() {
+        let part = (18_500.0, 18_500.0);
+        let feature = 826.8;
+        let rest = part.0 - feature;
+        assert!(adds_up((rest, rest), feature, part));
+        assert!(adds_up((rest - 0.5, rest + 0.5), feature, part));
+        assert!(!adds_up(part, feature, part), "the part handed back");
+        // Of a part of 200 litres not every mm³ is known, but a hundredth of its feature is.
+        let large = 2e8;
+        let of_large = |rest: f64| adds_up((rest, rest), 100.0, (large, large));
+        assert!(of_large(large - 100.5));
+        assert!(!of_large(large - 98.0));
+        assert!(!of_large(large), "the large part handed back");
+        assert!(!adds_up((rest - 2.0, rest - 2.0), feature, part), "a loss");
+        // How much there is of either is not known well enough.
+        assert!(!adds_up((rest - 2.0, rest + 2.0), feature, part));
+        assert!(!adds_up(
+            (rest, rest),
+            feature,
+            (part.0 - 2.0, part.1 + 2.0)
+        ));
     }
 
     #[test]

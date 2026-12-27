@@ -59,50 +59,54 @@ fn tetra(o: [f64; 3]) -> String {
         .collect()
 }
 
-// Value: protects=a body the kernel cannot measure (an STL sliver facet the kernel drops: no
-// extent) is an `E0792` on stderr naming the file, the body and the option, the report says
-// `not measured (E0792)`, the exit is 3, and `--body` can still select the bodies that measure;
-// fails_when=the failure is the uncoded stdout line `cannot measure: …` with exit 0;
+// Value: protects=a body the kernel cannot measure (an STL of nothing but a sliver facet, which the
+// kernel drops: no extent) is an `E0792` on stderr naming the file, the body and the option, the
+// report says `not measured (E0792)`, and the exit is 3; such a facet beside a body is none;
+// fails_when=the failure is the uncoded stdout line `cannot measure: …` with exit 0, or the facet
+// is a body that nobody can measure because the split goes by another rule than the kernel;
 // why_new=no test fed inspect a body the kernel cannot measure; seam=none; no_claim=a
 // failing `--section` (the same reporting path, no deterministic trigger found).
 #[test]
 fn a_body_that_cannot_be_measured_is_e0792_and_exit_3() {
     let dir = unique_tmp("sliver");
-    // A tetrahedron, then a separate sliver facet: 3 µm high (taller than the sewing tolerance,
-    // so a body of its own) over 1 m, which the kernel drops as flat. (A facet of three
-    // points on one line is no body at all.)
+    // 3 nm high over 1 m, which the kernel drops as flat, like a facet of three points on one line.
+    let sliver = facet([[50.0, 0.0, 0.0], [1050.0, 0.0, 0.0], [550.0, 3e-6, 0.0]]);
     let stl = write(
         &dir,
         "part.stl",
-        &format!(
-            "solid part\n{}{}endsolid part\n",
-            tetra([0.0, 0.0, 0.0]),
-            facet([[50.0, 0.0, 0.0], [1050.0, 0.0, 0.0], [550.0, 3e-6, 0.0]])
-        ),
+        &format!("solid part\n{sliver}endsolid part\n"),
     );
     let (code, out, err) = run(&["inspect", &stl, "--ray=1,1,1:1,0,0"]);
     assert_eq!(code, Some(3), "stdout:\n{out}\nstderr:\n{err}");
     assert!(
-        out.contains("body 2: part #2\n  not measured (E0792)\n"),
+        out.contains("body 1: part\n  not measured (E0792)\n"),
         "{out}"
     );
     assert!(!out.contains("cannot measure"), "{out}");
     assert!(
         err.contains(&format!(
-            "[E0792] Error: `{stl}` body 2 `part #2`: the body table: survey: the shape has no \
+            "[E0792] Error: `{stl}` body 1 `part`: the body table: survey: the shape has no \
              extent\n"
         )),
         "{err}"
     );
-    // The measurable body is still reported in full.
+    // Beside a body it is nothing, and the body is reported in full.
+    let stl = write(
+        &dir,
+        "part.stl",
+        &format!(
+            "solid part\n{}{sliver}endsolid part\n",
+            tetra([0.0, 0.0, 0.0])
+        ),
+    );
+    let (code, out, err) = run(&["inspect", &stl, "--ray=1,1,1:1,0,0"]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains(": 1 body (STL)\n"), "{out}");
     assert!(out.contains("body 1: part\n  volume 166.6667 mm³"), "{out}");
     assert!(
         out.contains("in material: -1.0000..7.0000 (8.0000)\n"),
         "{out}"
     );
-    // Selecting only the measurable body is a clean read.
-    let (code, out, err) = run(&["inspect", &stl, "--body", "1"]);
-    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
     assert!(!err.contains("E0792"), "{err}");
 }
 

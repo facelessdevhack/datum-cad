@@ -386,8 +386,13 @@ impl Net {
         };
         let (p, q) = (s.u_degree(), s.v_degree());
         let inner = |ends: &[f64]| ends[1..ends.len() - 1].to_vec();
-        s.insert_u_knots(&inner(&u), &vec![p; u.len() - 2], 0.0, false)?;
-        s.insert_v_knots(&inner(&v), &vec![q; v.len() - 2], 0.0, false)?;
+        // (No knot to add is a mistake to the kernel.)
+        if u.len() > 2 {
+            s.insert_u_knots(&inner(&u), &vec![p; u.len() - 2], 0.0, false)?;
+        }
+        if v.len() > 2 {
+            s.insert_v_knots(&inner(&v), &vec![q; v.len() - 2], 0.0, false)?;
+        }
         let (p, q) = (p as usize, q as usize);
         let wide = q * (v.len() - 1) + 1;
         // (A knot next to another one may have been taken for it.)

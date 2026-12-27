@@ -17,12 +17,12 @@
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use datum_view_proto::{Curve, Scene};
+use datum_view_proto::{Curve, Pose, Scene};
 
 use super::camera::View;
 use super::marks::{flag, CapColor, States};
 use super::math::*;
-use super::model::{Apart, Cut, Model};
+use super::model::{Apart, Cut, Model, Stood};
 use super::plane::{spacing, Plane, FAR, FLAT};
 use super::section::Section;
 
@@ -607,14 +607,11 @@ impl Renderer {
         let Some(apart) = apart else {
             return;
         };
-        let texels = apart.bodies.iter().flat_map(|b| match b.pose {
-            None => [[0.0, 0.0, 0.0, 1.0], [0.0; 4]],
-            Some((pose, _)) => {
-                let [x, y, z] = narrow(pose.shift);
-                [pose.turn.map(|v| v as f32), [x, y, z, 1.0]]
-            }
-        });
-        write_texels(&self.queue, &bodies.poses, texels.collect());
+        write_texels(
+            &self.queue,
+            &bodies.poses,
+            apart.bodies.iter().flat_map(texels).collect(),
+        );
     }
 
     /// Colours and marks of all faces and edges.
@@ -1176,6 +1173,36 @@ fn state_textures(device: &wgpu::Device, sizes: [u32; 2]) -> StateTextures {
     }
 }
 
+/// How many texels the shader reads of a body.
+const TEXELS: usize = 4;
+
+/// What the shader knows of a body, as `pose_of` there reads it.
+fn texels(b: &Stood) -> [[f32; 4]; TEXELS] {
+    const AWAY: u8 = 1;
+    const SQUEEZED: u8 = 2;
+    const PALE: u8 = 4;
+    let mut what = 0;
+    let pose = b.pose.map_or(Pose::STILL, |(pose, _)| pose);
+    for (is, bit) in [
+        (b.pose.is_some(), AWAY),
+        (b.squeezed.is_some(), SQUEEZED),
+        (b.pale, PALE),
+    ] {
+        what |= if is { bit } else { 0 };
+    }
+    let [x, y, z] = narrow(pose.shift);
+    let (axis, longer) = b.squeezed.map_or(([0.0; 4], 1.0), |s| {
+        let [u, v, w] = narrow(s.axis);
+        ([u, v, w, dot(s.axis, s.seat) as f32], s.by() as f32)
+    });
+    [
+        pose.turn.map(|v| v as f32),
+        [x, y, z, f32::from(what)],
+        axis,
+        [longer, 0.0, 0.0, 0.0],
+    ]
+}
+
 /// `slots`: the body of every face and edge.
 fn body_textures(
     device: &wgpu::Device,
@@ -1193,7 +1220,7 @@ fn body_textures(
     BodyTextures {
         faces,
         edges,
-        poses: table(device, "poses", format, 2 * bodies),
+        poses: table(device, "poses", format, TEXELS * bodies),
         apart: None,
     }
 }

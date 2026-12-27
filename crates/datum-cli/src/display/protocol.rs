@@ -3,13 +3,16 @@
 //! ```text
 //! datum __display-build <design> --out <dir> [--early] [--deflection <mm>]
 //!                       [--wrapper <file>] [--fn <part>] [--set <name>=<value>]…
+//!                       [--joints <file>]
+//!   --joints positions of joints, datum_core::joints::JointValues as JSON. Those of joints the
+//!            design does not have are left out, and a good build names them in summary.json
 //!   first    <dir>/sources.json, as soon as the source is read: it is there however the
 //!            build ends
 //!   --early  as soon as a body is finished, its chunk in <dir>/<name of the chunk>.chunk and
 //!            then a line on stdout: an Early as JSON. In any order. It promises nothing about
 //!            how the build ends
 //!   exit 0   <dir>/scene.bin, <dir>/summary.json, the shapes the query child reads, and what
-//!            the mounting child reads
+//!            the mounting and the motion child read
 //!   exit 1   <dir>/diagnostics.json: the source was rejected. A part function that is gone or
 //!            cannot be tuned any more is the source's fault too
 //!   exit 2   a file cannot be read / written (stderr says which)
@@ -22,6 +25,10 @@
 //! datum __display-mounting <dir>
 //!   the same, for the one question how the scene is mounted
 //!
+//! datum __display-motion <dir>
+//!   the same, for the questions of a drag. It keeps nothing of one: every question brings the pose
+//!   it starts from
+//!
 //! datum __display-render <dir> --out <png> --legend <json>
 //!   a RenderSpec as JSON on stdin; writes the picture and its Legend
 //!   exit 0   both files are written
@@ -31,6 +38,7 @@
 //!
 //! None of them writes anything else to stdout. All log to stderr.
 
+use datum_core::joints::JointName;
 use datum_view_proto::{
     Answer, CameraSpec, ChainStep, ChunkId, ColorBy, Diagnostic, Query, QueryError, Scene,
     SectionPlane, SourceRef,
@@ -56,6 +64,10 @@ pub const BODIES_FILE: &str = "bodies.json";
 /// A list of what is [`Missing`].
 pub const MISSING_FILE: &str = "missing.json";
 
+/// Begins what a child writes to its log for whoever reads that. When it dies, its last words are
+/// the last line without this.
+pub const REMARK: &str = "note: ";
+
 /// What was built and how, to compile it once more ([`super::mounting`]).
 pub const DESIGN_FILE: &str = "design.json";
 /// Which node of the scene every part, bolt, nut and spring of the assemblies is.
@@ -71,6 +83,24 @@ pub struct Summary {
     /// The design compiles but emits nothing.
     pub empty: bool,
     pub warnings: Vec<Diagnostic>,
+    /// The joints that were given a position and are not there (any more).
+    #[serde(default)]
+    pub gone: Vec<JointName>,
+    /// What the source gives each joint of the design, when the build was asked about joints.
+    #[serde(default)]
+    pub joints: Option<Vec<JointOwn>>,
+}
+
+/// One joint as the source alone has it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JointOwn {
+    pub name: JointName,
+    pub angular: bool,
+    /// Its position as [`datum_core::joints::JointValue::Position`] counts it; `None`: the source
+    /// gives it none.
+    pub position: Option<f64>,
+    /// The position in the source, else the joint.
+    pub source: Option<datum_view_proto::SourceRef>,
 }
 
 /// One exact shape beside the scene.
@@ -115,7 +145,7 @@ impl Missing {
     }
 }
 
-/// A question to the query or the mounting child.
+/// A question to a child that answers some.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
     pub request: u64,

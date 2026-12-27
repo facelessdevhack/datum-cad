@@ -328,32 +328,7 @@ fn main() {{
 
 /// A four-bar linkage on a base, its first crank ranged −30°..60° (`POST` is an extra
 /// solid fused to the base, or nothing).
-const FOURBAR: &str = r#"
-struct Pin { d: Length }
-fn crank() -> (Solid, Solid, Solid) {
-    let bore = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
-    let pin = move(rotate(cylinder(6mm, 4mm, datum_z()), 0, 0, 1, -90deg), 30mm, 0mm, 4mm);
-    let bar = cut(move(box(40mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
-    return (fuse(bar, pin), bore, pin);
-}
-fn main() {
-    process fdm;
-    let pin1 = rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg);
-    let pin2 = move(rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, 90deg), 40mm, 0mm, 0mm);
-    let base = fuse(move(box(60mm, 20mm, 3mm), -10mm, -10mm, -3mm), pin1, pin2, POST);
-    let (k1, b1, p1) = crank();
-    let (k2, b2, p2) = crank();
-    let c1 = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
-    let c2 = move(cylinder(6.4mm, 5mm, datum_z()), 40mm, 0mm, -0.5mm);
-    let koppel = cut(cut(move(box(50mm, 10mm, 4mm), -5mm, -5mm, 0mm), c1), c2);
-    pivot(provide(base.pin1, Pin { d: 6mm }, pin1), provide(k1.bore, Pin { d: 6.4mm }, b1), -30deg, 60deg);
-    pivot(provide(base.pin2, Pin { d: 6mm }, pin2), provide(k2.bore, Pin { d: 6.4mm }, b2));
-    pivot(provide(k1.pin, Pin { d: 6mm }, p1), provide(koppel.b1, Pin { d: 6.4mm }, c1));
-    pivot(provide(k2.pin, Pin { d: 6mm }, p2), provide(koppel.b2, Pin { d: 6.4mm }, c2));
-    let linkage = assembly(base, k1, k2, koppel);
-    emit linkage;
-}
-"#;
+const FOURBAR: &str = include_str!("four_bar.datum");
 
 /// `path_rail_drive` in small: a carriage with a tail in a dovetail groove travels a track of
 /// 23 mm that swings 4 mm sideways and climbs 2 mm, from s = 5.6 mm to `HI`, and its pinion of 8

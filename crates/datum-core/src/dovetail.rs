@@ -1685,6 +1685,7 @@ pub fn report_with(
 struct PartMeasures {
     keep: bool,
     volume: BTreeMap<Handle, GeometryResult<f64>>,
+    volume_apart: BTreeMap<Handle, GeometryResult<f64>>,
     area: BTreeMap<Handle, GeometryResult<f64>>,
     pieces: BTreeMap<Handle, GeometryResult<usize>>,
     bed_box: BTreeMap<ShapeId, Option<BBox>>,
@@ -1695,6 +1696,7 @@ impl PartMeasures {
         PartMeasures {
             keep,
             volume: BTreeMap::new(),
+            volume_apart: BTreeMap::new(),
             area: BTreeMap::new(),
             pieces: BTreeMap::new(),
             bed_box: BTreeMap::new(),
@@ -1710,6 +1712,20 @@ impl PartMeasures {
             .entry(h)
             .or_insert_with(|| backend.volume(h))
             .clone()
+    }
+
+    /// The volume of the half `h`, an error where it is not known or its solids run through each other
+    /// ([`crate::discharge::volume_of_solids_apart`]).
+    fn volume_apart(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        h: Handle,
+    ) -> GeometryResult<f64> {
+        let mut measure = || crate::discharge::volume_of_solids_apart(backend, h);
+        if !self.keep {
+            return measure();
+        }
+        self.volume_apart.entry(h).or_insert_with(measure).clone()
     }
 
     /// [`GeometryBackend::surface_area`] of the half `h`.
@@ -1919,16 +1935,65 @@ fn tail_attached(
     let mark = backend.arena_mark();
     let res = (|| -> Result<Result<String, ProofLine>, String> {
         let e = |e: crate::geom::GeometryError| e.to_string();
-        let vp = parts.volume(backend, part).map_err(e)?;
+        let stray = |pieces: usize, touches: String| {
+            ProofLine::fail(
+                "E0799",
+                None,
+                format!(
+                    "NOT ATTACHED: `{who}` is {pieces} separate pieces of material — {touches}the \
+                     piece the tail sits on is not proven to be the half's body; printed, a separate \
+                     piece falls off"
+                ),
+                "fuse the placed `d.tail` into the body of the tail half (its root reaching back \
+                 over the seam into the half's material) and remove any stray piece"
+                    .to_string(),
+            )
+        };
+        let too_small = |contact: f64, over: &str| {
+            ProofLine::fail(
+                "E0799",
+                Some(contact - need),
+                format!(
+                    "NOT ATTACHED: the tail is fused to the rest of `{who}` over {over} {}mm² — less \
+                     than its neck section {}mm² ({}mm neck × {}mm), the section the strength \
+                     proof loads: it breaks off at its root first",
+                    num(contact),
+                    num(need),
+                    num(d.neck),
+                    num(d.bearing_h())
+                ),
+                "let the half's material meet the seam (the builder's x = 0 plane) over the \
+                 tail's whole root — its full width and height — so the root's 1 mm back over \
+                 the seam lies in it"
+                    .to_string(),
+            )
+        };
+        // Where the surfaces do not tell the contact, it is proven too small if all that there can be is.
+        let not_told = |backend: &mut _, parts: &mut PartMeasures, why: String| {
+            let pieces = parts.pieces(backend, part).map_err(e)?;
+            if pieces > 1 {
+                return Ok(Err(stray(pieces, String::new())));
+            }
+            let most = match crate::joint::part_rest(backend, part, tail) {
+                Ok(Some(rest)) if pieces == 1 => {
+                    crate::discharge::contact_at_most(backend, rest, tail)
+                }
+                _ => None,
+            };
+            let most = most.filter(|most| *most < need * (1.0 - 1e-6)).ok_or(why)?;
+            Ok(Err(too_small(most, "no more than")))
+        };
+        let vp = match parts.volume_apart(backend, part) {
+            Ok(vp) => vp,
+            Err(x) => return not_told(backend, parts, e(x)),
+        };
         // The rest of the part: an empty difference may surface as a kernel error — the part
         // is then the tail alone, which only the volumes may say.
         let measured =
             measured.unwrap_or_else(|| crate::geom::cut_measure_serial(backend, part, tail));
         // The rest and the tail's share (`inside`) must add up to the part, or the cut is not
         // trusted: a boolean that kept or dropped the tail is off by its volume.
-        let adds_up = |vr: f64, vp: f64| {
-            (vr + inside - vp).abs() <= CLEAR_MM3.max(1e-3 * inside).max(1e-6 * vp)
-        };
+        let adds_up = |vr: f64, vp: f64| crate::discharge::adds_up((vr, vr), inside, (vp, vp));
         let trusted =
             matches!(&measured, Ok(VolumeArea { volume: Ok(vr), .. }) if adds_up(*vr, vp));
         // The kernel can fail on a large part, or cut it wrong, far from the tail. Clip the
@@ -2021,7 +2086,12 @@ fn tail_attached(
             ));
         }
         let contact = contact.max(0.0);
-        if contact <= slack {
+        let told = (contact, slack);
+        let enough = match crate::discharge::contact_is_enough(backend, part, tail, told, need) {
+            Ok(enough) => enough,
+            Err(why) => return not_told(backend, parts, why),
+        };
+        if !enough && contact <= slack {
             return Ok(Err(ProofLine::fail(
                 "E0799",
                 Some(contact - need),
@@ -2041,38 +2111,14 @@ fn tail_attached(
             return Err(format!("`{who}` measures no piece of material"));
         }
         if pieces > 1 {
-            return Ok(Err(ProofLine::fail(
-                "E0799",
-                None,
-                format!(
-                    "NOT ATTACHED: `{who}` is {pieces} separate pieces of material — the tail \
-                     touches the rest of it over {}mm², but the piece it sits on is not proven to \
-                     be the half's body; printed, a separate piece falls off",
-                    num(contact)
-                ),
-                "fuse the placed `d.tail` into the body of the tail half (its root reaching back \
-                 over the seam into the half's material) and remove any stray piece"
-                    .to_string(),
-            )));
+            let touches = format!(
+                "the tail touches the rest of it over {}mm², but ",
+                num(contact)
+            );
+            return Ok(Err(stray(pieces, touches)));
         }
-        if contact + slack < need * (1.0 - 1e-6) {
-            return Ok(Err(ProofLine::fail(
-                "E0799",
-                Some(contact - need),
-                format!(
-                    "NOT ATTACHED: the tail is fused to the rest of `{who}` over only {}mm² — less \
-                     than its neck section {}mm² ({}mm neck × {}mm), the section the strength \
-                     proof loads: it breaks off at its root first",
-                    num(contact),
-                    num(need),
-                    num(d.neck),
-                    num(d.bearing_h())
-                ),
-                "let the half's material meet the seam (the builder's x = 0 plane) over the \
-                 tail's whole root — its full width and height — so the root's 1 mm back over \
-                 the seam lies in it"
-                    .to_string(),
-            )));
+        if !enough {
+            return Ok(Err(too_small(contact, "only")));
         }
         Ok(Ok(format!(
             "fused to the rest of it over {}mm² (≥ its neck section {}mm²), one piece",

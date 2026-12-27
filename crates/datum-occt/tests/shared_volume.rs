@@ -746,10 +746,19 @@ fn a_round_part_of_overlapping_solids_is_round() {
         "{round}, cylinder(16mm, 3mm, datum_z()), move(box(3mm, 2mm, 2mm), 1mm, -1mm, 3mm)"
     );
     assert_eq!(spin(turntable(&lug)), Status::Fail);
-    let three =
-        "cylinder(19mm, 2mm, datum_z()), move(cylinder(12mm, 4mm, datum_z()), 0mm, 0mm, 1mm),
-                 move(cylinder(16mm, 1.5mm, datum_z()), 0mm, 0mm, 1.5mm)";
-    assert_eq!(spin(turntable(three)), Status::Indeterminate);
+    let three = |middle: &str| {
+        turntable(&format!(
+            "cylinder(19mm, 2mm, datum_z()), move(cylinder(12mm, 4mm, datum_z()), 0mm, 0mm, 1mm),
+                 move({middle}, 0mm, 0mm, 1.5mm)"
+        ))
+    };
+    let drawn = "extrude(circle_profile(16mm), 1.5mm, datum_z())";
+    assert_eq!(spin(three(drawn)), Status::Indeterminate);
+    // (But of cylinders about the axis it is round, whatever their volume.)
+    assert_eq!(
+        spin(three("cylinder(16mm, 1.5mm, datum_z())")),
+        Status::Pass
+    );
 }
 
 // Value: protects=a round disc with a lug from a mesh is not round, whichever way the mesh faces;

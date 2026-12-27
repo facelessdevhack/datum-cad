@@ -8,6 +8,7 @@
 //!   [`session::ClientMsg`] from the viewer, [`session::ServerMsg`] to it.
 //! - **Mounting** ([`mounting`]): how the assemblies of a scene go together, and the maths of
 //!   where every body stands while they do or when they are pulled apart.
+//! - **Moving** ([`moving`]): moving the parts of a machine by hand, question by question.
 //!
 //! The first byte of a binary frame and [`session::ClientMsg::Hello`] /
 //! [`session::ServerMsg::Hello`] carry [`PROTO_VERSION`]; a viewer that meets another
@@ -18,17 +19,19 @@
 pub mod chunk;
 pub mod codec;
 pub mod mounting;
+pub mod moving;
 pub mod scene;
 pub mod session;
 
 pub use chunk::*;
 pub use codec::*;
 pub use mounting::*;
+pub use moving::*;
 pub use scene::*;
 pub use session::*;
 
 /// Raised by every incompatible change of any type in this crate.
-pub const PROTO_VERSION: u8 = 9;
+pub const PROTO_VERSION: u8 = 10;
 
 /// The largest text (bytes) a [`session::ViewerMessage`] may carry; the server rejects more.
 pub const MAX_MESSAGE_TEXT: usize = 8 * 1024;
@@ -39,7 +42,8 @@ pub const MAX_PICKS: usize = 100;
 /// The most measurements a [`session::ViewerMessage`] may have; the server rejects more.
 pub const MAX_MEASUREMENTS: usize = 100;
 
-/// The most parameters a [`session::ViewerMessage`] may have; the server rejects more.
+/// The most parameters, and the most joints, a [`session::ViewerMessage`] may have; the server
+/// rejects more.
 pub const MAX_PARAMETERS: usize = 100;
 
 /// The largest JSON frame (bytes) the server accepts from a viewer.

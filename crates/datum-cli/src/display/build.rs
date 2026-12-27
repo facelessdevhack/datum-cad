@@ -21,6 +21,7 @@ use datum_core::geom::display::PlacedMesh;
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower_standard_part, GeometryBackend, GeometryError, Handle};
 use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
+use datum_core::joints::{JointReport, JointValues};
 use datum_core::module::{AssetPath, LoadedModule};
 use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
@@ -33,10 +34,10 @@ use serde::{Deserialize, Serialize};
 
 use super::mounting::{self, Assembled};
 use super::packing::Packing;
-use super::protocol::{Missing, Summary};
+use super::protocol::{JointOwn, Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, Tree};
-use super::ways::{self, Placed, PlacedFastener, PlacedNut, PlacedSpring};
+use super::ways::{self, Coil, Placed, PlacedFastener, PlacedNut, PlacedSpring};
 use crate::sources::{name, Folder, Link, LookedFor, Program, Source, Sources};
 
 /// What to build.
@@ -51,6 +52,9 @@ pub(crate) struct BuildArgs {
     pub sets: Vec<String>,
     /// The wrapper the panel saves to: an earlier one is left out.
     pub wrapper: Option<PathBuf>,
+    /// Positions of joints of the whole design in place of the source's. `Some`, also empty,
+    /// asks what its joints are ([`Compiled::joints`]).
+    pub joints: Option<JointValues>,
 }
 
 pub(crate) enum Outcome {
@@ -132,8 +136,12 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
     let sought = std::mem::take(&mut printers.sought);
     let mut compiled = match &args.function {
         None => {
-            let r =
-                crate::compile_changed(design, printers, |loaded| try_values(loaded, &args.sets));
+            let r = crate::compile_changed(
+                design,
+                printers,
+                |loaded| try_values(loaded, &args.sets),
+                args.joints.as_ref(),
+            );
             let project = r.project.as_ref();
             Compiled {
                 source: r.source_map(&name),
@@ -153,6 +161,7 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                 asset_paths: r.asset_paths,
                 diagnostics: r.diagnostics,
                 design: r.design,
+                joints: r.joints,
                 sought: Vec::new(),
             }
         }
@@ -218,6 +227,23 @@ pub(crate) fn construct(
             .cloned()
             .collect::<Vec<_>>(),
     );
+    let gone = compiled.joints.iter().flat_map(|joints| &joints.gone);
+    let gone: Vec<_> = gone.cloned().collect();
+    // A part function alone has none of the design's joints.
+    let report = compiled.joints.as_ref().filter(|_| args.function.is_none());
+    let joints = report.map(|report| {
+        let one = |(name, j): &(datum_core::joints::JointName, usize)| {
+            let (kind, source) = (ir.mech_joints.get(*j)?.kind, report.sources.get(*j)?);
+            let shown = |at| datum_core::mechanism::shown_value(ir, *j, at);
+            Some(JointOwn {
+                name: name.clone(),
+                angular: kind.is_angular(),
+                position: source.own.map(shown),
+                source: places.at(source.position.unwrap_or(source.joint)),
+            })
+        };
+        report.names.iter().filter_map(one).collect()
+    });
     let names = Names::of(&compiled.program);
     let mut scene = Assembling {
         scene: Scene {
@@ -271,6 +297,8 @@ pub(crate) fn construct(
         faces_exact: scene.faces.iter().filter(|f| f.exact).count() as u64,
         empty: bodies.is_empty(),
         warnings,
+        gone,
+        joints,
     };
     Outcome::Built(Box::new(Built {
         scene,
@@ -293,6 +321,8 @@ pub(crate) struct Compiled {
     sought: Vec<Sought>,
     /// Where the project would have its name registry.
     no_registry: Option<PathBuf>,
+    /// What [`BuildArgs::joints`] asked for.
+    joints: Option<JointReport>,
 }
 
 impl Compiled {
@@ -301,6 +331,29 @@ impl Compiled {
         let is_error = |d: &datum_core::Diagnostic| d.severity == Severity::Error;
         let design = (self.design.as_ref()).filter(|_| !self.diagnostics.iter().any(is_error))?;
         Some((design, self.emits.iter().filter_map(|e| e.shape).collect()))
+    }
+
+    /// The design as the source describes it, and the shape of every `emit`, also when a check has found
+    /// something wrong with it. `None` where evaluating it ended in an error.
+    pub(super) fn evaluated(&self) -> Option<(&Design, Vec<Option<ShapeId>>)> {
+        let shapes = self.emits.iter().map(|e| e.shape).collect();
+        Some((self.design.as_ref()?, shapes))
+    }
+
+    /// What its joints are; `None` when [`BuildArgs::joints`] did not ask.
+    pub(super) fn joints(&self) -> Option<&JointReport> {
+        self.joints.as_ref()
+    }
+
+    /// Where its spans are in the files of `design`.
+    pub(super) fn places<'a>(&'a self, design: &'a Path) -> Places<'a> {
+        Places::new(&self.source, design)
+    }
+
+    /// What is wrong with it.
+    pub(super) fn errors(&self, design: &Path) -> Vec<Diagnostic> {
+        let errors = (self.diagnostics.iter()).filter(|d| d.severity == Severity::Error);
+        self.placed(design, &errors.cloned().collect::<Vec<_>>())
     }
 
     /// The deliverable a command writes into the one file `output`; why there is none.
@@ -530,6 +583,11 @@ fn compile_function(
         emits: Vec::new(),
         sought: Vec::new(),
         no_registry: None,
+        // A part function alone has none of the design's joints.
+        joints: args.joints.as_ref().map(|values| JointReport {
+            gone: values.0.keys().cloned().collect(),
+            ..JointReport::default()
+        }),
     };
     if loaded.has_errors() {
         return out;
@@ -766,7 +824,8 @@ impl Assembling<'_> {
             });
             new.push(NewBody::of(node, made_from, item.handle));
         }
-        for (site, item) in plan.spring_sites.iter().zip(&mut items) {
+        let sites = plan.spring_sites.iter().zip(&plan.coil_ends);
+        for ((site, ends), item) in sites.zip(&mut items) {
             let span = tree.design().spring_sites[site.0].span;
             let source = tree.places.at(span);
             // `<product>\t<instance>` in the STEP; people read it as `instance «product»`.
@@ -775,7 +834,13 @@ impl Assembling<'_> {
                 None => item.name.clone(),
             };
             let node = tree.add_part(top.group, NodeRole::Part, &name, "spring".into(), source);
-            placed.springs.push(PlacedSpring { node, site: site.0 });
+            let coil = ends.map(|[a, b]| Coil {
+                seat: a.trans,
+                axis: a.z_axis(),
+                end: b.trans,
+            });
+            let site = site.0;
+            placed.springs.push(PlacedSpring { node, site, coil });
             new.push(NewBody::of(node, None, item.handle));
         }
         if let Some(group) = top.group {

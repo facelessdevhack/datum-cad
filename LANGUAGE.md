@@ -550,7 +550,9 @@ must be `.step`/`.stp`/`.stl` (else `E0447`).
   measured as the solid its mesh bounds; a mesh that bounds none (open, non-manifold, running through
   itself, or with a closed surface inside another, such as a cavity) makes `interference` / `clearance`
   wherever it meets another body INDETERMINATE (exit `3`), never a pass. One that runs through itself
-  has no volume either: some places are in it twice, or in it the wrong way round. What a body made of
+  has no volume either: some places are in it twice, or in it the wrong way round. Corners of an STL that
+  differ only in their last digits are one where that closes the surface: up to 1e-5 mm, or 1e-6 of the largest
+  coordinate of the file, in each direction. What a body made of
   triangles (an STL, or a STEP of triangles only) shares with another is measured twice, by the kernel's
   boolean and on the faces alone. Where the two differ by more than they may be off, both `interference` and `clearance` are
   INDETERMINATE with the two numbers, and a `cut`, `fuse` or `intersect` with that body is `E0417`.
@@ -2361,6 +2363,13 @@ be known only between two bounds. (Within 0.01 mm of the answer this is not said
 obligation too near to its threshold leaves it open.) Where the compiler rejects each of the 16 values that are tried, `optimize`
 shows the errors at the lower end of the range; a value between two of them may still compile.
 
+`--var` names a `Length` (`--range` is in mm), a `Count` or a `Dimensionless` number; a parameter of
+another dimension is a usage error (exit `2`) that names it. A `Count` takes whole numbers only, and
+both ends of its range have to be whole and within ±9007199254740991 (exit `2`). Functions that take
+the variable from `fn main` with different dimensions are a usage error too (exit `2`). Up to 56 of them, every one is tried and the best is
+exact. Over a longer range the search starts from 16 evenly spaced whole numbers and steps over whole
+numbers; unless the answer is the end of the range in the direction asked for, it is `best known`.
+
 `optimize` checks and weighs what the design emits, and nothing else: all deliverables together, with a
 part that several of them hold once. A machine emitted in several poses counts once, as in the export
 and the bill of materials, and a bought part (a screw, a nut) only where the design emits nothing else.
@@ -2651,8 +2660,13 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   whatever order the members were written in. When no part leaves along a mate axis, a bounded
   search looks for a path with turns: a part or a group fastened together, with up to two ranged
   pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
-  mounting instructions list its poses; finding none leaves the verdict as it was (trapped:
-  exit `1`; not certified: exit `3`).
+  mounting instructions list its poses. A part still in then is tried along the faces round it: a
+  pocket is open along its own walls, however it is turned. A straight way is checked between its
+  samples too, also out of a coaxial seat, so a thin part does not pass a thin wall. (Unseen stays a
+  wall thinner than about 0.01 mm, or an overlap a few hundredths of a mm³ above the 1 mm³ of a fit.)
+  Finding no way leaves the verdict as it was (trapped: exit `1`); where a measurement failed on the
+  way, or a body the mesher cannot follow slides along another, it is not certified (exit `3`), and
+  the message names the two.
 - **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon as the
   parts it holds together are in, and later only where it would be in the way of another part. It has a way
   of its own, along its axis or, once it is off its thread, sideways, past everything that is in, its own
@@ -3612,15 +3626,20 @@ in its closed pose (there every link sits in two snaps at once). It is snapped t
 one joint at a time, laid onto the track, and shut by ONE snap with the tensioner at the
 slack end of its travel — and `datum assembly` (and every write) proves exactly that:
 
-1. **Open chain** — what a link carries is put onto it first, part by part and with room for the
-   tool of each bolt, with nothing but that link there (straight on along its mates or where the
-   faces round it lead it, those of the link, of what else is on it and its own; or with turns, also
-   two parts fastened together as one); a part that finds no way onto its link is no order.
-   Then link 0, and each next link added by the single snap of its joint onto
+1. **Open chain** — link 0, and each next link added by the single snap of its joint onto
    the free end, in the straight layout (every joint at its neutral pose): it approaches along
    the joint's axis and passes the receiver's certified interference region only, clear of the
    links already on the chain (blocked = `E0763`). Each snap's force is that joint's own (its
    proof: `≤ max_insert`) — no double press.
+   What a link carries is put onto it part by part and with room for the
+   tool of each bolt (straight on along its mates or where the
+   faces round it lead it, those of the link, of what else is on it and its own; or with turns, also
+   two parts fastened together as one); a part that finds no way onto its link, with nothing else
+   there, is no order. The steps put it on when the chain is snapped together, where its way is
+   clear of the links beside its own, too, in the straight layout. Where that is not shown (or it goes on
+   with turns) the link is taken on its own, gets what it carries, past its lock collars where they are
+   parked, and is snapped on with it. Where it does not go on past those, or the link cannot be
+   snapped on with it, the order is INDETERMINATE (`W0750` for a snap).
 2. **Into the track**, by the ride's assembly argument:
    - *laid in* (the default) — every link (with the parts it carries), at its final pose,
      lowered along its own `up` into the track, clear of the structure (the track, idler,
@@ -5413,7 +5432,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
   Only numbers are set: a `Text` argument keeps its default ([§6.4](#64-texts-text)).
 - `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
   MCP server on stdin / stdout, started by the agent's client (`docs/VIEWER_AGENT.md`).
-- `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
+- `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design: of the assembly it emits
+  (several in one file are refused, exit **2**). Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip
   point, jaw-close axis, jaw width — and the pick→seat **motion path**: Approach → Insert, plus a

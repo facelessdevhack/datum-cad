@@ -796,14 +796,56 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P3
 **Depends on:** None
 
+## Deferred from moving parts in the viewer (2026-12-27)
+
+### Say when datum chose the position of a loop itself
+
+**What:** A warning of `datum check` for a closed loop that does not fit as drawn, can still move and has no joint with a position (`at`).
+
+**Why:** datum takes the nearest pose that closes the loop and says nothing. A linkage drawn slightly wrong passes, and stands somewhere the source does not say.
+
+**Context:** A four-bar linkage with 40 mm between the pins of its base and 45 mm between those of its coupler ends with its cranks at 1.45 and 8.12 degrees. The example is in the issue. `PoseSolution` (`crates/datum-core/src/mechanism.rs`) has `unknowns` and `rank`, so the free motions are known. No warning where the drawn pose closes the loop, a joint has `at`, or spring forces decide.
+
+**Effort:** S
+**Issue:** #302
+**Priority:** P3
+**Depends on:** None
+
+### Move parts of a mechanism with a finger
+
+**What:** On a phone or a tablet a finger that drags a part moves it, and one that drags nothing turns the model.
+
+**Why:** The mouse can do it, the phone only has the sliders under Parameters.
+
+**Context:** In a machine that fills the screen nearly every place is a movable part, so turning the model needs a place of its own. Ideas are in the issue: fixed parts count as nothing, the cube always turns, or a part is tapped first. `navigate` in `crates/datum-view/src/viewport/mod.rs`.
+
+**Effort:** S
+**Issue:** #303
+**Priority:** P3
+**Depends on:** Moving parts with the mouse
+
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #94 to #96, #98, #103 to #106, #108 to #110, #129,
-#133, #134, #137 to #140, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #170, #172, #178, #179, #181 to #186, #188 to #203, #206 to #208,
-#210, #212 to #214, #217, #218, #220, #227, #229, #231 to #234, #238, #239, #243, #244, #246, #250 to #253, #258, #260, #264, #266, #268, #271, #295,
-#304 to #306, #310, #311, #313, #317 to #324. Worst first: wrong geometry or results that pass (#310, #188, #189, #190).
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #138 to #140,
+#142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #189, #190, #195 to #199, #201 to #203, #206 to #208, #217,
+#218, #220, #229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306, #310, #311, #313, #317 to #324, #327
+to #333, #336 to #338, #340, #341, #343 to #347, #352 to #354, #356. Worst first: wrong geometry or results that pass (#310, #189, #190).
 
 ## Completed
+
+- **[P2] Mounting steps of chains, robot plan, swept bodies without a mesh (#191, #194, #200, #326, #342)** — **Completed:** v0.45.31.0 (2026-12-27). Every load of a link is checked in the state of its step, `robot-plan` takes the emitted assembly, and walls of one patch have their bounds, so ramps have a collision mesh.
+
+- **[P1] Viewer: spikes on parts that their body places somewhere (#351)** — **Completed:** v0.45.30.0 (2026-12-27). `LocalFace::of` copies a face without its place and puts the place into its coordinates, so points, normals and the kind of a wall are right.
+
+- **[P2] STL files: read, written, inspected (#134, #137, #210, #212, #213, #214)** — **Completed:** v0.45.29.0 (2026-12-27). `stl.rs` joins corners where that closes the surface, `inspect` splits a mesh into closed surfaces and asks what `verify` asks before it states a volume.
+
+- **[P1] Proofs of joints (#94, #95, #106, #108)** — **Completed:** v0.45.28.0 (2026-12-27). A shape under several parents is copied (`Lowerer::copy_for_another_parent`), unknown volume and solids that only touch leave a joint undecided, and `retention.rs` has a bound for what the kernel can lose.
+
+- **[P1] The ways a part goes in: thin walls, askew parts, failed measurements (#170, #188, #192, #193)** — **Completed:** v0.45.27.0 (2026-12-27). Every straight way is looked at where the bodies meet (`collide/swept.rs`, `insertion/between.rs`), and the directions of the faces round a part are tried.
+
+- **[P2] Fusion push: fingerprints that change for nothing, checks that never run (#96, #109)** — **Completed:** v0.45.26.0 (2026-12-27). The fingerprint leaves out the values a part does not read (`sync.rs`, by the syntax tree), and the assembly document remembers parameter checks that are owed.
+
+- **[P2] Five small ones (#250, #251, #252, #253, #268)** — **Completed:** v0.45.25.0 (2026-12-27). `optimize` varies a `Count`, W0420 looks at what is emitted, a leading minus is a number, a shape written in place is told the way out, and the CLI compiles without a kernel.
 
 - **[P1] What holds a bolt, and where its head is (#204, #219, #256, #257, #259, #300)** — **Completed:** v0.45.23.0 (2026-12-27). `insertion/reach.rs` and `stacked_bolt/proof.rs` refuse a bolt without a place or with less than one turn; W0560 warns of one that hardly holds; `bolt` takes a nut or an insert.
 

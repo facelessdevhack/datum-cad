@@ -293,7 +293,7 @@ impl FakeServer {
                 }
                 let record = MessageRecord {
                     id: self.messages.len() as u64 + 1,
-                    message,
+                    message: *message,
                     state: MessageState::Queued,
                     replies: vec![],
                     sent_at_generation: None,
@@ -330,7 +330,7 @@ impl FakeServer {
         let mut out = Vec::new();
         for m in &self.heard {
             if let ClientMsg::Send(m) = m {
-                out.push(m);
+                out.push(&**m);
             }
         }
         out

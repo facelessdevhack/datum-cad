@@ -370,7 +370,9 @@ impl ViewerApp {
                     ui.weak(words::seconds(*seconds));
                 }
                 let here = |s: &Arc<Scene>| Some(s.generation) == build.shown && !self.outlived;
-                let missing = !calm && !self.scene.as_ref().is_some_and(here);
+                // One that waits for a drag to end has been received.
+                let got = self.scene.iter().chain(&self.waiting_scene).any(here);
+                let missing = !calm && !got;
                 // One for a slider comes at once, and then the next.
                 let left = self.build_since + super::params::CALM - self.now;
                 if missing && self.tuned && left > 0.0 {
