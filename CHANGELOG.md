@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.20.0] - 2026-12-27
+
+### Fixed
+
+- **`attach` takes a group that is marked `reference(…)` as a whole again.** v0.45.18.0 and v0.45.19.0 refused a right design with
+  E0782 when the reference was a `union`.
+
 ## [0.45.19.0] - 2026-12-27
 
 ### Fixed
