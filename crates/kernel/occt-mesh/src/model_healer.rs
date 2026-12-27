@@ -21,6 +21,7 @@ use occt_geom::geom2d::GeomCurve2d;
 use occt_topo::brep::tool as bt;
 use occt_topo::top_exp;
 use occt_topo::topods::Vertex;
+use occt_topo::IndexedMapOfShape;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
@@ -266,6 +267,41 @@ fn connect_closest_points(edges: &mut [EdgeData], prev: (usize, usize), curr: (u
     }
 }
 
+/// Where wires of a face touch each other in a vertex, their curves end in one place for the kernel, but not in the same
+/// point: a hole that touches the outline would cross it by 1e-10. The ends of the later wire get the point of the earlier
+/// one. (Not in OCCT, see DEPARTURES.md.)
+fn join_wires_that_touch(face: &FaceData, face_idx: usize, edges: &mut [EdgeData]) {
+    let Some(surface) = face.surface.as_ref().filter(|_| face.wires.len() > 1 && !crate::as_occt()) else { return };
+    let surface = surface.adaptor();
+    let mut vertices = IndexedMapOfShape::default();
+    // By vertex the wires that come there, each with its point. (A vertex on a seam has a point on either side.)
+    let mut places: Vec<Vec<(usize, Pnt2d)>> = Vec::new();
+    for (w, wire) in face.wires.iter().enumerate() {
+        for &(e, orientation) in &wire.edges {
+            let side = edges[e].find_pcurve_index(face_idx, orientation).filter(|&p| !edges[e].pcurves[p].is_empty());
+            let Some(side) = side.map(|p| (e, p)) else { continue };
+            let (first, last) = top_exp::vertices(&edges[e].edge, false);
+            for (vertex, end) in [first, last].iter().zip(End::both(side)).filter(|(v, _)| !v.is_null()) {
+                work::tick();
+                let at = end.get(edges);
+                // (Only what is one point for the kernel: moved by the tolerance of a coarse vertex, a wire could run into
+                // another one that it passes.)
+                let tolerance = bt::tolerance_vertex(vertex).min(precision::confusion());
+                let (du, dv) = (surface.u_resolution(tolerance), surface.v_resolution(tolerance));
+                let index = vertices.add(vertex);
+                places.resize_with(places.len().max(index), Vec::new);
+                let is_same = |p: &Pnt2d| (p.x() - at.x()).abs() <= du && (p.y() - at.y()).abs() <= dv;
+                work::ticks(places[index - 1].len());
+                match places[index - 1].iter().find(|(_, p)| is_same(p)) {
+                    Some(&(before, p)) if before != w => *end.at(edges) = p,
+                    Some(_) => {}
+                    None => places[index - 1].push((w, at)),
+                }
+            }
+        }
+    }
+}
+
 /// fixFaceBoundaries
 pub(crate) fn fix_face_boundaries(face: &mut FaceData, face_idx: usize, edges: &mut [EdgeData], params: &Parameters) -> Result<()> {
     for w in 0..face.wires.len() {
@@ -293,6 +329,7 @@ pub(crate) fn fix_face_boundaries(face: &mut FaceData, face_idx: usize, edges: &
             }
         }
     }
+    join_wires_that_touch(face, face_idx, edges);
     compute_face_deflection(face, params)
 }
 
