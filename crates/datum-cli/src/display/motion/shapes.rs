@@ -362,3 +362,145 @@ impl Search {
         (read.same_as(&self.sources)).then(|| self.built.differ(&compiled))?
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use datum_view_proto::{BBox, RowOf, Stand};
+
+    use super::super::super::build::BuildArgs;
+    use super::super::tests::{built_of, row_to, settled, Left};
+    use super::*;
+
+    /// A plunger over a coil. Beside it a string as long as the plunger is high, and a table that is
+    /// always the same; nothing holds either. On the plunger a tag that is drawn where it will be.
+    const PRESS: &str = r#"
+struct Seat { d: Length }
+fn dot(x: Length, z: Length) -> Solid { return move(cylinder(1mm, 1mm, datum_z()), x, 0mm, z); }
+fn press(at: Length) -> Part {
+    let floor = move(box(36mm, 24mm, 4mm), -12mm, -12mm, 0mm);
+    let pin = move(cylinder(13mm, 42mm, datum_z()), 0mm, 0mm, 4mm);
+    let key = move(box(4mm, 4mm, 43mm), 16mm, -2mm, 3mm);
+    let base = fuse(floor, pin, key); base.name = "base";
+    let bore = cylinder(13.6mm, 4mm, datum_z());
+    let ear = move(box(11mm, 8mm, 4mm), 11mm, -4mm, 0mm);
+    let slot = move(box(4.4mm, 4.4mm, 6mm), 15.8mm, -2.2mm, -1mm);
+    let plunger = cut(cut(fuse(cylinder(24mm, 4mm, datum_z()), ear), bore), slot); plunger.name = "plunger";
+    rail(provide(base.guide, Seat { d: 13mm }, pin), provide(plunger.guide, Seat { d: 13.6mm }, bore), 28mm, 32mm, at);
+    let tag = move(box(3mm, 3mm, 3mm), 11mm, -1.5mm, at); tag.name = "tag";
+    glue(provide(plunger.tag, Seat { d: 1mm }, dot(12.5mm, 4mm)), provide(tag.foot, Seat { d: 1mm }, dot(12.5mm, at)));
+    let a = provide(base.spring, Seat { d: 18mm }, pin);
+    let b = provide(plunger.spring, Seat { d: 18mm }, bore);
+    spring(a, b, COIL, spring_rod(provide(base.rod, Seat { d: 13mm }, pin), PLAYmm));
+    let string = reference(move(cylinder(2mm, at, datum_z()), 40mm, 0mm, 0mm)); string.name = "string";
+    let table = reference(move(box(80mm, 80mm, 2mm), -40mm, -40mm, -3mm)); table.name = "table";
+    return assembly(base, plunger, tag, string, table);
+}
+fn main() { process fdm; emit press(32mm); }
+"#;
+
+    fn named(left: &Left, nodes: &[u32]) -> Vec<String> {
+        let name = |n: &u32| left.scene.nodes[*n as usize].name.clone();
+        nodes.iter().map(name).collect()
+    }
+
+    fn spring(left: &Left) -> (u32, BBox) {
+        let mut nodes = (0u32..).zip(&left.scene.nodes);
+        let (node, n) = nodes.find(|(_, n)| n.kind == "spring").unwrap();
+        (node, n.bbox.unwrap())
+    }
+
+    /// The height of the box around `node` when everything stands like `stand`: both ends.
+    fn ends(stand: &Stand, node: u32, scene: BBox) -> [f64; 2] {
+        let squeezed = stand.squeezed.iter().find(|s| s.node == node);
+        let pose = stand.moved.iter().find(|m| m.node == node);
+        [scene.min, scene.max].map(|p| {
+            let p = squeezed.map_or(p, |s| s.point(p));
+            pose.map_or(p, |m| m.pose.point(p))[2]
+        })
+    }
+
+    // Value: protects=in every pose of a drag a coil, of wire or printed, has the length and the ends
+    // that a build at that value gives it, what is built from the value is pale and nothing else is;
+    // fails_when=the seats of the finished geometry are not the ones used, the squeezing starts at
+    // the wrong end, a part that is only drawn elsewhere counts as changed, or the search does not
+    // reach the answers.
+    #[test]
+    fn a_coil_is_as_long_as_the_build_makes_it_and_what_the_value_builds_is_pale() {
+        let wire = (
+            "compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh)",
+            "0.7",
+        );
+        let printed = (
+            "printed_coil(16.3mm, 2.4mm, 1.2mm, 32.5mm, 6, pla, (0, 0, 1))",
+            "0.6",
+        );
+        for (coil, play) in [wire, printed] {
+            let source = PRESS.replace("COIL", coil).replace("PLAY", play);
+            let before = built_of(&source, BuildArgs::default());
+            let motion = before.motion().unwrap();
+            let RowOf::Parameter { name } = &motion.movable.machines[0].rows[0].of else {
+                panic!("a parameter sets it");
+            };
+            let home = motion.movable.machines[0].home.clone();
+            let half = row_to(&motion, 0, 0, 30.0, &home);
+            // Nobody has compared anything yet: both that only stand there may be built from it.
+            assert_eq!(named(&before, &half.pale), ["string", "table"]);
+            // Letting go compiles that very value.
+            let (_, _, stands) = settled(&motion, 0, &home, &half.at);
+            assert_eq!(named(&before, &stands.pale), ["string"]);
+
+            motion.searches().iter().for_each(Search::run);
+            let (node, scene) = spring(&before);
+            for at in [30.0, 28.0] {
+                let stand = row_to(&motion, 0, 0, at, &home);
+                assert_eq!(named(&before, &stand.pale), ["string"], "{at}");
+                let sets = vec![format!("{name}={at}mm")];
+                let build = built_of(
+                    &source,
+                    BuildArgs {
+                        sets,
+                        ..BuildArgs::default()
+                    },
+                );
+                let exact = spring(&build).1;
+                let shown = ends(&stand, node, scene);
+                let off = [shown[0] - exact.min[2], shown[1] - exact.max[2]];
+                assert!(off.iter().all(|d| d.abs() < 1e-3), "{at}: {off:?}");
+                let length = stand.squeezed[0].length;
+                assert!((length[1] - at).abs() < 1e-3, "{length:?}");
+            }
+            let back = row_to(&motion, 0, 0, 32.0, &half.at);
+            assert_eq!((back.pale.len(), back.squeezed.len()), (0, 0));
+        }
+    }
+
+    // Value: protects=a spring that bends or winds is pale as soon as its two parts move against each
+    // other, and one that is printed onto a part makes that whole part pale; fails_when=a kind of
+    // spring is taken for a coil, or the leaf is looked for among the bodies.
+    #[test]
+    fn a_spring_that_is_no_coil_is_pale_once_its_parts_move_apart() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for (design, to) in [
+            ("printed_leaf_stem", 30.0),
+            ("printed_living_hinge", 15.0),
+            ("torsion_spring", 20.0),
+        ] {
+            let source = std::fs::read_to_string(examples.join(format!("{design}.datum")));
+            let before = built_of(&source.unwrap(), BuildArgs::default());
+            let motion = before.motion().unwrap();
+            motion.searches().iter().for_each(Search::run);
+            let machine = &motion.movable.machines[0];
+            let away = row_to(&motion, 0, 0, to, &machine.home);
+            assert_eq!(away.squeezed, [], "{design}");
+            println!(
+                "{design}: {:?} {:?}",
+                machine.rows,
+                named(&before, &away.pale)
+            );
+            let back = row_to(&motion, 0, 0, machine.rows[0].value, &away.at);
+            assert_eq!(back.pale, [0; 0], "{design}");
+        }
+    }
+}

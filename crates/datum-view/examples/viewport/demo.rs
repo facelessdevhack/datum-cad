@@ -628,6 +628,25 @@ pub fn stood(poses: [Pose; 3]) -> Scene {
     b.finish("stood.datum")
 }
 
+/// A plate and a spool with sloping sides on it, `height` high and BUILT like that where the pose puts
+/// it: for a body that is squeezed.
+pub fn spool(height: f64, pose: &Pose) -> Scene {
+    let mut b = Builder::default();
+    b.block("plate", [-20.0, -20.0, -4.0], [20.0, 20.0, 0.0]);
+    let spool = b.node(None, NodeRole::Part, "spool", "spring");
+    let half = 0.5 * height;
+    let sides = [
+        [0.0, 0.0],
+        [9.0, 0.0],
+        [4.0, half],
+        [9.0, height],
+        [0.0, height],
+    ];
+    let place = Place::at(0.0, 0.0, 0.0).moved(pose);
+    b.revolve(spool, place, &Outline::polygon(&sides));
+    b.finish("spool.datum")
+}
+
 /// The demo machine.
 pub fn machine() -> Scene {
     let mut b = Builder::default();

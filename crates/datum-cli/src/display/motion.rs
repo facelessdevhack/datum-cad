@@ -248,21 +248,19 @@ impl Motion {
             });
         };
         let assembled = (self.known.assemblies.iter()).find(|a| a.node == settle.assembly);
-        let mut pale = None;
         if let Some(assembled) = assembled {
             let built = Deliverable::new(design, Some(ShapeId(assembled.shape)));
             // A number can change which parts there are, or where a joint is on them. Then only the
             // build can show it, and until it is there the parts stand where they were let go.
             if let Some(pose) = as_built(assembled, drag, &built) {
                 stands.pose = pose;
-                let poses = machine.poses(drag, &stands.pose.members);
-                let shapes = machine.shapes.as_ref();
-                pale = shapes.and_then(|s| s.pale_in(&poses, &compiled));
             }
         }
         let mut stand = machine.stand(drag, &stands);
         // This compile is what will be built, so it knows better than the others.
-        if let Some(pale) = pale {
+        let poses = machine.poses(drag, &stands.pose.members);
+        let shapes = machine.shapes.as_ref();
+        if let Some(pale) = shapes.and_then(|s| s.pale_in(&poses, &compiled)) {
             stand.pale = pale;
         }
         Ok(Settled::Numbers {
@@ -735,10 +733,10 @@ fn machine(hub: Length, du: Length = 10mm) -> Part {
 fn main() { process fdm; emit machine(4.5mm); }
 "#;
 
-    struct Left {
+    pub(super) struct Left {
         _dir: tempfile::TempDir,
         made: Made,
-        scene: Scene,
+        pub scene: Scene,
         known: Members,
         sources: Sources,
     }
@@ -747,7 +745,7 @@ fn main() { process fdm; emit machine(4.5mm); }
         built_of(LIFT, args)
     }
 
-    fn built_of(source: &str, args: BuildArgs) -> Left {
+    pub(super) fn built_of(source: &str, args: BuildArgs) -> Left {
         let dir = tempfile::tempdir().unwrap();
         // Its own project file, so one further up is not looked for.
         std::fs::write(dir.path().join("datum.toml"), "").unwrap();
@@ -769,7 +767,7 @@ fn main() { process fdm; emit machine(4.5mm); }
     }
 
     impl Left {
-        fn motion(&self) -> Result<Motion, QueryError> {
+        pub fn motion(&self) -> Result<Motion, QueryError> {
             Motion::of(self.made.clone(), self.known.clone(), self.sources.clone())
         }
 
@@ -975,7 +973,13 @@ fn hung() -> Part {
 fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
 "#;
 
-    fn row_to(motion: &Motion, machine: usize, row: u32, value: f64, from: &Coordinates) -> Stand {
+    pub(super) fn row_to(
+        motion: &Motion,
+        machine: usize,
+        row: u32,
+        value: f64,
+        from: &Coordinates,
+    ) -> Stand {
         let to = MoveRow {
             drag: 1,
             assembly: motion.movable.machines[machine].assembly,
@@ -991,13 +995,18 @@ fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
         stand
     }
 
-    type Numbered = (
+    pub(super) type Numbered = (
         BTreeMap<String, String>,
         BTreeMap<String, JointPin>,
         Box<Stand>,
     );
 
-    fn settled(motion: &Motion, machine: usize, from: &Coordinates, at: &Coordinates) -> Numbered {
+    pub(super) fn settled(
+        motion: &Motion,
+        machine: usize,
+        from: &Coordinates,
+        at: &Coordinates,
+    ) -> Numbered {
         let settle = Settle {
             drag: 1,
             assembly: motion.movable.machines[machine].assembly,
