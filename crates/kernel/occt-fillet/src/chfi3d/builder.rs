@@ -487,8 +487,9 @@ impl Builder {
                     shapefix::same_parameter(&f, false, same_par_tol, None)?;
                 }
             }
-            for (i_f, on, rails) in &rolled {
-                for f in self.my_coup.new_faces(*i_f)?.to_vec() {
+            for (sd, on, rails) in &rolled {
+                // (Asked now: the end of a round may have put a longer surface in the place of the first one.)
+                for f in self.my_coup.new_faces(sd.get().surf())?.to_vec() {
                     self.note_off(patch_check::worst_of_face(&topods::face(&f)?, on, rails, ENOUGH)?);
                 }
             }
@@ -497,7 +498,7 @@ impl Builder {
     }
 
     /// The free surfaces of all rounds with one radius, each with the two faces of the round and the edges it runs on.
-    fn rolled_surfaces(&self) -> Result<Vec<(i32, [Support; 2], Vec<Rail>)>> {
+    fn rolled_surfaces(&self) -> Result<Vec<(HSurfData, [Support; 2], Vec<Rail>)>> {
         let hds = self.hds();
         let dstr = hds.ds();
         let mut all = vec![];
@@ -541,7 +542,7 @@ impl Builder {
                         on[side as usize - 1].add(places(&fd, side)?);
                     }
                 }
-                all.push((fd.surf(), on, rails));
+                all.push((sd.clone(), on, rails));
             }
         }
         Ok(all)

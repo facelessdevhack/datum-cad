@@ -39,7 +39,7 @@ fn body_of<'a>(face: &Shape, known: &'a OnceCell<Body>) -> Answer<&'a Body> {
     }
 }
 
-/// A place where a face that `blend` has made goes through another face of `result` that it has no edge with, or the middle
+/// A place where a face that `blend` has made goes through another face of `result` that it has no corner with, or the middle
 /// of a hollow of `solid` that is not in `result`.
 pub(crate) fn runs_into(
     solid: &Shape,
@@ -79,12 +79,11 @@ pub(crate) fn runs_into(
         .push(part);
     }
     for (round, around, body) in &made {
-        // (A face that has an edge with the round was seen by the builder. One that has only a corner with it may be the second
-        // of two walls at the end of the edge, and the round was cut with the first alone.)
-        let edges = mapped(round, ShapeEnum::Edge);
+        // (Corners and edges: a face that has one with the round was seen by the builder, and in most bodies there is no other.)
+        let corners = mapped(round, ShapeEnum::Vertex);
         for (other, near, wall) in &old {
             work::tick();
-            let is_seen = || Explorer::find(other, ShapeEnum::Edge).any(|e| edges.contains(&e));
+            let is_seen = || Explorer::find(other, ShapeEnum::Vertex).any(|v| corners.contains(&v));
             if around.is_out(near) || is_seen() {
                 continue;
             }
