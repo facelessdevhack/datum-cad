@@ -322,6 +322,22 @@ impl Compiled {
         Some((design, self.emits.iter().filter_map(|e| e.shape).collect()))
     }
 
+    /// What its joints are; `None` when [`BuildArgs::joints`] did not ask.
+    pub(super) fn joints(&self) -> Option<&JointReport> {
+        self.joints.as_ref()
+    }
+
+    /// Where its spans are in the files of `design`.
+    pub(super) fn places<'a>(&'a self, design: &'a Path) -> Places<'a> {
+        Places::new(&self.source, design)
+    }
+
+    /// What is wrong with it.
+    pub(super) fn errors(&self, design: &Path) -> Vec<Diagnostic> {
+        let errors = (self.diagnostics.iter()).filter(|d| d.severity == Severity::Error);
+        self.placed(design, &errors.cloned().collect::<Vec<_>>())
+    }
+
     /// The deliverable a command writes into the one file `output`; why there is none.
     pub(crate) fn only_emit(&self, output: &Path) -> Result<&Emit, String> {
         crate::only_emit(&self.emits, |e| &e.name, output)

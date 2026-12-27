@@ -10,6 +10,7 @@ use datum_core::geom::GeometryError;
 use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPlane, Units};
 
 use super::build::{build, compile, compile_for_viewer, construct, BuildArgs, Built, Outcome};
+use super::motion::Motion;
 use super::mounting::{self, Made, Members};
 use super::packing::Packing;
 use super::protocol::{
@@ -36,6 +37,7 @@ pub(crate) fn run(command: DisplayCommand) -> ExitCode {
         DisplayCommand::Build(a) => display_build(&a),
         DisplayCommand::Query { dir } => display_query(&dir),
         DisplayCommand::Mounting { dir } => display_mounting(&dir),
+        DisplayCommand::Motion { dir } => display_motion(&dir),
         DisplayCommand::Render(a) => display_render(&a),
         DisplayCommand::Lookup(a) => run_lookup(&a),
         DisplayCommand::Draw(a) => run_draw(&a),
@@ -189,6 +191,16 @@ fn display_mounting(dir: &Path) -> Result<ExitCode, Failed> {
         _ => Err(QueryError::Kernel {
             why: "this process knows only how things are mounted".to_string(),
         }),
+    })
+}
+
+fn display_motion(dir: &Path) -> Result<ExitCode, Failed> {
+    let out = own_stdout()?;
+    // What is wrong with the build is the answer to every question about it.
+    let motion = Motion::open(dir);
+    answer_all(out, &[], |query| match &motion {
+        Ok(motion) => motion.answer(query),
+        Err(why) => Err(why.clone()),
     })
 }
 

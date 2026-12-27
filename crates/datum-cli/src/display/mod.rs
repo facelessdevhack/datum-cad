@@ -18,6 +18,8 @@ mod commands;
 mod lookup;
 mod math;
 #[cfg(feature = "occt")]
+mod motion;
+#[cfg(feature = "occt")]
 mod mounting;
 #[cfg(feature = "occt")]
 mod packing;
@@ -156,6 +158,7 @@ pub(crate) enum DisplayCommand {
     Build(DisplayBuildArgs),
     Query { dir: PathBuf },
     Mounting { dir: PathBuf },
+    Motion { dir: PathBuf },
     Render(DisplayRenderArgs),
     Lookup(LookupArgs),
     Draw(ColorDrawArgs),

@@ -91,9 +91,11 @@ pub enum SetBy {
 }
 
 /// Where one joint and its position stand in the source.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct JointSource {
     pub joint: Span,
+    /// The position the source alone gives it, in the unit of [`crate::ir::MechJoint::at`].
+    pub own: Option<f64>,
     /// The position argument in the joint's call, if it has one.
     pub position: Option<Span>,
     pub set_by: SetBy,
@@ -192,6 +194,7 @@ pub(crate) fn apply(
             let position = positions.get(i).copied().flatten();
             JointSource {
                 joint: joint.span,
+                own: joint.at,
                 position: position.map(|p| p.argument),
                 set_by: position.map_or(SetBy::Nothing, |p| set_by(p, source, &request.parameters)),
             }

@@ -14,6 +14,8 @@
 
 mod steps;
 
+pub(super) use steps::pose;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -105,13 +107,13 @@ pub(super) fn answer(dir: &Path) -> Result<Mountings, QueryError> {
     })
 }
 
-fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T, QueryError> {
+pub(super) fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T, QueryError> {
     let bytes = std::fs::read(dir.join(name)).map_err(|e| e.to_string());
     let read = bytes.and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
     read.map_err(|e| internal(format!("`{name}` of the build cannot be read: {e}")))
 }
 
-fn internal(why: String) -> QueryError {
+pub(super) fn internal(why: String) -> QueryError {
     QueryError::Kernel {
         why: format!("internal: {why}"),
     }
@@ -129,16 +131,25 @@ fn search(
     if known.assemblies.is_empty() {
         return Err(QueryError::OnePart);
     }
-    unchanged(sources)?;
-    let compiled = compile_for_viewer(&made.design, &made.args);
-    // An edit that was undone again leaves no trace on the disk, only in what was read.
-    let mut read = compiled.sources(&made.design, made.args.wrapper.as_deref());
-    if !read.same_as(sources) {
-        return Err(QueryError::SourceChanged);
-    }
+    let (compiled, mut read) = compiled_again(made, sources)?;
     let out = settle(&compiled, known, &settled)?;
     unchanged_since(&mut read)?;
     Ok(out)
+}
+
+/// What was built from `sources`, compiled once more, and what was read for that.
+pub(super) fn compiled_again(
+    made: &Made,
+    sources: &Sources,
+) -> Result<(Compiled, Sources), QueryError> {
+    unchanged(sources)?;
+    let compiled = compile_for_viewer(&made.design, &made.args);
+    // An edit that was undone again leaves no trace on the disk, only in what was read.
+    let read = compiled.sources(&made.design, made.args.wrapper.as_deref());
+    match read.same_as(sources) {
+        true => Ok((compiled, read)),
+        false => Err(QueryError::SourceChanged),
+    }
 }
 
 /// Whether what is proven here and now holds for the model that was built from `sources`.
@@ -240,7 +251,7 @@ pub(super) fn settle(
 }
 
 /// The numbers of the build must mean the same bodies here.
-fn same_bodies(assembled: &Assembled, here: &Deliverable<'_>) -> Result<(), QueryError> {
+pub(super) fn same_bodies(assembled: &Assembled, here: &Deliverable<'_>) -> Result<(), QueryError> {
     let placed = &assembled.placed;
     let edges = here.graph.edges.len();
     let same = names(&here.design, &here.graph) == assembled.names

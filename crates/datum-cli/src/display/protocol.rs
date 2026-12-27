@@ -9,7 +9,7 @@
 //!            then a line on stdout: an Early as JSON. In any order. It promises nothing about
 //!            how the build ends
 //!   exit 0   <dir>/scene.bin, <dir>/summary.json, the shapes the query child reads, and what
-//!            the mounting child reads
+//!            the mounting and the motion child read
 //!   exit 1   <dir>/diagnostics.json: the source was rejected. A part function that is gone or
 //!            cannot be tuned any more is the source's fault too
 //!   exit 2   a file cannot be read / written (stderr says which)
@@ -21,6 +21,10 @@
 //!
 //! datum __display-mounting <dir>
 //!   the same, for the one question how the scene is mounted
+//!
+//! datum __display-motion <dir>
+//!   the same, for the questions of a drag. It keeps nothing of one: every question brings the pose
+//!   it starts from
 //!
 //! datum __display-render <dir> --out <png> --legend <json>
 //!   a RenderSpec as JSON on stdin; writes the picture and its Legend
@@ -115,7 +119,7 @@ impl Missing {
     }
 }
 
-/// A question to the query or the mounting child.
+/// A question to a child that answers some.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
     pub request: u64,
