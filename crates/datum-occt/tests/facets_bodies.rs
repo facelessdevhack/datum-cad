@@ -7,6 +7,7 @@ use common::tessellated::{read, step, stl, Triangles};
 use common::{seconds, Numbers};
 use datum_core::discharge::body_volume;
 use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
+use datum_core::inspect::is_plain_surface;
 use datum_occt::OcctBackend;
 
 fn pick(r: &mut Numbers, n: usize) -> usize {
@@ -414,7 +415,7 @@ fn a_surface_that_runs_through_itself_is_no_solid() {
     let four = [[4, 5, 8], [5, 7, 8], [7, 6, 8], [6, 4, 8]];
     top.faces.push(four.to_vec());
     let mut bodies = vec![(top, true)];
-    let mut seen = [0; 4];
+    let (mut seen, mut plains) = ([0; 4], 0);
     while bodies.len() < 160 {
         let k = bodies.len() % 2;
         let Some((body, twice)) = [tents, drawn_in][k](&mut r) else {
@@ -444,6 +445,10 @@ fn a_surface_that_runs_through_itself_is_no_solid() {
             let volume = body_volume(&mut b, h);
             let told = !twice && (h == solid || body.volume() > 0.0);
             assert_eq!(volume.is_ok(), told, "{what}: {volume:?}");
+            // (`datum inspect` asks no more where the survey and this say that all is well.)
+            let plain = is_plain_surface(&b.mesh_triangles(h).expect("triangles"));
+            assert!(told || !(plain && s.open.is_empty()), "{what}");
+            plains += usize::from(plain && told);
             // Around a corner of it.
             let probe = b.box3(0.5, 0.5, 0.5).expect("probe");
             let [x, y, z] = body.corners[0].map(|x| x - 0.2);
@@ -460,6 +465,7 @@ fn a_surface_that_runs_through_itself_is_no_solid() {
         }
     }
     assert!(seen.iter().all(|&n| n >= 20), "{seen:?}");
+    assert!(plains >= 20, "{plains} are plain");
 }
 
 /// What a file may hold.
