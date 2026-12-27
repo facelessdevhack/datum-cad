@@ -235,3 +235,21 @@ fn closed_curves_go_round() {
         }
     }
 }
+
+/// Whoever asks for the box of a curve without ends asks this far. An infinite place is right there, and no number is not.
+#[test]
+fn far_outside_a_curve_is_infinite_and_still_a_number() {
+    for degree in [15, 19, 25] {
+        let poles = (0..=degree).map(|i| Pnt::new(f64::from(i), f64::from(i * i % 7), 0.0)).collect();
+        let curve = BSplineCurve::new(poles, vec![0.0, 1.0], vec![degree + 1; 2], degree, false).unwrap();
+        let curve = Arc::new(Curve::from(curve));
+        let of_curve = GeomAdaptorCurve::with_bounds(&curve, -2e100, 2e100).unwrap();
+        for t in [-2e100, -1e10, -3.0, 4.0, 2e100] {
+            for d in [of_curve.d1(t).unwrap(), GeomCurve::d1(&*curve, t).unwrap()] {
+                let y = [d.p.y(), d.d1.y()];
+                assert!(!y.iter().any(|y| y.is_nan()), "degree {degree} at {t}: {y:?}");
+                assert_eq!(y[0].is_infinite(), t.abs() > 1e99, "degree {degree} at {t}: {y:?}");
+            }
+        }
+    }
+}

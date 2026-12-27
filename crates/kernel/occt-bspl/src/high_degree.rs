@@ -19,6 +19,9 @@ pub(crate) fn derivatives(u: f64, degree: i32, n: i32, knots: &[f64], dim: usize
     // Those of the derivative that comes next, from `k` on.
     let mut own = poles[..(degree + 1) * dim].to_vec();
     let mut mixed = own.clone();
+    // (Far outside of the span the terms are infinite, of both signs. Their scale is taken out.)
+    let (start, end) = (knots[degree - 1], knots[degree]);
+    let scale = ((u - start).abs().max((u - end).abs()) / (end - start)).max(1.0);
     for k in 0..=(n.max(0) as usize).min(degree) {
         if k > 0 {
             for j in (k..=degree).rev() {
@@ -30,19 +33,30 @@ pub(crate) fn derivatives(u: f64, degree: i32, n: i32, knots: &[f64], dim: usize
         }
         mixed.copy_from_slice(&own);
         for round in k + 1..=degree {
-            mix(u, degree, round, knots, dim, &mut mixed);
+            mix(u, degree, round, scale, knots, dim, &mut mixed);
         }
-        poles[k * dim..(k + 1) * dim].copy_from_slice(&mixed[degree * dim..]);
+        for (pole, x) in poles[k * dim..(k + 1) * dim].iter_mut().zip(&mixed[degree * dim..]) {
+            *pole = scaled(*x, scale, degree - k);
+        }
     }
 }
 
-/// One round of de Boor's scheme: every pole from `round` on becomes a mean of itself and the one before it.
-fn mix(u: f64, degree: usize, round: usize, knots: &[f64], dim: usize, poles: &mut [f64]) {
+/// `x` times the `n`-th power of `scale`, which may be infinite.
+fn scaled(x: f64, scale: f64, n: usize) -> f64 {
+    if scale == 1.0 || x == 0.0 {
+        return x;
+    }
+    x * scale.powi(n as i32)
+}
+
+/// One round of de Boor's scheme: every pole from `round` on becomes a mean of itself and the one before it, over `scale`.
+fn mix(u: f64, degree: usize, round: usize, scale: f64, knots: &[f64], dim: usize, poles: &mut [f64]) {
     for j in (round..=degree).rev() {
         let (low, high) = (knots[j - 1], knots[j + degree - round]);
         let part = (u - low) / (high - low);
+        let (before, after) = ((1.0 - part) / scale, part / scale);
         for c in j * dim..(j + 1) * dim {
-            poles[c] = (1.0 - part) * poles[c - dim] + part * poles[c];
+            poles[c] = before * poles[c - dim] + after * poles[c];
         }
     }
 }
@@ -56,7 +70,7 @@ pub(crate) fn poles_of_span(degree: i32, knots: &[f64], dim: usize, poles: &mut 
     for i in 0..=degree {
         mixed.copy_from_slice(&own);
         for round in 1..=degree {
-            mix(if round <= i { end } else { start }, degree, round, knots, dim, &mut mixed);
+            mix(if round <= i { end } else { start }, degree, round, 1.0, knots, dim, &mut mixed);
         }
         poles[i * dim..(i + 1) * dim].copy_from_slice(&mixed[degree * dim..]);
     }
@@ -66,6 +80,8 @@ pub(crate) fn poles_of_span(degree: i32, knots: &[f64], dim: usize, poles: &mut 
 /// numbers.
 pub(crate) fn evaluate(t: f64, last: i32, degree: i32, dim: usize, poles: &[f64], out: &mut [f64]) {
     let degree = degree as usize;
+    let scale = t.abs().max((1.0 - t).abs()).max(1.0);
+    let (before_t, after_t) = ((1.0 - t) / scale, t / scale);
     for (k, out) in out.chunks_exact_mut(dim).take(last as usize + 1).enumerate() {
         out.fill(0.0);
         if k > degree {
@@ -77,7 +93,7 @@ pub(crate) fn evaluate(t: f64, last: i32, degree: i32, dim: usize, poles: &[f64]
         for d in 1..=degree - k {
             for j in (0..=d).rev() {
                 let before = if j > 0 { parts[j - 1] } else { 0.0 };
-                parts[j] = (1.0 - t) * parts[j] + t * before;
+                parts[j] = before_t * parts[j] + after_t * before;
             }
         }
         for d in degree - k + 1..=degree {
@@ -91,5 +107,6 @@ pub(crate) fn evaluate(t: f64, last: i32, degree: i32, dim: usize, poles: &[f64]
                 *out += part * x;
             }
         }
+        out.iter_mut().for_each(|x| *x = scaled(*x, scale, degree - k));
     }
 }
