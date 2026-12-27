@@ -243,7 +243,10 @@ impl Moving {
 
     /// The connection is gone, and every question with it.
     pub fn lost(&mut self) {
+        // The view stands as it was last told, so it has to be told that this is over.
+        let shown = std::mem::take(&mut self.shown);
         self.another_design();
+        self.shown = shown;
         self.out.clear();
     }
 

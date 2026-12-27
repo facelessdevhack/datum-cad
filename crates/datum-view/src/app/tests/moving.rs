@@ -262,7 +262,7 @@ fn drag(rig: &mut Rig, by: Vec2) -> Pos2 {
 }
 
 fn displaced(rig: &Rig) -> bool {
-    rig.app().moving.shown_pose().displaces()
+    rig.app().view.displaced_in_view()
 }
 
 fn cursor(rig: &Rig) -> CursorIcon {
