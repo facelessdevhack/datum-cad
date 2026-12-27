@@ -53,12 +53,17 @@ fn in_tail(p: &Pnt) -> [f64; 3] {
 }
 
 fn boolean(a: &Shape, b: &Shape, op: Operation) -> Result<Shape, String> {
+    boolean_that(true, a, b, op)
+}
+
+/// `keeps`: the bodies stay as they are. Else they get the tolerances that the kernel needs.
+fn boolean_that(keeps: bool, a: &Shape, b: &Shape, op: Operation) -> Result<Shape, String> {
     let mut o = BooleanOperation::new();
     o.set_operation(op);
     o.set_arguments(vec![a.clone()]);
     o.set_tools(vec![b.clone()]);
     o.set_run_parallel(false);
-    o.set_non_destructive(true);
+    o.set_non_destructive(keeps);
     o.build();
     if o.has_errors() { Err(format!("{:?}", o.report())) } else { Ok(o.shape().clone()) }
 }
@@ -195,7 +200,17 @@ fn over_zero(s: &Shape) -> f64 {
 /// right, or it is refused.
 #[test]
 fn a_flat_film_is_not_lost() {
-    let block = MakeBox::from_corners(&Pnt::new(-9.0, -9.0, -9.0), &Pnt::new(19.0, 19.0, 0.0)).solid().unwrap().into_shape();
+    flat_films(true);
+}
+
+/// The kernel may write its tolerances into the bodies: then these are not what they were when it looks for grown edges.
+#[test]
+fn a_flat_film_is_not_lost_where_the_bodies_may_be_changed() {
+    flat_films(false);
+}
+
+fn flat_films(keeps: bool) {
+    let block = || MakeBox::from_corners(&Pnt::new(-9.0, -9.0, -9.0), &Pnt::new(19.0, 19.0, 0.0)).solid().unwrap().into_shape();
     for lean in [5e-4_f64, -5e-4, 1e-3, -1e-3] {
         for tol in [1.1e-6, 1e-5, 5e-5, 1.1e-4, 3e-4, 1e-3] {
             let beside = tol / 1.1 / lean.abs();
@@ -207,7 +222,8 @@ fn a_flat_film_is_not_lost() {
                     solid.state() == State::In
                 })
             };
-            let made = [Operation::Common, Operation::Cut, Operation::Fuse].map(|op| boolean(&block, &prism, op));
+            let made = [Operation::Common, Operation::Cut, Operation::Fuse]
+                .map(|op| boolean_that(keeps, &block(), &leaning(lean, beside, tol), op));
             // Points over the arch and on the other side of the axis, half way between the two upper faces, and in the prism.
             let mut asked = 0;
             for (x, y) in [3.0, 4.0, 5.0, 6.0, 7.0].into_iter().flat_map(|x| [-1.5, -1.2, 1.0, 5.0, 9.0].map(|y| (x, y))) {
@@ -229,7 +245,9 @@ fn a_flat_film_is_not_lost() {
             if let [Ok(common), _, Ok(fuse)] = &made {
                 let above = lean.abs().tan() * if lean > 0.0 { 700.0 } else { 32.0 / 3.0 } * lean.cos().powi(2);
                 let film = over_zero(fuse);
-                assert!((film - above).abs() < 1e-4 + 6.0 * tol, "leaning {lean}, tolerance {tol}: a film of {film} for {above}");
+                // (Bodies that were changed end within the larger tolerances.)
+                let allowed = 1e-4 + if keeps { 6.0 } else { 8.0 } * tol;
+                assert!((film - above).abs() < allowed, "leaning {lean}, tolerance {tol}: a film of {film} for {above}");
                 let off = over_zero(common) + film - over_zero(&prism);
                 assert!(off.abs() < 1e-4 + tol, "leaning {lean}, tolerance {tol}: common and fuse are {off} off");
             }

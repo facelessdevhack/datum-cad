@@ -2130,8 +2130,8 @@ fn grown_edges(ds: &DS) -> HashMap<ShapeKey, f64> {
             continue;
         }
         let Some(source) = ds.shape(from).as_edge() else { continue };
-        let ends = Explorer::find(source.as_shape(), ShapeEnum::Vertex).filter_map(|v| v.as_vertex());
-        let exact = ends.map(|v| brep_tool::tolerance_vertex(&v)).fold(brep_tool::tolerance_edge(&source), f64::max);
+        let ends = Explorer::find(source.as_shape(), ShapeEnum::Vertex).map(|v| ds.source_tolerance(ds.index(&v)));
+        let exact = ends.fold(ds.source_tolerance(from), f64::max);
         let known = sources.entry(ShapeKey(ds.shape(made).clone())).or_insert(exact);
         *known = known.max(exact);
     }

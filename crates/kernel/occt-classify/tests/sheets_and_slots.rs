@@ -104,6 +104,26 @@ fn a_sheet_does_not_say_where_a_point_is() {
     }
 }
 
+/// A sheet has a point on it by the distance between them, also where the line to a wall goes through it at a slant.
+#[test]
+fn a_sheet_has_the_points_within_the_tolerance() {
+    // The sheet is turned by 60 degrees about an upright line through its middle.
+    let middle = Pnt::new(10.0, 10.0, 10.0);
+    let turn = Trsf::rotation(&Ax1::new(middle, Dir::DZ), std::f64::consts::FRAC_PI_3);
+    let slanting = sheet(10.0, false, Orientation::Internal)[0].moved(&Location::new(&turn));
+    let normal = [0.5, 0.75_f64.sqrt()];
+    let mut faces = walls(LOW, HIGH, false, 1e-7);
+    for _ in 0..faces.len() {
+        faces.rotate_left(1);
+        let mut c = SolidClassifier::new(&solid(&[faces.clone(), vec![slanting.clone()]])).unwrap();
+        for (beside, wanted) in [(0.8, State::On), (-0.8, State::On), (1.2, State::In), (-1.2, State::In)] {
+            let [x, y] = normal.map(|n| 10.0 + beside * 1e-3 * n);
+            c.perform(&Pnt::new(x, y, 11.1), 1e-3).unwrap();
+            assert_eq!(c.state(), wanted, "{beside} tolerances beside the sheet");
+        }
+    }
+}
+
 /// The line goes through the slot, whose sides are nearer to each other than their tolerances, and then through the sheet.
 #[test]
 fn a_sheet_behind_a_narrow_slot_does_not_say_where_a_point_is() {
