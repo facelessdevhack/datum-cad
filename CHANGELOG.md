@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.2.0] - 2026-12-27
+
+### Fixed
+
+- **A corner where several rounds meet is right, or an error.** It could be up to 0.8 mm beside the ball, and nothing said so: of 345
+  random bodies that were built seven were off, and 20 of 37 that were fused on one ground. The surface at such a corner is measured against the balls that may stand there now, and more than 0.01 mm off is
+  E0430. Most of these corners are made as a piece of the ball itself (#317).
+- **More rounds can be built**: rounds whose lines nearly meet, and rounds in a hollow of bodies that are fused on one ground. Of 500 random
+  bodies 392 are built instead of 345, of 195 fused ones 101 instead of 37 (#317).
+
+**Whoever exported a body with such a corner should look at the file again.**
+
 ## [0.46.1.0] - 2026-12-27
 
 ### Added
