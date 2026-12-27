@@ -2564,15 +2564,20 @@ Key semantics:
 
   **Measuring shapes.** To ask something of one region of a part, cut the region out and name it; nobody has to
   emit it. Such a shape is made by `intersect` and `cut` alone. It takes its material from the first operand of a
-  `cut`, from those of an `intersect` that are emitted parts, and from every member where that is a `union` or a
-  `fuse`. It is measured where it was built, and every verdict is decided, where the deliverable that is measured
-  has EVERY one of these parts like this:
+  `cut`, from ONE operand of an `intersect`, and from every member where that is a `union` or a `fuse`. The other
+  operands of an `intersect` only say which region it is, whatever they are: a plain box, a `reference(...)`, the blank
+  of another part. It is measured where it was built, and every verdict is decided, where the deliverable that is
+  measured has EVERY one of the parts that it takes material from like this:
   1. whole: nothing is cut from it later, and it is not rounded or hollowed out. It may come from a second call of the
      same function with the same numbers;
   2. where it was built: below no `move`, in no pattern, and moved by no connector (one that puts it where it was
      built anyway does no harm);
-  3. not as a `reference(...)` beside parts that are made, not only seated in its pocket, and not held by a printed
-     screw or a joint to what the shape is measured against.
+  3. not as a `reference(...)` in one slice with parts that are made, not only seated in its pocket, and not joined
+     by a printed thread to what the shape is measured against (that overlaps the thread of its hole).
+
+  Of an `intersect` of two emitted parts one that is there like this is enough, since all of the region is in it. But the
+  other one must not stand somewhere else: `intersect(post, plate)` is INDETERMINATE with
+  `emit union(post, move(plate, ...))`.
 
   For `volume`, `mass` and `weight` a single part may stand anywhere; several have to stand to each other as they were
   built. Of a shape that is moved after it was cut out only these three are told: nobody emits it there.
@@ -2592,6 +2597,17 @@ Key semantics:
   already: `let up = move(left, ...); let sole = intersect(up, ...);` and `emit assembly(up, plate)`. The same goes for
   a slice of `fillet(left, 1mm)` where `left` is emitted, and for one of `union(left, spare)` where nobody emits
   `spare`.
+
+  `interference(x)` of one such shape is always INDETERMINATE: a `cut` makes one body of all solids of a group, and that
+  shares nothing with itself. Ask it of the group itself. A slice of a `reference(...)` is reference geometry, too: the
+  `volume`, `mass` or `weight` of a `union` of it and slices of parts that are made is told without it and with it (§8.2).
+
+  Of several deliverables one that lacks one of these parts, or has only something of it (a section view), says nothing
+  of the shape where another one has them all whole. Those that have them all decide, and the worst verdict counts.
+
+  A part from a second call of the same function with the same numbers (`let same = leg(30mm);` beside an emitted
+  `leg(30mm)`) is told like the emitted one, where that stands where it was built: every verdict, or, if something is cut
+  from it later, what a blank proves (above).
 
   A shape that the deliverable has as the tool of a `cut` is that tool, also if it was cut out of something before.
   The `volume` of a shape that has nothing of any deliverable is that of the shape itself, and the report says so ("of

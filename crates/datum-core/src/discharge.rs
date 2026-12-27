@@ -1162,7 +1162,8 @@ impl Poses {
         let mut result = self.pose_by_pose(design, obligation, pred, backend);
         // (Of a piece there are as many as of the part that it is cut out of.)
         let part = |pose: &Pose, id: ShapeId| {
-            let of = self.held.cut_out_of(id).into_iter();
+            let of = self.held.cut_out_of(design, &pose.frames, id);
+            let of = of.into_iter();
             of.chain([id]).find(|id| pose.frames.contains_key(id))
         };
         let copied = |pose: &Pose| match (part(pose, pred.a), part(pose, pred.b)) {
@@ -1208,7 +1209,7 @@ impl Poses {
         }
         // One solid part by itself is the same in every deliverable that holds it as it is, unless connectors may put
         // something in it somewhere else.
-        if pred.a == pred.b && !is_union(design, pred.a) && !self.held.is_of_several(pred.a) {
+        if pred.a == pred.b && !is_union(design, pred.a) {
             let known = |sure: fn(&Sure) -> bool| {
                 let mut each = each.iter();
                 let built = |i: usize| self.poses[i].error.is_none();
@@ -3895,7 +3896,8 @@ fn discharge_physical(
     backend: &mut impl GeometryBackend,
     memo: &mut VolumeMemo,
 ) -> ObligationResult {
-    let references = not_made(design, memo.roots.iter().copied().chain([pred.a]));
+    let mut references = not_made(design, memo.roots.iter().copied().chain([pred.a]));
+    references.extend(&told.references);
     let (names, nothing_else) = references_in(design, pred.a, &references);
     let all = Asked {
         leaves: told.of(pred.a).iter().map(|leaf| leaf.shape).collect(),

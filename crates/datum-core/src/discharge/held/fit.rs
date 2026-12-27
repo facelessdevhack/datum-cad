@@ -114,7 +114,7 @@ pub(super) fn frames_in(design: &Design, member: ShapeId) -> Frames {
     let root = Root {
         shape: member,
         connected: BTreeSet::new(),
-        joints: Vec::new(),
+        screws: Vec::new(),
     };
     deliverable_frames(design, std::iter::once(&root), &[])
 }
@@ -156,7 +156,7 @@ impl Held {
         let group = Root {
             shape: group_with(design, root.shape, &[pocket, part]),
             connected: root.connected.clone(),
-            joints: Vec::new(),
+            screws: Vec::new(),
         };
         let frames = &deliverable_frames(design, std::iter::once(&group), &[]);
         let told = || {
@@ -208,7 +208,7 @@ impl Held {
         let body = Root {
             shape: member,
             connected: group.connected.clone(),
-            joints: Vec::new(),
+            screws: Vec::new(),
         };
         // (All there are of it in the body, and not the one that its name means.)
         let ways = ways_in(design, &body, &[]).remove(&of).unwrap_or_default();
@@ -298,6 +298,7 @@ impl Held {
             sure,
             apart: false,
             infill: BTreeMap::new(),
+            references: BTreeSet::new(),
             pieces: pockets.chain([part]).collect(),
         }
     }

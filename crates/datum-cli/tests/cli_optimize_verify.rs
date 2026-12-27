@@ -1962,6 +1962,29 @@ fn what_a_machine_asks_of_a_region_is_decided() {
     }
 }
 
+/// The parts of a design, what it emits, what `verify` has to say of obligations on them, and words of its report.
+type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+
+fn assert_rows(designs: &[Row]) {
+    std::thread::scope(|scope| {
+        let check = |&(parts, emit, claims, words): &Row| {
+            let told = obligations(claims);
+            let source = format!(
+                "struct Seat {{ d: Length }}
+                fn brick() -> Solid {{ return box(5mm, 5mm, 5mm); }}
+                fn stand() -> Solid {{ return fuse(box(20mm, 20mm, 4mm), box(8mm, 8mm, 30mm)); }}
+                fn main() {{ process fdm; {parts} {told} emit {emit}; }}"
+            );
+            let (_, said) = verify(&source);
+            assert_said(&source, &said, claims);
+            assert!(said.contains(words), "{words}\n{source}\n{said}");
+        };
+        for some in designs.chunks(4) {
+            scope.spawn(move || some.iter().for_each(check));
+        }
+    });
+}
+
 // Value: protects=what is cut out of parts to measure it is told only where every one of these passes the whole list,
 // and the tool of a `cut` stays that whatever it was made of; fails_when=a slice of a rounded and of a whole part passes
 // by the whole one, a slice of a part that is moved, seated in a pocket, a `reference` or held by a printed screw is
@@ -1971,9 +1994,9 @@ fn what_a_machine_asks_of_a_region_is_decided() {
 #[test]
 fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
     let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
-    let bracket = "let bracket = fuse(box(40mm, 40mm, 5mm), box(5mm, 40mm, 40mm)); let rounded = fillet(bracket, 4mm);
+    let bracket = "let bracket = fuse(box(40mm, 40mm, 10mm), box(10mm, 40mm, 40mm)); let rounded = fillet(bracket, 4mm);
         let cover = move(box(40mm, 40mm, 3mm), 0mm, 0mm, 45mm);
-        let cable = rotate(cylinder(4mm, 20mm, datum_z()), 1, 0, 0, -90deg); let wire = move(cable, 7.6mm, 10mm, 7.6mm);
+        let cable = rotate(cylinder(4mm, 20mm, datum_z()), 1, 0, 0, -90deg); let wire = move(cable, 12.6mm, 10mm, 12.6mm);
         let sheet = intersect(union(bracket, cover), box(99mm, 20mm, 99mm));";
     let arm = "let arm = box(80mm, 20mm, 8mm); let axle = move(cylinder(8mm, 40mm, datum_z()), 15mm, 10mm, -10mm);
         let bore = intersect(arm, move(cylinder(8.4mm, 40mm, datum_z()), 15mm, 10mm, -10mm));
@@ -2018,7 +2041,7 @@ fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
     let row = "let foot = box(5mm, 5mm, 20mm); let feet = linear_pattern(foot, 3, 25mm, datum_z());
         let slice = move(box(9mm, 9mm, 1mm), -1mm, -1mm, 0mm); let one = intersect(foot, slice);
         let all = intersect(feet, slice); let floor = move(box(9mm, 9mm, 1mm), 0mm, 0mm, -3mm);";
-    let designs: [(&str, &str, &[(&str, &str)], &str); 15] = [
+    let designs: [Row; 15] = [
         (
             bracket,
             "assembly(rounded, cover, wire)",
@@ -2056,7 +2079,7 @@ fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
                 ("clearance(nut, plate) >= 9.9mm", yes),
                 ("clearance(nut, plate) >= 10.1mm", no),
             ],
-            "`nut` is cut out of `block`, which a printed screw or a joint holds to the other operand",
+            "`nut` is cut out of `block`, which a printed thread joins to the other operand",
         ),
         (
             leg,
@@ -2141,22 +2164,7 @@ fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
             "",
         ),
     ];
-    std::thread::scope(|scope| {
-        let check = |(parts, emit, claims, words): (&str, &str, &[(&str, &str)], &str)| {
-            let told = obligations(claims);
-            let source = format!(
-                "struct Seat {{ d: Length }}
-                fn brick() -> Solid {{ return box(5mm, 5mm, 5mm); }}
-                fn main() {{ process fdm; {parts} {told} emit {emit}; }}"
-            );
-            let (_, said) = verify(&source);
-            assert_said(&source, &said, claims);
-            assert!(said.contains(words), "{words}\n{source}\n{said}");
-        };
-        for some in designs.chunks(4) {
-            scope.spawn(move || some.iter().copied().for_each(check));
-        }
-    });
+    assert_rows(&designs);
     // A plug that is only seated in its pocket is not where it was imported, also not where it is emitted by itself.
     let near = "let near = move(box(8mm, 8mm, 3mm), 26mm, 16mm, 27mm);
         let all = intersect(union(lid, plug), move(box(200mm, 200mm, 90mm), -100mm, -100mm, 3mm));
@@ -2178,6 +2186,240 @@ fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
     ] {
         assert_fit("g6", near, emit, &claims);
     }
+}
+
+// Value: protects=the shape that says where a part is cut is no part itself, a deliverable without the part says nothing
+// of a slice of it, and a slice of a `reference` is not made; fails_when=what a pin has in a block is INDETERMINATE since
+// the blank of the block, a `reference` or a box like the lid says where that is, or since a section view is emitted, too;
+// or what a group shares passes after a `cut` has made one body of it, and two slices weigh enough with the one of a
+// `reference`; or a slice of an arm is INDETERMINATE since it turns on what it is measured against, and ribs from a second
+// call since the emitted ones have a hole; why_new=the slices above are cut out with a box of their own; seam=CutOut::taken;
+// no_claim=a region that is a part which the deliverable has elsewhere (open)
+#[test]
+fn a_slice_is_told_whatever_says_where_it_is_cut() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    let press = "let a = box(20mm, 20mm, 20mm); let b = move(box(20mm, 20mm, 20mm), 18mm, 0mm, 0mm);
+        let rest = cut(union(a, b), move(box(4mm, 20mm, 8mm), 17mm, 0mm, 12mm)); let low = box(99mm, 99mm, 5mm);
+        let post = move(box(5mm, 5mm, 5mm), 90mm, 0mm, 0mm); let more = union(rest, post);
+        let feet = union(intersect(a, low), intersect(b, low));";
+    let shared = [
+        ("interference(a, b) >= 799", yes),
+        ("interference(rest) <= 0.5", open),
+        ("interference(rest) >= 100", open),
+        ("interference(more) <= 0.5", open),
+        ("interference(feet) <= 0.5", no),
+        ("interference(feet) <= 201", yes),
+    ];
+    let motor = "let part = box(10mm, 10mm, 10mm); let low = box(99mm, 99mm, 5mm);
+        let motor = reference(move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm));
+        let foot = intersect(part, low); let of_motor = intersect(motor, low); let soles = union(foot, of_motor);
+        part.material = pla; part.process = fdm { infill: 1.0 }; motor.material = pla;
+        motor.process = fdm { infill: 1.0 }; foot.material = pla; of_motor.material = pla;";
+    let motors = "let part = box(10mm, 10mm, 10mm); let low = box(99mm, 99mm, 5mm);
+        let one = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm); let other = move(one, 20mm, 0mm, 0mm);
+        let motors = reference(union(one, other)); let soles = union(intersect(part, low), intersect(one, low));";
+    let bracket = "let wall = box(60mm, 4mm, 40mm); let shelf = move(box(60mm, 30mm, 4mm), 0mm, 4mm, 20mm);
+        let hole = move(rotate(cylinder(5mm, 20mm, datum_z()), 1, 0, 0, 90deg), 10mm, 10mm, 10mm);
+        let part = cut(fuse(wall, shelf), hole); let web = intersect(part, wall); let plank = intersect(shelf, part);";
+    let of_bracket = [
+        ("volume(plank) >= 7190 * 1mm * 1mm * 1mm", yes),
+        ("volume(plank) >= 7210 * 1mm * 1mm * 1mm", no),
+        ("volume(web) >= 9500 * 1mm * 1mm * 1mm", yes),
+        ("volume(web) >= 9540 * 1mm * 1mm * 1mm", no),
+    ];
+    // 15 mm of the pin are in the block.
+    let pin = "let blank = box(40mm, 40mm, 20mm); let pin = move(cylinder(8mm, 30mm, datum_z()), 20mm, 20mm, 5mm);
+        let block = cut(blank, move(cylinder(8.4mm, 30mm, datum_z()), 20mm, 20mm, 5mm));
+        let engaged = intersect(pin, blank);";
+    let lid = "let layer = box(60mm, 40mm, 5mm); let lid = move(layer, 0mm, 0mm, 20mm);
+        let post = move(box(8mm, 8mm, 20mm), 10mm, 10mm, 0mm); let foot = intersect(post, box(60mm, 40mm, 5mm));
+        let same = intersect(post, layer);";
+    let zone = "let zone = reference(box(40mm, 40mm, 20mm)); let far = move(box(5mm, 5mm, 5mm), 90mm, 15mm, 0mm);
+        let blank = move(box(10mm, 10mm, 50mm), 15mm, 15mm, -10mm);
+        let post = cut(blank, move(cylinder(6mm, 99mm, datum_z()), 20mm, 20mm, -20mm));
+        let inside = intersect(post, zone); let whole = intersect(zone, blank);";
+    let pair = "let a = box(10mm, 10mm, 10mm); let b = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
+        let room = move(box(5mm, 10mm, 10mm), 40mm, 0mm, 0mm); let low = box(99mm, 99mm, 5mm);
+        let slab = intersect(union(a, b), low); let feet = union(intersect(a, low), intersect(b, low));
+        let foot = intersect(a, low); let half = intersect(union(a, b), box(99mm, 5mm, 99mm));";
+    let of_pair = [
+        ("clearance(slab, room) >= 9mm", yes),
+        ("clearance(room, slab) >= 11mm", no),
+        ("clearance(feet, room) >= 9mm", yes),
+        ("clearance(feet, room) >= 11mm", no),
+    ];
+    let of_foot = [
+        ("clearance(foot, b) >= 9mm", yes),
+        ("clearance(b, foot) >= 11mm", no),
+    ];
+    let stand = "let sole = intersect(stand(), box(40mm, 40mm, 5mm)); let far = move(box(5mm, 5mm, 5mm), 90mm, 0mm, 0mm);";
+    // The arm turns on the axle of the base. 25 mm of it are beside that.
+    let arm = "let axle = move(cylinder(6mm, 12mm, datum_z()), 0mm, 0mm, 5mm);
+        let base = fuse(move(box(20mm, 20mm, 5mm), -10mm, -10mm, 0mm), axle);
+        let bore = move(cylinder(6.6mm, 4mm, datum_z()), 0mm, 0mm, 5mm);
+        let arm = cut(move(box(50mm, 10mm, 4mm), -5mm, -5mm, 5mm), bore);
+        let tip = intersect(arm, move(box(10mm, 99mm, 99mm), 35mm, -50mm, 0mm));
+        pivot(provide(base.pin, Seat { d: 6mm }, axle), provide(arm.bore, Seat { d: 6.6mm }, bore));";
+    let ribs = "let ribs = stand(); let yoke = move(box(5mm, 5mm, 5mm), 90mm, 0mm, 0mm);
+        let hole = move(cylinder(4mm, 99mm, datum_z()), 15mm, 15mm, -9mm);
+        let head = cut(fuse(stand(), box(60mm, 20mm, 2mm)), hole); let foot = intersect(stand(), box(99mm, 99mm, 1mm));";
+    let of_ribs = [
+        ("clearance(ribs, yoke) >= 69mm", yes),
+        ("clearance(yoke, ribs) <= 69mm", no),
+        ("interference(ribs, yoke) <= 0.1", yes),
+        ("volume(ribs) <= 3300 * 1mm * 1mm * 1mm", yes),
+        ("volume(ribs) >= 3300 * 1mm * 1mm * 1mm", no),
+        ("volume(ribs) >= 3200 * 1mm * 1mm * 1mm", yes),
+        ("clearance(yoke, ribs) >= 71mm", no),
+        ("volume(foot) >= 399 * 1mm * 1mm * 1mm", yes),
+    ];
+    // The first five are so the more the less there is of the ribs.
+    let mut of_blank = of_ribs;
+    for (_, told) in &mut of_blank[5..] {
+        *told = open;
+    }
+    let of_group =
+        "`rest` is cut out of parts, and a `cut` or an `intersect` makes one body of them";
+    let not_made = "without its reference geometry (";
+    assert_rows(&[
+        (press, "assembly(a, b, post)", &shared, of_group),
+        (press, "union(a, b); emit post", &shared, "a member of `more` is cut out of parts"),
+        (press, "post", &shared[1..4], "ask it of the group itself"),
+        (
+            motor,
+            "assembly(part, motor)",
+            &[
+                ("volume(soles) >= 750 * 1mm * 1mm * 1mm", open),
+                ("volume(soles) <= 750 * 1mm * 1mm * 1mm", open),
+                ("volume(soles) >= 450 * 1mm * 1mm * 1mm", yes),
+                ("volume(soles) >= 1100 * 1mm * 1mm * 1mm", no),
+                ("volume(of_motor) >= 450 * 1mm * 1mm * 1mm", yes),
+                ("weight(soles) >= 0.01N", open),
+                ("weight(soles) <= 0.01N", open),
+                ("weight(soles) >= 0.005N", yes),
+                ("weight(soles) >= 0.013N", no),
+                ("clearance(of_motor, foot) >= 9mm", yes),
+                ("clearance(of_motor, foot) >= 11mm", no),
+            ],
+            not_made,
+        ),
+        (
+            motors,
+            "assembly(part, motors)",
+            &[
+                ("volume(soles) >= 750 * 1mm * 1mm * 1mm", open),
+                ("volume(soles) >= 450 * 1mm * 1mm * 1mm", yes),
+                ("volume(soles) >= 1100 * 1mm * 1mm * 1mm", no),
+            ],
+            not_made,
+        ),
+        (bracket, "part", &of_bracket, ""),
+        (bracket, "move(part, 0mm, 0mm, 30mm)", &of_bracket, ""),
+        (
+            pin,
+            "union(block, pin)",
+            &[
+                ("volume(engaged) >= 750 * 1mm * 1mm * 1mm", yes),
+                ("volume(engaged) >= 760 * 1mm * 1mm * 1mm", no),
+                ("clearance(engaged, block) >= 0.15mm", no),
+            ],
+            "",
+        ),
+        (
+            pin,
+            "union(move(block, 90mm, 0mm, 0mm), pin)",
+            &[("volume(engaged) >= 750 * 1mm * 1mm * 1mm", open)],
+            "`engaged` is what a part has in common with a body of `block`, which the emitted deliverable has somewhere",
+        ),
+        (
+            lid,
+            "union(lid, post)",
+            &[
+                ("volume(foot) >= 319 * 1mm * 1mm * 1mm", yes),
+                ("volume(foot) >= 321 * 1mm * 1mm * 1mm", no),
+                ("clearance(foot, lid) >= 14mm", yes),
+                ("clearance(foot, lid) >= 16mm", no),
+                ("volume(same) >= 319 * 1mm * 1mm * 1mm", open),
+                ("clearance(same, lid) >= 14mm", open),
+            ],
+            "`same` is what a part has in common with a body of `lid`, which",
+        ),
+        (
+            zone,
+            "assembly(post, zone, far)",
+            &[
+                ("volume(inside) >= 1400 * 1mm * 1mm * 1mm", yes),
+                ("volume(inside) >= 1500 * 1mm * 1mm * 1mm", no),
+                ("clearance(inside, far) >= 64mm", yes),
+                ("clearance(inside, far) >= 66mm", no),
+                ("volume(whole) >= 1500 * 1mm * 1mm * 1mm", open),
+            ],
+            "`whole` is cut out of a body of `post`, which is not in the emitted deliverable as it is there",
+        ),
+        (pair, "union(a, b); emit a; emit b", &of_pair, ""),
+        (pair, "union(a, b); emit half", &of_foot, ""),
+        (pair, "half; emit union(a, b)", &of_foot, ""),
+        // (A rounded one is another part. It is nearer.)
+        (
+            pair,
+            "union(a, b); emit union(move(fillet(a, 1mm), 5mm, 0mm, 0mm), b)",
+            &[("clearance(foot, b) >= 9mm", open)],
+            "something is cut from it later, or it is rounded or hollowed out",
+        ),
+        (
+            pair,
+            "union(a, b, room); emit union(move(b, 5mm, 0mm, 0mm), room)",
+            &[
+                ("clearance(slab, room) >= 9mm", open),
+                ("clearance(foot, room) >= 29mm", yes),
+                ("clearance(foot, room) >= 31mm", no),
+            ],
+            "`slab` is cut out of `b`, which the emitted deliverable has somewhere else",
+        ),
+        (
+            stand,
+            "union(stand(), move(box(40mm, 40mm, 5mm), 0mm, 0mm, 40mm), far)",
+            &[
+                ("clearance(sole, far) >= 69mm", yes),
+                ("clearance(sole, far) >= 71mm", no),
+            ],
+            "",
+        ),
+        (
+            stand,
+            "union(move(stand(), 0mm, 0mm, 5mm), box(40mm, 40mm, 5mm), far)",
+            &[("clearance(sole, far) >= 69mm", open)],
+            "somewhere else than where it was built",
+        ),
+        (
+            arm,
+            "assembly(base, arm)",
+            &[
+                ("clearance(tip, base) >= 24mm", yes),
+                ("clearance(base, tip) >= 26mm", no),
+            ],
+            "",
+        ),
+        (ribs, "union(stand(), yoke)", &of_ribs, ""),
+        (
+            ribs,
+            "union(head, yoke)",
+            &of_blank,
+            "measured on `ribs` as it was before the cut: what is emitted is a part of it, so it holds for that, too",
+        ),
+        (
+            ribs,
+            "union(move(head, 0mm, 0mm, 5mm), yoke)",
+            &of_ribs.map(|(claim, _)| (claim, open)),
+            "`ribs` is built in the same way as a body of `head`, which is not in the emitted deliverable",
+        ),
+        (
+            ribs,
+            "union(fillet(stand(), 1mm), yoke)",
+            &of_ribs.map(|(claim, _)| (claim, open)),
+            "or it is rounded or hollowed out",
+        ),
+    ]);
 }
 
 // Value: protects=a part, or some of the parts, of a machine that is emitted by itself as well says nothing of
@@ -3143,7 +3385,8 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
         let has = |part: usize| alone.1.contains(&part).then_some(Has::ITSELF);
         boxes.deliverables.push([0, 1, 2].map(has));
     }
-    let mut told = "let p = box(10mm, 10mm, 10mm);
+    // (`p` is not built like a box of `random_design`: it would be told like that one.)
+    let mut told = "let p = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 0mm);
         let q = move(box(10mm, 10mm, 10mm), 0mm, 14mm, 0mm);
         let r = move(box(10mm, 10mm, 10mm), 0mm, 28mm, 0mm);
         let bar = move(box(2mm, 42mm, 2mm), 4mm, -2mm, 4mm);

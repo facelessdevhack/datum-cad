@@ -22,19 +22,19 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{bodies, sparse_infill, Status};
+use super::{bodies, not_made, sparse_infill, Status};
 use crate::assembly::{leaf_members, parts_of};
 use crate::geom::MemberTransforms;
 use crate::ir::{
-    Design, ManufacturingResolver, Metric, Obligation, ObligationPredicate, PartManufacturing,
-    Shape, ShapeId, ShapeKind,
+    ConnectorKind, Design, ManufacturingResolver, Metric, Obligation, ObligationPredicate,
+    PartManufacturing, Shape, ShapeId, ShapeKind,
 };
 
 mod fit;
 mod measuring;
 pub(super) use fit::moved_with;
 use fit::{frames_in, is_material_of};
-use measuring::{cut_out, is_joint, Amiss, CutOut};
+use measuring::{Amiss, CutOut};
 
 /// The detail of an obligation whose two operands the emitted deliverable moves differently.
 const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and each is measured where it was before that: not measured; left indeterminate, never reported where they are not";
@@ -220,8 +220,8 @@ struct Root {
     /// The members that connectors put somewhere else in it, or at an angle that nothing tells, and those that a spring
     /// bends.
     connected: BTreeSet<ShapeId>,
-    /// The two members of each printed screw and each joint.
-    joints: Vec<[ShapeId; 2]>,
+    /// The two members of each printed screw.
+    screws: Vec<[ShapeId; 2]>,
 }
 
 /// So many ways to hold one shape are told apart; of more only that it stands at several places
@@ -466,6 +466,8 @@ pub(super) struct Told {
     pub apart: bool,
     /// The least infill that what is emitted of a piece is printed with, where that is a sparse one (of a mass).
     pub infill: BTreeMap<ShapeId, f64>,
+    /// The pieces that are slices of `reference(…)` geometry, which is not made (of a volume or a mass).
+    pub references: BTreeSet<ShapeId>,
     pieces: Vec<Piece>,
 }
 
@@ -549,6 +551,8 @@ pub(super) struct Held {
     fitted: BTreeSet<ShapeId>,
     /// The operands that no deliverable has material of itself, and what they are cut out of.
     cut_out: BTreeMap<ShapeId, CutOut>,
+    /// The members of the deliverables that are not made ([`not_made`]).
+    references: BTreeSet<ShapeId>,
     /// The members that connectors move where a shape is lowered by itself.
     moved: BTreeSet<ShapeId>,
     /// Whether every shape stays where it was built, so that all deliverables have it at one place, but for
@@ -574,23 +578,24 @@ impl Held {
             if crate::history::assembly_root(&scoped) != root {
                 scoped.to_mut().scope_root = root;
             }
-            let (mut moved, joints) = turned(&scoped, root);
+            let (mut moved, screws) = turned(&scoped, root);
             moved.extend(MemberTransforms::new(&scoped, root, false).moved());
-            (moved, joints)
+            (moved, screws)
         };
         let root = |shape| {
-            let (connected, joints) = connected_in(Some(shape));
+            let (connected, screws) = connected_in(Some(shape));
             Root {
                 shape,
                 connected,
-                joints,
+                screws,
             }
         };
         let roots: Vec<Root> = roots.into_iter().map(root).collect();
         let (moved, _) = connected_in(crate::history::assembly_root(design));
         let all = deliverable_frames(design, roots.iter(), &[]);
-        Held {
-            cut_out: cut_out(design, &all),
+        let mut held = Held {
+            cut_out: BTreeMap::new(),
+            references: not_made(design, roots.iter().map(|root| root.shape)),
             all,
             roots,
             moved,
@@ -600,7 +605,9 @@ impl Held {
                 .collect(),
             built: !mechanism && !connected,
             mechanism,
-        }
+        };
+        held.find_sources(design);
+        held
     }
 
     /// How the deliverable `root` holds the shapes that it is made from.
@@ -834,6 +841,7 @@ impl Held {
             sure: sure(stand),
             apart: false,
             infill: BTreeMap::new(),
+            references: BTreeSet::new(),
             pieces: stand.iter().map(|s| s.piece).collect(),
         })
     }
@@ -896,6 +904,12 @@ impl Held {
             let before = there.len();
             for shape in self.pieces(design, frames, id) {
                 match self.frame(frames, shape).map(|frame| frame.kept) {
+                    None if self.is_lacking(design, frames, shape) => {
+                        partly = true;
+                        let at = At::Built;
+                        all.push(Piece { of: id, shape, at });
+                        continue;
+                    }
                     None if self.has_source_of(frames, shape) => held = true,
                     None if self.is_free(design, shape) => {}
                     None | Some(Kept::ChangedTool) => {
@@ -992,13 +1006,14 @@ impl Held {
         resolver: &ManufacturingResolver<'_>,
     ) -> Result<Told, NotHeld> {
         let mut told = self.volume(design, each, all, pred)?;
+        let pieces = told.pieces.iter().map(|piece| piece.shape);
+        told.references = pieces.filter(|&id| self.is_of_reference(id)).collect();
         if pred.metric == Metric::Volume {
             return Ok(told);
         }
-        let roots: Vec<ShapeId> = each.iter().filter_map(|(root, _)| *root).collect();
         for piece in &told.pieces {
             let own = resolver.part(piece.shape);
-            let made = self.emitted_of(design, &roots, piece.shape, resolver);
+            let made = self.emitted_of(design, each, piece.shape, resolver);
             let mut materials = made.iter().filter_map(|part| part.material);
             if (own.material).is_some_and(|own| materials.any(|made| own != made)) {
                 return Err(NotHeld::MadeOtherwise(pred.a));
@@ -1010,19 +1025,21 @@ impl Held {
         Ok(told)
     }
 
-    /// How the parts are made that the deliverables `roots` have of this `piece`: itself, or where it is no member of any
+    /// How the parts are made that `each` of these deliverables has of this `piece`: itself, or where it is no member of any
     /// of them, the members that have material of it, or of what it is cut out of. (One of those that has no material
     /// of its own is of that of the piece.)
     fn emitted_of(
         &self,
         design: &Design,
-        roots: &[ShapeId],
+        each: &[(Option<ShapeId>, &Frames)],
         piece: ShapeId,
         resolver: &ManufacturingResolver<'_>,
     ) -> Vec<PartManufacturing> {
-        let mut members = parts_of(design, roots);
-        let mut of = self.cut_out_of(piece);
-        of.push(piece);
+        let roots: Vec<ShapeId> = each.iter().filter_map(|(root, _)| *root).collect();
+        let mut members = parts_of(design, &roots);
+        let frames = each.iter().map(|(_, frames)| *frames).chain([&self.all]);
+        let of = frames.flat_map(|frames| self.cut_out_of(design, frames, piece));
+        let of: BTreeSet<ShapeId> = of.chain([piece]).collect();
         match members.contains(&piece) {
             true => members = vec![piece],
             false => members.retain(|&x| of.iter().any(|&id| is_material_of(design, x, id))),
@@ -1058,6 +1075,7 @@ impl Held {
                 sure,
                 apart,
                 infill: BTreeMap::new(),
+                references: BTreeSet::new(),
                 pieces: leaves.map(|shape| Piece { of: id, shape, at }).collect(),
             }
         };
@@ -1347,7 +1365,7 @@ fn name_of(design: &Design, shape: ShapeId) -> Option<String> {
 }
 
 /// The members of the deliverable `root` whose angle nothing tells (that turn in a `screw`) and those that a spring
-/// bends, and the two of each printed screw and each joint.
+/// bends, and the two of each printed screw.
 fn turned(design: &Design, root: Option<ShapeId>) -> (BTreeSet<ShapeId>, Vec<[ShapeId; 2]>) {
     let graph = crate::assembly::build_graph(design);
     let part = |member: usize| Some(graph.parts.get(member)?.shape);
@@ -1359,12 +1377,12 @@ fn turned(design: &Design, root: Option<ShapeId>) -> (BTreeSet<ShapeId>, Vec<[Sh
         members.retain(|&member| any_below(design, member, is_spring));
         turned.extend(members);
     }
-    let joints = graph.edges.iter().filter(|edge| {
+    let screws = graph.edges.iter().filter(|edge| {
         let connector = design.connectors.get(edge.connector);
-        connector.is_some_and(|connector| is_joint(connector.kind))
+        connector.is_some_and(|x| matches!(x.kind, ConnectorKind::Screw { .. }))
     });
-    let joints = joints.filter_map(|edge| Some([part(edge.a)?, part(edge.b)?]));
-    (turned, joints.collect())
+    let screws = screws.filter_map(|edge| Some([part(edge.a)?, part(edge.b)?]));
+    (turned, screws.collect())
 }
 
 /// Whether connectors may put something in the shape somewhere else when it is lowered by itself: it has
