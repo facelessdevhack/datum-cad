@@ -1027,9 +1027,24 @@ fn joint_rows(
     }
     ui.separator();
     let t = tokens(ui);
-    ui.label(RichText::new("Joints").strong().color(t.strong));
+    // Two machines may have parts, and so joints, of the same names.
+    let of = |r: &JointRow| (r.joint.assembly.clone(), r.joint.copy);
+    let several = p.joints.iter().any(|r| of(r) != of(&p.joints[0]));
+    let mut above = None;
+    if !several {
+        ui.label(RichText::new("Joints").strong().color(t.strong));
+    }
     for r in rows {
         ui.separator();
+        if several && above != Some(of(r)) {
+            let number = match r.joint.copies {
+                1 => String::new(),
+                _ => format!(" (number {})", r.joint.copy),
+            };
+            let heading = format!("Joints of {}{number}", r.joint.assembly);
+            ui.label(RichText::new(heading).strong().color(t.strong));
+            above = Some(of(r));
+        }
         ui.push_id(&r.joint.name, |ui| {
             let u = joint_row(ui, panel, r, around, reveal, out);
             used(&r.joint.name, r.range, u);

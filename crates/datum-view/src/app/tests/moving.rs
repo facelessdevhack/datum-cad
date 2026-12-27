@@ -1372,6 +1372,24 @@ fn a_row_shows_what_counts_of_its_number_and_only_one_that_moved_is_marked() {
     );
 }
 
+#[test]
+fn joints_of_two_machines_stand_under_their_names() {
+    let mut rig = ready();
+    let mut p = with_a_joint();
+    let mut other = p.joints[0].clone();
+    other.joint.assembly = "gate".into();
+    other.joint.name = "the joint between `leg` and `wrist` of `gate`".into();
+    rig.server.get().set_params(p.clone());
+    rig.settle();
+    let mut rig = panel(rig);
+    rig.h.get_by_label("Joints");
+    p.joints.push(other);
+    rig.server.get().set_params(p);
+    rig.settle();
+    let at = |what: &str| rig.h.get_by_label(what).rect().top();
+    assert!(at("Joints of robot") < at("Joints of gate"));
+}
+
 /// The name gives way to the number, it does not lie under it.
 #[test]
 fn a_long_name_ends_before_the_number() {
