@@ -759,8 +759,8 @@ pub enum ShapeKind {
     /// `translate` and `compound` backend ops (a compound, NOT a boolean fuse —
     /// like `union`, which also compounds its members; the copies are non-overlapping
     /// when `spacing` exceeds the footprint, and a compound is robust even when they
-    /// touch). A `cut` takes a pattern of separate copies; copies that overlap each
-    /// other have to be welded with `fuse` first (E0417). `count` is a `Count`; `spacing`
+    /// touch). A `cut` of a pattern cuts each copy by itself, also where they overlap
+    /// (with OpenCASCADE that can be E0417). `count` is a `Count`; `spacing`
     /// is a `Length`. A non-positive `count`/`spacing` is degenerate and rejected
     /// at lowering (E0423 / E0424), mirroring the box and gear positivity guards.
     LinearPattern { count: Quantity, spacing: Quantity },

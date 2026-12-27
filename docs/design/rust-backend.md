@@ -108,17 +108,24 @@ State: **done**. Three hooks for tests are only declared, see below.
 | `connected_pieces` | own | done | A fuse, then shells inside one another: `outer_shell`, `SolidClassifier`. |
 | `valid_single_solid` | call | done | |
 
-**Operands of several solids.** The kernel does not cross the solids within one argument. Where two of them overlap, it loses
-one of them, or the whole cut (#92). Whether two may overlap is told by their boxes. Then:
+**Operands of several solids.** A `union` keeps its members apart, and so does a cut or an intersect of it: what two of them
+share is an interference, also after something was cut from both (#297). The kernel does not cross the solids within one
+argument. Where two of them overlap or touch, it loses one of them, or the whole cut (#92). Whether two may do so is told by
+their boxes. Then:
 
 - A fuse takes every solid as an argument of its own, also where they only touch: it welds them.
-- A cut takes the solids of its tools so. The base is welded first where its solids overlap. If the tool misses, the base stays
-  as it is.
-- An intersect welds both sides first where their solids overlap. Solids whose box does not reach the other side are left out.
+- A cut is made for each solid of the base by itself. Its tools are those solids of the tool whose boxes reach it, each an
+  argument of its own: what two of them take away together counts once. A solid that none reaches stays the shape it was.
+- An intersect is made for each solid of the one side with each solid of the other whose box reaches it.
 
-Welded first, for in one boolean the outline of the one solid would stay as a line in a bore through the other. Solids that only
-touch stay two bodies in a cut and an intersect, and go in as one argument: else the outline of the one would be drawn into the
-face of the other. The C++ side says `E0417` for operands that overlap themselves.
+The result is one compound of what each solid became, in the order of the solids. A face of the result names the face it was
+through the boolean it comes from. Each of these booleans is held against its own operands (`require_volume_of`), which the
+whole cannot be: the volume of a group counts twice what two of its solids share.
+
+All in one boolean, two solids would share the cells that both hold, and the outline of the one would be drawn into the faces of
+the other. A group whose solids lie apart is one argument in one boolean. The C++ side gives the same bodies where it gives any.
+It often says `E0417` for operands that overlap themselves, it leaves solids of a fuse apart that the other operand does not
+touch, and it can cut a solid out of another one of its own group that lies wholly around it.
 
 ### Fillets, chamfers, offsets, shells, regions: `blends.rs`, `regions.rs`
 
@@ -252,8 +259,9 @@ place where two faces cross, and says so itself when it cannot tell. The check o
 sees a volume that the operands cannot allow. Where the volumes say that one operand lies wholly in another, or that they share
 nothing, it also looks at a few points well inside each solid (`second_look.rs`): its centre of mass, and points between
 opposite faces. A point that contradicts the answer is `E0417`, and for a measurement an error without that code. A point within
-0.001 mm of a wall says nothing. What the check does not see: a result that is wrong in a part only, and any result of an
-operand whose solids may overlap each other or whose volume is not known.
+0.001 mm of a wall says nothing. What the check does not see: a result that is wrong in a part only, any
+result of a fuse, or of a cut of one solid, where solids of one operand may overlap each other, and any result of an operand
+whose volume is not known.
 
 No test of `datum-occt`, `datum-cli`, `datum-core`, `datum-param` and `datum-kernel` fails with the Rust kernel.
 

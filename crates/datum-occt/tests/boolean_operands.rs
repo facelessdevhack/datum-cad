@@ -102,6 +102,16 @@ fn volume_of(functions: &str, expr: &str) -> f64 {
     b.volume(h).expect("volume")
 }
 
+/// The volume of the solids of `h` together: what some of them share counts once.
+fn welded_volume(b: &mut OcctBackend, h: Handle) -> f64 {
+    let solids = b.solids_of(h).expect("solids");
+    let whole = match solids[..] {
+        [only] => only,
+        _ => b.fuse_many(&solids).expect("one body"),
+    };
+    b.volume(whole).expect("volume")
+}
+
 fn close(got: f64, want: f64, rel: f64, what: &str) {
     assert!(
         (got - want).abs() <= rel * want.abs(),
@@ -332,7 +342,8 @@ fn the_batches_report_a_wrong_solid_with_the_same_code() {
 
 /// OpenCASCADE does not split the solids of ONE operand against each other: a fuse with a
 /// `union` of two overlapping boxes returned the other operand alone. The Rust side gives it every
-/// solid by itself, and what they share counts once.
+/// solid by itself. A cut and an intersect give a body for each of them, a fuse one for all; what the
+/// solids share counts once in the whole.
 #[test]
 fn an_operand_whose_parts_overlap_is_right_or_an_error_that_names_it() {
     const PARTS: &str = "fn a() -> Solid { return box(20mm, 20mm, 20mm); }
@@ -360,7 +371,8 @@ fn pin() -> Solid { return move(cylinder(6mm, 60mm, datum_z()), 14mm, 10mm, -10m
         if !cfg!(feature = "opencascade") {
             let mut b = backend();
             let h = build(&mut b, PARTS, expr);
-            close(b.volume(h).expect("volume"), volume, 1e-9, expr);
+            let whole = welded_volume(&mut b, h);
+            close(whole, volume, 1e-9, expr);
             continue;
         }
         let design = compile(&source(PARTS, expr));

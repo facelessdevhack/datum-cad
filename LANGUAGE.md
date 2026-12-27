@@ -1609,8 +1609,10 @@ All take **positional arguments only**.
   channels, counterbores, and pockets — build overlapping `box`/`cylinder` tools and subtract them.
   A cut that removes **nothing** (the tool misses the base) is rejected with `E0468`, one that
   removes **everything** (the tool swallows the base) with `E0467`. An operand may be a group of
-  separate solids; a group whose solids overlap each other has to be welded with `fuse` first
-  (`E0417`). Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))` notches a
+  solids (a `union`, a pattern). Each solid of the base is cut by itself and stays a body of its own:
+  solids that lay in each other still do, and `interference` finds what they share. One that the tool
+  does not reach stays as it is, one that it swallows is gone; `E0467` and `E0468` speak of the whole
+  group. What several solids of the tool take away counts once. Example: `cut(box(20.0mm, 20.0mm, 20.0mm), box(10.0mm, 10.0mm, 30.0mm))` notches a
   10×10 corner column out of the block.
 - `cut_opt(base, tool)` is the **optional** cut: exactly `cut`, except that a `tool` which
   genuinely **misses** the base (their measured common volume is zero — a parametric feature that
@@ -1623,7 +1625,7 @@ All take **positional arguments only**.
 - `intersect(a, b)` is the **boolean intersection** `a ∩ b`: only the material inside **both**
   solids — clip a part to an envelope, or build a shape as the overlap of two simpler ones (a
   rounded-end tab = a `box` ∩ a `cylinder`). Either operand may be a `union` compound (each body's
-  overlap is kept). An **empty** result — the solids are disjoint or only touch — is `E0490`, never a
+  overlap is kept, as a body of its own; of two groups, that of each body of the one with each of the other). An **empty** result — the solids are disjoint or only touch — is `E0490`, never a
   silent empty solid. Example: `intersect(cylinder(10.0mm, 20.0mm, datum_z()), move(box(20.0mm,
   20.0mm, 4.0mm), -10.0mm, -10.0mm, 3.0mm))` — a 4 mm disc.
 - `fuse(a, b, …)` is the **boolean-weld** counterpart of `union`: it fuses 2+ overlapping solids into
