@@ -11,7 +11,7 @@ issues	231-slant-fuse	inexact	plain volume 2766.007 for 2775.625, plain area 980
 issues	66-ball-post-common	inexact	plain volume 181.7742 for 181.7619, plain area 212.0482 for 212.0528	{"plain volume": 0.0123, "plain area": 0.00463}
 issues	66-ball-post-cut	inexact	plain volume 276.3713 for 276.387	{"plain volume": 0.0156}
 issues	66-ball-post-fuse	inexact	plain area 651.9139 for 651.8852	{"plain area": 0.0288}
-issues	92-bore-as-one	WRONG	volume 1229.719 for 1102.49, 3 solids, 3 of 300 points on the wrong side	{"volume": 127.0, "solids": 1.0, "points": 3.0}
+issues	92-bore-as-one	refused	boolean: [WrongPieces] two solids that lie in each other were cut into no common piece, at 2.0000 -0	{}
 issues	92-slots-as-one	WRONG	volume 55 for 57.00006, 5 of 300 points on the wrong side	{"volume": 2.0, "points": 5.0}
 issues	seam-half-ring	inexact	plain area 3442.047 for 3442.28	{"plain area": 0.233}
 calls	path-in-space	refused	pipe: not done	{}
