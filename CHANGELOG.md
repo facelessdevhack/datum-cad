@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.4.0] - 2026-12-27
+
+### Added
+
+- **Section views of an assembly**: `emit cut(union(base, lid), half);` shows the parts in their seats, in any order of the `emit` lines, also without the
+  assembly (#323). A group inside a part (`union`, `fuse`) is placed by its own connectors: the first part stays, the others stand in their seats.
+
+### Fixed
+
+- **A fused body stays one body.** When the assembly moved one of the parts it was made from, the STEP had it torn in two, and datum said OK (#320).
+- **The fit of a bought part in its pocket is right wherever the part stands in its STEP file.** A press fit that does not go in passed with "64 mm of
+  clearance". A mate face that is flat gives no seat, so its fit is INDETERMINATE now; it passed before (#310).
+- **A connector with both sides on the same part is an error** (E0339, #311). It did nothing.
+- **A part that is made from itself and a moved copy can be seated**: `cut(lid, move(lid, …))` was refused with E0364 (#321).
+- **`pocket_to_fit` goes in the middle of what a `bore_hole` has left** (#313).
+- **Measures of a named group see its parts in their seats**: `volume(pair)` of a group that is moved or cut later. Groups can lie in each other up to 128
+  deep; more is E0335.
+
 ## [0.46.3.0] - 2026-12-27
 
 ### Fixed
