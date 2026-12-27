@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.12.0] - 2026-12-27
+
+### Fixed
+
+- **A round whose end can only be closed with a surface more than 0.01 mm beside the rolling ball is refused (E0430)** with the
+  place, instead of giving a wrong body (#282, in part).
+
+## [0.45.11.0] - 2026-12-27
+
+### Fixed
+
+- **`interference` finds solids that lie in each other also after something was cut from their group.** Since v0.45.0.0 a `cut` or
+  an `intersect` of a `union` or a pattern welded those of its solids that overlap into one body, so the check passed with
+  0 mm³. **Whoever checked such a group with v0.45.0.0 to v0.45.10.0 should run `datum verify` again.** Each solid of a group is
+  cut by itself now and stays a body of its own, as the language says.
+
+## [0.45.10.1] - 2026-12-27
+
+### Added
+
+- **Forms for bugs and features on GitHub.** A bug needs a small, complete source that shows it, the exact command and output,
+  what should come out, and the version. `AGENTS.md` ("Filing an issue") has the same for agents, which never see the forms.
+- **Labels for issues**: area, kind and priority (`.github/issue-labels.json`). Agents set them when they file. An issue that
+  comes without is sorted by Claude Sonnet, which has no tools and can only pick from the list.
+
+### Fixed
+
+- **`datum --version` prints the version** instead of `0.0.0`. The viewer's server, `datum mcp` and `datum fusion-push` name
+  themselves with it too.
+
 ## [0.45.10.0] - 2026-12-26
 
 ### Fixed

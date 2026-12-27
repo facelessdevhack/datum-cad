@@ -1,0 +1,62 @@
+name: Bug
+description: datum gives a wrong result, a wrong or unclear message, crashes, hangs or is slow.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A bug gets fixed when somebody else can run it. So the most important thing here is a small, complete source.
+
+        This page is public: make a small design that shows the bug, do not post one you want to keep to yourself.
+  - type: textarea
+    id: source
+    attributes:
+      label: Source
+      description: |
+        The smallest complete `.datum` source that shows the bug: with `fn main()`, ready to copy and run. Take out every part, hole and number that it does not need.
+        No design involved (installing, for example)? Write `none`. Found by reading the code, never run? Write `not reproduced` and name the file and the function.
+      placeholder: |
+        fn main() {
+            process fdm;
+            emit box(10mm, 10mm, 10mm);
+        }
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Files
+      description: Everything the source imports (STEP, STL, fonts) and your `datum-printer.toml` or `datum.toml` if you use one. Put them in a `.zip` and drop it here, GitHub does not take STEP or STL files.
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: Exactly what you ran, with all options. For the viewer, what you clicked.
+      placeholder: datum verify part.datum
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: All of what datum printed, copied and not retyped. If the file it wrote is wrong, say what is wrong in it, for example with `datum inspect`.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What should come out instead, and how you know, for example a volume worked out by hand.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `datum --version` prints, and your system. If it says 0.0.0, the commit you built (`git rev-parse --short HEAD`).
+      placeholder: datum 0.45.10.1, Ubuntu 26.04
+    validations:
+      required: true
