@@ -384,6 +384,8 @@ struct Bench {
     local: bool,
     /// Where datum keeps what it read of the documents.
     scans: PathBuf,
+    /// The bytes that one call of Fusion takes.
+    call: usize,
 }
 
 impl Bench {
@@ -408,6 +410,7 @@ impl Bench {
             fusion,
             local: false,
             scans: "off".into(),
+            call: 30_000,
         }
     }
 
@@ -426,6 +429,7 @@ impl Bench {
             .env("DATUM_FUSION_LOCAL_URL", &self.url)
             .env("DATUM_FUSION_TOKEN", "none")
             .env("DATUM_FUSION_SCAN_CACHE", &self.scans)
+            .env("DATUM_FUSION_CALL_BYTES", self.call.to_string())
             .env("DATUM_GATE_CACHE", "off")
             .env("NO_COLOR", "1")
             .output()
@@ -570,6 +574,87 @@ fn a_value_updates_a_compared_part_and_compares_another() {
     ];
     assert_eq!(did, compared, "{said}");
     assert_eq!(push().0, [""; 0]);
+}
+
+// Value: protects=a part keeps its fingerprint and the marks of its groups when a parameter changes
+// that it does not read, whatever the parameters say of themselves and in both forms of the scripts, so
+// that the push neither updates it nor starts it anew later; a part that reads the parameter gets
+// another one; fails_when=the values that every part declares are not masked: in the marks, after an
+// apostrophe in a comment, or in datum's conditions (issue #96); why_new=the tests above look away from
+// the block; seam=sync::fingerprint, stages::with_marks; no_claim=that Fusion gives the part no new
+// version: it derives every parameter, and the last step brings that reference up to date (§15.7)
+#[test]
+fn a_part_keeps_its_fingerprint_when_a_parameter_it_does_not_read_changes() {
+    let mut bench = Bench::new("unread");
+    let told = RIG.replace(
+        "fn rig(w: Length = 40mm)",
+        "fn thick(w: Length, d: Length) -> Length {
+    if w > d { return 6mm; }
+    return 5mm;
+}
+fn rig(
+    /// The plate's \"width\"
+    w: Length = 40mm,
+    /// Where the plate's thicker
+    d: Length = 42mm,
+)",
+    );
+    let told = told.replace("box(w, 20mm, 5mm)", "box(w, 20mm, thick(w, d))");
+    assert!(told.contains("thick(w, d)") && told.contains("d: Length = 42mm"));
+    // The fingerprint of a part and the marks of its groups.
+    let out = bench.dir.join("out");
+    let known = |part: &str| {
+        let script = |of: &str| {
+            let path = out.join(format!("rig.{part}.fusion{of}.ts"));
+            std::fs::read_to_string(path).unwrap()
+        };
+        let main = script("");
+        let line = main.lines().find_map(|l| l.strip_prefix("// DATUM-DOC "));
+        let line: Value = serde_json::from_str(line.expect("a manifest")).unwrap();
+        let marks = marks_in(&script(".resume").replace(", ", ","));
+        assert!(marks.len() > 1, "{marks:?}");
+        (line["fp"].as_str().unwrap().to_string(), marks)
+    };
+    for (rig, more) in [
+        (RIG, &[][..]),
+        (RIG, &["--readable"]),
+        (&told, &[]),
+        (&told, &["--readable"]),
+    ] {
+        bench.export_with(rig, more);
+        let (plate, block) = (known("plate"), known("block"));
+        bench.export_with(&rig.replace("40mm", "45mm"), more);
+        assert_eq!(known("block"), block, "{more:?}\n{rig}");
+        let reads = known("plate");
+        assert!(reads.0 != plate.0 && reads.1 != plate.1, "{more:?}\n{rig}");
+    }
+
+    // The longer value takes more than a call: the script of the block is cut in two.
+    bench.export(RIG);
+    let block = known("block");
+    let script = std::fs::read_to_string(out.join("rig.block.fusion.ts")).unwrap();
+    // (The first two lines are written after the cut.)
+    bench.call = script.splitn(3, '\n').last().unwrap().len();
+    let cut = out.join("rig.block.fusion.stage-01.ts");
+    for (w, is_cut) in [("40mm", false), ("45.5mm", true)] {
+        bench.export(&RIG.replace("40mm", w));
+        assert_eq!(cut.exists(), is_cut, "{w}");
+        assert_eq!(known("block"), block, "{w}");
+    }
+    bench.call = 30_000;
+
+    bench.export(RIG);
+    bench.push(&[]);
+    bench.export(&RIG.replace("40mm", "45mm"));
+    let (did, said) = bench.push(&[]);
+    let updated = [
+        "save rig parameters",
+        "update plate",
+        "save plate",
+        "save rig",
+    ];
+    assert_eq!(did, updated, "{said}");
+    assert!(said.contains("unchanged part       `block`"), "{said}");
 }
 
 // Value: protects=an export of a datum whose edit in place compares no face makes no part of a folder
