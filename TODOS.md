@@ -171,17 +171,6 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1-2 wk → CC a session (depends on the `drawing{}` grammar landing first)._  
   _Source: M11 drawings spec §7(f)._
 
-- **[P4] Wire Cargo's package version to the `VERSION` file (`datum --version` reports `0.0.0`)**  
-  **Priority:** P4  
-  The workspace Cargo version is a `0.0.0` placeholder, so `datum --version` reports `0.0.0`. The
-  **real** version lives in the `VERSION` file (now embedded in the drawing title block via
-  `include_str!`, e.g. `datum cad v0.7.0.0`). The two should agree.  
-  _Fix: drive Cargo's `[package] version` (or a `clap` version string) from the `VERSION` file at
-  build time (a `build.rs` that re-exports it, or a workspace version sync) so `datum --version` and
-  the title block both read `VERSION`._  
-  _Effort: human ~1-2 hrs → CC a quick task (one `build.rs` / version-sync change)._  
-  _Source: noticed wiring the title-block version in the M11 `datum draw` build._
-
 ## Assembly-motion inference (deferred from the /plan-eng-review, 2026-07-07)
 
 The first cut of automatic assembly-motion inference (`datum robot-plan --infer`) ships the
@@ -809,16 +798,19 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #92, #94 to #96, #98, #101, #103 to #106, #108 to #110,
-#115 to #134, #137 to #143, #158 to #171, #173, #176, #178, #179, #181 to #239, #242 to #244, #246, #247, #250 to #253, #256 to #259, #262 to #265,
-#267 and #268. Worst first: wrong geometry or results that pass (#262, #265, #267, #92, #116, #119 to #121, #160 to #164, #173, #187 to #190, #215,
-#256), builds that never end (#118, #158, #159, #223), crashes (#115, #117).
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #94 to #96, #98, #103 to #106, #108 to #110, #129,
+#133, #134, #137 to #140, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #170, #172, #178, #179, #181 to #186, #188 to #204, #206 to #208,
+#210, #212 to #214, #217 to #220, #227, #229, #231 to #234, #238, #239, #243, #244, #246, #250 to #253, #256 to #260, #262 to #268, #271, #281, #282,
+#290, #295, #300. Worst first: wrong geometry or results that pass (#262, #265, #267, #263, #188, #189, #190, #256).
 
 ## Completed
 
-- **[P1] `datum optimize` and `datum verify` say different things (#99, #144, #147, #174, #175)** — **Completed:** v0.44.2.0 (2026-12-25). `optimize` puts its values to a quiet `verify` (`quiet.rs`).
-- **[P1] Obligations are measured on what is not emitted (#102, #145, #146, #177)** — **Completed:** v0.44.2.0 (2026-12-25). One answer says what is measured and where (`discharge/held.rs`, `discharge/references.rs`).
+- **[P1] `datum optimize` and `datum verify` say different things (#99, #144, #147, #174, #175)** — **Completed:** v0.45.14.0 (2026-12-27). `optimize` puts its values to a quiet `verify` (`quiet.rs`).
+- **[P1] Obligations are measured on what is not emitted (#102, #145, #146, #176, #177)** — **Completed:** v0.45.14.0 (2026-12-27). One answer says what is measured and where (`discharge/held.rs`, `discharge/held/measuring.rs`, `discharge/references.rs`).
 
+- **[P1] A bolt without a locator is ordered although another place for it is too deep (#187, #215, #216, #221)** — **Completed:** v0.45.13.0 (2026-12-27). Openings of every shape are places (`stacked_bolt/openings.rs`), and a proof that uses nothing of that search shows that none was missed (`stacked_bolt/proof.rs`).
+
+- **[P4] `datum --version` reports `0.0.0`** — **Completed:** v0.45.10.1 (2026-12-27). It reads the `VERSION` file, as the title block of a drawing does (`gate_cache::DATUM_VERSION`).
 - **[P1] Kernel booleans silently lose what curved solids share (#66)** — **Completed:** v0.43.3.0 (2026-12-25). The places where faces cross are found without the kernel (`crossings.cpp`), and a boolean that lost one is made again with the line drawn in (`lost_lines.cpp`).
 - **[P2] The remaining side and point tests of the kernel use OCCT's coarse face search (#63)** — **Completed:** v0.43.3.0 (2026-12-25). They go through the exact rays (`rays.cpp`).
 

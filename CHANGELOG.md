@@ -4,6 +4,86 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.14.0] - 2026-12-27
+
+### Fixed
+
+- **An obligation is measured on what is emitted, and on nothing else.** `clearance`, `interference`, `volume`, `mass` and
+  `weight` took a shape that no deliverable holds (a copy that was moved and never emitted, the blank before a cut), or
+  one where it stood before a connector moved its part, and could pass on it. Now one place in the program says for each
+  deliverable which pieces of an operand it holds and where they stand, and only those are measured. Holes and pieces of a
+  part are measured as before, and so are slices and regions that are cut out of an emitted part only to ask something
+  about them, where that part is emitted whole and stands where it was built. Of a blank only what is sure is told:
+  `clearance(blank, b) >= 5mm` can pass, because a cut only takes away. Everything else is INDETERMINATE, and the report
+  names what to ask for instead (#145, #146).
+- **Several deliverables no longer hide each other.** Each one is judged by itself, and the worst verdict counts. An
+  unused shape after the `emit`, or a part that is emitted once more by itself, leaves nothing open any more, and one
+  that cannot be built is told (exit 3).
+- **`datum optimize` and `datum verify` say the same.** A value is feasible if `datum verify` passes the design with it.
+  Before, `optimize` looked at the obligations alone, so joints, springs, laser-cut plates and parts that cannot be
+  built were missed (#144). Where a better value is only not known, the answer is `best known` and not `optimal`, and the
+  value is named (#147). A gap beside the best mass is found (#174), two solids that just touch are an answer (#175), and
+  a source that does not compile shows its errors (#99).
+- **Reference geometry has no mass and is not printed, wherever it stands.** One that was moved, mirrored, copied or in a
+  group with a part counted as made, in obligations, in `optimize` and in the STL and 3MF. An obligation on a group with
+  a `reference(…)` in it is measured without it and with it, and is decided where both say the same (#176, #177).
+- **A pocket and the part it is made for** are measured where the deliverable has them. A plug that the design itself puts
+  into the wall of its tray passed in some designs with connectors or a moved pocket.
+- **`weight(part) >= x` fails** where not even the solid part is as heavy as that (#102).
+
+### Changed
+
+- Some obligations that passed or failed before are INDETERMINATE now (exit 3), because they name a shape that is not
+  emitted. The report says which shape to name.
+
+## [0.45.13.0] - 2026-12-27
+
+### Fixed
+
+- **A bolt without a locator is only ordered when no other place for it would fail.** Only round holes counted as places. A
+  square hole, a slot, a window or a hole in an STL part, where the bolt is too short or falls into a wide bore, was not
+  looked at, and `datum assembly` said ORDERED. Openings of every shape are places now (#187, #215), also where the kernel
+  cannot measure or mesh a piece (#216, #221). Before a bolt is ordered, a second step that uses nothing of the search
+  goes over the whole plane and shows that no place was missed; before one is told to be too short, too. Where that cannot
+  be shown the result is INDETERMINATE, and the report says why.
+
+### Changed
+
+- Adjustable brackets, crossing slots, square holes and lids with many vents are ordered now where they were INDETERMINATE.
+- Some bolts that were ordered are INDETERMINATE now, because another place may exist that does not hold them. State where
+  the hole is with a locator.
+- Bolts through countersunk holes without a thread take up to three times the time in `datum assembly`.
+
+## [0.45.12.0] - 2026-12-27
+
+### Fixed
+
+- **A round whose end can only be closed with a surface more than 0.01 mm beside the rolling ball is refused (E0430)** with the
+  place, instead of giving a wrong body (#282, in part).
+
+## [0.45.11.0] - 2026-12-27
+
+### Fixed
+
+- **`interference` finds solids that lie in each other also after something was cut from their group.** Since v0.45.0.0 a `cut` or
+  an `intersect` of a `union` or a pattern welded those of its solids that overlap into one body, so the check passed with
+  0 mm³. **Whoever checked such a group with v0.45.0.0 to v0.45.10.0 should run `datum verify` again.** Each solid of a group is
+  cut by itself now and stays a body of its own, as the language says.
+
+## [0.45.10.1] - 2026-12-27
+
+### Added
+
+- **Forms for bugs and features on GitHub.** A bug needs a small, complete source that shows it, the exact command and output,
+  what should come out, and the version. `AGENTS.md` ("Filing an issue") has the same for agents, which never see the forms.
+- **Labels for issues**: area, kind and priority (`.github/issue-labels.json`). Agents set them when they file. An issue that
+  comes without is sorted by Claude Sonnet, which has no tools and can only pick from the list.
+
+### Fixed
+
+- **`datum --version` prints the version** instead of `0.0.0`. The viewer's server, `datum mcp` and `datum fusion-push` name
+  themselves with it too.
+
 ## [0.45.10.0] - 2026-12-26
 
 ### Fixed

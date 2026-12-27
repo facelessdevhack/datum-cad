@@ -19,7 +19,7 @@ use occt_bnd::BndBox2d;
 use occt_approx::interpolate::Geom2dApiInterpolate;
 use occt_approx2::geomlib::tools::build_curve3d;
 use occt_approx2::plib_hermit_jacobi::hermite_coefficients;
-use occt_blend::chfids::{ChFiDSCommonPoint, ChFiDSMap, ChFiDSRegul, ChFiDSStripeMap, HStripe, HSurfData, State as ChFiDSState};
+use occt_blend::chfids::{AnySpine, ChFiDSCommonPoint, ChFiDSMap, ChFiDSRegul, ChFiDSStripeMap, HStripe, HSurfData, State as ChFiDSState};
 use occt_brepadaptor::{BRepAdaptorCurve, CurveOnSurface};
 use occt_brepalgo::NormalProjection;
 use occt_brepbuilder::{MakeEdge, MakeFace};
@@ -56,6 +56,7 @@ use super::builder_c1::{
     remove_surf_data as remove_from_stripe, trimmed, trimmed2d, CurveEnd,
 };
 use super::ch_fi3d::is_tangent_faces;
+use super::patch_check::{self, Support};
 use super::{unchecked, Builder};
 use crate::error::{Error, Result};
 
@@ -744,6 +745,14 @@ fn plate_orientation(
 
 /// Does the border of a plate go round it against the clock in its parameters, each curve from its start to its end?
 fn turns_left(border: &[Option<HCurve2d>]) -> Result<bool> {
+    let points = points_of(border)?;
+    let Some(o) = points.first() else { return Ok(true) };
+    let twice = |a: &Pnt2d, b: &Pnt2d| Vec2d::from_points(o, a).crossed(&Vec2d::from_points(o, b));
+    Ok(points.windows(2).map(|q| twice(&q[0], &q[1])).sum::<f64>() > 0.0)
+}
+
+/// Points along the curves of a border, one after the other.
+fn points_of(border: &[Option<HCurve2d>]) -> Result<Vec<Pnt2d>> {
     const PARTS: i32 = 8;
     let mut points = vec![];
     for c in border {
@@ -753,9 +762,7 @@ fn turns_left(border: &[Option<HCurve2d>]) -> Result<bool> {
             points.push(c.d0((1.0 - t) * c.first_parameter() + t * c.last_parameter())?);
         }
     }
-    let Some(o) = points.first() else { return Ok(true) };
-    let twice = |a: &Pnt2d, b: &Pnt2d| Vec2d::from_points(o, a).crossed(&Vec2d::from_points(o, b));
-    Ok(points.windows(2).map(|q| twice(&q[0], &q[1])).sum::<f64>() > 0.0)
+    Ok(points)
 }
 
 /// A table with a value for each pair of places round the vertex.
@@ -2321,6 +2328,27 @@ impl Builder {
         self.store_borders(&top, &plating, &plate, &over, nbface, deuxconges)
     }
 
+    /// The faces between which the ball of the only round at a corner rolls, if it has one radius.
+    fn supports_of(&self, top: &Top<'_>) -> Result<Option<[Support; 2]>> {
+        let stripe = top.stripe(0)?;
+        let radius = match &*super::builder::spine_of(stripe)?.get() {
+            AnySpine::Fil(spine) if top.nconges == 1 && spine.is_constant() => spine.radius()?,
+            _ => return Ok(None),
+        };
+        let fd = top.surf_data(0, *top.i.at(0, top.beside(0).1))?.get();
+        let mut on = vec![];
+        for (side, shape) in [(1, fd.index_of_s1()), (2, fd.index_of_s2())] {
+            let line = fd.interference(side);
+            let (Some(curve), true) = (line.p_curve_on_face(), shape > 0) else { return Ok(None) };
+            let end = curve.d0(line.parameter(top.isfirst(0)))?;
+            let Some(surface) = brep_tool::surface_transformed(&super::builder_c1::face_in_ds(top.dstr, shape)?)? else {
+                return Ok(None);
+            };
+            on.push((surface, end));
+        }
+        patch_check::supports([(&on[0].0, on[0].1), (&on[1].0, on[1].1)], radius)
+    }
+
     /// The part of `PerformMoreThreeCorner` that approximates the plate, stores it, and finds its orientation.
     fn store_plate(&mut self, top: &Top<'_>, plating: &mut Plating, deuxconges: bool, i_vtx: i32) -> Result<Plate> {
         let dstr = top.dstr;
@@ -2346,6 +2374,24 @@ impl Builder {
         let surf: HSurface = Arc::new(mapp.surface().clone().into());
         let coef = 1.1;
         let apperror = mapp.criterion_error() * coef;
+
+        if let Some(on) = self.repaired.then(|| self.supports_of(top)).transpose()?.flatten() {
+            let at_top = |map: &ChFiDSMap| map.find_from_key(&top.v1).map(<[Shape]>::to_vec);
+            let mut edges = vec![];
+            for e in at_top(&self.my_ve_map)? {
+                let e = topods::edge(&e)?;
+                let is_new = edges.iter().all(|(other, _): &(Edge, f64)| !other.is_same(&e));
+                if is_new && !brep_tool::degenerated(&e) && !e.is_same(stripe_edge(top.stripe(0)?, top.isfirst(0))?.as_shape()) {
+                    edges.push((e.clone(), vertex_parameter(&top.v1, &e)?));
+                }
+            }
+            let faces = at_top(&self.my_vf_map)?.iter().map(topods::face).collect::<std::result::Result<Vec<_>, _>>()?;
+            let border = points_of(&plating.p_surf.curves2d()?)?;
+            let off = patch_check::worst(&surf, &border, &on, &edges, &faces, 1.0e-3)?;
+            if self.patch_off.is_none_or(|worst| worst.0 < off.0) {
+                self.patch_off = Some(off);
+            }
+        }
 
         // Storage of the surface plate and corresponding curves in the DS
         let isurf = dstr.add_surface(&DSSurface::new(Some(surf.clone()), mapp.approx_error()));

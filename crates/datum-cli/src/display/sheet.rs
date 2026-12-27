@@ -116,7 +116,7 @@ pub(super) fn draw(built: &mut Built, subject: &Subject<'_>) -> GeometryResult<S
             format!(
                 "scale: {}:1, units: mm, datum cad v{}, sheet 1/1",
                 format_value(scale),
-                crate::gate_cache::DATUM_VERSION.trim()
+                crate::gate_cache::DATUM_VERSION
             ),
         ]
     });

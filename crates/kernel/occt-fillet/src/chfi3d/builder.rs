@@ -17,7 +17,7 @@ use occt_blend::linear::{std_max, std_min};
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_shape;
 use occt_geom::geom2d::{GeomCurve2d, HCurve2d};
 use occt_geom::{HCurve, HSurface, Shape as GeomAbsShape};
-use occt_gp::{precision, Pnt2d};
+use occt_gp::{precision, Pnt, Pnt2d};
 use occt_shapefix::shapefix;
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{topods, Builder as BRepBuilder, Explorer, IndexedDataMapOfShape, Shape, ShapeEnum, State, Vertex};
@@ -95,6 +95,8 @@ pub struct Builder {
     pub(crate) rolls_on: bool,
     /// Has it rolled on past an end?
     pub(crate) rolled_on: bool,
+    /// How far the worst of the free patches at the ends of single rounds lies from the ball, and where.
+    pub(crate) patch_off: Option<(f64, Pnt)>,
     /// A round had to roll on an edge, because the face beside it is too narrow. Those have OCCT's circles, always.
     pub(crate) met_edge: bool,
 }
@@ -351,6 +353,12 @@ impl Builder {
     /// Whether the ball has rolled on past an end of an edge. If not, the round is the same without [`Builder::roll_on`].
     pub fn rolled_on(&self) -> bool {
         self.rolled_on
+    }
+
+    /// How far (mm) the free patches at the ends of single rounds lie from the ball that rolls on, at the worst of the places
+    /// asked, and where that is. Nothing if there is no such patch, or none that can be asked.
+    pub fn patch_off(&self) -> Option<(f64, Pnt)> {
+        self.patch_off
     }
 
     /// Whether a round rolls on an edge somewhere. Its sections there are OCCT's circles, which do not quite fit to those of

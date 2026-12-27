@@ -90,7 +90,7 @@ pub(crate) const EXIT_INDETERMINATE: u8 = 3;
 
 /// datum cad — a compiler-style CAD DSL (compile, check, build, export).
 #[derive(Parser, Debug)]
-#[command(name = "datum", version, about)]
+#[command(name = "datum", version = gate_cache::DATUM_VERSION, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -4135,7 +4135,7 @@ fn draw(
         }
     };
 
-    let version = gate_cache::DATUM_VERSION.trim().to_string();
+    let version = gate_cache::DATUM_VERSION.to_string();
     // `--color` (`color`) opts into the shaded views: `project_drawing_with` ALSO asks for a
     // picture of each view and the sheet holds it instead of the lines (the PNG switches to
     // RGB). Off by default — a clean black-on-white line drawing, byte-for-byte the
@@ -4375,7 +4375,7 @@ fn robot_plan(
     })?;
 
     // The project's canonical version (the workspace VERSION file), embedded at compile time.
-    let version = gate_cache::DATUM_VERSION.trim().to_string();
+    let version = gate_cache::DATUM_VERSION.to_string();
 
     // Render one own-frame shaded sheet per member, with its grip overlay. `zip` pairs each
     // graph member with its plan in the SAME solved order (both are member-ordered `Vec`s),
@@ -4870,7 +4870,7 @@ fn write_infer_plan(
         ))
     })?;
 
-    let version = gate_cache::DATUM_VERSION.trim().to_string();
+    let version = gate_cache::DATUM_VERSION.to_string();
 
     // One own-frame shaded sheet + grab sheet per member (the member IS its own frame).
     for (base, plan) in base_handles.iter().zip(manifest.parts.iter()) {
@@ -6343,5 +6343,16 @@ mod tests {
         );
         assert!(!long.contains("Solve the assembly"), "{long}");
         Cli::command().debug_assert();
+    }
+
+    /// A bug report asks for it (`.github/ISSUE_TEMPLATE/bug.yml`).
+    #[test]
+    fn the_version_is_that_of_the_version_file() {
+        let file = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION"))
+            .expect("the VERSION file");
+        assert_eq!(
+            Cli::command().render_version(),
+            format!("datum {}\n", file.trim())
+        );
     }
 }

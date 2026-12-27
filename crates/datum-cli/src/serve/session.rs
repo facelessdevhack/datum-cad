@@ -1423,7 +1423,7 @@ impl<T> Drop for AbortOnDrop<T> {
 pub(super) fn hello(title: String, session: u64) -> ServerMsg {
     ServerMsg::Hello {
         proto: PROTO_VERSION,
-        datum: env!("CARGO_PKG_VERSION").into(),
+        datum: crate::gate_cache::DATUM_VERSION.into(),
         title,
         session,
     }

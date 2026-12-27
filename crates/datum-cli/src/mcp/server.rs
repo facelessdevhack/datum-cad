@@ -298,7 +298,7 @@ impl ServerHandler for Server {
         capabilities.experimental = Some(BTreeMap::from([(CAPABILITY.to_string(), Map::new())]));
         ServerConfig::new(capabilities)
             .with_server_info(
-                Implementation::new("datum", env!("CARGO_PKG_VERSION"))
+                Implementation::new("datum", crate::gate_cache::DATUM_VERSION)
                     .with_title("datum CAD viewer"),
             )
             .with_instructions(INSTRUCTIONS)

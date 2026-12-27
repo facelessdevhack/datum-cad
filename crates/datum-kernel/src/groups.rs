@@ -1,57 +1,113 @@
 //! Booleans whose operands have several solids: a `union`, a pattern, a line of text.
 //!
-//! The kernel crosses the arguments of a boolean with each other, but not the solids within one argument.
-//! Where two of those overlap, it loses one of them, or the cut. So a solid that may overlap another one of its
-//! operand is an argument of its own: in the boolean itself where the outcome is one body (a fuse) or none (the
-//! tools of a cut), else in a fuse of its operand that comes first. (All in one boolean, the outline of the one
-//! solid would stay as a line in the bore through the other.)
+//! The solids of a group stay bodies of their own. The kernel crosses the arguments of a boolean with each other, but not
+//! the solids within one argument: where two of those touch or overlap, it loses one of them, or the cut. So
 //!
-//! Solids that only touch are welded by a fuse. In a cut and a common they stay the bodies they are.
-
-use std::collections::BTreeMap;
+//! - a fuse takes each of them as an argument of its own, and welds all into one body;
+//! - a cut is made for each solid of the base by itself, with all the tools that reach it. The solids of the tools are
+//!   arguments of their own: what two of them take away together counts once;
+//! - an intersect is made for each solid of the one side with each solid of the other.
+//!
+//! What comes out of a cut and an intersect are the pieces of each solid, in the order of the solids. They overlap where the
+//! solids did, which is what `interference` measures. A solid that nothing reaches stays as it is. (All in one boolean, two
+//! solids would share the cells that both hold, and the outline of the one would stay as a line in the faces of the other.)
+//!
+//! A group whose solids lie apart, by their boxes, is one argument in one boolean.
 
 use occt_bndbase::BndBox;
-use occt_bop::{BooleanOperation, BuilderAlgo, Operation};
+use occt_bop::{BooleanOperation, Operation};
 use occt_parallel::work;
+use occt_topo::topods::Iterator as Children;
 use occt_topo::{Explorer, IndexedMapOfShape, Shape, ShapeEnum};
 
 use crate::booleans::{boolean_of_groups, compound_of, require_volume_of};
 use crate::bounds::wide_box;
 use crate::error::{fail, Answer};
-use crate::volumes::volume_of;
+use crate::history::faces_of;
 
 /// The result of a boolean, and what became of the faces of its operands.
 pub(crate) struct Made {
     shape: Shape,
-    /// The fuses of solids that overlap within one operand. No solid is in two of them.
-    welds: Vec<BooleanOperation>,
-    /// The boolean itself. `None`: the result is the first operand, as it is.
-    boolean: Option<BooleanOperation>,
+    faces: Faces,
+}
+
+/// Where the faces of a result come from.
+enum Faces {
+    /// One boolean made it.
+    Of(Box<BooleanOperation>),
+    /// Several did, each for solids of its own: the faces they changed, and by place what each became in any of them.
+    Changed(IndexedMapOfShape, Vec<Vec<Shape>>),
 }
 
 impl Made {
+    fn at_once(boolean: BooleanOperation) -> Made {
+        Made {
+            shape: boolean.shape().clone(),
+            faces: Faces::Of(Box::new(boolean)),
+        }
+    }
+
     pub(crate) fn shape(&self) -> &Shape {
         &self.shape
     }
 
-    /// What `part`, a face of an operand, became, when it was changed.
+    /// What `part`, a face of an operand, became, where it was changed. (A solid that another boolean left alone may
+    /// still have the face as it was.)
     pub(crate) fn modified(&self, part: &Shape) -> Vec<Shape> {
-        let Some(boolean) = &self.boolean else {
-            return Vec::new();
-        };
-        let mut welds = self.welds.iter().map(|weld| weld.modified(part));
-        let Some(welded) = welds.find(|made| !made.is_empty()) else {
-            return boolean.modified(part).to_vec();
-        };
-        let mut all = Vec::new();
-        for image in welded {
-            work::tick();
-            match boolean.modified(image) {
-                [] => all.push(image.clone()),
-                made => all.extend_from_slice(made),
+        match &self.faces {
+            Faces::Of(boolean) => boolean.modified(part).to_vec(),
+            Faces::Changed(faces, images) => {
+                let place = faces.find_index(part).checked_sub(1);
+                let images = place.and_then(|place| images.get(place));
+                images.cloned().unwrap_or_default()
             }
         }
-        all
+    }
+}
+
+/// What several booleans make, one after the other.
+#[derive(Default)]
+struct Pieces {
+    solids: Vec<Shape>,
+    faces: IndexedMapOfShape,
+    images: Vec<Vec<Shape>>,
+}
+
+impl Pieces {
+    /// The boolean of `solid` with `others`, and what is left of the solid at the end of the pieces.
+    fn add(&mut self, kind: Operation, solid: &Shape, others: Vec<Shape>) -> Answer<()> {
+        let operands: Vec<Shape> = std::iter::once(solid).chain(&others).cloned().collect();
+        let boolean = boolean_of_groups(kind, vec![solid.clone()], others)?;
+        require_volume_of(kind, &operands, boolean.shape())?;
+        for operand in &operands {
+            work::tick();
+            for face in faces_of(operand).iter() {
+                work::tick();
+                let images = boolean.modified(face);
+                if images.is_empty() {
+                    continue;
+                }
+                let place = self.faces.add(face) - 1;
+                if place == self.images.len() {
+                    self.images.push(Vec::new());
+                }
+                self.images[place].extend_from_slice(images);
+            }
+        }
+        let made = boolean.shape();
+        if made.shape_type() == ShapeEnum::Compound {
+            self.solids.extend(Children::of(made));
+        } else {
+            self.solids.push(made.clone());
+        }
+        Ok(())
+    }
+
+    fn made(self) -> Answer<Made> {
+        Ok(Made {
+            shape: compound_of(self.solids)?,
+            faces: Faces::Changed(self.faces, self.images),
+        })
     }
 }
 
@@ -123,222 +179,112 @@ pub(crate) fn may_overlap_itself(s: &Shape) -> Answer<bool> {
 
 /// The boolean of the first operand with the others, of which there is at least one.
 pub(crate) fn boolean_of_solids(kind: Operation, first: &Shape, others: &[Shape]) -> Answer<Made> {
-    let mut welds = Vec::new();
-    let (objects, tools) = match kind {
-        Operation::Fuse => (
-            one_by_one(std::slice::from_ref(first), Meet::Touch)?,
-            one_by_one(others, Meet::Touch)?,
-        ),
-        Operation::Cut => (
-            vec![welded(first, &mut welds)?],
-            one_by_one(others, Meet::Touch)?,
-        ),
-        _ => {
-            // (What a solid shares with the far side lies within the box of it.)
-            let there = boxes_of(others)?;
-            let here = boxes_of(std::slice::from_ref(first))?;
-            let others = others
-                .iter()
-                .map(|other| welded(&near(other, &here)?, &mut welds));
-            let mut tools = others.collect::<Answer<Vec<_>>>()?;
-            // (What all of several operands share is not what one shares with each solid of the others.)
-            if let [only] = &tools[..] {
-                tools = apart(only.clone())?;
-            }
-            (apart(welded(&near(first, &there)?, &mut welds)?)?, tools)
+    match kind {
+        Operation::Fuse => {
+            let objects = one_by_one(std::slice::from_ref(first))?;
+            boolean_of_groups(kind, objects, one_by_one(others)?).map(Made::at_once)
         }
-    };
-    let mut boolean = boolean_of_groups(kind, objects.clone(), tools.clone());
-    if boolean.is_err() && kind == Operation::Cut {
-        // (Not at once: where solids of the base touch, lines would be drawn into their faces.)
-        let solids = one_by_one(&objects, Meet::Touch)?;
-        if solids.len() > 1 {
-            boolean = boolean_of_groups(kind, solids, tools.clone());
-        }
+        Operation::Cut => cut(first, others),
+        _ => match others {
+            [other] => common(first, other),
+            _ => fail!("an intersection takes two parts"),
+        },
     }
-    let boolean = boolean?;
-    if kind == Operation::Cut && !welds.is_empty() && misses(&objects, &tools, &boolean)? {
-        // As a base of one solid it stays as it is. (Welded it has less volume than its solids together, as
-        // if something had been cut away.)
-        return Ok(Made {
-            shape: first.clone(),
-            welds: Vec::new(),
-            boolean: None,
-        });
-    }
-    Ok(Made {
-        shape: boolean.shape().clone(),
-        welds,
-        boolean: Some(boolean),
-    })
 }
 
-/// The boxes of the solids of `operands`, or of an operand that is no group of them.
-fn boxes_of(operands: &[Shape]) -> Answer<Vec<BndBox>> {
-    let mut boxes = Vec::new();
-    for operand in operands {
+/// `first` without the `tools`: each of its solids by itself where some of them touch or overlap.
+fn cut(first: &Shape, tools: &[Shape]) -> Answer<Made> {
+    let (solids, meet) = solids_of(first)?;
+    if meet == Meet::Apart {
+        let tools = one_by_one(tools)?;
+        return boolean_of_groups(Operation::Cut, vec![first.clone()], tools).map(Made::at_once);
+    }
+    let tools = Boxed::parts_of(tools)?;
+    let mut left = Pieces::default();
+    for solid in solids {
         work::tick();
-        let (solids, _) = solids_of(operand)?;
-        let parts = if solids.is_empty() {
-            std::slice::from_ref(operand)
+        let own = wide_box(&solid)?;
+        let near = tools.iter().filter(|tool| tool.reaches(&own));
+        let near: Vec<Shape> = near.map(|tool| tool.shape.clone()).collect();
+        if near.is_empty() {
+            left.solids.push(solid);
         } else {
-            &solids
-        };
-        for part in parts {
-            work::tick();
-            boxes.push(wide_box(part)?);
+            left.add(Operation::Cut, &solid, near)?;
         }
     }
-    Ok(boxes)
+    left.made()
 }
 
-/// `operand` without those of its solids that reach none of the boxes `there`, where some of its solids may overlap: to weld
-/// them would be the dearest part of a common that they have no part in. All of it where none reaches one.
-fn near(operand: &Shape, there: &[BndBox]) -> Answer<Shape> {
-    let (solids, meet) = solids_of(operand)?;
-    if meet != Meet::Deep {
-        return Ok(operand.clone());
+/// What `first` and `other` share: of each solid of the one with each solid of the other where some solids of one of them
+/// touch or overlap each other.
+fn common(first: &Shape, other: &Shape) -> Answer<Made> {
+    let kind = Operation::Common;
+    if solids_of(first)?.1 == Meet::Apart && solids_of(other)?.1 == Meet::Apart {
+        let made = boolean_of_groups(kind, vec![first.clone()], vec![other.clone()]);
+        return made.map(Made::at_once);
     }
-    let mut kept = Vec::new();
-    for solid in &solids {
+    let there = Boxed::parts_of(std::slice::from_ref(other))?;
+    let mut shared = Pieces::default();
+    for here in Boxed::parts_of(std::slice::from_ref(first))? {
         work::tick();
-        let own = wide_box(solid)?;
-        if there.iter().any(|b| !own.is_out(b)) {
-            kept.push(solid.clone());
+        for solid in there.iter().filter(|solid| solid.reaches(&here.around)) {
+            work::tick();
+            shared.add(kind, &here.shape, vec![solid.shape.clone()])?;
         }
     }
-    if kept.is_empty() || kept.len() == solids.len() {
-        return Ok(operand.clone());
+    shared.made()
+}
+
+/// A solid of an operand, or an operand that is no group of solids, and its box.
+struct Boxed {
+    shape: Shape,
+    around: BndBox,
+}
+
+impl Boxed {
+    fn parts_of(operands: &[Shape]) -> Answer<Vec<Boxed>> {
+        let mut parts = Vec::new();
+        for operand in operands {
+            work::tick();
+            let (mut solids, _) = solids_of(operand)?;
+            if solids.is_empty() {
+                solids.push(operand.clone());
+            }
+            for shape in solids {
+                work::tick();
+                let around = wide_box(&shape)?;
+                parts.push(Boxed { shape, around });
+            }
+        }
+        Ok(parts)
     }
-    compound_of(kept)
+
+    /// Whether it may have a part in a boolean with a solid in the box `own`. (What holds no solid always has: the boolean
+    /// refuses it.)
+    fn reaches(&self, own: &BndBox) -> bool {
+        !self.around.is_out(own) || !Explorer::find(&self.shape, ShapeEnum::Solid).more()
+    }
 }
 
-/// The solids of a group that touch each other, each one by itself: the kernel does not cross the faces of one operand with
-/// each other, and where two of its solids touch the pieces of the result would not fit together.
-fn apart(operand: Shape) -> Answer<Vec<Shape>> {
-    one_by_one(&[operand], Meet::Touch)
-}
-
-/// `operands`, those whose solids come this close to each other solid by solid.
-fn one_by_one(operands: &[Shape], close: Meet) -> Answer<Vec<Shape>> {
+/// `operands`, those whose solids touch or overlap each other solid by solid.
+fn one_by_one(operands: &[Shape]) -> Answer<Vec<Shape>> {
     let mut all = Vec::with_capacity(operands.len());
     for operand in operands {
         work::tick();
         let (solids, meet) = solids_of(operand)?;
-        if !solids.is_empty() && meet >= close {
-            all.extend(solids);
-        } else {
+        if meet == Meet::Apart {
             all.push(operand.clone());
+        } else {
+            all.extend(solids);
         }
     }
     Ok(all)
 }
 
-/// A cut that takes away no more than this part of its base may have missed it.
-const LITTLE: f64 = 1e-6;
-
-/// A volume (mm³) that is none.
-const NOTHING: f64 = 1e-6;
-
-/// Whether the tools of a cut do not reach its objects.
-fn misses(objects: &[Shape], tools: &[Shape], cut: &BooleanOperation) -> Answer<bool> {
-    let before = objects.iter().map(volume_of).sum::<Answer<f64>>()?;
-    if before - volume_of(cut.shape())? > LITTLE * before {
-        return Ok(false);
-    }
-    let shared = boolean_of_groups(Operation::Common, objects.to_vec(), tools.to_vec())?;
-    if volume_of(shared.shape())? > NOTHING {
-        return Ok(false);
-    }
-    require_volume_of(
-        Operation::Common,
-        &[objects, tools].concat(),
-        shared.shape(),
-    )?;
-    Ok(true)
-}
-
-/// `operand` with one body in the place of each heap of its solids that overlap. The fuses go to `welds`.
-fn welded(operand: &Shape, welds: &mut Vec<BooleanOperation>) -> Answer<Shape> {
-    let (all, meet) = solids_of(operand)?;
-    if meet != Meet::Deep {
-        return Ok(operand.clone());
-    }
-    let mut solids = IndexedMapOfShape::new();
-    for solid in &all {
-        work::tick();
-        solids.add(solid);
-    }
-    let heaps = heaps(solids.keys())?;
-    if heaps.len() == all.len() {
-        return Ok(operand.clone());
-    }
-    let mut bodies = Vec::with_capacity(heaps.len());
-    for heap in heaps {
-        work::tick();
-        let mut heap = heap.into_iter().map(|i| solids.keys()[i].clone());
-        match (heap.next(), heap.collect::<Vec<_>>()) {
-            (Some(one), others) if others.is_empty() => bodies.push(one),
-            (one, others) => {
-                let weld = boolean_of_groups(Operation::Fuse, one.into_iter().collect(), others)?;
-                bodies.extend(Explorer::find(weld.shape(), ShapeEnum::Solid));
-                welds.push(weld);
-            }
-        }
-    }
-    compound_of(bodies)
-}
-
-/// The places of `solids`, those that overlap together. Two overlap when a cell of the space that all of them
-/// divide lies in both.
-fn heaps(solids: &[Shape]) -> Answer<Vec<Vec<usize>>> {
-    if solids.len() < 2 {
-        return Ok((0..solids.len()).map(|i| vec![i]).collect());
-    }
-    let mut fuse = BuilderAlgo::new();
-    fuse.set_arguments(solids.to_vec());
-    fuse.set_non_destructive(true);
-    fuse.build();
-    if !fuse.is_done() {
-        fail!("the solids of an operand could not be told apart");
-    }
-    fn root(heap: &[usize], mut at: usize) -> usize {
-        while heap[at] != at {
-            work::tick();
-            at = heap[at];
-        }
-        at
-    }
-    // The heap of a solid is the first one in it.
-    let mut heap: Vec<usize> = (0..solids.len()).collect();
-    let mut cells = IndexedMapOfShape::new();
-    let mut owner: Vec<usize> = Vec::new();
-    for (i, solid) in solids.iter().enumerate() {
-        work::tick();
-        let made = fuse.modified(solid);
-        let kept = std::slice::from_ref(solid);
-        for cell in if made.is_empty() { kept } else { made } {
-            work::tick();
-            let at = cells.add(cell) - 1;
-            if at == owner.len() {
-                owner.push(i);
-            }
-            let (a, b) = (root(&heap, i), root(&heap, owner[at]));
-            heap[a.max(b)] = a.min(b);
-        }
-    }
-    let mut heaps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..solids.len() {
-        work::tick();
-        heaps.entry(root(&heap, i)).or_default().push(i);
-    }
-    Ok(heaps.into_values().collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::faces_of;
+    use crate::volumes::volume_of;
     use occt_brepadaptor::BRepAdaptorSurface;
     use occt_gp::{Trsf, Vec3};
     use occt_prim::api::MakeBox;
@@ -361,10 +307,15 @@ mod tests {
         (axis, [p.x(), p.y(), p.z()][axis])
     }
 
+    fn volumes(s: &Shape) -> Vec<f64> {
+        let solids = Explorer::find(s, ShapeEnum::Solid);
+        solids.map(|s| volume_of(&s).unwrap()).collect()
+    }
+
     /// Two boxes that run through each other, and a bar through both: every face of what comes out is a part of
     /// a face of an operand, lies in the plane of that one, and is told to be of it.
     #[test]
-    fn every_face_of_a_welded_result_is_known_by_the_face_it_was() {
+    fn every_face_of_a_result_is_known_by_the_face_it_was() {
         let boxes = [cube([0.0; 3], [20.0; 3]), cube([10.0, 5.0, 5.0], [20.0; 3])];
         let both = compound_of(boxes).unwrap();
         let bar = cube([5.0, 6.0, -1.0], [30.0, 7.0, 31.0]);
@@ -390,35 +341,38 @@ mod tests {
         }
     }
 
-    /// Boxes in a row, each running into the next, and a bar through the first two: the others are not welded.
+    /// Boxes in a row, each running into the next, and a bar through the first two: what it does not reach is the solid it
+    /// was, and what is made of each stands in the order of the solids.
     #[test]
-    fn a_common_leaves_out_the_solids_that_the_other_side_does_not_reach() {
+    fn each_solid_of_a_group_is_cut_and_clipped_by_itself() {
         let row = (0..4).map(|i| cube([15.0 * f64::from(i), 0.0, 0.0], [20.0; 3]));
         let row = compound_of(row).unwrap();
         let solids: Vec<Shape> = Explorer::find(&row, ShapeEnum::Solid).collect();
         let bar = cube([-1.0, 5.0, 5.0], [26.0, 10.0, 10.0]);
+        let near = |got: Vec<f64>, want: &[f64]| {
+            let fits = got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9);
+            assert!(got.len() == want.len() && fits, "{got:?} is not {want:?}");
+        };
         for (one, other) in [(&row, &bar), (&bar, &row)] {
             let others = std::slice::from_ref(other);
             let made = boolean_of_solids(Operation::Common, one, others).unwrap();
-            assert!((volume_of(made.shape()).unwrap() - 2500.0).abs() < 1e-9);
-            assert_eq!(Explorer::find(made.shape(), ShapeEnum::Solid).count(), 1);
-            let [weld] = &made.welds[..] else {
-                panic!("{} welds", made.welds.len())
-            };
-            let is_welded = |s: &Shape| {
-                weld.arguments()
-                    .iter()
-                    .chain(weld.tools())
-                    .any(|a| a.is_same(s))
-            };
-            assert_eq!(
-                solids.iter().map(is_welded).collect::<Vec<_>>(),
-                [true, true, false, false]
-            );
+            near(volumes(made.shape()), &[2000.0, 1000.0]);
         }
+        let cut = boolean_of_solids(Operation::Cut, &row, std::slice::from_ref(&bar)).unwrap();
+        near(volumes(cut.shape()), &[6000.0, 7000.0, 8000.0, 8000.0]);
+        let left: Vec<Shape> = Explorer::find(cut.shape(), ShapeEnum::Solid).collect();
+        assert!(left[2].is_same(&solids[2]) && left[3].is_same(&solids[3]));
+
         let far = cube([0.0, 0.0, 50.0], [10.0; 3]);
-        let nothing = boolean_of_solids(Operation::Common, &row, &[far]).unwrap();
-        assert!(!Explorer::find(nothing.shape(), ShapeEnum::Solid).more());
+        let far = std::slice::from_ref(&far);
+        let nothing = boolean_of_solids(Operation::Common, &row, far).unwrap();
+        assert!(volumes(nothing.shape()).is_empty());
+        let all = boolean_of_solids(Operation::Cut, &row, far).unwrap();
+        near(volumes(all.shape()), &[8000.0; 4]);
+        // One of them goes, the others stay.
+        let around = cube([14.0, -1.0, -1.0], [22.0, 22.0, 22.0]);
+        let without = boolean_of_solids(Operation::Cut, &row, &[around]).unwrap();
+        near(volumes(without.shape()), &[5600.0, 5600.0, 8000.0]);
     }
 
     #[test]

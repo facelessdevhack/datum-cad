@@ -957,18 +957,25 @@ there. The report names both lengths:
 (part #1) 16 mm from where `base` (part #0) begins
 ```
 **Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
-that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
-its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
+that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than its
+head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
 nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
-where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when one of the holes it may be in would do and
-another not, or not all of them could be looked at (an STL on top tells of no hole, and its own may be over a
-wide bore of the other part; one below only of round ones without a draft): give both its interfaces a
-locator. Bolt and washer are tried as one piece. Where only the one after the other gets in (the washer from
-the side under a roof, then the bolt through a hole in that) the report says so, and the result is
-INDETERMINATE. One that stands
-beside the part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is. So is one
-that points away from that part: name the part with the thread first in `bolt`, and let the `+Z` of both
-markers point to the head.
+where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when
+one of the places it may stand in would do and another not: a round or square hole, a window, any place
+along a slot that is over a thread, or, where there is none, over any opening of the other part. (What is
+under the corner of a window, where the head falls through right beside it, is none.) Nor is it ordered,
+or told to be too short, where it is so at every place that was found, but not shown to be so at all
+others there may be: right beside a wall it can be too close to call, very many walls end the proof at
+its limit, and of a face that is hard to bound nobody knows how far its triangles are from it. And where
+not all places could be looked at, the report says why in brackets: two STLs, an STL on top and the other
+part open somewhere under it with no thread, a hole of few facets in an STL, or, for a bolt that is too
+short at those that were, more than 64 places that differ, some where it seemed to be long enough and of
+which only one was measured, or so many walls that the search for openings ended at its limit. Give both
+its interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets
+in (the washer from the side under a roof, then the bolt through a hole in that) the report says so, and
+the result is INDETERMINATE. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the
+interface to where the hole is. So is one that points away from that part: name the part with the thread
+first in `bolt`, and let the `+Z` of both markers point to the head.
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
@@ -3694,7 +3701,7 @@ disambiguation.
 | E0427 | `a revolve's width and height must both be positive` | the same |
 | E0428 | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` | the same; for the profile form `revolve(profile, angle[, axis_offset])` the evaluator reports it at the call: `invalid revolve: the revolve angle must be greater than 0 and at most 2π (got … rad)` |
 | E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
-| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count); `the round of … mm runs into a wall beside the edge, such as that of a hole, at (…)` (also in E0436) |
+| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count); `the round of … mm runs into a wall beside the edge, such as that of a hole, at (…)` (also in E0436); `the free surface at the end of the round lies … mm beside the rolling ball at (…)` |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
 | E0432 | — | `a chamfer's distance must be positive` / `chamfer_in's distance must be positive` |
 | E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` / `could not chamfer the region-selected edges at distance …` (`chamfer_in`) |
@@ -3806,6 +3813,9 @@ disambiguation.
   The same code says that a round `runs into a wall beside the edge`: a hole or a hollow lies so near to the
   edge that the round would cut into it, though it is not seen on the faces beside the edge. The message names a
   place there. **Fix:** a smaller radius, or round first and `cut` the hole from the rounded body.
+  It also says that `the free surface at the end of the round lies … mm beside the rolling ball`: the edge ends where
+  several faces meet, and the kernel can close the round there only with a surface that is more than 0.01 mm off. The
+  message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take another radius.
 - **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
   `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
   (un-fuelled) geometry lowering, so a huge pattern count is capped here to keep the build bounded
@@ -4376,9 +4386,10 @@ disambiguation.
   The message names the boolean and the volume, the operand and a point on the face, or a point on the line.
   It has four causes:
   - **An operand is a group of solids that overlap each other**, a `union` or a pattern whose copies run into
-    each other. The kernel never splits the solids of one operand against each other: a `fuse` with such a
-    group returned without it. The message then says so and names the operand. **Fix:** weld the group with
-    `fuse` first. A group of separate solids is fine.
+    each other, and the kernel is OpenCASCADE (the feature `opencascade`). It never splits the solids of one operand
+    against each other: a `fuse` with such a group returned without it. The message then says so and names the operand.
+    **Fix:** weld the group with `fuse` first. A group of separate solids is fine. (The kernel of a plain build is given
+    each solid by itself.)
   - **An operand is an STL mesh.** It is a surface without a solid. The kernel removes the triangles inside
     the tool and closes nothing. **Fix:** import the part as STEP.
   - **An operand is made of triangles.** Of two such bodies that lie nearly in one place the kernel can lose

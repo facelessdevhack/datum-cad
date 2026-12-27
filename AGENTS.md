@@ -17,6 +17,8 @@ Pick your section:
 - **You are changing the compiler** (Rust contributor): read
   **[Working on the compiler](#working-on-the-compiler)**.
 
+You found a bug in datum, or miss something: **[Filing an issue](#filing-an-issue)**.
+
 ## Doc index
 
 | Doc | For |
@@ -412,6 +414,52 @@ claude mcp add datum -- /abs/path/target/release/datum mcp --bind 0.0.0.0:8123
 
 ---
 
+## Filing an issue
+
+The web page has a form for bugs and one for features (`.github/ISSUE_TEMPLATE/`). `gh issue create` does not
+show them, so write the same headings yourself. The repository is public: ask your user before you file (unless they
+told you to already), and never post their design, only a small one that shows the same bug.
+
+A bug, `gh issue create --title "…" --body-file bug.md --label bug --label mounting --label "false pass" --label P1`:
+
+````markdown
+### Source
+```rust
+fn main() { process fdm; emit box(10mm, 10mm, 10mm); }
+```
+### Files
+Only if the source imports something: how to get that file.
+### Command
+```sh
+datum verify part.datum
+```
+### Output
+```text
+what datum printed, exit code included
+```
+### Expected
+What should come out, and how you know.
+### Version
+datum 0.45.10.1, Ubuntu 26.04
+### Context
+Optional: the function you suspect, and whether you read it or proved it.
+````
+
+- **The source is complete**: with `fn main()`, ready to copy, as small as you can make it. Not "fixture X with line Y
+  changed", and no file that only you have. File it only after you ran exactly this source with exactly this command.
+- **An imported file comes along**: best as a second small source that `datum build` writes it from, else as text in a
+  code block. `gh` attaches only pictures and videos, so a larger file is dropped into the issue as a `.zip` by your user.
+- **The output is copied**, never retyped or shortened to what you think matters.
+- **Search first** (`gh issue list --state all --search "…"`). Another example of a known bug is a comment there.
+- **Read, never run?** File it all the same, with `not reproduced` as the source, and the file and the function.
+- **Labels**: one area, one kind and one priority from `.github/issue-labels.json`, which says what each one means. You know
+  the bug best. An issue that comes without an area is sorted by a model (`.github/scripts/sort_issue.py`).
+- **P1 needs a source that runs**: without one it is P2 at most. Not reproduced: also `needs repro`.
+
+A feature, `--label enhancement` with an area and a priority: `### What` (with a few lines of source as they should look) and `### Why`.
+
+---
+
 ## Working on the compiler
 
 You are modifying the Rust compiler. The whole compiler is `datum-core` (no
@@ -484,7 +532,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     ride_motion.rs           W6b `simulate --motion`: link kinds + proven pattern period, the joint-range/tensioner/deviation sweep, certified kernel clearance (E0757–E0759, W0750)
     ride_assembly.rs         W6b how a ride's chain is assembled: open chain one snap per joint (E0763), laid / dropped in (E0764) or threaded from an entry (ride_motion::check_threading: E0764 entry, E0765 along the path, E0766 joint range; route::Ride::threading = the open chain's certified motion); the closing-slack check is ride.rs (E0762)
     bearing.rs               what a bolt meets of a part: what its head or washer bears on (`bears`, `bearing_face`, also under a roof), how high the material round its line reaches (`highest`) and whether the part is round it or beside it (`lies`); bearing/along.rs: at what heights it closes round the line (`along`), so where the thread is; a solid is asked by the kernel, an STL is read off its triangles
-    stacked_bolt.rs          a bolt without a position: the holes both parts have for it (`places`) and whether there may be others (`elsewhere`), and where its head sits when that is on the stack axis (`head_over`), for its reach, its tool and its drawing alike; which of the two parts is the upper one there (`upper_and_lower`, `orders`: rays, not boxes); stacked_bolt/cells.rs: the piece of a part that is measured at each hole; stacked_bolt/mesh_hole.rs: the round holes of an STL, read off its facets
+    stacked_bolt.rs          a bolt without a position: the places both parts have for it (`places`) and whether there may be others (`elsewhere`), and where its head sits when that is on the stack axis (`head_over`), for its reach, its tool and its drawing alike; which of the two parts is the upper one there (`upper_and_lower`, `orders`: rays, not boxes); stacked_bolt/cells.rs: the piece of a part that is measured at each hole; stacked_bolt/openings.rs: the places in openings that are no round holes (slots, windows, square holes, keyholes, and all of an STL), first those over a thread; stacked_bolt/seen.rs: a part seen along the line by a tree of its triangles, and the middle of an opening; stacked_bolt/look.rs: what a bolt has at a place, and which places are of one kind (every comparison insertion/reach.rs makes goes the same way), of which the ends are measured; stacked_bolt/proof.rs: that none of them was missed, before a bolt is ordered or told to be too short: the plane in squares, each done when what holds at its middle holds for all of it, and nothing of the search used (`Proof`, driven by insertion/reach.rs); where a head falls through right beside a place (`falls_beside`), for all of them
     accessibility.rs         tool access of the finished machine, read by the mounting order (`judge_in_order`: a bolt covered later W0369), and a bolt's tool room (`ToolRoom`)
     discharge.rs             obligation discharge (Pass/Fail/Indeterminate; FEM obligations via fem_run.rs)
     discharge/held.rs        what an obligation is measured on, the one answer for pairs, single operands, volumes and masses: which pieces of an operand a deliverable holds, how much of them (`Kept`) and where each is measured (`At`), as a `Told`; a measurement takes its shapes from that and nowhere else
