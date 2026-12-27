@@ -463,7 +463,7 @@ fn the_small_machine_ends_where_it_was_let_go() {
     moving.dedup();
     assert_eq!(
         moving,
-        ["left", "lever_1", "lever_2", "lever_3", "lever_4", "lid", "right", "stud", "yoke"]
+        ["l1", "l2", "l3", "l4", "left", "lid", "right", "stud", "yoke"]
     );
 }
 

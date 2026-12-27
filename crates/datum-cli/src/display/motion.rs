@@ -442,6 +442,12 @@ fn mechanism(
     let emitted = Deliverable::new(design, root);
     same_bodies(assembled, &emitted)?;
     let mut drag = Drag::new(&emitted.design, &emitted.graph, &report.sources);
+    // `datum configure` compiles one part function alone, which tells nothing of its joints.
+    if drag.is_some() && made.args.function.is_some() {
+        let why = "`datum configure` shows one part function by itself: its parts cannot be moved \
+                   by hand here. Show the design with `datum mcp` to move them";
+        return Err(QueryError::Kernel { why: why.into() });
+    }
     let mut drawn_ranges = Vec::new();
     if let Some(drag) = &mut drag {
         let before: Vec<_> = (drag.rows().iter()).map(|r| drag.range(r.joint)).collect();
@@ -892,6 +898,19 @@ fn main() { process fdm; emit machine(4.5mm); }
         });
         assert_eq!(settled, Err(QueryError::SourceChanged));
         assert_eq!(left.motion().err(), Some(QueryError::SourceChanged));
+    }
+
+    // Value: protects=in `datum configure`, where nothing is known of the joints, the user is told
+    // why nothing moves; fails_when=it is an internal error, or the parts are called fixed.
+    #[test]
+    fn a_part_function_alone_says_why_nothing_moves() {
+        let left = built(BuildArgs {
+            function: Some("machine".into()),
+            sets: vec!["hub=4.5mm".into()],
+            ..BuildArgs::default()
+        });
+        let why = left.motion().err().unwrap().to_string();
+        assert!(why.contains("datum configure"), "{why}");
     }
 
     /// A gripper: its second finger follows the first by a formula. An
