@@ -1072,7 +1072,7 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | Code | Condition | Message / fix |
 |---|---|---|
 | E0360 | optimizer/CLI override names no argument of `main`'s emitted calls | match an override name to a real argument |
-| E0362 | override dimension incompatible with the argument it replaces | give a same-dimension override value |
+| E0362 | override dimension incompatible with the argument it replaces, or a fraction for a `Count` | give a same-dimension override value, a whole number for a `Count` |
 | E0363 | override value is non-finite | give a finite value |
 | E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting`/`laser_cut` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
@@ -4944,7 +4944,8 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
   no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
   with a number (its constant side may be any expression that evaluates to one — a call, a
   module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
-  sides.
+  sides. A measurement takes a shape by its NAME: for one written in place (`clearance(union(a, b), c)`)
+  the message gives the `let` that makes it measured.
 - **D0003** (note) — the obligation **PASSED**.
 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its

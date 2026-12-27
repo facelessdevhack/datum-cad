@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.25.0] - 2026-12-27
+
+### Added
+
+- **`datum optimize` varies a `Count`** (teeth, ribs, bolts) over the whole numbers of the range. Up to 56 of them are all tried, and the
+  best one is exact; a longer range is searched in whole numbers and answers `best known`. A dimensionless number can be varied, too. Any
+  other dimension is refused by its name (#251).
+
+### Fixed
+
+- **A tilted gear train is warned about (W0420) whatever follows the `emit`.** A shape after it that nobody uses took the warning away (#252).
+- **`--range -30..60` works**, and so does a leading minus in the other arguments that take a number (#250).
+- **An obligation on a shape written in place says what to do**: `clearance(union(a, b), c)` was only "unsupported"; the message now has the
+  `let` that makes it measured (#268).
+- **The CLI compiles without a kernel again** (`--no-default-features`), and CI checks it (#253).
+
 ## [0.45.24.0] - 2026-12-27
 
 ### Fixed

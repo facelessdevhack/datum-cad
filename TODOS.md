@@ -800,10 +800,12 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #94 to #96, #98, #103 to #106, #108 to #110, #129,
 #133, #134, #137 to #140, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #170, #172, #178, #179, #181 to #186, #188 to #203, #206 to #208,
-#210, #212 to #214, #217, #218, #220, #227, #229, #231 to #234, #238, #239, #243, #244, #246, #250 to #253, #258, #260, #264, #266, #268, #271, #295,
-#304 to #306, #310, #311, #313, #317 to #324. Worst first: wrong geometry or results that pass (#310, #188, #189, #190).
+#210, #212 to #214, #217, #218, #220, #229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306, #310, #311,
+#313, #317 to #324, #326 to #333. Worst first: wrong geometry or results that pass (#310, #188, #189, #190).
 
 ## Completed
+
+- **[P2] Five small ones (#250, #251, #252, #253, #268)** — **Completed:** v0.45.25.0 (2026-12-27). `optimize` varies a `Count`, W0420 looks at what is emitted, a leading minus is a number, a shape written in place is told the way out, and the CLI compiles without a kernel.
 
 - **[P1] What holds a bolt, and where its head is (#204, #219, #256, #257, #259, #300)** — **Completed:** v0.45.23.0 (2026-12-27). `insertion/reach.rs` and `stacked_bolt/proof.rs` refuse a bolt without a place or with less than one turn; W0560 warns of one that hardly holds; `bolt` takes a nut or an insert.
 

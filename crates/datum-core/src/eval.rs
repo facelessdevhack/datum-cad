@@ -224,6 +224,108 @@ pub fn evaluate_entry_calibrated(
     }
 }
 
+/// The dimension that `variable` is declared with in each function that an override of that name
+/// reaches: the functions that `fn main` calls outside its loops and branches, their defaults
+/// included. By the function's symbol. Read from the source, so that no run that stops early and no
+/// order of the statements changes it. `param.field` names a field of a struct parameter.
+pub(crate) fn declared_dimensions(
+    program: &Program,
+    variable: &str,
+) -> BTreeMap<String, crate::units::Dimension> {
+    use crate::ast::{ForIter, Stmt};
+    let mut declared = BTreeMap::new();
+    let Some(main) = crate::configure::find_fn(program, "main") else {
+        return declared;
+    };
+    let mut open: Vec<&Expr> = Vec::new();
+    for stmt in &main.body.stmts {
+        match stmt {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::Return { value, .. }
+            | Stmt::Emit { value, .. } => open.push(value),
+            Stmt::Expr { expr, .. } => open.push(expr),
+            Stmt::Assign { target, value, .. } => open.extend([target, value]),
+            Stmt::Name { target, .. } => open.push(target),
+            Stmt::Process { settings, .. } => open.extend(settings.iter().map(|f| &f.value)),
+            Stmt::If { cond, .. } => open.push(cond),
+            Stmt::For { iter, .. } => match iter {
+                ForIter::Range { start, end } => open.extend([start, end]),
+                ForIter::List(list) => open.push(list),
+            },
+        }
+    }
+    // Each default is walked once, so this is bounded by the size of the source.
+    let mut walked: std::collections::BTreeSet<(&str, usize)> = Default::default();
+    while let Some(expr) = open.pop() {
+        match expr {
+            Expr::Call { callee, args, .. } => {
+                open.extend(args.iter().map(|a| &a.value));
+                let Expr::Ident { name, .. } = callee.as_ref() else {
+                    continue;
+                };
+                let Some(f) = crate::configure::find_fn(program, name) else {
+                    continue;
+                };
+                let mut positional = args.iter().filter(|a| a.name.is_none()).count();
+                for (i, p) in f.params.iter().enumerate() {
+                    let bound = if args
+                        .iter()
+                        .any(|a| a.name.as_ref().is_some_and(|n| n.node == p.name.node))
+                    {
+                        true
+                    } else if !p.context && positional > 0 {
+                        positional -= 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if let Some(default) = p.default.as_ref().filter(|_| !bound) {
+                        if walked.insert((f.name.node.as_str(), i)) {
+                            open.push(default);
+                        }
+                    }
+                    let dim = if p.name.node == variable {
+                        dimension_of_type(&p.ty)
+                    } else {
+                        variable
+                            .strip_prefix(p.name.node.as_str())
+                            .and_then(|rest| rest.strip_prefix('.'))
+                            .filter(|_| dimension_of_type(&p.ty).is_none())
+                            .and_then(|field| {
+                                let sp = crate::configure::struct_param(program, f, p).ok()?;
+                                let ctor = crate::configure::find_fn(program, &sp.ctor)?;
+                                let q = ctor.params.iter().find(|q| q.name.node == field)?;
+                                dimension_of_type(&q.ty)
+                            })
+                    };
+                    if let Some(dim) = dim {
+                        declared.insert(f.name.node.clone(), dim);
+                    }
+                }
+            }
+            Expr::Binary { lhs, rhs, .. } => open.extend([&**lhs, &**rhs]),
+            Expr::Unary { operand, .. } => open.push(operand),
+            Expr::Field { base, .. } => open.push(base),
+            Expr::Index { base, index, .. } => open.extend([&**base, &**index]),
+            Expr::StructLit { fields, .. } => open.extend(fields.iter().map(|f| &f.value)),
+            Expr::List { elems, .. } | Expr::Tuple { elems, .. } => open.extend(elems),
+            // (The element of a comprehension is a loop body.)
+            Expr::ListComp { iter, .. } => match iter.as_ref() {
+                ForIter::Range { start, end } => open.extend([start, end]),
+                ForIter::List(list) => open.push(list),
+            },
+            Expr::Spread { list, .. } => open.push(list),
+            Expr::Number { .. }
+            | Expr::Int { .. }
+            | Expr::Str { .. }
+            | Expr::Ident { .. }
+            | Expr::Path { .. } => {}
+        }
+    }
+    declared
+}
+
 /// [`evaluate_entry_with_overrides`] with the overrides applied to ONE call of `fn main`:
 /// the call at `call` (a top-level `emit`'s value) — datum's build of that deliverable at
 /// other argument values, every other statement of `main` as written. The reference a
@@ -7271,7 +7373,10 @@ impl<'a> Evaluator<'a> {
                         }) else {
                             continue; // not a field: reported as an unmatched override
                         };
-                        match self.validate_override(k, *q, Some(reference), span) {
+                        let declared = ctor
+                            .and_then(|c| c.params.iter().find(|q| q.name.node == field))
+                            .and_then(|q| dimension_of_type(&q.ty));
+                        match self.validate_override(k, *q, declared, Some(reference), span) {
                             Ok(qq) => {
                                 self.overrides_applied.insert(k.clone());
                                 checked.insert(k.clone(), qq);
@@ -7292,7 +7397,8 @@ impl<'a> Evaluator<'a> {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
                     let reference =
                         self.param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
-                    match self.validate_override(&p.name.node, q, reference, span) {
+                    let declared = dimension_of_type(&p.ty);
+                    match self.validate_override(&p.name.node, q, declared, reference, span) {
                         Ok(qq) => {
                             self.overrides_applied.insert(p.name.node.clone());
                             sources.push((p.name.node.clone(), Source::Override(qq)));
@@ -7709,7 +7815,8 @@ impl<'a> Evaluator<'a> {
             let pinned = match set.get(name).copied() {
                 Some(q) => {
                     let reference = self.param_reference_quantity(bound, p.default.as_ref(), &p.ty);
-                    match self.validate_override(name, q, reference, span) {
+                    match self.validate_override(name, q, dimension_of_type(&p.ty), reference, span)
+                    {
                         Ok(q) => Some(q),
                         Err(()) => return Err(Abort),
                     }
@@ -7844,11 +7951,13 @@ impl<'a> Evaluator<'a> {
     /// dimension mismatch or a non-finite override is a fatal, localized error
     /// (returning `Err(())` after the abort has been recorded). On success returns
     /// the override bound to the reference dimension (so a Count override of a
-    /// Count param stays Count).
+    /// Count param stays Count: the parametric export compares the two runs). A fraction is refused
+    /// where the parameter is `declared` a `Count`.
     fn validate_override(
         &mut self,
         name: &str,
         over: Quantity,
+        declared: Option<crate::units::Dimension>,
         reference: Option<Quantity>,
         span: Span,
     ) -> Result<Quantity, ()> {
@@ -7860,6 +7969,19 @@ impl<'a> Evaluator<'a> {
                 ),
                 span,
                 "E0363",
+            );
+            return Err(());
+        }
+        let fraction = over.value.fract() != 0.0;
+        if fraction && declared == Some(crate::units::Dimension::Count) {
+            self.fatal(
+                format!(
+                    "argument override `{}` is {} but the argument is a Count, which takes whole \
+                     numbers only",
+                    name, over.value
+                ),
+                span,
+                "E0362",
             );
             return Err(());
         }
@@ -7995,6 +8117,7 @@ impl<'a> Evaluator<'a> {
         let target = self.default_process.clone().unwrap_or_default();
         // interference(pocket, imported) <= 0.0 — the hard fit gate.
         self.design.obligations.push(Obligation {
+            way_out: None,
             description:
                 "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
                     .to_string(),
@@ -8012,6 +8135,7 @@ impl<'a> Evaluator<'a> {
         });
         // clearance(pocket, imported) >= 0.0mm — measurable, non-overlapping companion.
         self.design.obligations.push(Obligation {
+            way_out: None,
             description:
                 "clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap)"
                     .to_string(),
@@ -8751,7 +8875,12 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let way_out = match predicate {
+            Some(_) => None,
+            None => self.way_out(exprs[0], scope)?,
+        };
         self.design.obligations.push(Obligation {
+            way_out,
             description,
             target,
             predicate,
@@ -9104,6 +9233,103 @@ impl<'a> Evaluator<'a> {
             k.checked_mul(c)
         };
         Ok(scaled.ok().map(|k| (m, a, k)))
+    }
+
+    /// For an obligation that is not measured: how to write it so that it is, where naming the
+    /// shapes that are written in place does that. The rewritten predicate is asked the same
+    /// question as this one, so no way is told that leaves it unsupported.
+    fn way_out(&mut self, pred: &Expr, scope: &mut Scope) -> EvalOut<Option<String>> {
+        let Some((message, rewritten, bindings)) = self.written_in_place(pred, scope) else {
+            return Ok(None);
+        };
+        // (Which shape a name stands for does not matter for the question.)
+        let mark = scope.bindings.len();
+        for binding in bindings {
+            scope.bind(binding, Value::Shape(ShapeId(0)));
+        }
+        let measured = self.normalize_obligation_predicate(&rewritten, scope);
+        scope.bindings.truncate(mark);
+        let works = measured?.is_some_and(|p| {
+            p.metric.fem_case().is_none() || crate::discharge::fem_op_is_sound(p.metric, p.op)
+        });
+        Ok(works.then_some(message))
+    }
+
+    /// Whether a measurement in `pred` takes a shape that is written in place
+    /// (`clearance(union(a, b), c)`): a measurement resolves the NAME of a shape
+    /// ([`Self::const_shape`]); it builds none. The message, the predicate with those shapes
+    /// named, and the names.
+    fn written_in_place(&self, pred: &Expr, scope: &Scope) -> Option<(String, Expr, Vec<String>)> {
+        let mut rewritten = pred.clone();
+        let mut found = None;
+        {
+            let Expr::Binary { lhs, rhs, .. } = &mut rewritten else {
+                return None;
+            };
+            // Bounded by the nodes of the predicate.
+            let mut open: Vec<&mut Expr> = vec![rhs, lhs];
+            while let Some(expr) = open.pop() {
+                match expr {
+                    Expr::Binary { lhs, rhs, .. } => {
+                        open.push(rhs);
+                        open.push(lhs);
+                    }
+                    Expr::Unary { operand, .. } => open.push(operand),
+                    Expr::Call { callee, args, .. } => {
+                        let Expr::Ident { name, .. } = callee.as_ref() else {
+                            continue;
+                        };
+                        if !MEASUREMENTS.contains(&name.as_str()) {
+                            continue;
+                        }
+                        // Of these two every argument is a shape, of the others the first one.
+                        let shapes = match name.as_str() {
+                            "clearance" | "interference" => args.len(),
+                            _ => 1,
+                        };
+                        let taken =
+                            |n: &str| scope.lookup(n).is_some() || self.imports.contains_key(n);
+                        let mut free = std::iter::once("g".to_string())
+                            .chain((2..).map(|i| format!("g{i}")))
+                            .filter(|n| !taken(n));
+                        let mut bindings = Vec::new();
+                        let mut lets = Vec::new();
+                        let mut asked = Vec::new();
+                        for (i, arg) in args.iter_mut().enumerate() {
+                            let in_place = i < shapes
+                                && matches!(arg.value, Expr::Call { .. })
+                                && self.const_shape(&arg.value, scope).is_none();
+                            let written = describe_expr(&arg.value);
+                            let binding = if in_place { free.next() } else { None };
+                            asked.push(match binding {
+                                Some(binding) => {
+                                    lets.push(format!("`let {binding} = {written};`"));
+                                    bindings.push(binding.clone());
+                                    arg.value = Expr::Ident {
+                                        name: binding.clone(),
+                                        span: arg.value.span(),
+                                    };
+                                    binding
+                                }
+                                None => written,
+                            });
+                        }
+                        if !lets.is_empty() {
+                            let message = format!(
+                                "a shape written in place is not measured: name it, {}, and ask \
+                                 `{name}({})`",
+                                lets.join(" "),
+                                asked.join(", ")
+                            );
+                            found = Some((message, bindings));
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        found.map(|(message, bindings)| (message, rewritten, bindings))
     }
 
     fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {
