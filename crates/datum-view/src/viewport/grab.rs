@@ -166,12 +166,15 @@ impl Viewport {
         }
     }
 
-    /// [`Look::held_note`] beside the pointer that holds the part.
-    pub(super) fn paint_note(&self, painter: &egui::Painter, rect: Rect, look: &Look, dark: bool) {
+    /// [`Look::held_note`] beside the pointer that holds the part, over the bars and the cube that
+    /// it may be under.
+    pub(super) fn paint_note(&self, ui: &egui::Ui, rect: Rect, look: &Look, dark: bool) {
         let grip = self.grip.filter(|g| g.moved && !g.over);
         let Some((grip, note)) = grip.zip(look.held_note.clone()) else {
             return;
         };
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("held note"));
+        let painter = &ui.ctx().layer_painter(layer);
         let text = super::overlay::Label::new(painter, note, dark);
         let size = text.size();
         let free = rect.shrink(4.0);

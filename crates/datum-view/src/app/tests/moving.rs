@@ -536,6 +536,24 @@ fn a_source_that_changed_is_only_to_be_shown_again_if_it_was_not() {
     }
 }
 
+/// The bars and the cube lie over the view, and a part can be dragged to under them.
+#[test]
+fn what_is_said_beside_the_pointer_lies_over_the_bars() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let drawn = &rig.h.output().shapes;
+    let at = |what: &str| {
+        drawn.iter().position(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.text() == what,
+            _ => false,
+        })
+    };
+    let (note, bar) = (at("width 4.00 mm"), at("Measure"));
+    assert!(bar.is_some() && note > bar, "{note:?} {bar:?}");
+}
+
 /// A spring that is squeezed and a part that is pale: from the first answer until the scene of the
 /// build is there, and nothing of it once the part is put back.
 #[test]
