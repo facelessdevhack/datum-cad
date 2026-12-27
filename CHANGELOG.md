@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.29.0] - 2026-12-27
+
+### Changed
+
+- **`datum inspect` of an STL takes longer where two walls of a mesh lie in one plane**, about one file in five, because only the kernel can
+  tell whether they lie back to back: the worst of 179 files went from 1.6 to 8.8 s, all together take about twice as long.
+
+### Fixed
+
+- **A closed part is no longer read as "open" because corners in the STL differ in the last digits.** They are joined where that closes the
+  surface: up to 1e-5 mm, or 1e-6 of the largest coordinate. Everything else in the file stays as it is (#134).
+- **`datum inspect` states no volume that it does not know.** Bodies in one STL that touch, overlap or lie in one another are listed one by
+  one; a cube and a body on its edge were "one body of 1045 mm³". Where the material cannot be told, for example with all triangles there
+  twice, it says so and why, as `datum verify` does (#210, #212, #213).
+- **Whether an STL runs through itself no longer depends on the order of its triangles** (#214).
+- **STL files of large parts and of very thin walls keep their digits**: the coordinates had only seven, so a wall of 0.00008 mm far out was gone
+  when it was read back (#137).
+- **A binary STL whose first bytes look like text is read as binary** in `datum inspect`.
+- **`datum inspect` of a file with many bodies, or with many corners in nearly one place, ends in time.** 50,000 bodies were split in time that grows with
+  the square of their number, and a damaged file of 1.5 MB took 3.5 GB of memory.
+
 ## [0.45.28.0] - 2026-12-27
 
 ### Fixed

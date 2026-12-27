@@ -798,12 +798,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #134, #137 to
-#140, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #189 to #191, #194 to #203, #206 to #208, #210, #212
-to #214, #217, #218, #220, #229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306, #310, #311, #313, #317
-to #324, #326 to #333, #336 to #338, #340 to #344. Worst first: wrong geometry or results that pass (#310, #189, #190).
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #138 to #140,
+#142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #189 to #191, #194 to #203, #206 to #208, #217, #218, #220,
+#229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306, #310, #311, #313, #317 to #324, #326 to #333, #336
+to #338, #340 to #347. Worst first: wrong geometry or results that pass (#310, #189, #190).
 
 ## Completed
+
+- **[P2] STL files: read, written, inspected (#134, #137, #210, #212, #213, #214)** — **Completed:** v0.45.29.0 (2026-12-27). `stl.rs` joins corners where that closes the surface, `inspect` splits a mesh into closed surfaces and asks what `verify` asks before it states a volume.
 
 - **[P1] Proofs of joints (#94, #95, #106, #108)** — **Completed:** v0.45.28.0 (2026-12-27). A shape under several parents is copied (`Lowerer::copy_for_another_parent`), unknown volume and solids that only touch leave a joint undecided, and `retention.rs` has a bound for what the kernel can lose.
 

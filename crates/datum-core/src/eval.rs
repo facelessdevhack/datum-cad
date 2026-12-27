@@ -7951,9 +7951,8 @@ impl<'a> Evaluator<'a> {
     /// dimension mismatch or a non-finite override is a fatal, localized error
     /// (returning `Err(())` after the abort has been recorded). On success returns
     /// the override bound to the reference dimension (so a Count override of a
-    /// Count param stays Count). A fraction is refused where the parameter is `declared` a
-    /// `Count`, and is no `Count` where only the argument it replaces was one (`k: 2` for a
-    /// `Dimensionless` `k`).
+    /// Count param stays Count: the parametric export compares the two runs). A fraction is refused
+    /// where the parameter is `declared` a `Count`.
     fn validate_override(
         &mut self,
         name: &str,
@@ -8006,12 +8005,7 @@ impl<'a> Evaluator<'a> {
             );
             return Err(());
         }
-        let dim = if fraction && reference.dim == crate::units::Dimension::Count {
-            crate::units::Dimension::Dimensionless
-        } else {
-            reference.dim
-        };
-        Ok(Quantity::new(over.value, dim))
+        Ok(Quantity::new(over.value, reference.dim))
     }
 
     // -- reserved contract forms -------------------------------------------

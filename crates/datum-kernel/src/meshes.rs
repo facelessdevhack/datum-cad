@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::{Arc, PoisonError};
 
+use occt_gp::XYZ;
 use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
 use occt_topo::brep_tools::clean;
@@ -203,13 +204,35 @@ impl Triangles {
     }
 }
 
-/// An STL file as text, with seven digits for each number.
+/// Whether seven digits are too few for the numbers of a mesh: beyond 1000 mm, or where a side of a triangle is shorter
+/// than ten steps of the last one. (Other files stay as they were: a step is 1e-5 mm in them from 10 mm on, 1e-4 mm from
+/// 100 mm on.)
+fn needs_more_digits(mesh: &Triangles) -> bool {
+    let numbers = mesh.corners.iter().flat_map(|p| p.xyz().to_array());
+    let largest = numbers.fold(0.0, |most: f64, x| most.max(x.abs()));
+    let short = 10_f64.powi(largest.max(1.0).log10().floor() as i32 - 5);
+    let has_short_side = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|n| mesh.corners[n as usize].xyz());
+        // (What is shorter than that is lost with more digits, too.)
+        let is_short = |side: XYZ| (1e-6..short).contains(&side.modulus());
+        is_short(b - a) || is_short(c - b) || is_short(a - c)
+    };
+    work::ticks(mesh.triangles.len());
+    largest >= 1000.0 || (largest >= 10.0 && mesh.triangles.iter().any(has_short_side))
+}
+
+/// An STL file as text, with seven digits for each number, or where these are too few with so many that a step is 1e-6 mm.
 fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()> {
-    fn put(text: &mut String, p: [f64; 3]) {
+    let more_digits = needs_more_digits(mesh);
+    let put = |text: &mut String, p: [f64; 3]| {
         for x in p {
             work::tick();
             // As C writes `% 12e`: a sign or a space, and an exponent of two digits at least.
-            let number = format!("{x:.6e}");
+            let mut number = format!("{x:.6e}");
+            let power = number.split_once('e').and_then(|(_, p)| p.parse().ok());
+            if let (true, Some(more @ 1_usize..)) = (more_digits, power) {
+                number = format!("{x:.*e}", 6 + more.min(9));
+            }
             let (digits, power) = number.split_once('e').unwrap_or((&number, "0"));
             let (sign, power) = match power.strip_prefix('-') {
                 Some(power) => ('-', power),
@@ -219,7 +242,7 @@ fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()
             let _ = write!(text, "{space}{digits}e{sign}{power:0>2}");
         }
         text.push('\n');
-    }
+    };
     // A corner is written about six times.
     let mut corners = String::new();
     let mut ends = vec![0];
@@ -438,6 +461,22 @@ mod tests {
                      vertex  1.200000e+01  0.000000e+00  1.500000e+00\n     \
                      vertex  0.000000e+00  1.250000e-07  1.500000e+00\n   endloop\n endfacet\nendsolid\n";
         assert_eq!(written, right);
+        // (Seven digits of the last two would be 1.1e-4 and 5e-4 mm off.)
+        let far = text(
+            &[
+                [999.99994, 999.99996, 0.0],
+                [1234.56789, 0.0, 0.0],
+                [-20000.0006, 0.0, 0.0],
+            ],
+            vec![[0, 1, 2]],
+        );
+        for number in [
+            "  9.99999940e+02  9.999999600e+02  0.000000e+00",
+            "  1.234567890e+03  0",
+            " -2.0000000600e+04  0",
+        ] {
+            assert!(far.contains(number), "{number}: {far}");
+        }
     }
 
     #[test]
