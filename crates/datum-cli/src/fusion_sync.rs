@@ -6,7 +6,7 @@
 //! [`plan_tree`] adds where every document goes: the moves, the folders to make and the
 //! datum-made folders to remove.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -142,9 +142,10 @@ pub struct Found {
     /// what is known of its faces, its `fp` ([`Found::is_compared`]) or [`failed_check`] of it. It
     /// stands here because a datum that knows nothing of it takes `parts` off every part it saves.
     pub parts: Option<String>,
-    /// `datum` / `checks` of an assembly: the parameter checks have not all passed since a part or the
-    /// parameters document changed. The first push that finds every part right runs them.
-    pub checks_owed: bool,
+    /// `datum` / `checks` of an assembly: the parameter checks (`<param>=<value>`) that have not passed
+    /// since a part or the parameters document changed. The first push of an export with one of them
+    /// that finds every part right runs them.
+    pub checks_owed: BTreeSet<String>,
     /// `datum` / `export` (an older export's identity) and `datum` / `parameters`.
     pub export: Option<String>,
     pub parameters: Option<String>,
