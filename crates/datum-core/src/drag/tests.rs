@@ -124,8 +124,10 @@ impl Machine {
             .collect();
         assert!(out.is_empty(), "{out:?}");
         for joints in self.report.by_parameter().values() {
-            let first = pose.coordinates[joints[0]][0];
-            assert!(joints.iter().all(|&j| pose.coordinates[j][0] == first));
+            // As the source has them: each path rail counts its travel from a home of its own.
+            let shown = |j: usize| drag.shown(j, pose.coordinates[j][0]);
+            let first = shown(joints[0]);
+            assert!(joints.iter().all(|&j| (shown(j) - first).abs() <= 1e-9));
         }
     }
 
@@ -968,6 +970,57 @@ fn main() {
         let pulled = sled.pull(&drag, home, &grab, &sight([100.0, beside, 0.0], ABOVE));
         assert_eq!(pulled.end, End::Stopped { by: Vec::new() }, "{beside}");
         assert!((pulled.pose.coordinates[0][0] - 100.0).abs() < 0.1);
+    }
+}
+
+// Value: protects=joints of one parameter move together when a path rail is one of them: the
+// parameter is a length along the path, the path rail's coordinate a travel from where its
+// carriage is drawn; fails_when=the joints are given one coordinate.
+#[test]
+fn a_parameter_of_a_path_rail_and_another_joint_moves_both() {
+    let slide = "rail(provide(track.r, pin(), along(0mm, 30mm, 0mm)), \
+                 provide(sled.r, bore(), along(0mm, 30mm, 0mm)), 0mm, 100mm, s);";
+    let second = "let frame = on_path(cylinder(0.2mm, 0.1mm, datum_z()), path, 30mm);\n\
+                  rail_along(track, provide(sled.rail, Seat { d: 1mm }, frame), path, 10mm, 90mm, s);";
+    for other in [slide, second] {
+        let machine = machine(&format!(
+            r#"
+fn main() {{ process fdm; emit carriages(45mm); }}
+fn carriages(s: Length) -> Part {{
+    let path = point_path([(100.0mm * i / 4, 0mm, 0mm) for i in 0..5], (0, 0, 1));
+    let track = sweep(polygon_profile([(-9mm, -3mm), (9mm, -3mm), (9mm, 0mm), (-9mm, 0mm)]), path);
+    let carriage = on_path(move(box(10mm, 3mm, 10mm), -5mm, 0.5mm, -5mm), path, 40mm);
+    let frame = on_path(cylinder(0.1mm, 0.1mm, datum_z()), path, 40mm);
+    rail_along(track, provide(carriage.rail, Seat {{ d: 1mm }}, frame), path, 20mm, 80mm, s);
+    let sled = box(5mm, 6mm, 7mm); sled.name = "sled";
+    {other}
+    return assembly(track, carriage, sled);
+}}
+"#
+        ));
+        let drag = machine.drag();
+        assert_eq!(drag.rows().len(), 1);
+        assert_eq!(drag.rows()[0].joints, [0, 1]);
+        let home = drag.home().coordinates.clone();
+        let lengths = |pose: &Pose| [0, 1].map(|j| drag.shown(j, pose.coordinates[j][0]));
+        assert_eq!(lengths(drag.home()), [45.0, 45.0]);
+
+        let row = drag.rows()[0].joint;
+        let set = machine.set(&drag, &home, 0, drag.coordinate(row, 50.0));
+        assert_eq!(set.end, End::Reached);
+        assert_eq!(lengths(&set.pose), [50.0, 50.0]);
+        for name in ["carriage", "sled"] {
+            let grab = machine.grab(name, [0.0; 3]);
+            let there = machine
+                .set(&drag, &home, 0, drag.coordinate(row, 60.0))
+                .pose;
+            let to = sight(point(&there, &grab), ABOVE);
+            let pulled = machine.pull(&drag, &home, &grab, &to);
+            assert_eq!(pulled.end, End::Reached, "{name}");
+            assert!((lengths(&pulled.pose)[0] - 60.0).abs() < 0.1, "{name}");
+            let numbers = machine.let_go(&drag, &pulled.pose);
+            assert!(!numbers.other_side);
+        }
     }
 }
 

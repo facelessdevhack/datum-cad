@@ -320,6 +320,16 @@ impl Drag {
         out
     }
 
+    /// The coordinate joint `to` has where joint `of`, which one parameter sets with it, has
+    /// `value`: the parameter is the same, and a `rail_along` counts from its carriage's home.
+    fn beside(&self, of: usize, value: f64, to: usize) -> f64 {
+        if of == to {
+            return value;
+        }
+        let home = |j| crate::mechanism::shown_value(&self.design, j, 0.0);
+        value + (home(of) - home(to))
+    }
+
     /// The factor that makes a coordinate of `joint` an `x`.
     fn weight(&self, joint: usize) -> f64 {
         if self.design.mech_joints[joint].kind.is_angular() {

@@ -278,7 +278,12 @@ impl Drag {
             for other in &self.rows {
                 if scope.joints.contains(&other.joint) && other.joint != row.joint {
                     let now = at.coordinates[other.joint][0];
-                    held.extend(other.joints.iter().map(|&j| (j, now)));
+                    held.extend(
+                        other
+                            .joints
+                            .iter()
+                            .map(|&j| (j, self.beside(other.joint, now, j))),
+                    );
                 }
             }
             // What the other costs left of the way is gone too, unless a limit ended the step.
@@ -286,7 +291,7 @@ impl Drag {
             let near = (after - value).abs() <= 0.1 * (now - value).abs();
             let to = if near { *value } else { after };
             for &j in &row.joints {
-                held.entry(j).or_insert(to);
+                held.entry(j).or_insert(self.beside(row.joint, to, j));
             }
         }
         held
@@ -322,10 +327,10 @@ impl Drag {
                 }
             }
             for joints in &shared {
-                let one = joints.iter().find_map(|j| held.get(j).copied());
-                let one = one.unwrap_or(pose.coordinates[joints[0]][0]);
+                let one = joints.iter().find_map(|&j| Some((j, *held.get(&j)?)));
+                let (of, one) = one.unwrap_or((joints[0], pose.coordinates[joints[0]][0]));
                 for &j in *joints {
-                    held.entry(j).or_insert(one);
+                    held.entry(j).or_insert(self.beside(of, one, j));
                 }
             }
             if held.len() == known {
