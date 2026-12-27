@@ -834,7 +834,8 @@ nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no 
 
 #### E0364 — a mate frame cannot be carried into its assembly member (genuinely fires, `check`)
 The interface was provided on a shape inside a pattern or a `mirror` of the member, or on a
-shape reached through two operands with different transforms, or on a `union` whose parts connectors of
+shape that the member has in two ways, equally close, with different transforms (two moved copies in one
+body; the shape itself always comes before a copy of it), or on a `union` whose parts connectors of
 their own move inside the member. **Fix:** provide the interface on the member's
 FINAL solid, with the locator transformed the same way (e.g. apply the part's final `rotate` to the
 locator too).

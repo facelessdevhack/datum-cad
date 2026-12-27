@@ -1091,6 +1091,42 @@ fn a_part_is_seated_on_what_a_connector_has_moved_inside_a_body() {
     }
 }
 
+// Value: protects=a part made from another one and a moved or mirrored copy of it is seated by the part itself (#321); fails_when=every way to the interface's shape counts alike, also the one that was moved, mirrored or only cut with; why_new=a right design was E0364; seam=none; no_claim=none
+#[test]
+fn the_part_itself_is_seated_and_not_a_copy_that_it_was_made_with() {
+    for lid in [
+        "cut(lid, move(lid, 0mm, 0mm, 1mm))",
+        "cut(lid, move(lid, 0mm, 0mm, 1mm));\n    let done = fillet(done, 1mm)",
+        "fuse(move(lid, 0mm, 20mm, 2mm), lid)",
+        "fuse(lid, mirror(lid, 1, 0, 0))",
+        "fuse(lid, move(cut(lid, box(5mm, 5mm, 5mm)), 20mm, 0mm, 0mm))",
+        "cut(lid, linear_pattern(lid, 2, 3mm, datum_z()))",
+    ] {
+        let r = design(&format!(
+            "{BASE_AND_LID}    let done = {lid};\n    emit assembly(base, done);\n"
+        ));
+        assert_eq!(poses(&r), [HERE, up(10.0)], "{lid}");
+    }
+    // What was moved as a whole goes along.
+    let r = design(&format!(
+        "{BASE_AND_LID}    emit assembly(base, move(cut(lid, move(lid, 0mm, 0mm, 1mm)), 0mm, 0mm, 3mm));\n"
+    ));
+    assert_eq!(poses(&r), [HERE, up(7.0)]);
+    // Neither of two moved copies is the part.
+    for lid in [
+        "fuse(move(lid, 0mm, 20mm, 0mm), move(lid, 0mm, 0mm, 1mm))",
+        "cut(move(union(lid, move(lid, 9mm, 0mm, 0mm)), 1mm, 0mm, 0mm), box(5mm, 5mm, 5mm));\n    let done = fuse(done, move(lid, 0mm, 0mm, 1mm))",
+        "linear_pattern(lid, 2, 30mm, datum_z())",
+        "mirror(lid, 1, 0, 0)",
+    ] {
+        let r = design(&format!(
+            "{BASE_AND_LID}    let done = {lid};\n    emit assembly(base, done);\n"
+        ));
+        let (code, text) = error(&r);
+        assert_eq!(code, "E0364", "{lid}: {text}");
+    }
+}
+
 /// Machines of boxes with a known right place, as an assembly, and beside it groups of some of the parts
 /// inside other parts (a fused body, a section view, a moved group), as members of the assembly or emitted
 /// by themselves, in any order. In each group the first part stays, those that are connected to it over

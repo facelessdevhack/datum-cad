@@ -2584,7 +2584,9 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   and `panel_mount` require both. A gear mesh is never located. A part may not mix located and
   un-located connectors.
 - **Consistency (`E0364`, `E0365`, checked by `datum check`).** A frame must be carried into its
-  assembly member (provide on the member's final solid); a REDUNDANT located connector — the 2nd and
+  assembly member (provide on the member's final solid). Where the member has the shape in several ways
+  it is the closest one that counts, as for the owner below: `cut(lid, move(lid, …))` is seated by the
+  lid itself, and two moved copies that stand differently are `E0364`. A REDUNDANT located connector — the 2nd and
   3rd bolt of a lid — must line up with the pose the first one derived (a mis-drilled hole pattern is
   `E0365`, with the offset).
 - **Operands in the deliverable (`E0368`, checked by `datum check`, every connector kind).** A
