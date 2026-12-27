@@ -159,16 +159,10 @@ impl Aboard {
             let between = several(&mut holders.iter().copied());
             maybe_the_place |= holders.is_empty() || several(&mut fixed_to.iter().copied());
             let body: Vec<usize> = (start..n).filter(|&m| body[m]).collect();
-            body.iter().for_each(|&m| seen[m] = true);
-            // (The search with springs leaves out a plate that several parts stand on.)
-            let with_springs = !design.spring_sites.is_empty();
-            if with_springs && several(&mut fixed_to.iter().copied()) {
-                body.iter().for_each(|&m| read.stands[m] = true);
-                continue;
-            }
             if maybe_the_place {
                 read.maybe_the_place.extend(&body);
             }
+            body.iter().for_each(|&m| seen[m] = true);
             match read.nearest(&holders).filter(|_| !between) {
                 Some(owner) => {
                     body.iter().for_each(|&m| read.of[m] = Some(owner));

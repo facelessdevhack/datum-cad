@@ -410,6 +410,43 @@ fn main() {
     }
 }
 
+// Value: protects=the machine of #190: with a spring in it, a bought part that is fixed between two parts counts
+// as it does without; fails_when=the search with springs leaves it out (ORDERED through the servo); why_new=it
+// did, as such a search did not end in time; seam=none
+#[test]
+fn a_bought_part_between_two_parts_counts_beside_a_spring() {
+    let between = sled_in_a_tunnel(
+        "    glue(provide(sled.top, Seat { d: 1mm }, top), provide(servo.foot, Seat { d: 1mm }, top));
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, z), 12mm, 12mm, 4mm);
+    let stand = move(fuse(box(48mm, 24mm, 4mm), post, pin), 200mm, 0mm, 0mm);
+    let spin = move(cylinder(13mm, 34mm, z), 212mm, 12mm, 4mm);
+    let hole = move(cylinder(13.6mm, 5mm, z), 212mm, 12mm, 36mm);
+    let cap = cut(move(box(48mm, 24mm, 4mm), 200mm, 0mm, 36mm), hole);
+    let deck = move(m, 244mm, 12mm, 36mm);
+    glue(provide(stand.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, deck));
+    let low = provide(stand.spring_seat, Seat { d: 18mm }, spin);
+    let high = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(stand.spring_guide, Seat { d: 13mm }, spin);
+    spring(low, high, compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(rod, 0.7mm));
+    let far = move(m, 2mm, 2mm, 0mm);
+    glue(provide(tunnel.far, Seat { d: 1mm }, far), provide(stand.far, Seat { d: 1mm }, far));
+    let roof = move(m, 65mm, 20mm, 23mm);
+    glue(provide(tunnel.servo, Seat { d: 1mm }, roof), provide(servo.top, Seat { d: 1mm }, roof));
+    emit assembly(tunnel, sled, servo, stand, cap);
+",
+    );
+    let (order, _) = mounted_by(&between, OrderSearch::Pruned);
+    assert!(!order.is_ordered(), "{}", order.detail);
+    assert!(named(&order, "servo"), "{}", order.detail);
+    // (A mouth as high as the chamber lets the sled in with it.)
+    let wide = between.replace("box(41mm, 30mm, 12mm)", "box(41mm, 30mm, 30mm)");
+    for source in [placed(&between, "servo"), wide] {
+        let (order, _) = mounted_by(&source, OrderSearch::Pruned);
+        assert!(order.is_ordered(), "{}", order.detail);
+    }
+}
+
 // Value: protects=a bought body that sits over a boss of its part goes along with it like one in a pocket of
 // it, and one the ground part sits in is named with the word for the place; fails_when=the body with the pocket
 // is taken to be on nothing (ORDERED through a collar that is too narrow, #67); why_new=only the second operand

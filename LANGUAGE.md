@@ -3951,7 +3951,6 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   attach(provide(base.field, Seat { d: 1mm }, at), provide(field.base, Seat { d: 1mm }, at));
   place(field);
   ```
-  (A design with springs leaves out what is fixed between parts that are held without it, too.)
   The machine is put together outside of it and set into it at the end; how it gets in there is not
   searched, and the report says so. Every check of the finished machine (collision, clearance, motion)
   counts it. `x` is a bought member of the assembly or a group of them; name each if there are several.
