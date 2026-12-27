@@ -175,6 +175,8 @@ pub struct Moving {
     glide: Option<Glide>,
     goal: Arrangement,
     drag: Option<Drag>,
+    /// By machine and row: what its field or slider was set to, until the numbers are there.
+    wanted: BTreeMap<(usize, u32), f64>,
     settling: Option<Settling>,
     /// The panel's number of the change that was let go, until its build has come to an end.
     pending: Option<u64>,
@@ -365,6 +367,8 @@ impl Moving {
                     after: None,
                 };
                 self.begin(machine, by, now);
+                // What the hand does goes before what a row was set to.
+                self.wanted.retain(|&(m, _), _| m != machine);
             }
             GrabStep::Held => self.sight(grab.sight, now),
             GrabStep::LetGo => {
@@ -422,13 +426,18 @@ impl Moving {
             self.begin(machine, by, now);
         }
         if let Some(Drag {
-            by: By::Row {
-                value: v, held: h, ..
-            },
+            machine,
+            by:
+                By::Row {
+                    row,
+                    value: v,
+                    held: h,
+                },
             news,
             ..
         }) = &mut self.drag
         {
+            self.wanted.insert((*machine, *row), value);
             *h = true;
             // A slider says where the pointer is in every frame, also when the row cannot follow.
             if *v != value {
@@ -529,6 +538,7 @@ impl Moving {
 
     /// Everything of `machine` is where the scene has it.
     fn home(&mut self, machine: usize, now: f64) {
+        self.wanted.retain(|&(m, _), _| m != machine);
         self.at.remove(&machine);
         self.values.remove(&machine);
         self.stands.remove(&machine);
@@ -808,11 +818,13 @@ impl Moving {
                 stands,
                 other_side,
             })) => {
+                let (mut pins, mut joints) = (pins.clone(), joints.clone());
+                self.as_asked(s.machine, &mut pins, &mut joints);
                 self.take(s.machine, (**stands).clone(), now, GLIDE[1]);
                 Some(Effect::Build {
                     machine: s.machine,
-                    pins: pins.clone(),
-                    joints: joints.clone(),
+                    pins,
+                    joints,
                     other_side: *other_side,
                 })
             }
@@ -828,6 +840,45 @@ impl Moving {
             }
             Err(e) => Some(self.broke(s.machine, e, now)),
         }
+    }
+
+    /// A row that got where it was set is built with that number, not with the one the pose is
+    /// rounded to: a typed 7.9375 stays 7.9375.
+    fn as_asked(
+        &mut self,
+        machine: usize,
+        pins: &mut BTreeMap<String, String>,
+        joints: &mut BTreeMap<String, JointPin>,
+    ) {
+        let (Some(m), Some(values)) = (&self.movable, self.values.get(&machine)) else {
+            return;
+        };
+        for (&(_, row), &wanted) in self.wanted.range((machine, 0)..=(machine, u32::MAX)) {
+            let row = row as usize;
+            let Some((of, reached)) = m.machines[machine].rows.get(row).zip(values.get(row)) else {
+                continue;
+            };
+            if (reached - wanted).abs() > THERE {
+                continue;
+            }
+            let pin = match &of.of {
+                RowOf::Parameter { name } => pins.get_mut(name),
+                RowOf::Joint { name } => match joints.get_mut(name) {
+                    Some(JointPin::Position(text)) => Some(text),
+                    _ => None,
+                },
+            };
+            // Rounded as the panel rounds, and to the inside of a range: less than one step.
+            let step = if of.unit == "deg" { 0.01 } else { 0.001 };
+            let near = |text: &str| {
+                let settled = super::params::typed(text, &of.unit);
+                settled.is_some_and(|v| (v - wanted).abs() < step)
+            };
+            if let Some(pin) = pin.filter(|pin| near(pin)) {
+                *pin = format!("{wanted}{}", of.unit);
+            }
+        }
+        self.wanted.retain(|&(m, _), _| m != machine);
     }
 
     /// The motion child cannot go on: no part is moved in this build any more.

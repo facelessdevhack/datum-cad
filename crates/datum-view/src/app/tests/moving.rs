@@ -1435,3 +1435,41 @@ fn a_row_marked_red_before_does_not_take_back_another_drag() {
     rig.settle();
     assert!(rig.app().view.displaced_in_view());
 }
+
+#[test]
+fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
+    let mut rig = ready();
+    rig.server.get().set_params(with_a_joint());
+    rig.settle();
+    let mut rig = panel(rig);
+    let s = machine_scene(12);
+    for (name, row) in [("width", 0), (WRIST, 1)] {
+        set(&mut rig, name, 7.9375);
+        let mut got = stand(&s, 0.0, StandEnd::Reached, 0.0);
+        got.values[row] = 7.9375;
+        answer(&mut rig, Ok(Answer::Stand(got)));
+        let rounded = "7.938mm".to_owned();
+        let (pins, joints) = match row {
+            0 => (BTreeMap::from([(name.to_owned(), rounded)]), BTreeMap::new()),
+            _ => (
+                BTreeMap::new(),
+                BTreeMap::from([(name.to_owned(), JointPin::Position(rounded))]),
+            ),
+        };
+        let numbers = Settled::Numbers {
+            pins,
+            joints,
+            stands: Box::new(stand(&s, 0.0, StandEnd::Reached, 0.0)),
+            other_side: false,
+        };
+        answer(&mut rig, Ok(Answer::Settled(numbers)));
+        let sent = changes(&rig).pop().expect("built");
+        match row {
+            0 => assert_eq!(sent.0["width"], "7.9375mm"),
+            _ => assert_eq!(
+                sent.2[WRIST].to,
+                Some(JointPin::Position("7.9375mm".into()))
+            ),
+        }
+    }
+}
