@@ -4863,7 +4863,8 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
   no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
   with a number (its constant side may be any expression that evaluates to one — a call, a
   module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
-  sides.
+  sides. A measurement takes a shape by its NAME: for one written in place (`clearance(union(a, b), c)`)
+  the message gives the `let` that makes it measured.
 - **D0003** (note) — the obligation **PASSED**.
 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its

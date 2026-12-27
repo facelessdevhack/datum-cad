@@ -8024,6 +8024,7 @@ impl<'a> Evaluator<'a> {
         let target = self.default_process.clone().unwrap_or_default();
         // interference(pocket, imported) <= 0.0 — the hard fit gate.
         self.design.obligations.push(Obligation {
+            way_out: None,
             description:
                 "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
                     .to_string(),
@@ -8041,6 +8042,7 @@ impl<'a> Evaluator<'a> {
         });
         // clearance(pocket, imported) >= 0.0mm — measurable, non-overlapping companion.
         self.design.obligations.push(Obligation {
+            way_out: None,
             description:
                 "clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap)"
                     .to_string(),
@@ -8780,7 +8782,12 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let way_out = match predicate {
+            Some(_) => None,
+            None => self.written_in_place(exprs[0], scope),
+        };
         self.design.obligations.push(Obligation {
+            way_out,
             description,
             target,
             predicate,
@@ -9133,6 +9140,66 @@ impl<'a> Evaluator<'a> {
             k.checked_mul(c)
         };
         Ok(scaled.ok().map(|k| (m, a, k)))
+    }
+
+    /// For an obligation that is not measured: whether a measurement in it takes a shape that is
+    /// written in place (`clearance(union(a, b), c)`), and how to write it so that it is. A
+    /// measurement resolves the NAME of a shape ([`Self::const_shape`]); it builds none.
+    fn written_in_place(&self, pred: &Expr, scope: &Scope) -> Option<String> {
+        let Expr::Binary { lhs, rhs, .. } = pred else {
+            return None;
+        };
+        // Bounded by the nodes of the predicate.
+        let mut open: Vec<&Expr> = vec![rhs, lhs];
+        while let Some(expr) = open.pop() {
+            match expr {
+                Expr::Binary { lhs, rhs, .. } => open.extend([&**rhs, &**lhs]),
+                Expr::Unary { operand, .. } => open.push(operand),
+                Expr::Call { callee, args, .. } => {
+                    let Expr::Ident { name, .. } = callee.as_ref() else {
+                        continue;
+                    };
+                    if !MEASUREMENTS.contains(&name.as_str()) {
+                        continue;
+                    }
+                    // Of these two every argument is a shape, of the others the first one.
+                    let shapes = match name.as_str() {
+                        "clearance" | "interference" => args.len(),
+                        _ => 1,
+                    };
+                    let taken = |n: &str| scope.lookup(n).is_some() || self.imports.contains_key(n);
+                    let mut free = std::iter::once("g".to_string())
+                        .chain((2..).map(|i| format!("g{i}")))
+                        .filter(|n| !taken(n));
+                    let mut lets = Vec::new();
+                    let mut asked = Vec::new();
+                    for (i, arg) in args.iter().enumerate() {
+                        let in_place = i < shapes
+                            && matches!(arg.value, Expr::Call { .. })
+                            && self.const_shape(&arg.value, scope).is_none();
+                        let written = describe_expr(&arg.value);
+                        let binding = if in_place { free.next() } else { None };
+                        asked.push(match binding {
+                            Some(binding) => {
+                                lets.push(format!("`let {binding} = {written};`"));
+                                binding
+                            }
+                            None => written,
+                        });
+                    }
+                    if !lets.is_empty() {
+                        return Some(format!(
+                            "a shape written in place is not measured: name it, {}, and ask \
+                             `{name}({})`",
+                            lets.join(" "),
+                            asked.join(", ")
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {

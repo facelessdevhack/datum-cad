@@ -4085,3 +4085,44 @@ fn main() {
         assert_eq!(said.matches("[W0420]").count(), 1, "{after}: {said}");
     }
 }
+
+// Value: protects=an obligation on a shape written in place says how to get it measured, with the
+// names of the design (issue #268); fails_when=it is only called unsupported, or the way out names a
+// binding that is taken; why_new=no test read that message; seam=eval_obligation, discharge_one;
+// no_claim=other unsupported predicates
+#[test]
+fn a_shape_written_in_place_is_told_the_way_out() {
+    const PLACED: &str = "fn main() { process fdm;
+    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
+    let c = move(box(10mm, 10mm, 10mm), 50mm, 0mm, 0mm);
+    BEFORE
+    obligation(MEASURED >= 5mm, fdm);
+    emit union(a, b, c);
+}
+";
+    let design = |before: &str, measured: &str| {
+        let placed = PLACED.replace("BEFORE", before);
+        command_on(&placed.replace("MEASURED", measured), "verify")
+    };
+    let (code, said) = design("", "clearance(union(a, b), c)");
+    assert_eq!(code, Some(3), "{said}");
+    assert!(
+        said.contains("`let g = union(a, b);`") && said.contains("`clearance(g, c)`"),
+        "{said}"
+    );
+    let (code, said) = design("", "clearance(union(a, b), union(c, c))");
+    assert_eq!(code, Some(3), "{said}");
+    assert!(
+        said.contains("`let g = union(a, b);`")
+            && said.contains("`let g2 = union(c, c);`")
+            && said.contains("`clearance(g, g2)`"),
+        "{said}"
+    );
+    let (code, said) = design("let g = 1;", "clearance(c, union(a, b))");
+    assert_eq!(code, Some(3), "{said}");
+    assert!(said.contains("`clearance(c, g2)`"), "{said}");
+    // The way it names does work.
+    let (code, said) = design("let g = union(a, b);", "clearance(g, c)");
+    assert_eq!(code, Some(0), "{said}");
+}
