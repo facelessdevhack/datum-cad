@@ -1,4 +1,4 @@
-# The gates of AGENTS.md on GitHub: every pull request, and main.
+# The gates of docs/COMPILER.md on GitHub: every pull request, and main.
 # datum's geometry kernel is in Rust (crates/kernel): no gate needs OpenCASCADE. Only `lint` installs it,
 # to compile the C++ side (the feature `opencascade`) too.
 # The container brings Ubuntu 26.04, which packages OCCT 7.9.
@@ -24,7 +24,9 @@ env:
   DEBIAN_FRONTEND: noninteractive
   # No gate reads these: every job that runs one deletes them first. A push to main that changes
   # only them is proven by the run before it.
-  UNREAD: AGENTS.md CHANGELOG.md CLAUDE.md NIGHT_LOG.md README.md TODOS.md VISION.md
+  UNREAD: >-
+    AGENTS.md CHANGELOG.md CLAUDE.md NIGHT_LOG.md README.md TODOS.md VISION.md
+    docs/CLI.md docs/COMPILER.md docs/FILING_ISSUES.md docs/VIEWER_AGENT.md
 
 jobs:
   # A push to main whose files a green run has tested already (a merged pull request that was up

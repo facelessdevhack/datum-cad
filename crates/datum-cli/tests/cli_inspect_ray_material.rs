@@ -171,7 +171,7 @@ fn a_line_through_an_opening_in_a_long_spline_wall_is_void_there() {
 
 // Value: protects=a line that only touches a free-form face is answered as the reference says, as
 // one right beside it; fails_when=the hit is reported as a crossing, or the line as undecided;
-// why_new=AGENTS.md promised a `touch` for every tangency; seam=none; no_claim=which side is taken
+// why_new=the documentation of `inspect` promised a `touch` for every tangency; seam=none; no_claim=which side is taken
 #[test]
 fn a_line_that_touches_a_free_form_face_is_read_as_one_beside_it() {
     let dir = unique_tmp("oval");

@@ -4,25 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3492 bytes, sha256 7769bdd11d5f1e23211703aff6550e852866ece52dc19000ad318f622cd8e57a
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 1177 bytes, sha256 23d2024bb8a7a41bd02d32312ac4eb3b906978642926a59339d4d3cb95266995
+----- stdout -----
+----- stderr -----
 [E0728] Error: ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT ASSEMBLEABLE: the 12 ring-segment fingers of `cup` bend 1.356% while the ball passes (0.925mm deflection, worst case) — more than the 1.33% permissible recoverable strain of pla (across layers, assembled once). Fix: print `cup` with the joint axis in the layer plane (the fingers then bend along the layers), size the joint for `pla` (`… snap, pla )`), use a larger joint (longer fingers), or `keyed`
-    ╭─[ crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum:11:5 ]
-    │
- 11 │     joint(sock, ball);
-    │     ────────┬────────  
-    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT ASSEMBLEABLE: the 12 ring-segment fingers of `cup` bend 1.356% while the ball passes (0.925mm deflection, worst case) — more than the 1.33% permissible recoverable strain of pla (across layers, assembled once). Fix: print `cup` with the joint axis in the layer plane (the fingers then bend along the layers), size the joint for `pla` (`… snap, pla )`), use a larger joint (longer fingers), or `keyed`
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum:11:5-22
+    11 |     joint(sock, ball);
 [E0730] Error: ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT RETAINED: the ball (Ø9.8mm worst case) overhangs the 9.05mm opening by only 0.75mm — needs ≥ 0.9mm. Fix: the parts are printed less accurately than the joint was sized for: lower the parts' `xy_tolerance` / `z_tolerance`, or size the joint with the same settings
-    ╭─[ crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum:11:5 ]
-    │
- 11 │     joint(sock, ball);
-    │     ────────┬────────  
-    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: NOT RETAINED: the ball (Ø9.8mm worst case) overhangs the 9.05mm opening by only 0.75mm — needs ≥ 0.9mm. Fix: the parts are printed less accurately than the joint was sized for: lower the parts' `xy_tolerance` / `z_tolerance`, or size the joint with the same settings
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum:11:5-22
+    11 |     joint(sock, ball);
 error: `crates/datum-cli/tests/golden/negative/w5__e0728_socket_printed_less_accurately.datum` rejected with 2 errors
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

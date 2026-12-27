@@ -5,9 +5,9 @@ $ datum check crates/datum-cli/tests/golden/positive/w4b_concat.datum
 exit: 0
 stdout: 67 bytes, sha256 c1e716bb2c7c21f1f066e7f16342ab98c44c5cfc774947157b1f646eded7ea97
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: box [(default)] compiled; 0 obligations deferred to post-build
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: None
 deferred_obligations: 0

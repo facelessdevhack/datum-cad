@@ -5,10 +5,10 @@ $ datum check examples/lap_dovetail_block.datum
 exit: 0
 stdout: 232 bytes, sha256 fa303bd46a4649a4f98dc5fe5b0a718a995bfd18a4e707b0444d2e0918ab8387
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: assembly [fdm] {assembly: 4 parts joined by 4 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

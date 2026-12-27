@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__tuple_literal_needs_two.datum
 exit: 1
 stdout: 0 bytes
-stderr: 916 bytes, sha256 1bde2d23642f6a453edfa59470d69a7d011ca94aa852e65b62dc5cf3f17c03dd
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 280 bytes, sha256 1e4dc302b580d16f7f38192dc39e9e5324a155bd64cc905ff9670331a5557af5
+----- stdout -----
+----- stderr -----
 [E0114] Error: a tuple needs at least two elements
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__tuple_literal_needs_two.datum:1:18 ]
-   │
- 1 │ fn f() { let z = (); }
-   │                  ─┬  
-   │                   ╰── a tuple needs at least two elements
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__tuple_literal_needs_two.datum:1:18-20
+    1 | fn f() { let z = (); }
 error: `crates/datum-cli/tests/golden/negative/typeck__tuple_literal_needs_two.datum` rejected with 1 error
 ----- end -----

@@ -4,19 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check examples/spring_plunger.datum
 exit: 0
 stdout: 229 bytes, sha256 1f797d1fa4d06139d94e2918febe5efcd57a49300ea1a2bb87d4b7f9f97b8019
-stderr: 1650 bytes, sha256 638594acbcbcb435d4016aadf6fd1c084b45dd0c1996d29091509ce453f3dfa5
------ stdout (ANSI styling stripped) -----
+stderr: 152 bytes, sha256 1ffd6689738e7b9bc4680951b9bcfc5dcb5ad687876dd07103648410e021cf45
+----- stdout -----
 OK: plunger [fdm] {assembly: 3 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for plunger (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
-    ╭─[ examples/spring_plunger.datum:32:5 ]
-    │
- 32 │     obligation(stop_reaction(stop) >= 3N, fdm);
-    │     ─────────────────────┬────────────────────  
-    │                          ╰────────────────────── 1 obligation deferred to post-build
-────╯
-
+  at examples/spring_plunger.datum:32:5-47
+    32 |     obligation(stop_reaction(stop) >= 3N, fdm);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 1

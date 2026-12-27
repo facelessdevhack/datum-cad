@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w3a__sphere_zero_diameter_is_e0492.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1083 bytes, sha256 fe34ea4ccf8452facead1f5297c1a08d846c43f127b402cc682842dbfce772ff
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 296 bytes, sha256 4f4ba785bcf8a8fb535e1ed9e61163ed255c1d122ca9dd2fc4d33cb02ce901b0
+----- stdout -----
+----- stderr -----
 [E0492] Error: a sphere's diameter must be positive (got 0)
-   ╭─[ crates/datum-cli/tests/golden/negative/w3a__sphere_zero_diameter_is_e0492.datum:4:10 ]
-   │
- 4 │     emit sphere(0.0mm);
-   │          ──────┬──────  
-   │                ╰──────── a sphere's diameter must be positive (got 0)
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w3a__sphere_zero_diameter_is_e0492.datum:4:10-23
+    4 |     emit sphere(0.0mm);
 error: `crates/datum-cli/tests/golden/negative/w3a__sphere_zero_diameter_is_e0492.datum` rejected with 1 error
 ----- end -----

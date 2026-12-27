@@ -84,7 +84,7 @@ Needs Rust. [Install details](docs/BUILDING.md)
 
 ## Docs
 
-[Writing datum](docs/AUTHORING.md) · [Language](LANGUAGE.md) · [Error codes](docs/ERRORS.md) ·
+[Quick start](docs/QUICKSTART.md) · [Writing datum](docs/AUTHORING.md) · [Language](LANGUAGE.md) · [Error codes](docs/ERRORS.md) ·
 [For agents](AGENTS.md) · [Building](docs/BUILDING.md) · [Fusion export](docs/targets/FUSION.md) · [Vision](VISION.md) · [Changelog](CHANGELOG.md)
 
 License: [MIT](LICENSE). The geometry kernel in [`crates/kernel`](crates/kernel) is derived from Open CASCADE Technology
