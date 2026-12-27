@@ -246,7 +246,7 @@ fn help_answers_for_every_kind_of_name() {
         (&["calibrate", "record"], "Usage: datum calibrate record"),
         // A command and a builtin.
         (&["assembly"], "Usage: datum assembly"),
-        (&["assembly"], "| `Part`"),
+        (&["assembly"], "\n  `assembly("),
         (&[], "robot-plan"),
     ] {
         let run = datum(&[&["help"], topic].concat());

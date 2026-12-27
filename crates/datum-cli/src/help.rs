@@ -178,10 +178,11 @@ impl Block {
                 let cell = self.text.trim_start_matches('|');
                 let end = cell_end(cell);
                 let cell = &cell[..end];
-                if cell.contains('`') {
-                    Self::spans(cell).map(head).collect()
+                let bare = cell.trim().trim_matches('*');
+                if is_code(bare) {
+                    vec![bare]
                 } else {
-                    vec![cell.trim().trim_matches('*')]
+                    Self::spans(cell).map(head).collect()
                 }
             }
             Kind::Text => {
@@ -533,6 +534,16 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("]("), "{text}");
+    }
+
+    #[test]
+    fn a_word_in_a_table_is_no_definition() {
+        // `| assembly | the collar withdraws … |` stands in the table of the locked snaps.
+        let text = about("assembly", false).unwrap();
+        assert!(
+            text.lines().nth(1).unwrap().starts_with("  `assembly("),
+            "{text}"
+        );
     }
 
     #[test]
