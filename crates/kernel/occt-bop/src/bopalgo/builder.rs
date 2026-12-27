@@ -14,6 +14,7 @@ use occt_bopds::boptools::{AlgoTools2D, AlgoTools3D, ShapeSet};
 use occt_bopds::{GlueEnum, PaveFiller, DS};
 use occt_approx2::geomlib::is_closed;
 use occt_brepbuilder2::brep_lib::build_pcurve_for_edge_on_plane;
+use occt_geom::GeomCurve;
 use occt_gp::precision;
 use occt_inttools::Context;
 use occt_topo::brep::tool as brep_tool;
@@ -893,6 +894,7 @@ impl Builder {
 
         let mut eset_faces: IndexedDataMap<ShapeSet, Vec<Shape>> = IndexedDataMap::new();
         let mut mf_planar: HashSet<ShapeKey> = HashSet::new();
+        let grown = if self.as_occt { HashMap::new() } else { grown_edges(self.pave_filler.as_ref().unwrap().ds()) };
 
         for n_f in fi_vec {
             let (af, bx_open, is_plane) = {
@@ -942,6 +944,9 @@ impl Builder {
                         if s1.is_same(s2) {
                             continue;
                         }
+                    }
+                    if !grown.is_empty() && has_bounds_apart(&grown, [f1, f2], &mut self.context, self.fuzzy_value) {
+                        continue;
                     }
                     if cp1 && mf_planar.contains(&ShapeKey(f2.clone())) {
                         fill_map(f1, f2, &mut dmsls);
@@ -2113,4 +2118,47 @@ fn build_draft_face(
         return df_s.as_face();
     }
     Some(draft_face)
+}
+
+/// The edges of the pieces that stand for edges of the arguments and are less exact than these, and how exact these are:
+/// the largest tolerance of an edge and its ends.
+fn grown_edges(ds: &DS) -> HashMap<ShapeKey, f64> {
+    let mut sources: HashMap<ShapeKey, f64> = HashMap::new();
+    for pb in ds.pave_blocks_pool().iter().flatten() {
+        let made = ds.common_block(pb).map_or_else(|| pb.borrow().edge(), |cb| cb.borrow().edge());
+        let from = pb.borrow().original_edge();
+        if made < 0 || from < 0 {
+            continue;
+        }
+        let Some(source) = ds.shape(from).as_edge() else { continue };
+        let ends = Explorer::find(source.as_shape(), ShapeEnum::Vertex).filter_map(|v| v.as_vertex());
+        let exact = ends.map(|v| brep_tool::tolerance_vertex(&v)).fold(brep_tool::tolerance_edge(&source), f64::max);
+        let known = sources.entry(ShapeKey(ds.shape(made).clone())).or_insert(exact);
+        *known = known.max(exact);
+    }
+    sources.retain(|e, exact| e.0.as_edge().is_some_and(|e| brep_tool::tolerance_edge(&e) > *exact + precision::confusion()));
+    sources
+}
+
+/// Not in OCCT: whether two pieces have the same bounds only because an edge has got a larger tolerance on the way. Then the
+/// edge lies on one of them, and beside the other one by more than the edge of the argument is exact. (Two edges between the
+/// same vertices are made one within the tolerance of these, which grows by much where a section line of two nearly parallel
+/// faces ends.) Taken for one, the two pieces lose the film between them without a word.
+fn has_bounds_apart(grown: &HashMap<ShapeKey, f64>, pieces: [&Shape; 2], ctx: &mut Context, fuzz: f64) -> bool {
+    for e in Explorer::find(pieces[0], ShapeEnum::Edge) {
+        let Some(exact) = grown.get(&ShapeKey(e.clone())) else { continue };
+        let Some(Ok((Some(curve), t1, t2))) = e.as_edge().map(|e| brep_tool::curve_transformed(&e)) else { continue };
+        for f in pieces.iter().filter_map(|f| f.as_face()) {
+            let allowed = exact + brep_tool::tolerance_face(&f) + fuzz.max(precision::confusion());
+            let is_beside = |k: i32| {
+                let p = curve.d0(t1 + (t2 - t1) * f64::from(k) / 8.0).ok()?;
+                let (_, _, d, _) = ctx.project_point_on_face(&p, &f).ok()??;
+                Some(d > allowed)
+            };
+            if (1..8).filter_map(is_beside).any(|b| b) {
+                return true;
+            }
+        }
+    }
+    false
 }

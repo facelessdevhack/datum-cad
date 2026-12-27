@@ -15,7 +15,7 @@ use occt_prim::api::MakeBox;
 use occt_prim::prism::MakePrism;
 use occt_topo::top_abs::State;
 use occt_topo::brep::tool;
-use occt_topo::{Builder, Edge, Explorer, Shape, ShapeEnum, Vertex};
+use occt_topo::{Builder, Edge, Explorer, Face, Shape, ShapeEnum, Vertex};
 
 fn read(text: &str) -> Shape {
     occt_topo::brep_tools::read(text).unwrap().shape
@@ -125,8 +125,9 @@ fn a_film_whose_sides_change_places() {
 }
 
 /// A prism 3 high whose upper face leans by `lean` about the x axis: four corners and, between the first two, an arch that
-/// bows 2 away and comes back. The first corner lies `beside` before the axis, the second one on it.
-fn leaning(lean: f64, beside: f64) -> Shape {
+/// bows 2 away and comes back. The first corner lies `beside` before the axis, the second one on it. That corner and the side
+/// that begins there are only as exact as `tol`.
+fn leaning(lean: f64, beside: f64, tol: f64) -> Shape {
     let at = |x: f64, y: f64| Pnt::new(x, y * lean.cos(), y * lean.sin());
     let corners = [at(0.0, -beside), at(10.0, 0.0), at(13.0, 10.0), at(-3.0, 10.0)];
     let mut wire = MakeWire::new();
@@ -139,8 +140,6 @@ fn leaning(lean: f64, beside: f64) -> Shape {
     let plane: HSurface = Arc::new(Surface::Plane(Plane::new(Ax3::new(corners[1], normal, Dir::DX).unwrap())));
     let face = MakeFace::surface_wire(&plane, wire.wire().unwrap(), true).unwrap().face_result().unwrap().as_shape().clone();
     let prism = MakePrism::new(&face, &Vec3::new(0.0, 0.0, -3.0), false, true).unwrap().shape;
-    // The corner and the side that begins there are only as exact as they have to be to lie on the block.
-    let tol = 1.1 * beside * lean.abs();
     let near = |s: &Shape, p: &Pnt| Explorer::find(s, ShapeEnum::Vertex).any(|v| tool::pnt(&Vertex::from_shape_unchecked(v)).distance(p) < 1e-9);
     for e in Explorer::find(&prism, ShapeEnum::Edge).filter(|e| near(e, &corners[0]) && near(e, &corners[3])) {
         Builder.update_edge_tol(&Edge::from_shape_unchecked(e), tol).unwrap();
@@ -161,7 +160,8 @@ fn an_arch_that_leaves_the_line_does_not_stand_for_it() {
     // within the tolerance, but such a body is not closed well enough to measure its volume.)
     for lean in [5e-4_f64, -5e-4, 1e-3, -1e-3] {
         let beside = 1e-4 / lean.abs();
-        let prism = leaning(lean, beside);
+        // (As exact as they have to be to lie on the block.)
+        let prism = leaning(lean, beside, 1.1 * beside * lean.abs());
         // The prism is 130 wide on the far side of the axis and 40/3 on that of the arch, with moments of 700 and 32/3.
         let above = lean.abs().tan() * if lean > 0.0 { 700.0 } else { 32.0 / 3.0 } * lean.cos().powi(2);
         let all = 3.0 * lean.cos() * (130.0 + 40.0 / 3.0 + beside * 29.0 / 6.0);
@@ -169,6 +169,72 @@ fn an_arch_that_leaves_the_line_does_not_stand_for_it() {
             let made = boolean(&block, &prism, op).unwrap_or_else(|e| panic!("{op:?} {lean}: {e}"));
             let off = volume(&made) - wanted;
             assert!(off.abs() < 1e-3, "{op:?} {lean}: {off} off");
+        }
+    }
+}
+
+/// The volume between z = 0 and the flat upper faces near it, below z = 0 negative. A body whose edges have large tolerances
+/// is not closed well enough to measure a film by its volume.
+fn over_zero(s: &Shape) -> f64 {
+    let faces = Explorer::find(s, ShapeEnum::Face).map(|f| {
+        let (surface, _) = tool::surface(&Face::from_shape_unchecked(f.clone()));
+        let up = match surface.as_deref() {
+            Some(Surface::Plane(p)) => p.position().direction().z().abs(),
+            _ => 0.0,
+        };
+        let g = occt_gprop::surface_properties(&f, false).unwrap();
+        let z = g.centre_of_mass().z();
+        if up > 0.9 && z > -1.0 { g.mass() * up * z } else { 0.0 }
+    });
+    faces.sum()
+}
+
+/// What the leaning prism has over the block is a film: over the arch, where it leans down, not thicker than 0.001 or 0.002.
+/// Its upper face and the piece of the block's face under it have one line of bounds, because the arch and the section line
+/// under it were made one edge within the tolerance of the corner. The fuse was the block alone, without a word. It is
+/// right, or it is refused.
+#[test]
+fn a_flat_film_is_not_lost() {
+    let block = MakeBox::from_corners(&Pnt::new(-9.0, -9.0, -9.0), &Pnt::new(19.0, 19.0, 0.0)).solid().unwrap().into_shape();
+    for lean in [5e-4_f64, -5e-4, 1e-3, -1e-3] {
+        for tol in [1.1e-6, 1e-5, 5e-5, 1.1e-4, 3e-4, 1e-3] {
+            let beside = tol / 1.1 / lean.abs();
+            let prism = leaning(lean, beside, tol);
+            let is_in = |s: &Shape, p: &Pnt| {
+                Explorer::find(s, ShapeEnum::Solid).any(|s| {
+                    let mut solid = SolidClassifier::new(&s).unwrap();
+                    solid.perform(p, 1e-9).unwrap();
+                    solid.state() == State::In
+                })
+            };
+            let made = [Operation::Common, Operation::Cut, Operation::Fuse].map(|op| boolean(&block, &prism, op));
+            // Points over the arch and on the other side of the axis, half way between the two upper faces, and in the prism.
+            let mut asked = 0;
+            for (x, y) in [3.0, 4.0, 5.0, 6.0, 7.0].into_iter().flat_map(|x| [-1.5, -1.2, 1.0, 5.0, 9.0].map(|y| (x, y))) {
+                let top = lean * y;
+                if top.abs() < 1.1 * tol {
+                    continue;
+                }
+                asked += 1;
+                let film = [false, top < 0.0, true];
+                for (z, wanted) in [(top / 2.0, film), (-1.5, [true, false, true]), (-4.0, [false, true, true])] {
+                    for (k, s) in made.iter().enumerate() {
+                        let Ok(s) = s else { continue };
+                        assert_eq!(is_in(s, &Pnt::new(x, y, z)), wanted[k], "result {k}, leaning {lean}, tolerance {tol}, at {x} {y} {z}");
+                    }
+                }
+            }
+            assert!(asked >= 10);
+            // By the volume over z = 0, and by the sum rule.
+            if let [Ok(common), _, Ok(fuse)] = &made {
+                let above = lean.abs().tan() * if lean > 0.0 { 700.0 } else { 32.0 / 3.0 } * lean.cos().powi(2);
+                let film = over_zero(fuse);
+                assert!((film - above).abs() < 1e-4 + 6.0 * tol, "leaning {lean}, tolerance {tol}: a film of {film} for {above}");
+                let off = over_zero(common) + film - over_zero(&prism);
+                assert!(off.abs() < 1e-4 + tol, "leaning {lean}, tolerance {tol}: common and fuse are {off} off");
+            }
+            // (Leaning by 0.0005 over the arch, the film is hardly thicker than the largest tolerance.)
+            assert!(tol > 9e-4 || made.iter().all(Result::is_ok), "leaning {lean}, tolerance {tol}: {:?}", made[2]);
         }
     }
 }
