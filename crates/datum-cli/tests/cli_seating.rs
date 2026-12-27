@@ -423,6 +423,138 @@ fn the_fit_is_measured_in_the_pocket_wherever_it_is() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=the bought part is seated by its mate face wherever it stands in its file and whichever way it points there (#310), in a pocket, its bevel and a fitted channel; fails_when=the file's origin and +Z are taken for those of the mate face; why_new=a press fit passed with 64 mm of play; seam=none; no_claim=a mate face that is sloped at both ends is not told
+#[test]
+fn a_bought_part_is_seated_by_its_mate_face_wherever_its_file_has_it() {
+    let dir = with_plug("mate");
+    let verify = |name: &str, src: &str| {
+        let file = format!("{name}.datum");
+        std::fs::write(dir.join(&file), src).expect("write the design");
+        let (code, text) = run(&dir, &["verify", &file]);
+        let measured: Vec<f64> = text
+            .lines()
+            .filter_map(|l| Some(l.split_once("measured ")?.1))
+            .filter_map(|told| {
+                let numbers = told.split_whitespace();
+                let bare = |w: &str| w.trim_end_matches("mm³").trim_end_matches("mm").to_string();
+                numbers.map(bare).find_map(|w| w.parse().ok())
+            })
+            .collect();
+        (code, measured, text)
+    };
+    let shapes = [
+        ("plain", "cylinder(12mm, 18mm, datum_z())"),
+        (
+            "headed",
+            "fuse(cylinder(12mm, 18mm, datum_z()), move(cylinder(20mm, 4mm, datum_z()), 0mm, 0mm, 18mm))",
+        ),
+        (
+            "keyed",
+            "cut(cylinder(12mm, 18mm, datum_z()), move(box(3mm, 3mm, 40mm), 5mm, -1.5mm, -5mm))",
+        ),
+        (
+            "sloped",
+            "cut(cylinder(12mm, 22mm, datum_z()), move(rotate(box(60mm, 60mm, 40mm), 1, 0, 0, 20deg), -30mm, -30mm, 7mm))",
+        ),
+    ];
+    let places = [
+        ("aside", "move(PART, 100mm, 0mm, 0mm)"),
+        ("below", "move(PART, 0mm, 0mm, -70mm)"),
+        (
+            "lying",
+            "move(rotate(PART, 0, 1, 0, 90deg), 3mm, -40mm, 8mm)",
+        ),
+        ("lying_back", "rotate(PART, 1, 0, 0, 90deg)"),
+        (
+            "tilted",
+            "move(rotate(PART, 1, 2, 0, 37deg), 5mm, 6mm, 7mm)",
+        ),
+    ];
+    let to_file = |name: &str, shape: &str| {
+        build(
+            &dir,
+            name,
+            &format!("fn main() {{ process fdm; emit {shape}; }}\n"),
+        );
+    };
+    let pocket = |part: &str, fit: &str, bevel: bool| {
+        let src =
+            pocketed("box(60mm, 40mm, 25mm)", fit).replace("plug.step", &format!("{part}.step"));
+        match bevel {
+            true => src.replace(
+                "emit pocket;",
+                &format!("emit insertion_bevel(pocket, pocket.edge_top, plug.mate_outer, 0.15mm, 3mm, {fit});"),
+            ),
+            false => src,
+        }
+    };
+    let channel = |part: &str, face: &str| {
+        format!(
+            "import_geometry plug \"{part}.step\";
+fn main() {{ process fdm;
+    let block = box(60mm, 40mm, 30mm);
+    emit insertion_channel_fit(block, plug, block.{face}, 20mm, g6);
+}}
+"
+        )
+    };
+    for (shape, source) in shapes {
+        to_file(shape, source);
+        for (place, moved) in places {
+            let there = format!("{shape}_{place}");
+            to_file(&there, &moved.replace("PART", source));
+            for (fit, bevel) in [("p6", false), ("g6", false), ("p6", true)] {
+                let want = verify("home", &pocket(shape, fit, bevel));
+                let got = verify("away", &pocket(&there, fit, bevel));
+                let what = format!("{there} {fit} {bevel}");
+                assert_eq!(want.0, Some(i32::from(fit == "p6")), "{what}: {}", want.2);
+                assert_eq!(got.0, want.0, "{what}: {}", got.2);
+                let off = got.1.iter().zip(&want.1).map(|(a, b)| (a - b).abs());
+                assert!(
+                    got.1.len() == want.1.len()
+                        && got.1.len() > 1
+                        && off.fold(0.0, f64::max) < 0.01,
+                    "{what}: {:?}, not {:?}",
+                    got.1,
+                    want.1
+                );
+            }
+        }
+        for face in ["face_top", "face_xmax"] {
+            let want = build(&dir, "channel", &channel(shape, face));
+            let got = build(&dir, "channel", &channel(&format!("{shape}_lying"), face));
+            assert_eq!(got.len(), 1);
+            assert!(
+                (got[0].0 - want[0].0).abs() < 0.01,
+                "{shape} {face}: {got:?}, not {want:?}"
+            );
+        }
+    }
+    // Where the mate face does not tell the seat, nothing is measured, and it says why.
+    to_file(
+        "both_sloped",
+        "cut(cut(cylinder(12mm, 22mm, datum_z()), move(rotate(box(60mm, 60mm, 40mm), 1, 0, 0, 20deg), -30mm, -30mm, 7mm)), move(rotate(box(60mm, 60mm, 40mm), 1, 0, 0, 20deg), -30mm, -30mm, -49.5mm))",
+    );
+    for (name, src, why) in [
+        (
+            "flat",
+            pocket("plain", "p6", false).replace("mate_outer", "mate_face"),
+            "is flat, so it has no axis",
+        ),
+        (
+            "sloped_ends",
+            pocket("both_sloped", "p6", false),
+            "where its mate face begins and ends could not be measured",
+        ),
+    ] {
+        let (code, _, text) = verify(name, &src);
+        assert_eq!(code, Some(3), "{name}: {text}");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(why), "{name}: {text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=a pocket that would remove nothing is an error; fails_when=the empty cut is accepted; why_new=a base open in its middle was cut at the origin; seam=none; no_claim=none
 #[test]
 fn a_base_that_is_open_in_the_middle_is_refused() {

@@ -446,6 +446,14 @@ pub(super) struct Piece {
 }
 
 impl Piece {
+    /// The pocket that it is seated in.
+    pub fn pocket(&self) -> Option<ShapeId> {
+        match self.at {
+            At::Seated(pocket) => Some(pocket),
+            _ => None,
+        }
+    }
+
     /// The members of a `union` that the deliverable places one by one; else itself.
     pub fn members(self, design: &Design) -> Vec<Piece> {
         let members = match self.at {

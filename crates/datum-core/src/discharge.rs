@@ -972,6 +972,8 @@ struct Poses {
     held: Held,
     /// Pieces lowered by themselves, where they were built or in their pocket (`None`: they cannot be).
     alone: std::collections::BTreeMap<(ShapeId, At), Option<Handle>>,
+    /// Why the part of a pocket could not be seated in it.
+    unseated: std::collections::BTreeMap<ShapeId, String>,
     /// The pieces of the operands so far, in one body each.
     compounds: std::collections::BTreeMap<(Option<ShapeId>, Vec<Piece>), Option<Handle>>,
 }
@@ -1098,6 +1100,7 @@ impl Poses {
             unbuilt,
             held,
             alone: std::collections::BTreeMap::new(),
+            unseated: std::collections::BTreeMap::new(),
             compounds: std::collections::BTreeMap::new(),
         }
     }
@@ -1348,8 +1351,20 @@ impl Poses {
         }
         let mut mini: Placements = Vec::new();
         for id in [pred.a, pred.b] {
-            let h = self.one_body(design, told.root, told.of(id), backend);
-            mini.extend(h.map(|h| (id, h)));
+            let pieces = told.of(id);
+            let pockets: Vec<ShapeId> = pieces.iter().filter_map(|piece| piece.pocket()).collect();
+            match self.one_body(design, told.root, pieces, backend) {
+                Some(h) => mini.push((id, h)),
+                None => {
+                    if let Some(why) = pockets.iter().find_map(|x| self.unseated.get(x)) {
+                        let why = format!(
+                            "where the bought part stands in its pocket is not known: {why}; not \
+                             measured, left indeterminate"
+                        );
+                        return indeterminate_obligation(obligation, &why);
+                    }
+                }
+            }
         }
         discharge_one(obligation, &mini, backend)
     }
@@ -1384,8 +1399,10 @@ impl Poses {
         let there = match piece.at {
             At::Seated(pocket) => {
                 // (The pocket and the part in it are both there then.)
-                let seat = crate::geom::lower_shape_to(design, backend, pocket);
-                let placed = seat.map(|(_, placed)| placed).unwrap_or_default();
+                let seat = crate::geom::lower_shape_to_with_warnings(design, backend, pocket);
+                let (placed, unseated) =
+                    seat.map(|l| (l.placements, l.unseated)).unwrap_or_default();
+                self.unseated.extend(unseated);
                 for &(shape, h) in &placed {
                     self.alone.entry((shape, piece.at)).or_insert(Some(h));
                 }

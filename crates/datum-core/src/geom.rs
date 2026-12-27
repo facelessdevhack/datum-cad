@@ -66,6 +66,7 @@ pub mod asset;
 pub mod brep;
 pub mod display;
 pub mod fem;
+mod mate_seat;
 pub mod memo;
 pub mod origin;
 pub mod parallel;
@@ -6813,6 +6814,8 @@ pub struct Lowered {
     /// Every analysis of the view reads them — a verdict that rests on one is
     /// INDETERMINATE, never a pass. Empty off a view.
     pub untraced: Vec<crate::mechanism::UntracedTurn>,
+    /// The pockets whose bought part could not be seated in them, so that it has no placement, and why.
+    pub unseated: Vec<(ShapeId, String)>,
 }
 
 /// [`lower_with_placements`], also returning the lowering's non-fatal warnings (the
@@ -6889,6 +6892,7 @@ fn lower_purchased_deliverable(
                 placements: Vec::new(),
                 warnings: Vec::new(),
                 untraced: Vec::new(),
+                unseated: Vec::new(),
             })
             .map_err(|e| vec![e.into_diagnostic(part.span)]);
     }
@@ -6987,6 +6991,7 @@ fn lower_root(
             lowerer.place_fit_obligation_operands();
             let mut placements = std::mem::take(&mut lowerer.placements);
             let mut warnings = std::mem::take(&mut lowerer.warnings);
+            let unseated = std::mem::take(&mut lowerer.unseated);
             for part in centres::parts_to_measure(design, root) {
                 let Some(placed) = placement_of(&placements, part) else {
                     continue;
@@ -7027,6 +7032,7 @@ fn lower_root(
                 }
             }
             Ok(Lowered {
+                unseated,
                 handle,
                 placements,
                 warnings,
@@ -7495,6 +7501,8 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// Where the connectors put its members, if it is an assembly. Everything else is built where the design has it, so
     /// `cache` says nothing about where a shape stands in the assembly.
     poses: MemberTransforms,
+    /// See [`Lowered::unseated`].
+    unseated: Vec<(ShapeId, String)>,
     /// The unions that the assembly takes apart, with their members placed.
     assemblies: std::collections::BTreeMap<ShapeId, Handle>,
     /// Whether this walker may hand independent sub-trees to worker backends
@@ -7543,6 +7551,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             unpinned: std::collections::BTreeSet::new(),
             root: None,
             poses: MemberTransforms::default(),
+            unseated: Vec::new(),
             assemblies: std::collections::BTreeMap::new(),
             may_fork: true,
             jobs: None,
@@ -9762,9 +9771,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// For each obligation on a `pocket_to_fit` / `insertion_bevel` node and the part that it
     /// is made for ([`Design::fit_pair`]), we:
     ///  - record the pocket/bevel at its built (cached) handle, and
-    ///  - record the FOREIGN part at a COAXIALLY-PLACED copy seated inside the
-    ///    pocket: the imported solid (built on the Z axis at the origin) translated to the
-    ///    pocket centre and sunk so it inserts from the mouth. THEN
+    ///  - record the FOREIGN part at a copy seated inside the pocket
+    ///    ([`Self::seat_imported_in_pocket`]). THEN
     ///    `interference(pocket, part)` measures whether the part overlaps the pocket walls
     ///    (a correctly-sized pocket clears the seated part → ~0, a too-tight one overlaps
     ///    → a positive volume that HARD-FAILS), and `clearance(pocket, part)` the gap.
@@ -9797,19 +9805,14 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     }
                 }
             }
-            // Record the foreign part COAXIALLY seated in the pocket. Find the pocket the
-            // bevel sits on (a bevel's `inputs[0]` is the pocket), re-derive its geometry,
-            // and translate the imported handle there. A failure to derive (a non-pocket,
-            // or a measurement error already surfaced at build) falls back to the origin
-            // handle so the obligation is still measured, never silently dropped. (A pocket that is not
-            // in the root seats nothing.)
+            // Record the foreign part seated in the pocket. One whose seat cannot be told is measured
+            // nowhere: where it stands in its file it says nothing about the pocket. (A pocket that
+            // is not in the root seats nothing.)
             let is_there = placement_of(&self.placements, pocket_id).is_some();
             if is_there && placement_of(&self.placements, imported_id).is_none() {
-                let placed = self.seat_imported_in_pocket(pocket_id, imported_id);
-                if let Some(handle) = placed {
-                    self.placements.push((imported_id, handle));
-                } else if let Some(Some(ih)) = self.cache.get(imported_id.0) {
-                    self.placements.push((imported_id, *ih));
+                match self.seat_imported_in_pocket(pocket_id, imported_id) {
+                    Ok(handle) => self.placements.push((imported_id, handle)),
+                    Err(why) => self.unseated.push((pocket_id, why)),
                 }
             }
         }
@@ -9832,59 +9835,68 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         false
     }
 
-    /// Build a COAXIALLY-SEATED copy of the imported part inside the `pocket_id`
-    /// pocket/bevel (Pillar 5 §3.4): the foreign solid (built on the Z axis at the origin)
-    /// translated to the pocket centre `(cx, cy)` and sunk so its top is flush with the
-    /// pocket mouth (`top_z`). Returns the placed [`Handle`], or `None` if the pocket
-    /// geometry cannot be derived (the caller then measures the part at the origin). Pure
-    /// in the pocket geometry, so the placement is deterministic.
+    /// The bought part in the `pocket_id` pocket/bevel (Pillar 5 §3.4), by its mate face, wherever it
+    /// stands in its file ([`mate_seat`]): the axis of that on the axis of the pocket, its upper end
+    /// level with the mouth, so its lower end where the pocket is as deep as the face is long. An error
+    /// says why it cannot be seated.
     fn seat_imported_in_pocket(
         &mut self,
         pocket_id: ShapeId,
         imported_id: ShapeId,
-    ) -> Option<Handle> {
-        let span = self
-            .design
-            .shapes
-            .get(pocket_id.0)
-            .map(|s| s.span)
-            .unwrap_or(Span::new(0, 0));
+    ) -> Result<Handle, String> {
+        let no_pocket = || "the pocket it is made for could not be found".to_string();
+        let shape = self.design.shapes.get(pocket_id.0).ok_or_else(no_pocket)?;
+        let span = shape.span;
         // A bevel sits on a pocket (its `inputs[0]`); resolve to the underlying pocket
         // node so we read the same derived geometry the pocket cut used.
-        let pocket_node = match self.design.shapes.get(pocket_id.0).map(|s| &s.kind) {
-            Some(ShapeKind::PocketToFit { .. }) => pocket_id,
-            Some(ShapeKind::InsertionBevel { .. }) => {
-                *self.design.shapes.get(pocket_id.0)?.inputs.first()?
-            }
-            _ => return None,
+        let pocket_node = match &shape.kind {
+            ShapeKind::InsertionBevel { .. } => shape.inputs.first().copied(),
+            _ => Some(pocket_id),
         };
-        let mate = match self.design.shapes.get(pocket_node.0).map(|s| &s.kind) {
+        let pocket = pocket_node.and_then(|id| self.design.shapes.get(id.0));
+        let mate = match pocket.map(|s| &s.kind) {
             Some(ShapeKind::PocketToFit { mate, .. }) => *mate,
-            _ => return None,
+            _ => return Err(no_pocket()),
         };
-        let geom = self.derive_pocket_geometry(pocket_node, span).ok()??;
-        // The part's axial extent — the measured mate engagement depth (a cylinder's
-        // height) — so we can seat its TOP flush with the pocket mouth.
-        let part_height = self
-            .measure_mate_feature(imported_id, mate, span)
-            .ok()
-            .map(|m| m.depth)
-            .unwrap_or(0.0);
+        let geom = self.derive_pocket_geometry(pocket_node.unwrap_or(pocket_id), span);
+        let site = geom.map_err(|d| d.message)?.ok_or_else(no_pocket)?.site;
         // The part as its file has it: a `move` or `rotate` of it in the source is no place in the
         // pocket.
         let part = crate::history::strip_rigid_transforms(self.design, imported_id);
-        let imported = self.lower_shape(part).ok()??;
-        // Seat the part coaxially: translate to the pocket centre `(cx, cy)` and sink it
-        // so its top (`z = part_height` for a part built from z=0 on +Z) is flush with the
-        // pocket mouth (`top_z`). A planar/unknown part (depth 0) seats its origin there.
-        let site = geom.site;
-        let seated = self
-            .backend
-            .translate(imported, site.cx, site.cy, site.top_z - part_height)
-            .ok()?;
+        let (imported, stand, depth) = self.standing_part(part, mate, span)?;
+        let kernel = |e: GeometryError| e.message;
+        let [x, y, z] = stand.trans;
+        let (x, y, z) = (site.cx + x, site.cy + y, site.top_z - depth + z);
+        let seated = if stand.rotation_is_identity() {
+            self.backend.translate(imported, x, y, z)
+        } else {
+            let there = crate::assembly::Transform {
+                trans: [x, y, z],
+                ..stand
+            };
+            crate::mechanism::place(self.backend, imported, &there)
+        };
         // A pocket that a connector placed is measured there, so its part goes along.
         let pose = self.poses.get(pocket_id);
-        self.apply_transform(seated, &pose, span).ok()
+        self.apply_transform(seated.map_err(kernel)?, &pose, span)
+            .map_err(|d| d.message)
+    }
+
+    /// The bought `part` as its file has it, the motion that stands it on the `+Z` axis with the lower end
+    /// of its mate face at z = 0 ([`mate_seat::standing`]), and how long that face is. What a
+    /// pocket, its bevel and a fitted channel seat the part by.
+    fn standing_part(
+        &mut self,
+        part: ShapeId,
+        mate: crate::ir::MateKind,
+        span: Span,
+    ) -> Result<(Handle, crate::assembly::Transform, f64), String> {
+        let measured = self.measure_mate_feature(part, mate, span);
+        let measured = measured.map_err(|d| d.message)?;
+        let handle = self.lower_shape(part).map_err(|d| d.message)?;
+        let handle = handle.ok_or("the bought part is no solid")?;
+        let stand = mate_seat::standing(self.backend, handle, &measured)?;
+        Ok((handle, stand, measured.depth))
     }
 
     /// Re-derive a `pocket_to_fit` node's geometry — its DERIVED diameter, the centre
@@ -10280,8 +10292,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ///  3. SEAT the insert: rotate its authored `+Z` onto `d` ([`crate::insertion::align_z_to`]),
     ///     then translate its origin to the entry-face centre sunk inward (`−d`) by
     ///     `depth`. (The insert is ASSUMED authored with its insertion axis along `+Z`
-    ///     through its origin, the same coaxial-on-`+Z` assumption `seat_imported_in_pocket`
-    ///     makes — see the caveat in the feature docs.)
+    ///     through its origin — see the caveat in the feature docs. The `_fit` form is stood there by
+    ///     its mate face, [`Self::standing_part`].)
     ///  4. CLEARANCE: grow the seated insert outward by the radial clearance — an explicit
     ///     `Length`, or the `Fit` band's radial gap (an interference/transition fit has
     ///     none → E0463). A kernel offset failure is E0459.
@@ -10460,14 +10472,30 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
 
         // (3) SEAT the insert: lower it, rotate its authored `+Z` onto `d`, then place
-        // its origin on the entry-face centre sunk inward by `depth`.
-        let insert = self.lower_shape(insert_id)?.ok_or_else(|| {
+        // its origin on the entry-face centre sunk inward by `depth`. The `_fit` form goes by the
+        // insert's mate face, so it stands on that like the part of a pocket ([`mate_seat`]), and
+        // is turned from there as the source turns it.
+        let mut insert = self.lower_shape(insert_id)?.ok_or_else(|| {
             Diagnostic::error(
                 "insertion_channel's insert is a construction datum, not a solid",
                 span,
             )
             .with_code("E0407")
         })?;
+        if let crate::ir::ChannelClearance::Fit(_) = clearance {
+            let part = crate::history::strip_rigid_transforms(self.design, insert_id);
+            let refused = |why: String| {
+                let message = format!("the insert could not be seated in its channel: {why}");
+                Diagnostic::error(message, span).with_code("E0459")
+            };
+            let (as_filed, stand, _) = self.standing_part(part, mate, span).map_err(refused)?;
+            if stand != crate::assembly::Transform::IDENTITY {
+                let turned = crate::assembly::path_transform(self.design, insert_id, part);
+                let there = turned.map_err(refused)?.compose(&stand);
+                let placed = crate::mechanism::place(self.backend, as_filed, &there);
+                insert = placed.map_err(|e| refused(e.message))?;
+            }
+        }
         let (ax, ay, az, ang) = crate::insertion::align_z_to(d);
         let seated = if ang.abs() <= 1.0e-12 {
             insert

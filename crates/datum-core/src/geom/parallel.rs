@@ -416,6 +416,7 @@ fn lower_job<B: GeometryBackend>(
         root: ctx.root,
         poses: MemberTransforms::default(),
         assemblies: BTreeMap::new(),
+        unseated: Vec::new(),
         may_fork: false,
         jobs: None,
     };

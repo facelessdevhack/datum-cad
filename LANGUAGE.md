@@ -2104,7 +2104,11 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   wherever the base stands and whatever shape it has. A pocket past the base wall, or one where the
   base has no material in its middle, is `E0456`. `pocket_to_fit` **auto-emits** an `interference(pocket,
   part) <= 0` gate + a `clearance(pocket, part) >= 0` companion, so the fit is *measured* against
-  the real B-rep at `verify`/`build`, never hoped.
+  the real B-rep at `verify`/`build`, never hoped. The part is measured in the pocket, wherever it
+  stands in its file: the axis of the mate face on the axis of the pocket, the upper end of that face
+  level with the mouth. An upright part keeps its way up; one that lies in its file is stood up with
+  the end down that has less of the part beyond it. Where the mate face tells no axis (`.mate_face` is
+  flat) or no end (both are sloped), the gate is INDETERMINATE and says so.
 - `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` adds a **lead-in chamfer** on
   the pocket `mouth` edge (pass `pocket.edge_top`; the circular rim is synthesized from the pocket
   geometry, §8.3) so the part self-guides on insertion. The chamfer
@@ -2141,7 +2145,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   - **The fit form is round-only.** `insertion_channel_fit(base, insert, entry_face, depth, fit)` reads the
     radial clearance from an ISO **`fit` class** (against the insert's measured `Outer` mate Ø) instead of a
     raw length — for a **round-dominant** insert. An interference/transition fit (no positive clearance) is
-    `E0463`; name a clearance shaft class (`g6`/`f7`).
+    `E0463`; name a clearance shaft class (`g6`/`f7`). It is also seated by that mate face, wherever the
+    insert stands in its file (the lower end of the face lies `depth` below the entry face; `E0459` where the
+    face tells no axis or end); the other forms take the file's origin and `+Z`.
   - **The through variant** `insertion_channel_through(…)` is identical but allows the channel to **breach the
     far wall** (an intentional open-bottom channel); the plain form rejects a seat deeper than the body along
     the entry normal as `E0462`.
