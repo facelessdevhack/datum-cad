@@ -474,3 +474,24 @@ fn a_surface_that_shares_an_edge_with_one_around_it_is_in_the_body_twice() {
         );
     }
 }
+
+/// Two boxes that touch, and as much in a third one that faces inwards: the volumes add up to 0, but for the last bits, and
+/// those hang on the order of the triangles.
+#[test]
+fn what_adds_up_to_nothing_is_told_the_same_in_any_order() {
+    let mut n = Numbers(214);
+    let mut mesh = cuboid([0.0; 3], [10.0; 3]);
+    mesh.extend(cuboid([10.0, 3.0, 2.0], [10.0; 3]));
+    mesh.extend(turned_over(cuboid([40.0, 0.0, 0.0], [20.0, 10.0, 10.0])));
+    for p in mesh.iter_mut().flatten() {
+        let [x, y, z] = *p;
+        *p = [0.6 * x - 0.8 * z + 0.3, y / 3.0, 0.8 * x + 0.6 * z];
+    }
+    for order in 0..40 {
+        for k in 1..mesh.len() {
+            mesh.swap(k, n.below(k + 1));
+        }
+        let told = read_text("nothing", &text_of(&mesh, |x| format!("{x:?}")));
+        assert!(told.through_itself, "{order}: {told:?}");
+    }
+}

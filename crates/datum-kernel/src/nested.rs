@@ -280,12 +280,15 @@ impl<'a> ClosedMesh<'a> {
         })
     }
 
-    /// The way in which it faces: 1 outwards, -1 inwards.
+    /// The way in which it faces: 1 outwards, -1 inwards. 0 where that is not told: as much faces inwards as outwards, and
+    /// the last bits, which hang on the order of the triangles, would decide.
     fn sense(&self) -> i32 {
-        if self.volume < 0.0 {
-            -1
-        } else {
-            1
+        let size = (0..3).map(|k| self.around.high[k] - self.around.low[k]);
+        let bits = 1e-13 * self.area * size.fold(0.0, f64::max);
+        match self.volume {
+            v if v > bits => 1,
+            v if v < -bits => -1,
+            _ => 0,
         }
     }
 
@@ -509,7 +512,11 @@ impl<'m> Itself<'m> {
         }
         let mesh = self.mesh;
         let flats = &self.flats;
-        let right = if mesh.volume < 0.0 { -1 } else { 0 };
+        let right = match mesh.sense() {
+            1 => 0,
+            -1 => -1,
+            _ => i32::MIN, // (none is)
+        };
         let before = |k: usize, p: XYZ| {
             let turns = mesh.turns_above(p, Some(k))?;
             let up = UP.dot(flats[k].normal);
