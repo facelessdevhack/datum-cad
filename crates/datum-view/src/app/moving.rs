@@ -47,14 +47,16 @@ const AFTER: u32 = 40;
 pub enum Effect {
     /// Build with these numbers, over the pins the panel has.
     Build {
+        /// Whose numbers these are.
+        machine: usize,
         pins: BTreeMap<String, String>,
         joints: BTreeMap<String, JointPin>,
         /// They put the linkage on its other side.
         other_side: bool,
     },
-    /// It stands as the scene has it. If numbers of an earlier pose are on their way, what was
-    /// held before them is to be built again.
-    Restore,
+    /// The machine stands as the scene has it. If numbers of an earlier pose of it are on their
+    /// way, what was held before them is to be built again.
+    Restore(usize),
     Say(Tone, String),
 }
 
@@ -798,7 +800,7 @@ impl Moving {
         match result {
             Ok(Answer::Settled(Settled::Unchanged)) => {
                 self.home(s.machine, now);
-                Some(Effect::Restore)
+                Some(Effect::Restore(s.machine))
             }
             Ok(Answer::Settled(Settled::Numbers {
                 pins,
@@ -808,6 +810,7 @@ impl Moving {
             })) => {
                 self.take(s.machine, (**stands).clone(), now, GLIDE[1]);
                 Some(Effect::Build {
+                    machine: s.machine,
                     pins: pins.clone(),
                     joints: joints.clone(),
                     other_side: *other_side,

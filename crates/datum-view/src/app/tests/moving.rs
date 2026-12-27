@@ -1371,3 +1371,50 @@ fn a_build_that_fails_while_the_part_is_held_again_leaves_nothing_to_go_back_to_
     rig.settle();
     assert!(!rig.app().view.displaced_in_view());
 }
+
+#[test]
+fn nothing_moved_in_one_machine_takes_back_no_value_of_another() {
+    let mut rig = unready();
+    let s = machine_scene(12);
+    // A second machine, with the other parameter.
+    let mut two = movable(&s);
+    let mut other = two.machines[0].clone();
+    other.assembly = parts(&s).legs[0];
+    other.rows.truncate(1);
+    other.rows[0].of = RowOf::Parameter {
+        name: "bore_d".into(),
+    };
+    other.parts.clear();
+    two.machines.push(other);
+    answer(&mut rig, Ok(Answer::Movable(two)));
+    let_go_at_4(&mut rig);
+    let mut rig = panel(rig);
+    set(&mut rig, "bore_d", 7.0);
+    answer(&mut rig, Ok(reached(&s, 0.0)));
+    answer(&mut rig, Ok(Answer::Settled(Settled::Unchanged)));
+    assert_eq!(changes(&rig).len(), 1, "only the first letting go");
+}
+
+#[test]
+fn nothing_moved_after_all_leaves_what_was_typed_meanwhile() {
+    let mut rig = panel(ready());
+    let at = let_go_at_4(&mut rig);
+    // Without the child's row of this name it is a plain parameter.
+    set(&mut rig, "bore_d", 7.0);
+    for _ in 0..4 {
+        rig.settle();
+    }
+    let s = machine_scene(12);
+    press(&mut rig, at);
+    hover(&mut rig, at - Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 0.0)));
+    let_go(&mut rig, at - Vec2::new(30.0, 0.0));
+    if matches!(last(&rig).1, Query::Pull(_)) {
+        answer(&mut rig, Ok(reached(&s, 0.0)));
+    }
+    answer(&mut rig, Ok(Answer::Settled(Settled::Unchanged)));
+    let sent = changes(&rig);
+    let back = &sent.last().expect("sent").0;
+    assert_eq!(back["width"], "120mm", "as before the first");
+    assert_eq!(back["bore_d"], "7mm", "typed since");
+}

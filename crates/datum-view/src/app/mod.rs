@@ -188,8 +188,8 @@ pub struct ViewerApp {
     params_panel: ParamsPanel,
     /// Parts moved by hand.
     moving: Moving,
-    /// What was held before a part was let go, while its build is on the way.
-    before_let_go: Option<params::Held>,
+    /// What was held before a part was let go, while its build is on the way, per machine.
+    before_let_go: BTreeMap<usize, params::Held>,
     /// A scene that came while a part was held, or was older than the one that was asked for.
     waiting_scene: Option<Arc<Scene>>,
 
@@ -403,7 +403,7 @@ impl ViewerApp {
             sent: 0,
             params_panel: ParamsPanel::default(),
             moving: Moving::default(),
-            before_let_go: None,
+            before_let_go: BTreeMap::new(),
             waiting_scene: None,
             tree: Tree::default(),
             toasts: Toasts::default(),
@@ -515,7 +515,7 @@ impl ViewerApp {
         } else {
             self.waiting_scene = None;
             self.moving.rebuilt();
-            self.before_let_go = None;
+            self.before_let_go.clear();
             self.new_scene(scene);
         }
     }
@@ -550,14 +550,14 @@ impl ViewerApp {
             Some(_) => self.moving.wait_over(),
             None => self.moving.put_back(self.now),
         }
-        self.before_let_go = None;
+        self.before_let_go.clear();
         self.show_waiting();
     }
 
     /// The build that was to show a let go pose did not come: back to the last one that did.
     fn let_go_failed(&mut self) {
         self.moving.put_back(self.now);
-        self.before_let_go = None;
+        self.before_let_go.clear();
         self.show_waiting();
     }
 
@@ -868,7 +868,7 @@ impl ViewerApp {
             self.arranged = None;
             self.params_panel.forget();
             self.moving.another_design();
-            self.before_let_go = None;
+            self.before_let_go.clear();
             self.waiting_scene = None;
             self.outgrown = false;
             self.reframe = true;
@@ -2168,14 +2168,14 @@ impl ViewerApp {
         let now = self.now;
         match effect {
             Effect::Build {
+                machine,
                 pins,
                 joints,
                 other_side,
             } => {
                 let (action, before) =
                     (self.params_panel).pose(params, &pins, &joints, scene.generation, now);
-                // Of a build that is on the way the one before it counts: it is on screen.
-                self.before_let_go.get_or_insert(before);
+                self.before_let_go.entry(machine).or_default().and(before);
                 self.wait_for_build();
                 if other_side {
                     let text = "These numbers put the linkage on its other side.";
@@ -2183,12 +2183,11 @@ impl ViewerApp {
                 }
                 self.act_on_session(&egui::Context::default(), action);
             }
-            Effect::Restore => {
-                let Some(before) = self.before_let_go.take() else {
+            Effect::Restore(machine) => {
+                let Some(before) = self.before_let_go.remove(&machine) else {
                     return;
                 };
                 let action = (self.params_panel).hold_again(params, before, scene.generation, now);
-                self.moving.put_back(now);
                 self.wait_for_build();
                 self.act_on_session(&egui::Context::default(), action);
             }
