@@ -474,6 +474,19 @@ fn robot_plan_plans_what_is_emitted() {
     };
     let (code, parts, said) = plan("emit joined(); let _ = box(1mm, 1mm, 1mm);");
     assert_eq!((code, parts), (Some(0), Some(2)), "{said}");
+    // What is joined otherwise beside it does not matter.
+    let beside = "let foot = box(9mm, 9mm, 9mm);
+    let lid = box(9mm, 9mm, 9mm);
+    provide(foot.seat, Bore { d: 5mm, fit: H12 }, move(cylinder(5mm, 1mm, datum_z()), 4mm, 4mm, 9mm));
+    provide(lid.seat, Bore { d: 5mm, fit: H12 }, move(cylinder(5mm, 1mm, datum_z()), 4mm, 4mm, 0mm));
+    glue(foot.seat, lid.seat);
+    let aside = assembly(foot, lid);
+    emit joined();";
+    let (code, parts, said) = plan(beside);
+    assert_eq!((code, parts), (Some(0), Some(2)), "{said}");
+    let (code, parts, said) = plan(&beside.replace("emit joined()", "emit aside"));
+    assert_eq!((code, parts), (Some(1), None), "{said}");
+    assert!(said.contains("E0367"), "{said}");
     // Of an assembly and a part it is the assembly, and it says so.
     let (code, parts, said) = plan("let two = joined(); emit two; emit box(1mm, 1mm, 1mm);");
     assert_eq!((code, parts), (Some(0), Some(2)), "{said}");
