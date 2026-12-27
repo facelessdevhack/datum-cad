@@ -2192,9 +2192,10 @@ fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
 // of a slice of it, and a slice of a `reference` is not made; fails_when=what a pin has in a block is INDETERMINATE since
 // the blank of the block, a `reference` or a box like the lid says where that is, or since a section view is emitted, too;
 // or what a group shares passes after a `cut` has made one body of it, and two slices weigh enough with the one of a
-// `reference`; or a slice of an arm is INDETERMINATE since it turns on what it is measured against, and ribs from a second
-// call since the emitted ones have a hole; why_new=the slices above are cut out with a box of their own; seam=CutOut::taken;
-// no_claim=a region that is a part which the deliverable has elsewhere (open)
+// `reference`; or a slice passes with a region that is cut from, glued to or rounded from a part which stands elsewhere,
+// or is INDETERMINATE after two `move`s; or a slice of an arm is INDETERMINATE since it turns on what it is measured
+// against, and ribs from a second call since the emitted ones have a hole; why_new=the slices above are cut out with a
+// box of their own; seam=CutOut::taken; no_claim=a region that is a part which the deliverable has elsewhere (open)
 #[test]
 fn a_slice_is_told_whatever_says_where_it_is_cut() {
     let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
@@ -2234,6 +2235,33 @@ fn a_slice_is_told_whatever_says_where_it_is_cut() {
     let lid = "let layer = box(60mm, 40mm, 5mm); let lid = move(layer, 0mm, 0mm, 20mm);
         let post = move(box(8mm, 8mm, 20mm), 10mm, 10mm, 0mm); let foot = intersect(post, box(60mm, 40mm, 5mm));
         let same = intersect(post, layer);";
+    // What says where it is cut has its material from `b`, but for the last two: `b` is a tool, or a copy says where.
+    let region = "let a = box(20mm, 20mm, 10mm); let b = box(10mm, 10mm, 10mm);
+        let of_cut = intersect(a, cut(b, move(box(5mm, 12mm, 12mm), 8mm, -1mm, -1mm)));
+        let of_fuse = intersect(a, fuse(b, box(12mm, 5mm, 5mm))); let of_fillet = intersect(a, fillet(b, 1mm));
+        let of_shell = intersect(a, shell(b, b.face_top, 1mm));
+        let of_row = intersect(a, linear_pattern(cut(b, box(1mm, 1mm, 1mm)), 2, 50mm, datum_z()));
+        let of_tool = intersect(a, cut(box(20mm, 10mm, 10mm), b)); let of_copy = intersect(a, move(b, 1mm, 0mm, 0mm));";
+    let of_region = [
+        ("volume(of_cut) >= 700 * 1mm * 1mm * 1mm", yes),
+        ("volume(of_cut) >= 900 * 1mm * 1mm * 1mm", no),
+        ("volume(of_fuse) >= 1040 * 1mm * 1mm * 1mm", yes),
+        ("volume(of_fuse) >= 1060 * 1mm * 1mm * 1mm", no),
+        ("volume(of_fillet) >= 900 * 1mm * 1mm * 1mm", yes),
+        ("volume(of_fillet) >= 999 * 1mm * 1mm * 1mm", no),
+        ("volume(of_shell) >= 420 * 1mm * 1mm * 1mm", yes),
+        ("volume(of_shell) >= 430 * 1mm * 1mm * 1mm", no),
+        ("volume(of_row) >= 990 * 1mm * 1mm * 1mm", yes),
+        ("volume(of_row) >= 1010 * 1mm * 1mm * 1mm", no),
+        ("volume(of_tool) >= 990 * 1mm * 1mm * 1mm", yes),
+        ("volume(of_tool) >= 1010 * 1mm * 1mm * 1mm", no),
+        ("volume(of_copy) >= 990 * 1mm * 1mm * 1mm", yes),
+        ("volume(of_copy) >= 1010 * 1mm * 1mm * 1mm", no),
+    ];
+    let leg = "let leg = box(10mm, 10mm, 50mm); let sole = intersect(leg, box(20mm, 20mm, 1mm));
+        let twice = move(move(sole, 5mm, 0mm, 0mm), 0mm, 8mm, 0mm);
+        let often = mirror(rotate(move(twice, 0mm, 0mm, 20mm), 1, 0, 0, 90deg), 1, 0, 0);
+        leg.material = pla; leg.process = fdm { infill: 1.0 }; often.material = pla;";
     let zone = "let zone = reference(box(40mm, 40mm, 20mm)); let far = move(box(5mm, 5mm, 5mm), 90mm, 15mm, 0mm);
         let blank = move(box(10mm, 10mm, 50mm), 15mm, 15mm, -10mm);
         let post = cut(blank, move(cylinder(6mm, 99mm, datum_z()), 20mm, 20mm, -20mm));
@@ -2343,6 +2371,30 @@ fn a_slice_is_told_whatever_says_where_it_is_cut() {
                 ("clearance(same, lid) >= 14mm", open),
             ],
             "`same` is what a part has in common with a body of `lid`, which",
+        ),
+        (region, "union(a, b)", &of_region, ""),
+        (
+            region,
+            "union(a, move(b, 50mm, 0mm, 0mm))",
+            &of_region.map(|(claim, _)| (claim, open))[..10],
+            "is what a part has in common with a body of `b`, which the emitted deliverable has somewhere",
+        ),
+        (region, "union(a, move(b, 50mm, 0mm, 0mm))", &of_region[10..], ""),
+        (
+            leg,
+            "leg",
+            &[
+                ("volume(twice) <= 90 * 1mm * 1mm * 1mm", no),
+                ("volume(twice) >= 90 * 1mm * 1mm * 1mm", yes),
+                ("volume(often) <= 90 * 1mm * 1mm * 1mm", no),
+                ("volume(often) >= 90 * 1mm * 1mm * 1mm", yes),
+                ("mass(often) * standard_gravity() <= 0.001N", no),
+                ("mass(often) * standard_gravity() >= 0.001N", yes),
+                ("weight(often) <= 0.001N", no),
+                ("weight(often) >= 0.001N", yes),
+                ("clearance(often, leg) >= 1mm", open),
+            ],
+            "`often` is cut out of a body without a name, and moved after that, where nobody emits it",
         ),
         (
             zone,

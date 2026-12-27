@@ -22,7 +22,8 @@ pub(super) struct CutOut {
     from: BTreeMap<ShapeId, From>,
     /// It is made by a `cut` or an `intersect`. (Else it is a body from a second call, or one that nobody has.)
     is_cut: bool,
-    /// It is `move(intersect(…), …)`: a copy of a piece, somewhere else.
+    /// It is `move(intersect(…), …)`, below one or several of `move`, `rotate` and `mirror`: a copy of a piece,
+    /// somewhere else.
     moved: bool,
     /// It is a slice of `reference(…)` geometry, or may be one.
     reference: bool,
@@ -130,9 +131,14 @@ pub(super) fn cut_out(
     };
     let cut_out = |id: ShapeId| {
         let is_piece = |x| calls(x).is_empty() && kind(design, x).is_some_and(is_cut);
-        let shape = design.shapes.get(id.0);
-        let moved = shape.filter(|x| moves(&x.kind) && calls(id).is_empty());
-        let moved = moved.and_then(|x| x.inputs.first().copied().filter(|&x| is_piece(x)));
+        // (The inputs of a shape come before it, so this ends.)
+        let copy_of = |id: ShapeId| {
+            let shape = design.shapes.get(id.0);
+            let shape = shape.filter(|x| moves(&x.kind) && calls(id).is_empty())?;
+            shape.inputs.first().copied().filter(|&x| x < id)
+        };
+        let below = std::iter::successors(copy_of(id), |&x| copy_of(x));
+        let moved = below.last().filter(|&x| is_piece(x));
         let piece = moved.unwrap_or(id);
         let is_cut = is_piece(piece);
         let (from, reference) = match is_cut || !calls(piece).is_empty() {
@@ -330,8 +336,60 @@ fn is_home((_, frame): &(ShapeId, &Frame)) -> bool {
     frame.place.as_ref().is_some_and(Vec::is_empty)
 }
 
-/// The one of these `regions` that is an emitted part itself (and not only built in the same way), and that a deliverable
-/// with these `frames` puts somewhere else than what is `taken` there. (A blank of that goes with it.)
+/// The bodies that a region has its material from where they were built, so that it stands where they do. None where it is
+/// a body of its own, or the copy of one that is put somewhere else for this. (Every kind is named here, so that nobody
+/// adds one without a word on it.)
+fn bodies_of(shape: &Shape) -> &[ShapeId] {
+    match shape.kind {
+        ShapeKind::Union | ShapeKind::Fuse | ShapeKind::Intersect | ShapeKind::Opaque => {
+            &shape.inputs
+        }
+        // (The others are tools, axes, and what a pocket is made for. The first copy of a linear pattern is where its
+        // input was built.)
+        ShapeKind::Cut
+        | ShapeKind::CutOpt
+        | ShapeKind::BoreHole { .. }
+        | ShapeKind::Fillet { .. }
+        | ShapeKind::FilletIn { .. }
+        | ShapeKind::FilletEdges { .. }
+        | ShapeKind::Chamfer { .. }
+        | ShapeKind::ChamferIn { .. }
+        | ShapeKind::ChamferEdges { .. }
+        | ShapeKind::Shell { .. }
+        | ShapeKind::PocketToFit { .. }
+        | ShapeKind::InsertionBevel { .. }
+        | ShapeKind::InsertionChannel { .. }
+        | ShapeKind::LinearPattern { .. } => shape.inputs.get(..1).unwrap_or_default(),
+        ShapeKind::Translate { .. }
+        | ShapeKind::Rotate { .. }
+        | ShapeKind::Mirror { .. }
+        | ShapeKind::CircularPattern { .. } => &[],
+        // (What these are made from is no body, but an axis or a surface.)
+        ShapeKind::Axis
+        | ShapeKind::SurfacePatch { .. }
+        | ShapeKind::TrimSurface { .. }
+        | ShapeKind::Stitch
+        | ShapeKind::Thicken { .. }
+        | ShapeKind::Box { .. }
+        | ShapeKind::Cylinder { .. }
+        | ShapeKind::Cone { .. }
+        | ShapeKind::Sphere { .. }
+        | ShapeKind::Revolve { .. }
+        | ShapeKind::RevolveProfile { .. }
+        | ShapeKind::Extrude { .. }
+        | ShapeKind::Sweep { .. }
+        | ShapeKind::SweepSections { .. }
+        | ShapeKind::Loft { .. }
+        | ShapeKind::PlacedLoft { .. }
+        | ShapeKind::Gear { .. }
+        | ShapeKind::ImportedSolid { .. }
+        | ShapeKind::ImportedAssembly { .. } => &[],
+    }
+}
+
+/// The one of these `regions`, or of the bodies that they are made of, that is an emitted part itself (and not only built
+/// in the same way), and that a deliverable with these `frames` puts somewhere else than what is `taken` there. (A blank
+/// of that goes with it.)
 fn region_elsewhere(
     design: &Design,
     frames: &Frames,
@@ -344,7 +402,6 @@ fn region_elsewhere(
         frame.is_some_and(|frame| frame.place.is_none() || frame.place != first.place)
             && !(taken.values()).any(|&(call, _)| any_below(design, call, |x| x == id))
     };
-    // (The members of a `union` are regions, and what another `intersect` is made of.)
     let mut seen = BTreeSet::new();
     while let Some(id) = regions.pop() {
         if !seen.insert(id) {
@@ -354,9 +411,7 @@ fn region_elsewhere(
             return Some(id);
         }
         if let Some(shape) = design.shapes.get(id.0) {
-            if matches!(shape.kind, ShapeKind::Union | ShapeKind::Intersect) {
-                regions.extend(&shape.inputs);
-            }
+            regions.extend(bodies_of(shape));
         }
     }
     None
