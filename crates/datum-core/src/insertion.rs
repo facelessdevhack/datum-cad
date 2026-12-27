@@ -6001,11 +6001,7 @@ fn joint_motions(
             continue;
         }
         // The receiver is the member owning the connector's first interface.
-        let recv = if crate::assembly::interface_owner(design, conn.a) == Some(edge.b) {
-            edge.b
-        } else {
-            edge.a
-        };
+        let recv = edge.a;
         let partner = if edge.a == m { edge.b } else { edge.a };
         let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, recv)
         else {
@@ -12211,7 +12207,7 @@ mod tests {
                 index: 0,
             }],
             edges: Vec::new(),
-            dangling: Vec::new(),
+            ..Default::default()
         };
         let solved = SolveResult {
             placements: vec![Some(crate::assembly::Transform {

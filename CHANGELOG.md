@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.45.22.0] - 2026-12-27
+## [0.45.23.0] - 2026-12-27
 
 ### Fixed
 
@@ -13,6 +13,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (#227).
 - **A flat film between two bodies that are nearly flush is no longer lost.** Where a body leaned over another one by some hundredths
   of a degree, `fuse` could leave out what stood above it by up to 0.001 mm, without an error.
+
+## [0.45.22.0] - 2026-12-27
+
+### Fixed
+
+- **A connector seats the part it names, wherever that stands in the assembly.** With a moved copy, a pattern or a jig that was
+  cut with the part listed before it, the connector took that one: the STEP and the print files had the wrong part in the
+  seat, and datum said OK. The order of the members no longer decides anything (#262).
+- **A connector that cannot do what it says is an error, and the message says what to write.** Until now it was dropped without
+  a word, and `datum assembly` could say "no collisions" of parts inside each other. E0336: two members are meant in the same
+  way. E0337: a connector on a `union` in an assembly would have to move a group (#263). E0338: the parts are moved, cut or
+  fused as one group, as in `emit move(union(base, lid), …)` or a section view, and would stay where they were built;
+  or nothing joins them to the first part (#267). Where all parts stand in their seats already, nothing changes.
+- **`pocket_to_fit` cuts the pocket in the middle of its base**, also when the base is moved, turned, drilled or no box. It was
+  cut at the origin, and the fit gate passed with "957 mm" of clearance (#265). The gate also passed falsely where a
+  connector places the pocket or where the bought part is moved in the source. A pocket that removes nothing is E0456, and
+  so is one that cuts its base in pieces.
+
+**Whoever exported a design of one of these kinds should look at the files again.**
 
 ## [0.45.21.0] - 2026-12-27
 

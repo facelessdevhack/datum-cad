@@ -345,8 +345,7 @@ fn part_measurement_keys_require_identity_compound_inputs() {
             let marker = box(1mm, 1mm, 1mm);
             glue(provide(a.head, Pad { d: 1mm }, move(marker, OFFSET, 0mm, 0mm)),
                  provide(b.tail, Pad { d: 1mm }, marker));
-            emit move(fuse(a, b), 1mm, 0mm, 0mm);
-            emit assembly(a, b);
+            emit assembly(a, b, move(fuse(a, b), 1mm, 0mm, 0mm));
         }
     "#;
     for (offset, cacheable) in [("0mm", true), ("8mm", false)] {
