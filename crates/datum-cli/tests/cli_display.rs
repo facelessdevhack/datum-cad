@@ -2609,3 +2609,134 @@ fn main() {
         );
     }
 }
+
+/// What is wrong with the corners of a scene's triangles: each belongs into the box of its face and
+/// onto its exact surface, with the normal that surface has there.
+fn astray(scene: &Scene) -> Vec<String> {
+    use math::{along, dot, length, sub, unit, wide};
+    let mut out = Vec::new();
+    for (t, &f) in scene.mesh.triangles.iter().zip(&scene.mesh.triangle_face) {
+        let face = &scene.faces[f as usize];
+        for v in t.map(|v| v as usize) {
+            let (p, normal) = (wide(scene.mesh.positions[v]), wide(scene.mesh.normals[v]));
+            let outside = |k: usize| (face.bbox.min[k] - p[k]).max(p[k] - face.bbox.max[k]);
+            // How far off the surface, and the normal there.
+            let round = |from: [f64; 3], radius: f64, internal: bool| {
+                let way = if internal { -1.0 } else { 1.0 };
+                let out = unit(from).map(|n| n.map(|x| way * x));
+                ((length(from) - radius).abs(), out)
+            };
+            let (off, right) = match face.surface {
+                Surface::Plane { origin, normal } => {
+                    (dot(sub(p, origin), normal).abs(), Some(normal))
+                }
+                Surface::Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                    internal,
+                } => {
+                    let from = sub(p, origin);
+                    round(along(from, axis, -dot(from, axis)), radius, internal)
+                }
+                Surface::Sphere {
+                    center,
+                    radius,
+                    internal,
+                } => round(sub(p, center), radius, internal),
+                _ => (0.0, Some(normal)),
+            };
+            let turned = right.is_none_or(|right| length(sub(normal, right)) > 1e-3);
+            if (0..3).any(|k| outside(k) > 1e-3) || off > 1e-3 || turned {
+                out.push(format!("face {f} at {p:?}, {normal:?}: {off} mm off"));
+            }
+        }
+    }
+    out
+}
+
+// Value: protects=the parts of an imported STEP assembly are drawn where the file puts them, inside
+// as at their edges, whether they are moved, turned or in an assembly within the assembly;
+// fails_when=the mesh of a face is taken in the frame of its component and drawn in that of the
+// body (issue #351: spikes); why_new=no scene of an assembly file was looked at;
+// seam=datum-kernel viewer/display.rs LocalFace::of; no_claim=what a picture of it looks like
+#[test]
+fn the_parts_of_an_imported_assembly_are_drawn_where_the_file_puts_them() {
+    let dir = Dir::new("placed");
+    let build = |name: &str, source: &str| {
+        let design = dir.write(&format!("{name}.datum"), source);
+        let (design, step) = (design.to_string_lossy(), dir.join(&format!("{name}.step")));
+        ok(&["build", &design, "-o", &step.to_string_lossy()]);
+        show(&design, &[])
+    };
+    // A ball on a rod with a groove along it.
+    let peg = "fn peg() -> Solid {
+        let groove = move(cylinder(4mm, 30mm, datum_z()), 5mm, 0mm, -1mm);
+        let ball = move(sphere(16mm), 0mm, 0mm, 24mm);
+        return cut(fuse(cylinder(10mm, 20mm, datum_z()), ball), groove);
+    }";
+    let two = |second: &str| {
+        format!("fn main() {{ process fdm; emit assembly(peg(), move({second}, 100mm, 30mm, 0mm)); }}\n{peg}")
+    };
+    let made = [
+        ("moved", build("moved", &two("peg()"))),
+        ("turned", build("turned", &two("rotate(peg(), 1, 2, 3, 70deg)"))),
+        (
+            "nested",
+            build(
+                "nested",
+                "import_geometry pair \"turned.step\";
+                 fn main() { emit assembly(pair, move(rotate(pair, 3, -1, 2, 50deg), 5mm, 200mm, 10mm)); }",
+            ),
+        ),
+    ];
+    let balls = |scene: &Scene| -> Vec<[f64; 3]> {
+        let centers = scene.faces.iter().filter_map(|f| match f.surface {
+            Surface::Sphere { center, .. } => Some(center),
+            _ => None,
+        });
+        centers.collect()
+    };
+    let mut wrong = Vec::new();
+    for (name, made) in made {
+        let there = balls(&made.scene);
+        assert!(there.len() >= 2, "{name}: {there:?}");
+        for how in ["import_geometry", "import_assembly"] {
+            let source = format!("{how} g \"{name}.step\";\nfn main() {{ emit g; }}\n");
+            let design = dir.write(&format!("{name}_{how}.datum"), &source);
+            let shown = show(&design.to_string_lossy(), &[]);
+            shown.check();
+            // Each ball stands where it stood in the design that wrote the file.
+            let back = balls(&shown.scene);
+            let near = |a: &[f64; 3], b: &[f64; 3]| math::length(math::sub(*a, *b)) < 1e-4;
+            assert_eq!(back.len(), there.len(), "{name}, {how}");
+            assert!(
+                there.iter().all(|a| back.iter().any(|b| near(a, b))),
+                "{name}, {how}: {there:?} {back:?}"
+            );
+            let astray = astray(&shown.scene);
+            if let Some(first) = astray.first() {
+                let all = 3 * shown.scene.mesh.triangles.len();
+                wrong.push(format!(
+                    "{name}, {how}: {} of {all} corners, {first}",
+                    astray.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Faces have a place of their own without any file, too: the ball at the end of a printed leaf.
+#[test]
+fn every_corner_of_a_printed_leaf_is_on_its_face() {
+    for name in [
+        "printed_leaf_spring",
+        "printed_leaf_stem",
+        "printed_living_hinge",
+    ] {
+        let shown = show(&example(&format!("{name}.datum")), &[]);
+        let astray = astray(&shown.scene);
+        assert!(astray.is_empty(), "{name}: {} {}", astray.len(), astray[0]);
+    }
+}
