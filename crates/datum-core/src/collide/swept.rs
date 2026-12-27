@@ -20,7 +20,8 @@ use super::{clip_polygon, cross, dot, moved_tri, scale, sub, Aabb, MeshInstance,
 /// 0.25 mm, of up to 1.25 mm³ in one of 0.05 mm.
 const STEP_MM: f64 = 0.02;
 
-/// The most poses of one stretch.
+/// The most poses of one stretch. One that needs more (over 20 mm, so only where a way of more than 80 m
+/// is looked at in the most samples there are) is not read: a wider step would hide a wall.
 const MAX_POSES: usize = 1024;
 
 /// A face whose normal is nearer than this to square to the way lies along it.
@@ -36,7 +37,8 @@ pub(crate) struct Between {
 
 impl Between {
     /// `a` carried `lo..hi` mm along the unit `axis` past the still `b`. `None` when more boxes and
-    /// triangles have to be looked at than are left of `work`, which they are taken from.
+    /// triangles have to be looked at than are left of `work`, which they are taken from, or when the
+    /// stretch needs more than [`MAX_POSES`].
     pub(crate) fn read(
         a: &MeshInstance,
         b: &MeshInstance,
@@ -44,7 +46,11 @@ impl Between {
         (lo, hi): (f64, f64),
         work: &mut usize,
     ) -> Option<Between> {
-        let steps = ((hi - lo) / STEP_MM).ceil().clamp(2.0, MAX_POSES as f64) as usize;
+        let steps = ((hi - lo) / STEP_MM).ceil().max(2.0);
+        if steps > MAX_POSES as f64 {
+            return None;
+        }
+        let steps = steps as usize;
         let mut out = Between {
             lo,
             step: (hi - lo) / steps as f64,
@@ -280,6 +286,17 @@ mod tests {
             (0.0, 2.0),
         );
         assert!((turned - shared).abs() < 1e-9, "{turned}");
+    }
+
+    // Value: protects=a wall is not lost between poses that lie far apart; fails_when=a long stretch is
+    // read in the most poses there are, however far apart.
+    #[test]
+    fn a_stretch_too_long_for_its_poses_is_not_read() {
+        let sheet = block([0.0; 3], [10.0, 10.0, 0.04]);
+        let wall = block([-5.0, -5.0, 50.0488], [15.0, 15.0, 50.0888]);
+        let read = |hi: f64| Between::read(&sheet, &wall, [0.0, 0.0, 1.0], (0.0, hi), &mut 1_000);
+        assert!(read(100.0).is_none());
+        assert!(read(20.0).is_some());
     }
 
     // Value: protects=a part that slides on its seat, or leaves it, is not taken for one that meets
