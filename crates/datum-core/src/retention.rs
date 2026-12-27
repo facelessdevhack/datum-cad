@@ -3098,8 +3098,10 @@ fn probe_spin(
         probe.tainted = true;
         return probe;
     }
-    // Axisymmetric: each turned copy still fills the part's own volume.
-    let fills = |shared: f64, own: f64| shared >= own * (1.0 - 1e-6) - 1e-6;
+    // Axisymmetric: each turned copy still fills the part's own volume, but for what no proof sees. (A
+    // millionth of a large part is a lug that one would.)
+    let known = |own: f64| 1e-6 * own + 1e-6;
+    let fills = |shared: f64, own: f64| shared >= own - known(own).min(MOTION_CLEARANCE_ALLOWANCE);
     let place = crate::discharge::OwnPlace::measure(backend, h, &turned);
     let filled = |backend: &mut _, enough: &dyn Fn(f64, f64) -> bool| match &place {
         Ok(place) => place.filled(backend, enough).ok().flatten(),
@@ -3111,10 +3113,11 @@ fn probe_spin(
         probe.symmetric = true;
         return probe;
     }
-    // It is not axisymmetric only where more is missing than the kernel can lose.
+    // It is not axisymmetric only where more is missing than the kernel can lose, and than its volumes are
+    // known to.
     let area = backend.surface_area(h).ok().filter(|_| fits.is_some());
     let missing = area.is_some_and(|area| {
-        let nearly = |shared: f64, own: f64| fills(shared + AS_ONE_FACE_MM * area, own);
+        let nearly = |shared: f64, own: f64| shared >= own - known(own).max(AS_ONE_FACE_MM * area);
         filled(backend, &nearly) == Some(false)
     });
     probe.tainted |= !missing;
@@ -3369,15 +3372,20 @@ mod tests {
             point: [0.0; 3],
             partner: 1,
         };
-        // The disc of the issue. What lies within 1e-5 mm of its surface is 0.006 mm³.
-        let (own, area) = (546.637, 581.0);
-        for (lost, symmetric, free) in [
-            (0.0, true, false),
-            (5e-4, true, false),
-            (7e-4, false, false),
-            (5e-3, false, false),
-            (7e-3, false, true),
-            (1.0, false, true),
+        // The disc of the issue: what lies within 1e-5 mm of its surface is 0.00581 mm³. And a large one,
+        // Ø400 × 240 mm: a small lug on it is more than nothing.
+        let (disc, large) = ((546.637, 581.0), (30_159_289.0, 552_920.0));
+        for ((own, area), lost, symmetric, free) in [
+            (disc, 0.0, true, false),
+            (disc, 5e-4, true, false),
+            (disc, 7e-4, false, false),
+            (disc, 5.8e-3, false, false),
+            (disc, 5.9e-3, false, true),
+            (disc, 6.1e-3, false, true),
+            (disc, 1.0, false, true),
+            (large, 5e-3, true, false),
+            (large, 27.0, false, false),
+            (large, 64.0, false, true),
         ] {
             let mut kernel = Losing { own, lost, area };
             let p = probe_spin(&mut kernel, &[Some(BODY)], 0, &claim, false);

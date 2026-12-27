@@ -684,11 +684,12 @@ fn a_hairline_stem_is_not_an_attachment_e0741() {
 }
 
 // Value: protects=a part whose bodies a `union` only puts together is neither proven attached to its joint
-// feature nor proven loose, and a contact that is too small stays a failure where nothing went uncounted;
+// feature nor proven loose, and a contact that is too small stays a failure where nothing went uncounted, or
+// where all that can have gone uncounted is too small as well (a hairline);
 // fails_when=the area of contact is read from the surfaces of solids that touch (no common face: "shares
 // NO face with the rest") or run through each other (the wall inside is counted as contact); why_new=
 // issue #95, the parts tested above are welded, or stand apart; seam=volume_of_solids_apart,
-// contact_not_counted; no_claim=how such a part holds once it is printed
+// contact_is_enough, contact_at_most; no_claim=how such a part holds once it is printed
 #[test]
 fn bodies_that_a_union_puts_together_do_not_tell_how_a_feature_is_attached() {
     let plate = "move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm)";
@@ -726,6 +727,41 @@ fn bodies_that_a_union_puts_together_do_not_tell_how_a_feature_is_attached() {
         "{:#?}",
         r.rows[0].kernel
     );
+    // The hairline stem again, whose end only touches the socket, or whose plate is there twice.
+    let stem = "move(box(0.5mm, 0.5mm, 1.1mm), 9.75mm, -0.25mm, 3.9mm)";
+    for cup in [
+        moved(&format!("fuse({plate}, {stem}), sock")),
+        moved(&format!("fuse({plate}, {stem}, sock), {plate}")),
+    ] {
+        let src = pair("process fdm;", SNAP, &cup, "");
+        let r = report(&design(
+            &src.replace("4mm + j.receiver_bottom", "5mm + j.receiver_bottom"),
+        ));
+        let attached = &r.rows[0].kernel.attached;
+        assert_eq!(attached.code, "E0741", "{cup}: {attached:?}");
+        let told = attached.detail.contains("over no more than 0.5")
+            && attached.detail.contains("3.24mm²");
+        assert!(told, "{cup}: {attached:?}");
+    }
+}
+
+// Value: protects=a hairline is no attachment, however large the part is; fails_when=the round-off allowed for
+// the surfaces of the whole part (4 mm² here) is more than the contact that is needed, so 0.25 mm² passed as
+// "≥ 3.24mm²"; why_new=the parts tested above are small; seam=contact_is_enough; no_claim=a contact of just
+// less than what is needed, which on such a part is undecided
+#[test]
+fn a_hairline_on_a_very_large_part_is_not_an_attachment_e0741() {
+    let plate = "move(box(700mm, 700mm, 600mm), -340mm, -350mm, -596mm)";
+    let attached = |body: &str, at: &str| {
+        let src = pair("process fdm;", SNAP, &format!("fuse({body}, sock)"), "");
+        let src = src.replace("4mm + j.receiver_bottom", at);
+        report(&design(&src)).rows[0].kernel.attached.clone()
+    };
+    let stem = "move(box(0.5mm, 0.5mm, 1.1mm), 9.75mm, -0.25mm, 3.9mm)";
+    let l = attached(&format!("{plate}, {stem}"), "5mm + j.receiver_bottom");
+    assert_eq!(l.code, "E0741", "{l:?}");
+    let l = attached(plate, "4mm + j.receiver_bottom");
+    assert_eq!(l.status, Status::Pass, "{l:?}");
 }
 
 // Value: protects=a part with a mesh that faces inwards proves nothing about its joint: the volume of such

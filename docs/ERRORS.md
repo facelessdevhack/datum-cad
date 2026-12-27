@@ -881,8 +881,9 @@ the assembly.
 member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
 What a part made of bodies round about that one axis is; else the part turned by 10° must fill its own
-place. Where no more of it is missing than lies within 0.00001 mm of its surface (nearer than that the
-kernel takes two faces for one), the claim is `INDETERMINATE`.
+place, but for a millionth of it and never more than 0.01 mm³. Where more is missing, but no more than
+that millionth or than lies within 0.00001 mm of its surface (nearer than that the kernel takes two faces
+for one), the claim is `INDETERMINATE`.
 The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
 is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
 A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
@@ -1584,7 +1585,8 @@ whole designed face is attached as well as the joint can be):
 The floor rules out hairline / edge / point contact; it is not a strength proof of the part
 (model that with a `load_case`, LANGUAGE.md §9.2). The message names the feature, the
 measured contact and the floor. Where solids of the part that a `union` put together touch the feature
-or run through each other, the surfaces do not tell the contact: that is INDETERMINATE (`W0721`).
+or run through each other, or a very large part has a contact near the floor, the surfaces do not tell the
+contact: that is INDETERMINATE (`W0721`), unless all that there can be of it is below the floor.
 **Fix:** fuse the feature onto the part's body over its attachment face (or embed it
 deeper).
 
@@ -1995,8 +1997,9 @@ A `dovetail_joint` whose features no `joint(socket, tail)` joins: none of its pr
 #### W0789 — a measured dovetail proof not decided (`datum assembly`; exit 3)
 
 The kernel could not build or measure the halves / features (or no kernel: the stub backend), or a half is
-made of solids that a `union` put together, so how far its tail is attached cannot be told: weld them with
-`fuse`. Never a pass. **Fix:** the detail names what was not measured.
+made of solids that a `union` put together, so how far its tail is attached cannot be told (unless all the
+contact that there can be is too small: E0799): weld them with `fuse`. Never a pass. **Fix:** the detail
+names what was not measured.
 
 ---
 

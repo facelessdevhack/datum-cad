@@ -3851,9 +3851,12 @@ pub(crate) fn nothing_outside(
 /// it, `inside` (mm³; the volumes at least and at most, as of [`body_volume`]). If not, the cut kept or
 /// dropped some of the feature, and its result is not the rest of the part.
 pub(crate) fn adds_up(rest: (f64, f64), inside: f64, whole: (f64, f64)) -> bool {
+    // (Of a part much larger than its feature the volume may be known less closely. But a cut that went
+    // wrong is off by some of the feature, however large the part: no more than a hundredth of that.)
+    let of_whole = (PHYSICAL_RELATIVE_EPSILON * whole.1).min(1e-2 * inside);
     let allowed = (crate::insertion::MOTION_CLEARANCE_ALLOWANCE)
         .max(1e-3 * inside)
-        .max(PHYSICAL_RELATIVE_EPSILON * whole.1);
+        .max(of_whole);
     let off = |rest: f64, whole: f64| (rest + inside - whole).abs();
     off(rest.0, whole.1).max(off(rest.1, whole.0)) <= allowed
 }
@@ -3875,14 +3878,25 @@ pub(crate) fn volume_of_solids_apart(
     Err(crate::geom::GeometryError::new(why))
 }
 
-/// Why a contact between `feature` and the rest of `part` that was found too small is no proof: a solid that
-/// only touches the feature has no face in common with it, so where it does is not counted. `None` where no
-/// solid but the feature's own is there.
-pub(crate) fn contact_not_counted(
+/// Whether `feature` shares the `need` mm² that it has to with the rest of `part`, of which the surfaces say
+/// `contact` ± `slack`. An error where they do not tell it: `slack` grows with the part, and a solid that only
+/// touches the feature has no face in common with it, so where it does is not counted.
+pub(crate) fn contact_is_enough(
     backend: &mut (impl GeometryBackend + ?Sized),
     part: Handle,
     feature: Handle,
-) -> Option<String> {
+    (contact, slack): (f64, f64),
+    need: f64,
+) -> Result<bool, String> {
+    // (A feature that is fused over its whole designed face may have just what it needs.)
+    if contact + slack.min(1e-2 * need) >= need * (1.0 - 1e-6) {
+        return Ok(true);
+    }
+    if contact + slack >= need * (1.0 - 1e-6) {
+        return Err(format!(
+            "the part is too large to tell a contact of {contact:.3}mm² from its surface"
+        ));
+    }
     let mark = backend.arena_mark();
     let others = (|| {
         let solids = backend.solids_of(part)?;
@@ -3899,10 +3913,33 @@ pub(crate) fn contact_not_counted(
     })();
     let _ = backend.arena_truncate(mark);
     match others {
-        Ok(false) => None,
-        Ok(true) => Some(format!("solids of it only touch each other: {WELD_IT}")),
-        Err(e) => Some(e.message),
+        Ok(false) => Ok(false),
+        Ok(true) => Err(format!("solids of it only touch each other: {WELD_IT}")),
+        Err(e) => Err(e.message),
     }
+}
+
+/// The area (mm²) at most over which `feature` touches `rest`, the rest of its part: all the surface that this
+/// has where the feature is, whether its solids are welded, only touch or run through each other. `None`: not
+/// known, also where it has none there, for the rest of a part that is one piece touches the feature.
+pub(crate) fn contact_at_most(
+    backend: &mut (impl GeometryBackend + ?Sized),
+    rest: Handle,
+    feature: Handle,
+) -> Option<f64> {
+    /// How far around the feature (mm) is looked, so that no face of the contact is on the edge of it.
+    const AROUND: f64 = 0.01;
+    let mark = backend.arena_mark();
+    let area = (|| {
+        let crate::geom::BBox { min, max } = backend.measure_bbox(feature)?;
+        let [x, y, z] = std::array::from_fn(|k| max[k] - min[k] + 2.0 * AROUND);
+        let near = backend.box3(x, y, z)?;
+        let near = backend.translate(near, min[0] - AROUND, min[1] - AROUND, min[2] - AROUND)?;
+        let near = backend.intersect(rest, near)?;
+        backend.surface_area(near)
+    })();
+    let _ = backend.arena_truncate(mark);
+    area.ok().filter(|area| *area > 0.0)
 }
 
 /// Whether the body `h` shares so much with each of `copies`, itself somewhere else, that `enough`
@@ -4761,6 +4798,12 @@ mod tests {
         assert!(adds_up((rest, rest), feature, part));
         assert!(adds_up((rest - 0.5, rest + 0.5), feature, part));
         assert!(!adds_up(part, feature, part), "the part handed back");
+        // Of a part of 200 litres not every mm³ is known, but a hundredth of its feature is.
+        let large = 2e8;
+        let of_large = |rest: f64| adds_up((rest, rest), 100.0, (large, large));
+        assert!(of_large(large - 100.5));
+        assert!(!of_large(large - 98.0));
+        assert!(!of_large(large), "the large part handed back");
         assert!(!adds_up((rest - 2.0, rest - 2.0), feature, part), "a loss");
         // How much there is of either is not known well enough.
         assert!(!adds_up((rest - 2.0, rest + 2.0), feature, part));

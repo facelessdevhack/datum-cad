@@ -239,6 +239,37 @@ fn a_tail_butted_on_its_half_is_attached_a_hairline_one_is_not() {
     }
 }
 
+// Value: protects=a tail that a `union` only puts beside its half is not proven attached, nor proven loose
+// unless all the contact there can be is too small; fails_when=a hairline that touches the tail is INDETERMINATE,
+// or a whole root that touches the half is "shares no face"; why_new=issue #95, the halves tested above are
+// welded; seam=contact_is_enough, contact_at_most; no_claim=how such a half holds once it is printed
+#[test]
+fn a_tail_that_only_touches_its_half_is_undecided_and_on_a_hairline_it_is_not_attached() {
+    let half = |bodies: &str| {
+        let welded = "let tail_half = fuse(cut(move(box(30mm, 60mm, 10mm), -30mm, -30mm, 0mm), pilot), t1, t2);";
+        let put = format!("let tail_half = move(union({bodies}, t1, t2), 0mm, 0mm, 0mm);");
+        report(&design(&variant(welded, &put)))
+    };
+    // The plate up to the tails' root face (x = −1), and 1 mm short of it with a stem to each tail.
+    let r = half("cut(move(box(30mm, 60mm, 10mm), -31mm, -30mm, 0mm), pilot)");
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.status, Status::Indeterminate, "{l:?}");
+        assert!(l.detail.contains("only touch each other"), "{l:?}");
+    }
+    let stem = |y: &str| format!("move(box(1.5mm, 0.5mm, 0.5mm), -2.5mm, {y}, 4mm)");
+    let r = half(&format!(
+        "fuse(cut(move(box(30mm, 60mm, 10mm), -32mm, -30mm, 0mm), pilot), {}, {})",
+        stem("-15.25mm"),
+        stem("14.75mm")
+    ));
+    for row in &r.rows {
+        let l = &row.kernel.intact;
+        assert_eq!(l.code, "E0799", "{l:?}");
+        assert!(l.detail.contains("over no more than 0.5"), "{l:?}");
+    }
+}
+
 #[test]
 fn a_tail_half_in_two_pieces_is_e0799() {
     // A stray block fused into the tail half, clear of the plate: the tails sit on the plate,

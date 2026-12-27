@@ -5246,7 +5246,7 @@ type Rest = Result<Option<crate::geom::Handle>, String>;
 /// BOOLEAN difference `whole \ feature`, measured. `Ok(None)` only when the difference is
 /// truly empty (measured, or the feature encloses the whole part). An error where the
 /// difference and what the part shares with the feature do not add up to the part.
-fn part_rest(
+pub(crate) fn part_rest(
     backend: &mut impl crate::geom::GeometryBackend,
     whole: crate::geom::Handle,
     feat: crate::geom::Handle,
@@ -5302,6 +5302,7 @@ fn rest_of(
     cut: crate::geom::GeometryResult<crate::geom::Handle>,
 ) -> crate::geom::GeometryResult<Option<crate::geom::Handle>> {
     use crate::discharge::{adds_up, body_volume, WELD_IT};
+    use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
     let volume = body_volume(backend, whole)?;
     match cut {
         Ok(h) => {
@@ -5313,7 +5314,9 @@ fn rest_of(
             } else {
                 body_volume(backend, h)?
             };
-            if !adds_up(left, inside, volume) {
+            // (Nothing is left only where the feature holds all of the part that a proof would see.)
+            let lost = empty && volume.1 - inside > MOTION_CLEARANCE_ALLOWANCE;
+            if lost || !adds_up(left, inside, volume) {
                 return Err(crate::geom::GeometryError::new(format!(
                     "the rest of the part cannot be told from its joint feature ({}mm³ and the \
                      feature's {}mm³ are not the part's {}mm³): {WELD_IT}",
@@ -5327,7 +5330,7 @@ fn rest_of(
         // An empty difference may surface as a kernel error: accept it only when the
         // feature measurably encloses the whole part.
         Err(e) => {
-            let eps = 1e-6 * volume.1.max(1.0);
+            let eps = (1e-6 * volume.1.max(1.0)).min(MOTION_CLEARANCE_ALLOWANCE);
             match nothing_outside(backend, whole, inside, eps)? {
                 true => Ok(None),
                 false => Err(e),
@@ -5941,8 +5944,33 @@ fn feature_attached(
                  feature (see `intact`)"
             ));
         }
-        let apart = crate::discharge::volume_of_solids_apart(backend, a.part);
-        apart.map_err(|e| e.to_string())?;
+        let too_small = |contact: f64, how: String| {
+            ProofLine::fail(
+                "E0741",
+                Some(contact - need),
+                format!(
+                    "NOT ATTACHED: the {what} ({role}) {how} — it needs at least {why}; a \
+                     hairline joint feature breaks off its part before the joint comes apart"
+                ),
+                format!(
+                    "fuse the {what} onto the body of its part over its {body} (or embed it \
+                     deeper), so the interface carries the joint's load"
+                ),
+            )
+        };
+        // Where the surfaces do not tell the contact, it is proven too small if all that there can be is.
+        let not_told = |backend: &mut _, why: String| {
+            let most = crate::discharge::contact_at_most(backend, rest, a.feature);
+            let most = most.filter(|most| *most < need * (1.0 - 1e-6)).ok_or(why)?;
+            let how = format!(
+                "touches the rest of its part over no more than {}mm²",
+                num(most)
+            );
+            Ok(Err(too_small(most, how)))
+        };
+        if let Err(e) = crate::discharge::volume_of_solids_apart(backend, a.part) {
+            return not_told(backend, e.to_string());
+        }
         let af = backend.surface_area(a.feature).map_err(|e| e.to_string())?;
         let ar = backend.surface_area(rest).map_err(|e| e.to_string())?;
         let ap = backend.surface_area(a.part).map_err(|e| e.to_string())?;
@@ -5958,29 +5986,20 @@ fn feature_attached(
             ));
         }
         let contact = contact.max(0.0);
-        if contact + slack < need * (1.0 - 1e-6) {
-            if let Some(why) = crate::discharge::contact_not_counted(backend, a.part, a.feature) {
-                return Err(why);
+        let told = (contact, slack);
+        match crate::discharge::contact_is_enough(backend, a.part, a.feature, told, need) {
+            Err(why) => return not_told(backend, why),
+            Ok(false) => {
+                let how = if contact <= slack {
+                    "shares NO face with the rest of its part (a gap, or contact only along an edge \
+                     or at a point)"
+                        .to_string()
+                } else {
+                    format!("touches the rest of its part over only {}mm²", num(contact))
+                };
+                return Ok(Err(too_small(contact, how)));
             }
-            let how = if contact <= slack {
-                "shares NO face with the rest of its part (a gap, or contact only along an edge \
-                 or at a point)"
-                    .to_string()
-            } else {
-                format!("touches the rest of its part over only {}mm²", num(contact))
-            };
-            return Ok(Err(ProofLine::fail(
-                "E0741",
-                Some(contact - need),
-                format!(
-                    "NOT ATTACHED: the {what} ({role}) {how} — it needs at least {why}; a \
-                     hairline joint feature breaks off its part before the joint comes apart"
-                ),
-                format!(
-                    "fuse the {what} onto the body of its part over its {body} (or embed it \
-                     deeper), so the interface carries the joint's load"
-                ),
-            )));
+            Ok(true) => {}
         }
         Ok(Ok((
             contact - need,
@@ -8499,12 +8518,12 @@ mod tests {
     use super::*;
     use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, SolidOverlap};
 
-    /// A part of 1000 mm³ that shares 100 mm³ with its joint feature, and what the kernel says a cut
-    /// leaves of it.
+    /// A part, what it shares with its joint feature, and what the kernel says a cut leaves of it (mm³).
     struct Cutting {
-        /// The volume of what is left; `None`: the cut fails.
+        /// `None`: the cut fails.
         left: Option<f64>,
         whole: f64,
+        inside: f64,
     }
     const PART: Handle = Handle(0);
     const FEATURE: Handle = Handle(1);
@@ -8530,7 +8549,7 @@ mod tests {
             Ok(Vec::new())
         }
         fn common_volume(&mut self, _: Handle, _: Handle) -> GeometryResult<f64> {
-            Ok(100.0)
+            Ok(self.inside)
         }
         fn cylinder(&mut self, _: f64, _: f64) -> GeometryResult<Handle> {
             unreachable!()
@@ -8566,18 +8585,38 @@ mod tests {
 
     // Value: protects=a cut that hands the part back, or loses some of it, is never taken for the rest of
     // the part; fails_when=the result of the cut is not held against the part and its feature: the whole
-    // part was "not the joint feature" in the keep-out space, E0739 (issue #95); why_new=the kernel of
-    // that issue is gone, and this one cuts the issue's design right; seam=part_rest, rest_of;
+    // part was "not the joint feature" in the keep-out space, E0739 (issue #95), or it is held against the
+    // part alone, whose allowance is more than all of a small feature; why_new=the kernel of that issue is
+    // gone, and this one cuts the issue's design right; seam=part_rest, rest_of, adds_up;
     // no_claim=what the proofs say without a rest (datum-occt joints.rs)
     #[test]
     fn a_cut_that_does_not_add_up_leaves_no_rest() {
-        let rest = |left, whole| part_rest(&mut Cutting { left, whole }, PART, FEATURE);
+        let rest_of = |left, whole, inside| {
+            let mut kernel = Cutting {
+                left,
+                whole,
+                inside,
+            };
+            part_rest(&mut kernel, PART, FEATURE)
+        };
+        let rest = |left, whole| rest_of(left, whole, 100.0);
         assert_eq!(rest(Some(900.0), 1000.0), Ok(Some(LEFT)));
         assert_eq!(rest(Some(0.0), 100.0), Ok(None));
         assert_eq!(rest(None, 100.0), Ok(None), "the part is its feature");
         assert_eq!(rest(None, 1000.0), Err("no cut".to_string()));
-        for wrong in [1000.0, 800.0, 0.0] {
-            let why = rest(Some(wrong), 1000.0).unwrap_err();
+        // However large the part is, and however large its feature.
+        let large = 2e8;
+        assert_eq!(rest(Some(large - 100.0), large), Ok(Some(LEFT)));
+        assert_eq!(rest_of(None, large, large - 100.0), Err("no cut".into()));
+        for wrong in [
+            rest(Some(1000.0), 1000.0),
+            rest(Some(800.0), 1000.0),
+            rest(Some(0.0), 1000.0),
+            rest(Some(large), large),
+            rest(Some(large - 50.0), large),
+            rest_of(Some(0.0), large, large - 100.0),
+        ] {
+            let why = wrong.unwrap_err();
             assert!(
                 why.contains("cannot be told from its joint feature"),
                 "{why}"
