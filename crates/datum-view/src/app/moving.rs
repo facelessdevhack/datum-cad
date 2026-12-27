@@ -539,11 +539,20 @@ impl Moving {
         self.pending = Some(change);
     }
 
-    /// Nothing more is on its way for what was let go. The parts go back to where the scene on
-    /// screen has them; a part that is held stays where it is.
-    pub fn built(&mut self, now: f64) {
+    /// Nothing more is on its way for what was let go.
+    pub fn wait_over(&mut self) {
         self.pending = None;
+    }
+
+    /// And no scene shows it: the parts go back to where the one on screen has them. A part that
+    /// is held stays where it is, and that is where Esc takes it from now on.
+    pub fn put_back(&mut self, now: f64) {
+        self.wait_over();
         self.ended = None;
+        // Unless that was never settled: then no build has had it, and Esc asks for it again.
+        if let Some(d) = self.drag.as_mut().filter(|d| d.before.resettle.is_none()) {
+            d.before = Before::default();
+        }
         let all: Vec<usize> = self.at.keys().copied().collect();
         for machine in all {
             if self.drag.as_ref().is_none_or(|d| d.machine != machine) {

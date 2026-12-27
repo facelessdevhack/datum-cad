@@ -1344,3 +1344,16 @@ fn a_scene_that_comes_before_the_word_of_the_change_is_shown() {
     assert_eq!(shown(&rig), 13);
     assert!(!rig.app().view.displaced_in_view());
 }
+
+#[test]
+fn a_build_that_fails_while_the_part_is_held_again_leaves_nothing_to_go_back_to_but_the_scene() {
+    let mut rig = ready();
+    let at = let_go_at_4(&mut rig);
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    rig.server.get().failed();
+    rig.settle();
+    rig.key(Key::Escape);
+    rig.settle();
+    assert!(!rig.app().view.displaced_in_view());
+}

@@ -546,14 +546,17 @@ impl ViewerApp {
         if newest.map(|s| s.generation) < build.shown {
             return;
         }
-        self.moving.built(self.now);
+        match self.waiting_scene {
+            Some(_) => self.moving.wait_over(),
+            None => self.moving.put_back(self.now),
+        }
         self.before_let_go = None;
         self.show_waiting();
     }
 
     /// The build that was to show a let go pose did not come: back to the last one that did.
     fn let_go_failed(&mut self) {
-        self.moving.built(self.now);
+        self.moving.put_back(self.now);
         self.before_let_go = None;
         self.show_waiting();
     }
@@ -2185,7 +2188,7 @@ impl ViewerApp {
                     return;
                 };
                 let action = (self.params_panel).hold_again(params, before, scene.generation, now);
-                self.moving.built(now);
+                self.moving.put_back(now);
                 self.wait_for_build();
                 self.act_on_session(&egui::Context::default(), action);
             }
