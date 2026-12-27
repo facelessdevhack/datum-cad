@@ -1413,7 +1413,11 @@ impl ViewerApp {
                 let hints = inspector::Hints {
                     alone: self.alone,
                     scrolling: self.scrolling,
-                    moves: (self.selection.picks.last()).and_then(|p| self.moving.details(p.node)),
+                    machine: !self.moving.hands().is_empty(),
+                    moves: (self.selection.picks.last()).and_then(|p| {
+                        let said = self.moving.details(p.node);
+                        said.or_else(|| moving::unjoined(s, p.node))
+                    }),
                 };
                 inspector::show(ui, s, &self.selection, &hints, out);
             }

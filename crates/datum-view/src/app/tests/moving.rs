@@ -554,6 +554,23 @@ fn what_is_said_beside_the_pointer_lies_over_the_bars() {
     assert!(bar.is_some() && note > bar, "{note:?} {bar:?}");
 }
 
+/// Parts that no joint holds, as a view over machines that are read from files: nobody is asked.
+#[test]
+fn details_say_why_nothing_moves_in_an_assembly_without_joints() {
+    let mut s = machine_scene(12);
+    s.assemblies.clear();
+    let p = parts(&s);
+    s.nodes[p.rig as usize].kind = "assembly".into();
+    s.nodes[p.legs[0] as usize].kind = "import_geometry".into();
+    let said = |node| crate::app::moving::unjoined(&s, node);
+    assert_eq!(said(p.head).as_deref(), Some("fixed: no joint holds it"));
+    let file = "fixed: it is read from a file, which has no joints";
+    assert_eq!(said(p.legs[0]).as_deref(), Some(file));
+    assert_eq!(said(p.rig), None);
+    let s = machine_scene(12);
+    assert_eq!(crate::app::moving::unjoined(&s, p.head), None);
+}
+
 /// A spring that is squeezed and a part that is pale: from the first answer until the scene of the
 /// build is there, and nothing of it once the part is put back.
 #[test]

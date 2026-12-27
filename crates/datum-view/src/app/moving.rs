@@ -1099,6 +1099,31 @@ fn amount(value: f64, unit: &str) -> String {
     }
 }
 
+/// What Details say of a part in an assembly without a single joint or bolt: there is nothing to
+/// ask the server about.
+pub fn unjoined(scene: &Scene, node: u32) -> Option<String> {
+    let part = scene.part_of(node)?;
+    let above = scene.path(part);
+    let assembled = above
+        .iter()
+        .any(|&n| scene.nodes[n as usize].kind == "assembly");
+    if !assembled || scene.assemblies.iter().any(|a| above.contains(&a.node)) {
+        return None;
+    }
+    // Parents come before what is below them.
+    let mut of_part = BTreeSet::from([part]);
+    for (n, node) in (0u32..).zip(&scene.nodes).skip(part as usize + 1) {
+        if node.parent.is_some_and(|p| of_part.contains(&p)) {
+            of_part.insert(n);
+        }
+    }
+    let from_file = |n: &u32| read_from_file(&scene.nodes[*n as usize].kind);
+    Some(match of_part.iter().any(from_file) {
+        true => "fixed: it is read from a file, which has no joints".into(),
+        false => "fixed: no joint holds it".into(),
+    })
+}
+
 /// What letting go makes of a number in `mm` or `deg`, but for the ends of a range.
 fn rounded(value: f64, unit: &str) -> f64 {
     let per = 1.0 / step(unit);
