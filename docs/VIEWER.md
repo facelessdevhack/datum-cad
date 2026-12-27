@@ -46,8 +46,9 @@ phone or tablet parts cannot be dragged; use the sliders. Nor can they under `da
 shows one part alone.
 
 A slider or number of **Parameters** that sets the position of a joint moves the parts at once, and
-builds when you let go. A joint that no parameter sets has a row of its own under **Joints**, with its
-value and a slider over its range. It is no parameter: the source does not know it by name, **Send to
+builds when you let go, or a moment after the last press of an arrow key. A joint that no parameter
+sets has a row of its own under **Joints**, with its value and a slider over its range; of several
+machines each has its own list. It is no parameter: the source does not know it by name, **Send to
 agent** hands the value over, and **Save** leaves it out of the file.
 
 After F, a standard view or a zoom to a part, the middle that the right button turns around is the
