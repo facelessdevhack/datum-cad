@@ -554,7 +554,7 @@ impl ViewerApp {
         }
         if self.reconnected {
             for m in &self.outbox {
-                self.link.send(&ClientMsg::Send(m.clone()));
+                self.link.send(&ClientMsg::Send(Box::new(m.clone())));
             }
         }
     }
@@ -2133,7 +2133,7 @@ impl ViewerApp {
         };
         // The server would not say which message it was that it could not read.
         self.toasts.forget(TOO_LARGE);
-        let frame = ClientMsg::Send(msg.clone());
+        let frame = ClientMsg::Send(Box::new(msg.clone()));
         let size = serde_json::to_string(&frame).map_or(0, |text| text.len());
         if size > MAX_CLIENT_FRAME {
             let [size, most] = [size, MAX_CLIENT_FRAME].map(|n| words::count(n as u64));

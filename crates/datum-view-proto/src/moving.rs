@@ -87,6 +87,9 @@ pub struct MachineRow {
     /// How far the joint can move; `None`: without an end. It can be wider than the range the
     /// design has with the present values: a design may narrow it to where it stands.
     pub range: Option<[f64; 2]>,
+    /// `range` is that of the pose the parts are drawn in.
+    #[serde(default)]
+    pub drawn: bool,
     /// The joint it sets, as the source writes it: what stops a part is named with this line.
     pub source: Option<SourceRef>,
 }
@@ -127,10 +130,14 @@ pub struct Joint {
     /// Unique in the design, and what a value for it is sent under: ``the joint between `arm` and
     /// `wrist` of `robot` ``. For people too.
     pub name: String,
-    /// The emitted assembly.
+    /// The emitted assembly, and which of the `emit`s of that name, from 1.
     pub assembly: String,
-    /// The two parts it joins.
+    #[serde(default = "first")]
+    pub copy: u32,
+    /// The two parts it joins, and which of the joints between them it is, from 1.
     pub members: [String; 2],
+    #[serde(default = "first")]
+    pub number: u32,
     /// Where the joint is written.
     pub source: Option<SourceRef>,
     /// The expression that gives its position; `None`: the source gives none.
@@ -145,6 +152,10 @@ pub struct Joint {
     /// writes the value into the source has to write a range too.
     #[serde(default)]
     pub unranged: bool,
+}
+
+fn first() -> u32 {
+    1
 }
 
 /// [`crate::Query::Pull`]: bring the point where a part is held nearer to the line of sight. Also

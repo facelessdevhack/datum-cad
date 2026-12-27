@@ -342,7 +342,7 @@ impl Tab {
         picks: Vec<PickContext>,
         view: ViewState,
     ) {
-        self.say(&ClientMsg::Send(ViewerMessage {
+        self.say(&ClientMsg::Send(Box::new(ViewerMessage {
             client_id: client_id.into(),
             text: text.into(),
             picks,
@@ -350,7 +350,7 @@ impl Tab {
             parameters: vec![],
             view,
             joints: Vec::new(),
-        }))
+        })))
         .await;
     }
 
@@ -397,7 +397,7 @@ impl Tab {
 
     /// "Send to agent": what the panel holds, as the page puts it together from its rows.
     async fn asks_for_what_it_tries(&mut self, client_id: &str, status: &BuildStatus) {
-        self.say(&ClientMsg::Send(ViewerMessage {
+        self.say(&ClientMsg::Send(Box::new(ViewerMessage {
             client_id: client_id.into(),
             text: String::new(),
             picks: vec![],
@@ -408,7 +408,7 @@ impl Tab {
                 ..ViewState::default()
             },
             joints: Vec::new(),
-        }))
+        })))
         .await;
     }
 
@@ -1626,7 +1626,7 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
         generation: 3,
         ..seen_from(&before, [1.0, -1.0, 1.0], [1000.0, 700.0], false)
     };
-    tab.say(&ClientMsg::Send(ViewerMessage {
+    tab.say(&ClientMsg::Send(Box::new(ViewerMessage {
         client_id: "a".into(),
         text: "make this 150".into(),
         picks: vec![],
@@ -1634,7 +1634,7 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
         parameters: vec![],
         view: now,
         joints: Vec::new(),
-    }))
+    })))
     .await;
     // Another tab is of the last build. The message alone keeps the first one now.
     tab.say(&ClientMsg::RefersTo { builds: vec![3] }).await;

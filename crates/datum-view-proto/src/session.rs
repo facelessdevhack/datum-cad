@@ -33,7 +33,7 @@ pub enum ClientMsg {
     /// The Reload button: build the opened design again.
     Reload,
     /// The user pressed Send.
-    Send(ViewerMessage),
+    Send(Box<ViewerMessage>),
     /// The builds this tab still refers to: the one it shows, and those of the picks in a
     /// message that is being written or on its way. The server keeps their geometry until the
     /// next list or the end of the connection.
