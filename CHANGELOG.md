@@ -4,13 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.45.20.0] - 2026-12-27
+## [0.45.22.0] - 2026-12-27
 
 ### Fixed
 
 - **A rail in a banked groove, and a dovetail whose upper face lies nearly flush with its block, fuse.** Where two faces
   cross at a very flat angle, their crossing line lost its end at the border of a face, and the bodies were refused with E0417
   (#227).
+- **A flat film between two bodies that are nearly flush is no longer lost.** Where a body leaned over another one by some hundredths
+  of a degree, `fuse` could leave out what stood above it by up to 0.001 mm, without an error.
+
+## [0.45.21.0] - 2026-12-27
+
+### Fixed
+
+- **A round whose surface lies more than 0.01 mm beside the rolling ball, or that sticks out over the next face at its end, is
+  refused (E0430)** with the place, instead of giving a wrong body. Of 2000 random round ends 32 were built wrong without an
+  error, by up to 1.6 mm; now none is (#282).
+- **A plain `fillet()` that is refused says why and where**, as `fillet_in` does, not only that the radius is likely too large.
+
+## [0.45.20.0] - 2026-12-27
+
+### Fixed
+
+- **`attach` takes a group that is marked `reference(…)` as a whole again.** v0.45.18.0 and v0.45.19.0 refused a right design with
+  E0782 when the reference was a `union`.
 
 ## [0.45.19.0] - 2026-12-27
 
