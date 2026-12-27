@@ -437,3 +437,27 @@ fn a_box_and_a_group_of_boxes_that_touch_or_overlap() {
         wrong.join("\n")
     );
 }
+
+/// Issue #332: a pin on a ball, built twice, once with one more ball whose circle goes through the pole of the first.
+#[test]
+fn two_bodies_that_hold_the_same_ball() {
+    let b = &mut Build(ctx());
+    let ball = |b: &mut Build, at: [f64; 3], diameter: f64| {
+        let h = b.0.pin_mut().sphere(diameter).unwrap();
+        b.at(h, at)
+    };
+    let body = |b: &mut Build| {
+        let pin = b.pin([4.0; 3], 8.0, 12.0);
+        let ball = ball(b, [-2.0, -1.0, 0.0], 16.0);
+        b.boolean(FUSE, pin, ball)
+    };
+    let (one, other) = (body(b), body(b));
+    let small = ball(b, [1.0, -1.0, -4.0], 10.0);
+    let more = b.boolean(FUSE, other, small);
+    let wanted = b.0.volume(more).unwrap();
+    let all = b.boolean(FUSE, one, more);
+    let volume = b.0.volume(all).unwrap();
+    assert!((volume - wanted).abs() < 1e-3, "{volume} is not {wanted}");
+    // By lines through the formulas of the bodies.
+    assert!((volume - 2819.196).abs() < 0.02, "{volume}");
+}

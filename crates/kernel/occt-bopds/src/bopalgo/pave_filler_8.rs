@@ -14,6 +14,10 @@ use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopds::{Pave, PaveBlockHandle, ShapeInfo};
 use crate::error::{Error, Result};
 
+/// Not in OCCT: two lines that come to the pole of a ball or the tip of a cone at angles this near (rad) come there on one
+/// way, as the lines do in which two walls that touch cross the ball. Their curves on the surface are not better known there.
+pub const SAME_WAY: f64 = 1e-5;
+
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::ProcessDE`.
     pub(crate) fn process_de(&mut self) -> Result<()> {
@@ -125,6 +129,7 @@ impl PaveFiller {
         let (p1, p2) = (c2d_de.value(td1)?, c2d_de.value(td2)?);
         let u_dir = (p1.y() - p2.y()).abs() < precision::p_confusion();
         let tol_cmp = precision::p_confusion().max(if u_dir { u_res } else { v_res });
+        let tol_cmp = if self.is_as_occt { tol_cmp } else { tol_cmp.max(SAME_WAY) };
 
         let gac1 = occt_geom::Geom2dAdaptorCurve::with_bounds(&c2d_de, td1, td2)?;
 

@@ -201,9 +201,9 @@ impl AlgoTools2D {
             } else if (u2 - umin - u_period).abs() < delta {
                 u2 = umin + u_period;
             }
-            let (_, u_adj, du_adj) = adjust_periodic(u2, umin, umax, u_period, 0.0);
-            u2 = u_adj;
-            du = du_adj;
+            // (OCCT moves `u2` here, too. Below it then asks for the point a period farther on, finds it outside of a face that
+            // is wider than the period by its last digits, and takes the move back.)
+            du = adjust_periodic(u2, umin, umax, u_period, 0.0).2;
 
             if du == 0.0 && bas.get_type() == SurfaceType::Cylinder {
                 let cyl = bas.cylinder()?;
@@ -695,6 +695,19 @@ fn pcurve_through_points(s: &SurfaceAdaptor, c3d: &HCurve, t1: f64, t2: f64) -> 
         }
         points.push(best?.2);
         parameters.push(t);
+    }
+    // An end in the pole of a ball or the tip of a cone: any angle is right for that point, and the curve needs the one with
+    // which it comes there, as the three points beside it say.
+    for at in [[0, 1, 2, 3], [LAST, LAST - 1, LAST - 2, LAST - 3]] {
+        let end = points[at[0]];
+        let g = s.d1(end.x(), end.y()).ok()?;
+        let far = at.map(|i| (parameters[i] - parameters[at[0]]).abs());
+        let share = |i: usize| [1, 2, 3].iter().filter(|&&j| j != i).map(|&j| far[j] / (far[j] - far[i])).product::<f64>();
+        let ahead = |of: &dyn Fn(&Pnt2d) -> f64| (1..4).map(|i| share(i) * of(&points[at[i]])).sum::<f64>();
+        let is_free = |d: &Vec3| d.magnitude() < 0.1 * precision::confusion();
+        let u = if is_free(&g.d1u) { ahead(&|p| p.x()) } else { end.x() };
+        let v = if is_free(&g.d1v) { ahead(&|p| p.y()) } else { end.y() };
+        points[at[0]] = Pnt2d::new(u, v);
     }
     let mut through = Geom2dApiInterpolate::with_parameters(&points, &parameters, false, precision::confusion()).ok()?;
     through.perform().ok()?;
