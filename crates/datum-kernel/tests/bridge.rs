@@ -87,17 +87,24 @@ fn a_kept_shape_and_its_instances_share_nothing() {
     let slot = c.pin_mut().memo_keep(a).unwrap();
     let one = c.pin_mut().memo_instance(slot).unwrap();
     let two = c.pin_mut().memo_instance(slot).unwrap();
+    let copy = c.pin_mut().copy_shape(a).unwrap();
     let moved = c
         .pin_mut()
         .locate(a, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 9.0)
         .unwrap();
     let mut shared = Vec::new();
-    c.pairs_share(&[a, one, a, a], &[one, two, moved, 77], 3, &mut shared)
-        .unwrap();
-    assert_eq!(shared, [0, 0, 1, 1]);
+    c.pairs_share(
+        &[a, one, a, a, a],
+        &[one, two, copy, moved, 77],
+        3,
+        &mut shared,
+    )
+    .unwrap();
+    assert_eq!(shared, [0, 0, 0, 1, 1]);
     // An empty cut has no part that could be copied.
     let nothing = c.pin_mut().cut(a, a).unwrap();
     assert!(c.pin_mut().memo_keep(nothing).is_err());
+    assert!(c.pin_mut().copy_shape(nothing).is_err());
 }
 
 #[test]

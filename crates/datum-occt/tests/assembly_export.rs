@@ -316,10 +316,12 @@ fn adjacent_stations_check_washers_against_other_washers_and_bare_screws() {
 }
 
 #[test]
-fn bolt_rejects_mismatched_washers_and_non_washers_under_the_head() {
+fn bolt_rejects_mismatched_hardware_and_what_is_none() {
     for hardware in [
         "cap_screw(M2, 6), plain_washer(M3)",
-        "cap_screw(M2, 6), hex_nut(M2)",
+        "cap_screw(M2, 6), hex_nut(M3)",
+        "cap_screw(M2, 6), cap_screw(M2, 6)",
+        "cap_screw(M2, 6), plain_washer(M2), plain_washer(M2)",
         "plain_washer(M2)",
     ] {
         let src = include_str!("../../../examples/glued_assembly.datum")

@@ -2441,6 +2441,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 2450..2463,
         },
         Connector {
@@ -2454,6 +2455,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 2469..2482,
         },
         Connector {
@@ -2467,6 +2469,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 2488..2557,
         },
     ],

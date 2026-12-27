@@ -3281,10 +3281,13 @@ fn build_script_mode(
     );
     // A part built alone records where each group of its build starts (a rebuild in place
     // resumes after the groups that did not change, FUSION.md §14.3).
-    let body = if flatten.is_some() && matches!(options.scope, Scope::Component(_)) {
-        super::stages::with_marks(&body, &w.frozen_fns)
-    } else {
-        body
+    let body = match (flatten, &options.scope) {
+        (Some(ci), Scope::Component(_)) => {
+            let read = super::sync::part_reads(model, ComponentId(ci));
+            let read: Vec<String> = read.into_iter().map(|(name, ..)| name).collect();
+            super::stages::with_marks(&body, &w.frozen_fns, &read)
+        }
+        _ => body,
     };
     let mut s = header(model, &w.notes, options.scope == Scope::Assembly);
     if data_mode.is_some() {

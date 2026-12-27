@@ -928,6 +928,18 @@ std::size_t OcctCtx::memo_keep(std::size_t h) {
   }
 }
 
+std::size_t OcctCtx::copy_shape(std::size_t h) {
+  try {
+    return push_moved(memo_deep_copy(at(h), "copy_shape"), h, gp_Trsf());
+  } catch (const Standard_Failure& e) {
+    throw std::runtime_error(std::string("OCCT copy_shape: ") + e.GetMessageString());
+  } catch (const std::exception&) {
+    throw;
+  } catch (...) {
+    throw std::runtime_error("OCCT copy_shape: unknown C++ exception");
+  }
+}
+
 std::size_t OcctCtx::memo_instance(std::size_t slot) {
   try {
     if (slot >= memo_shapes.size()) {

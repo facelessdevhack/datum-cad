@@ -580,17 +580,12 @@ fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
     for thin in thin {
         engaged(&bolted(&aside(thin, 3.4), &block, up, 12), 8.0);
     }
-    // Without holes: long enough, or too short, wherever they would be; or not known.
+    // Without holes there is no way for it, and too short is too short.
     let whole = "plate(30mm, 0mm, 9mm)";
-    engaged(&bolted(whole, full, up, 12), 3.0);
     refused(&bolted(whole, full, up, 8), OrderOutcome::Blocked, short);
-    let unknown = "where its hole is is not known: give both its interfaces a locator";
-    for thin in thin {
-        refused(
-            &bolted(thin, full, up, 12),
-            OrderOutcome::Indeterminate,
-            unknown,
-        );
+    let nowhere = "nowhere does its shank get through `lid`";
+    for solid in [whole, thin[0], thin[1]] {
+        refused(&bolted(solid, full, up, 12), OrderOutcome::Blocked, nowhere);
     }
 }
 
@@ -1066,10 +1061,10 @@ fn a_bolt_among_many_holes_is_measured_at_its_own() {
     });
 }
 
-// Value: protects=where no hole says where a bolt is, it is long enough only when it would be at the bottom
-// of the deepest recess too, and two STLs are decided only where any other hole they might have must say the
-// same; fails_when=the heights of the parts are enough (ORDERED for a bolt that ends in the
-// recess); why_new=the parts without holes were flat; seam=none; no_claim=which holes are read off an STL
+// Value: protects=a recess or a bore across the base is no hole for a bolt that the lid has none for, and two STLs
+// are decided only where any other hole they might have must say the same; fails_when=the heights of the parts are
+// enough (ORDERED for a bolt that has no hole); why_new=the parts without holes were flat; seam=none; no_claim=which
+// holes are read off an STL
 #[test]
 fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
     let unknown = "where its hole is is not known: give both its interfaces a locator";
@@ -1086,8 +1081,9 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
             bolt(length)
         )
     };
-    refused(&bare(8), OrderOutcome::Indeterminate, unknown);
-    engaged(&bare(16), 4.0);
+    let nowhere = "nowhere does its shank get through `lid`";
+    refused(&bare(8), OrderOutcome::Blocked, nowhere);
+    refused(&bare(16), OrderOutcome::Blocked, nowhere);
     // A bore across the base, 8 mm under its top, is none.
     let bore = "move(rotate(cylinder(8mm, 60mm, datum_z()), 1, 0, 0, 90deg), 0mm, 30mm, -12mm)";
     let across = format!(
@@ -1095,7 +1091,7 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
     let lid = plate(40mm, 0mm, 4mm);\n{}",
         bolt(12)
     );
-    engaged(&across, 8.0);
+    refused(&across, OrderOutcome::Blocked, nowhere);
 
     let dir = common::scratch("bolt_two_stls");
     let aside = |bar: &str| format!("move({bar}, 12mm, 0mm, 0mm)");
@@ -1155,6 +1151,8 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
 enum At {
     Engaged(f64),
     Short,
+    /// There is no place for it.
+    Nowhere,
     Unknown,
 }
 
@@ -1162,9 +1160,9 @@ enum At {
 // in, refused when it is too short at all of them, and else undecided, by plain arithmetic: threads and
 // through holes, recesses of the head's width or wider over them, bores wider than any head, openings that
 // carry the head, only its washer or neither, parts of different size with holes that only one of them has,
-// one of them an STL; and where no two holes are in line, when that is so wherever it is; fails_when=a hole
+// one of them an STL; and refused where it has no place in both; fails_when=a hole
 // is left out, or one that is no place for it counts, or a hole beside the other part makes all of it
-// undecided, or an STL's holes are taken for none over a wide bore, or the deepest recess is not asked;
+// undecided, or an STL's holes are taken for none over a wide bore, or no place at all is taken for one that holds;
 // why_new=one hole or two of a kind; seam=none; no_claim=holes that are not round
 #[test]
 fn a_bolt_without_a_place_against_several_holes() {
@@ -1261,9 +1259,8 @@ fn a_bolt_without_a_place_against_several_holes() {
         let expected = match at.as_slice() {
             // (Where an STL has its holes nobody knows: maybe over the bore.)
             _ if stl == 1 && bored && !threaded && bolt - over > 0.0 => At::Unknown,
-            [] if bolt - over - deepest > 0.0 => At::Engaged(bolt - over - deepest),
             [] if bolt - over <= 0.0 => At::Short,
-            [] => At::Unknown,
+            [] => At::Nowhere,
             all if all.iter().all(|a| a.1 == At::Short) => At::Short,
             all if least(all) > 0.0 => At::Engaged(least(all)),
             _ => At::Unknown,
@@ -1302,6 +1299,8 @@ fn a_bolt_without_a_place_against_several_holes() {
         let (outcome, why, kind) = match expected {
             At::Engaged(_) => (OrderOutcome::Ordered, "", "engaged"),
             At::Short => (OrderOutcome::Blocked, "does not reach its thread", "short"),
+            // (Its shank gets nowhere into both, or its head falls through where it does.)
+            At::Nowhere => (OrderOutcome::Blocked, "through `lid`", "nowhere"),
             At::Unknown => (
                 OrderOutcome::Indeterminate,
                 "is not shown to reach",
@@ -1493,6 +1492,7 @@ fn an_stl_over_a_wide_bore_leaves_a_bolt_undecided() {
     let wide = |x: i32| format!("move(box(100mm, 170mm, 30mm), {x}mm, -30mm, -25mm)");
     let beside = |bar: &str| format!("fuse({}, {})", at(8, bar), at(-8, bore));
     let (undecided, ordered) = (OrderOutcome::Indeterminate, OrderOutcome::Ordered);
+    let no = OrderOutcome::Blocked;
     for (hole, length, stl, solid) in [
         (at(8, bore), 12, undecided, undecided),
         (window.clone(), 12, undecided, undecided),
@@ -1501,19 +1501,19 @@ fn an_stl_over_a_wide_bore_leaves_a_bolt_undecided() {
         // (The lid all over one, or beside the middle of its wall; one that begins beside the lid.)
         ("plate(60mm, -21mm, 1mm)".into(), 12, undecided, undecided),
         (wide(4), 12, undecided, undecided),
-        (wide(24), 12, ordered, ordered),
+        (wide(24), 12, no, no),
         // (The lid that is modelled says that its hole is not over the bore.)
         (beside(clear), 12, undecided, ordered),
         (beside("bar(2.5mm, -15mm, 1mm)"), 12, ordered, ordered),
         (at(8, clear), 12, ordered, ordered),
         // (Too narrow for the bolt; under no lid; no opening, but a step.)
-        (at(8, "bar(1.5mm, -21mm, 1mm)"), 12, ordered, ordered),
-        (at(28, bore), 12, ordered, ordered),
+        (at(8, "bar(1.5mm, -21mm, 1mm)"), 12, no, no),
+        (at(28, bore), 12, no, no),
         (
             "move(box(80mm, 20mm, 10mm), -40mm, 8mm, -25mm)".into(),
             12,
-            ordered,
-            ordered,
+            no,
+            no,
         ),
     ] {
         for (lid, outcome) in [("rotate(its_lid, 0, 0, 1, 0deg)", stl), (&lid, solid)] {

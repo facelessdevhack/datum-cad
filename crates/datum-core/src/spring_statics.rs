@@ -654,7 +654,7 @@ fn solve_root(
         let site = match bindings.owner(spec.site) {
             Owner::Missing => continue,
             Owner::Member(m) => Site::new(design, graph, m, spec.site),
-            Owner::Ambiguous => None,
+            Owner::Several(..) | Owner::Group => None,
         };
         let Some(site) = site else {
             return Err(at_frames(

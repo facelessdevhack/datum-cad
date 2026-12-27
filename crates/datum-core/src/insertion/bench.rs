@@ -200,6 +200,7 @@ impl<'a, 'g> Workbench<'a, 'g> {
         (0..geom.cands[x].len()).find(|&k| {
             let way = geom.cands[x][k];
             let leg = way.pre.unwrap_or((way.axis, way.retraction));
+            let allowance = geom.allowance((x, k));
             // Out of its seat, where an engaged thread is no obstacle and a coaxial seat is excused,
             // as on the samples; round the corner nothing is.
             let whole = |cut: Option<(Handle, Option<BBox>)>, body: Solid| match cut {
@@ -216,7 +217,8 @@ impl<'a, 'g> Workbench<'a, 'g> {
                     whole(cut, its)
                         .zip(whole(geom.hole_cut(m, o, back), own))
                         .is_some_and(|(its, own)| {
-                            slides_clear(backend, own, its, leg, geom.coax.contains(m, o))
+                            let limits = (allowance, geom.coax.contains(m, o));
+                            slides_clear(backend, own, its, leg, limits)
                         })
                 })
                 && way.pre.is_none_or(|(axis, travel)| {
@@ -226,7 +228,9 @@ impl<'a, 'g> Workbench<'a, 'g> {
                         corner.is_ok_and(|h| {
                             let at_corner = (h, super::shifted_box(&bounds, axis, travel));
                             let mut there = theirs.iter();
-                            there.all(|&s| slides_clear(backend, at_corner, s, on, false))
+                            there.all(|&s| {
+                                slides_clear(backend, at_corner, s, on, (allowance, false))
+                            })
                         })
                     })
                 })
@@ -241,17 +245,9 @@ fn slides_clear(
     (body, bounds): Solid,
     (other, its): Solid,
     (axis, travel): ([f64; 3], f64),
-    excused: bool,
+    (allowance, excused): (f64, bool),
 ) -> bool {
     super::continuous_slide_status(
-        backend,
-        body,
-        &bounds,
-        other,
-        &its,
-        axis,
-        travel,
-        super::PRESS_FIT_ALLOWANCE,
-        excused,
+        backend, body, &bounds, other, &its, axis, travel, allowance, excused,
     ) == Status::Pass
 }

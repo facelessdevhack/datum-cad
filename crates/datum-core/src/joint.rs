@@ -75,7 +75,7 @@ use std::cell::Cell;
 
 use crate::assembly::Transform;
 use crate::diag::Diagnostic;
-use crate::discharge::Status;
+use crate::discharge::{nothing_outside, Status};
 use crate::ir::{Design, ShapeId};
 use crate::material::Material;
 use crate::process::FdmSettings;
@@ -2598,16 +2598,7 @@ pub fn joint_sites_over(
             .find(|(_, c)| c.kind.lock() == Some(k) && c.a == conn.a)
             .map(|(li, lc)| {
                 let edge = graph.edges.iter().find(|e| e.connector == li);
-                let member = edge.and_then(|e| {
-                    let owner = crate::assembly::interface_owner(design, lc.b);
-                    if owner == Some(e.a) {
-                        Some(e.a)
-                    } else if owner == Some(e.b) {
-                        Some(e.b)
-                    } else {
-                        None
-                    }
-                });
+                let member = edge.map(|e| e.b);
                 let ls = shape_of(member, lc.b);
                 LockSite {
                     connector: li,
@@ -4789,6 +4780,8 @@ struct JointPart {
     part: crate::geom::Handle,
     /// Its joint feature, placed as the part holds it.
     feature: crate::geom::Handle,
+    /// The volume (mm³) that the feature shares with the part.
+    inside: Result<f64, String>,
     /// What the part is without the feature. Every proof reads this one difference: it is
     /// among the dearest booleans of the joint.
     rest: Rest,
@@ -4861,7 +4854,8 @@ fn place_joint<'a>(
         side,
         part,
         feature,
-        // (Built by `measure_parts`.)
+        // (Both measured by `measure_parts`.)
+        inside: Err("the overlap was not measured".into()),
         rest: Err("the difference was not built".into()),
         member,
         pose: pose(member),
@@ -4949,7 +4943,8 @@ fn prove_placed(
         .collect()
 }
 
-/// Build what the proofs read of every part of `joints`: its rest and its collision mesh.
+/// Build what the proofs read of every part of `joints`: what it shares with its feature, its rest and its
+/// collision mesh.
 fn measure_parts(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
@@ -4963,8 +4958,8 @@ fn measure_parts(
         .flat_map(JointParts::iter_mut)
         .collect();
     let pairs: Vec<_> = parts.iter().map(|p| (p.part, p.feature)).collect();
-    for (part, rest) in parts.iter_mut().zip(part_rests(backend, &pairs)) {
-        part.rest = rest;
+    for (part, (inside, rest)) in parts.iter_mut().zip(part_rests(backend, &pairs)) {
+        (part.inside, part.rest) = (inside, rest);
     }
     // Meshed in its own frame, once per member: links repeated along a chain are one shape
     // there, meshed once ([`crate::geom::GeometryBackend::collision_meshes`]), while each placed
@@ -5080,7 +5075,6 @@ fn prove_intact(
             ..
         }) = joint
         {
-            parts.iter().for_each(|p| common(p.feature, p.part));
             for part in [&parts.receiver, &parts.mover] {
                 own.push(Zone::keep_out(backend, spec, w, part));
                 if let Some(lk) = spec.lock() {
@@ -5109,11 +5103,10 @@ fn prove_intact(
             let Some(parts) = &joint.parts else {
                 return unplaced();
             };
-            let in_parts = take(parts.iter().count());
             let in_zones: Vec<_> = zones.iter().map(|z| take(z.pairs().count())).collect();
             let mut kept = Vec::new();
-            for (part, overlap) in parts.iter().zip(in_parts) {
-                match feature_intact(backend, joint.spec, part, overlap) {
+            for part in parts.iter() {
+                match feature_intact(backend, joint.spec, part) {
                     Ok(x) => kept.push(x),
                     Err(line) => return line,
                 }
@@ -5241,24 +5234,37 @@ fn prove_bodies_free(
 type Rest = Result<Option<crate::geom::Handle>, String>;
 
 /// REVIEW 10 — what remains of a part once its joint feature is taken away: the
-/// BOOLEAN difference `whole \ feature`, measured (never a comparison of volumes, which
-/// a part that lost some of its feature and gained elsewhere would fool). `Ok(None)` only
-/// when the difference is truly empty (measured, or the feature encloses the whole part).
-fn part_rest(
+/// BOOLEAN difference `whole \ feature`, measured. `Ok(None)` only when the difference is
+/// truly empty (measured, or the feature encloses the whole part). An error where the
+/// difference and what the part shares with the feature do not add up to the part.
+pub(crate) fn part_rest(
     backend: &mut impl crate::geom::GeometryBackend,
     whole: crate::geom::Handle,
     feat: crate::geom::Handle,
 ) -> Rest {
-    part_rests(backend, &[(whole, feat)])
-        .pop()
-        .unwrap_or_else(|| Err("the difference was not built".into()))
+    part_rests(backend, &[(whole, feat)]).pop().map_or_else(
+        || Err("the difference was not built".into()),
+        |(_, rest)| rest,
+    )
 }
 
-/// [`part_rest`] of many `(whole, feature)` pairs, the differences built at once.
+/// [`part_rest`] of many `(whole, feature)` pairs, each behind the volume (mm³) that the two share. The
+/// overlaps are measured at once, and the differences built at once.
 fn part_rests(
     backend: &mut impl crate::geom::GeometryBackend,
     pairs: &[(crate::geom::Handle, crate::geom::Handle)],
-) -> Vec<Rest> {
+) -> Vec<(Result<f64, String>, Rest)> {
+    let overlaps: Vec<_> = pairs
+        .iter()
+        .map(|&(whole, feat)| crate::geom::PairQuery {
+            a: feat,
+            a_at: None,
+            b: whole,
+            b_at: None,
+            measure: crate::geom::PairMeasure::CommonVolume,
+        })
+        .collect();
+    let overlaps = backend.pair_queries(&overlaps);
     let jobs: Vec<_> = pairs
         .iter()
         .map(|&(whole, feat)| (crate::geom::BooleanOp::Cut, whole, feat))
@@ -5266,38 +5272,59 @@ fn part_rests(
     let cuts = backend.booleans(&jobs);
     pairs
         .iter()
-        .zip(cuts)
-        .map(|(&(whole, feat), cut)| rest_of(backend, whole, feat, cut))
+        .zip(overlaps.into_iter().zip(cuts))
+        .map(|(&(whole, _), (overlap, cut))| {
+            let inside = overlap.first.map_err(|e| e.to_string());
+            let rest = match &inside {
+                Ok(inside) => rest_of(backend, whole, *inside, cut).map_err(|e| e.to_string()),
+                Err(e) => Err(e.clone()),
+            };
+            (inside, rest)
+        })
         .collect()
 }
 
-/// The rest [`part_rest`] reads from the difference `cut` = `whole \ feat`.
+/// The rest [`part_rest`] reads from the difference `cut` = `whole \ feature`, of which `inside` mm³ are
+/// `whole`'s.
 fn rest_of(
     backend: &mut impl crate::geom::GeometryBackend,
     whole: crate::geom::Handle,
-    feat: crate::geom::Handle,
+    inside: f64,
     cut: crate::geom::GeometryResult<crate::geom::Handle>,
-) -> Rest {
+) -> crate::geom::GeometryResult<Option<crate::geom::Handle>> {
+    use crate::discharge::{adds_up, body_volume, WELD_IT};
+    use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
+    let volume = body_volume(backend, whole)?;
     match cut {
         Ok(h) => {
-            let v = backend.volume(h).map_err(|e| e.to_string())?;
-            if v <= 1e-6 {
-                Ok(None)
+            // (What is left of a part whose volume is known has no mesh that takes any of it away.)
+            let sum = backend.volume(h)?;
+            let empty = sum <= 1e-6;
+            let left = if empty {
+                (sum, sum)
             } else {
-                Ok(Some(h))
+                body_volume(backend, h)?
+            };
+            // (Nothing is left only where the feature holds all of the part that a proof would see.)
+            let lost = empty && volume.1 - inside > MOTION_CLEARANCE_ALLOWANCE;
+            if lost || !adds_up(left, inside, volume) {
+                return Err(crate::geom::GeometryError::new(format!(
+                    "the rest of the part cannot be told from its joint feature ({}mm³ and the \
+                     feature's {}mm³ are not the part's {}mm³): {WELD_IT}",
+                    num(left.1),
+                    num(inside),
+                    num(volume.1)
+                )));
             }
+            Ok((!empty).then_some(h))
         }
+        // An empty difference may surface as a kernel error: accept it only when the
+        // feature measurably encloses the whole part.
         Err(e) => {
-            // An empty difference may surface as a kernel error: accept it only when the
-            // feature measurably encloses the whole part.
-            let vw = backend.volume(whole).map_err(|x| x.to_string())?;
-            let c = backend
-                .common_volume(whole, feat)
-                .map_err(|x| x.to_string())?;
-            if vw - c <= 1e-6 * vw.max(1.0) {
-                Ok(None)
-            } else {
-                Err(e.to_string())
+            let eps = (1e-6 * volume.1.max(1.0)).min(MOTION_CLEARANCE_ALLOWANCE);
+            match nothing_outside(backend, whole, inside, eps)? {
+                true => Ok(None),
+                false => Err(e),
             }
         }
     }
@@ -5670,7 +5697,7 @@ pub fn integrity_tolerance(s: &FdmSettings) -> f64 {
 }
 
 /// REVIEW 1 — the joint feature `f` (world-placed) of `part` must survive INTACT in it:
-/// `vol(f) − vol(f ∩ part)` (the second measured as `overlap`) within
+/// `vol(f) − vol(f ∩ part)` (the second is [`JointPart::inside`]) within
 /// [`integrity_tolerance`] of the part's settings. A later `cut` (or a trim) that removes any of it — a socket wall, half the
 /// fingers, a lip, a layer-thick slice — would leave the analytic proof reasoning about
 /// geometry that is no longer there: that is `E0736`, naming the feature, the lost
@@ -5680,11 +5707,10 @@ fn feature_intact(
     backend: &mut impl crate::geom::GeometryBackend,
     spec: &JointSpec,
     part: &JointPart,
-    overlap: Result<f64, String>,
 ) -> Result<(f64, f64), ProofLine> {
     let what = side_name(spec, part.side);
     let volume = backend.volume(part.feature).map_err(|e| e.to_string());
-    let (v, c) = match volume.and_then(|v| Ok((v, overlap?))) {
+    let (v, c) = match volume.and_then(|v| Ok((v, part.inside.clone()?))) {
         Ok(x) => x,
         Err(e) => {
             return Err(ProofLine::indeterminate(
@@ -5909,6 +5935,33 @@ fn feature_attached(
                  feature (see `intact`)"
             ));
         }
+        let too_small = |contact: f64, how: String| {
+            ProofLine::fail(
+                "E0741",
+                Some(contact - need),
+                format!(
+                    "NOT ATTACHED: the {what} ({role}) {how} — it needs at least {why}; a \
+                     hairline joint feature breaks off its part before the joint comes apart"
+                ),
+                format!(
+                    "fuse the {what} onto the body of its part over its {body} (or embed it \
+                     deeper), so the interface carries the joint's load"
+                ),
+            )
+        };
+        // Where the surfaces do not tell the contact, it is proven too small if all that there can be is.
+        let not_told = |backend: &mut _, why: String| {
+            let most = crate::discharge::contact_at_most(backend, rest, a.feature);
+            let most = most.filter(|most| *most < need * (1.0 - 1e-6)).ok_or(why)?;
+            let how = format!(
+                "touches the rest of its part over no more than {}mm²",
+                num(most)
+            );
+            Ok(Err(too_small(most, how)))
+        };
+        if let Err(e) = crate::discharge::volume_of_solids_apart(backend, a.part) {
+            return not_told(backend, e.to_string());
+        }
         let af = backend.surface_area(a.feature).map_err(|e| e.to_string())?;
         let ar = backend.surface_area(rest).map_err(|e| e.to_string())?;
         let ap = backend.surface_area(a.part).map_err(|e| e.to_string())?;
@@ -5924,26 +5977,20 @@ fn feature_attached(
             ));
         }
         let contact = contact.max(0.0);
-        if contact + slack < need * (1.0 - 1e-6) {
-            let how = if contact <= slack {
-                "shares NO face with the rest of its part (a gap, or contact only along an edge \
-                 or at a point)"
-                    .to_string()
-            } else {
-                format!("touches the rest of its part over only {}mm²", num(contact))
-            };
-            return Ok(Err(ProofLine::fail(
-                "E0741",
-                Some(contact - need),
-                format!(
-                    "NOT ATTACHED: the {what} ({role}) {how} — it needs at least {why}; a \
-                     hairline joint feature breaks off its part before the joint comes apart"
-                ),
-                format!(
-                    "fuse the {what} onto the body of its part over its {body} (or embed it \
-                     deeper), so the interface carries the joint's load"
-                ),
-            )));
+        let told = (contact, slack);
+        match crate::discharge::contact_is_enough(backend, a.part, a.feature, told, need) {
+            Err(why) => return not_told(backend, why),
+            Ok(false) => {
+                let how = if contact <= slack {
+                    "shares NO face with the rest of its part (a gap, or contact only along an edge \
+                     or at a point)"
+                        .to_string()
+                } else {
+                    format!("touches the rest of its part over only {}mm²", num(contact))
+                };
+                return Ok(Err(too_small(contact, how)));
+            }
+            Ok(true) => {}
         }
         Ok(Ok((
             contact - need,
@@ -5957,7 +6004,7 @@ fn feature_attached(
     match res {
         Ok(x) => x,
         Err(e) => Err(ProofLine::indeterminate(
-            format!("attachment unmeasured: {e}"),
+            format!("attachment of the {what} to its part unmeasured: {e}"),
             String::new(),
         )),
     }
@@ -6880,7 +6927,7 @@ fn body_pieces(
                 let inner = backend.sphere(2.0 * a).ok()?;
                 let inner = backend.translate(inner, o[0], o[1], o[2]).ok()?;
                 let in_v = backend.common_volume(shell, inner).ok()?;
-                if backend.volume(shell).ok()? - in_v <= 1e-9 {
+                if nothing_outside(backend, shell, in_v, 1e-9).ok()? {
                     continue;
                 }
                 if in_v > 1e-9 {
@@ -7539,14 +7586,13 @@ fn split_at_height(
     let half = backend.box3(2.0 * big, 2.0 * big, big).ok()?;
     let half = backend.translate(half, -big, -big, h0).ok()?;
     let half = apply_transform(backend, half, w).ok()?;
-    let v = backend.volume(body).ok()?;
     let c = backend.common_volume(body, half).ok()?;
     let above = if wanted[1] && c > 1e-9 {
         Some(backend.intersect(body, half).ok()?)
     } else {
         None
     };
-    let below = if wanted[0] && v - c > 1e-9 {
+    let below = if wanted[0] && !nothing_outside(backend, body, c, 1e-9).ok()? {
         Some(backend.cut(body, half).ok()?)
     } else {
         None
@@ -8461,6 +8507,114 @@ pub fn carve_detent(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, SolidOverlap};
+
+    /// A part, what it shares with its joint feature, and what the kernel says a cut leaves of it (mm³).
+    struct Cutting {
+        /// `None`: the cut fails.
+        left: Option<f64>,
+        whole: f64,
+        inside: f64,
+    }
+    const PART: Handle = Handle(0);
+    const FEATURE: Handle = Handle(1);
+    const LEFT: Handle = Handle(2);
+    impl GeometryBackend for Cutting {
+        fn cut(&mut self, _: Handle, _: Handle) -> GeometryResult<Handle> {
+            (self.left.map(|_| LEFT)).ok_or_else(|| GeometryError::new("no cut"))
+        }
+        fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            Ok(if h == LEFT {
+                self.left.unwrap_or(0.0)
+            } else {
+                self.whole
+            })
+        }
+        fn volume_error(&mut self, _: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn has_open_surface(&mut self, _: Handle) -> GeometryResult<bool> {
+            Ok(false)
+        }
+        fn volume_overlaps(&mut self, _: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+            Ok(Vec::new())
+        }
+        fn common_volume(&mut self, _: Handle, _: Handle) -> GeometryResult<f64> {
+            Ok(self.inside)
+        }
+        fn cylinder(&mut self, _: f64, _: f64) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn cone(&mut self, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn box3(&mut self, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn fuse(&mut self, _: Handle, _: Handle) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn translate(&mut self, _: Handle, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn compound(&mut self, _: &[Handle]) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn distance(&mut self, _: Handle, _: Handle) -> GeometryResult<f64> {
+            unreachable!()
+        }
+        fn bounding_extent(&mut self, _: Handle, _: f64, _: f64, _: f64) -> GeometryResult<f64> {
+            unreachable!()
+        }
+        fn write_step(&mut self, _: Handle, _: &std::path::Path) -> GeometryResult<()> {
+            unreachable!()
+        }
+        fn write_stl(&mut self, _: Handle, _: &std::path::Path, _: f64) -> GeometryResult<usize> {
+            unreachable!()
+        }
+    }
+
+    // Value: protects=a cut that hands the part back, or loses some of it, is never taken for the rest of
+    // the part; fails_when=the result of the cut is not held against the part and its feature: the whole
+    // part was "not the joint feature" in the keep-out space, E0739 (issue #95), or it is held against the
+    // part alone, whose allowance is more than all of a small feature; why_new=the kernel of that issue is
+    // gone, and this one cuts the issue's design right; seam=part_rest, rest_of, adds_up;
+    // no_claim=what the proofs say without a rest (datum-occt joints.rs)
+    #[test]
+    fn a_cut_that_does_not_add_up_leaves_no_rest() {
+        let rest_of = |left, whole, inside| {
+            let mut kernel = Cutting {
+                left,
+                whole,
+                inside,
+            };
+            part_rest(&mut kernel, PART, FEATURE)
+        };
+        let rest = |left, whole| rest_of(left, whole, 100.0);
+        assert_eq!(rest(Some(900.0), 1000.0), Ok(Some(LEFT)));
+        assert_eq!(rest(Some(0.0), 100.0), Ok(None));
+        assert_eq!(rest(None, 100.0), Ok(None), "the part is its feature");
+        assert_eq!(rest(None, 1000.0), Err("no cut".to_string()));
+        // However large the part is, and however large its feature.
+        let large = 2e8;
+        assert_eq!(rest(Some(large - 100.0), large), Ok(Some(LEFT)));
+        assert_eq!(rest_of(None, large, large - 100.0), Err("no cut".into()));
+        for wrong in [
+            rest(Some(1000.0), 1000.0),
+            rest(Some(800.0), 1000.0),
+            rest(Some(0.0), 1000.0),
+            rest(Some(large), large),
+            rest(Some(large - 50.0), large),
+            rest_of(Some(0.0), large, large - 100.0),
+        ] {
+            let why = wrong.unwrap_err();
+            assert!(
+                why.contains("cannot be told from its joint feature"),
+                "{why}"
+            );
+            assert!(why.contains("with `fuse`"), "{why}");
+        }
+    }
     use crate::pipeline::compile;
 
     fn apply(r: &[[f64; 3]; 3], p: [f64; 3]) -> [f64; 3] {

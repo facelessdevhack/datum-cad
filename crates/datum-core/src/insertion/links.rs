@@ -7,126 +7,23 @@
 //! link: how it gets there is part of the chain's own proof.
 //!
 //! A part goes on straight along its mates or where what is round it leads it: the faces of the link,
-//! of the other parts on that, and its own ([`Leads`]). A thin sheet may pass a thin wall between two of
-//! the search's samples, so the way of a plain part is looked at between them too ([`hits_between`]).
+//! of the other parts on that, and its own ([`super::leads`]).
 //!
 //! What has a step of its own goes on when the chain is snapped together, past the links beside its own
 //! in their straight line ([`Loads`]). Where that is not shown it goes on before its link is snapped on,
 //! which is what the chain's own proof has.
 
-use super::advanced::RigidAssembly;
+use super::advanced::{NoPath, RigidAssembly};
 use super::bench::{Piece, Workbench};
 use super::dismantle::{called, cannot_leave};
 use super::{
-    aboard, fastener_path::dot, hardware, Judge, LocatedGeom, OrderSearch, RigidPath,
-    StuckHardware, Subassembly,
+    aboard, hardware, Judge, LocatedGeom, OrderSearch, RigidPath, StuckHardware, Subassembly,
 };
 use crate::assembly::{SolveResult, Transform};
 use crate::discharge::Status;
-use crate::geom::display::FaceSurface;
-use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle, Placements};
+use crate::geom::{GeometryBackend, GeometryResult, Placements};
 use crate::ride::RideSetup;
 use crate::ride_assembly::{ChainAssembly, InLine};
-
-/// Of how many directions round a part, those of the largest faces first, the ways are tried.
-const MAX_SIDES: usize = 12;
-
-/// So many ways, along the first ones and back, a path with turns is searched along as well.
-pub(super) const MAJOR_WAYS: usize = 6;
-
-/// How near (mm) to a part a face has to be to lead it.
-const NEAR_MM: f64 = 2.0;
-
-/// The faces of the bodies on a link, for the ways they lead a part in or out.
-///
-/// A link stands in its track at any angle, so a pocket in it, or in a tray on it, is along no axis of
-/// the world, and the mate of what is in there need not say where it is open. A flat face leads along
-/// its normal, a round one along its axis; and what slides between two flat faces goes along both of
-/// them, square to the two normals: a slot that is open at its ends has no face that looks that way.
-pub(super) struct Leads {
-    /// By body: which way each face leads, whether it is flat, its area and its box.
-    faces: Vec<(usize, [f64; 3], bool, f64, BBox)>,
-}
-
-/// The ways of [`Leads::ways`].
-pub(super) struct Ways {
-    /// Along a normal or an axis.
-    pub faces: Vec<[f64; 3]>,
-    /// Along two faces.
-    pub between: Vec<[f64; 3]>,
-}
-
-impl Leads {
-    /// `bodies`: the solids of what is on the link, and of that itself, each with its number.
-    pub(super) fn read(backend: &mut impl GeometryBackend, bodies: &[(usize, Handle)]) -> Leads {
-        let handles: Vec<Handle> = bodies.iter().map(|b| b.1).collect();
-        let shown = backend.display_meshes(&handles, &|_| 0.1);
-        let mut faces = Vec::new();
-        for (&(body, _), shown) in bodies.iter().zip(shown) {
-            let Ok(shown) = shown else { continue };
-            for (face, bounds) in shown.mesh.faces.iter().zip(&shown.boxes) {
-                let (d, flat) = match &face.surface {
-                    FaceSurface::Plane { normal, .. } => (normal, true),
-                    FaceSurface::Cylinder { axis, .. } | FaceSurface::Cone { axis, .. } => {
-                        (axis, false)
-                    }
-                    _ => continue,
-                };
-                faces.push((body, shown.at.apply_dir(*d), flat, face.area, *bounds));
-            }
-        }
-        Leads { faces }
-    }
-
-    /// Where the faces near the body `m`, which stands in the box `at`, and its own lead it.
-    pub(super) fn ways(&self, m: usize, at: &BBox) -> Ways {
-        let near = |b: &BBox| {
-            (0..3).all(|k| at.min[k] - NEAR_MM <= b.max[k] && b.min[k] - NEAR_MM <= at.max[k])
-        };
-        let mut sides: Vec<([f64; 3], bool, f64)> = Vec::new();
-        for &(body, d, flat, area, ref bounds) in &self.faces {
-            if body != m && !near(bounds) {
-                continue;
-            }
-            let same = |s: &&mut ([f64; 3], bool, f64)| dot(s.0, d).abs() > 1.0 - 1e-9;
-            match sides.iter_mut().find(same) {
-                Some((_, any_flat, sum)) => {
-                    *any_flat |= flat;
-                    *sum += area;
-                }
-                None => sides.push((d, flat, area)),
-            }
-        }
-        sides.sort_by(|a, b| b.2.total_cmp(&a.2));
-        sides.truncate(MAX_SIDES);
-        let walls: Vec<([f64; 3], f64)> =
-            (sides.iter().filter(|s| s.1)).map(|s| (s.0, s.2)).collect();
-        // (The larger the smaller one of the two faces is, the sooner.)
-        let mut between: Vec<([f64; 3], f64)> = Vec::new();
-        for (i, &(a, of_a)) in walls.iter().enumerate() {
-            for &(b, of_b) in &walls[i + 1..] {
-                let c = [
-                    a[1] * b[2] - a[2] * b[1],
-                    a[2] * b[0] - a[0] * b[2],
-                    a[0] * b[1] - a[1] * b[0],
-                ];
-                let long = dot(c, c).sqrt();
-                let c = c.map(|x| x / long);
-                let known = |d: [f64; 3]| dot(d, c).abs() > 1.0 - 1e-9;
-                let led = sides.iter().any(|s| known(s.0)) || between.iter().any(|d| known(d.0));
-                if long > 1e-3 && !led {
-                    between.push((c, of_a.min(of_b)));
-                }
-            }
-        }
-        between.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let both = |d: [f64; 3]| [d, d.map(|x| -x)];
-        Ways {
-            faces: sides.iter().flat_map(|s| both(s.0)).collect(),
-            between: between.iter().flat_map(|d| both(d.0)).collect(),
-        }
-    }
-}
 
 /// How a link and what it carries go together.
 #[derive(Default)]
@@ -228,6 +125,10 @@ fn off_the_link(
                 found.bench.into_iter().for_each(|piece| bench.take(piece));
                 bench.take(Piece::Member(found.base, None));
             }
+            Err(NoPath::NotMeasured(_)) => {
+                unsure = true;
+                break;
+            }
             _ => break,
         }
     }
@@ -292,72 +193,12 @@ fn next_judged(
             ));
             there[h] = false;
         }
-        let way = (0..geom.cands[m].len()).find(|&k| {
-            judge.along(geom, backend, (m, k), &there) == Status::Pass
-                && !hits_between(geom, backend, (m, k), &there)
-        });
-        if let Some(way) = way {
+        if let Some(way) = judge.first_clear(geom, backend, m, &there) {
             pieces.push(Piece::Member(m, Some(way)));
             return Some(pieces);
         }
     }
     None
-}
-
-/// Whether the way `k` of the plain part `m` out of the state `present`, clear at every sample, runs
-/// into something between two of them. (What is not found is no proof: a tight fit cannot be shown to
-/// be clear all the way.)
-fn hits_between(
-    geom: &LocatedGeom<'_>,
-    backend: &mut impl GeometryBackend,
-    (m, k): (usize, usize),
-    present: &[bool],
-) -> bool {
-    if !super::advanced::plain(geom, m) {
-        return false;
-    }
-    let way = geom.cands[m][k];
-    let there = geom.without(m, present);
-    let others: Vec<usize> = (0..there.len()).filter(|&o| there[o]).collect();
-    let moving = std::iter::once(m).chain(geom.along(m, present));
-    let mark = backend.arena_mark();
-    let mut hits = false;
-    'bodies: for x in moving {
-        let (mut body, Some(mut bounds)) = (geom.handles[x], geom.sboxes[x]) else {
-            continue;
-        };
-        for (axis, travel) in way.pre.into_iter().chain([(way.axis, way.retraction)]) {
-            for &o in others.iter().filter(|&&o| !geom.unjudged(x, o)) {
-                let Some(its) = geom.sboxes[o] else { continue };
-                let excused = geom.coax.contains(x, o);
-                let past = super::continuous_slide_status(
-                    backend,
-                    body,
-                    &bounds,
-                    geom.handles[o],
-                    &its,
-                    axis,
-                    travel,
-                    super::PRESS_FIT_ALLOWANCE,
-                    excused,
-                );
-                // (An engaged thread is no collision.)
-                let engaged = geom.threaded(o, x).is_some()
-                    || geom.hole_cut(o, x, axis).is_some()
-                    || geom.hole_cut(x, o, axis.map(|d| -d)).is_some();
-                if past == Status::Fail && !engaged {
-                    hits = true;
-                    break 'bodies;
-                }
-            }
-            let Ok(corner) = super::translate_sample(backend, body, axis, travel) else {
-                break;
-            };
-            (body, bounds) = (corner, super::shifted_box(&bounds, axis, travel));
-        }
-    }
-    let _ = backend.arena_truncate(mark);
-    hits
 }
 
 /// A link and what is on it.
@@ -522,14 +363,12 @@ fn off_in_the_line(
     let mut judge = Judge::new(line, search);
     let mut left = there.to_vec();
     for &piece in &own.off {
-        let (way, is_part) = match piece {
-            Piece::Member(m, way) => ((m, way?), true),
-            Piece::Hardware(h, way) => ((h, way), false),
+        let way = match piece {
+            Piece::Member(m, way) => (m, way?),
+            Piece::Hardware(h, way) => (h, way),
         };
         let past = line.with_own_reference(way.0, &left);
-        if judge.along(line, backend, way, &past) != Status::Pass
-            || is_part && hits_between(line, backend, way, &past)
-        {
+        if judge.along(line, backend, way, &past) != Status::Pass {
             return None;
         }
         left = line.without(way.0, &left);

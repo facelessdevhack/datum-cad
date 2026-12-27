@@ -291,6 +291,32 @@ fn trans(parmin: f64, tran: &mut TransitionOnCurve, state: &mut i32) {
     *state = if *tran == TransitionOnCurve::Out { 3 } else { 4 };
 }
 
+/// Not in OCCT: whether a face bounds the solid. An internal or external one is a sheet in it or beside it: a line is on the
+/// same side of the solid before and after it.
+fn is_wall(f: &Shape) -> bool {
+    !matches!(f.orientation(), Orientation::Internal | Orientation::External)
+}
+
+/// Not in OCCT: a place where a line goes through a wall of the solid.
+struct Wall {
+    w: f64,
+    leaves: bool,
+    /// The number of the intersector, from 1, and the place in its face.
+    inter: usize,
+    uv: (f64, f64),
+}
+
+fn walls_of(inter: &CurvesFaceIntersector, k: usize) -> impl Iterator<Item = Wall> + '_ {
+    (1..=inter.nb_pnt()).filter(|&i| inter.state(i) == State::In && inter.transition(i) != TransitionOnCurve::Tangent).map(
+        move |i| Wall {
+            w: inter.w_parameter(i),
+            leaves: inter.transition(i) == TransitionOnCurve::Out,
+            inter: k,
+            uv: (inter.u_parameter(i), inter.v_parameter(i)),
+        },
+    )
+}
+
 /// GetAddToParam
 fn get_add_to_param(l: &Lin, p: f64, b: &BndBox) -> f64 {
     let Ok((xmin, ymin, zmin, xmax, ymax, zmax)) = b.get() else {
@@ -350,6 +376,13 @@ fn faces_of(s: &Shape) -> Vec<Face> {
     v
 }
 
+/// Not in OCCT: the walls of a shape. OCCT takes its sheets for walls, too.
+fn walls_in(s: &Shape) -> Vec<Face> {
+    let mut faces = faces_of(s);
+    faces.retain(|f| is_wall(f));
+    faces
+}
+
 impl SolidExplorer {
     /// BRepClass3d_SolidExplorer(S) = InitShape(S)
     pub fn new(s: &Shape) -> Result<SolidExplorer> {
@@ -376,7 +409,7 @@ impl SolidExplorer {
             me.reject = false;
         }
         for f in &faces {
-            if matches!(f.orientation(), Orientation::Internal | Orientation::External) {
+            if !is_wall(f) {
                 continue;
             }
             let mut exe = Explorer::find(f, ShapeEnum::Edge);
@@ -669,7 +702,10 @@ impl SolidExplorer {
         loop {
             occt_parallel::tick();
             self.first_face += 1;
-            let faces = faces_of(&self.shape);
+            let mut faces = walls_in(&self.shape);
+            if faces.is_empty() {
+                faces = faces_of(&self.shape);
+            }
             for face0 in faces.iter().skip((self.first_face - 1).max(0) as usize) {
                 if test_invert {
                     let cls = FClass2d::with_corners(face0, precision::confusion())?;
@@ -831,6 +867,47 @@ impl SolidExplorer {
             };
             test_invert = true;
         }
+    }
+
+    /// Not in OCCT: how many of the first walls (put in order here) lie in one place two by two, one inwards and one outwards:
+    /// nearly parallel, and nearer to each other than the tolerances of their faces and edges. Which of the two comes first is not known then, but on
+    /// both sides of the two together the state is the same.
+    fn in_one_place(&self, l: &Lin, walls: &mut [Wall]) -> Result<usize> {
+        walls.sort_by(|a, b| a.w.abs().total_cmp(&b.w.abs()));
+        let mut n = 0;
+        while let [a, b, ..] = &walls[n..] {
+            let (fa, fb) = (self.inters[a.inter - 1].face(), self.inters[b.inter - 1].face());
+            // (Walls more than 0.8 degrees apart meet in an edge: they are the two sides of a wedge, not one place.)
+            let (Some(na), Some(nb)) = (face_normal(fa, a.uv.0, a.uv.1)?, face_normal(fb, b.uv.0, b.uv.1)?) else { break };
+            if na.dot(&nb).abs() < 0.9999 {
+                break;
+            }
+            let apart = (a.w - b.w).abs() * na.dot(l.direction()).abs();
+            let tolerance = |f: &Face| bt::tolerance_face(f).max(bt::max_tolerance(f.as_shape(), ShapeEnum::Edge));
+            if a.leaves == b.leaves || apart > tolerance(fa) + tolerance(fb) {
+                break;
+            }
+            n += 2;
+        }
+        Ok(n)
+    }
+
+    /// Not in OCCT: the first wall that does not lie in one place with another one: the line begins inside where it leaves there.
+    /// None where no walls in one place come first: OCCT's answer stands. Some(None) where they do and the line is no good
+    /// to look past them: also where it meets no other wall, because a shell may be inside out.
+    fn beyond_doubled_walls(&mut self, l: &Lin, backwards: bool) -> Result<Option<Option<Wall>>> {
+        let mut walls = Vec::new();
+        let mut clean = true;
+        let ahead = if backwards { l.reversed() } else { *l };
+        for (k, inter) in self.inters.iter_mut().enumerate().filter(|(_, inter)| is_wall(inter.face())) {
+            let around = inter.bounding();
+            let far = if around.is_void() { REAL_LAST } else { get_add_to_param(&ahead, 0.0, &around) };
+            inter.perform(&ahead, 0.0, far)?;
+            clean &= inter.is_done() && inter.touched().is_none() && (1..=inter.nb_pnt()).all(|i| inter.state(i) != State::On);
+            walls.extend(walls_of(inter, k + 1));
+        }
+        let doubled = self.in_one_place(&ahead, &mut walls)?;
+        Ok((doubled > 0).then(|| walls.into_iter().nth(doubled).filter(|_| clean)))
     }
 
     fn bidon(p: &Pnt) -> Lin {
@@ -1078,6 +1155,7 @@ impl SolidClassifier {
         let mut l = Lin::default();
         let mut par = 0.0;
         let mut faulty = true;
+        let mut doubtful = None;
         let mut ind_face = 0;
         while faulty {
             occt_parallel::tick();
@@ -1089,7 +1167,11 @@ impl SolidClassifier {
             if se.first_face > ind_face {
                 ind_face = se.first_face;
             } else {
-                self.state = 1;
+                // (Where every line is in doubt, OCCT's answer to the first stays.)
+                match doubtful {
+                    Some((state, face)) => (self.state, self.face) = (state, face),
+                    None => self.state = 1,
+                }
                 return Ok(());
             }
             match flag {
@@ -1107,6 +1189,7 @@ impl SolidClassifier {
             faulty = false;
             let mut parmin = REAL_LAST;
             let mut near_fault = REAL_LAST;
+            let mut walls: Vec<Wall> = Vec::new();
             let mut sel = SelectorLine {
                 map: &se.map_ev,
                 l,
@@ -1131,9 +1214,8 @@ impl SolidClassifier {
                         m
                     });
                     let ffs = map_ef.seek(ee.as_shape()).ok_or(Error::NoSuchObject("mapEF.FindFromKey"))?;
-                    let [f1, f2] = &ffs[..] else { continue };
-                    let f1 = Face::from_shape_unchecked(f1.clone());
-                    let f2 = Face::from_shape_unchecked(f2.clone());
+                    let mut ffs = ffs.iter().filter(|f| is_wall(f)).map(|f| Face::from_shape_unchecked(f.clone()));
+                    let (Some(f1), Some(f2), None) = (ffs.next(), ffs.next(), ffs.next()) else { continue };
                     let (v1, v2) = top_exp::vertices(ee, false);
                     if met.contains(v1.as_shape()) || met.contains(v2.as_shape()) {
                         continue;
@@ -1172,10 +1254,13 @@ impl SolidClassifier {
                         break;
                     }
                     if !inter.is_done() {
-                        self.state = 1;
+                        if is_wall(f) {
+                            self.state = 1;
+                        }
                         continue;
                     }
-                    if inter.nb_pnt() == 0 && inter.is_parallel() {
+                    // (Not in OCCT: a sheet only says whether the point lies on it, by its distance or by that along the line.)
+                    if !is_wall(f) || (inter.nb_pnt() == 0 && inter.is_parallel()) {
                         let surf = BRepAdaptorSurface::new(f, false)?.to_surface();
                         let tol_uv = precision::p_confusion();
                         let proj = ExtPS::new(p, &surf, tol_uv, tol_uv, ExtFlag::Min, ExtAlgo::Grad)?;
@@ -1200,8 +1285,14 @@ impl SolidClassifier {
                             }
                         }
                     }
+                    if is_wall(f) {
+                        walls.extend(walls_of(inter, k));
+                    }
                     for i in 1..=inter.nb_pnt() {
                         if inter.w_parameter(i).abs() >= parmin.abs() - precision::p_confusion() {
+                            continue;
+                        }
+                        if !is_wall(f) && inter.w_parameter(i).abs() > tol {
                             continue;
                         }
                         parmin = inter.w_parameter(i);
@@ -1234,6 +1325,23 @@ impl SolidClassifier {
             if near_fault != REAL_LAST && parmin.abs() >= near_fault.abs() - precision::p_confusion() {
                 faulty = true;
             }
+            if !faulty && matches!(self.state, 3 | 4) && walls.iter().any(|x| x.w == parmin) {
+                walls.retain(|x| (x.w < 0.0) == (parmin < 0.0));
+                if parmin < 0.0 || se.in_one_place(&l, &mut walls)? > 0 {
+                    match se.beyond_doubled_walls(&l, parmin < 0.0)? {
+                        Some(Some(wall)) => {
+                            self.state = if wall.leaves { 3 } else { 4 };
+                            self.face = Some(se.inters[wall.inter - 1].face().clone());
+                        }
+                        Some(None) => {
+                            let of_this_line = (self.state, self.face.take());
+                            doubtful.get_or_insert(of_this_line);
+                            faulty = true;
+                        }
+                        None => {}
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1254,8 +1362,9 @@ impl SolidClassifier {
         let mut rng = BullardGenerator::default();
         self.face = None;
         self.doubled = false;
-        self.state = 2;
-        let faces: Vec<Face> = shells_of(&se.shape).into_iter().flatten().collect();
+        let faces: Vec<Face> = shells_of(&se.shape).into_iter().flatten().filter(|f| is_wall(f)).collect();
+        // (Sheets alone have no inside.)
+        self.state = if faces.is_empty() { 4 } else { 2 };
         for _ in 0..10 {
             for f in &faces {
                 let param = 0.1 + 0.8 * rng.next_real();

@@ -1766,6 +1766,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 365..376,
         },
     ],

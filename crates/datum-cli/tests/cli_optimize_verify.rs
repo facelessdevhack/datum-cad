@@ -1135,6 +1135,15 @@ fn assert_says(source: &str, claims: &[(&str, &str)]) {
     assert_said(source, &verify(source).1, claims);
 }
 
+/// Assert that `verify` measures nothing and has this `code` for the design.
+fn assert_refused(source: &str, code: &str) {
+    let (exit, said) = verify(source);
+    assert!(
+        exit == Some(1) && said.contains(code),
+        "{code}\n{source}\n{said}"
+    );
+}
+
 /// [`assert_says`] where it `said` that of the `source`.
 fn assert_said(source: &str, said: &str, claims: &[(&str, &str)]) {
     for (claim, verdict) in claims {
@@ -1242,11 +1251,12 @@ fn some_members_of_a_union_only_violate_what_is_asked_of_it() {
 // deliverable; seam=Poses::pose_by_pose; no_claim=-
 #[test]
 fn a_moved_group_is_measured_in_every_deliverable() {
+    // By itself the group is no assembly: the connector in it would do nothing, which is an error.
     for (emit, verdict) in [
         ("assembly(a, b, group)", "PASS"),
-        ("group", "FAIL"),
-        ("assembly(a, b, group); emit group", "FAIL"),
-        ("group; emit assembly(a, b, group)", "FAIL"),
+        ("group", "[E0338]"),
+        ("assembly(a, b, group); emit group", "[E0338]"),
+        ("group; emit assembly(a, b, group)", "[E0338]"),
     ] {
         let claims = [("interference(group) <= 0", verdict)];
         let told = obligations(&claims);
@@ -1263,7 +1273,10 @@ fn a_moved_group_is_measured_in_every_deliverable() {
                 emit {emit};
             }}"
         );
-        assert_says(&source, &claims);
+        match verdict {
+            "PASS" => assert_says(&source, &claims),
+            _ => assert_refused(&source, verdict),
+        }
     }
 }
 
@@ -1937,7 +1950,9 @@ fn what_a_machine_asks_of_a_region_is_decided() {
     for (parts, emit, claims) in [
         (
             heads
-                + "let slides = move(box(60mm, 60mm, 5mm), -10mm, -10mm, -5mm);
+                + "let joint = move(cylinder(1mm, 1mm, datum_z()), 20mm, 10mm, 0mm);
+                glue(provide(head_a.joint, Seat { d: 1mm }, joint), provide(head_b.joint, Seat { d: 1mm }, joint));
+                let slides = move(box(60mm, 60mm, 5mm), -10mm, -10mm, -5mm);
                 let floor = move(box(99mm, 99mm, 0.2mm), -20mm, -20mm, 0mm);
                 let head_free = cut(union(head_a, head_b), floor);",
             "assembly(head_a, head_b, turns_a, turns_b, slides)",
@@ -1951,7 +1966,8 @@ fn what_a_machine_asks_of_a_region_is_decided() {
     ] {
         let told = obligations(claims);
         let source = format!(
-            "fn plate() -> Solid {{ return fuse(box(70mm, 40mm, 5mm), box(5mm, 40mm, 20mm)); }}
+            "struct Seat {{ d: Length }}
+            fn plate() -> Solid {{ return fuse(box(70mm, 40mm, 5mm), box(5mm, 40mm, 20mm)); }}
             fn washer(x: Length) -> Solid {{
                 return cut(move(cylinder(20mm, 2mm, datum_z()), x, 20mm, 5mm),
                     move(cylinder(10mm, 9mm, datum_z()), x, 20mm, 0mm));
@@ -2549,18 +2565,13 @@ fn a_member_that_a_connector_places_goes_before_its_pattern() {
         );
         assert_says(&source, &claims);
     }
-    // In a section view the connectors put nothing together, as they do with the union by itself: 20 mm between the two.
-    let claims = [
-        ("interference(machine) <= 0", "INDETERMINATE"),
-        ("clearance(base, knob) >= 19mm", "PASS"),
-    ];
-    let told = obligations(&claims);
+    // In a section view the connectors put nothing together, as they do with the union by itself: it is refused.
     let source = format!(
         "struct Seat {{ d: Length }}
         fn main() {{ process fdm; {parts} {told}
             emit cut(union(machine, post), move(box(99mm, 99mm, 99mm), 20mm, -1mm, -1mm)); }}"
     );
-    assert_says(&source, &claims);
+    assert_refused(&source, "[E0338]");
 }
 
 // Value: protects=the first line says `best known` exactly where a better value is INDETERMINATE: also one
@@ -3815,4 +3826,189 @@ fn optimize_and_verify_say_the_same_of_every_value() {
         wrong.len(),
         wrong.join("\n\n")
     );
+}
+
+/// A bar of `n` cubes of 10 mm that must hold `need` mm³.
+fn row(need: &str) -> String {
+    format!(
+        "fn row(n: Count) -> Solid {{
+    let bar = linear_pattern(box(10mm, 10mm, 10mm), n, 10mm, datum_z());
+    obligation(volume(bar) >= {need} * 1mm * 1mm * 1mm, fdm);
+    return bar;
+}}
+fn main() {{ process fdm; emit row(n: 5); }}
+"
+    )
+}
+
+// Value: protects=a `Count` is varied over the whole numbers of the range, all of them where they are
+// few, so that the answer is the best one (issue #251); fails_when=the range is read as lengths and no
+// value compiles, or a number that is not whole is tried or answered; why_new=no test varied a
+// `Count`; seam=run_optimize, search; no_claim=more evaluations than a length takes
+#[test]
+fn a_count_is_varied_over_whole_numbers() {
+    let few = row("2500");
+    let (code, said) = optimize(&few, "n", "1..8", ["--minimize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal n = 3 [FEASIBLE]"), "{said}");
+    let (code, said) = optimize(&few, "n", "1..8", ["--maximize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal n = 8 [FEASIBLE]"), "{said}");
+    let (code, said) = optimize(&few, "n", "1..8", ["--minimize", "mass"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal n = 3 [FEASIBLE]"), "{said}");
+    let (code, said) = optimize(&few, "n", "1..2", ["--minimize", "param"]);
+    assert_eq!(code, Some(1), "{said}");
+    // Feasible values that are no one interval: every one of them is asked.
+    let gaps = few.replace(
+        "obligation(",
+        "require((n - 4) * (n - 7) == 0);\n    obligation(",
+    );
+    let (code, said) = optimize(&gaps, "n", "1..40", ["--maximize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal n = 7 "), "{said}");
+
+    // More whole numbers than are tried: a whole one, and it says that it is the best that is known.
+    let (code, said) = optimize(&row("70500"), "n", "1..200", ["--minimize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("best known n = 71 [FEASIBLE]") && said.contains("not known:"),
+        "{said}"
+    );
+    let (code, said) = optimize(&row("70500"), "n", "1..100", ["--minimize", "mass"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("best known n = 71 [FEASIBLE]"), "{said}");
+
+    let (code, said) = optimize(&few, "n", "1.5..8", ["--minimize", "param"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("whole number"), "{said}");
+}
+
+// Value: protects=a parameter that is varied in a unit that `--range` does not have is refused by the
+// name of its dimension, and a plain number is varied; fails_when=it ends as "no feasible value";
+// why_new=as above; seam=run_optimize; no_claim=a range of angles
+#[test]
+fn a_parameter_of_another_dimension_is_named() {
+    let turned = "fn main() { process fdm; emit part(a: 10deg); }
+fn part(a: Angle) -> Solid { return rotate(box(10mm, 10mm, 10mm), 0, 0, 1, a); }
+";
+    let (code, said) = optimize(turned, "a", "0..1", ["--minimize", "param"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("Angle"), "{said}");
+    let scaled = "fn main() { process fdm; emit part(k: 1.5); }
+fn part(k: Dimensionless) -> Solid {
+    let bar = box(10mm * k, 10mm, 10mm);
+    obligation(volume(bar) >= 1250 * 1mm * 1mm * 1mm, fdm);
+    return bar;
+}
+";
+    let (code, said) = optimize(scaled, "k", "0.5..3", ["--minimize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        (number(&said, "optimal k = ") - 1.25).abs() < 1e-3,
+        "{said}"
+    );
+}
+
+// Value: protects=a range that starts below zero is written as any other (issue #250); fails_when=clap
+// takes its first bound for an option; why_new=the ranges above start above zero; seam=the arguments
+// of `optimize`; no_claim=the answer
+#[test]
+fn a_range_may_start_below_zero() {
+    let rig = "fn rig(x: Length) -> Part {
+    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), x + 50mm, 0mm, 0mm);
+    obligation(clearance(a, b) >= 15mm, fdm);
+    return assembly(a, b);
+}
+fn main() { process fdm; emit rig(x: 0mm); }
+";
+    let (code, said) = optimize(rig, "x", "-30..60", ["--minimize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        (number(&said, "optimal x = ") + 25.0).abs() < 1e-2,
+        "{said}"
+    );
+    // A negative budget reads the answer of its own parser.
+    let (code, said) = datum(rig, &["optimize", "--material", "-5"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("0 or more"), "{said}");
+    // So do a ray and a thread axis that start below zero.
+    let ray = ["inspect", "--ray", "-50,5,5:1,0,0"];
+    let (code, said) = datum(rig, &ray);
+    assert_eq!(code, Some(0), "{said}");
+    let axis = ["inspect", "--thread", "--axis", "-5,5,0:0,0,1"];
+    let (code, said) = datum(rig, &axis);
+    assert_eq!(code, Some(0), "{said}");
+}
+
+// Value: protects=one `--var` that reaches parameters of two dimensions is refused by the names of the
+// functions, whatever stands first; fails_when=the first call declares the dimension, and a `Count` is
+// given 1.5; why_new=the tests above have one function; seam=variable_dimensions; no_claim=calls in a
+// loop or a branch, which take no override
+#[test]
+fn one_name_of_two_dimensions_is_refused_in_any_order() {
+    const TWO: &str = "fn scaled(n: Dimensionless) -> Solid {
+    return box(10mm * n, 10mm, 10mm);
+}
+fn counted(n: Count) -> Solid {
+    require(10mm * n >= 15mm);
+    return box(10mm, 10mm * n, 10mm);
+}
+fn main() {
+    process fdm;
+    FIRST
+    SECOND
+}
+";
+    let (a, b) = ("emit scaled(n: 1.0);", "emit counted(n: 2);");
+    let answers = [(a, b), (b, a), (a, "emit counted(n: 1);")].map(|(first, second)| {
+        let source = TWO.replace("FIRST", first).replace("SECOND", second);
+        let (code, said) = optimize(&source, "n", "1..16", ["--minimize", "param"]);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(
+            said.contains("`counted` (Count)") && said.contains("`scaled` (Dimensionless)"),
+            "{said}"
+        );
+        said
+    });
+    assert_eq!(answers[0], answers[1]);
+}
+
+// Value: protects=where every whole number is tried, the heaviest and the lightest are the measured
+// ones, also a few parts in ten million apart; fails_when=masses that are alike count as equal and the
+// first is told; why_new=the masses above differ by far more; seam=best_of_all
+#[test]
+fn every_whole_number_tried_is_compared_strictly() {
+    let slight = "fn part(n: Count) -> Solid { return box(10mm + n * 0.000005mm, 10mm, 10mm); }
+fn main() { process fdm; emit part(n: 1); }
+";
+    for (best, n) in [("--maximize", "2"), ("--minimize", "1")] {
+        let (code, said) = optimize(slight, "n", "1..2", [best, "mass"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains(&format!("optimal n = {n} [")), "{said}");
+    }
+}
+
+// Value: protects=a `Count` range whose ends cannot be told from their neighbours is refused;
+// fails_when=2^53+1 is read as 2^53 and called optimal; why_new=the ranges above are small;
+// seam=count_range_fault
+#[test]
+fn a_count_range_beyond_the_whole_numbers_is_refused() {
+    let any = "fn part(n: Count) -> Solid { require(n > 0); return box(10mm, 10mm, 10mm); }
+fn main() { process fdm; emit part(n: 1); }
+";
+    for range in [
+        "9007199254740992..9007199254740993",
+        "-9007199254740993..1",
+        "1..1e300",
+    ] {
+        let (code, said) = optimize(any, "n", range, ["--maximize", "param"]);
+        assert_eq!(code, Some(2), "{range}: {said}");
+        assert!(said.contains("9007199254740991"), "{range}: {said}");
+    }
+    let last = "9007199254740990..9007199254740991";
+    let (code, said) = optimize(any, "n", last, ["--maximize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("optimal n = 9007199254740991 "), "{said}");
 }
