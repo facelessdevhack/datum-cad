@@ -809,6 +809,33 @@ fn a_lost_connection_ends_the_drag_where_it_began() {
     assert!(changes(&rig).is_empty());
 }
 
+fn died(rig: &mut Rig) {
+    let why = "the process died".to_owned();
+    answer(rig, Err(QueryError::Kernel { why }));
+}
+
+/// The server starts a child again twice; the page goes on as long as it does.
+fn two_children_have_died(rig: &mut Rig) {
+    for _ in 0..2 {
+        let to = drag(rig, Vec2::new(40.0, 0.0));
+        died(rig);
+        assert!(!displaced(rig));
+        assert!(!rig.app().look.movable.is_empty());
+        let_go(rig, to);
+    }
+}
+
+#[test]
+fn the_page_asks_again_for_what_moves_twice_after_a_child_died() {
+    let mut rig = unready();
+    let s = machine_scene(12);
+    died(&mut rig);
+    died(&mut rig);
+    assert_eq!(kinds(&rig), ["movable"; 3]);
+    answer(&mut rig, Ok(Answer::Movable(movable(&s))));
+    assert!(!rig.app().look.movable.is_empty());
+}
+
 #[test]
 fn a_child_that_fails_stops_dragging_and_details_say_why() {
     let mut rig = ready();
@@ -816,11 +843,11 @@ fn a_child_that_fails_stops_dragging_and_details_say_why() {
     let at = rig.screen(PLATE);
     click(&mut rig, at);
     rig.h.get_by_label_contains("moves with width, 0 … 9.28 mm");
+    two_children_have_died(&mut rig);
     let to = drag(&mut rig, Vec2::new(40.0, 0.0));
     answer(&mut rig, Ok(reached(&s, 4.0)));
     hover(&mut rig, to + Vec2::new(10.0, 0.0));
-    let why = "the process died".to_owned();
-    answer(&mut rig, Err(QueryError::Kernel { why }));
+    died(&mut rig);
     assert!(!displaced(&rig));
     assert!(rig.app().look.movable.is_empty());
     let_go(&mut rig, to);
@@ -1021,11 +1048,11 @@ fn a_page_with_nothing_on_its_way_draws_no_more() {
 fn a_child_that_fails_on_letting_go_stops_dragging_too() {
     let mut rig = ready();
     let s = machine_scene(12);
+    two_children_have_died(&mut rig);
     let to = drag(&mut rig, Vec2::new(40.0, 0.0));
     answer(&mut rig, Ok(reached(&s, 4.0)));
     let_go(&mut rig, to);
-    let why = "the process died".to_owned();
-    answer(&mut rig, Err(QueryError::Kernel { why }));
+    died(&mut rig);
     assert!(!displaced(&rig));
     assert!(rig.app().look.movable.is_empty());
 }

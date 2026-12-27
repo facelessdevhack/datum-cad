@@ -26,6 +26,9 @@ use datum_view_proto::{
 use super::toasts::Tone;
 use crate::viewport::{Grab, GrabStep};
 
+/// So often the motion child of a build may fail and the page still asks on: the server starts it
+/// again that often, then dragging is off.
+const RESTARTS: u32 = 2;
 /// Requests of this module have this bit, so they are not those of anybody else.
 const MINE: u64 = 1 << 62;
 
@@ -163,6 +166,8 @@ pub struct Moving {
     movable: Option<Movable>,
     /// Why nothing can be moved in this build.
     why: Option<String>,
+    /// How often the motion child of this build has failed.
+    failed: u32,
     /// For every node: the machine and the part of it that it belongs to.
     part: Vec<Option<(usize, usize)>>,
     hands: Arc<BTreeSet<u32>>,
@@ -791,10 +796,12 @@ impl Moving {
                     self.sort(scene, m.clone());
                 }
                 Err(QueryError::StaleRef { .. } | QueryError::NoScene) | Ok(_) => {}
-                Err(e) => {
+                Err(e) if !self.again(e) => {
                     self.of = generation;
                     self.why = Some(e.to_string());
                 }
+                // Asked once more.
+                Err(_) => {}
             }
         } else if self.settling.as_ref().is_some_and(|s| s.request == request) {
             return Some(self.settled(result, now));
@@ -881,8 +888,19 @@ impl Moving {
         self.wanted.retain(|&(m, _), _| m != machine);
     }
 
-    /// The motion child cannot go on: no part is moved in this build any more.
+    /// Whether the server has another child for the next question after this failure.
+    fn again(&mut self, e: &QueryError) -> bool {
+        self.failed += 1;
+        matches!(e, QueryError::Kernel { .. }) && self.failed <= RESTARTS
+    }
+
+    /// The motion child failed: what was moved goes back, and if it cannot go on, no part is moved
+    /// in this build any more.
     fn broke(&mut self, machine: usize, e: &QueryError, now: f64) -> Effect {
+        if self.again(e) {
+            self.home(machine, now);
+            return Effect::Say(Tone::Bad, format!("The part could not be moved: {e}"));
+        }
         self.why = Some(e.to_string());
         self.hands = Arc::default();
         self.movable = None;
