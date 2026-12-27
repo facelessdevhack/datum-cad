@@ -7,7 +7,7 @@
 //! ends of that are measured ([`super::openings`]). That none is worse than those is for [`super::proof`] to show.
 
 use super::seen::{outwards, Seen, Triangle, Work};
-use super::{falls_beside, hole, under_the_head, Shank};
+use super::{falls_beside, hole, under_the_head, Falls, Shank};
 use crate::bearing::{
     any_of_triangles, highest_of_all, highest_of_mesh, of_triangles, round, seen_between,
     washer_seat, Footprint, Lies, Of, Stretch, CHORD_MM,
@@ -23,6 +23,9 @@ const FACET_MM: f64 = 0.015;
 
 /// How far (mm) over the tip of a bolt it is looked at what is beside that.
 const TIP_MM: f64 = 0.01;
+
+/// In a kind: it cannot be told whether the head falls through right beside it. (No comparison comes to that.)
+const IN_DOUBT: i64 = 3;
 
 /// What a bolt has at a place.
 #[derive(Clone)]
@@ -249,10 +252,26 @@ impl Two {
         // (Nothing holds it right beside a spot where its head falls through.)
         let far = 0.5 * bolt.bears + bolt.beside_a_fall();
         let (upper, _) = self.upper.round(at, far, &self.work);
-        if falls_beside(upper.iter().map(|t| (t, 0.0)), bolt, 0.0) {
+        let walls = upper.iter().map(|t| (t, 0.0));
+        let falls = falls_beside(walls, bolt, 0.0, |n| self.work.add(n));
+        if falls == Falls::Yes {
             return None;
         }
-        let found = self.read(at, &here);
+        let found = self.look_at(at, &mut here);
+        // (Where that cannot be told it speaks for no place where it can: it is measured, too.)
+        found.map(|mut look| {
+            if falls == Falls::Unknown {
+                look.sure = false;
+                look.kind.push(IN_DOUBT);
+            }
+            look
+        })
+    }
+
+    /// [`Self::look`], where nothing keeps the bolt out.
+    fn look_at(&self, at: [f64; 2], here: &mut Around) -> Option<Look> {
+        let bolt = self.bolt;
+        let found = self.read(at, here);
         // Walls that are in one of the widths that count by their triangles, and by the kernel maybe not.
         let core = 0.5 * bolt.core() - CHORD_MM;
         let [thread, head, bears] = [bolt.thread(), bolt.head, bolt.bears].map(|d| 0.5 * d);
@@ -268,7 +287,7 @@ impl Two {
             return found;
         }
         here.all = self.is_mesh.map(|mesh| !mesh);
-        let with_all = self.read(at, &here);
+        let with_all = self.read(at, here);
         let kind = |look: &Option<Look>| look.as_ref().map(|look| look.kind.clone());
         if kind(&found) == kind(&with_all) {
             return found;

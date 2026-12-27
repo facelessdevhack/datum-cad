@@ -785,3 +785,93 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
 
 const DESIGNS: usize = 30;
 const GRID: f64 = 0.17;
+
+/// Any wall, seen from above: a triangle at the height 0, and how far it may be off.
+fn walls_round(random: &mut impl FnMut(usize) -> usize, of: usize) -> Vec<(Triangle, f64)> {
+    let mut to = |n: usize, step: f64| random(n) as f64 * step;
+    let off = [0.0, 0.0, 0.01, 0.05][to(4, 1.0) as usize];
+    let mut walls = Vec::new();
+    let mut wall = |corners: [[f64; 2]; 3], by: f64| {
+        let (sin, cos) = by.sin_cos();
+        let turned = |[x, y]: [f64; 2]| [cos * x - sin * y, sin * x + cos * y, 0.0];
+        walls.push((corners.map(turned), off));
+    };
+    let turn = to(8, PI / 12.0);
+    if of == 0 {
+        // A slot that opens into a window, both cut off somewhere.
+        let (half, end) = (1.3 + to(17, 0.1), to(30, 0.1) - 0.4);
+        let (wide, long) = (2.3 + to(12, 0.1), 4.0 + to(20, 0.1));
+        for side in [1.0, -1.0] {
+            let mut beside = |x: [f64; 2], y: f64| {
+                let [a, b, c, d] = [[x[0], y], [x[1], y], [x[1], y + 9.0], [x[0], y + 9.0]]
+                    .map(|p| [p[0], side * p[1]]);
+                wall([a, b, c], turn);
+                wall([a, c, d], turn);
+            };
+            beside([-9.0, end], half);
+            beside([end, end + long], wide.max(half));
+            beside([end + long, end + long + 9.0], 0.0);
+        }
+    } else {
+        for _ in 0..of {
+            let at = [to(120, 0.1) - 6.0, to(120, 0.1) - 6.0];
+            let mut corner = || [at[0] + to(30, 0.1) - 1.5, at[1] + to(30, 0.1) - 1.5];
+            wall([corner(), corner(), corner()], turn);
+        }
+    }
+    walls
+}
+
+// Value: protects=whether the head falls through right beside a point is told as a fine net of points tells it, round a
+// slot that opens into a window at any distance and between walls that lie anyhow, for one point and for all of a square:
+// each of the three answers is right, and that it cannot be told is said only where it is close; fails_when=a point of the
+// disc is passed over, or a square is left out by a bound that is too tight; why_new=the designs have few windows;
+// seam=the walls are made here; no_claim=how long it takes
+#[test]
+fn a_head_falls_where_a_net_of_points_says_so() {
+    let mut state = 0x2b99_1f4e_77a1_u64;
+    let mut random = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) as usize % n
+    };
+    const NET: f64 = 0.05;
+    let bolt = bolt(8.0);
+    let need = 0.5 * bolt.bears;
+    let mut met = [0; 3];
+    for case in 0..300 {
+        let of = [0, 0, 4, 9][random(4)];
+        let walls = walls_round(&mut random, of);
+        let h = [0.0, 0.0, 0.03, 0.4][random(4)];
+        let looked = Cell::new(0);
+        let each = walls.iter().map(|(t, off)| (t, *off));
+        let told = falls_beside(each, bolt, h, |n| looked.set(looked.get() + n));
+        assert!(looked.get() <= MAX_FALLS * walls.len(), "{case}");
+        let disc = bolt.beside_a_fall() - h;
+        let ends = (disc / NET) as i32 + 1;
+        let net = (-ends..=ends).flat_map(|i| (-ends..=ends).map(move |j| [i, j]));
+        let net = net.map(|p| p.map(|x| NET * f64::from(x)));
+        // The farthest that any point is from every wall, at least and at most.
+        let mut widest = [f64::NEG_INFINITY; 2];
+        for p in net.filter(|p| long(*p) <= disc) {
+            let each = walls.iter().map(|(t, by)| {
+                let far = off(&t.map(|q| [q[0] - p[0], q[1] - p[1]])).0;
+                [far - by, far + by]
+            });
+            let room = each.fold([f64::INFINITY; 2], |a, b| [a[0].min(b[0]), a[1].min(b[1])]);
+            widest = [widest[0].max(room[0]), widest[1].max(room[1])];
+        }
+        let [least, most] = widest;
+        // (A point of the disc is no farther than this from one of the net.)
+        let right = match told {
+            Falls::Yes => least + 1.5 * NET >= need,
+            Falls::No => most < need,
+            Falls::Unknown => least < need + 0.004 && most + 1.5 * NET + 0.004 >= need,
+        };
+        assert!(right, "{case}: {told:?}, {least} to {most}, {h}: {walls:?}");
+        met[told as usize] += 1;
+    }
+    println!("falls, does not, cannot be told: {met:?}");
+    assert!(met[0] > 50 && met[1] > 50 && met[2] > 3, "{met:?}");
+}
