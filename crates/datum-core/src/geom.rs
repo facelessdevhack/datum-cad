@@ -415,21 +415,28 @@ fn point_total_cmp(p: (f64, f64), q: (f64, f64)) -> std::cmp::Ordering {
     p.0.total_cmp(&q.0).then_with(|| p.1.total_cmp(&q.1))
 }
 
-/// The DERIVED geometry of a `pocket_to_fit` node (Pillar 5 Phase 3): its computed
-/// pocket diameter and the placement (centre + top-Z + engagement depth) the cutter and
-/// the bevel-mouth both read, so they agree exactly. Kept as a named struct (not a wide
-/// tuple) for clarity.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The DERIVED geometry of a `pocket_to_fit` node (Pillar 5 Phase 3), read by the cut, the
+/// bevel of its mouth and the seat of the bought part alike.
+#[derive(Clone, Copy, Debug)]
 struct PocketGeometry {
-    /// The DERIVED pocket diameter (mm): the measured mate Ø + the fit band.
+    /// The pocket's diameter: the measured one of the bought part, with the fit band.
     diameter: f64,
-    /// The pocket centre on the base footprint (mm).
+    /// The bought part's measured diameter.
+    mate_diameter: f64,
+    /// Where it is sunk.
+    site: PocketSite,
+}
+
+/// Where a pocket is sunk into its base: from the top, in the middle of the base's extent.
+#[derive(Clone, Copy, Debug)]
+struct PocketSite {
     cx: f64,
     cy: f64,
-    /// The top-Z (mm) the pocket sinks from (the base's top face).
     top_z: f64,
-    /// The pocket depth (mm) — the base height.
+    /// The height of the base: a pocket goes right through it.
     depth: f64,
+    /// The smaller side of the base seen from above.
+    footprint: f64,
 }
 
 /// A RESOLVED sweep path — the EXACT, fully-parameterized spine the backend threads
@@ -8064,9 +8071,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.note_import(id, *asset, &hash);
                 h
             }
-            ShapeKind::PocketToFit { mate, fit } => {
-                self.lower_pocket_to_fit(shape, *mate, fit.clone(), span)?
-            }
+            ShapeKind::PocketToFit { .. } => self.lower_pocket_to_fit(shape, span)?,
             ShapeKind::InsertionBevel {
                 mouth,
                 mate,
@@ -9634,8 +9639,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// (a `shell`/`fillet_edges`/`chamfer_edges`/`bore_hole` of a `box`), plus the top-Z
     /// of that box. A pocket/bevel is derived against a TRAY — a `shell(box(...))` — so we
     /// walk `inputs[0]` until the underlying `box` is found and read its extents. Returns
-    /// `None` if the chain does not bottom out in a `box` (then the caller falls back to a
-    /// conservative pocket, never a wrong one).
+    /// `None` if the chain does not bottom out in a `box` (then [`Self::pocket_site`] measures
+    /// the base, and an insertion channel is refused, `E0461`).
     fn base_box_extents(&self, id: ShapeId) -> Option<(f64, f64, f64)> {
         let mut cur = id;
         // Bounded walk (the IR is acyclic; cap defensively at the shape count).
@@ -9867,13 +9872,26 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .ok()
             .map(|m| m.depth)
             .unwrap_or(0.0);
-        let imported = self.cache.get(imported_id.0).copied().flatten()?;
+        // The part as its file has it: a `move` or `rotate` of it in the source is no place in the
+        // pocket.
+        let part = crate::history::strip_rigid_transforms(self.design, imported_id);
+        let imported = self.lower_shape(part).ok()??;
         // Seat the part coaxially: translate to the pocket centre `(cx, cy)` and sink it
         // so its top (`z = part_height` for a part built from z=0 on +Z) is flush with the
         // pocket mouth (`top_z`). A planar/unknown part (depth 0) seats its origin there.
-        self.backend
-            .translate(imported, geom.cx, geom.cy, geom.top_z - part_height)
-            .ok()
+        let site = geom.site;
+        let seated = self
+            .backend
+            .translate(imported, site.cx, site.cy, site.top_z - part_height)
+            .ok()?;
+        // A pocket that a connector placed is measured there, so its part goes along.
+        let pose = [&self.union_poses, &self.fuse_poses]
+            .into_iter()
+            .flatten()
+            .map(|p| p.get(pocket_id))
+            .next()
+            .unwrap_or(crate::assembly::Transform::IDENTITY);
+        self.apply_transform(seated, &pose, span).ok()
     }
 
     /// Re-derive a `pocket_to_fit` node's geometry — its DERIVED diameter, the centre
@@ -9907,17 +9925,60 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         };
         let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
         let diameter = self.pocket_nominal_diameter(mate_m.diameter, &fit, span)?;
-        let (cx, cy, top_z, depth) = match self.base_box_extents(base_id) {
-            Some((dx, dy, dz)) => (dx / 2.0, dy / 2.0, dz, dz),
-            None => (0.0, 0.0, 1000.0, 1000.0),
-        };
+        finite_param(diameter, "derived pocket diameter", span)?;
         Ok(Some(PocketGeometry {
             diameter,
-            cx,
-            cy,
-            top_z,
-            depth,
+            mate_diameter: mate_m.diameter,
+            site: self.pocket_site(base_id, span)?,
         }))
+    }
+
+    /// The one place that says where a pocket goes. A plain `box` (edited in place or not) has its
+    /// extents in the design; any other base (moved, turned, cut, fused, …) is built and measured.
+    fn pocket_site(&mut self, base_id: ShapeId, span: Span) -> Result<PocketSite, Diagnostic> {
+        if let Some((dx, dy, dz)) = self.base_box_extents(base_id) {
+            return Ok(PocketSite {
+                cx: dx / 2.0,
+                cy: dy / 2.0,
+                top_z: dz,
+                depth: dz,
+                footprint: dx.min(dy),
+            });
+        }
+        let base = self.lower_pocket_base(base_id, span)?;
+        let b = self.backend.measure_bbox_tight(base).map_err(|e| {
+            Diagnostic::error(
+                format!(
+                    "the extent of pocket_to_fit's base could not be measured, so where the \
+                     pocket goes cannot be told (kernel: {})",
+                    e.message
+                ),
+                span,
+            )
+            .with_code("E0456")
+        })?;
+        let (dx, dy, dz) = (
+            b.max[0] - b.min[0],
+            b.max[1] - b.min[1],
+            b.max[2] - b.min[2],
+        );
+        Ok(PocketSite {
+            cx: b.min[0] + dx / 2.0,
+            cy: b.min[1] + dy / 2.0,
+            top_z: b.max[2],
+            depth: dz,
+            footprint: dx.min(dy),
+        })
+    }
+
+    fn lower_pocket_base(&mut self, base_id: ShapeId, span: Span) -> Result<Handle, Diagnostic> {
+        self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "pocket_to_fit's base is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })
     }
 
     /// Synthesize the [`EdgeKey`]s of a `pocket_to_fit` node's CIRCULAR MOUTH rim — the
@@ -9937,7 +9998,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         };
         let circumference = std::f64::consts::PI * geom.diameter;
         Ok(Some(vec![EdgeKey {
-            point: (geom.cx, geom.cy, geom.top_z),
+            point: (geom.site.cx, geom.site.cy, geom.site.top_z),
             length: circumference,
         }]))
     }
@@ -9955,65 +10016,55 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     fn lower_pocket_to_fit(
         &mut self,
         shape: &crate::ir::Shape,
-        mate: crate::ir::MateKind,
-        fit: crate::ir::FitSymbol,
         span: Span,
     ) -> Result<Handle, Diagnostic> {
         let base_id = *shape.inputs.first().ok_or_else(|| {
             Diagnostic::error("pocket_to_fit has no base solid to pocket", span).with_code("E0456")
         })?;
-        let imported_id = *shape.inputs.get(1).ok_or_else(|| {
-            Diagnostic::error("pocket_to_fit has no imported part to fit", span).with_code("E0450")
-        })?;
-        // (1) MEASURE the mate Ø off the foreign part (reads the asset; §3 resolution).
-        let mate_m = self.measure_mate_feature(imported_id, mate, span)?;
-        // (2) Size the pocket nominal Ø from the measured mate Ø + the fit band.
-        let pocket_d = self.pocket_nominal_diameter(mate_m.diameter, &fit, span)?;
-        finite_param(pocket_d, "derived pocket diameter", span)?;
+        // (1) MEASURE the mate Ø off the foreign part (reads the asset; §3 resolution), size the
+        // pocket from it and the fit band, and find where the base wants it.
+        let geom = self
+            .derive_pocket_geometry(shape.id, span)?
+            .ok_or_else(|| {
+                Diagnostic::error("internal error: this is no pocket_to_fit", span)
+                    .with_code("E0402")
+            })?;
+        let (pocket_d, site) = (geom.diameter, geom.site);
         if pocket_d <= 0.0 {
             return Err(Diagnostic::error(
                 format!(
                     "the derived pocket diameter ({pocket_d:.3}mm) is non-positive — the fit band \
                      is larger than the measured mate diameter ({:.3}mm)",
-                    mate_m.diameter
+                    geom.mate_diameter
                 ),
                 span,
             )
             .with_code("E0456"));
         }
-        // (3) E0456: the pocket must FIT inside the base wall. When the base bottoms out
-        // in a `box` (a tray), the pocket Ø must be smaller than the box footprint (so
-        // material remains around it); a pocket as wide as the wall leaves nothing.
-        if let Some((dx, dy, _dz)) = self.base_box_extents(base_id) {
-            let smallest_footprint = dx.min(dy);
-            if pocket_d >= smallest_footprint {
-                return Err(Diagnostic::error(
-                    format!(
-                        "the pocket diameter ({pocket_d:.3}mm) is at least the base's smallest \
-                         footprint ({smallest_footprint:.3}mm) — there is no wall left around the \
-                         pocket"
-                    ),
-                    span,
-                )
-                .with_code("E0456"));
-            }
-        }
-        // (4) Build the base, then CUT the coaxial pocket — the same cutter geometry a
-        // `bore_hole` uses, sized to the derived Ø. The pocket is centred on the base's
-        // footprint and sunk from the top; a margin on each end gives clean faces.
-        let base = self.lower_shape(base_id)?.ok_or_else(|| {
-            Diagnostic::error(
-                "pocket_to_fit's base is a construction datum, not a solid",
+        // (2) E0456: the pocket must FIT inside the base wall: its Ø must be smaller than the
+        // base seen from above (so material remains around it).
+        if pocket_d >= site.footprint {
+            return Err(Diagnostic::error(
+                format!(
+                    "the pocket diameter ({pocket_d:.3}mm) is at least the base's smallest \
+                     footprint ({:.3}mm) — there is no wall left around the pocket",
+                    site.footprint
+                ),
                 span,
             )
-            .with_code("E0407")
-        })?;
-        let (cx, cy, top_z, depth) = match self.base_box_extents(base_id) {
-            Some((dx, dy, dz)) => (dx / 2.0, dy / 2.0, dz, dz),
-            // No box extents: pocket on the axis from a generous height (the cutter is
-            // taller than any plausible wall), centred on the origin.
-            None => (0.0, 0.0, 1000.0, 1000.0),
-        };
+            .with_code("E0456"));
+        }
+        // (3) Build the base, then CUT the coaxial pocket — the same cutter geometry a
+        // `bore_hole` uses, sized to the derived Ø. The pocket is centred on the base's
+        // footprint and sunk from the top; a margin on each end gives clean faces.
+        let base = self.lower_pocket_base(base_id, span)?;
+        let PocketSite {
+            cx,
+            cy,
+            top_z,
+            depth,
+            ..
+        } = site;
         let margin = 1.0_f64.max(depth * 0.1);
         let cutter_height = depth + 2.0 * margin;
         finite_param(cutter_height, "pocket cutter height", span)?;
@@ -10026,15 +10077,32 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .backend
             .translate(cutter, cx, cy, top_z + margin - cutter_height)
             .map_err(|e| e.into_diagnostic(span))?;
-        let parts = [base, cutter];
-        self.backend.construct(BooleanOp::Cut, &parts).map_err(|e| {
-            let span = e.span.unwrap_or(span);
-            Diagnostic::error(
-                format!("could not cut the fitted pocket (kernel: {})", e.message),
+        let result = self
+            .backend
+            .construct(BooleanOp::Cut, &[base, cutter])
+            .map_err(|e| {
+                let span = e.span.unwrap_or(span);
+                Diagnostic::error(
+                    format!("could not cut the fitted pocket (kernel: {})", e.message),
+                    span,
+                )
+                .with_code("E0456")
+            })?;
+        match cut_effect(self.backend, base, cutter, result) {
+            CutEffect::Removed => Ok(result),
+            CutEffect::Missed => Err(Diagnostic::error(
+                format!(
+                    "the pocket removes nothing: it goes through the middle of the base's extent, \
+                     at x = {}mm, y = {}mm, and the base has no material there. Make the pocket \
+                     before the opening, or in the one part of the base that it belongs to",
+                    crate::joint::num(cx),
+                    crate::joint::num(cy)
+                ),
                 span,
             )
-            .with_code("E0456")
-        })
+            .with_code("E0456")),
+            effect => Err(cut_refused("pocket_to_fit", effect, span)),
+        }
     }
 
     /// Lower an `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` (Pillar 5

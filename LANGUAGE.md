@@ -1669,9 +1669,8 @@ holds).
 > `+Z`** (which commutes with the `+Z` origin bore). What a `+Z` bore CANNOT see through is an **XY**
 > move (off the bore axis) or a **tilt** (rotation off `+Z`) — those, plus boring a `union`/imported
 > B-rep whose through-extent the IR cannot know, are a localized **`E0465`** (never a silent
-> shallow/mispositioned pocket); drill *before* the transform for those. (The `pocket_to_fit` base
-> placement reader (`base_box_extents`) is the one remaining non-transform-aware reader — a
-> documented follow-up.)
+> shallow/mispositioned pocket); drill *before* the transform for those. The base of a
+> `pocket_to_fit` may be moved, turned, cut or fused: the pocket goes by its measured extent.
 
 - `move(solid, dx, dy, dz)` **translates** `solid` by the three `Length` deltas (`+X`/`+Y`/`+Z`). Any
   finite delta is valid — zero (`move(s, 0mm, 0mm, 0mm)`, an identity) and negative deltas included;
@@ -2100,8 +2099,10 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 - `pocket_to_fit(base, mate, fit)` cuts a pocket in `base`, sized from the imported part's
   **measured** mate Ø (resolved off `mate`, a `.mate_*` FaceSet) plus the ISO `fit` class's
   clearance band (`fit.rs`). The pocket is the **`H7` datum hole**; you name a **shaft** class
-  (`g6`/`f7` running clearance, `k6` transition, `p6`/`s6` press) — a second hole is `E0452`. A
-  pocket past the base wall is `E0456`. `pocket_to_fit` **auto-emits** an `interference(pocket,
+  (`g6`/`f7` running clearance, `k6` transition, `p6`/`s6` press) — a second hole is `E0452`. The
+  pocket goes down along `Z` through the middle of the base's bounding box, right through the base,
+  wherever the base stands and whatever shape it has. A pocket past the base wall, or one where the
+  base has no material in its middle, is `E0456`. `pocket_to_fit` **auto-emits** an `interference(pocket,
   part) <= 0` gate + a `clearance(pocket, part) >= 0` companion, so the fit is *measured* against
   the real B-rep at `verify`/`build`, never hoped.
 - `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` adds a **lead-in chamfer** on
@@ -2575,7 +2576,6 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   shape, material of nothing, and is rejected instead of silently leaving its part unplaced. A
   whole part left out of the `emit` looks the same, so the message names both causes and both
   repairs (bind the feature once with `let`, or emit the part with the assembly).
-- **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
 - **Which member a connector seats (`E0336`, `E0337`, checked by `datum check`, every connector
   kind).** The member that IS the shape the interface was provided on; else the one made from it by
   adding to it or cutting from it (`fuse`, `cut` as the body that is cut, `fillet`, …). A moved copy
@@ -2593,6 +2593,7 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   they were built, and so do parts that nothing connects to the first member. A connector that would
   move or turn such a part is `E0338`; where every part was built in its seat already, the design is
   accepted as it is.
+- **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
   do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only

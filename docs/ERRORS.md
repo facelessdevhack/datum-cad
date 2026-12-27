@@ -3762,7 +3762,7 @@ disambiguation.
 | E0453 | — | `insertion_bevel` **lead-in** is non-positive, or ≥ the part's measured engagement depth (the bevel would consume the whole insertion) |
 | E0454 | — | `insertion_bevel` **clearance** is non-positive, or ≥ the lead-in (too large to form a valid ramp) |
 | E0455 | — | the **derived bevel setback** (from clearance + lead-in) is too large for the pocket-mouth edge — the kernel chamfer fails to converge (delegates to the E0436 guard) |
-| E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket) |
+| E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket), or the base has no material in its middle |
 | E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
 | E0458 | — | imported geometry **resolves outside the project root at build time** — re-canonicalized at the build-time read, the asset's real target escaped the sandbox (a symlink swapped in after the load-time E0389 check — a TOCTOU escape), or canonicalization failed; the read is refused |
 | E0459 | — | `insertion_channel` **kernel offset/sweep/cut failed**, or its clearance is **non-positive/degenerate**, or its swept cutter exceeds the copy cap (the offset/prism/cut could not be built, or the base is implausibly large for the entry normal) |

@@ -190,8 +190,9 @@ fit **compiler-verified**, not hoped. You **never type the foreign part's size**
 - **`pocket_to_fit(base, mate, fit)`** sizes a coaxial pocket in `base` from the part's
   **measured** mate Ø + the `fit`'s clearance band. The pocket is the `H7` datum hole;
   `fit` is a single **shaft** class — `g6`/`f7` (a running clearance), `k6` (transition),
-  `p6`/`s6` (a press). An invalid fit (a *hole* where a shaft is wanted) is `E0452`; a
-  pocket that would exceed the base wall is `E0456`.
+  `p6`/`s6` (a press). It goes through the middle of the base, wherever the base stands. An
+  invalid fit (a *hole* where a shaft is wanted) is `E0452`; a pocket that would exceed the
+  base wall is `E0456`.
 - **`insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)`** ramps the pocket
   `mouth` edges so the part self-guides in; the chamfer setback is **derived** from
   `clearance` + `lead_in` (not an authored raw setback). A non-positive/too-deep
