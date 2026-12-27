@@ -377,11 +377,11 @@ fn a_part_is_pulled_one_question_at_a_time_and_built_when_let_go() {
 }
 
 #[test]
-fn a_click_still_selects_and_three_points_are_no_drag() {
+fn a_click_still_selects_also_with_a_shaky_hand() {
     let mut rig = ready();
     let at = rig.screen(PLATE);
     hover(&mut rig, at);
-    for (pressed, to) in [(true, at), (false, at + Vec2::new(2.0, 2.0))] {
+    for (pressed, to) in [(true, at), (false, at + Vec2::new(4.5, 0.0))] {
         rig.h.input_mut().events.push(Event::PointerMoved(to));
         rig.h.input_mut().events.push(Event::PointerButton {
             pos: to,
@@ -399,7 +399,7 @@ fn a_click_still_selects_and_three_points_are_no_drag() {
 #[test]
 fn a_drag_of_a_few_points_moves_and_does_not_select() {
     let mut rig = ready();
-    let to = drag(&mut rig, Vec2::new(4.0, 0.0));
+    let to = drag(&mut rig, Vec2::new(8.0, 0.0));
     let_go(&mut rig, to);
     answer(&mut rig, Ok(reached(&machine_scene(12), 0.5)));
     assert_eq!(kinds(&rig), ["movable", "pull", "settle"]);
@@ -928,6 +928,20 @@ fn every_other_use_of_the_mouse_is_as_it_was() {
     untouched(|r| {
         let at = r.screen(PLATE);
         click(r, at);
+    });
+    // A double click, and a press that rests too long to be a click.
+    untouched(|r| {
+        let at = r.screen(PLATE);
+        click(r, at);
+        click(r, at);
+    });
+    untouched(|r| {
+        let at = r.screen(PLATE);
+        press(r, at);
+        for _ in 0..8 {
+            r.h.step();
+        }
+        let_go(r, at + Vec2::new(4.5, 0.0));
     });
 }
 
