@@ -1003,18 +1003,25 @@ there. The report names both lengths:
 (part #1) 16 mm from where `base` (part #0) begins
 ```
 **Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
-that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
-its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
+that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than its
+head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
 nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
-where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when one of the holes it may be in would do and
-another not, or not all of them could be looked at (an STL on top tells of no hole, and its own may be over a
-wide bore of the other part; one below only of round ones without a draft): give both its interfaces a
-locator. Bolt and washer are tried as one piece. Where only the one after the other gets in (the washer from
-the side under a roof, then the bolt through a hole in that) the report says so, and the result is
-INDETERMINATE. One that stands
-beside the part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is. So is one
-that points away from that part: name the part with the thread first in `bolt`, and let the `+Z` of both
-markers point to the head.
+where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when
+one of the places it may stand in would do and another not: a round or square hole, a window, any place
+along a slot that is over a thread, or, where there is none, over any opening of the other part. (What is
+under the corner of a window, where the head falls through right beside it, is none.) Nor is it ordered,
+or told to be too short, where it is so at every place that was found, but not shown to be so at all
+others there may be: right beside a wall it can be too close to call, very many walls end the proof at
+its limit, and of a face that is hard to bound nobody knows how far its triangles are from it. And where
+not all places could be looked at, the report says why in brackets: two STLs, an STL on top and the other
+part open somewhere under it with no thread, a hole of few facets in an STL, or, for a bolt that is too
+short at those that were, more than 64 places that differ, some where it seemed to be long enough and of
+which only one was measured, or so many walls that the search for openings ended at its limit. Give both
+its interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets
+in (the washer from the side under a roof, then the bolt through a hole in that) the report says so, and
+the result is INDETERMINATE. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the
+interface to where the hole is. So is one that points away from that part: name the part with the thread
+first in `bolt`, and let the `+Z` of both markers point to the head.
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
@@ -4889,8 +4896,10 @@ collected warning. See `E0468` above.)_
 After geometry is built, the CLI measures each `obligation(...)` and attaches a discharge diagnostic:
 - **D0001** (error) — the obligation **FAILED** against built geometry. Message is the obligation
   detail, e.g. `measured clearance 0mm violates required >= 0.2mm`. Drives exit **1**.
-- **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured). Drives exit
-  **3**. An "unsupported obligation predicate" is one that is not ONE measurement call compared
+- **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured, or what was
+  measured does not say it of what is emitted: LANGUAGE.md §9; the message says what to name instead). Drives exit
+  **3**, as does an emitted deliverable that cannot be built (its own error is shown), also one that
+  no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
   with a number (its constant side may be any expression that evaluates to one — a call, a
   module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
   sides.
@@ -4974,8 +4983,9 @@ measured failure — not a false alarm.
   `E0951`, an export without `[tree]` rules `E0952`, an ambiguous tree `E0953`; `--hub`: no such
   hub `E0955`, no such project in it `E0956`).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
-  discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
-  obligations verifies at **0**.
+  discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate, or an emitted deliverable
+  that cannot be built, whatever the obligations are on (springs, too). A design with **no** obligations
+  verifies at **0**.
 - **FEM obligations** (`safety_factor` / `max_deflection`) are measured only by `datum simulate`
   and by `build` / `verify` / `export` **with `--fem`**. Without `--fem` each is `W0800` and the
   command exits **3** ("FEM obligations not run (datum simulate or --fem)") — never a pass.
@@ -4999,14 +5009,16 @@ measured failure — not a false alarm.
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
 - **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
   design are in the answers of its tools, never in the exit code.
-- **`datum optimize …`** — **0** a value or a material was found; **2** on argument-spec errors; **3** when
-  the answer is not known: no value of the range is feasible for sure and some were INDETERMINATE (an
-  obligation that could not be decided, a design that could not be built), or the best value or material
-  cannot be told, because a mass is known only between two bounds or up to an unknown infill
-  (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of the
-  range violates an obligation, every material is over the budget), for a design that is rejected or, with
-  `--material`, cannot be built, for a `--var` that names no argument, and for a range whose first number is
-  the larger one.
+- **`datum optimize …`** — **0** a value or a material was found (a value passes `datum verify`; the first
+  line says `best known` instead of `optimal` where a better one, or one that may be better, is
+  INDETERMINATE); **2** on argument-spec
+  errors; **3** when the answer is not known: no value of the range is feasible for sure and some were
+  INDETERMINATE (an obligation that could not be decided, a design that could not be built), or the best
+  value or material cannot be told, because a mass is known only between two bounds or up to an unknown
+  infill (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of
+  the range violates an obligation, every material is over the budget), for a design that is rejected (with
+  `--var` at each value that is tried; the errors are shown) or, with `--material`, cannot be built, for a
+  `--var` that names no argument, and for a range whose first number is the larger one.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
   then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).

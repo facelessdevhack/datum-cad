@@ -2005,6 +2005,12 @@ pub trait GeometryBackend {
         None
     }
 
+    /// [`Self::collision_mesh`], and of a shape that has none because its triangles are too far from its faces those all
+    /// the same: their measured `deviation` says how far. For who takes that into account.
+    fn coarse_mesh(&mut self, h: Handle) -> Option<crate::collide::MeshInstance> {
+        self.collision_mesh(h)
+    }
+
     /// The collision mesh of the SOLIDS of `h` alone, with a PROVEN box of all of its
     /// non-solid geometry ([`crate::collide::SolidsMesh`]): only for a shape that HAS
     /// non-solid geometry (so [`Self::collision_mesh`] refuses it as an open surface) and
@@ -7436,6 +7442,19 @@ impl MemberTransforms {
         Self(by_shape)
     }
 
+    /// The members that are put somewhere else than where they were built (by more than rounding).
+    pub(crate) fn moved(&self) -> impl Iterator<Item = ShapeId> + '_ {
+        let home = crate::assembly::Transform::IDENTITY;
+        let is_near = |a: &f64, b: &f64| (a - b).abs() <= 1e-9;
+        let is_home = move |at: &crate::assembly::Transform| {
+            let mut turned = at.rot.iter().flatten().zip(home.rot.iter().flatten());
+            let mut shifted = at.trans.iter().zip(&home.trans);
+            turned.all(|(a, b)| is_near(a, b)) && shifted.all(|(a, b)| is_near(a, b))
+        };
+        let moved = self.0.iter().filter(move |(_, at)| !is_home(at));
+        moved.map(|(id, _)| *id)
+    }
+
     pub fn get(&self, id: ShapeId) -> crate::assembly::Transform {
         self.0
             .get(&id)
@@ -9759,10 +9778,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// engine can MEASURE the fit against the real foreign B-rep — the load-bearing step
     /// that makes the fit a COMPILER GATE rather than a hope (§3.4).
     ///
-    /// For each obligation whose POCKET operand (`pred.a`) is a `pocket_to_fit` /
-    /// `insertion_bevel` node, we:
+    /// For each obligation on a `pocket_to_fit` / `insertion_bevel` node and the part that it
+    /// is made for ([`Design::fit_pair`]), we:
     ///  - record the pocket/bevel at its built (cached) handle, and
-    ///  - record the FOREIGN part (`pred.b`) at a COAXIALLY-PLACED copy seated inside the
+    ///  - record the FOREIGN part at a COAXIALLY-PLACED copy seated inside the
     ///    pocket: the imported solid (built on the Z axis at the origin) translated to the
     ///    pocket centre and sunk so it inserts from the mouth. THEN
     ///    `interference(pocket, part)` measures whether the part overlaps the pocket walls
@@ -9779,15 +9798,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
         for ob in &self.design.obligations {
             if let Some(pred) = &ob.predicate {
-                let is_fit_pocket = matches!(
-                    self.design.shapes.get(pred.a.0).map(|s| &s.kind),
-                    Some(ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. })
-                );
-                if is_fit_pocket {
-                    pairs.push((pred.a, pred.b));
-                }
+                pairs.extend(self.design.fit_pair(pred.a, pred.b));
             }
         }
+        // (Of two pockets for one part the one that is asked for seats it.)
+        pairs.sort_by_key(|(pocket_id, _)| Some(*pocket_id) != self.root);
         for (pocket_id, imported_id) in pairs {
             // Record the pocket/bevel at its built handle: it is the design root or a
             // sub-shape. A sub-shape of a root that the geometry cache read back whole was not
@@ -9805,8 +9820,10 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             // bevel sits on (a bevel's `inputs[0]` is the pocket), re-derive its geometry,
             // and translate the imported handle there. A failure to derive (a non-pocket,
             // or a measurement error already surfaced at build) falls back to the origin
-            // handle so the obligation is still measured, never silently dropped.
-            if placement_of(&self.placements, imported_id).is_none() {
+            // handle so the obligation is still measured, never silently dropped. (A pocket that is not
+            // in the root seats nothing.)
+            let is_there = placement_of(&self.placements, pocket_id).is_some();
+            if is_there && placement_of(&self.placements, imported_id).is_none() {
                 let placed = self.seat_imported_in_pocket(pocket_id, imported_id);
                 if let Some(handle) = placed {
                     self.placements.push((imported_id, handle));
