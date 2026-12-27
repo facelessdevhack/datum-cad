@@ -888,7 +888,7 @@ emit assembly(base, fillet(lid, 1mm), chamfer(lid, 1mm));   // [E0336] which of 
 **Fix:** provide the interface on the one part that is meant, on its final solid
 (`let done = fillet(lid, 1mm); provide(done.bottom, …)`).
 
-#### E0337 — a connector joins a group, not a part (genuinely fires, `check`)
+#### E0337 — a connector would move a group, not a part (genuinely fires, `check`)
 The interface was provided on a `union` that is a member of the emitted assembly. The assembly takes
 the group apart into its parts, and a connector seats one part, so it has no effect. This is the error
 where it would move or turn the group from where it was built (the message says how far); a group that
