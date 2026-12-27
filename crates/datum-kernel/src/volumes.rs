@@ -12,13 +12,13 @@ use occt_topo::top_exp::map_shapes;
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
 
 use crate::booleans::compound_of;
-use crate::bounds::tight_box;
+use crate::bounds::{tight_box, wide_box};
 use crate::context::OcctCtx;
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::{
     area_integral, area_properties, volume_integral, volume_properties, Integral, MassProperties,
 };
-use crate::pairs::counted_too_often;
+use crate::pairs::{counted_too_often, Correction};
 use crate::skins::runs_through_itself;
 use crate::types::{CentroidResult, MateResult};
 
@@ -353,7 +353,11 @@ pub fn centroid(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<CentroidResult> {
             fail!("an open surface encloses nothing that has a middle");
         }
         let others = counted_too_often(&ctx.operands, s)?;
-        let (centre, error) = middle_of(&whole, &others)?;
+        let (centre, error) = if others.is_empty() {
+            (whole.centre, whole.centre_error)
+        } else {
+            middle_of(&whole, &others, wide_box(s)?.square_extent().sqrt())?
+        };
         // (So that an error that is no number is one too.)
         let close = error <= CENTRE_ERROR;
         if !close {
@@ -364,30 +368,25 @@ pub fn centroid(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<CentroidResult> {
     })
 }
 
-/// The middle of `whole` with the `others`, each times its sign, and how far it may be off.
-fn middle_of(whole: &MassProperties, others: &[(f64, MassProperties)]) -> Answer<(XYZ, f64)> {
-    if others.is_empty() {
-        return Ok((whole.centre, whole.centre_error));
-    }
+/// The middle of `whole` with the `others`, and how far it may be off. No point of them is farther than `reach` (mm) from
+/// another one.
+fn middle_of(whole: &MassProperties, others: &[Correction], reach: f64) -> Answer<(XYZ, f64)> {
     let (mut mass, mut unsure) = (whole.mass.value, whole.mass.error);
-    let mut moment = XYZ::default();
-    for (sign, other) in others {
+    let (mut moment, mut off) = (XYZ::default(), mass * whole.centre_error);
+    for other in others {
         work::tick();
-        mass += sign * other.mass.value;
-        unsure += other.mass.error;
-        moment += (other.centre - whole.centre) * (sign * other.mass.value);
+        let volume = other.volume.value;
+        mass += other.sign * volume;
+        unsure += other.volume.error;
+        moment += (other.centre - whole.centre) * (other.sign * volume);
+        off += volume * other.centre_error + other.volume.error * reach;
     }
     if mass <= unsure {
         fail!("what its bodies share is not known closely enough");
     }
-    let centre = whole.centre + moment * (1.0 / mass);
-    let off = |part: &MassProperties| {
-        part.mass.value * part.centre_error + part.mass.error * (part.centre - centre).modulus()
-    };
-    let error = others
-        .iter()
-        .fold(off(whole), |sum, (_, part)| sum + off(part));
-    Ok((centre, error / (mass - unsure)))
+    let moved = moment * (1.0 / mass);
+    off += whole.mass.error * moved.modulus();
+    Ok((whole.centre + moved, off / (mass - unsure)))
 }
 
 /// A face that a part can be mated by.

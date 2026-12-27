@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use datum_core::geom::GeometryBackend;
+use datum_core::geom::{GeometryBackend, Handle};
 use datum_occt::OcctBackend;
 
 fn scratch(tag: &str) -> PathBuf {
@@ -251,7 +251,7 @@ fn a_body_has_the_centroid_and_the_inertia_of_its_closed_form() {
 /// A pyramid 12 high on a square of side 10, its four slopes ONE degree-1 spline face of four spans
 /// round and one up, whose upper side is the tip. `tip`: whether the face has the edge without length
 /// that lies there; `seam`: whether it has the edge it is closed along.
-fn pyramid(b: &mut OcctBackend, tip: bool, seam: bool) -> datum_core::geom::Handle {
+fn pyramid(b: &mut OcctBackend, tip: bool, seam: bool) -> Handle {
     use datum_core::geom::{
         BSplineSurface, BrepCoedge, BrepCurve, BrepCurve2d, BrepDesc, BrepEdge, BrepFace,
         BrepFrame, BrepLoop, BrepPcurve, BrepShell, BrepSolid, BrepSurface, BrepVertex,
@@ -667,4 +667,40 @@ fn a_place_in_several_solids_counts_once_in_the_centroid() {
     let (flat, above) = (9600.0, std::f64::consts::PI * 100.0 * 26.0);
     let middle = (flat * 3.0 + above * 19.0) / (flat + above);
     near(b.centroid(all).expect("centroid"), [0.0, 0.0, middle], 1e-7);
+}
+
+// Value: protects=the centroid of bodies one in the other needs no look at all that several of them share, and does not hang on their order; fails_when=every choice of the bodies is measured (ten cubes: 1013 places, an error), or what two share in small pieces is dropped without a word (50.049 mm for 50 in one order of four bodies); why_new=the test above has four bodies at most; seam=none; no_claim=many bodies that cross in one place without one lying in another.
+#[test]
+fn bodies_within_bodies_have_one_centroid_in_every_order() {
+    let mut b = OcctBackend::new();
+    let mut cube = |x: f64, size: [f64; 3], z: f64| {
+        let block = b.box3(size[0], size[1], size[2]).expect("block");
+        b.translate(block, x - 0.5 * size[0], -0.5 * size[1], z - 0.5 * size[2])
+            .expect("place")
+    };
+    let mut cubes: Vec<Handle> = (1..=10)
+        .map(|k| cube(3.0, [2.0 * f64::from(k); 3], 0.0))
+        .collect();
+    let (c, d) = (cube(0.0, [0.5; 3], 0.0), cube(100.0, [0.5; 3], 0.0));
+    // In `c` a U with two thin legs, and a bar through both.
+    let (thin, far) = (1.0 / 128.0, 1.0 / 32.0);
+    let legs = [-far, far].map(|x| cube(x, [thin, thin, 2.0 * far], 0.0));
+    let foot = cube(0.0, [2.0 * far + thin, thin, thin], -far);
+    let bar = cube(0.0, [3.0 * far, 2.0 * thin, 2.0 * thin], 0.0);
+    let two = b.fuse(legs[0], foot).expect("legs");
+    let u = b.fuse(two, legs[1]).expect("legs");
+    for _ in 0..2 {
+        let all = b.compound(&cubes).expect("compound");
+        near(b.centroid(all).expect("cubes"), [3.0, 0.0, 0.0], 1e-9);
+        cubes.reverse();
+    }
+    for order in [
+        [u, bar, c, d],
+        [u, c, bar, d],
+        [c, u, d, bar],
+        [d, bar, c, u],
+    ] {
+        let all = b.compound(&order).expect("compound");
+        near(b.centroid(all).expect("in a cube"), [50.0, 0.0, 0.0], 1e-7);
+    }
 }

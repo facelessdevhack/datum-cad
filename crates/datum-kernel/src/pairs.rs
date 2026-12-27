@@ -9,6 +9,7 @@ use std::slice::from_ref;
 use occt_bndbase::BndBox;
 use occt_bop::Operation;
 use occt_brepextrema::nearest::{crossing, nearest, within, ONE_POINT};
+use occt_gp::XYZ;
 use occt_parallel::work;
 use occt_topo::brep::tool::{degenerated, tolerance_edge};
 use occt_topo::top_exp::map_shapes;
@@ -19,7 +20,7 @@ use crate::booleans::boolean_of_groups;
 use crate::bounds::wide_box;
 use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{called, fail, message, Answer, Failure, Result};
-use crate::integral::{volume_properties, Integral, MassProperties};
+use crate::integral::{volume_properties, Integral};
 use crate::operands::{common_room, Operands, Piece, Placed};
 use crate::second_look::{ball_in_both, ball_outside, is_little, off, Ball};
 use crate::skins::remedy_for;
@@ -644,10 +645,42 @@ impl OcctCtx {
 }
 
 /// So many places that several bodies share are looked at for one centre of mass.
-const MOST_SHARED: usize = 500;
+const MOST_SHARED: usize = 2_000;
 
-/// What has to be added (1) to the bodies of `s` one by one, or taken off them (-1), so that every place counts once.
-pub(crate) fn counted_too_often(kept: &Operands, s: &Shape) -> Answer<Vec<(f64, MassProperties)>> {
+/// A volume that counts too often (-1) or not often enough (1) where the bodies of a shape are added up.
+pub(crate) struct Correction {
+    pub sign: f64,
+    /// Its volume (mm³). What that may be off by is somewhere in the shape.
+    pub volume: Integral,
+    pub centre: XYZ,
+    pub centre_error: f64,
+}
+
+impl Correction {
+    /// `body`, whose volume is off by no more than `error` (mm³).
+    fn of(sign: f64, body: &Shape, error: f64) -> Answer<Correction> {
+        let all = volume_properties(body)?;
+        Ok(Correction {
+            sign,
+            volume: Integral { error, ..all.mass },
+            centre: all.centre,
+            centre_error: all.centre_error,
+        })
+    }
+
+    /// Nothing, give or take `error` (mm³).
+    fn unsure(error: f64) -> Correction {
+        Correction {
+            sign: 1.0,
+            volume: Integral { value: 0.0, error },
+            centre: XYZ::default(),
+            centre_error: 0.0,
+        }
+    }
+}
+
+/// What has to be added to the bodies of `s` one by one, or taken off them, so that every place counts once.
+pub(crate) fn counted_too_often(kept: &Operands, s: &Shape) -> Answer<Vec<Correction>> {
     let mut parts = Vec::new();
     let loose = Explorer::new(s, ShapeEnum::Face, ShapeEnum::Solid).more();
     if loose || Explorer::find(s, ShapeEnum::Solid).take(2).count() > 1 {
@@ -657,33 +690,71 @@ pub(crate) fn counted_too_often(kept: &Operands, s: &Shape) -> Answer<Vec<(f64, 
 }
 
 /// All bodies hold together what each one holds, less what it shares with those before it. That again are bodies that
-/// may overlap.
+/// may overlap. One that lies in another adds nothing, and nobody has to ask what else it shares.
 fn shared_among(
     kept: &Operands,
     bodies: &[Piece],
     sign: f64,
-    parts: &mut Vec<(f64, MassProperties)>,
+    parts: &mut Vec<Correction>,
 ) -> Answer<()> {
+    // By number those that lie in no other one so far, each with what it shares with those before it and how far that
+    // is off.
+    let mut own: Vec<(usize, Vec<(usize, Shape, f64)>)> = Vec::new();
     for (k, x) in bodies.iter().enumerate() {
-        let mut both = Vec::new();
-        for y in &bodies[..k] {
+        let (mut shares, mut within, mut gone) = (Vec::new(), false, Vec::new());
+        for &(i, _) in &own {
             work::tick();
-            let shared = share(x, y, "centroid")?;
-            let Some(body) = &shared.body else { continue };
-            if shared.volume.value <= NOTHING_SHARED {
+            let shared = share(x, &bodies[i], "centroid")?;
+            let Integral { value, error } = shared.volume;
+            let Some(body) = shared.body.as_ref().filter(|_| value > 0.0) else {
                 continue;
+            };
+            if let Some(rest) = left_of(x, &shared)? {
+                parts.push(Correction::of(sign, &x.shape().shape, rest)?);
+                within = true;
+                break;
             }
+            if let Some(rest) = left_of(&bodies[i], &shared)? {
+                parts.push(Correction::of(sign, &bodies[i].shape().shape, rest)?);
+                gone.push(i);
+            } else if value > NOTHING_SHARED {
+                shares.push((i, body.clone(), Overlap::of(&shared)?.error));
+            } else {
+                parts.push(Correction::unsure(value + error));
+            }
+        }
+        own.retain(|(i, _)| !gone.contains(i));
+        if !within {
+            own.push((k, shares));
+        }
+    }
+    let stays: Vec<usize> = own.iter().map(|(k, _)| *k).collect();
+    for (_, shares) in own {
+        let mut both = Vec::new();
+        for (_, body, error) in shares.iter().filter(|(i, ..)| stays.contains(i)) {
+            work::tick();
             if parts.len() >= MOST_SHARED {
                 fail!("its bodies overlap in more than {MOST_SHARED} places");
             }
-            let mut all = volume_properties(body)?;
-            all.mass.error = Overlap::of(&shared)?.error;
-            parts.push((sign, all));
+            parts.push(Correction::of(sign, body, *error)?);
             both.append(&mut kept.pieces(&kept.of(body)?)?);
         }
         shared_among(kept, &both, -sign, parts)?;
     }
     Ok(())
+}
+
+/// Where all of `x` lies in the body that it shares `shared` with: how much (mm³) of it need not, for the volumes are only so
+/// exact.
+fn left_of(x: &Piece, shared: &Shared) -> Answer<Option<f64>> {
+    let whole = x.solid("centroid")?.known.volume()?;
+    let rest = whole.value - shared.volume.value;
+    let off = off(
+        whole.value + shared.volume.value,
+        whole.error + shared.volume.error,
+    );
+    let little = off.is_finite() && is_little(rest, whole.value.min(1.0), off);
+    Ok(little.then_some(rest.abs() + off))
 }
 
 /// Every two of `pieces`.
