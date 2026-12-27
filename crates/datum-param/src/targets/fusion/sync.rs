@@ -697,7 +697,8 @@ pub fn mask_declared(code: &str) -> String {
 }
 
 /// `code` with everything written `#` that follows from the value of a parameter outside `read`: of
-/// `paramRef(datum, fusion, value, unit, note, expect)` the value and the expected internal value, of
+/// `paramRef(datum, fusion, value, unit, note, expect)` the value, the expected internal value and the
+/// value in datum's own note (`model::computed_note`; the description and the formula stay), of
 /// `param(…, expect)` (a derived parameter: its third argument is its expression) the expected
 /// value, and datum's conditions (`GUARDS`). A part script declares every free parameter of the export
 /// and checks every condition, also those that have nothing to do with the part, and the document
@@ -709,6 +710,7 @@ pub(super) fn mask_unread(code: &str, read: &[String]) -> String {
         return code.to_string();
     };
     let mut values = Values {
+        code,
         read,
         cuts: Vec::new(),
     };
@@ -719,6 +721,7 @@ pub(super) fn mask_unread(code: &str, read: &[String]) -> String {
 
 /// Collects the spans [`mask_unread`] writes `#`.
 struct Values<'r> {
+    code: &'r str,
     read: &'r [String],
     cuts: Vec<Span>,
 }
@@ -744,6 +747,16 @@ impl<'a> Visit<'a> for Values<'_> {
         let written = values.iter().filter_map(|&i| args.get(i));
         let written = written.filter(|a| !matches!(a, Argument::Identifier(_)));
         self.cuts.extend(written.map(|a| a.span()));
+        let note = args.get(4).filter(|_| call == "paramRef" && !read);
+        if let Some(note) = note.map(|n| n.span()) {
+            // (without its quotes)
+            let (start, end) = (note.start + 1, note.end.saturating_sub(1));
+            let said = self.code.get(start as usize..end as usize);
+            if let Some(value) = said.and_then(crate::model::computed_value) {
+                let at = |i: usize| start + i as u32;
+                self.cuts.push(Span::new(at(value.start), at(value.end)));
+            }
+        }
         walk::walk_call_expression(self, it);
     }
 
@@ -1365,6 +1378,37 @@ mod tests {
             assert!(code.contains(what));
             assert_ne!(known(code), known(&code.replace(what, with)), "{what}");
         }
+    }
+
+    // Value: protects=the value that `fn main` computed is masked in what a parameter says of itself, too,
+    // and nothing else there: neither the description nor the formula; fails_when=a part that does not
+    // read the parameter gets another fingerprint with its value; why_new=the parameters above are
+    // written in the call; seam=sync::mask_unread, model::computed_value; no_claim=Fusion
+    #[test]
+    fn a_computed_value_is_masked_in_the_note_of_its_parameter() {
+        let call = |f: &str, value: &str, said: &str| {
+            format!(
+                "{f}('w', 'w', {value}, 'mm', 'It\\'s `a` = 3mm at export → plate [≥ 1 mm] · \
+                 computed in fn main: `2 * base` = {said} at export (the formula is not exported)', \
+                 {});",
+                if value == "#" { "#" } else { "8" }
+            )
+        };
+        let code = call("paramRef", "'80 mm'", "80mm");
+        assert_eq!(mask_declared(&code), call("paramRef", "#", "#"));
+        assert_eq!(mask_unread(&code, &["w".to_string()]), code);
+        let known = |s: &str| fingerprint(&[s], &[], &[]);
+        assert_eq!(
+            known(&code),
+            known(&call("paramRef", "'84.5 mm'", "84.5mm"))
+        );
+        for (what, with) in [("2 * base", "3 * base"), ("3mm", "4mm"), ("≥ 1", "≥ 2")] {
+            assert!(code.contains(what));
+            assert_ne!(known(&code), known(&code.replace(what, with)), "{what}");
+        }
+        // The parameters document has the value, and its note stays with it.
+        let own = call("param", "'80 mm'", "80mm");
+        assert_eq!(mask_declared(&own), own.replace(", 8);", ", #);"));
     }
 
     #[test]

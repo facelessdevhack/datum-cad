@@ -617,6 +617,11 @@ fn rig(
     );
     let told = told.replace("box(w, 20mm, 5mm)", "box(w, 20mm, thick(w, d))");
     assert!(told.contains("thick(w, d)") && told.contains("d: Length = 42mm"));
+    // A value that `fn main` computes is said in what the parameter says of itself, too.
+    let main = "process fdm; let base = 40mm; emit rig(2 * base);";
+    let computed = RIG.replace("process fdm; emit rig();", main);
+    let computed = computed.replace("w: Length = 40mm", "w: Length = 10mm");
+    assert!(computed.contains(main) && computed.contains("w: Length = 10mm"));
     // The fingerprint of a part and the marks of its groups.
     let out = bench.dir.join("out");
     let known = |part: &str| {
@@ -636,8 +641,13 @@ fn rig(
         (RIG, &["--readable"]),
         (&told, &[]),
         (&told, &["--readable"]),
+        (&computed, &[]),
+        (&computed, &["--readable"]),
     ] {
         bench.export_with(rig, more);
+        let said = std::fs::read_to_string(out.join("rig.block.fusion.resume.ts")).unwrap();
+        let is_computed = said.contains("`2 * base` = 80mm at export");
+        assert_eq!(is_computed, rig == computed, "{more:?}\n{rig}");
         let (plate, block) = (known("plate"), known("block"));
         bench.export_with(&rig.replace("40mm", "45mm"), more);
         assert_eq!(known("block"), block, "{more:?}\n{rig}");
