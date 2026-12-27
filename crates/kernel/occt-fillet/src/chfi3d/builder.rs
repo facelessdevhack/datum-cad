@@ -25,9 +25,11 @@ use occt_topopebrep::ds::{Curve, CurveExplorer, DataStructure, HDataStructure, K
 use occt_topopebrep::HBuilder;
 
 use super::builder_0::{
-    compute_arete, fil_ds, index_of_surf_data, index_point_in_ds, number_of_sharp_edges, stripe_edge_inter, there,
+    compute_arete, edge_from_v1, fil_ds, index_of_surf_data, index_point_in_ds, number_of_sharp_edges, stripe_edge_inter, there, vertex_parameter,
 };
 use super::builder_c1::face_in_ds;
+use super::corner_check::{Corner, End};
+use super::fil_builder_c3::one_radius;
 use super::patch_check::{self, Rail, Support, ENOUGH};
 use crate::error::{Error, Result};
 
@@ -97,8 +99,8 @@ pub struct Builder {
     pub(crate) rolls_on: bool,
     /// Has it rolled on past an end?
     pub(crate) rolled_on: bool,
-    /// How far the worst of the free surfaces of the rounds, and of the patches at the ends of single ones, lies from the
-    /// ball, and where.
+    /// How far the worst of the free surfaces of the rounds, of the patches at the ends of single ones, and of the surfaces
+    /// at the corners of several ones lies from the ball, and where.
     pub(crate) patch_off: Option<(f64, Pnt)>,
     /// A round had to roll on an edge, because the face beside it is too narrow. Those have OCCT's circles, always.
     pub(crate) met_edge: bool,
@@ -358,8 +360,9 @@ impl Builder {
         self.rolled_on
     }
 
-    /// How far (mm) the free surfaces of the rounds, and the free patches at the ends of single ones, lie from the ball
-    /// that rolls, at the worst of the places asked, and where that is. Nothing if there is none, or none that can be asked.
+    /// How far (mm) the free surfaces of the rounds, the free patches at the ends of single ones, and the surfaces at the
+    /// corners of several ones lie from the ball that rolls, at the worst of the places asked, and where that is. Nothing if
+    /// there is none, or none that can be asked.
     pub fn patch_off(&self) -> Option<(f64, Pnt)> {
         self.patch_off
     }
@@ -494,6 +497,15 @@ impl Builder {
                     self.note_off(patch_check::worst_of_face(&topods::face(&f)?, on, rails, ENOUGH)?);
                 }
             }
+            if self.repaired {
+                for (corner, surfaces) in self.corners()? {
+                    for surf in surfaces {
+                        for f in self.my_coup.new_faces(surf)?.to_vec() {
+                            self.note_off(corner.worst(&topods::face(&f)?)?);
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -549,6 +561,78 @@ impl Builder {
             }
         }
         Ok(all)
+    }
+
+    /// The corners where several rounds of one radius meet, each with the surfaces that were made for it.
+    fn corners(&self) -> Result<Vec<(Corner, Vec<i32>)>> {
+        let hds = self.hds();
+        let dstr = hds.ds();
+        let mut all = vec![];
+        for iv in 1..=self.my_v_data_map.extent() {
+            let vtx = self.my_v_data_map.find_key(iv)?;
+            let stripes = self.my_v_data_map.find_from_index(iv)?;
+            let Some(surfaces) = self.my_evi_map.seek(&vtx).filter(|_| stripes.len() > 1) else { continue };
+            let Some(r) = one_radius(stripes)? else { continue };
+            let mut ends = vec![];
+            for (k, stripe) in stripes.iter().enumerate() {
+                let mut sens = 0;
+                let mut index = index_of_surf_data(&vtx, stripe, &mut sens)?;
+                let stripe_now = stripe.get();
+                // A round that comes back to the vertex where it began has both its ends there.
+                if stripes[..k].iter().any(|other| HStripe::is_same(other, stripe)) {
+                    (index, sens) = (stripe_now.set_of_surf_data().len() as i32, -1);
+                }
+                let sd = surf_data_at(stripe_now.set_of_surf_data(), index)?.get();
+                if [1, 2].iter().any(|&s| sd.index_of_c(s) > 0 || sd.index(s) <= 0) {
+                    break;
+                }
+                let places = |on: fn(&ChFiDSFaceInterference) -> Option<&HCurve2d>, side: i32| -> Result<Vec<Pnt2d>> {
+                    let line = sd.interference(side);
+                    let Some(curve) = on(line) else { return Ok(vec![]) };
+                    // The middle first, then all from the corner on.
+                    let (here, there) = (line.parameter(sens == 1), line.parameter(sens != 1));
+                    let all = std::iter::once(8).chain(0..=16);
+                    all.map(|i| Ok(curve.d0(here + (there - here) * f64::from(i) / 16.0)?)).collect()
+                };
+                let face = |side: i32| -> Result<_> {
+                    let surface = brep_tool::surface_transformed(&face_in_ds(dstr, sd.index(side))?)?;
+                    Ok((sd.index(side), there(surface, "BRep_Tool::Surface")?, places(ChFiDSFaceInterference::p_curve_on_face, side)?))
+                };
+                let across = [1, 2].map(|side| places(ChFiDSFaceInterference::p_curve_on_surf, side));
+                let [one, other] = across;
+                let mut on_round = vec![];
+                for (a, b) in one?.iter().zip(&other?) {
+                    let part = |i: i32| f64::from(i) / 4.0;
+                    let mix = |i: i32| Pnt2d::new(a.x() + (b.x() - a.x()) * part(i), a.y() + (b.y() - a.y()) * part(i));
+                    on_round.extend((0..=4).map(mix));
+                }
+                let round = there(dstr.surface(sd.surf()).surface().cloned(), "TopOpeBRepDS_Surface::Surface")?;
+                ends.push(End { faces: [face(1)?, face(2)?], round: (round, on_round) });
+            }
+            if ends.len() < stripes.len() {
+                continue;
+            }
+            if let Some(corner) = Corner::new(&ends, r, self.edges_without_round(&vtx, stripes)?)? {
+                all.push((corner, surfaces.clone()));
+            }
+        }
+        Ok(all)
+    }
+
+    /// The edges at a vertex that belong to none of the rounds there, or nothing where all the sharp ones do.
+    fn edges_without_round(&self, vtx: &Vertex, stripes: &[HStripe]) -> Result<Vec<Rail>> {
+        if number_of_sharp_edges(vtx, &self.my_ve_map, &self.my_ef_map)? <= stripes.len() as i32 {
+            return Ok(vec![]);
+        }
+        let rounded = stripes.iter().map(|stripe| edge_from_v1(vtx, stripe, &mut 0)).collect::<Result<Vec<_>>>()?;
+        let mut rails = vec![];
+        for e in self.my_ve_map.find_from_key(vtx)? {
+            let e = topods::edge(e)?;
+            if !brep_tool::degenerated(&e) && rounded.iter().all(|other| !other.is_same(&e)) {
+                rails.push(Rail::new(&e, &[vertex_parameter(vtx, &e)?])?);
+            }
+        }
+        Ok(rails)
     }
 
     /// Keeps the place that lies farthest from the ball.

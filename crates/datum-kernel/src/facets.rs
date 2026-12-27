@@ -472,18 +472,25 @@ fn solid_of(mesh: &Mesh) -> Answer<std::result::Result<Shape, &'static str>> {
 /// `solid` with one plane face where several lie side by side in one plane: a flat wall is one face again, without
 /// edges across it. `solid` itself where a face is not what it was made of.
 pub(crate) fn without_seams(solid: &Shape) -> Answer<Shape> {
+    let (solid, joined) = seams_joined(solid)?;
+    // (Else the same body, with more faces.)
+    Ok(joined.map_or(solid, |joined| joined.shape().clone()))
+}
+
+/// A copy of `solid`, and what makes [`without_seams`] of it, with its history. Nothing where a face is not what it was
+/// made of.
+pub(crate) fn seams_joined(solid: &Shape) -> Answer<(Shape, Option<UnifySameDomain>)> {
     // (Of a copy: what the kernel unites it repairs first, in place.)
-    let solid = &private_copy(solid)?;
+    let solid = private_copy(solid)?;
     let mut unify = UnifySameDomain::from_shape(solid.clone(), true, true, false);
     if unify.build().is_err() {
-        // (The same body, with more faces.)
-        return Ok(solid.clone());
+        return Ok((solid, None));
     }
     let merged = unify.shape();
     let after = faces_of(merged);
     // What each new face was made of.
     let mut parts: Vec<Vec<Face>> = vec![Vec::new(); after.extent()];
-    for face in faces_in(solid) {
+    for face in faces_in(&solid) {
         work::tick();
         let now = unify.history().modified(&face);
         let place = after
@@ -491,16 +498,16 @@ pub(crate) fn without_seams(solid: &Shape) -> Answer<Shape> {
             .checked_sub(1);
         match place {
             Some(k) if now.len() < 2 => parts[k].push(face),
-            _ => return Ok(solid.clone()),
+            _ => return Ok((solid, None)),
         }
     }
     for (face, parts) in after.iter().zip(&parts) {
         work::tick();
         if parts.is_empty() || (parts.len() > 1 && !is_together(face, parts)?) {
-            return Ok(solid.clone());
+            return Ok((solid, None));
         }
     }
-    Ok(merged.clone())
+    Ok((solid, Some(unify)))
 }
 
 /// Whether `merged` is what the plane `faces` are together.
