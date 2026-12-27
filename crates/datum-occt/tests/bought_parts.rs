@@ -347,6 +347,36 @@ fn a_bought_part_that_only_rests_counts() {
     assert!(text.contains("Set `servo` down on `sled`"), "{text}");
 }
 
+// Value: protects=where nothing is located and the parts are lowered one by one, a bought part goes in like the
+// others, bolted to what is below it or not, and the place a machine stands in does not; fails_when=the word
+// is read by the search along the mates alone; why_new=that search never told bought parts from own ones; seam=none
+#[test]
+fn a_place_is_left_out_where_parts_are_only_lowered() {
+    let stacked = "struct Bore { d: Length, fit: FitClass }
+fn plate(z: Length) -> Solid {
+    let body = move(bore_hole(cylinder(40mm, 6mm, datum_z()), 9mm, datum_z()), 0mm, 0mm, z);
+    provide(body.inner, Bore { d: 9mm, fit: H12 });
+    return body;
+}
+fn main() {
+    process fdm;
+    let base = plate(0mm);
+    let lid = plate(6mm);
+    bolt(lid.inner, base.inner, cap_screw(M8, 25));
+    let hood = reference(move(box(60mm, 60mm, 5mm), -30mm, -30mm, 30mm));
+    emit assembly(base, lid, hood);
+}
+";
+    let (order, _) = mounted_by(stacked, OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert_eq!(order.order, [0, 1, 2]);
+    for search in [OrderSearch::Pruned, OrderSearch::Exhaustive] {
+        let (order, _) = mounted_by(&placed(stacked, "hood"), search);
+        assert!(order.is_ordered(), "{}", order.detail);
+        assert_eq!((&order.order[..], order.hardware.len()), (&[0, 1][..], 1));
+    }
+}
+
 /// A sled in a tunnel along X, whose mouth is 12 mm high and the chamber behind it 30 mm. `more`: what is
 /// on the sled.
 fn sled_in_a_tunnel(more: &str) -> String {

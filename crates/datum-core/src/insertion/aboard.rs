@@ -122,9 +122,8 @@ impl Aboard {
             let held = joined(graph, &[0], &|k| !body[k], &|_, _| true);
             let ties = graph.edges.iter().filter(|e| stays_on(design, e));
             let ties = ties.flat_map(|e| [(e, e.a, e.b), (e, e.b, e.a)]);
-            // (The ground part first, or the place it stands in.)
             let mut maybe_the_place = false;
-            let mut holders: Vec<usize> = Vec::new();
+            let mut holders: BTreeSet<usize> = BTreeSet::new();
             let mut fixed_to: BTreeSet<usize> = BTreeSet::new();
             for (e, _, to) in ties.filter(|(_, from, to)| body[*from] && !body[*to]) {
                 let kind = design.connectors.get(e.connector).map(|c| c.kind);
@@ -133,13 +132,14 @@ impl Aboard {
                     continue;
                 }
                 let second = to == e.b;
+                // (What is fixed to the place is where that is, like on the ground part.)
                 let to = if place(to) { 0 } else { to };
-                holders.push(to);
+                holders.insert(to);
                 if fixes(design, e) {
                     fixed_to.insert(to);
                 }
-                // (The first one is the panel, or has the thread or the pocket: the other goes
-                // through it, or into it.)
+                // The ground part is attached to it, or is the second one: the first is the panel, or has
+                // the thread or the pocket, and the other goes through it, or into it.
                 maybe_the_place |= to == 0
                     && match kind {
                         Some(ConnectorKind::Attach) => true,
@@ -152,18 +152,15 @@ impl Aboard {
                         _ => false,
                     };
             }
-            holders.sort_unstable();
-            holders.dedup();
-            let several =
-                |all: &mut dyn Iterator<Item = usize>| all.filter(|&h| held[h]).count() > 1;
-            let between = several(&mut holders.iter().copied());
-            maybe_the_place |= holders.is_empty() || several(&mut fixed_to.iter().copied());
+            let several = |all: &BTreeSet<usize>| all.iter().filter(|&&h| held[h]).count() > 1;
+            let between = several(&holders);
+            maybe_the_place |= holders.is_empty() || several(&fixed_to);
             let body: Vec<usize> = (start..n).filter(|&m| body[m]).collect();
             if maybe_the_place {
                 read.maybe_the_place.extend(&body);
             }
             body.iter().for_each(|&m| seen[m] = true);
-            match read.nearest(&holders).filter(|_| !between) {
+            match read.nearest(holders).filter(|_| !between) {
                 Some(owner) => {
                     body.iter().for_each(|&m| read.of[m] = Some(owner));
                     read.on[owner].extend(&body);
@@ -184,8 +181,8 @@ impl Aboard {
     }
 
     /// The one of `members` nearest to the ground.
-    fn nearest(&self, members: &[usize]) -> Option<usize> {
-        let members = members.iter().copied();
+    fn nearest(&self, members: impl IntoIterator<Item = usize>) -> Option<usize> {
+        let members = members.into_iter();
         members.min_by_key(|&m| (self.depth[m], m))
     }
 
@@ -327,7 +324,7 @@ impl Aboard {
     /// Take the bodies of a cluster for a part like the others: the one nearest to the ground, and
     /// the others go along with that. Or, with `each`, every one of them. Which ones have a step then.
     fn set_apart(&mut self, cluster: &[usize], each: bool) -> Vec<usize> {
-        let Some(first) = self.nearest(cluster) else {
+        let Some(first) = self.nearest(cluster.iter().copied()) else {
             return Vec::new();
         };
         for &m in cluster {
