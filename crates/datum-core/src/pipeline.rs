@@ -294,9 +294,9 @@ fn run_semantic_phases(
         // diagnostic two deliverables share is reported once.
         let roots: Vec<crate::ir::ShapeId> = result.emits.iter().filter_map(|e| e.shape).collect();
         let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
-        let mut checked = vec![&graph];
+        let mut checked = vec![(&graph, solved)];
         for g in &graphs {
-            if checked.contains(&g) {
+            if checked.iter().any(|(c, _)| *c == g) {
                 continue;
             }
             let solved = crate::assembly::solve(&eval.design, g);
@@ -305,7 +305,13 @@ fn run_semantic_phases(
                     result.diagnostics.push(d);
                 }
             }
-            checked.push(g);
+            checked.push((g, solved));
+        }
+        // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
+        for d in crate::seating::diagnostics(&eval.design, &roots, &checked) {
+            if !result.diagnostics.contains(&d) {
+                result.diagnostics.push(d);
+            }
         }
         // A missing chain stays an error even if an un-emitted inferred assembly
         // contains it. A purchased-only entry has no emitted geometry graph.

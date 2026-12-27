@@ -367,6 +367,30 @@ fn fillet_in_end_to_end_on_a_cut_part_and_e0430_for_an_oversized_radius() {
     );
 }
 
+/// Half a ball, cut aslant: the round of its rim comes back to where it began, and each way the kernel has lies beside the
+/// rolling ball, the best by 0.022 mm. That was a body without an error (#282).
+#[test]
+fn a_round_beside_the_rolling_ball_is_e0430_and_names_the_place() {
+    let source = r#"
+        fn main() { process fdm; emit part(); }
+        fn part() -> Solid {
+            let above = move(box(400mm, 400mm, 400mm), -200mm, -200mm, 0mm);
+            let beyond = rotate(move(above, 0mm, 0mm, 29.459mm), 0, 1, 0, 91.78783878deg);
+            let body = cut(cut(sphere(85.37mm), above), beyond);
+            let ring = cut(cylinder(85.39mm, 0.02mm, datum_z()), cylinder(85.35mm, 0.02mm, datum_z()));
+            return fillet_in(body, 11.3689mm, move(ring, 0mm, 0mm, -0.01mm));
+        }
+    "#;
+    let result = compile(source);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let mut backend = OcctBackend::new();
+    let errors = lower(result.design.as_ref().unwrap(), &mut backend).expect_err("beside the ball");
+    let beside = errors.iter().any(|d| {
+        d.code.as_deref() == Some("E0430") && d.message.contains(" mm beside the rolling ball at (")
+    });
+    assert!(beside, "{errors:?}");
+}
+
 #[test]
 fn moved_base_and_region_select_the_same_edges() {
     // The selection is geometric: moving the part AND its region together selects the

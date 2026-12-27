@@ -727,6 +727,7 @@ fn main() { let s = cap_screw(M7, 20); emit s; }   // [E0343] M7 not in the mode
 - **`cap_screw(size, length)`** — sizes **M2–M12**, and `length` must be a **stocked** standard
   length for that size (e.g. `M8x20` valid; `M8x23` rejected). A cap screw **requires** a length.
 - **`plain_washer(size)`** — same nine metric sizes as the cap screws, without a length.
+- **`thread_insert(size, length)`** — the same sizes, at least one turn of the thread long.
 - **`hex_nut(size)`** — sizes **M2–M12**, **no** length.
 - **`ball_bearing(designation)`** — exactly one of `623 625 608 6000 6200 6201`.
 
@@ -737,9 +738,10 @@ be a bare identifier (`M8`) or a bare integer (`608`, `20`) — never a dimensio
 expression, or fraction.
 
 #### E0350 / E0351 — bolt argument count or incompatible hardware
-Use `bolt(face_a, face_b, fastener)` or `bolt(face_a, face_b, cap_screw(M8, 20), plain_washer(M8))`.
+Use `bolt(face_a, face_b, fastener)` or `bolt(face_a, face_b, cap_screw(M8, 20), plain_washer(M8), hex_nut(M8))`:
+after the cap screw at most one `plain_washer`, and at most one `hex_nut` or `thread_insert`, in any order.
 Type checking catches arity and argument type errors as `E0100`. A washer in the fastener slot,
-a fourth argument of the wrong part family, or a screw/washer nominal size mismatch gives `E0351`.
+a further argument of the wrong part family or twice, or one of another nominal size than the screw gives `E0351`.
 
 #### E0352 / E0353 — `bayonet` arity / 3rd arg not an angle *(typeck pre-empts → `E0100`)*
 `bayonet(a, b, angle)` takes exactly 3 args; the 3rd is the locking twist, an `Angle`. Arity
@@ -875,6 +877,64 @@ connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E079
 pass the same binding to the connector — or, if the other side is a whole part, emit it with
 the assembly.
 
+#### E0336 — a connector could mean two parts of the assembly (genuinely fires, `check`)
+The shape that provides the interface is in two members in the same way, so which one the connector
+seats cannot be told. The closest member counts, whatever the order of the list: the part itself;
+then a member made from it (`fuse`, `cut` as the body that is cut, `fillet`, `chamfer`, …); then a
+moved copy; then a pattern or a mirror image; last a body that has no material of it: one that was only
+cut with it (a jig), or that takes its outline or a choice of edges from it (the insert of an
+`insertion_channel`, the region of a `fillet_in`). Two that are equally close are this error. The
+message names both.
+
+It is no error where the choice makes no difference: a hole is cut into a body, the body is split into
+two members, and a screw goes into the hole. Both halves have it. If other connectors hold the halves
+together as they were built, or if everything stands in its seat as built, the screw comes to the same
+place with either. Two halves that nothing holds together, or that a joint moves against each other,
+are this error.
+```
+glue(base.top, lid.bottom);
+emit assembly(base, fillet(lid, 1mm), chamfer(lid, 1mm));   // [E0336] which of the two?
+```
+**Fix:** provide the interface on the one part that is meant, on its final solid
+(`let done = fillet(lid, 1mm); provide(done.bottom, …)`). For the halves of one body, connect them to
+each other where they were built.
+
+#### E0337 — a connector would move a group, not a part (genuinely fires, `check`)
+The interface was provided on a `union` that is a member of the emitted assembly. The assembly takes
+the group apart into its parts, and a connector seats one part, so it has no effect. This is the error
+where it would move or turn the group from where it was built (the message says how far); a group that
+was built in its seat is accepted as it is, but nothing holds it there, so `datum assembly` calls its
+parts loose.
+```
+let feet = union(foot_a, foot_b);
+glue(base.bottom, feet.top);      // the feet were built somewhere else
+emit assembly(base, feet);        // [E0337] `feet` is two parts
+```
+**Fix:** provide the interface on one of the parts and connect the others to that one, or make one
+body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
+seated as one, also when `foot_a` and `foot_b` are listed beside it. It is this error only if the
+assembly moves one of these two by a connector of its own: it does so in the copy as well, and then
+nothing tells where the interface of the group is on it.
+
+#### E0338 — a connector between parts that nothing places (genuinely fires, `check`)
+Connectors place the parts of an emitted `assembly(…)` or `union(…)`, from its first member outward.
+Two kinds of parts are left where they were built: those in a group that is moved, turned, mirrored,
+repeated, cut or fused as a whole, and those that no connector joins, over any number of parts, to
+the first member. This is the error where a connector would move or turn such a part; the message
+says which one, and how far it is from its seat. Where every part was built in its seat, nothing is
+wrong and nothing is said. Nor is it where the assembly follows the connector and a group inside a
+member has a part only as a copy that you placed there: `assembly(base, fuse(lid, move(base, 28mm, 0mm,
+0mm)))` seats the fused body by its lid, and the second base stays where it was fused.
+```
+glue(base.top, lid.bottom);                       // the lid was built at z = 0
+emit move(union(base, lid), 50mm, 0mm, 0mm);      // [E0338] the lid would stay in the base
+emit cut(union(base, lid), half);                 // [E0338] the same in a section view
+emit assembly(post, base, lid);                   // [E0338] nothing joins base or lid to post
+```
+**Fix:** write `emit assembly(…)` with the parts. For a section view, or a group that has to be moved,
+build the part in its seat (`move(lid, 0mm, 0mm, 10mm)`, its locator with it). For parts beside the
+first member, connect one of them to it, or list one of them first.
+
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
@@ -957,19 +1017,29 @@ there. The report names both lengths:
 `ISO 4762 M3x12` does not reach its thread: it is 12 mm long, and its head comes to rest on `lid`
 (part #1) 16 mm from where `base` (part #0) begins
 ```
+So is one that is in its thread, its nut or its insert by less than one turn, one that meets the floor of its
+hole before its head is down, and one that has no place in its two parts (their holes are not in line, or its
+head falls through the upper one).
 **Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
-that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than
-its head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
+that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than its
+head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
 nothing. (Only what is all round the bolt at one height is a hole: a lip on one side at its mouth is not
-where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when one of the holes it may be in would do and
-another not, or not all of them could be looked at (an STL on top tells of no hole, and its own may be over a
-wide bore of the other part; one below only of round ones without a draft): give both its interfaces a
-locator. Bolt and washer are tried as one piece. Where only the one after the other gets in (the washer from
-the side under a roof, then the bolt through a hole in that) the report says so, and the result is
-INDETERMINATE. One that stands
-beside the part it is screwed into is `OBSTRUCTED`: move the interface to where the hole is. So is one
-that points away from that part: name the part with the thread first in `bolt`, and let the `+Z` of both
-markers point to the head.
+where the thread begins, nor are two thin ribs that face each other.) So is a bolt without a locator when
+one of the places it may stand in would do and another not: a round or square hole, a window, any place
+along a slot that is over a thread, or, where there is none, over any opening of the other part. (What is
+under the corner of a window, where the head falls through right beside it, is none.) Nor is it ordered,
+or told to be too short, where it is so at every place that was found, but not shown to be so at all
+others there may be: right beside a wall it can be too close to call, very many walls end the proof at
+its limit, and of a face that is hard to bound nobody knows how far its triangles are from it. And where
+not all places could be looked at, the report says why in brackets: two STLs, an STL on top and the other
+part open somewhere under it with no thread, a hole of few facets in an STL, or, for a bolt that is too
+short at those that were, more than 64 places that differ, some where it seemed to be long enough and of
+which only one was measured, or so many walls that the search for openings ended at its limit. Give both
+its interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets
+in (the washer from the side under a roof, then the bolt through a hole in that) the report says so, and
+the result is INDETERMINATE. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the
+interface to where the hole is. So is one that points away from that part: name the part with the thread
+first in `bolt`, and let the `+Z` of both markers point to the head.
 
 A bolt that holds a part to a `reference(…)` (the field, a bought servo) goes in where
 that part stands in the end: the reference is not mounted, so the bolt never goes in on the bench,
@@ -978,6 +1048,19 @@ nothing else holds is taken to be on the part and to come in with it.) With no
 room there it is `OBSTRUCTED`, however well one could reach it before.
 **Fix:** open the way (the bolt's length, or room beside the head to bring it in sideways, and a
 straight way for the tool), widen the hole, or use a shorter bolt.
+
+#### W0560 — a bolt is held by little, or by nothing that is modelled (warning; `datum assembly`)
+A bolt should be in its thread by its diameter at least (an M3 by 3 mm), or by all of the height of its nut.
+With less the design is accepted, exit `0`, and this warning says how much it is and which standard length
+is enough in every hole the bolt may be in, or that none is and the hole is the reason. (With less than one turn there is no order.) The same warning tells of a bolt in a hole wider than
+its thread, where the design states no nut and no insert. Equal bolts of one pair of parts, with equal nuts or inserts, are told once.
+```
+warning[W0560]: the 2 bolts `M3x12` through `lid` (part #1) are only 2 mm in the thread in `base`
+(part #0), less than the diameter (3 mm), and may tear out: take a length of 16 mm
+```
+`datum check` gives it for a `thread_insert` that is shorter than the diameter of its bolt.
+**Fix:** a longer bolt, or more thread. Where a nut or an insert holds the bolt, state it:
+`bolt(a, b, cap_screw(M3, 12), hex_nut(M3))` or `… thread_insert(M3, 5.7mm))`.
 
 #### E0367 — `robot-plan` on located connectors (genuinely fires)
 The robot planner's motions are straight `−Z` inserts (+ a bayonet twist); a located connector seats
@@ -2192,7 +2275,8 @@ A `screw(hole, thread)` / `bolt(a, b, fastener)` of the assembly becomes a faste
 hole's thread surfaces (the screw sits in its hole where the connector says) and the screw must
 touch another member at or before its hole entry (some face of its head, shoulder or shank
 outside the thread zone within the contact distance of a member — a screw that touches nothing
-there floats: it clamps nothing); a bolt needs its mate frame (an un-located bolt has none), the
+there floats: it clamps nothing); a bolt needs its mate frame (an un-located bolt has none, also where the
+assembly draws it in its hole), the
 clamped member's face under its head and the base member's hole wall along its shank. This holds
 in every joint model (`contact()` and `tied()`). A printed screw that does touch a member but has
 no FLAT head face bearing on one ahead of the hole entry (a conical / countersunk head, a
@@ -2201,7 +2285,7 @@ it is analysed (its force unmeasured, a note), under a preloaded `contact()` it 
 Exit 1, at the `load_case(...)`. Messages: `` fastener `screw-1` cannot be modelled: its thread
 zone holds no hole surface … `` / `` fastener `screw-1` cannot be modelled: the screw touches no
 other member: no face of it at or before the hole entry … `` / `` fastener `bolt-1` cannot be
-modelled: an un-located bolt has no mate frame … `` / `` … no head-bearing (the clamped part's
+modelled: a load case takes the axis of a bolt from its mate frame alone … `` / `` … no head-bearing (the clamped part's
 face under the head) surface found ``. **Fix:** locate the bolt's interfaces (§9.1), make the head
 bear on the clamped member and the shank reach into the base member, or seat the printed screw in
 its hole with its head on the clamped member.
@@ -3695,7 +3779,7 @@ disambiguation.
 | E0427 | `a revolve's width and height must both be positive` | the same |
 | E0428 | `a revolve's angle must be greater than 0 and at most 2π (a full turn)` | the same; for the profile form `revolve(profile, angle[, axis_offset])` the evaluator reports it at the call: `invalid revolve: the revolve angle must be greater than 0 and at most 2π (got … rad)` |
 | E0429 | — | `a fillet's radius must be positive` / `fillet_in's radius must be positive` |
-| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count); `the round of … mm runs into a wall beside the edge, such as that of a hole, at (…)` (also in E0436); `the free surface at the end of the round lies … mm beside the rolling ball at (…)` |
+| E0430 | — | `could not fillet all edges at radius … — the radius is likely too large for the smallest edge` / `could not fillet the region-selected edges at radius …` (`fillet_in`; the kernel message names the selected-edge count); `the round of … mm runs into a wall beside the edge, such as that of a hole, at (…)`; `the surface of the round lies … mm beside the rolling ball at (…)` (both also in E0436) |
 | E0431 | — | `a linear_pattern's / circular_pattern's count (…) exceeds the maximum of 10000 copies` |
 | E0432 | — | `a chamfer's distance must be positive` / `chamfer_in's distance must be positive` |
 | E0433 | — | `could not chamfer all edges at distance … — the distance is likely too large for the smallest edge` / `could not chamfer the region-selected edges at distance …` (`chamfer_in`) |
@@ -3721,7 +3805,7 @@ disambiguation.
 | E0453 | — | `insertion_bevel` **lead-in** is non-positive, or ≥ the part's measured engagement depth (the bevel would consume the whole insertion) |
 | E0454 | — | `insertion_bevel` **clearance** is non-positive, or ≥ the lead-in (too large to form a valid ramp) |
 | E0455 | — | the **derived bevel setback** (from clearance + lead-in) is too large for the pocket-mouth edge — the kernel chamfer fails to converge (delegates to the E0436 guard) |
-| E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket) |
+| E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket), the pocket **cuts the base in pieces**, or the base has no material in its middle |
 | E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
 | E0458 | — | imported geometry **resolves outside the project root at build time** — re-canonicalized at the build-time read, the asset's real target escaped the sandbox (a symlink swapped in after the load-time E0389 check — a TOCTOU escape), or canonicalization failed; the read is refused |
 | E0459 | — | `insertion_channel` **kernel offset/sweep/cut failed**, or its clearance is **non-positive/degenerate**, or its swept cutter exceeds the copy cap (the offset/prism/cut could not be built, or the base is implausibly large for the entry normal) |
@@ -3805,11 +3889,13 @@ disambiguation.
   smallest edge can accommodate, so the kernel fillet fails to converge. **Fix:** reduce the radius
   (a safe upper bound is well under half the solid's smallest extent / edge length).
   The same code says that a round `runs into a wall beside the edge`: a hole or a hollow lies so near to the
-  edge that the round would cut into it, though it is not seen on the faces beside the edge. The message names a
+  edge that the round would cut into it, though it is not seen on the faces beside the edge. It says the same where
+  the round reaches past the end of the face it ends on, and would stick out over the next one. The message names a
   place there. **Fix:** a smaller radius, or round first and `cut` the hole from the rounded body.
-  It also says that `the free surface at the end of the round lies … mm beside the rolling ball`: the edge ends where
-  several faces meet, and the kernel can close the round there only with a surface that is more than 0.01 mm off. The
-  message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take another radius.
+  It also says that `the surface of the round lies … mm beside the rolling ball`: the round leaves one of its two faces,
+  or the edge ends where several faces meet, and the kernel has only a surface there that is more than 0.01 mm off. The
+  message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take
+  another radius.
 - **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
   `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
   (un-fuelled) geometry lowering, so a huge pattern count is capped here to keep the build bounded
@@ -4003,8 +4089,12 @@ disambiguation.
   size a larger pocket so the mouth edge can take the ramp.
 - **`E0456` (geom): pocket would exceed the base wall.** A `pocket_to_fit` whose derived pocket Ø (the part's
   measured mate Ø + the fit band) is at least the base solid's smallest footprint — there is no wall left
-  around the pocket (or the fit band exceeds the measured mate Ø, giving a non-positive pocket). **Fix:**
-  start from a larger base block, or choose a tighter fit / a smaller part.
+  around the pocket (or the fit band exceeds the measured mate Ø, giving a non-positive pocket). Also a
+  pocket that leaves the base in more bodies than it had, because the base is narrower there than its
+  bounding box (a slim bar at an angle; a screw hole that the pocket meets is no fault). Also a
+  base that has no material in the middle of its bounding box, where the pocket goes, and one whose
+  extent the kernel cannot measure. **Fix:** start from a larger base block, or choose a tighter fit /
+  a smaller part; make the pocket before the opening, or in the one part of the base it belongs to.
 - **`E0457` (geom): imported geometry's content hash could not be computed.** The asset was read but its
   bytes could not be hashed into the build fingerprint (an I/O error after the read, or an empty hash) — a
   **determinism guard** so a build can never silently depend on un-pinned external bytes. **Fix:** ensure
@@ -4438,12 +4528,18 @@ face's domain. A kernel failure to construct the bounded face also reports E0515
 One operation of the kernel (a boolean, a fillet, a sweep, a mesh, the reading of a file) had not
 finished after many times the work that a shape of its size takes. The limit counts steps, not time:
 the same source gives the same answer on every computer and with any number of threads. It grows
-with the faces and edges of the operands and with the bytes of a file. OpenCASCADE (the feature
-`opencascade`) has no such limit and may run for ever at such a place.
+with the faces and edges of the operands and with the bytes of a file. For a mesh (STL, collisions) it
+grows with the nodes too, so a fine deflection is not stopped for the triangles that it asks for.
+OpenCASCADE (the feature `opencascade`) has no such limit and may run for ever at such a place.
 
 **Fix:** surfaces that nearly touch, nearly coincide or meet in a very flat angle can do this. Move or
 turn one of the bodies a little (0.01 mm), change the radius a little, or let the bodies overlap
 clearly. For an imported file: repair it in the program it comes from, or export it again.
+
+A mesh is also stopped, and the message names the deflection, when the deflection needs more than 10
+million triangles on the body or more than some 2 million on one face, or when the faces take far more work
+than their triangles should. Often that is seen before the triangles are made.
+**Fix:** choose a larger `--deflection`, or write large bodies one by one.
 
 ### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 
@@ -4842,8 +4938,10 @@ collected warning. See `E0468` above.)_
 After geometry is built, the CLI measures each `obligation(...)` and attaches a discharge diagnostic:
 - **D0001** (error) — the obligation **FAILED** against built geometry. Message is the obligation
   detail, e.g. `measured clearance 0mm violates required >= 0.2mm`. Drives exit **1**.
-- **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured). Drives exit
-  **3**. An "unsupported obligation predicate" is one that is not ONE measurement call compared
+- **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured, or what was
+  measured does not say it of what is emitted: LANGUAGE.md §9.7; the message says what to name instead). Drives exit
+  **3**, as does an emitted deliverable that cannot be built (its own error is shown), also one that
+  no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
   with a number (its constant side may be any expression that evaluates to one — a call, a
   module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
   sides.
@@ -4927,8 +5025,9 @@ measured failure — not a false alarm.
   `E0951`, an export without `[tree]` rules `E0952`, an ambiguous tree `E0953`; `--hub`: no such
   hub `E0955`, no such project in it `E0956`).
 - **`datum verify FILE`** — compile + measure obligations, no export. Rejected → **1**; then
-  discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate. A design with **no**
-  obligations verifies at **0**.
+  discharge → **0** all-pass, **1** any hard fail, **3** any indeterminate, or an emitted deliverable
+  that cannot be built, whatever the obligations are on (springs, too). A design with **no** obligations
+  verifies at **0**.
 - **FEM obligations** (`safety_factor` / `max_deflection`) are measured only by `datum simulate`
   and by `build` / `verify` / `export` **with `--fem`**. Without `--fem` each is `W0800` and the
   command exits **3** ("FEM obligations not run (datum simulate or --fem)") — never a pass.
@@ -4952,14 +5051,16 @@ measured failure — not a false alarm.
   emits nothing, **2** a usage error, **3** the kernel could not measure it (`E0792`).
 - **`datum mcp`** — **0** when its client closes the connection, **2** when it cannot start. Errors in a
   design are in the answers of its tools, never in the exit code.
-- **`datum optimize …`** — **0** a value or a material was found; **2** on argument-spec errors; **3** when
-  the answer is not known: no value of the range is feasible for sure and some were INDETERMINATE (an
-  obligation that could not be decided, a design that could not be built), or the best value or material
-  cannot be told, because a mass is known only between two bounds or up to an unknown infill
-  (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of the
-  range violates an obligation, every material is over the budget), for a design that is rejected or, with
-  `--material`, cannot be built, for a `--var` that names no argument, and for a range whose first number is
-  the larger one.
+- **`datum optimize …`** — **0** a value or a material was found (a value passes `datum verify`; the first
+  line says `best known` instead of `optimal` where a better one, or one that may be better, is
+  INDETERMINATE); **2** on argument-spec
+  errors; **3** when the answer is not known: no value of the range is feasible for sure and some were
+  INDETERMINATE (an obligation that could not be decided, a design that could not be built), or the best
+  value or material cannot be told, because a mass is known only between two bounds or up to an unknown
+  infill (LANGUAGE.md §8.2) or could not be measured; **1** when no value or material does (every value of
+  the range violates an obligation, every material is over the budget), for a design that is rejected (with
+  `--var` at each value that is tried; the errors are shown) or, with `--material`, cannot be built, for a
+  `--var` that names no argument, and for a range whose first number is the larger one.
 - **`datum configure FILE [--fn N] [--set k=v]… [--headless|--render DIR] -o out.datum`** — resolve a
   part function, discover its tunable args, and serve the viewer with a panel for them (until Ctrl+C,
   then **0**), write a Go-style pinned wrapper (`--headless`) or pictures (`--render`).
@@ -5002,7 +5103,7 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 |---|---|
 | `E0007` | not a real code — it appears only in a doc-comment example in `diag.rs` |
 | `E0115` | gap in the `E011x` typeck band |
-| `E0333`–`E0339` | gap in the contract-forms band |
+| `E0333`–`E0335`, `E0339` | gap in the contract-forms band |
 | `E0348`, `E0349` | gap in the standard-part band |
 | `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |

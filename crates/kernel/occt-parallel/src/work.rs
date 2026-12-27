@@ -154,6 +154,41 @@ pub fn allow(more: u64) {
     LATER.set(LATER.get() + more);
 }
 
+/// The operation has ended and may do nothing more, as after [`TooMuchWork`]: for one that stops for another reason, at a
+/// place that depends on the threads. Without a limit nobody asks how much it was.
+pub fn use_up() {
+    if LIMIT.get() < NONE {
+        SOON.set(0);
+        LATER.set(0);
+    }
+}
+
+/// Runs `work`, whose first `steps` are not counted: for work that grows with a result that the caller asked for, and
+/// that the caller knows is made. What it does beyond them counts as ever, so work that makes no headway still ends.
+///
+/// `work` must not run items at the same time.
+pub fn free<R>(steps: u64, work: impl FnOnce() -> R) -> R {
+    let more = i64::try_from(steps).unwrap_or(NONE);
+    // (Where there is next to no limit, it cannot be raised by all of it.)
+    let raised = more.min(NONE - LIMIT.get());
+    allow(raised as u64);
+    let from = used();
+    // The items of a loop are not told about work that may be taken off again.
+    let told = TOLD.replace(-1);
+    let done = catch_unwind(AssertUnwindSafe(work));
+    let spent = ((used() - from) as i64).min(more);
+    TOLD.set(told);
+    let left = SOON.get() + LATER.get() - (raised - spent);
+    LIMIT.set(LIMIT.get() - raised);
+    SOON.set(left.min(LOOK));
+    LATER.set(left - left.min(LOOK));
+    done.unwrap_or_else(|panic| match panic.downcast::<TooMuchWork>() {
+        // The limit of the operation, not the one with the free steps.
+        Ok(_) => resume_unwind(Box::new(TooMuchWork { limit: LIMIT.get() as u64 })),
+        Err(other) => resume_unwind(other),
+    })
+}
+
 /// What the thread has counted, for a while in which it counts something else. Put back even when that panics.
 struct Before {
     soon: i64,
@@ -425,6 +460,21 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_left_once_it_is_used_up() {
+        let then = |more| {
+            limited(1000, || {
+                ticks(3);
+                use_up();
+                ticks(more);
+                used()
+            })
+        };
+        assert_eq!(then(0), Ok(1000));
+        assert_eq!(then(1), Err(TooMuchWork { limit: 1000 }));
+        assert_eq!(limited(u64::MAX, || (use_up(), ticks(1), used()).2), Ok(1));
+    }
+
+    #[test]
     fn a_thread_counts_on_after_a_stop() {
         let before = used();
         assert!(limited(10, || ticks(11)).is_err());
@@ -455,5 +505,22 @@ mod tests {
         assert!(limited(1 << 30, || room::<f64>(1u64 << 40)).is_err());
         assert!(limited(1 << 30, || room::<f64>(u64::MAX)).is_err());
         assert!(limited(100, || room::<f64>(100_000)).is_err());
+    }
+
+    #[test]
+    fn free_steps_are_not_counted_and_the_others_are() {
+        let spend = |free_steps, steps| {
+            limited(100_000, || {
+                ticks(10);
+                free(free_steps, || (0..steps).for_each(|_| tick()));
+                used()
+            })
+        };
+        assert_eq!(spend(50_000, 40_000), Ok(10));
+        assert_eq!(limited(u64::MAX, || (free(100, || ticks(60)), used()).1), Ok(0));
+        assert_eq!(spend(50_000, 60_000), Ok(10_010));
+        assert_eq!(spend(500_000, 400_000), Ok(10));
+        assert_eq!(spend(50_000, 149_990), Ok(100_000));
+        assert_eq!(spend(50_000, 149_991), Err(TooMuchWork { limit: 100_000 }));
     }
 }

@@ -826,10 +826,21 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #92, #94 to #96, #98, #99, #101 to #106, #108 to #111,
-#115 to #134, #137 to #147, #158 to #171, #173 to #178 and #181 to #239. Worst first: wrong results that pass (#92, #116, #119 to #121, #144, #160 to #164, #173, #187 to #190, #215), builds that never end (#118, #158, #159, #223), crashes (#115, #117).
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #94 to #96, #98, #103 to #106, #108 to #110, #129,
+#133, #134, #137 to #140, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #170, #172, #178, #179, #181 to #186, #188 to #203, #206 to #208,
+#210, #212 to #214, #217, #218, #220, #227, #229, #231 to #234, #238, #239, #243, #244, #246, #250 to #253, #258, #260, #264, #266, #268, #271, #295,
+#304 to #306, #310, #311, #313, #317 to #324. Worst first: wrong geometry or results that pass (#310, #188, #189, #190).
 
 ## Completed
+
+- **[P1] What holds a bolt, and where its head is (#204, #219, #256, #257, #259, #300)** — **Completed:** v0.45.23.0 (2026-12-27). `insertion/reach.rs` and `stacked_bolt/proof.rs` refuse a bolt without a place or with less than one turn; W0560 warns of one that hardly holds; `bolt` takes a nut or an insert.
+
+- **[P1] Connectors and pockets silently put things in the wrong place (#262, #263, #265, #267)** — **Completed:** v0.45.22.0 (2026-12-27). One rule says which member a connector seats (`seating.rs`), and what cannot be seated is E0336 to E0338; the pocket takes its middle from the extent of the base.
+
+- **[P1] `datum optimize` and `datum verify` say different things (#99, #144, #147, #174, #175)** — **Completed:** v0.45.18.0 (2026-12-27). `optimize` puts its values to a quiet `verify` (`quiet.rs`).
+- **[P1] Obligations are measured on what is not emitted (#102, #145, #146, #176, #177)** — **Completed:** v0.45.18.0 (2026-12-27). One answer says what is measured and where (`discharge/held.rs`, `discharge/held/measuring.rs`, `discharge/references.rs`).
+
+- **[P1] A bolt without a locator is ordered although another place for it is too deep (#187, #215, #216, #221)** — **Completed:** v0.45.17.0 (2026-12-27). Openings of every shape are places (`stacked_bolt/openings.rs`), and a proof that uses nothing of that search shows that none was missed (`stacked_bolt/proof.rs`).
 
 - **[P4] `datum --version` reports `0.0.0`** — **Completed:** v0.45.10.1 (2026-12-27). It reads the `VERSION` file, as the title block of a drawing does (`gate_cache::DATUM_VERSION`).
 - **[P1] Kernel booleans silently lose what curved solids share (#66)** — **Completed:** v0.43.3.0 (2026-12-25). The places where faces cross are found without the kernel (`crossings.cpp`), and a boolean that lost one is made again with the line drawn in (`lost_lines.cpp`).

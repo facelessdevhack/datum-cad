@@ -21,6 +21,7 @@ use occt_topo::brep::tool as bt;
 use crate::cells::CellHasher;
 use crate::cslib::norm_estim;
 use crate::data::{EdgeData, FaceData, Parameters};
+use crate::mesh_algo::MOST_NODES;
 use crate::error::{Error, Result};
 use crate::geom_tool::square_deflection_of_segment;
 
@@ -650,12 +651,12 @@ impl RangeSplitter {
 const CONTINUITY: GeomAbsShape = GeomAbsShape::CN;
 
 /// Other than OCCT (DEPARTURES.md), which goes on until the memory is full: a grid has no more nodes than this. One damaged
-/// number in the outline of a face makes it that large.
-const MAX_NODES: usize = 10_000_000;
+/// number in the outline of a face makes it that large, or a deflection that is too fine for it.
+const MAX_NODES: usize = 2 * MOST_NODES;
 
 fn check_nodes(nb_u: usize, nb_v: usize) -> Result<()> {
     if nb_u.saturating_mul(nb_v) > MAX_NODES {
-        return Err(Error::Failure("a face with more than ten million nodes"));
+        return Err(Error::TooFine);
     }
     Ok(())
 }
