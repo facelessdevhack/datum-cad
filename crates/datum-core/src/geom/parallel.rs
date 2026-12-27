@@ -416,6 +416,7 @@ fn lower_job<B: GeometryBackend>(
         design,
         backend,
         cache: vec![None; design.shapes.len()],
+        copied: BTreeMap::new(),
         placements: Vec::new(),
         warnings: Vec::new(),
         memo: memo_plan,

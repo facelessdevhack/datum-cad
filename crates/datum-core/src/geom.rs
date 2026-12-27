@@ -6995,7 +6995,7 @@ fn lower_root(
                     continue;
                 }
                 // In its own frame, where its letters can be found.
-                if let Ok(Some(own)) = lowerer.lower_shape(part) {
+                if let Ok(Some(own)) = lowerer.lower_to_look(part) {
                     let backend = &mut *lowerer.backend;
                     warnings.extend(centres::warnings(backend, design, part, own, pieces));
                 }
@@ -7461,6 +7461,8 @@ struct Lowerer<'a, B: GeometryBackend> {
     design: &'a Design,
     backend: &'a mut B,
     cache: Vec<Option<Handle>>,
+    /// The kept copy of each shape that has several parents ([`Self::copy_for_another_parent`]).
+    copied: std::collections::BTreeMap<ShapeId, MemoSlot>,
     /// The placed handle of each top-level union member, recorded as the union is
     /// lowered (see [`Placements`]). Empty for a design with no union root.
     placements: Placements,
@@ -7530,6 +7532,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             backend,
             // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
             cache: vec![None; design.shapes.len()],
+            copied: std::collections::BTreeMap::new(),
             placements: Vec::new(),
             warnings: Vec::new(),
             memo,
@@ -7552,7 +7555,8 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
 impl<B: GeometryBackend> Lowerer<'_, B> {
     /// Lower one IR shape to a backend handle. Returns `Ok(None)` for a pure
     /// construction datum (an axis), which has no geometry. Memoized twice over: a shape
-    /// referenced by several parents is built once (the per-`ShapeId` cache), and a
+    /// referenced by several parents is built once (the per-`ShapeId` cache; each parent after the
+    /// first gets a copy, [`Self::copy_for_another_parent`]), and a
     /// shape STRUCTURALLY identical to one built before is served as a private copy of
     /// it by the backend geometry memo (P2, [`memo`]) instead of being rebuilt. Only the
     /// kernel work is shared: the IR shape keeps its own id, membership and placement.
@@ -7561,13 +7565,47 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// all [`face_origins`] needs to name the node of every face later ([`origin`]).
     fn lower_shape(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
         if let Some(Some(h)) = self.cache.get(id.0) {
-            return Ok(Some(*h));
+            let h = *h;
+            return Ok(Some(self.copy_for_another_parent(id, h)));
         }
         let lowered = self.lower_shape_anew(id)?;
         if let Some(h) = lowered {
             origin::mark(self.design, self.backend, id, h);
         }
         Ok(lowered)
+    }
+
+    /// [`Self::lower_shape`] for a look at the shape: no new shape is made of it, so it needs no copy.
+    fn lower_to_look(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
+        match self.cache.get(id.0) {
+            Some(&Some(h)) => Ok(Some(h)),
+            _ => self.lower_shape(id),
+        }
+    }
+
+    /// The shape of `id`, whose handle `h` a parent has already, for one more parent: a copy, so that
+    /// no two shapes of a lowering share a face of the kernel. Shapes read back from the geometry
+    /// cache never do, and the kernel joins two bodies in another way when a face of one IS a face of
+    /// the other: its boxes, its files and what it can decide at all would tell which of them were read
+    /// back, and so how long the machine took to build them. (A shape the kernel cannot copy has a part
+    /// without geometry; it is handed out as it is.)
+    fn copy_for_another_parent(&mut self, id: ShapeId, h: Handle) -> Handle {
+        let slot = match self.copied.get(&id) {
+            Some(&slot) => slot,
+            None => {
+                origin::settle(self.design, self.backend, id, h);
+                let Ok(slot) = self.backend.memo_keep(h) else {
+                    return h;
+                };
+                self.copied.insert(id, slot);
+                slot
+            }
+        };
+        let Ok(copy) = self.backend.memo_instance(slot) else {
+            return h;
+        };
+        origin::mark(self.design, self.backend, id, copy);
+        copy
     }
 
     /// [`lower_shape`](Self::lower_shape) for a shape this walk has not lowered yet.
@@ -9806,7 +9844,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             if placement_of(&self.placements, pocket_id).is_none() {
                 let walked = matches!(self.cache.get(pocket_id.0), Some(Some(_)));
                 if walked || self.root.is_some_and(|root| self.is_below(root, pocket_id)) {
-                    if let Ok(Some(ph)) = self.lower_shape(pocket_id) {
+                    if let Ok(Some(ph)) = self.lower_to_look(pocket_id) {
                         self.placements.push((pocket_id, ph));
                     }
                 }

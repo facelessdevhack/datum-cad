@@ -511,6 +511,60 @@ fn the_batched_report_is_the_serial_one_bit_for_bit() {
     }
 }
 
+/// The lap fixture with halves of solids that overlap: the `fuse` that joins a tail to its half is in a
+/// `union` with the body it was made from; with `bodies`, so is the one that makes this body.
+fn lap_of_overlapping_solids(bodies: bool) -> String {
+    let twice = "fn twice(a: Solid, b: Solid) -> Solid { \
+                 return move(union(fuse(a, b), a), 0mm, 0mm, 0mm); }\nfn main() {";
+    let mut src = lap_variant("fn main() {", twice);
+    let mut replace = |from: &str, to: &str| {
+        assert_eq!(src.matches(from).count(), 1, "{from}");
+        src = src.replace(from, to);
+    };
+    replace("cut(fuse(cut(oben, frei)", "cut(twice(cut(oben, frei)");
+    replace("cut(cut(cut(fuse(unten", "cut(cut(cut(twice(unten");
+    if bodies {
+        replace("let oben = fuse(", "let oben = twice(");
+        replace("let unten = fuse(", "let unten = twice(");
+    }
+    src
+}
+
+// Value: protects=the same source gives the same proofs, whatever the machine's load made the
+// geometry cache keep; fails_when=a shape read back proves something else than the one that was
+// built; why_new=issue #94, the cache's own tests compare volumes and files, never a joint's
+// proofs on solids that overlap; seam=lower_with_placements, geom_cache_load, dovetail::report;
+// no_claim=designs the kernel cannot build
+#[test]
+fn the_report_is_the_same_with_the_cache_off_cold_and_warm() {
+    let base = tempfile::tempdir().expect("tempdir");
+    for bodies in [false, true] {
+        let d = design(&lap_of_overlapping_solids(bodies));
+        let graph = build_graph(&d);
+        let solved = solve(&d, &graph);
+        let run = |dir: Option<String>, min_build: std::time::Duration| {
+            let mut backend = OcctBackend::new();
+            backend.set_geom_cache_dir(dir.map(|dir| base.path().join(dir)));
+            backend.set_geom_cache_min_build(min_build);
+            let r = datum_core::dovetail::report(&d, &graph, &solved, &mut backend);
+            assert!(!r.rows.is_empty());
+            let seen = format!("{}\n{:?}", r.render_table(), r.rows);
+            (seen, backend.geom_cache_stats().hits)
+        };
+        let usual = datum_core::geom::GEOM_CACHE_MIN_BUILD;
+        let (off, _) = run(None, usual);
+        // What took long is kept, and then everything.
+        let everything = std::time::Duration::ZERO;
+        let (slow, _) = run(Some(format!("slow-{bodies}")), usual);
+        let (cold, _) = run(Some(format!("all-{bodies}")), everything);
+        let (warm, hits) = run(Some(format!("all-{bodies}")), everything);
+        assert!(hits > 0);
+        for (seen, cache) in [(slow, "slow"), (cold, "cold"), (warm, "warm")] {
+            assert_eq!(seen, off, "{cache}");
+        }
+    }
+}
+
 #[test]
 fn tilted_lap_measures_the_actual_rotated_print_bed() {
     // Rotate both parts and their print directions together. One half is
