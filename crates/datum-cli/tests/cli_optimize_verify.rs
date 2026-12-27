@@ -3411,36 +3411,41 @@ impl Boxes {
 
     /// What they say of the volume of an operand: it is the same wherever each part of it stands, and where two of
     /// them stand to each other as they were built. Where nobody emits any of them it is told of the operand itself.
-    fn told_of_volume(&self, (_, of, itself): Operand) -> Says {
+    /// And where they are apart in some deliverable, one that has them as they were built still violates what it does.
+    fn told_of_volume(&self, (_, of, itself): Operand) -> Vec<Says> {
         let emitted = of.iter().filter(|&&part| self.uses(part).next().is_some());
         let less = |a: Says, b: Says| if a > b { a } else { b };
         let all: Vec<_> = emitted.map(|&part| self.anywhere(part)).collect();
         let says = all.iter().map(|(says, _)| *says).fold(Says::All, less);
         if !all.is_empty() && !(itself && all.len() == of.len()) {
-            return Says::Nothing;
+            return vec![Says::Nothing];
         }
         if all.is_empty() || of.len() == 1 || says == Says::Nothing {
-            return says;
+            return vec![says];
         }
         let there: Option<Vec<Has>> = all.iter().map(|(_, at)| *at).collect();
         let mut apart = !there.is_some_and(|there| Boxes::is_one_body(there.iter()));
         // (Where one deliverable has both of them, that is what is asked for.)
         let mut at_once: Option<Says> = None;
+        let mut as_built = false;
         for d in &self.deliverables {
             let there = of.iter().filter_map(|&part| self.has(d, part));
             let tells = |has: &Has| has.how.says() != Says::Nothing;
             let there: Vec<Has> = there.filter(tells).collect();
-            apart |= !Boxes::is_one_body(there.iter());
+            let one = Boxes::is_one_body(there.iter());
+            apart |= !one;
             if there.len() == of.len() {
                 let says = there.iter().map(|has| has.how.says());
                 let says = says.fold(Says::All, less);
+                as_built |= one && says == Says::All;
                 at_once = Some(at_once.map_or(says, |best| if says < best { says } else { best }));
             }
         }
         // (Two that nothing says of what they share hold no more than both, and no less than one.)
         match at_once.unwrap_or(says) {
-            Says::All if apart => Says::Less,
-            says => says,
+            Says::All if apart && as_built => vec![Says::Less, Says::Some],
+            Says::All if apart => vec![Says::Less],
+            says => vec![says],
         }
     }
 }
@@ -3751,7 +3756,8 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
         // known between two bounds.)
         let into = seated.is_some_and(|(_, how, _, by)| how == How::Itself && by[1] == 7.0);
         if r.below(2) == 0 && a != both && !(into && a.1.len() > 1) {
-            let says = vec![(boxes.told_of_volume(a), volume(&built))];
+            let says = boxes.told_of_volume(a).into_iter();
+            let says = says.map(|says| (says, volume(&built))).collect();
             let name = format!("volume({})", a.0);
             claims.push((name, " * 1mm * 1mm * 1mm", 100.0, &volume, says, false));
         }

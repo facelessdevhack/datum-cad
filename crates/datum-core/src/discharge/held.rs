@@ -33,10 +33,13 @@ use crate::ir::{
 mod fit;
 mod measuring;
 mod places;
-use fit::{frames_in, is_material_of};
+mod together;
+use fit::frames_in;
+pub(super) use fit::is_material_of;
 use measuring::{Amiss, CutOut};
 pub(super) use places::moved_with;
 use places::With;
+pub(super) use together::{Beside, Only, Together};
 
 /// The detail of an obligation whose two operands the emitted deliverable moves differently.
 const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and each is measured where it was before that: not measured; left indeterminate, never reported where they are not";
@@ -226,6 +229,17 @@ struct Root {
     screws: Vec<[ShapeId; 2]>,
 }
 
+impl Root {
+    /// A shape by itself, in which connectors place nothing.
+    fn alone(shape: ShapeId) -> Root {
+        Root {
+            shape,
+            connected: BTreeSet::new(),
+            screws: Vec::new(),
+        }
+    }
+}
+
 /// So many ways to hold one shape are told apart; of more only that it stands at several places
 /// ([`Frame::place`]).
 const WAYS: usize = 8;
@@ -406,6 +420,22 @@ fn operands(pred: &ObligationPredicate) -> Vec<ShapeId> {
     }
 }
 
+/// The leaf members of the operands.
+fn leaves_of(design: &Design, pred: &ObligationPredicate) -> BTreeSet<ShapeId> {
+    let operands = [pred.a, pred.b].into_iter();
+    operands.flat_map(|id| leaf_members(design, id)).collect()
+}
+
+/// Those of the shapes `all` that another one of them is a piece of.
+fn made_from_another(design: &Design, all: &BTreeSet<ShapeId>) -> Vec<ShapeId> {
+    let of_another = |leaf: &ShapeId| {
+        any_below(design, *leaf, |shape| {
+            shape != *leaf && all.contains(&shape)
+        })
+    };
+    all.iter().copied().filter(of_another).collect()
+}
+
 /// What a measurement of the operands says of what a deliverable holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sure {
@@ -479,6 +509,8 @@ pub(super) struct Told {
     pub infill: BTreeMap<ShapeId, f64>,
     /// The pieces that are slices of `reference(…)` geometry, which is not made (of a volume or a mass).
     pub references: BTreeSet<ShapeId>,
+    /// The one place of those that have all of the operand that this is of. `None`: all of them (of a volume or a mass).
+    pub only: Option<Only>,
     pieces: Vec<Piece>,
 }
 
@@ -720,16 +752,8 @@ impl Held {
         frames: &'f Frames,
         pred: &ObligationPredicate,
     ) -> Cow<'f, Frames> {
-        let all: BTreeSet<ShapeId> = [pred.a, pred.b]
-            .into_iter()
-            .flat_map(|id| leaf_members(design, id))
-            .collect();
-        let of_another = |leaf: &ShapeId| {
-            any_below(design, *leaf, |shape| {
-                shape != *leaf && all.contains(&shape)
-            })
-        };
-        let but: Vec<ShapeId> = all.iter().copied().filter(of_another).collect();
+        let all = leaves_of(design, pred);
+        let but = made_from_another(design, &all);
         let mut frames = match but.is_empty() {
             true => Cow::Borrowed(frames),
             false => Cow::Owned(deliverable_frames(design, roots, &but)),
@@ -890,6 +914,7 @@ impl Held {
             apart: false,
             infill: BTreeMap::new(),
             references: BTreeSet::new(),
+            only: None,
             pieces: stand.iter().map(|s| s.piece).collect(),
         })
     }
@@ -1129,6 +1154,7 @@ impl Held {
                 apart,
                 infill: BTreeMap::new(),
                 references: BTreeSet::new(),
+                only: None,
                 pieces: leaves.map(|shape| Piece { of: id, shape, at }).collect(),
             }
         };

@@ -392,6 +392,103 @@ fn parts_of_groups_inside_groups_are_never_measured_where_they_were_built() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `a`, and `b` that two connectors set 4 mm above it with `c` between them. Where nothing puts `c` there `b` stays as it
+/// was built, 5 mm into `a` in two directions: 1750 mm³, and else 2000.
+fn two_ways(emits: &str, obligations: &str) -> String {
+    format!(
+        "struct S {{ d: Length }}
+fn main() {{
+    process fdm {{ infill: 1.0 }};
+    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 5mm, 0mm, 5mm);
+    let c = box(10mm, 10mm, 4mm);
+    let d = move(box(5mm, 10mm, 10mm), 15mm, 0mm, 5mm);
+    let nick = move(box(1mm, 1mm, 1mm), 0mm, 9mm, 0mm);
+    let block = move(box(40mm, 40mm, 40mm), -5mm, -5mm, -5mm);
+    let marker = box(1mm, 1mm, 1mm);
+    glue(provide(a.t, S {{ d: 1mm }}, move(marker, 0mm, 0mm, 10mm)), provide(c.b, S {{ d: 1mm }}, marker));
+    glue(provide(c.t, S {{ d: 1mm }}, move(marker, 5mm, 0mm, 4mm)), provide(b.b, S {{ d: 1mm }}, move(marker, 5mm, 0mm, 5mm)));
+    a.material = pla; b.material = pla; c.material = pla; d.material = pla;
+    let ab = union(a, b);
+{obligations}    {emits}
+}}
+"
+    )
+}
+
+// Value: protects=a group is measured in every deliverable that has all its parts, and in every group of one, with the places that they have there: a bound passes only where all of them meet it, and one that does not is the answer; fails_when=a deliverable that has the parts in groups inside one another is left out beside one that lists them, or two that differ are only told as open; why_new=`volume(ab) >= 1900` passed with 1750 mm³ in the first of two deliverables; seam=held::Held::places_of; no_claim=where a deliverable has the parts only rounded
+#[test]
+fn a_group_is_measured_in_every_deliverable_that_has_its_parts() {
+    let dir = scratch("everywhere");
+    let mm3 = "1mm * 1mm * 1mm";
+    let obligations: String = [
+        &format!("volume(ab) >= 1900 * {mm3}"),
+        &format!("volume(ab) <= 1900 * {mm3}"),
+        &format!("volume(ab) >= 1700 * {mm3}"),
+        &format!("volume(ab) == 1750 * {mm3}"),
+        "mass(ab) >= 0.0231N / standard_gravity()",
+        "mass(ab) <= 0.0231N / standard_gravity()",
+        "clearance(a, b) >= 3mm",
+        "clearance(a, b) <= 3mm",
+    ]
+    .map(|claim| format!("    obligation({claim}, fdm);\n"))
+    .concat();
+    let built = "emit fuse(a, fuse(b, d));";
+    let seated = "emit fuse(a, c, b);";
+    let both = "FFPFFFFF";
+    for (emits, want) in [
+        (built.to_string(), "FPPPFPFP"),
+        (seated.to_string(), "PFPFPFPF"),
+        (format!("{built} {seated}"), both),
+        (format!("{seated} {built}"), both),
+        (format!("{built} {seated} emit fuse(b, d);"), both),
+        (format!("emit fuse(a, c); {seated} {built}"), both),
+        (format!("{built} emit assembly(a, c, b);"), both),
+        (
+            format!("emit linear_pattern(fuse(a, fuse(b, d)), 2, 50mm, datum_z()); {seated}"),
+            both,
+        ),
+        (
+            format!("{built} emit linear_pattern(fuse(a, c, b), 2, 50mm, datum_z());"),
+            both,
+        ),
+        // (Where the copies of a bolt circle stand nothing says, but each is as it was built.)
+        (
+            format!("emit circular_pattern(fuse(a, fuse(b, d)), 3, 50mm, datum_z()); {seated}"),
+            "FFIFFFIF",
+        ),
+        // Two groups of one deliverable.
+        (
+            "emit assembly(fuse(a, c, b), move(fuse(a, fuse(b, d)), 50mm, 0mm, 0mm));".to_string(),
+            "FFIFFFII",
+        ),
+        // What something is cut from holds less than that.
+        (
+            format!("emit cut(fuse(a, fuse(b, d)), nick); {seated}"),
+            "FFPFFFIF",
+        ),
+        // A block that is cut with them has none of them.
+        (
+            format!("{built} emit cut(block, fuse(a, c, b));"),
+            "FPPPFPFP",
+        ),
+        (
+            format!("{seated} emit cut(block, fuse(a, fuse(b, d)));"),
+            "PFPFPFPF",
+        ),
+        // The group is emitted itself, and the other deliverable has `b` in a seat of another group.
+        (
+            "emit fuse(ab, d); emit fuse(a, c, fuse(b, d));".to_string(),
+            "FIIIFIFI",
+        ),
+    ] {
+        let told = verdicts(&dir, &two_ways(&emits, &obligations));
+        let told: String = told.iter().map(|(verdict, _)| &verdict[..1]).collect();
+        assert_eq!(told, want, "{emits}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=no command writes a file of a design whose connector is not followed; fails_when=build, export or the assembly leave the check out; why_new=the codes are new; seam=none; no_claim=none
 #[test]
 fn nothing_is_written_where_a_connector_is_not_followed() {

@@ -2279,13 +2279,14 @@ obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 
 
 A sum of separate parts is one `assembly(...)` of them: each keeps its whole volume. A solid the
 assembly names twice is one part and counts once. To these metrics a `union(...)` is ONE part, and so is an import or a pattern: where
-its solids overlap, what they share counts once, and the report names the pairs. Members that
-connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
-does, as the measured part itself places them; where two deliverables place them differently, both
-count. The part, or each member of a `union(...)` that nobody emits, has to be emitted, as for a
-`clearance` (§9.7): of a blank an upper bound can only pass and a lower one only fail, and the `mass` or
-`weight` of a part that nobody emits is INDETERMINATE. Where a deliverable sets the members of such a union apart, only what is
-so whatever they share is told.
+its solids overlap, what they share counts once, and the report names the pairs. Its members stand as
+in the emitted deliverables that hold ALL of them, or, if none does, as the measured part itself places
+them. Every deliverable that has them all counts, and every group in one: a bound passes only where it
+holds in each, and what one violates FAILS. Where one has them moved differently, or in groups inside
+one another that connectors move, only what is so whatever they share passes. The part, or each member
+of a `union(...)` that nobody emits, has to be emitted, as for a `clearance` (§9.7): of a blank an upper
+bound can only pass and a lower one only fail, and the `mass` or `weight` of a part that nobody emits is
+INDETERMINATE.
 
 Whatever the solids share, they hold together no more than all of them added up, and no less than
 the largest one. An obligation that both of these decide alike needs no more, and the report gives the

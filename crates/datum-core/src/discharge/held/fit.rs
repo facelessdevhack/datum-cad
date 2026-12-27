@@ -69,7 +69,7 @@ fn count_in(design: &Design, member: ShapeId, id: ShapeId) -> usize {
 }
 
 /// Whether the `member` has material of the shape `id`, or of what is made from it.
-pub(super) fn is_material_of(design: &Design, member: ShapeId, id: ShapeId) -> bool {
+pub(in crate::discharge) fn is_material_of(design: &Design, member: ShapeId, id: ShapeId) -> bool {
     let mut open = vec![member];
     let mut seen = BTreeSet::new();
     while let Some(at) = open.pop() {
@@ -121,12 +121,7 @@ fn group_with(design: &Design, root: ShapeId, of: &[ShapeId]) -> ShapeId {
 
 /// How the `member` by itself holds what it is made from, where nothing is placed by a connector.
 pub(super) fn frames_in(design: &Design, member: ShapeId) -> Frames {
-    let root = Root {
-        shape: member,
-        connected: BTreeSet::new(),
-        screws: Vec::new(),
-    };
-    deliverable_frames(design, std::iter::once(&root), &[])
+    deliverable_frames(design, std::iter::once(&Root::alone(member)), &[])
 }
 
 /// Whether a further copy of the part can violate the claim: one that is too near, or has too much in common. (That a
@@ -382,6 +377,7 @@ impl Held {
             apart: false,
             infill: BTreeMap::new(),
             references: BTreeSet::new(),
+            only: None,
             pieces: pockets.chain([part]).collect(),
         }
     }
