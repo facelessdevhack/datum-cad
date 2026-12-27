@@ -669,7 +669,7 @@ fn a_place_in_several_solids_counts_once_in_the_centroid() {
     near(b.centroid(all).expect("centroid"), [0.0, 0.0, middle], 1e-7);
 }
 
-// Value: protects=the centroid of bodies one in the other needs no look at all that several of them share, and does not hang on their order; fails_when=every choice of the bodies is measured (ten cubes: 1013 places, an error), or what two share in small pieces is dropped without a word (50.049 mm for 50 in one order of four bodies); why_new=the test above has four bodies at most; seam=none; no_claim=many bodies that cross in one place without one lying in another.
+// Value: protects=the centroid of bodies one in the other needs no look at all that several of them share, and does not hang on their order; fails_when=every choice of the bodies is measured (ten cubes: 1013 places, an error), or what two share in small pieces is dropped without a word (50.00038 mm for 50 in three of four orders of four bodies); why_new=the test above has four bodies at most; seam=none; no_claim=many bodies that cross in one place without one lying in another.
 #[test]
 fn bodies_within_bodies_have_one_centroid_in_every_order() {
     let mut b = OcctBackend::new();
