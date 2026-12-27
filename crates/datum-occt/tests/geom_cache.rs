@@ -132,7 +132,7 @@ fn of_shared_bodies(n: u64) -> String {
         state ^= state << 17;
         state % of
     };
-    let mut body = |pick: &mut dyn FnMut(u64) -> u64| {
+    let body = |pick: &mut dyn FnMut(u64) -> u64| {
         let size = |p: &mut dyn FnMut(u64) -> u64| 6 + p(12);
         let made = match pick(5) {
             0 => format!("box({}mm, {}mm, {}mm)", size(pick), size(pick), size(pick)),
