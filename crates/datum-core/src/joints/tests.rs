@@ -5,18 +5,23 @@ use crate::module::tests::TempTree;
 use crate::pipeline::{compile_loaded, compile_loaded_with_joints, CompileResult, Phase};
 use crate::units::Quantity;
 
-/// Two posts on a plate, each with a hub that turns on it, joined by nothing else.
+/// Posts, each with a hub that turns on it. Their feet hold the posts to each other, or to a plate.
 const PARTS: &str = r#"
 struct Seat { d: Length }
 struct Axle { d: Length }
+struct Foot { d: Length }
 pub struct Cfg { lean: Angle }
 pub fn cfg(lean: Angle = 7deg) -> Cfg { return Cfg { lean: lean }; }
 context c: Cfg = cfg();
 
+pub fn on_the_ground(part: Solid) -> Solid {
+    provide(part.foot, Foot { d: 1mm }, box(1mm, 1mm, 1mm));
+    return part;
+}
 pub fn post(x: Length) -> Solid {
     let p = move(cylinder(8mm, 30mm, datum_z()), x, 0mm, 0mm);
     provide(p.axis, Axle { d: 8mm }, p);
-    return p;
+    return on_the_ground(p);
 }
 pub fn hub(x: Length) -> Solid {
     let mark = move(cylinder(8.3mm, 6mm, datum_z()), x, 0mm, 12mm);
@@ -68,6 +73,9 @@ fn machine(params: &str, body: &str, poses: &[&str]) -> String {
         let x = 40 * i;
         joints += &format!("    let a{i} = post({x}mm);\n    let h{i} = hub({x}mm);\n");
         joints += &format!("    pivot(a{i}.axis, h{i}.axis{pose});\n");
+        if i > 0 {
+            joints += &format!("    glue(a0.foot, a{i}.foot);\n");
+        }
         parts.push(format!("a{i}, h{i}"));
     }
     format!(
@@ -153,16 +161,18 @@ fn constants_formulas_and_no_position() {
 fn one_line_makes_several_joints_and_two_emits_are_numbered() {
     let tree = module(
         r#"
-fn pair(x: Length, turn: Angle) -> Part {
+fn pair(plate: Solid, x: Length, turn: Angle) -> Part {
     let a = post(x);
     let h = hub(x);
+    glue(plate.foot, a.foot);
     pivot(a.axis, h.axis, -90deg, 90deg, turn);
     return assembly(a, h);
 }
 pub fn machine(turn: Angle = 10deg) -> Part {
-    let left = pair(0mm, turn);
-    let right = pair(40mm, turn);
-    return assembly(left, right);
+    let plate = on_the_ground(move(box(60mm, 20mm, 3mm), -10mm, -10mm, -3mm));
+    let left = pair(plate, 0mm, turn);
+    let right = pair(plate, 40mm, turn);
+    return assembly(plate, left, right);
 }
 fn main() {
     process fdm;
