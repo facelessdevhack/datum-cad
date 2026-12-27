@@ -39,7 +39,7 @@ fn main() {
   `false`, no map, no enum, no global. To choose
   a value, write a small function that returns early.
 - Builtins take positional arguments. Your own functions also take named ones: `spacer(height: 12mm)`.
-- A builtin's name cannot be your function's name (`E0100`, "shadows the builtin"): not `fixture`, `box`, `cut`, `move`,
+- Most builtin names cannot be your function's name (`E0100`, "shadows the builtin"): not `fixture`, `box`, `cut`, `move`,
   `joint`, `mesh` or `bolt`. `datum check` tells you.
 - Lists `[T]` hold one type and are never empty; tuples `(a, b)` have two or more parts. `..xs` stands only in the argument list
   of `union`, `fuse`, `assembly` and `label`.

@@ -1558,7 +1558,6 @@ All take **positional arguments only**.
 | `printed_thread_hole_iso(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
-| `cut(base, tool)` | `(Solid, Solid)` | `Solid` |
 | `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
 
 - `cylinder`'s first argument is a **diameter**, not a radius. Diameter and height must be

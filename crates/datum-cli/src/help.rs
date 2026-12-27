@@ -124,7 +124,7 @@ impl Manual {
 }
 
 /// The section `text` as `datum help` prints it: a long one only as far as it speaks for itself.
-fn section_shown(text: &str, wanted: &str, all: bool) -> String {
+fn section_shown(text: &str, all: bool) -> String {
     let mut titles = Vec::new();
     let mut intro = text.len();
     let mut fenced = false;
@@ -145,8 +145,14 @@ fn section_shown(text: &str, wanted: &str, all: bool) -> String {
     for title in titles {
         out += &format!("  {}\n", unlinked(title));
     }
+    // The number where it has one: a title may hold what a shell reads otherwise.
+    let title = heading(first_line(text)).unwrap_or_default();
+    let name = match section_number(title) {
+        "" => format!("'{title}'"),
+        number => number.to_string(),
+    };
     out + &format!(
-        "\nThe whole section, {} KB: datum help {wanted} --all\n",
+        "\nThe whole section, {} KB: datum help {name} --all\n",
         text.len() / 1000
     )
 }
@@ -469,7 +475,7 @@ pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> Ex
     let found = if wanted.is_empty() {
         None
     } else if let Some(section) = LANGUAGE.section(wanted) {
-        Some(section_shown(section, wanted, all))
+        Some(section_shown(section, all))
     } else {
         about(wanted, all)
     };
@@ -614,11 +620,13 @@ mod tests {
     fn a_long_section_is_its_beginning_and_a_list() {
         let shown = |number: &str, all| {
             let text = LANGUAGE.section(number).unwrap();
-            section_shown(text, number, all)
+            section_shown(text, all)
         };
         let nine = shown("9", false);
         assert!(nine.len() < SECTION, "{}", nine.len());
         assert!(nine.contains("\n  9.6 Springs\n"), "{nine}");
+        let title = "9.3 Retained joints — `ball_joint`, `hinge_joint`, `joint`";
+        assert!(shown(title, false).ends_with(": datum help 9.3 --all\n"));
         assert!(shown("9", true).len() > 10 * SECTION);
         // Short enough to be whole.
         assert!(!shown("7.2", false).contains("--all"));
