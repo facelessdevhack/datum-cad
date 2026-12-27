@@ -1240,6 +1240,54 @@ fn a_joint_has_a_row_and_its_value_goes_to_the_agent() {
     assert_eq!(joints[0].joint.name, WRIST);
 }
 
+/// The other rows of the machine stand where they stood, as exactly as it can be solved.
+#[test]
+fn a_row_shows_what_counts_of_its_number_and_only_one_that_moved_is_marked() {
+    let mut rig = ready();
+    let mut p = with_a_joint();
+    p.joints[0].joint.formula = None;
+    rig.server.get().set_params(p);
+    rig.settle();
+    let mut rig = panel(rig);
+    let s = machine_scene(12);
+    set(&mut rig, "width", 4.0);
+    let mut stands = stand(&s, 4.000_4, StandEnd::Underway, 1.0);
+    stands.values[1] = 10.0 - 1e-9;
+    answer(&mut rig, Ok(Answer::Stand(stands.clone())));
+    assert!(!rig.says("10 deg in the source"));
+    stands.values[1] = 7.0;
+    stands.end = StandEnd::Reached;
+    answer(&mut rig, Ok(Answer::Stand(stands)));
+    assert!(rig.says("10 deg in the source"));
+    let field = |name: &str| {
+        let role = egui::accesskit::Role::SpinButton;
+        let field = rig.h.get_by_role_and_label(role, name);
+        field.accesskit_node().numeric_value()
+    };
+    assert_eq!(
+        (field("width"), field(WRIST)),
+        (Some(4.0), Some(7.0)),
+        "0.001 mm and 0.01° are what is built"
+    );
+}
+
+/// The name gives way to the number, it does not lie under it.
+#[test]
+fn a_long_name_ends_before_the_number() {
+    let mut rig = ready();
+    let mut p = with_a_joint();
+    let long = "the joint between `vorderarm_links_aussen` and `handgelenk_links` of `robot`";
+    p.joints[0].joint.name = long.into();
+    rig.server.get().set_params(p);
+    rig.settle();
+    let rig = panel(rig);
+    let name = "vorderarm_links_aussen – handgelenk_links";
+    let name = rig.h.get_by_label(name).rect();
+    let role = egui::accesskit::Role::SpinButton;
+    let field = rig.h.get_by_role_and_label(role, long).rect();
+    assert!(name.right() <= field.left(), "{name:?} {field:?}");
+}
+
 #[test]
 fn a_joint_row_without_a_ready_child_sends_its_value() {
     let mut rig = unready();

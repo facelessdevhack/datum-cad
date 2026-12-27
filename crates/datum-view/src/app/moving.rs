@@ -1026,8 +1026,11 @@ impl Moving {
             _ => None,
         };
         let at_end = self.ended.as_ref() == Some(of);
+        let unit = (self.movable.as_ref()).map(|m| &m.machines[machine].rows[row as usize].unit);
         let stands = self.values.get(&machine);
         let stands = stands.and_then(|v| v.get(row as usize).copied());
+        // As it is rounded when it is let go: with all its digits it would jitter.
+        let stands = stands.map(|v| rounded(v, unit.map_or("", |u| u)));
         // Under the finger it shows what is asked for, and what it got to where that is less.
         let value = match asked {
             Some((value, true)) if !at_end => Some(value),
@@ -1074,6 +1077,27 @@ fn amount(value: f64, unit: &str) -> String {
         "" => format!("{value:.2}"),
         unit => format!("{value:.2} {unit}"),
     }
+}
+
+/// What letting go makes of a number in `mm` or `deg`, but for the ends of a range.
+fn rounded(value: f64, unit: &str) -> f64 {
+    let per = 1.0 / step(unit);
+    (value * per).round() / per + 0.0
+}
+
+/// The last digit that counts: 0.01° and 0.001 mm.
+fn step(unit: &str) -> f64 {
+    if unit == "deg" {
+        0.01
+    } else {
+        0.001
+    }
+}
+
+/// `value` is another number than `own`. How exactly a joint comes to stand depends on how the
+/// machine was solved, so less than the last digit that counts is none.
+pub fn differs(value: f64, own: Option<f64>, unit: &str) -> bool {
+    own.is_none_or(|own| (value - own).abs() > 0.5 * step(unit))
 }
 
 /// What a row is called where there is little room: `hub` of `lib::maschine.hub`, unless another row

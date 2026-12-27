@@ -817,11 +817,6 @@ fn number(ui: &mut Ui, panel: &ParamsPanel, n: &Number, reveal: bool) -> Entered
     let mut dragged = false;
     let mut reset_clicked = false;
     ui.horizontal(|ui| {
-        let text = RichText::new(n.name).color(if n.changed { t.accent } else { t.strong });
-        ui.label(text);
-        if n.needs {
-            ui.colored_label(t.error, RichText::new("needs a value").small());
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let reset = ui
                 .add_enabled_ui(n.held, |ui| {
@@ -866,6 +861,16 @@ fn number(ui: &mut Ui, panel: &ParamsPanel, n: &Number, reveal: bool) -> Entered
             used.held |= dragged;
             used.done |= resp.drag_stopped() || resp.lost_focus();
             reset_clicked = reset.clicked();
+            // The name takes what the number leaves: a long one must not lie under it.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let text = RichText::new(n.name).color(if n.changed { t.accent } else { t.strong });
+                if n.needs {
+                    ui.label(text);
+                    ui.colored_label(t.error, RichText::new("needs a value").small());
+                } else {
+                    ui.add(egui::Label::new(text).truncate());
+                }
+            });
         });
     });
     let ends = match &panel.drag {
@@ -920,8 +925,8 @@ fn row(
     let seen = around.seen(&of);
     let pin = panel.pin(r).map(str::to_owned);
     let held = pin.is_some();
-    let elsewhere = seen.value.is_some_and(|v| Some(v) != r.own);
-    let changed = panel.changed(r) || elsewhere;
+    let elsewhere = |v| moving::differs(v, r.own.or(r.value), &r.unit);
+    let changed = panel.changed(r) || seen.value.is_some_and(elsewhere);
     let follows = r.formula.is_some() && !held && seen.value.is_none();
     // Below a heading it needs no more than its own name.
     let name = r.group.as_ref().map_or(&r.name, |(_, name)| name);
@@ -1037,7 +1042,8 @@ fn joint_row(
     };
     let seen = around.seen(&of);
     let held = panel.joint(r).is_some();
-    let changed = panel.turned(r) || seen.value.is_some_and(|v| Some(v) != joint.own);
+    let elsewhere = |v| moving::differs(v, joint.own.or(r.value), &joint.unit);
+    let changed = panel.turned(r) || seen.value.is_some_and(elsewhere);
     let dimension = match joint.unit.as_str() {
         "deg" => "Angle",
         _ => "Length",
