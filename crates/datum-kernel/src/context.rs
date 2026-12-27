@@ -18,6 +18,7 @@ use occt_parallel::work;
 use occt_topo::topods::changes;
 use occt_topo::{Explorer, Shape, ShapeEnum};
 
+use crate::brep::{bytes_of, shape_of};
 use crate::error::{called, fail, Answer, Result};
 use crate::history::FaceHist;
 use crate::integral::Integral;
@@ -98,8 +99,8 @@ pub(crate) struct Slot {
 pub struct OcctCtx {
     slots: Vec<Slot>,
     epoch: u32,
-    /// The shapes kept for the memo. No truncation releases one.
-    kept: Vec<Shape>,
+    /// The shapes kept for the memo, as their exact bytes. No truncation releases one.
+    kept: Vec<Vec<u8>>,
     pub(crate) digests: Digests,
     /// What is known of the shapes whose distances and overlaps were asked for.
     pub(crate) operands: Operands,
@@ -346,26 +347,30 @@ impl OcctCtx {
     }
 
     // ---- the memo ----------------------------------------------------------------------------------
-    // A kept shape and every instance of it are copies that share nothing, as if each had been built on
-    // its own: a STEP file writes shapes that share as instances of one product.
+    // A kept shape and every instance of it share nothing, as if each had been built on its own: a STEP file writes shapes
+    // that share as instances of one product.
+    //
+    // An instance is read from the bytes of the shape that was built. So it has the same bytes, and so has whatever is made
+    // from it: how many threads were free decides which part of several equal ones is built and which are instances. (The
+    // copy of the kernel is not the same: faces that share a curve or a surface get one each.)
 
-    /// Keeps a copy of shape `h`; its number.
+    /// Keeps shape `h`; its number. An error where its bytes do not give the same shape again.
     pub fn memo_keep(&mut self, h: usize) -> Result<usize> {
         called("memo_keep", || {
-            let copy = memo_copy(self.shape(h)?)?;
-            self.kept.push(copy);
+            let bytes = bytes_of(self.shape(h)?, true)?;
+            self.kept.push(bytes);
             Ok(self.kept.len() - 1)
         })
     }
 
-    /// Pushes a new copy of kept shape `slot`.
+    /// Pushes a new instance of kept shape `slot`.
     pub fn memo_instance(&mut self, slot: usize) -> Result<usize> {
         called("memo_instance", || {
             let Some(kept) = self.kept.get(slot) else {
                 fail!("memo slot out of range");
             };
-            let copy = memo_copy(kept)?;
-            self.push(copy, FaceHist::Unknown)
+            let shape = shape_of(kept, false)?;
+            self.push(shape, FaceHist::Unknown)
         })
     }
 
@@ -384,18 +389,4 @@ impl OcctCtx {
             }
         }
     }
-}
-
-/// A copy of `s` for the memo. The kernel returns a part without geometry, such as an empty compound, as
-/// it is. Such a shape is refused, and datum builds it again.
-fn memo_copy(s: &Shape) -> Answer<Shape> {
-    let copy = private_copy(s)?;
-    let source = crate::brep::tshapes_of(s);
-    if crate::brep::tshapes_of(&copy)
-        .iter()
-        .any(|t| source.binary_search(t).is_ok())
-    {
-        fail!("the copy would share a part without geometry with its source: not memoized");
-    }
-    Ok(copy)
 }

@@ -6,8 +6,7 @@
 //! and untraced parts, byte-identical STEP and STL files — on every example (its design and
 //! its assembly check view: `build_ways.rs`), and here on a design built to have many jobs, with
 //! the persistent geometry cache cold and warm, and with one worker or many. (A worker builds afresh what
-//! the walk might have copied from its memo, and the reverse: the B-rep data structure of a
-//! copy and of a build differ as they do with the memo on and off, never the geometry.)
+//! the walk might have taken from its memo, and the reverse: `exact_bytes.rs`.)
 //! Plus the STEP product import that keeps the file's other products from the same
 //! transfer: each kept exactly — byte for byte — as its own import reads it.
 

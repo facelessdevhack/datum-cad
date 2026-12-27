@@ -95,9 +95,16 @@ fn a_kept_shape_and_its_instances_share_nothing() {
     c.pairs_share(&[a, one, a, a], &[one, two, moved, 77], 3, &mut shared)
         .unwrap();
     assert_eq!(shared, [0, 0, 1, 1]);
-    // An empty cut has no part that could be copied.
+    // An instance has the bytes of what was kept, also one of an empty cut.
     let nothing = c.pin_mut().cut(a, a).unwrap();
-    assert!(c.pin_mut().memo_keep(nothing).is_err());
+    for (kept, instance) in [(a, one), (a, two), (nothing, nothing)] {
+        let slot = c.pin_mut().memo_keep(kept).unwrap();
+        let again = c.pin_mut().memo_instance(slot).unwrap();
+        let bytes = c.brep_bytes(kept).unwrap();
+        assert!(c.brep_bytes(instance).unwrap() == bytes && c.brep_bytes(again).unwrap() == bytes);
+        c.pairs_share(&[kept], &[again], 1, &mut shared).unwrap();
+        assert_eq!(shared.pop(), Some(0));
+    }
 }
 
 #[test]
