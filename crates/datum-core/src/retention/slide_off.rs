@@ -221,7 +221,16 @@ fn engagement(
     if rod.is_some() || !matches!(kind, ConnectorKind::Rail { .. }) {
         return rod.map(|r| (r, false));
     }
-    groove_engagement(design, graph, solved, backend, boxes, ci, bodies, wide).map(|r| (r, true))
+    groove_engagement(
+        design,
+        graph,
+        solved,
+        backend,
+        boxes,
+        ci,
+        (&guide, &carriage, wide),
+    )
+    .map(|r| (r, true))
 }
 
 /// What a body meets on its way.

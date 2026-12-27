@@ -9,7 +9,6 @@ use crate::geom::{BBox, GeometryBackend, Handle};
 /// Every pair of a part of `moving` and one of `still`, with `moving` slid from `s0` to `s1` mm
 /// along the unit `d` from where it is built. A pair whose boxes stay apart is not listed. A
 /// pair's `at` is how far the body has slid.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn slide_pairs(
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],

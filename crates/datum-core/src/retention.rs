@@ -1248,12 +1248,9 @@ pub(crate) fn finished_guide_engagement(
     let e = graph.edges.iter().find(|e| e.connector == connector)?;
     let guide = Body::of([e.a], handles, bounds)?;
     let carriage = Body::of([e.b], handles, bounds)?;
-    let bodies = (&guide, &carriage);
-    rod_engagement(design, graph, solved, backend, bounds, connector, bodies).or_else(|| {
-        groove_engagement(
-            design, graph, solved, backend, bounds, connector, bodies, false,
-        )
-    })
+    let (rod, near) = ((&guide, &carriage), (&guide, &carriage, false));
+    rod_engagement(design, graph, solved, backend, bounds, connector, rod)
+        .or_else(|| groove_engagement(design, graph, solved, backend, bounds, connector, near))
 }
 
 /// The ENGAGEMENT of mechanism connector `ci`'s hub / carriage (its second operand) on its
@@ -1434,7 +1431,6 @@ const GROOVE_STATIONS: [f64; 7] = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875];
 /// certificate at any station within the candidate budget). Every point it relies on is
 /// exact material: the carriage's spokes in the station's section, the guide's wall
 /// points along the axis.
-#[allow(clippy::too_many_arguments)]
 fn groove_engagement(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1442,13 +1438,18 @@ fn groove_engagement(
     backend: &mut impl GeometryBackend,
     bboxes: &[Option<BBox>],
     ci: usize,
-    bodies: (&Body, &Body),
-    wide: bool,
+    bodies: (&Body, &Body, bool),
 ) -> Option<(f64, f64)> {
     let t0 = std::time::Instant::now();
     let mut tried = 0;
     let r = groove_search(
-        design, graph, solved, backend, bboxes, ci, bodies, wide, &mut tried,
+        design,
+        graph,
+        solved,
+        backend,
+        (bboxes, ci),
+        bodies,
+        &mut tried,
     );
     if crate::ride_assembly::profiling() {
         eprintln!(
@@ -1471,16 +1472,13 @@ fn groove_engagement(
 /// `wide`: sections are also looked for where any other two parts of the `bodies` lie beside each
 /// other, and the best certificates are followed over many sections of the carriage
 /// ([`sections::reach`]).
-#[allow(clippy::too_many_arguments)]
 fn groove_search(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
-    bboxes: &[Option<BBox>],
-    ci: usize,
-    (guide, carriage): (&Body, &Body),
-    wide: bool,
+    (bboxes, ci): (&[Option<BBox>], usize),
+    (guide, carriage, wide): (&Body, &Body, bool),
     tried: &mut usize,
 ) -> Option<(f64, f64)> {
     let conn = design.connectors.get(ci)?;
@@ -2137,9 +2135,15 @@ pub(crate) fn lift_sweep(
     step: f64,
     first_hit: bool,
 ) -> (Vec<usize>, bool) {
-    let swept = lift_sweep_at(
-        backend, h, bb, axis, candidates, start, travel, step, first_hit,
-    );
+    let sweep = Sweep {
+        h,
+        pieces: &[],
+        d: axis,
+        start,
+        travel,
+        step,
+    };
+    let swept = lift_sweep_at(backend, &sweep, bb, candidates, first_hit);
     (swept.members(), swept.tainted)
 }
 
@@ -2158,19 +2162,21 @@ impl Swept {
 }
 
 /// [`lift_sweep`], with where each member was met.
-#[allow(clippy::too_many_arguments)]
 fn lift_sweep_at(
     backend: &mut impl GeometryBackend,
-    h: Handle,
+    sweep: &Sweep,
     bb: &BBox,
-    axis: [f64; 3],
     candidates: &[(usize, Handle, BBox)],
-    start: f64,
-    travel: f64,
-    step: f64,
     first_hit: bool,
 ) -> Swept {
-    let d = axis;
+    let Sweep {
+        h,
+        d,
+        start,
+        travel,
+        step,
+        ..
+    } = *sweep;
     let mut out = Swept::default();
     let mut remaining: Vec<(usize, Handle, BBox)> = candidates.to_vec();
     if !(step.is_finite() && step > 0.0 && travel.is_finite()) {
@@ -2477,9 +2483,7 @@ fn mesh_lift_sweep(
         None
     };
     let Some(mesh) = mesh else {
-        return lift_sweep_at(
-            backend, h, bb, d, candidates, start, travel, step, first_hit,
-        );
+        return lift_sweep_at(backend, sweep, bb, candidates, first_hit);
     };
     let mut meshes: Vec<Option<Option<crate::collide::MeshInstance>>> =
         vec![None; candidates.len()];
