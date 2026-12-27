@@ -3159,6 +3159,15 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// A FRESH arena handle holding a private deep copy of shape `h`, which shares no kernel topology with
+    /// it, like an independent build. It lives in the arena, so it goes when what is lowered goes. The
+    /// default refuses.
+    fn copy_shape(&mut self, _h: Handle) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not copy shapes (copy_shape unimplemented)",
+        ))
+    }
+
     /// PARALLEL LOWERING ([`parallel`]): a factory of fresh, empty backends configured like
     /// this one (geometry memo, persistent cache), each made ON the worker thread that uses
     /// it, which lowers independent sub-trees of a design concurrently; their shapes then
@@ -7461,8 +7470,6 @@ struct Lowerer<'a, B: GeometryBackend> {
     design: &'a Design,
     backend: &'a mut B,
     cache: Vec<Option<Handle>>,
-    /// The kept copy of each shape that has several parents ([`Self::copy_for_another_parent`]).
-    copied: std::collections::BTreeMap<ShapeId, MemoSlot>,
     /// The placed handle of each top-level union member, recorded as the union is
     /// lowered (see [`Placements`]). Empty for a design with no union root.
     placements: Placements,
@@ -7532,7 +7539,6 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             backend,
             // `cache[i]` is the lowered handle for shape `ShapeId(i)`, once built.
             cache: vec![None; design.shapes.len()],
-            copied: std::collections::BTreeMap::new(),
             placements: Vec::new(),
             warnings: Vec::new(),
             memo,
@@ -7590,17 +7596,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// back, and so how long the machine took to build them. (A shape the kernel cannot copy has a part
     /// without geometry; it is handed out as it is.)
     fn copy_for_another_parent(&mut self, id: ShapeId, h: Handle) -> Handle {
-        let slot = match self.copied.get(&id) {
-            Some(&slot) => slot,
-            None => {
-                let Ok(slot) = self.backend.memo_keep(h) else {
-                    return h;
-                };
-                self.copied.insert(id, slot);
-                slot
-            }
-        };
-        let Ok(copy) = self.backend.memo_instance(slot) else {
+        let Ok(copy) = self.backend.copy_shape(h) else {
             return h;
         };
         origin::hand_on(self.design, self.backend, id, h, copy);

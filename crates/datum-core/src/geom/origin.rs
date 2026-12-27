@@ -523,11 +523,8 @@ pub(super) fn hand_on<B: GeometryBackend + ?Sized>(
     let Some(store) = backend.origin_store() else {
         return;
     };
-    match store.table(design, node, h).cloned() {
-        Some(table) => store.give(copy, table),
-        None => _ = store.given.remove(&copy),
-    }
-    store.mark(design, node, copy);
+    let table = store.table(design, node, h).cloned();
+    store.add(design, node, copy, table);
 }
 
 /// How a marked shape relates to the node whose table is being worked out.
@@ -579,6 +576,11 @@ fn trace<B: GeometryBackend + ?Sized>(
             ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. }
         )
     });
+    // The first position of every input. (A union can have thousands.)
+    let mut positions: BTreeMap<ShapeId, usize> = BTreeMap::new();
+    for (k, &input) in inputs.iter().enumerate() {
+        positions.entry(input).or_insert(k);
+    }
     let nodes = |backend: &mut B, at: Handle| -> Vec<ShapeId> {
         let store = backend.origin_store();
         store.map_or_else(Vec::new, |s| s.of(design, at).map(|m| m.node).collect())
@@ -591,7 +593,7 @@ fn trace<B: GeometryBackend + ?Sized>(
         if at != h && nodes.contains(&node) {
             return Ok(Stop::Node(node, Link::Own));
         }
-        if let Some(k) = inputs.iter().position(|i| nodes.contains(i)) {
+        if let Some(k) = nodes.iter().filter_map(|n| positions.get(n).copied()).min() {
             let (input, copy) = (k as u32, NO_COPY);
             return Ok(Stop::Node(inputs[k], Link::Input { input, copy }));
         }
