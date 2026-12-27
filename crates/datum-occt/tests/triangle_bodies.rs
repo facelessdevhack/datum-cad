@@ -132,12 +132,16 @@ fn what_two_balls_of_triangles_share_is_never_lost() {
                 }) => {
                     // (OpenCASCADE's shim measures them on the triangles. The Rust kernel knows a ball in both and the smaller
                     // body: the truth lies between, and the least is not far from it.)
-                    let lowest = match cfg!(feature = "opencascade") {
-                        true => least,
-                        false => 0.95 * least,
+                    let (lowest, highest) = match cfg!(feature = "opencascade") {
+                        true => (least, most),
+                        false => (0.95 * least, mesh.volume()),
                     };
                     assert!(
-                        lowest <= low && low <= most && least <= high && high <= most,
+                        lowest <= low
+                            && low <= highest
+                            && low <= high
+                            && least <= high
+                            && high <= most,
                         "{who}: {low} to {high}, and it is {least} to {most}"
                     );
                 }
@@ -474,7 +478,7 @@ fn a_pair_that_no_boolean_tells_has_bounds() {
             Err(e) => {
                 let [low, high] = e.between.unwrap_or_else(|| panic!("{who}: {e:?}"));
                 assert!(
-                    low > 0.5 * whole && high < whole * (1.0 + 1e-6),
+                    low > 0.95 * whole && low <= high && high < whole * (1.0 + 1e-6),
                     "{who}: {e:?}"
                 );
                 assert!(high >= whole * (1.0 - 1e-6), "{who}: {e:?}");
