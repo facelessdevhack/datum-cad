@@ -786,7 +786,7 @@ impl ViewerApp {
         let what = match what {
             "save" => "The parameters were not saved",
             "parameters" => "The parameters were not changed",
-            "parameter" => "A value was dropped",
+            "parameter" | "joint" => "A value was dropped",
             "wrapper" => "The saved values",
             "reload" => "The design was not built again",
             "frame" | "connection" => "The server did not understand this page",

@@ -1500,3 +1500,39 @@ fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
         }
     }
 }
+
+#[test]
+fn a_value_of_a_joint_that_was_dropped_is_said_as_of_a_parameter() {
+    let mut rig = ready();
+    let failed = ServerMsg::Failed {
+        what: "joint".into(),
+        why: "the source has other joints now".into(),
+    };
+    rig.server.get().say(failed);
+    rig.settle();
+    rig.h
+        .get_by_label_contains("A value was dropped: the source has other joints now");
+}
+
+#[test]
+fn a_value_that_rounds_to_nothing_has_no_sign() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, -0.001)));
+    assert_eq!(note(&rig).as_deref(), Some("width 0.00 mm"));
+}
+
+#[test]
+fn a_build_the_server_has_no_more_is_not_asked_about_again() {
+    let mut rig = unready();
+    let stale = QueryError::StaleRef {
+        built: 12,
+        current: 13,
+    };
+    answer(&mut rig, Err(stale));
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig), ["movable"]);
+}

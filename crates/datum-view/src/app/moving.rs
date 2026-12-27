@@ -795,7 +795,10 @@ impl Moving {
                     self.of = generation;
                     self.sort(scene, m.clone());
                 }
-                Err(QueryError::StaleRef { .. } | QueryError::NoScene) | Ok(_) => {}
+                // Gone at the server, and it will not come back: not asked again while its
+                // scene is on screen.
+                Err(QueryError::StaleRef { .. } | QueryError::NoScene) => self.of = generation,
+                Ok(_) => {}
                 Err(e) if !self.again(e) => {
                     self.of = generation;
                     self.why = Some(e.to_string());
@@ -1148,6 +1151,8 @@ fn put<T>(map: &mut BTreeMap<usize, T>, at: usize, value: Option<T>) {
 
 /// `9.28 mm`, `37.00°`.
 fn amount(value: f64, unit: &str) -> String {
+    // A value that rounds to nothing has no sign.
+    let value = (value * 100.0).round() / 100.0 + 0.0;
     match unit {
         "deg" => format!("{value:.2}°"),
         "" => format!("{value:.2}"),
