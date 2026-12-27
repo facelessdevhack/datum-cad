@@ -151,31 +151,82 @@ fn the_rounds_and_corners_of_half_a_cone_are_those_of_the_ball() {
     }
 }
 
-/// The rim of half a ball with a slanting cut. The ball's round overlaps itself there, and the check of the kernel does
-/// not see it: the edges have a tolerance of half a millimetre. OpenCASCADE's circles make a body with triangles.
+/// The rim of half a ball with a slanting cut that the round only just does not reach on the flat side: it comes back to
+/// where it began. The ball's round overlaps itself there, and the check of the kernel does not see it: the edges have a
+/// tolerance of half a millimetre. OpenCASCADE's circles make a body with triangles, 0.0023 mm beside the ball.
 #[test]
 fn a_round_that_comes_back_has_triangles() {
+    const R: f64 = 5.89;
     let mut c = new_ctx(DIGESTS);
-    let ball = c.pin_mut().sphere(2.0 * 42.685).unwrap();
-    let above = |c: &mut datum_kernel::OcctCtx, z: f64| {
-        let block = c.box3(400.0, 400.0, 400.0).unwrap();
-        c.translate(block, -200.0, -200.0, z).unwrap()
-    };
-    let block = above(c.pin_mut().get_mut(), 0.0);
-    let solid = c.pin_mut().cut(ball, block).unwrap();
-    let block = above(c.pin_mut().get_mut(), 29.459);
-    let block = c.pin_mut().rotate(block, 0.0, 1.0, 0.0, 1.602).unwrap();
-    let solid = c.pin_mut().cut(solid, block).unwrap();
-    let ring = c.pin_mut().cylinder(2.0 * 42.685 + 0.02, 0.02).unwrap();
-    let hole = c.pin_mut().cylinder(2.0 * 42.685 - 0.02, 0.02).unwrap();
-    let ring = c.pin_mut().cut(ring, hole).unwrap();
-    let ring = c.pin_mut().translate(ring, 0.0, 0.0, -0.01).unwrap();
-    let round = c.pin_mut().round_in(solid, ring, 11.3689, false).unwrap();
+    let beyond = beyond(c.pin_mut(), 1.594, 0.0, 36.35);
+    let (body, ring) = half_a_ball(c.pin_mut(), 85.37, beyond);
+    let round = c.pin_mut().round_in(body, ring, R, false).unwrap();
     let (mut points, mut triangles) = (Vec::new(), Vec::new());
     (c.pin_mut()
         .triangulate(round, 0.01, &mut points, &mut triangles))
     .unwrap();
     assert!(triangles.len() > 1000, "{} corners", triangles.len());
+    for &p in points.as_chunks::<3>().0 {
+        let off = half_ball_rounded(42.685, R, p).max(above(1.594, 0.0, 36.35, p));
+        assert!(off.abs() < 0.005, "{p:?} is {off} mm outside");
+    }
+}
+
+/// The same with a larger round. OpenCASCADE's circles lie 0.022 mm beside the ball there, and that was no error (#282).
+#[test]
+fn a_round_that_comes_back_beside_the_ball_is_refused() {
+    const R: f64 = 11.3689;
+    let mut c = new_ctx(DIGESTS);
+    let beyond = beyond(c.pin_mut(), 1.602, 0.0, 29.459);
+    let (body, ring) = half_a_ball(c.pin_mut(), 85.37, beyond);
+    let p = place_beside_the_ball(c.pin_mut().round_in(body, ring, R, false));
+    let off = half_ball_rounded(42.685, R, p).max(above(1.602, 0.0, 29.459, p));
+    assert!(off.abs() > 0.01, "{p:?} is {off} mm outside");
+}
+
+/// All beyond the plane with the normal `(sin t cos w, sin t sin w, cos t)` at the distance `d`.
+fn beyond(mut c: Pin<&mut OcctCtx>, t: f64, w: f64, d: f64) -> usize {
+    let block = c.as_mut().box3(400.0, 400.0, 400.0).unwrap();
+    let block = c.as_mut().translate(block, -200.0, -200.0, d).unwrap();
+    let block = c.as_mut().rotate(block, 0.0, 1.0, 0.0, t).unwrap();
+    c.rotate(block, 0.0, 0.0, 1.0, w).unwrap()
+}
+
+/// How far `p` lies beyond that plane.
+fn above(t: f64, w: f64, d: f64, p: [f64; 3]) -> f64 {
+    t.sin() * (w.cos() * p[0] + w.sin() * p[1]) + t.cos() * p[2] - d
+}
+
+/// How far `p` lies outside of the lower half of a ball of radius `size` when a ball of radius `r` has rolled along its
+/// whole rim (nothing: on its surface). The round is a torus.
+fn half_ball_rounded(size: f64, r: f64, p: [f64; 3]) -> f64 {
+    let middle = ((size - r).powi(2) - r * r).sqrt();
+    let out = p[0].hypot(p[1]);
+    if p[2] * middle < -r * out {
+        out.hypot(p[2]) - size
+    } else if out < middle {
+        p[2]
+    } else {
+        (out - middle).hypot(p[2] + r) - r
+    }
+}
+
+/// The place at which a round was refused, because its surface lies beside the ball.
+fn place_beside_the_ball<T>(round: Result<T, datum_kernel::Exception>) -> [f64; 3] {
+    let Err(e) = round else {
+        panic!("this body was wrong whenever it was built: compare it with the ball")
+    };
+    let e = e.what();
+    assert!(e.contains(" mm beside the rolling ball at ("), "{e}");
+    place_named(e)
+}
+
+/// The place that the message of a refused round names.
+fn place_named(message: &str) -> [f64; 3] {
+    let (_, place) = message.split_once(" at (").expect(message);
+    let (place, _) = place.split_once(')').expect(message);
+    let place: Vec<f64> = place.split(", ").map(|x| x.parse().unwrap()).collect();
+    place.try_into().unwrap()
 }
 
 /// What a round of radius `r` leaves of a convex body: all within `r` of the body whose faces are moved in by `r`. Each
@@ -305,11 +356,16 @@ fn half_a_ball(mut c: Pin<&mut OcctCtx>, size: f64, hole: usize) -> (usize, usiz
     let above = c.as_mut().translate(above, -150.0, -150.0, 0.0).unwrap();
     let body = c.as_mut().cut(body, above).unwrap();
     let body = c.as_mut().cut(body, hole).unwrap();
+    let ring = thin_ring(c, size);
+    (body, ring)
+}
+
+/// A thin ring around the rim of diameter `size` at z = 0.
+fn thin_ring(mut c: Pin<&mut OcctCtx>, size: f64) -> usize {
     let ring = c.as_mut().cylinder(size + 0.02, 0.02).unwrap();
     let inside = c.as_mut().cylinder(size - 0.02, 0.02).unwrap();
     let ring = c.as_mut().cut(ring, inside).unwrap();
-    let ring = c.as_mut().translate(ring, 0.0, 0.0, -0.01).unwrap();
-    (body, ring)
+    c.translate(ring, 0.0, 0.0, -0.01).unwrap()
 }
 
 /// Half a ball, cut by an upright cylinder on which the round of its rim ends (#282). The surface of the round has to go on
@@ -365,15 +421,9 @@ impl Numbers {
 #[test]
 fn a_free_surface_beside_the_ball_at_the_end_of_a_round_is_refused() {
     let mut c = new_ctx(DIGESTS);
-    // Each plane goes through (31.828, 0, 0) with the normal (sin t cos w, sin t sin w, cos t).
-    let mut beyond = |t: f64, w: f64| {
-        let k = c.pin_mut().box3(400.0, 400.0, 400.0).unwrap();
-        let far = 31.828 * t.sin() * w.cos();
-        let k = c.pin_mut().translate(k, -200.0, -200.0, far).unwrap();
-        let k = c.pin_mut().rotate(k, 0.0, 1.0, 0.0, t).unwrap();
-        c.pin_mut().rotate(k, 0.0, 0.0, 1.0, w).unwrap()
-    };
-    let (one, other) = (beyond(1.308, 1.572), beyond(0.991, 1.474));
+    // Each plane goes through (31.828, 0, 0).
+    let [one, other] = [(1.308, 1.572f64), (0.991, 1.474)]
+        .map(|(t, w)| beyond(c.pin_mut(), t, w, 31.828 * t.sin() * w.cos()));
     let both = c.pin_mut().fuse(one, other).unwrap();
     let (body, ring) = half_a_ball(c.pin_mut(), 63.656, both);
     let Err(e) = c.pin_mut().round_in(body, ring, 9.4121, false) else {
@@ -384,6 +434,74 @@ fn a_free_surface_beside_the_ball_at_the_end_of_a_round_is_refused() {
         "{}",
         e.what()
     );
+}
+
+/// A cylinder with an upright hole across its rim. The hole takes the wall away before the round has ended on it, and the
+/// ball rolls on over the upright edge between the two. The sections of the kernel are circles across the rim there, not
+/// those of the ball: 0.08 mm beside it, without an error (#282).
+#[test]
+fn a_round_that_runs_on_over_an_edge_is_refused_beside_the_ball() {
+    const R: f64 = 9.3778;
+    const WALL: f64 = 34.039;
+    const HOLE: f64 = 18.165;
+    const X: f64 = 42.894;
+    let mut c = new_ctx(DIGESTS);
+    let body = c.pin_mut().cylinder(2.0 * WALL, 60.0).unwrap();
+    let body = c.pin_mut().translate(body, 0.0, 0.0, -60.0).unwrap();
+    let hole = c.pin_mut().cylinder(2.0 * HOLE, 400.0).unwrap();
+    let hole = c.pin_mut().translate(hole, X, 0.0, -200.0).unwrap();
+    let body = c.pin_mut().cut(body, hole).unwrap();
+    let ring = thin_ring(c.pin_mut(), 2.0 * WALL);
+    let p = place_beside_the_ball(c.pin_mut().round_in(body, ring, R, false));
+    // Below the flat side z = 0 the middle of the ball goes along a circle around the axis, then along one around the edge.
+    let x = (WALL * WALL - HOLE * HOLE + X * X) / (2.0 * X);
+    let y = (WALL * WALL - x * x).sqrt();
+    let on_wall = (p[0].hypot(p[1]) - (WALL - R)).hypot(p[2] + R) - R;
+    let on_edge = ((p[0] - x).hypot(p[1].abs() - y) - R).hypot(p[2] + R) - R;
+    assert!(on_wall.abs() > 0.01 && on_edge.abs() > 0.01, "{p:?}");
+}
+
+/// Half a ball, cut by two planes that cross beside the end of its rim. The surface of the round is made longer by its
+/// tangents there, and left the ball by 0.4 mm without an error (#282).
+#[test]
+fn a_round_that_leaves_the_ball_near_its_end_is_refused() {
+    const R: f64 = 12.414;
+    const BALL: f64 = 36.955;
+    let cuts = roof(BALL, [1.127, 2.138], [2.105, 1.081], -8.081);
+    let mut c = new_ctx(DIGESTS);
+    let [one, other] = cuts.map(|(t, w, d)| beyond(c.pin_mut(), t, w, d));
+    let both = c.pin_mut().fuse(one, other).unwrap();
+    let (body, ring) = half_a_ball(c.pin_mut(), 2.0 * BALL, both);
+    let p = place_beside_the_ball(c.pin_mut().round_in(body, ring, R, false));
+    let off = (cuts.iter()).fold(half_ball_rounded(BALL, R, p), |off, &(t, w, d)| {
+        off.max(above(t, w, d, p))
+    });
+    assert!(off.abs() > 0.01, "{p:?} is {off} mm outside");
+}
+
+/// Two such planes that cross at the end of the rim. The round ends on one of them, and went on over the other one, out of
+/// the body: 0.17 mm without an error (#282).
+#[test]
+fn a_round_that_would_stick_out_over_the_next_face_is_refused() {
+    const BALL: f64 = 45.709;
+    let cuts = roof(BALL, [1.825, 2.235], [2.119, 1.097], 0.0);
+    let mut c = new_ctx(DIGESTS);
+    let [one, other] = cuts.map(|(t, w, d)| beyond(c.pin_mut(), t, w, d));
+    let both = c.pin_mut().fuse(one, other).unwrap();
+    let (body, ring) = half_a_ball(c.pin_mut(), 2.0 * BALL, both);
+    let Err(e) = c.pin_mut().round_in(body, ring, 13.658, false) else {
+        panic!("this body was wrong whenever it was built: compare it with the planes")
+    };
+    assert!(e.what().contains(" runs into a wall "), "{}", e.what());
+    let p = place_named(e.what());
+    let out = cuts.map(|(t, w, d)| above(t, w, d, p));
+    assert!(out[0].max(out[1]) > 0.01, "{p:?} is {out:?} mm outside");
+}
+
+/// Two planes, each as `[t, w]` of [`beyond`]: the first one goes through the point (`x`, 0, 0), the other one passes it at
+/// the distance `beside`.
+fn roof(x: f64, one: [f64; 2], other: [f64; 2], beside: f64) -> [(f64, f64, f64); 2] {
+    [(one, 0.0), (other, beside)].map(|([t, w], past)| (t, w, x * t.sin() * w.cos() + past))
 }
 
 /// A block of 60 x 40 x 30 mm. The edge above the side x = 0 is rounded, and beside it lies a hole that is seen neither on

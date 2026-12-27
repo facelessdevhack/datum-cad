@@ -97,7 +97,8 @@ pub struct Builder {
     pub(crate) rolls_on: bool,
     /// Has it rolled on past an end?
     pub(crate) rolled_on: bool,
-    /// How far the worst of the free surfaces of the rounds, and of the patches at the ends of single ones, lies from the ball, and where.
+    /// How far the worst of the free surfaces of the rounds, and of the patches at the ends of single ones, lies from the
+    /// ball, and where.
     pub(crate) patch_off: Option<(f64, Pnt)>,
     /// A round had to roll on an edge, because the face beside it is too narrow. Those have OCCT's circles, always.
     pub(crate) met_edge: bool,
@@ -357,8 +358,8 @@ impl Builder {
         self.rolled_on
     }
 
-    /// How far (mm) the free surfaces of the rounds, and the free patches at the ends of single ones, lie from the ball that
-    /// rolls, at the worst of the places asked, and where that is. Nothing if there is none, or none that can be asked.
+    /// How far (mm) the free surfaces of the rounds, and the free patches at the ends of single ones, lie from the ball
+    /// that rolls, at the worst of the places asked, and where that is. Nothing if there is none, or none that can be asked.
     pub fn patch_off(&self) -> Option<(f64, Pnt)> {
         self.patch_off
     }

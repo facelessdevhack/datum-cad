@@ -4,6 +4,9 @@
 //! ends. What else stands between the two lines, such as the wall of a hole beside the edge, it does not see: the body it
 //! gives back is closed, and each face of it is valid, but the round goes through that wall. A hollow that reaches into the
 //! round may be gone altogether.
+//!
+//! And the builder ends a round on one face at each end. Where that face ends before the round does, the round goes on over
+//! the next one and out of the body: [`sticks_out`].
 
 use std::cell::OnceCell;
 
@@ -53,8 +56,7 @@ const BESIDE: f64 = 1.0e-2;
 
 /// A place outside `solid` where one of the new faces with the edges `borders` ends on what is left of an old one.
 ///
-/// Rounds on outward edges only take away. But the builder ends a round on one face, and where that ends as well before the
-/// round does, it goes on over the next face of the solid.
+/// Only rounds on outward edges are asked: they take away and add nothing.
 fn sticks_out(
     solid: &Shape,
     borders: &IndexedMapOfShape,

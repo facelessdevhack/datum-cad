@@ -1,7 +1,7 @@
 //! How far a round, or a free patch at the end of one, lies from the ball that rolls. (Not in OCCT.)
 //!
-//! Where a round has lost a face and runs on over an edge, OCCT's sections are circles across the edge that was asked for, not
-//! those of the ball; and a surface that is made longer by its tangents leaves the ball's way.
+//! Where a round has lost a face and runs on over an edge, OCCT's sections are circles across the edge that was asked
+//! for, not those of the ball; and a surface that is made longer by its tangents leaves the ball's way.
 //!
 //! The patch of `PerformMoreThreeCorner` keeps to its borders, and is a free surface between them. Where one round ends, the
 //! right surface is known: the one of the ball that rolls on between the two faces, or between a face and an edge at the
@@ -87,8 +87,8 @@ impl Rail {
     }
 }
 
-/// Both faces, each with the side on which a ball of the radius `r` lies: the one where its first places on both fit together
-/// best. They need not belong to one position of the ball: the round may end earlier on one face.
+/// Both faces, each with the side on which a ball of the radius `r` lies: the one where its first places on both fit
+/// together best. They need not belong to one position of the ball: the round may end earlier on one face.
 pub(super) fn supports(on: [(&HSurface, &[Pnt2d]); 2], r: f64) -> Result<Option<[Support; 2]>> {
     let [(s, at), (t, to)] = on;
     let mut both = [Support::new(s, at, r)?, Support::new(t, to, r)?];
@@ -234,8 +234,8 @@ fn from_edge(s: &Support, rail: &Rail, p: &XYZ) -> Option<f64> {
     beyond(p, &c, &[a, b], r).filter(|_| within)
 }
 
-/// How far `p` lies outside of the nearest of the balls on both faces and on a face and an edge. Nothing where the ball on both
-/// faces cannot be asked. Distances up to `enough` are not looked into. `last` as in [`from_faces`].
+/// How far `p` lies outside of the nearest of the balls on both faces and on a face and an edge. Nothing where the ball on
+/// both faces cannot be asked. Distances up to `enough` are not looked into. `last` as in [`from_faces`].
 fn beside(on: &[Support; 2], rails: &[Rail], p: &XYZ, enough: f64, last: &mut Option<Ball>) -> Option<f64> {
     let mut off = from_faces(on, p, enough, last)?;
     for rail in rails {
@@ -283,8 +283,8 @@ pub(super) fn worst_of_face(face: &Face, on: &[Support; 2], rails: &[Rail], enou
     Ok(found)
 }
 
-/// The largest distance of the patch `surface` with the `border` from the ball that rolls on, and where it is. `rails` and `faces` are the edges and faces at the
-/// corner. Distances up to `enough` are not looked into.
+/// The largest distance of the patch `surface` with the `border` from the ball that rolls on, and where it is. `rails` and
+/// `faces` are the edges and faces at the corner. Distances up to `enough` are not looked into.
 pub(super) fn worst(
     surface: &HSurface,
     border: &[Pnt2d],

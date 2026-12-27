@@ -307,9 +307,10 @@ type Made = std::result::Result<(Shape, Blend), (String, Blend)>;
 
 /// Builds `first`, which has `edges` of the copy `solid` and the first of the [`WAYS`].
 ///
-/// Where that does not give a round that fits, or one whose faces lie more than [`GAP`] apart where they meet, or a ball that
-/// rolls on an edge, or a surface beside the ball, the other ways are tried as well, and the one with the smallest gap is taken. With a gap that large the solid must also get
-/// triangles: the check of the kernel holds every face for closed whose edges have a tolerance as wide as the hole.
+/// Where that does not give a round that fits, or one whose faces lie more than [`GAP`] apart where they meet, or a ball
+/// that rolls on an edge, or a surface beside the ball, the other ways are tried as well, and the one with the smallest gap
+/// is taken. With a gap that large the solid must also get triangles: the check of the kernel holds every face for closed
+/// whose edges have a tolerance as wide as the hole.
 fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool) -> Answer<Made> {
     let build = |blend: &mut Blend| -> Answer<std::result::Result<Shape, String>> {
         let result = match blend.build() {
@@ -448,7 +449,10 @@ impl OcctCtx {
             Err((failure, blend)) => {
                 let selected = if keys.is_some() { "selected " } else { "" };
                 let detail = fault_detail(&blend).unwrap_or_default();
-                fail!("the operation failed (the {what} is likely too large for the smallest {selected}edge): {failure}{detail}");
+                fail!(
+                    "the operation failed (the {what} is likely too large for the smallest {selected}edge): \
+                     {failure}{detail}"
+                );
             }
         };
         if !chamfer {
