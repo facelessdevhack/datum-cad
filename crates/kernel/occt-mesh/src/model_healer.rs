@@ -267,9 +267,9 @@ fn connect_closest_points(edges: &mut [EdgeData], prev: (usize, usize), curr: (u
     }
 }
 
-/// Where wires of a face touch each other in a vertex, their curves end in one place within its tolerance, but not in the
-/// same point: a hole that touches the outline would cross it by 1e-10. The ends of the later wire get the point of the
-/// earlier one. (Not in OCCT, see DEPARTURES.md.)
+/// Where wires of a face touch each other in a vertex, their curves end in one place for the kernel, but not in the same
+/// point: a hole that touches the outline would cross it by 1e-10. The ends of the later wire get the point of the earlier
+/// one. (Not in OCCT, see DEPARTURES.md.)
 fn join_wires_that_touch(face: &FaceData, face_idx: usize, edges: &mut [EdgeData]) {
     let Some(surface) = face.surface.as_ref().filter(|_| face.wires.len() > 1 && !crate::as_occt()) else { return };
     let surface = surface.adaptor();
@@ -284,11 +284,14 @@ fn join_wires_that_touch(face: &FaceData, face_idx: usize, edges: &mut [EdgeData
             for (vertex, end) in [first, last].iter().zip(End::both(side)).filter(|(v, _)| !v.is_null()) {
                 work::tick();
                 let at = end.get(edges);
-                let tolerance = bt::tolerance_vertex(vertex);
+                // (Only what is one point for the kernel: moved by the tolerance of a coarse vertex, a wire could run into
+                // another one that it passes.)
+                let tolerance = bt::tolerance_vertex(vertex).min(precision::confusion());
                 let (du, dv) = (surface.u_resolution(tolerance), surface.v_resolution(tolerance));
                 let index = vertices.add(vertex);
                 places.resize_with(places.len().max(index), Vec::new);
                 let is_same = |p: &Pnt2d| (p.x() - at.x()).abs() <= du && (p.y() - at.y()).abs() <= dv;
+                work::ticks(places[index - 1].len());
                 match places[index - 1].iter().find(|(_, p)| is_same(p)) {
                     Some(&(before, p)) if before != w => *end.at(edges) = p,
                     Some(_) => {}
