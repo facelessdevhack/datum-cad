@@ -62,9 +62,9 @@ pub(super) type Solid = (Handle, BBox);
 type Meshes = BTreeMap<Handle, crate::collide::MeshInstance>;
 
 /// Work of one exact kernel distance, in judgements of the same two bodies' meshes.
-const KERNEL_WORK: usize = 30;
+pub(super) const KERNEL_WORK: usize = 30;
 /// Work of one continuous sweep along a contact: its kernel distances and cuts.
-const SLIDE_WORK: usize = 500;
+pub(super) const SLIDE_WORK: usize = 500;
 
 /// The work limit of one search, counted in mesh judgements weighted by the bodies' size
 /// (never in time: the same design always gets the same answer).
@@ -78,6 +78,11 @@ impl Budget {
         Self(std::cell::Cell::new(Self::FULL))
     }
 
+    /// `n` full ones.
+    pub(super) fn full_ones(n: usize) -> Self {
+        Self(std::cell::Cell::new(Self::FULL * n))
+    }
+
     /// The limit of one of `n` searches: a full one each for two, the same together for more.
     pub(super) fn one_of(n: usize) -> Self {
         Self(std::cell::Cell::new(Self::FULL * 2 / n.max(2)))
@@ -85,6 +90,18 @@ impl Budget {
 
     pub(super) fn spent(&self) -> bool {
         self.0.get() == 0
+    }
+
+    /// What one of the searches that share this may spend, `n` full ones at most. ([`Self::settle`]
+    /// takes it off.)
+    pub(super) fn share(&self, n: usize) -> Self {
+        Self(std::cell::Cell::new(self.0.get().min(Self::FULL * n)))
+    }
+
+    /// Take off what one search spent of its `share` of `n` full ones.
+    pub(super) fn settle(&self, n: usize, share: &Self) {
+        let spent = self.0.get().min(Self::FULL * n) - share.0.get();
+        self.0.set(self.0.get() - spent);
     }
 
     /// Take `work` done on bodies `a` and `b`. `false` when that much is not left, and then
@@ -99,7 +116,7 @@ impl Budget {
         self.spend(work * (1 + triangles.isqrt() / 3))
     }
 
-    fn spend(&self, work: usize) -> bool {
+    pub(super) fn spend(&self, work: usize) -> bool {
         let left = self.0.get().checked_sub(work);
         self.0.set(left.unwrap_or(0));
         left.is_some()

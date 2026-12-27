@@ -2462,6 +2462,8 @@ fn solve_spring_order(
         carry_refusals: BTreeMap::new(),
         carry_blockers: BTreeMap::new(),
         rigid_budget: rigid_path::Budget::full(),
+        tilt_budget: rigid_path::Budget::full_ones(SpringSearch::TILTS * SpringSearch::TILT),
+        tilt_limited: false,
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
@@ -2548,7 +2550,10 @@ fn solve_spring_order(
                 .map(|(_, (_, d))| d.clone());
             let diagnostic = if let Some(carry) = carry {
                 carry
-            } else if d.severity == crate::diag::Severity::Warning || search.exhausted {
+            } else if d.severity == crate::diag::Severity::Warning
+                || search.exhausted
+                || search.tilt_limited
+            {
                 match search.geom.hardware().next() {
                     // It names its spring already.
                     Some(_) => crate::diag::Diagnostic {
@@ -2571,6 +2576,10 @@ fn solve_spring_order(
                 result
                     .detail
                     .push_str(" (mounting search state budget exhausted)");
+            }
+            if search.tilt_limited {
+                let what = " (the search for ways to tilt screws out reached its work limit)";
+                result.detail.push_str(what);
             }
             result.blocked = stall.remaining;
             // (What this search does not find proves nothing, but for a bolt no order helps.)
@@ -3086,6 +3095,10 @@ struct SpringSearch<'a> {
     /// Parts witnessed obstructing a carry, by closing member. These only order trials.
     carry_blockers: BTreeMap<usize, BTreeSet<usize>>,
     rigid_budget: rigid_path::Budget,
+    /// The work limit of all screws that could not be tilted out ([`Self::tilt_fastener`]).
+    tilt_budget: rigid_path::Budget,
+    /// Whether one of them reached a limit.
+    tilt_limited: bool,
     /// The work limit of every bench assembly together ([`Self::subassembly`]), so that
     /// what was spent on the machine cannot keep a group from being put together.
     bench_budget: rigid_path::Budget,
@@ -3093,6 +3106,13 @@ struct SpringSearch<'a> {
 }
 
 impl SpringSearch<'_> {
+    /// How many full work limits one screw may take to be tilted out. (Those of a machine of 200 parts take
+    /// a bit more than a half.)
+    const TILT: usize = 2;
+    /// How many screws may take all of that for nothing: that takes minutes each, and where a part that does
+    /// not go is in the way of all screws, every state asks them all.
+    const TILTS: usize = 4;
+
     fn withdraw(
         &mut self,
         backend: &mut impl GeometryBackend,
@@ -4106,11 +4126,15 @@ impl SpringSearch<'_> {
     }
 
     fn tilt_fastener(
-        &self,
+        &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
         m: usize,
     ) -> Option<(Candidate, FastenerPath)> {
+        if self.tilt_budget.spent() {
+            self.tilt_limited = true;
+            return None;
+        }
         let FastenerLead {
             body,
             bounds,
@@ -4126,6 +4150,7 @@ impl SpringSearch<'_> {
             .chain(springs.iter().copied())
             .collect();
         let t0 = std::time::Instant::now();
+        let budget = self.tilt_budget.share(Self::TILT);
         let path = fastener_path::Search {
             body,
             bounds,
@@ -4135,8 +4160,13 @@ impl SpringSearch<'_> {
             outward,
             pivot,
             lead,
+            budget: &budget,
         }
         .find(backend);
+        if path.is_none() {
+            self.tilt_limited |= budget.spent();
+            self.tilt_budget.settle(Self::TILT, &budget);
+        }
         if crate::ride_assembly::profiling() {
             eprintln!(
                 "[assembly-profile]     mounting search: tilted withdrawal of {} (lead {lead:.3} mm): {} in {:.2} s",
