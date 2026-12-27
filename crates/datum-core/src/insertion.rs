@@ -812,7 +812,8 @@ fn solve_order_legacy(
     // transform), a part needing a rotated/lateral approach could not be cleared by a
     // `+Z` drop and we must NOT silently report it `Ordered`. Degrade the whole search
     // to `Indeterminate` (a soft fail) rather than trust the `+Z`-only model.
-    for m in 0..n {
+    // (The place the machine stands in is not dropped.)
+    for m in (0..n).filter(|&m| !design.is_place(graph.parts[m].shape)) {
         if let Some(tf) = solved.placement(m) {
             if !(tf.is_finite() && tf.rotation_is_identity()) {
                 return InsertionOrder {
@@ -1160,6 +1161,10 @@ fn solve_order_located_on(
     // Withdrawal axis per member (ground: none).
     let mut axes: Vec<[f64; 3]> = vec![[0.0, 0.0, 1.0]; n];
     for (m, axis) in axes.iter_mut().enumerate().skip(1) {
+        // (The place the machine stands in is not withdrawn.)
+        if design.is_place(graph.parts[m].shape) {
+            continue;
+        }
         // A bayonet parent's twist cannot be a straight withdrawal — located or not:
         // only straight translation is swept here, so the twist motion is unchecked.
         let bayonet_parent = parents[m]
