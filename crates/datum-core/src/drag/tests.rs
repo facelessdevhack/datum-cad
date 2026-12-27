@@ -1226,3 +1226,47 @@ fn main() {{
         assert_eq!(again.end, End::Reached, "{at}");
     }
 }
+
+// Value: protects=the same door from the other end of its range, and one that opens the other way
+// round, whichever hinge the source puts there; fails_when=the hinge without a position stands at
+// the end of its range the door is to turn past.
+#[test]
+fn two_hinges_at_the_end_of_a_full_turn() {
+    let up = ["up", "up"];
+    let over = ["up", "down"];
+    for (at, low, high, ways, to) in [
+        (360.0, ", 360deg", "", up, 280.0),
+        (360.0, "", ", 360deg", up, 280.0),
+        (360.0, ", 360deg", ", 360deg", up, 280.0),
+        (0.0, ", 0deg", "", over, 80.0),
+        (360.0, ", 360deg", "", over, 280.0),
+        (360.0, "", ", 0deg", over, 280.0),
+        (0.0, "", ", 360deg", over, 80.0),
+        (0.0, "", ", 0deg", up, 80.0),
+    ] {
+        let of = format!("{at}: `{low}` `{high}` {ways:?}");
+        let hung = machine(&format!(
+            r#"
+fn down(x: Length, y: Length, z: Length) -> Solid {{ return move(rotate(cylinder(6mm, 4mm, datum_z()), 1, 0, 0, 180deg), x, y, z); }}
+fn main() {{
+    process fdm;
+    let frame = body(1); let door = body(2); door.name = "door";
+    pivot(provide(frame.low, pin(), {0}(0mm, 0mm, 0mm)), provide(door.low, bore(), {0}(0mm, 0mm, 0mm)), 0deg, 360deg{low});
+    pivot(provide(frame.high, pin(), {1}(0mm, 0mm, 90mm)), provide(door.high, bore(), {1}(0mm, 0mm, 90mm)), 0deg, 360deg{high});
+    let hung = assembly(frame, door);
+    emit hung;
+}}
+"#,
+            ways[0], ways[1]
+        ));
+        let drag = hung.drag();
+        let home = &drag.home().coordinates;
+        let row = drag.rows()[0].joint;
+        assert!((home[row][0].to_degrees() - at).abs() < 1e-9, "{of}");
+        let open = hung.set(&drag, home, 0, f64::to_radians(to));
+        assert_eq!(open.end, End::Reached, "{of}");
+        let numbers = hung.let_go(&drag, &open.pose);
+        let shut = hung.set(&drag, &numbers.pose.coordinates, 0, at.to_radians());
+        assert_eq!(shut.end, End::Reached, "{of}");
+    }
+}

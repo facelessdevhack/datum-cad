@@ -142,6 +142,54 @@ impl Drag {
         }
     }
 
+    /// Two hinges of one door turn together. Both ends of a range of a whole turn are the same place,
+    /// and at the wrong one the hinge blocks the only way the other can go: then one without a
+    /// position goes to the other end.
+    fn turn_hinges_home(&mut self, home: &Linear) {
+        let mut closing: Vec<usize> = self.followers.iter().map(|f| f.joint).collect();
+        // Of three hinges the one with a position says it to both others.
+        closing.sort_by_key(|&j| !self.is_given(j));
+        for f in closing {
+            let Some(slope) = home.joints.get(&f) else {
+                continue;
+            };
+            let mut with = (0..slope.len()).filter(|&k| slope[k] != 0.0);
+            let (Some(k), None) = (with.next(), with.next()) else {
+                continue;
+            };
+            let on_the_way = self.unknowns.of[k].0;
+            let (says, goes) = match (self.is_given(f), self.is_given(on_the_way)) {
+                (false, _) => (on_the_way, f),
+                (true, false) => (f, on_the_way),
+                (true, true) => continue,
+            };
+            let turns = |j: usize| self.design.mech_joints[j].kind.is_angular();
+            let (Some((low, high)), Some((from, to))) = (self.range(says), self.range(goes)) else {
+                continue;
+            };
+            let at = |j: usize| self.home.coordinates[j][0];
+            let up = match (
+                at(says) - low <= RANGE_SLACK,
+                high - at(says) <= RANGE_SLACK,
+            ) {
+                (true, false) => slope[k] > 0.0,
+                (false, true) => slope[k] < 0.0,
+                _ => continue,
+            };
+            let now = at(goes);
+            let (end, room) = if up {
+                (from, to - now)
+            } else {
+                (to, now - from)
+            };
+            let blocked = room <= RANGE_SLACK || !self.inside(goes, now);
+            let same = turns(says) && turns(goes) && wrap_angle(end - now).abs() <= RANGE_SLACK;
+            if blocked && same {
+                self.home.coordinates[goes][0] = end;
+            }
+        }
+    }
+
     /// The joints of this deliverable that have a value: all but the rests.
     pub(super) fn joints_here(&self) -> Vec<usize> {
         let on_the_way = self.walk.tree.iter().filter_map(|e| match e.motion {
@@ -319,6 +367,7 @@ impl Drag {
     fn find_rows(&mut self, joints: &[usize], parameters: &[Option<&str>]) {
         let scope = self.scope(|_| true);
         let home = self.linear(&self.home, &scope.unknowns, joints);
+        self.turn_hinges_home(&home);
         let free_at_home = self.freedom(&home);
         let aside = self.aside(&scope, &free_at_home);
         let beside = self.linear(&aside, &scope.unknowns, joints);
