@@ -23,6 +23,8 @@ use crate::range_splitter::{RangeSplitter, SplitterKind};
 use crate::shape_tool::add_in_face;
 use crate::vertex_tool::{DegreeOfFreedom, MeshVertex};
 use occt_geom::SurfaceType;
+use occt_parallel::work;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use occt_gp::{gp, precision, Pnt, Pnt2d, Vec2d, Vec3, XY};
 use occt_topo::brep::tool as bt;
 use occt_topo::top_abs::{Orientation, ShapeEnum, State};
@@ -144,8 +146,10 @@ impl MeshAlgo {
             MeshAlgoType::Delabella => delabella_algo(surface_type, params),
         }
     }
-    fn mesher<'a>(&self, face_idx: usize, edges: &'a [EdgeData], params: &'a Parameters) -> Mesher<'a> {
+    fn mesher<'a>(&self, face_idx: usize, edges: &'a [EdgeData], params: &'a Parameters, made: &'a Nodes) -> Mesher<'a> {
         Mesher {
+            made,
+            free_per_node: FREE_STEPS_PER_NODE,
             algo: *self,
             params,
             edges,
@@ -162,14 +166,71 @@ impl MeshAlgo {
     /// Perform: meshes the face, puts the triangulation on it, and gives the nodes on its edges.
     ///
     /// A face whose meshing failed halfway has no triangulation. Other than in OCCT (DEPARTURES.md) its status says so.
-    pub fn perform(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Meshed {
-        let mut m = self.mesher(face_idx, edges, params);
+    /// `made` counts the nodes of all faces of the mesh. The only error is [`Error::TooFine`].
+    pub fn perform(
+        &self,
+        face: &mut FaceData,
+        face_idx: usize,
+        edges: &[EdgeData],
+        params: &Parameters,
+        made: &Nodes,
+    ) -> Result<Meshed> {
+        Self::meshed(self.mesher(face_idx, edges, params, made), face)
+    }
+    /// The same for a face that had its mesh and gets another: all steps count, so that a mesher that tries again and
+    /// again to no end is stopped as soon as ever.
+    pub(crate) fn perform_again(&self, face: &mut FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> Result<Meshed> {
+        let made = Nodes::default();
+        let mut m = self.mesher(face_idx, edges, params, &made);
+        m.free_per_node = 0;
+        Self::meshed(m, face)
+    }
+    fn meshed(mut m: Mesher<'_>, face: &mut FaceData) -> Result<Meshed> {
         match m.perform(face) {
+            Err(Error::TooFine) => return Err(Error::TooFine),
             Err(Error::NotImplemented(_)) => face.set_status(STATUS_FAILURE),
             Err(_) if !crate::as_occt() => face.set_status(STATUS_FAILURE),
             _ => {}
         }
-        Meshed { pcurve_nodes: m.pcurve_nodes, triangulation: m.triangulation }
+        Ok(Meshed { pcurve_nodes: m.pcurve_nodes, triangulation: m.triangulation })
+    }
+}
+
+/// The steps of work (`occt_parallel::work`) that a node may take and that are not counted: the nodes are what the
+/// deflection asks for, however many. (A node takes some 3000 to 15000 steps, one beside the pole of a finely meshed ball
+/// more than 20000. What has no end is stopped by `MOST_NODES` and `MOST_MADE`.)
+const FREE_STEPS_PER_NODE: u64 = 100_000;
+
+/// The most nodes that the faces of one mesh may get, half as many as its triangles. (9 million triangles on 40 balls take
+/// 2.3 GB of memory and 2 minutes of computing; as STL text they are 2.3 GB too.)
+pub const MOST_NODES: usize = 5_000_000;
+
+/// The nodes that the faces of one mesh have got up to now, all together. They only get more, so once there are too many the
+/// mesh is refused in any case, and no face gets another one: faces that are meshed at the same time hold no more of them
+/// than one after the other.
+pub struct Nodes {
+    made: AtomicUsize,
+    most: usize,
+}
+
+impl Default for Nodes {
+    fn default() -> Self {
+        Self::up_to(MOST_NODES)
+    }
+}
+
+impl Nodes {
+    pub fn up_to(most: usize) -> Self {
+        Nodes { made: AtomicUsize::new(0), most }
+    }
+    pub fn made(&self) -> usize {
+        self.made.load(Relaxed)
+    }
+    fn count(&self, more: usize) -> Result<()> {
+        if self.made.fetch_add(more, Relaxed) + more > self.most {
+            return Err(Error::TooFine);
+        }
+        Ok(())
     }
 }
 
@@ -194,7 +255,8 @@ pub(crate) fn wire_points(wire: &WireData, face_idx: usize, edges: &[EdgeData]) 
 pub(crate) fn is_outline_filled(face: &FaceData, face_idx: usize, edges: &[EdgeData], params: &Parameters) -> bool {
     let Some(surface) = face.surface.as_ref() else { return true };
     let mut face = face.clone();
-    let mut m = MeshAlgo::get_algo(surface.get_type(), params).mesher(face_idx, edges, params);
+    let made = Nodes::default();
+    let mut m = MeshAlgo::get_algo(surface.get_type(), params).mesher(face_idx, edges, params, &made);
     if !m.start(&mut face).unwrap_or(false) {
         return true;
     }
@@ -230,6 +292,9 @@ struct Mesher<'a> {
     params: &'a Parameters,
     edges: &'a [EdgeData],
     face_idx: usize,
+    made: &'a Nodes,
+    /// The steps that a node may take and that are not counted.
+    free_per_node: u64,
     structure: DataStructureOfDelaun,
     /// The points of the nodes in space.
     nodes_map: Vec<Pnt>,
@@ -328,6 +393,7 @@ impl Mesher<'_> {
             return Ok(false);
         }
         self.add_wires(face);
+        self.made.count(self.nodes_map.len())?;
         if self.algo.is_pre_process_surface_nodes {
             for uv in self.generate_surface_nodes(face)? {
                 self.register_surface_node(&uv)?;
@@ -404,7 +470,10 @@ impl Mesher<'_> {
             return Ok(None);
         }
         let p = splitter.point(uv)?;
-        Ok(Some(self.register_node(p, uv, DegreeOfFreedom::Free)))
+        let before = self.nodes_map.len();
+        let node = self.register_node(p, uv, DegreeOfFreedom::Free);
+        self.made.count(self.nodes_map.len() - before)?;
+        Ok(Some(node))
     }
 
     // ---- the mesh
@@ -443,7 +512,8 @@ impl Mesher<'_> {
             let mut vertices: Vec<usize> = (1..=self.nodes_map.len()).collect();
             let (u, v) = self.cells_count(face, vertices.len())?;
             let structure = std::mem::replace(&mut self.structure, DataStructureOfDelaun::new(0));
-            let mut mesher = Delaun::with_ds(structure, &mut vertices, u, v)?;
+            let free = vertices.len() as u64 * self.free_per_node;
+            let mut mesher = work::free(free, || Delaun::with_ds(structure, &mut vertices, u, v))?;
             erase_free_links(&mut mesher.mesh_data);
             mesher
         };
@@ -482,7 +552,8 @@ impl Mesher<'_> {
         });
         std::mem::swap(&mut self.structure, &mut mesher.mesh_data);
         registered?;
-        mesher.add_vertices(&mut indices)?;
+        let free = indices.len() as u64 * self.free_per_node;
+        work::free(free, || mesher.add_vertices(&mut indices))?;
         Ok(!indices.is_empty())
     }
 
@@ -498,6 +569,7 @@ impl Mesher<'_> {
             sq_min_size: self.params.min_size * self.params.min_size,
             max_sq_deflection: -1.0,
             is_all_degenerated: false,
+            wanted: 0.0,
             couples: HashSet::default(),
             control_nodes: Vec::new(),
         };
@@ -512,6 +584,7 @@ impl Mesher<'_> {
             c.max_sq_deflection = -1.0;
             c.is_all_degenerated = true;
             c.control_nodes.clear();
+            c.wanted = 0.0;
             if iteration == ITERATIONS_NB {
                 c.sq_deflection = 4.0 * sq_deflection;
                 c.is_angle_checked = false;
@@ -523,6 +596,9 @@ impl Mesher<'_> {
             }
             for t in triangles {
                 self.split_triangle_geometry(mesher, t, &mut c)?;
+            }
+            if c.wanted > MOST_NODES as f64 {
+                return Err(Error::TooFine);
             }
             if iteration >= ITERATIONS_NB && mesher.mesh_data.nb_nodes() + c.control_nodes.len() > most_nodes {
                 break;
@@ -586,6 +662,8 @@ impl Mesher<'_> {
             let p = splitter.point(&Pnt2d::from_xy(mid))?;
             let sq_deviation = square_deflection_of_segment(&p3[i], &p3[j], &p);
             if self.use_point(mesher, splitter, &mid, &p, sq_deviation, c) {
+                // Half a link is a quarter as far off, or more.
+                c.wanted += (sq_deviation / c.sq_deflection).sqrt().sqrt();
                 continue;
             }
             // rejectSplitLinksForMinSize
@@ -710,6 +788,8 @@ struct DeflectionControl {
     sq_min_size: f64,
     max_sq_deflection: f64,
     is_all_degenerated: bool,
+    /// So many nodes at least the links need that are too far off.
+    wanted: f64,
     /// The links that have been looked at, by their nodes.
     couples: HashSet<u64, BuildHasherDefault<CellHasher>>,
     control_nodes: Vec<Pnt2d>,

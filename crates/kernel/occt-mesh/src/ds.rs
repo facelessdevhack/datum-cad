@@ -4,7 +4,7 @@
 //! counted from 1. ClearDeleted is left out: nothing in OCCT calls it.
 
 use occt_parallel::work;
-use crate::containers::{Cursor, List, Lists, PackedMap};
+use crate::containers::{Cursor, List, Lists, Numbered, PackedMap};
 use crate::error::{Error, Result};
 use crate::vertex_tool::{DegreeOfFreedom, MeshVertex, VertexTool};
 use std::collections::VecDeque;
@@ -81,6 +81,9 @@ pub struct MeshTriangle {
     pub orientations: [bool; 3],
     pub movability: DegreeOfFreedom,
 }
+
+/// What a number of a deleted triangle stands for.
+static DELETED: MeshTriangle = MeshTriangle { edges: [0; 3], orientations: [false; 3], movability: DegreeOfFreedom::Deleted };
 
 impl MeshTriangle {
     pub fn new(edges: [usize; 3], orientations: [bool; 3], movability: DegreeOfFreedom) -> Self {
@@ -182,7 +185,8 @@ pub struct DataStructureOfDelaun {
     links: Vec<(MeshEdge, PairOfIndex)>,
     del_links: VecDeque<usize>,
     links_of_domain: PackedMap,
-    elements: Vec<MeshTriangle>,
+    /// A deleted one is out.
+    elements: Numbered<MeshTriangle>,
     elements_of_domain: PackedMap,
 }
 
@@ -195,7 +199,7 @@ impl DataStructureOfDelaun {
             links: Vec::with_capacity(reserved_nodes * 3),
             del_links: VecDeque::new(),
             links_of_domain: PackedMap::new(),
-            elements: Vec::with_capacity(reserved_nodes * 2),
+            elements: Numbered::default(),
             elements_of_domain: PackedMap::new(),
         }
     }
@@ -363,7 +367,7 @@ impl DataStructureOfDelaun {
     }
     #[inline]
     pub fn get_element(&self, index: usize) -> &MeshTriangle {
-        &self.elements[index - 1]
+        self.elements.get(index - 1).unwrap_or(&DELETED)
     }
     pub fn elements_of_domain(&self) -> &PackedMap {
         &self.elements_of_domain
@@ -371,7 +375,7 @@ impl DataStructureOfDelaun {
     /// SubstituteElement
     pub fn substitute_element(&mut self, index: usize, new_element: MeshTriangle) -> Result<()> {
         let element = *self.get_element(index);
-        self.elements[index - 1] = new_element;
+        self.elements.set(index - 1, new_element);
         if element.movability != DegreeOfFreedom::Deleted {
             self.clean_element(index, &element);
             for e in new_element.edges() {
@@ -387,7 +391,7 @@ impl DataStructureOfDelaun {
             return;
         }
         self.clean_element(index, &element);
-        self.elements[index - 1].movability = DegreeOfFreedom::Deleted;
+        self.elements.remove(index - 1);
         self.elements_of_domain.remove(index);
     }
     fn clean_element(&mut self, index: usize, element: &MeshTriangle) {
@@ -426,7 +430,7 @@ impl DataStructureOfDelaun {
                 free_edges.add(e);
             }
             self.clean_element(id, &element);
-            self.elements[id - 1].movability = DegreeOfFreedom::Deleted;
+            self.elements.remove(id - 1);
         }
         self.elements_of_domain.clear();
         for e in free_edges.iter() {
