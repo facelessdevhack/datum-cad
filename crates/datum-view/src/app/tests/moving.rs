@@ -308,6 +308,7 @@ fn what_can_be_moved_is_asked_once_and_there_is_no_hand_before_the_answer() {
     let_go(&mut rig, at);
     let s = machine_scene(12);
     answer(&mut rig, Ok(Answer::Movable(movable(&s))));
+    rig.h.get_by_label("Drag a part");
     hover(&mut rig, at);
     assert_eq!(cursor(&rig), CursorIcon::Grab);
     let head = parts(&s).head;
@@ -506,6 +507,7 @@ fn a_scene_that_comes_during_a_drag_waits_for_its_end() {
     rig.server.get().rebuilt(machine_scene(13));
     rig.settle();
     assert_eq!(shown(&rig), 12);
+    assert!(!rig.says("receiving the model"), "it is here and waits");
     let (pull, _) = last(&rig);
     answer_to(&mut rig, pull, Ok(reached(&s, 4.0)));
     assert!(displaced(&rig));
@@ -513,6 +515,62 @@ fn a_scene_that_comes_during_a_drag_waits_for_its_end() {
     let_go(&mut rig, to);
     assert_eq!(shown(&rig), 13);
     assert!(!displaced(&rig));
+}
+
+/// `show it again` is said of a source that nobody has shown.
+#[test]
+fn a_source_that_changed_is_only_to_be_shown_again_if_it_was_not() {
+    for newer in [false, true] {
+        let mut rig = ready();
+        let s = machine_scene(12);
+        let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+        answer(&mut rig, Ok(reached(&s, 4.0)));
+        if newer {
+            rig.server.get().rebuilt(machine_scene(13));
+            rig.settle();
+        }
+        let_go(&mut rig, to);
+        answer(&mut rig, Err(QueryError::SourceChanged));
+        assert_eq!(rig.says("show it again"), !newer);
+        assert_eq!(rig.says("not in the new model"), newer);
+        assert_eq!(shown(&rig), if newer { 13 } else { 12 });
+        assert!(!displaced(&rig));
+    }
+}
+
+/// The bars and the cube lie over the view, and a part can be dragged to under them.
+#[test]
+fn what_is_said_beside_the_pointer_lies_over_the_bars() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let drawn = &rig.h.output().shapes;
+    let at = |what: &str| {
+        drawn.iter().position(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.text() == what,
+            _ => false,
+        })
+    };
+    let (note, bar) = (at("width 4.00 mm"), at("Measure"));
+    assert!(bar.is_some() && note > bar, "{note:?} {bar:?}");
+}
+
+/// Parts that no joint holds, as a view over machines that are read from files: nobody is asked.
+#[test]
+fn details_say_why_nothing_moves_in_an_assembly_without_joints() {
+    let mut s = machine_scene(12);
+    s.assemblies.clear();
+    let p = parts(&s);
+    s.nodes[p.rig as usize].kind = "assembly".into();
+    s.nodes[p.legs[0] as usize].kind = "import_geometry".into();
+    let said = |node| crate::app::moving::unjoined(&s, node);
+    assert_eq!(said(p.head).as_deref(), Some("fixed: no joint holds it"));
+    let file = "fixed: it is read from a file, which has no joints";
+    assert_eq!(said(p.legs[0]).as_deref(), Some(file));
+    assert_eq!(said(p.rig), None);
+    let s = machine_scene(12);
+    assert_eq!(crate::app::moving::unjoined(&s, p.head), None);
 }
 
 /// A spring that is squeezed and a part that is pale: from the first answer until the scene of the
@@ -1218,6 +1276,49 @@ fn a_slider_held_moves_the_parts_and_nothing_is_built_until_it_is_let_go() {
     assert_eq!(kinds(&rig).last(), Some(&"settle"));
 }
 
+/// An arrow key held down is faster than the answers can be.
+#[test]
+fn every_press_of_an_arrow_key_counts_and_its_numbers_are_asked_for_after_the_last() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    let slider = rig.h.get_by_label("width slider");
+    let start = slider.accesskit_node().numeric_value().unwrap();
+    slider.focus();
+    rig.settle();
+    let presses = |rig: &mut Rig, n: usize| {
+        for _ in 0..n {
+            rig.h.key_press(Key::ArrowRight);
+            rig.h.step();
+        }
+    };
+    let reply = |rig: &mut Rig| {
+        let (request, by) = (last(rig).0, moved_row(rig).value);
+        let result = Ok(reached(&s, by));
+        let msg = ServerMsg::Answer { request, result };
+        rig.server.get().say(msg);
+        rig.h.step();
+    };
+    rig.h.key_down(Key::ArrowRight);
+    rig.h.step();
+    let one = moved_row(&rig).value;
+    assert!(one > start);
+    reply(&mut rig);
+    assert_eq!(kinds(&rig), ["movable", "move"], "another press may come");
+    rig.h.key_up(Key::ArrowRight);
+    presses(&mut rig, 5);
+    let moves = kinds(&rig).into_iter().filter(|k| *k == "move");
+    assert_eq!(moves.count(), 2, "one at a time");
+    reply(&mut rig);
+    let all = moved_row(&rig).value;
+    let presses = (all - start) / (one - start);
+    assert!((presses - 6.0).abs() < 0.1, "{start} {one} {all}");
+    reply(&mut rig);
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig).last(), Some(&"settle"));
+}
+
 #[test]
 fn without_a_ready_child_a_row_builds_as_ever() {
     let mut rig = panel(unready());
@@ -1280,6 +1381,54 @@ fn a_joint_has_a_row_and_its_value_goes_to_the_agent() {
     assert_eq!(joints.len(), 1);
     assert_eq!(joints[0].to, JointPin::Position("30deg".into()));
     assert_eq!(joints[0].joint.name, WRIST);
+}
+
+/// The other rows of the machine stand where they stood, as exactly as it can be solved.
+#[test]
+fn a_row_shows_what_counts_of_its_number_and_only_one_that_moved_is_marked() {
+    let mut rig = ready();
+    let mut p = with_a_joint();
+    p.joints[0].joint.formula = None;
+    rig.server.get().set_params(p);
+    rig.settle();
+    let mut rig = panel(rig);
+    let s = machine_scene(12);
+    set(&mut rig, "width", 4.0);
+    let mut stands = stand(&s, 4.000_4, StandEnd::Underway, 1.0);
+    stands.values[1] = 10.0 - 1e-9;
+    answer(&mut rig, Ok(Answer::Stand(stands.clone())));
+    assert!(!rig.says("10 deg in the source"));
+    stands.values[1] = 7.0;
+    stands.end = StandEnd::Reached;
+    answer(&mut rig, Ok(Answer::Stand(stands)));
+    assert!(rig.says("10 deg in the source"));
+    let field = |name: &str| {
+        let role = egui::accesskit::Role::SpinButton;
+        let field = rig.h.get_by_role_and_label(role, name);
+        field.accesskit_node().numeric_value()
+    };
+    assert_eq!(
+        (field("width"), field(WRIST)),
+        (Some(4.0), Some(7.0)),
+        "0.001 mm and 0.01° are what is built"
+    );
+}
+
+/// The name gives way to the number, it does not lie under it.
+#[test]
+fn a_long_name_ends_before_the_number() {
+    let mut rig = ready();
+    let mut p = with_a_joint();
+    let long = "the joint between `vorderarm_links_aussen` and `handgelenk_links` of `robot`";
+    p.joints[0].joint.name = long.into();
+    rig.server.get().set_params(p);
+    rig.settle();
+    let rig = panel(rig);
+    let name = "vorderarm_links_aussen – handgelenk_links";
+    let name = rig.h.get_by_label(name).rect();
+    let role = egui::accesskit::Role::SpinButton;
+    let field = rig.h.get_by_role_and_label(role, long).rect();
+    assert!(name.right() <= field.left(), "{name:?} {field:?}");
 }
 
 #[test]
@@ -1350,7 +1499,7 @@ fn heard_only(rig: &mut Rig) {
 fn the_same_numbers_let_go_after_their_build_is_there_show_its_scene() {
     let mut rig = ready();
     let at = let_go_at_4(&mut rig);
-    let_go_at_4_again(&mut rig, at, |rig| built(rig));
+    let_go_at_4_again(&mut rig, at, built);
     assert_eq!(shown(&rig), 12);
     heard_only(&mut rig);
     assert_eq!(shown(&rig), 13);
@@ -1477,7 +1626,10 @@ fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
         answer(&mut rig, Ok(Answer::Stand(got)));
         let rounded = "7.938mm".to_owned();
         let (pins, joints) = match row {
-            0 => (BTreeMap::from([(name.to_owned(), rounded)]), BTreeMap::new()),
+            0 => (
+                BTreeMap::from([(name.to_owned(), rounded)]),
+                BTreeMap::new(),
+            ),
             _ => (
                 BTreeMap::new(),
                 BTreeMap::from([(name.to_owned(), JointPin::Position(rounded))]),

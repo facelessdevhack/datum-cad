@@ -46,8 +46,8 @@ use std::sync::Arc;
 use datum_view_proto::{
     AgentLink, BuildState, BuildStatus, CameraSpec, ClientMsg, ColorBy, Early, JointChange,
     JointEdit, Layout, MeasureContext, MessageRecord, NamedView, ParamChange, Params, ParamsOf,
-    PickContext, RowOf, Scene, ServerMsg, Shape, Target, Trigger, ViewState, ViewerMessage,
-    MAX_CLIENT_FRAME,
+    PickContext, QueryError, RowOf, Scene, ServerMsg, Shape, Target, Trigger, ViewState,
+    ViewerMessage, MAX_CLIENT_FRAME,
 };
 use egui::{Key, Modifiers, Panel, Rect, Ui};
 
@@ -305,8 +305,12 @@ enum Action {
         edited: BTreeMap<String, u64>,
         joints: BTreeMap<String, JointEdit>,
     },
-    /// The slider or the field of a row that moves parts.
-    MoveRow(RowOf, f64),
+    /// The slider or the field of a row that moves parts; `by_key`: an arrow key did it.
+    MoveRow {
+        row: RowOf,
+        to: f64,
+        by_key: bool,
+    },
     /// "Send to agent" in the panel.
     SendParams(Vec<ParamChange>, Vec<JointChange>),
     ResetParams,
@@ -710,7 +714,12 @@ impl ViewerApp {
             ServerMsg::Answer { request, result } => {
                 if let Some(scene) = self.scene.clone() {
                     if let Some(effect) = self.moving.answer(&scene, request, &result, self.now) {
-                        if let Some(effect) = effect {
+                        let changed = matches!(result, Err(QueryError::SourceChanged));
+                        if effect.is_some() && changed && self.newer_than(&scene) {
+                            let text = "The source has changed meanwhile. \
+                                        What you moved is not in the new model.";
+                            self.toasts.add(self.now, Tone::Info, text);
+                        } else if let Some(effect) = effect {
                             self.moved(&scene, effect);
                         }
                         return;
@@ -833,6 +842,17 @@ impl ViewerApp {
             self.ended = Some(b.clone());
         }
         self.build = Some(b);
+    }
+
+    /// A newer model than this is being built, or waits to be shown.
+    fn newer_than(&self, scene: &Scene) -> bool {
+        self.build.as_ref().is_some_and(|b| {
+            let good = matches!(
+                b.state,
+                BuildState::Running { .. } | BuildState::Done { .. }
+            );
+            good && b.generation > scene.generation
+        })
     }
 
     fn who(&self) -> problems::Who {
@@ -1413,7 +1433,11 @@ impl ViewerApp {
                 let hints = inspector::Hints {
                     alone: self.alone,
                     scrolling: self.scrolling,
-                    moves: (self.selection.picks.last()).and_then(|p| self.moving.details(p.node)),
+                    machine: !self.moving.hands().is_empty(),
+                    moves: (self.selection.picks.last()).and_then(|p| {
+                        let said = self.moving.details(p.node);
+                        said.or_else(|| moving::unjoined(s, p.node))
+                    }),
                 };
                 inspector::show(ui, s, &self.selection, &hints, out);
             }
@@ -2128,9 +2152,9 @@ impl ViewerApp {
                     joints,
                 });
             }
-            Action::MoveRow(of, value) => {
+            Action::MoveRow { row, to, by_key } => {
                 if self.may_move() {
-                    self.moving.row(&of, value, self.now);
+                    self.moving.row(&row, to, by_key, self.now);
                 }
             }
             Action::SendParams(values, joints) => {

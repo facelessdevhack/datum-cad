@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    Answer, Arrangement, ClientMsg, Coordinates, JointPin, Movable, MoveRow, Moves, Pull, Query,
-    QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
+    read_from_file, Answer, Arrangement, ClientMsg, Coordinates, JointPin, MachineRow, Movable,
+    MoveRow, Moves, Pull, Query, QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
 };
 
 use super::toasts::Tone;
@@ -105,6 +105,8 @@ enum By {
         row: u32,
         value: f64,
         held: bool,
+        /// Its numbers are not asked for before this: the next press of the key may follow.
+        until: f64,
     },
 }
 
@@ -409,11 +411,12 @@ impl Moving {
         }
     }
 
-    /// The slider or field of a row was set to `value`.
-    pub fn row(&mut self, of: &RowOf, value: f64, now: f64) {
+    /// The slider or field of a row was set to `value`, `by_key` with an arrow key.
+    pub fn row(&mut self, of: &RowOf, value: f64, by_key: bool, now: f64) {
         if self.held() {
             return;
         }
+        let after = if by_key { now + REST } else { now };
         let same = |d: &Drag| match d.by {
             By::Row { row, .. } => self.row_of(d.machine, row) == Some(of),
             By::Pointer { .. } => false,
@@ -427,6 +430,7 @@ impl Moving {
                 row,
                 value,
                 held: true,
+                until: after,
             };
             self.begin(machine, by, now);
         }
@@ -437,13 +441,14 @@ impl Moving {
                     row,
                     value: v,
                     held: h,
+                    until,
                 },
             news,
             ..
         }) = &mut self.drag
         {
             self.wanted.insert((*machine, *row), value);
-            *h = true;
+            (*h, *until) = (true, after);
             // A slider says where the pointer is in every frame, also when the row cannot follow.
             if *v != value {
                 (*v, *news) = (value, true);
@@ -656,6 +661,9 @@ impl Moving {
             By::Pointer { rested, .. } if d.may_try_another() => {
                 Some((rested + REST - now).max(0.0))
             }
+            By::Row {
+                held: false, until, ..
+            } if d.asked.is_none() => Some((until - now).max(0.0)),
             _ => None,
         }
     }
@@ -755,7 +763,7 @@ impl Moving {
         let done = drag.asked.is_none()
             && match drag.by {
                 By::Pointer { after, .. } => after.is_some(),
-                By::Row { held, .. } => !held && !drag.news,
+                By::Row { held, until, .. } => !held && !drag.news && now >= until,
             };
         self.drag = Some(drag);
         if done {
@@ -1037,11 +1045,8 @@ impl Moving {
         }
         let one = |i: u32| {
             let row = machine.rows.get(i as usize)?;
-            let name = match &row.of {
-                RowOf::Parameter { name } => name.clone(),
-                RowOf::Joint { name } => short(name),
-            };
             let value = now.get(i as usize)?;
+            let name = called(row, &machine.rows);
             Some(format!("{name} {}", amount(*value, &row.unit)))
         };
         let said: Vec<String> = said.into_iter().filter_map(one).collect();
@@ -1066,10 +1071,7 @@ impl Moving {
             Moves::With { rows } => {
                 let one = |i: &u32| {
                     let row = machine.rows.get(*i as usize)?;
-                    let name = match &row.of {
-                        RowOf::Parameter { name } => name.clone(),
-                        RowOf::Joint { name } => short(name),
-                    };
+                    let name = called(row, &machine.rows);
                     // `0 … 9.28 mm`: a range is read, not measured.
                     let short = |v: f64| (v * 100.0).round() / 100.0 + 0.0;
                     Some(match row.range {
@@ -1094,6 +1096,7 @@ impl Moving {
         let Some((machine, row)) = self.find_row(of) else {
             return RowSeen::default();
         };
+        // What was asked for of this row, and whether it is still on its way there.
         let asked = match &self.drag {
             Some(Drag {
                 machine: m,
@@ -1102,15 +1105,26 @@ impl Moving {
                         row: r,
                         value,
                         held,
+                        ..
                     },
+                asked,
+                news,
+                end,
                 ..
-            }) if *m == machine && *r == row => Some((*value, *held)),
+            }) if *m == machine && *r == row => {
+                let going = *news || asked.is_some() || *end == Some(StandEnd::Underway);
+                Some((*value, *held || going))
+            }
             _ => None,
         };
         let at_end = self.ended.as_ref() == Some(of);
+        let unit = (self.movable.as_ref()).map(|m| &m.machines[machine].rows[row as usize].unit);
         let stands = self.values.get(&machine);
         let stands = stands.and_then(|v| v.get(row as usize).copied());
-        // Under the finger it shows what is asked for, and what it got to where that is less.
+        // As it is rounded when it is let go: with all its digits it would jitter.
+        let stands = stands.map(|v| rounded(v, unit.map_or("", |u| u)));
+        // Until it is there it shows what is asked for, from which the next press of a key goes on,
+        // and what it got to where that is less.
         let value = match asked {
             Some((value, true)) if !at_end => Some(value),
             _ => stands.or(asked.map(|a| a.0)),
@@ -1160,6 +1174,68 @@ fn amount(value: f64, unit: &str) -> String {
     }
 }
 
+/// What Details say of a part in an assembly without a single joint or bolt: there is nothing to
+/// ask the server about.
+pub fn unjoined(scene: &Scene, node: u32) -> Option<String> {
+    let part = scene.part_of(node)?;
+    let above = scene.path(part);
+    let assembled = above
+        .iter()
+        .any(|&n| scene.nodes[n as usize].kind == "assembly");
+    if !assembled || scene.assemblies.iter().any(|a| above.contains(&a.node)) {
+        return None;
+    }
+    // Parents come before what is below them.
+    let mut of_part = BTreeSet::from([part]);
+    for (n, node) in (0u32..).zip(&scene.nodes).skip(part as usize + 1) {
+        if node.parent.is_some_and(|p| of_part.contains(&p)) {
+            of_part.insert(n);
+        }
+    }
+    let from_file = |n: &u32| read_from_file(&scene.nodes[*n as usize].kind);
+    Some(match of_part.iter().any(from_file) {
+        true => "fixed: it is read from a file, which has no joints".into(),
+        false => "fixed: no joint holds it".into(),
+    })
+}
+
+/// What letting go makes of a number in `mm` or `deg`, but for the ends of a range.
+fn rounded(value: f64, unit: &str) -> f64 {
+    let per = 1.0 / step(unit);
+    (value * per).round() / per + 0.0
+}
+
+/// The last digit that counts: 0.01° and 0.001 mm.
+fn step(unit: &str) -> f64 {
+    if unit == "deg" {
+        0.01
+    } else {
+        0.001
+    }
+}
+
+/// `value` is another number than `own`. How exactly a joint comes to stand depends on how the
+/// machine was solved, so less than the last digit that counts is none.
+pub fn differs(value: f64, own: Option<f64>, unit: &str) -> bool {
+    own.is_none_or(|own| (value - own).abs() > 0.5 * step(unit))
+}
+
+/// What a row is called where there is little room: `hub` of `lib::maschine.hub`, unless another row
+/// of the machine is called that under its heading too.
+fn called(row: &MachineRow, rows: &[MachineRow]) -> String {
+    let name = match &row.of {
+        RowOf::Joint { name } => return short(name),
+        RowOf::Parameter { name } => name,
+    };
+    let last = |name: &str| name.rsplit('.').next().map(str::to_owned);
+    let alike = |r: &&MachineRow| match &r.of {
+        RowOf::Parameter { name: other } => last(other) == last(name),
+        RowOf::Joint { .. } => false,
+    };
+    let alone = rows.iter().filter(alike).count() < 2;
+    last(name).filter(|_| alone).unwrap_or_else(|| name.clone())
+}
+
 /// Of ``the joint between `arm` and `wrist` of `robot` `` what tells it apart: `arm – wrist`,
 /// with the numbers where two joints or two assemblies are called alike.
 pub fn short(name: &str) -> String {
@@ -1175,7 +1251,24 @@ pub fn short(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use datum_view_proto::{MachineRow, RowOf};
+
+    use super::{called, short};
+
+    #[test]
+    fn a_parameter_is_called_without_its_heading_where_that_is_clear() {
+        let row = |name: &str| MachineRow {
+            of: RowOf::Parameter { name: name.into() },
+            unit: "mm".into(),
+            value: 0.0,
+            range: None,
+            drawn: false,
+            source: None,
+        };
+        let rows = ["lib::maschine.hub", "left.w", "right.w", "reach"].map(row);
+        let names = rows.each_ref().map(|r| called(r, &rows));
+        assert_eq!(names, ["hub", "left.w", "right.w", "reach"]);
+    }
 
     // The names as the server writes them.
     #[test]

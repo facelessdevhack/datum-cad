@@ -813,7 +813,7 @@ impl Viewport {
         self.paint_overlay(&painter, rect, size, dark, look);
         self.paint_aim(&painter, rect, size, dark, look, pointer_at);
         self.paint_arrow(&painter, rect, look, over_arrow, dark);
-        self.paint_note(&painter, rect, look, dark);
+        self.paint_note(ui, rect, look, dark);
         if let Some(grid) = &look.grid {
             live::grid_name(
                 &painter,

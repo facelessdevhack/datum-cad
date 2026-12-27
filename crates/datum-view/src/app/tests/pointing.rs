@@ -175,7 +175,7 @@ impl Rig {
         (self.app().measure.open.as_ref()).map_or(0, |r| r.points.len())
     }
 
-    fn says(&self, part: &str) -> bool {
+    pub fn says(&self, part: &str) -> bool {
         self.h.query_all_by_label_contains(part).next().is_some()
     }
 

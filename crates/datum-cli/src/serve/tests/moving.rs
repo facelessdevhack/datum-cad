@@ -237,7 +237,8 @@ async fn the_child_lives_as_long_as_a_tab_shows_its_build() {
     tab.say(&ClientMsg::RefersTo {
         builds: vec![1],
         scenes: vec![1],
-    }).await;
+    })
+    .await;
     let first = ask(&mut tab, 1, 1).await.unwrap();
     bench.show().await;
     assert_eq!(ask(&mut tab, 2, 1).await, Ok(first));
@@ -247,7 +248,8 @@ async fn the_child_lives_as_long_as_a_tab_shows_its_build() {
     tab.say(&ClientMsg::RefersTo {
         builds: vec![2],
         scenes: vec![2],
-    }).await;
+    })
+    .await;
     let stale = QueryError::StaleRef {
         built: 1,
         current: 2,
@@ -468,9 +470,10 @@ async fn both_orders_of_a_build_and_the_next_press_end_at_the_last_value() {
         moved(&bench).await;
         let mut tab = Browser::connect(&bench).await;
         tab.say(&ClientMsg::RefersTo {
-        builds: vec![1],
-        scenes: vec![1],
-    }).await;
+            builds: vec![1],
+            scenes: vec![1],
+        })
+        .await;
         let child = ask(&mut tab, 1, 1).await.unwrap();
         bench.build(&format!("meet build\n{KEEPS}"));
         let paused = bench.pause_point("build");
@@ -524,7 +527,8 @@ async fn letting_go_wins_over_a_running_build_and_another_tab() {
     one.say(&ClientMsg::RefersTo {
         builds: vec![1],
         scenes: vec![1],
-    }).await;
+    })
+    .await;
     let mut two = Browser::connect(&bench).await;
     // `w` of the plate, and a joint beside it.
     let set = |w: &str, edited: bool, joint: Option<&str>| ClientMsg::SetParams {
@@ -777,9 +781,9 @@ async fn the_rows_of_an_assembly_that_is_gone_go_with_it() {
         bench.put("scene.bin", &encode_scene(&plate).unwrap());
         bench.show().await;
         let gone = |msg| match msg {
-            ServerMsg::Params { params } => params
-                .is_none_or(|p| p.joints.is_empty())
-                .then_some(()),
+            ServerMsg::Params { params } => {
+                params.is_none_or(|p| p.joints.is_empty()).then_some(())
+            }
             _ => None,
         };
         tab.until(gone).await;

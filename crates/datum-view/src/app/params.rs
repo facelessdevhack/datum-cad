@@ -817,6 +817,8 @@ struct Entered {
     typed: Option<String>,
     /// Another number than the one that was shown, rounded where it was dragged.
     set: Option<f64>,
+    /// An arrow key did it.
+    by_key: bool,
 }
 
 /// `reveal`: scroll to it if it is written in.
@@ -832,11 +834,6 @@ fn number(ui: &mut Ui, panel: &ParamsPanel, n: &Number, reveal: bool) -> Entered
     let mut dragged = false;
     let mut reset_clicked = false;
     ui.horizontal(|ui| {
-        let text = RichText::new(n.name).color(if n.changed { t.accent } else { t.strong });
-        ui.label(text);
-        if n.needs {
-            ui.colored_label(t.error, RichText::new("needs a value").small());
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let reset = ui
                 .add_enabled_ui(n.held, |ui| {
@@ -881,6 +878,16 @@ fn number(ui: &mut Ui, panel: &ParamsPanel, n: &Number, reveal: bool) -> Entered
             used.held |= dragged;
             used.done |= resp.drag_stopped() || resp.lost_focus();
             reset_clicked = reset.clicked();
+            // The name takes what the number leaves: a long one must not lie under it.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let text = RichText::new(n.name).color(if n.changed { t.accent } else { t.strong });
+                if n.needs {
+                    ui.label(text);
+                    ui.colored_label(t.error, RichText::new("needs a value").small());
+                } else {
+                    ui.add(egui::Label::new(text).truncate());
+                }
+            });
         });
     });
     let ends = match &panel.drag {
@@ -902,7 +909,10 @@ fn number(ui: &mut Ui, panel: &ParamsPanel, n: &Number, reveal: bool) -> Entered
         used.done |= s.drag_stopped();
     }
     let set = (v != before).then(|| if dragged { snapped(v, n.dimension) } else { v });
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let arrows = [ArrowDown, ArrowLeft, ArrowRight, ArrowUp];
     Entered {
+        by_key: set.is_some() && ui.input(|i| arrows.iter().any(|k| i.key_pressed(*k))),
         used,
         reset: reset_clicked,
         typed: entered,
@@ -935,8 +945,8 @@ fn row(
     let seen = around.seen(&of);
     let pin = panel.pin(r).map(str::to_owned);
     let held = pin.is_some();
-    let elsewhere = seen.value.is_some_and(|v| Some(v) != r.own);
-    let changed = panel.changed(r) || elsewhere;
+    let elsewhere = |v| moving::differs(v, r.own.or(r.value), &r.unit);
+    let changed = panel.changed(r) || seen.value.is_some_and(elsewhere);
     let follows = r.formula.is_some() && !held && seen.value.is_none();
     // Below a heading it needs no more than its own name.
     let name = r.group.as_ref().map_or(&r.name, |(_, name)| name);
@@ -963,7 +973,13 @@ fn row(
         used.done = true;
     }
     // A row that moves parts moves them there; the build comes when they are let go.
-    let mut to = |v: f64| out.push(Action::MoveRow(of.clone(), v));
+    let mut to = |v: f64| {
+        out.push(Action::MoveRow {
+            row: of.clone(),
+            to: v,
+            by_key: entered.by_key,
+        })
+    };
     if let Some(text) = entered.typed {
         match typed(&text, &r.unit) {
             Some(v) if seen.moves => to(v),
@@ -1052,7 +1068,8 @@ fn joint_row(
     };
     let seen = around.seen(&of);
     let held = panel.joint(r).is_some();
-    let changed = panel.turned(r) || seen.value.is_some_and(|v| Some(v) != joint.own);
+    let elsewhere = |v| moving::differs(v, joint.own.or(r.value), &joint.unit);
+    let changed = panel.turned(r) || seen.value.is_some_and(elsewhere);
     let dimension = match joint.unit.as_str() {
         "deg" => "Angle",
         _ => "Length",
@@ -1081,7 +1098,11 @@ fn joint_row(
     let text = entered.typed;
     let v = (text.as_deref()).map_or(entered.set, |text| typed(text, &joint.unit));
     match v {
-        Some(v) if seen.moves => out.push(Action::MoveRow(of, v)),
+        Some(v) if seen.moves => out.push(Action::MoveRow {
+            row: of,
+            to: v,
+            by_key: entered.by_key,
+        }),
         v => {
             let text = (v.map(|v| format!("{v}{}", joint.unit)))
                 .or_else(|| text.map(|t| t.trim().to_owned()));

@@ -1531,7 +1531,8 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
     tab.say(&ClientMsg::RefersTo {
         builds: vec![1],
         scenes: vec![1],
-    }).await;
+    })
+    .await;
     for _ in 0..2 {
         agent.ok("show", json!({})).await;
     }
@@ -1555,7 +1556,8 @@ async fn a_build_that_is_being_written_about_has_its_picture() {
     tab.say(&ClientMsg::RefersTo {
         builds: vec![3],
         scenes: vec![3],
-    }).await;
+    })
+    .await;
     agent
         .ok("reply", json!({"message_id": 1, "text": "Done."}))
         .await;
@@ -1630,7 +1632,8 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
     tab.say(&ClientMsg::RefersTo {
         builds: vec![1],
         scenes: vec![1],
-    }).await;
+    })
+    .await;
     for _ in 0..2 {
         agent.ok("show", json!({})).await;
     }
@@ -1652,7 +1655,8 @@ async fn what_was_measured_on_an_earlier_build_has_its_picture() {
     tab.say(&ClientMsg::RefersTo {
         builds: vec![3],
         scenes: vec![3],
-    }).await;
+    })
+    .await;
     let (said, _) = agent.ok("inbox", json!({"wait_seconds": 100})).await;
     let offer = "To see it, and what they measured (2 pictures): user_view(message_id = 1).";
     assert!(said.contains(offer), "{said}");
