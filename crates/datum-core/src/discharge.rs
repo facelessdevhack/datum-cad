@@ -3915,30 +3915,59 @@ pub(crate) fn fills_own_place(
     copies: &[Handle],
     enough: impl Fn(f64, f64) -> bool,
 ) -> crate::geom::GeometryResult<Option<bool>> {
-    let (sum, _) = added_up(backend, h)?;
-    let mut shared = f64::INFINITY;
-    for &copy in copies {
-        let v = backend.common_volume(h, copy)?;
-        if !(v.is_finite() && sum > 0.0) {
-            let why = format!("a body of {sum} mm³ shares {v} mm³ with its copy");
-            return Err(crate::geom::GeometryError::new(why));
+    OwnPlace::measure(backend, h, copies)?.filled(backend, enough)
+}
+
+/// What a body shares with copies of it somewhere else ([`fills_own_place`]), for more than one question.
+pub(crate) struct OwnPlace {
+    h: Handle,
+    /// The volumes of its solids added up (mm³).
+    sum: f64,
+    /// The least that it shares with a copy (mm³).
+    shared: f64,
+}
+
+impl OwnPlace {
+    pub(crate) fn measure(
+        backend: &mut impl GeometryBackend,
+        h: Handle,
+        copies: &[Handle],
+    ) -> crate::geom::GeometryResult<OwnPlace> {
+        let (sum, _) = added_up(backend, h)?;
+        let mut shared = f64::INFINITY;
+        for &copy in copies {
+            let v = backend.common_volume(h, copy)?;
+            if !(v.is_finite() && sum > 0.0) {
+                let why = format!("a body of {sum} mm³ shares {v} mm³ with its copy");
+                return Err(crate::geom::GeometryError::new(why));
+            }
+            shared = shared.min(v);
         }
-        shared = shared.min(v);
+        Ok(OwnPlace { h, sum, shared })
     }
-    // The solids together hold no more than one by one. (Looking for what they share takes long.)
-    if enough(shared, sum) {
-        backend.volume_adds_up(h)?;
-        return Ok(Some(true));
+
+    /// [`fills_own_place`]'s answer.
+    pub(crate) fn filled(
+        &self,
+        backend: &mut impl GeometryBackend,
+        enough: impl Fn(f64, f64) -> bool,
+    ) -> crate::geom::GeometryResult<Option<bool>> {
+        let OwnPlace { h, sum, shared } = *self;
+        // The solids together hold no more than one by one. (Looking for what they share takes long.)
+        if enough(shared, sum) {
+            backend.volume_adds_up(h)?;
+            return Ok(Some(true));
+        }
+        let (low, high) = body_volume(backend, h)?;
+        if enough(shared, low) == enough(shared, high) {
+            return Ok(Some(enough(shared, high)));
+        }
+        // What the body shares with itself is its volume, found in the way `shared` was: a copy that
+        // shares less does not fill its place. (It is not believed for a yes: the kernel may lose some of
+        // it.)
+        let own = backend.common_volume(h, h)?;
+        Ok((own.is_finite() && !enough(shared, own)).then_some(false))
     }
-    let (low, high) = body_volume(backend, h)?;
-    if enough(shared, low) == enough(shared, high) {
-        return Ok(Some(enough(shared, high)));
-    }
-    // What the body shares with itself is its volume, found in the way `shared` was: a copy that
-    // shares less does not fill its place. (It is not believed for a yes: the kernel may lose some of
-    // it.)
-    let own = backend.common_volume(h, h)?;
-    Ok((own.is_finite() && !enough(shared, own)).then_some(false))
 }
 
 /// Discharge a `volume` / `mass` / `weight` obligation (B14): every leaf member of the

@@ -880,6 +880,9 @@ the assembly.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
 member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
+What a part made of bodies round about that one axis is; else the part turned by 10° must fill its own
+place. Where no more of it is missing than lies within 0.00001 mm of its surface (nearer than that the
+kernel takes two faces for one), the claim is `INDETERMINATE`.
 The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
 is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
 A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
