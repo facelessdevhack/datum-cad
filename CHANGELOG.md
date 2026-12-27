@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.21.0] - 2026-12-27
+
+### Fixed
+
+- **A round whose surface lies more than 0.01 mm beside the rolling ball, or that sticks out over the next face at its end, is
+  refused (E0430)** with the place, instead of giving a wrong body. Of 2000 random round ends 32 were built wrong without an
+  error, by up to 1.6 mm; now none is (#282).
+- **A plain `fillet()` that is refused says why and where**, as `fillet_in` does, not only that the radius is likely too large.
+
 ## [0.45.19.0] - 2026-12-27
 
 ### Fixed
