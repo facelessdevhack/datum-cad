@@ -164,6 +164,7 @@ pub(super) enum Cmd {
     RefersTo {
         tab: u64,
         builds: BTreeSet<u64>,
+        scenes: BTreeSet<u64>,
     },
     /// A tab does not hold these chunks, and wants what is on screen `again`.
     Unusable {
@@ -211,9 +212,14 @@ impl Tab {
         self.id
     }
 
-    pub fn refers_to(&self, builds: Vec<u64>) {
+    pub fn refers_to(&self, builds: Vec<u64>, scenes: Vec<u64>) {
         let (tab, builds) = (self.id, builds.into_iter().collect());
-        let _ = self.cmds.send(Cmd::RefersTo { tab, builds });
+        let scenes = scenes.into_iter().collect();
+        let _ = self.cmds.send(Cmd::RefersTo {
+            tab,
+            builds,
+            scenes,
+        });
     }
 
     pub fn unusable(&self, chunks: Vec<ChunkId>, again: bool) {
@@ -310,7 +316,7 @@ struct Shows {
 struct KeptBuild {
     dir: Arc<GenDir>,
     counts: Counts,
-    /// As long as a tab refers to it: somebody may hold a part of it just now.
+    /// As long as a tab shows it or holds it back: somebody may hold a part of it just now.
     motion: Option<Desk>,
 }
 
@@ -391,6 +397,8 @@ pub(super) struct Session {
     tabs: BTreeMap<u64, Arc<Outbox>>,
     /// The builds each tab said it needs.
     referred: BTreeMap<u64, BTreeSet<u64>>,
+    /// Of these, per tab, the builds whose scene it shows or holds back.
+    scenes: BTreeMap<u64, BTreeSet<u64>>,
     /// How many changes of the parameters came from each tab.
     heard: BTreeMap<u64, u64>,
     next_tab: u64,
@@ -446,6 +454,7 @@ impl Session {
             pushers: Vec::new(),
             tabs: BTreeMap::new(),
             referred: BTreeMap::new(),
+            scenes: BTreeMap::new(),
             heard: BTreeMap::new(),
             next_tab: 0,
             saving: Arc::default(),
@@ -648,14 +657,20 @@ impl Session {
             Cmd::Detach { id } => {
                 self.tabs.remove(&id);
                 self.referred.remove(&id);
+                self.scenes.remove(&id);
                 self.heard.remove(&id);
                 tracing::info!(tab = id, tabs = self.tabs.len(), "disconnected");
                 // Nobody holds a part in it now, and another tab starts it again.
                 self.end_motions();
             }
-            Cmd::RefersTo { tab, builds } => {
+            Cmd::RefersTo {
+                tab,
+                builds,
+                scenes,
+            } => {
                 if self.tabs.contains_key(&tab) {
                     self.referred.insert(tab, builds);
+                    self.scenes.insert(tab, scenes);
                     self.forget();
                 }
             }
@@ -935,6 +950,11 @@ impl Session {
             let gone = &built.summary.gone;
             let why = self.panel.as_mut().map(|p| {
                 p.joints.source_says(built.summary.joints.as_deref());
+                // Nothing asks what moves in a design without an assembly, so no answer would
+                // take the rows of the last one away.
+                if built.scene.assemblies.is_empty() {
+                    p.joints.movable(&Movable::default(), ended.generation);
+                }
                 p.joints.gone(gone)
             });
             for why in why.unwrap_or_default() {
@@ -1135,9 +1155,9 @@ impl Session {
         let current = self.status.generation;
         let shown = self.shows.as_mut().filter(|_| self.tabs.is_empty());
         let shown = shown.map(|s| (s.generation, &mut s.motion));
-        let referred = &self.referred;
+        let scenes = &self.scenes;
         let kept = (self.kept.iter_mut())
-            .filter(|(build, _)| !referred.values().any(|builds| builds.contains(build)))
+            .filter(|(build, _)| !scenes.values().any(|builds| builds.contains(build)))
             .map(|(build, kept)| (*build, &mut kept.motion));
         for (built, motion) in kept.chain(shown) {
             if let Some(desk) = motion.take() {

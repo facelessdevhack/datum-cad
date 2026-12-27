@@ -58,7 +58,7 @@ use self::measure::{Act, Entry, Measure};
 use self::messages::{Attached, Draft, Refused};
 use self::model_only::ModelOnly;
 use self::mounting::{Stage, Tool};
-use self::moving::{Effect, Moving, Pending};
+use self::moving::{Effect, Moving};
 use self::panels::{At, Side};
 use self::params::ParamsPanel;
 pub use self::screen::{Esc, ScreenNews};
@@ -182,14 +182,18 @@ pub struct ViewerApp {
     refused: Vec<Refused>,
     /// What this connection was told by [`ClientMsg::RefersTo`].
     referred: BTreeSet<u64>,
+    /// And which of them it was told are shown or held back.
+    referred_scenes: BTreeSet<u64>,
     /// Makes `client_id`s unique among all tabs and page loads.
     instance: String,
     sent: u64,
     params_panel: ParamsPanel,
     /// Parts moved by hand.
     moving: Moving,
-    /// What was held before a part was let go, while its build is on the way.
-    before_let_go: Option<params::Held>,
+    /// What was held before a part was let go, while its build is on the way, per machine.
+    before_let_go: BTreeMap<usize, params::Held>,
+    /// The rows that the changes still waited for have set: only they can refuse them.
+    let_go_set: BTreeSet<String>,
     /// A scene that came while a part was held, or was older than the one that was asked for.
     waiting_scene: Option<Arc<Scene>>,
 
@@ -403,11 +407,13 @@ impl ViewerApp {
             outbox: Vec::new(),
             refused: Vec::new(),
             referred: BTreeSet::new(),
+            referred_scenes: BTreeSet::new(),
             instance,
             sent: 0,
             params_panel: ParamsPanel::default(),
             moving: Moving::default(),
-            before_let_go: None,
+            before_let_go: BTreeMap::new(),
+            let_go_set: BTreeSet::new(),
             waiting_scene: None,
             tree: Tree::default(),
             toasts: Toasts::default(),
@@ -490,6 +496,7 @@ impl ViewerApp {
                 }
             }
         }
+        self.end_let_go();
         let shown = self.scene.as_ref().filter(|_| !self.outlived);
         if let Some(b) = self.build.as_ref().filter(|b| {
             let runs = matches!(b.state, BuildState::Running { .. } | BuildState::Idle);
@@ -514,12 +521,11 @@ impl ViewerApp {
         if again {
             self.new_scene(scene);
         } else if same_design && self.moving.holds_scene(heard) {
-            self.moving.scene_waits(heard);
             self.waiting_scene = Some(scene);
         } else {
             self.waiting_scene = None;
             self.moving.rebuilt();
-            self.before_let_go = None;
+            self.before_let_go.clear();
             self.new_scene(scene);
         }
     }
@@ -531,10 +537,38 @@ impl ViewerApp {
         }
     }
 
+    /// The wait for the build of a let go pose ends when the server has the change and no build
+    /// runs: whether it started one for it or had one already. Asked after whatever arrived.
+    fn end_let_go(&mut self) {
+        let heard = self.params_panel.changes_heard();
+        let Some(build) = &self.build else { return };
+        let waited = self.moving.pending().is_some_and(|change| heard >= change);
+        if !waited || matches!(build.state, BuildState::Running { .. }) {
+            return;
+        }
+        let failed = !matches!(build.state, BuildState::Idle | BuildState::Done { .. });
+        let refused = |p| params::refused_of(p, &self.let_go_set);
+        if failed || self.params.as_ref().is_some_and(refused) {
+            self.let_go_failed();
+            return;
+        }
+        let newest = self.waiting_scene.as_ref().or(self.scene.as_ref());
+        // Its scene is still on the way.
+        if newest.map(|s| s.generation) < build.shown {
+            return;
+        }
+        match self.waiting_scene {
+            Some(_) => self.moving.wait_over(),
+            None => self.moving.put_back(self.now),
+        }
+        self.before_let_go.clear();
+        self.show_waiting();
+    }
+
     /// The build that was to show a let go pose did not come: back to the last one that did.
     fn let_go_failed(&mut self) {
-        self.moving.failed(self.now);
-        self.before_let_go = None;
+        self.moving.put_back(self.now);
+        self.before_let_go.clear();
         self.show_waiting();
     }
 
@@ -704,13 +738,6 @@ impl ViewerApp {
                     self.tab = Tab::Parts;
                 }
                 self.params = params;
-                let pending = self.moving.pending();
-                let refused = (self.params.as_ref()).is_some_and(|p| {
-                    params::refused(p) && pending.is_some_and(|w| p.heard >= w.change)
-                });
-                if refused {
-                    self.let_go_failed();
-                }
             }
             ServerMsg::ParamsSaved {
                 path,
@@ -768,7 +795,7 @@ impl ViewerApp {
         let what = match what {
             "save" => "The parameters were not saved",
             "parameters" => "The parameters were not changed",
-            "parameter" => "A value was dropped",
+            "parameter" | "joint" => "A value was dropped",
             "wrapper" => "The saved values",
             "reload" => "The design was not built again",
             "frame" | "connection" => "The server did not understand this page",
@@ -814,17 +841,7 @@ impl ViewerApp {
             self.problems = bad && (self.problems || !over);
             self.ended = Some(b.clone());
         }
-        let failed = !matches!(
-            b.state,
-            BuildState::Running { .. } | BuildState::Idle | BuildState::Done { .. }
-        );
-        let heard = self.params_panel.changes_heard();
-        let ours =
-            (self.moving.pending()).is_some_and(|w| heard >= w.change && b.generation > w.after);
         self.build = Some(b);
-        if failed && ours {
-            self.let_go_failed();
-        }
     }
 
     /// A newer model than this is being built, or waits to be shown.
@@ -878,7 +895,7 @@ impl ViewerApp {
             self.arranged = None;
             self.params_panel.forget();
             self.moving.another_design();
-            self.before_let_go = None;
+            self.before_let_go.clear();
             self.waiting_scene = None;
             self.outgrown = false;
             self.reframe = true;
@@ -1272,21 +1289,24 @@ impl ViewerApp {
         if self.outlived {
             return;
         }
-        let shown = self.scene.iter().map(|s| s.generation);
+        let shown = self.scene.iter().chain(&self.waiting_scene);
+        let scenes: BTreeSet<u64> = shown.map(|s| s.generation).filter(|b| *b > 0).collect();
         let kept = self.draft.kept.iter().map(|p| p.generation);
         let measured = self.draft.measured.iter().map(|a| a.context.generation);
         let refused = self.refused.iter().map(|r| &r.message);
         let sent = self.outbox.iter().chain(refused);
         let sent = sent.flat_map(ViewerMessage::builds);
         // What is selected is of the build on screen.
-        let all = shown.chain(kept).chain(measured).chain(sent);
-        let waiting = self.waiting_scene.iter().map(|s| s.generation);
-        let builds: BTreeSet<u64> = all.chain(waiting).filter(|b| *b > 0).collect();
+        let all = scenes.iter().copied();
+        let all = all.chain(kept).chain(measured).chain(sent);
+        let builds: BTreeSet<u64> = all.filter(|b| *b > 0).collect();
         let msg = ClientMsg::RefersTo {
             builds: builds.iter().copied().collect(),
+            scenes: scenes.iter().copied().collect(),
         };
-        if builds != self.referred && self.link.send(&msg) {
-            self.referred = builds;
+        let news = builds != self.referred || scenes != self.referred_scenes;
+        if news && self.link.send(&msg) {
+            (self.referred, self.referred_scenes) = (builds, scenes);
         }
     }
 
@@ -2182,28 +2202,27 @@ impl ViewerApp {
         let now = self.now;
         match effect {
             Effect::Build {
+                machine,
                 pins,
                 joints,
                 other_side,
             } => {
                 let (action, before) =
                     (self.params_panel).pose(params, &pins, &joints, scene.generation, now);
-                // Of a build that is on the way the one before it counts: it is on screen.
-                self.before_let_go.get_or_insert(before);
-                self.wait_for_build();
+                self.before_let_go.entry(machine).or_default().and(before);
+                self.wait_for_build(&action);
                 if other_side {
                     let text = "These numbers put the linkage on its other side.";
                     self.toasts.add(now, Tone::Info, text);
                 }
                 self.act_on_session(&egui::Context::default(), action);
             }
-            Effect::Restore => {
-                let Some(before) = self.before_let_go.take() else {
+            Effect::Restore(machine) => {
+                let Some(before) = self.before_let_go.remove(&machine) else {
                     return;
                 };
                 let action = (self.params_panel).hold_again(params, before, scene.generation, now);
-                self.moving.failed(now);
-                self.wait_for_build();
+                self.wait_for_build(&action);
                 self.act_on_session(&egui::Context::default(), action);
             }
             Effect::Say(tone, text) => self.toasts.add(now, tone, text),
@@ -2211,11 +2230,15 @@ impl ViewerApp {
     }
 
     /// The change that just went out gets a build; until it is there the parts stay.
-    fn wait_for_build(&mut self) {
-        self.moving.wait_for(Pending {
-            change: self.params_panel.changes_sent(),
-            after: self.build.as_ref().map_or(0, |b| b.generation),
-        });
+    fn wait_for_build(&mut self, change: &Action) {
+        if self.moving.pending().is_none() {
+            self.let_go_set.clear();
+        }
+        if let Action::SetParams { edited, joints, .. } = change {
+            let names = edited.keys().chain(joints.keys()).cloned();
+            self.let_go_set.extend(names);
+        }
+        self.moving.wait_for(self.params_panel.changes_sent());
     }
 
     /// The parts that are moved by hand: let them stand where they are by now, and ask what is

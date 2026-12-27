@@ -210,7 +210,8 @@ async fn a_build_is_kept_while_a_tab_refers_to_it() {
     };
     async fn says(tab: &mut Browser, builds: &[u64]) {
         let builds = builds.to_vec();
-        tab.say(&ClientMsg::RefersTo { builds }).await;
+        let scenes = Vec::new();
+        tab.say(&ClientMsg::RefersTo { builds, scenes }).await;
         // Frames are taken in order, and this one is refused.
         tab.say(&ClientMsg::SaveParams).await;
         tab.until(failed).await;

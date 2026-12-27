@@ -270,6 +270,16 @@ async fn serve(
             kept = result.as_ref().ok().cloned();
         }
         tell(asking, &result);
+        // Without a row nothing moves, and nothing further is asked than what is kept.
+        let still = |a: &Answered| match &a.answer {
+            Answer::Movable(m) => m.machines.iter().all(|m| m.rows.is_empty()),
+            _ => false,
+        };
+        if kept.as_ref().is_some_and(still) {
+            if let Some(mut line) = line.take() {
+                let _ = line.child.kill().await;
+            }
+        }
     };
     drags.end_all();
     if let Some(mut line) = line {

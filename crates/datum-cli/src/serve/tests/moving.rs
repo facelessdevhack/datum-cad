@@ -234,14 +234,22 @@ async fn a_child_that_dies_is_started_again_twice() {
 async fn the_child_lives_as_long_as_a_tab_shows_its_build() {
     let bench = robot(DESIGN, |_| {}).await;
     let mut tab = Browser::connect(&bench).await;
-    tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![1],
+        scenes: vec![1],
+    })
+    .await;
     let first = ask(&mut tab, 1, 1).await.unwrap();
     bench.show().await;
     assert_eq!(ask(&mut tab, 2, 1).await, Ok(first));
     let second = ask(&mut tab, 3, 2).await.unwrap();
     assert_ne!(second, first);
 
-    tab.say(&ClientMsg::RefersTo { builds: vec![2] }).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![2],
+        scenes: vec![2],
+    })
+    .await;
     let stale = QueryError::StaleRef {
         built: 1,
         current: 2,
@@ -461,7 +469,11 @@ async fn both_orders_of_a_build_and_the_next_press_end_at_the_last_value() {
         let bench = robot(DESIGN, |_| {}).await;
         moved(&bench).await;
         let mut tab = Browser::connect(&bench).await;
-        tab.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+        tab.say(&ClientMsg::RefersTo {
+            builds: vec![1],
+            scenes: vec![1],
+        })
+        .await;
         let child = ask(&mut tab, 1, 1).await.unwrap();
         bench.build(&format!("meet build\n{KEEPS}"));
         let paused = bench.pause_point("build");
@@ -512,7 +524,11 @@ async fn letting_go_wins_over_a_running_build_and_another_tab() {
         _ => None,
     };
     let since = one.until(params).await.since;
-    one.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    one.say(&ClientMsg::RefersTo {
+        builds: vec![1],
+        scenes: vec![1],
+    })
+    .await;
     let mut two = Browser::connect(&bench).await;
     // `w` of the plate, and a joint beside it.
     let set = |w: &str, edited: bool, joint: Option<&str>| ClientMsg::SetParams {
@@ -747,4 +763,67 @@ async fn save_says_how_many_joint_values_are_not_in_the_file() {
         _ => None,
     });
     assert_eq!(left_out.await, 1);
+}
+
+// Value: protects=the joint rows go with the joints: a design that emits no assembly any more is
+// never asked what moves in it; fails_when=the rows of the last assembly stay in the panel.
+#[tokio::test]
+async fn the_rows_of_an_assembly_that_is_gone_go_with_it() {
+    for design in [DESIGN, FIXED] {
+        let bench = robot(design, |_| {}).await;
+        moved(&bench).await;
+        let mut tab = Browser::connect(&bench).await;
+        rows(&mut tab, |p| !p.joints.is_empty()).await;
+        let plate = Scene {
+            nodes: vec![node(None, NodeRole::Part, "plate", 1)],
+            ..Scene::default()
+        };
+        bench.put("scene.bin", &encode_scene(&plate).unwrap());
+        bench.show().await;
+        let gone = |msg| match msg {
+            ServerMsg::Params { params } => {
+                params.is_none_or(|p| p.joints.is_empty()).then_some(())
+            }
+            _ => None,
+        };
+        tab.until(gone).await;
+    }
+}
+
+// Value: protects=an assembly in which nothing moves costs no process for as long as its build is on
+// screen, and is still answered; fails_when=the child is kept, or a second one is started for the
+// same question.
+#[tokio::test]
+async fn nothing_that_moves_keeps_no_child() {
+    let bench = robot(DESIGN, |_| {}).await;
+    let still = Movable {
+        machines: vec![Machine::default()],
+    };
+    bench.can_move(&still);
+    moved(&bench).await;
+    let child = *bench.movers().last().unwrap();
+    gone(child).await;
+    moved(&bench).await;
+    assert_eq!(bench.movers(), [child]);
+}
+
+// Value: protects=a pick that waits in a message keeps the files of its build, not a process that
+// moves its parts; fails_when=every build somebody once picked in keeps a child.
+#[tokio::test]
+async fn a_build_that_a_tab_only_refers_to_keeps_no_child() {
+    let bench = robot(DESIGN, |_| {}).await;
+    let mut tab = Browser::connect(&bench).await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![1],
+        scenes: vec![1],
+    })
+    .await;
+    let first = ask(&mut tab, 1, 1).await.unwrap();
+    bench.show().await;
+    tab.say(&ClientMsg::RefersTo {
+        builds: vec![1, 2],
+        scenes: vec![2],
+    })
+    .await;
+    gone(first).await;
 }

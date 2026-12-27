@@ -1,16 +1,13 @@
 //! Taking hold of a part that can be moved.
 //!
 //! The one new thing the left button does: pressed on such a part with no key and then moved
-//! more than a few points. Everything else, a click on the part among it, is as it was. A finger
+//! further than a click may. Everything else, a click on the part among it, is as it was. A finger
 //! never takes hold of a part.
 
 use datum_view_proto::Sight;
 use egui::{CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect};
 
 use super::{Look, Viewport};
-
-/// A press that has moved no further than this is still a click.
-const STILL: f32 = 3.0;
 
 /// What the user does to a part they have hold of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,7 +119,9 @@ impl Viewport {
             return None;
         }
         grip.last = pos.unwrap_or(grip.last);
-        let started = !grip.moved && (grip.last - grip.press).length() > STILL;
+        // What is still a click selects, as it did before parts could be moved.
+        let still = ui.ctx().options(|o| o.input_options.max_click_dist);
+        let started = !grip.moved && (grip.last - grip.press).length() > still;
         if started {
             grip.moved = true;
             // A camera that glides stops; what was fitted stays fitted.

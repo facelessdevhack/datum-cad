@@ -14,7 +14,7 @@
 //! ([`super::moving`]), and letting go builds.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use datum_view_proto::{
     JointChange, JointEdit, JointPin, JointRow, ParamChange, ParamRow, Params, ParamsOf, RowOf,
@@ -65,11 +65,25 @@ struct Turned {
     built: u64,
 }
 
-/// What the user held before letting a part go: what comes back when nothing has moved after all.
+/// What the user held of the values a pose set, `None` for one not held: what comes back when
+/// nothing has moved after all.
 #[derive(Debug, Default)]
 pub struct Held {
-    pins: Pins,
+    pins: BTreeMap<String, Option<String>>,
     joints: BTreeMap<String, Option<JointPin>>,
+}
+
+impl Held {
+    /// With what a later pose took over too. Of a value that an earlier one had set already the
+    /// older is right: no build has shown the other.
+    pub fn and(&mut self, later: Held) {
+        for (name, was) in later.pins {
+            self.pins.entry(name).or_insert(was);
+        }
+        for (name, was) in later.joints {
+            self.joints.entry(name).or_insert(was);
+        }
+    }
 }
 
 /// Values whose picture is still to come.
@@ -334,11 +348,10 @@ impl ParamsPanel {
         built: u64,
         now: f64,
     ) -> (Action, Held) {
-        let mut before = Held {
-            pins: self.pins(p),
-            joints: BTreeMap::new(),
-        };
+        let mut before = Held::default();
         for r in p.rows.iter().filter(|r| pins.contains_key(&r.name)) {
+            let was = self.pin(r).map(str::to_owned);
+            before.pins.insert(r.name.clone(), was);
             self.edit(r, pins.get(&r.name).cloned(), now);
         }
         for (name, to) in joints {
@@ -356,9 +369,11 @@ impl ParamsPanel {
     /// Hold again what was held then.
     pub fn hold_again(&mut self, p: &Params, held: Held, built: u64, now: f64) -> Action {
         for r in &p.rows {
-            let was = held.pins.get(&r.name).cloned();
+            let Some(was) = held.pins.get(&r.name) else {
+                continue;
+            };
             if self.pin(r) != was.as_deref() {
-                self.edit(r, was, now);
+                self.edit(r, was.clone(), now);
             }
         }
         for (name, was) in held.joints {
@@ -1208,6 +1223,13 @@ fn sent<'a>(
 fn missing<'a>(panel: &ParamsPanel, p: &'a Params) -> Vec<&'a str> {
     let missing = p.rows.iter().filter(|r| required(r, panel.pin(r)));
     missing.map(|r| r.name.as_str()).collect()
+}
+
+/// Whether one of the rows of these names is marked red.
+pub fn refused_of(p: &Params, names: &BTreeSet<String>) -> bool {
+    let rows = |r: &ParamRow| r.error.is_some() && names.contains(&r.name);
+    let joints = |r: &JointRow| r.error.is_some() && names.contains(&r.joint.name);
+    p.rows.iter().any(rows) || p.joints.iter().any(joints)
 }
 
 pub fn refused(p: &Params) -> bool {

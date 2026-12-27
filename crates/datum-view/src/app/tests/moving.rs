@@ -7,6 +7,7 @@ use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::demo;
+use super::fakes::done;
 use super::parameters::params;
 use super::pointing::Rig;
 use crate::app::geo::V;
@@ -262,7 +263,7 @@ fn drag(rig: &mut Rig, by: Vec2) -> Pos2 {
 }
 
 fn displaced(rig: &Rig) -> bool {
-    rig.app().moving.shown_pose().displaces()
+    rig.app().view.displaced_in_view()
 }
 
 fn cursor(rig: &Rig) -> CursorIcon {
@@ -378,11 +379,11 @@ fn a_part_is_pulled_one_question_at_a_time_and_built_when_let_go() {
 }
 
 #[test]
-fn a_click_still_selects_and_three_points_are_no_drag() {
+fn a_click_still_selects_also_with_a_shaky_hand() {
     let mut rig = ready();
     let at = rig.screen(PLATE);
     hover(&mut rig, at);
-    for (pressed, to) in [(true, at), (false, at + Vec2::new(2.0, 2.0))] {
+    for (pressed, to) in [(true, at), (false, at + Vec2::new(4.5, 0.0))] {
         rig.h.input_mut().events.push(Event::PointerMoved(to));
         rig.h.input_mut().events.push(Event::PointerButton {
             pos: to,
@@ -400,7 +401,7 @@ fn a_click_still_selects_and_three_points_are_no_drag() {
 #[test]
 fn a_drag_of_a_few_points_moves_and_does_not_select() {
     let mut rig = ready();
-    let to = drag(&mut rig, Vec2::new(4.0, 0.0));
+    let to = drag(&mut rig, Vec2::new(8.0, 0.0));
     let_go(&mut rig, to);
     answer(&mut rig, Ok(reached(&machine_scene(12), 0.5)));
     assert_eq!(kinds(&rig), ["movable", "pull", "settle"]);
@@ -866,6 +867,33 @@ fn a_lost_connection_ends_the_drag_where_it_began() {
     assert!(changes(&rig).is_empty());
 }
 
+fn died(rig: &mut Rig) {
+    let why = "the process died".to_owned();
+    answer(rig, Err(QueryError::Kernel { why }));
+}
+
+/// The server starts a child again twice; the page goes on as long as it does.
+fn two_children_have_died(rig: &mut Rig) {
+    for _ in 0..2 {
+        let to = drag(rig, Vec2::new(40.0, 0.0));
+        died(rig);
+        assert!(!displaced(rig));
+        assert!(!rig.app().look.movable.is_empty());
+        let_go(rig, to);
+    }
+}
+
+#[test]
+fn the_page_asks_again_for_what_moves_twice_after_a_child_died() {
+    let mut rig = unready();
+    let s = machine_scene(12);
+    died(&mut rig);
+    died(&mut rig);
+    assert_eq!(kinds(&rig), ["movable"; 3]);
+    answer(&mut rig, Ok(Answer::Movable(movable(&s))));
+    assert!(!rig.app().look.movable.is_empty());
+}
+
 #[test]
 fn a_child_that_fails_stops_dragging_and_details_say_why() {
     let mut rig = ready();
@@ -873,11 +901,11 @@ fn a_child_that_fails_stops_dragging_and_details_say_why() {
     let at = rig.screen(PLATE);
     click(&mut rig, at);
     rig.h.get_by_label_contains("moves with width, 0 … 9.28 mm");
+    two_children_have_died(&mut rig);
     let to = drag(&mut rig, Vec2::new(40.0, 0.0));
     answer(&mut rig, Ok(reached(&s, 4.0)));
     hover(&mut rig, to + Vec2::new(10.0, 0.0));
-    let why = "the process died".to_owned();
-    answer(&mut rig, Err(QueryError::Kernel { why }));
+    died(&mut rig);
     assert!(!displaced(&rig));
     assert!(rig.app().look.movable.is_empty());
     let_go(&mut rig, to);
@@ -987,6 +1015,20 @@ fn every_other_use_of_the_mouse_is_as_it_was() {
         let at = r.screen(PLATE);
         click(r, at);
     });
+    // A double click, and a press that rests too long to be a click.
+    untouched(|r| {
+        let at = r.screen(PLATE);
+        click(r, at);
+        click(r, at);
+    });
+    untouched(|r| {
+        let at = r.screen(PLATE);
+        press(r, at);
+        for _ in 0..8 {
+            r.h.step();
+        }
+        let_go(r, at + Vec2::new(4.5, 0.0));
+    });
 }
 
 #[test]
@@ -1064,11 +1106,11 @@ fn a_page_with_nothing_on_its_way_draws_no_more() {
 fn a_child_that_fails_on_letting_go_stops_dragging_too() {
     let mut rig = ready();
     let s = machine_scene(12);
+    two_children_have_died(&mut rig);
     let to = drag(&mut rig, Vec2::new(40.0, 0.0));
     answer(&mut rig, Ok(reached(&s, 4.0)));
     let_go(&mut rig, to);
-    let why = "the process died".to_owned();
-    answer(&mut rig, Err(QueryError::Kernel { why }));
+    died(&mut rig);
     assert!(!displaced(&rig));
     assert!(rig.app().look.movable.is_empty());
 }
@@ -1434,4 +1476,233 @@ fn save_says_that_joint_values_are_not_in_the_file() {
     rig.settle();
     rig.h
         .get_by_label_contains("2 joint values are not in the file");
+}
+
+/// Drag the head to 4 and let go; the build for it runs. Where the pointer is then.
+fn let_go_at_4(rig: &mut Rig) -> Pos2 {
+    let s = machine_scene(12);
+    let to = drag(rig, Vec2::new(40.0, 0.0));
+    answer(rig, Ok(reached(&s, 4.0)));
+    let_go(rig, to);
+    answer(rig, Ok(numbers(&s, 4.0)));
+    building(rig);
+    rig.settle();
+    rig.screen([PLATE[0] + 4.0, PLATE[1], PLATE[2]])
+}
+
+/// Take the head again, move it away and back, and let go: the numbers of before.
+fn let_go_at_4_again(rig: &mut Rig, at: Pos2, meanwhile: impl FnOnce(&mut Rig)) {
+    let s = machine_scene(12);
+    press(rig, at);
+    hover(rig, at + Vec2::new(30.0, 0.0));
+    answer(rig, Ok(reached(&s, 4.0)));
+    meanwhile(rig);
+    let_go(rig, at + Vec2::new(30.0, 0.0));
+    // The pointer is where it was asked for last, or one more step is taken first.
+    if matches!(last(rig).1, Query::Pull(_)) {
+        answer(rig, Ok(reached(&s, 4.0)));
+    }
+    answer(rig, Ok(numbers(&s, 4.0)));
+    assert_eq!(changes(rig).len(), 2);
+}
+
+/// The server has the change and starts no build for it.
+fn heard_only(rig: &mut Rig) {
+    let p = rig.server.get().params.clone().expect("rows");
+    rig.server.get().set_params(p);
+    rig.settle();
+}
+
+#[test]
+fn the_same_numbers_let_go_after_their_build_is_there_show_its_scene() {
+    let mut rig = ready();
+    let at = let_go_at_4(&mut rig);
+    let_go_at_4_again(&mut rig, at, built);
+    assert_eq!(shown(&rig), 12);
+    heard_only(&mut rig);
+    assert_eq!(shown(&rig), 13);
+    assert!(!rig.app().view.displaced_in_view());
+}
+
+#[test]
+fn the_same_numbers_let_go_while_their_build_runs_go_back_if_it_fails() {
+    let mut rig = ready();
+    let at = let_go_at_4(&mut rig);
+    let_go_at_4_again(&mut rig, at, |_| {});
+    heard_only(&mut rig);
+    assert!(rig.app().view.displaced_in_view());
+    rig.server.get().failed();
+    rig.settle();
+    assert!(!rig.app().view.displaced_in_view());
+}
+
+#[test]
+fn a_scene_that_comes_before_the_word_of_the_change_is_shown() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    // A slow line: the scene and its bodies go out before the rows.
+    rig.server.get().tuning();
+    rig.settle();
+    built(&mut rig);
+    assert_eq!(shown(&rig), 12);
+    heard_only(&mut rig);
+    assert_eq!(shown(&rig), 13);
+    assert!(!rig.app().view.displaced_in_view());
+}
+
+#[test]
+fn a_build_that_fails_while_the_part_is_held_again_leaves_nothing_to_go_back_to_but_the_scene() {
+    let mut rig = ready();
+    let at = let_go_at_4(&mut rig);
+    press(&mut rig, at);
+    hover(&mut rig, at + Vec2::new(30.0, 0.0));
+    rig.server.get().failed();
+    rig.settle();
+    rig.key(Key::Escape);
+    rig.settle();
+    assert!(!rig.app().view.displaced_in_view());
+}
+
+#[test]
+fn nothing_moved_in_one_machine_takes_back_no_value_of_another() {
+    let mut rig = unready();
+    let s = machine_scene(12);
+    // A second machine, with the other parameter.
+    let mut two = movable(&s);
+    let mut other = two.machines[0].clone();
+    other.assembly = parts(&s).legs[0];
+    other.rows.truncate(1);
+    other.rows[0].of = RowOf::Parameter {
+        name: "bore_d".into(),
+    };
+    other.parts.clear();
+    two.machines.push(other);
+    answer(&mut rig, Ok(Answer::Movable(two)));
+    let_go_at_4(&mut rig);
+    let mut rig = panel(rig);
+    set(&mut rig, "bore_d", 7.0);
+    answer(&mut rig, Ok(reached(&s, 0.0)));
+    answer(&mut rig, Ok(Answer::Settled(Settled::Unchanged)));
+    assert_eq!(changes(&rig).len(), 1, "only the first letting go");
+}
+
+#[test]
+fn nothing_moved_after_all_leaves_what_was_typed_meanwhile() {
+    let mut rig = panel(ready());
+    let at = let_go_at_4(&mut rig);
+    // Without the child's row of this name it is a plain parameter.
+    set(&mut rig, "bore_d", 7.0);
+    for _ in 0..4 {
+        rig.settle();
+    }
+    let s = machine_scene(12);
+    press(&mut rig, at);
+    hover(&mut rig, at - Vec2::new(30.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 0.0)));
+    let_go(&mut rig, at - Vec2::new(30.0, 0.0));
+    if matches!(last(&rig).1, Query::Pull(_)) {
+        answer(&mut rig, Ok(reached(&s, 0.0)));
+    }
+    answer(&mut rig, Ok(Answer::Settled(Settled::Unchanged)));
+    let sent = changes(&rig);
+    let back = &sent.last().expect("sent").0;
+    assert_eq!(back["width"], "120mm", "as before the first");
+    assert_eq!(back["bore_d"], "7mm", "typed since");
+}
+
+#[test]
+fn a_row_marked_red_before_does_not_take_back_another_drag() {
+    let mut rig = ready();
+    let mut p = with_a_joint();
+    p.joints[0].joint.name = "another joint".into();
+    p.joints[0].error = Some("this position is not in its range".into());
+    rig.server.get().set_params(p);
+    rig.settle();
+    let_go_at_4(&mut rig);
+    assert!(rig.app().view.displaced_in_view());
+    // The word of its end is there before its scene is.
+    rig.server.get().status(done(13));
+    rig.settle();
+    assert!(rig.app().view.displaced_in_view());
+}
+
+#[test]
+fn a_number_typed_into_a_row_is_built_as_typed_not_as_the_pose_rounds_it() {
+    let mut rig = ready();
+    rig.server.get().set_params(with_a_joint());
+    rig.settle();
+    let mut rig = panel(rig);
+    let s = machine_scene(12);
+    for (name, row) in [("width", 0), (WRIST, 1)] {
+        set(&mut rig, name, 7.9375);
+        let mut got = stand(&s, 0.0, StandEnd::Reached, 0.0);
+        got.values[row] = 7.9375;
+        answer(&mut rig, Ok(Answer::Stand(got)));
+        let rounded = "7.938mm".to_owned();
+        let (pins, joints) = match row {
+            0 => (
+                BTreeMap::from([(name.to_owned(), rounded)]),
+                BTreeMap::new(),
+            ),
+            _ => (
+                BTreeMap::new(),
+                BTreeMap::from([(name.to_owned(), JointPin::Position(rounded))]),
+            ),
+        };
+        let numbers = Settled::Numbers {
+            pins,
+            joints,
+            stands: Box::new(stand(&s, 0.0, StandEnd::Reached, 0.0)),
+            other_side: false,
+        };
+        answer(&mut rig, Ok(Answer::Settled(numbers)));
+        let sent = changes(&rig).pop().expect("built");
+        match row {
+            0 => assert_eq!(sent.0["width"], "7.9375mm"),
+            _ => assert_eq!(
+                sent.2[WRIST].to,
+                Some(JointPin::Position("7.9375mm".into()))
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_value_of_a_joint_that_was_dropped_is_said_as_of_a_parameter() {
+    let mut rig = ready();
+    let failed = ServerMsg::Failed {
+        what: "joint".into(),
+        why: "the source has other joints now".into(),
+    };
+    rig.server.get().say(failed);
+    rig.settle();
+    rig.h
+        .get_by_label_contains("A value was dropped: the source has other joints now");
+}
+
+#[test]
+fn a_value_that_rounds_to_nothing_has_no_sign() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, -0.001)));
+    assert_eq!(note(&rig).as_deref(), Some("width 0.00 mm"));
+}
+
+#[test]
+fn a_build_the_server_has_no_more_is_not_asked_about_again() {
+    let mut rig = unready();
+    let stale = QueryError::StaleRef {
+        built: 12,
+        current: 13,
+    };
+    answer(&mut rig, Err(stale));
+    for _ in 0..3 {
+        rig.settle();
+    }
+    assert_eq!(kinds(&rig), ["movable"]);
 }

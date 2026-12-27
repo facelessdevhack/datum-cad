@@ -42,7 +42,8 @@ only stands there. Details of a part say which values move it, or that it is fix
 another part, or why nothing can be moved. The hand comes a few seconds after the model. There is none
 while you measure or while Explode or Mounting is open; a cut is not shown while parts are away from
 their places. A click still selects, and every other button, key and finger does what it did. On a
-phone or tablet parts cannot be dragged; use the sliders.
+phone or tablet parts cannot be dragged; use the sliders. Nor can they under `datum configure`, which
+shows one part alone.
 
 A slider or number of **Parameters** that sets the position of a joint moves the parts at once, and
 builds when you let go. A joint that no parameter sets has a row of its own under **Joints**, with its

@@ -26,6 +26,9 @@ use datum_view_proto::{
 use super::toasts::Tone;
 use crate::viewport::{Grab, GrabStep};
 
+/// So often the motion child of a build may fail and the page still asks on: the server starts it
+/// again that often, then dragging is off.
+const RESTARTS: u32 = 2;
 /// Requests of this module have this bit, so they are not those of anybody else.
 const MINE: u64 = 1 << 62;
 
@@ -47,14 +50,16 @@ const AFTER: u32 = 40;
 pub enum Effect {
     /// Build with these numbers, over the pins the panel has.
     Build {
+        /// Whose numbers these are.
+        machine: usize,
         pins: BTreeMap<String, String>,
         joints: BTreeMap<String, JointPin>,
         /// They put the linkage on its other side.
         other_side: bool,
     },
-    /// It stands as the scene has it. If numbers of an earlier pose are on their way, what was
-    /// held before them is to be built again.
-    Restore,
+    /// The machine stands as the scene has it. If numbers of an earlier pose of it are on their
+    /// way, what was held before them is to be built again.
+    Restore(usize),
     Say(Tone, String),
 }
 
@@ -148,15 +153,6 @@ struct Settling {
     start: Coordinates,
 }
 
-/// The build that was asked for after letting go.
-#[derive(Clone, Copy, Debug)]
-pub struct Pending {
-    /// The panel's number of that change.
-    pub change: u64,
-    /// The newest build there was then.
-    pub after: u64,
-}
-
 struct Glide {
     from: Arrangement,
     start: f64,
@@ -172,6 +168,8 @@ pub struct Moving {
     movable: Option<Movable>,
     /// Why nothing can be moved in this build.
     why: Option<String>,
+    /// How often the motion child of this build has failed.
+    failed: u32,
     /// For every node: the machine and the part of it that it belongs to.
     part: Vec<Option<(usize, usize)>>,
     hands: Arc<BTreeSet<u32>>,
@@ -184,8 +182,11 @@ pub struct Moving {
     glide: Option<Glide>,
     goal: Arrangement,
     drag: Option<Drag>,
+    /// By machine and row: what its field or slider was set to, until the numbers are there.
+    wanted: BTreeMap<(usize, u32), f64>,
     settling: Option<Settling>,
-    pending: Option<Pending>,
+    /// The panel's number of the change that was let go, until its build has come to an end.
+    pending: Option<u64>,
     /// The row that stopped short.
     ended: Option<RowOf>,
     /// The arrangement the view was last given.
@@ -224,13 +225,8 @@ impl Moving {
     /// A scene that arrives now is not to be shown yet. `heard`: how many changes of the
     /// parameters the server has.
     pub fn holds_scene(&self, heard: u64) -> bool {
-        let older = self.pending.is_some_and(|p| heard < p.change);
+        let older = self.pending.is_some_and(|change| heard < change);
         self.drag.is_some() || self.settling.is_some() || older
-    }
-
-    /// A scene that had to wait may be the one that was asked for.
-    pub fn scene_waits(&mut self, heard: u64) {
-        self.pending = self.pending.filter(|p| heard < p.change);
     }
 
     /// Whether the scene that waits has nothing left to wait for.
@@ -258,7 +254,10 @@ impl Moving {
 
     /// The connection is gone, and every question with it.
     pub fn lost(&mut self) {
+        // The view stands as it was last told, so it has to be told that this is over.
+        let shown = std::mem::take(&mut self.shown);
         self.another_design();
+        self.shown = shown;
         self.out.clear();
     }
 
@@ -375,6 +374,8 @@ impl Moving {
                     after: None,
                 };
                 self.begin(machine, by, now);
+                // What the hand does goes before what a row was set to.
+                self.wanted.retain(|&(m, _), _| m != machine);
             }
             GrabStep::Held => self.sight(grab.sight, now),
             GrabStep::LetGo => {
@@ -434,17 +435,19 @@ impl Moving {
             self.begin(machine, by, now);
         }
         if let Some(Drag {
+            machine,
             by:
                 By::Row {
+                    row,
                     value: v,
                     held: h,
                     until,
-                    ..
                 },
             news,
             ..
         }) = &mut self.drag
         {
+            self.wanted.insert((*machine, *row), value);
             (*h, *until) = (true, after);
             // A slider says where the pointer is in every frame, also when the row cannot follow.
             if *v != value {
@@ -545,30 +548,42 @@ impl Moving {
 
     /// Everything of `machine` is where the scene has it.
     fn home(&mut self, machine: usize, now: f64) {
+        self.wanted.retain(|&(m, _), _| m != machine);
         self.at.remove(&machine);
         self.values.remove(&machine);
         self.stands.remove(&machine);
         self.stand_at(now, 0.0);
     }
 
-    /// The build that was to show the numbers failed, or the values were refused.
-    pub fn failed(&mut self, now: f64) {
+    /// The change that is waited for, if one was let go.
+    pub fn pending(&self) -> Option<u64> {
+        self.pending
+    }
+
+    pub fn wait_for(&mut self, change: u64) {
+        self.pending = Some(change);
+    }
+
+    /// Nothing more is on its way for what was let go.
+    pub fn wait_over(&mut self) {
         self.pending = None;
+    }
+
+    /// And no scene shows it: the parts go back to where the one on screen has them. A part that
+    /// is held stays where it is, and that is where Esc takes it from now on.
+    pub fn put_back(&mut self, now: f64) {
+        self.wait_over();
         self.ended = None;
+        // Unless that was never settled: then no build has had it, and Esc asks for it again.
+        if let Some(d) = self.drag.as_mut().filter(|d| d.before.resettle.is_none()) {
+            d.before = Before::default();
+        }
         let all: Vec<usize> = self.at.keys().copied().collect();
         for machine in all {
             if self.drag.as_ref().is_none_or(|d| d.machine != machine) {
                 self.home(machine, now);
             }
         }
-    }
-
-    pub fn pending(&self) -> Option<Pending> {
-        self.pending
-    }
-
-    pub fn wait_for(&mut self, pending: Pending) {
-        self.pending = Some(pending);
     }
 
     /// The tool that is open shows its own arrangement: no part is held, and none stands apart.
@@ -788,11 +803,16 @@ impl Moving {
                     self.of = generation;
                     self.sort(scene, m.clone());
                 }
-                Err(QueryError::StaleRef { .. } | QueryError::NoScene) | Ok(_) => {}
-                Err(e) => {
+                // Gone at the server, and it will not come back: not asked again while its
+                // scene is on screen.
+                Err(QueryError::StaleRef { .. } | QueryError::NoScene) => self.of = generation,
+                Ok(_) => {}
+                Err(e) if !self.again(e) => {
                     self.of = generation;
                     self.why = Some(e.to_string());
                 }
+                // Asked once more.
+                Err(_) => {}
             }
         } else if self.settling.as_ref().is_some_and(|s| s.request == request) {
             return Some(self.settled(result, now));
@@ -808,7 +828,7 @@ impl Moving {
         match result {
             Ok(Answer::Settled(Settled::Unchanged)) => {
                 self.home(s.machine, now);
-                Some(Effect::Restore)
+                Some(Effect::Restore(s.machine))
             }
             Ok(Answer::Settled(Settled::Numbers {
                 pins,
@@ -816,10 +836,13 @@ impl Moving {
                 stands,
                 other_side,
             })) => {
+                let (mut pins, mut joints) = (pins.clone(), joints.clone());
+                self.as_asked(s.machine, &mut pins, &mut joints);
                 self.take(s.machine, (**stands).clone(), now, GLIDE[1]);
                 Some(Effect::Build {
-                    pins: pins.clone(),
-                    joints: joints.clone(),
+                    machine: s.machine,
+                    pins,
+                    joints,
                     other_side: *other_side,
                 })
             }
@@ -837,8 +860,58 @@ impl Moving {
         }
     }
 
-    /// The motion child cannot go on: no part is moved in this build any more.
+    /// A row that got where it was set is built with that number, not with the one the pose is
+    /// rounded to: a typed 7.9375 stays 7.9375.
+    fn as_asked(
+        &mut self,
+        machine: usize,
+        pins: &mut BTreeMap<String, String>,
+        joints: &mut BTreeMap<String, JointPin>,
+    ) {
+        let (Some(m), Some(values)) = (&self.movable, self.values.get(&machine)) else {
+            return;
+        };
+        for (&(_, row), &wanted) in self.wanted.range((machine, 0)..=(machine, u32::MAX)) {
+            let row = row as usize;
+            let Some((of, reached)) = m.machines[machine].rows.get(row).zip(values.get(row)) else {
+                continue;
+            };
+            if (reached - wanted).abs() > THERE {
+                continue;
+            }
+            let pin = match &of.of {
+                RowOf::Parameter { name } => pins.get_mut(name),
+                RowOf::Joint { name } => match joints.get_mut(name) {
+                    Some(JointPin::Position(text)) => Some(text),
+                    _ => None,
+                },
+            };
+            // Rounded as the panel rounds, and to the inside of a range: less than one step.
+            let step = if of.unit == "deg" { 0.01 } else { 0.001 };
+            let near = |text: &str| {
+                let settled = super::params::typed(text, &of.unit);
+                settled.is_some_and(|v| (v - wanted).abs() < step)
+            };
+            if let Some(pin) = pin.filter(|pin| near(pin)) {
+                *pin = format!("{wanted}{}", of.unit);
+            }
+        }
+        self.wanted.retain(|&(m, _), _| m != machine);
+    }
+
+    /// Whether the server has another child for the next question after this failure.
+    fn again(&mut self, e: &QueryError) -> bool {
+        self.failed += 1;
+        matches!(e, QueryError::Kernel { .. }) && self.failed <= RESTARTS
+    }
+
+    /// The motion child failed: what was moved goes back, and if it cannot go on, no part is moved
+    /// in this build any more.
     fn broke(&mut self, machine: usize, e: &QueryError, now: f64) -> Effect {
+        if self.again(e) {
+            self.home(machine, now);
+            return Effect::Say(Tone::Bad, format!("The part could not be moved: {e}"));
+        }
         self.why = Some(e.to_string());
         self.hands = Arc::default();
         self.movable = None;
@@ -1092,6 +1165,8 @@ fn put<T>(map: &mut BTreeMap<usize, T>, at: usize, value: Option<T>) {
 
 /// `9.28 mm`, `37.00°`.
 fn amount(value: f64, unit: &str) -> String {
+    // A value that rounds to nothing has no sign.
+    let value = (value * 100.0).round() / 100.0 + 0.0;
     match unit {
         "deg" => format!("{value:.2}°"),
         "" => format!("{value:.2}"),
