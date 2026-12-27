@@ -112,6 +112,9 @@ changes by that, and there is no button for it: you write the values they want t
   place (`plate.datum:3:21`), the expression there, the old and the new value, and says when a
   formula stands there: a number in its place follows the other values no more. In the data they
   are `parameters`. Write them into the source, call `show`, then `reply`.
+  The position of a joint that no parameter sets is in `joints`: write it as the `at` of that
+  joint, or take the `at` away where it says `released`. `NOT IN THE SOURCE` names it too if the
+  source puts the joint elsewhere after your next `show`.
 - **`TRIED VALUES: build 7 was made with …`** at the start of an answer (`tried` in the data): the
   build has values the source does not have. The numbers are right for what the user sees, and not
   for the source. `show`, `lookup`, `measure`, `section`, `render`, `user_view`, and `layout` with

@@ -110,6 +110,18 @@ pub enum Sym<T> {
     /// that draws the letters as they are ([`Guard::text_width`]); a number of the design is
     /// untracked with it.
     WithLetters(T),
+    /// Only outside a parametric compile, and only when the joints' sources are asked for
+    /// ([`crate::joints`]): where the number was written. It tracks like [`Sym::Const`].
+    Written(Written),
+}
+
+/// The expression that made a number, which every name, argument, default and field that only
+/// passes it on keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub at: Span,
+    /// A literal, or arithmetic over literals alone.
+    pub constant: bool,
 }
 
 impl<T: Copy> Sym<T> {
@@ -604,7 +616,7 @@ impl ParamState {
     fn operand(&mut self, q: Quantity, s: Sym<ExprId>) -> Option<ExprId> {
         match s {
             Sym::Untracked => None,
-            Sym::Const => self.arena.constant(q).ok(),
+            Sym::Const | Sym::Written(_) => self.arena.constant(q).ok(),
             Sym::Tracked(id) | Sym::WithLetters(id) => match self.arena.value(id) {
                 Some(v) if expr::same_quantity(v, q) => Some(id),
                 _ => {
@@ -700,7 +712,7 @@ impl ParamState {
     ) -> bool {
         let text_width = matches!(cond, Sym::WithLetters(_));
         let cond = match cond {
-            Sym::Const => return false,
+            Sym::Const | Sym::Written(_) => return false,
             Sym::Untracked => None,
             Sym::Tracked(c) | Sym::WithLetters(c) => Some(c),
         };
@@ -721,7 +733,7 @@ impl ParamState {
     /// an index: the guard `bound === q`.
     pub(crate) fn pin(&mut self, kind: GuardKind, q: Quantity, s: Sym<ExprId>, span: Span) -> bool {
         let cond = match s {
-            Sym::Const => return false,
+            Sym::Const | Sym::Written(_) => return false,
             Sym::Untracked | Sym::WithLetters(_) => Sym::Untracked,
             Sym::Tracked(_) => match (self.operand(q, s), self.arena.constant(q).ok()) {
                 (Some(lhs), Some(rhs)) => Sym::Tracked(Cond {
@@ -790,7 +802,7 @@ pub(crate) fn join<T>(syms: impl IntoIterator<Item = Sym<T>>) -> Option<Sym<T>> 
     for s in syms {
         match s {
             Sym::Untracked => return Some(Sym::Untracked),
-            Sym::Const => {}
+            Sym::Const | Sym::Written(_) => {}
             Sym::Tracked(_) | Sym::WithLetters(_) => all_const = false,
         }
     }

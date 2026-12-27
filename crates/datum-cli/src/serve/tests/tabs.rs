@@ -210,7 +210,8 @@ async fn a_build_is_kept_while_a_tab_refers_to_it() {
     };
     async fn says(tab: &mut Browser, builds: &[u64]) {
         let builds = builds.to_vec();
-        tab.say(&ClientMsg::RefersTo { builds }).await;
+        let scenes = Vec::new();
+        tab.say(&ClientMsg::RefersTo { builds, scenes }).await;
         // Frames are taken in order, and this one is refused.
         tab.say(&ClientMsg::SaveParams).await;
         tab.until(failed).await;
@@ -246,7 +247,7 @@ async fn a_build_is_kept_while_a_tab_refers_to_it() {
     assert_eq!(there().await, [5, 8, 9]);
 
     // The message has arrived: from here on it is what needs the build.
-    tab.say(&ClientMsg::Send(message("a", 5))).await;
+    tab.say(&ClientMsg::Send(Box::new(message("a", 5)))).await;
     says(&mut tab, &[9]).await;
     bench.show().await;
     assert_eq!(there().await, [5, 9, 10]);
@@ -267,8 +268,8 @@ async fn two_tabs_send_at_once() {
     }
     let [one, two] = &mut tabs;
     let (a, b) = (
-        ClientMsg::Send(message("a", 0)),
-        ClientMsg::Send(message("b", 0)),
+        ClientMsg::Send(Box::new(message("a", 0))),
+        ClientMsg::Send(Box::new(message("b", 0))),
     );
     // The first tab double-clicks.
     tokio::join!(
@@ -329,7 +330,7 @@ async fn a_tab_hears_every_state_of_its_message_once_and_in_order() {
     };
     assert_eq!(tab.until(listens).await, AgentLink::Polling);
 
-    let send = ClientMsg::Send(message("a", 0));
+    let send = ClientMsg::Send(Box::new(message("a", 0)));
     tab.say(&send).await;
     assert_eq!(soon(inbox).await.unwrap().unwrap().confirm().len(), 1);
     // Sent again after a lost connection: the tab must hear that it had arrived.
@@ -430,7 +431,7 @@ async fn a_tab_is_told_about_frames_that_cannot_be_taken() {
         text: String::new(),
         ..message("a", 0)
     };
-    tab.say(&ClientMsg::Send(empty)).await;
+    tab.say(&ClientMsg::Send(Box::new(empty))).await;
     let refused = |msg| match msg {
         ServerMsg::Refused { client_id, why } => Some((client_id, why)),
         _ => None,
@@ -877,6 +878,8 @@ async fn each_tab_hears_which_of_its_changes_the_rows_have() {
         pins: pins(&[("w", w)]),
         live,
         edited: None,
+        joints: BTreeMap::new(),
+        pose: false,
     };
     one.say(&change("30mm", true)).await;
     let mut building = false;

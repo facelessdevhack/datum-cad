@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Apart, ApartSpec, BBox, ChainStep, ChunkId, Curve, Face, Mountings, NodeRole, SourceRef,
-    Surface,
+    Apart, ApartSpec, BBox, ChainStep, ChunkId, Curve, Face, JointChange, JointEdit, JointRow,
+    Mountings, Movable, MoveRow, NodeRole, Pull, Settle, Settled, SourceRef, Stand, Surface,
 };
 
 // ---------------------------------------------------------------------------
@@ -33,11 +33,14 @@ pub enum ClientMsg {
     /// The Reload button: build the opened design again.
     Reload,
     /// The user pressed Send.
-    Send(ViewerMessage),
+    Send(Box<ViewerMessage>),
     /// The builds this tab still refers to: the one it shows, and those of the picks in a
     /// message that is being written or on its way. The server keeps their geometry until the
     /// next list or the end of the connection.
-    RefersTo { builds: Vec<u64> },
+    ///
+    /// `scenes`: those of them whose scene it shows or holds back. Only of these may parts still
+    /// be moved.
+    RefersTo { builds: Vec<u64>, scenes: Vec<u64> },
     /// An exact query; answered by [`ServerMsg::Answer`] with the same `request`.
     Query {
         request: u64,
@@ -59,10 +62,21 @@ pub enum ClientMsg {
         live: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edited: Option<BTreeMap<String, u64>>,
+        /// The joint values the user has set or taken back since the last change, by
+        /// [`crate::Joint::name`]. Not the others: those stay as the server has them, whatever
+        /// another tab has done to them.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        joints: BTreeMap<String, JointEdit>,
+        /// These are the numbers of a pose that was let go ([`crate::Settled::Numbers`]), all of them
+        /// or none: when one of the user's values is refused, also one from before, nothing of the
+        /// pose is kept, and [`ServerMsg::Failed`] says so. Without it they were typed: what is refused
+        /// stays in its row with the reason, to be put right.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pose: bool,
     },
-    /// Parameter panel: drop every pin and rebuild.
+    /// Parameter panel: drop every pin and every joint value and rebuild.
     ResetParams,
-    /// Parameter panel: write the wrapper file for the current pins.
+    /// Parameter panel: write the wrapper file for the current pins. Joint values are not in it.
     SaveParams,
 }
 
@@ -81,6 +95,9 @@ pub struct ViewerMessage {
     /// The values the user tried in the parameter panel and wants in the source ("Send to
     /// agent").
     pub parameters: Vec<ParamChange>,
+    /// The same for joints: of every row of [`Params::joints`] with a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<JointChange>,
     /// What the 3D view showed when they pressed Send. What it showed at each click is in the
     /// picks: between two clicks the user turns the model.
     pub view: ViewState,
@@ -382,6 +399,9 @@ pub enum ServerMsg {
     /// The wrapper was written.
     ParamsSaved {
         path: String,
+        /// So many joint values are tried and are not in the file: the user has to hear that.
+        #[serde(default)]
+        joints_left_out: u32,
     },
     /// Something the user asked for failed (a wrapper not written, a frame not understood).
     Failed {
@@ -405,7 +425,8 @@ pub struct BuildStatus {
     pub shown: Option<u64>,
     /// The last build that came to an end, well or not. While one runs this is an earlier one.
     pub finished: Option<u64>,
-    /// The values the scene on screen was built with that the source does not have.
+    /// The values the scene on screen was built with that the source does not have. Those of joints
+    /// too, each under its [`crate::Joint::name`].
     pub tried: Vec<ParamChange>,
 }
 
@@ -532,6 +553,18 @@ pub enum Query {
     Point(PointOn),
     /// How the assemblies of the scene are mounted. It can take minutes.
     Mounting,
+    /// What can be moved by hand ([`crate::moving`]). A tab asks once for every scene with
+    /// assemblies. The answer is kept and also brings the joint rows of the panel.
+    Movable,
+    /// One step of a drag, answered by [`Answer::Stand`].
+    Pull(Pull),
+    /// The pointer rests, and a [`Query::Pull`] has stopped with the part still away from it:
+    /// another way to stand, which [`Answer::OtherWay`] has.
+    OtherWay(Pull),
+    /// One step towards the value of a row, answered by [`Answer::Stand`].
+    Move(MoveRow),
+    /// Somebody has let go.
+    Settle(Settle),
 }
 
 /// Which point of an edge or a face is meant.
@@ -590,6 +623,16 @@ pub enum Answer {
     },
     /// An assembly without an order is in it too, with the reason ([`crate::NoOrder`]).
     Mounting(Mountings),
+    Movable(Movable),
+    /// To [`Query::Pull`] and [`Query::Move`].
+    Stand(Stand),
+    /// The poses from where the question started to the other way to stand, to be shown one after
+    /// another in about half a second. Each is inside every range, and the drag can go on from any of
+    /// them. Empty: there is none, the parts stay.
+    OtherWay {
+        way: Vec<Stand>,
+    },
+    Settled(Settled),
 }
 
 /// What is known exactly about a measurement; a field is absent where it has no meaning.
@@ -688,6 +731,10 @@ impl std::fmt::Display for QueryError {
 pub struct Params {
     pub of: ParamsOf,
     pub rows: Vec<ParamRow>,
+    /// The joints that have a row of their own, and those with a tried value. They are known some
+    /// seconds after the build, when its parts can be moved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<JointRow>,
     /// So many [`ClientMsg::SetParams`] and [`ClientMsg::ResetParams`] of this connection are in
     /// these rows, so an answer to an earlier one is not taken for one to the last.
     pub heard: u64,
@@ -711,13 +758,13 @@ pub enum ParamsOf {
 /// say, so a rebuild cannot change what it was about.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParamChange {
-    /// [`ParamRow::name`].
+    /// [`ParamRow::name`]; of a joint [`crate::Joint::name`].
     pub name: String,
     /// The expression that sets it now, which is what the agent edits.
     pub source: Option<SourceRef>,
     /// What that comes to, with its unit; `None`: nothing sets it.
     pub from: Option<String>,
-    /// The value tried, as typed (`4mm`).
+    /// The value tried, as typed (`4mm`). Of a joint also `released` ([`crate::JointPin`]).
     pub to: String,
     /// The formula the value replaces.
     pub formula: Option<String>,
@@ -745,7 +792,8 @@ pub struct ParamRow {
     pub pin: Option<String>,
     /// The default is a formula over other parameters.
     pub formula: Option<String>,
-    /// A slider's ends, in `unit`.
+    /// A slider's ends, in `unit`. Of a parameter that sets the position of a joint they are the
+    /// range of the joint, as soon as that is known.
     pub range: Option<[f64; 2]>,
     /// Why the pin was refused.
     pub error: Option<String>,

@@ -772,6 +772,10 @@ enum Command {
     /// The viewer's search for the mounting order (internal).
     #[command(name = "__display-mounting", hide = true)]
     DisplayMounting { dir: PathBuf },
+
+    /// Internal: move the parts of a scene by hand.
+    #[command(name = "__display-motion", hide = true)]
+    DisplayMotion { dir: PathBuf },
     /// The viewer's pictures (internal).
     #[command(name = "__display-render", hide = true)]
     DisplayRender(display::DisplayRenderArgs),
@@ -1158,6 +1162,7 @@ fn run(command: Command) -> ExitCode {
         Command::Lookup(args) => display::run(display::DisplayCommand::Lookup(args)),
         Command::DisplayBuild(args) => display::run(display::DisplayCommand::Build(args)),
         Command::DisplayQuery { dir } => display::run(display::DisplayCommand::Query { dir }),
+        Command::DisplayMotion { dir } => display::run(display::DisplayCommand::Motion { dir }),
         Command::DisplayMounting { dir } => display::run(display::DisplayCommand::Mounting { dir }),
         Command::DisplayRender(args) => display::run(display::DisplayCommand::Render(args)),
         Command::Inspect {
@@ -1238,15 +1243,16 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// §11.4); a broken one rejects the compile with its own diagnostics (the result's source is
 /// then the calibration's files).
 fn compile_input(file: &Path) -> CompileResult {
-    compile_changed(file, load_calibration(file), |_| {})
+    compile_changed(file, load_calibration(file), |_| {}, None)
 }
 
 /// [`compile_input`] with the calibration `loaded` of `file`, and of the module as `change` leaves
-/// it.
+/// it. `joints`: positions to put in place of the source's ([`datum_core::joints`]).
 pub(crate) fn compile_changed(
     file: &Path,
     loaded: datum_core::calibration::discover::Loaded,
     change: impl Fn(&mut datum_core::module::LoadedModule) + Sync,
+    joints: Option<&datum_core::joints::JointValues>,
 ) -> CompileResult {
     if loaded.has_errors() {
         return CompileResult {
@@ -1259,14 +1265,27 @@ pub(crate) fn compile_changed(
     let calibration = loaded.calibration;
     let compile = || {
         let mut loaded = datum_core::module::load(file);
+        // The keys of the parameters as the source has them, before `change`.
+        let request = joints.map(|values| datum_core::joints::JointRequest {
+            parameters: datum_core::tune::discover(&loaded),
+            values: values.clone(),
+        });
         change(&mut loaded);
-        datum_core::pipeline::compile_loaded(
-            loaded,
-            file,
-            datum_core::pipeline::Phase::Check,
-            &std::collections::BTreeMap::new(),
-            &calibration,
-        )
+        match &request {
+            Some(request) => datum_core::pipeline::compile_loaded_with_joints(
+                loaded,
+                file,
+                request,
+                &calibration,
+            ),
+            None => datum_core::pipeline::compile_loaded(
+                loaded,
+                file,
+                datum_core::pipeline::Phase::Check,
+                &std::collections::BTreeMap::new(),
+                &calibration,
+            ),
+        }
     };
     let spawned = std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -3004,17 +3023,8 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
     // WHICH assembly: the EMITTED deliverable(s), never a non-emitted last-built shape
     // (each analysed on the design scoped to it, `Design::scoped_to`).
     let targets = assembly_targets(&result, design);
-    if let (Some(out), true) = (output, targets.len() > 1) {
-        let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
-        report::error(format_args!(
-            "`-o {}` is ambiguous: the program emits {} assemblies ({}), and one \
-             assembled STEP names one of them. Emit one assembly per file (or run `datum \
-             assembly` without `-o` to check them all).",
-            out.display(),
-            names.len(),
-            names.join(", ")
-        ));
-        return ExitCode::from(2);
+    if let Some(code) = output.and_then(|out| ambiguous_output(&targets, out, "assembled STEP")) {
+        return code;
     }
     // The verdict cache: the laser plates, then each deliverable's report, are reused on an
     // unchanged design (and the spring checks a later `verify` / `export` runs are stored as
@@ -3164,6 +3174,22 @@ fn assembly_targets(
     } else {
         emitted.into_iter().take(1).collect()
     }
+}
+
+/// Exit 2 when `-o` holds one assembly (`what` it is written as) and there are several.
+fn ambiguous_output(targets: &[AssemblyTarget], out: &Path, what: &str) -> Option<ExitCode> {
+    if targets.len() <= 1 {
+        return None;
+    }
+    let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
+    report::error(format_args!(
+        "`-o {}` is ambiguous: the program emits {} assemblies ({}), and one {what} holds one of \
+         them. Emit one assembly per file (or run `datum assembly` without `-o` to check them all).",
+        out.display(),
+        names.len(),
+        names.join(", ")
+    ));
+    Some(ExitCode::from(2))
 }
 
 /// `datum assembly` for ONE deliverable: `design` is scoped to it (its root graph,
@@ -4312,7 +4338,17 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
                 }
             };
         }
-        match robot_plan(design, output, &source) {
+        // The EMITTED assembly, as `datum assembly` picks it: never what else the program built.
+        let targets = assembly_targets(&result, design);
+        if let Some(code) = ambiguous_output(&targets, output, "robot plan") {
+            return code;
+        }
+        let target = targets.first();
+        if let Some(t) = target.filter(|_| result.emits.len() > 1) {
+            report::note(format_args!("the plan is for `{}`", t.name));
+        }
+        let design = datum_core::joint::scoped_design(design, target.and_then(|t| t.root));
+        match robot_plan(&design, output, &source) {
             Ok(message) => {
                 println!("{message}");
                 ExitCode::SUCCESS

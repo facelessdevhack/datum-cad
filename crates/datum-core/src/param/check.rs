@@ -502,7 +502,7 @@ pub fn check_compiled_bindings(
                     });
                 }
             }
-            Some(Sym::Const) => rep.constant += 1,
+            Some(Sym::Const | Sym::Written(_)) => rep.constant += 1,
             Some(Sym::Untracked | Sym::WithLetters(_)) | None => rep.untracked += 1,
         }
     }

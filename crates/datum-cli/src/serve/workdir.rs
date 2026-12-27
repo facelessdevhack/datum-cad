@@ -126,4 +126,14 @@ impl GenDir {
     pub fn mounting_log(&self) -> PathBuf {
         self.0.path().join("mounting.log")
     }
+
+    pub fn motion_log(&self) -> PathBuf {
+        self.0.path().join("motion.log")
+    }
+
+    /// The positions the user gives to joints, for the build child. Not in `out`, which is what
+    /// that one writes.
+    pub fn joints(&self) -> PathBuf {
+        self.0.path().join("joints.json")
+    }
 }

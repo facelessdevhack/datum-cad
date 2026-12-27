@@ -17,6 +17,7 @@
 
 use crate::ast::Program;
 use crate::diag::Diagnostic;
+use crate::joints::JointRequest;
 use crate::units::Quantity;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -85,6 +86,9 @@ pub struct CompileResult {
     /// thread call without a clearance argument takes its clearance from it. `None`: datum's
     /// tested threads (the compile is exactly the uncalibrated one).
     pub calibration: crate::calibration::Calibration,
+    /// The design's mechanism joints, when the compile was asked about them
+    /// ([`compile_loaded_with_joints`]) and reached their evaluation.
+    pub joints: Option<crate::joints::JointReport>,
 }
 
 impl CompileResult {
@@ -205,7 +209,7 @@ pub fn compile_up_to_calibrated(
 
     // The rest of the pipeline (typeck → eval → check) is shared with the MODULE
     // compile, which arrives with an already-flattened program. Drive it here.
-    run_semantic_phases(&mut result, up_to, overrides);
+    run_semantic_phases(&mut result, up_to, overrides, None);
     result
 }
 
@@ -218,6 +222,7 @@ fn run_semantic_phases(
     result: &mut CompileResult,
     up_to: Phase,
     overrides: &BTreeMap<String, Quantity>,
+    joints: Option<&JointRequest>,
 ) {
     // --- Phase: Typeck ---
     let typeck = crate::typeck::check_program(&result.program);
@@ -234,14 +239,33 @@ fn run_semantic_phases(
     // ENTRY compilation (the CLI / pipeline always build a deliverable), so a
     // missing `fn main` — or a `main` that emits nothing — is a HARD ERROR here, not
     // a silent "OK; 0 obligations".
-    let eval =
-        crate::eval::evaluate_entry_calibrated(&result.program, overrides, &result.calibration);
+    let (mut eval, positions) = crate::eval::evaluate_entry_positions(
+        &result.program,
+        overrides,
+        &result.calibration,
+        joints.is_some(),
+    );
     result.diagnostics.extend(eval.diagnostics);
     result.emits = eval.emits;
     result.default_process = eval.default_process;
     result.reached = Some(Phase::Eval);
     if up_to == Phase::Eval || result.has_errors() {
         return;
+    }
+    // Before anything solves the machine.
+    if let Some(request) = joints {
+        let applied = crate::joints::apply(
+            request,
+            &mut eval.design,
+            &result.emits,
+            &result.source,
+            &positions,
+        );
+        result.joints = Some(applied.report);
+        result.diagnostics.extend(applied.diagnostics);
+        if result.has_errors() {
+            return;
+        }
     }
 
     // --- Phase: Check ---
@@ -471,6 +495,37 @@ pub fn compile_loaded(
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
 ) -> CompileResult {
+    compile_module(loaded, entry, up_to, overrides, calibration, None)
+}
+
+/// [`compile_loaded`] through the full pipeline, with the joint values of `joints` in place of
+/// the positions the source gives, and [`CompileResult::joints`] telling what the design's
+/// joints are ([`crate::joints`]).
+pub fn compile_loaded_with_joints(
+    loaded: crate::module::LoadedModule,
+    entry: &Path,
+    joints: &JointRequest,
+    calibration: &crate::calibration::Calibration,
+) -> CompileResult {
+    let overrides = BTreeMap::new();
+    compile_module(
+        loaded,
+        entry,
+        Phase::Check,
+        &overrides,
+        calibration,
+        Some(joints),
+    )
+}
+
+fn compile_module(
+    loaded: crate::module::LoadedModule,
+    entry: &Path,
+    up_to: Phase,
+    overrides: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+    joints: Option<&JointRequest>,
+) -> CompileResult {
     let mut result = CompileResult {
         program: loaded.program,
         source: loaded.source,
@@ -499,7 +554,7 @@ pub fn compile_loaded(
             project_diags = diags;
         }
     }
-    run_semantic_phases(&mut result, up_to, overrides);
+    run_semantic_phases(&mut result, up_to, overrides, joints);
     result.diagnostics.extend(project_diags);
     result
 }
@@ -535,7 +590,7 @@ pub fn compile_path_with_sibling_calibrated(
     if result.has_errors() {
         return result;
     }
-    run_semantic_phases(&mut result, Phase::Check, &BTreeMap::new());
+    run_semantic_phases(&mut result, Phase::Check, &BTreeMap::new(), None);
     result
 }
 

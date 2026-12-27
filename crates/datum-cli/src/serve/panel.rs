@@ -14,6 +14,7 @@ use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, SourceRef};
 use tokio::sync::{oneshot, Mutex};
 
 use super::handle::{NotTaken, Panel};
+use super::joints::{JointEdits, JointPanel};
 use crate::configure;
 use crate::display::source::Places;
 
@@ -69,6 +70,7 @@ pub(super) struct PanelState {
     unread: bool,
     /// What an earlier wrapper held and could not be taken over.
     pub lost: Option<String>,
+    pub joints: JointPanel,
 }
 
 /// The rows as the source has them at one moment, and what they come to.
@@ -109,6 +111,7 @@ impl PanelState {
             given: Vec::new(),
             unread: true,
             lost: None,
+            joints: JointPanel::default(),
         }
     }
 
@@ -174,6 +177,27 @@ impl PanelState {
             .collect()
     }
 
+    /// A change of parameters and joints: both are taken, or neither.
+    ///
+    /// Refused, it stays in the rows as it was typed. But of a `pose` nothing stays: nobody has typed
+    /// it, and its numbers would take effect later, when something else is put right.
+    pub fn take(
+        &mut self,
+        pins: Pins,
+        edited: Option<&BTreeMap<String, u64>>,
+        joints: &JointEdits,
+        pose: bool,
+    ) -> Result<(), String> {
+        let typed = pose.then(|| self.refused.clone());
+        let undo = self.joints.set(joints, pose)?;
+        self.set(pins, edited).inspect_err(|_| {
+            self.joints.undo(undo);
+            if let Some(typed) = typed {
+                self.refused = typed;
+            }
+        })
+    }
+
     /// Replace the pins. Refused as a whole when one is wrong: the old ones stay in force and
     /// the rows show what was typed and why not. Pins the source has no parameter for are left
     /// out: the page that sent them has not heard yet that it is gone.
@@ -218,7 +242,7 @@ impl PanelState {
 
     /// Whether there is anything to try.
     pub fn is_empty(&self) -> bool {
-        self.of == Of::Design && self.rows.is_empty()
+        self.of == Of::Design && self.rows.is_empty() && self.joints.is_empty()
     }
 
     fn row(&self, key: &str) -> Option<&Row> {
@@ -306,6 +330,7 @@ impl PanelState {
     /// The agent shows its source: from here on that is the truth about the values it has got.
     pub fn agent_shows(&mut self) {
         self.unread = true;
+        self.joints.agent_shows();
         for name in std::mem::take(&mut self.received) {
             let Some(value) = self.pins.remove(&name) else {
                 continue;
@@ -325,8 +350,9 @@ impl PanelState {
     /// The values the agent had got before it called `show` that the source on screen has not.
     /// Said once.
     pub fn not_taken(&mut self) -> Vec<NotTaken> {
+        let mut joints = self.joints.not_taken();
         if self.unread {
-            return Vec::new();
+            return joints;
         }
         let given = std::mem::take(&mut self.given);
         let has = |change: &ParamChange| {
@@ -334,7 +360,7 @@ impl PanelState {
             row.is_some_and(|row| row.comes_to(&change.to))
         };
         let missing = given.into_iter().filter(|change| !has(change));
-        missing
+        let mut missing: Vec<NotTaken> = missing
             .map(|change| {
                 let row = self.row(&change.name);
                 NotTaken {
@@ -345,7 +371,9 @@ impl PanelState {
                     wanted: change.to,
                 }
             })
-            .collect()
+            .collect();
+        missing.append(&mut joints);
+        missing
     }
 
     /// What `pins` change, as far as the rows are known.
@@ -364,7 +392,7 @@ impl PanelState {
     }
 
     /// The panel as a tab shows it of which `heard` changes were taken; `None` for a design
-    /// without parameters.
+    /// without anything to try.
     pub fn wire(&self, heard: u64) -> Option<Params> {
         if self.is_empty() {
             return None;
@@ -385,7 +413,7 @@ impl PanelState {
                 own,
                 pin: pins.get(&row.tune.key).cloned(),
                 formula: row.tune.arg.formula.clone(),
-                range: range(own, value),
+                range: (self.joints.range(&row.tune.key)).or_else(|| range(own, value)),
                 error: error(&row.tune.key),
                 since: row.since,
             }
@@ -400,6 +428,7 @@ impl PanelState {
             },
             rows: rows.collect(),
             heard,
+            joints: self.joints.wire(),
         })
     }
 }
