@@ -9,18 +9,25 @@ use datum_view_proto::{Answer, Movable, Query, QueryError, Settled, Stand, Stand
 
 /// The steps of a drag whose times are kept: the last ones.
 const TIMES: usize = 1000;
-/// Drags that are open at once. A tab that is gone never lets go, and each that comes is a new one.
+/// Drags that are open at once. One that was given up never ends, nor does any of a tab that is gone.
 const OPEN: usize = 16;
 
-/// The drags of one build, one for each tab.
+/// The tab, and the number the drag has in it.
+type Key = (Option<u64>, u64);
+
+/// The drags of one build. A tab can have several at once: one in the hand, others that are still on
+/// their way.
 pub(super) struct Drags {
     generation: u64,
-    open: BTreeMap<Option<u64>, Drag>,
+    open: BTreeMap<Key, Drag>,
+    /// How many questions there were.
+    heard: u64,
 }
 
 struct Drag {
-    number: u64,
     what: String,
+    /// The last question of it.
+    heard: u64,
     steps: usize,
     /// Of the last [`TIMES`] steps, in no order.
     times: Vec<Duration>,
@@ -35,6 +42,7 @@ impl Drags {
         Drags {
             generation,
             open: BTreeMap::new(),
+            heard: 0,
         }
     }
 
@@ -65,28 +73,25 @@ impl Drags {
             Query::Settle(settle) => (settle.drag, format!("node {}", settle.assembly)),
             _ => return,
         };
-        if self
-            .open
-            .get(&tab)
-            .is_some_and(|drag| drag.number != number)
-        {
-            self.end(tab, "given up");
-        }
-        if self.open.len() >= OPEN && !self.open.contains_key(&tab) {
-            // Tabs are numbered as they come: the first is the one gone the longest.
-            if let Some(&oldest) = self.open.keys().next() {
+        let key = (tab, number);
+        if self.open.len() >= OPEN && !self.open.contains_key(&key) {
+            // No tab says that it has given one up.
+            let oldest = self.open.iter().min_by_key(|(_, drag)| drag.heard);
+            if let Some(oldest) = oldest.map(|(key, _)| *key) {
                 self.end(oldest, "given up");
             }
         }
-        let drag = self.open.entry(tab).or_insert_with(|| Drag {
-            number,
+        self.heard += 1;
+        let drag = self.open.entry(key).or_insert_with(|| Drag {
             what,
+            heard: 0,
             steps: 0,
             times: Vec::new(),
             slowest: Duration::ZERO,
             stopped: String::new(),
             failed: None,
         });
+        drag.heard = self.heard;
         if !matches!(query, Query::Settle(_)) {
             drag.step(took);
         }
@@ -121,12 +126,12 @@ impl Drags {
                     tracing::info!(generation, ?tab, drag = number, ms, ?why, "no numbers");
                 }
             }
-            self.end(tab, "let go");
+            self.end(key, "let go");
         }
     }
 
-    fn end(&mut self, tab: Option<u64>, how: &str) {
-        let Some(mut drag) = self.open.remove(&tab) else {
+    fn end(&mut self, key: Key, how: &str) {
+        let Some(mut drag) = self.open.remove(&key) else {
             return;
         };
         drag.times.sort_unstable();
@@ -134,8 +139,8 @@ impl Drags {
         let p95 = (drag.times.get(i.saturating_sub(1))).map_or(0, |took| took.as_millis());
         tracing::info!(
             generation = self.generation,
-            ?tab,
-            drag = drag.number,
+            tab = ?key.0,
+            drag = key.1,
             what = drag.what,
             steps = drag.steps,
             p95_ms = p95,
@@ -148,8 +153,8 @@ impl Drags {
     }
 
     pub fn end_all(&mut self) {
-        for tab in self.open.keys().copied().collect::<Vec<_>>() {
-            self.end(tab, "given up");
+        for key in self.open.keys().copied().collect::<Vec<_>>() {
+            self.end(key, "given up");
         }
     }
 }
@@ -251,7 +256,7 @@ mod tests {
             drags.heard(Some(99), &step(1), Err(&gone), Duration::from_millis(1));
         }
         assert_eq!(drags.open.len(), OPEN);
-        let last = &drags.open[&Some(99)];
+        let last = &drags.open[&(Some(99), 1)];
         assert_eq!((last.steps, last.times.len()), (5 * TIMES + 1, TIMES));
     }
 
@@ -301,6 +306,46 @@ mod tests {
         }
         for part in ["drag=2", "how=\"given up\"", "failed="] {
             assert!(lines[2].contains(part), "{part}: {log}");
+        }
+    }
+    // Value: protects=two machines that one tab moves at the same time leave a line each, with all
+    // their steps, also beside drags that nobody lets go; fails_when=a question of the other one
+    // counts as the end of a drag.
+    #[test]
+    fn two_drags_of_one_tab_at_once_have_a_line_each() {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut drags = Drags::new(3);
+            let mut heard = |query: &Query, answer: &Answer| {
+                drags.heard(Some(1), query, Ok(answer), Duration::from_millis(2));
+            };
+            for abandoned in 3..23 {
+                heard(&step(1), &stopped());
+                heard(&step(abandoned), &stopped());
+                heard(&step(2), &stopped());
+            }
+            for drag in [1, 2] {
+                let settle = Query::Settle(Settle {
+                    drag,
+                    assembly: 4,
+                    from: Vec::new(),
+                    at: Vec::new(),
+                    typed: Vec::new(),
+                });
+                heard(&settle, &Answer::Settled(Settled::Unchanged));
+            }
+        });
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        for drag in ["drag=1 ", "drag=2 "] {
+            let lines: Vec<&str> = log.lines().filter(|l| l.contains(drag)).collect();
+            assert_eq!(lines.len(), 1, "{log}");
+            assert!(lines[0].contains("steps=20 "), "{log}");
+            assert!(lines[0].contains("how=\"let go\""), "{log}");
         }
     }
 }
