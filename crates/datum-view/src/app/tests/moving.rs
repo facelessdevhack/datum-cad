@@ -666,6 +666,29 @@ fn a_build_that_fails_puts_the_parts_back() {
 }
 
 #[test]
+/// The list of its problems pushes the model aside, and would pull the held part along.
+#[test]
+fn a_build_that_fails_does_not_move_the_model_under_the_hand() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    building(&mut rig);
+    rig.settle();
+    let from = rig.screen(PLATE);
+    press(&mut rig, from);
+    hover(&mut rig, from + Vec2::new(20.0, 0.0));
+    let room = rig.app().view_rect;
+    rig.server.get().failed();
+    rig.settle();
+    assert_eq!(rig.app().view_rect, room);
+    rig.key(Key::Escape);
+    let_go(&mut rig, to);
+    assert!(rig.app().view_rect.height() < room.height(), "now it is");
+}
+
 fn press_move_esc_press_and_let_go_while_a_build_runs() {
     let mut rig = ready();
     let s = machine_scene(12);

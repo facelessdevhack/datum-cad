@@ -230,6 +230,8 @@ pub struct ViewerApp {
     /// Show the parameters as soon as there are any.
     open_params: bool,
     problems: bool,
+    /// The build whose problems are listed below the model.
+    listed: Option<BuildStatus>,
     now: f64,
     view_rect: Rect,
     /// Over which node the pointer is, in words.
@@ -436,6 +438,7 @@ impl ViewerApp {
             tab: Tab::Parts,
             open_params: false,
             problems: false,
+            listed: None,
             now: 0.0,
             view_rect: Rect::NOTHING,
             readout: String::new(),
@@ -1103,14 +1106,14 @@ impl ViewerApp {
             self.beside_the_model(ui, &mut out)
         };
 
-        // A value that fails on the way to another one must not push the model aside.
-        let listed = self.problems && !self.params_panel.dragging();
+        // A value that fails on the way to another one must not push the model aside, and nothing may
+        // move it under a hand that holds a part: that would pull the part along.
+        if !self.moving.held() {
+            let list = self.problems && !self.params_panel.dragging();
+            self.listed = self.build.as_ref().filter(|_| list).cloned();
+        }
         let who = self.who();
-        let trouble = self
-            .build
-            .as_ref()
-            .filter(|_| listed)
-            .and_then(|b| problems::trouble(b, &who));
+        let trouble = (self.listed.as_ref()).and_then(|b| problems::trouble(b, &who));
         let middle = ui.available_rect_before_wrap();
         let t = theme::tokens(ui);
         let list = egui::Frame::new()
