@@ -3,12 +3,19 @@
 //! beside x = 0 and rolled about the y axis by 12 or 25 degrees times a sine; both are as datum's sweep and its dovetail
 //! make them. What lies in the rail and in the tail is known by formula.
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use occt_bop::{BooleanOperation, Operation};
+use occt_bopds::bopalgo::PaveFiller;
+use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_classify::brep_class3d::SolidClassifier;
-use occt_gp::Pnt;
+use occt_geom::{BezierCurve, Curve, HCurve, HSurface, Plane, Surface};
+use occt_gp::{Ax3, Dir, Pnt, Vec3};
+use occt_prim::api::MakeBox;
+use occt_prim::prism::MakePrism;
 use occt_topo::top_abs::State;
-use occt_topo::{Explorer, Shape, ShapeEnum};
+use occt_topo::brep::tool;
+use occt_topo::{Builder, Edge, Explorer, Shape, ShapeEnum, Vertex};
 
 fn read(text: &str) -> Shape {
     occt_topo::brep_tools::read(text).unwrap().shape
@@ -115,4 +122,73 @@ fn a_line_that_ends_beside_a_vertex() {
 #[test]
 fn a_film_whose_sides_change_places() {
     check(12.0, &read(include_str!("nearly_flush/rail_12.brep")));
+}
+
+/// A prism 3 high whose upper face leans by `lean` about the x axis: four corners and, between the first two, an arch that
+/// bows 2 away and comes back. The first corner lies `beside` before the axis, the second one on it.
+fn leaning(lean: f64, beside: f64) -> Shape {
+    let at = |x: f64, y: f64| Pnt::new(x, y * lean.cos(), y * lean.sin());
+    let corners = [at(0.0, -beside), at(10.0, 0.0), at(13.0, 10.0), at(-3.0, 10.0)];
+    let mut wire = MakeWire::new();
+    let arch: HCurve = Arc::new(Curve::Bezier(BezierCurve::new(vec![corners[0], at(5.0, -4.0), corners[1]]).unwrap()));
+    wire.add_edge(MakeEdge::curve(&arch).unwrap().edge().unwrap()).unwrap();
+    for k in 1..4 {
+        wire.add_edge(MakeEdge::from_points(&corners[k], &corners[(k + 1) % 4]).unwrap().edge().unwrap()).unwrap();
+    }
+    let normal = Dir::new(0.0, -lean.sin(), lean.cos()).unwrap();
+    let plane: HSurface = Arc::new(Surface::Plane(Plane::new(Ax3::new(corners[1], normal, Dir::DX).unwrap())));
+    let face = MakeFace::surface_wire(&plane, wire.wire().unwrap(), true).unwrap().face_result().unwrap().as_shape().clone();
+    let prism = MakePrism::new(&face, &Vec3::new(0.0, 0.0, -3.0), false, true).unwrap().shape;
+    // The corner and the side that begins there are only as exact as they have to be to lie on the block.
+    let tol = 1.1 * beside * lean.abs();
+    let near = |s: &Shape, p: &Pnt| Explorer::find(s, ShapeEnum::Vertex).any(|v| tool::pnt(&Vertex::from_shape_unchecked(v)).distance(p) < 1e-9);
+    for e in Explorer::find(&prism, ShapeEnum::Edge).filter(|e| near(e, &corners[0]) && near(e, &corners[3])) {
+        Builder.update_edge_tol(&Edge::from_shape_unchecked(e), tol).unwrap();
+    }
+    for v in Explorer::find(&prism, ShapeEnum::Vertex).filter(|v| near(v, &corners[0]) || near(v, &corners[3])) {
+        Builder.update_vertex_tol(&Vertex::from_shape_unchecked(v), tol).unwrap();
+    }
+    prism
+}
+
+/// The upper face of a block, and that of a prism in it that leans by 0.03 or 0.06 degrees. The section line begins on a side
+/// of the prism, up to 0.2 beside a corner that lies on the block within its tolerance. The arch that joins this corner to the
+/// other end of the line runs far from it: only the crossing with the side gives the line its beginning.
+#[test]
+fn an_arch_that_leaves_the_line_does_not_stand_for_it() {
+    let block = MakeBox::from_corners(&Pnt::new(-9.0, -9.0, -9.0), &Pnt::new(19.0, 19.0, 0.0)).solid().unwrap().into_shape();
+    // (Leaning more, the line begins so near to the corner that the kernel takes the corner for its beginning. That is right
+    // within the tolerance, but such a body is not closed well enough to measure its volume.)
+    for lean in [5e-4_f64, -5e-4, 1e-3, -1e-3] {
+        let beside = 1e-4 / lean.abs();
+        let prism = leaning(lean, beside);
+        // The prism is 130 wide on the far side of the axis and 40/3 on that of the arch, with moments of 700 and 32/3.
+        let above = lean.abs().tan() * if lean > 0.0 { 700.0 } else { 32.0 / 3.0 } * lean.cos().powi(2);
+        let all = 3.0 * lean.cos() * (130.0 + 40.0 / 3.0 + beside * 29.0 / 6.0);
+        for (op, wanted) in [(Operation::Common, all - above), (Operation::Cut, 28.0 * 28.0 * 9.0 - all + above)] {
+            let made = boolean(&block, &prism, op).unwrap_or_else(|e| panic!("{op:?} {lean}: {e}"));
+            let off = volume(&made) - wanted;
+            assert!(off.abs() < 1e-3, "{op:?} {lean}: {off} off");
+        }
+    }
+}
+
+/// Whoever asks for OCCT's own result gets no vertex where the section line of the upper faces begins.
+#[test]
+fn the_beginning_of_the_line_is_not_looked_for_as_in_occt() {
+    let bodies = vec![read(include_str!("nearly_flush/rail_25.brep")), read(include_str!("nearly_flush/tail.brep"))];
+    let made = |mut filler: PaveFiller| -> Vec<Pnt> {
+        filler.set_arguments(bodies.clone());
+        filler.perform();
+        let ds = filler.ds();
+        let new = (ds.nb_source_shapes()..ds.nb_shapes()).map(|i| ds.shape(i as i32));
+        let vertices = new.filter(|s| s.shape_type() == ShapeEnum::Vertex);
+        vertices.map(|s| tool::pnt(&Vertex::from_shape_unchecked(s.clone()))).collect()
+    };
+    // (On the round edge of the tail, 0.13 beside its end.)
+    let x = 0.0088;
+    let beginning = Pnt::new(x, -half_width(x), 10.0);
+    let begins = |filler: PaveFiller| made(filler).iter().any(|p| p.distance(&beginning) < 1e-3);
+    assert!(begins(PaveFiller::new()));
+    assert!(!begins(PaveFiller::as_occt()));
 }

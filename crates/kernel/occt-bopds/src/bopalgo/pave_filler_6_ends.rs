@@ -8,7 +8,7 @@
 //!
 //! Licensed under LGPL-2.1-only WITH OCCT-exception-1.0, as the port around it.
 
-use occt_geom::GeomAdaptorCurve;
+use occt_geom::{GeomAdaptorCurve, GeomCurve};
 use occt_inttools::tools::Tools as IntTools;
 use occt_topo::brep::tool as bt;
 use occt_topo::nc_map::IntSet;
@@ -17,14 +17,14 @@ use occt_topo::{Builder, Face, ShapeEnum};
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::pave_filler_3::edge_edge;
 use crate::bopalgo::pave_filler_6_post::append_vertex;
-use crate::bopds::{Curve, IndexedPbSet, Pave};
+use crate::bopds::{Curve, IndexedPbSet, Pave, PaveBlockHandle};
 use crate::boptools::AlgoTools;
 use crate::error::Result;
 
 impl PaveFiller {
     /// New vertices where the section line crosses pieces of edges that have an end on both faces (`mv_common`), if the
-    /// line does not pass that end and no piece of an edge joins the end to a vertex of the line. A line without any vertex is left alone: there the faces are nearly in one place, and
-    /// the line may lie anywhere.
+    /// line does not pass that end and no piece of an edge that runs in both faces joins the end to a vertex of the line. A
+    /// line without any vertex is left alone: there the faces are nearly in one place, and the line may lie anywhere.
     pub(crate) fn put_lost_ends_on_curve(
         &mut self,
         faces: [&Face; 2],
@@ -40,6 +40,16 @@ impl PaveFiller {
             return Ok(made);
         }
         let tol = nc.tolerance().max(nc.tangential_tolerance());
+        // The ends that a piece of an edge already joins to a vertex of the line: the line only runs along that piece. (The
+        // piece may lie far beside the line, where the faces cross at a flat angle, but never beside the faces.)
+        let mut joined = IntSet::new();
+        for pb in mpb_on_in.iter() {
+            let (v1, v2) = pb.borrow().indices();
+            let end = if paves.contains(&v2) { v1 } else { v2 };
+            if paves.contains(&v1) != paves.contains(&v2) && mv_common.contains(&end) && self.runs_in(faces, pb, tol)? {
+                joined.insert(end);
+            }
+        }
         let line = Builder.make_edge(Some(c3d.clone()), tol);
         for pb in mpb_on_in.iter() {
             let (ne, (v1, v2), range) = (pb.borrow().original_edge(), pb.borrow().indices(), pb.borrow().range());
@@ -47,15 +57,7 @@ impl PaveFiller {
             if ne < 0 || !(is_common(v1) || is_common(v2)) || paves.contains(&v1) || paves.contains(&v2) {
                 continue;
             }
-            // An end that a piece of an edge already joins to a vertex of the line: the line only runs along that piece.
-            let joined = |end: i32| {
-                is_common(end)
-                    && mpb_on_in.iter().any(|other| {
-                        let (a, b) = other.borrow().indices();
-                        (a == end && paves.contains(&b)) || (b == end && paves.contains(&a))
-                    })
-            };
-            if joined(v1) || joined(v2) {
+            if joined.contains(&v1) || joined.contains(&v2) {
                 continue;
             }
             let boxes = [*nc.bnd_box(), *self.ds().shape_info(ne).bnd_box()];
@@ -82,5 +84,24 @@ impl PaveFiller {
             }
         }
         Ok(made)
+    }
+
+    /// Whether a piece of an edge lies on both faces all along, within the tolerance or that of the edge.
+    fn runs_in(&mut self, faces: [&Face; 2], pb: &PaveBlockHandle, tol: f64) -> Result<bool> {
+        let (ne, (t1, t2)) = (pb.borrow().original_edge(), pb.borrow().range());
+        if ne < 0 {
+            return Ok(false);
+        }
+        let e = self.edge(ne)?;
+        let (Some(c), _, _) = bt::curve_transformed(&e)? else { return Ok(false) };
+        let tol = tol.max(bt::tolerance_edge(&e));
+        const PARTS: i32 = 10;
+        for i in 1..PARTS {
+            let p = c.d0(t1 + (t2 - t1) * f64::from(i) / f64::from(PARTS))?;
+            if !self.context.is_valid_point_for_faces(&p, faces[0], faces[1], tol)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
