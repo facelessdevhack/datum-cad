@@ -258,6 +258,15 @@ impl Reach {
         }
     }
 
+    /// The length that is recommended ([`Hold::longer`]), where one is asked for.
+    fn longer(&mut self) -> Option<&mut Option<f64>> {
+        match self {
+            Reach::Engaged { by: Some(hold), .. } => Some(&mut hold.longer),
+            Reach::Shallow { longer, .. } => Some(longer),
+            _ => None,
+        }
+    }
+
     /// Whether it is long enough (`None`: nobody knows).
     fn kind(&self) -> Option<bool> {
         match self {
@@ -423,10 +432,12 @@ impl Line<'_> {
         found.map(|(length, _)| *length)
     }
 
-    /// Whether something of that part is in the way of the core before the head is down.
+    /// Whether something of that part is in the way of the core before the head is down. (It cuts its way into a hole that
+    /// is too narrow for it, but only where that is its thread: one for an insert is wider, and has a floor.)
     fn is_blocked(&self, bolt: Shank) -> bool {
         let tip = self.under_head - bolt.length + bolt.digs();
-        !is_narrow(self.thread) && self.thread.iter().any(|s| !s.free && s.high > tip)
+        let cuts = matches!(self.held, Held::Thread) && is_narrow(self.thread);
+        !cuts && self.thread.iter().any(|s| !s.free && s.high > tip)
     }
 }
 
@@ -647,7 +658,12 @@ impl Stacked {
             return known.clone();
         }
         let mut head = Head::default();
-        let reach = stacked(design, conn, parts, &mut head, backend);
+        let mut reach = stacked(design, conn, parts, &mut head, backend);
+        let is_held = reach.kind() == Some(true);
+        if let Some(longer) = reach.longer() {
+            let shown = |from: f64| shown_longer(design, conn, parts, (from, is_held), backend);
+            *longer = longer.and_then(shown);
+        }
         let measured = (reach, head);
         self.0.push((alike, measured.clone()));
         measured
@@ -713,6 +729,40 @@ fn stacked(
     *head = found.head();
     let _ = backend.arena_truncate(mark);
     known
+}
+
+/// The first standard length from `from` on, longer than that of the bolt of `conn`, that is held with nothing to tell of
+/// it wherever the bolt may be; else the first that is held at all where that one is not (`is_held`). Each is tried as if
+/// the design had it, up to one that is not shown to hold: what is in its way is in that of a longer one, too.
+fn shown_longer(
+    design: &Design,
+    conn: &Connector,
+    parts: [Option<Level>; 2],
+    (from, is_held): (f64, bool),
+    backend: &mut impl GeometryBackend,
+) -> Option<f64> {
+    let nominal = Shank::of(design, conn)?.nominal;
+    let lengths = crate::norms::cap_screw(nominal)?.standard_lengths;
+    let mut design = design.clone();
+    let mut held = None;
+    for length in lengths.iter().filter(|length| **length >= from) {
+        let screw = design.standard_parts.get_mut(conn.fastener()?)?;
+        screw.dimensions.get_mut("length")?.value = *length;
+        let reach = stacked(&design, conn, parts, &mut Head::default(), backend);
+        let Reach::Engaged {
+            deep,
+            by: Some(hold),
+            ..
+        } = reach
+        else {
+            break;
+        };
+        if !hold.is_little(deep, nominal) {
+            return Some(*length);
+        }
+        held = held.or(Some(*length));
+    }
+    held.filter(|_| !is_held)
 }
 
 /// `known` of a bolt at the holes that were `found`, once it is shown that no place was missed where it is otherwise

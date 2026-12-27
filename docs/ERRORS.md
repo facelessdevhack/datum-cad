@@ -1052,7 +1052,7 @@ straight way for the tool), widen the hole, or use a shorter bolt.
 #### W0560 — a bolt is held by little, or by nothing that is modelled (warning; `datum assembly`)
 A bolt should be in its thread by its diameter at least (an M3 by 3 mm), or by all of the height of its nut.
 With less the design is accepted, exit `0`, and this warning says how much it is and which standard length
-is enough, or that none is and the hole is the reason. (With less than one turn there is no order.) The same warning tells of a bolt in a hole wider than
+is enough in every hole the bolt may be in, or that none is and the hole is the reason. (With less than one turn there is no order.) The same warning tells of a bolt in a hole wider than
 its thread, where the design states no nut and no insert. Equal bolts of one pair of parts, with equal nuts or inserts, are told once.
 ```
 warning[W0560]: the 2 bolts `M3x12` through `lid` (part #1) are only 2 mm in the thread in `base`

@@ -574,8 +574,8 @@ fn a_cover_over_one_of_two_holes_refuses_no_bolt() {
 }
 
 // Value: protects=the length that is recommended holds, and is one that can be bought; fails_when=it is found by a
-// subtraction, over a gap in the thread, or where the floor is in the way; why_new=found by reading; seam=the parts are
-// hand geometry; no_claim=sizes without a norm
+// subtraction, over a gap in the thread, where the floor is in the way, or at one hole of two; why_new=found by reading;
+// seam=the parts are hand geometry; no_claim=sizes without a norm
 #[test]
 fn the_recommended_length_holds() {
     for at in BOTH {
@@ -596,6 +596,29 @@ fn the_recommended_length_holds() {
         // (In 5 mm an M3x16 would stand on the floor.)
         let short = stack([2.5, -5.0, 1.0], 10.0, M3X12, at);
         warns(&short, &["only 2 mm in the thread", "no longer bolt helps"]);
+        // (Nor in a bore so deep for an insert, whose walls are wider than the thread.)
+        let insert = |deep: f64| {
+            let bolt = format!("{M3X12}, thread_insert(M3, 4mm)");
+            stack([4.2, -deep, 1.0], 10.0, &bolt, at)
+        };
+        let little = "only 2 mm in the insert";
+        warns(&insert(5.0), &[little, "no longer bolt helps"]);
+        warns(&insert(7.0), &[little, "take a length of 16 mm"]);
+    }
+    // (At x = -8 the head is 1 mm deeper, and the hole so deep.)
+    let two = |deep: f64, hole: &dyn Fn(f64, [f64; 3]) -> String| {
+        let base = [hole(8.0, TAPPED), hole(-8.0, [2.5, -deep, 1.0])];
+        let lid = [
+            hole(8.0, [3.4, -1.0, 11.0]),
+            hole(-8.0, [3.4, -1.0, 11.0]),
+            hole(-8.0, [7.0, 9.0, 11.0]),
+        ];
+        let [base, lid] = [plate([-20.0, 0.0], &base), plate([0.0, 10.0], &lid)];
+        bolted(&base, &lid, M3X12, None)
+    };
+    for hole in [&hole as &dyn Fn(f64, [f64; 3]) -> String, &square] {
+        warns(&two(4.0, hole), &["only 2 mm", "no longer bolt helps"]);
+        warns(&two(15.0, hole), &["only 2 mm", "take a length of 16 mm"]);
     }
     is(
         &stack(TAPPED, 11.7, M3X12, None),
