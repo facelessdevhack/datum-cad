@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.17.0] - 2026-12-27
+
+### Fixed
+
+- **A bolt without a locator is only ordered when no other place for it would fail.** Only round holes counted as places. A
+  square hole, a slot, a window or a hole in an STL part, where the bolt is too short or falls into a wide bore, was not
+  looked at, and `datum assembly` said ORDERED. Openings of every shape are places now (#187, #215), also where the kernel
+  cannot measure or mesh a piece (#216, #221). Before a bolt is ordered, a second step that uses nothing of the search
+  goes over the whole plane and shows that no place was missed; before one is told to be too short, too. Where that cannot
+  be shown the result is INDETERMINATE, and the report says why.
+
+### Changed
+
+- Adjustable brackets, crossing slots, square holes and lids with many vents are ordered now where they were INDETERMINATE.
+- Some bolts that were ordered are INDETERMINATE now, because another place may exist that does not hold them. State where
+  the hole is with a locator.
+- Bolts through countersunk holes without a thread take up to three times the time in `datum assembly`.
+
 ## [0.45.16.0] - 2026-12-27
 
 ### Fixed
