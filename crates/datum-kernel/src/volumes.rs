@@ -55,6 +55,18 @@ pub(crate) fn area_of(s: &Shape) -> Answer<f64> {
     Ok(measured_area_of(s)?.value)
 }
 
+/// The same for who states it, or holds it against another one: an error where it may be off by more than a part in a
+/// million, and by more than 1e-9 mm².
+pub(crate) fn known_area_of(s: &Shape) -> Answer<f64> {
+    let Integral { value, error } = measured_area_of(s)?;
+    // (So that an error that is no number is one too.)
+    let close = error <= f64::max(1e-6 * value, 1e-9);
+    if !close {
+        fail!("an area could not be measured closely enough ({value} mm^2, off by up to {error} mm^2)");
+    }
+    Ok(value)
+}
+
 fn counted(measured: Integral) -> Answer<Integral> {
     if !measured.value.is_finite() {
         fail!("measured a non-finite value");
@@ -151,9 +163,9 @@ impl OcctCtx {
         })
     }
 
-    /// The area (mm²) of all faces of `h`.
+    /// The area (mm²) of all faces of `h`. An error where it is not known closely.
     pub fn surface_area(&mut self, h: usize) -> Result<f64> {
-        called("surface_area", || area_of(self.at(h)?))
+        called("surface_area", || known_area_of(self.at(h)?))
     }
 
     /// Whether `h` has a surface outside its solids that is open, and so bounds no volume.

@@ -2746,7 +2746,8 @@ pub trait GeometryBackend {
     }
 
     /// The total face area (mm²) of shape `h`, over the exact faces (as
-    /// [`GeometryBackend::volume`]), no meshing. The retained-joint ATTACHMENT proof reads the
+    /// [`GeometryBackend::volume`]), no meshing; an `Err` where it is not known to a part in a
+    /// million. The retained-joint ATTACHMENT proof reads the
     /// contact area of a feature with the rest of its part from it (`(A(f) + A(rest) −
     /// A(part)) / 2`). A backend that cannot measure returns an `Err` (the default; the
     /// [`StubBackend`] inherits it) — mapped to *indeterminate*, never a fabricated area.

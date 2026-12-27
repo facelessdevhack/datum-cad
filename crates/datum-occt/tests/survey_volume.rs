@@ -380,6 +380,10 @@ fn a_boundary_without_an_edge_is_measured_right_or_not_known() {
         if seam {
             assert!(s.area_error < 1e-9 && volume_error < 1e-9, "{what}: {s:?}");
         }
+        match b.surface_area(h) {
+            Ok(got) => assert!((got - area).abs() < 1e-9, "{what}: {got} mm^2"),
+            Err(e) => assert!(!seam, "{what}: {e:?}"),
+        }
         assert!(
             (s.area - area).abs() <= s.area_error + 1e-9,
             "{what}: {s:?}"
