@@ -106,9 +106,9 @@ impl Drag {
         for more in 0..=6 {
             let near: Vec<[f64; 2]> = (rows.iter())
                 .map(|&r| {
-                    let joint = self.rows[r].joint;
-                    let exact = exact.get(&r).filter(|v| self.may_be(joint, **v));
-                    exact.map_or_else(|| self.rounded(joint, at, more), |v| [*v, *v])
+                    let row = &self.rows[r];
+                    let exact = exact.get(&r).filter(|v| self.may_be(row, **v));
+                    exact.map_or_else(|| self.rounded(row, at, more), |v| [*v, *v])
                 })
                 .collect();
             for values in either(&near) {
@@ -146,10 +146,12 @@ impl Drag {
         other_side
     }
 
-    /// Whether a joint may be given this value, to the last digit, as `E0773` has it.
-    fn may_be(&self, joint: usize, shown: f64) -> bool {
-        let v = self.coordinate(joint, shown);
-        (self.range(joint)).is_none_or(|(low, high)| low - 1e-12 <= v && v <= high + 1e-12)
+    /// Whether every joint of a row may be given this value, to the last digit, as `E0773` has it.
+    fn may_be(&self, row: &Row, shown: f64) -> bool {
+        row.joints.iter().all(|&joint| {
+            let v = self.coordinate(joint, shown);
+            (self.range(joint)).is_none_or(|(low, high)| low - 1e-12 <= v && v <= high + 1e-12)
+        })
     }
 
     /// Why [`Drag::let_go`] has no numbers for `at`, at the joint it is about: one that is
@@ -176,8 +178,9 @@ impl Drag {
     }
 
     /// The two values with this many digits more than the panel shows that are next to where the
-    /// joint is, the nearer one first, both inside its range.
-    fn rounded(&self, joint: usize, at: &Pose, more: i32) -> [f64; 2] {
+    /// joint of the row is, the nearer one first, both inside every range.
+    fn rounded(&self, row: &Row, at: &Pose, more: i32) -> [f64; 2] {
+        let joint = row.joint;
         let turns = self.design.mech_joints[joint].kind.is_angular();
         let mut now = at.coordinates[joint][0];
         if turns && self.range(joint).is_none() {
@@ -185,7 +188,7 @@ impl Drag {
         }
         let shown = self.shown(joint, now);
         let grid = 10f64.powi(if turns { 2 } else { 3 } + more);
-        let inside = |v: f64| self.may_be(joint, v);
+        let inside = |v: f64| self.may_be(row, v);
         let (below, above) = ((shown * grid).floor() / grid, (shown * grid).ceil() / grid);
         let (near, far) = if shown - below <= above - shown {
             (below, above)

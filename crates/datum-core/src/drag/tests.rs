@@ -1002,6 +1002,11 @@ fn main() { process fdm; emit flaps(10deg); }
     assert!((pulled.pose.coordinates[0][0] - 70_f64.to_radians()).abs() < 1e-6);
     let slid = flaps.set(&drag, home, 0, 55_f64.to_radians());
     assert_eq!(slid.pose.coordinates[1][0], 55_f64.to_radians());
+    // The compiler lets the right one go no further than that, and not by the slack of the solver.
+    let past = BTreeMap::from([(0, 70.0000005)]);
+    let numbers = drag.let_go(&pulled.pose.coordinates, &past);
+    let numbers = numbers.expect("a pose").expect("numbers");
+    assert_eq!(numbers.rows, [(0, 70.0)]);
 }
 
 // Value: protects=a slide seen at 45 degrees stays under the pointer; fails_when=the step aims at
