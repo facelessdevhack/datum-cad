@@ -9,6 +9,8 @@
 //!   └───────────────────────────────────────────────────────────────────────────────┘
 //! ```
 //!
+//! A part that is let go still comes to where the pointer was left, then its numbers are asked for.
+//!
 //! The server keeps nothing of a drag: every question brings the coordinates it starts from. What
 //! stands apart from the scene is an [`Arrangement`], as when parts are pulled apart, and it
 //! glides from one answer to the next.
@@ -27,16 +29,18 @@ use crate::viewport::{Grab, GrabStep};
 /// Requests of this module have this bit, so they are not those of anybody else.
 const MINE: u64 = 1 << 62;
 
-/// The pointer rests this long before another way to stand is asked for.
+/// The pointer rests this long before another way to stand is asked for, for a part that is still
+/// further from it than a point of the screen.
 const REST: f64 = 0.3;
-/// Only for a part that is still further away than this, mm.
-const FAR: f64 = 1.0;
 /// The way there is shown in this long.
 const WAY: f64 = 0.5;
 /// A pose glides to the next for as long as the answer took, within these.
 const GLIDE: [f64; 2] = [0.03, 0.15];
 /// Nearer than this a row is at its value.
 const THERE: f64 = 1e-6;
+/// So many more steps at most after a part is let go: a step that stays `Underway` for ever must
+/// not keep its numbers away.
+const AFTER: u32 = 40;
 
 /// What an answer makes the app do.
 #[derive(Debug)]
@@ -89,6 +93,8 @@ enum By {
         rested: f64,
         /// Another way was asked for since it moved.
         tried: bool,
+        /// The button is up: how many more steps it may take towards the pointer.
+        after: Option<u32>,
     },
     Row {
         row: u32,
@@ -188,7 +194,29 @@ pub struct Moving {
 impl Moving {
     /// A pointer has hold of a part.
     pub fn held(&self) -> bool {
-        matches!(&self.drag, Some(d) if matches!(d.by, By::Pointer { .. }))
+        matches!(&self.drag, Some(d) if matches!(d.by, By::Pointer { after: None, .. }))
+    }
+
+    /// A part that was let go is still on its way to the pointer.
+    fn coming(&self) -> bool {
+        matches!(&self.drag, Some(d) if matches!(d.by, By::Pointer { after: Some(_), .. }))
+    }
+
+    /// Another press: it stays where it has got to.
+    pub fn pressed(&mut self) {
+        if self.coming() {
+            self.let_go();
+        }
+    }
+
+    /// Esc after letting go, and before its numbers were asked for: back to where it was taken,
+    /// as while it is held. Whether there was such a part.
+    pub fn escape(&mut self, now: f64) -> bool {
+        let coming = self.coming();
+        if coming {
+            self.go_back(now);
+        }
+        coming
     }
 
     /// A scene that arrives now is not to be shown yet. `heard`: how many changes of the
@@ -342,6 +370,7 @@ impl Moving {
                     sight: grab.sight,
                     rested: now,
                     tried: false,
+                    after: None,
                 };
                 self.begin(machine, by, now);
             }
@@ -349,7 +378,7 @@ impl Moving {
             GrabStep::LetGo => {
                 self.sight(grab.sight, now);
                 if self.held() {
-                    self.let_go();
+                    self.release(now);
                 }
             }
             GrabStep::Back => {
@@ -439,6 +468,19 @@ impl Moving {
             let row = machine.rows.iter().position(|r| r.of == *of)?;
             Some((m, row as u32))
         })
+    }
+
+    /// The button is up.
+    fn release(&mut self, now: f64) {
+        let Some(drag) = &mut self.drag else { return };
+        if let By::Pointer { after, .. } = &mut drag.by {
+            *after = Some(AFTER);
+        }
+        // Another way to stand is for a pointer that rests on a held part.
+        if let Some(a) = drag.asked.take_if(|a| a.kind == Kind::OtherWay) {
+            self.out.push(ClientMsg::Cancel { request: a.request });
+        }
+        self.step(now);
     }
 
     /// Ask for the numbers of where it stands.
@@ -645,6 +687,7 @@ impl Moving {
                     point,
                     sight,
                     rested,
+                    after,
                     ..
                 } => {
                     let pull = Pull {
@@ -654,7 +697,7 @@ impl Moving {
                         from,
                         sight: *sight,
                     };
-                    if drag.news || underway {
+                    if (drag.news || underway) && *after != Some(0) {
                         Some((Kind::Pull, Query::Pull(pull)))
                     } else if drag.may_try_another() && now - rested >= REST {
                         Some((Kind::OtherWay, Query::OtherWay(pull)))
@@ -681,16 +724,21 @@ impl Moving {
                 }
             };
             if let Some((kind, query)) = query {
-                if let (Kind::OtherWay, By::Pointer { tried, .. }) = (kind, &mut drag.by) {
-                    *tried = true;
+                if let By::Pointer { tried, after, .. } = &mut drag.by {
+                    *tried |= kind == Kind::OtherWay;
+                    *after = after.map(|n| n - 1);
                 }
                 drag.news = false;
                 let request = self.ask(generation, query);
                 drag.asked = Some(Asked { request, kind });
             }
         }
-        let done =
-            drag.asked.is_none() && !drag.news && matches!(drag.by, By::Row { held: false, .. });
+        // Nothing was asked: there is nothing further to come to.
+        let done = drag.asked.is_none()
+            && match drag.by {
+                By::Pointer { after, .. } => after.is_some(),
+                By::Row { held, .. } => !held && !drag.news,
+            };
         self.drag = Some(drag);
         if done {
             self.let_go();
@@ -802,7 +850,7 @@ impl Moving {
         match result {
             Ok(Answer::Stand(stand)) if asked.kind != Kind::OtherWay => {
                 drag.end = Some(stand.end.clone());
-                drag.far = stand.left > FAR;
+                drag.far = matches!(drag.by, By::Pointer { sight, .. } if stand.left > sight.pixel);
                 if let By::Row { row, .. } = drag.by {
                     let stopped = matches!(stand.end, StandEnd::Stopped { .. });
                     if stopped && stand.left > THERE && !drag.news {
@@ -870,17 +918,17 @@ impl Moving {
     /// The part that is held.
     pub fn holding(&self) -> Option<u32> {
         match self.drag.as_ref()?.by {
-            By::Pointer { node, .. } => Some(node),
-            By::Row { .. } => None,
+            By::Pointer {
+                node, after: None, ..
+            } => Some(node),
+            _ => None,
         }
     }
 
     /// What is said beside the pointer while a part is held.
     pub fn note(&self) -> Option<String> {
         let drag = self.drag.as_ref()?;
-        let By::Pointer { node, .. } = drag.by else {
-            return None;
-        };
+        let node = self.holding()?;
         if let Some(StandEnd::Stopped { by }) = &drag.end {
             if let Some(limit) = by.first() {
                 let at = amount(limit.value, &limit.unit);
@@ -1007,7 +1055,14 @@ impl Drag {
             && self.far
             && !self.news
             && self.asked.is_none()
-            && matches!(self.by, By::Pointer { tried: false, .. })
+            && matches!(
+                self.by,
+                By::Pointer {
+                    tried: false,
+                    after: None,
+                    ..
+                }
+            )
     }
 }
 
