@@ -299,10 +299,7 @@ impl Stack<'_> {
                             .map_or(0.0, |q| q.value),
                         HardwareKind::PanelNut => 0.0,
                     };
-                    let [engaged, turning] = match b.reach {
-                        Reach::Engaged { deep, turning } => [deep, turning],
-                        _ => [0.0; 2],
-                    };
+                    let ([engaged, turning], hold) = b.reach.engaged();
                     steps.push(HardwareStep {
                         connector: b.connector,
                         kind: b.kind,
@@ -311,6 +308,7 @@ impl Stack<'_> {
                         bench: false,
                         displaced: 0,
                         legs: vec![(UP, self.sweep.retraction + length + RETRACTION_MARGIN_MM)],
+                        hold,
                         engaged,
                         turning,
                         path: None,

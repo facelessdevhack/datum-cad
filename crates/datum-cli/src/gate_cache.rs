@@ -74,7 +74,7 @@ use crate::imported_files::{changed_asset, fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 9;
+pub const CACHE_FORMAT_VERSION: u32 = 10;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -310,6 +310,8 @@ struct HardwareRec {
     bench: bool,
     displaced: usize,
     legs: Vec<LegRec>,
+    /// (What holds a bolt, and how much of that there is.)
+    hold: Option<(u8, u64)>,
     engaged: u64,
     turning: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -883,6 +885,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                         bench: h.bench,
                         displaced: h.displaced,
                         legs: h.legs.iter().copied().map(leg_bits).collect(),
+                        hold: h.hold.map(|h| (h.by as u8, h.all.to_bits())),
                         engaged: h.engaged.to_bits(),
                         turning: h.turning.to_bits(),
                         path: h.path.as_ref().map(|p| rigid_path_rec(0, p)),
@@ -1117,6 +1120,12 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                         bench: h.bench,
                         displaced: h.displaced,
                         legs: h.legs.into_iter().map(leg_of_bits).collect(),
+                        hold: h.hold.and_then(|(by, all)| {
+                            Some(datum_core::insertion::Hold {
+                                by: datum_core::insertion::HoldBy::of(by)?,
+                                all: f64::from_bits(all),
+                            })
+                        }),
                         engaged: f64::from_bits(h.engaged),
                         turning: f64::from_bits(h.turning),
                         path: h.path.map(rigid_path_of),
@@ -1614,6 +1623,10 @@ mod tests {
                             bench: true,
                             displaced: 1,
                             legs: vec![([0.0, tight, -0.0], tight), ([1.0, 0.0, 0.0], f64::NAN)],
+                            hold: Some(datum_core::insertion::Hold {
+                                by: datum_core::insertion::HoldBy::Thread,
+                                all: tight,
+                            }),
                             engaged: tight,
                             turning: 2.0 * tight,
                             path: Some(datum_core::insertion::RigidPath {
@@ -1635,6 +1648,7 @@ mod tests {
                             bench: false,
                             displaced: 0,
                             legs: vec![([0.0, 0.0, -1.0], 2.0)],
+                            hold: None,
                             engaged: 0.1 + 0.2,
                             turning: 0.7 + 0.1,
                             path: None,

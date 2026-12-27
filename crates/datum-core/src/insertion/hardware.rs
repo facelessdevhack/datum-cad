@@ -49,6 +49,7 @@
 //! ([`super::stack`]).
 
 use super::aboard::Aboard;
+use super::grip::Hold;
 use super::reach::{self, Reach};
 use super::rigid_path::Solid;
 use super::{
@@ -91,6 +92,8 @@ pub struct HardwareStep {
     /// Its way OUT of its place, leg by leg (unit world direction, mm); it goes in the other
     /// way round.
     pub legs: Vec<([f64; 3], f64)>,
+    /// What holds a bolt in the part it is screwed into. `None`: not known, or a nut.
+    pub hold: Option<Hold>,
     /// How much of it (mm) is in its thread: what of that is round it on all sides.
     pub engaged: f64,
     /// How far (mm) it turns at the end of its way in: from where its tip meets the thread. (Farther
@@ -418,6 +421,8 @@ pub(super) struct Item {
     apart: Option<Apart>,
     /// The tool's room: against other parts, and against its own parts and other hardware.
     tool: Option<[Boxed; 2]>,
+    /// [`HardwareStep::hold`].
+    pub(super) hold: Option<Hold>,
     /// [`HardwareStep::engaged`] and [`HardwareStep::turning`].
     pub(super) engaged: [f64; 2],
     /// How far (mm) along its axis it comes off its thread: before that it does not go
@@ -501,10 +506,8 @@ pub(super) fn items(
         .map(|(h, rank)| {
             let mark = backend.arena_mark();
             // (Whether it gets far enough or not, the rest of it is judged like any other.)
-            let deep = match h.reach {
-                Some(Reach::Engaged { deep, turning }) => [deep, turning],
-                _ => [0.0; 2],
-            };
+            let reached = h.reach.as_ref().map(Reach::engaged);
+            let (deep, hold) = reached.unwrap_or(([0.0; 2], None));
             let built = match h.kind {
                 HardwareKind::Bolt { .. } => {
                     bolt(design, graph, solved, (h, deep), handles, backend)
@@ -540,6 +543,7 @@ pub(super) fn items(
                 shank,
                 apart,
                 tool,
+                hold,
                 engaged,
                 off_thread,
                 off: legs.first().map_or([0.0; 3], |l| l.0),

@@ -13,7 +13,7 @@
 //! - the upper part does not let the bolt's core through, or has nothing under its head on both sides, or lets the
 //!   head fall through right beside that;
 //! - or the lower part has no hole for the thread, where there is one with a thread elsewhere, or none at all;
-//! - or the bolt is long enough, and meets no floor before its head is down;
+//! - or the bolt is long enough for one turn of its thread, and meets no floor before its head is down;
 //! - or it is one place with one that is: within half its width of a point where it holds for sure.
 //!
 //! A square that is not done is never left out: it is cut up, then measured by the kernel, and where that does not
@@ -41,6 +41,9 @@ const HOLDS_MM: f64 = 2e-4;
 
 /// And less than this of one is as good as nothing: it ends where its thread begins.
 const REACHES_MM: f64 = 5e-5;
+
+/// The same of a thread, of which it needs one turn: so much less than that is enough for sure, and so much is not.
+const TURN_LESS_MM: [f64; 2] = [5e-5, 1.5e-4];
 
 /// Faces off their triangles by less than this (mm) are plain ones, and as high as those say.
 const PLAIN_MM: f64 = 1e-4;
@@ -351,7 +354,8 @@ struct Seat {
 enum Thread {
     /// There is none.
     None,
-    Held,
+    /// It begins no higher than this.
+    Held(f64),
     /// It may begin below the tip, at about this height.
     Below(f64),
 }
@@ -1017,7 +1021,10 @@ impl Proof {
         let core = self.core();
         let half = 0.5 * self.bolt.nominal;
         let held = usize::from(self.threaded);
-        if self.goal.shows == Shows::Holds && h < half && self.held[held].has_within(square.at, half - h) {
+        if self.goal.shows == Shows::Holds
+            && h < half
+            && self.held[held].has_within(square.at, half - h)
+        {
             return Is::Done;
         }
         let covered = |u: &Around| u.nearest(h) < core || u.near.iter().any(|w| covers(&w));
@@ -1064,13 +1071,15 @@ impl Proof {
             let by = from(at);
             // (Midway between two holes out of line it may touch both, and stand free in the middle of one.)
             let holding = [[true; 2], [false, true], [true, false]].into_iter();
-            let holding = holding.filter(|_| self.goal.shows == Shows::Holds).find_map(|of| {
-                let at = match of {
-                    [true, true] => at,
-                    _ => self.middle(k, square, height, of),
-                };
-                (from(at) <= half && self.holds(k, &square.near, at)).then_some(at)
-            });
+            let holding = holding
+                .filter(|_| self.goal.shows == Shows::Holds)
+                .find_map(|of| {
+                    let at = match of {
+                        [true, true] => at,
+                        _ => self.middle(k, square, height, of),
+                    };
+                    (from(at) <= half && self.holds(k, &square.near, at)).then_some(at)
+                });
             if let Some(at) = holding {
                 self.held[held].put(at);
                 return Is::Done;
@@ -1085,7 +1094,9 @@ impl Proof {
                 return Is::Done;
             }
             // (Where the thread is cut away, it may hold beside that.)
-            if self.goal.shows == Shows::Holds && self.finds_one_beside(k, &square.near, at, (square.at, h)) {
+            if self.goal.shows == Shows::Holds
+                && self.finds_one_beside(k, &square.near, at, (square.at, h))
+            {
                 return Is::Done;
             }
         }
@@ -1172,12 +1183,13 @@ impl Proof {
         let height = match (self.threaded, shows) {
             (true, Shows::Holds) => match self.thread(l, &seat, h, None) {
                 Thread::Below(z) => Some(z),
-                Thread::Held if self.may_meet_a_floor(l, &seat, h) => Some(in_it()),
+                Thread::Held(from) if self.may_meet_a_floor(l, &seat, h, from) => Some(in_it()),
                 _ => None,
             },
             (true, Shows::Not) => {
                 let within = (h, self.bolt.thread(), self.room_in(l));
-                let over = self.over_the_tip(l, &seat, within);
+                let turn = self.bolt.pitch - TURN_LESS_MM[1];
+                let over = self.over_the_tip(l, &seat, within, turn);
                 over.filter(|_| {
                     self.floor_over_the_tip(l, &seat, h).is_none()
                         && self.thread(l, &seat, h, None) != Thread::None
@@ -1227,7 +1239,7 @@ impl Proof {
             || h < half
                 && self.short.has_within(at, half - h)
                 && self
-                    .over_the_tip(l, seat, (h, self.bolt.head, 0.0))
+                    .over_the_tip(l, seat, (h, self.bolt.head, 0.0), REACHES_MM)
                     .is_none()
     }
 
@@ -1324,13 +1336,16 @@ impl Proof {
     /// the head down. `but`: not in the hole that goes straight down at this height.
     fn thread(&self, l: &Around, seat: &Seat, h: f64, but: Option<f64>) -> Thread {
         let r = l.within(self.bolt.thread());
-        let in_thread = seat.tip + HOLDS_MM;
+        let turn = self.bolt.pitch - TURN_LESS_MM[0];
+        let in_thread = seat.tip + turn;
         let heights = l.heights(r + h, seat.under[1]);
         let within = (h, r, self.room_in(l));
         let mut walls = Down::of(l);
         let mut from: Option<f64> = None;
         let mut below: Option<f64> = None;
         let mut floor = f64::NEG_INFINITY;
+        // How much of the bolt is in it, as far as that is plain to see.
+        let mut deep = 0.0;
         // What stands upright over the tip, and goes on down.
         let mut goes_on: Option<Vec<u32>> = None;
         for z in heights.windows(2) {
@@ -1351,7 +1366,14 @@ impl Proof {
                 goes_on = None;
                 continue;
             }
-            from = from.or_else(|| l.may(there, ends, within, all_round));
+            if from.is_none() || deep < turn {
+                let high = l.may(there, ends, within, all_round);
+                from = from.or(high);
+                let over_the_tip = high
+                    .filter(|_| upright)
+                    .map_or(0.0, |z| z - ends[0].max(seat.tip));
+                deep += over_the_tip.max(0.0);
+            }
             let mut own: Vec<u32> = near.map(|w| w.id).collect();
             own.sort_unstable();
             let as_over_it = |over: &Vec<u32>| own.iter().all(|w| over.binary_search(w).is_ok());
@@ -1366,28 +1388,29 @@ impl Proof {
                 below = begins.map(|high| 0.5 * (high + z[1]));
             }
         }
-        let deep = |from: &f64| from - floor > self.bolt.least_hole() - 0.02;
-        if !from.as_ref().is_some_and(deep) {
+        let is_deep = |from: &f64| from - floor > self.bolt.least_hole() - 0.02;
+        let Some(from) = from.filter(is_deep) else {
             return Thread::None;
-        }
+        };
+        // (Or the thread is over before the bolt is one turn in it.)
+        let below = below.or((deep < turn).then_some(from - 0.5 * TURN_LESS_MM[0]));
         match below {
-            Some(z) if !self.closes_over_the_tip(l, seat, (h, self.bolt.thread())) => {
-                Thread::Below(z)
-            }
-            _ => Thread::Held,
+            Some(z) if !self.is_a_turn_deep(l, seat, h) => Thread::Below(z),
+            _ => Thread::Held(from),
         }
     }
 
-    /// Where, over the lowest that the tip may be at and under the head, the lower part may be all round a point within
+    /// Where, so much (`least`) over the lowest that the tip may be at and under the head, the lower part may be all round a point within
     /// `h`, within this `width`, and at least `free` away from it: at about which height.
     fn over_the_tip(
         &self,
         l: &Around,
         seat: &Seat,
         (h, width, free): (f64, f64, f64),
+        least: f64,
     ) -> Option<f64> {
         let r = l.within(width);
-        let tip = seat.lowest_tip(self.bolt) + REACHES_MM;
+        let tip = seat.lowest_tip(self.bolt) + least;
         let heights = l.heights(r + h, seat.under[1]);
         let mut walls = Down::of(l);
         let mut over = heights.windows(2).take_while(|z| z[0] > tip);
@@ -1399,12 +1422,31 @@ impl Proof {
         })
     }
 
-    /// Whether the lower part is all round every point within `h`, within this `width`, somewhere over the tip and
-    /// under the head.
-    fn closes_over_the_tip(&self, l: &Around, seat: &Seat, (h, width): (f64, f64)) -> bool {
-        self.closing(l, seat, (h, width), all_round)
-            .next()
-            .is_some()
+    /// Whether the thread is round every point within `h` over one turn at least, over the tip and under the head.
+    fn is_a_turn_deep(&self, l: &Around, seat: &Seat, h: f64) -> bool {
+        let r = l.within(self.bolt.thread());
+        let turn = self.bolt.pitch - TURN_LESS_MM[0];
+        let heights = l.heights(r + h, seat.under[0]);
+        let (mut walls, off) = (Down::of(l), l.off_within(r));
+        let mut deep = 0.0;
+        for z in heights.windows(2) {
+            let [low, high] = [z[1].max(seat.tip), z[0]];
+            if high <= low || deep >= turn {
+                break;
+            }
+            walls.to([low, high]);
+            if walls.is_solid(0.5 * (low + high), h) {
+                break;
+            }
+            // (What leans is looked at at both ends, too.)
+            let mut at = [0.99, 0.5, 0.01]
+                .map(|share| low + share * (high - low))
+                .into_iter();
+            if at.all(|z| l.must(&walls.there, z, (h, r, off), all_round)) {
+                deep += high - low;
+            }
+        }
+        deep >= turn
     }
 
     /// The heights where what is there `is` so round them.
@@ -1449,14 +1491,16 @@ impl Proof {
     }
 
     /// Whether the bolt may meet a floor before its head is down at any point within `h`: there is a face that looks up
-    /// within its core. (The mouth of its hole is one, too, where that is beside the point.)
-    fn may_meet_a_floor(&self, l: &Around, seat: &Seat, h: f64) -> bool {
+    /// within its core, under the height that its hole begins at.
+    fn may_meet_a_floor(&self, l: &Around, seat: &Seat, h: f64, from: f64) -> bool {
+        let high = seat.under[1].min(from - 1e-6);
         let low = seat.lowest_tip(self.bolt) + self.bolt.digs() - HOLDS_MM;
         let core = 0.5 * self.bolt.core() + h;
         l.look(l.near.len());
-        let mut there = l.near.iter().filter(|w| {
-            w.far - w.off <= core && w.high + w.lean > low && w.low - w.lean < seat.under[1]
-        });
+        let mut there = l
+            .near
+            .iter()
+            .filter(|w| w.far - w.off <= core && w.high + w.lean > low && w.low - w.lean < high);
         there.any(|w| super::seen::normal(&w.t).is_none_or(|n| n[2] > 1e-9))
     }
 
@@ -1568,6 +1612,7 @@ impl Proof {
             .into_iter()
             .any(|z| clear(&l, ends(z), self.core()))
             && clear(&l, to_the_tip, self.core())
+            && self.is_a_turn_deep(&l, &seat, 0.0)
         {
             return true;
         }

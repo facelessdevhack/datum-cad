@@ -643,9 +643,9 @@ fn a_few_hundredths_decide() {
     };
     // The tip of an M3x8 is 4 mm below the lid.
     for (a, b, outcome) in [
-        (3.995, 4.005, OrderOutcome::Indeterminate),
-        (3.985, 3.995, OrderOutcome::Ordered),
-        (4.005, 4.015, OrderOutcome::Blocked),
+        (3.495, 3.505, OrderOutcome::Indeterminate),
+        (3.485, 3.495, OrderOutcome::Ordered),
+        (3.505, 3.515, OrderOutcome::Blocked),
     ] {
         let base = base(two(&thread, &thread), two(&recess(a), &recess(b)));
         let order = ordered(&held(&base, &lid, 8.0));
@@ -1131,12 +1131,13 @@ fn a_hole_the_search_does_not_see_is_judged_too() {
     let [no, not_known] = [OrderOutcome::Blocked, OrderOutcome::Indeterminate];
     are(&[
         (
-            "another holds",
+            "another has a thread",
             lid(&[0.0, 18.0]),
             base(&both),
             8.0,
             not_known,
-            "and not at another",
+            // (By less than a turn: the proof does not tell that from one that holds.)
+            "but there may be another one",
         ),
         (
             "no other",

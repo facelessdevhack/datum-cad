@@ -125,3 +125,57 @@ fn a_bolt_on_the_floor_of_its_hole_is_refused() {
         "it holds at one of the holes",
     );
 }
+
+// Value: protects=a bolt is refused with less than one turn in its thread and warned about with less than its diameter,
+// with a locator and without one, and equal ones are told once with their number; fails_when=every depth over the
+// kernel's noise is enough; why_new=#219; seam=the depth is that of hand geometry; no_claim=how much a thread carries
+#[test]
+fn a_bolt_has_to_be_as_deep_in_its_thread_as_it_is_wide() {
+    for at in BOTH {
+        let lid = |thick: f64| stack(TAPPED, thick, M3X12, at);
+        let shallow =
+            "less than one turn (0.5 mm). It is 12 mm long, and has to be 14.9 mm long at least";
+        is(&lid(11.9), OrderOutcome::Blocked, shallow);
+        is(&lid(11.501), OrderOutcome::Blocked, "less than one turn");
+        warns(
+            &lid(11.5),
+            &[
+                "only 0.5 mm in the thread in `base`",
+                "14.5 mm long at least",
+            ],
+        );
+        warns(
+            &lid(9.1),
+            &[
+                "only 2.9 mm in the thread",
+                "`lid`",
+                "12.1 mm long at least",
+            ],
+        );
+        warns(&lid(9.0), &[]);
+        // (A thread of 2 mm over a wide bore: a longer bolt is no help.)
+        let base = plate(
+            [-20.0, 0.0],
+            &[hole(8.0, [2.5, -3.0, 1.0]), hole(8.0, [9.0, -21.0, -2.0])],
+        );
+        let clear = plate([0.0, 5.0], &[hole(8.0, [3.4, -1.0, 6.0])]);
+        let thin = bolted(&base, &clear, M3X12, at);
+        warns(
+            &thin,
+            &[
+                "only 2 mm in the thread",
+                "the thread there is only 2 mm long",
+            ],
+        );
+    }
+    let twice = [8.0, -8.0].map(|x| hole(x, TAPPED));
+    let clear = [8.0, -8.0].map(|x| hole(x, [3.4, -1.0, 11.0]));
+    let two = format!(
+        "let base = {}; let lid = {}; for x in [8mm, -8mm] {{ let spot = move(cylinder(3mm, 1mm, datum_z()), x, 0mm, 0mm); \
+         bolt(provide(base.h, Hole {{ d: 3mm }}, spot), provide(lid.h, Hole {{ d: 3mm }}, spot), {M3X12}); }} \
+         return assembly(base, lid);",
+        plate([-20.0, 0.0], &twice),
+        plate([0.0, 10.0], &clear)
+    );
+    warns(&two, &["the 2 bolts `M3x12`", "are only 2 mm"]);
+}

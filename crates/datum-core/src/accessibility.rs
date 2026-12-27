@@ -1268,6 +1268,7 @@ mod tests {
                     bench,
                     displaced: 0,
                     legs: vec![([0.0, 0.0, 1.0], 100.0)],
+                    hold: None,
                     engaged: 0.0,
                     turning: 0.0,
                     path: None,

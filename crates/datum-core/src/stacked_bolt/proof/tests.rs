@@ -144,7 +144,7 @@ fn a_place_the_search_missed_is_found() {
     assert_eq!(missed(proof(&lid, &right, true, &[A])), None);
     assert_eq!(missed(proof(&lid, &right, true, &[])), None);
     assert_eq!(
-        missed(proof(&lid, &[right[0], right[1], pit(3.9)], true, &[A])),
+        missed(proof(&lid, &[right[0], right[1], pit(3.4)], true, &[A])),
         None
     );
     let bars = |wide: f64, heights| [[wide, 8.0], [8.0, wide]].map(|w| block(B, w, heights));
@@ -174,9 +174,9 @@ fn a_place_the_search_missed_is_found() {
         ("a lip", &lid, &lip, true),
         ("out of line", &lid, &[right[0], beside, pit(10.0)], true),
         (
-            "a hair too deep",
+            "a hair less than a turn",
             &lid,
-            &[right[0], right[1], pit(4.005)],
+            &[right[0], right[1], pit(3.505)],
             true,
         ),
     ];
@@ -532,8 +532,12 @@ fn asked(lid: &Exact, base: &Exact, p: [f64; 2], length: f64) -> At {
     let mut blocked = [false; 2];
     let mut wide = [false; 2];
     let mut in_it = [false; 2];
+    // How much of the bolt is in a thread.
+    let mut turned = [0.0_f64; 2];
+    let tips = [high - length, low - length];
     for [z, top] in base.layers() {
         let first = base.first(p, z, 0.0);
+        let bottom = 2.0 * z - top;
         let top = top.min(low);
         let [sure, maybe] = [open(&first, thread - 0.02), open(&first, thread + 0.02)];
         let round = [
@@ -554,6 +558,9 @@ fn asked(lid: &Exact, base: &Exact, p: [f64; 2], length: f64) -> At {
                 from[k] = Some(top);
             }
             in_it[k] |= round[k] && over[k];
+            if round[k] && free[k] {
+                turned[k] += (top - bottom.max(tips[k])).max(0.0);
+            }
             wide[k] |= of_head[k] && over[k];
             blocked[k] |= !free[1 - k] && over[k];
             if two[k] && !free[1 - k] && floor[k].is_none() {
@@ -577,9 +584,18 @@ fn asked(lid: &Exact, base: &Exact, p: [f64; 2], length: f64) -> At {
         hole(floor[1]) > 0.78 && !blocked[1] && inside(-0.1),
         hole(floor[0]) > 0.72 && inside(0.1),
     ];
+    // (One turn, and no floor over the tip that its core would get into by more than 1 mm³.)
+    let digs = 1.0 / (0.25 * PI * 2.375 * 2.375);
+    let met = |k: usize, by: f64| floor[k].is_some_and(|z| z > tips[k] + digs + by);
     at.holds = match at.threaded[1] {
-        true => in_it,
-        false => [wide[0] && !blocked[1], wide[1] || in_it[1]],
+        true => [
+            turned[0] > 0.501 && !met(1, -1e-2),
+            turned[1] > 0.499 && !met(0, 1e-2),
+        ],
+        false => [
+            wide[0] && !blocked[1],
+            (wide[1] || in_it[1]) && !met(0, 1e-2),
+        ],
     };
     at
 }
@@ -766,29 +782,27 @@ fn a_grid_of_points_finds_nothing_that_was_proven() {
             _ => 3,
         }] += 1;
         // No place at all.
-        if !sure {
-            let (none, a_place) = (
-                shown(Shows::NoPlace),
-                points
-                    .iter()
-                    .find(|(p, at)| is_one(at, 0) && !falls(*p, 2.70, 2.68)),
-            );
-            if let Some((p, _)) = a_place {
-                assert!(
-                    !none,
-                    "{case}: no place, but one at {p:?}: M3x{length}, {lid:?}, {base:?}"
-                );
-            }
-            let nowhere = points
+        let (none, a_place) = (
+            shown(Shows::NoPlace),
+            points
                 .iter()
-                .all(|(p, at)| !is_one(at, 1) || falls(*p, 2.78, 2.40));
-            places[match (a_place, nowhere, none) {
-                (Some(_), _, _) => 0,
-                (_, true, true) => 1,
-                (_, true, false) => 2,
-                _ => 3,
-            }] += 1;
+                .find(|(p, at)| is_one(at, 0) && !falls(*p, 2.70, 2.68)),
+        );
+        if let Some((p, _)) = a_place {
+            assert!(
+                !none,
+                "{case}: no place, but one at {p:?}: M3x{length}, {lid:?}, {base:?}"
+            );
         }
+        let nowhere = points
+            .iter()
+            .all(|(p, at)| !is_one(at, 1) || falls(*p, 2.78, 2.40));
+        places[match (a_place, nowhere, none) {
+            (Some(_), _, _) => 0,
+            (_, true, true) => 1,
+            (_, true, false) => 2,
+            _ => 3,
+        }] += 1;
         if let Some((p, _)) = bad {
             assert!(
                 !proven,
