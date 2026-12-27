@@ -192,9 +192,9 @@ fn shared_by(a: &Placed, b: &Placed) -> Answer<Shared> {
     at_most(SHARED_WORK.load(Relaxed), shared).map_err(|why| still_known(a, b, why))
 }
 
-/// So many steps of work what two solids share may take: one to two minutes of computing. Few pairs need a tenth of it. The
-/// limit of an operation grows with the faces of its shapes and leaves hours to two meshes in nearly the same place, or to
-/// a mesh in the body it was made from.
+/// So many steps of work what two solids share may take: one to four minutes of computing. Few pairs need a tenth of it. The
+/// limit of an operation grows with the faces of its shapes, and a check asks for many pairs: two meshes in nearly the same
+/// place, or a mesh in the body it was made from, would take all of it each time.
 static SHARED_WORK: AtomicU64 = AtomicU64::new(2_000_000_000);
 
 /// For the tests: it may take so many.
@@ -649,8 +649,9 @@ impl OcctCtx {
     /// Every two solids of `h` that share volume. (`lib.rs`, `decode_overlaps` reads the numbers.)
     pub fn interference_within(&mut self, h: usize) -> Result<Vec<f64>> {
         called("interference", || {
+            let whole = self.operand(h)?;
             keep_a_reserve();
-            let pieces = self.operands.pieces(&self.operand(h)?)?;
+            let pieces = self.operands.pieces(&whole)?;
             let (mut found, mut untold) = (Vec::new(), None);
             for (x, y) in pairs_of(&pieces).filter(|(x, y)| x.path != y.path) {
                 work::tick();
@@ -692,8 +693,8 @@ impl OcctCtx {
     /// they share. `unknown`: why a pair could not be measured, else empty.
     pub fn volume_overlaps(&self, h: usize, unknown: &mut Vec<String>) -> Result<Vec<f64>> {
         called("volume_overlaps", || {
-            keep_a_reserve();
             let whole = self.shape(h)?;
+            keep_a_reserve();
             let loose = Explorer::new(whole, ShapeEnum::Face, ShapeEnum::Solid).more();
             if !loose && Explorer::find(whole, ShapeEnum::Solid).take(2).count() < 2 {
                 return Ok(Vec::new());

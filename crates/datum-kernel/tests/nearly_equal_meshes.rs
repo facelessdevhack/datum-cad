@@ -230,6 +230,36 @@ fn what_nearly_equal_bodies_share() {
             );
         }
     }
+
+    // In a batch each pair has its own limit, whichever thread asks for it.
+    let (one, other) = ([inside, away[0]], [ball, away[1]]);
+    for threads in [1, 2, 4] {
+        let (mut codes, mut errors) = (Vec::new(), Vec::new());
+        c.pin_mut()
+            .exact_pairs(
+                &one,
+                &other,
+                &[0, 0],
+                1e-3,
+                threads,
+                &mut codes,
+                &mut errors,
+            )
+            .unwrap_or_else(|e| panic!("{threads} threads: {}", e.what()));
+        // (By pair nothing of the first question and the words of the second one.)
+        for told in [&errors[1], &errors[3]] {
+            let (least, most, _) = between(told);
+            assert!(
+                (least - low).abs() < 1e-6 && (most - high).abs() < 1e-6,
+                "{told}"
+            );
+        }
+    }
+
+    // (#129) However many faces they have, what an operation may do ends: at five times what the smallest one may do.
+    set_work_limit(200_000, 1_000_000);
+    let told = c.pin_mut().intersect(inside, ball).unwrap_err();
+    assert!(told.what().contains("after 1 million"), "{}", told.what());
 }
 
 /// A large block and thousands of small ones in a hall, one of them on its wall, where only a boolean could tell what the

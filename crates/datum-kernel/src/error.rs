@@ -121,17 +121,17 @@ pub(crate) fn message<T>(
     op: &str,
     work: impl FnOnce() -> Answer<T>,
 ) -> std::result::Result<T, String> {
-    let mut used = 0;
+    let (mut used, mut limit) = (0, 0);
     let limited = || {
         work::limited(LIMIT.load(Relaxed), || {
             let done = work();
-            used = work::used();
+            (used, limit) = (work::used(), work::used() + work::left());
             done
         })
     };
     let done = quietly(|| catch_unwind(AssertUnwindSafe(limited)));
     if is_logged() {
-        eprintln!("work {op} {used}");
+        eprintln!("work {op} {used} of {limit}");
     }
     match done {
         Ok(Ok(done)) => done,
@@ -156,11 +156,15 @@ pub(crate) fn in_words<T>(
     done.map_err(|failure| failure.told(op))
 }
 
-/// The steps of work (`occt_parallel::work`) that every operation may do. A step takes 30 to 90 ns, so this is about a
-/// minute. The largest one of the examples and of the tests needs a twentieth of what it may do with [`allow_for`].
+/// The steps of work (`occt_parallel::work`) that every operation may do. A step takes 30 to 130 ns, so this is one to
+/// two minutes. The largest one of the examples and of the tests needs a twentieth of what it may do with [`allow_for`].
 const STEPS: u64 = 1_000_000_000;
 /// And what it may do more for each face and each edge of a shape it takes.
 const STEPS_PER_PIECE: u64 = 1_000_000;
+/// But no more than so many times what an operation on nothing may do, however large its shapes are: 3 to 10 minutes. (A STEP
+/// file of 160 MB is written with a tenth of it. A fuse of two bodies of 100,000 triangles takes a fourteenth where they
+/// cross and a fifth where they lie in nearly the same place.)
+const MOST_TIMES: u64 = 5;
 static LIMIT: AtomicU64 = AtomicU64::new(STEPS);
 static PER_PIECE: AtomicU64 = AtomicU64::new(STEPS_PER_PIECE);
 
@@ -170,12 +174,23 @@ pub(crate) fn set_limit(steps: u64, per_piece: u64) {
     PER_PIECE.store(per_piece, Relaxed);
 }
 
-/// The operation takes a shape of so many faces and edges, so it may work longer.
-pub(crate) fn allow_for(pieces: usize) {
-    work::allow(pieces as u64 * PER_PIECE.load(Relaxed));
+/// The most that an operation may do.
+fn most() -> u64 {
+    LIMIT.load(Relaxed).saturating_mul(MOST_TIMES)
 }
 
-/// The work that is kept for what an operation still tells when a part of it was stopped: 3 to 9 seconds. A volume and the
+/// The operation may do so many steps more, as long as that is no more than [`most`].
+fn allow(more: u64) {
+    let limit = work::used().saturating_add(work::left());
+    work::allow(more.min(most().saturating_sub(limit)));
+}
+
+/// The operation takes a shape of so many faces and edges, so it may work longer.
+pub(crate) fn allow_for(pieces: usize) {
+    allow((pieces as u64).saturating_mul(PER_PIECE.load(Relaxed)));
+}
+
+/// The work that is kept for what an operation still tells when a part of it was stopped: 3 to 13 seconds. A volume and the
 /// points deep in a solid are made once for each solid, and a few rays and distances from there take some thousand steps.
 const RESERVE: u64 = 100_000_000;
 
@@ -199,12 +214,13 @@ pub(crate) fn at_most<T>(steps: u64, part: impl FnOnce() -> Answer<T>) -> Answer
 
 /// What one of several tries of an operation on so many pieces may do: a quarter of all.
 pub(crate) fn a_try(pieces: usize) -> u64 {
-    LIMIT.load(Relaxed) / 4 + pieces as u64 * (PER_PIECE.load(Relaxed) / 4)
+    let more = (pieces as u64).saturating_mul(PER_PIECE.load(Relaxed));
+    LIMIT.load(Relaxed).saturating_add(more).min(most()) / 4
 }
 
 /// The operation reads a file of so many bytes. (An edge takes some 500 bytes in a STEP file.)
 pub(crate) fn allow_for_bytes(bytes: usize) {
-    work::allow(bytes as u64 * (PER_PIECE.load(Relaxed) / 500));
+    allow((bytes as u64).saturating_mul(PER_PIECE.load(Relaxed) / 500));
 }
 
 fn too_much(stopped: work::TooMuchWork) -> Failure {
