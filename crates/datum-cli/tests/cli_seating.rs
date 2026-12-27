@@ -439,7 +439,7 @@ fn the_fit_is_measured_in_the_pocket_wherever_it_is() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// Value: protects=the bought part is seated by its mate face wherever it stands in its file and whichever way it points there (#310), in a pocket, its bevel and a fitted channel; fails_when=the file's origin and +Z are taken for those of the mate face; why_new=a press fit passed with 64 mm of play; seam=none; no_claim=a mate face that is sloped at both ends is not told
+// Value: protects=the bought part is seated by its mate face wherever it stands in its file and whichever way it points there (#310), in a pocket, its bevel and a fitted channel; fails_when=the file's origin and +Z are taken for those of the mate face; why_new=a press fit passed with 64 mm of play; seam=none; no_claim=none
 #[test]
 fn a_bought_part_is_seated_by_its_mate_face_wherever_its_file_has_it() {
     let dir = with_plug("mate");
@@ -546,28 +546,46 @@ fn main() {{ process fdm;
             );
         }
     }
-    // Where the mate face does not tell the seat, nothing is measured, and it says why.
+    // One that is sloped at both ends goes as far as its highest point, and a flat one tells no seat.
     to_file(
         "both_sloped",
         "cut(cut(cylinder(12mm, 22mm, datum_z()), move(rotate(box(60mm, 60mm, 40mm), 1, 0, 0, 20deg), -30mm, -30mm, 7mm)), move(rotate(box(60mm, 60mm, 40mm), 1, 0, 0, 20deg), -30mm, -30mm, -49.5mm))",
     );
-    for (name, src, why) in [
-        (
-            "flat",
-            pocket("plain", "p6", false).replace("mate_outer", "mate_face"),
-            "is flat, so it has no axis",
-        ),
-        (
-            "sloped_ends",
-            pocket("both_sloped", "p6", false),
-            "where its mate face begins and ends could not be measured",
-        ),
-    ] {
-        let (code, _, text) = verify(name, &src);
-        assert_eq!(code, Some(3), "{name}: {text}");
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(text.contains(why), "{name}: {text}");
+    for (fit, code) in [("p6", 1), ("g6", 0)] {
+        let (got, _, text) = verify("sloped_ends", &pocket("both_sloped", fit, false));
+        assert_eq!(got, Some(code), "{fit}: {text}");
     }
+    let (code, _, text) = verify(
+        "flat",
+        &pocket("plain", "p6", false).replace("mate_outer", "mate_face"),
+    );
+    assert_eq!(code, Some(3), "{text}");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("is flat, so it has no axis"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=the part is seated by the very face that its pocket was sized by, not by another one as wide and as long; fails_when=the face is looked for again by its numbers; why_new=the gate passed with a collar that stands 18 mm deep in the wall; seam=MateMeasurement::start; no_claim=none
+#[test]
+fn a_part_with_two_equal_lands_is_seated_by_the_one_that_was_measured() {
+    let dir = scratch("lands");
+    // (The flat makes the lower land the smaller one.)
+    build(
+        &dir,
+        "plug",
+        "fn main() { process fdm;
+    let lower = cut(cylinder(12mm, 18mm, datum_z()), move(box(20mm, 20mm, 40mm), 5mm, -10mm, -5mm));
+    let neck = move(cylinder(10mm, 1.2mm, datum_z()), 0mm, 0mm, 17.9mm);
+    let collar = move(cylinder(18mm, 2mm, datum_z()), 0mm, 0mm, 19mm);
+    emit fuse(lower, neck, collar, move(cylinder(12mm, 18mm, datum_z()), 0mm, 0mm, 21mm));
+}
+",
+    );
+    let src = pocketed("box(60mm, 40mm, 25mm)", "g6");
+    std::fs::write(dir.join("lands.datum"), src).expect("write the design");
+    let (code, text) = run(&dir, &["verify", "lands.datum"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL: interference(pocket"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

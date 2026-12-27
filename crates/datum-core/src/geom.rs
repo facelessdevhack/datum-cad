@@ -190,6 +190,10 @@ pub struct MateMeasurement {
     /// to (a cylinder's height; a planar face's `0`). Used to bound the lead-in (E0453:
     /// the lead-in may not exceed the engagement depth).
     pub depth: f64,
+    /// Where the feature begins along [`Self::axis_dir`], in mm from [`Self::axis_loc`]; it ends
+    /// [`Self::depth`] further on. Of the very face that was measured: another one of the part can
+    /// have the same diameter, depth and axis.
+    pub start: f64,
     /// The mate AXIS DIRECTION (unit vector): the cylinder's axis for a
     /// `mate_outer`/`mate_bore`, the plane NORMAL for a `mate_face`. It is UNORIENTED as
     /// the kernel returns it — the sign has no physical meaning until it is pinned from
@@ -4275,6 +4279,7 @@ impl GeometryBackend for StubBackend {
             // A deterministic engagement depth proportional to the diameter (a plug is
             // roughly as deep as it is wide); zero for a planar seating face.
             depth: if mate_code == 2 { 0.0 } else { diameter * 1.5 },
+            start: 0.0,
             // A PLACEHOLDER axis: the dependency-free stub has no real B-rep to resolve a
             // cylinder axis on, so it reports a canonical +Z axis through the origin. This
             // never feeds a real inference — the no-OCCT motion path is Indeterminate (the

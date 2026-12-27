@@ -2110,7 +2110,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   stands in its file: the axis of the mate face on the axis of the pocket, the upper end of that face
   level with the mouth. An upright part keeps its way up; one that lies in its file is stood up with
   the end down that has less of the part beyond it. Where the mate face tells no axis (`.mate_face` is
-  flat) or no end (both are sloped), the gate is INDETERMINATE and says so.
+  flat), the gate is INDETERMINATE and says so.
 - `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` adds a **lead-in chamfer** on
   the pocket `mouth` edge (pass `pocket.edge_top`; the circular rim is synthesized from the pocket
   geometry, §8.3) so the part self-guides on insertion. The chamfer
