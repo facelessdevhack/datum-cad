@@ -3898,3 +3898,35 @@ fn part(k: Dimensionless) -> Solid {
         "{said}"
     );
 }
+
+// Value: protects=a range that starts below zero is written as any other (issue #250); fails_when=clap
+// takes its first bound for an option; why_new=the ranges above start above zero; seam=the arguments
+// of `optimize`; no_claim=the answer
+#[test]
+fn a_range_may_start_below_zero() {
+    let rig = "fn rig(x: Length) -> Part {
+    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), x + 50mm, 0mm, 0mm);
+    obligation(clearance(a, b) >= 15mm, fdm);
+    return assembly(a, b);
+}
+fn main() { process fdm; emit rig(x: 0mm); }
+";
+    let (code, said) = optimize(rig, "x", "-30..60", ["--minimize", "param"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        (number(&said, "optimal x = ") + 25.0).abs() < 1e-2,
+        "{said}"
+    );
+    // A negative budget reads the answer of its own parser.
+    let (code, said) = datum(rig, &["optimize", "--material", "-5"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("0 or more"), "{said}");
+    // So do a ray and a thread axis that start below zero.
+    let ray = ["inspect", "--ray", "-50,5,5:1,0,0"];
+    let (code, said) = datum(rig, &ray);
+    assert_eq!(code, Some(0), "{said}");
+    let axis = ["inspect", "--thread", "--axis", "-5,5,0:0,0,1"];
+    let (code, said) = datum(rig, &axis);
+    assert_eq!(code, Some(0), "{said}");
+}

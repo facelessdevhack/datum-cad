@@ -316,7 +316,8 @@ enum Command {
 
         /// STL and 3MF meshing deflection in mm: the largest distance between the mesh and the
         /// exact surface (smaller = finer; positive). Ignored for STEP.
-        #[arg(long, default_value_t = MESH_DEFLECTION_MM, value_parser = parse_deflection)]
+        #[arg(long, default_value_t = MESH_DEFLECTION_MM, value_parser = parse_deflection,
+              allow_hyphen_values = true)]
         deflection: f64,
 
         /// Skip post-export obligation discharge (export only), as for `build`.
@@ -648,7 +649,7 @@ enum Command {
 
         /// PARAM SEARCH: the inclusive range `<lo>..<hi>` (param canonical unit, mm
         /// for a Length). E.g. `--range 4.0..12.0`.
-        #[arg(long, value_name = "LO..HI", requires = "var")]
+        #[arg(long, value_name = "LO..HI", requires = "var", allow_hyphen_values = true)]
         range: Option<String>,
 
         /// PARAM SEARCH: minimize the objective — `param` (the param value itself,
@@ -672,6 +673,7 @@ enum Command {
             long,
             value_name = "GRAMS",
             value_parser = parse_mass_budget,
+            allow_hyphen_values = true,
             conflicts_with_all = ["var", "range", "minimize", "maximize"]
         )]
         material: Option<f64>,
@@ -788,7 +790,7 @@ enum Command {
 
         /// Where the line through `x,y,z` along `dx,dy,dz` (mm) enters and leaves each body.
         /// Repeatable.
-        #[arg(long = "ray", value_name = "X,Y,Z:DX,DY,DZ")]
+        #[arg(long = "ray", value_name = "X,Y,Z:DX,DY,DZ", allow_hyphen_values = true)]
         ray: Vec<String>,
 
         /// Measure the thread of each body (pitch, diameters, flanks, matching ISO 68-1 profile)
@@ -798,7 +800,7 @@ enum Command {
 
         /// The thread axis (a point near it and its direction) for every body — else each body's
         /// symmetry axis of inertia. Only with --thread.
-        #[arg(long, value_name = "X,Y,Z:DX,DY,DZ")]
+        #[arg(long, value_name = "X,Y,Z:DX,DY,DZ", allow_hyphen_values = true)]
         axis: Option<String>,
 
         /// Only these bodies (1-based, as numbered in the report). Repeatable.
