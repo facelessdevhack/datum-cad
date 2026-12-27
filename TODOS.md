@@ -171,17 +171,6 @@ from the drawings spec §7 (`.context/m11-drawings-spec.md`).
   _Effort: human ~1-2 wk → CC a session (depends on the `drawing{}` grammar landing first)._  
   _Source: M11 drawings spec §7(f)._
 
-- **[P4] Wire Cargo's package version to the `VERSION` file (`datum --version` reports `0.0.0`)**  
-  **Priority:** P4  
-  The workspace Cargo version is a `0.0.0` placeholder, so `datum --version` reports `0.0.0`. The
-  **real** version lives in the `VERSION` file (now embedded in the drawing title block via
-  `include_str!`, e.g. `datum cad v0.7.0.0`). The two should agree.  
-  _Fix: drive Cargo's `[package] version` (or a `clap` version string) from the `VERSION` file at
-  build time (a `build.rs` that re-exports it, or a workspace version sync) so `datum --version` and
-  the title block both read `VERSION`._  
-  _Effort: human ~1-2 hrs → CC a quick task (one `build.rs` / version-sync change)._  
-  _Source: noticed wiring the title-block version in the M11 `datum draw` build._
-
 ## Assembly-motion inference (deferred from the /plan-eng-review, 2026-07-07)
 
 The first cut of automatic assembly-motion inference (`datum robot-plan --infer`) ships the
@@ -842,6 +831,7 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 
 ## Completed
 
+- **[P4] `datum --version` reports `0.0.0`** — **Completed:** v0.45.10.1 (2026-12-27). It reads the `VERSION` file, as the title block of a drawing does (`gate_cache::DATUM_VERSION`).
 - **[P1] Kernel booleans silently lose what curved solids share (#66)** — **Completed:** v0.43.3.0 (2026-12-25). The places where faces cross are found without the kernel (`crossings.cpp`), and a boolean that lost one is made again with the line drawn in (`lost_lines.cpp`).
 - **[P2] The remaining side and point tests of the kernel use OCCT's coarse face search (#63)** — **Completed:** v0.43.3.0 (2026-12-25). They go through the exact rays (`rays.cpp`).
 

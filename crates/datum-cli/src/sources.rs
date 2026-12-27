@@ -138,7 +138,7 @@ impl Program {
             .collect();
         kernel.sort();
         Program {
-            datum_version: DATUM_VERSION.trim().to_string(),
+            datum_version: DATUM_VERSION.to_string(),
             source_hash: SOURCE_HASH.to_string(),
             build: format!(
                 "{} {} {} occt={}",
