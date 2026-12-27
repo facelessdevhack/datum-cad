@@ -267,3 +267,29 @@ fn the_distance_from_the_ball_is_that_of_the_last_build() {
     assert!(m.is_done());
     assert!(m.patch_off().is_none(), "{:?}", m.patch_off());
 }
+
+/// Three rounds whose radii differ by less than 0.0000002 mm: where a body comes out, its corner is measured, whichever edge
+/// is the first. (In some orders the surface there lies 0.07 mm beside the ball.)
+#[test]
+fn a_corner_of_nearly_one_radius_is_measured_in_any_order() {
+    let s = MakeBox::new(40.0, 40.0, 40.0).solid().unwrap().as_shape().clone();
+    let at_corner: Vec<Edge> = edges(&s)
+        .into_iter()
+        .filter(|e| {
+            let p = brep_gprop::linear_properties(e, false).unwrap().centre_of_mass();
+            [p.x(), p.y(), p.z()].iter().filter(|x| x.abs() < 1.0e-9).count() == 2
+        })
+        .collect();
+    assert_eq!(at_corner.len(), 3);
+    let mut made = 0;
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut m = MakeFillet::new(&s, FilletShape::Rational);
+        for k in order {
+            m.add_radius(10.0 + 7.5e-8 * k as f64, &at_corner[k]).unwrap();
+        }
+        m.build().unwrap();
+        assert!(!m.is_done() || m.patch_off().is_some(), "{order:?}");
+        made += i32::from(m.is_done());
+    }
+    assert!(made > 2, "{made}");
+}
