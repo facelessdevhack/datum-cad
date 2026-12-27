@@ -316,7 +316,8 @@ enum Command {
 
         /// STL and 3MF meshing deflection in mm: the largest distance between the mesh and the
         /// exact surface (smaller = finer; positive). Ignored for STEP.
-        #[arg(long, default_value_t = MESH_DEFLECTION_MM, value_parser = parse_deflection)]
+        #[arg(long, default_value_t = MESH_DEFLECTION_MM, value_parser = parse_deflection,
+              allow_hyphen_values = true)]
         deflection: f64,
 
         /// Skip post-export obligation discharge (export only), as for `build`.
@@ -648,7 +649,12 @@ enum Command {
 
         /// PARAM SEARCH: the inclusive range `<lo>..<hi>` (param canonical unit, mm
         /// for a Length). E.g. `--range 4.0..12.0`.
-        #[arg(long, value_name = "LO..HI", requires = "var")]
+        #[arg(
+            long,
+            value_name = "LO..HI",
+            requires = "var",
+            allow_hyphen_values = true
+        )]
         range: Option<String>,
 
         /// PARAM SEARCH: minimize the objective — `param` (the param value itself,
@@ -672,6 +678,7 @@ enum Command {
             long,
             value_name = "GRAMS",
             value_parser = parse_mass_budget,
+            allow_hyphen_values = true,
             conflicts_with_all = ["var", "range", "minimize", "maximize"]
         )]
         material: Option<f64>,
@@ -765,6 +772,10 @@ enum Command {
     /// The viewer's search for the mounting order (internal).
     #[command(name = "__display-mounting", hide = true)]
     DisplayMounting { dir: PathBuf },
+
+    /// Internal: move the parts of a scene by hand.
+    #[command(name = "__display-motion", hide = true)]
+    DisplayMotion { dir: PathBuf },
     /// The viewer's pictures (internal).
     #[command(name = "__display-render", hide = true)]
     DisplayRender(display::DisplayRenderArgs),
@@ -788,7 +799,11 @@ enum Command {
 
         /// Where the line through `x,y,z` along `dx,dy,dz` (mm) enters and leaves each body.
         /// Repeatable.
-        #[arg(long = "ray", value_name = "X,Y,Z:DX,DY,DZ")]
+        #[arg(
+            long = "ray",
+            value_name = "X,Y,Z:DX,DY,DZ",
+            allow_hyphen_values = true
+        )]
         ray: Vec<String>,
 
         /// Measure the thread of each body (pitch, diameters, flanks, matching ISO 68-1 profile)
@@ -798,7 +813,7 @@ enum Command {
 
         /// The thread axis (a point near it and its direction) for every body — else each body's
         /// symmetry axis of inertia. Only with --thread.
-        #[arg(long, value_name = "X,Y,Z:DX,DY,DZ")]
+        #[arg(long, value_name = "X,Y,Z:DX,DY,DZ", allow_hyphen_values = true)]
         axis: Option<String>,
 
         /// Only these bodies (1-based, as numbered in the report). Repeatable.
@@ -1147,6 +1162,7 @@ fn run(command: Command) -> ExitCode {
         Command::Lookup(args) => display::run(display::DisplayCommand::Lookup(args)),
         Command::DisplayBuild(args) => display::run(display::DisplayCommand::Build(args)),
         Command::DisplayQuery { dir } => display::run(display::DisplayCommand::Query { dir }),
+        Command::DisplayMotion { dir } => display::run(display::DisplayCommand::Motion { dir }),
         Command::DisplayMounting { dir } => display::run(display::DisplayCommand::Mounting { dir }),
         Command::DisplayRender(args) => display::run(display::DisplayCommand::Render(args)),
         Command::Inspect {
@@ -1227,15 +1243,16 @@ fn read_source(file: &Path) -> Result<String, ExitCode> {
 /// §11.4); a broken one rejects the compile with its own diagnostics (the result's source is
 /// then the calibration's files).
 fn compile_input(file: &Path) -> CompileResult {
-    compile_changed(file, load_calibration(file), |_| {})
+    compile_changed(file, load_calibration(file), |_| {}, None)
 }
 
 /// [`compile_input`] with the calibration `loaded` of `file`, and of the module as `change` leaves
-/// it.
+/// it. `joints`: positions to put in place of the source's ([`datum_core::joints`]).
 pub(crate) fn compile_changed(
     file: &Path,
     loaded: datum_core::calibration::discover::Loaded,
     change: impl Fn(&mut datum_core::module::LoadedModule) + Sync,
+    joints: Option<&datum_core::joints::JointValues>,
 ) -> CompileResult {
     if loaded.has_errors() {
         return CompileResult {
@@ -1248,14 +1265,27 @@ pub(crate) fn compile_changed(
     let calibration = loaded.calibration;
     let compile = || {
         let mut loaded = datum_core::module::load(file);
+        // The keys of the parameters as the source has them, before `change`.
+        let request = joints.map(|values| datum_core::joints::JointRequest {
+            parameters: datum_core::tune::discover(&loaded),
+            values: values.clone(),
+        });
         change(&mut loaded);
-        datum_core::pipeline::compile_loaded(
-            loaded,
-            file,
-            datum_core::pipeline::Phase::Check,
-            &std::collections::BTreeMap::new(),
-            &calibration,
-        )
+        match &request {
+            Some(request) => datum_core::pipeline::compile_loaded_with_joints(
+                loaded,
+                file,
+                request,
+                &calibration,
+            ),
+            None => datum_core::pipeline::compile_loaded(
+                loaded,
+                file,
+                datum_core::pipeline::Phase::Check,
+                &std::collections::BTreeMap::new(),
+                &calibration,
+            ),
+        }
     };
     let spawned = std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -1643,7 +1673,7 @@ fn run_build(
     // tilted the layout off-axis, warn BEFORE writing so the bent train isn't shipped
     // silently (the meshes are still interference-free — this is a pose, not a mesh,
     // defect).
-    emit_layout_warnings(design, &source);
+    emit_layout_warnings(design, &emit_roots(&result), &source);
 
     // D13: the shared pre-write gate runs BEFORE the file is written.
     let roots = emit_roots(&result);
@@ -2321,7 +2351,7 @@ fn run_export(
         );
         return ExitCode::from(2);
     }
-    emit_layout_warnings(design, &source);
+    emit_layout_warnings(design, &emit_roots(&result), &source);
 
     match part_export::export_parts(
         design,
@@ -2538,7 +2568,7 @@ fn verify_design(
     }
     // A tilted gear chain still discharges (meshes are interference-free), so warn
     // about the off-axis layout here rather than let `verify` pass it silently.
-    emit_layout_warnings(design, source);
+    emit_layout_warnings(design, roots, source);
     // D13: `verify` writes nothing, so it runs the retained-joint proofs directly.
     let (joints, orders) = gate_verdict(design, roots);
     let jointed_roots: Vec<_> = orders
@@ -2993,17 +3023,8 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
     // WHICH assembly: the EMITTED deliverable(s), never a non-emitted last-built shape
     // (each analysed on the design scoped to it, `Design::scoped_to`).
     let targets = assembly_targets(&result, design);
-    if let (Some(out), true) = (output, targets.len() > 1) {
-        let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
-        report::error(format_args!(
-            "`-o {}` is ambiguous: the program emits {} assemblies ({}), and one \
-             assembled STEP names one of them. Emit one assembly per file (or run `datum \
-             assembly` without `-o` to check them all).",
-            out.display(),
-            names.len(),
-            names.join(", ")
-        ));
-        return ExitCode::from(2);
+    if let Some(code) = output.and_then(|out| ambiguous_output(&targets, out, "assembled STEP")) {
+        return code;
     }
     // The verdict cache: the laser plates, then each deliverable's report, are reused on an
     // unchanged design (and the spring checks a later `verify` / `export` runs are stored as
@@ -3153,6 +3174,22 @@ fn assembly_targets(
     } else {
         emitted.into_iter().take(1).collect()
     }
+}
+
+/// Exit 2 when `-o` holds one assembly (`what` it is written as) and there are several.
+fn ambiguous_output(targets: &[AssemblyTarget], out: &Path, what: &str) -> Option<ExitCode> {
+    if targets.len() <= 1 {
+        return None;
+    }
+    let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
+    report::error(format_args!(
+        "`-o {}` is ambiguous: the program emits {} assemblies ({}), and one {what} holds one of \
+         them. Emit one assembly per file (or run `datum assembly` without `-o` to check them all).",
+        out.display(),
+        names.len(),
+        names.join(", ")
+    ));
+    Some(ExitCode::from(2))
 }
 
 /// `datum assembly` for ONE deliverable: `design` is scoped to it (its root graph,
@@ -3553,6 +3590,7 @@ fn report_checks(
     let order = jobs.order.get();
     let covered = access.judge_in_order(design, graph, &order);
     report::diagnostics(&covered, source);
+    report::diagnostics(&order.grip_warnings(design, graph), source);
     if access.fasteners.is_empty() {
         report::line("accessibility: no bolted fasteners to check");
     } else {
@@ -4300,7 +4338,17 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
                 }
             };
         }
-        match robot_plan(design, output, &source) {
+        // The EMITTED assembly, as `datum assembly` picks it: never what else the program built.
+        let targets = assembly_targets(&result, design);
+        if let Some(code) = ambiguous_output(&targets, output, "robot plan") {
+            return code;
+        }
+        let target = targets.first();
+        if let Some(t) = target.filter(|_| result.emits.len() > 1) {
+            report::note(format_args!("the plan is for `{}`", t.name));
+        }
+        let design = datum_core::joint::scoped_design(design, target.and_then(|t| t.root));
+        match robot_plan(&design, output, &source) {
             Ok(message) => {
                 println!("{message}");
                 ExitCode::SUCCESS
@@ -4750,7 +4798,7 @@ fn robot_plan_infer(
             },
         ],
         edges: Vec::new(),
-        dangling: Vec::new(),
+        ..Default::default()
     };
     let solve = SolveResult {
         placements: vec![Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
@@ -5107,7 +5155,44 @@ fn run_optimize(
         }
     };
 
-    let config = datum_core::optimize::OptimizeConfig::from_input(input, var, lo, hi, objective);
+    // `--range` holds plain numbers: millimetres for a length, else numbers without a unit.
+    use datum_core::units::Dimension;
+    let declared = datum_core::optimize::variable_dimensions(input, var);
+    let dimension = declared.first().map_or(Dimension::Length, |(_, d)| *d);
+    if declared.iter().any(|(_, other)| *other != dimension) {
+        let each: Vec<String> = declared
+            .iter()
+            .map(|(function, d)| format!("`{function}` ({})", d.type_name()))
+            .collect();
+        report::error(format_args!(
+            "`optimize` gives `--var {var}` one value, and the functions that take `{var}` declare \
+             it with different dimensions: {}; give them different names",
+            each.join(", ")
+        ));
+        return ExitCode::from(2);
+    }
+    if ![
+        Dimension::Length,
+        Dimension::Count,
+        Dimension::Dimensionless,
+    ]
+    .contains(&dimension)
+    {
+        report::error(format_args!(
+            "`optimize` varies a Length, a Count or a Dimensionless number; `{var}` is of \
+             dimension {}",
+            dimension.type_name()
+        ));
+        return ExitCode::from(2);
+    }
+    if dimension == Dimension::Count {
+        if let Some(fault) = datum_core::optimize::count_range_fault(var, lo, hi) {
+            report::error(fault);
+            return ExitCode::from(2);
+        }
+    }
+    let config = datum_core::optimize::OptimizeConfig::from_input(input, var, lo, hi, objective)
+        .with_dimension(dimension);
     let filename = file.display().to_string();
     // The answer has to pass everything that `datum verify` asks, not the obligations alone.
     let verify = |result: &CompileResult| {
@@ -5199,9 +5284,10 @@ fn report_optimize_outcome(
         OptimizeOutcome::Found(p) => {
             println!(
                 "OK: {} {} = {}{} [{}] ({} {})",
-                match p.open {
-                    Some(_) => "best known",
-                    None => "optimal",
+                if p.open.is_some() || p.untried {
+                    "best known"
+                } else {
+                    "optimal"
                 },
                 config.variable,
                 fmt(p.value),
@@ -5235,6 +5321,13 @@ fn report_optimize_outcome(
                     config.variable,
                     fmt(open.value),
                     if open.better { "would" } else { "could" },
+                );
+            }
+            if p.untried {
+                println!(
+                    "not known: not every whole number of the range was tried (there are more than \
+                     {}); one of the others may be better",
+                    datum_core::optimize::MAX_WHOLE_VALUES
                 );
             }
             if let Some(weighed) = &p.weighed {
@@ -5994,13 +6087,28 @@ type Built = (String, Vec<datum_core::Diagnostic>);
 /// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
 /// so `build`/`verify` no longer SILENTLY emit a bent train when an even-tooth
 /// driven gear phases the closed-form layout off-axis (only `datum assembly`'s
-/// insertion check noticed it before). Kernel-free; never flips the exit code (a
+/// insertion check noticed it before). It looks at what is emitted, each of the `roots` on its
+/// own, never at the last shape of the source. Kernel-free; never flips the exit code (a
 /// warning, not an error) — the meshes themselves stay interference-free.
-fn emit_layout_warnings(design: &datum_core::ir::Design, source: &SourceMap) {
-    use datum_core::assembly::{build_graph, layout_warnings, solve};
-    let graph = build_graph(design);
-    let solved = solve(design, &graph);
-    let diags = layout_warnings(design, &graph, &solved);
+fn emit_layout_warnings(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+    source: &SourceMap,
+) {
+    use datum_core::assembly::{layout_warnings, solve};
+    if roots.is_empty() {
+        return;
+    }
+    let mut diags = Vec::new();
+    for graph in datum_core::joint::deliverable_graphs(design, roots) {
+        let solved = solve(design, &graph);
+        for warning in layout_warnings(design, &graph, &solved) {
+            // (A sub-assembly emitted on its own and in a bigger one is told about once.)
+            if !diags.contains(&warning) {
+                diags.push(warning);
+            }
+        }
+    }
     report::diagnostics(&diags, source);
 }
 

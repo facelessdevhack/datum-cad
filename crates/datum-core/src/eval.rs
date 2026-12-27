@@ -41,7 +41,7 @@ use crate::ir::{
 };
 use crate::material::WireMaterialId;
 use crate::param::slots::{IrMark, IrObject};
-use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym};
+use crate::param::{CmpOp, Cond, ExprId, GuardKind, Op, ParamKind, ParamState, Sym, Written};
 use crate::process::{is_process, seed_targets, BuiltinProcess, FdmSettings, SettingError};
 use crate::span::{Span, Spanned};
 use crate::spring::{
@@ -207,21 +207,171 @@ pub fn evaluate_entry_calibrated(
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
 ) -> EvalResult {
+    evaluate_entry_positions(program, overrides, calibration, false).0
+}
+
+/// The position argument a mechanism joint was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Position {
+    /// The argument in the joint's call.
+    pub argument: Span,
+    /// What made its number; the argument itself when nothing on the way says more.
+    pub written: Written,
+}
+
+/// [`evaluate_entry_calibrated`], with `joint_sources` also telling each mechanism joint's
+/// position argument, beside [`Design::mech_joints`] (else an empty list).
+pub(crate) fn evaluate_entry_positions(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+    joint_sources: bool,
+) -> (EvalResult, Vec<Option<Position>>) {
     let ev = settled(|hints| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.overrides = overrides.clone();
         ev.require_entry_main = true;
         ev.calibration = calibration.clone();
         ev.thread_hints = hints;
+        ev.joint_sources = joint_sources;
         ev.run();
         ev
     });
-    EvalResult {
+    let result = EvalResult {
         design: ev.design,
         diagnostics: ev.diagnostics,
         emits: ev.emits,
         default_process: ev.default_process,
+    };
+    (result, ev.positions)
+}
+
+/// Why `at` is no pose of a `kind` joint with the range `lo .. hi` (`E0773`).
+pub(crate) fn pose_outside_range(
+    kind: crate::ir::MechKind,
+    (lo, hi): (f64, f64),
+    at: f64,
+) -> Option<String> {
+    (at < lo - 1e-12 || at > hi + 1e-12).then(|| {
+        format!(
+            "the pose `at` = {} of `{}` lies outside its range {} .. {}",
+            show_coordinate(kind, at),
+            kind.form(),
+            show_coordinate(kind, lo),
+            show_coordinate(kind, hi)
+        )
+    })
+}
+
+/// A joint's coordinate as source has it.
+fn show_coordinate(kind: crate::ir::MechKind, v: f64) -> String {
+    if kind.is_angular() {
+        format!("{}deg", fmt_mm(v.to_degrees()))
+    } else {
+        format!("{}mm", fmt_mm(v))
     }
+}
+
+/// The dimension that `variable` is declared with in each function that an override of that name
+/// reaches: the functions that `fn main` calls outside its loops and branches, their defaults
+/// included. By the function's symbol. Read from the source, so that no run that stops early and no
+/// order of the statements changes it. `param.field` names a field of a struct parameter.
+pub(crate) fn declared_dimensions(
+    program: &Program,
+    variable: &str,
+) -> BTreeMap<String, crate::units::Dimension> {
+    use crate::ast::{ForIter, Stmt};
+    let mut declared = BTreeMap::new();
+    let Some(main) = crate::configure::find_fn(program, "main") else {
+        return declared;
+    };
+    let mut open: Vec<&Expr> = Vec::new();
+    for stmt in &main.body.stmts {
+        match stmt {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::Return { value, .. }
+            | Stmt::Emit { value, .. } => open.push(value),
+            Stmt::Expr { expr, .. } => open.push(expr),
+            Stmt::Assign { target, value, .. } => open.extend([target, value]),
+            Stmt::Name { target, .. } => open.push(target),
+            Stmt::Process { settings, .. } => open.extend(settings.iter().map(|f| &f.value)),
+            Stmt::If { cond, .. } => open.push(cond),
+            Stmt::For { iter, .. } => match iter {
+                ForIter::Range { start, end } => open.extend([start, end]),
+                ForIter::List(list) => open.push(list),
+            },
+        }
+    }
+    // Each default is walked once, so this is bounded by the size of the source.
+    let mut walked: std::collections::BTreeSet<(&str, usize)> = Default::default();
+    while let Some(expr) = open.pop() {
+        match expr {
+            Expr::Call { callee, args, .. } => {
+                open.extend(args.iter().map(|a| &a.value));
+                let Expr::Ident { name, .. } = callee.as_ref() else {
+                    continue;
+                };
+                let Some(f) = crate::configure::find_fn(program, name) else {
+                    continue;
+                };
+                let mut positional = args.iter().filter(|a| a.name.is_none()).count();
+                for (i, p) in f.params.iter().enumerate() {
+                    let bound = if args
+                        .iter()
+                        .any(|a| a.name.as_ref().is_some_and(|n| n.node == p.name.node))
+                    {
+                        true
+                    } else if !p.context && positional > 0 {
+                        positional -= 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if let Some(default) = p.default.as_ref().filter(|_| !bound) {
+                        if walked.insert((f.name.node.as_str(), i)) {
+                            open.push(default);
+                        }
+                    }
+                    let dim = if p.name.node == variable {
+                        dimension_of_type(&p.ty)
+                    } else {
+                        variable
+                            .strip_prefix(p.name.node.as_str())
+                            .and_then(|rest| rest.strip_prefix('.'))
+                            .filter(|_| dimension_of_type(&p.ty).is_none())
+                            .and_then(|field| {
+                                let sp = crate::configure::struct_param(program, f, p).ok()?;
+                                let ctor = crate::configure::find_fn(program, &sp.ctor)?;
+                                let q = ctor.params.iter().find(|q| q.name.node == field)?;
+                                dimension_of_type(&q.ty)
+                            })
+                    };
+                    if let Some(dim) = dim {
+                        declared.insert(f.name.node.clone(), dim);
+                    }
+                }
+            }
+            Expr::Binary { lhs, rhs, .. } => open.extend([&**lhs, &**rhs]),
+            Expr::Unary { operand, .. } => open.push(operand),
+            Expr::Field { base, .. } => open.push(base),
+            Expr::Index { base, index, .. } => open.extend([&**base, &**index]),
+            Expr::StructLit { fields, .. } => open.extend(fields.iter().map(|f| &f.value)),
+            Expr::List { elems, .. } | Expr::Tuple { elems, .. } => open.extend(elems),
+            // (The element of a comprehension is a loop body.)
+            Expr::ListComp { iter, .. } => match iter.as_ref() {
+                ForIter::Range { start, end } => open.extend([start, end]),
+                ForIter::List(list) => open.push(list),
+            },
+            Expr::Spread { list, .. } => open.push(list),
+            Expr::Number { .. }
+            | Expr::Int { .. }
+            | Expr::Str { .. }
+            | Expr::Ident { .. }
+            | Expr::Path { .. } => {}
+        }
+    }
+    declared
 }
 
 /// [`evaluate_entry_with_overrides`] with the overrides applied to ONE call of `fn main`:
@@ -1178,6 +1328,10 @@ struct Evaluator<'a> {
     fonts: BTreeMap<String, crate::text::Font>,
     /// The design graph being built.
     design: Design,
+    /// Whether numbers remember where they were written ([`Sym::Written`]).
+    joint_sources: bool,
+    /// The position argument of each mechanism joint, beside [`Design::mech_joints`].
+    positions: Vec<Option<Position>>,
     /// Accumulated diagnostics.
     diagnostics: Vec<Diagnostic>,
     /// Declared deliverables (from `emit` in `main`), in source order.
@@ -1421,6 +1575,8 @@ impl<'a> Evaluator<'a> {
             providing_face: false,
             pending_spread_names: None,
             resolved_args: BTreeMap::new(),
+            joint_sources: false,
+            positions: Vec::new(),
             param: None,
             entry: None,
             entry_value: None,
@@ -4153,6 +4309,29 @@ impl<'a> Evaluator<'a> {
             }
         };
         self.expr_depth -= 1;
+        let mut result = result;
+        if self.joint_sources {
+            if let Ok(Value::Number(_, sym)) = &mut result {
+                // What only hands a number on keeps where it was written.
+                let makes = match expr {
+                    Expr::Number { .. }
+                    | Expr::Int { .. }
+                    | Expr::Unary { .. }
+                    | Expr::Binary { .. } => true,
+                    Expr::Call { callee, .. } => {
+                        !matches!(callee.as_ref(), Expr::Ident { name, .. }
+                            if self.fns.contains_key(name))
+                    }
+                    _ => false,
+                };
+                if makes {
+                    *sym = Sym::Written(Written {
+                        at: expr.span(),
+                        constant: crate::configure::is_constant(expr),
+                    });
+                }
+            }
+        }
         result
     }
 
@@ -5093,8 +5272,8 @@ impl<'a> Evaluator<'a> {
                 untracked,
             ),
             // Standard-part builders read bare designation tokens un-evaluated.
-            "cap_screw" | "hex_nut" | "plain_washer" | "ball_bearing" => (
-                Some(self.eval_standard_builder(&name, args, span)),
+            "cap_screw" | "hex_nut" | "plain_washer" | "thread_insert" | "ball_bearing" => (
+                Some(self.eval_standard_builder(&name, args, span, scope)),
                 Sym::Const,
             ),
             // FEM load cases (W4b) read their region arguments' NAMES too.
@@ -7295,7 +7474,10 @@ impl<'a> Evaluator<'a> {
                         }) else {
                             continue; // not a field: reported as an unmatched override
                         };
-                        match self.validate_override(k, *q, Some(reference), span) {
+                        let declared = ctor
+                            .and_then(|c| c.params.iter().find(|q| q.name.node == field))
+                            .and_then(|q| dimension_of_type(&q.ty));
+                        match self.validate_override(k, *q, declared, Some(reference), span) {
                             Ok(qq) => {
                                 self.overrides_applied.insert(k.clone());
                                 checked.insert(k.clone(), qq);
@@ -7316,7 +7498,8 @@ impl<'a> Evaluator<'a> {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
                     let reference =
                         self.param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
-                    match self.validate_override(&p.name.node, q, reference, span) {
+                    let declared = dimension_of_type(&p.ty);
+                    match self.validate_override(&p.name.node, q, declared, reference, span) {
                         Ok(qq) => {
                             self.overrides_applied.insert(p.name.node.clone());
                             sources.push((p.name.node.clone(), Source::Override(qq)));
@@ -7733,7 +7916,8 @@ impl<'a> Evaluator<'a> {
             let pinned = match set.get(name).copied() {
                 Some(q) => {
                     let reference = self.param_reference_quantity(bound, p.default.as_ref(), &p.ty);
-                    match self.validate_override(name, q, reference, span) {
+                    match self.validate_override(name, q, dimension_of_type(&p.ty), reference, span)
+                    {
                         Ok(q) => Some(q),
                         Err(()) => return Err(Abort),
                     }
@@ -7868,11 +8052,13 @@ impl<'a> Evaluator<'a> {
     /// dimension mismatch or a non-finite override is a fatal, localized error
     /// (returning `Err(())` after the abort has been recorded). On success returns
     /// the override bound to the reference dimension (so a Count override of a
-    /// Count param stays Count).
+    /// Count param stays Count: the parametric export compares the two runs). A fraction is refused
+    /// where the parameter is `declared` a `Count`.
     fn validate_override(
         &mut self,
         name: &str,
         over: Quantity,
+        declared: Option<crate::units::Dimension>,
         reference: Option<Quantity>,
         span: Span,
     ) -> Result<Quantity, ()> {
@@ -7884,6 +8070,19 @@ impl<'a> Evaluator<'a> {
                 ),
                 span,
                 "E0363",
+            );
+            return Err(());
+        }
+        let fraction = over.value.fract() != 0.0;
+        if fraction && declared == Some(crate::units::Dimension::Count) {
+            self.fatal(
+                format!(
+                    "argument override `{}` is {} but the argument is a Count, which takes whole \
+                     numbers only",
+                    name, over.value
+                ),
+                span,
+                "E0362",
             );
             return Err(());
         }
@@ -8019,6 +8218,7 @@ impl<'a> Evaluator<'a> {
         let target = self.default_process.clone().unwrap_or_default();
         // interference(pocket, imported) <= 0.0 — the hard fit gate.
         self.design.obligations.push(Obligation {
+            way_out: None,
             description:
                 "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
                     .to_string(),
@@ -8036,6 +8236,7 @@ impl<'a> Evaluator<'a> {
         });
         // clearance(pocket, imported) >= 0.0mm — measurable, non-overlapping companion.
         self.design.obligations.push(Obligation {
+            way_out: None,
             description:
                 "clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap)"
                     .to_string(),
@@ -8446,9 +8647,13 @@ impl<'a> Evaluator<'a> {
                     true,
                     false,
                 )?;
+                let mut position = None;
                 let at = match pose {
                     [] => None,
-                    [(Value::Number(q, _), _)] => Some(q.value),
+                    [(Value::Number(q, sym), argument)] => {
+                        position = Some(Position::of(*argument, *sym));
+                        Some(q.value)
+                    }
                     [(other, at), ..] => {
                         let at = *at;
                         let message = if pose.len() > 1 {
@@ -8478,6 +8683,7 @@ impl<'a> Evaluator<'a> {
                 let site = SpringSiteId(self.design.spring_sites.len());
                 let value =
                     self.register_spring_site(*spring, a, b, SpringMount::Flexure { joint }, span)?;
+                self.positions.push(position);
                 self.design.mech_joints.push(crate::ir::MechJoint {
                     kind: crate::ir::MechKind::Flexure { site },
                     range: Some((lo, hi)),
@@ -8775,7 +8981,12 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
+        let way_out = match predicate {
+            Some(_) => None,
+            None => self.way_out(exprs[0], scope)?,
+        };
         self.design.obligations.push(Obligation {
+            way_out,
             description,
             target,
             predicate,
@@ -9128,6 +9339,103 @@ impl<'a> Evaluator<'a> {
             k.checked_mul(c)
         };
         Ok(scaled.ok().map(|k| (m, a, k)))
+    }
+
+    /// For an obligation that is not measured: how to write it so that it is, where naming the
+    /// shapes that are written in place does that. The rewritten predicate is asked the same
+    /// question as this one, so no way is told that leaves it unsupported.
+    fn way_out(&mut self, pred: &Expr, scope: &mut Scope) -> EvalOut<Option<String>> {
+        let Some((message, rewritten, bindings)) = self.written_in_place(pred, scope) else {
+            return Ok(None);
+        };
+        // (Which shape a name stands for does not matter for the question.)
+        let mark = scope.bindings.len();
+        for binding in bindings {
+            scope.bind(binding, Value::Shape(ShapeId(0)));
+        }
+        let measured = self.normalize_obligation_predicate(&rewritten, scope);
+        scope.bindings.truncate(mark);
+        let works = measured?.is_some_and(|p| {
+            p.metric.fem_case().is_none() || crate::discharge::fem_op_is_sound(p.metric, p.op)
+        });
+        Ok(works.then_some(message))
+    }
+
+    /// Whether a measurement in `pred` takes a shape that is written in place
+    /// (`clearance(union(a, b), c)`): a measurement resolves the NAME of a shape
+    /// ([`Self::const_shape`]); it builds none. The message, the predicate with those shapes
+    /// named, and the names.
+    fn written_in_place(&self, pred: &Expr, scope: &Scope) -> Option<(String, Expr, Vec<String>)> {
+        let mut rewritten = pred.clone();
+        let mut found = None;
+        {
+            let Expr::Binary { lhs, rhs, .. } = &mut rewritten else {
+                return None;
+            };
+            // Bounded by the nodes of the predicate.
+            let mut open: Vec<&mut Expr> = vec![rhs, lhs];
+            while let Some(expr) = open.pop() {
+                match expr {
+                    Expr::Binary { lhs, rhs, .. } => {
+                        open.push(rhs);
+                        open.push(lhs);
+                    }
+                    Expr::Unary { operand, .. } => open.push(operand),
+                    Expr::Call { callee, args, .. } => {
+                        let Expr::Ident { name, .. } = callee.as_ref() else {
+                            continue;
+                        };
+                        if !MEASUREMENTS.contains(&name.as_str()) {
+                            continue;
+                        }
+                        // Of these two every argument is a shape, of the others the first one.
+                        let shapes = match name.as_str() {
+                            "clearance" | "interference" => args.len(),
+                            _ => 1,
+                        };
+                        let taken =
+                            |n: &str| scope.lookup(n).is_some() || self.imports.contains_key(n);
+                        let mut free = std::iter::once("g".to_string())
+                            .chain((2..).map(|i| format!("g{i}")))
+                            .filter(|n| !taken(n));
+                        let mut bindings = Vec::new();
+                        let mut lets = Vec::new();
+                        let mut asked = Vec::new();
+                        for (i, arg) in args.iter_mut().enumerate() {
+                            let in_place = i < shapes
+                                && matches!(arg.value, Expr::Call { .. })
+                                && self.const_shape(&arg.value, scope).is_none();
+                            let written = describe_expr(&arg.value);
+                            let binding = if in_place { free.next() } else { None };
+                            asked.push(match binding {
+                                Some(binding) => {
+                                    lets.push(format!("`let {binding} = {written};`"));
+                                    bindings.push(binding.clone());
+                                    arg.value = Expr::Ident {
+                                        name: binding.clone(),
+                                        span: arg.value.span(),
+                                    };
+                                    binding
+                                }
+                                None => written,
+                            });
+                        }
+                        if !lets.is_empty() {
+                            let message = format!(
+                                "a shape written in place is not measured: name it, {}, and ask \
+                                 `{name}({})`",
+                                lets.join(" "),
+                                asked.join(", ")
+                            );
+                            found = Some((message, bindings));
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        found.map(|(message, bindings)| (message, rewritten, bindings))
     }
 
     fn match_metric_call(&self, expr: &Expr, scope: &Scope) -> Option<(Metric, ShapeId, ShapeId)> {
@@ -9607,9 +9915,9 @@ impl<'a> Evaluator<'a> {
 
     fn eval_bolt(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let exprs = self.positional_exprs("bolt", args)?;
-        if !(3..=4).contains(&exprs.len()) {
+        if !(3..=5).contains(&exprs.len()) {
             self.fatal(
-                format!("`bolt` takes 3 or 4 arguments, found {}", exprs.len()),
+                format!("`bolt` takes 3 to 5 arguments, found {}", exprs.len()),
                 span,
                 "E0350",
             );
@@ -9632,43 +9940,86 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
-        let kind = if let Some(expr) = exprs.get(3) {
-            let Value::StandardPart(washer) = self.eval_expr(expr, scope)? else {
-                self.fatal(
-                    "fourth argument of `bolt` must be a plain washer",
-                    expr.span(),
-                    "E0351",
-                );
-                return Err(Abort);
-            };
-            let screw = &self.design.standard_parts[fastener];
-            let ring = &self.design.standard_parts[washer];
-            if screw.kind != StandardPartKind::CapScrew
-                || ring.kind != StandardPartKind::PlainWasher
-                || screw.dimensions.get("nominal") != ring.dimensions.get("nominal")
-            {
-                self.fatal(
-                    "`bolt` needs a cap screw and a plain washer of the same nominal size",
-                    expr.span(),
-                    "E0351",
-                );
-                return Err(Abort);
+        let [washer, nut] = self.eval_bolt_with(fastener, exprs.get(3..).unwrap_or(&[]), scope)?;
+        let kind = match washer {
+            Some(washer) => ConnectorKind::BoltedWithWasher { fastener, washer },
+            None => {
+                if self.design.standard_parts[fastener].kind == StandardPartKind::PlainWasher {
+                    self.fatal(
+                        "a washer is a further argument of `bolt`, after its cap screw",
+                        exprs[2].span(),
+                        "E0351",
+                    );
+                    return Err(Abort);
+                }
+                ConnectorKind::Bolted { fastener }
             }
-            ConnectorKind::BoltedWithWasher { fastener, washer }
-        } else {
-            if self.design.standard_parts[fastener].kind == StandardPartKind::PlainWasher {
-                self.fatal(
-                    "a washer belongs in the fourth argument of `bolt`, after its cap screw",
-                    exprs[2].span(),
-                    "E0351",
-                );
-                return Err(Abort);
-            }
-            ConnectorKind::Bolted { fastener }
         };
         self.check_located_pair("bolt", a, b, span, false, false)?;
-        self.design.add_connector(Connector::new(kind, a, b, span));
+        let connector = Connector {
+            nut,
+            ..Connector::new(kind, a, b, span)
+        };
+        if let Some(warning) = crate::insertion::short_insert(&self.design, &connector) {
+            self.diagnostics.push(warning);
+        }
+        self.design.add_connector(connector);
         Ok(Value::Unit)
+    }
+
+    /// What a `bolt` with the screw `fastener` is put together with, its arguments from the fourth on: a washer, and
+    /// a nut or a thread insert, told apart by their kind, at most one of each, all of the screw's size.
+    fn eval_bolt_with(
+        &mut self,
+        fastener: usize,
+        exprs: &[&Expr],
+        scope: &mut Scope,
+    ) -> EvalOut<[Option<usize>; 2]> {
+        let mut with = [None; 2];
+        for expr in exprs {
+            let value = self.eval_expr(expr, scope)?;
+            let part = match value {
+                Value::StandardPart(part) => Some(part),
+                _ => None,
+            };
+            let of = part.and_then(|i| self.design.standard_parts.get(i));
+            let (slot, what) = match of.map(|p| p.kind) {
+                Some(StandardPartKind::PlainWasher) => (0, "plain washer"),
+                Some(StandardPartKind::HexNut) => (1, "hex nut"),
+                Some(StandardPartKind::ThreadInsert) => (1, "thread insert"),
+                _ => {
+                    self.fatal(
+                        "a further argument of `bolt` must be a plain washer, a hex nut or a thread insert",
+                        expr.span(),
+                        "E0351",
+                    );
+                    return Err(Abort);
+                }
+            };
+            let nominal = |p: &crate::ir::StandardPart| p.dimensions.get("nominal").cloned();
+            let screw = self.design.standard_parts.get(fastener);
+            let fits = screw.is_some_and(|screw| {
+                screw.kind == StandardPartKind::CapScrew && nominal(screw) == of.and_then(nominal)
+            });
+            if !fits {
+                self.fatal(
+                    format!("`bolt` needs a cap screw and a {what} of the same nominal size"),
+                    expr.span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+            if with[slot].is_some() {
+                self.fatal(
+                    "`bolt` takes one plain washer at most, and one hex nut or thread insert",
+                    expr.span(),
+                    "E0351",
+                );
+                return Err(Abort);
+            }
+            with[slot] = part;
+        }
+        Ok(with)
     }
 
     /// `bayonet(a, b, angle)` — a coaxial seat LOCKED by a twist of `angle` about the
@@ -12012,9 +12363,15 @@ impl<'a> Evaluator<'a> {
             (Dimension::Length, "a length")
         };
         let mut nums: Vec<f64> = Vec::new();
-        for e in exprs.iter().skip(2) {
+        let mut position = None;
+        for (i, e) in exprs.iter().enumerate().skip(2) {
             match self.eval_expr(e, scope)? {
-                Value::Number(q, _) if q.dim == dim && q.value.is_finite() => nums.push(q.value),
+                Value::Number(q, sym) if q.dim == dim && q.value.is_finite() => {
+                    nums.push(q.value);
+                    if i == 4 {
+                        position = Some(Position::of(e.span(), sym));
+                    }
+                }
                 other => {
                     self.fatal(
                         format!(
@@ -12028,13 +12385,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let show = |v: f64| {
-            if kind == MechKind::Pivot {
-                format!("{}deg", fmt_mm(v.to_degrees()))
-            } else {
-                format!("{}mm", fmt_mm(v))
-            }
-        };
+        let show = |v: f64| show_coordinate(kind, v);
         let range = if nums.len() >= 2 {
             Some((nums[0], nums[1]))
         } else {
@@ -12067,20 +12418,11 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
+            if let Some(why) = at.and_then(|v| pose_outside_range(kind, (lo, hi), v)) {
+                self.fatal(why, span, "E0773");
+                return Err(Abort);
+            }
             match at {
-                Some(v) if v < lo - 1e-12 || v > hi + 1e-12 => {
-                    self.fatal(
-                        format!(
-                            "the pose `at` = {} of `{form}` lies outside its range {} .. {}",
-                            show(v),
-                            show(lo),
-                            show(hi)
-                        ),
-                        span,
-                        "E0773",
-                    );
-                    return Err(Abort);
-                }
                 None if lo > 1e-12 || hi < -1e-12 => {
                     self.fatal(
                         format!(
@@ -12131,6 +12473,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         let j = self.design.mech_joints.len();
+        self.positions.push(position);
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind,
             range,
@@ -12223,12 +12566,16 @@ impl<'a> Evaluator<'a> {
             }
         };
         let mut nums: Vec<f64> = Vec::new();
-        for e in exprs.iter().skip(3) {
+        let mut position = None;
+        for (i, e) in exprs.iter().enumerate().skip(3) {
             match self.eval_expr(e, scope)? {
-                Value::Number(q, _)
+                Value::Number(q, sym)
                     if q.dim == crate::units::Dimension::Length && q.value.is_finite() =>
                 {
-                    nums.push(q.value)
+                    nums.push(q.value);
+                    if i == 5 {
+                        position = Some(Position::of(e.span(), sym));
+                    }
                 }
                 other => {
                     self.fatal(
@@ -12457,6 +12804,7 @@ impl<'a> Evaluator<'a> {
             span,
         });
         let j = self.design.mech_joints.len();
+        self.positions.push(position);
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind: crate::ir::MechKind::PathRail { rail: k },
             range: Some((lo - home, hi - home)),
@@ -12976,7 +13324,13 @@ impl<'a> Evaluator<'a> {
 
     // -- standard-part builders --------------------------------------------
 
-    fn eval_standard_builder(&mut self, name: &str, args: &[Arg], span: Span) -> EvalOut<Value> {
+    fn eval_standard_builder(
+        &mut self,
+        name: &str,
+        args: &[Arg],
+        span: Span,
+        scope: &mut Scope,
+    ) -> EvalOut<Value> {
         let exprs = self.positional_exprs(name, args)?;
         let part = match name {
             "cap_screw" => {
@@ -13008,6 +13362,29 @@ impl<'a> Evaluator<'a> {
                 } else {
                     crate::standard::hex_nut(&size, span)
                 }
+            }
+            "thread_insert" => {
+                let length = match exprs.get(1) {
+                    Some(length) if exprs.len() == 2 => self.eval_expr(length, scope)?,
+                    _ => {
+                        self.fatal(
+                            format!("`thread_insert` takes 2 arguments, found {}", exprs.len()),
+                            span,
+                            "E0341",
+                        );
+                        return Err(Abort);
+                    }
+                };
+                let Value::Number(length, _) = length else {
+                    self.fatal(
+                        "the second argument of `thread_insert` is its length",
+                        exprs[1].span(),
+                        "E0341",
+                    );
+                    return Err(Abort);
+                };
+                let size = self.designation_token(exprs[0])?;
+                crate::standard::thread_insert(&size, length.value, span)
             }
             "ball_bearing" => {
                 if exprs.len() != 1 {
@@ -15242,6 +15619,20 @@ impl Scope {
         if let Some(slot) = self.bindings.iter_mut().rev().find(|(n, _)| n == name) {
             slot.1 = value;
         }
+    }
+}
+
+impl Position {
+    fn of(argument: Span, sym: Sym<ExprId>) -> Position {
+        // A loop's counter and the like were made by no expression that says more.
+        let written = match sym {
+            Sym::Written(written) => written,
+            _ => Written {
+                at: argument,
+                constant: false,
+            },
+        };
+        Position { argument, written }
     }
 }
 

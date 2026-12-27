@@ -5,6 +5,7 @@
 #   fake_datum.sh __display-build <design> --out <dir> …   runs <design's folder>/build.sh
 #   fake_datum.sh __display-query <dir>                    runs <design's folder>/query.sh
 #   fake_datum.sh __display-mounting <dir>                 runs <design's folder>/mounting.sh
+#   fake_datum.sh __display-motion <dir>                   runs <design's folder>/motion.sh
 #   fake_datum.sh __display-render <dir> --out <png> --legend <json>
 #                                                          runs <design's folder>/render.sh
 #
@@ -40,6 +41,24 @@ mounted() {
     echo "{\"request\":1,\"missing\":[],\"result\":{\"Ok\":{\"answer\":\"mounting\",\"nodes\":3,\"assemblies\":[{\"assembly\":0,\"no_order\":{\"why\":\"$1\",\"stuck\":[2]},\"ways\":[],\"group_ways\":[],\"homes\":[],\"steps\":[],\"checked\":[],\"not_checked\":[]}]}}}"
 }
 
+# Answer the questions of a drag: what can be moved is in movable.json, the numbers of a letting go
+# are in settled.json, and every step gets this process's id as the distance that is left. $1, if
+# any, runs before each step.
+moves() {
+    while read -r line; do
+        request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
+        case "$line" in
+        *'"query":"movable"'*) answer=$(cat "$here/movable.json") ;;
+        *'"query":"settle"'*) answer=$(cat "$here/settled.json") ;;
+        *)
+            [ "$#" -eq 0 ] || "$@"
+            answer="{\"answer\":\"stand\",\"at\":[],\"moved\":[],\"values\":[],\"left\":$$,\"end\":{\"end\":\"reached\"}}"
+            ;;
+        esac
+        echo "{\"request\":$request,\"missing\":[],\"result\":{\"Ok\":$answer}}"
+    done
+}
+
 case "$1" in
 __display-build)
     here=$(dirname "$2")
@@ -60,6 +79,12 @@ __display-mounting)
     read -r here < "$out/here"
     echo "$$" >> "$here/mounting.pids"
     . "$here/mounting.sh"
+    ;;
+__display-motion)
+    out=$2
+    read -r here < "$out/here"
+    echo "$$" >> "$here/motion.pids"
+    . "$here/motion.sh"
     ;;
 __display-render)
     out=$2 png=$4 legend=$6

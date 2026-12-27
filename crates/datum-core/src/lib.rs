@@ -52,6 +52,7 @@ pub mod units;
 // IR.
 pub mod build_chain;
 pub mod ir;
+pub mod seating;
 pub mod shapes;
 
 // Construction-history READERS: pure, backend-independent functions over a
@@ -206,6 +207,8 @@ pub mod retention;
 // Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
 // solver and the closure residuals.
 pub mod mechanism;
+// Moving a mechanism by hand: from a pose and a pull on one part to the next pose.
+pub mod drag;
 pub mod spring;
 pub mod spring_mount;
 pub mod spring_pose;
@@ -224,6 +227,7 @@ pub mod joint;
 // snap locked by a captive collar, retained by the hooks' strength.
 pub mod joint_lock;
 pub mod joint_tongue;
+pub mod joints;
 // DOVETAILS: `dovetail_joint` — a split part's halves joined by a tail sliding into a
 // socket onto a 45° stop ledge; the undercut / fit / strength / printability proofs.
 pub mod dovetail;

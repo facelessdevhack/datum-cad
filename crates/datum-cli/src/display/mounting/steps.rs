@@ -864,7 +864,7 @@ fn items(moves: &[Move]) -> impl Iterator<Item = Item> + '_ {
 }
 
 /// `None` for one that is not rigid.
-fn pose(t: &Transform) -> Option<Pose> {
+pub(in crate::display) fn pose(t: &Transform) -> Option<Pose> {
     let (axis, angle) = t.axis_angle()?;
     Some(Pose {
         shift: t.trans,

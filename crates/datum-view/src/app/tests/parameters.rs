@@ -60,6 +60,7 @@ pub fn params() -> Params {
                 ..row("draft", 2.0)
             },
         ],
+        joints: Vec::new(),
     }
 }
 
@@ -207,6 +208,7 @@ fn saving_names_the_file_it_wrote() {
     assert_eq!(rig.server.get().heard.last(), Some(&ClientMsg::SaveParams));
     rig.server.get().say(ServerMsg::ParamsSaved {
         path: "designs/kopf_configured.datum".into(),
+        joints_left_out: 0,
     });
     rig.settle();
     rig.must_say("Saved to designs/kopf_configured.datum");
@@ -758,6 +760,7 @@ pub fn machine() -> Params {
             row("leg@left", "length", 90.0, 52, ""),
         ],
         heard: 0,
+        joints: Vec::new(),
     }
 }
 
@@ -784,6 +787,7 @@ pub fn grouped(rows: usize) -> Params {
         of: ParamsOf::Design,
         rows: (0..rows).map(row).collect(),
         heard: 0,
+        joints: Vec::new(),
     }
 }
 

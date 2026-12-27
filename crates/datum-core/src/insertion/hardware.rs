@@ -49,6 +49,7 @@
 //! ([`super::stack`]).
 
 use super::aboard::Aboard;
+use super::grip::Hold;
 use super::reach::{self, Reach};
 use super::rigid_path::Solid;
 use super::{
@@ -66,7 +67,12 @@ use crate::ir::{Design, Envelope, Quantity, Signature};
 pub enum HardwareKind {
     /// A bolt: its screw and the washer under its head (indices into
     /// [`Design::standard_parts`]).
-    Bolt { screw: usize, washer: Option<usize> },
+    Bolt {
+        screw: usize,
+        washer: Option<usize>,
+        /// The nut or insert it is put into ([`crate::ir::Connector::nut`]).
+        nut: Option<usize>,
+    },
     /// The nut of a `panel_mount`.
     PanelNut,
 }
@@ -83,7 +89,8 @@ pub struct HardwareStep {
     /// How many members of [`super::InsertionOrder::order`] are in when it goes in.
     pub after: usize,
     /// It goes in on the bench: of the members before it, only those are there that belong to
-    /// the [`super::Subassembly`] of its own members (to their link of a ride's chain).
+    /// the [`super::Subassembly`] of its own members (to their link of a ride's chain, or to the
+    /// chain: [`crate::ride_assembly::ChainWay::loaded`]).
     pub bench: bool,
     /// How many of [`super::InsertionOrder::maneuvers`] (the first ones) still stand displaced
     /// when it goes in: it moves to where they put its members, and back with them.
@@ -91,6 +98,8 @@ pub struct HardwareStep {
     /// Its way OUT of its place, leg by leg (unit world direction, mm); it goes in the other
     /// way round.
     pub legs: Vec<([f64; 3], f64)>,
+    /// What holds a bolt in the part it is screwed into. `None`: not known, or a nut.
+    pub hold: Option<Hold>,
     /// How much of it (mm) is in its thread: what of that is round it on all sides.
     pub engaged: f64,
     /// How far (mm) it turns at the end of its way in: from where its tip meets the thread. (Farther
@@ -145,7 +154,9 @@ fn alike(
         Some((p.kind, &p.designation))
     };
     let parts = |kind: HardwareKind| match kind {
-        HardwareKind::Bolt { screw, washer } => Some((part(screw), washer.map(part))),
+        HardwareKind::Bolt { screw, washer, nut } => {
+            Some((part(screw), washer.map(part), nut.map(part)))
+        }
         HardwareKind::PanelNut => None,
     };
     a_members == b_members && parts(a).is_some() && parts(a) == parts(b)
@@ -274,7 +285,7 @@ pub(crate) fn hardware(
                             let (m, solid) = (h.members[k], solids[k]);
                             crate::stacked_bolt::level(design, graph, solved, m, solid, backend)
                         });
-                        stacked.reach(design, conn, parts, backend)
+                        stacked.reach(design, conn, parts, backend).0
                     }
                     ([Some(into), Some(clamped)], Some(w), Some(pose)) => {
                         reach::located(design, conn, &w, pose.trans, (into, clamped), backend)
@@ -284,6 +295,7 @@ pub(crate) fn hardware(
                 let kind = HardwareKind::Bolt {
                     screw,
                     washer: conn.washer(),
+                    nut: conn.nut,
                 };
                 (kind, frame, Some(reach))
             }
@@ -418,6 +430,8 @@ pub(super) struct Item {
     apart: Option<Apart>,
     /// The tool's room: against other parts, and against its own parts and other hardware.
     tool: Option<[Boxed; 2]>,
+    /// [`HardwareStep::hold`].
+    pub(super) hold: Option<Hold>,
     /// [`HardwareStep::engaged`] and [`HardwareStep::turning`].
     pub(super) engaged: [f64; 2],
     /// How far (mm) along its axis it comes off its thread: before that it does not go
@@ -501,10 +515,8 @@ pub(super) fn items(
         .map(|(h, rank)| {
             let mark = backend.arena_mark();
             // (Whether it gets far enough or not, the rest of it is judged like any other.)
-            let deep = match h.reach {
-                Some(Reach::Engaged { deep, turning }) => [deep, turning],
-                _ => [0.0; 2],
-            };
+            let reached = h.reach.as_ref().map(Reach::engaged);
+            let (deep, hold) = reached.unwrap_or(([0.0; 2], None));
             let built = match h.kind {
                 HardwareKind::Bolt { .. } => {
                     bolt(design, graph, solved, (h, deep), handles, backend)
@@ -540,6 +552,7 @@ pub(super) fn items(
                 shank,
                 apart,
                 tool,
+                hold,
                 engaged,
                 off_thread,
                 off: legs.first().map_or([0.0; 3], |l| l.0),

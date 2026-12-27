@@ -23,17 +23,49 @@ impl Writer<'_> {
             let mut members: Vec<(usize, usize)> =
                 members.filter_map(|m| Some((self.place(m)?, m))).collect();
             members.sort_unstable();
-            let (Some(&(first, _)), Some(&(last, _))) = (members.first(), members.last()) else {
+            let Some(&(last, _)) = members.last() else {
                 continue;
             };
             let with_its_link = members.iter().filter(|(_, m)| !self.put_on_a_link(*m));
-            let brings = with_its_link.map(|&(_, m)| {
-                let onto = self.link(m).filter(|&l| l != m);
-                Come::onto(Item::Member(m), onto.or(Some(setup.track_member)))
-            });
+            let with_its_link: Vec<usize> = with_its_link.map(|&(_, m)| m).collect();
             // (A link is there before what it carries.)
-            let mut brings: Vec<Come> = brings.collect();
-            brings.sort_by_key(|c| c.onto != Some(Item::Member(setup.track_member)));
+            let brings = |of: &dyn Fn(usize) -> bool| -> Vec<Come> {
+                let come = with_its_link
+                    .iter()
+                    .filter(|&&m| self.link(m).is_some_and(of));
+                let come = come.map(|&m| {
+                    let onto = self.link(m).filter(|&l| l != m);
+                    Come::onto(Item::Member(m), onto.or(Some(setup.track_member)))
+                });
+                let mut come: Vec<Come> = come.collect();
+                come.sort_by_key(|c| c.onto != Some(Item::Member(setup.track_member)));
+                come
+            };
+            // The links that get what they carry first.
+            let mut taken = Vec::new();
+            for &link in &way.loaded {
+                let Some(at) = self.place(link) else { continue };
+                let text = format!(
+                    "Take `{}` on its own: it goes into the chain with what is put on it before.",
+                    self.name(link)
+                );
+                taken.push(Line {
+                    at,
+                    kind: LineKind::Part,
+                    step: Step {
+                        place: Place::Bench,
+                        brings: brings(&|l| l == link),
+                        ..Step::said(text)
+                    },
+                });
+            }
+            let links = brings(&|l| !way.loaded.contains(&l));
+            // The chain is together before what goes on then.
+            let before = members.iter().filter(|&&(_, m)| {
+                let has_its_step = self.put_on_a_link(m) || self.group(m).is_some();
+                !(has_its_step && self.loaded_later(m))
+            });
+            let snapped = before.map(|&(at, _)| at).max().unwrap_or(last);
             let ends = [setup.links.last(), setup.links.first()];
             let ends: Vec<usize> = ends.into_iter().flatten().copied().collect();
             let end_names: Vec<String> = ends
@@ -58,12 +90,13 @@ impl Writer<'_> {
                 );
             }
             text.push_str(" Leave the last joint open.");
+            self.lines.extend(taken);
             self.lines.push(Line {
-                at: first,
-                kind: LineKind::Part,
+                at: snapped,
+                kind: LineKind::Snapped,
                 step: Step {
                     place: Place::Bench,
-                    brings,
+                    brings: links,
                     ..Step::said(text)
                 },
             });

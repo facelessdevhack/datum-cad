@@ -38,6 +38,16 @@ impl Judge {
         }
     }
 
+    /// Make room for the ways parts were given since.
+    pub(super) fn grow(&mut self, geom: &LocatedGeom<'_>) {
+        let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(1);
+        if let Some(p) = &mut self.pruned {
+            while p.memos.len() < slots {
+                p.memos.push(PairMemo::new(geom.handles.len()));
+            }
+        }
+    }
+
     /// Whether `m` can leave the state `present` along one of its ways.
     pub(super) fn status(
         &mut self,
@@ -133,7 +143,7 @@ impl Judge {
     }
 
     /// The verdict of a way `(m, k)` past `o` alone.
-    fn past(
+    pub(super) fn past(
         &mut self,
         geom: &LocatedGeom<'_>,
         backend: &mut impl GeometryBackend,
@@ -147,6 +157,28 @@ impl Judge {
             pair[r] = true;
         }
         self.along(geom, backend, way, &pair)
+    }
+
+    /// A part and what it could not be measured past, on a way out of the state `present` that nothing
+    /// else blocks.
+    pub(super) fn unmeasured_pair(
+        &mut self,
+        geom: &LocatedGeom<'_>,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> Option<[String; 2]> {
+        let names = crate::assembly::member_display_names(geom.design, geom.graph);
+        let members = (1..names.len()).filter(|&m| present[m]);
+        let mut ways = members.flat_map(|m| (0..geom.cands[m].len()).map(move |k| (m, k)));
+        ways.find_map(|way| {
+            if self.along(geom, backend, way, present) != Status::Indeterminate {
+                return None;
+            }
+            let other = (0..present.len())
+                .filter(|&o| o != way.0 && present[o])
+                .find(|&o| self.past(geom, backend, way, o) == Status::Indeterminate)?;
+            Some([way.0, other].map(|x| called(geom, &names, x).1))
+        })
     }
 
     fn passes(
@@ -347,6 +379,7 @@ impl Dismantling {
                 bench: false,
                 displaced,
                 legs,
+                hold: item.hold,
                 engaged: item.engaged[0],
                 turning: item.engaged[1],
                 path,
@@ -569,7 +602,12 @@ pub(super) fn hopeless_bolts(
             .collect();
         let found = cannot_leave(geom, &mut judge, backend, h, &own);
         let found = found.filter(|(status, _)| *status == Status::Fail);
-        let round = |backend: &mut _| super::advanced::hardware_path(geom, backend, &own).is_some();
+        // (Round a corner, or past what could not be measured.)
+        let round = |backend: &mut _| {
+            let unmeasured = Default::default();
+            super::advanced::hardware_path(geom, backend, &own, &unmeasured).is_some()
+                || unmeasured.get().is_some()
+        };
         if let Some((_, why)) = found.filter(|_| !round(backend)) {
             stuck.push(why);
         }

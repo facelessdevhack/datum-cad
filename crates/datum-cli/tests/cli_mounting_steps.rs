@@ -250,7 +250,9 @@ fn ways_apart(shown: &Shown, m: &Mounting) -> Vec<String> {
         // A link of a chain waits beside the machine until the chain is over the track. (What it
         // carries is on it.)
         let carried = w.onto.is_some_and(|o| m.steps[comes].brings.contains(&o));
-        let mut waits = m.steps[comes].text.starts_with("Snap the ") && !carried;
+        let text = &m.steps[comes].text;
+        let is_link = text.starts_with("Snap the ") || text.contains(" goes into the chain with ");
+        let mut waits = is_link && !carried;
         // The last step but one: the last of some is the travel to the pose of the scene.
         let steps = m.steps.len() - usize::from(!m.homes.is_empty());
         'steps: for (i, step) in m.steps.iter().enumerate().take(steps).skip(comes) {
@@ -567,14 +569,15 @@ fn a_pair_goes_onto_its_link_as_one() {
     let m = shown.mounted().next().unwrap();
     let at = |what: &str| m.steps.iter().position(|s| s.text.contains(what));
     let step = |what: &str| at(what).unwrap_or_else(|| panic!("no {what}"));
+    let taken = step("Take `b3` on its own: it goes into the chain");
     let begun = step("Pre-assemble `capsule`, `pin` on their own");
     let led = step("Guide the pre-assembled group (`capsule` with 1 more part(s)) as one unit");
     let bolted = step("Put in 1 x ISO 4762 M2x6");
+    let snapped = step("Snap the 8 links");
     let laid = step("the open chain into its track");
-    assert!(
-        begun < led && led < bolted && bolted < laid,
-        "{begun}, {led}, {bolted}, {laid}"
-    );
+    // (With turns it is only shown past its own link: before that is on the chain.)
+    let in_turn = [taken, begun, led, bolted, snapped, laid];
+    assert!(in_turn.is_sorted(), "{in_turn:?}");
     let own = |i: usize| {
         m.steps[i]
             .brings
@@ -1090,8 +1093,8 @@ fn main() {{
     let stone = reference(move(box(8mm, 8mm, 8mm), 40mm, 0mm, 0mm));
     let mast = move(box(5mm, 5mm, 9mm), 50mm, 0mm, 0mm);
     let foot = ring(10mm, 8mm);
-    let field = reference(ring(6mm, 8mm));
-    let wall = reference(ring(6mm, 40mm));
+    let field = reference(ring(6mm, 8.5mm));
+    let wall = reference(ring(10mm, 14mm));
     {main}
 }}
 "
@@ -1100,9 +1103,10 @@ fn main() {{
     let bolted = "\
     bolt(foot.a, field.a, cap_screw(M8, 40));
     bolt(foot.b, field.b, cap_screw(M8, 40));";
+    // (Larger ones: a head rests on its part, and does not fall through.)
     let walled = "\
-    bolt(field.a, wall.a, cap_screw(M8, 25));
-    bolt(field.b, wall.b, cap_screw(M8, 25));";
+    bolt(field.a, wall.a, cap_screw(M10, 16));
+    bolt(field.b, wall.b, cap_screw(M10, 16));";
     let on_field = format!("{bolted}\n    emit assembly(foot, field, mast);");
     let on_both = format!("{bolted}\n{walled}\n    emit assembly(foot, field, wall);");
     let bolts = &["ISO 4762 M8x40", "ISO 4762 M8x40-2"][..];

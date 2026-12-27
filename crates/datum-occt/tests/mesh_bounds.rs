@@ -165,6 +165,23 @@ fn transition_to_a_level_turn_keeps_the_collision_mesh() {
     assert!(m.mesh.deviation <= LIMIT, "{}", m.mesh.deviation);
 }
 
+// Value: protects=the walls of a sweep are bounded at every deflection, so that the body has a collision mesh;
+// fails_when=the net of a wall is cut at no knot at all, which the kernel takes for a mistake (without a mesh
+// the kernel cuts and measures the body each time: a machine with two such ramps took twice as long);
+// why_new=every other sweep here is cut both ways; seam=OcctBackend::collision_face_bounds; no_claim=how
+// close the bound is
+#[test]
+fn a_wall_of_one_patch_is_bounded() {
+    let (b, h) = build(
+        "let line = point_path(concat([(2mm * i, 0mm, 0mm) for i in 0..20], [(40mm + 75mm * sin(i * 1.5deg), \
+         75mm - 75mm * cos(i * 1.5deg), 0.03mm * i * i) for i in 0..50]), (0, 0, 1));\n\
+         return sweep(polygon_profile([(-24mm, 0mm), (-23mm, 0mm), (-23mm, 1mm), (-24mm, 1mm)]), line);",
+    );
+    for deflection in [0.005, 0.00125] {
+        assert!(report(&b, h, deflection).iter().all(|f| f[3] >= 0.0));
+    }
+}
+
 #[test]
 fn locally_refined_sweep_is_closed_and_wound_consistently() {
     use datum_core::geom::GeometryBackend;

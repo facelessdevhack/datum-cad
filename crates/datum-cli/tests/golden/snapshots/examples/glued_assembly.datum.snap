@@ -1867,6 +1867,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 4478..4509,
         },
         Connector {
@@ -1878,6 +1879,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 4555..4588,
         },
         Connector {
@@ -1891,6 +1893,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 4632..4673,
         },
         Connector {
@@ -1904,6 +1907,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 4679..4720,
         },
         Connector {
@@ -1917,6 +1921,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 4726..4767,
         },
         Connector {
@@ -1928,6 +1933,7 @@ design: Design {
             },
             cd_override: None,
             panel_nut: None,
+            nut: None,
             span: 4773..4805,
         },
     ],

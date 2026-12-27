@@ -2550,16 +2550,18 @@ impl Checker {
                 }
             }
             "bolt" => {
-                if !(3..=4).contains(&arg_types.len()) {
+                if !(3..=5).contains(&arg_types.len()) {
                     self.error(
-                        format!("`bolt` takes 3 or 4 arguments, found {}", arg_types.len()),
+                        format!("`bolt` takes 3 to 5 arguments, found {}", arg_types.len()),
                         span,
                     );
                 }
-                if let Some((t, s)) = arg_types.get(3) {
+                for (t, s) in arg_types.iter().skip(3) {
                     if !matches!(t, Type::StandardPart | Type::Error) {
                         self.error(
-                            "fourth argument of `bolt` must be a plain washer".to_string(),
+                            "a further argument of `bolt` must be a plain washer, a hex nut or a \
+                             thread insert"
+                                .to_string(),
                             *s,
                         );
                     }
@@ -3146,11 +3148,25 @@ impl Checker {
         name: &str,
         args: &[Arg],
         span: Span,
-        _scope: &mut Scope,
+        scope: &mut Scope,
     ) -> Type {
-        for a in args {
+        for (k, a) in args.iter().enumerate() {
             if let Some(n) = &a.name {
                 self.error(format!("`{}` does not take named arguments", name), n.span);
+            }
+            // (The length of an insert is no part of a norm's designation.)
+            if name == "thread_insert" && k == 1 {
+                let length = self.infer_expr(&a.value, scope);
+                if !matches!(length, Type::Scalar(Dimension::Length) | Type::Error) {
+                    self.error(
+                        format!(
+                            "the second argument of `thread_insert` is its length, found `{}`",
+                            length.display()
+                        ),
+                        a.value.span(),
+                    );
+                }
+                continue;
             }
             if !is_designation_arg(&a.value) {
                 self.error(
@@ -3164,7 +3180,7 @@ impl Checker {
             }
         }
         let want = match name {
-            "cap_screw" => 2usize,
+            "cap_screw" | "thread_insert" => 2usize,
             "hex_nut" | "plain_washer" | "ball_bearing" => 1usize,
             _ => unreachable!("is_standard_builder gate is exhaustive"),
         };
@@ -3857,7 +3873,7 @@ fn is_joint_builder(name: &str) -> bool {
 fn is_standard_builder(name: &str) -> bool {
     matches!(
         name,
-        "cap_screw" | "hex_nut" | "plain_washer" | "ball_bearing"
+        "cap_screw" | "hex_nut" | "plain_washer" | "thread_insert" | "ball_bearing"
     )
 }
 

@@ -3001,10 +3001,14 @@ mod tests {
             ]
         );
         assert_eq!(booleans, 1);
-        // Within `eps`, or not finite: not a proof — the boolean decides.
+        // Within `eps`: not a proof — the boolean decides. So it does where the distance is no finite
+        // number, which is a failed measurement.
         for d in [APART_EPS, 1e-9, f64::INFINITY, f64::NAN] {
             let (got, booleans) = run(Some(d), false);
-            assert_eq!(got[0].apart, Some(Ok(false)), "separation {d}");
+            match d.is_finite() {
+                true => assert_eq!(got[0].apart, Some(Ok(false)), "separation {d}"),
+                false => assert!(matches!(got[0].apart, Some(Err(_))), "separation {d}"),
+            }
             assert_eq!(got[0].common, volume(2.5), "separation {d}");
             assert_eq!(booleans, 2, "separation {d}");
         }

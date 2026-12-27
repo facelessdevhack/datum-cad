@@ -79,7 +79,7 @@ impl Machine {
     }
 
     /// `turned`: the members the other way round, so another one is the ground. `hinged`: a lever
-    /// beside it makes it a mechanism, which is searched round corners as well.
+    /// beside it, built in its seat, makes it a mechanism, which is searched round corners as well.
     fn source(&self, how: As, turned: bool, hinged: bool) -> String {
         let mut lines = Vec::new();
         for (name, solid) in &self.parts {
@@ -124,8 +124,8 @@ impl Machine {
         if hinged {
             lines.push(
                 "let axle = move(cylinder(4mm, 6mm, datum_z()), 305mm, 3mm, 0mm);
-    let bore = move(cylinder(4.4mm, 5mm, datum_z()), 305mm, 3mm, -1mm);
-    let lever = cut(move(box(10mm, 6mm, 3mm), 300mm, 0mm, 0mm), bore);
+    let bore = move(cylinder(4.4mm, 5mm, datum_z()), 305mm, 3mm, 0mm);
+    let lever = cut(move(box(10mm, 6mm, 3mm), 300mm, 0mm, 1mm), bore);
     pivot(provide(axle.pin, Seat { d: 4mm }, axle), provide(lever.bore, Seat { d: 4.4mm }, bore));"
                     .to_string(),
             );

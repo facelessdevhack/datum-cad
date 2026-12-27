@@ -76,6 +76,8 @@ pub struct ExportPlan {
     pub springs: usize,
     /// The site of each of those springs, in item order.
     pub spring_sites: Vec<crate::spring::SpringSiteId>,
+    /// And between which seats it is a coil ([`SpringBody::coil_ends`]).
+    pub coil_ends: Vec<Option<[Transform; 2]>>,
     /// Where the source makes the assembly: what cannot be written is reported there.
     pub span: Span,
 }
@@ -117,6 +119,15 @@ impl SpringBody {
         match self {
             Self::Compression(p) => p.mount_frames[0],
             Self::General(p) => p.frame,
+        }
+    }
+
+    /// The finished seats of a straight coil, in the world: it begins at the first and goes along
+    /// its +Z as far as the second is. `None` for a spring of another shape.
+    pub fn coil_ends(&self) -> Option<[Transform; 2]> {
+        match self {
+            Self::Compression(p) => Some(p.mount_frames),
+            Self::General(p) => p.is_coil().then_some(p.frames),
         }
     }
 
@@ -549,6 +560,7 @@ pub fn plan_deliverable(
                 nuts: 0,
                 springs: 0,
                 spring_sites: Vec::new(),
+                coil_ends: Vec::new(),
                 span: span_of(design, &graph),
             };
             (alone, why)
@@ -649,6 +661,7 @@ fn plan_placed(
     )?;
     let n_springs = springs.len();
     let spring_sites = springs.iter().map(|s| s.pose.site()).collect();
+    let coil_ends = springs.iter().map(|s| s.pose.coil_ends()).collect();
     for spring in springs {
         let local = lower_spring_body(design, &spring.pose, backend)?;
         let handle = place(backend, local, &spring.pose.frame())
@@ -669,6 +682,7 @@ fn plan_placed(
         nuts: n_nuts,
         springs: n_springs,
         spring_sites,
+        coil_ends,
         span: span_of(design, graph),
     })
 }
@@ -702,9 +716,9 @@ fn not_written(
 /// measured in the mate frame on `clamped` (member `e.b`'s placed solid), within the footprint
 /// of the washer or of the head itself: a head in a counterbore, or on a low foot beside a
 /// wall, sits where the material under it ends, not on the part's highest point. A legacy
-/// (un-located) bolt stands on the `+Z` stack axis: with its head where the upper part carries it
-/// when both parts have their hole there ([`crate::stacked_bolt::head_over`]), else on top of
-/// the stack. The one pose both assembled STEPs and the parametric export place a fastener at.
+/// (un-located) bolt stands along `+Z` in the hole both parts have for it, with its head where the upper
+/// part carries it, or on the stack's axis on top of that where its hole is not known
+/// ([`crate::stacked_bolt::stands`]). The one pose both assembled STEPs and the parametric export place a fastener at.
 /// `solids`: the placed solids of the members `e.a` and `e.b`. `Err` carries the reason (the caller
 /// localizes it, `E0504`).
 pub fn fastener_pose(
@@ -751,23 +765,10 @@ pub fn fastener_pose(
             ],
         }
     } else {
-        let top = |m: usize| -> Option<f64> {
-            let tf = solved.placement(m)?;
-            let h = graph
-                .parts
-                .get(m)
-                .and_then(|p| crate::history::shape_height(design, p.shape))
-                .unwrap_or(0.0);
-            Some(tf.trans[2] + h)
-        };
-        let head_z = match (top(e.a), top(e.b)) {
-            (Some(x), Some(y)) => x.max(y),
-            (Some(x), None) | (None, Some(x)) => x,
-            (None, None) => return Err("the clamped parts have no pose".into()),
-        };
         let stack = ((graph, solved), conn, ([e.a, e.b], solids));
-        let head_z = crate::stacked_bolt::head_over(design, stack, head_z, backend);
-        Transform::translation(0.0, 0.0, head_z - shank_offset)
+        let on = crate::stacked_bolt::stands(design, stack, backend)
+            .ok_or("how high the clamped parts are could not be measured")?;
+        Transform::translation(on.at[0], on.at[1], on.seat - shank_offset)
     };
     Ok(pose)
 }

@@ -114,9 +114,14 @@ fn a_part_in_many_assemblies_resolves_in_linear_time() {
     let (r, took) = timed(&src);
     assert!(r.accepted(), "{:#?}", r.diagnostics);
     let d = r.design.as_ref().expect("design");
-    let t = Instant::now();
+    // (The best of three: on a loaded machine one of them alone can wait for a second.)
+    let resolve_took = (0..3).map(|_| {
+        let t = Instant::now();
+        std::hint::black_box(d.manufacturing_resolver());
+        t.elapsed()
+    });
+    let resolve_took = resolve_took.min().expect("three runs");
     let resolver = d.manufacturing_resolver();
-    let resolve_took = t.elapsed();
     assert!(resolver.conflicts().is_empty());
     assert_eq!(
         resolver

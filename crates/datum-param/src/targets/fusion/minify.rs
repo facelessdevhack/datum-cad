@@ -8,9 +8,19 @@
 //! that does not parse is left as it is.
 
 use oxc_allocator::Allocator;
+use oxc_ast::ast::Program;
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
+
+/// `script` as a syntax tree, `None` when it does not parse. What datum looks for in a script (a
+/// comment, a declared value, the build's statements) is found in the tree: only the parser tells an
+/// apostrophe in a comment or a pattern from the start of a string.
+pub(super) fn parse<'a>(alloc: &'a Allocator, script: &'a str) -> Option<Program<'a>> {
+    let parsed = Parser::new(alloc, script, SourceType::ts().with_script(true)).parse();
+    let broken = parsed.fatal_error || parsed.diagnostics.has_errors();
+    (!broken).then_some(parsed.program)
+}
 
 /// `script` minified (see the module docs).
 pub fn minify(script: &str) -> String {
@@ -22,16 +32,15 @@ pub fn minify(script: &str) -> String {
         rest = &rest[end..];
     }
     let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, rest, SourceType::ts().with_script(true)).parse();
-    if parsed.fatal_error || parsed.diagnostics.has_errors() {
+    let Some(program) = parse(&alloc, rest) else {
         return script.to_string();
-    }
+    };
     let code = Codegen::new()
         .with_options(CodegenOptions {
             single_quote: true,
             ..CodegenOptions::minify()
         })
-        .build(&parsed.program)
+        .build(&program)
         .code;
     if !head.is_empty() && !head.ends_with('\n') {
         head.push('\n');

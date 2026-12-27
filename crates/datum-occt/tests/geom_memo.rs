@@ -17,7 +17,7 @@ use common::observe::{bits, measure, observe};
 use common::scratch;
 use datum_core::assembly::{build_graph, solve};
 use datum_core::geom::{lower_shape_to, lower_with_placements_with_warnings, GeometryBackend};
-use datum_core::ir::Design;
+use datum_core::ir::{Design, Shape, ShapeKind};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
@@ -125,17 +125,17 @@ fn connector_placements_do_not_reuse_unplaced_boolean_results() {
             glue(provide(a.head, Pad { d: 1mm }, move(marker, OFFSET, 0mm, 0mm)),
                  provide(b.tail, Pad { d: 1mm }, marker));
             let cutter = move(cylinder(2mm, 4mm, datum_z()), 3mm, 3mm, 0mm);
-            emit cut(COMBINE(a, b), cutter);
-            emit assembly(a, b);
+            emit assembly(a, b, cut(COMBINE(a, b), cutter));
         }
     ";
     let build = |b: &mut OcctBackend, combine: &str, offset: &str| {
         let compiled = compile(&source.replace("COMBINE", combine).replace("OFFSET", offset));
         assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
         let design = compiled.design.expect("evaluated");
-        let root = compiled.emits[0].shape.expect("made deliverable");
-        // The global graph is the second deliverable, so its glue places b in the fuse.
-        let (h, _) = lower_shape_to(&design, b, root).expect("lowered");
+        // The assembly places its parts by the glue, and the same poses hold in the group that is cut.
+        let is_cut = |s: &&Shape| matches!(s.kind, ShapeKind::Cut);
+        let cut = design.shapes.iter().find(is_cut).expect("the cut").id;
+        let (h, _) = lower_shape_to(&design, b, cut).expect("lowered");
         b.measure_bbox_tight(h).expect("bounds").max[0]
     };
     for combine in ["fuse", "union"] {
@@ -335,6 +335,33 @@ fn the_memo_never_hands_out_a_stale_handle_after_an_arena_truncate() {
         "STEP bytes"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=a program that lowers again and again (the viewer) holds no more shapes than after the
+// first time; fails_when=the copy of a body for its second parent is kept outside of the arena, where nothing
+// lets go of it; why_new=the copies are new (issue #94), and what the memo itself keeps has a bound; seam=
+// Lowerer::copy_for_another_parent; no_claim=how much memory a shape takes
+#[test]
+fn many_lowerings_keep_no_more_shapes_than_one() {
+    let twice =
+        "fn main() { let b = box(1mm, 2mm, 3mm); emit union(b, b, move(b, 5mm, 0mm, 0mm)); }";
+    let d = compile(twice).design.expect("a design");
+    let root = d.shapes.last().expect("a shape").id;
+    for memo in [false, true] {
+        let mut b = backend(memo);
+        let probe = b.box3(1.0, 1.0, 1.0).expect("a box");
+        let mark = b.arena_mark();
+        let mut kept = Vec::new();
+        for n in 0..50 {
+            let (h, _) = lower_shape_to(&d, &mut b, root).expect("lowers");
+            assert!((b.volume(h).expect("volume") - 18.0).abs() < 1e-9);
+            b.arena_truncate(mark).expect("truncate");
+            assert_eq!(b.arena_len(), Some(1));
+            // The number of the next shape kept says how many there are (n of them from here).
+            kept.push(b.memo_keep(probe).expect("keep").0 - n);
+        }
+        assert_eq!(kept, vec![kept[0]; 50], "memo {memo}");
+    }
 }
 
 #[test]
