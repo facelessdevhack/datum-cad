@@ -438,6 +438,30 @@ fn a_box_and_a_group_of_boxes_that_touch_or_overlap() {
     );
 }
 
+/// Issue #329: a pocket as long as it is wide, with two round ends that touch in its middle, turned by 120 degrees and written
+/// to nine digits, and a slot through its floor there.
+#[test]
+fn a_pocket_with_round_ends_that_touch_and_a_slot() {
+    let b = &mut Build(ctx());
+    let turned = |b: &mut Build, h: usize| {
+        let h = b.0.pin_mut().rotate_z(h, 2.0 * PI / 3.0).unwrap();
+        b.at(h, [20.0, -17.1, 0.0])
+    };
+    let pocket = b.cube([-4.0; 3], [8.0, 8.0, 5.0]);
+    let pocket = turned(b, pocket);
+    let ends = [
+        b.pin([18.0, -13.635898385, -4.0], 8.0, 5.0),
+        b.pin([22.0, -20.564101615, -4.0], 8.0, 5.0),
+    ];
+    let slot = b.cube([-1.2, -1.2, -10.0], [2.4, 2.4, 6.5]);
+    let slot = turned(b, slot);
+    let all = [pocket, ends[0], ends[1], slot];
+    let all = b.0.pin_mut().fuse_many(&all).unwrap();
+    let volume = b.0.volume(all).unwrap();
+    let wanted = 320.0 + 80.0 * PI + 2.4 * 2.4 * 6.0;
+    assert!((volume - wanted).abs() < 1e-5, "{volume} is not {wanted}");
+}
+
 /// Issue #332: a pin on a ball, built twice, once with one more ball whose circle goes through the pole of the first.
 #[test]
 fn two_bodies_that_hold_the_same_ball() {
