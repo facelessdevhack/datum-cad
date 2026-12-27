@@ -337,6 +337,33 @@ fn the_memo_never_hands_out_a_stale_handle_after_an_arena_truncate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=a program that lowers again and again (the viewer) holds no more shapes than after the
+// first time; fails_when=the copy of a body for its second parent is kept outside of the arena, where nothing
+// lets go of it; why_new=the copies are new (issue #94), and what the memo itself keeps has a bound; seam=
+// Lowerer::copy_for_another_parent; no_claim=how much memory a shape takes
+#[test]
+fn many_lowerings_keep_no_more_shapes_than_one() {
+    let twice =
+        "fn main() { let b = box(1mm, 2mm, 3mm); emit union(b, b, move(b, 5mm, 0mm, 0mm)); }";
+    let d = compile(twice).design.expect("a design");
+    let root = d.shapes.last().expect("a shape").id;
+    for memo in [false, true] {
+        let mut b = backend(memo);
+        let probe = b.box3(1.0, 1.0, 1.0).expect("a box");
+        let mark = b.arena_mark();
+        let mut kept = Vec::new();
+        for n in 0..50 {
+            let (h, _) = lower_shape_to(&d, &mut b, root).expect("lowers");
+            assert!((b.volume(h).expect("volume") - 18.0).abs() < 1e-9);
+            b.arena_truncate(mark).expect("truncate");
+            assert_eq!(b.arena_len(), Some(1));
+            // The number of the next shape kept says how many there are (n of them from here).
+            kept.push(b.memo_keep(probe).expect("keep").0 - n);
+        }
+        assert_eq!(kept, vec![kept[0]; 50], "memo {memo}");
+    }
+}
+
 #[test]
 fn a_cut_opt_miss_warns_once_per_instance_with_the_memo_on() {
     // `cut_opt` is never served from the memo: each instance keeps its own W0491.

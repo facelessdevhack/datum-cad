@@ -207,6 +207,8 @@ struct OcctCtx {
   std::vector<std::size_t> memo_from;  // the handle each was kept from
   std::size_t memo_keep(std::size_t h);
   std::size_t memo_instance(std::size_t slot);
+  // A deep copy of `at(h)` in the arena itself, released with it.
+  std::size_t copy_shape(std::size_t h);
   // The persistent geometry cache: a shape as binary BRep bytes (no mesh) and back.
   rust::Vec<std::uint8_t> brep_bytes(std::size_t h) const;
   // With `check`, only a shape that writes these very bytes again (else it throws): what

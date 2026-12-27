@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.28.0] - 2026-12-27
+
+### Fixed
+
+- **A design gives the same answer whether its shapes were built or read back from the cache.** Two shapes made from one body shared
+  its faces when they were built, and did not when they were read back, and the kernel joined them in another way. What was kept
+  depended on the load of the machine, so files and proofs could change from run to run (#94).
+- **A joint is not proven over material whose volume nobody knows.** With a mesh that faces inwards in the room of the fingers, `intact`
+  and `free bodies` were PASS; both are INDETERMINATE now (#108).
+- **A dovetail or joint on a part whose solids only touch, or run through each other, is INDETERMINATE, with the advice to weld them
+  with `fuse`.** It was refused with an error that was not true (#95).
+- **A joint on a very large part is not proven over a hairline.** What counts as nothing was taken from the size of the whole part, so a stem of
+  0.25 mm² on a part of 700 mm passed as fused over the 3.24 mm² that it needs. It is held against the feature now, for contacts, for what a cut
+  leaves and for a part that must not spin (#95, #106).
+- **A disc is no longer free to spin, or held, because of a difference that is smaller than what the kernel can tell** (#106).
+
 ## [0.45.27.0] - 2026-12-27
 
 ### Fixed

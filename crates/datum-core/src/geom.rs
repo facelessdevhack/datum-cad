@@ -3177,6 +3177,15 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// A FRESH arena handle holding a private deep copy of shape `h`, which shares no kernel topology with
+    /// it, like an independent build. It lives in the arena, so it goes when what is lowered goes. The
+    /// default refuses.
+    fn copy_shape(&mut self, _h: Handle) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not copy shapes (copy_shape unimplemented)",
+        ))
+    }
+
     /// PARALLEL LOWERING ([`parallel`]): a factory of fresh, empty backends configured like
     /// this one (geometry memo, persistent cache), each made ON the worker thread that uses
     /// it, which lowers independent sub-trees of a design concurrently; their shapes then
@@ -7013,7 +7022,7 @@ fn lower_root(
                     continue;
                 }
                 // In its own frame, where its letters can be found.
-                if let Ok(Some(own)) = lowerer.lower_shape(part) {
+                if let Ok(Some(own)) = lowerer.lower_to_look(part) {
                     let backend = &mut *lowerer.backend;
                     warnings.extend(centres::warnings(backend, design, part, own, pieces));
                 }
@@ -7570,7 +7579,8 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
 impl<B: GeometryBackend> Lowerer<'_, B> {
     /// Lower one IR shape to a backend handle. Returns `Ok(None)` for a pure
     /// construction datum (an axis), which has no geometry. Memoized twice over: a shape
-    /// referenced by several parents is built once (the per-`ShapeId` cache), and a
+    /// referenced by several parents is built once (the per-`ShapeId` cache; each parent after the
+    /// first gets a copy, [`Self::copy_for_another_parent`]), and a
     /// shape STRUCTURALLY identical to one built before is served as a private copy of
     /// it by the backend geometry memo (P2, [`memo`]) instead of being rebuilt. Only the
     /// kernel work is shared: the IR shape keeps its own id, membership and placement.
@@ -7579,13 +7589,36 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// all [`face_origins`] needs to name the node of every face later ([`origin`]).
     fn lower_shape(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
         if let Some(Some(h)) = self.cache.get(id.0) {
-            return Ok(Some(*h));
+            let h = *h;
+            return Ok(Some(self.copy_for_another_parent(id, h)));
         }
         let lowered = self.lower_shape_anew(id)?;
         if let Some(h) = lowered {
             origin::mark(self.design, self.backend, id, h);
         }
         Ok(lowered)
+    }
+
+    /// [`Self::lower_shape`] for a look at the shape: no new shape is made of it, so it needs no copy.
+    fn lower_to_look(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
+        match self.cache.get(id.0) {
+            Some(&Some(h)) => Ok(Some(h)),
+            _ => self.lower_shape(id),
+        }
+    }
+
+    /// The shape of `id`, whose handle `h` a parent has already, for one more parent: a copy, so that
+    /// no two shapes of a lowering share a face of the kernel. Shapes read back from the geometry
+    /// cache never do, and the kernel joins two bodies in another way when a face of one IS a face of
+    /// the other: its boxes, its files and what it can decide at all would tell which of them were read
+    /// back, and so how long the machine took to build them. (A shape the kernel cannot copy has a part
+    /// without geometry; it is handed out as it is.)
+    fn copy_for_another_parent(&mut self, id: ShapeId, h: Handle) -> Handle {
+        let Ok(copy) = self.backend.copy_shape(h) else {
+            return h;
+        };
+        origin::hand_on(self.design, self.backend, id, h, copy);
+        copy
     }
 
     /// [`lower_shape`](Self::lower_shape) for a shape this walk has not lowered yet.
@@ -9822,7 +9855,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             if placement_of(&self.placements, pocket_id).is_none() {
                 let walked = matches!(self.cache.get(pocket_id.0), Some(Some(_)));
                 if walked || self.root.is_some_and(|root| self.is_below(root, pocket_id)) {
-                    if let Ok(Some(ph)) = self.lower_shape(pocket_id) {
+                    if let Ok(Some(ph)) = self.lower_to_look(pocket_id) {
                         self.placements.push((pocket_id, ph));
                     }
                 }
