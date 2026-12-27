@@ -14844,9 +14844,9 @@ fn main() {
         assert_eq!(out_of(&[floor, part], true, false), Status::Fail);
     }
 
-    // Value: protects=without a mesh a way is clear only where the measured distance clears it, and a wall
-    // between two looks is found; fails_when=samples alone make a pass, or what stands on its seat and
-    // leaves it is not cleared.
+    // Value: protects=without a mesh a way is clear only where the measured distance or the boxes of the
+    // two clear it, and a wall between two looks is found; fails_when=samples alone make a pass, or what
+    // leaves its seat, or slides on it, box on box, is not cleared.
     #[test]
     fn without_a_mesh_only_the_distance_clears_a_way() {
         let sheet = ([0.0, 0.0, 0.0], [10.0, 10.0, 0.08]);
@@ -14860,11 +14860,7 @@ fn main() {
         let beside = ([10.1, 0.0, -3.0], [12.0, 10.0, 8.0]);
         assert_eq!(out_of(&[beside, part], false, false), Status::Pass);
         let touching = ([10.0, 0.0, -3.0], [12.0, 10.0, 8.0]);
-        assert_eq!(
-            out_of(&[touching, part], false, false),
-            Status::Indeterminate
-        );
-        assert_eq!(out_of(&[touching, part], true, false), Status::Pass);
+        assert_eq!(out_of(&[touching, part], false, false), Status::Pass);
     }
 
     // Value: protects=what two bodies may share on a way is judged alike by the pair on its own and by the
@@ -15091,8 +15087,7 @@ fn main() {
                 (Status::Fail, Some(3)),
                 (Status::Fail, Some(5)),
                 (Status::Fail, Some(5)),
-                // (It slides along #2, which has no mesh: no distance clears that.)
-                (Status::Indeterminate, None),
+                (Status::Pass, None),
             ]
         );
         for o in 0..n {

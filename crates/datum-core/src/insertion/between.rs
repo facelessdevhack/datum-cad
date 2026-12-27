@@ -6,15 +6,17 @@
 //! between two poses the bodies share more than at them ([`crate::collide::Between`]: what the faces of
 //! the moving one sweep of the other), and there the sweep takes one more sample, judged like every
 //! other, until nothing is left that would matter. So its samples lie as close as the thinnest wall
-//! needs, and a part that slides on its seat costs none. Without a mesh nothing but the distance clears
-//! a stretch: what slides along the other body there is INDETERMINATE.
+//! needs, and a part that slides on its seat costs none. Without a mesh only the distance clears a
+//! stretch, or the boxes of the two where these share too little to matter (a ring that slides on a
+//! lid): what slides along the other body in any other way is INDETERMINATE.
 //!
 //! A coaxial seat is excused where it is, not on the way out of it: what the two share there (a press
 //! fit) may stay shared until they are apart, but it does not grow ([`grows`]).
 
+use super::pieces::{common, volume};
 use super::{
-    decide_overlap, sample_offset, sweep_window, translate_sample, trusted_box, worst,
-    SWEEP_CLEAR_EPS,
+    box_union, decide_overlap, sample_offset, shifted_box, sweep_window, translate_sample,
+    trusted_box, worst, SWEEP_CLEAR_EPS,
 };
 use crate::collide::{Between, MeshInstance};
 use crate::discharge::Status;
@@ -203,10 +205,11 @@ impl Swept {
         let mut boxed = |b: Option<BBox>, h: Handle| {
             b.or_else(|| backend.measure_bbox(h).ok().and_then(|b| trusted_box(&b)))
         };
+        let boxes = boxed(mbox, moving).zip(boxed(sbox, still));
         // (Without the boxes: all of the way.)
-        let window = match (boxed(mbox, moving), boxed(sbox, still)) {
-            (Some(a), Some(b)) => sweep_window(&a, &b, axis, self.travel, self.samples),
-            _ => Some(0..self.samples),
+        let window = match &boxes {
+            Some((a, b)) => sweep_window(a, b, axis, self.travel, self.samples),
+            None => Some(0..self.samples),
         };
         let Some(window) = window else {
             return Status::Pass;
@@ -215,7 +218,7 @@ impl Swept {
         let known: Vec<f64> = (window.rev())
             .map(|s| sample_offset(self.travel, self.samples, s))
             .collect();
-        let open = open_stretches(&known, self.apart);
+        let mut open = open_stretches(&known, self.apart);
         let look = |backend: &mut _, at: f64| {
             shared(backend, bodies, axis, at)
                 .map_or(Status::Indeterminate, |v| decide_overlap(v, allowance))
@@ -226,6 +229,14 @@ impl Swept {
                 look_between((mi, si), axis, &open, (allowance, self.excused), look)
             }
             None => {
+                // (They share no more than their boxes do.)
+                open.retain(|&(lo, hi)| {
+                    boxes.is_none_or(|(a, b)| {
+                        let ends = [shifted_box(&a, axis, lo), shifted_box(&a, axis, hi)];
+                        let there = common(&box_union(&ends, &[0, 1]), &b, 0.0);
+                        decide_overlap(volume(&there), allowance) != Status::Pass
+                    })
+                });
                 let gap = |backend: &mut _, at| gap_at(backend, bodies, axis, at);
                 past_what_has_no_mesh(backend, open, self.excused, gap, look)
             }

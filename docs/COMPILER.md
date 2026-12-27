@@ -632,7 +632,8 @@ each such candidate also sweeps its first step 8× finer. Between its samples ev
 the meshes of the two bodies meet (`insertion/between.rs`), so nothing passes a wall in a gap but one
 thinner than about half the 0.02 mm step of that (`STEP_MM` in `collide/swept.rs` has the exact limit). A
 coaxial seat is excused at the seated pose alone: on the way out of it the overlap may shrink, not grow.
-Without a mesh only the measured distance clears a stretch. What that or the bound of the work leaves
+Without a mesh only the measured distance clears a stretch, or the two boxes where they share too little
+to matter. What that or the bound of the work leaves
 open is INDETERMINATE. When nothing leaves straight and no maneuver frees a part, both searches
 look for a path with turns (`insertion/advanced.rs`, module docs "A path with turns, when every
 straight way is blocked"; `datum-cli/tests/cli_rigid_paths.rs`): its limit counts work, never
