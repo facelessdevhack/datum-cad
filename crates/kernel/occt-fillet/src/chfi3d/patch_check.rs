@@ -1,32 +1,58 @@
-//! How far a free patch at the end of one round lies from the ball that rolls on. (Not in OCCT.)
+//! How far a round, or a free patch at the end of one, lies from the ball that rolls. (Not in OCCT.)
+//!
+//! Where a round has lost a face and runs on over an edge, OCCT's sections are circles across the edge that was asked
+//! for, not those of the ball; and a surface that is made longer by its tangents leaves the ball's way.
 //!
 //! The patch of `PerformMoreThreeCorner` keeps to its borders, and is a free surface between them. Where one round ends, the
 //! right surface is known: the one of the ball that rolls on between the two faces, or between a face and an edge at the
 //! corner that is left of the other. A point of the patch is held for right where one of these says so, and also where it
 //! cannot be asked.
 
-use occt_brepadaptor::BRepAdaptorCurve;
+use occt_bndbase::uv_bounds::uv_bounds;
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
+use occt_classify::fclass2d::FClass2d;
 use occt_extrema2::ext_ps::ProjectPointOnSurf;
 use occt_extrema2::gen_ext_ps::ExtAlgo;
 use occt_geom::{GeomAdaptorSurface, HSurface};
-use occt_gp::{Pnt, Pnt2d, XYZ};
+use occt_gp::{precision, Pnt, Pnt2d, XYZ};
 use occt_topo::brep::tool as brep_tool;
-use occt_topo::{Edge, Face};
+use occt_topo::{topods, Edge, Explorer, Face, ShapeEnum, State};
 
 use crate::error::Result;
 
 /// So many places are asked along each side of the box around the patch.
 const PLACES: i32 = 16;
 
-/// One of the two faces of the round, made larger, with the place where the round ends on it.
+/// So near (mm) to one ball a point is not asked against the next one.
+pub(super) const ENOUGH: f64 = 1.0e-3;
+
+/// So near (mm) to the plane across the way of a ball a point belongs to that ball: the error is far below [`ENOUGH`].
+const SAME: f64 = 1.0e-4;
+
+/// One of the two faces of the round, made larger.
 pub(super) struct Support {
     surface: GeomAdaptorSurface,
-    end: Pnt2d,
+    /// Where the round touches it: at least one place. The search for the ball beside a point starts at the nearest.
+    places: Vec<(Pnt2d, XYZ)>,
     /// The radius, with the sign of the side of the normal on which the ball is.
     side: f64,
 }
 
 impl Support {
+    fn new(surface: &HSurface, places: &[Pnt2d], side: f64) -> Result<Support> {
+        let mut made = Support { surface: GeomAdaptorSurface::new(surface)?, places: vec![], side };
+        made.add(places)?;
+        Ok(made)
+    }
+
+    /// Places on the same face where another part of the round touches it.
+    pub(super) fn add(&mut self, places: &[Pnt2d]) -> Result<()> {
+        for q in places {
+            self.places.push((*q, self.surface.d0(q.x(), q.y())?.xyz()));
+        }
+        Ok(())
+    }
+
     /// Where the ball touches the face, and its centre.
     fn ball(&self, u: f64, v: f64) -> Option<(XYZ, XYZ)> {
         let d = self.surface.d1(u, v).ok()?;
@@ -36,28 +62,60 @@ impl Support {
     }
 }
 
-/// Both faces, if a ball of the radius `r` rolls on them past the places where the round ends. The two places need not belong to
-/// one position of the ball: the round may end earlier on one face.
-pub(super) fn supports(on: [(&HSurface, Pnt2d); 2], r: f64) -> Result<Option<[Support; 2]>> {
-    let mut best: Option<(f64, [Support; 2])> = None;
+/// The parameters of the place that is nearest to `p`.
+fn nearest<T: Copy>(places: &[(T, XYZ)], p: &XYZ) -> Option<T> {
+    places.iter().map(|(at, q)| ((*q - *p).modulus(), *at)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
+}
+
+/// An edge on which the ball may roll, with the parameters at which the search for it starts.
+pub(super) struct Rail {
+    curve: BRepAdaptorCurve,
+    places: Vec<(f64, XYZ)>,
+}
+
+impl Rail {
+    pub(super) fn new(edge: &Edge, places: &[f64]) -> Result<Rail> {
+        let curve = BRepAdaptorCurve::new(edge)?;
+        let places = places.iter().map(|&t| Ok((t, curve.d0(t)?.xyz()))).collect::<Result<_>>()?;
+        Ok(Rail { curve, places })
+    }
+
+    pub(super) fn whole(edge: &Edge) -> Result<Rail> {
+        let (first, last) = brep_tool::range(edge);
+        let places: Vec<f64> = (0..=PLACES).map(|i| first + (last - first) * f64::from(i) / f64::from(PLACES)).collect();
+        Rail::new(edge, &places)
+    }
+}
+
+/// Both faces, each with the side on which a ball of the radius `r` lies: the one where its first places on both fit
+/// together best. They need not belong to one position of the ball: the round may end earlier on one face.
+pub(super) fn supports(on: [(&HSurface, &[Pnt2d]); 2], r: f64) -> Result<Option<[Support; 2]>> {
+    let [(s, at), (t, to)] = on;
+    let mut both = [Support::new(s, at, r)?, Support::new(t, to, r)?];
+    let mut best: Option<(f64, [f64; 2])> = None;
     for sides in [[r, r], [r, -r], [-r, r], [-r, -r]] {
-        let make = |i: usize| -> Result<Support> {
-            Ok(Support { surface: GeomAdaptorSurface::new(on[i].0)?, end: on[i].1, side: sides[i] })
-        };
-        let both = [make(0)?, make(1)?];
-        let [Some((_, a)), Some((_, b))] = [0, 1].map(|i: usize| both[i].ball(on[i].1.x(), on[i].1.y())) else {
+        both.iter_mut().zip(sides).for_each(|(s, side)| s.side = side);
+        let centre = |s: &Support| s.places.first().and_then(|(q, _)| Some(s.ball(q.x(), q.y())?.1));
+        let (Some(a), Some(b)) = (centre(&both[0]), centre(&both[1])) else {
             return Ok(None);
         };
         let apart = (a - b).modulus();
-        if best.as_ref().is_none_or(|b| apart < b.0) {
-            best = Some((apart, both));
+        if best.is_none_or(|(least, _)| apart < least) {
+            best = Some((apart, sides));
         }
     }
-    let rolls = |on: &[Support; 2]| {
-        let mut ends = on.iter().map(|s| Some(s.ball(s.end.x(), s.end.y())?.0));
-        ends.all(|p| p.and_then(|p| from_faces(on, &p)).is_some_and(|off| off.abs() < 1.0e-3))
-    };
-    Ok(best.map(|b| b.1).filter(rolls))
+    Ok(best.map(|(_, sides)| {
+        both.iter_mut().zip(sides).for_each(|(s, side)| s.side = side);
+        both
+    }))
+}
+
+/// Whether a ball rolls on both faces past the first of their places.
+pub(super) fn roll_on(on: &[Support; 2]) -> bool {
+    on.iter().all(|s| {
+        let foot = s.places.first().and_then(|(_, p)| from_faces(on, p, ENOUGH, &mut None));
+        foot.is_some_and(|off| off.abs() < ENOUGH)
+    })
 }
 
 /// Where `f` is nothing, near `x`: Newton's way, with differences for the derivatives.
@@ -105,9 +163,17 @@ fn root<const N: usize>(f: &dyn Fn(&[f64; N]) -> Option<[f64; N]>, mut x: [f64; 
     None
 }
 
+/// One position of the ball on both faces.
+pub(super) struct Ball {
+    centre: XYZ,
+    touches: [XYZ; 2],
+    /// Where it rolls to, of length 1.
+    way: XYZ,
+}
+
 /// The ball with the centre `c` that touches at `a` and `b`: how far `p` lies outside it (below 0: inside), or nothing where
 /// the round does not reach `p`.
-fn beyond(p: &XYZ, c: &XYZ, a: &XYZ, b: &XYZ, r: f64) -> Option<f64> {
+fn beyond(p: &XYZ, c: &XYZ, [a, b]: &[XYZ; 2], r: f64) -> Option<f64> {
     let (a, b, d) = (*a - *c, *b - *c, *p - *c);
     // d = x a + y b, by its products with both.
     let (aa, ab, bb, da, db) = (a.dot(a), a.dot(b), b.dot(b), d.dot(a), d.dot(b));
@@ -116,25 +182,43 @@ fn beyond(p: &XYZ, c: &XYZ, a: &XYZ, b: &XYZ, r: f64) -> Option<f64> {
     (x >= least && y >= least).then(|| d.modulus() - r)
 }
 
-/// How far `p` lies outside the ball that rolls on both faces.
-fn from_faces(on: &[Support; 2], p: &XYZ) -> Option<f64> {
+/// The position in which the ball on both faces is beside `p`.
+fn ball_beside(on: &[Support; 2], p: &XYZ) -> Option<Ball> {
     let [s, t] = on;
+    let (at, to) = (nearest(&s.places, p)?, nearest(&t.places, p)?);
+    let across = |a: XYZ, b: XYZ, c: XYZ, e: XYZ| {
+        let way = (a - c).crossed(b - e);
+        way * (1.0 / way.modulus().max(1.0e-12))
+    };
     let x = root::<4>(
         &|x| {
             let ((a, c), (b, e)) = (s.ball(x[0], x[1])?, t.ball(x[2], x[3])?);
-            let way = (a - c).crossed(b - c);
             let gap = c - e;
-            Some([gap.x(), gap.y(), gap.z(), (*p - c).dot(way) / way.modulus().max(1.0e-12)])
+            Some([gap.x(), gap.y(), gap.z(), (*p - c).dot(across(a, b, c, e))])
         },
-        [s.end.x(), s.end.y(), t.end.x(), t.end.y()],
+        [at.x(), at.y(), to.x(), to.y()],
     )?;
-    let ((a, c), (b, _)) = (s.ball(x[0], x[1])?, t.ball(x[2], x[3])?);
-    beyond(p, &c, &a, &b, s.side.abs())
+    let ((a, c), (b, e)) = (s.ball(x[0], x[1])?, t.ball(x[2], x[3])?);
+    Some(Ball { centre: c, touches: [a, b], way: across(a, b, c, e) })
+}
+
+/// How far `p` lies outside the ball that rolls on both faces. `last` is the ball that was found for the point before.
+fn from_faces(on: &[Support; 2], p: &XYZ, enough: f64, last: &mut Option<Ball>) -> Option<f64> {
+    let r = on[0].side.abs();
+    let off = |ball: &Ball| beyond(p, &ball.centre, &ball.touches, r);
+    // All points of one section have the same ball, and the search for it is what costs time.
+    let same = last.as_ref().filter(|ball| (*p - ball.centre).dot(ball.way).abs() < SAME).and_then(off);
+    if same.is_none_or(|off| off.abs() > enough) {
+        *last = ball_beside(on, p);
+        return last.as_ref().and_then(off);
+    }
+    same
 }
 
 /// How far `p` lies outside the ball that rolls on a face and an edge.
-fn from_edge(s: &Support, edge: &BRepAdaptorCurve, start: f64, p: &XYZ) -> Option<f64> {
-    let r = s.side.abs();
+fn from_edge(s: &Support, rail: &Rail, p: &XYZ) -> Option<f64> {
+    let (r, edge) = (s.side.abs(), &rail.curve);
+    let (at, start) = (nearest(&s.places, p)?, nearest(&rail.places, p)?);
     let x = root::<3>(
         &|x| {
             let ((a, c), e) = (s.ball(x[0], x[1])?, edge.d1(x[2]).ok()?);
@@ -143,31 +227,80 @@ fn from_edge(s: &Support, edge: &BRepAdaptorCurve, start: f64, p: &XYZ) -> Optio
             let part = |v: XYZ, w: XYZ| v.dot(w) / w.modulus().max(1.0e-12);
             Some([(b - c).modulus() - r, part(b - c, along), part(*p - c, way)])
         },
-        [s.end.x(), s.end.y(), start],
+        [at.x(), at.y(), start],
     )?;
     let within = x[2] >= edge.first_parameter() - 1.0e-6 && x[2] <= edge.last_parameter() + 1.0e-6;
     let ((a, c), b) = (s.ball(x[0], x[1])?, edge.d0(x[2]).ok()?.xyz());
-    beyond(p, &c, &a, &b, r).filter(|_| within)
+    beyond(p, &c, &[a, b], r).filter(|_| within)
 }
 
-/// The largest distance of the patch `surface` with the `border` from the ball that rolls on, and where it is. `edges` and `faces` are those at the
-/// corner, an edge with its parameter there. Distances up to `enough` are not looked into.
+/// How far `p` lies outside of the nearest of the balls on both faces and on a face and an edge. Nothing where none of them
+/// reaches `p`, or the ball on both faces is not found. Distances up to `enough` are not looked into. `last` as in
+/// [`from_faces`].
+fn beside(on: &[Support; 2], rails: &[Rail], p: &XYZ, enough: f64, last: &mut Option<Ball>) -> Option<f64> {
+    let mut off = from_faces(on, p, enough, last);
+    // (The ball on a face and an edge touches lower than the one on both faces, and reaches places that this one does not.)
+    last.as_ref()?;
+    for (rail, s) in rails.iter().flat_map(|rail| on.iter().map(move |s| (rail, s))) {
+        if off.is_some_and(|off| off.abs() <= enough) {
+            break;
+        }
+        off = off.into_iter().chain(from_edge(s, rail, p)).min_by(|a, b| a.abs().total_cmp(&b.abs()));
+    }
+    off
+}
+
+/// The largest distance of `face`, a face of a round, from the ball that rolls, and where it is.
+pub(super) fn worst_of_face(face: &Face, on: &[Support; 2], rails: &[Rail], enough: f64) -> Result<(f64, Pnt)> {
+    let surface = BRepAdaptorSurface::new(face, true)?;
+    let (u0, u1, v0, v1) = uv_bounds(face)?;
+    let within = FClass2d::new(face, precision::confusion())?;
+    let part = |i: i32| (f64::from(i) + 0.5) / f64::from(PLACES);
+    let mut places = vec![];
+    for k in 0..PLACES * PLACES {
+        // (The sections of a round are its curves of one v.)
+        let (u, v) = (u0 + (u1 - u0) * part(k % PLACES), v0 + (v1 - v0) * part(k / PLACES));
+        if within.perform(&Pnt2d::new(u, v), true)? != State::Out {
+            places.push(surface.d0(u, v)?);
+        }
+    }
+    // A long round may leave the ball only in a corner of its end, between all the places inside.
+    for edge in Explorer::find(face, ShapeEnum::Edge) {
+        let edge = topods::edge(&edge)?;
+        if !brep_tool::degenerated(&edge) {
+            let curve = BRepAdaptorCurve::new(&edge)?;
+            let (first, last) = (curve.first_parameter(), curve.last_parameter());
+            for i in 0..PLACES {
+                places.push(curve.d0(first + (last - first) * part(i))?);
+            }
+        }
+    }
+    let (mut found, mut last) = ((0.0, Pnt::default()), None);
+    for p in places {
+        if let Some(off) = beside(on, rails, &p.xyz(), enough, &mut last).filter(|off| off.abs() > found.0) {
+            found = (off.abs(), p);
+        }
+    }
+    Ok(found)
+}
+
+/// The largest distance of the patch `surface` with the `border` from the ball that rolls on, and where it is. `rails` and
+/// `faces` are the edges and faces at the corner. Distances up to `enough` are not looked into.
 pub(super) fn worst(
     surface: &HSurface,
     border: &[Pnt2d],
     on: &[Support; 2],
-    edges: &[(Edge, f64)],
+    rails: &[Rail],
     faces: &[Face],
     enough: f64,
 ) -> Result<(f64, Pnt)> {
     let patch = GeomAdaptorSurface::new(surface)?;
-    let curves = edges.iter().map(|(e, t)| Ok((BRepAdaptorCurve::new(e)?, *t))).collect::<Result<Vec<_>>>()?;
     let faces = faces.iter().map(|f| Ok(brep_tool::surface_transformed(f)?)).collect::<Result<Vec<_>>>()?;
     let span = |of: fn(&Pnt2d) -> f64| {
         border.iter().map(of).fold((f64::MAX, f64::MIN), |m, x| (m.0.min(x), m.1.max(x)))
     };
     let ((u0, u1), (v0, v1)) = (span(Pnt2d::x), span(Pnt2d::y));
-    let mut found = (0.0, Pnt::default());
+    let (mut found, mut last) = ((0.0, Pnt::default()), None);
     for k in 0..PLACES * PLACES {
         let part = |i: i32| (f64::from(i) + 0.5) / f64::from(PLACES);
         let (u, v) = (u0 + (u1 - u0) * part(k / PLACES), v0 + (v1 - v0) * part(k % PLACES));
@@ -181,16 +314,7 @@ pub(super) fn worst(
         }
         let p = patch.d0(u, v)?;
         let at = p.xyz();
-        let Some(first) = from_faces(on, &at) else { continue };
-        let mut off = first;
-        for (curve, start) in &curves {
-            if off.abs() <= enough {
-                break;
-            }
-            for s in on {
-                off = from_edge(s, curve, *start, &at).filter(|o| o.abs() < off.abs()).unwrap_or(off);
-            }
-        }
+        let Some(mut off) = beside(on, rails, &at, enough, &mut last) else { continue };
         // Inside the ball it may be a point of a face that is left.
         if off < -enough {
             for face in faces.iter().flatten() {
@@ -206,3 +330,7 @@ pub(super) fn worst(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+#[path = "../../tests/chfi3d_corner/patch_check.rs"]
+mod tests;
