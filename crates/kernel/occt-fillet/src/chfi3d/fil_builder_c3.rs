@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use occt_blend::blend::{BlendFuncInv, BlendFunction};
 use occt_blend::blend_func::{BlendFuncConstRad, BlendFuncConstRadInv, BlendFuncEvolRad, BlendFuncEvolRadInv};
-use occt_blend::chfids::{ChFiDSElSpine, HElSpine, HStripe, HSurfData};
+use occt_blend::chfids::{AnySpine, ChFiDSElSpine, HElSpine, HStripe, HSurfData};
 use occt_blend::chfikpart;
 use occt_bnd::BndBox;
 use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
@@ -39,6 +39,26 @@ use super::{unchecked, Builder};
 use crate::brep_blend::{Domain, HDomain};
 use crate::error::{Error, Result};
 use crate::geom_fill::ConstrainedFilling;
+
+/// So far (mm along the edge) the ends of a round on its two faces may lie from each other for them to belong to one ball.
+const ONE_SECTION: f64 = 1.0e-3;
+
+/// So far (mm) the radii of several rounds may lie from each other for them to be one: a corner is not built better.
+const ONE_RADIUS: f64 = 1.0e-5;
+
+/// The radius of the rounds, where it is one for all of them.
+pub(crate) fn one_radius(stripes: &[HStripe]) -> Result<Option<f64>> {
+    let (mut least, mut most) = (f64::MAX, 0.0);
+    for stripe in stripes {
+        let spine = there(stripe.get().spine().cloned(), "ChFiDS_Stripe::Spine")?;
+        let r = match &*spine.get() {
+            AnySpine::Fil(spine) if spine.is_constant() => spine.radius()?,
+            _ => return Ok(None),
+        };
+        (least, most) = (r.min(least), r.max(most));
+    }
+    Ok((most - least <= ONE_RADIUS).then_some(least))
+}
 
 /// `ToricCorner`, ChFi3d_FilBuilder_C3.cxx line 219: Test if this is a particular case of a torus corner (or spherical
 /// limited by isos).
@@ -261,6 +281,10 @@ impl Builder {
         //        - 2 concavities identic and 1 inverted.
         //        - 3 concavities identic
         let turned = |k: usize| c.oksea[k] && !c.sameside[k];
+        // The rounds of one ball end at one section where it touches all three faces. That is known as well as the lines that
+        // cross there: where they cross at a small angle, a little worse than `tol2d`.
+        let same_ball = self.repaired && one_radius(&c.cd)?.is_some();
+        let near = if same_ball { ONE_SECTION } else { tol2d };
         let mut pivdif = true;
         let mut c1pointu = false;
         let mut pivot;
@@ -268,12 +292,12 @@ impl Builder {
             pivot = k;
         } else if c.oksea == [true; 3] {
             // 3 concavities identic.
-            let Ok(k) = usize::try_from(search_pivot(&mut c.sens, &c.p, tol2d)?) else {
+            let Ok(k) = usize::try_from(search_pivot(&mut c.sens, &c.p, near)?) else {
                 return self.perform_more_three_corner(jndex, 3);
             };
             pivot = k;
             pivdif = false;
-            c1pointu = (0..3).all(|a| (c.p[a][(a + 1) % 3] - c.p[a][(a + 2) % 3]).abs() <= tol2d);
+            c1pointu = (0..3).all(|a| (c.p[a][(a + 1) % 3] - c.p[a][(a + 2) % 3]).abs() <= near);
         } else {
             return self.perform_more_three_corner(jndex, 3);
         }

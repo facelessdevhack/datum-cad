@@ -32,9 +32,11 @@ use crate::ir::{
 
 mod fit;
 mod measuring;
-pub(super) use fit::moved_with;
+mod places;
 use fit::{frames_in, is_material_of};
 use measuring::{Amiss, CutOut};
+pub(super) use places::moved_with;
+use places::With;
 
 /// The detail of an obligation whose two operands the emitted deliverable moves differently.
 const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and each is measured where it was before that: not measured; left indeterminate, never reported where they are not";
@@ -431,9 +433,8 @@ pub(super) enum At {
     Built,
     /// In this pocket, which is made for it, or the pocket itself; both where the pocket was built.
     Seated(ShapeId),
-    /// Where the moves in this member of a deliverable put it, which has it in one body with something else
-    /// ([`moved_with`]).
-    With(ShapeId),
+    /// Lowered by itself, and put where it stands to something else ([`moved_with`]).
+    With(With),
 }
 
 /// A piece of an operand that is measured: a leaf member of it, or all of it.
@@ -500,6 +501,9 @@ pub(super) struct Answer {
     /// It has only some of the members of an operand. What these violate is violated; else it decides nothing.
     pub some: bool,
     pub told: Result<Told, NotHeld>,
+    /// The pocket and its part of one tray, where `told` is of further copies with them: the claim has to hold of
+    /// these by themselves, too.
+    pub own: Option<Told>,
 }
 
 /// Why an obligation is not measured on a deliverable.
@@ -516,6 +520,8 @@ pub(super) enum NotHeld {
     Nowhere(ShapeId),
     /// This operand is made of another material there than by itself, so its mass says nothing.
     MadeOtherwise(ShapeId),
+    /// There are too many copies of this pocket with its part to hold them against each other.
+    Copies(ShapeId),
     /// The operand `of` is cut out of this `part`, which keeps it from being told.
     Source {
         of: ShapeId,
@@ -935,8 +941,12 @@ impl Held {
         pred: &ObligationPredicate,
     ) -> Option<Answer> {
         if let Some(fit) = design.fit_pair(pred.a, pred.b) {
-            let told = self.fit_in(design, root, frames, fit)?;
-            return Some(Answer { some: false, told });
+            let (told, own) = self.fit_in(design, root, frames, fit, pred)?;
+            return Some(Answer {
+                some: false,
+                told,
+                own,
+            });
         }
         let frames = &*self.beside(design, self.root(root), frames, pred);
         let mut there: Vec<(ShapeId, Result<Stand<'_>, NotHeld>)> = Vec::new();
@@ -981,6 +991,7 @@ impl Held {
             return None;
         }
         Some(Answer {
+            own: None,
             some: partly,
             told: told.map(|told| Told {
                 pieces: match self.built {
@@ -1268,6 +1279,13 @@ impl Held {
                  of a part that nobody makes (name {} instead)",
                 operand(id),
                 self.emitted_instead(design, &operand(id), id)
+            ),
+            NotHeld::Copies(id) => format!(
+                "the emitted deliverable holds too many copies of {} together with its part to measure whether the \
+                 part of one stands in another (as one of them sees the others these stand at more than {} places): \
+                 left indeterminate, never reported of the first copy alone (emit fewer of them)",
+                operand(id),
+                places::PLACES
             ),
             NotHeld::Piece(id) => format!(
                 "{} is only a piece of an emitted part, and a connector may put or turn that part somewhere \

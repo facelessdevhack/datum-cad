@@ -1235,7 +1235,14 @@ impl Poses {
         };
         // (Where every shape stays as built, one deliverable measures what the others would.)
         let mut last: Option<(Told, ObligationResult)> = None;
-        for (i, Answer { some, told }) in each {
+        for (i, Answer { some, told, own }) in each {
+            // (What one tray and its part prove by themselves stays proven, whatever stands beside them.)
+            let built =
+                self.poses[i].error.is_none() && self.poses[i].untraced(design, pred).is_none();
+            let own = own.filter(|_| built).map(|own| {
+                let measured = self.measure(design, obligation, pred, &own, backend);
+                self.as_sure(design, obligation, pred, own.sure, measured)
+            });
             let pose = &self.poses[i];
             let mut result = match (&pose.error, pose.untraced(design, pred), told) {
                 (Some(e), ..) => unbuilt_obligation(obligation, e),
@@ -1258,6 +1265,12 @@ impl Poses {
                     result
                 }
             };
+            if let Some(own) = own {
+                let fails = own.status == Status::Fail;
+                if fails || own.status != Status::Pass && result.status == Status::Pass {
+                    result = own;
+                }
+            }
             if some {
                 if !counts_of_some(&result, pred, is_whole) {
                     continue;

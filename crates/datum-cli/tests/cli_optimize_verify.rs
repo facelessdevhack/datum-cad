@@ -1757,6 +1757,145 @@ fn a_part_is_measured_where_the_deliverable_puts_it_and_else_in_its_pocket() {
     assert_fit("g6", "", "assembly(tray)", &of_others[..2]);
 }
 
+// Value: protects=where a pattern or several `move`s copy a tray and its part as one group, every part is held against
+// every tray, for all that one more part can violate; fails_when=the part of one copy stands in the wall of the next
+// tray and the gate of the fit passes since it has looked at the first copy alone (issue #305), or trays that are far
+// enough from each other fail or are open; why_new=the copies above are 90 mm apart, or written out one by one;
+// seam=held::places::other_copies; no_claim=trays without their parts, which are only laid out like that
+#[test]
+fn a_part_is_held_against_every_copy_of_its_tray() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    // The tray stands on its side, 60 mm high, and its part lies in the middle of that.
+    let groups = "let turned = rotate(union(pocket, seated), 0, 1, 0, 90deg);
+        let high = move(turned, 0mm, 0mm, 35mm);
+        let round = move(union(pocket, seated), -40mm, -10mm, 0mm);
+        let bodies = rotate(union(ribs, fuse(seated, move(pin, 30mm, 20mm, 0mm))), 0, 1, 0, 90deg);
+        let two = move(linear_pattern(turned, 2, 70mm, datum_z()), 5mm, 0mm, 0mm);";
+    let glue = format!(
+        "{groups} glue(provide(base.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+            provide(lid.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 60mm)));"
+    );
+    let (apart, wall) = ([yes; 4], [no, no, yes, no]);
+    for (glue, emit, verdicts) in [
+        (groups, "linear_pattern(turned, 2, 25mm, datum_z())", wall),
+        (groups, "linear_pattern(turned, 5, 70mm, datum_z())", apart),
+        (groups, "union(turned, move(turned, 0mm, 0mm, 25mm))", wall),
+        (
+            groups,
+            "union(turned, move(turned, 0mm, 0mm, 70mm), lid)",
+            apart,
+        ),
+        // A pattern of a pattern: the second tray and the first one of the next two.
+        (groups, "linear_pattern(two, 2, 45mm, datum_z())", wall),
+        (groups, "linear_pattern(two, 2, 140mm, datum_z())", apart),
+        (groups, "circular_pattern(round, 4, 10mm, datum_z())", wall),
+        (
+            groups,
+            "circular_pattern(round, 4, 200mm, datum_z())",
+            apart,
+        ),
+        (groups, "union(high, mirror(high, 0, 0, 1))", wall),
+        (groups, "union(turned, mirror(turned, 0, 0, 1))", apart),
+        // Each of the two in one body with something else: the tray is measured as it was.
+        (
+            groups,
+            "linear_pattern(bodies, 2, 25mm, datum_z())",
+            [no, no, open, no],
+        ),
+        (
+            groups,
+            "linear_pattern(bodies, 2, 90mm, datum_z())",
+            [yes, yes, open, open],
+        ),
+        // Beside parts that a connector places.
+        (
+            &glue,
+            "assembly(base, lid, linear_pattern(turned, 2, 25mm, datum_z()))",
+            wall,
+        ),
+        (
+            &glue,
+            "assembly(base, lid, linear_pattern(turned, 2, 70mm, datum_z()))",
+            apart,
+        ),
+        // More than are looked at, and trays alone.
+        (
+            groups,
+            "linear_pattern(turned, 2100, 70mm, datum_z())",
+            [open, open, yes, open],
+        ),
+        (
+            groups,
+            "linear_pattern(rotate(tray, 0, 1, 0, 90deg), 2, 25mm, datum_z())",
+            apart,
+        ),
+    ] {
+        let claims = [
+            ("interference(pocket, plug) <= 0.5", verdicts[0]),
+            ("clearance(plug, pocket) >= 0.005mm", verdicts[1]),
+            ("clearance(pocket, plug) <= 5mm", verdicts[2]),
+            ("interference(pocket, plug) == 0", verdicts[3]),
+        ];
+        assert_fit("g6", glue, emit, &claims);
+    }
+}
+
+// Value: protects=what is left of a pocket in what is emitted is measured, wherever it was moved on the way there;
+// fails_when=a pocket that is too tight fails although the wall that the part would touch is cut away after a `move`
+// (issue #306), or passes where it is not; why_new=every pocket above is cut where it was built; seam=held::places::
+// way_home; no_claim=a pocket that a pattern copies before the cut, which is measured as it was
+#[test]
+fn a_pocket_that_is_moved_before_it_is_cut_is_measured_as_it_is_left() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    let (tight, far) = ([no, yes], [yes, no]);
+    // (All but 10 mm of the tray at the side of the hole.)
+    let tools = "let most = move(box(60mm, 50mm, 35mm), 10mm, -5mm, -5mm);
+        let shifted = move(pocket, 100mm, 0mm, 0mm);
+        let turned = mirror(rotate(move(pocket, 5mm, 0mm, 0mm), 0, 0, 1, 90deg), 1, 0, 0);
+        let rest = cut(shifted, move(most, 100mm, 0mm, 0mm));";
+    for (fit, emit, verdicts) in [
+        ("p6", "rest", far),
+        ("p6", "union(move(rest, 0mm, 50mm, 0mm), lid)", far),
+        ("p6", "cut(shifted, move(hole, 100mm, 0mm, 0mm))", tight),
+        (
+            "p6",
+            "cut(turned, move(box(60mm, 60mm, 60mm), -5mm, 15mm, -5mm))",
+            far,
+        ),
+        (
+            "p6",
+            "cut(turned, move(box(60mm, 60mm, 60mm), -5mm, 50mm, -5mm))",
+            tight,
+        ),
+        (
+            "p6",
+            "cut(move(tray, 9mm, 0mm, 0mm), move(hole, 59mm, 0mm, 0mm))",
+            tight,
+        ),
+        (
+            "p6",
+            "cut(move(tray, 9mm, 0mm, 0mm), move(most, 9mm, 0mm, 0mm))",
+            far,
+        ),
+        (
+            "g6",
+            "cut(shifted, move(hole, 100mm, 0mm, 0mm))",
+            [yes, yes],
+        ),
+        (
+            "p6",
+            "cut(linear_pattern(pocket, 2, 50mm, datum_z()), hole)",
+            [no, open],
+        ),
+    ] {
+        let claims = [
+            ("interference(pocket, plug) <= 0.5", verdicts[0]),
+            ("clearance(pocket, plug) <= 5mm", verdicts[1]),
+        ];
+        assert_fit(fit, tools, emit, &claims);
+    }
+}
+
 // Value: protects=a piece that is cut out of an emitted part, or of several, to measure it is told where it was built if
 // the deliverable has the part there, whoever called the function that makes it, and its volume anywhere;
 // fails_when=the slice under a leg is INDETERMINATE since nobody emits it, or passes where it was built although the leg
@@ -2193,6 +2332,81 @@ fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
         "tray; emit lid; emit near; emit plug",
     ] {
         assert_fit("g6", near, emit, &claims);
+    }
+}
+
+// Value: protects=a failure that one tray and its part prove by themselves stays one beside further copies, also beside
+// too many of them to measure; fails_when=the sum over all copies is divided by their number and the check is open;
+// seam=Answer::own; no_claim=-
+#[test]
+fn further_copies_do_not_lose_the_failure_of_one_pair() {
+    let (yes, no) = ("PASS", "FAIL");
+    let claims = [
+        ("interference(pocket, plug) <= 2", no),
+        ("interference(pocket, plug) <= 20", yes),
+    ];
+    let emit = "linear_pattern(union(pocket, seated), 2, 90mm, datum_z())";
+    assert_fit("p6", "", emit, &claims);
+    let emit = "circular_pattern(union(pocket, seated), 2050, 30000mm, datum_z())";
+    assert_fit("p6", "", emit, &claims[..1]);
+}
+
+// Value: protects=`==` is said of each part and its own tray, and no other tray fulfils it; fails_when=the nearest of
+// all copies is the answer, so 10 mm from the own tray passes as 5 mm; seam=Answer::own; no_claim=-
+#[test]
+fn another_tray_does_not_fulfil_an_equality() {
+    let (yes, no) = ("PASS", "FAIL");
+    let group = "let g = union(pocket, move(plug, 76mm, 20mm, 7mm));";
+    let near = "union(move(g, 0mm, 0mm, 0mm), move(g, 87mm, 0mm, 0mm))";
+    let claims = [
+        ("clearance(pocket, plug) == 5mm", no),
+        ("clearance(plug, pocket) == 5mm", no),
+        ("clearance(pocket, plug) == 10mm", no),
+    ];
+    assert_fit("g6", group, near, &claims);
+    let far = "union(move(g, 0mm, 0mm, 0mm), move(g, 0mm, 0mm, 70mm))";
+    let claims = [
+        ("clearance(pocket, plug) == 5mm", no),
+        ("clearance(pocket, plug) == 10mm", yes),
+    ];
+    assert_fit("g6", group, far, &claims);
+}
+
+// Value: protects=a group that is emitted bare beside a pattern of it is one more copy; fails_when=the union is opened
+// and the check is open since the pattern has several places; seam=fit::group_with; no_claim=-
+#[test]
+fn a_bare_group_beside_its_pattern_is_one_more_copy() {
+    let claims = [
+        ("clearance(pocket, plug) >= 0.005mm", "PASS"),
+        ("interference(pocket, plug) <= 0", "PASS"),
+    ];
+    let emit = "union(g, linear_pattern(move(g, 0mm, 0mm, 70mm), 2, 70mm, datum_z()))";
+    assert_fit("g6", "let g = union(pocket, seated);", emit, &claims);
+}
+
+// Value: protects=what is left of a moved pocket is measured in either order of an `intersect`; fails_when=only the
+// first operand is followed down to the pocket, and the wall that is cut away fails the fit; seam=fit::line;
+// no_claim=-
+#[test]
+fn a_moved_pocket_is_followed_through_either_operand_of_an_intersection() {
+    let mask = "let shifted = move(pocket, 100mm, 0mm, 0mm);
+        let mask = move(box(15mm, 50mm, 35mm), 95mm, -5mm, -5mm);";
+    let claims = [
+        ("interference(pocket, plug) <= 0.5", "PASS"),
+        ("clearance(pocket, plug) >= 0.005mm", "PASS"),
+    ];
+    assert_fit("p6", mask, "intersect(shifted, mask)", &claims);
+    assert_fit("p6", mask, "intersect(mask, shifted)", &claims);
+}
+
+// Value: protects=the 2048 places are those of the other copies, the tray itself is not one of them; fails_when=2049
+// trays round a circle are refused; seam=places::put_by; no_claim=the message (unchanged)
+#[test]
+fn a_tray_is_no_place_of_its_own_copies() {
+    for (count, verdict) in [(2049, "PASS"), (2050, "INDETERMINATE")] {
+        let emit = format!("circular_pattern(union(pocket, seated), {count}, 30000mm, datum_z())");
+        let claims = [("clearance(pocket, plug) >= 0.005mm", verdict)];
+        assert_fit("g6", "", &emit, &claims);
     }
 }
 
