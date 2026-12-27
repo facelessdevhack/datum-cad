@@ -265,6 +265,55 @@ pub fn hex_nut(designation: &str, span: Span) -> Result<StandardPart, BuildError
     })
 }
 
+/// Build a thread insert [`StandardPart`]: the metric size of its thread (e.g. `M3`) and its length (mm).
+///
+/// No norm says how wide one is outside, so it is not drawn with its bolt; its envelope is its thread
+/// alone. Errors (never panics) when the size is outside the modeled M2..M12 subset, or it is shorter
+/// than one turn of its thread.
+pub fn thread_insert(size: &str, length: f64, span: Span) -> Result<StandardPart, BuildError> {
+    let thread = norms::parse_metric_thread(size).filter(|t| t.length.is_none());
+    let nut = thread.as_ref().and_then(|t| norms::hex_nut(t.nominal));
+    let (Some(thread), Some(nut)) = (thread, nut) else {
+        return Err(BuildError::new(format!(
+            "`{size}` is no size of a thread insert (expected `M2` to `M12`, e.g. `M3`)"
+        )));
+    };
+    if !(length.is_finite() && length >= nut.pitch) {
+        return Err(BuildError::new(format!(
+            "a thread insert {} needs a length of one turn of its thread at least ({} mm), found {} mm",
+            thread.size_designation(),
+            crate::ir::format_value(nut.pitch),
+            crate::ir::format_value(length)
+        )));
+    }
+    let dimensions = [
+        ("nominal", nut.nominal),
+        ("length", length),
+        ("pitch", nut.pitch),
+    ];
+    Ok(StandardPart {
+        designation: format!(
+            "{}x{}",
+            thread.size_designation(),
+            crate::ir::format_value(length)
+        ),
+        kind: StandardPartKind::ThreadInsert,
+        process: purchased(StandardPartKind::ThreadInsert),
+        dimensions: dimensions
+            .map(|(name, mm)| (name.to_string(), Quantity::mm(mm)))
+            .into(),
+        mounting: vec![MountingInterface::provides(
+            "thread",
+            empty_signature("Thread"),
+        )],
+        envelope: Envelope::Cylinder {
+            diameter: Quantity::mm(nut.nominal),
+            height: Quantity::mm(length),
+        },
+        span,
+    })
+}
+
 /// Build a deep-groove ball bearing [`StandardPart`] from a catalog designation
 /// (e.g. `608`), at the given source `span`.
 ///

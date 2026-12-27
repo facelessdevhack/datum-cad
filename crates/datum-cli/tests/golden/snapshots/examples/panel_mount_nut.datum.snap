@@ -893,6 +893,7 @@ design: Design {
                     panel_t: 2.0,
                 },
             ),
+            nut: None,
             span: 2935..2978,
         },
     ],

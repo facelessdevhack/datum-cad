@@ -142,8 +142,10 @@ impl Removal {
 }
 
 /// How the search for a path with turns ended without one.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum NoPath {
+    /// None was found, and where only a measurement was missing there may be one: what.
+    NotMeasured(String),
     NotSearched,
     NoneFound,
     LimitReached,
@@ -206,8 +208,10 @@ impl RigidAssembly<'_, '_> {
             .take(MAX_GROUPS)
             .map(|_| rigid_path::Budget::one_of(groups.len().min(MAX_GROUPS)))
             .collect();
+        let turned: Vec<_> = budgets.iter().map(rigid_path::Budget::same).collect();
         let displaced = self.moved.contains(&true);
         let mut not_on_the_bench = false;
+        let unmeasured = Default::default();
         // Try cheap poses first. Add nearby joint coordinates before spending
         // the wider search's budget on any one choice of moving bodies.
         for (count, seed_only) in [
@@ -218,7 +222,9 @@ impl RigidAssembly<'_, '_> {
             (1, false),
             (2, false),
         ] {
-            for ((group, first, present), budget) in groups.iter().zip(&budgets) {
+            for (((group, first, present), budget), turned) in
+                groups.iter().zip(&budgets).zip(&turned)
+            {
                 if budget.spent() {
                     continue;
                 }
@@ -289,6 +295,8 @@ impl RigidAssembly<'_, '_> {
                         pivot,
                         preferred: &axes,
                         budget,
+                        turned: (count == 0).then_some(turned),
+                        unmeasured: &unmeasured,
                     };
                     let began = std::time::Instant::now();
                     let path = search.find(backend, RigidWaypoint::default(), false, seed_only);
@@ -325,7 +333,9 @@ impl RigidAssembly<'_, '_> {
                 }
             }
         }
-        Err(if not_on_the_bench {
+        Err(if let Some(what) = self::unmeasured(geom, &unmeasured) {
+            NoPath::NotMeasured(what)
+        } else if not_on_the_bench {
             NoPath::NotOnTheBench
         } else if groups.len() > MAX_GROUPS || budgets.iter().any(|b| b.spent()) {
             NoPath::LimitReached
@@ -454,12 +464,24 @@ impl RigidAssembly<'_, '_> {
     }
 }
 
+/// What a search could not measure ([`rigid_path::Unmeasured`]), in words.
+pub(super) fn unmeasured(geom: &LocatedGeom<'_>, pair: &rigid_path::Unmeasured) -> Option<String> {
+    let names = crate::assembly::member_display_names(geom.design, geom.graph);
+    let (a, b) = pair.get()?;
+    let [a, b] = [a, b].map(|h| {
+        let x = geom.handles.iter().position(|&other| other == h);
+        super::dismantle::called(geom, &names, x.unwrap_or(usize::MAX)).1
+    });
+    Some(format!("how far {a} is from {b}"))
+}
+
 /// How a piece of hardware that no straight or bent way lets out leaves the state `present`:
 /// off its thread along its axis (`(direction, mm)`), then along a path with turns.
 pub(super) fn hardware_path(
     geom: &LocatedGeom<'_>,
     backend: &mut impl GeometryBackend,
     present: &[bool],
+    unmeasured: &rigid_path::Unmeasured,
 ) -> Option<(usize, ([f64; 3], f64), RigidPath)> {
     let waiting: Vec<usize> = geom
         .hardware()
@@ -511,6 +533,8 @@ pub(super) fn hardware_path(
                 pivot: rigid_path::center(&moving)?,
                 preferred: &[lead.0],
                 budget: &budget,
+                turned: None,
+                unmeasured,
             };
             let start = RigidWaypoint {
                 offset: lead.0.map(|d| d * lead.1),

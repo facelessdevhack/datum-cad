@@ -685,7 +685,12 @@ fn hardware_key(design: &Design, canon: &crate::joint::Canon, connector: usize) 
         p.map(|p| (p.kind, &p.designation))
     };
     if let Some(screw) = conn.fastener() {
-        return Some(format!("{:?}+{:?}", part(screw), conn.washer().map(part)));
+        return Some(format!(
+            "{:?}+{:?}+{:?}",
+            part(screw),
+            conn.washer().map(part),
+            conn.nut.map(part)
+        ));
     }
     if conn.kind != crate::ir::ConnectorKind::PanelMount {
         return None;
