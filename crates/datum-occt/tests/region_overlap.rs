@@ -162,6 +162,34 @@ fn a_region_on_a_flat_face_with_a_spline_outline_has_its_area() {
     close(bearing, lenses(), 1e-7, "its bearing");
 }
 
+// Value: protects=a part that only touches a region has the area 0 there; fails_when=a corner on the region's face is taken for one inside of it, so that the 0 is an error (an edge of the part on the middle of a face: found by a reader, not by a design); why_new=every region above holds some of the part; seam=none; no_claim=a part that lies flat on the region's face (its area counts, as before).
+#[test]
+fn a_part_that_only_touches_a_region_has_no_area_there() {
+    let mut b = OcctBackend::new();
+    let region = block(&mut b, [-10.0, -5.0, -5.0], [0.0, 5.0, 5.0]);
+    let part = b.box3(1.0, 1.0, 1.0).expect("part");
+    // An edge on the region's face x = 0, its first corner in the middle of that; the same moved along it, and out over its
+    // border.
+    for up in [-1.0, 0.0, -0.5, 4.5] {
+        let part = b.translate(part, 0.0, 0.0, up).expect("place");
+        for angle in [-45.0, -30.0, -89.0, -1.0] {
+            let part = b
+                .rotate(part, 0.0, 0.0, 1.0, f64::to_radians(angle))
+                .expect("turn");
+            let (area, bbox) = b
+                .region_overlap(part, region)
+                .unwrap_or_else(|e| panic!("turned by {angle} deg, {up} mm up: {e:?}"));
+            assert!(area < 1e-9 && bbox.is_none(), "{area} mm^2, {bbox:?}");
+        }
+    }
+    // A corner alone: the diagonal of the part stands square on the face.
+    let part = b
+        .rotate(part, 0.0, 1.0, -1.0, f64::acos(1.0 / f64::sqrt(3.0)))
+        .expect("turn");
+    let (area, _) = b.region_overlap(part, region).expect("a corner touches");
+    assert!(area < 1e-9, "{area} mm^2");
+}
+
 /// A ring of section O6 about a radius of 8, lying flat around the origin.
 fn ring(b: &mut OcctBackend) -> Handle {
     let section = b

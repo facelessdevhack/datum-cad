@@ -351,7 +351,8 @@ fn require_none_held(kept: &OcctCtx, part: &Shape, solid: &Shape) -> Answer<()> 
              ({x:.4}, {y:.4}, {z:.4})"
         );
     }
-    if solid.holds(&part)? {
+    // (One that lies on the region's surface only touches it.)
+    if solid.holds_a_corner(&part, REGION_TOL)? {
         fail!("the boolean says that the region holds nothing of the part's surface, but a corner of the part lies in it");
     }
     Ok(())
