@@ -388,7 +388,7 @@ impl Moving {
     /// What the pointer does with a part.
     pub fn grab(&mut self, grab: Grab, now: f64) {
         match grab.step {
-            GrabStep::Start => {
+            GrabStep::Start | GrabStep::Flick => {
                 let Some(&Some((machine, part))) = self.part.get(grab.node as usize) else {
                     return;
                 };
@@ -407,6 +407,9 @@ impl Moving {
                 self.begin(machine, by, now);
                 // What the hand does goes before what a row was set to.
                 self.set_no_more(machine);
+                if grab.step == GrabStep::Flick {
+                    self.release(machine, now);
+                }
             }
             GrabStep::Held => self.sight(grab.sight, now),
             GrabStep::LetGo => {

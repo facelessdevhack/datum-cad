@@ -2029,6 +2029,23 @@ fn a_row_with_a_place_too_far_away_gives_up_and_says_so() {
     assert!(rig.app().moving.idle(), "scenes are shown again");
 }
 
+/// Pressed in one frame; moved and let go before the next.
+#[test]
+fn a_flick_between_two_frames_moves_the_part() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let at = rig.screen(PLATE);
+    press(&mut rig, at);
+    let to = at + Vec2::new(40.0, 0.0);
+    rig.h.input_mut().events.push(Event::PointerMoved(to));
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig), ["movable", "pull"]);
+    assert!(!rig.app().moving.held());
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    assert_eq!(settle(&rig).at, vec![vec![4.0]]);
+    assert!(selected(&rig).is_empty());
+}
+
 #[test]
 fn a_value_of_a_joint_that_was_dropped_is_said_as_of_a_parameter() {
     let mut rig = ready();
