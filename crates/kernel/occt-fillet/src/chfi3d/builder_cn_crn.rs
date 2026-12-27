@@ -56,7 +56,7 @@ use super::builder_c1::{
     remove_surf_data as remove_from_stripe, trimmed, trimmed2d, CurveEnd,
 };
 use super::ch_fi3d::is_tangent_faces;
-use super::patch_check::{self, Support};
+use super::patch_check::{self, Rail, Support, ENOUGH};
 use super::{unchecked, Builder};
 use crate::error::{Error, Result};
 
@@ -2344,9 +2344,10 @@ impl Builder {
             let Some(surface) = brep_tool::surface_transformed(&super::builder_c1::face_in_ds(top.dstr, shape)?)? else {
                 return Ok(None);
             };
-            on.push((surface, end));
+            on.push((surface, vec![end]));
         }
-        patch_check::supports([(&on[0].0, on[0].1), (&on[1].0, on[1].1)], radius)
+        let [(s1, at1), (s2, at2)] = <[_; 2]>::try_from(on).map_err(|_| Error::Construction("a round without two faces"))?;
+        patch_check::supports([(&s1, at1), (&s2, at2)], radius)
     }
 
     /// The part of `PerformMoreThreeCorner` that approximates the plate, stores it, and finds its orientation.
@@ -2377,20 +2378,19 @@ impl Builder {
 
         if let Some(on) = self.repaired.then(|| self.supports_of(top)).transpose()?.flatten() {
             let at_top = |map: &ChFiDSMap| map.find_from_key(&top.v1).map(<[Shape]>::to_vec);
-            let mut edges = vec![];
+            let (mut edges, mut rails): (Vec<Edge>, _) = (vec![], vec![]);
             for e in at_top(&self.my_ve_map)? {
                 let e = topods::edge(&e)?;
-                let is_new = edges.iter().all(|(other, _): &(Edge, f64)| !other.is_same(&e));
+                let is_new = edges.iter().all(|other| !other.is_same(&e));
                 if is_new && !brep_tool::degenerated(&e) && !e.is_same(stripe_edge(top.stripe(0)?, top.isfirst(0))?.as_shape()) {
-                    edges.push((e.clone(), vertex_parameter(&top.v1, &e)?));
+                    rails.push(Rail::at_corner(&e, vertex_parameter(&top.v1, &e)?)?);
+                    edges.push(e);
                 }
             }
             let faces = at_top(&self.my_vf_map)?.iter().map(topods::face).collect::<std::result::Result<Vec<_>, _>>()?;
             let border = points_of(&plating.p_surf.curves2d()?)?;
-            let off = patch_check::worst(&surf, &border, &on, &edges, &faces, 1.0e-3)?;
-            if self.patch_off.is_none_or(|worst| worst.0 < off.0) {
-                self.patch_off = Some(off);
-            }
+            let off = patch_check::worst(&surf, &border, &on, &rails, &faces, ENOUGH)?;
+            self.note_off(off);
         }
 
         // Storage of the surface plate and corresponding curves in the DS

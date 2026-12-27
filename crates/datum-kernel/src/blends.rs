@@ -78,7 +78,7 @@ const GUIDE_SAG: f64 = 1.0e-3;
 /// How far apart (mm) the faces of a round may lie where they meet, for it to be taken without a look at the other ways:
 /// a hundred times what the kernel is asked for.
 const GAP: f64 = 1.0e-2;
-/// How far (mm) the free surface that closes the end of a round may lie from the ball that rolls on.
+/// How far (mm) a free surface of a round, or the one that closes its end, may lie from the ball that rolls.
 const PATCH: f64 = 1.0e-2;
 /// The deflection of the triangles that prove a round with a wider gap.
 const PROOF_DEFLECTION: f64 = 1.0e-2;
@@ -133,7 +133,8 @@ impl Blend {
         matches!(self, Blend::Fillet(f) if f.rolled_on())
     }
 
-    /// How far a free patch at the end of a round lies from the ball that rolls on, if that is more than [`PATCH`], and where.
+    /// How far a free surface of a round, or a patch at its end, lies from the ball that rolls, if that is more than
+    /// [`PATCH`], and where.
     fn patch_off(&self) -> Option<(f64, [f64; 3])> {
         let Blend::Fillet(fillet) = self else {
             return None;
@@ -307,7 +308,7 @@ type Made = std::result::Result<(Shape, Blend), (String, Blend)>;
 /// Builds `first`, which has `edges` of the copy `solid` and the first of the [`WAYS`].
 ///
 /// Where that does not give a round that fits, or one whose faces lie more than [`GAP`] apart where they meet, or a ball that
-/// rolls on an edge, or a free patch beside the ball, the other ways are tried as well, and the one with the smallest gap is taken. With a gap that large the solid must also get
+/// rolls on an edge, or a surface beside the ball, the other ways are tried as well, and the one with the smallest gap is taken. With a gap that large the solid must also get
 /// triangles: the check of the kernel holds every face for closed whose edges have a tolerance as wide as the hole.
 fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool) -> Answer<Made> {
     let build = |blend: &mut Blend| -> Answer<std::result::Result<Shape, String>> {
@@ -352,7 +353,7 @@ fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool
             Ok(result) => {
                 if let Some((off, [x, y, z])) = blends[at].patch_off() {
                     let why = format!(
-                        "the free surface at the end of the round lies {off:.2} mm beside the rolling ball at \
+                        "the surface of the round lies {off:.2} mm beside the rolling ball at \
                          ({x:.3}, {y:.3}, {z:.3})"
                     );
                     failure = failure.or(Some(why));
