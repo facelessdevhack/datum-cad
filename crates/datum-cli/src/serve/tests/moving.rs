@@ -407,6 +407,26 @@ async fn a_position_that_is_none_is_refused_in_its_row() {
     assert_eq!(bench.session.status().await.unwrap().build.generation, 1);
 }
 
+// Value: protects=a reset sent from rows of before leaves the value another tab gave the joint that
+// has the name now; fails_when=it is dropped.
+#[tokio::test]
+async fn a_stale_reset_keeps_the_newer_value() {
+    let bench = robot(DESIGN, |_| {}).await;
+    bench.build(KEEPS);
+    moved(&bench).await;
+    let mut tab = Browser::connect(&bench).await;
+    let shown = bench.show().await;
+    let mut two = movable();
+    two.machines[0].joints.iter_mut().for_each(|j| j.copies = 2);
+    bench.can_move(&two);
+    moved(&bench).await;
+    tab.say(&give(1, "38deg", shown.asked)).await;
+    rows(&mut tab, |p| p.joints[0].pin.is_some()).await;
+    tab.say(&give(1, "", 1)).await;
+    let after = rows(&mut tab, |p| p.heard == 2).await;
+    assert_eq!(after[0].pin, Some(JointPin::Position("38deg".into())));
+}
+
 // Value: protects=a parameter that moves a joint has the joint's range as its slider;
 // fails_when=the range is the usual one, from 0 to twice the value.
 #[tokio::test]

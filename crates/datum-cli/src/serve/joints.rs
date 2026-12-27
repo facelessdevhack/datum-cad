@@ -125,11 +125,15 @@ impl JointPanel {
             }
         };
         for (name, edit) in edits {
+            let known = self.find(name).map(|known| (known.since, known.joint.clone()));
+            // Meant for a joint that had the name before: told by `late`.
+            if known.as_ref().is_some_and(|(since, _)| edit.built < *since) {
+                continue;
+            }
             // They went on: it is not what the agent got that they want now.
             self.given.remove(name);
-            let known = self.find(name).filter(|known| edit.built >= known.since);
             let joint = match known {
-                Some(known) => known.joint.clone(),
+                Some((_, joint)) => joint,
                 // Told by `late`.
                 None if edit.to.is_some() => continue,
                 None => {
