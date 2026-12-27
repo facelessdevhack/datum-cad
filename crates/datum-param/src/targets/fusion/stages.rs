@@ -248,17 +248,19 @@ const MARK_CALL: &str = "TLM(";
 /// `main` (a part's build script) with a MARK statement `TLM(g, 'hash');` before every group
 /// of statements a stage boundary may fall between that builds something (calls a function on
 /// a component): at run time it records the timeline position where mark `g` stands and the
-/// hash of the build BEFORE it (the setup with the values parameters are declared with, the
-/// export identities and the body-slot declarations left out, then every statement) in the
-/// design (`datum` / `marks`). A rebuild in place keeps the timeline up to the last mark whose
-/// hash did not change and builds only from there
+/// hash of the build BEFORE it (the setup and every statement, without the export identities, the
+/// body-slot declarations and what follows from the values of the parameters outside `read`,
+/// `sync::mask_unread`) in the design (`datum` / `marks`). A rebuild in place keeps the timeline up
+/// to the last mark whose hash did not change and builds only from there
 /// ([`resume_stages`], FUSION.md §14.3). A statement that builds a frozen body names only its
 /// function: that function, of `frozen` (`brep::body_fn`; it names the exact data by its key), is
 /// hashed with it, else a rebuild would keep a body whose data changed. `main` unchanged when it is
 /// not a build script of that form.
-pub fn with_marks(main: &str, frozen: &[String]) -> String {
+pub fn with_marks(main: &str, frozen: &[String], read: &[String]) -> String {
+    // (Line by line the same script.)
+    let masked = super::sync::mask_unread(main, read);
     let Some(Out::Groups(setup, units, groups)) =
-        analyze(main, usize::MAX, "", &|s: &str| s.len(), Mode::Groups)
+        analyze(&masked, usize::MAX, "", &|s: &str| s.len(), Mode::Groups)
     else {
         return main.to_string();
     };
@@ -272,7 +274,7 @@ pub fn with_marks(main: &str, frozen: &[String]) -> String {
         })
         .map(|l| format!("{l}\n"))
         .collect();
-    let mut h = super::sync::chain(0, &super::sync::mask_declared(&setup));
+    let mut h = super::sync::chain(0, &setup);
     let frozen: Vec<&str> = frozen.iter().flat_map(|f| f.lines()).collect();
     let frozen = prelude_blocks(&frozen);
     let mut at: BTreeMap<usize, String> = BTreeMap::new();
@@ -982,7 +984,7 @@ mod tests {
 
     #[test]
     fn each_stage_commits_its_last_mark_once_including_on_resume() {
-        let mut m = with_marks(&script(), &[]);
+        let mut m = with_marks(&script(), &[], &[]);
         m.insert_str(0, "function TLM(g: number, h: string, flush = false) {}\n");
         let check = |stage: &str| {
             let marks: Vec<_> = stage.lines().filter(|l| l.starts_with("  TLM(")).collect();
@@ -1019,18 +1021,18 @@ mod tests {
     #[test]
     fn marks_hash_each_group_and_a_resumed_build_starts_at_one() {
         let s = script();
-        let m = with_marks(&s, &[]);
+        let m = with_marks(&s, &[], &[]);
         let h = mark_hashes(&m);
         assert!(h.len() > 100, "{}", h.len());
         // Only before groups that build: `frame(c0)`, not `named([s0_0, …])`.
         assert!(h.len() < 220, "{}", h.len());
-        assert_eq!(with_marks(&s, &[]), m, "deterministic");
+        assert_eq!(with_marks(&s, &[], &[]), m, "deterministic");
         assert!(m.contains("  // f0: extrude\n"), "comments kept");
         // Minified, the hashes read the same.
         assert_eq!(mark_hashes(&crate::targets::fusion::minify::minify(&m)), h);
         // A change in a late statement: the hashes before it stay, from it on they differ.
         let late = s.replace("named([s0_150, b0_1,", "named([s0_150, b0_0,");
-        let h2 = mark_hashes(&with_marks(&late, &[]));
+        let h2 = mark_hashes(&with_marks(&late, &[], &[]));
         assert_eq!(h.len(), h2.len());
         let first = h
             .iter()

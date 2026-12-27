@@ -8,14 +8,22 @@
 //!                         ▲                                              │
 //!                         └────────── if builds are quick ───────────────┘
 //! ```
+//!
+//! Joints that no parameter sets have rows of their own in a second list. The slider of a row
+//! that moves parts does not build at every value: the parts move there first
+//! ([`super::moving`]), and letting go builds.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, MAX_PARAMETERS};
+use datum_view_proto::{
+    JointChange, JointEdit, JointPin, JointRow, ParamChange, ParamRow, Params, ParamsOf, RowOf,
+    Still, MAX_PARAMETERS,
+};
 use egui::{RichText, Ui};
 
 use super::icons::{self, Icon};
+use super::moving::{self, InForce, Moving, RowSeen};
 use super::theme::{self, tokens};
 use super::{words, Action};
 
@@ -48,6 +56,17 @@ struct Edit {
     since: u64,
 }
 
+/// What the user changed of a joint.
+struct Turned {
+    /// `None`: back to what the source says.
+    to: Option<JointPin>,
+    sent: Option<u64>,
+    /// [`JointEdit::built`]
+    built: u64,
+    /// [`JointEdit::still`]
+    still: Option<Still>,
+}
+
 /// Values whose picture is still to come.
 struct Flight {
     change: u64,
@@ -65,6 +84,7 @@ struct Drag {
 #[derive(Default)]
 pub struct ParamsPanel {
     edits: BTreeMap<String, Edit>,
+    joints: BTreeMap<String, Turned>,
     /// The last edit came at this time and was not sent yet.
     unsent: Option<f64>,
     /// How many changes went out on this connection, and how many of them the rows have.
@@ -100,9 +120,26 @@ impl ParamsPanel {
         let row =
             |name: &str, e: &Edit| p.rows.iter().any(|r| r.name == name && r.since == e.since);
         self.edits.retain(|name, e| to_come(e) && row(name, e));
-        if self.edits.values().all(|e| e.sent.is_some()) {
+        self.joints
+            .retain(|_, e| e.sent.is_none_or(|n| n > p.heard));
+        if self.unsent_edits() == 0 {
             self.unsent = None;
         }
+    }
+
+    fn unsent_edits(&self) -> usize {
+        let pins = self.edits.values().filter(|e| e.sent.is_none());
+        pins.count() + self.joints.values().filter(|e| e.sent.is_none()).count()
+    }
+
+    /// The number of the last change that went out.
+    pub fn changes_sent(&self) -> u64 {
+        self.sent
+    }
+
+    /// How many changes the server has.
+    pub fn changes_heard(&self) -> u64 {
+        self.heard
     }
 
     /// A new connection: the server's state counts, and both count the changes from the start.
@@ -162,7 +199,38 @@ impl ParamsPanel {
 
     /// How many parameters the user holds.
     pub fn pinned(&self, p: &Params) -> usize {
-        p.rows.iter().filter(|r| self.pin(r).is_some()).count()
+        let rows = p.rows.iter().filter(|r| self.pin(r).is_some()).count();
+        rows + p.joints.iter().filter(|r| self.joint(r).is_some()).count()
+    }
+
+    fn joint<'a>(&'a self, row: &'a JointRow) -> Option<&'a JointPin> {
+        match self.joints.get(&row.joint.name) {
+            Some(edit) => edit.to.as_ref(),
+            None => row.pin.as_ref(),
+        }
+    }
+
+    /// The position the user holds a joint at, as a number.
+    fn position(&self, row: &JointRow) -> Option<f64> {
+        match self.joint(row)? {
+            JointPin::Position(text) => typed(text, &row.joint.unit),
+            JointPin::Released => None,
+        }
+    }
+
+    /// Whether the user holds something else than the source says of a joint.
+    fn turned(&self, row: &JointRow) -> bool {
+        let same = row.joint.own.is_some() && self.position(row) == row.joint.own;
+        self.joint(row).is_some() && !(same && row.joint.formula.is_none())
+    }
+
+    fn joint_changes(&self, p: &Params) -> Vec<JointChange> {
+        let change = |r: &JointRow| {
+            let to = self.joint(r).filter(|_| self.turned(r))?.clone();
+            let joint = r.joint.clone();
+            Some(JointChange { joint, to })
+        };
+        p.joints.iter().filter_map(change).collect()
     }
 
     fn pin<'a>(&'a self, row: &'a ParamRow) -> Option<&'a str> {
@@ -182,11 +250,6 @@ impl ParamsPanel {
     fn number(&self, row: &ParamRow) -> Option<f64> {
         let number = self.pin(row)?.trim().strip_suffix(row.unit.as_str())?;
         number.trim().parse().ok().filter(|v: &f64| v.is_finite())
-    }
-
-    /// The number to show: the pin, else the built value.
-    fn value(&self, row: &ParamRow) -> Option<f64> {
-        self.number(row).or(row.value)
     }
 
     /// Whether the user holds something else than the source says.
@@ -220,6 +283,118 @@ impl ParamsPanel {
         self.unsent = Some(now);
     }
 
+    fn turn(&mut self, name: &str, to: Option<JointPin>, built: u64, now: f64) {
+        let edit = Turned {
+            to,
+            sent: None,
+            built,
+            still: None,
+        };
+        self.joints.insert(name.to_owned(), edit);
+        self.unsent = Some(now);
+    }
+
+    /// Everything that has not gone out yet, and all pins of the rows with it. `pose`: the pins of
+    /// one that was let go, if that is what goes out.
+    fn take_edits(&mut self, p: &Params, pose: Option<Pins>, now: f64, live: bool) -> Action {
+        let mut pins = self.pins(p);
+        let is_pose = pose.is_some();
+        pins.extend(pose.into_iter().flatten());
+        let new = self.edits.iter().filter(|(_, e)| e.sent.is_none());
+        let edited = new.map(|(name, e)| (name.clone(), e.since)).collect();
+        let new = self.joints.iter().filter(|(_, e)| e.sent.is_none());
+        let joints = new.map(|(name, e)| {
+            let edit = JointEdit {
+                to: e.to.clone(),
+                built: e.built,
+                still: e.still.clone(),
+            };
+            (name.clone(), edit)
+        });
+        let joints = joints.collect();
+        self.went_out(now, live);
+        Action::SetParams {
+            pins,
+            live,
+            edited,
+            joints,
+            pose: is_pose,
+        }
+    }
+
+    /// Build with the numbers of a pose that was let go, over what is held already: the last of these
+    /// changes. What was set in a row and has not gone out goes before it, by itself, because a
+    /// refused pose takes all that came with it back. `stands`: where that pose has a joint.
+    pub fn pose(
+        &mut self,
+        p: &Params,
+        numbers: &moving::Numbers,
+        stands: impl Fn(&RowOf) -> Option<f64>,
+        built: u64,
+        now: f64,
+    ) -> Vec<Action> {
+        let set = self.unsent.is_some();
+        let set = set.then(|| self.take_edits(p, None, now, false));
+        for r in &p.rows {
+            if let Some(to) = numbers.pins.get(&r.name) {
+                self.edit(r, to.clone(), now);
+            }
+        }
+        // One that did not move may have been given another position meanwhile, which stays.
+        let as_it_stands = |(name, _): &(&String, &Option<JointPin>)| {
+            let of = RowOf::Joint {
+                name: name.to_string(),
+            };
+            let row = p.joints.iter().find(|r| r.joint.name == **name);
+            let held = row.and_then(|r| Some((self.position(r)?, r.joint.unit.as_str())));
+            held.is_none_or(|(held, unit)| !moving::differs(held, stands(&of), unit))
+        };
+        let still = numbers.still.iter().filter(as_it_stands);
+        let still = still.map(|(name, to)| {
+            let row = p.joints.iter().find(|r| r.joint.name == **name);
+            let pin = row.and_then(|r| self.joint(r)).cloned();
+            (name, to, Some(Still { pin }))
+        });
+        let moved = numbers.joints.iter().map(|(name, to)| (name, to, None));
+        for (name, to, still) in moved.chain(still).collect::<Vec<_>>() {
+            self.turn(name, to.clone(), built, now);
+            if let Some(edit) = self.joints.get_mut(name) {
+                edit.still = still;
+            }
+        }
+        let pins = numbers.pins.iter();
+        let pins = pins.filter_map(|(name, to)| Some((name.clone(), to.clone()?)));
+        let pose = self.take_edits(p, Some(pins.collect()), now, false);
+        set.into_iter().chain([pose]).collect()
+    }
+
+    /// What puts a row that moves parts where it is: the value somebody holds it at, else the source.
+    pub fn in_force(&self, p: &Params, of: &RowOf) -> Option<InForce> {
+        let (held, at, own, value, formula) = match of {
+            RowOf::Parameter { name } => {
+                let r = p.rows.iter().find(|r| r.name == *name)?;
+                let held = self.pin(r).is_some();
+                (held, self.number(r), r.own, r.value, &r.formula)
+            }
+            RowOf::Joint { name } => {
+                let r = p.joints.iter().find(|r| r.joint.name == *name)?;
+                let held = self.joint(r).is_some();
+                (
+                    held,
+                    self.position(r),
+                    r.joint.own,
+                    r.value,
+                    &r.joint.formula,
+                )
+            }
+        };
+        match own.filter(|_| formula.is_none()) {
+            _ if held => at.map(InForce::Value),
+            Some(own) => Some(InForce::Value(own)),
+            None => value.map(InForce::Follows),
+        }
+    }
+
     /// What to send now. `done`: the user let go, so there is nothing to wait for, and the build
     /// that runs is of no use any more.
     fn due(&mut self, p: &Params, now: f64, done: bool) -> Option<Action> {
@@ -236,11 +411,7 @@ impl ParamsPanel {
             Some(since) if now - since < IDLE => return None,
             Some(_) => self.dragging(),
         };
-        let pins = self.pins(p);
-        let new = self.edits.iter().filter(|(_, e)| e.sent.is_none());
-        let edited = new.map(|(name, e)| (name.clone(), e.since)).collect();
-        self.went_out(now, live);
-        Some(Action::SetParams { pins, live, edited })
+        Some(self.take_edits(p, None, now, live))
     }
 
     fn went_out(&mut self, now: f64, live: bool) {
@@ -248,6 +419,9 @@ impl ParamsPanel {
         self.sent += 1;
         let change = self.sent;
         for edit in self.edits.values_mut().filter(|e| e.sent.is_none()) {
+            edit.sent = Some(change);
+        }
+        for edit in self.joints.values_mut().filter(|e| e.sent.is_none()) {
             edit.sent = Some(change);
         }
         self.flight = Some(Flight {
@@ -258,9 +432,12 @@ impl ParamsPanel {
     }
 
     /// Drop every pin.
-    fn reset_all(&mut self, p: &Params, now: f64) -> Action {
+    fn reset_all(&mut self, p: &Params, built: u64, now: f64) -> Action {
         for r in &p.rows {
             self.edit(r, None, now);
+        }
+        for r in &p.joints {
+            self.turn(&r.joint.name, None, built, now);
         }
         self.went_out(now, false);
         Action::ResetParams
@@ -352,6 +529,7 @@ fn required(row: &ParamRow, pin: Option<&str>) -> bool {
 /// The last message of the user that carried values.
 pub struct Asked<'a> {
     pub values: &'a [ParamChange],
+    pub joints: &'a [JointChange],
     /// `the agent has it`.
     pub state: &'static str,
     pub answered: bool,
@@ -368,7 +546,18 @@ pub struct Around<'a> {
     /// The last build failed, and it was made with the user's values.
     pub failed: bool,
     pub asked: Option<Asked<'a>>,
+    /// What the rows that move parts show; `None`: no parts can be moved now, and every row
+    /// builds.
+    pub moving: Option<&'a Moving>,
+    /// The build on screen.
+    pub built: u64,
     pub now: f64,
+}
+
+impl Around<'_> {
+    fn seen(&self, of: &RowOf) -> RowSeen {
+        self.moving.map(|m| m.row_seen(of)).unwrap_or_default()
+    }
 }
 
 pub fn show(
@@ -380,12 +569,12 @@ pub fn show(
 ) {
     let t = tokens(ui);
     title(ui, panel, p, around);
-    if p.rows.is_empty() {
+    if p.rows.is_empty() && p.joints.is_empty() {
         ui.add_space(6.0);
         ui.weak("This part has no arguments to tune.");
         return;
     }
-    if p.rows.len() > MANY || !panel.filter.is_empty() {
+    if p.rows.len() + p.joints.len() > MANY || !panel.filter.is_empty() {
         let hint = "Find a parameter, a file or a line";
         super::tree::filter_box(ui, &mut panel.filter, hint);
     }
@@ -413,9 +602,8 @@ pub fn show(
             .max_height(most.max(40.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                let now = around.now;
                 rows(ui, panel, p, &mut |ui, panel, r| {
-                    let used = row(ui, panel, r, now, reveal);
+                    let used = row(ui, panel, r, around, reveal, out);
                     done |= used.done;
                     if used.held {
                         held = Some(Drag {
@@ -424,6 +612,23 @@ pub fn show(
                         });
                     }
                 });
+                joint_rows(
+                    ui,
+                    panel,
+                    p,
+                    around,
+                    reveal,
+                    out,
+                    &mut |name, ends, used| {
+                        done |= used.done;
+                        if used.held {
+                            held = Some(Drag {
+                                name: name.to_owned(),
+                                ends,
+                            });
+                        }
+                    },
+                );
                 ui.separator();
                 if !words_below {
                     footnote(ui, panel, p, around);
@@ -523,7 +728,7 @@ fn rows(
             None => groups.push((heading(r), vec![r])),
         }
     }
-    if groups.is_empty() {
+    if groups.is_empty() && p.joints.is_empty() {
         ui.add_space(8.0);
         ui.weak("Nothing has that name.");
     }
@@ -600,15 +805,39 @@ struct Used {
     held: bool,
 }
 
-/// One number. `reveal`: scroll to it if it is written in.
-fn row(ui: &mut Ui, panel: &mut ParamsPanel, r: &ParamRow, now: f64, reveal: bool) -> Used {
+/// The name, field and slider of a row.
+struct Number<'a> {
+    /// What the reset button and the field are called.
+    called: &'a str,
+    name: &'a str,
+    unit: &'a str,
+    dimension: &'a str,
+    value: f64,
+    /// A slider's ends.
+    ends: Option<[f64; 2]>,
+    reset_tip: &'a str,
+    held: bool,
+    changed: bool,
+    needs: bool,
+    follows: bool,
+}
+
+/// What was done to a [`Number`].
+struct Entered {
+    used: Used,
+    reset: bool,
+    /// Typed into the field.
+    typed: Option<String>,
+    /// Another number than the one that was shown, rounded where it was dragged.
+    set: Option<f64>,
+    /// An arrow key did it.
+    by_key: bool,
+}
+
+/// `reveal`: scroll to it if it is written in.
+fn number(ui: &mut Ui, panel: &ParamsPanel, n: &Number, reveal: bool) -> Entered {
     let t = tokens(ui);
-    let pin = panel.pin(r).map(str::to_owned);
-    let held = pin.is_some();
-    let changed = panel.changed(r);
-    let follows = r.formula.is_some() && !held;
-    let needs = required(r, pin.as_deref());
-    let mut v = panel.value(r).unwrap_or(0.0);
+    let mut v = n.value;
     let before = v;
     let mut used = Used {
         done: false,
@@ -616,35 +845,26 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, r: &ParamRow, now: f64, reveal: boo
     };
     let mut entered = None;
     let mut dragged = false;
-    // Below a heading it needs no more than its own name.
-    let name = r.group.as_ref().map_or(&r.name, |(_, name)| name);
+    let mut reset_clicked = false;
     ui.horizontal(|ui| {
-        let text = RichText::new(name).color(if changed { t.accent } else { t.strong });
-        ui.label(text);
-        if needs {
-            ui.colored_label(t.error, RichText::new("needs a value").small());
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let reset = ui
-                .add_enabled_ui(held, |ui| {
-                    let tip = if r.formula.is_some() {
-                        "Let it follow its formula again"
-                    } else {
-                        "Back to what the source says"
-                    };
-                    icons::button(ui, Icon::Reset, &format!("Reset {}", r.name), tip, false)
+                .add_enabled_ui(n.held, |ui| {
+                    let label = format!("Reset {}", n.called);
+                    icons::button(ui, Icon::Reset, &label, n.reset_tip, false)
                 })
                 .inner;
-            let suffix = match r.unit.as_str() {
+            let suffix = match n.unit {
                 "" => String::new(),
                 "deg" => "°".into(),
                 u => format!(" {u}"),
             };
             let format = ui.style().number_formatter.clone();
             // Half a piece was typed and refused: show that.
-            let whole = r.dimension == "Count" && v.fract() == 0.0;
+            let whole = n.dimension == "Count" && v.fract() == 0.0;
+            let needs = n.needs;
             let field = egui::DragValue::new(&mut v)
-                .speed(speed(&r.dimension))
+                .speed(speed(n.dimension))
                 .suffix(suffix)
                 .custom_formatter(|v, decimals| match needs {
                     // A 0 would look like a value.
@@ -654,7 +874,7 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, r: &ParamRow, now: f64, reveal: boo
                 .max_decimals(if whole { 0 } else { 6 });
             let (resp, text) = ui
                 .scope(|ui| {
-                    if follows {
+                    if n.follows {
                         ui.visuals_mut().override_text_color = Some(t.weak);
                     }
                     number_field(ui, field, |ui, field| ui.add(field))
@@ -662,7 +882,7 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, r: &ParamRow, now: f64, reveal: boo
                 .inner;
             entered = text.filter(|text| !text.trim().is_empty());
             let resp = resp
-                .accessible_name(&r.name)
+                .accessible_name(n.called)
                 .on_hover_text("Drag to change, click to type");
             if reveal && resp.has_focus() {
                 resp.scroll_to_me(Some(egui::Align::Center));
@@ -670,50 +890,279 @@ fn row(ui: &mut Ui, panel: &mut ParamsPanel, r: &ParamRow, now: f64, reveal: boo
             dragged = resp.dragged();
             used.held |= dragged;
             used.done |= resp.drag_stopped() || resp.lost_focus();
-            if reset.clicked() {
-                panel.edit(r, None, now);
-                used.done = true;
-            }
+            reset_clicked = reset.clicked();
+            // The name takes what the number leaves: a long one must not lie under it.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let text = RichText::new(n.name).color(if n.changed { t.accent } else { t.strong });
+                if n.needs {
+                    ui.label(text);
+                    ui.colored_label(t.error, RichText::new("needs a value").small());
+                } else {
+                    ui.add(egui::Label::new(text).truncate());
+                }
+            });
         });
     });
     let ends = match &panel.drag {
-        Some(drag) if drag.name == r.name => drag.ends,
-        _ => r.range,
+        Some(drag) if drag.name == n.called => drag.ends,
+        _ => n.ends,
     };
     if let Some([lo, hi]) = ends {
         // The ends are a suggestion; the field takes what lies beyond them.
         let mut slider = egui::Slider::new(&mut v, lo..=hi)
             .show_value(false)
             .clamping(egui::SliderClamping::Never);
-        if r.dimension == "Count" {
+        if n.dimension == "Count" {
             slider = slider.step_by(1.0);
         }
         ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-        let s = ui.add(slider).accessible_name(format!("{} slider", r.name));
+        let s = ui
+            .add(slider)
+            .accessible_name(format!("{} slider", n.called));
         dragged |= s.changed();
         used.held |= s.dragged();
         used.done |= s.drag_stopped();
     }
-    if let Some(text) = entered {
-        let text = match typed(&text, &r.unit) {
-            Some(v) => with_unit(v, r),
-            // Not a number in this unit. The server says what is wrong with it; dropped silently
-            // it would look as if the field were broken.
-            None => text.trim().to_owned(),
-        };
-        // Held at that already.
-        if pin.as_ref() != Some(&text) {
-            panel.edit(r, Some(text), now);
-            used.done = true;
+    let set = (v != before).then(|| if dragged { snapped(v, n.dimension) } else { v });
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let arrows = [ArrowDown, ArrowLeft, ArrowRight, ArrowUp];
+    Entered {
+        by_key: set.is_some() && ui.input(|i| arrows.iter().any(|k| i.key_pressed(*k))),
+        used,
+        reset: reset_clicked,
+        typed: entered,
+        set,
+    }
+}
+
+/// Said under a row that could not get all the way.
+fn end_of_range(ui: &mut Ui, seen: RowSeen) {
+    if seen.at_end {
+        let t = tokens(ui);
+        ui.colored_label(t.warn, RichText::new("end of its range").small());
+    }
+}
+
+/// One number.
+fn row(
+    ui: &mut Ui,
+    panel: &mut ParamsPanel,
+    r: &ParamRow,
+    around: &Around,
+    reveal: bool,
+    out: &mut Vec<Action>,
+) -> Used {
+    let t = tokens(ui);
+    let now = around.now;
+    let of = RowOf::Parameter {
+        name: r.name.clone(),
+    };
+    let seen = around.seen(&of);
+    let pin = panel.pin(r).map(str::to_owned);
+    let held = pin.is_some();
+    let elsewhere = |v| moving::differs(v, r.own.or(r.value), &r.unit);
+    let changed = panel.changed(r) || seen.value.is_some_and(elsewhere);
+    let follows = r.formula.is_some() && !held && seen.value.is_none();
+    let value = moving::said(seen.value, panel.number(r), &r.unit).or(r.value);
+    // Below a heading it needs no more than its own name.
+    let name = r.group.as_ref().map_or(&r.name, |(_, name)| name);
+    let n = Number {
+        called: &r.name,
+        name,
+        unit: &r.unit,
+        dimension: &r.dimension,
+        value: value.unwrap_or(0.0),
+        ends: r.range,
+        reset_tip: match r.formula {
+            Some(_) => "Let it follow its formula again",
+            None => "Back to what the source says",
+        },
+        held,
+        changed,
+        needs: required(r, pin.as_deref()),
+        follows,
+    };
+    let entered = number(ui, panel, &n, reveal);
+    let mut used = entered.used;
+    if entered.reset {
+        panel.edit(r, None, now);
+        used.done = true;
+    }
+    // A row that moves parts moves them there; the build comes when they are let go.
+    let mut to = |v: f64| {
+        out.push(Action::MoveRow {
+            row: of.clone(),
+            to: v,
+            by_key: entered.by_key,
+        })
+    };
+    if let Some(text) = entered.typed {
+        match typed(&text, &r.unit) {
+            Some(v) if seen.moves => to(v),
+            v => {
+                let text = match v {
+                    Some(v) => with_unit(v, r),
+                    // Not a number in this unit. The server says what is wrong with it; dropped
+                    // silently it would look as if the field were broken.
+                    None => text.trim().to_owned(),
+                };
+                // Held at that already.
+                if pin.as_ref() != Some(&text) {
+                    panel.edit(r, Some(text), now);
+                    used.done = true;
+                }
+            }
         }
-    } else if v != before {
-        let v = if dragged { snapped(v, &r.dimension) } else { v };
-        panel.edit(r, Some(with_unit(v, r)), now);
+    } else if let Some(v) = entered.set {
+        match seen.moves {
+            true => to(v),
+            false => panel.edit(r, Some(with_unit(v, r)), now),
+        }
     }
     if let Some(doc) = &r.doc {
         ui.label(RichText::new(doc.trim()).small().color(t.weak));
     }
     source(ui, r, changed, follows);
+    end_of_range(ui, seen);
+    if let Some(e) = &r.error {
+        ui.colored_label(t.error, RichText::new(e).small());
+    }
+    used
+}
+
+/// The joints that have a row of their own, below the parameters.
+fn joint_rows(
+    ui: &mut Ui,
+    panel: &mut ParamsPanel,
+    p: &Params,
+    around: &Around,
+    reveal: bool,
+    out: &mut Vec<Action>,
+    used: &mut impl FnMut(&str, Option<[f64; 2]>, Used),
+) {
+    let filter = panel.filter.to_lowercase();
+    let wanted: Vec<&str> = filter.split_whitespace().collect();
+    let hit = |r: &&JointRow| {
+        let place = r
+            .joint
+            .source
+            .as_ref()
+            .map(words::place)
+            .unwrap_or_default();
+        let text = format!("{} {place}", r.joint.name).to_lowercase();
+        wanted.iter().all(|w| text.contains(w))
+    };
+    let rows: Vec<&JointRow> = p.joints.iter().filter(hit).collect();
+    if rows.is_empty() {
+        return;
+    }
+    ui.separator();
+    let t = tokens(ui);
+    // Two machines may have parts, and so joints, of the same names.
+    let of = |r: &JointRow| (r.joint.assembly.clone(), r.joint.copy);
+    let several = p.joints.iter().any(|r| of(r) != of(&p.joints[0]));
+    let mut above = None;
+    for r in rows {
+        if above.as_ref() != Some(&of(r)) {
+            let heading = match (several, r.joint.copies) {
+                (false, _) => "Joints".to_owned(),
+                (true, 1) => format!("Joints of {}", r.joint.assembly),
+                (true, _) => format!("Joints of {} (number {})", r.joint.assembly, r.joint.copy),
+            };
+            if above.is_some() {
+                ui.separator();
+            }
+            ui.label(RichText::new(heading).strong().color(t.strong));
+            above = Some(of(r));
+        }
+        ui.separator();
+        ui.push_id(&r.joint.name, |ui| {
+            let u = joint_row(ui, panel, r, around, reveal, out);
+            used(&r.joint.name, r.range, u);
+        });
+    }
+}
+
+fn joint_row(
+    ui: &mut Ui,
+    panel: &mut ParamsPanel,
+    r: &JointRow,
+    around: &Around,
+    reveal: bool,
+    out: &mut Vec<Action>,
+) -> Used {
+    let t = tokens(ui);
+    let now = around.now;
+    let joint = &r.joint;
+    let of = RowOf::Joint {
+        name: joint.name.clone(),
+    };
+    let seen = around.seen(&of);
+    let held = panel.joint(r).is_some();
+    let elsewhere = |v| moving::differs(v, joint.own.or(r.value), &joint.unit);
+    let changed = panel.turned(r) || seen.value.is_some_and(elsewhere);
+    let dimension = match joint.unit.as_str() {
+        "deg" => "Angle",
+        _ => "Length",
+    };
+    let name = moving::short(&joint.name);
+    let value = moving::said(seen.value, panel.position(r), &joint.unit);
+    let value = value.or(r.value).or(joint.own);
+    let n = Number {
+        called: &joint.name,
+        name: &name,
+        unit: &joint.unit,
+        dimension,
+        value: value.unwrap_or(0.0),
+        ends: r.range,
+        reset_tip: "Back to what the source says",
+        held,
+        changed,
+        needs: false,
+        follows: joint.formula.is_some() && !held && seen.value.is_none(),
+    };
+    let entered = number(ui, panel, &n, reveal);
+    let mut used = entered.used;
+    if entered.reset {
+        panel.turn(&joint.name, None, around.built, now);
+        used.done = true;
+    }
+    let text = entered.typed;
+    let v = (text.as_deref()).map_or(entered.set, |text| typed(text, &joint.unit));
+    match v {
+        Some(v) if seen.moves => out.push(Action::MoveRow {
+            row: of,
+            to: v,
+            by_key: entered.by_key,
+        }),
+        v => {
+            let text = (v.map(|v| format!("{v}{}", joint.unit)))
+                .or_else(|| text.map(|t| t.trim().to_owned()));
+            let to = text.map(JointPin::Position);
+            if to.is_some() && to.as_ref() != panel.joint(r) {
+                panel.turn(&joint.name, to, around.built, now);
+                used.done |= entered.set.is_none();
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        let small = |text: String| RichText::new(text).small().color(t.weak);
+        if let Some(at) = &joint.source {
+            ui.label(small(words::place(at)).monospace())
+                .on_hover_text(&at.excerpt);
+        }
+        let said = match (&joint.formula, panel.joint(r)) {
+            (_, Some(JointPin::Released)) => Some("follows the other joints".to_owned()),
+            (Some(f), None) => Some(format!("follows  {f}")),
+            (Some(f), Some(_)) => Some(format!("set by you instead of  {f}")),
+            (None, _) => (joint.own.filter(|_| changed))
+                .map(|own| format!("{own} {} in the source", joint.unit)),
+        };
+        if let Some(said) = said {
+            ui.add(egui::Label::new(small(said)).wrap());
+        }
+    });
+    end_of_range(ui, seen);
     if let Some(e) = &r.error {
         ui.colored_label(t.error, RichText::new(e).small());
     }
@@ -751,16 +1200,20 @@ fn source(ui: &mut Ui, r: &ParamRow, changed: bool, follows: bool) {
 }
 
 /// Why the values cannot go to the agent; `None`: they can.
-fn unsendable(p: &Params, around: &Around, changes: &[ParamChange]) -> Option<&'static str> {
+fn unsendable(
+    p: &Params,
+    around: &Around,
+    (changes, joints): (&[ParamChange], &[JointChange]),
+) -> Option<&'static str> {
     if around.ended {
         Some("The agent session has ended, nobody would read it")
     } else if refused(p) {
         Some("First correct the value marked red")
-    } else if changes.is_empty() {
+    } else if changes.is_empty() && joints.is_empty() {
         Some("Change a value first")
-    } else if changes.len() > MAX_PARAMETERS {
+    } else if changes.len().max(joints.len()) > MAX_PARAMETERS {
         Some("These are too many values for one message")
-    } else if sent(around, changes).is_some_and(|a| !a.answered) {
+    } else if sent(around, (changes, joints)).is_some_and(|a| !a.answered) {
         Some(SENT)
     } else {
         None
@@ -770,9 +1223,16 @@ fn unsendable(p: &Params, around: &Around, changes: &[ParamChange]) -> Option<&'
 const SENT: &str = "You have sent these values already";
 
 /// The message that asked for just these values, wherever they are set by now.
-fn sent<'a>(around: &'a Around, changes: &[ParamChange]) -> Option<&'a Asked<'a>> {
+fn sent<'a>(
+    around: &'a Around,
+    (changes, joints): (&[ParamChange], &[JointChange]),
+) -> Option<&'a Asked<'a>> {
     let asks = |c: &ParamChange| (c.name.clone(), c.to.clone());
-    let same = |a: &&Asked| a.values.iter().map(asks).eq(changes.iter().map(asks));
+    let turns = |c: &JointChange| (c.joint.name.clone(), c.to.clone());
+    let same = |a: &&Asked| {
+        let values = a.values.iter().map(asks).eq(changes.iter().map(asks));
+        values && a.joints.iter().map(turns).eq(joints.iter().map(turns))
+    };
     around.asked.as_ref().filter(same)
 }
 
@@ -782,8 +1242,16 @@ fn missing<'a>(panel: &ParamsPanel, p: &'a Params) -> Vec<&'a str> {
     missing.map(|r| r.name.as_str()).collect()
 }
 
-fn refused(p: &Params) -> bool {
-    p.rows.iter().any(|r| r.error.is_some())
+/// Whether one of the rows of these names is marked red.
+pub fn refused_of(p: &Params, names: &BTreeSet<String>) -> bool {
+    let rows = |r: &ParamRow| r.error.is_some() && names.contains(&r.name);
+    let joints = |r: &JointRow| r.error.is_some() && names.contains(&r.joint.name);
+    p.rows.iter().any(rows) || p.joints.iter().any(joints)
+}
+
+pub fn refused(p: &Params) -> bool {
+    let rows = p.rows.iter().any(|r| r.error.is_some());
+    rows || p.joints.iter().any(|r| r.error.is_some())
 }
 
 fn buttons_ui(
@@ -795,7 +1263,8 @@ fn buttons_ui(
 ) {
     let t = tokens(ui);
     let changes = panel.changes(p);
-    let stop = unsendable(p, around, &changes);
+    let joints = panel.joint_changes(p);
+    let stop = unsendable(p, around, (&changes, &joints));
     let accent = |text: &str| {
         let text = RichText::new(text).color(t.on_accent);
         egui::Button::new(text).fill(t.accent)
@@ -808,7 +1277,7 @@ fn buttons_ui(
         out.extend(panel.due(p, around.now, true));
     }
     // The agent gets nothing the server has not looked at.
-    let taken = panel.edits.is_empty();
+    let taken = panel.edits.is_empty() && panel.joints.is_empty();
     ui.horizontal(|ui| {
         if !around.alone {
             let tip = "The agent gets the values you changed, and where to write them";
@@ -823,7 +1292,7 @@ fn buttons_ui(
                 .on_disabled_hover_text(stop.unwrap_or_default());
             panel.asking = ask.clicked() || asking && !taken;
             if asking && taken && stop.is_none() {
-                out.push(Action::SendParams(changes));
+                out.push(Action::SendParams(changes, joints));
             }
         }
         if let ParamsOf::Function { .. } = &p.of {
@@ -845,7 +1314,7 @@ fn buttons_ui(
             .add_enabled(any, egui::Button::new("Reset all"))
             .clicked()
         {
-            out.push(panel.reset_all(p, around.now));
+            out.push(panel.reset_all(p, around.built, around.now));
         }
     });
 }
@@ -854,7 +1323,8 @@ fn buttons_ui(
 fn footnote(ui: &mut Ui, panel: &ParamsPanel, p: &Params, around: &Around) {
     let t = tokens(ui);
     let missing = missing(panel, p);
-    let sent = sent(around, &panel.changes(p));
+    let joints = panel.joint_changes(p);
+    let sent = sent(around, (&panel.changes(p), &joints));
     let (text, color) = if !missing.is_empty() {
         let text = format!("Before saving, set {}", missing.join(", "));
         (text, t.error)
@@ -865,7 +1335,10 @@ fn footnote(ui: &mut Ui, panel: &ParamsPanel, p: &Params, around: &Around) {
         (format!("Sent: {}", sent.state), t.weak)
     } else {
         let text = match &p.of {
-            ParamsOf::Function { output, .. } => format!("Save writes {output}"),
+            ParamsOf::Function { output, .. } => match joints.is_empty() {
+                true => format!("Save writes {output}"),
+                false => format!("Save writes {output}, without the joint values"),
+            },
             ParamsOf::Design => {
                 "The source changes only when you send the values and the agent writes them".into()
             }

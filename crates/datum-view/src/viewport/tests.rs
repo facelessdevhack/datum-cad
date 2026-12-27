@@ -520,7 +520,7 @@ fn every_body_is_found_alone_and_all_of_them_together() {
 // Bodies that are not in their places
 // ---------------------------------------------------------------------------
 
-use datum_view_proto::{Arrangement, Moved, Pose};
+use datum_view_proto::{Arrangement, Moved, Pose, Squeezed};
 
 use super::model::Apart;
 
@@ -593,6 +593,48 @@ fn a_displaced_part_is_found_where_it_stands_and_told_where_it_belongs() {
         assert!(hits > 800 && snaps > 5, "{hits} {snaps}");
         assert_eq!(parts.len(), 3, "all of them are seen");
     }
+}
+
+/// A squeezed body is found where it is seen, and told where the design has it. Its edges are not
+/// caught: they are not where the design will have them.
+#[test]
+fn a_squeezed_body_is_found_where_it_is_seen() {
+    let pose = Pose::about(
+        [3.0, 1.0, 0.0],
+        Pose::turned([0.4, 0.3, 0.0]).turn,
+        [2.0, 0.0, 4.0],
+    );
+    let from = [1.0, -1.0, 0.7];
+    let built = Bench::new(demo::spool(12.0, &pose), from);
+    let mut other = Bench::new(demo::spool(20.0, &Pose::STILL), from);
+    other.view = built.view;
+    let squeezed = Squeezed {
+        node: 1,
+        seat: [0.0; 3],
+        axis: [0.0, 0.0, 1.0],
+        length: [20.0, 12.0],
+    };
+    let arrangement = Arrangement {
+        moved: vec![Moved { node: 1, pose }],
+        squeezed: vec![squeezed],
+        ..Arrangement::default()
+    };
+    other.shown.apart = Apart::new(&other.model, &arrangement);
+    let mut hits = 0;
+    for i in 0..90 * 90 {
+        let pos = [i % 90, i / 90].map(|k| 4.4 * f64::from(k) + 1.3);
+        let ray = built.view.ray(pos, SIZE);
+        let [a, b] = [&built, &other].map(|bench| bench.picker().surface(&ray));
+        assert_eq!(a.map(|s| s.face), b.map(|s| s.face), "{pos:?}");
+        let Some(hit) = other.picker().pick(pos).filter(|h| h.node == 1) else {
+            continue;
+        };
+        let seen = pose.point(squeezed.point(hit.point));
+        let at = a.map(|s| ray.at(s.t));
+        assert!(at.is_none_or(|p| length(sub(p, seen)) < 1e-4), "{pos:?}");
+        hits += 1;
+    }
+    assert!(hits > 500, "{hits}");
 }
 
 /// Where a part was there is nothing now, and one in its place is found as if nothing had moved.

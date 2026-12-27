@@ -39,6 +39,8 @@ struct Doc {
     stale: bool,
     /// One of its sketches is visible.
     sketch: bool,
+    /// Someone changed it in Fusion since datum saved it.
+    edited: bool,
     /// The marks that its build set in the timeline: the group and the hash of what is before it.
     marks: Vec<(u64, String)>,
     /// What the saved versions say of themselves.
@@ -55,6 +57,19 @@ enum Active {
     New,
 }
 
+/// What the steps of the parameter checks say.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Checks {
+    #[default]
+    Pass,
+    /// A document does not follow the parameter.
+    Miss,
+    /// The same, at this value of it alone.
+    MissAt(&'static str),
+    /// The step fails.
+    Break,
+}
+
 #[derive(Debug, Default)]
 struct Fusion {
     docs: BTreeMap<String, Doc>,
@@ -63,6 +78,7 @@ struct Fusion {
     active: Active,
     /// The part whose build comes out wrong, so that its check fails.
     misbuilt: Option<&'static str>,
+    checks: Checks,
     /// What was done, one word and a document each.
     did: Vec<String>,
     /// The folder of the export that is pushed, and another one that takes its place as soon as
@@ -203,7 +219,10 @@ impl Fusion {
                     for (k, v) in &d.attributes {
                         row[k] = json!(v);
                     }
-                    row["sig_now"] = row["sig"].clone();
+                    row["sig_now"] = match d.edited {
+                        true => json!("2:edited"),
+                        false => row["sig"].clone(),
+                    };
                     row
                 })
                 .collect();
@@ -234,7 +253,15 @@ impl Fusion {
         }
         if has("// Parameter check") {
             self.did.push("check".into());
-            return Ok(json!({ "ok": true }));
+            return match self.checks {
+                Checks::Pass => Ok(json!({ "ok": true, "followed": true })),
+                Checks::Miss => Ok(json!({ "ok": true, "followed": false })),
+                Checks::MissAt(value) => {
+                    let followed = !has(&format!("// Parameter check w = {value}: "));
+                    Ok(json!({ "ok": true, "followed": followed }))
+                }
+                Checks::Break => Err("TypeError: x".into()),
+            };
         }
         if has("datumEdit(DESIGN,S)") {
             let id = id.expect("the part that is edited");
@@ -271,7 +298,7 @@ impl Fusion {
             return Ok(json!({ "ok": true, "kept": 1, "removed": 1 }));
         }
         if has("set('key',") {
-            for key in ["key", "fp", "structure", "parts"] {
+            for key in ["key", "fp", "structure", "parts", "checks"] {
                 match literal(code, &format!("set('{key}',")) {
                     Some(Some(v)) => self.doc().attributes.insert(key.into(), v),
                     Some(None) => self.doc().attributes.remove(key),
@@ -280,10 +307,21 @@ impl Fusion {
             }
             let sig = "2:sig".to_string();
             self.doc().attributes.insert("sig".into(), sig);
-            self.doc().sketch = false;
+            (self.doc().sketch, self.doc().edited) = (false, false);
             let [new, version] = ["doc.saveAs(", "doc.save("].map(|m| literal(code, m).flatten());
             if new.is_some() || version.is_some() {
                 self.save(new.as_deref(), version.as_deref());
+            }
+            return Ok(json!({ "ok": true }));
+        }
+        // The stamp of the checks alone.
+        let owed = literal(code, "attributes.add('datum','checks',").flatten();
+        if owed.is_some() || has("itemByName('datum','checks'); if (a) a.deleteMe();") {
+            let stamps = &mut self.doc().attributes;
+            stamps.remove("checks");
+            stamps.extend(owed.map(|checks| ("checks".to_string(), checks)));
+            if let Some(what) = literal(code, "doc.save(").flatten() {
+                self.save(None, Some(&what));
             }
             return Ok(json!({ "ok": true }));
         }
@@ -324,6 +362,8 @@ impl Fusion {
             _ => (String::new(), String::new()),
         };
         let v = id_asked.map_or(0, |id| self.docs[&id].version);
+        let said = |k: &str| self.docs.get(&at).and_then(|d| d.attributes.get(k));
+        let [fp, parts, checks] = ["fp", "parts", "checks"].map(said);
         let marks = match self.docs.get(&at).filter(|_| self.resumes) {
             Some(doc) => doc
                 .marks
@@ -332,7 +372,10 @@ impl Fusion {
                 .collect(),
             None => Vec::new(),
         };
-        Ok(json!({ "ok": true, "id": at, "name": name, "v": v, "marks": marks, "stale": [] }))
+        Ok(
+            json!({ "ok": true, "id": at, "name": name, "v": v, "marks": marks, "stale": [],
+            "fp": fp, "parts": parts, "checks": checks }),
+        )
     }
 }
 
@@ -384,6 +427,8 @@ struct Bench {
     local: bool,
     /// Where datum keeps what it read of the documents.
     scans: PathBuf,
+    /// The bytes that one call of Fusion takes.
+    call: usize,
 }
 
 impl Bench {
@@ -408,6 +453,7 @@ impl Bench {
             fusion,
             local: false,
             scans: "off".into(),
+            call: 30_000,
         }
     }
 
@@ -426,6 +472,7 @@ impl Bench {
             .env("DATUM_FUSION_LOCAL_URL", &self.url)
             .env("DATUM_FUSION_TOKEN", "none")
             .env("DATUM_FUSION_SCAN_CACHE", &self.scans)
+            .env("DATUM_FUSION_CALL_BYTES", self.call.to_string())
             .env("DATUM_GATE_CACHE", "off")
             .env("NO_COLOR", "1")
             .output()
@@ -570,6 +617,97 @@ fn a_value_updates_a_compared_part_and_compares_another() {
     ];
     assert_eq!(did, compared, "{said}");
     assert_eq!(push().0, [""; 0]);
+}
+
+// Value: protects=a part keeps its fingerprint and the marks of its groups when a parameter changes
+// that it does not read, whatever the parameters say of themselves and in both forms of the scripts, so
+// that the push neither updates it nor starts it anew later; a part that reads the parameter gets
+// another one; fails_when=the values that every part declares are not masked: in the marks, after an
+// apostrophe in a comment, or in datum's conditions (issue #96); why_new=the tests above look away from
+// the block; seam=sync::fingerprint, stages::with_marks; no_claim=that Fusion gives the part no new
+// version: it derives every parameter, and the last step brings that reference up to date (§15.7)
+#[test]
+fn a_part_keeps_its_fingerprint_when_a_parameter_it_does_not_read_changes() {
+    let mut bench = Bench::new("unread");
+    let told = RIG.replace(
+        "fn rig(w: Length = 40mm)",
+        "fn thick(w: Length, d: Length) -> Length {
+    if w > d { return 6mm; }
+    return 5mm;
+}
+fn rig(
+    /// The plate's \"width\"
+    w: Length = 40mm,
+    /// Where the plate's thicker
+    d: Length = 42mm,
+)",
+    );
+    let told = told.replace("box(w, 20mm, 5mm)", "box(w, 20mm, thick(w, d))");
+    assert!(told.contains("thick(w, d)") && told.contains("d: Length = 42mm"));
+    // A value that `fn main` computes is said in what the parameter says of itself, too.
+    let main = "process fdm; let base = 40mm; emit rig(2 * base);";
+    let computed = RIG.replace("process fdm; emit rig();", main);
+    let computed = computed.replace("w: Length = 40mm", "w: Length = 10mm");
+    assert!(computed.contains(main) && computed.contains("w: Length = 10mm"));
+    // The fingerprint of a part and the marks of its groups.
+    let out = bench.dir.join("out");
+    let known = |part: &str| {
+        let script = |of: &str| {
+            let path = out.join(format!("rig.{part}.fusion{of}.ts"));
+            std::fs::read_to_string(path).unwrap()
+        };
+        let main = script("");
+        let line = main.lines().find_map(|l| l.strip_prefix("// DATUM-DOC "));
+        let line: Value = serde_json::from_str(line.expect("a manifest")).unwrap();
+        let marks = marks_in(&script(".resume").replace(", ", ","));
+        assert!(marks.len() > 1, "{marks:?}");
+        (line["fp"].as_str().unwrap().to_string(), marks)
+    };
+    for (rig, more) in [
+        (RIG, &[][..]),
+        (RIG, &["--readable"]),
+        (&told, &[]),
+        (&told, &["--readable"]),
+        (&computed, &[]),
+        (&computed, &["--readable"]),
+    ] {
+        bench.export_with(rig, more);
+        let said = std::fs::read_to_string(out.join("rig.block.fusion.resume.ts")).unwrap();
+        let is_computed = said.contains("`2 * base` = 80mm at export");
+        assert_eq!(is_computed, rig == computed, "{more:?}\n{rig}");
+        let (plate, block) = (known("plate"), known("block"));
+        bench.export_with(&rig.replace("40mm", "45mm"), more);
+        assert_eq!(known("block"), block, "{more:?}\n{rig}");
+        let reads = known("plate");
+        assert!(reads.0 != plate.0 && reads.1 != plate.1, "{more:?}\n{rig}");
+    }
+
+    // The longer value takes more than a call: the script of the block is cut in two.
+    bench.export(RIG);
+    let block = known("block");
+    let script = std::fs::read_to_string(out.join("rig.block.fusion.ts")).unwrap();
+    // (The first two lines are written after the cut.)
+    bench.call = script.splitn(3, '\n').last().unwrap().len();
+    let cut = out.join("rig.block.fusion.stage-01.ts");
+    for (w, is_cut) in [("40mm", false), ("45.5mm", true)] {
+        bench.export(&RIG.replace("40mm", w));
+        assert_eq!(cut.exists(), is_cut, "{w}");
+        assert_eq!(known("block"), block, "{w}");
+    }
+    bench.call = 30_000;
+
+    bench.export(RIG);
+    bench.push(&[]);
+    bench.export(&RIG.replace("40mm", "45mm"));
+    let (did, said) = bench.push(&[]);
+    let updated = [
+        "save rig parameters",
+        "update plate",
+        "save plate",
+        "save rig",
+    ];
+    assert_eq!(did, updated, "{said}");
+    assert!(said.contains("unchanged part       `block`"), "{said}");
 }
 
 // Value: protects=an export of a datum whose edit in place compares no face makes no part of a folder
@@ -836,8 +974,283 @@ fn only_a_real_change_starts_the_parameter_checks() {
         block.off = off;
         drop(fusion);
         let (checks, did, said) = push();
-        assert_eq!(did, ["compare block", "save block", "save rig"], "{said}");
+        let mut saved = vec!["compare block", "save block", "save rig"];
+        // (The assembly says that they passed.)
+        saved.extend(off.then_some("save rig"));
+        assert_eq!(did, saved, "{said}");
         assert_eq!(checks, if off { every } else { 0 }, "{said}");
+    }
+}
+
+// Value: protects=parameter checks that a push left out, or that did not pass, are owed: the first push
+// that finds every part right runs them, also when no part gets a new version, and it fails until they
+// pass; then they are not run again; fails_when=the push after one with a failed part, a failed check, a
+// check that broke off or one part alone (`--only`) says that all is well without them (issue #109), or
+// checks that passed run in every push; why_new=no other test leaves checks out; seam=incremental,
+// finalize; no_claim=what a check does in Fusion
+#[test]
+fn parameter_checks_that_were_left_out_are_made_up_for() {
+    let bench = Bench::new("owed");
+    let export = |rig: &str| bench.export_with(rig, &["--param-check", "w=45mm"]);
+    let steps = |did: &[String]| did.iter().filter(|d| *d == "check").count();
+    // The number of steps that a push ran, which ends well.
+    let push = |more: &[&str]| {
+        let (did, said) = bench.push(more);
+        (steps(&did), did, said)
+    };
+    // The same of one that fails.
+    let fails = |more: &[&str], why: &str| {
+        let (good, said, wrong) = bench.try_push(more);
+        assert!(!good && wrong.contains(why), "{said}\n{wrong}");
+        (steps(&bench.fusion().did), said)
+    };
+
+    // A part fails its check, and the next push finds it to be right after all.
+    export(RIG);
+    bench.fusion().misbuilt = Some("plate");
+    let (ran, said) = fails(&["--keep-going"], "E0926");
+    assert_eq!(ran, 0, "{said}");
+    assert!(said.contains("parameter checks are owed"), "{said}");
+    // (Again, and it is left as it is.)
+    assert_eq!(fails(&["--keep-going"], "E0926").0, 0);
+    let mut fusion = bench.fusion();
+    fusion.misbuilt = None;
+    fusion.named("plate").wrong = false;
+    drop(fusion);
+    let (did, said) = bench.push(&["--dry-run"]);
+    assert_eq!(did, [""; 0]);
+    assert!(said.contains("parameter checks are owed"), "{said}");
+    let (every, did, said) = push(&[]);
+    assert!(every > 0, "{did:?}\n{said}");
+    assert_eq!(did[..3], ["compare plate", "save plate", "save rig"]);
+    assert_eq!(push(&[]).1, [""; 0]);
+
+    // A check that does not pass is a failure until it does.
+    bench.export_with(
+        &RIG.replace("1mm);\n    let block", "2mm);\n    let block"),
+        &["--param-check", "w=45mm"],
+    );
+    for (checks, why) in [
+        (Checks::Miss, "E0926"),
+        (Checks::Miss, "did not follow datum"),
+        (Checks::Break, "TypeError"),
+    ] {
+        bench.fusion().checks = checks;
+        let (ran, said) = fails(&[], why);
+        assert!(ran > 0, "{said}");
+    }
+    bench.fusion().checks = Checks::Pass;
+    let (ran, did, said) = push(&[]);
+    assert_eq!(ran, every, "{said}");
+    assert_eq!(did.last().unwrap(), "save rig", "{did:?}");
+    assert_eq!(push(&[]).1, [""; 0]);
+
+    // One part alone is pushed without them.
+    export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 12mm)"));
+    assert_eq!(push(&["--only", "block"]).0, 0);
+    assert_eq!(push(&["--only", "plate"]).0, 0);
+    let (ran, _, said) = push(&[]);
+    assert_eq!(ran, every, "{said}");
+    assert_eq!(push(&[]).1, [""; 0]);
+
+    // `--checks-only` makes up for them too, when it runs them all.
+    export(RIG);
+    bench.fusion().checks = Checks::Miss;
+    fails(&[], "E0926");
+    bench.fusion().checks = Checks::Pass;
+    assert!(push(&["--checks-only", "--start-at", "2"]).0 < every);
+    assert_eq!(push(&[]).0, every);
+    assert_eq!(push(&[]).1, [""; 0]);
+    bench.fusion().checks = Checks::Miss;
+    export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 12mm)"));
+    fails(&[], "E0926");
+    bench.fusion().checks = Checks::Pass;
+    assert_eq!(push(&["--checks-only"]).0, every);
+    assert_eq!(push(&[]).1, [""; 0]);
+
+    // An export without checks has none to run, and leaves the debt to the next one with them.
+    bench.fusion().checks = Checks::Miss;
+    export(RIG);
+    fails(&[], "E0926");
+    bench.fusion().checks = Checks::Pass;
+    bench.export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 14mm)"));
+    assert_eq!(push(&[]).0, 0);
+    export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 14mm)"));
+    assert_eq!(push(&[]).0, every);
+    assert_eq!(push(&[]).1, [""; 0]);
+}
+
+// Value: protects=a parameter check that did not pass is owed by its name, until it has passed itself: a
+// run of fewer checks that all pass leaves it, whatever their order in the export; an export with checks
+// that has it no more ends it, and the push says so; fails_when=the checks that did pass speak for the
+// one that did not, so that the push of all of them says that all is well, or a debt ends without a word;
+// why_new=the export above has one check; seam=run_checks, incremental, finalize; no_claim=as above
+#[test]
+fn a_parameter_check_is_owed_until_it_passes_itself() {
+    let bench = Bench::new("named");
+    let export = |values: &[&str]| {
+        let checks = values.iter().flat_map(|v| ["--param-check", v]);
+        bench.export_with(RIG, &checks.collect::<Vec<_>>());
+    };
+    let owed = || {
+        bench
+            .fusion()
+            .named("rig")
+            .attributes
+            .get("checks")
+            .cloned()
+    };
+    let both = Some("w=45mm w=50mm".to_string());
+    let one = Some("w=50mm".to_string());
+    let steps = || bench.fusion().did.iter().filter(|d| *d == "check").count();
+    let fails = || {
+        let (good, said, wrong) = bench.try_push(&[]);
+        assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
+        assert!(wrong.contains("are owed (w=45mm, w=50mm)"), "{wrong}");
+        steps()
+    };
+
+    bench.fusion().checks = Checks::MissAt("50 mm");
+    export(&["w=50mm", "w=45mm"]);
+    let every = fails();
+    assert_eq!(owed(), both);
+    export(&["w=45mm"]);
+    let (_, said) = bench.push(&["--checks-only"]);
+    assert!(steps() < every && steps() > 0, "{said}");
+    assert!(said.contains("are owed (w=50mm)"), "{said}");
+    assert_eq!(owed(), one);
+    export(&["w=45mm", "w=50mm"]);
+    assert_eq!(fails(), every);
+    assert_eq!(owed(), both);
+    bench.fusion().checks = Checks::Pass;
+    bench.push(&[]);
+    assert_eq!((steps(), owed()), (every, None));
+    assert_eq!(bench.push(&[]).0, [""; 0]);
+
+    // The export has it no more, with the other one to run and without.
+    for left in [&both, &one] {
+        let rig = || bench.fusion().named("rig").clone();
+        let mut fusion = bench.fusion();
+        let stamps = &mut fusion.named("rig").attributes;
+        stamps.insert("checks".into(), left.clone().unwrap());
+        drop(fusion);
+        // (One without any says nothing of them.)
+        export(&[]);
+        let (did, said) = bench.push(&[]);
+        assert_eq!((did, owed()), (vec![], left.clone()), "{said}");
+        let names = left.as_ref().unwrap().replace(' ', ", ");
+        assert!(said.contains(&format!("are owed ({names})")), "{said}");
+
+        export(&["w=45mm"]);
+        let ends = "`w=50mm` is owed no more";
+        let before = rig().version;
+        let (_, said) = bench.push(&["--dry-run"]);
+        assert!(said.contains(ends), "{said}");
+        assert_eq!((rig().version, owed()), (before, left.clone()));
+        let (_, said) = bench.push(&[]);
+        assert!(said.contains(ends), "{said}");
+        assert_eq!(steps() > 0, *left == both, "{said}");
+        assert_eq!(owed(), None);
+        assert_eq!(bench.push(&[]).0, [""; 0]);
+    }
+}
+
+// Value: protects=whatever starts parameter checks or leaves them out says so on the assembly first, and
+// changes nothing else of it: `--checks-only`, also of another export than the folder holds and in the
+// Fusion of this machine, and `--only`, also where the part that is built anew was changed in Fusion
+// alone; fails_when=a check fails, or a part is built anew, and the next push finds the same scripts and
+// says that all is well; why_new=above the assembly owes the checks already, or a part has other scripts;
+// seam=restamp_checks; no_claim=that Fusion saves a document of which only a stamp is new
+#[test]
+fn checks_are_owed_before_the_first_step() {
+    for local in [false, true] {
+        let mut bench = Bench::new(if local { "first_local" } else { "first" });
+        bench.local = local;
+        let checked = ["--param-check", "w=45mm"];
+        let rig = || bench.fusion().named("rig").clone();
+        let owed = || rig().attributes.get("checks").cloned();
+        let one = Some("w=45mm".to_string());
+        let fails = |more: &[&str], why: &str| {
+            let (good, said, wrong) = bench.try_push(more);
+            assert!(!good && wrong.contains(why), "{said}\n{wrong}");
+            bench.fusion().did.clone()
+        };
+        bench.export_with(RIG, &checked);
+        let (did, _) = bench.push(&[]);
+        let steps = |did: &[String]| did.iter().filter(|d| *d == "check").count();
+        let every = steps(&did);
+        assert_eq!((every > 0, owed()), (true, None), "{did:?}");
+
+        for (checks, why) in [(Checks::Miss, "E0926"), (Checks::Break, "TypeError")] {
+            bench.fusion().checks = checks;
+            let did = fails(&["--checks-only"], why);
+            assert_eq!((&did[0][..], &did[1][..]), ("save rig", "check"));
+            assert_eq!(owed(), one);
+            assert!(steps(&fails(&[], why)) > 0);
+            bench.fusion().checks = Checks::Pass;
+            assert_eq!(steps(&bench.push(&[]).0), every);
+            assert_eq!(owed(), None);
+            assert_eq!(bench.push(&[]).0, [""; 0]);
+        }
+        // A part of the steps is no check that passed.
+        let (did, said) = bench.push(&["--checks-only", "--start-at", "2"]);
+        assert_eq!((steps(&did), owed()), (every - 1, one.clone()), "{said}");
+        let (did, said) = bench.push(&["--checks-only"]);
+        assert_eq!((steps(&did), owed()), (every, None), "{said}");
+
+        // In several folders, whose documents another push brings up to date.
+        let several = |more: &[&str]| {
+            bench.fusion().did.clear();
+            let mut args = vec!["fusion-push", "out/rig.fusion.ts", "--checks-only"];
+            args.extend(["--folder", "urn:f urn:g"]);
+            args.extend(local.then_some("--local"));
+            args.extend(more);
+            let (good, said, wrong) = bench.run(&args);
+            assert!(good, "{said}\n{wrong}");
+            (bench.fusion().did.clone(), said)
+        };
+        let (did, said) = several(&["--start-at", "2"]);
+        assert_eq!((steps(&did), owed()), (every - 1, one.clone()), "{said}");
+        assert!(said.contains("are owed (w=45mm)"), "{said}");
+        let (did, said) = several(&[]);
+        assert_eq!((steps(&did), owed()), (every, None), "{said}");
+        assert_eq!(bench.push(&[]).0, [""; 0]);
+
+        // The checks of another design say nothing of the one that is there.
+        let thicker = RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 12mm)");
+        bench.export_with(&thicker, &checked);
+        let before = rig().attributes;
+        bench.push(&["--checks-only"]);
+        let mut after = rig().attributes;
+        assert_eq!(after.remove("checks"), one);
+        assert_eq!(after, before);
+        bench.export_with(RIG, &checked);
+        assert_eq!(steps(&bench.push(&[]).0), every);
+        assert_eq!(owed(), None);
+
+        // Nothing to do, a part that was changed in Fusion, and the same without checks.
+        assert_eq!(bench.push(&["--only", "plate"]).0, [""; 0]);
+        for with in [&checked[..], &[]] {
+            bench.export_with(RIG, with);
+            let before = rig();
+            bench.fusion().named("plate").edited = true;
+            let (did, said) = bench.push(&["--only", "plate", "--force"]);
+            let is_owed = !with.is_empty();
+            assert_eq!(did[0] == "save rig", is_owed, "{did:?}\n{said}");
+            assert!(did.last().unwrap().ends_with("save plate"), "{did:?}");
+            assert_eq!(owed(), one.clone().filter(|_| is_owed));
+            assert_eq!(rig().attributes["fp"], before.attributes["fp"]);
+            let (did, said) = bench.push(&[]);
+            assert_eq!(steps(&did), if is_owed { every } else { 0 }, "{said}");
+            assert_eq!(bench.push(&[]).0, [""; 0]);
+        }
+
+        // Without an assembly nothing can say it, and nothing starts.
+        bench.export_with(RIG, &checked);
+        let mut fusion = bench.fusion();
+        fusion.docs.retain(|_, d| d.name != "rig");
+        drop(fusion);
+        assert_eq!(fails(&["--checks-only"], "no document `rig`"), [""; 0]);
     }
 }
 

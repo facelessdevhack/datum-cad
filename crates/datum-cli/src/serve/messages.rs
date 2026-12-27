@@ -56,7 +56,8 @@ impl Messages {
             ));
         }
         // The values from the parameter panel say all there is to say.
-        if message.text.trim().is_empty() && message.parameters.is_empty() {
+        let values = message.parameters.len() + message.joints.len();
+        if message.text.trim().is_empty() && values == 0 {
             return Err("the text is empty".into());
         }
         let id = self.all.len() as u64 + 1;

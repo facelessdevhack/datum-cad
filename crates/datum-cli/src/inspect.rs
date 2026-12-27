@@ -1,7 +1,7 @@
 //! `datum inspect <PATH>`: what a geometry file (`.step` / `.stp` / `.stl`) or a design's
 //! built deliverables contain, measured on the exact geometry (the analysis is
-//! `datum_core::inspect`). An STL's bodies are its connected mesh components (triangles
-//! sharing a corner), ordered by their lowest corner. The report is deterministic text on
+//! `datum_core::inspect`). An STL's bodies are its closed surfaces with the cavities in them,
+//! and what else hangs together, ordered by their lowest corners. The report is deterministic text on
 //! stdout:
 //!
 //! - one block per body: volume, area, centroid, tight box, topology, face kinds;
@@ -147,12 +147,17 @@ fn open_parts_text(o: &datum_core::inspect::OpenParts) -> String {
 /// `volume none — 1 open shell (4 unshared edges)`, its centroid the area's — instead of a
 /// bare 0; open shells next to closed ones are named on their own line, left out of the
 /// volume. Numbers the kernel does not know closely are followed by how far they may be off.
-pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
+/// `untold` ([`untold`]): why nobody knows what the body holds, and so none of these numbers.
+pub(crate) fn survey_lines(s: &datum_core::inspect::Survey, untold: Option<&str>) -> Vec<String> {
     // The kernel's own threshold for "no volume" (the centroid then comes from the area).
     let no_volume = s.volume.abs() <= 1e-12;
     // Half of the last digit printed: a number known to that is printed as it is.
     let digits: f64 = 5e-5;
-    let mut out = if no_volume && !s.open.is_empty() {
+    let mut out = if let Some(why) = untold {
+        vec![format!(
+            "  volume, area and centroid cannot be told — {why}"
+        )]
+    } else if no_volume && !s.open.is_empty() {
         vec![format!(
             "  volume none — {}   area {} mm²   area centroid {}",
             open_parts_text(&s.open),
@@ -168,7 +173,7 @@ pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
             p3(s.centroid)
         )]
     };
-    if !no_volume && !s.open.is_empty() {
+    if untold.is_none() && !no_volume && !s.open.is_empty() {
         out.push(format!(
             "  left out of the volume (bounds none, area counted): {}",
             open_parts_text(&s.open)
@@ -189,7 +194,7 @@ pub(crate) fn survey_lines(s: &datum_core::inspect::Survey) -> Vec<String> {
         }
     })
     .collect();
-    if !off.is_empty() {
+    if untold.is_none() && !off.is_empty() {
         out.push(format!("  not measured closely: {}", off.join(", ")));
     }
     let (a, b) = (s.bbox_min, s.bbox_max);
@@ -423,13 +428,12 @@ pub(crate) fn run_inspect(a: &InspectArgs) -> ExitCode {
     inspect(a, &sections, &rays, axis)
 }
 
-/// The bodies of an STL file ([`datum_core::inspect::mesh_bodies`]: its connected mesh
-/// components, corners within the kernel's sewing tolerance one vertex, zero-area facets
-/// dropped, a cavity shell part of the body around it; ordered by their lowest corner),
-/// each read by the kernel on its own — so every body gets its own volume, centroid and
-/// box, and `--body N` selects one. A one-body mesh is read exactly as the file is. The
-/// kernel reads the file first (an unreadable one is the kernel's error); a mesh the split
-/// cannot parse or decide is measured as one body, with a note saying so.
+/// The bodies of an STL file ([`datum_core::inspect::mesh_bodies`]: its closed surfaces, each with
+/// the cavities in it, and what else hangs together by its corners; ordered by their lowest
+/// corners), each read by the kernel on its own — so every body gets its own volume, centroid and
+/// box, and `--body N` selects one. A one-body mesh is read exactly as the file is. The bodies
+/// are made of the triangles that the kernel read, so both take the same corners for one. A mesh
+/// whose bodies cannot be told apart is measured as one, with a note saying so.
 #[cfg(feature = "occt")]
 fn stl_bodies(
     backend: &mut datum_occt::OcctBackend,
@@ -437,14 +441,11 @@ fn stl_bodies(
     shown: &str,
 ) -> Result<Vec<datum_core::geom::Handle>, String> {
     use datum_core::geom::GeometryBackend;
-    use datum_core::inspect::{ascii_stl, mesh_bodies, parse_stl};
+    use datum_core::inspect::{ascii_stl, mesh_bodies};
     let (whole, _) = backend.import_stl(path).map_err(|e| e.message)?;
-    let split = std::fs::read(path)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| parse_stl(&bytes));
-    let split = split.and_then(|tris| mesh_bodies(&tris).map(|bodies| (tris, bodies)));
-    let (tris, bodies) = match split {
-        Ok(split) => split,
+    let tris = backend.mesh_triangles(whole).map_err(|e| e.message)?;
+    let bodies = match mesh_bodies(&tris) {
+        Ok(bodies) => bodies,
         Err(why) => {
             eprintln!(
                 "note: `{shown}`: the mesh could not be split into its bodies ({why}); it is \
@@ -474,40 +475,63 @@ fn stl_bodies(
     Ok(out)
 }
 
+/// Why nobody can say what a body holds, though its surface closes: triangles outside of a solid that
+/// run through themselves, face inwards, or make up bodies that overlap. This asks what `datum
+/// verify` asks for a `volume` ([`datum_core::geom::GeometryBackend::volume_overlaps`]), so neither
+/// tells a number that the other one has not. (Not of a plain surface: there the answer is certain,
+/// and to ask takes up to eight times as long as all the rest.)
+#[cfg(feature = "occt")]
+fn untold(
+    backend: &mut datum_occt::OcctBackend,
+    h: datum_core::geom::Handle,
+    survey: &datum_core::inspect::Survey,
+) -> Option<String> {
+    use datum_core::geom::GeometryBackend;
+    if backend.all_solid(h) {
+        return None;
+    }
+    let mesh = backend.mesh_triangles(h).unwrap_or_default();
+    if survey.open.is_empty() && datum_core::inspect::is_plain_surface(&mesh) {
+        return None;
+    }
+    match backend.volume_overlaps(h) {
+        Err(e) => Some(e.message),
+        Ok(pairs) if !pairs.is_empty() => Some(
+            "bodies in it overlap, and what they share would count twice (export the bodies \
+             apart from each other, or as STEP)"
+                .to_string(),
+        ),
+        Ok(_) => (survey.open.through_itself).then(|| open_parts_text(&survey.open)),
+    }
+}
+
 /// Whether each stretch between consecutive hits `ts` of the line `o + t · du` (`du` a unit
 /// vector) is in material: its midpoint classified against the body's solid by the kernel
 /// (exact), or — a mesh, which the kernel does not hold as a solid — by ray parity
-/// ([`datum_core::inspect::inside_by_parity`]). `Ok(None)`: a body that bounds no volume has
-/// no material to tell; `Err`: the state is undecided (a failed measurement).
+/// ([`datum_core::inspect::inside_by_parity`]). `Err`: the state is undecided (a failed
+/// measurement).
 #[cfg(feature = "occt")]
 fn stretch_states(
     backend: &mut datum_occt::OcctBackend,
     h: datum_core::geom::Handle,
-    survey: &datum_core::inspect::Survey,
     o: [f64; 3],
     du: [f64; 3],
     ts: &[f64],
-) -> Result<Option<Vec<bool>>, String> {
+) -> Result<Vec<bool>, String> {
     use datum_core::geom::{GeometryBackend, PointClass};
     use datum_core::inspect::{inside_by_parity, stretch_midpoints};
-    if !survey.open.is_empty() {
-        return Ok(None);
-    }
     let mids = stretch_midpoints(o, du, ts);
     if mids.is_empty() {
-        return Ok(Some(Vec::new()));
+        return Ok(Vec::new());
     }
     match backend.classify_points(h, &mids, 1e-6) {
-        Ok(classes) if classes.len() == mids.len() => Ok(Some(
-            classes
-                .into_iter()
-                .map(|c| matches!(c, PointClass::Inside))
-                .collect(),
-        )),
+        Ok(classes) if classes.len() == mids.len() => Ok(classes
+            .into_iter()
+            .map(|c| matches!(c, PointClass::Inside))
+            .collect()),
         _ => {
             let mut cast = |r: &[[f64; 6]]| backend.ray_hits(h, r).map_err(|e| e.message);
             inside_by_parity(&mut cast, &mids)
-                .map(Some)
                 .map_err(|why| format!("which stretches are in material is undecided: {why}"))
         }
     }
@@ -669,9 +693,15 @@ fn inspect(
                 continue;
             }
         };
-        for l in survey_lines(&survey) {
+        let untold = untold(&mut backend, *h, &survey);
+        for l in survey_lines(&survey, untold.as_deref()) {
             println!("{l}");
         }
+        // A body that bounds no volume has no material to tell.
+        let no_material = untold.or_else(|| {
+            let open = !survey.open.is_empty();
+            open.then(|| format!("the body has {}", open_parts_text(&survey.open)))
+        });
         for (spec, raw) in sections.iter().zip(a.sections) {
             let ax = spec.axis.index();
             let label = format!(
@@ -739,18 +769,12 @@ fn inspect(
                 }
                 println!("    in material: {why}");
             };
-            let line = match stretch_states(&mut backend, *h, &survey, o, du, &ts) {
-                Ok(Some(inside)) => line_material(&ts, &inside),
-                Ok(None) => {
-                    hits_only(&format!(
-                        "not defined — the body has {}",
-                        open_parts_text(&survey.open)
-                    ));
-                    continue;
-                }
-                Err(why) => Err(why),
-            };
-            let line = match line {
+            if let Some(why) = &no_material {
+                hits_only(&format!("not defined — {why}"));
+                continue;
+            }
+            let states = stretch_states(&mut backend, *h, o, du, &ts);
+            let line = match states.and_then(|inside| line_material(&ts, &inside)) {
                 Ok(line) => line,
                 Err(why) => {
                     hits_only("not measured (E0792)");
@@ -1000,7 +1024,7 @@ mod tests {
             centroid_error: 1e-12,
             inertia_error: 0.0,
         };
-        let closed = survey_lines(&body(1.0, OpenParts::default()));
+        let closed = survey_lines(&body(1.0, OpenParts::default()), None);
         assert_eq!(
             closed[0],
             "  volume 1.0000 mm³   area 6.0000 mm²   centroid (0.5000, 0.5000, 0.5000)"
@@ -1013,25 +1037,30 @@ mod tests {
             unbalanced_edges: 2,
             through_itself: false,
         };
-        let open = survey_lines(&body(0.0, one_open));
+        let open = survey_lines(&body(0.0, one_open), None);
         assert_eq!(
             open[0],
             "  volume none — 1 open shell (1 unshared edge, 2 misoriented / non-manifold \
              edges)   area 6.0000 mm²   area centroid (0.5000, 0.5000, 0.5000)"
         );
         assert_eq!(open.len(), 3, "{open:?}");
+        // Where nobody knows the volume, none of the numbers that come with it is told.
         let through_itself = OpenParts {
             loose_faces: 14,
             through_itself: true,
             ..OpenParts::default()
         };
-        let through_itself = survey_lines(&body(0.0, through_itself));
-        assert_eq!(
-            through_itself[0],
-            "  volume none — a surface of 14 loose faces that runs through itself   area 6.0000 mm²   \
-             area centroid (0.5000, 0.5000, 0.5000)"
-        );
-        let partly = survey_lines(&body(1.0, one_open));
+        for open in [through_itself, OpenParts::default()] {
+            let mut body = body(7.0, open);
+            body.centroid_error = f64::INFINITY;
+            let untold = survey_lines(&body, Some("bodies in it overlap"));
+            assert_eq!(
+                untold[0],
+                "  volume, area and centroid cannot be told — bodies in it overlap"
+            );
+            assert_eq!(untold[1..], closed[1..], "{untold:?}");
+        }
+        let partly = survey_lines(&body(1.0, one_open), None);
         assert_eq!(partly[0], closed[0]);
         assert_eq!(
             partly[1],
@@ -1041,7 +1070,7 @@ mod tests {
         assert_eq!(partly.len(), 4, "{partly:?}");
         let mut flat = body(0.0, OpenParts::default());
         flat.volume_error = 3e-13;
-        let flat = survey_lines(&flat);
+        let flat = survey_lines(&flat, None);
         assert_eq!(
             flat[0],
             "  volume 0.0000 mm³   area 6.0000 mm²   area centroid (0.5000, 0.5000, 0.5000)"
@@ -1057,25 +1086,28 @@ mod tests {
     fn the_body_line_says_what_is_not_known_closely() {
         use datum_core::inspect::{OpenParts, Survey};
         let lines = |[volume_error, area_error, centroid_error]: [f64; 3]| {
-            survey_lines(&Survey {
-                volume: 1.0,
-                area: 6.0,
-                centroid: [0.5; 3],
-                moments: [1.0; 3],
-                axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-                bbox_min: [0.0; 3],
-                bbox_max: [1.0; 3],
-                solids: 1,
-                shells: 1,
-                faces: 6,
-                edges: 12,
-                face_kinds: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                open: OpenParts::default(),
-                volume_error,
-                area_error,
-                centroid_error,
-                inertia_error: 0.0,
-            })
+            survey_lines(
+                &Survey {
+                    volume: 1.0,
+                    area: 6.0,
+                    centroid: [0.5; 3],
+                    moments: [1.0; 3],
+                    axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                    bbox_min: [0.0; 3],
+                    bbox_max: [1.0; 3],
+                    solids: 1,
+                    shells: 1,
+                    faces: 6,
+                    edges: 12,
+                    face_kinds: [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    open: OpenParts::default(),
+                    volume_error,
+                    area_error,
+                    centroid_error,
+                    inertia_error: 0.0,
+                },
+                None,
+            )
         };
         assert_eq!(lines([1e-7, 1e-7, 1e-5]).len(), 3);
         // Less than the digits printed show, though a flat body's volume is all error.

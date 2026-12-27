@@ -185,6 +185,24 @@ pub struct Parameter {
     pub declared_at: Option<datum_core::span::Span>,
 }
 
+/// What a [`computed_note`] says before and after the value.
+const COMPUTED_VALUE: (&str, &str) = ("` = ", " at export (the formula is not exported)");
+
+/// datum's own note on a parameter whose value `fn main` computed: the model holds the value, not the
+/// `formula`.
+pub(crate) fn computed_note(formula: &str, value: &Quantity) -> String {
+    let (is, end) = COMPUTED_VALUE;
+    let value = datum_core::ir::format_quantity(value);
+    format!("computed in fn main: `{formula}{is}{value}{end}")
+}
+
+/// Where the value stands in a `text` that ends with a [`computed_note`].
+pub(crate) fn computed_value(text: &str) -> Option<std::ops::Range<usize>> {
+    let (is, end) = COMPUTED_VALUE;
+    let text = text.strip_suffix(end)?;
+    Some(text.rfind(is)? + is.len()..text.len())
+}
+
 /// How a parameter gets its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamRole {

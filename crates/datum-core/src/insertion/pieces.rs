@@ -68,14 +68,14 @@ impl Pieces {
 }
 
 /// What the boxes have in common, `a` grown by `more` first.
-fn common(a: &BBox, b: &BBox, more: f64) -> BBox {
+pub(super) fn common(a: &BBox, b: &BBox, more: f64) -> BBox {
     BBox {
         min: std::array::from_fn(|k| (a.min[k] - more).max(b.min[k])),
         max: std::array::from_fn(|k| (a.max[k] + more).min(b.max[k])),
     }
 }
 
-fn volume(b: &BBox) -> f64 {
+pub(super) fn volume(b: &BBox) -> f64 {
     (0..3).map(|k| (b.max[k] - b.min[k]).max(0.0)).product()
 }
 

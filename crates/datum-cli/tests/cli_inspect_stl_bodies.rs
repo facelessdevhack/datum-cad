@@ -1,7 +1,7 @@
-//! `datum inspect` on an STL holding SEVERAL bodies: each connected mesh component
-//! (triangles sharing a corner) is its own body — a cavity shell inside one is part of it, a
+//! `datum inspect` on an STL holding SEVERAL bodies: each closed surface, and what else hangs
+//! together by its corners, is its own body — a cavity shell inside one is part of it, a
 //! zero-area facet none — ordered by its lowest corner, measured on its own, and `--body N`
-//! selects it. Requires the default `occt` feature.
+//! selects it. Where nobody knows what a body holds, no number of it is told. Requires the default `occt` feature.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -240,4 +240,204 @@ fn a_zero_area_facet_is_no_body() {
         "stdout:\n{out}\nstderr:\n{err}"
     );
     assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+}
+
+type Triangle = [[f64; 3]; 3];
+
+/// The triangles of [`box_facets`] and the like.
+fn triangles(facets: &str) -> Vec<Triangle> {
+    let vertices = facets
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("vertex "));
+    let places = vertices.map(|l| {
+        let x: Vec<f64> = l.split(' ').map(|x| x.parse().expect("a number")).collect();
+        [x[0], x[1], x[2]]
+    });
+    places.collect::<Vec<_>>().as_chunks().0.to_vec()
+}
+
+fn cube(at: f64, size: f64) -> Vec<Triangle> {
+    triangles(&box_facets([at; 3], [size; 3]))
+}
+
+fn turned_over(mesh: &[Triangle]) -> Vec<Triangle> {
+    mesh.iter().map(|&[a, b, c]| [a, c, b]).collect()
+}
+
+/// A binary STL of 32-bit numbers.
+fn binary(mesh: &[Triangle]) -> Vec<u8> {
+    let mut out = vec![b' '; 80];
+    out.extend((mesh.len() as u32).to_le_bytes());
+    for t in mesh {
+        out.extend([0; 12]);
+        out.extend(t.iter().flatten().flat_map(|x| (*x as f32).to_le_bytes()));
+        out.extend([0; 2]);
+    }
+    out
+}
+
+/// What `datum inspect` tells first of each body of an STL file, and what `datum verify` tells of
+/// the volume of a part that is this file.
+fn told_by_both(name: &str, mesh: &[Triangle]) -> (Vec<String>, String) {
+    let dir = unique_tmp(name);
+    std::fs::create_dir(dir.join(".git")).expect("a project");
+    let stl = dir.join("part.stl");
+    std::fs::write(&stl, binary(mesh)).expect("write STL");
+    let (code, out, err) = run(&["inspect", stl.to_str().expect("utf-8")]);
+    assert_eq!(code, Some(0), "{name}: {out}\n{err}");
+    let lines = out.lines().filter(|l| l.starts_with("  volume"));
+    let bodies = lines.map(|l| l.trim().to_string()).collect();
+    let main = dir.join("main.datum");
+    let source = "import_geometry part \"part.stl\";
+        fn main() {
+            process fdm { infill: 1.0 };
+            obligation(volume(part) >= 1mm * 1mm * 1mm, fdm);
+            emit part;
+        }";
+    std::fs::write(&main, source).expect("write design");
+    let (code, out, err) = run(&["verify", main.to_str().expect("utf-8")]);
+    let line = out.lines().find(|l| l.contains("volume(part) >="));
+    let line = line.unwrap_or_else(|| panic!("{name}: {out}\n{err}"));
+    assert_eq!(code == Some(3), line.starts_with("INDETERMINATE"), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+    (bodies, line.to_string())
+}
+
+// Value: protects=`datum inspect` tells two closed surfaces that touch apart, or says that the volume,
+// the area and the centroid cannot be told: never a number for a file whose volume `datum verify`
+// calls undecided; fails_when=a tetrahedron in a cube that has an edge of it counts twice (1045 mm³),
+// so does a cube in the corner of another whose walls have its corners (1125 mm³), a cube that is
+// there twice, back to back, holds 0 mm³, or one that faces inwards 1000 mm³; why_new=no test held
+// the two commands against each other; seam=none; no_claim=surfaces that run through one another
+// (facets_bodies.rs)
+#[test]
+fn inspect_states_no_volume_that_verify_calls_undecided() {
+    let block = cube(0.0, 10.0);
+    let [a, b] = [[0.0; 3], [10.0, 0.0, 0.0]];
+    let [c, d] = [[8.0, 6.0, 3.0], [2.0, 3.0, 6.0]];
+    let small = [[a, c, b], [a, b, d], [a, d, c], [b, c, d]];
+    // A cube of 10 mm with walls of 2 x 2 squares, and one of 5 mm that has the corner squares.
+    let mut squares = Vec::new();
+    for k in 0..8 {
+        let at = [k & 1, (k >> 1) & 1, k >> 2].map(|i| 5.0 * f64::from(i));
+        let cell = triangles(&box_facets(at, [5.0; 3]));
+        let is_wall =
+            |t: &Triangle| (0..3).any(|i| [0.0, 10.0].iter().any(|x| t.iter().all(|p| p[i] == *x)));
+        squares.extend(cell.into_iter().filter(is_wall));
+    }
+    let untold = "volume, area and centroid cannot be told — ";
+    for (name, mesh, bodies, verified) in [
+        (
+            "an edge",
+            [&block[..], &small].concat(),
+            &["volume 1000.0000 mm³   area 600", "volume 45.0000 mm³"][..],
+            "INDETERMINATE",
+        ),
+        (
+            "a hollow",
+            [&block[..], &turned_over(&small)].concat(),
+            &["volume 955.0000 mm³"],
+            "PASS",
+        ),
+        (
+            "a corner",
+            [&block[..], &cube(10.0, 5.0)].concat(),
+            &["volume 1000.0000 mm³   area 600", "volume 125.0000 mm³"],
+            "PASS",
+        ),
+        (
+            "walls",
+            [squares, cube(0.0, 5.0)].concat(),
+            &[untold],
+            "INDETERMINATE",
+        ),
+        (
+            "back to back",
+            [&block[..], &turned_over(&block)].concat(),
+            &[untold],
+            "INDETERMINATE",
+        ),
+        (
+            "twice",
+            [&block[..], &block].concat(),
+            &[untold],
+            "INDETERMINATE",
+        ),
+        ("inwards", turned_over(&block), &[untold], "INDETERMINATE"),
+        ("alone", block, &["volume 1000.0000 mm³"], "PASS"),
+    ] {
+        let (inspected, line) = told_by_both(name, &mesh);
+        assert!(line.starts_with(verified), "{name}: {line}");
+        assert_eq!(inspected.len(), bodies.len(), "{name}: {inspected:?}");
+        for (line, start) in inspected.iter().zip(bodies) {
+            assert!(line.starts_with(start), "{name}: {inspected:?}");
+        }
+        if bodies == [untold] {
+            assert!(!inspected[0].contains("mm³"), "{name}: {inspected:?}");
+        }
+    }
+}
+
+// Value: protects=the bodies of a file are those of the mesh that the kernel read; fails_when=a
+// binary file whose first bytes are all letters or less is taken for a text without a triangle, and
+// two cubes are one body; or a triangle no taller than 1e-6 mm, which fills a gap beside an edge, is
+// left out of its body, and that is open; why_new=the file was read a second time, by other rules;
+// seam=none; no_claim=files that the kernel refuses
+#[test]
+fn a_file_is_split_as_the_kernel_read_it() {
+    let dir = unique_tmp("split");
+    let stl = dir.join("two.stl");
+    let path = stl.to_str().expect("utf-8");
+    let two = [cube(0.0, 10.0), cube(20.0, 5.0)].concat();
+    let bytes = binary(&two);
+    assert!(bytes[..134].iter().all(|b| *b <= b'~'));
+    // The first triangle of a cube has a corner more on its side, 5e-7 mm beside it, and the gap is filled.
+    let mut filled = two.clone();
+    let [a, b, c] = filled[0];
+    let more = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]) + [5e-7, 0.0, 0.0][k]);
+    filled[0] = [a, more, c];
+    filled.extend([[more, b, c], [a, b, more]]);
+    let mut text = "solid two\n".to_string();
+    for t in &filled {
+        text += "facet normal 0 0 0\nouter loop\n";
+        for [x, y, z] in t {
+            text += &format!("vertex {x:?} {y:?} {z:?}\n");
+        }
+        text += "endloop\nendfacet\n";
+    }
+    text += "endsolid two\n";
+    for bytes in [bytes, text.into_bytes()] {
+        std::fs::write(&stl, bytes).expect("write STL");
+        let (code, out, err) = run(&["inspect", path]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        assert!(out.contains(": 2 bodies (STL)\n"), "{out}\n{err}");
+        for (body, volume) in [("body 1", "1000.0000"), ("body 2", "125.0000")] {
+            let line = format!("  volume {volume} mm³");
+            assert!(body_block(&out, body).contains(&line), "{out}\n{err}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=parts that overlap in one STL are listed one by one, each with its volume;
+// fails_when=they touch in a corner as well (`import_connect`) or all along a wall (`loose_bracket`),
+// and are measured as one surface that runs through itself; why_new=no test read the STL of an
+// example back; seam=none; no_claim=how much they share (`datum assembly` tells)
+#[test]
+fn the_parts_of_an_example_are_read_back_one_by_one() {
+    let dir = unique_tmp("examples");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for (name, count) in [("import_connect", 2), ("loose_bracket", 3)] {
+        let stl = dir.join(format!("{name}.stl"));
+        let stl = stl.to_str().expect("utf-8");
+        let design = examples.join(format!("{name}.datum"));
+        run(&["build", design.to_str().expect("utf-8"), "-o", stl]);
+        let (code, out, err) = run(&["inspect", stl]);
+        assert_eq!(code, Some(0), "{out}\n{err}");
+        assert!(!err.contains("could not be split"), "{err}");
+        assert!(out.contains(&format!(": {count} bodies (STL)\n")), "{out}");
+        let known = |l: &&str| l.starts_with("  volume ") && l.contains(" mm³ ");
+        assert_eq!(out.lines().filter(known).count(), count, "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

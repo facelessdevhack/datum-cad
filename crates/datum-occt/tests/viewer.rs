@@ -126,6 +126,17 @@ fn threaded(b: &mut OcctBackend) -> Handle {
     lowered(b, "printed_thread(8mm, 1.25mm, 10mm)")
 }
 
+/// A rod through a ball, with a groove in its side: a wall that goes less than half round, and is inside.
+fn peg(b: &mut OcctBackend) -> Handle {
+    let rod = b.cylinder(10.0, 40.0).expect("rod");
+    let ball = b.sphere(16.0).expect("ball");
+    let ball = b.translate(ball, 0.0, 0.0, 24.0).expect("placed");
+    let groove = b.cylinder(4.0, 11.0).expect("groove");
+    let groove = b.translate(groove, 5.0, 0.0, -1.0).expect("placed");
+    let pin = b.fuse(rod, ball).expect("pin");
+    b.cut(pin, groove).expect("grooved")
+}
+
 /// The solid a source expression describes.
 fn lowered(b: &mut OcctBackend, solid: &str) -> Handle {
     let src = format!(
@@ -137,7 +148,7 @@ fn lowered(b: &mut OcctBackend, solid: &str) -> Handle {
     datum_core::geom::lower(design.design.as_ref().expect("a design"), b).expect("lowers")
 }
 
-/// One of each: every kind of surface, a moved part, an import, one part in two places.
+/// One of each: every kind of surface, a moved part, an import, one part in two places, and in an assembly within one.
 fn shapes(b: &mut OcctBackend) -> Vec<(&'static str, Handle)> {
     let cube = b.box3(10.0, 20.0, 30.0).expect("box");
     let plate = plate_with_bore(b);
@@ -149,6 +160,14 @@ fn shapes(b: &mut OcctBackend) -> Vec<(&'static str, Handle)> {
     let other = b
         .locate(plate, [0.0, 0.0, 1.0], 0.0, [0.0, 0.0, 50.0])
         .expect("moved");
+    let peg = peg(b);
+    let turned = b
+        .locate(peg, [0.3, -0.5, 0.8], 0.45, [30.0, 20.0, -11.0])
+        .expect("turned");
+    let pegs = b.compound(&[peg, turned]).expect("pair");
+    let away = b
+        .locate(pegs, [1.0, 0.2, 0.0], 1.9, [5.0, -60.0, 40.0])
+        .expect("turned");
     vec![
         ("box", cube),
         ("plate with a bore", plate),
@@ -168,6 +187,11 @@ fn shapes(b: &mut OcctBackend) -> Vec<(&'static str, Handle)> {
         (
             "the plate twice",
             b.compound(&[plate, other]).expect("pair"),
+        ),
+        ("a peg and a turned one", pegs),
+        (
+            "two such pairs",
+            b.compound(&[pegs, away]).expect("two pairs"),
         ),
     ]
 }
@@ -217,6 +241,13 @@ fn check(name: &str, b: &mut OcctBackend, h: Handle, m: &DisplayMesh, deflection
         for v in t {
             let was = owner[*v as usize].replace(f);
             assert!(was.is_none_or(|w| w == f), "{name}: faces share a vertex");
+            let (face, at) = (&m.faces[f as usize], wide(m.positions[*v as usize]));
+            let inside =
+                |k: usize| face.bbox_min[k] - 0.01 < at[k] && at[k] < face.bbox_max[k] + 0.01;
+            assert!(
+                (0..3).all(inside),
+                "{name}: face {f} has a corner at {at:?}"
+            );
             let normal = wide(m.normals[*v as usize]);
             assert!((len(normal) - 1.0).abs() < 1e-6, "{name}: {normal:?}");
             assert!(
@@ -843,6 +874,55 @@ fn a_moved_body_keeps_its_mesh_and_has_the_facts_of_its_place() {
             same_facts(&name, &there, &other.display_mesh(back, 0.05).expect(&name));
         }
     }
+}
+
+// Value: protects=a part of a body has the facts and the mesh of the place where it stands in it, whichever way that is
+// told, and one that is only moved is meshed once; fails_when=what is made of a face is in the frame of its component
+// (issue #351), or its place is part of its key; why_new=a face was always meshed with the place of its component;
+// seam=datum-kernel viewer/display.rs LocalFace::of; no_claim=a turned part of a body is meshed once
+#[test]
+fn a_part_placed_in_a_body_is_as_if_it_were_built_there() {
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    let spline = fixture("periodic_bspline_cylinder.step");
+    let spline = b.import_step(&spline).expect("import").0;
+    let parts = [
+        ("peg", peg(&mut b)),
+        ("plate", plate_with_bore(&mut b)),
+        ("cone", b.cone(8.0, 3.0, 12.0).expect("cone")),
+        ("torus", torus(&mut b)),
+        ("spline", spline),
+    ];
+    for (name, part) in parts {
+        for (axis, angle, by) in [
+            ([0.0, 0.0, 1.0], 0.0, [100.0, 30.0, 0.0]),
+            ([1.0, 2.0, 3.0], 1.2, [100.0, 30.0, -7.0]),
+        ] {
+            let there = b.locate(part, axis, angle, by).expect(name);
+            // Its own frame is found by its last move, that of the part of a body is not.
+            let alone = b.display_mesh(there, 0.05).expect(name);
+            let within = b.compound(&[there]).expect(name);
+            let within = b.compound(&[within]).expect(name);
+            let name = format!("{name} turned by {angle}");
+            let m = b.display_mesh(within, 0.05).expect(&name);
+            same_facts(&name, &m, &alone);
+            check(&name, &mut b, within, &m, 0.05);
+            let off = off_the_surface(&mut b, within, &m, 1 + m.tris.len() / 150);
+            assert!(off <= 0.05, "{name}: {off} mm off");
+        }
+    }
+
+    let peg = peg(&mut b);
+    let mut row = vec![peg];
+    let far = [[100.0, 30.0, 0.0], [0.3, 200.7, -9.1]];
+    row.extend(far.map(|by| b.locate(peg, [0.0, 0.0, 1.0], 0.0, by).expect("moved")));
+    let row = b.compound(&row).expect("row");
+    let mut faces_made = |body: Handle| {
+        let before = b.display_mesh_stats().faces_made;
+        b.display_mesh(body, 0.02).expect("mesh");
+        b.display_mesh_stats().faces_made - before
+    };
+    assert_eq!(faces_made(row), faces_made(peg));
 }
 
 // Value: protects=equal parts are meshed once and anything that changes a mesh changes its key;

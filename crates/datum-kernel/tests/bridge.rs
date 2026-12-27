@@ -87,24 +87,34 @@ fn a_kept_shape_and_its_instances_share_nothing() {
     let slot = c.pin_mut().memo_keep(a).unwrap();
     let one = c.pin_mut().memo_instance(slot).unwrap();
     let two = c.pin_mut().memo_instance(slot).unwrap();
+    let copy = c.pin_mut().copy_shape(a).unwrap();
     let moved = c
         .pin_mut()
         .locate(a, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 9.0)
         .unwrap();
     let mut shared = Vec::new();
-    c.pairs_share(&[a, one, a, a], &[one, two, moved, 77], 3, &mut shared)
-        .unwrap();
-    assert_eq!(shared, [0, 0, 1, 1]);
-    // An instance has the bytes of what was kept, also one of an empty cut. (A cut marks its operands as parts of another
-    // shape, which the bytes tell: so nothing that is compared here is one.)
+    c.pairs_share(
+        &[a, one, a, a, a],
+        &[one, two, copy, moved, 77],
+        3,
+        &mut shared,
+    )
+    .unwrap();
+    assert_eq!(shared, [0, 0, 0, 1, 1]);
+    // An instance and a copy have the bytes of what was built, also those of an empty cut. (A cut marks its operands as
+    // parts of another shape, which the bytes tell: so nothing that is compared here is one.)
     let whole = c.pin_mut().cylinder(5.0, 6.0).unwrap();
     let nothing = c.pin_mut().cut(whole, whole).unwrap();
-    for kept in [a, nothing] {
-        let slot = c.pin_mut().memo_keep(kept).unwrap();
-        let again = c.pin_mut().memo_instance(slot).unwrap();
-        assert!(c.brep_bytes(again).unwrap() == c.brep_bytes(kept).unwrap());
-        c.pairs_share(&[kept], &[again], 1, &mut shared).unwrap();
-        assert_eq!(shared.pop(), Some(0));
+    for built in [a, nothing] {
+        let slot = c.pin_mut().memo_keep(built).unwrap();
+        for again in [
+            c.pin_mut().memo_instance(slot).unwrap(),
+            c.pin_mut().copy_shape(built).unwrap(),
+        ] {
+            assert!(c.brep_bytes(again).unwrap() == c.brep_bytes(built).unwrap());
+            c.pairs_share(&[built], &[again], 1, &mut shared).unwrap();
+            assert_eq!(shared.pop(), Some(0));
+        }
     }
 }
 

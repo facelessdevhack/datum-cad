@@ -53,7 +53,7 @@
 
 use crate::assembly::{
     reach_avoiding, AssemblyGraph, ClaimKind, LoosePart, LooseReason, LooseReport, RetentionClaim,
-    SolveResult,
+    SolveResult, Transform,
 };
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::diag::Diagnostic;
@@ -62,7 +62,7 @@ use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle,
 };
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
-use crate::ir::Design;
+use crate::ir::{Design, ShapeId, ShapeKind};
 use crate::span::Span;
 
 mod follow;
@@ -733,7 +733,19 @@ fn measure<B: GeometryBackend>(
                     &untraced,
                 )
             }
-            ClaimKind::Spin => probe_spin(backend, &handles, member, claim),
+            ClaimKind::Spin => {
+                let pose = _solved.placement(member);
+                let round = graph
+                    .parts
+                    .get(member)
+                    .zip(pose)
+                    .is_some_and(|(part, pose)| {
+                        let home = pose.inverse();
+                        let line = (home.apply(claim.point), home.apply_dir(claim.axis));
+                        round_by_construction(design, graph, part.shape, line)
+                    });
+                probe_spin(backend, &handles, member, claim, round)
+            }
             ClaimKind::Travel => {
                 let theirs: Vec<usize> = (0..n)
                     .filter(|&m| {
@@ -2975,12 +2987,87 @@ fn mesh_lift_sweep(
     (hits, tainted)
 }
 
-/// Turn the member ±10° about a spin claim's axis: axisymmetric, or form-locked.
+/// Two faces that are nowhere farther apart than this (mm) the kernel cannot tell from one (`AS_ONE` in
+/// `datum-kernel`'s `booleans.rs`, where the lines in which two faces cross are looked for with it). A body and
+/// its turned copy may so lose as much of what they share as lies this near to the surface.
+const AS_ONE_FACE_MM: f64 = 1e-5;
+
+/// The most shapes that [`round_by_construction`] looks at.
+const MAX_ROUND_SHAPES: usize = 10_000;
+
+/// Whether `shape` is round about `line` (a point and a direction, in the shape's own frame) by the way it is
+/// made: bodies that are round about that one line, joined with and cut from each other. `false`: not known.
+fn round_by_construction(
+    design: &Design,
+    graph: &AssemblyGraph,
+    shape: ShapeId,
+    line: ([f64; 3], [f64; 3]),
+) -> bool {
+    // How far the origin lies from the line, and how far the line is from upright.
+    let off_centre = |(p, d): ([f64; 3], [f64; 3])| {
+        let along = (0..3).map(|i| p[i] * d[i]).sum::<f64>();
+        (0..3)
+            .map(|i| (p[i] - along * d[i]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let on_centre = |line| off_centre(line) <= 1e-9;
+    let upright = |(p, d): ([f64; 3], [f64; 3])| on_centre((p, d)) && d[0].hypot(d[1]) <= 1e-12;
+    let full = |angle: f64| angle >= std::f64::consts::TAU - 1e-12;
+    // (Connectors may put a body of a `fuse` or `union` somewhere else.)
+    let connected = |id: &ShapeId| {
+        design.interfaces.iter().any(|i| i.face.shape == *id)
+            || graph.parts.iter().any(|part| part.shape == *id)
+    };
+    let mut left = vec![(shape, line)];
+    let mut looked_at = 0;
+    while let Some((id, (p, d))) = left.pop() {
+        looked_at += 1;
+        let Some(shape) = design
+            .shapes
+            .get(id.0)
+            .filter(|_| looked_at <= MAX_ROUND_SHAPES)
+        else {
+            return false;
+        };
+        let moved = match shape.kind {
+            ShapeKind::Sphere { .. } if on_centre((p, d)) => continue,
+            ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } if upright((p, d)) => continue,
+            ShapeKind::Revolve { angle, .. } | ShapeKind::RevolveProfile { angle, .. }
+                if full(angle.value) && upright((p, d)) =>
+            {
+                continue
+            }
+            ShapeKind::Cut | ShapeKind::Intersect => (p, d),
+            ShapeKind::Fuse | ShapeKind::Union if !shape.inputs.iter().any(connected) => (p, d),
+            ShapeKind::Translate { dx, dy, dz } => {
+                ([p[0] - dx.value, p[1] - dy.value, p[2] - dz.value], d)
+            }
+            ShapeKind::Rotate { ax, ay, az, angle } => {
+                let back = Transform::rotation(ax.value, ay.value, az.value, -angle.value);
+                match back {
+                    Some(back) => (back.apply(p), back.apply_dir(d)),
+                    None => return false,
+                }
+            }
+            _ => return false,
+        };
+        if shape.inputs.is_empty() {
+            return false;
+        }
+        left.extend(shape.inputs.iter().map(|&input| (input, moved)));
+    }
+    true
+}
+
+/// Turn the member ±10° about a spin claim's axis: axisymmetric, or form-locked. `round`: it is axisymmetric by
+/// the way it is made ([`round_by_construction`]), which holds where the kernel's volumes do not say it.
 fn probe_spin(
     backend: &mut impl GeometryBackend,
     handles: &[Option<Handle>],
     member: usize,
     claim: &RetentionClaim,
+    round: bool,
 ) -> Probe {
     let mut probe = Probe {
         member,
@@ -3011,16 +3098,29 @@ fn probe_spin(
         probe.tainted = true;
         return probe;
     }
-    // Axisymmetric: each turned copy still fills the part's own volume.
-    let fills = |shared: f64, own: f64| shared >= own * (1.0 - 1e-6) - 1e-6;
-    match crate::discharge::fills_own_place(backend, h, &turned, fills) {
-        Ok(Some(true)) => {
-            probe.symmetric = true;
-            return probe;
-        }
-        Ok(Some(false)) => {}
-        _ => probe.tainted = true,
+    // Axisymmetric: each turned copy still fills the part's own volume, but for what no proof sees. (A
+    // millionth of a large part is a lug that one would.)
+    let known = |own: f64| 1e-6 * own + 1e-6;
+    let fills = |shared: f64, own: f64| shared >= own - known(own).min(MOTION_CLEARANCE_ALLOWANCE);
+    let place = crate::discharge::OwnPlace::measure(backend, h, &turned);
+    let filled = |backend: &mut _, enough: &dyn Fn(f64, f64) -> bool| match &place {
+        Ok(place) => place.filled(backend, enough).ok().flatten(),
+        Err(_) => None,
+    };
+    let fits = filled(backend, &fills);
+    // (Without a kernel nothing is proven, whatever the part is made of.)
+    if fits == Some(true) || (round && backend.volume(h).is_ok()) {
+        probe.symmetric = true;
+        return probe;
     }
+    // It is not axisymmetric only where more is missing than the kernel can lose, and than its volumes are
+    // known to.
+    let area = backend.surface_area(h).ok().filter(|_| fits.is_some());
+    let missing = area.is_some_and(|area| {
+        let nearly = |shared: f64, own: f64| shared >= own - known(own).max(AS_ONE_FACE_MM * area);
+        filled(backend, &nearly) == Some(false)
+    });
+    probe.tainted |= !missing;
     // Form-locked: turning either way GROWS the overlap with another member.
     for (c, ch) in handles.iter().enumerate() {
         if c == member {
@@ -3169,7 +3269,7 @@ pub fn preload_diagnostics(
 mod tests {
     use super::*;
     use crate::assembly::{build_graph, loose_parts, solve};
-    use crate::geom::StubBackend;
+    use crate::geom::{GeometryResult, SolidOverlap, StubBackend};
     use crate::pipeline::compile;
 
     const NESTED: &str = r#"
@@ -3186,6 +3286,157 @@ mod tests {
             return assembly(tray, disc);
         }
     "#;
+
+    /// A kernel that loses some of what a body shares with a turned copy of it.
+    struct Losing {
+        own: f64,
+        lost: f64,
+        area: f64,
+    }
+    const BODY: Handle = Handle(0);
+    impl GeometryBackend for Losing {
+        fn volume(&mut self, _: Handle) -> GeometryResult<f64> {
+            Ok(self.own)
+        }
+        fn volume_error(&mut self, _: Handle) -> GeometryResult<f64> {
+            Ok(0.0)
+        }
+        fn has_open_surface(&mut self, _: Handle) -> GeometryResult<bool> {
+            Ok(false)
+        }
+        fn volume_adds_up(&mut self, _: Handle) -> GeometryResult<()> {
+            Ok(())
+        }
+        fn volume_overlaps(&mut self, _: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+            Ok(Vec::new())
+        }
+        fn surface_area(&mut self, _: Handle) -> GeometryResult<f64> {
+            Ok(self.area)
+        }
+        fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            Ok(if a == b {
+                self.own
+            } else {
+                self.own - self.lost
+            })
+        }
+        fn translate(&mut self, _: Handle, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+            Ok(Handle(1))
+        }
+        fn rotate(&mut self, _: Handle, _: f64, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+            Ok(Handle(1))
+        }
+        fn cylinder(&mut self, _: f64, _: f64) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn cone(&mut self, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn box3(&mut self, _: f64, _: f64, _: f64) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn cut(&mut self, _: Handle, _: Handle) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn fuse(&mut self, _: Handle, _: Handle) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn compound(&mut self, _: &[Handle]) -> GeometryResult<Handle> {
+            unreachable!()
+        }
+        fn distance(&mut self, _: Handle, _: Handle) -> GeometryResult<f64> {
+            unreachable!()
+        }
+        fn bounding_extent(&mut self, _: Handle, _: f64, _: f64, _: f64) -> GeometryResult<f64> {
+            unreachable!()
+        }
+        fn write_step(&mut self, _: Handle, _: &std::path::Path) -> GeometryResult<()> {
+            unreachable!()
+        }
+        fn write_stl(&mut self, _: Handle, _: &std::path::Path, _: f64) -> GeometryResult<usize> {
+            unreachable!()
+        }
+    }
+
+    // Value: protects=a part is called free to spin only where more of it is missing after the turn than the
+    // kernel can lose, and one that is round by the way it is made never is; fails_when=a difference of a
+    // little more than one part in a million is a FAIL (issue #106: 546.637 mm³ shared of 546.637 mm³, E0366
+    // on a round disc); why_new=the kernel of that issue is gone, and this one loses nothing there; seam=
+    // probe_spin, OwnPlace; no_claim=what the kernel does lose (datum-occt assembly_located.rs)
+    #[test]
+    fn a_difference_the_kernel_can_lose_does_not_make_a_part_free_to_spin() {
+        let claim = RetentionClaim {
+            connector: 0,
+            kind: ClaimKind::Spin,
+            axis: [0.0, 0.0, 1.0],
+            point: [0.0; 3],
+            partner: 1,
+        };
+        // The disc of the issue: what lies within 1e-5 mm of its surface is 0.00581 mm³. And a large one,
+        // Ø400 × 240 mm: a small lug on it is more than nothing.
+        let (disc, large) = ((546.637, 581.0), (30_159_289.0, 552_920.0));
+        for ((own, area), lost, symmetric, free) in [
+            (disc, 0.0, true, false),
+            (disc, 5e-4, true, false),
+            (disc, 7e-4, false, false),
+            (disc, 5.8e-3, false, false),
+            (disc, 5.9e-3, false, true),
+            (disc, 6.1e-3, false, true),
+            (disc, 1.0, false, true),
+            (large, 5e-3, true, false),
+            (large, 27.0, false, false),
+            (large, 64.0, false, true),
+        ] {
+            let mut kernel = Losing { own, lost, area };
+            let p = probe_spin(&mut kernel, &[Some(BODY)], 0, &claim, false);
+            assert_eq!(
+                (p.symmetric, !p.symmetric && !p.tainted),
+                (symmetric, free),
+                "{lost}"
+            );
+            let p = probe_spin(&mut kernel, &[Some(BODY)], 0, &claim, true);
+            assert!(
+                p.symmetric && !p.tainted,
+                "{lost}: round by the way it is made"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_is_round_only_if_all_it_is_made_of_is_round_about_one_line() {
+        let about = |body: &str, line| {
+            let r = compile(&format!("fn main() {{ let d = datum_z(); emit {body}; }}"));
+            let d = r
+                .design
+                .unwrap_or_else(|| panic!("{body}: {:?}", r.diagnostics));
+            let root = d.shapes.last().expect("a shape").id;
+            round_by_construction(&d, &build_graph(&d), root, line)
+        };
+        let up = ([0.0, 0.0, 3.0], [0.0, 0.0, -1.0]);
+        let disc = "cylinder(16mm, 3mm, d)";
+        for round in [
+            disc.to_string(),
+            format!("move(cut({disc}, move(sphere(6mm), 0mm, 0mm, 3mm)), 0mm, 0mm, 1mm)"),
+            format!("fuse({disc}, move(cone(8mm, 4mm, 5mm, d), 0mm, 0mm, 2mm))"),
+            format!("intersect({disc}, sphere(15mm))"),
+            format!("cut({disc}, rotate(rotate(cylinder(2mm, 9mm, d), 1, 0, 0, 90deg), 1, 0, 0, 90deg))"),
+        ] {
+            assert!(about(&round, up), "{round}");
+            assert!(!about(&round, ([0.1, 0.0, 0.0], up.1)), "{round}: beside its axis");
+            assert!(!about(&round, (up.0, [0.0, 0.6, 0.8])), "{round}: askew");
+        }
+        for not in [
+            format!("cut({disc}, move(sphere(6mm), 0.001mm, 0mm, 3mm))"),
+            format!("cut({disc}, move(box(1mm, 1mm, 1mm), 7.5mm, 0mm, 0mm))"),
+            format!("cut({disc}, rotate(cylinder(2mm, 9mm, d), 1, 0, 0, 90deg))"),
+            format!("fuse({disc}, revolve(9mm, 2mm, 90deg, d))"),
+        ] {
+            assert!(!about(&not, up), "{not}");
+        }
+        let lying = format!("move(rotate({disc}, 1, 0, 0, 90deg), 5mm, 0mm, 7mm)");
+        assert!(about(&lying, ([5.0, 40.0, 7.0], [0.0, 1.0, 0.0])));
+        assert!(!about(&lying, up));
+    }
 
     #[test]
     fn without_a_kernel_every_claim_is_indeterminate_never_retained() {

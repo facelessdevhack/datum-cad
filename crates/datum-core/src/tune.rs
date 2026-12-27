@@ -1341,7 +1341,7 @@ fn parentheses(text: &str) -> Vec<bool> {
 
 /// The whole expression at `at`: the parser gives `(a + b) * 2` the span from `a` on, so the
 /// parentheses it lacks are taken in from beside it.
-fn whole(source: &str, at: Span) -> Span {
+pub(crate) fn whole(source: &str, at: Span) -> Span {
     let (mut open, mut unopened) = (0usize, 0usize);
     let text = source.get(at.start..at.end).unwrap_or_default();
     for opens in parentheses(text) {

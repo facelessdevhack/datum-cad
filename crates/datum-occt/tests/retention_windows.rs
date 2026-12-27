@@ -11,8 +11,10 @@
 //! The proofs run on fresh threads: the retention memo is per thread.
 
 use datum_core::assembly::{build_graph, loose_parts, solve};
+use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
 use datum_core::geom::{ArenaMark, BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+use datum_core::motion_check::check_motion;
 use datum_core::retention::{prove_retention, RetentionReport};
 use datum_occt::OcctBackend;
 
@@ -24,6 +26,29 @@ struct Scripted {
     refuse_separation: bool,
     separations: usize,
     booleans: usize,
+    /// How often a body more than 150 mm wide was measured against another one, and cut.
+    wide: [usize; 2],
+}
+
+impl Scripted {
+    fn new(mesh_below: f64, refuse_separation: bool) -> Self {
+        Scripted {
+            inner: OcctBackend::new(),
+            mesh_below,
+            refuse_separation,
+            separations: 0,
+            booleans: 0,
+            wide: [0; 2],
+        }
+    }
+
+    fn count_wide(&mut self, what: usize, of: [Handle; 2]) {
+        let wide = |h| {
+            let bounds = self.inner.measure_bbox(h);
+            bounds.is_ok_and(|b| b.max[0] - b.min[0] > 150.0)
+        };
+        self.wide[what] += usize::from(of.into_iter().any(wide));
+    }
 }
 
 impl GeometryBackend for Scripted {
@@ -46,6 +71,7 @@ impl GeometryBackend for Scripted {
         self.inner.fuse_many(parts)
     }
     fn intersect(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
+        self.count_wide(1, [a, b]);
         self.inner.intersect(a, b)
     }
     fn translate(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
@@ -81,6 +107,7 @@ impl GeometryBackend for Scripted {
     }
     fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.separations += 1;
+        self.count_wide(0, [a, b]);
         if self.refuse_separation {
             return Err(GeometryError::new("scripted: no separation"));
         }
@@ -88,6 +115,7 @@ impl GeometryBackend for Scripted {
     }
     fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
         self.booleans += 1;
+        self.count_wide(0, [a, b]);
         self.inner.common_volume(a, b)
     }
     fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
@@ -141,13 +169,7 @@ fn prove(
         let graph = build_graph(&design);
         let solved = solve(&design, &graph);
         let loose = loose_parts(&design, &graph, &solved);
-        let mut backend = Scripted {
-            inner: OcctBackend::new(),
-            mesh_below,
-            refuse_separation,
-            separations: 0,
-            booleans: 0,
-        };
+        let mut backend = Scripted::new(mesh_below, refuse_separation);
         let report = prove_retention(&design, &graph, &solved, &loose, &mut backend);
         (report, backend.separations, backend.booleans)
     })
@@ -277,4 +299,41 @@ fn a_clear_window_decides_what_the_per_sample_booleans_decide_for_a_lift() {
     assert_eq!(lift[0].status, Status::Pass, "{windows:#?}");
     assert_eq!(lift[0].blockers, vec![2], "{windows:#?}");
     assert!(seps > 0, "the meshless bridge is windowed");
+}
+
+// Value: protects=a large plate that has no collision mesh does not make every check with it slow
+// (#194): the collision check measures it once for the part beside it, and the motion check cuts out
+// the place where that part moves and measures the rest never again; fails_when=the whole plate is
+// measured at every pose; why_new=one screw past a bought plate took a minute; seam=calls of the
+// kernel; no_claim=how long the mesher tries
+#[test]
+fn a_plate_without_a_mesh_is_measured_where_a_part_moves() {
+    let compiled = datum_core::pipeline::compile(
+        "struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let pin = move(cylinder(5mm, 50mm, datum_z()), 24.5mm, 24.5mm, 0mm);
+    let plate = fuse(box(200mm, 200mm, 8mm), pin);
+    let bore = move(cylinder(5.6mm, 10mm, datum_z()), 24.5mm, 24.5mm, 8.2mm);
+    let block = cut(move(box(20mm, 20mm, 10mm), 14.5mm, 14.5mm, 8.2mm), bore);
+    let seat = move(cylinder(5.6mm, 1mm, datum_z()), 24.5mm, 24.5mm, 0mm);
+    slide(provide(plate.pin, Seat { d: 5mm }, pin), provide(block.bore, Seat { d: 5.6mm }, seat), 0mm, 30mm);
+    emit assembly(plate, block);
+}",
+    );
+    assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+    let design = compiled.design.expect("compiles");
+    let graph = build_graph(&design);
+    let mut backend = Scripted::new(f64::NEG_INFINITY, false);
+    let found = check_collisions(&design, &graph, &mut backend);
+    assert!(
+        found.pairs.iter().all(|p| p.status == Status::Pass),
+        "{found:?}"
+    );
+    assert_eq!(backend.wide, [1, 0]);
+    let mut backend = Scripted::new(f64::NEG_INFINITY, false);
+    let moved = check_motion(&design, &graph, &mut backend);
+    assert_eq!(moved.status(), Status::Pass, "{moved:?}");
+    assert!(backend.separations > 10, "{}", backend.separations);
+    assert_eq!(backend.wide, [0, 1]);
 }

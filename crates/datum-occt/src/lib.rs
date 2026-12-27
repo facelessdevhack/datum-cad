@@ -700,6 +700,8 @@ mod ffi {
         // Geometry memo (P2): kept shapes live OUTSIDE the truncatable arena.
         fn memo_keep(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn memo_instance(self: Pin<&mut OcctCtx>, slot: usize) -> Result<usize>;
+        // A copy of a shape of the arena, in the arena.
+        fn copy_shape(self: Pin<&mut OcctCtx>, h: usize) -> Result<usize>;
         fn brep_bytes(self: &OcctCtx, h: usize) -> Result<Vec<u8>>;
         fn brep_write(self: &OcctCtx, h: usize) -> Result<Vec<u8>>;
         fn brep_load(self: Pin<&mut OcctCtx>, bytes: &[u8], check: bool) -> Result<usize>;
@@ -4404,6 +4406,13 @@ impl GeometryBackend for OcctBackend {
             self.give_origins(h, table);
         }
         Ok(h)
+    }
+
+    fn copy_shape(&mut self, h: Handle) -> GeometryResult<Handle> {
+        (self.ctx.pin_mut())
+            .copy_shape(h.0)
+            .map(Handle)
+            .map_err(err)
     }
 
     fn loft(&mut self, sections: &[Handle]) -> GeometryResult<Handle> {

@@ -940,6 +940,10 @@ first member, connect one of them to it, or list one of them first.
 `datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
 member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
 must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
+What a part made of bodies round about that one axis is; else the part turned by 10° must fill its own
+place, but for a millionth of it and never more than 0.01 mm³. Where more is missing, but no more than
+that millionth or than lies within 0.00001 mm of its surface (nearer than that the kernel takes two faces
+for one), the claim is `INDETERMINATE`.
 The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
 is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
 A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
@@ -1072,7 +1076,7 @@ its part along its own mate axis, which the planner does not model yet. **Fix:**
 | Code | Condition | Message / fix |
 |---|---|---|
 | E0360 | optimizer/CLI override names no argument of `main`'s emitted calls | match an override name to a real argument |
-| E0362 | override dimension incompatible with the argument it replaces | give a same-dimension override value |
+| E0362 | override dimension incompatible with the argument it replaces, or a fraction for a `Count` | give a same-dimension override value, a whole number for a `Count` |
 | E0363 | override value is non-finite | give a finite value |
 | E0370 | `process <id>;` where `id` is not a built-in process *(typeck → `E0100`)* | use `fdm`/`sla`/`cnc_mill`/`turning`/`casting`/`laser_cut` |
 | E0371 | `emit <e>;` where `e` is not a Solid/Part/StandardPart *(typeck → `E0100`)* | emit only a deliverable |
@@ -1656,7 +1660,9 @@ whole designed face is attached as well as the joint can be):
 
 The floor rules out hairline / edge / point contact; it is not a strength proof of the part
 (model that with a `load_case`, LANGUAGE.md §9.2). The message names the feature, the
-measured contact and the floor.
+measured contact and the floor. Where solids of the part that a `union` put together touch the feature
+or run through each other, or a very large part has a contact near the floor, the surfaces do not tell the
+contact: that is INDETERMINATE (`W0721`), unless all that there can be of it is below the floor.
 **Fix:** fuse the feature onto the part's body over its attachment face (or embed it
 deeper).
 
@@ -1843,7 +1849,8 @@ A proof could not be decided: a material with no tabulated permissible snap stra
 metal), the Lipschitz certifier's budget, a locked socket / collar printed in an orientation
 its lock's printability claim does not cover (`E0744`'s note), or (kernel) no kernel /
 `DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
-within its pose budget.
+within its pose budget, or a part whose rest cannot be told from its joint feature: solids that a
+`union` put together (weld them with `fuse`), or a mesh that faces inwards.
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
 `--allow-indeterminate`. A pull of the cross-check that the kernel cannot measure is still decided
 where the parts' collision meshes prove it blocked.
@@ -2065,8 +2072,10 @@ A `dovetail_joint` whose features no `joint(socket, tail)` joins: none of its pr
 
 #### W0789 — a measured dovetail proof not decided (`datum assembly`; exit 3)
 
-The kernel could not build or measure the halves / features (or no kernel: the stub backend).
-Never a pass. **Fix:** the detail names what was not measured.
+The kernel could not build or measure the halves / features (or no kernel: the stub backend), or a half is
+made of solids that a `union` put together, so how far its tail is attached cannot be told (unless all the
+contact that there can be is too small: E0799): weld them with `fuse`. Never a pass. **Fix:** the detail
+names what was not measured.
 
 ---
 
@@ -2589,7 +2598,9 @@ smaller ball, a shallower socket).
 #### E0763 — a link cannot be snapped onto the open chain (`datum assembly`, before writes)
 In the straight open layout (every joint neutral), the new link's straight approach along its
 joint's axis onto the free end collides with the chain beyond the snap's certified
-interference region.
+interference region. What a link carries, bolted, glued or joined otherwise, counts only where it has to
+be on it by then; if it is all that is in the way, and is not shown to go on afterwards, past the links
+beside, that is `W0750`.
 **Fix:** give the links room around their joints (the neighbour's bar over the socket), or a
 different joint orientation.
 
@@ -3021,7 +3032,9 @@ moved, each occurrence is where datum's solve at that parameter value puts it. A
 stops the run, exit 1, and nothing more of that part or assembly is saved — with `--keep-going`
 a part that differs is saved anyway (left as it is where the folder holds that very build already), the
 run goes on, and it ends with this code naming every such part (`… part(s) do not match datum's
-geometry (saved anyway, --keep-going): <parts>`).
+geometry (saved anyway, --keep-going): <parts>`). The PARAMETER CHECKS (`--param-check`) that were left out
+then, or did not pass (`… parameter-check step(s) did not follow datum`), are owed (`parameter checks are
+owed (w=45mm)`): every later push of an export with one of them runs its checks and fails until they pass.
 Message: ``fusion-push: `<script>` failed in Fusion: … datum check: part joch does not match
 datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume … mm3, datum … mm3 (within …)
 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion) built other
@@ -4949,7 +4962,8 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
   no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
   with a number (its constant side may be any expression that evaluates to one — a call, a
   module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
-  sides.
+  sides. A measurement takes a shape by its NAME: for one written in place (`clearance(union(a, b), c)`)
+  the message gives the `let` that makes it measured.
 - **D0003** (note) — the obligation **PASSED**.
 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its

@@ -897,6 +897,38 @@ fn one_arrangement_glides_into_another() {
     ));
 }
 
+/// What a coil looks like between two answers of a drag: its length glides, from the one of the scene
+/// and back to it, and the ends stay the ends.
+#[test]
+fn a_squeezed_spring_glides_too() {
+    let to = |length: f64| Arrangement {
+        squeezed: vec![Squeezed {
+            node: 3,
+            seat: [1.0, 2.0, 30.0],
+            axis: [0.0, 0.0, -1.0],
+            length: [20.0, length],
+        }],
+        pale: vec![4],
+        ..Arrangement::default()
+    };
+    let length = |a: &Arrangement| a.squeezed.iter().map(|s| s.length[1]).collect::<Vec<_>>();
+    let scene = Arrangement::default();
+    assert!(to(10.0).displaces() && !scene.displaces());
+    assert_eq!(length(&scene.toward(&to(10.0), 0.5)), [15.0]);
+    assert_eq!(length(&to(10.0).toward(&to(12.0), 0.5)), [11.0]);
+    assert_eq!(length(&to(10.0).toward(&scene, 0.75)), [17.5]);
+    // Pale from the first moment on, and right as soon as it is back.
+    assert_eq!(scene.toward(&to(10.0), 0.1).pale, [4]);
+    assert_eq!(to(10.0).toward(&scene, 0.1).pale, [0; 0]);
+
+    let half = to(10.0).squeezed[0];
+    let (near, far) = ([4.0, 2.0, 30.0], [1.0, 5.0, 10.0]);
+    assert_eq!(half.point(near), near);
+    assert_eq!(half.point(far), [1.0, 5.0, 20.0]);
+    assert_eq!(half.inverse().point(half.point(far)), far);
+    assert!(to(10.0).check(5).is_ok() && to(10.0).check(4).is_err() && to(0.0).check(5).is_err());
+}
+
 /// The same machine, each body from a line of its own in the source.
 fn drawn() -> Scene {
     let mut scene = machine();
@@ -1346,6 +1378,7 @@ fn a_view_with_broken_poses_is_refused() {
                 .collect(),
             hidden: vec![1, 3],
             marked: vec![4],
+            ..Arrangement::default()
         },
     };
     good.check(9).unwrap();
