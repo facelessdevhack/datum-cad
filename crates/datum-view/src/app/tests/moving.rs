@@ -62,6 +62,7 @@ fn movable(s: &Scene) -> Movable {
         unit: "mm".into(),
         value: 0.0,
         range,
+        drawn: false,
         source: None,
     };
     let part = |node, moves| PartMoves { node, moves };
@@ -642,6 +643,7 @@ fn a_child_that_fails_stops_dragging_and_details_say_why() {
     let why = "the process died".to_owned();
     answer(&mut rig, Err(QueryError::Kernel { why }));
     assert!(!displaced(&rig));
+    assert!(rig.app().look.movable.is_empty());
     let_go(&mut rig, to);
     // Once as a note, once in Details.
     let why = "Parts cannot be moved: the process died";
@@ -822,6 +824,99 @@ fn a_page_with_nothing_on_its_way_draws_no_more() {
     assert!(!rig.h.ctx.has_requested_repaint());
 }
 
+#[test]
+fn a_child_that_fails_on_letting_go_stops_dragging_too() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    let why = "the process died".to_owned();
+    answer(&mut rig, Err(QueryError::Kernel { why }));
+    assert!(!displaced(&rig));
+    assert!(rig.app().look.movable.is_empty());
+}
+
+#[test]
+fn a_tool_that_opens_while_the_build_runs_shows_the_parts_as_built() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    answer(&mut rig, Ok(numbers(&s, 4.0)));
+    assert!(rig.app().view.displaced_in_view());
+    rig.key(Key::M);
+    assert!(!rig.app().view.displaced_in_view());
+}
+
+#[test]
+fn numbers_that_do_not_build_or_an_old_build_put_the_parts_back() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    let refused = Settled::Refused {
+        diagnostics: vec![],
+    };
+    answer(&mut rig, Ok(Answer::Settled(refused)));
+    assert!(!displaced(&rig));
+    assert!(rig
+        .h
+        .query_all_by_label_contains("The design does not build like that")
+        .next()
+        .is_some());
+    assert!(changes(&rig).is_empty());
+
+    // The build is gone: the drag ends, and dragging is not off for it.
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    hover(&mut rig, to + Vec2::new(10.0, 0.0));
+    let stale = QueryError::StaleRef {
+        built: 12,
+        current: 13,
+    };
+    answer(&mut rig, Err(stale));
+    assert!(!displaced(&rig));
+    let asked = kinds(&rig).len();
+    hover(&mut rig, to + Vec2::new(30.0, 0.0));
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig).len(), asked);
+    assert!(!rig.app().look.movable.is_empty());
+}
+
+#[test]
+fn a_linkage_on_its_other_side_is_said() {
+    let mut rig = ready();
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    let Answer::Settled(Settled::Numbers {
+        pins,
+        joints,
+        stands,
+        ..
+    }) = numbers(&s, 4.0)
+    else {
+        unreachable!("they are numbers");
+    };
+    let other = Settled::Numbers {
+        pins,
+        joints,
+        stands,
+        other_side: true,
+    };
+    answer(&mut rig, Ok(Answer::Settled(other)));
+    assert!(rig
+        .h
+        .query_all_by_label_contains("put the linkage on its other side")
+        .next()
+        .is_some());
+    assert_eq!(changes(&rig).len(), 1);
+}
+
 // ---- the rows of the panel --------------------------------------------------------------------
 
 fn panel(mut rig: Rig) -> Rig {
@@ -879,6 +974,30 @@ fn a_row_that_cannot_get_there_takes_what_it_reached_and_says_so() {
 }
 
 #[test]
+fn a_slider_held_moves_the_parts_and_nothing_is_built_until_it_is_let_go() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    let slider = rig.h.get_by_label("width slider").rect();
+    press(
+        &mut rig,
+        slider.left_center() + Vec2::new(slider.width() / 4.0, 0.0),
+    );
+    hover(&mut rig, slider.center());
+    let ask = moved_row(&rig);
+    answer(&mut rig, Ok(reached(&s, ask.value)));
+    // The next one carries where the slider is by now.
+    for _ in 0..3 {
+        if matches!(last(&rig).1, Query::Move(_)) && moved_row(&rig).value != ask.value {
+            answer(&mut rig, Ok(reached(&s, 4.0)));
+        }
+    }
+    assert!(!kinds(&rig).contains(&"settle"), "still under the finger");
+    assert!(changes(&rig).is_empty());
+    let_go(&mut rig, slider.center());
+    assert_eq!(kinds(&rig).last(), Some(&"settle"));
+}
+
+#[test]
 fn without_a_ready_child_a_row_builds_as_ever() {
     let mut rig = panel(unready());
     set(&mut rig, "width", 4.0);
@@ -893,6 +1012,8 @@ fn with_a_joint() -> Params {
     let joint = Joint {
         name: WRIST.into(),
         assembly: "robot".into(),
+        copy: 1,
+        number: 1,
         members: ["leg".into(), "wrist".into()],
         source: None,
         position: None,

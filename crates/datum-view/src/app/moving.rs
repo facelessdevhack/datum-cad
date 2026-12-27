@@ -745,11 +745,18 @@ impl Moving {
                 self.home(s.machine, now);
                 None
             }
-            Err(e) => {
-                self.home(s.machine, now);
-                Some(Effect::Say(Tone::Bad, format!("The parts went back: {e}")))
-            }
+            Err(e) => Some(self.broke(s.machine, e, now)),
         }
+    }
+
+    /// The motion child cannot go on: no part is moved in this build any more.
+    fn broke(&mut self, machine: usize, e: &QueryError, now: f64) -> Effect {
+        self.why = Some(e.to_string());
+        self.hands = Arc::default();
+        self.movable = None;
+        self.part.clear();
+        self.home(machine, now);
+        Effect::Say(Tone::Bad, format!("Parts cannot be moved: {e}"))
     }
 
     fn stood(
@@ -792,18 +799,7 @@ impl Moving {
                 self.restore(drag.machine, drag.before, drag.number, now);
                 return Some(None);
             }
-            Err(e) => {
-                self.why = Some(e.to_string());
-                self.hands = Arc::default();
-                self.movable = None;
-                self.part.clear();
-                self.at.remove(&drag.machine);
-                self.values.remove(&drag.machine);
-                self.moved.remove(&drag.machine);
-                self.stand_at(now, 0.0);
-                let text = format!("Parts cannot be moved: {e}");
-                return Some(Some(Effect::Say(Tone::Bad, text)));
-            }
+            Err(e) => return Some(Some(self.broke(drag.machine, e, now))),
         }
         self.drag = Some(drag);
         Some(None)
@@ -1003,12 +999,38 @@ fn amount(value: f64, unit: &str) -> String {
 }
 
 /// Of ``the joint between `arm` and `wrist` of `robot` `` what tells it apart: `arm – wrist`,
-/// with the number where two joints join the same two.
+/// with the numbers where two joints or two assemblies are called alike.
 pub fn short(name: &str) -> String {
     let parts: Vec<&str> = name.split('`').collect();
     match parts.as_slice() {
-        [_, a, _, b, _, _, more] => format!("{a} – {b}{more}"),
-        [_, a, _, b, ..] => format!("{a} – {b}"),
+        [_, a, _, b, of, _, copy] => {
+            let number = of.strip_suffix(" of ").unwrap_or_default();
+            format!("{a} – {b}{number}{copy}")
+        }
         _ => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short;
+
+    // The names as the server writes them.
+    #[test]
+    fn a_joint_is_called_by_its_parts_and_numbers() {
+        for (name, said) in [
+            ("the joint between `a` and `b` of `r`", "a – b"),
+            (
+                "the joint between `a` and `b` (number 2) of `r`",
+                "a – b (number 2)",
+            ),
+            (
+                "the joint between `a` and `b` of `r` (number 3)",
+                "a – b (number 3)",
+            ),
+            ("hub", "hub"),
+        ] {
+            assert_eq!(short(name), said);
+        }
     }
 }
