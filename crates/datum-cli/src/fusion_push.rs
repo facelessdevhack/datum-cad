@@ -4243,7 +4243,12 @@ fn incremental(
             }
         }
     }
-    let p = plan_scoped(&wanted, &found, args.force, scope.as_deref());
+    let mut p = plan_scoped(&wanted, &found, args.force, scope.as_deref());
+    if !args.only.is_empty() {
+        // (What `--only` leaves out is part of the export all the same.)
+        let export = export_wanted(&files, args, docs, doc)?;
+        p.removed = plan_scoped(&export, &found, args.force, scope.as_deref()).removed;
+    }
     c.own = Own::of(&wanted, &found, &p, scope.as_deref());
     let tp = tree
         .as_ref()
