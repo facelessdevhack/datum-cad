@@ -292,7 +292,7 @@ fn under_the_head(bolt: Shank, at: [f64; 2]) -> [[f64; 2]; ROUND] {
 #[derive(Clone, Debug)]
 pub(crate) struct Place {
     pub at: [f64; 2],
-    /// Of which kind it is ([`Places::kinds`]).
+    /// Of which kind it is ([`Eligible::kinds`]).
     pub kind: usize,
     /// How high (mm) the face its head, or the washer under it, sits on is.
     pub seat: f64,
@@ -309,14 +309,49 @@ pub(crate) struct Place {
 /// Where a bolt can be.
 pub(crate) struct Places {
     pub all: Vec<Place>,
-    /// The places of each kind, of which one or a few are measured: what is so at all of those is so at every one.
-    pub kinds: Vec<openings::Alike>,
+    pub eligible: Eligible,
     /// Why these may not be all there are. `None`: they are.
     pub unseen: Option<Unseen>,
     /// Whether that is nothing but a limit of the search: then a [`Proof`] can tell that no other one matters.
     pub limited: bool,
     /// Whether some differ in what a drawing depends on, also of those that are not measured ([`openings::Kind::drawn`]).
     pub differ: bool,
+}
+
+/// Every point a bolt may be at, also of the places that are not measured: the one list for its length and its head.
+#[derive(Default)]
+pub(crate) struct Eligible {
+    /// The places of each kind, of which one or a few are measured: what is so at all of those is so at every one.
+    kinds: Vec<openings::Alike>,
+    /// Those of which none is measured, and whether they have a thread: what [`only_the_least`] left out, and where it
+    /// is too close to call whether the head falls through.
+    others: Vec<([f64; 2], bool)>,
+}
+
+impl Eligible {
+    /// All of the kind of `place`.
+    pub(crate) fn like(&self, place: &Place) -> &[[f64; 2]] {
+        self.kinds.get(place.kind).map_or(&[], Vec::as_slice)
+    }
+
+    /// The number of the next kind ([`Self::add`]).
+    pub(crate) fn next_kind(&self) -> usize {
+        self.kinds.len()
+    }
+
+    /// One more place, the only one of its kind.
+    pub(crate) fn add(&mut self, at: [f64; 2]) {
+        self.kinds.push(vec![at]);
+    }
+
+    /// Whether the bolt may be somewhere else than `at`. `counting`: the measured places that count. (Where those have
+    /// a thread, one without is no place for it.)
+    pub(crate) fn another_than(&self, at: [f64; 2], counting: &[&Place]) -> bool {
+        let threaded = counting.iter().any(|place| place.threaded);
+        let others = self.others.iter().filter(|(_, has)| *has || !threaded);
+        let measured = counting.iter().flat_map(|place| self.like(place));
+        (measured.chain(others.map(|(at, _)| at))).any(|other| !beside(other, &at, 1e-3))
+    }
 }
 
 /// Why a bolt may have a place nobody looked at, in words.
@@ -369,8 +404,8 @@ pub(crate) fn places(
     let mut found = round_lines(backend, (parts, order), bolt)?;
     let mut all: Vec<Place> = Vec::new();
     let mut shown = Shown::default();
-    // (Whether there is one, merely open or with a thread, where it cannot be told whether the head falls through.)
-    let mut doubts = [false; 2];
+    // (Where it cannot be told whether the head falls through, and whether that has a thread.)
+    let mut doubtful: Vec<([f64; 2], bool)> = Vec::new();
     // (Whether one of these has a thread, and those that are none.)
     let mut measure = |lines: Vec<Line>, backend: &mut _| -> GeometryResult<(bool, Vec<Line>)> {
         let at: Vec<[f64; 2]> = lines.iter().map(|l| l.at).collect();
@@ -385,7 +420,7 @@ pub(crate) fn places(
             };
             match place {
                 Some(place) if falls == Falls::Unknown => {
-                    doubts[usize::from(place.threaded)] = true;
+                    doubtful.push((place.at, place.threaded));
                     refused.push(line);
                 }
                 Some(place) => {
@@ -398,6 +433,7 @@ pub(crate) fn places(
         Ok((threaded, refused))
     };
     let mut threaded = false;
+    let mut not_all_of: Vec<usize> = Vec::new();
     // (What is merely open counts only where there is no thread.)
     for sought in [None, Some(Sought::Threads), Some(Sought::Any)] {
         if sought == Some(Sought::Any) && threaded {
@@ -419,7 +455,7 @@ pub(crate) fn places(
             let new = of_kind.filter(|at| !known.iter().any(|l| beside(&l.at, at, 1e-6)));
             others.extend(new.map(|at| Line { at: *at, ..*line }));
         }
-        if found.left_out && !refused.is_empty() {
+        if !found.left_out.is_empty() && !refused.is_empty() {
             found.unseen = found.unseen.or(Some(LEFT_OUT));
         }
         if others.len() > MAX_PLACES {
@@ -427,6 +463,14 @@ pub(crate) fn places(
             others.truncate(MAX_PLACES);
         }
         threaded |= some | measure(others, backend)?.0;
+        not_all_of.extend(refused.iter().map(|line| line.kind));
+    }
+    // (Of those kinds each one was measured.)
+    for kind in not_all_of {
+        if let Some(of_kind) = found.kinds.get_mut(kind) {
+            let places = all.iter().filter(|place| place.kind == kind);
+            *of_kind = places.map(|place| place.at).collect();
+        }
     }
     let mut unseen = found.unseen;
     // (A limit hides no other reason: only that one is left to the proof.)
@@ -435,7 +479,8 @@ pub(crate) fn places(
         unseen = Some(FEW_FACETS);
     }
     // (One of those decides where there is no other one like it. Else the proof has to do without it.)
-    let decides = doubts[1] && !threaded || doubts[0] && all.is_empty();
+    let in_doubt = |threaded: bool| doubtful.iter().any(|(_, has)| *has == threaded);
+    let decides = in_doubt(true) && !threaded || in_doubt(false) && all.is_empty();
     if unseen.is_none_or(is_a_limit) && decides {
         unseen = Some(MAY_FALL);
     }
@@ -447,7 +492,10 @@ pub(crate) fn places(
     }
     Ok(Places {
         all,
-        kinds: found.kinds,
+        eligible: Eligible {
+            kinds: found.kinds,
+            others: found.left_out.into_iter().chain(doubtful).collect(),
+        },
         limited: unseen.is_some_and(is_a_limit),
         unseen,
         differ: found.differ,
@@ -559,14 +607,14 @@ struct Line {
 /// The lines a bolt may be on.
 struct Lines {
     lines: Vec<Line>,
-    /// [`Places::kinds`].
+    /// [`Eligible::kinds`].
     kinds: Vec<openings::Alike>,
     /// Why there may be others.
     unseen: Option<Unseen>,
     /// [`openings::Openings::unsure`].
     unsure: bool,
-    /// Whether [`only_the_least`] left some out, and [`Places::differ`].
-    left_out: bool,
+    /// What [`only_the_least`] left out ([`Eligible::others`]), and [`Places::differ`].
+    left_out: Vec<([f64; 2], bool)>,
     differ: bool,
 }
 
@@ -603,7 +651,11 @@ impl Lines {
                 true => only_the_least(&mut kinds),
                 false => Vec::new(),
             };
-            self.left_out |= !out.is_empty();
+            let each = |kind: &openings::Kind| {
+                let threaded = kind.threaded;
+                kind.all.clone().into_iter().map(move |at| (at, threaded))
+            };
+            self.left_out.extend(out.iter().flat_map(each));
             // (Of one that is not sure to be a place the kernel says what it is, where it is measured.)
             let sure = kinds.iter().filter(|kind| kind.sure);
             self.differ |= !openings::drawn_alike(sure.chain(&out).map(|kind| kind.drawn.as_ref()));
@@ -707,7 +759,7 @@ fn round_lines(
         lines,
         unseen,
         unsure: false,
-        left_out: false,
+        left_out: Vec::new(),
         differ: false,
     })
 }
@@ -964,7 +1016,8 @@ pub(crate) struct Stands {
     pub at: [f64; 2],
     pub seat: f64,
     pub top: f64,
-    is_its_place: bool,
+    /// Whether that is its place, or it is but looked for there.
+    pub is_its_place: bool,
 }
 
 /// The first of the places of a bolt that are all alike, by its coordinates.
@@ -972,8 +1025,6 @@ pub(crate) struct Stands {
 pub(crate) struct First {
     pub at: [f64; 2],
     pub seat: f64,
-    /// Whether it is the only one.
-    pub alone: bool,
 }
 
 impl Stands {
@@ -981,7 +1032,7 @@ impl Stands {
     /// the `first` of its places, else on top of the stack.
     pub(crate) fn drawn(self, first: Option<First>) -> Stands {
         match first.filter(|_| !self.is_its_place) {
-            Some(First { at, seat, .. }) => Stands { at, seat, ..self },
+            Some(First { at, seat }) => Stands { at, seat, ..self },
             None => self,
         }
     }
@@ -1074,11 +1125,6 @@ impl Places {
         all_alike.then_some(First {
             at: first.at,
             seat: first.seat,
-            alone: self
-                .kinds
-                .iter()
-                .flatten()
-                .all(|at| beside(at, &first.at, 1e-3)),
         })
     }
 }

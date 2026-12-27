@@ -2705,8 +2705,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   the report says which. The bolt is drawn with its head in its seat on the stack's
   axis where that is its place and no other is as good (none at all, or only others along the same slot
   with the head as high), else at its place, the first by its coordinates of several that are alike, else on
-  the axis on top of the stack. Its head is in the way of other parts there, and they in its way (where
-  another place is alike: INDETERMINATE). The room for its tool is always measured on the axis. Where the holes could not be measured, it is long enough, or too short, when
+  the axis on top of the stack. Its head is in the way of other parts there, and they in its way (where it
+  may be at another place, too, or no place is known: INDETERMINATE). The room for its tool is always measured on the axis. Where the holes could not be measured, it is long enough, or too short, when
   it is so wherever its hole is: also at the bottom of a recess of the lower part. Else, and where one of several places would do and another not (a slot that is over a thread
   at one end and over a deep recess at the other), or it may hang in a bore wider than its head, the result
   is INDETERMINATE: a locator says where the hole is. Before a bolt is ordered it is shown that no place

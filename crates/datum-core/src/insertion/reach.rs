@@ -21,8 +21,8 @@ use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use crate::ir::{Connector, Design, StandardPartKind};
 use crate::stacked_bolt::{
-    hole_from, place_at, places, proof, upper_and_lower, First, Goal, Holder, Level, Order, Place,
-    Points, Proof, Shank, Shows, Shut, Step, Unseen,
+    hole_from, place_at, places, proof, upper_and_lower, Eligible, First, Goal, Holder, Level,
+    Order, Place, Points, Proof, Shank, Shows, Shut, Step, Unseen,
 };
 
 /// Less than this (mm) of a bolt in its part is none.
@@ -613,8 +613,17 @@ fn measured(
 #[derive(Default)]
 pub(super) struct Stacked(Vec<(Alike, Measured)>);
 
-/// The [`Reach`] of a bolt without a place of its own, and [`crate::stacked_bolt::Places::first`].
-pub(super) type Measured = (Reach, Option<First>);
+/// The [`Reach`] of a bolt without a place of its own, and where its head is.
+pub(super) type Measured = (Reach, Head);
+
+/// Where the head of a bolt without a place of its own is.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Head {
+    /// [`crate::stacked_bolt::Places::first`].
+    pub first: Option<First>,
+    /// Whether that is the only place there is for the bolt.
+    pub alone: bool,
+}
 
 /// Bolts that are alike: the two parts' solids, the screw, its washer, and its nut or insert.
 type Alike = ([Option<Handle>; 2], [Option<(StandardPartKind, String)>; 3]);
@@ -637,8 +646,9 @@ impl Stacked {
         if let Some((_, known)) = self.0.iter().find(|(a, _)| *a == alike) {
             return known.clone();
         }
-        let mut first = None;
-        let measured = (stacked(design, conn, parts, &mut first, backend), first);
+        let mut head = Head::default();
+        let reach = stacked(design, conn, parts, &mut head, backend);
+        let measured = (reach, head);
         self.0.push((alike, measured.clone()));
         measured
     }
@@ -648,12 +658,12 @@ impl Stacked {
 /// its two `parts`. Where both have a hole for it, it is measured there. Where they have none, nobody
 /// knows how thick the upper part is at its hole, and it is only known to be long enough, or too short,
 /// when it is so wherever that is. Where not all of their holes were looked at, one of the others may be
-/// its own: then both have to say the same. `first`: where it is the first of its places.
+/// its own: then both have to say the same. `head`: where that is.
 fn stacked(
     design: &Design,
     conn: &Connector,
     parts: [Option<Level>; 2],
-    first: &mut Option<First>,
+    head: &mut Head,
     backend: &mut impl GeometryBackend,
 ) -> Reach {
     let Some(bolt) = Shank::of(design, conn) else {
@@ -676,7 +686,7 @@ fn stacked(
     let mark = backend.arena_mark();
     let found = in_their_holes(design, conn, bolt, (parts, order), backend);
     let mut failed = None;
-    let found = found.unwrap_or_else(|e| {
+    let mut found = found.unwrap_or_else(|e| {
         failed = Some(format!("their holes could not be measured ({})", e.message));
         // (Of a block or a cylinder the design says all, and where no bore of theirs lets the head through
         // nothing depends on where the bolt is.)
@@ -686,13 +696,21 @@ fn stacked(
             ..Default::default()
         }
     });
-    *first = found.first;
     let known = found.known(bolt, (upper, lower, order[1]), failed.as_deref(), backend);
     // (Of parts whose holes could not be measured the design itself says all, where that is no guess.)
     let known = match failed {
-        None => proven(design, conn, bolt, (parts, order), (found, known), backend),
+        None => proven(
+            design,
+            conn,
+            bolt,
+            (parts, order),
+            (&mut found, known),
+            backend,
+        ),
         Some(_) => known,
     };
+    // (With what the proof came upon.)
+    *head = found.head();
     let _ = backend.arena_truncate(mark);
     known
 }
@@ -705,7 +723,7 @@ fn proven(
     conn: &Connector,
     bolt: Shank,
     (parts, order): ([Level; 2], Order),
-    (mut found, mut known): (InHoles, Reach),
+    (found, mut known): (&mut InHoles, Reach),
     backend: &mut impl GeometryBackend,
 ) -> Reach {
     let lost = |e: crate::geom::GeometryError| {
@@ -721,7 +739,7 @@ fn proven(
     let mut of: Option<(Goal, Proof)> = None;
     loop {
         let threaded = found.threaded();
-        let none = no_place(&found) && known.kind() != Some(false);
+        let none = no_place(found) && known.kind() != Some(false);
         if of.as_ref().is_none_or(|(goal, _)| {
             goal.threaded != threaded || none != (goal.shows == Shows::NoPlace)
         }) {
@@ -793,7 +811,7 @@ fn proven(
                 ));
             }
             Step::Measure(at, over) => {
-                let line = (at, over, found.kinds.len());
+                let line = (at, over, found.eligible.next_kind());
                 let place = place_at(design, conn, bolt, (parts, order), line, backend);
                 let place = place.and_then(|place| {
                     let Some(place) = place else { return Ok(None) };
@@ -804,7 +822,7 @@ fn proven(
                     Err(e) => return lost(e),
                     Ok(Some((place, reach))) if proof.asks_for(place.threaded) => {
                         takes_note(proof, bolt, &place, &reach);
-                        found.kinds.push(vec![place.at]);
+                        found.eligible.add(place.at);
                         found.all.push((place, reach));
                     }
                     // (Nothing there that counts: then the squares round it have to say so.)
@@ -854,8 +872,7 @@ fn not_known(why: &str) -> Reach {
 #[derive(Default)]
 struct InHoles {
     all: Vec<(Place, Reach)>,
-    /// [`crate::stacked_bolt::Places::kinds`].
-    kinds: Vec<Vec<[f64; 2]>>,
+    eligible: Eligible,
     /// [`crate::stacked_bolt::Places::unseen`] and [`crate::stacked_bolt::Places::limited`].
     unseen: Option<Unseen>,
     limited: bool,
@@ -965,7 +982,7 @@ fn in_their_holes(
     }
     Ok(InHoles {
         all,
-        kinds: places.kinds,
+        eligible: places.eligible,
         unseen: places.unseen,
         limited: places.limited,
         first,
@@ -985,6 +1002,16 @@ impl InHoles {
         counts.collect()
     }
 
+    /// Where the head is.
+    fn head(&self) -> Head {
+        let counting: Vec<&Place> = self.counting().into_iter().map(|(p, _)| p).collect();
+        let another = |first: First| self.eligible.another_than(first.at, &counting);
+        Head {
+            first: self.first,
+            alone: self.first.is_some_and(|first| !another(first)),
+        }
+    }
+
     /// Whether the bolt holds at one and not at another.
     fn differ(&self) -> bool {
         let all = self.counting();
@@ -1001,17 +1028,17 @@ impl InHoles {
         let holds = |reach: &Reach| reach.kind() == Some(true);
         let nowhere = found.iter().filter(|(_, r)| !holds(r));
         let nowhere: Vec<usize> = nowhere.map(|(place, _)| place.kind).collect();
-        let all_of = |kind: usize| self.kinds.get(kind).into_iter().flatten().copied();
+        let all_of = |place: &Place| self.eligible.like(place).iter().copied();
         let mut held = Points::new(0.5 * bolt.nominal);
         let mut known: Vec<usize> = Vec::new();
         for (place, _) in found.iter().filter(|(_, r)| holds(r)) {
             held.put(place.at);
             if !nowhere.contains(&place.kind) && !known.contains(&place.kind) {
                 known.push(place.kind);
-                all_of(place.kind).for_each(|at| held.put(at));
+                all_of(place).for_each(|at| held.put(at));
             }
         }
-        found.retain(|(place, r)| holds(r) || !all_of(place.kind).all(|at| held.has(at)));
+        found.retain(|(place, r)| holds(r) || !all_of(place).all(|at| held.has(at)));
         let all: Vec<&Reach> = found.into_iter().map(|(_, r)| r).collect();
         let first = all.first()?;
         let undecided = all.iter().find(|r| matches!(r, Reach::Unknown(_)));

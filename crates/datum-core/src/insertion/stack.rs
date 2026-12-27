@@ -18,7 +18,6 @@ use crate::assembly_collision::{member_box, PRESS_FIT_ALLOWANCE};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::Design;
-use crate::stacked_bolt::First;
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
@@ -40,7 +39,7 @@ struct Bodies {
     head: Boxed,
     /// The way of its head, as long as the tool room is. `None`: it is in that.
     way: Option<Boxed>,
-    /// Whether its head may as well be at another place, that is just like the one it is drawn at.
+    /// Whether its head may be at another place than the one it is looked for at.
     or_elsewhere: bool,
 }
 
@@ -92,13 +91,13 @@ impl Stack<'_> {
                 let solid = self.handles.get(m).copied().flatten();
                 crate::stacked_bolt::level(self.design, self.graph, self.solved, m, solid, backend)
             });
-            let (reach, first) = stacked.reach(self.design, conn, parts, backend);
+            let (reach, head) = stacked.reach(self.design, conn, parts, backend);
             bolts.push(Bolt {
                 connector: e.connector,
                 kind,
                 name: f.name,
                 members,
-                bodies: self.bodies(backend, e.connector, members, (screw, first)),
+                bodies: self.bodies(backend, e.connector, members, (screw, head)),
                 reach,
             });
         }
@@ -110,7 +109,7 @@ impl Stack<'_> {
         backend: &mut impl GeometryBackend,
         connector: usize,
         [a, b]: [usize; 2],
-        (screw, first): (usize, Option<First>),
+        (screw, its_head): (usize, reach::Head),
     ) -> Result<Bodies, String> {
         let solids = [a, b].map(|m| self.handles.get(m).copied().flatten());
         let room = crate::accessibility::tool_room(
@@ -129,7 +128,7 @@ impl Stack<'_> {
         };
         // (Where it is drawn.)
         let on = room.stands.ok_or("its place is not known")?;
-        let drawn = on.drawn(first);
+        let drawn = on.drawn(its_head.first);
         let [x, y] = drawn.at;
         let its = crate::accessibility::ToolRoom {
             origin: [x, y, room.origin[2] + drawn.seat - on.seat],
@@ -149,7 +148,7 @@ impl Stack<'_> {
             tool: boxed(tool, backend),
             head: boxed(head, backend),
             way,
-            or_elsewhere: is_beside && first.is_some_and(|first| !first.alone),
+            or_elsewhere: !on.is_its_place && !its_head.alone,
         })
     }
 

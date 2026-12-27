@@ -513,6 +513,64 @@ fn a_cover_over_the_head_in_its_hole_is_in_the_way() {
         OrderOutcome::Indeterminate,
         "at one of its holes",
     );
+    // (No place for it is the other hole of the lid over a bore that is wider than the thread, or over none.)
+    let clearance = hole(8.0, [4.5, -21.0, 1.0]);
+    for others in [vec![], vec![clearance]] {
+        let holes = [vec![hole(-8.0, TAPPED)], others].concat();
+        let two = bolted(
+            &plate([-20.0, 0.0], &holes),
+            &lid,
+            "cap_screw(M3, 10)",
+            None,
+        );
+        is(
+            &covered(&two, &cover),
+            OrderOutcome::Blocked,
+            "`cover` (part #2) is in the way of its head",
+        );
+    }
+}
+
+// Value: protects=a part over the head at one hole says nothing where the bolt may be in another one; fails_when=the
+// hole that is not measured, as the bolt gets farther into the nut there, is forgotten, or the head is looked for on the
+// axis, where there is no hole; why_new=found by reading; seam=the parts are hand geometry; no_claim=that the bolt is
+// refused where a cover is over all of its holes
+#[test]
+fn a_cover_over_one_of_two_holes_refuses_no_bolt() {
+    let lid = plate(
+        [0.0, 5.0],
+        &[8.0, -8.0].map(|x| square(x, [3.2, -1.0, 6.0])),
+    );
+    let with = |base: &str, bolt: &str, cover: &str| {
+        let two = bolted(base, &lid, bolt, None);
+        let three = format!("let cover = {cover}; return assembly(base, lid, cover)");
+        two.replace("return assembly(base, lid)", &three)
+    };
+    // (1 mm of the nut is on the bolt at x, and all of it on the other side, where the hole has a groove, too.)
+    let nut = format!("{M3X12}, hex_nut(M3)");
+    for x in [8.0, -8.0] {
+        let mut holes = [x, -x].map(|x| square(x, [3.6, -7.0, 1.0])).to_vec();
+        holes.push(square(-x, [7.0, -7.0, -4.0]));
+        holes.push(square(-x, [7.0, -2.0, -1.0]));
+        let base = plate([-6.0, 0.0], &holes);
+        let over = |x: f64| block([1.5 * x - 8.0, 16.0], 40.0, [5.5, 9.0]);
+        let covered = [x, -x].map(|x| ordered(&with(&base, &nut, &over(x))));
+        for order in &covered {
+            assert_ne!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+        }
+        assert!(covered[0].detail.contains("at one of its holes"));
+    }
+    // (Two holes that differ, and a bar between them.)
+    let deep = [
+        square(8.0, [2.6, -8.0, 1.0]),
+        square(-8.0, [2.6, -21.0, 1.0]),
+    ];
+    let between = block([-3.0, 6.0], 40.0, [5.5, 9.0]);
+    is(
+        &with(&plate([-20.0, 0.0], &deep), M3X12, &between),
+        OrderOutcome::Indeterminate,
+        "",
+    );
 }
 
 // Value: protects=the length that is recommended holds, and is one that can be bought; fails_when=it is found by a
