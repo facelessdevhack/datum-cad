@@ -407,6 +407,38 @@ async fn a_position_that_is_none_is_refused_in_its_row() {
     assert_eq!(bench.session.status().await.unwrap().build.generation, 1);
 }
 
+// Value: protects=the joint positions and parameter values of one release are taken together or
+// not at all, and the tab hears why; fails_when=the position is held although an invalid parameter
+// stopped the build, and moves the part at a later one.
+#[tokio::test]
+async fn a_release_beside_an_invalid_value_is_not_taken_at_all() {
+    let bench = robot(DESIGN, |_| {}).await;
+    bench.build(KEEPS);
+    moved(&bench).await;
+    let mut tab = Browser::connect(&bench).await;
+    let typed = |value: &str| ClientMsg::SetParams {
+        pins: BTreeMap::from([("plate.w".into(), value.into())]),
+        live: false,
+        edited: Some(BTreeMap::from([("plate.w".into(), 1)])),
+        joints: BTreeMap::new(),
+    };
+    tab.say(&typed("3deg")).await;
+    rows(&mut tab, |p| p.heard == 1).await;
+    tab.say(&give(1, "37deg", 1)).await;
+    let told = |msg| match msg {
+        ServerMsg::Failed { what, why } if what == "joint" => Some(why),
+        _ => None,
+    };
+    assert!(tab.until(told).await.contains("not taken"));
+    let after = rows(&mut tab, |p| p.heard == 2).await;
+    assert_eq!(after[0].pin, None);
+    // The text is put right: nothing of the refused release comes with it.
+    tab.say(&typed("30mm")).await;
+    rows(&mut tab, |p| p.heard == 3).await;
+    bench.show().await;
+    assert!(given(&bench).0.is_empty());
+}
+
 // Value: protects=a reset sent from rows of before leaves the value another tab gave the joint that
 // has the name now; fails_when=it is dropped.
 #[tokio::test]

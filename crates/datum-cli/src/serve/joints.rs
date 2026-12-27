@@ -32,6 +32,14 @@ impl Held {
     }
 }
 
+/// What [`JointPanel::set`] changed, to take it back.
+pub(super) struct Undo {
+    pins: JointPins,
+    refused: BTreeMap<String, (JointPin, String)>,
+    received: BTreeSet<String>,
+    given: JointPins,
+}
+
 /// What somebody has done to the joints of the panel.
 pub(super) enum JointEdits {
     /// By [`Joint::name`]; all others stay.
@@ -112,8 +120,15 @@ impl JointPanel {
         edits.iter().filter_map(why).collect()
     }
 
-    /// `Err`: why some of them are refused. The others are taken.
-    pub fn set(&mut self, edits: &JointEdits) -> Result<(), String> {
+    /// `Err`: why some of them are refused. Then none is taken, and the rows of those show what
+    /// was typed.
+    pub fn set(&mut self, edits: &JointEdits) -> Result<Undo, String> {
+        let before = Undo {
+            pins: self.pins.clone(),
+            refused: self.refused.clone(),
+            received: self.received.clone(),
+            given: self.given.clone(),
+        };
         let edits = match edits {
             JointEdits::Of(edits) => edits,
             JointEdits::Dropped => {
@@ -121,7 +136,7 @@ impl JointPanel {
                 self.refused.clear();
                 self.received.clear();
                 self.given.clear();
-                return Ok(());
+                return Ok(before);
             }
         };
         for (name, edit) in edits {
@@ -165,10 +180,29 @@ impl JointPanel {
         // (Those of this change alone: a refused one stands in its row until it is typed anew.)
         let why = edits.keys().filter_map(|name| self.refused.get(name));
         let why: Vec<_> = why.map(|(_, why)| why.clone()).collect();
-        match why.is_empty() {
-            true => Ok(()),
-            false => Err(why.join("; ")),
+        if why.is_empty() {
+            return Ok(before);
         }
+        let why = why.join("; ");
+        (self.pins, self.received, self.given) = (before.pins, before.received, before.given);
+        Err(why)
+    }
+
+    /// The rest of the change was refused.
+    pub fn undo(&mut self, before: Undo) {
+        (self.pins, self.received, self.given) = (before.pins, before.received, before.given);
+        self.refused = before.refused;
+    }
+
+    /// Whether these edits give a joint something that no row says is refused.
+    pub fn unsaid(&self, edits: &JointEdits) -> bool {
+        let JointEdits::Of(edits) = edits else {
+            return false;
+        };
+        let given = |(name, edit): (&String, &JointEdit)| {
+            edit.to.is_some() && !self.refused.contains_key(name)
+        };
+        edits.iter().any(given)
     }
 
     fn drop_pin(&mut self, name: &str) {

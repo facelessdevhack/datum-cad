@@ -628,6 +628,16 @@ impl Session {
                     }
                 }
                 let result = self.set_params(pins, live, edited.as_ref(), &joints);
+                // Why a parameter is refused stands in its row, which says nothing of what is
+                // lost with it: the positions of a part that was let go.
+                if let (Err(SessionError::Refused(why)), Some(panel), false) =
+                    (&result, &self.panel, live)
+                {
+                    let tab = by.and_then(|tab| self.tabs.get(&tab));
+                    if let Some(tab) = tab.filter(|_| panel.joints.unsaid(&joints)) {
+                        tab.failed("joint", format!("the new position is not taken: {why}"));
+                    }
+                }
                 if let Some(heard) = by.and_then(|tab| self.heard.get_mut(&tab)) {
                     *heard += 1;
                 }
@@ -1443,9 +1453,7 @@ impl Session {
     ) -> Result<u64, SessionError> {
         let panel = self.panel.as_mut().filter(|p| !p.is_empty());
         let panel = panel.ok_or_else(|| SessionError::Refused(NO_PANEL.into()))?;
-        // Each by itself: what is wrong with one is no reason to forget the other.
-        let of_joints = panel.joints.set(joints);
-        (panel.set(pins, edited).and(of_joints)).map_err(SessionError::Refused)?;
+        (panel.take(pins, edited, joints)).map_err(SessionError::Refused)?;
         let built = *panel.pins() == self.built_with && *panel.joints.pins() == self.built_joints;
         let done = matches!(self.status.state, BuildState::Done { .. });
         if built && (self.running.is_some() || done) {
