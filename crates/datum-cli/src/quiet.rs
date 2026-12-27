@@ -3,6 +3,8 @@
 /// Run `check` with this process's stdout and stderr pointed at nothing. (Where that is not possible it
 /// is printed.) What a panic says is lost with the rest, so its message is told again.
 pub(crate) fn quietly<T>(check: impl FnOnce() -> T) -> T {
+    // How a report looks is found out once, from the stream a reader has: before it points elsewhere.
+    crate::report::style();
     #[cfg(unix)]
     let hidden = Hidden::new();
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check));
@@ -11,7 +13,7 @@ pub(crate) fn quietly<T>(check: impl FnOnce() -> T) -> T {
     done.unwrap_or_else(|panic| {
         let said = panic.downcast_ref::<String>().map(String::as_str);
         if let Some(why) = said.or(panic.downcast_ref::<&str>().copied()) {
-            eprintln!("panicked: {why}");
+            crate::report::failed(&format!("panicked: {why}"));
         }
         std::panic::resume_unwind(panic)
     })
