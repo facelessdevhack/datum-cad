@@ -510,6 +510,26 @@ pub(super) fn settle<B: GeometryBackend + ?Sized>(
     let _ = table_of(design, backend, node, h);
 }
 
+/// `copy`, a copy of `h`, is a result of `node` like `h`. (`h` may be the result of other nodes too, such as a
+/// `cut_opt` that removed nothing: their faces come from somewhere else.)
+pub(super) fn hand_on<B: GeometryBackend + ?Sized>(
+    design: &Design,
+    backend: &mut B,
+    node: ShapeId,
+    h: Handle,
+    copy: Handle,
+) {
+    settle(design, backend, node, h);
+    let Some(store) = backend.origin_store() else {
+        return;
+    };
+    match store.table(design, node, h).cloned() {
+        Some(table) => store.give(copy, table),
+        None => _ = store.given.remove(&copy),
+    }
+    store.mark(design, node, copy);
+}
+
 /// How a marked shape relates to the node whose table is being worked out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Link {

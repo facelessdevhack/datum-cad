@@ -7593,7 +7593,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let slot = match self.copied.get(&id) {
             Some(&slot) => slot,
             None => {
-                origin::settle(self.design, self.backend, id, h);
                 let Ok(slot) = self.backend.memo_keep(h) else {
                     return h;
                 };
@@ -7604,7 +7603,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let Ok(copy) = self.backend.memo_instance(slot) else {
             return h;
         };
-        origin::mark(self.design, self.backend, id, copy);
+        origin::hand_on(self.design, self.backend, id, h, copy);
         copy
     }
 
