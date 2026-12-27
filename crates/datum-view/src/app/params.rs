@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use datum_view_proto::{
     JointChange, JointEdit, JointPin, JointRow, ParamChange, ParamRow, Params, ParamsOf, RowOf,
-    MAX_PARAMETERS,
+    Still, MAX_PARAMETERS,
 };
 use egui::{RichText, Ui};
 
@@ -63,6 +63,8 @@ struct Turned {
     sent: Option<u64>,
     /// [`JointEdit::built`]
     built: u64,
+    /// [`JointEdit::still`]
+    still: Option<Still>,
 }
 
 /// Values whose picture is still to come.
@@ -286,6 +288,7 @@ impl ParamsPanel {
             to,
             sent: None,
             built,
+            still: None,
         };
         self.joints.insert(name.to_owned(), edit);
         self.unsent = Some(now);
@@ -301,9 +304,12 @@ impl ParamsPanel {
         let edited = new.map(|(name, e)| (name.clone(), e.since)).collect();
         let new = self.joints.iter().filter(|(_, e)| e.sent.is_none());
         let joints = new.map(|(name, e)| {
-            let to = e.to.clone();
-            let built = e.built;
-            (name.clone(), JointEdit { to, built })
+            let edit = JointEdit {
+                to: e.to.clone(),
+                built: e.built,
+                still: e.still.clone(),
+            };
+            (name.clone(), edit)
         });
         let joints = joints.collect();
         self.went_out(now, live);
@@ -344,9 +350,17 @@ impl ParamsPanel {
             held.is_none_or(|(held, unit)| !moving::differs(held, stands(&of), unit))
         };
         let still = numbers.still.iter().filter(as_it_stands);
-        let joints: Vec<_> = numbers.joints.iter().chain(still).collect();
-        for (name, to) in joints {
+        let still = still.map(|(name, to)| {
+            let row = p.joints.iter().find(|r| r.joint.name == **name);
+            let pin = row.and_then(|r| self.joint(r)).cloned();
+            (name, to, Some(Still { pin }))
+        });
+        let moved = numbers.joints.iter().map(|(name, to)| (name, to, None));
+        for (name, to, still) in moved.chain(still).collect::<Vec<_>>() {
             self.turn(name, to.clone(), built, now);
+            if let Some(edit) = self.joints.get_mut(name) {
+                edit.still = still;
+            }
         }
         let pins = numbers.pins.iter();
         let pins = pins.filter_map(|(name, to)| Some((name.clone(), to.clone()?)));

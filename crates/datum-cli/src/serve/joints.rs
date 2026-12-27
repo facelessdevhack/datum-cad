@@ -115,9 +115,25 @@ impl JointPanel {
             None if edit.to.is_none() => None,
             None => Some(format!("nothing in the design is called {name}")),
             Some(known) if edit.built < known.since => Some(other_joint(name)),
+            Some(known) if self.is_overtaken(&known.joint, edit) => Some(format!(
+                "{name} has got another value meanwhile, which stays"
+            )),
             Some(_) => None,
         };
         edits.iter().filter_map(why).collect()
+    }
+
+    /// Whether an edit only holds a joint where it was that somebody has given something else, or
+    /// taken it back, since the page heard of it.
+    fn is_overtaken(&self, joint: &Joint, edit: &JointEdit) -> bool {
+        let Some(still) = &edit.still else {
+            return false;
+        };
+        let counts = |pin: Option<&JointPin>| {
+            let value = pin.and_then(|pin| value_of(joint, pin).ok());
+            value.filter(|value| !without_effect(joint, *value))
+        };
+        counts(self.typed(&joint.name)) != counts(still.pin.as_ref())
     }
 
     /// `Err`: why some of them are refused. Then none is taken, and the rows of those show what
@@ -144,7 +160,10 @@ impl JointPanel {
                 .find(name)
                 .map(|known| (known.since, known.joint.clone()));
             // Meant for a joint that had the name before: told by `late`.
-            if known.as_ref().is_some_and(|(since, _)| edit.built < *since) {
+            let late = |(since, joint): &(u64, Joint)| {
+                edit.built < *since || self.is_overtaken(joint, edit)
+            };
+            if known.as_ref().is_some_and(late) {
                 continue;
             }
             // They went on: it is not what the agent got that they want now.
@@ -158,11 +177,7 @@ impl JointPanel {
                     continue;
                 }
             };
-            let value = match &edit.to {
-                None => None,
-                Some(JointPin::Released) => Some(Ok(JointValue::Released)),
-                Some(JointPin::Position(text)) => Some(JointValue::typed(text, &joint.unit)),
-            };
+            let value = edit.to.as_ref().map(|pin| value_of(&joint, pin));
             match (value, &edit.to) {
                 (Some(Err(why)), Some(pin)) => {
                     self.refused.insert(name.clone(), (pin.clone(), why));
@@ -404,6 +419,14 @@ fn name_of(joint: &Joint) -> JointName {
     }
 }
 
+/// `Err`: why it is none.
+fn value_of(joint: &Joint, pin: &JointPin) -> Result<JointValue, String> {
+    match pin {
+        JointPin::Released => Ok(JointValue::Released),
+        JointPin::Position(text) => JointValue::typed(text, &joint.unit),
+    }
+}
+
 /// Whether the source has it as it is. A position in the place of a formula stays also where both
 /// come to the same: the formula would follow the others.
 fn without_effect(joint: &Joint, value: JointValue) -> bool {
@@ -440,7 +463,14 @@ impl Tried {
     pub fn give(&mut self, pins: &BTreeMap<String, Option<JointPin>>, built: u64) {
         let edit = |(name, pin): (&String, &Option<JointPin>)| {
             let to = pin.clone();
-            (name.clone(), JointEdit { to, built })
+            (
+                name.clone(),
+                JointEdit {
+                    to,
+                    built,
+                    still: None,
+                },
+            )
         };
         let edits = JointEdits::Of(pins.iter().map(edit).collect());
         assert_eq!(self.0.late(&edits), Vec::<String>::new());

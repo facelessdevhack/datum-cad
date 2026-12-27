@@ -464,6 +464,8 @@ fn the_messages_of_a_drag_survive_json() {
     let edit = JointEdit {
         to: Some(position.clone()),
         built: 4,
+        // Not the same as none.
+        still: Some(Still { pin: None }),
     };
     let queries = [
         Query::Movable,

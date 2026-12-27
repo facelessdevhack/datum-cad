@@ -381,6 +381,7 @@ fn a_part_is_pulled_one_question_at_a_time_and_built_when_let_go() {
     let edit = JointEdit {
         to: Some(JointPin::Released),
         built: 12,
+        still: None,
     };
     assert_eq!(joints[WRIST], edit);
     assert!(displaced(&rig), "the pose stays until the build is there");
@@ -1509,6 +1510,7 @@ fn a_joint_row_without_a_ready_child_sends_its_value() {
     let edit = JointEdit {
         to: Some(JointPin::Position("30deg".into())),
         built: 12,
+        still: None,
     };
     assert_eq!(changes(&rig).last().expect("sent").2[WRIST], edit);
 }
@@ -2188,6 +2190,44 @@ fn a_pose_is_sent_as_one_and_apart_from_what_was_set_before() {
     assert_eq!((&*sent[0].0["bores"], &*sent[0].0["width"]), ("5", "120mm"));
     assert_eq!((&*sent[1].0["bores"], &*sent[1].0["width"]), ("5", "4mm"));
     assert_eq!(edited(&rig).0, ["width"]);
+}
+
+/// The other tab may have given the joint a value that this page has not heard of yet: the server
+/// can tell from what the page has for it.
+#[test]
+fn a_joint_that_is_only_held_goes_with_what_the_page_has_for_it() {
+    let s = machine_scene(12);
+    let thirty = || Some(JointPin::Position("30deg".into()));
+    for (pin, only_held) in [(None, true), (thirty(), true), (thirty(), false)] {
+        let mut rig = ready();
+        let mut p = with_a_joint();
+        p.joints[0].pin = pin.clone();
+        rig.server.get().set_params(p);
+        rig.settle();
+        let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+        answer(&mut rig, Ok(reached(&s, 4.0)));
+        let_go(&mut rig, to);
+        let mut stands = stand(&s, 4.0, StandEnd::Reached, 0.0);
+        stands.values[1] = 30.0;
+        let wrist = BTreeMap::from([(WRIST.to_owned(), thirty())]);
+        let (joints, still) = match only_held {
+            true => (BTreeMap::new(), wrist),
+            false => (wrist, BTreeMap::new()),
+        };
+        answer(
+            &mut rig,
+            Ok(Answer::Settled(Settled::Numbers {
+                pins: BTreeMap::from([("width".to_owned(), Some("4mm".to_owned()))]),
+                joints,
+                still,
+                stands: Box::new(stands),
+                other_side: false,
+            })),
+        );
+        let sent = changes(&rig).pop().expect("sent").2;
+        assert_eq!(sent[WRIST].to, thirty());
+        assert_eq!(sent[WRIST].still, only_held.then_some(Still { pin }));
+    }
 }
 
 /// Another tab has taken a value back while a part of the machine was held here. The model on the

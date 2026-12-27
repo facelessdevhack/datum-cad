@@ -302,8 +302,9 @@ pub enum Settled {
         /// By [`Joint::name`].
         joints: BTreeMap<String, Option<JointPin>>,
         /// Joints that have not moved, but that nothing in the source holds while others of their
-        /// loop move. To be sent like the others, but for one that has been given another position
-        /// than `stands` has.
+        /// loop move. To be sent like the others, with what the page takes them to be given
+        /// ([`JointEdit::still`]), but for one that has been given another position than `stands`
+        /// has.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         still: BTreeMap<String, Option<JointPin>>,
         /// Where a build with these numbers, and those of the drags before, puts everything, and
@@ -338,6 +339,17 @@ pub struct JointEdit {
     /// The build on screen when it was done. After an edit of the source the same name can be that
     /// of a joint in another assembly; then it is not taken, and the user is told.
     pub built: u64,
+    /// Of a joint that has not moved and is only held where it is ([`Settled::Numbers`]). When the
+    /// server has another value for it by now, that one stays, and the user is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still: Option<Still>,
+}
+
+/// What a page takes a joint to be given that it leaves alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Still {
+    /// `None`: what the source says.
+    pub pin: Option<JointPin>,
 }
 
 /// A row of the panel for a joint: a second list beside the parameters.

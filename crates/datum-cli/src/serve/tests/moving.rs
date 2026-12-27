@@ -7,7 +7,7 @@ use datum_core::joints::{JointName, JointValue, JointValues};
 use datum_view_proto::{
     Answer, Assembly, ClientMsg, Joint, JointChange, JointEdit, JointPin, JointRow, Machine,
     MachineRow, Movable, Params, Pull, QueryError, RowOf, ServerMsg, Settle, Settled, Sight, Stand,
-    StandEnd, Way,
+    StandEnd, Still, Way,
 };
 use tokio::task::JoinHandle;
 
@@ -357,6 +357,7 @@ fn give(number: u32, to: &str, built: u64) -> ClientMsg {
             JointEdit {
                 to: pin,
                 built,
+                still: None,
             },
         )]),
         pose: false,
@@ -502,6 +503,7 @@ async fn a_refused_release_takes_nothing_whatever_it_moves() {
                     JointEdit {
                         to,
                         built: 1,
+                        still: None,
                     },
                 )
             })
@@ -544,6 +546,66 @@ async fn a_refused_release_takes_nothing_whatever_it_moves() {
     let shown = bench.show().await;
     let tried: Vec<_> = shown.made_with.iter().map(|c| c.to.as_str()).collect();
     assert_eq!(tried, ["30mm", "4deg"]);
+}
+
+// Value: protects=a joint that a release only holds where it was keeps what another tab has given it
+// or taken back since, and the tab is told, while the joint that was moved gets its position;
+// fails_when=the page is behind, and the position it repeats counts as set by the user.
+#[tokio::test]
+async fn a_joint_that_is_only_held_keeps_what_another_tab_gave_it() {
+    let bench = robot(DESIGN, |_| {}).await;
+    bench.build(KEEPS);
+    moved(&bench).await;
+    let mut one = Browser::connect(&bench).await;
+    let mut two = Browser::connect(&bench).await;
+    let pin = |to: &str| (!to.is_empty()).then(|| JointPin::Position(to.into()));
+    for (heard, (has, page_has, taken)) in (1..).zip([
+        ("5deg", "", false),
+        ("5deg", "5deg", true),
+        ("5deg", "5.0deg", true),
+        ("", "5deg", false),
+        ("", "", true),
+        // The source says that.
+        ("", "10deg", true),
+    ]) {
+        two.say(&give(2, has, 1)).await;
+        rows(&mut two, |p| p.heard == heard).await;
+        let edit = |to, still| JointEdit {
+            to: pin(to),
+            built: 1,
+            still,
+        };
+        let turned = format!("{}deg", 30 + heard);
+        let only_held = Some(Still { pin: pin(page_has) });
+        let release = ClientMsg::SetParams {
+            pins: BTreeMap::new(),
+            live: false,
+            edited: Some(BTreeMap::new()),
+            joints: BTreeMap::from([
+                (joint(1).name, edit(&turned, None)),
+                (joint(2).name, edit("7deg", only_held)),
+            ]),
+            pose: true,
+        };
+        one.say(&release).await;
+        let mut told = Vec::new();
+        let after = one
+            .until(|msg| match msg {
+                ServerMsg::Failed { why, .. } => {
+                    told.push(why);
+                    None
+                }
+                ServerMsg::Params { params: Some(p) } if p.heard == heard => Some(p.joints),
+                _ => None,
+            })
+            .await;
+        let what = format!("{has:?} {page_has:?}: {told:?}");
+        assert_eq!(after[0].pin, pin(&turned), "{what}");
+        let second = after.get(1).and_then(|row| row.pin.clone());
+        assert_eq!(second, pin(if taken { "7deg" } else { has }), "{what}");
+        assert_eq!(told.len(), usize::from(!taken), "{what}");
+        assert!(taken || told[0].contains("another value"), "{what}");
+    }
 }
 
 // Value: protects=a reset sent from rows of before leaves the value another tab gave the joint that
@@ -709,6 +771,7 @@ async fn letting_go_wins_over_a_running_build_and_another_tab() {
                     JointEdit {
                         to,
                         built: 1,
+                        still: None,
                     },
                 )
             })

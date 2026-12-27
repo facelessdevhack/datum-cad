@@ -3390,6 +3390,7 @@ async fn dragged_and_built(design: &str, changing: &[&str], drags: &[Held]) {
                 JointEdit {
                     to,
                     built,
+                    still: None,
                 },
             )
         });
