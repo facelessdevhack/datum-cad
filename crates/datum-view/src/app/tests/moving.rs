@@ -515,6 +515,27 @@ fn a_scene_that_comes_during_a_drag_waits_for_its_end() {
     assert!(!displaced(&rig));
 }
 
+/// `show it again` is said of a source that nobody has shown.
+#[test]
+fn a_source_that_changed_is_only_to_be_shown_again_if_it_was_not() {
+    for newer in [false, true] {
+        let mut rig = ready();
+        let s = machine_scene(12);
+        let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+        answer(&mut rig, Ok(reached(&s, 4.0)));
+        if newer {
+            rig.server.get().rebuilt(machine_scene(13));
+            rig.settle();
+        }
+        let_go(&mut rig, to);
+        answer(&mut rig, Err(QueryError::SourceChanged));
+        assert_eq!(rig.says("show it again"), !newer);
+        assert_eq!(rig.says("not in the new model"), newer);
+        assert_eq!(shown(&rig), if newer { 13 } else { 12 });
+        assert!(!displaced(&rig));
+    }
+}
+
 /// A spring that is squeezed and a part that is pale: from the first answer until the scene of the
 /// build is there, and nothing of it once the part is put back.
 #[test]

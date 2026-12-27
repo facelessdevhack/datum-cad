@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    Answer, Arrangement, ClientMsg, Coordinates, JointPin, MachineRow, Movable, MoveRow, Moves,
-    Pull, Query, QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
+    read_from_file, Answer, Arrangement, ClientMsg, Coordinates, JointPin, MachineRow, Movable,
+    MoveRow, Moves, Pull, Query, QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
 };
 
 use super::toasts::Tone;
