@@ -5378,7 +5378,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
   Only numbers are set: a `Text` argument keeps its default ([§6.4](#64-texts-text)).
 - `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
   MCP server on stdin / stdout, started by the agent's client (`docs/VIEWER_AGENT.md`).
-- `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
+- `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design: of the assembly it emits
+  (several in one file are refused, exit **2**). Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip
   point, jaw-close axis, jaw width — and the pick→seat **motion path**: Approach → Insert, plus a

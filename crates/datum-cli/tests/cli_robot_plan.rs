@@ -446,6 +446,43 @@ fn robot_plan_bayonet_writes_manifest_and_two_part_sheets() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
+/// The plan is for what is emitted, whatever the program builds after it (#326); of several
+/// emitted assemblies a folder holds one, so it is refused as `datum assembly -o` refuses it.
+#[test]
+fn robot_plan_plans_what_is_emitted() {
+    let plan = |emits: &str| {
+        let dir = unique_dir();
+        std::fs::create_dir_all(&dir).expect("make source dir");
+        let file = dir.join("d.datum");
+        let source = BAYONET_MOUNT.replace("emit joined();", emits);
+        assert_ne!(source, BAYONET_MOUNT);
+        std::fs::write(&file, source).expect("write source");
+        let out = dir.join("plan");
+        let run = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .arg("robot-plan")
+            .args([&file, &PathBuf::from("-o"), &out])
+            .output()
+            .expect("run datum robot-plan");
+        let json = std::fs::read(out.join("plan.json")).ok();
+        let parts = json.map(|json| {
+            let plan: serde_json::Value = serde_json::from_slice(&json).expect("plan.json parses");
+            plan["parts"].as_array().expect("parts").len()
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&run.stderr).into_owned();
+        (run.status.code(), parts, said)
+    };
+    let (code, parts, said) = plan("emit joined(); let _ = box(1mm, 1mm, 1mm);");
+    assert_eq!((code, parts), (Some(0), Some(2)), "{said}");
+    // Of an assembly and a part it is the assembly, and it says so.
+    let (code, parts, said) = plan("let two = joined(); emit two; emit box(1mm, 1mm, 1mm);");
+    assert_eq!((code, parts), (Some(0), Some(2)), "{said}");
+    assert!(said.contains("the plan is for `two`"), "{said}");
+    let (code, parts, said) = plan("let one = joined(); emit one; let two = joined(); emit two;");
+    assert_eq!((code, parts), (Some(2), None), "{said}");
+    assert!(said.contains("emits 2 assemblies (one, two)"), "{said}");
+}
+
 #[test]
 fn robot_plan_writes_a_grab_sheet_per_part_with_a_gripper() {
     // Each part gets a `grab-<part>.png` "how to grab" sheet (the own-frame shaded part plus a
