@@ -45,6 +45,11 @@ const THERE: f64 = 1e-6;
 /// So many more steps at most after a part is let go: a step that stays `Underway` for ever must
 /// not keep its numbers away.
 const AFTER: u32 = 40;
+/// And for a row, which has a number to get to: that is 44 turns, or 70 times the size of the
+/// machine.
+const AFTER_ROW: u32 = 200;
+/// A step that took too long is asked for so many times more once the button is up.
+const TOO_LATE: u32 = 2;
 
 /// What an answer makes the app do.
 #[derive(Debug)]
@@ -122,6 +127,8 @@ enum By {
         held: bool,
         /// Its numbers are not asked for before this: the next press of the key may follow.
         until: f64,
+        /// How many more steps it may take once the button is up.
+        after: u32,
     },
 }
 
@@ -147,6 +154,8 @@ struct Drag {
     asked: Option<Asked>,
     /// The target changed since the last question.
     news: bool,
+    /// So many questions for the present target took too long, one after the other.
+    late: u32,
     /// How the last step ended.
     end: Option<StandEnd>,
     /// It left the part well away from the pointer.
@@ -360,6 +369,7 @@ impl Moving {
             start,
             asked: None,
             news: true,
+            late: 0,
             end: None,
             far: false,
             from,
@@ -431,7 +441,7 @@ impl Moving {
             *sight = to;
             *rested = now;
             *tried = false;
-            drag.news = true;
+            (drag.news, drag.late) = (true, 0);
         }
     }
 
@@ -453,6 +463,7 @@ impl Moving {
                 value,
                 held: true,
                 until,
+                after: AFTER_ROW,
             };
             self.begin(machine, by, now);
         }
@@ -463,15 +474,16 @@ impl Moving {
             value: v,
             held,
             until: u,
+            after,
             ..
         } = &mut drag.by
         {
             self.wanted.insert((machine, number), value);
-            (*held, *u) = (true, until);
+            (*held, *u, *after) = (true, until, AFTER_ROW);
             // A slider says where the pointer is in every frame, also when the row cannot follow.
             if *v != value {
                 *v = value;
-                drag.news = true;
+                (drag.news, drag.late) = (true, 0);
                 self.ended = None;
             }
         }
@@ -758,9 +770,12 @@ impl Moving {
                 }
             };
             if let Some((kind, query)) = query {
-                if let By::Pointer { tried, after, .. } = &mut drag.by {
-                    *tried |= kind == Kind::OtherWay;
-                    *after = after.map(|n| n - 1);
+                match &mut drag.by {
+                    By::Pointer { tried, after, .. } => {
+                        *tried |= kind == Kind::OtherWay;
+                        *after = after.map(|n| n - 1);
+                    }
+                    By::Row { held, after, .. } => *after = after.saturating_sub(u32::from(!*held)),
                 }
                 drag.news = false;
                 let request = self.ask(generation, query);
@@ -964,6 +979,7 @@ impl Moving {
         match result {
             Ok(Answer::Stand(stand)) if asked.kind != Kind::OtherWay => {
                 drag.end = Some(stand.end.clone());
+                drag.late = 0;
                 drag.far = matches!(drag.by, By::Pointer { sight, .. } if stand.left > sight.pixel);
                 if let By::Row { row, .. } = drag.by {
                     let stopped = matches!(stand.end, StandEnd::Stopped { .. });
@@ -974,6 +990,10 @@ impl Moving {
                 let over = (now - drag.next).clamp(GLIDE[0], GLIDE[1]);
                 drag.next = now;
                 self.take(machine, stand.clone(), now, over);
+                let spent = matches!(drag.by, By::Row { after: 0, .. });
+                if spent && drag.goes_on() {
+                    return Some(self.gives_up(machine, drag, "it is too far away", now));
+                }
             }
             Ok(Answer::OtherWay { way }) if asked.kind == Kind::OtherWay => {
                 drag.way = way.iter().cloned().collect();
@@ -985,7 +1005,13 @@ impl Moving {
                 }
             }
             // The child is replaced; the drag goes on with the next question.
-            Err(QueryError::TimeLimit { .. }) => drag.end = None,
+            Err(e @ QueryError::TimeLimit { .. }) => {
+                drag.end = None;
+                drag.late += u32::from(asked.kind != Kind::OtherWay);
+                if drag.is_free() && !drag.news && drag.late > TOO_LATE {
+                    return Some(self.gives_up(machine, drag, &e.to_string(), now));
+                }
+            }
             Err(QueryError::StaleRef { .. } | QueryError::NoScene) | Ok(_) => {
                 self.restore(machine, drag, now);
                 return None;
@@ -994,6 +1020,25 @@ impl Moving {
         }
         self.drags.insert(machine, drag);
         None
+    }
+
+    /// It does not get to where it was let go or set to. Where it is by now nobody wants it, so it
+    /// goes back to where it was taken.
+    fn gives_up(&mut self, machine: usize, drag: Drag, why: &str, now: f64) -> Effect {
+        let to = match drag.by {
+            By::Row { row, value, .. } => {
+                let machine = self.movable.as_ref().map(|m| &m.machines[machine]);
+                let row = machine.and_then(|m| Some((m.rows.get(row as usize)?, &m.rows)));
+                row.map(|(row, all)| format!("{} {}", called(row, all), amount(value, &row.unit)))
+            }
+            By::Pointer { .. } => None,
+        };
+        let to = to.unwrap_or_else(|| "The part".into());
+        if let By::Row { row, .. } = drag.by {
+            self.wanted.remove(&(machine, row));
+        }
+        self.restore(machine, drag, now);
+        Effect::Say(Tone::Bad, format!("{to} could not be reached: {why}"))
     }
 
     /// Which node belongs to which part, and which of them move.
@@ -1162,9 +1207,19 @@ impl Moving {
 }
 
 impl Drag {
-    /// There is another step to ask for: the last one did not get there.
+    /// The button is up: the hand gives it no other place to go to.
+    fn is_free(&self) -> bool {
+        match self.by {
+            By::Pointer { after, .. } => after.is_some(),
+            By::Row { held, .. } => !held,
+        }
+    }
+
+    /// There is another step to ask for: the last one did not get there, or it took too long. While
+    /// the button is down that one is not asked for again before the hand moves.
     fn goes_on(&self) -> bool {
-        self.news || self.end == Some(StandEnd::Underway)
+        let underway = self.end == Some(StandEnd::Underway);
+        self.news || underway || (self.is_free() && self.late > 0)
     }
 
     /// The next frame at which something happens without anything arriving.

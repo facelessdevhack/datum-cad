@@ -1945,6 +1945,90 @@ fn a_machine_let_go_is_built_also_when_another_is_taken_before_its_numbers_came(
     }
 }
 
+fn too_late(rig: &mut Rig) {
+    answer(rig, Err(QueryError::TimeLimit { seconds: 2.0 }));
+}
+
+/// The last step before the button came up takes too long: the place it was let go at is asked for
+/// again, and no other one is built.
+#[test]
+fn a_last_step_that_takes_too_long_is_asked_for_again_and_never_ends_in_between() {
+    let s = machine_scene(12);
+    for by_row in [false, true] {
+        for comes in [true, false] {
+            let mut rig = match by_row {
+                true => panel(ready()),
+                false => ready(),
+            };
+            let kind = if by_row { "move" } else { "pull" };
+            if by_row {
+                set(&mut rig, "width", 9.0);
+                let underway = stand(&s, 4.0, StandEnd::Underway, 5.0);
+                answer(&mut rig, Ok(Answer::Stand(underway)));
+            } else {
+                let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+                answer(&mut rig, Ok(reached(&s, 4.0)));
+                hover(&mut rig, to + Vec2::new(30.0, 0.0));
+                let_go(&mut rig, to + Vec2::new(30.0, 0.0));
+            }
+            for _ in 0..2 {
+                let wanted = last(&rig).1;
+                too_late(&mut rig);
+                assert_eq!(last(&rig).1, wanted, "the same once more");
+            }
+            assert_eq!(kinds(&rig), ["movable", kind, kind, kind, kind]);
+            if comes {
+                answer(&mut rig, Ok(reached(&s, 9.0)));
+                assert_eq!(settle(&rig).at, vec![vec![9.0]]);
+                continue;
+            }
+            too_late(&mut rig);
+            assert_eq!(kinds(&rig).len(), 5, "that was enough");
+            assert!(rig.says("could not be reached: it took longer than 2 s"));
+            assert!(!displaced(&rig), "back to where it was taken");
+            assert!(changes(&rig).is_empty());
+        }
+    }
+}
+
+/// It took too long while it was held, and the hand rests: nothing is asked before it is let go.
+#[test]
+fn a_step_that_took_too_long_is_asked_for_again_when_the_button_comes_up() {
+    let mut rig = ready();
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    too_late(&mut rig);
+    assert_eq!(kinds(&rig), ["movable", "pull"]);
+    let_go(&mut rig, to);
+    assert_eq!(kinds(&rig), ["movable", "pull", "pull"]);
+}
+
+/// `1000000deg`, a turn at a time.
+#[test]
+fn a_row_with_a_place_too_far_away_gives_up_and_says_so() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    set(&mut rig, "width", 9.0);
+    let mut steps = 0;
+    while matches!(last(&rig).1, Query::Move(_)) && steps < 1000 {
+        let request = last(&rig).0;
+        let underway = stand(&s, 4.0, StandEnd::Underway, 5.0);
+        let result = Ok(Answer::Stand(underway));
+        let msg = ServerMsg::Answer { request, result };
+        rig.server.get().say(msg);
+        rig.h.step();
+        steps += 1;
+        if last(&rig).0 == request {
+            break;
+        }
+    }
+    rig.settle();
+    assert!((100..=201).contains(&steps), "{steps}");
+    assert!(rig.says("width 9.00 mm could not be reached: it is too far away"));
+    assert!(!kinds(&rig).contains(&"settle"), "no place in between");
+    assert!(!displaced(&rig));
+    assert!(rig.app().moving.idle(), "scenes are shown again");
+}
+
 #[test]
 fn a_value_of_a_joint_that_was_dropped_is_said_as_of_a_parameter() {
     let mut rig = ready();
