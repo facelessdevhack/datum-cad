@@ -707,6 +707,11 @@ pub fn check(
     if design.rides.is_empty() {
         return Vec::new();
     }
+    // (The place the machine stands in is in no step's way: it is put together outside.)
+    let there = placements
+        .iter()
+        .filter(|(shape, _)| !design.is_place(*shape));
+    let placements: &Placements = &there.copied().collect();
     let mut out = Vec::new();
     for (r, s) in crate::ride::setups(design, graph).into_iter().enumerate() {
         let Ok(s) = s else { continue };

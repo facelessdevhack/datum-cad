@@ -191,15 +191,19 @@ impl Aboard {
 
     /// Which bought bodies the machine may stand in though the design does not say so, of those that
     /// were still there when nothing but the ground part and the members `stuck` was.
-    fn maybe_the_place(&self, stuck: &[usize]) -> Vec<usize> {
+    fn maybe_the_place(&self, design: &Design, stuck: &[usize]) -> Vec<usize> {
         let maybe = self.maybe_the_place.iter().copied();
         let own: Vec<usize> = maybe.clone().filter(|m| stuck.contains(m)).collect();
         if !own.is_empty() {
             return own;
         }
-        // (The search with springs says nothing of what goes along with a part.)
-        let with = |part: usize| part == 0 || stuck.contains(&part);
-        maybe.filter(|&m| self.of[m].is_some_and(with)).collect()
+        // (The search with springs says nothing of what goes along with a part; and a chain goes in
+        // last, past all of them.)
+        let there = |m: usize| match self.of[m] {
+            Some(part) => part == 0 || stuck.contains(&part),
+            None => !design.rides.is_empty(),
+        };
+        maybe.filter(|&m| there(m)).collect()
     }
 
     /// What is aboard, by the bodies that go along together.
@@ -458,7 +462,7 @@ pub(super) fn in_a_place(
     // (Every round names one more at least.)
     while without.as_ref().is_none_or(|w| !w.is_ordered()) {
         let stuck = without.as_ref().map_or(&order.blocked, |w| &w.blocked);
-        let more = Aboard::read(&placed, graph).maybe_the_place(stuck);
+        let more = Aboard::read(&placed, graph).maybe_the_place(design, stuck);
         if more.is_empty() {
             break;
         }
@@ -1002,7 +1006,7 @@ mod tests {
         let read = Aboard::read(&design, &graph);
         assert!(read.stands(4) && !read.stands(3));
         assert_eq!(read.part(3), Some(0));
-        assert_eq!(read.maybe_the_place(&[]), [3]);
+        assert_eq!(read.maybe_the_place(&design, &[]), [3]);
     }
 
     // Value: protects=which bought parts are named where a machine does not go together, as what it may stand
@@ -1016,7 +1020,7 @@ mod tests {
         let maybe = |base: &str, joins: &str| {
             let (design, graph) = machine(base, joins);
             let read = Aboard::read(&design, &graph);
-            read.maybe_the_place(&[1, 3])
+            read.maybe_the_place(&design, &[1, 3])
         };
         for (joins, wanted) in [
             ("attach(base.s, servo.s);", true),
