@@ -401,7 +401,9 @@ mod tests {
             Some(Point { at, mass })
         });
         let points: Vec<Point> = points.collect();
-        closer(&points, best_of(&points)?, DEFAULT_TOLERANCE, |at| Ok(mass(at)))
+        closer(&points, best_of(&points)?, DEFAULT_TOLERANCE, |at| {
+            Ok(mass(at))
+        })
     }
 
     fn exact(mass: f64) -> Option<Figure> {

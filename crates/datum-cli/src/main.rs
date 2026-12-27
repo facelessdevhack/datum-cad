@@ -649,7 +649,12 @@ enum Command {
 
         /// PARAM SEARCH: the inclusive range `<lo>..<hi>` (param canonical unit, mm
         /// for a Length). E.g. `--range 4.0..12.0`.
-        #[arg(long, value_name = "LO..HI", requires = "var", allow_hyphen_values = true)]
+        #[arg(
+            long,
+            value_name = "LO..HI",
+            requires = "var",
+            allow_hyphen_values = true
+        )]
         range: Option<String>,
 
         /// PARAM SEARCH: minimize the objective — `param` (the param value itself,
@@ -790,7 +795,11 @@ enum Command {
 
         /// Where the line through `x,y,z` along `dx,dy,dz` (mm) enters and leaves each body.
         /// Repeatable.
-        #[arg(long = "ray", value_name = "X,Y,Z:DX,DY,DZ", allow_hyphen_values = true)]
+        #[arg(
+            long = "ray",
+            value_name = "X,Y,Z:DX,DY,DZ",
+            allow_hyphen_values = true
+        )]
         ray: Vec<String>,
 
         /// Measure the thread of each body (pitch, diameters, flanks, matching ISO 68-1 profile)
@@ -5111,8 +5120,15 @@ fn run_optimize(
 
     // `--range` holds plain numbers: millimetres for a length, else numbers without a unit.
     use datum_core::units::Dimension;
-    let dimension = datum_core::optimize::variable_dimension(input, var).unwrap_or(Dimension::Length);
-    if ![Dimension::Length, Dimension::Count, Dimension::Dimensionless].contains(&dimension) {
+    let dimension =
+        datum_core::optimize::variable_dimension(input, var).unwrap_or(Dimension::Length);
+    if ![
+        Dimension::Length,
+        Dimension::Count,
+        Dimension::Dimensionless,
+    ]
+    .contains(&dimension)
+    {
         report::error(format_args!(
             "`optimize` varies a Length, a Count or a Dimensionless number; `{var}` is of \
              dimension {}",
