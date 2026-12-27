@@ -5107,7 +5107,27 @@ fn run_optimize(
         }
     };
 
-    let config = datum_core::optimize::OptimizeConfig::from_input(input, var, lo, hi, objective);
+    // `--range` holds plain numbers: millimetres for a length, else numbers without a unit.
+    use datum_core::units::Dimension;
+    let dimension = datum_core::optimize::variable_dimension(input, var).unwrap_or(Dimension::Length);
+    if ![Dimension::Length, Dimension::Count, Dimension::Dimensionless].contains(&dimension) {
+        report::error(format_args!(
+            "`optimize` varies a Length, a Count or a Dimensionless number; `{var}` is of \
+             dimension {}",
+            dimension.type_name()
+        ));
+        return ExitCode::from(2);
+    }
+    if dimension == Dimension::Count && (lo.fract() != 0.0 || hi.fract() != 0.0) {
+        report::error(format_args!(
+            "`{var}` is a Count: both ends of `--range` must be whole numbers (got {}..{})",
+            fmt(lo),
+            fmt(hi)
+        ));
+        return ExitCode::from(2);
+    }
+    let config = datum_core::optimize::OptimizeConfig::from_input(input, var, lo, hi, objective)
+        .with_dimension(dimension);
     let filename = file.display().to_string();
     // The answer has to pass everything that `datum verify` asks, not the obligations alone.
     let verify = |result: &CompileResult| {
@@ -5199,9 +5219,10 @@ fn report_optimize_outcome(
         OptimizeOutcome::Found(p) => {
             println!(
                 "OK: {} {} = {}{} [{}] ({} {})",
-                match p.open {
-                    Some(_) => "best known",
-                    None => "optimal",
+                if p.open.is_some() || p.untried {
+                    "best known"
+                } else {
+                    "optimal"
                 },
                 config.variable,
                 fmt(p.value),
@@ -5235,6 +5256,13 @@ fn report_optimize_outcome(
                     config.variable,
                     fmt(open.value),
                     if open.better { "would" } else { "could" },
+                );
+            }
+            if p.untried {
+                println!(
+                    "not known: not every whole number of the range was tried (there are more than \
+                     {}); one of the others may be better",
+                    datum_core::optimize::MAX_WHOLE_VALUES
                 );
             }
             if let Some(weighed) = &p.weighed {

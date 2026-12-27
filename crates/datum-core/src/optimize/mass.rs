@@ -12,7 +12,7 @@ use super::{
     also, far_ones_first, feasibility, is_open, mass_at, optimum, refine_lower_boundary,
     refine_upper_boundary, unknown_beside, Asked, Direction, Feasibility, Figure, NoFeasibleReason,
     NoVolume, OpenValue, OptimizeConfig, OptimizeOutcome, OptimumPoint, Score, Searched,
-    DEFAULT_TOLERANCE, MAX_BISECTION_STEPS,
+    MAX_BISECTION_STEPS,
 };
 use crate::discharge::is_alike;
 use crate::geom::GeometryBackend;
@@ -106,12 +106,33 @@ fn best_of(points: &[Point]) -> Result<usize, Open> {
     }
 }
 
+/// [`best_of`] for values with none between them: the first one that is as good as every other, without
+/// an assumption of how the mass runs from one to the next.
+fn best_of_all(points: &[Point]) -> Result<usize, Open> {
+    let mut best = 0;
+    for (i, p) in points.iter().enumerate() {
+        if p.mass.high < points[best].mass.high {
+            best = i;
+        }
+    }
+    let beats_all = |one: &Point| points.iter().all(|p| one.beats(p));
+    if let Some(first) = points.iter().position(beats_all) {
+        return Ok(first);
+    }
+    let best = &points[best];
+    match points.iter().find(|p| !best.beats(p)) {
+        Some(p) => Err(Open::Between(best.at.min(p.at), best.at.max(p.at))),
+        None => Ok(0),
+    }
+}
+
 /// Look closer beside the `best` one of the `points`, up to those next to it. `weigh` says what the design
-/// weighs at a value, or `None` where that is not feasible. The best value, and at how many it was
-/// weighed for that.
+/// weighs at a value, or `None` where that is not feasible; `step` is how near two values are resolved.
+/// The best value, and at how many it was weighed for that.
 fn closer(
     points: &[Point],
     best: usize,
+    step: f64,
     mut weigh: impl FnMut(f64) -> Result<Option<Figure>, NoVolume>,
 ) -> Result<(f64, usize), Open> {
     let mut weighed = 0;
@@ -127,7 +148,7 @@ fn closer(
     let mut sides = [points[best.saturating_sub(1)], points[(best + 1).min(last)]];
     if best == 0 || best == last {
         let next = sides[usize::from(best == 0)];
-        let at = towards(best_one.at, next.at, BESIDE_AN_END);
+        let at = towards(best_one.at, next.at, BESIDE_AN_END, step);
         let Some(at) = at else {
             return Ok((best_one.at, weighed));
         };
@@ -137,7 +158,7 @@ fn closer(
                 // The feasible values end before that: at the last of them.
                 let (mut inside, mut outside) = (best_one, at);
                 for _ in 0..MAX_BISECTION_STEPS {
-                    let Some(at) = towards(inside.at, outside, 0.5) else {
+                    let Some(at) = towards(inside.at, outside, 0.5, step) else {
                         break;
                     };
                     match look(at)? {
@@ -164,7 +185,7 @@ fn closer(
         }
         let far = sides.map(|side| (side.at - best_one.at).abs());
         let side = usize::from(far[1] >= far[0]);
-        let Some(at) = towards(best_one.at, sides[side].at, GOLDEN) else {
+        let Some(at) = towards(best_one.at, sides[side].at, GOLDEN, step) else {
             break;
         };
         let p = look(at)?.unwrap_or(Point {
@@ -185,11 +206,16 @@ fn closer(
     Ok((best_one.at, weighed))
 }
 
-/// The value that lies this `share` of the way from `a` to `b`, as a multiple of the tolerance of the
-/// search, so that it is a short number. `None` if there is none between the two.
-fn towards(a: f64, b: f64, share: f64) -> Option<f64> {
-    let per_unit = (1.0 / DEFAULT_TOLERANCE).round();
-    let at = ((a + share * (b - a)) * per_unit).round() / per_unit;
+/// The value that lies this `share` of the way from `a` to `b`, as a multiple of `step` (the tolerance
+/// of the search, or 1 for whole numbers), so that it is a short number. `None` if there is none between
+/// the two.
+fn towards(a: f64, b: f64, share: f64, step: f64) -> Option<f64> {
+    let per_unit = (1.0 / step).round();
+    let mut at = ((a + share * (b - a)) * per_unit).round() / per_unit;
+    // (A small share of a few whole numbers is the next one, not none.)
+    if step == 1.0 && at == a {
+        at = a + (b - a).signum();
+    }
     (a.min(b) < at && at < a.max(b)).then_some(at)
 }
 
@@ -252,8 +278,11 @@ where
         });
         let found = points.collect::<Result<Vec<Point>, Open>>();
         let found = found.and_then(|points| {
+            if config.tries_every_value() {
+                return Ok((points[best_of_all(&points)?].at, 0));
+            }
             let best = best_of(&points)?;
-            closer(&points, best, |at| {
+            closer(&points, best, config.resolution(), |at| {
                 match feasibility(config, at, asked, self.make_backend) {
                     Feasibility::Feasible => return self.weigh(at).map(Some),
                     Feasibility::Indeterminate => unknown.push(at),
@@ -292,6 +321,7 @@ where
                 beside,
             }),
             open,
+            untried: config.whole() && !config.tries_every_value(),
             // (No value is weighed here that did not come out feasible.)
             ..optimum(value, mass, Feasibility::Feasible)
         })
@@ -360,7 +390,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::super::{sample_points, COARSE_SAMPLES};
+    use super::super::{sample_points, COARSE_SAMPLES, DEFAULT_TOLERANCE};
     use super::*;
 
     /// The answer for a design that weighs `mass` over this range, as the command searches it.
@@ -371,7 +401,7 @@ mod tests {
             Some(Point { at, mass })
         });
         let points: Vec<Point> = points.collect();
-        closer(&points, best_of(&points)?, |at| Ok(mass(at)))
+        closer(&points, best_of(&points)?, DEFAULT_TOLERANCE, |at| Ok(mass(at)))
     }
 
     fn exact(mass: f64) -> Option<Figure> {
@@ -497,13 +527,13 @@ mod tests {
             at,
             mass: Figure::one(at - 3.0),
         });
-        let open = closer(&points, 0, |w| Ok(gap(w)));
+        let open = closer(&points, 0, DEFAULT_TOLERANCE, |w| Ok(gap(w)));
         assert!(
             matches!(open, Err(Open::Between(a, b)) if a == 5.0 && (5.029..5.03).contains(&b)),
             "{open:?}"
         );
         let why = NoVolume::Unmeasured("why".to_string());
-        let open = closer(&samples, 0, |_| Err(why.clone()));
+        let open = closer(&samples, 0, DEFAULT_TOLERANCE, |_| Err(why.clone()));
         assert_eq!(open, Err(Open::NoMass(5.0625, why)));
     }
 }

@@ -224,6 +224,22 @@ pub fn evaluate_entry_calibrated(
     }
 }
 
+/// The dimension that the parameters named by `overrides` are declared with, in the calls of
+/// `fn main` that take them. A name that no call was reached for has none. (The override's own
+/// value may well be refused there; the declared dimension is noted first.)
+pub(crate) fn declared_dimensions(
+    program: &Program,
+    overrides: &BTreeMap<String, Quantity>,
+    calibration: &crate::calibration::Calibration,
+) -> BTreeMap<String, crate::units::Dimension> {
+    let mut ev = Evaluator::new(program, DEFAULT_FUEL);
+    ev.overrides = overrides.clone();
+    ev.require_entry_main = true;
+    ev.calibration = calibration.clone();
+    ev.run();
+    ev.override_dims
+}
+
 /// [`evaluate_entry_with_overrides`] with the overrides applied to ONE call of `fn main`:
 /// the call at `call` (a top-level `emit`'s value) — datum's build of that deliverable at
 /// other argument values, every other statement of `main` as written. The reference a
@@ -1166,6 +1182,9 @@ struct Evaluator<'a> {
     /// Runtime ARGUMENT overrides for `fn main`'s emitted calls (Milestone 5), by
     /// name. Key-ordered for determinism. Empty for an ordinary compile.
     overrides: BTreeMap<String, Quantity>,
+    /// The DECLARED dimension of what each override replaces, as far as the run came to it
+    /// ([`declared_dimensions`]).
+    override_dims: BTreeMap<String, crate::units::Dimension>,
     /// Function declarations, by name, for call dispatch.
     fns: BTreeMap<String, &'a FnDecl>,
     /// Module-scoped `import_geometry` bindings (Pillar 5): name -> the
@@ -1409,6 +1428,7 @@ impl<'a> Evaluator<'a> {
             module: "",
             part_writers: BTreeMap::new(),
             overrides_applied: std::collections::BTreeSet::new(),
+            override_dims: BTreeMap::new(),
             fuel,
             depth: 0,
             expr_depth: 0,
@@ -7271,6 +7291,12 @@ impl<'a> Evaluator<'a> {
                         }) else {
                             continue; // not a field: reported as an unmatched override
                         };
+                        let declared = ctor
+                            .and_then(|c| c.params.iter().find(|q| q.name.node == field))
+                            .and_then(|q| dimension_of_type(&q.ty));
+                        if let Some(d) = declared {
+                            self.override_dims.entry(k.clone()).or_insert(d);
+                        }
                         match self.validate_override(k, *q, Some(reference), span) {
                             Ok(qq) => {
                                 self.overrides_applied.insert(k.clone());
@@ -7290,6 +7316,9 @@ impl<'a> Evaluator<'a> {
             // An override is a number, a Text argument takes none (E0360 names it).
             if apply_overrides && !is_text(&p.ty) {
                 if let Some(q) = self.overrides.get(&p.name.node).copied() {
+                    if let Some(d) = dimension_of_type(&p.ty) {
+                        self.override_dims.entry(p.name.node.clone()).or_insert(d);
+                    }
                     let reference =
                         self.param_reference_quantity(slot[i], p.default.as_ref(), &p.ty);
                     match self.validate_override(&p.name.node, q, reference, span) {

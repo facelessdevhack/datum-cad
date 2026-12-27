@@ -105,6 +105,10 @@ pub const COARSE_SAMPLES: usize = 16;
 /// recompile count.
 pub const MAX_BISECTION_STEPS: usize = 40;
 
+/// Up to how many whole numbers of a range are all tried, for a `Count`: as many evaluations as the
+/// search over lengths may take.
+pub const MAX_WHOLE_VALUES: usize = COARSE_SAMPLES + MAX_BISECTION_STEPS;
+
 /// The default absolute tolerance (in the param's canonical unit, e.g. mm) to which
 /// the feasibility boundary is resolved. Once the bracketing interval is this
 /// narrow, bisection stops. Chosen well below an engineering-meaningful length.
@@ -281,6 +285,50 @@ impl<'a> OptimizeConfig<'a> {
         self.dimension = dimension;
         self
     }
+
+    /// A `Count` takes whole numbers alone.
+    fn whole(&self) -> bool {
+        self.dimension == Dimension::Count
+    }
+
+    /// How near two values of the variable are resolved.
+    fn resolution(&self) -> f64 {
+        if self.whole() {
+            1.0
+        } else {
+            DEFAULT_TOLERANCE
+        }
+    }
+
+    /// Whether every value of the range is tried: it has few whole numbers, and no other values.
+    fn tries_every_value(&self) -> bool {
+        self.whole() && self.hi - self.lo < MAX_WHOLE_VALUES as f64
+    }
+
+    /// The values the search starts from, ascending: every value of the range where there are few,
+    /// else [`COARSE_SAMPLES`] evenly spaced ones.
+    fn samples(&self) -> Vec<f64> {
+        if self.tries_every_value() {
+            let more = (self.hi - self.lo) as usize;
+            return (0..=more).map(|i| self.lo + i as f64).collect();
+        }
+        let mut samples = sample_points(self.lo, self.hi, COARSE_SAMPLES);
+        if self.whole() {
+            samples.iter_mut().for_each(|v| *v = v.round());
+            samples.dedup();
+        }
+        samples
+    }
+}
+
+/// The dimension that `--var` is declared with in the design; `None` where the design does not tell
+/// (no argument of that name, or an error before the call that takes it).
+pub fn variable_dimension(input: CompileInput<'_>, variable: &str) -> Option<Dimension> {
+    let overrides = BTreeMap::from([(variable.to_string(), Quantity::count(1.0))]);
+    let result = input.compile_with_overrides(&overrides);
+    crate::eval::declared_dimensions(&result.program, &overrides, &result.calibration)
+        .get(variable)
+        .copied()
 }
 
 /// The reason an optimizer search returned NO feasible value, for a clear report.
@@ -298,7 +346,12 @@ pub enum NoFeasibleReason {
     },
     /// The compiler rejects the design at each of the values that were `tried`, the lower bound among
     /// them. (What lies between them is not known.) Carries its first error there.
-    NoneCompiles { tried: usize, why: String },
+    NoneCompiles {
+        tried: usize,
+        /// Whether there is no other value in the range.
+        every: bool,
+        why: String,
+    },
     /// The configuration itself was invalid (e.g. `lo > hi`, a non-finite bound,
     /// the objective needs a measurement the backend cannot supply). Carries a
     /// message.
@@ -324,10 +377,17 @@ impl NoFeasibleReason {
                         .to_string()
                 }
             }
-            NoFeasibleReason::NoneCompiles { tried: 1, why } => {
+            NoFeasibleReason::NoneCompiles {
+                tried,
+                every: true,
+                why,
+            } if *tried > 1 => {
+                format!("the design does not compile at any of the {tried} whole numbers of the range: {why}")
+            }
+            NoFeasibleReason::NoneCompiles { tried: 1, why, .. } => {
                 format!("the design does not compile at the one value of the range: {why}")
             }
-            NoFeasibleReason::NoneCompiles { tried, why } => format!(
+            NoFeasibleReason::NoneCompiles { tried, why, .. } => format!(
                 "the design does not compile at any of the {tried} evenly spaced values of the range \
                  that were tried (one that lies between two of them may; a narrower range tells): {why}"
             ),
@@ -372,6 +432,9 @@ pub struct OptimumPoint {
     /// A value of which it is not known whether it is feasible, and which is better or may be. The
     /// answer is then the best one that is known, not the best one there is.
     pub open: Option<OpenValue>,
+    /// Whether there are whole numbers in the range that were not tried and may be better: a `Count`
+    /// over more than [`MAX_WHOLE_VALUES`]. The answer is then the best one that is known.
+    pub untried: bool,
     /// The feasibility verdict at `value` — always [`Feasibility::Feasible`] for a
     /// `Found` outcome (carried for an explicit, auditable report).
     pub feasibility: Feasibility,
@@ -753,6 +816,13 @@ where
         )));
     }
 
+    if config.whole() && (config.lo.fract() != 0.0 || config.hi.fract() != 0.0) {
+        return OptimizeOutcome::NoFeasible(NoFeasibleReason::InvalidConfig(format!(
+            "`{}` is a `Count`: both ends of its range must be whole numbers",
+            config.variable
+        )));
+    }
+
     // -- (0b) Validate that `--var` names a real overridable argument ------
     // A typo'd variable (one that names NO argument of `main`'s emitted call) is a
     // CONFIG error, distinct from "no feasible value in range". Without this, a typo
@@ -768,7 +838,7 @@ where
     // point's feasibility so we can (a) find the feasible end of the interval, or weigh
     // the feasible ones, and (b) report whether any probe was indeterminate (the
     // "unknown, not violated" distinction the stub backend needs).
-    let samples = sample_points(config.lo, config.hi, COARSE_SAMPLES);
+    let samples = config.samples();
     let mut unknown: Vec<f64> = Vec::new();
     let mut feasible: Vec<usize> = Vec::new();
     let mut compiled = false;
@@ -787,6 +857,7 @@ where
         return OptimizeOutcome::NoFeasible(match first_error(&config.compile_at(config.lo)) {
             Some(why) if !compiled => NoFeasibleReason::NoneCompiles {
                 tried: samples.len(),
+                every: config.tries_every_value(),
                 why,
             },
             _ => NoFeasibleReason::NoneInRange {
@@ -855,6 +926,8 @@ where
             value,
             better: true,
         });
+        // (An end of the range in the direction asked for is the best one, whatever was not tried.)
+        point.untried = config.whole() && !config.tries_every_value() && point.value != better;
     }
     outcome
 }
@@ -960,8 +1033,13 @@ where
     F: FnMut() -> B,
 {
     let way = to - from;
-    let at = from + way.signum() * BESIDE_THE_ANSWER;
-    if way.abs() <= BESIDE_THE_ANSWER {
+    let step = if config.whole() {
+        1.0
+    } else {
+        BESIDE_THE_ANSWER
+    };
+    let at = from + way.signum() * step;
+    if way.abs() <= step {
         return None;
     }
     let f = feasibility(config, at, asked, make_backend);
@@ -979,6 +1057,7 @@ fn optimum(value: f64, objective: Option<Score>, feasibility: Feasibility) -> Op
         weighed: objective.and_then(|o| o.weighed),
         searched: None,
         open: None,
+        untried: false,
         feasibility,
     }
 }
@@ -1010,7 +1089,7 @@ where
     // The refined value landed just on the infeasible side of the boundary (within
     // tolerance). Re-sample the range and return the best CONFIRMED-feasible point
     // per the direction — never an infeasible answer.
-    let samples = sample_points(config.lo, config.hi, COARSE_SAMPLES);
+    let samples = config.samples();
     let mut best: Option<f64> = None;
     let mut any_indeterminate = f == Feasibility::Indeterminate;
     for &v in &samples {
@@ -1106,10 +1185,11 @@ where
     F: FnMut() -> B,
 {
     for _ in 0..MAX_BISECTION_STEPS {
-        if (feasible - infeasible).abs() <= DEFAULT_TOLERANCE {
+        if (feasible - infeasible).abs() <= config.resolution() {
             break;
         }
         let mid = 0.5 * (feasible + infeasible);
+        let mid = if config.whole() { mid.floor() } else { mid };
         // A degenerate midpoint (no progress) stops the loop.
         if mid == feasible || mid == infeasible {
             break;
