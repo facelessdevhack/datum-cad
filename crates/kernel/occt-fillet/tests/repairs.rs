@@ -241,3 +241,29 @@ fn a_size_that_does_not_fit_is_refused() {
     assert!(!m.is_done());
     assert!(m.damaged_shape().is_some());
 }
+
+/// How far a round lies beside the ball is told for the last build only. The first edge here lies on a spline, so its round
+/// is a free surface and is measured. The second one lies between planes, and its round is a cylinder: nothing is measured.
+#[test]
+fn the_distance_from_the_ball_is_that_of_the_last_build() {
+    let straight = |a: (f64, f64), b: (f64, f64)| -> HCurve {
+        let (p, q) = (Pnt::new(a.0, a.1, 0.0), Pnt::new(b.0, b.1, 0.0));
+        let d = Dir::from_vec(Vec3::from_points(&p, &q)).unwrap();
+        let line = Arc::new(Line::from_pnt_dir(p, d).into());
+        Arc::new(TrimmedCurve::with_defaults(line, 0.0, p.distance(&q)).unwrap().into())
+    };
+    let s = prism(&[straight((0.0, 20.0), (0.0, 0.0)), straight((0.0, 0.0), (20.0, 0.0)), arc((0.0, 0.0), 20.0, 0.0, PI / 2.0)], 9.0);
+    let middle = |e: &Edge| brep_gprop::linear_properties(e, false).unwrap().centre_of_mass();
+    let on_spline = edges(&s).into_iter().find(|e| middle(e).z() > 8.9 && middle(e).x() > 1.0 && middle(e).y() > 1.0).unwrap();
+    let on_planes = edges(&s).into_iter().find(|e| middle(e).x().hypot(middle(e).y()) < 0.1).unwrap();
+    let mut m = MakeFillet::new(&s, FilletShape::Rational);
+    m.add_radius(2.0, &on_spline).unwrap();
+    m.build().unwrap();
+    assert!(m.is_done() && m.patch_off().is_some());
+    m.reset().unwrap();
+    m.remove(&on_spline);
+    m.add_radius(2.0, &on_planes).unwrap();
+    m.build().unwrap();
+    assert!(m.is_done());
+    assert!(m.patch_off().is_none(), "{:?}", m.patch_off());
+}

@@ -37,7 +37,20 @@ pub struct Cells {
     lists: Vec<Vec<u32>>,
     /// Lists of cells that got empty.
     unused: Vec<u32>,
+    held: usize,
+    /// How many entries were made, and how many `inspect` has gone through.
+    made: usize,
+    seen: usize,
 }
+
+/// Fewer entries than this are looked through in some hundredths of a second.
+const MANY_SEEN: usize = 1 << 22;
+/// The most that an entry takes of memory (bytes), with the room that its list has left, and what a cell takes beside that:
+/// its list and its place in the table.
+const OF_ENTRY: usize = 8;
+const OF_CELL: usize = 88;
+/// One cell becomes up to nine: the one at 0 is twice as wide as the others.
+pub(crate) const OF_HALVES: usize = 9;
 
 /// The number of the cell along one axis: numbers that an int cannot hold are taken modulo its limit.
 #[inline]
@@ -73,12 +86,25 @@ impl Cells {
             }
         }
     }
+    /// How many cells there are between two points.
+    fn between(&self, min: &XY, max: &XY) -> usize {
+        let (a, b) = (self.cell(min), self.cell(max));
+        let across = |i: usize| (b[i] as i64 - a[i] as i64 + 1).max(0) as usize;
+        across(0).saturating_mul(across(1))
+    }
+    /// The most memory (bytes) that the cells can take once an object is in every cell between the two points.
+    pub fn memory_with(&self, min: &XY, max: &XY) -> usize {
+        self.memory().saturating_add(self.between(min, max).saturating_mul(OF_ENTRY + OF_CELL))
+    }
+    /// About what the cells take of memory (bytes).
+    pub fn memory(&self) -> usize {
+        self.held * OF_ENTRY + self.lists.len() * OF_CELL
+    }
     /// Add(Target, PntMin, PntMax): into every cell between the two points.
     pub fn add(&mut self, target: usize, min: &XY, max: &XY) {
-        let (a, b) = (self.cell(min), self.cell(max));
         // Every cell keeps an entry, and a circle that is large for the cells has very many of them.
-        let across = |i: usize| (b[i] as i64 - a[i] as i64 + 1).max(0) as usize;
-        work::ticks(across(0).saturating_mul(across(1)).saturating_mul(4));
+        work::ticks(self.between(min, max).saturating_mul(4));
+        let (a, b) = (self.cell(min), self.cell(max));
         for y in a[1]..=b[1] {
             for x in a[0]..=b[0] {
                 let list = *self.at.entry(key(x, y)).or_insert_with(|| {
@@ -88,6 +114,8 @@ impl Cells {
                     })
                 });
                 self.lists[list as usize].push(target as u32);
+                self.held += 1;
+                self.made += 1;
             }
         }
     }
@@ -97,7 +125,10 @@ impl Cells {
         self.for_each_cell(min, max, |k| cells.push(k));
         for k in cells {
             if let Some(&list) = self.at.get(&k) {
-                self.lists[list as usize].retain(|&t| t != target as u32);
+                let held = &mut self.lists[list as usize];
+                let before = held.len();
+                held.retain(|&t| t != target as u32);
+                self.held -= before - held.len();
                 self.drop_if_empty(k, list);
             }
         }
@@ -106,6 +137,30 @@ impl Cells {
         if self.lists[list as usize].is_empty() {
             self.at.remove(&k);
             self.unused.push(list);
+            // Its room is given back: a list that was long once would hold it for the whole mesh.
+            self.lists[list as usize].shrink_to(8);
+        }
+    }
+    /// The entries of all cells together.
+    pub fn held(&self) -> usize {
+        self.held
+    }
+    /// Whether far more time goes into looking through long lists than into filling them: smaller cells would do better.
+    /// Not where these could take more than `most` bytes.
+    pub fn are_too_large(&self, most: usize) -> bool {
+        self.seen > MANY_SEEN && self.seen / 8 > self.made && self.memory() <= most / OF_HALVES
+    }
+    /// Cells of half the length and half the width, with nothing in them.
+    pub fn halved(&self) -> Self {
+        Cells::new(self.size[0] / 2.0, self.size[1] / 2.0)
+    }
+    /// Takes the objects for which `keep` answers false out of all cells. The others stay in their order.
+    pub fn purge(&mut self, keep: impl Fn(usize) -> bool) {
+        self.held = 0;
+        for list in &mut self.lists {
+            list.retain(|&t| keep(t as usize));
+            list.shrink_to(list.len().max(8));
+            self.held += list.len();
         }
     }
     /// Inspect(Pnt): shows what is in the cell of `p`. Where `keep` answers false the object leaves that cell.
@@ -114,6 +169,7 @@ impl Cells {
         let k = key(x, y);
         let Some(&at) = self.at.get(&k) else { return };
         let list = &mut self.lists[at as usize];
+        self.seen += list.len();
         // From the last to the first; what stays moves up to the end.
         let mut free = list.len();
         for i in (0..list.len()).rev() {
@@ -125,6 +181,10 @@ impl Cells {
         }
         if free > 0 {
             list.drain(..free);
+            self.held -= free;
+            if list.capacity() > 64 && list.len() < list.capacity() / 4 {
+                list.shrink_to(2 * list.len());
+            }
             self.drop_if_empty(k, at);
         }
     }

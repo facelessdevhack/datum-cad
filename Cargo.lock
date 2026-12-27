@@ -3828,6 +3828,7 @@ dependencies = [
  "occt-approx2",
  "occt-blend",
  "occt-bnd",
+ "occt-bndbase",
  "occt-bop",
  "occt-bopds",
  "occt-brepadaptor",

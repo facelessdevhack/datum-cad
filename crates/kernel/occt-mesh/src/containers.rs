@@ -30,6 +30,65 @@ fn bucket(key: u32, nb: usize) -> usize {
     }
 }
 
+/// Things with rising numbers of which most are taken out again, as the triangles are while nodes come into a mesh. The
+/// room of one that is out is used again and its number is not, for the order of the numbers is the order of the
+/// triangles in the mesh.
+#[derive(Clone, Debug)]
+pub struct Numbered<T> {
+    /// By number the place in `items`.
+    at: Vec<u32>,
+    items: Vec<T>,
+    /// Places whose thing was taken out.
+    unused: Vec<u32>,
+}
+
+const OUT: u32 = u32::MAX;
+
+impl<T> Default for Numbered<T> {
+    fn default() -> Self {
+        Numbered { at: Vec::new(), items: Vec::new(), unused: Vec::new() }
+    }
+}
+
+impl<T> Numbered<T> {
+    /// The numbers so far, those of things that are out with them.
+    pub fn len(&self) -> usize {
+        self.at.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.at.is_empty()
+    }
+    #[inline]
+    pub fn get(&self, number: usize) -> Option<&T> {
+        self.items.get(*self.at.get(number)? as usize)
+    }
+    pub fn push(&mut self, item: T) {
+        self.set(self.at.len(), item);
+    }
+    pub fn set(&mut self, number: usize, item: T) {
+        if number >= self.at.len() {
+            self.at.resize(number + 1, OUT);
+        }
+        if self.at[number] != OUT {
+            self.items[self.at[number] as usize] = item;
+        } else if let Some(at) = self.unused.pop() {
+            self.items[at as usize] = item;
+            self.at[number] = at;
+        } else {
+            self.at[number] = self.items.len() as u32;
+            self.items.push(item);
+        }
+    }
+    pub fn remove(&mut self, number: usize) {
+        if let Some(at) = self.at.get_mut(number) {
+            if *at != OUT {
+                self.unused.push(*at);
+                *at = OUT;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Block {
     next: u32,
