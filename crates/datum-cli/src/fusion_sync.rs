@@ -142,6 +142,9 @@ pub struct Found {
     /// what is known of its faces, its `fp` ([`Found::is_compared`]) or [`failed_check`] of it. It
     /// stands here because a datum that knows nothing of it takes `parts` off every part it saves.
     pub parts: Option<String>,
+    /// `datum` / `checks` of an assembly: the parameter checks have not all passed since a part or the
+    /// parameters document changed. The first push that finds every part right runs them.
+    pub checks_owed: bool,
     /// `datum` / `export` (an older export's identity) and `datum` / `parameters`.
     pub export: Option<String>,
     pub parameters: Option<String>,

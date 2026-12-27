@@ -55,6 +55,17 @@ enum Active {
     New,
 }
 
+/// What the steps of the parameter checks say.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Checks {
+    #[default]
+    Pass,
+    /// A document does not follow the parameter.
+    Miss,
+    /// The step fails.
+    Break,
+}
+
 #[derive(Debug, Default)]
 struct Fusion {
     docs: BTreeMap<String, Doc>,
@@ -63,6 +74,7 @@ struct Fusion {
     active: Active,
     /// The part whose build comes out wrong, so that its check fails.
     misbuilt: Option<&'static str>,
+    checks: Checks,
     /// What was done, one word and a document each.
     did: Vec<String>,
     /// The folder of the export that is pushed, and another one that takes its place as soon as
@@ -234,7 +246,11 @@ impl Fusion {
         }
         if has("// Parameter check") {
             self.did.push("check".into());
-            return Ok(json!({ "ok": true }));
+            return match self.checks {
+                Checks::Pass => Ok(json!({ "ok": true, "followed": true })),
+                Checks::Miss => Ok(json!({ "ok": true, "followed": false })),
+                Checks::Break => Err("TypeError: x".into()),
+            };
         }
         if has("datumEdit(DESIGN,S)") {
             let id = id.expect("the part that is edited");
@@ -271,7 +287,7 @@ impl Fusion {
             return Ok(json!({ "ok": true, "kept": 1, "removed": 1 }));
         }
         if has("set('key',") {
-            for key in ["key", "fp", "structure", "parts"] {
+            for key in ["key", "fp", "structure", "parts", "checks"] {
                 match literal(code, &format!("set('{key}',")) {
                     Some(Some(v)) => self.doc().attributes.insert(key.into(), v),
                     Some(None) => self.doc().attributes.remove(key),
@@ -921,9 +937,110 @@ fn only_a_real_change_starts_the_parameter_checks() {
         block.off = off;
         drop(fusion);
         let (checks, did, said) = push();
-        assert_eq!(did, ["compare block", "save block", "save rig"], "{said}");
+        let mut saved = vec!["compare block", "save block", "save rig"];
+        // (The assembly says that they passed.)
+        saved.extend(off.then_some("save rig"));
+        assert_eq!(did, saved, "{said}");
         assert_eq!(checks, if off { every } else { 0 }, "{said}");
     }
+}
+
+// Value: protects=parameter checks that a push left out, or that did not pass, are owed: the first push
+// that finds every part right runs them, also when no part gets a new version, and it fails until they
+// pass; then they are not run again; fails_when=the push after one with a failed part, a failed check, a
+// check that broke off or one part alone (`--only`) says that all is well without them (issue #109), or
+// checks that passed run in every push; why_new=no other test leaves checks out; seam=incremental,
+// finalize; no_claim=what a check does in Fusion
+#[test]
+fn parameter_checks_that_were_left_out_are_made_up_for() {
+    let bench = Bench::new("owed");
+    let export = |rig: &str| bench.export_with(rig, &["--param-check", "w=45mm"]);
+    let steps = |did: &[String]| did.iter().filter(|d| *d == "check").count();
+    // The number of steps that a push ran, which ends well.
+    let push = |more: &[&str]| {
+        let (did, said) = bench.push(more);
+        (steps(&did), did, said)
+    };
+    // The same of one that fails.
+    let fails = |more: &[&str], why: &str| {
+        let (good, said, wrong) = bench.try_push(more);
+        assert!(!good && wrong.contains(why), "{said}\n{wrong}");
+        (steps(&bench.fusion().did), said)
+    };
+
+    // A part fails its check, and the next push finds it to be right after all.
+    export(RIG);
+    bench.fusion().misbuilt = Some("plate");
+    let (ran, said) = fails(&["--keep-going"], "E0926");
+    assert_eq!(ran, 0, "{said}");
+    assert!(said.contains("parameter checks are owed"), "{said}");
+    // (Again, and it is left as it is.)
+    assert_eq!(fails(&["--keep-going"], "E0926").0, 0);
+    let mut fusion = bench.fusion();
+    fusion.misbuilt = None;
+    fusion.named("plate").wrong = false;
+    drop(fusion);
+    let (did, said) = bench.push(&["--dry-run"]);
+    assert_eq!(did, [""; 0]);
+    assert!(said.contains("parameter checks are owed"), "{said}");
+    let (every, did, said) = push(&[]);
+    assert!(every > 0, "{did:?}\n{said}");
+    assert_eq!(did[..3], ["compare plate", "save plate", "save rig"]);
+    assert_eq!(push(&[]).1, [""; 0]);
+
+    // A check that does not pass is a failure until it does.
+    bench.export_with(
+        &RIG.replace("1mm);\n    let block", "2mm);\n    let block"),
+        &["--param-check", "w=45mm"],
+    );
+    for (checks, why) in [
+        (Checks::Miss, "E0926"),
+        (Checks::Miss, "did not follow datum"),
+        (Checks::Break, "TypeError"),
+    ] {
+        bench.fusion().checks = checks;
+        let (ran, said) = fails(&[], why);
+        assert!(ran > 0, "{said}");
+    }
+    bench.fusion().checks = Checks::Pass;
+    let (ran, did, said) = push(&[]);
+    assert_eq!(ran, every, "{said}");
+    assert_eq!(did.last().unwrap(), "save rig", "{did:?}");
+    assert_eq!(push(&[]).1, [""; 0]);
+
+    // One part alone is pushed without them.
+    export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 12mm)"));
+    assert_eq!(push(&["--only", "block"]).0, 0);
+    assert_eq!(push(&["--only", "plate"]).0, 0);
+    let (ran, _, said) = push(&[]);
+    assert_eq!(ran, every, "{said}");
+    assert_eq!(push(&[]).1, [""; 0]);
+
+    // `--checks-only` makes up for them too, when it runs them all.
+    export(RIG);
+    bench.fusion().checks = Checks::Miss;
+    fails(&[], "E0926");
+    bench.fusion().checks = Checks::Pass;
+    assert!(push(&["--checks-only", "--start-at", "2"]).0 < every);
+    assert_eq!(push(&[]).0, every);
+    assert_eq!(push(&[]).1, [""; 0]);
+    bench.fusion().checks = Checks::Miss;
+    export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 12mm)"));
+    fails(&[], "E0926");
+    bench.fusion().checks = Checks::Pass;
+    assert_eq!(push(&["--checks-only"]).0, every);
+    assert_eq!(push(&[]).1, [""; 0]);
+
+    // An export without checks has none to run, and leaves the debt to the next one with them.
+    bench.fusion().checks = Checks::Miss;
+    export(RIG);
+    fails(&[], "E0926");
+    bench.fusion().checks = Checks::Pass;
+    bench.export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 14mm)"));
+    assert_eq!(push(&[]).0, 0);
+    export(&RIG.replace("box(10mm, 10mm, 10mm)", "box(10mm, 10mm, 14mm)"));
+    assert_eq!(push(&[]).0, every);
+    assert_eq!(push(&[]).1, [""; 0]);
 }
 
 // Value: protects=a scan opens no part again that it read at this version; fails_when=the stamp of a
