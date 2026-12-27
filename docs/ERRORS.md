@@ -13,7 +13,8 @@ geometry actually lowers and obligations are actually measured. Notes call out w
 
 ## 0. How to read a diagnostic (read this first)
 
-A diagnostic is printed as `[CODE] Severity: message` with a source caret. To repair, **read the
+A diagnostic is printed as `[CODE] Severity: message` with its place in the source: `file:line:column` and the
+line itself; on a terminal the same as a drawing with carets, which is what "the caret" means below. To repair, **read the
 message text, not just the code.** Three rules govern the whole catalog:
 
 1. **The pipeline short-circuits per phase.** Order is `lex → parse → typeck → eval → check`.

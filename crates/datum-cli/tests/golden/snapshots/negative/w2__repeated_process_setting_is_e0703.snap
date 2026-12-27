@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w2__repeated_process_setting_is_e0703.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1960 bytes, sha256 3431341df289d99465d017c58722ae274240bcb05f25c44a554d001ee67db5a1
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 355 bytes, sha256 e2fdfeab2799dfe6144504d5dd2adb00c9b37db3248ca2ce6abf03a3847fcd1e
+----- stdout -----
+----- stderr -----
 [E0703] Error: setting `infill` is given more than once
-   ╭─[ crates/datum-cli/tests/golden/negative/w2__repeated_process_setting_is_e0703.datum:1:40 ]
-   │
- 1 │ fn main() { process fdm { infill: 0.2, infill: 0.3 }; emit box(1mm, 1mm, 1mm); }
-   │                                        ───┬──  
-   │                                           ╰──── setting `infill` is given more than once
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w2__repeated_process_setting_is_e0703.datum:1:40-46
+    1 | fn main() { process fdm { infill: 0.2, infill: 0.3 }; emit box(1mm, 1mm, 1mm); }
 error: `crates/datum-cli/tests/golden/negative/w2__repeated_process_setting_is_e0703.datum` rejected with 1 error
 ----- end -----

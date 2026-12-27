@@ -5,10 +5,10 @@ $ datum check examples/linear_pattern.datum
 exit: 0
 stdout: 141 bytes, sha256 b7e846f022d17ad36ee36b5939bac651118df4b2a28acc92a4e8996f4a99a0ec
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: peg_row [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for peg_row (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

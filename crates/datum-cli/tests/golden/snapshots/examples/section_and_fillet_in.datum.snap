@@ -5,10 +5,10 @@ $ datum check examples/section_and_fillet_in.datum
 exit: 0
 stdout: 135 bytes, sha256 9860a8e7b4503c6bbfd676373009695538ff6a289671ed3f7fe68f43a9cfc0b0
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: dock [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for dock (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

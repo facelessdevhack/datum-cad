@@ -4,24 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__builtin_arity_is_checked.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2836 bytes, sha256 266bc46c5dbabe2a6f1c6c674bc1edfc568fa204ac5ca095058654cb665b77a9
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 526 bytes, sha256 a59733dee9de73cf0aa43a134f5b5cf757cce43e1bc3e5cc92010cb8f12d2842
+----- stdout -----
+----- stderr -----
 [E0100] Error: `cylinder` takes 3 argument(s), found 2
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__builtin_arity_is_checked.datum:4:24 ]
-   │
- 4 │                 return cylinder(2.0mm, axis);
-   │                        ──────────┬──────────  
-   │                                  ╰──────────── `cylinder` takes 3 argument(s), found 2
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__builtin_arity_is_checked.datum:4:24-45
+    4 |                 return cylinder(2.0mm, axis);
 [E0100] Error: argument 2 of `cylinder` expects `Length`, found `Axis`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__builtin_arity_is_checked.datum:4:40 ]
-   │
- 4 │                 return cylinder(2.0mm, axis);
-   │                                        ──┬─  
-   │                                          ╰─── argument 2 of `cylinder` expects `Length`, found `Axis`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__builtin_arity_is_checked.datum:4:40-44
+    4 |                 return cylinder(2.0mm, axis);
 error: `crates/datum-cli/tests/golden/negative/typeck__builtin_arity_is_checked.datum` rejected with 2 errors
 ----- end -----

@@ -24,7 +24,7 @@
 //! bound, else PASS.
 
 use datum_core::assembly::AssemblyGraph;
-use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::diag::SourceMap;
 use datum_core::discharge::Status;
 use datum_core::ir::Design;
 use datum_core::ride_motion::{ClearanceReport, RideMotion};
@@ -700,8 +700,6 @@ fn link_structure_margin(design: &Design, graph: &AssemblyGraph, rm: &RideMotion
 
 /// Print the deterministic report and its source diagnostics.
 pub fn print_report(outcome: &MotionOutcome, source: &SourceMap) {
-    print!("{}", outcome.report);
-    if !outcome.diagnostics.is_empty() {
-        eprint!("{}", render_all_mapped(&outcome.diagnostics, source));
-    }
+    crate::report::text(&outcome.report);
+    crate::report::diagnostics(&outcome.diagnostics, source);
 }

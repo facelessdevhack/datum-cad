@@ -43,26 +43,9 @@ fn run(args: &[&str], cache: Option<&Path>, env: &[(&str, &str)]) -> (Option<i32
     let out = cmd.output().expect("run datum");
     (
         out.status.code(),
-        strip_ansi(&String::from_utf8_lossy(&out.stdout)),
-        strip_ansi(&String::from_utf8_lossy(&out.stderr)),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
     )
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' && chars.peek() == Some(&'[') {
-            for d in chars.by_ref() {
-                if d.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// The 60 × 10 × 10 mm PETG cantilever: clamped at x = 0, 50 N down at x = 60.

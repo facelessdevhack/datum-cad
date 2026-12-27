@@ -5,10 +5,10 @@ $ datum check crates/datum-cli/tests/golden/positive/w7_two_emits_joint.datum
 exit: 0
 stdout: 266 bytes, sha256 c15f4a055e65666fc083bd8e16a8f6fed36ab001abe8a76c552b1ee690ded099
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: compiled 2 deliverables: c [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`}, cylinder [fdm]; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for c (fdm), cylinder (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

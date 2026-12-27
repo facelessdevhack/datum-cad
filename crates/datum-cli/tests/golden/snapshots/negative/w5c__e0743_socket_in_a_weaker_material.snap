@@ -4,17 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5c__e0743_socket_in_a_weaker_material.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2040 bytes, sha256 97e1ee49b87bb6a64a705c49fb3d0f02cef89a396f1a00de27bb96aacf0a3f21
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 683 bytes, sha256 ab318c6d1d5e566c1dd38d58ee2565bef01c8e16d7067537c82cb4dd8bc192dc
+----- stdout -----
+----- stderr -----
 [E0743] Error: ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: LOCKED HOLD TOO WEAK: the finger roots (bending + tension) break at 18.389N (proven lower bound, by strength at 70% of the tabulated strength, K_t included), less than 1.25 × the required 30N. Fix: use a stronger material, a larger joint, or a lower required hold; print the socket with its joint axis in the layer plane (the finger roots then pull along the layers)
-    ╭─[ crates/datum-cli/tests/golden/negative/w5c__e0743_socket_in_a_weaker_material.datum:14:5 ]
-    │
- 14 │     joint(sock, ball, lock);
-    │     ───────────┬───────────  
-    │                ╰───────────── ball snap_locked Ø14mm joint `cup` ⟵ `hanger`: LOCKED HOLD TOO WEAK: the finger roots (bending + tension) break at 18.389N (proven lower bound, by strength at 70% of the tabulated strength, K_t included), less than 1.25 × the required 30N. Fix: use a stronger material, a larger joint, or a lower required hold; print the socket with its joint axis in the layer plane (the finger roots then pull along the layers)
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w5c__e0743_socket_in_a_weaker_material.datum:14:5-28
+    14 |     joint(sock, ball, lock);
 error: `crates/datum-cli/tests/golden/negative/w5c__e0743_socket_in_a_weaker_material.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/text__e0540_only_blanks.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2219 bytes, sha256 44381bac0fb873f816e38851cd46a890ebbe62960b619cbb141953ca68690a85
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 355 bytes, sha256 a078917a3f877ba36daa066cdae3cae017449c41a8eb3b512f5f6a14d6874960
+----- stdout -----
+----- stderr -----
 [E0540] Error: the text has only blanks: it needs at least one letter
-   ╭─[ crates/datum-cli/tests/golden/negative/text__e0540_only_blanks.datum:1:45 ]
-   │
- 1 │ fn main() { process fdm; require(text_width(" \n\t ", 5mm) < 40mm); emit box(1mm, 1mm, 1mm); }
-   │                                             ────┬───  
-   │                                                 ╰───── the text has only blanks: it needs at least one letter
-───╯
-
+  at crates/datum-cli/tests/golden/negative/text__e0540_only_blanks.datum:1:45-53
+    1 | fn main() { process fdm; require(text_width(" \n\t ", 5mm) < 40mm); emit box(1mm, 1mm, 1mm); }
 error: `crates/datum-cli/tests/golden/negative/text__e0540_only_blanks.datum` rejected with 1 error
 ----- end -----

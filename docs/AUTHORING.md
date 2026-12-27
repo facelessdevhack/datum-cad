@@ -1,9 +1,12 @@
 # datum CAD — AI Author Guide (v2)
 
+**New to datum? Read the [quick start](QUICKSTART.md) first, and [MECHANISMS.md](MECHANISMS.md) for machines.** This is the long
+manual: look up the chapter you need, or ask `datum help <name>`.
+
 You are generating **datum** source: a small, deterministic, fully type-checked CAD
 DSL. The compiler is the judge. Your job is to emit a program that passes
 `datum check`, then (if asked) `datum build`/`datum verify`. This guide is the
-single reference you read before generating. Every signature, rule, error code, and
+full author reference. Every signature, rule, error code, and
 example here was extracted from the Rust compiler at `crates/datum-core/src/` and
 verified by compiling against the real `datum` binary (the default build, **with the
 geometry kernel on**).
@@ -1842,15 +1845,16 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
 
 1. **Generate** the program (file or directory).
 2. **Run `datum check <path>`.** Exit 0 + an `OK:` line = it compiles. Otherwise it
-   prints one or more `[Exxxx] Error: <message>` lines with a source caret, and exits
-   non-zero. (`check` is static only — it never runs geometry.)
+   prints one or more `[Exxxx] Error: <message>` lines with their place in the source, and
+   exits non-zero. (`check` is static only — it never runs geometry.)
 3. **Read the code + message.** The message is precise and is your repair signal.
-   Use the table in §11 to understand the code class.
-4. **Repair the smallest thing** the caret points at, then re-run `datum check`.
+   Use `datum help Exxxx`, or the table in §11 to understand the code class.
+4. **Repair the smallest thing** at that place, then re-run `datum check`.
 5. When `check` is green and the design has obligations, run **`datum verify <path>`**
    (measures real geometry: PASS/FAIL/INDETERMINATE) or **`datum build <path> -o
    out.stl`** (also exports). For assemblies, run **`datum assembly <path>`** (loose
-   parts / collisions / fastener access / insertion order). To order the design's
+   parts / collisions / fastener access / insertion order; with `--brief` only what matters of a
+   long report). To order the design's
    purchasable parts, run **`datum bom <path>`** — a deterministic, counted, sorted
    bill of materials (`Qty | Norm | Designation | Kind`) of its standard parts (an
    empty BOM is still exit 0).
@@ -1881,7 +1885,7 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
    colour is what.
 9. **Show it to the user.** With the `datum mcp` server registered, `open(design)` gives you a
    link for them; they click what they mean and you get the source line with their words. See
-   [AGENTS.md → Viewer](../AGENTS.md#viewer).
+   [VIEWER_AGENT.md](VIEWER_AGENT.md).
 
 CLI exit codes: `0` accepted (and all obligations measured + passing); `1` rejected
 (hard errors) **or** a measured obligation/collision hard-FAILs; `2` usage/I/O (file

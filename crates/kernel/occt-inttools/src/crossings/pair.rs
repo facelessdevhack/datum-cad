@@ -19,6 +19,9 @@ pub(super) enum Verdict {
 /// Which cut says the most, if that can be told: whether of the first piece, and across which parameter.
 pub(super) type Cut = (bool, usize);
 
+/// Distances below this part of the tolerance say nothing.
+const ROUNDING: f64 = 1e-3;
+
 /// How far the second derivatives of a piece are off those of its middle: for the piece, and for its first derivatives.
 struct Rest {
     all: f64,
@@ -196,10 +199,11 @@ pub(super) fn judge_edge(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Ve
     side_by_side(a, b, tol)
 }
 
-/// The largest of the parts of `a` and `b` by their parameters: which to cut.
-fn largest(a: [f64; 2], b: [f64; 2]) -> Option<Cut> {
+/// The largest of the parts of `a` and `b` by their parameters: which to cut. None if all are but rounding: a plane beside
+/// a sheet of straight lines would be cut again and again one way, and no cut of it tells more.
+fn largest(a: [f64; 2], b: [f64; 2], tol: f64) -> Option<Cut> {
     let all = [(a[0], (true, 0)), (a[1], (true, 1)), (b[0], (false, 0)), (b[1], (false, 1))];
-    all.into_iter().filter(|x| x.0 > 0.0).max_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1)
+    all.into_iter().filter(|x| x.0 > ROUNDING * tol).max_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1)
 }
 
 /// Whether a distance with the slope `g` in the middle, `h` as its second derivatives and `wrong` as the error of its slope
@@ -233,7 +237,7 @@ impl Gap {
             return Some(Verdict::Apart);
         }
         // (Where one lies in the other, which of them is above is but rounding.)
-        if (-low).max(high) < 1e-3 * tol {
+        if (-low).max(high) < ROUNDING * tol {
             return Some(Verdict::Contact);
         }
         if self.wrong.is_some_and(|wrong| falls_one_way(self.g, self.h, wrong)) {
@@ -270,7 +274,7 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     let by = |[uu, uv, vv]: [f64; 3]| [0.5 * (uu.abs() + uv.abs()), 0.5 * (vv.abs() + uv.abs())];
     let shift = [0, 1].map(|k| tangent[k].iter().flat_map(|x| by(*x)).sum::<f64>() + sizes[k] * rest);
     if shift.iter().any(|s| *s > 1.0) {
-        return Verdict::Open(largest(by(a.1.bend.most), by(b.1.bend.most)));
+        return Verdict::Open(largest(by(a.1.bend.most), by(b.1.bend.most), tol));
     }
     // (Between where it is and where it is taken to be: at most half of that beyond the border.)
     let loose = shift.map(|s| s * (1.0 + 0.5 * shift[0].max(shift[1])));
@@ -336,7 +340,7 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
             (0..2).for_each(|i| (mine[i], its[i]) = (mine[i].max(bent[0][i]), its[i].max(bent[1][i])));
         }
         let is_uneven = its[0].max(its[1]) > mine[0].max(mine[1]) && a.0.reach < 0.25 * b.0.reach;
-        return Verdict::Single(if is_uneven { largest(mine, its) } else { largest(own, others) });
+        return Verdict::Single(if is_uneven { largest(mine, its, tol) } else { largest(own, others, tol) });
     }
     // Two neighbours that go over into each other touch along their common border, and their angle there is nothing or
     // nearly so. What tells them is on which side of the border each lies.
@@ -369,5 +373,5 @@ fn side_by_side(a: (&Node, &Piece), b: (&Node, &Piece), tol: f64) -> Verdict {
     for i in 0..2 {
         own[i] = own[i].max(g[i].abs() + 0.5 * h[2 * i].abs() + 0.5 * h[1].abs());
     }
-    Verdict::Open(largest(own, others))
+    Verdict::Open(largest(own, others, tol))
 }

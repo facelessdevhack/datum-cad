@@ -4,21 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/lap_dovetail__e0797_sharp_neck_too_thin.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3376 bytes, sha256 f9d0b35d002214fa45a43b18b4e66baeca6c52284d7f3cd658208cc8681cff4d
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 783 bytes, sha256 f8cc1ac802dd722d592f336637e4e792699305f92be44d780f33f5f3736310fc
+----- stdout -----
+----- stderr -----
 [E0797] Error: the tail is TOO WEAK for the pull-apart 300N: the neck (tension, sharp-corner K_t) carries only 118.768N < 1.25 × 300N (70 % of pla's tabulated strength; neck 118.768N with K_t 5.988, ears 911.752N, flanks 531.966N) — widen the neck to ≥ 12.63mm, make the plate taller, use more tails (each carries its own `hold`) or a stronger material
-    ╭─[ crates/datum-cli/tests/golden/negative/lap_dovetail__e0797_sharp_neck_too_thin.datum:11:5 ]
-    │
-  4 │     let d = lap_dovetail(4mm, 6mm, 5mm, 14deg, 300N, supported);
-    │             ─────────────────────────┬─────────────────────────  
-    │                                      ╰─────────────────────────── the dovetail
-    │ 
- 11 │     joint(s, t);
-    │     ─────┬─────  
-    │          ╰─────── the tail is TOO WEAK for the pull-apart 300N: the neck (tension, sharp-corner K_t) carries only 118.768N < 1.25 × 300N (70 % of pla's tabulated strength; neck 118.768N with K_t 5.988, ears 911.752N, flanks 531.966N) — widen the neck to ≥ 12.63mm, make the plate taller, use more tails (each carries its own `hold`) or a stronger material
-────╯
-
+  at crates/datum-cli/tests/golden/negative/lap_dovetail__e0797_sharp_neck_too_thin.datum:11:5-16
+    11 |     joint(s, t);
+  at crates/datum-cli/tests/golden/negative/lap_dovetail__e0797_sharp_neck_too_thin.datum:4:13-64: the dovetail
+    4 |     let d = lap_dovetail(4mm, 6mm, 5mm, 14deg, 300N, supported);
 error: `crates/datum-cli/tests/golden/negative/lap_dovetail__e0797_sharp_neck_too_thin.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

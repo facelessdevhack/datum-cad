@@ -5,10 +5,10 @@ $ datum check examples/path_rail_track.datum
 exit: 0
 stdout: 197 bytes, sha256 b029497fe989d32b6b2c84269d04994c51250209436645504e0c993b2193c010
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: compiled 2 deliverables: track [fdm], carriage_poses [fdm]; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for carriage_poses (fdm), track (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

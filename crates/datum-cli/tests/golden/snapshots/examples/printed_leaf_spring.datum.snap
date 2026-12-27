@@ -4,19 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check examples/printed_leaf_spring.datum
 exit: 0
 stdout: 231 bytes, sha256 f1e190cee6dd88d771cb4af02b8c79cf24d7cf66fd43395754b503dd95797fa7
-stderr: 1712 bytes, sha256 3e32a1f28e0e341deb27062b1b726133e0f9e8ff3be96d2a0740db390db2ca22
------ stdout (ANSI styling stripped) -----
+stderr: 159 bytes, sha256 1add044bcafc55d4376e7a163d1d7d696f3d5b1376afc450f51981c03f4116f4
+----- stdout -----
 OK: assembly [fdm] {assembly: 3 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
-    ╭─[ examples/printed_leaf_spring.datum:31:5 ]
-    │
- 31 │     obligation(spring_force(bias) >= 0.15N, fdm);
-    │     ──────────────────────┬─────────────────────  
-    │                           ╰─────────────────────── 1 obligation deferred to post-build
-────╯
-
+  at examples/printed_leaf_spring.datum:31:5-49
+    31 |     obligation(spring_force(bias) >= 0.15N, fdm);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 1
