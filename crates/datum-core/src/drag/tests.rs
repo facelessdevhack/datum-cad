@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::assembly::{build_graph_for, connector_is_located, world_interface_frame, SolveResult};
-use crate::joints::{JointReport, JointRequest, JointValue};
+use crate::joints::{JointReport, JointRequest, JointValue, SetBy};
+use crate::mechanism;
 use crate::module::tests::TempTree;
 use crate::units::Quantity;
 
