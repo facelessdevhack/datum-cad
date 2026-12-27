@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.4.0] - 2026-12-28
+
+### Added
+
+- **`place(x);` says what a machine stands in** (a field, a base plate, a rack; #189). It is left out of the search for the order of assembly. The
+  finished machine is checked against it as before, and so are the bolts that go into it.
+
+### Changed
+
+- **Every other bought part is an obstacle now**, also one that is attached to the ground part, that the ground part goes through, or that stands
+  between two parts beside springs. They were left out without a word, so parts were led through them (#189, #190). A bought part that nothing fixes gets
+  a step of its own.
+- **Designs that stand in something need the new word.** Without it the order can be NO-ORDER or take longer; the message names the part and the
+  line to write, `place(<name>);`.
+
+### Fixed
+
+- **A bolt into the place is checked against all of it**: one with a beam of the place over its head was called reachable.
+- **The wire of a spring that lies wholly inside an obstacle is no longer called clear** (#233).
+- **The messages about parts that keep a machine apart name the ones that are really in the way** (#201, #202).
+
 ## [0.46.3.0] - 2026-12-27
 
 ### Fixed

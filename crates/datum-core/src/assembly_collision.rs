@@ -1404,8 +1404,9 @@ fn wire_clearance(
         return Ok(0.0);
     }
     let obstacle = other.ok_or_else(|| GeometryError::new("obstacle solid is unavailable"))?;
+    // (Apart, not only with a gap between the surfaces: a wire inside the obstacle has one, too.)
     if box_gap(&body_box, &other_box).is_some_and(|gap| gap > reach)
-        || backend.distance(body, obstacle)? > reach
+        || backend.separation_exceeds(body, obstacle, reach)?
     {
         return Ok(0.0);
     }
@@ -2540,6 +2541,9 @@ mod tests {
         boolean_errors: bool,
         /// The distance (so the separation) of every pair; `None`: the stub's (unmeasurable).
         separation: Option<f64>,
+        /// Whether one of a pair lies wholly inside the other: a distance between the surfaces, and
+        /// no separation.
+        inside: bool,
         /// The two values `common_volume` lies between, when no more is known of it.
         between: Option<[f64; 2]>,
     }
@@ -2553,6 +2557,7 @@ mod tests {
                 boxed: 0,
                 boolean_errors: false,
                 separation: None,
+                inside: false,
                 between: None,
             }
         }
@@ -2589,6 +2594,12 @@ mod tests {
             match self.separation {
                 Some(d) => Ok(d),
                 None => self.inner.distance(a, b),
+            }
+        }
+        fn separation(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            match self.inside {
+                true => Ok(0.0),
+                false => self.distance(a, b),
             }
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
@@ -3034,6 +3045,45 @@ mod tests {
         let report = check_collisions(&d, &g, &mut touching);
         assert_eq!(touching.booleans, 3);
         assert!(report.pairs.iter().all(|p| p.status == Status::Fail));
+    }
+
+    // Value: protects=a spring's wire that lies wholly inside an obstacle is not clear of it, however far it is
+    // from the obstacle's surface (#233); fails_when=the gap between the surfaces is taken for room, so the
+    // stock-sized wire passes; why_new=nothing asked `wire_clearance` alone (its callers measure the overlap of
+    // the nominal wire before); seam=scripted backend; no_claim=what the kernel says of such a pair
+    #[test]
+    fn a_wire_inside_an_obstacle_is_not_clear_of_it() {
+        let d = design_of(include_str!("../../../examples/extension_spring.datum"));
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let poses = spring_pose::resolve_poses(&d, &g, &solved);
+        let pose = poses.general.first().expect("an extension spring");
+        let measured = |inside: bool| {
+            let mut b = FakeBackend {
+                separation: Some(5.0),
+                inside,
+                ..FakeBackend::with_common_volume(3.0)
+            };
+            let [wire, obstacle] = [1.0, 20.0].map(|size| b.box3(size, size, size).unwrap());
+            let stock = WireClearance {
+                growth: 0.1,
+                stock_body: Some(wire),
+            };
+            let stocks = [stock, WireClearance::default()];
+            let wire = (wire, None);
+            wire_clearance(
+                &mut b,
+                pose,
+                wire,
+                (Some(obstacle), None),
+                None,
+                stocks,
+                None,
+            )
+            .unwrap()
+        };
+        assert_eq!(measured(true), 3.0);
+        assert_eq!(measured(false), 0.0, "5 mm beside it");
     }
 
     #[test]
