@@ -2763,8 +2763,13 @@ fn discharge_one(
             metric: None,
             detail: format!(
                 "unsupported obligation predicate (no measurement defined for `{}`); \
-                 left indeterminate, not silently passed",
-                obligation.description
+                 {}left indeterminate, not silently passed",
+                obligation.description,
+                obligation
+                    .way_out
+                    .as_ref()
+                    .map(|way| format!("{way}; "))
+                    .unwrap_or_default()
             ),
             span: obligation.span,
             code: None,

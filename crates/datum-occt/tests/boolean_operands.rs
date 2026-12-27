@@ -734,6 +734,104 @@ fn a_wrong_solid_of_a_banked_rail_is_still_an_error() {
     );
 }
 
+/// Whether a point lies within a body, by how often a ray from it goes through the body's triangles.
+#[cfg(not(feature = "opencascade"))]
+fn encloses(mesh: &datum_core::geom::TriMesh, p: [f64; 3]) -> bool {
+    let minus = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let triple = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        a[0] * (b[1] * c[2] - b[2] * c[1])
+            + a[1] * (b[2] * c[0] - b[0] * c[2])
+            + a[2] * (b[0] * c[1] - b[1] * c[0])
+    };
+    let ray = [0.4713, 0.3131, 0.8245];
+    let crossings = mesh.tris.iter().filter(|tri| {
+        let [a, b, c] = tri.map(|i| minus(mesh.positions[i as usize], p));
+        let sides = [triple(ray, a, b), triple(ray, b, c), triple(ray, c, a)];
+        let whole = sides[0] + sides[1] + sides[2];
+        // (The ray meets the triangle's plane at triple(a, b, c) / whole of its length.)
+        (sides.iter().all(|s| *s > 0.0) || sides.iter().all(|s| *s < 0.0))
+            && triple(a, b, c) / whole > 0.0
+    });
+    crossings.count() % 2 == 1
+}
+
+// Value: protects=a banked rail and a dovetail tail whose upper faces cross at 0.1 degrees are one body (issue #227); fails_when=the fuse is refused, or the volumes or points say that a part is missing or left over; why_new=it was E0417
+#[cfg(not(feature = "opencascade"))]
+#[test]
+fn a_banked_rail_and_a_dovetail_tail_are_one_body() {
+    for (degrees, turns) in [(25.0_f64, 7.0), (33.0, 7.0), (12.0, 7.0)] {
+        let rail = format!("rail({degrees}deg, 0mm, {turns:.1})");
+        let mut b = backend();
+        let (x, y) = (build(&mut b, RAIL, &rail), build(&mut b, RAIL, "tail()"));
+        let (shared, tail) = (b.common_volume(x, y).unwrap(), b.volume(y).unwrap());
+        let fuse = b
+            .fuse(x, y)
+            .unwrap_or_else(|e| panic!("{rail}: {}", e.message));
+        let cut = b
+            .cut(x, y)
+            .unwrap_or_else(|e| panic!("{rail}: {}", e.message));
+        close(
+            b.volume(fuse).unwrap(),
+            RAIL_VOLUME + tail - shared,
+            1e-6,
+            &rail,
+        );
+        close(b.volume(cut).unwrap(), RAIL_VOLUME - shared, 1e-6, &rail);
+
+        let meshes = [fuse, cut, y].map(|h| b.triangulate(h, 0.02).unwrap());
+        let (mut n, mut inside) = (0_u32, [0; 3]);
+        for i in 0..600_u32 {
+            // Points spread evenly round the place where the tail goes into the rail.
+            let part = |step: f64| (0.5 + f64::from(i) * step).fract();
+            let p = [
+                -1.6 + 3.0 * part(0.819_172_513),
+                -7.5 + 15.0 * part(0.671_043_607),
+                -0.5 + 11.0 * part(0.549_700_478),
+            ];
+            let t = (p[1] + 30.0) / 1130.0;
+            let roll = degrees.to_radians()
+                * (turns * std::f64::consts::TAU * t * t * t * (10.0 - 15.0 * t + 6.0 * t * t))
+                    .sin();
+            let (across, up) = (
+                p[0] * roll.cos() - p[2] * roll.sin(),
+                p[0] * roll.sin() + p[2] * roll.cos(),
+            );
+            let walls = [3.0 - (across + 3.0).abs(), 5.0 - (up - 5.0).abs()];
+            let in_tail = encloses(&meshes[2], p);
+            // (The triangles are up to 0.02 off.)
+            let near_tail = [-0.03, 0.03].iter().any(|d| {
+                (0..3).any(|axis| {
+                    encloses(
+                        &meshes[2],
+                        std::array::from_fn(|k| p[k] + if k == axis { *d } else { 0.0 }),
+                    ) != in_tail
+                })
+            });
+            if near_tail || walls.iter().any(|d| d.abs() < 0.03) {
+                continue;
+            }
+            n += 1;
+            let in_rail = walls.iter().all(|d| *d > 0.0);
+            for (k, wanted) in [in_rail || in_tail, in_rail && !in_tail]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    encloses(&meshes[k], p),
+                    wanted,
+                    "{rail}: result {k} at {p:?}"
+                );
+                inside[k] += u32::from(wanted);
+            }
+            inside[2] += u32::from(in_rail && in_tail);
+        }
+        assert!(
+            n > 450 && inside.iter().all(|k| *k > 20),
+            "{rail}: {n} points, inside {inside:?}"
+        );
+    }
+}
+
 // Value: protects=the three answers of the volume check: a result outside the bounds by more than the volumes may be off is E0417, one inside them is let through, and one whose volumes are not known that closely is an error that does not claim a wrong solid; fails_when=the error of a volume widens the bound without limit (a silent pass) or is left out of it (a spurious E0417); why_new=no real solid measures that badly; seam=check_boolean_volume; no_claim=how the volumes and their errors are measured (the tests above).
 // (Not with the Rust kernel: `check_boolean_volume` is a function of the C++ side alone.)
 #[cfg(feature = "opencascade")]

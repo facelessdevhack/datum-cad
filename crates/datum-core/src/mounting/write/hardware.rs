@@ -78,20 +78,37 @@ impl Writer<'_> {
                 // A bolt comes to what its head bears on, a nut to its panel.
                 let mut onto = step.members[0];
                 let mut text = match step.kind {
-                    HardwareKind::Bolt { screw, washer } => {
+                    HardwareKind::Bolt { screw, washer, nut } => {
                         onto = step.members[1];
                         let n = together.len();
                         let washer = washer.map_or_else(String::new, |w| {
                             let each = if n == 1 { "with" } else { "each with" };
                             format!(", {each} {} under the head,", part(w))
                         });
+                        let each = if n == 1 { "" } else { "each " };
+                        let nut = nut.map_or_else(String::new, |i| {
+                            let is_nut = (design.standard_parts.get(i))
+                                .is_some_and(|p| p.kind == crate::ir::StandardPartKind::HexNut);
+                            match is_nut {
+                                true => format!(", {each}with its nut {} under `{holds}`,", part(i)),
+                                false => format!(
+                                    ", {each}into its {} in `{holds}` (which goes in first),",
+                                    part(i)
+                                ),
+                            }
+                        });
+                        // (One comma between the two.)
+                        let washer = match nut.is_empty() {
+                            true => washer.as_str(),
+                            false => washer.trim_end_matches(','),
+                        };
                         let (they, hold, go) = if n == 1 {
                             ("it", "holds", "goes")
                         } else {
                             ("they", "hold", "go")
                         };
                         let mut text = format!(
-                            "Put in {n} x {}{washer} and tighten: {they} {hold} `{held}` to `{holds}`",
+                            "Put in {n} x {}{washer}{nut} and tighten: {they} {hold} `{held}` to `{holds}`",
                             part(screw)
                         );
                         if step.path.is_none() {

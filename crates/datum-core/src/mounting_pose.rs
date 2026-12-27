@@ -485,6 +485,7 @@ impl Solids<'_> {
             && c.cd_override == d.cd_override
             && purchased(c.fastener(), d.fastener())
             && purchased(c.washer(), d.washer())
+            && purchased(c.nut, d.nut)
             && same_interface((c.a, x.a), (d.a, y.a))
             && same_interface((c.b, x.b), (d.b, y.b))
     }

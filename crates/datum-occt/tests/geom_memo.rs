@@ -17,7 +17,7 @@ use common::observe::{bits, measure, observe};
 use common::scratch;
 use datum_core::assembly::{build_graph, solve};
 use datum_core::geom::{lower_shape_to, lower_with_placements_with_warnings, GeometryBackend};
-use datum_core::ir::Design;
+use datum_core::ir::{Design, Shape, ShapeKind};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
@@ -125,17 +125,17 @@ fn connector_placements_do_not_reuse_unplaced_boolean_results() {
             glue(provide(a.head, Pad { d: 1mm }, move(marker, OFFSET, 0mm, 0mm)),
                  provide(b.tail, Pad { d: 1mm }, marker));
             let cutter = move(cylinder(2mm, 4mm, datum_z()), 3mm, 3mm, 0mm);
-            emit cut(COMBINE(a, b), cutter);
-            emit assembly(a, b);
+            emit assembly(a, b, cut(COMBINE(a, b), cutter));
         }
     ";
     let build = |b: &mut OcctBackend, combine: &str, offset: &str| {
         let compiled = compile(&source.replace("COMBINE", combine).replace("OFFSET", offset));
         assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
         let design = compiled.design.expect("evaluated");
-        let root = compiled.emits[0].shape.expect("made deliverable");
-        // The global graph is the second deliverable, so its glue places b in the fuse.
-        let (h, _) = lower_shape_to(&design, b, root).expect("lowered");
+        // The assembly places its parts by the glue, and the same poses hold in the group that is cut.
+        let is_cut = |s: &&Shape| matches!(s.kind, ShapeKind::Cut);
+        let cut = design.shapes.iter().find(is_cut).expect("the cut").id;
+        let (h, _) = lower_shape_to(&design, b, cut).expect("lowered");
         b.measure_bbox_tight(h).expect("bounds").max[0]
     };
     for combine in ["fuse", "union"] {

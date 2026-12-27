@@ -2598,16 +2598,7 @@ pub fn joint_sites_over(
             .find(|(_, c)| c.kind.lock() == Some(k) && c.a == conn.a)
             .map(|(li, lc)| {
                 let edge = graph.edges.iter().find(|e| e.connector == li);
-                let member = edge.and_then(|e| {
-                    let owner = crate::assembly::interface_owner(design, lc.b);
-                    if owner == Some(e.a) {
-                        Some(e.a)
-                    } else if owner == Some(e.b) {
-                        Some(e.b)
-                    } else {
-                        None
-                    }
-                });
+                let member = edge.map(|e| e.b);
                 let ls = shape_of(member, lc.b);
                 LockSite {
                     connector: li,
