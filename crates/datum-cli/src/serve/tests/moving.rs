@@ -279,6 +279,28 @@ async fn ask(tab: &mut Browser, request: u64, generation: u64) -> Result<i32, Qu
     answer.await.map(mover)
 }
 
+// Value: protects=a tab keeps the processes of the two scenes it can have, not of every build it
+// names; fails_when=a long list keeps them all.
+#[tokio::test]
+async fn a_tab_keeps_two_processes_whatever_it_names() {
+    let bench = robot(DESIGN, |_| {}).await;
+    let mut tab = Browser::connect(&bench).await;
+    let mut children = Vec::new();
+    for build in 1..=3 {
+        if build > 1 {
+            bench.show().await;
+        }
+        tab.say(&ClientMsg::RefersTo {
+            builds: (1..=build).collect(),
+            scenes: (1..=build).collect(),
+        })
+        .await;
+        children.push(ask(&mut tab, build, build).await.unwrap());
+    }
+    gone(children[0]).await;
+    assert_eq!(ask(&mut tab, 4, 2).await, Ok(children[1]));
+}
+
 // Value: protects=numbers and nodes a page cannot have reach no child; fails_when=one is passed on.
 #[tokio::test]
 async fn numbers_that_are_none_start_no_child() {
