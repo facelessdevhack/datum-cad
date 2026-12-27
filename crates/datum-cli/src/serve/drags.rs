@@ -157,3 +157,107 @@ impl Drag {
         };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use datum_view_proto::{Limit, MoveRow, Settle, SourceRef};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn step(drag: u64) -> Query {
+        Query::Move(MoveRow {
+            drag,
+            assembly: 4,
+            row: 0,
+            value: 20.0,
+            from: Vec::new(),
+        })
+    }
+
+    fn stopped() -> Answer {
+        Answer::Stand(Stand {
+            at: Vec::new(),
+            moved: Vec::new(),
+            values: Vec::new(),
+            left: 10.0,
+            end: StandEnd::Stopped {
+                by: vec![Limit {
+                    row: Some(0),
+                    name: "hub".into(),
+                    value: 9.0,
+                    unit: "mm".into(),
+                    source: Some(SourceRef {
+                        file: "m.datum".into(),
+                        line: 7,
+                        ..SourceRef::default()
+                    }),
+                }],
+            },
+        })
+    }
+
+    // Value: protects=every drag leaves a line that says how many steps it took, what stopped it,
+    // how it ended and which numbers came of it; fails_when=one of them is missing from the log,
+    // or each step writes a line.
+    #[test]
+    fn the_log_has_one_line_for_a_drag_and_one_for_its_numbers() {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut drags = Drags::new(3);
+            let took = Duration::from_millis(2);
+            drags.heard(Some(1), &step(1), Ok(&stopped()), took);
+            drags.heard(Some(1), &step(1), Ok(&stopped()), took);
+            let settle = Query::Settle(Settle {
+                drag: 1,
+                assembly: 4,
+                from: Vec::new(),
+                at: Vec::new(),
+            });
+            let numbers = Answer::Settled(Settled::Refused {
+                diagnostics: Vec::new(),
+            });
+            drags.heard(Some(1), &settle, Ok(&numbers), took);
+            // The next one is never let go.
+            let gone = QueryError::NoScene;
+            drags.heard(Some(1), &step(2), Err(&gone), took);
+            drags.end_all();
+        });
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 3, "{log}");
+        assert!(lines[0].contains("no numbers"), "{log}");
+        for part in [
+            "drag=1",
+            "steps=2",
+            "stopped=\"hub at 9 mm (m.datum:7)\"",
+            "how=\"let go\"",
+        ] {
+            assert!(lines[1].contains(part), "{part}: {log}");
+        }
+        for part in ["drag=2", "how=\"given up\"", "failed="] {
+            assert!(lines[2].contains(part), "{part}: {log}");
+        }
+    }
+}

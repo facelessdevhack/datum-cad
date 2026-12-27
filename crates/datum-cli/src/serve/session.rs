@@ -793,6 +793,10 @@ impl Session {
             },
             pins: self.built_with.clone(),
             joints: joints::values(&self.built_joints),
+            ask_joints: self
+                .panel
+                .as_ref()
+                .is_some_and(|p| p.joints.waits_for_source()),
             begun: Instant::now(),
             timeout: self.cfg.build_timeout,
             generation,
@@ -929,7 +933,10 @@ impl Session {
         };
         if let Outcome::Done(built) = &ended.finished.outcome {
             let gone = &built.summary.gone;
-            let why = self.panel.as_mut().map(|p| p.joints.gone(gone));
+            let why = self.panel.as_mut().map(|p| {
+                p.joints.source_says(built.summary.joints.as_deref());
+                p.joints.gone(gone)
+            });
             for why in why.unwrap_or_default() {
                 let what = "joint".into();
                 self.tell(&ServerMsg::Failed { what, why });

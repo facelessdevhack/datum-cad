@@ -661,6 +661,7 @@ fn said(why: &str) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::super::build::{construct, BuildArgs, Outcome};
+    use super::super::protocol::Summary;
     use super::*;
     use datum_view_proto::{BBox, Scene};
 
@@ -694,6 +695,7 @@ fn main() { process fdm; emit machine(4.5mm); }
         scene: Scene,
         known: Members,
         sources: Sources,
+        summary: Summary,
     }
 
     fn built(args: BuildArgs) -> Left {
@@ -715,6 +717,7 @@ fn main() { process fdm; emit machine(4.5mm); }
         Left {
             known: Members::of(&built.scene, built.assembled),
             scene: built.scene,
+            summary: built.summary,
             made: Made { design, args },
             sources,
             _dir: dir,
@@ -764,6 +767,20 @@ fn main() { process fdm; emit machine(4.5mm); }
         assert_eq!((arm.unit.as_str(), arm.value), ("deg", 10.0));
         let base = machine.parts.iter().find(|p| p.node == before.node("base"));
         assert_eq!(base.unwrap().moves, Moves::Fixed);
+        // What a build says of the joints when it is asked, for `show`.
+        let said = built(BuildArgs {
+            joints: Some(Default::default()),
+            ..BuildArgs::default()
+        });
+        let said = said.summary.joints.expect("asked");
+        let arm = said.iter().find(|j| j.name.members[1] == "arm").unwrap();
+        assert!(arm.angular);
+        assert!((arm.position.unwrap() - 10f64.to_radians()).abs() < 1e-12);
+        assert!(
+            arm.source.as_ref().unwrap().excerpt.contains("10deg"),
+            "{arm:?}"
+        );
+        assert!(before.summary.joints.is_none(), "not asked");
 
         // The yoke is held at a corner and pulled 2.5 mm up, then the arm turned by its row.
         let held = before.bbox("yoke").max;
@@ -1097,6 +1114,53 @@ fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
                 assert!((a - b).abs() <= most + 1e-9, "{a} {b}");
             }
             at = &stand.at;
+        }
+    }
+
+    /// A block on a rail with a socket in its panel, held by a nut, and a lid bolted onto it.
+    const HARDWARE: &str = r#"
+struct Seat { d: Length }
+struct Panel { d: Length, t: Length }
+fn up(x: Length, z: Length) -> Solid { return move(cylinder(3mm, 1mm, datum_z()), x, 0mm, z); }
+fn along() -> Solid { return move(rotate(cylinder(6mm, 4mm, datum_z()), 0, 1, 0, 90deg), 0mm, 100mm, 0mm); }
+fn main() { process fdm; emit rig(4mm); }
+fn rig(x: Length) -> Part {
+    let base = move(box(10mm, 10mm, 4mm), 0mm, 100mm, -20mm); base.name = "base";
+    let cut_hole = cut(box(80mm, 60mm, 30mm), move(cylinder(27.8mm, 40mm, datum_z()), 40mm, 30mm, -5mm));
+    let block = move(cut_hole, -40mm, -30mm, 0mm); block.name = "block";
+    rail(provide(base.a, Seat { d: 6mm }, along()), provide(block.a, Seat { d: 6.6mm }, along()), 0mm, 20mm, x);
+    provide(block.hole, Panel { d: 27.8mm, t: 2mm }, move(cylinder(2mm, 1mm, datum_z()), 0mm, 0mm, 30mm));
+    let socket = move(cylinder(27.5mm, 25mm, datum_z()), 0mm, 0mm, -25mm); socket.name = "socket";
+    provide(socket.flange, Panel { d: 27.8mm, t: 2mm }, socket);
+    let nut = cut(cylinder(34mm, 5mm, datum_z()), cylinder(27.8mm, 5mm, datum_z()));
+    panel_mount(block.hole, socket.flange, nut);
+    let lid = move(box(70mm, 10mm, 4mm), -35mm, -5mm, 40mm); lid.name = "lid";
+    for at in [-30mm, 30mm] {
+        bolt(provide(block.thread, Seat { d: 3mm }, up(at, 40mm)), provide(lid.eye, Seat { d: 3mm }, up(at, 40mm)),
+             cap_screw(M3, 10), plain_washer(M3));
+    }
+    return assembly(base, block, socket, lid);
+}
+"#;
+
+    // Value: protects=screws, washers and a panel nut go where the member goes that holds them;
+    // fails_when=a piece of hardware stays behind.
+    #[test]
+    fn hardware_goes_with_the_member_that_holds_it() {
+        let before = built_of(HARDWARE, BuildArgs::default());
+        let motion = before.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        let stand = row_to(&motion, 0, 0, 12.0, &machine.home);
+        let block = stand.moved.iter().find(|m| m.node == before.node("block"));
+        let block = block.unwrap().pose;
+        // The block, the socket, the lid, two screws, two washers and the nut: all but the base.
+        assert_eq!(stand.moved.len(), 8, "{:?}", stand.moved);
+        for moved in &stand.moved {
+            assert_ne!(moved.node, before.node("base"));
+            let apart = (moved.pose.turn.iter().zip(block.turn))
+                .chain(moved.pose.shift.iter().zip(block.shift))
+                .fold(0.0, |most: f64, (a, b)| most.max((a - b).abs()));
+            assert!(apart < 1e-9, "node {}: {:?}", moved.node, moved.pose);
         }
     }
 }
