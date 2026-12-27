@@ -332,9 +332,9 @@ fn a_message_arrives_with_every_view_and_measurement() {
         joints: Vec::new(),
     };
     assert_eq!(sent.builds().collect::<Vec<_>>(), [7, 7, 6]);
-    let text = serde_json::to_string(&ClientMsg::Send(sent.clone())).unwrap();
+    let text = serde_json::to_string(&ClientMsg::Send(Box::new(sent.clone()))).unwrap();
     let got = serde_json::from_str::<ClientMsg>(&text).unwrap();
-    assert_eq!(got, ClientMsg::Send(sent.clone()));
+    assert_eq!(got, ClientMsg::Send(Box::new(sent.clone())));
     let about_all = ViewerMessage {
         picks: Vec::new(),
         ..sent
@@ -357,6 +357,8 @@ fn the_messages_of_a_drag_survive_json() {
     let joint = Joint {
         name: "the joint between `arm` and `wrist` of `robot`".into(),
         assembly: "robot".into(),
+        copy: 2,
+        number: 1,
         members: ["arm".into(), "wrist".into()],
         source: None,
         position: None,
@@ -392,6 +394,7 @@ fn the_messages_of_a_drag_survive_json() {
             unit: "deg".into(),
             value: 0.0,
             range: Some([-90.0, 90.0]),
+            drawn: true,
             source: None,
         }],
         parts: vec![
