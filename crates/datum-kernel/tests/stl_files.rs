@@ -262,7 +262,10 @@ fn a_design_is_read_back_from_its_file_as_the_same_closed_body() {
         let told = read(path);
         std::fs::remove_file(path).unwrap();
         // (What the digits leave out, in each direction.)
-        let off = 1e-4_f64.min(1e-6 * farthest(&mesh));
+        let off = match farthest(&mesh) {
+            far if far < 1000.0 => 1e-6 * far,
+            _ => 1e-6,
+        };
         if open > 0 || !told.as_ref().is_ok_and(|told| is_body(told, &mesh, off)) {
             let right = measured(&mesh);
             wrong.push(format!(
@@ -394,6 +397,76 @@ fn what_is_small_or_thin_stays_as_it_is() {
             );
         }
     }
+}
+
+/// A cube whose lid is too far off, or not, and small triangles that lie between it and the corners of the walls.
+#[test]
+fn a_lid_that_is_off_is_not_closed_by_what_lies_between() {
+    // (A step of 32 bits is 6e-5 there: corners may be 0.0011 apart.)
+    let exact = |x: f64| format!("{x:?}");
+    let with_lid_off = |off: f64| {
+        let mut mesh = cuboid([1000.0, 0.0, 0.0], [10.0; 3]);
+        for t in mesh.iter_mut().filter(|t| t.iter().all(|p| p[2] == 10.0)) {
+            t.iter_mut().for_each(|p| p[2] += off);
+        }
+        mesh
+    };
+    let corners = [[1000.0, 0.0], [1010.0, 0.0], [1000.0, 10.0], [1010.0, 10.0]];
+    // Each a line, a place, or a triangle that has an area.
+    type Between = fn([f64; 2], f64) -> Triangle;
+    let line: Between = |[x, y], z| [[x, y, z], [x, y, z + 2e-4], [x, y, z + 5e-4]];
+    let place: Between = |[x, y], z| [[x, y, z]; 3];
+    let small: Between = |[x, y], z| [[x, y, z], [x + 4e-4, y, z + 2e-4], [x, y + 4e-4, z + 5e-4]];
+    for (name, between) in [("lines", line), ("places", place), ("triangles", small)] {
+        let mut mesh = with_lid_off(0.003);
+        let steps = (1..6).flat_map(|k| corners.map(|at| between(at, 10.0 + 5e-4 * f64::from(k))));
+        mesh.extend(steps);
+        let told = read_text("lid", &text_of(&mesh, exact));
+        assert!(told.open >= 8.0, "{name}: {told:?}");
+    }
+    // Lines take no part: they keep nothing open, either.
+    let mut mesh = with_lid_off(5.5e-4);
+    for z in [3e-4, 8e-4] {
+        mesh.extend(corners.map(|at| line(at, 10.0 + z)));
+    }
+    let told = read_text("lid", &text_of(&mesh, exact));
+    assert!((told.volume - 1000.0).abs() < 0.1, "{told:?}");
+}
+
+/// Walls that are thinner than a step of the seventh digit.
+#[test]
+fn a_thin_wall_far_out_is_as_thick_in_the_file() {
+    let mut wrong = Vec::new();
+    for at in [
+        0.0,
+        20.0,
+        150.00046,
+        999.9999,
+        1000.00046,
+        1234.00046,
+        20000.00046,
+    ] {
+        for thick in [8e-5, 1e-3] {
+            let mut c = ctx();
+            let wall = c.pin_mut().box3(thick, 1.0, 1.0).unwrap();
+            let wall = c.pin_mut().translate(wall, at, 0.0, 0.0).unwrap();
+            let name = format!("stl-files-{}-wall.stl", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let path = path.to_str().unwrap();
+            c.write_stl(wall, path, 0.01).unwrap();
+            let told = read(path);
+            std::fs::remove_file(path).unwrap();
+            // (Half a step of 1e-6 on each side; or 1/20 on each.)
+            let off = 1.1e-6_f64.max(0.11 * thick);
+            if !told
+                .as_ref()
+                .is_ok_and(|told| (told.volume - thick).abs() <= off)
+            {
+                wrong.push(format!("{thick} at {at}: {told:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The four triangles of these corners, facing outwards.

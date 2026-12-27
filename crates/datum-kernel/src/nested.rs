@@ -47,7 +47,8 @@ pub(crate) enum Stand {
 const TOUCH: f64 = 1e-4;
 
 /// How far (mm) beside a line where triangles meet the places are that are asked about: near enough that nothing else is
-/// there, or far enough where two planes are nearly one.
+/// there, or far enough where two planes are nearly one. (A surface that runs through itself by less than `NEAR` passes
+/// for one that does not: both places are beyond that.)
 const NEAR: f64 = 50.0 * TOUCH;
 const FAR: f64 = 1000.0 * TOUCH;
 

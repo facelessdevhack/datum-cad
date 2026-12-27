@@ -3,10 +3,10 @@
 //! The kernel has a reader that passes over what it cannot read. Here a file that ends too early, or holds anything
 //! else, is an error: nobody would see that a part of the body is missing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use occt_brepbuilder::make_shape_on_mesh;
-use occt_gp::{precision, Pnt};
+use occt_gp::{precision, Pnt, XYZ};
 use occt_parallel::work;
 use occt_topo::poly::Triangulation;
 use occt_topo::Shape;
@@ -126,45 +126,59 @@ fn sound(triangle: Triangle) -> Answer<Triangle> {
 const SAME_CORNER: f64 = 1e-5;
 
 /// The same for each mm of the largest coordinate of a file: a step of a number with seven digits, which is up to nine
-/// steps of a 32-bit number.
+/// steps of a 32-bit number. The digits of a file cannot tell two walls apart that are nearer than this: where the rim of
+/// such a wall has a side without one beside it, its corners on both sides may become one.
 const STEP: f64 = 9.0 * f32::EPSILON as f64;
 
 /// The triangles with one corner for all that are one but for the last digits of the file, wherever these stand in it.
 ///
 /// Only at a side of a triangle that has none beside it two places may be one: a small triangle or a thin wall whose sides
-/// all have their neighbours stays as it is. And they are joined no farther apart than closes the surface.
+/// all have their neighbours stays as it is. And they are joined no farther apart than closes the surface. All that
+/// become one lie within the limit, whatever lies between them.
 fn joined(triangles: &[Triangle]) -> Triangulation {
     let (places, triangles) = places_of(triangles);
-    let mut same = Same::new(places.len());
-    let all = (0..places.len() as u32).collect();
+    let mut one = Joined {
+        same: Same::new(places.len()),
+        boxes: places.iter().map(|p| [*p; 2]).collect(),
+        places,
+    };
     // What is nearer than this is one place to the kernel, everywhere.
-    join_near(&places, all, precision::confusion(), 0.0, &mut same);
-    let numbers = places.iter().flatten();
+    let near = precision::confusion();
+    one.join_near((0..one.places.len() as u32).collect(), near, near);
+    let numbers = one.places.iter().flatten();
     let largest = numbers.fold(0.0, |most: f64, x| most.max(x.abs()));
     let farthest = SAME_CORNER.max(STEP * largest);
+    // (A triangle without area closes a line, and is no reason to move a corner.)
+    let mut of_surface = vec![false; one.places.len()];
+    for t in &triangles {
+        work::tick();
+        if !is_line(t.map(|n| one.at(n))) {
+            t.iter()
+                .for_each(|&n| of_surface[one.same.first(n) as usize] = true);
+        }
+    }
     let sides = triangles
         .iter()
         .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)]);
-    let mut open = alone_once(sides, &mut same);
+    let mut open = alone_once(sides, &mut one.same);
     for halved in (0..7).rev() {
         work::tick();
         let mut ends: Vec<u32> = open.iter().flat_map(|&(a, b)| [a, b]).collect();
+        ends.retain(|&n| of_surface[n as usize]);
         ends.sort_unstable();
         ends.dedup();
-        let near = farthest / f64::from(1 << halved);
-        join_near(&places, ends, near, 4.0 * STEP * largest, &mut same);
+        one.join_near(ends, farthest / f64::from(1 << halved), farthest);
         // (The sides that have one beside them keep it, whatever is joined.)
-        open = alone_once(open.into_iter(), &mut same);
+        open = alone_once(open.into_iter(), &mut one.same);
     }
     let mut mesh = Triangulation::default();
-    let mut number = vec![0; places.len()];
+    let mut number = vec![0; one.places.len()];
     for t in triangles {
         work::tick();
         let corners = t.map(|n| {
-            let n = same.first(n) as usize;
+            let n = one.same.first(n) as usize;
             if number[n] == 0 {
-                let [x, y, z] = places[n];
-                mesh.nodes.push(Pnt::new(x, y, z));
+                mesh.nodes.push(Pnt::from_xyz(one.at(n as u32)));
                 number[n] = mesh.nodes.len();
             }
             number[n]
@@ -176,6 +190,12 @@ fn joined(triangles: &[Triangle]) -> Triangulation {
     }
     without_lines(&mut mesh);
     mesh
+}
+
+/// Whether a triangle is as flat as a line, or less (as `make_shape_on_mesh` sees it).
+fn is_line([a, b, c]: [XYZ; 3]) -> bool {
+    let (ab, bc) = (b - a, c - b);
+    ab.crossed(bc).modulus() <= precision::confusion() * (ab.modulus() * bc.modulus())
 }
 
 /// The places of all corners, each once, and by triangle the numbers of its three. The least place is the first, whatever
@@ -206,53 +226,67 @@ fn alone_once(sides: impl Iterator<Item = Way>, same: &mut Same) -> Vec<Way> {
     alone(sides.map(|(a, b)| (same.first(a), same.first(b))).collect())
 }
 
-/// Makes those of `corners` one that are no farther than `near` apart in each direction, or have others between them that
-/// are. But a row of them that is longer than `near` and than `blur` stays: they are the corners of something small.
-fn join_near(places: &[[f64; 3]], corners: Vec<u32>, near: f64, blur: f64, same: &mut Same) {
-    // (As large as this, a cell holds nearly everything that is near a place in it. Asked for single cells only.)
-    let cell = |x: f64| (x / (64.0 * near)).floor() + 0.0;
-    let mut in_cell: HashMap<[u64; 3], Vec<u32>> = HashMap::new();
-    let mut pairs = Vec::new();
-    for n in corners {
-        work::tick();
-        let p = places[n as usize];
-        let around = p.map(|x| [cell(x - near), cell(x + near)]);
-        for k in 0..8 {
-            let end = [k & 1, (k >> 1) & 1, k >> 2];
-            // (Mostly both ends are in one cell.)
-            if (0..3).any(|i| end[i] == 1 && around[i][0] == around[i][1]) {
+/// The places of a file, and which of them are one.
+struct Joined {
+    places: Vec<[f64; 3]>,
+    same: Same,
+    /// By the first of those that are one, the box around all of them.
+    boxes: Vec<[[f64; 3]; 2]>,
+}
+
+impl Joined {
+    fn at(&self, n: u32) -> XYZ {
+        let [x, y, z] = self.places[n as usize];
+        XYZ::new(x, y, z)
+    }
+
+    /// Makes those of `corners` one that no gap wider than `near` parts, in any direction. But where all that would be one
+    /// then are farther apart than `farthest` in a direction they stay: they are the corners of something small.
+    ///
+    /// They are divided at the gaps, in one direction after the other, until there is none. So neither the work nor what
+    /// is remembered depends on how many lie close together.
+    fn join_near(&mut self, mut corners: Vec<u32>, near: f64, farthest: f64) {
+        // (Each time costs a sort. Mostly three or four are enough, and what still hangs together then may do so.)
+        const TIMES: usize = 48;
+        // Parts of the list, how many times each was divided, and in how many directions, up to the last one, it has no gap.
+        let mut parts = vec![(0..corners.len(), 0, 0)];
+        while let Some((part, times, whole)) = parts.pop() {
+            work::ticks(part.len() + 1);
+            let there = &mut corners[part.clone()];
+            if there.len() < 2 {
                 continue;
             }
-            let there = in_cell.get(&[0, 1, 2].map(|i| around[i][end[i]].to_bits()));
-            for &other in there.into_iter().flatten() {
+            if whole == 3 || times == TIMES {
+                self.join(there, farthest);
+                continue;
+            }
+            let along = |n: u32| self.places[n as usize][times % 3];
+            there.sort_unstable_by(|&a, &b| along(a).total_cmp(&along(b)).then(a.cmp(&b)));
+            let mut end = part.start;
+            for piece in there.chunk_by(|&a, &b| along(b) - along(a) <= near) {
                 work::tick();
-                let q = places[other as usize];
-                if (0..3).all(|i| (p[i] - q[i]).abs() <= near) {
-                    pairs.push((other, n));
-                }
+                let piece = end..end + piece.len();
+                end = piece.end;
+                let whole = if piece == part { whole + 1 } else { 1 };
+                parts.push((piece, times + 1, whole));
             }
         }
-        let own = p.map(|x| cell(x).to_bits());
-        in_cell.entry(own).or_default().push(n);
     }
-    // Those that hang together, and the box around them.
-    let mut group = Same::new(if pairs.is_empty() { 0 } else { places.len() });
-    pairs.iter().for_each(|&(a, b)| group.join(a, b));
-    let mut boxes: BTreeMap<u32, [[f64; 3]; 2]> = BTreeMap::new();
-    for n in pairs.iter().flat_map(|&(a, b)| [a, b]) {
-        work::tick();
-        let p = places[n as usize];
-        let [low, high] = boxes.entry(group.first(n)).or_insert([p; 2]);
-        for i in 0..3 {
+
+    /// Makes `corners`, each the first of its own, one if all are within `farthest`.
+    fn join(&mut self, corners: &[u32], farthest: f64) {
+        let mut around = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        let mut first = corners[0];
+        for &n in corners {
             work::tick();
-            (low[i], high[i]) = (low[i].min(p[i]), high[i].max(p[i]));
+            let [low, high] = self.boxes[n as usize];
+            around[0] = [0, 1, 2].map(|i| around[0][i].min(low[i]));
+            around[1] = [0, 1, 2].map(|i| around[1][i].max(high[i]));
+            first = first.min(n);
         }
-    }
-    for (a, b) in pairs {
-        work::tick();
-        let [low, high] = boxes[&group.first(a)];
-        if (0..3).all(|i| high[i] - low[i] <= near.max(blur)) {
-            same.join(a, b);
+        if (0..3).all(|i| around[1][i] - around[0][i] <= farthest) {
+            corners.iter().for_each(|&n| self.same.join(first, n));
+            self.boxes[first as usize] = around;
         }
     }
 }
@@ -264,13 +298,11 @@ fn without_lines(mesh: &mut Triangulation) {
     let long = |t: [usize; 3], k: usize| {
         mesh.nodes[t[k] - 1].square_distance(&mesh.nodes[t[(k + 1) % 3] - 1])
     };
-    // The triangle turned so that its longest side is the last, when it is flat (as `make_shape_on_mesh` sees it).
+    // The triangle turned so that its longest side is the last, when it is flat.
     let flat = |t: [usize; 3]| {
-        let [a, b, c] = t.map(|n| mesh.nodes[n - 1].xyz());
-        let sine = (b - a).crossed(c - b).modulus() / ((b - a).modulus() * (c - b).modulus());
         let k = (0..3).max_by(|&j, &k| long(t, j).total_cmp(&long(t, k)));
         let k = k.unwrap_or(2);
-        (sine < precision::confusion()).then(|| [t[(k + 1) % 3], t[(k + 2) % 3], t[k]])
+        is_line(t.map(|n| mesh.nodes[n - 1].xyz())).then(|| [t[(k + 1) % 3], t[(k + 2) % 3], t[k]])
     };
     let mut lines: Vec<usize> = (0..mesh.triangles.len())
         .filter(|&k| flat(mesh.triangles[k]).is_some())
@@ -394,6 +426,71 @@ mod tests {
         let flat = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         let up = [[1.0, 0.0, 0.0], [-0.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
         assert_eq!(joined(&[flat, up]).nodes.len(), 4);
+    }
+
+    /// Numbers from 0 to 1 that look random.
+    fn numbers() -> impl FnMut() -> f64 {
+        let mut last = 134_u64;
+        move || {
+            last = last.wrapping_mul(6364136223846793005);
+            last = last.wrapping_add(1442695040888963407);
+            (last >> 33) as f64 / (1_u64 << 31) as f64
+        }
+    }
+
+    /// Triangles that hang on nothing, each with one corner in the same heap.
+    #[test]
+    fn what_becomes_one_lies_within_the_limit() {
+        let mut next = numbers();
+        for round in 0..400 {
+            work::tick();
+            let count = 2 + round % 40;
+            // (The largest coordinate is that of one of the other corners.)
+            let limit = STEP * 1010.0;
+            let wide = [0.5, 1.0, 2.0, 4.0, 8.0][round % 5] * limit;
+            let mut around = |k: usize| {
+                let turn = k as f64 / count as f64;
+                let [y, z] = [turn, turn + 0.4 / count as f64].map(|t| (6.0 * t).sin_cos());
+                let heap = [1000.0 + wide * next(), wide * next(), wide * next()];
+                [heap, [1010.0, y.0, y.1], [1010.0, z.0, z.1]]
+            };
+            let loose: Vec<Triangle> = (0..count).map(&mut around).collect();
+            let mesh = joined(&loose);
+            assert_eq!(mesh.triangles.len(), count);
+            let mut boxes = vec![[[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]; mesh.nodes.len()];
+            for (t, read) in loose.iter().zip(&mesh.triangles) {
+                for (p, n) in t.iter().zip(read) {
+                    work::tick();
+                    let [low, high] = &mut boxes[n - 1];
+                    for i in 0..3 {
+                        (low[i], high[i]) = (low[i].min(p[i]), high[i].max(p[i]));
+                    }
+                }
+            }
+            for [low, high] in boxes {
+                let spans = [0, 1, 2].map(|i| (high[i] - low[i]) / limit);
+                assert!(spans.iter().all(|x| *x <= 1.0 + 1e-9), "{round}: {spans:?}");
+            }
+        }
+    }
+
+    /// Thousands of corners a few steps of a number apart, all in one place or a little more than the limit apart.
+    #[test]
+    fn a_heap_of_corners_takes_no_more_work_than_a_mesh() {
+        let mut next = numbers();
+        const COUNT: usize = 30_000;
+        for (wide, left) in [(6e-8, 1), (3e-6, 1), (9e-6, 1), (1e-3, COUNT), (0.1, COUNT)] {
+            let mut place = || [wide * next(), wide * next(), wide * next()];
+            let heap: Vec<Triangle> = (0..COUNT)
+                .map(|_| [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], place()])
+                .collect();
+            let mesh = work::limited(200 * COUNT as u64, || joined(&heap));
+            let Ok(mesh) = mesh else {
+                panic!("{wide}: too much work");
+            };
+            assert_eq!(mesh.triangles.len(), COUNT, "{wide}");
+            assert!(mesh.nodes.len() <= left + 2, "{wide}: {}", mesh.nodes.len());
+        }
     }
 
     #[test]
