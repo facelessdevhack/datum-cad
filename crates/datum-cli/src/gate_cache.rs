@@ -339,6 +339,8 @@ enum JointWayRec {
 struct ChainWayRec {
     ride: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    loaded: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<(Vec<usize>, LegRec)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     threaded: Option<ThreadedChainRec>,
@@ -595,6 +597,7 @@ fn chain_way_rec(way: &datum_core::ride_assembly::ChainWay) -> ChainWayRec {
     };
     ChainWayRec {
         ride: way.ride,
+        loaded: way.loaded.clone(),
         links,
         threaded,
     }
@@ -623,7 +626,11 @@ fn chain_way_of(r: ChainWayRec) -> datum_core::ride_assembly::ChainWay {
                 .collect(),
         ),
     };
-    ChainWay { ride: r.ride, into }
+    ChainWay {
+        ride: r.ride,
+        loaded: r.loaded,
+        into,
+    }
 }
 
 fn rigid_path_rec(member: usize, path: &datum_core::insertion::RigidPath) -> RigidPathRec {
@@ -1684,6 +1691,7 @@ mod tests {
                     chain_ways: vec![
                         datum_core::ride_assembly::ChainWay {
                             ride: 0,
+                            loaded: vec![1],
                             into: datum_core::ride_assembly::ChainInto::Lowered(vec![
                                 datum_core::ride_assembly::LinkWay {
                                     members: vec![1, 4],
@@ -1694,6 +1702,7 @@ mod tests {
                         },
                         datum_core::ride_assembly::ChainWay {
                             ride: 1,
+                            loaded: Vec::new(),
                             into: datum_core::ride_assembly::ChainInto::Threaded {
                                 entry: tight,
                                 out: Some([-0.0, 1.0, tight]),

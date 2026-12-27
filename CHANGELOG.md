@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.31.0] - 2026-12-27
+
+### Fixed
+
+- **`datum assembly` of machines with swept ramps takes about half the time.** Some swept bodies had no collision mesh, so the kernel cut and
+  measured them each time: one machine went from 19 to 9 minutes, with the same report (#342).
+- **The mounting steps of a chain are checked in the state in which they are done.** Parts and bolts on the links were checked with their link
+  alone, but the steps put them onto the snapped chain. Each is now checked past the other links; where that does not work, the link is
+  loaded first and then snapped on ("Take `b5` on its own"), and where neither can be shown the answer is INDETERMINATE (#191).
+- **`datum robot-plan` plans what is emitted**, not the last shape of the source, and refuses a design that emits several assemblies (#326).
+- **The bracket behind "INDETERMINATE" says that only the rest of the assembly orders** (#200).
+
 ## [0.45.30.0] - 2026-12-27
 
 ### Fixed

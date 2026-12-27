@@ -2598,7 +2598,9 @@ smaller ball, a shallower socket).
 #### E0763 — a link cannot be snapped onto the open chain (`datum assembly`, before writes)
 In the straight open layout (every joint neutral), the new link's straight approach along its
 joint's axis onto the free end collides with the chain beyond the snap's certified
-interference region.
+interference region. What a link carries, bolted, glued or joined otherwise, counts only where it has to
+be on it by then; if it is all that is in the way, and is not shown to go on afterwards, past the links
+beside, that is `W0750`.
 **Fix:** give the links room around their joints (the neighbour's bar over the socket), or a
 different joint orientation.
 

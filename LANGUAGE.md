@@ -3626,15 +3626,20 @@ in its closed pose (there every link sits in two snaps at once). It is snapped t
 one joint at a time, laid onto the track, and shut by ONE snap with the tensioner at the
 slack end of its travel — and `datum assembly` (and every write) proves exactly that:
 
-1. **Open chain** — what a link carries is put onto it first, part by part and with room for the
-   tool of each bolt, with nothing but that link there (straight on along its mates or where the
-   faces round it lead it, those of the link, of what else is on it and its own; or with turns, also
-   two parts fastened together as one); a part that finds no way onto its link is no order.
-   Then link 0, and each next link added by the single snap of its joint onto
+1. **Open chain** — link 0, and each next link added by the single snap of its joint onto
    the free end, in the straight layout (every joint at its neutral pose): it approaches along
    the joint's axis and passes the receiver's certified interference region only, clear of the
    links already on the chain (blocked = `E0763`). Each snap's force is that joint's own (its
    proof: `≤ max_insert`) — no double press.
+   What a link carries is put onto it part by part and with room for the
+   tool of each bolt (straight on along its mates or where the
+   faces round it lead it, those of the link, of what else is on it and its own; or with turns, also
+   two parts fastened together as one); a part that finds no way onto its link, with nothing else
+   there, is no order. The steps put it on when the chain is snapped together, where its way is
+   clear of the links beside its own, too, in the straight layout. Where that is not shown (or it goes on
+   with turns) the link is taken on its own, gets what it carries, past its lock collars where they are
+   parked, and is snapped on with it. Where it does not go on past those, or the link cannot be
+   snapped on with it, the order is INDETERMINATE (`W0750` for a snap).
 2. **Into the track**, by the ride's assembly argument:
    - *laid in* (the default) — every link (with the parts it carries), at its final pose,
      lowered along its own `up` into the track, clear of the structure (the track, idler,
@@ -5427,7 +5432,8 @@ Subcommands (each accepts a `.datum` file or a module directory):
   Only numbers are set: a `Text` argument keeps its default ([§6.4](#64-texts-text)).
 - `datum mcp [--bind ADDR:PORT] [--build-timeout SECONDS]` — the viewer for an AI agent: an
   MCP server on stdin / stdout, started by the agent's client (`docs/VIEWER_AGENT.md`).
-- `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design. Solves the connector graph
+- `datum robot-plan FILE -o DIR` — plan a **robot assembly** of the design: of the assembly it emits
+  (several in one file are refused, exit **2**). Solves the connector graph
   (the same path as `assembly`), then writes a plan FOLDER: **`plan.json`** — a deterministic per-part
   manifest (each part's declared feeder `pick_pose`, solved `seat` pose, the measured **grasp** — grip
   point, jaw-close axis, jaw width — and the pick→seat **motion path**: Approach → Insert, plus a

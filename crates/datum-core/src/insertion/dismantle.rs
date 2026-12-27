@@ -143,7 +143,7 @@ impl Judge {
     }
 
     /// The verdict of a way `(m, k)` past `o` alone.
-    fn past(
+    pub(super) fn past(
         &mut self,
         geom: &LocatedGeom<'_>,
         backend: &mut impl GeometryBackend,

@@ -89,7 +89,8 @@ pub struct HardwareStep {
     /// How many members of [`super::InsertionOrder::order`] are in when it goes in.
     pub after: usize,
     /// It goes in on the bench: of the members before it, only those are there that belong to
-    /// the [`super::Subassembly`] of its own members (to their link of a ride's chain).
+    /// the [`super::Subassembly`] of its own members (to their link of a ride's chain, or to the
+    /// chain: [`crate::ride_assembly::ChainWay::loaded`]).
     pub bench: bool,
     /// How many of [`super::InsertionOrder::maneuvers`] (the first ones) still stand displaced
     /// when it goes in: it moves to where they put its members, and back with them.
