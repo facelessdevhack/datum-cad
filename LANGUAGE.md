@@ -2495,7 +2495,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
-| `bolt(a, b, fastener[, washer])` | 3–4 | `Face`, `Face`, `StandardPart`[, `StandardPart`] | joins two provided interfaces. With four arguments, use a cap screw and matching plain washer. |
+| `bolt(a, b, fastener[, washer][, nut])` | 3–5 | `Face`, `Face`, `StandardPart`[, `StandardPart`[, `StandardPart`]] | joins two provided interfaces. After a cap screw, in any order: a `plain_washer` under its head, and a `hex_nut` or a `thread_insert` that it is put into, of the same size. |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
 | `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third — or a `dovetail_joint`'s / `lap_dovetail`'s `socket` and `tail`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands); a DOVETAIL: a split part's tail slid into its socket onto a 45° stop, or a `lap_dovetail`'s tail onto its floor in the lap plane (§9.3, `E0794`) |
 | `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated |
@@ -2631,8 +2631,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   outermost face it meets; where only the head gets through an opening over it and the bolt is too short
   from there, it lies under that roof. Bolt and washer are tried as one piece: where that does not fit, but
   the washer alone gets under the roof from the side and the bolt alone after it, the result is
-  INDETERMINATE. A hole wider than the thread may hold a nut or an insert that is not modelled, so there the
-  bolt only has to get into the hole. Where it ends in such a stretch and a hole of its own width begins
+  INDETERMINATE. The bolt has to be one turn (one pitch) in its thread at least, else it is `OBSTRUCTED`;
+  with less than its diameter in it there is a warning (`W0560`). In a hole wider than the thread it only
+  has to get into that, and the same warning says that nothing holds it, until the design states a nut or
+  an insert (`bolt(a, b, screw, hex_nut(M3))`): then what is in that counts, all of the nut's height. Where it ends in such a stretch and a hole of its own width begins
   farther in, the result is INDETERMINATE; also where the hole is wider than its head (a nut trap) and no
   thread follows. (Where one does, the wide stretch is a recess, and the bolt too short.) A bolt that stands
   beside that part, all of it on one side, is `OBSTRUCTED`, however near it is, also where its thread
@@ -2645,8 +2647,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   part it holds is where it stays, past the reference as well. (A bolt between two references that have no
   step of their own, "Reference geometry in the insertion order", is a piece of them: nobody puts it in, and
   its length is not asked.) The mounting instructions list the bolts with size and count: "Put in 4 x ISO
-  4762 M4x12 and tighten". A bolt between un-located interfaces stands on the stack's `+Z` axis; only its
-  tool room, its head and its length are checked, never its hole or other bolts. Its head is on the part
+  4762 M4x12 and tighten". A bolt between un-located interfaces stands along `+Z`; its tool
+  room, its head, its length and the depth of its hole are checked, never other bolts. Its head is on the part
   that lies over the other one where the bolt is, whichever comes first in `bolt`, and whatever else that
   part has farther down (a skirt round the other, pins into it). Its length is measured at every place along
   `+Z` where the upper part lets it through and holds its head, or its washer, on both sides, and the lower
@@ -2658,11 +2660,14 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   bolt holds there too). Right beside a spot where its head falls through the upper part nothing holds it:
   not at the wall of a wide window or bore, nor in a corner of one, nor beside the round end of a keyhole
   (so a hole under that does not count, with a thread or without). And where there is no thread, it is not
-  where its core would cut into the lower part before its tip is in place. The bolt is drawn with its head
-  in its seat on the axis where that is its place and no other is as good: none at all, or only others
-  along the same slot with the head as high; else on top of the stack. Where there is no such place, it is
-  long enough, or too short, when it is so wherever its hole is: also at the bottom of a recess of the
-  lower part. Else, and where one of several places would do and another not (a slot that is over a thread
+  where its core would cut into the walls of the lower part before its tip is in place. A bolt that meets
+  the floor of its hole before its head is down is `OBSTRUCTED`. So is one with no such place at all: its
+  shank gets through the upper part and into the lower one nowhere, or only where its head falls through;
+  the report says which. The bolt is drawn with its head in its seat on the stack's
+  axis where that is its place and no other is as good (none at all, or only others along the same slot
+  with the head as high), else at its place, the first by its coordinates of several that are alike, else on
+  the axis on top of the stack. The room for its tool is always measured on the axis. Where the holes could not be measured, it is long enough, or too short, when
+  it is so wherever its hole is: also at the bottom of a recess of the lower part. Else, and where one of several places would do and another not (a slot that is over a thread
   at one end and over a deep recess at the other), or it may hang in a bore wider than its head, the result
   is INDETERMINATE: a locator says where the hole is. Before a bolt is ordered it is shown that no place
   was missed: all of the plane is gone over in squares, and at every point of each the bolt gets no hold,
@@ -4458,6 +4463,7 @@ fractional/negative number is rejected (`E0344`/`E0345`). They return `StandardP
 |---|---|---|---|
 | `cap_screw(size, length)` | 2 | `cap_screw(M8, 20)` → M8×20 | ISO 4762 socket-head cap screw |
 | `plain_washer(size)` | 1 | `plain_washer(M8)` | ISO 7089 normal-series plain washer |
+| `thread_insert(size, length)` | 2 | `thread_insert(M3, 5.7mm)` | a bought thread insert, by its thread and its length (no norm) |
 | `hex_nut(size)` | 1 | `hex_nut(M8)` | ISO 4032 hex nut |
 | `ball_bearing(designation)` | 1 | `ball_bearing(608)` | ISO 15 / DIN 625 deep-groove bearing |
 
@@ -4497,6 +4503,10 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   even if several bolts reuse a catalog binding. Assembly measures each washer's overlap with
   every assembly member and with the screws and washers at other bolt stations, using the
   usual collision allowance. A size or family mismatch is `E0351`.
+- **What a bolt is put into**, where the first part has no thread for it: `bolt(base.hole, cover.hole,
+  cap_screw(M3, 12), hex_nut(M3))` has a nut under the base, on the lowest face it meets there, and
+  `thread_insert(M3, 5.7mm)` an insert in the base, flush with the mouth of its hole. The BOM and the
+  mounting steps list both with their bolt. Neither is drawn, and no room for a spanner is checked.
   [Westfield Fasteners ISO 7089 dimension table](https://www.nutbolt.org/Datasheets/Washer_ISO7089_M.pdf)
 
 - **Hex nuts (ISO 4032), M2–M12.** A nut must **not** carry a length.

@@ -539,6 +539,7 @@ These take **bare norm tokens** (an identifier like `M8`, or an integer like `60
 |---|---|---|
 | `cap_screw(size, length)` | `StandardPart` | `cap_screw(M8, 20)` → ISO 4762 M8x20 (length is **required**) |
 | `plain_washer(size)` | `StandardPart` | `plain_washer(M8)` → ISO 7089 plain washer for an M8 screw |
+| `thread_insert(size, length)` | `StandardPart` | `thread_insert(M3, 5.7mm)` → a thread insert, further argument of `bolt` |
 | `hex_nut(size)` | `StandardPart` | `hex_nut(M8)` → ISO 4032 (must **not** carry a length) |
 | `ball_bearing(designation)` | `StandardPart` | `ball_bearing(608)` → ISO 15 / DIN 625 |
 
@@ -573,7 +574,7 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `nest(pocket: Face, part: Face)` | form-fit nest — located, NOT fastened; must be retained by a part closed over it | `nest(bin.coil_seat, coil.seat);` |
 | `panel_mount(hole: Face, part: Face[, nut])` | bought part through a panel hole, clamped by its own nut (all 6 DOF); the optional `nut` (`hex_nut(M…)` or a nut `Solid`) is placed under the panel, exported and collision-checked — needs `t: Length` in the hole's signature | `panel_mount(bin.socket_hole, socket.flange, hex_nut(M8));` |
 | `connect(a: Face, b: Face [, cd: Length])` | join two interfaces (opt. centre dist) | `connect(mesh(g1), mesh(g2));` or `connect(mesh(g1), mesh(g2), 48.0mm);` |
-| `bolt(a: Face, b: Face, fastener: StandardPart[, washer: StandardPart])` | join two interfaces through a fastener, optionally seating a matching washer beneath a cap screw head | `bolt(plate_a.inner, plate_b.inner, cap_screw(M8, 20), plain_washer(M8));` |
+| `bolt(a: Face, b: Face, fastener: StandardPart[, washer: StandardPart][, nut: StandardPart])` | join two interfaces through a fastener, optionally with a matching washer beneath a cap screw head, and a `hex_nut` or `thread_insert` it is put into | `bolt(plate_a.inner, plate_b.inner, cap_screw(M8, 20), plain_washer(M8));` |
 | `bayonet(a: Face, b: Face, angle: Angle)` | join two interfaces with a coaxial seat LOCKED by a twist | `bayonet(sock.inner, pin.seat, 30deg);` |
 | `joint(receiver: Solid, mover: Solid [, lock: Solid])` | a RETAINED joint between the PLACED features of one `ball_joint` / `hinge_joint` / `peg_joint` / `tongue_joint` (idiom 6.11); the third operand is a locked joint's placed collar | `joint(sock, ball);` / `joint(sock, ball, lock);` |
 | `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.16) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
