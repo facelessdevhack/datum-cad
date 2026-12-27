@@ -916,7 +916,9 @@ fn number(ui: &mut Ui, panel: &ParamsPanel, n: &Number, reveal: bool) -> Entered
             slider = slider.step_by(1.0);
         }
         ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-        let s = ui.add(slider).accessible_name(format!("{} slider", n.called));
+        let s = ui
+            .add(slider)
+            .accessible_name(format!("{} slider", n.called));
         dragged |= s.changed();
         used.held |= s.dragged();
         used.done |= s.drag_stopped();
