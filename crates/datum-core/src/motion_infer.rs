@@ -1484,8 +1484,8 @@ mod tests {
         fn compound(&mut self, parts: &[Handle]) -> GeometryResult<Handle> {
             self.inner.compound(parts)
         }
-        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
-            self.inner.distance(a, b)
+        fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
+            Ok(f64::from(self.common_volume == 0.0))
         }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             Ok(self.common_volume)
@@ -1899,9 +1899,10 @@ mod tests {
             self.scripted_centroid(h)
                 .ok_or_else(|| crate::geom::GeometryError::new("no scripted centroid for handle"))
         }
-        /// In contact (touching): a zero gap is within the contact band.
-        fn distance(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
-            Ok(0.0)
+        /// In contact where they are (a zero gap is within the contact band), apart once one is moved.
+        fn distance(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            let in_place = |h: Handle| self.parts.iter().any(|p| p.0 == h);
+            Ok(f64::from(!(in_place(a) && in_place(b))))
         }
         /// No interference anywhere: the straight pull clears at every sample ⇒ Slip.
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
