@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use datum_view_proto::{
-    Answer, Arrangement, ClientMsg, Coordinates, JointPin, Movable, MoveRow, Moves, Pull, Query,
-    QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
+    Answer, Arrangement, ClientMsg, Coordinates, JointPin, MachineRow, Movable, MoveRow, Moves,
+    Pull, Query, QueryError, RowOf, Scene, Settle, Settled, Sight, Stand, StandEnd,
 };
 
 use super::toasts::Tone;
@@ -961,11 +961,8 @@ impl Moving {
         }
         let one = |i: u32| {
             let row = machine.rows.get(i as usize)?;
-            let name = match &row.of {
-                RowOf::Parameter { name } => name.clone(),
-                RowOf::Joint { name } => short(name),
-            };
             let value = now.get(i as usize)?;
+            let name = called(row, &machine.rows);
             Some(format!("{name} {}", amount(*value, &row.unit)))
         };
         let said: Vec<String> = said.into_iter().filter_map(one).collect();
@@ -990,10 +987,7 @@ impl Moving {
             Moves::With { rows } => {
                 let one = |i: &u32| {
                     let row = machine.rows.get(*i as usize)?;
-                    let name = match &row.of {
-                        RowOf::Parameter { name } => name.clone(),
-                        RowOf::Joint { name } => short(name),
-                    };
+                    let name = called(row, &machine.rows);
                     // `0 … 9.28 mm`: a range is read, not measured.
                     let short = |v: f64| (v * 100.0).round() / 100.0 + 0.0;
                     Some(match row.range {
@@ -1082,6 +1076,22 @@ fn amount(value: f64, unit: &str) -> String {
     }
 }
 
+/// What a row is called where there is little room: `hub` of `lib::maschine.hub`, unless another row
+/// of the machine is called that under its heading too.
+fn called(row: &MachineRow, rows: &[MachineRow]) -> String {
+    let name = match &row.of {
+        RowOf::Joint { name } => return short(name),
+        RowOf::Parameter { name } => name,
+    };
+    let last = |name: &str| name.rsplit('.').next().map(str::to_owned);
+    let alike = |r: &&MachineRow| match &r.of {
+        RowOf::Parameter { name: other } => last(other) == last(name),
+        RowOf::Joint { .. } => false,
+    };
+    let alone = rows.iter().filter(alike).count() < 2;
+    last(name).filter(|_| alone).unwrap_or_else(|| name.clone())
+}
+
 /// Of ``the joint between `arm` and `wrist` of `robot` `` what tells it apart: `arm – wrist`,
 /// with the numbers where two joints or two assemblies are called alike.
 pub fn short(name: &str) -> String {
@@ -1097,7 +1107,24 @@ pub fn short(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use datum_view_proto::{MachineRow, RowOf};
+
+    use super::{called, short};
+
+    #[test]
+    fn a_parameter_is_called_without_its_heading_where_that_is_clear() {
+        let row = |name: &str| MachineRow {
+            of: RowOf::Parameter { name: name.into() },
+            unit: "mm".into(),
+            value: 0.0,
+            range: None,
+            drawn: false,
+            source: None,
+        };
+        let rows = ["lib::maschine.hub", "left.w", "right.w", "reach"].map(row);
+        let names = rows.each_ref().map(|r| called(r, &rows));
+        assert_eq!(names, ["hub", "left.w", "right.w", "reach"]);
+    }
 
     // The names as the server writes them.
     #[test]
