@@ -36,9 +36,13 @@ fn placed(src: &str, name: &str) -> String {
 
 /// How the message ends that says that `name` keeps the machine from going together.
 fn named(order: &InsertionOrder, name: &str) -> bool {
-    let only = format!("there is an order only without `{name}` (part #");
+    named_with(order, "there is an order only", name)
+}
+
+fn named_with(order: &InsertionOrder, there_is: &str, name: &str) -> bool {
+    let without = format!("{there_is} without `{name}` (part #");
     let word = format!("if the machine stands in it, write `place({name});`");
-    order.detail.contains(&only) && order.detail.ends_with(&word)
+    order.detail.contains(&without) && order.detail.ends_with(&word)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -352,29 +356,154 @@ fn a_bought_part_that_only_rests_counts() {
 // is read by the search along the mates alone; why_new=that search never told bought parts from own ones; seam=none
 #[test]
 fn a_place_is_left_out_where_parts_are_only_lowered() {
-    let stacked = "struct Bore { d: Length, fit: FitClass }
-fn plate(z: Length) -> Solid {
-    let body = move(bore_hole(cylinder(40mm, 6mm, datum_z()), 9mm, datum_z()), 0mm, 0mm, z);
-    provide(body.inner, Bore { d: 9mm, fit: H12 });
-    return body;
+    let stacked = stacked(
+        "    let hood = reference(move(box(60mm, 60mm, 5mm), -30mm, -30mm, 30mm));
+    emit assembly(base, lid, hood);
+",
+    );
+    let (order, _) = mounted_by(&stacked, OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert_eq!(order.order, [0, 1, 2]);
+    for search in [OrderSearch::Pruned, OrderSearch::Exhaustive] {
+        let (order, _) = mounted_by(&placed(&stacked, "hood"), search);
+        assert!(order.is_ordered(), "{}", order.detail);
+        assert_eq!((&order.order[..], order.hardware.len()), (&[0, 1][..], 1));
+    }
 }
-fn main() {
+
+/// Two plates, the upper one bolted down on the lower one, and `more`.
+fn stacked(more: &str) -> String {
+    format!(
+        "struct Bore {{ d: Length, fit: FitClass }}
+fn plate(z: Length) -> Solid {{
+    let body = move(bore_hole(cylinder(40mm, 6mm, datum_z()), 9mm, datum_z()), 0mm, 0mm, z);
+    provide(body.inner, Bore {{ d: 9mm, fit: H12 }});
+    return body;
+}}
+fn main() {{
     process fdm;
     let base = plate(0mm);
     let lid = plate(6mm);
     bolt(lid.inner, base.inner, cap_screw(M8, 25));
-    let hood = reference(move(box(60mm, 60mm, 5mm), -30mm, -30mm, 30mm));
-    emit assembly(base, lid, hood);
+{more}}}
+"
+    )
+}
+
+// Value: protects=a bolt into the place the machine stands in has a step, and is judged past all of the place,
+// also what is over its head; fails_when=the search ends with the bolt still in (ORDERED without a step for it),
+// or says of a bolt that a beam of the field covers that it goes in before the machine stands there; why_new=no
+// place was bolted to anything; seam=none; no_claim=the ways of the parts that go on after such a bolt
+#[test]
+fn a_bolt_into_the_place_goes_in_past_all_of_it() {
+    let lowered = |more: &str| {
+        let all = stacked(&format!(
+            "{more}    place(lid);\n    emit assembly(base, lid, hood);\n"
+        ));
+        all.replace("= plate(6mm)", "= reference(plate(6mm))")
+    };
+    let hood =
+        |z: &str| format!("    let hood = BODY(move(box(60mm, 60mm, 5mm), -30mm, -30mm, {z}));\n");
+    // (A beam of the field over the head of the bolt that holds the base in it.)
+    let mated = |more: &str| {
+        written(
+            &format!(
+                "    let at = move(cylinder(3mm, 1mm, z), 10mm, 10mm, 0mm);
+    let base = cut(box(60mm, 40mm, 5mm), move(cylinder(3.4mm, 7mm, z), 10mm, 10mm, -1mm));
+    let lid = move(box(20mm, 20mm, 5mm), 35mm, 10mm, 5mm);
+    let on = move(m, 45mm, 20mm, 5mm);
+    glue(provide(base.lid, Seat {{ d: 1mm }}, on), provide(lid.base, Seat {{ d: 1mm }}, on));
+    let tap = move(cylinder(2.5mm, 9mm, z), 10mm, 10mm, -8.5mm);
+    let field = BODY(cut(move(box(100mm, 80mm, 10mm), -20mm, -20mm, -10mm), tap));
+    bolt(provide(field.foot, Seat {{ d: 3mm }}, at), provide(base.foot, Seat {{ d: 3mm }}, at), cap_screw(M3, 10));
+    let beam = BODY(move(box(30mm, 100mm, 5mm), -5mm, -30mm, 12mm));
+    place(field);
+{more}    emit assembly(base, lid, field, beam);
+"
+            ),
+            true,
+        )
+    };
+    let high = lowered(&hood("80mm").replace("BODY", "reference"));
+    let low = lowered(&hood("24mm").replace("BODY", "reference"));
+    for search in [OrderSearch::Pruned, OrderSearch::Exhaustive] {
+        for (free, blocked, hood, after) in [
+            (&high, &placed(&low, "hood"), "hood", [0, 2].as_slice()),
+            (&mated(""), &mated("    place(beam);\n"), "beam", &[0, 1, 3]),
+        ] {
+            let (order, text) = mounted_by(free, search);
+            assert!(order.is_ordered(), "{}", order.detail);
+            assert_eq!((&order.order[..], order.hardware.len()), (after, 1));
+            assert!(text.contains("and tighten: it holds `base` to `"), "{text}");
+            let (order, _) = mounted_by(blocked, search);
+            assert!(order.has_no_order(), "{}", order.detail);
+            let why = format!("`{hood}` (part #");
+            assert!(order.detail.contains(&why), "{}", order.detail);
+        }
+    }
+}
+
+// Value: protects=where parts are only lowered the message names the bought part that keeps them out, one that is
+// shut in, one that went in before, and the first part; fails_when=that search says the numbers of the parts
+// alone; why_new=only the search along the mates asked what the machine may stand in; seam=none
+#[test]
+fn what_keeps_lowered_parts_out_is_named() {
+    let shut_in = "fn main() {
+    process fdm;
+    let frame = cut(box(60mm, 60mm, 40mm), move(box(40mm, 70mm, 30mm), 10mm, -5mm, 5mm));
+    let block = reference(move(box(20mm, 20mm, 20mm), 20mm, 20mm, 5mm));
+    emit assembly(frame, block);
 }
 ";
-    let (order, _) = mounted_by(stacked, OrderSearch::Pruned);
-    assert!(order.is_ordered(), "{}", order.detail);
-    assert_eq!(order.order, [0, 1, 2]);
-    for search in [OrderSearch::Pruned, OrderSearch::Exhaustive] {
-        let (order, _) = mounted_by(&placed(stacked, "hood"), search);
-        assert!(order.is_ordered(), "{}", order.detail);
-        assert_eq!((&order.order[..], order.hardware.len()), (&[0, 1][..], 1));
+    let hooded = stacked(
+        "    let hood = reference(move(box(60mm, 60mm, 5mm), -30mm, -30mm, 30mm));
+    emit assembly(base, hood, lid);
+",
+    );
+    for (source, name) in [(shut_in, "block"), (hooded.as_str(), "hood")] {
+        let (order, _) = mounted_by(source, OrderSearch::Pruned);
+        assert!(order.has_no_order(), "{}", order.detail);
+        let it_is = named_with(&order, "there is an order", name);
+        assert!(it_is, "{}", order.detail);
+        assert!(ordered(&placed(source, name)));
     }
+    let below = "fn main() {
+    process fdm;
+    let hood = reference(move(box(60mm, 60mm, 5mm), -30mm, -30mm, 8mm));
+    let base = cylinder(40mm, 6mm, datum_z());
+    emit assembly(hood, base);
+}
+";
+    let (order, _) = mounted_by(below, OrderSearch::Pruned);
+    let word = "`hood`, the first part, is bought and in the way: if the machine stands in it, name a part of \
+                the machine first in `assembly(…)`, and write `place(hood);`";
+    assert!(order.has_no_order(), "{}", order.detail);
+    assert!(order.detail.ends_with(word), "{}", order.detail);
+}
+
+// Value: protects=a machine with a living hinge is put together past the place it is attached to, and one that
+// is not named is named in the message; fails_when=the planner of such a machine refuses every `attach`, and
+// takes the place for an obstacle (INDETERMINATE); why_new=no hinge had a bought part beside it; seam=none
+#[test]
+fn a_living_hinge_is_mounted_beside_the_place() {
+    let clip = include_str!("../../../examples/printed_living_hinge.datum");
+    let end = "    return assembly(base, lid);";
+    assert!(clip.contains(end), "the example changed");
+    let beside = |place: &str| {
+        let more = format!(
+            "    let fixture = reference(move(box(10mm, 7mm, 8mm), -34mm, -3.5mm, 0mm));
+    let side = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, -90deg), -24mm, 0mm, 4mm);
+    attach(provide(base.side, WebEnd {{ w: 8mm }}, side), provide(fixture.side, WebEnd {{ w: 8mm }}, side));
+{place}    return assembly(base, lid, fixture);"
+        );
+        clip.replace(end, &more)
+    };
+    let (order, _) = mounted_by(&beside("    place(fixture);\n"), OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert_eq!(order.order, [0, 1]);
+    let (order, _) = mounted_by(&beside(""), OrderSearch::Pruned);
+    assert!(order.is_indeterminate(), "{}", order.detail);
+    assert!(named(&order, "fixture"), "{}", order.detail);
 }
 
 /// A sled in a tunnel along X, whose mouth is 12 mm high and the chamber behind it 30 mm. `more`: what is

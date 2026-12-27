@@ -65,9 +65,11 @@ fn order(compiled: CompileResult) -> InsertionOrder {
 // seam=none
 #[test]
 fn a_chain_is_laid_in_past_all_but_the_place() {
+    // (The beacon is in no way, and not named.)
     let raw = "    let b1 = raw;
+    let beacon = reference(move(box(5mm, 5mm, 5mm), 400mm, 0mm, 0mm));
     let roof = reference(move(box(200mm, 200mm, 2mm), -100mm, -100mm, 60mm));";
-    let under = chain("b1", raw, "roof");
+    let under = chain("b1", raw, "beacon, roof");
     let kept_out = order(compile(&under));
     assert!(kept_out.has_no_order(), "{}", kept_out.detail);
     let word = "if the machine stands in it, write `place(roof);`";

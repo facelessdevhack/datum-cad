@@ -195,10 +195,11 @@ impl Aboard {
             return own;
         }
         // (The search with springs says nothing of what goes along with a part; and a chain goes in
-        // last, past all of them.)
+        // last, past all of them, as the last part does where they are lowered one by one.)
+        let past_all = !design.rides.is_empty() || !super::along_the_mates(design);
         let there = |m: usize| match self.of[m] {
             Some(part) => part == 0 || stuck.contains(&part),
-            None => !design.rides.is_empty(),
+            None => past_all,
         };
         maybe.filter(|&m| there(m)).collect()
     }
@@ -453,28 +454,42 @@ pub(super) fn in_a_place(
     if order.is_ordered() {
         return order;
     }
+    let placed = |named: &[usize]| {
+        let mut placed = design.clone();
+        placed.places.extend(named.iter().map(|&m| {
+            let shape = graph.parts[m].shape;
+            crate::ir::Place {
+                shape,
+                members: vec![shape],
+                span: crate::span::Span::new(0, 0),
+            }
+        }));
+        placed
+    };
     let mut named: Vec<usize> = Vec::new();
-    let mut placed = design.clone();
     let mut without: Option<InsertionOrder> = None;
     // (Every round names one more at least.)
     while without.as_ref().is_none_or(|w| !w.is_ordered()) {
         let stuck = without.as_ref().map_or(&order.blocked, |w| &w.blocked);
-        let more = Aboard::read(&placed, graph).maybe_the_place(design, stuck);
+        let more = Aboard::read(&placed(&named), graph).maybe_the_place(design, stuck);
         if more.is_empty() {
             break;
         }
-        for &m in &more {
-            let shape = graph.parts[m].shape;
-            placed.places.push(crate::ir::Place {
-                shape,
-                members: vec![shape],
-                span: crate::span::Span::new(0, 0),
-            });
-        }
         named.extend(more);
-        without = Some(solve(&placed));
+        without = Some(solve(&placed(&named)));
+    }
+    // (Nothing says which of all that stands about a chain is in its way.)
+    if !design.rides.is_empty() && without.as_ref().is_some_and(InsertionOrder::is_ordered) {
+        for m in named.clone() {
+            let others: Vec<usize> = named.iter().copied().filter(|&k| k != m).collect();
+            if !others.is_empty() && solve(&placed(&others)).is_ordered() {
+                named = others;
+            }
+        }
     }
     let there_is = match without.map(|w| w.outcome) {
+        // (The search that lowers the parts one by one does not try every order.)
+        Some(OrderOutcome::Ordered) if !super::along_the_mates(design) => "there is an order",
         Some(OrderOutcome::Ordered) => "there is an order only",
         Some(OrderOutcome::Indeterminate) if order.has_no_order() => "that is not proven",
         // (It does not go together for another reason.)
@@ -521,7 +536,7 @@ impl InsertionOrder {
 }
 
 /// How a design names the member `name` as the place, as far as that is a name in the source.
-fn place_call(name: &str) -> String {
+pub(super) fn place_call(name: &str) -> String {
     let own = name.rsplit('/').next().unwrap_or(name);
     let word = |c: char| c == '_' || c.is_ascii_alphanumeric();
     match own.chars().all(word) && !own.starts_with(|c: char| c.is_ascii_digit()) {

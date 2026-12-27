@@ -710,15 +710,23 @@ pub fn solve_order_with_search(
     search: OrderSearch,
 ) -> InsertionOrder {
     let mut untraced = Vec::new();
-    let order = solve_order_legacy(
-        design,
-        graph,
-        solved,
-        backend,
-        uncertified,
-        search,
-        &mut untraced,
-    );
+    let mut solve = |design: &Design, backend: &mut _| {
+        let untraced = &mut untraced;
+        solve_order_legacy(
+            design,
+            graph,
+            solved,
+            backend,
+            uncertified,
+            search,
+            untraced,
+        )
+    };
+    let mut order = solve(design, backend);
+    // (The search along the mates has asked that itself.)
+    if !along_the_mates(design) {
+        order = aboard::in_a_place(design, graph, order, |design| solve(design, backend));
+    }
     fold_untraced(design, graph.parts.len(), order, &untraced).outside_the_place(design, graph)
 }
 
@@ -1002,11 +1010,25 @@ fn solve_order_legacy(
             OrderOutcome::Blocked
         };
         let detail = match outcome {
-            OrderOutcome::Blocked => format!(
-                "no insertion order: parts {} are blocked in every order found \
-                 (each collides with an already-placed part along its insertion axis)",
-                member_list(&remaining)
-            ),
+            OrderOutcome::Blocked => {
+                let mut detail = format!(
+                    "no insertion order: parts {} are blocked in every order found \
+                     (each collides with an already-placed part along its insertion axis)",
+                    member_list(&remaining)
+                );
+                // (No search leaves out the part that the others are put onto.)
+                let alone: Vec<bool> = (0..n).map(|m| m == 0).collect();
+                let in_the_way = |c: &usize| status(*c, &alone) == Status::Fail;
+                if design.is_reference(graph.parts[0].shape) && remaining.iter().any(in_the_way) {
+                    let ground = &crate::assembly::member_display_names(design, graph)[0];
+                    detail.push_str(&format!(
+                        "; `{ground}`, the first part, is bought and in the way: if the machine stands \
+                         in it, name a part of the machine first in `assembly(…)`, and write {}",
+                        aboard::place_call(ground)
+                    ));
+                }
+                detail
+            }
             OrderOutcome::Indeterminate => {
                 let names = crate::assembly::member_display_names(design, graph);
                 let mut open = |c, placed: &[bool]| status(c, placed) == Status::Indeterminate;
