@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use datum_view_proto::{
-    Arrangement, Body, ChunkId, NodeRole, Placement, Pose, Scene, SectionPlane,
+    Arrangement, Body, ChunkId, NodeRole, Placement, Pose, Scene, SectionPlane, Squeezed,
 };
 
 use super::bvh::{enter, Bvh};
@@ -680,8 +680,40 @@ pub struct Apart {
 pub struct Stood {
     /// Where it stands, and the way back from there. `None`: in its place.
     pub pose: Option<(Pose, Pose)>,
+    /// Not as long as in the design. It is squeezed first, then it is moved.
+    pub squeezed: Option<Squeezed>,
+    /// Not in its shape, and drawn like that.
+    pub pale: bool,
     /// Around its faces, where it stands.
     pub bounds: Aabb,
+}
+
+impl Stood {
+    /// Where a point of the design is seen.
+    pub fn seen(&self, p: Vec3) -> Vec3 {
+        let p = self.squeezed.map_or(p, |s| s.point(p));
+        self.pose.map_or(p, |(pose, _)| pose.point(p))
+    }
+
+    /// The way back.
+    pub fn home(&self, p: Vec3) -> Vec3 {
+        let p = self.pose.map_or(p, |(_, back)| back.point(p));
+        self.squeezed.map_or(p, |s| s.inverse().point(p))
+    }
+
+    /// The ray as seen from the body in its place. On both the same `t` is the same point; how
+    /// long its direction is says nothing.
+    fn ray_home(&self, ray: &Ray) -> Ray {
+        let ray = self.pose.map_or(*ray, |(_, back)| ray.moved(&back));
+        self.squeezed.map_or(ray, |s| {
+            let back = s.inverse();
+            Ray {
+                origin: back.point(ray.origin),
+                dir: back.direction(ray.dir),
+                ..ray
+            }
+        })
+    }
 }
 
 impl Apart {
@@ -691,14 +723,20 @@ impl Apart {
             return None;
         }
         let poses = arrangement.by_node(&model.scene);
+        let pale = (model.scene).nearest(|n| arrangement.pale.binary_search(&n).ok());
         let stood = |body: &u32| {
             let pose = poses.get(*body as usize).copied().flatten();
+            let mut squeezed = arrangement.squeezed.iter();
+            let mut stood = Stood {
+                pose: pose.map(|p| (p, p.inverse())),
+                squeezed: squeezed.find(|s| s.node == *body).copied(),
+                pale: pale.get(*body as usize).is_some_and(Option::is_some),
+                bounds: Aabb::EMPTY,
+            };
             let at_home = model.body_box.get(*body as usize);
             let at_home = at_home.copied().unwrap_or(Aabb::EMPTY);
-            Stood {
-                pose: pose.map(|p| (p, p.inverse())),
-                bounds: pose.map_or(at_home, |p| at_home.moved(&p)),
-            }
+            stood.bounds = at_home.mapped(|p| stood.seen(p));
+            stood
         };
         let bodies: Vec<Stood> = model.bodies.iter().map(stood).collect();
         let mut bounds = Aabb::EMPTY;
@@ -714,8 +752,7 @@ impl Apart {
 
     /// The ray as seen from a body in its place. On both the same `t` is the same point.
     pub fn ray_to(&self, body: u32, ray: &Ray) -> Ray {
-        let pose = self.bodies[body as usize].pose;
-        pose.map_or(*ray, |(_, back)| ray.moved(&back))
+        self.bodies[body as usize].ray_home(ray)
     }
 
     /// The bodies that come within `radius(box)` of the ray: from where on, and which.
@@ -793,7 +830,7 @@ impl Shown {
     pub fn home(&self, slot: Option<&u32>, p: Vec3) -> Vec3 {
         let stood = (self.apart.as_ref())
             .zip(slot)
-            .and_then(|(a, slot)| a.bodies.get(*slot as usize)?.pose);
-        stood.map_or(p, |(_, back)| back.point(p))
+            .and_then(|(a, slot)| a.bodies.get(*slot as usize));
+        stood.map_or(p, |s| s.home(p))
     }
 }

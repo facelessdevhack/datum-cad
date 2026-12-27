@@ -733,6 +733,11 @@ pub fn shape_digests(design: &Design) -> Vec<Option<GeomDigest>> {
     content_digests(design, None, &|_| true)
 }
 
+/// [`shape_digests`], and of what is built on an imported file too: it reads those files.
+pub fn shape_digests_with_imports(design: &Design) -> Vec<Option<GeomDigest>> {
+    content_digests(design, Some(&AssetContents::of(design)), &|_| true)
+}
+
 /// `assets`: the contents of the design's imported files; without them nothing built on an
 /// import has a digest.
 pub(crate) fn content_digests(

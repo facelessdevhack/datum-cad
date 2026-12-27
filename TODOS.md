@@ -796,6 +796,34 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 **Priority:** P3
 **Depends on:** None
 
+## Deferred from moving parts in the viewer (2026-12-27)
+
+### Say when datum chose the position of a loop itself
+
+**What:** A warning of `datum check` for a closed loop that does not fit as drawn, can still move and has no joint with a position (`at`).
+
+**Why:** datum takes the nearest pose that closes the loop and says nothing. A linkage drawn slightly wrong passes, and stands somewhere the source does not say.
+
+**Context:** A four-bar linkage with 40 mm between the pins of its base and 45 mm between those of its coupler ends with its cranks at 1.45 and 8.12 degrees. The example is in the issue. `PoseSolution` (`crates/datum-core/src/mechanism.rs`) has `unknowns` and `rank`, so the free motions are known. No warning where the drawn pose closes the loop, a joint has `at`, or spring forces decide.
+
+**Effort:** S
+**Issue:** #302
+**Priority:** P3
+**Depends on:** None
+
+### Move parts of a mechanism with a finger
+
+**What:** On a phone or a tablet a finger that drags a part moves it, and one that drags nothing turns the model.
+
+**Why:** The mouse can do it, the phone only has the sliders under Parameters.
+
+**Context:** In a machine that fills the screen nearly every place is a movable part, so turning the model needs a place of its own. Ideas are in the issue: fixed parts count as nothing, the cube always turns, or a part is tapped first. `navigate` in `crates/datum-view/src/viewport/mod.rs`.
+
+**Effort:** S
+**Issue:** #303
+**Priority:** P3
+**Depends on:** Moving parts with the mouse
+
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #138 to #140,

@@ -7,9 +7,11 @@ use std::process::ExitCode;
 
 use datum_core::draw::SheetFormat;
 use datum_core::geom::GeometryError;
+use datum_core::joints::JointValues;
 use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPlane, Units};
 
 use super::build::{build, compile, compile_for_viewer, construct, BuildArgs, Built, Outcome};
+use super::motion::Motion;
 use super::mounting::{self, Made, Members};
 use super::packing::Packing;
 use super::protocol::{
@@ -36,6 +38,7 @@ pub(crate) fn run(command: DisplayCommand) -> ExitCode {
         DisplayCommand::Build(a) => display_build(&a),
         DisplayCommand::Query { dir } => display_query(&dir),
         DisplayCommand::Mounting { dir } => display_mounting(&dir),
+        DisplayCommand::Motion { dir } => display_motion(&dir),
         DisplayCommand::Render(a) => display_render(&a),
         DisplayCommand::Lookup(a) => run_lookup(&a),
         DisplayCommand::Draw(a) => run_draw(&a),
@@ -115,6 +118,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
         function: a.function.clone(),
         sets: a.set.clone(),
         wrapper: a.wrapper.clone(),
+        joints: a.joints.as_deref().map(joints).transpose()?,
     };
     let compiled = compile_for_viewer(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
@@ -139,6 +143,12 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
             save(*built, packing, &made, &a.out).map(|()| ExitCode::SUCCESS)
         }
     }
+}
+
+fn joints(file: &Path) -> Result<JointValues, Failed> {
+    let fail = |why: String| usage(format!("cannot read `{}`: {why}", file.display()));
+    let bytes = std::fs::read(file).map_err(|e| fail(e.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))
 }
 
 fn save(mut built: Built, packing: Packing, made: &Made, dir: &Path) -> Result<(), Failed> {
@@ -188,6 +198,16 @@ fn display_mounting(dir: &Path) -> Result<ExitCode, Failed> {
         _ => Err(QueryError::Kernel {
             why: "this process knows only how things are mounted".to_string(),
         }),
+    })
+}
+
+fn display_motion(dir: &Path) -> Result<ExitCode, Failed> {
+    let out = own_stdout()?;
+    // What is wrong with the build is the answer to every question about it.
+    let motion = Motion::open(dir);
+    answer_all(out, &[], |query| match &motion {
+        Ok(motion) => motion.answer(query),
+        Err(why) => Err(why.clone()),
     })
 }
 

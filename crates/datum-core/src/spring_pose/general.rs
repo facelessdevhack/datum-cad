@@ -71,6 +71,11 @@ fn local_digest(
 }
 
 impl GeneralPose {
+    /// It goes straight from seat to seat. Every other shape bends, winds or is laid round.
+    pub fn is_coil(&self) -> bool {
+        matches!(self.body, Body::PrintedCoil(_))
+    }
+
     pub(crate) fn diagnostic(
         &self,
         design: &Design,

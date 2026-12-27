@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.1.0] - 2026-12-27
+
+### Added
+
+- **Parts of a machine can be moved by hand in the viewer.** Drag one with the left mouse button: everything connected to it
+  follows, as far as the joints allow, and the value stands at the pointer (`hub 4.64 mm`). Let go, and datum gives the numbers to
+  the parameters and builds the exact model; Esc puts the part back. Coil springs are squeezed while you drag, and what has another
+  shape in the new pose, such as a string, turns pale until the build shows it. Every other mouse action is as before.
+- **The sliders under Parameters move the parts at once**, where a parameter sets the position of a joint.
+- **A joint that no parameter sets has a row of its own under Joints**, in the viewer only. The agent gets its value with the next
+  message and is told where in the source it belongs.
+- `examples/robot_arm.datum`: a robot arm with six joints, to try it on.
+
+### Fixed
+
+- **A pinion on a `rail_along` whose carriage also has a crank, a link and a slider closes.** It was refused with E0776.
+
+### Changed
+
+- The page and the server of the viewer speak a new version of their protocol: reload a page that is still open from before.
+
 ## [0.45.31.0] - 2026-12-27
 
 ### Fixed

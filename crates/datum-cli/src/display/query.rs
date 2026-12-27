@@ -156,6 +156,14 @@ impl Exact {
                 let why = "the exact shapes do not say how they are mounted".to_string();
                 return Err(QueryError::Kernel { why });
             }
+            Query::Movable
+            | Query::Pull(_)
+            | Query::OtherWay(_)
+            | Query::Move(_)
+            | Query::Settle(_) => {
+                let why = "the exact shapes do not say how they move".to_string();
+                return Err(QueryError::Kernel { why });
+            }
         }
         .map_err(|e| QueryError::Kernel { why: e.message })
     }

@@ -191,7 +191,12 @@ impl Picker<'_> {
             Some(apart) => {
                 let near = apart.along(ray, |b| self.radius(self.view, b));
                 for (_, body) in near.filter(|(_, body)| self.is_shown(*body)) {
-                    let Some((pose, back)) = apart.bodies[body as usize].pose else {
+                    let stood = &apart.bodies[body as usize];
+                    if stood.squeezed.is_some() {
+                        // Its edges are not where the design will have them.
+                        continue;
+                    }
+                    let Some((pose, back)) = stood.pose else {
                         self.catch(ray, self.view, Some(body), &mut found);
                         continue;
                     };

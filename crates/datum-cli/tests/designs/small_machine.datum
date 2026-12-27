@@ -1,0 +1,119 @@
+// What makes a real machine hard to move by hand, small: a yoke on three guides, of which the one
+// that `hub` drives closes a loop, narrows its range to where it stands once `hub` is not 0; two
+// flaps set down on the base and coupled to the yoke by two levers each; a coil spring under the
+// yoke; a strap whose shape depends on `hub`; a lid bolted and a stud clamped to the yoke.
+
+struct Seat { d: Length }
+struct Panel { d: Length, t: Length }
+
+fn main() {
+    process fdm;
+    emit small_machine(0mm);
+}
+
+fn lift() -> Length { return 9mm; }
+
+fn bx(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {
+    return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0);
+}
+fn up(d: Length, x: Length, y: Length, z0: Length, z1: Length) -> Solid {
+    return move(cylinder(d, z1 - z0, datum_z()), x, y, z0);
+}
+/// A short pin or bore along +Y, from `y` on
+fn across(d: Length, long: Length, x: Length, y: Length, z: Length) -> Solid {
+    return move(rotate(cylinder(d, long, datum_z()), 1, 0, 0, -90deg), x, y, z);
+}
+/// Where a connector sits
+fn mark(x: Length, y: Length, z: Length) -> Solid { return up(1mm, x, y, z, z + 1mm); }
+
+/// From the pin (`x0`, `z0`) on the yoke to the pin (`x1`, `z1`) on a flap, in the layer `y0`
+fn lever(x0: Length, z0: Length, x1: Length, z1: Length, y0: Length, long: Length, angle: Angle) -> Solid {
+    let bar = rotate(bx(-2.5mm, long + 2.5mm, 0mm, 2.6mm, -2.5mm, 2.5mm), 0, 1, 0, angle);
+    let eyes = union(across(3.6mm, 4mm, x0, y0 - 0.5mm, z0), across(3.6mm, 4mm, x1, y0 - 0.5mm, z1));
+    return cut(move(bar, x0, y0 + 0.2mm, z0), eyes);
+}
+
+/// A flap set down on the base, `y0` to 3 mm further, beside its levers, with two pins from `pin` on
+fn flap(y0: Length, pin: Length, at: Length) -> Solid {
+    let body = bx(at - 3mm, at + 3mm, y0, y0 + 3mm, 0mm, 20mm);
+    return fuse(body, across(3mm, 3mm, at, pin, 7mm), across(3mm, 3mm, at, pin, 17mm));
+}
+
+fn small_machine(hub: Length) -> Part {
+    let plate = bx(-48mm, 48mm, -30mm, 30mm, -6mm, 0mm);
+    let posts = [up(6mm, 0mm, y, -1mm, 44mm) for y in [-20mm, 0mm, 20mm]];
+    let base = fuse(plate, union(..posts));
+
+    let bar = bx(-8mm, 8mm, -28mm, 28mm, 20mm, 24mm);
+    let lugs = [bx(7mm, 13mm, 6mm, 9mm, 19mm, 35mm), bx(-13mm, -7mm, -9mm, -6mm, 19mm, 35mm)];
+    let pins = [across(3mm, 3mm, 11mm, 8.9mm, 22mm), across(3mm, 3mm, 11mm, 8.9mm, 32mm),
+                across(3mm, 3mm, -11mm, -11.9mm, 22mm), across(3mm, 3mm, -11mm, -11.9mm, 32mm)];
+    let guides = union(..[up(6.6mm, 0mm, y, 19mm, 25mm) for y in [-20mm, 0mm, 20mm]]);
+    let threads = union(..[up(2.5mm, x, 14mm, 19mm, 25mm) for x in [-4mm, 4mm]]);
+    let stud_hole = up(4.2mm, 0mm, -12mm, 19mm, 25mm);
+    let yoke = cut(cut(fuse(bar, union(..lugs), union(..pins)), guides), union(threads, stud_hole));
+
+    // B: the flaps' pins at `hub` = 0, 30 mm of lever from the yoke's, 15 mm below them
+    let out = 25.980762mm;
+    let right = flap(6mm, 8.9mm, 11mm + out);
+    let left = flap(-9mm, -11.9mm, -11mm - out);
+    let l1 = lever(11mm, 22mm, 11mm + out, 7mm, 9mm, 30mm, 30deg);
+    let l2 = lever(11mm, 32mm, 11mm + out, 17mm, 9mm, 30mm, 30deg);
+    let l3 = lever(-11mm, 22mm, -11mm - out, 7mm, -11.8mm, 30mm, 150deg);
+    let l4 = lever(-11mm, 32mm, -11mm - out, 17mm, -11.8mm, 30mm, 150deg);
+
+    let lid = cut(bx(-7mm, 7mm, 11mm, 17mm, 24mm, 27mm),
+                  union(..[up(3.4mm, x, 14mm, 23mm, 28mm) for x in [-4mm, 4mm]]));
+    let stud = fuse(up(8mm, 0mm, -12mm, 24mm, 26mm), up(4mm, 0mm, -12mm, 14mm, 24mm));
+    let strap = reference(bx(14mm, 15mm, -28mm, -24mm, 0mm, 20mm + hub));
+
+    base.name = "base"; yoke.name = "yoke"; right.name = "right"; left.name = "left";
+    l1.name = "lever_1"; l2.name = "lever_2"; l3.name = "lever_3"; l4.name = "lever_4";
+    lid.name = "lid"; stud.name = "stud"; strap.name = "strap";
+
+    let g1 = provide(base.g1, Seat { d: 6mm }, mark(0mm, -20mm, 20mm));
+    let b1 = provide(yoke.g1, Seat { d: 6.6mm }, mark(0mm, -20mm, 20mm));
+    slide(provide(base.g2, Seat { d: 6mm }, mark(0mm, 20mm, 20mm)),
+          provide(yoke.g2, Seat { d: 6.6mm }, mark(0mm, 20mm, 20mm)), 0mm, lift());
+    // A lifted pose is a still picture: its strap is built for that height.
+    if hub == 0mm {
+        slide(g1, b1, 0mm, lift(), hub);
+    } else {
+        slide(g1, b1, hub - 0.001mm, hub, hub);
+    }
+    slide(provide(base.g3, Seat { d: 6mm }, mark(0mm, 0mm, 20mm)),
+          provide(yoke.g3, Seat { d: 6.6mm }, mark(0mm, 0mm, 20mm)), 0mm, lift());
+
+    rest(provide(base.right, Seat { d: 1mm }, mark(11mm + out, 7.5mm, 0mm)),
+         provide(right.foot, Seat { d: 1mm }, mark(11mm + out, 7.5mm, 0mm)));
+    rest(provide(base.left, Seat { d: 1mm }, mark(-11mm - out, -7.5mm, 0mm)),
+         provide(left.foot, Seat { d: 1mm }, mark(-11mm - out, -7.5mm, 0mm)));
+    hinge(yoke, l1, right, 11mm, 22mm, 11mm + out, 7mm, 10.5mm);
+    hinge(yoke, l2, right, 11mm, 32mm, 11mm + out, 17mm, 10.5mm);
+    hinge(yoke, l3, left, -11mm, 22mm, -11mm - out, 7mm, -10.5mm);
+    hinge(yoke, l4, left, -11mm, 32mm, -11mm - out, 17mm, -10.5mm);
+
+    for x in [-4mm, 4mm] {
+        bolt(provide(yoke.thread, Seat { d: 3mm }, mark(x, 14mm, 24mm)),
+             provide(lid.hole, Seat { d: 3mm }, mark(x, 14mm, 24mm)), cap_screw(M3, 6), plain_washer(M3));
+    }
+    panel_mount(provide(yoke.stud, Panel { d: 4mm, t: 4mm }, mark(0mm, -12mm, 24mm)),
+                provide(stud.flange, Panel { d: 4mm, t: 4mm }, mark(0mm, -12mm, 24mm)), hex_nut(M4));
+    attach(provide(base.strap, Seat { d: 1mm }, mark(14.5mm, -26mm, 0mm)),
+           provide(strap.foot, Seat { d: 1mm }, mark(14.5mm, -26mm, 0mm)));
+
+    let bias = spring(provide(base.spring, Seat { d: 13mm }, mark(0mm, 0mm, 0mm)),
+                      provide(yoke.spring, Seat { d: 13mm }, mark(0mm, 0mm, 20mm)),
+                      compression_spring(0.8mm, 7.5mm, 32mm, 14, spring_wire_dh),
+                      spring_rod(provide(base.rod, Seat { d: 6mm }, up(6mm, 0mm, 0mm, 0mm, 44mm)), 0.4mm));
+
+    return assembly(base, yoke, right, left, l1, l2, l3, l4, lid, stud, strap);
+}
+
+/// A lever between a pin of the yoke and one of a flap
+fn hinge(yoke: Solid, lever: Solid, flap: Solid, x0: Length, z0: Length, x1: Length, z1: Length, y: Length) {
+    let near = across(3mm, 1mm, x0, y, z0);
+    let far = across(3mm, 1mm, x1, y, z1);
+    pivot(provide(yoke.pin, Seat { d: 3mm }, near), provide(lever.near, Seat { d: 3.6mm }, near));
+    pivot(provide(flap.pin, Seat { d: 3mm }, far), provide(lever.far, Seat { d: 3.6mm }, far));
+}

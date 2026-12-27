@@ -55,8 +55,9 @@ struct Frame {
 // Per face / edge: which body it is of.
 @group(0) @binding(3) var face_body: texture_2d<u32>;
 @group(0) @binding(4) var edge_body: texture_2d<u32>;
-// Two per body: how it is turned (a quaternion), then how far it is shifted, and 1 when it is not
-// in its place.
+// Four per body: how it is turned (a quaternion); how far it is shifted, and what is the matter with
+// it (AWAY and the ones below it); an axis it is squeezed along, and where along it nothing moves;
+// how much longer it is along that.
 @group(0) @binding(5) var poses: texture_2d<f32>;
 
 const HIDDEN: u32 = 1u;
@@ -68,6 +69,10 @@ const MOVING: u32 = 32u;
 // Only for edges.
 const OUTLINE: u32 = 64u;
 const NO_BODY: u32 = 0xffffffffu;
+// Of a body: it is not in its place, it is squeezed, its shape is not the right one.
+const AWAY: u32 = 1u;
+const SQUEEZED: u32 = 2u;
+const PALE: u32 = 4u;
 // Only for caps, which are never hidden.
 const FLIP: u32 = 1u;
 const STATE_WIDTH: u32 = 2048u;
@@ -81,17 +86,29 @@ fn slot(i: u32) -> vec2<i32> {
 
 struct Pose {
     turn: vec4<f32>,
-    shift: vec4<f32>,
+    shift: vec3<f32>,
+    what: u32,
+    // w: where along the axis nothing moves.
+    axis: vec4<f32>,
+    longer: f32,
 }
 
 fn pose_of(body: u32) -> Pose {
+    var pose = Pose(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 0u, vec4<f32>(0.0), 1.0);
     if body == NO_BODY {
-        return Pose(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(0.0));
+        return pose;
     }
-    return Pose(
-        textureLoad(poses, slot(2u * body), 0),
-        textureLoad(poses, slot(2u * body + 1u), 0),
-    );
+    let shift = textureLoad(poses, slot(4u * body + 1u), 0);
+    pose.what = u32(shift.w);
+    if (pose.what & AWAY) != 0u {
+        pose.turn = textureLoad(poses, slot(4u * body), 0);
+        pose.shift = shift.xyz;
+    }
+    if (pose.what & SQUEEZED) != 0u {
+        pose.axis = textureLoad(poses, slot(4u * body + 2u), 0);
+        pose.longer = textureLoad(poses, slot(4u * body + 3u), 0).x;
+    }
+    return pose;
 }
 
 fn turned(pose: Pose, v: vec3<f32>) -> vec3<f32> {
@@ -100,18 +117,37 @@ fn turned(pose: Pose, v: vec3<f32>) -> vec3<f32> {
 }
 
 // What is in its place goes on untouched, to the last bit.
-fn placed(pose: Pose, p: vec3<f32>) -> vec3<f32> {
-    if pose.shift.w == 0.0 {
+fn placed(pose: Pose, at: vec3<f32>) -> vec3<f32> {
+    var p = at;
+    if (pose.what & SQUEEZED) != 0u {
+        p += pose.axis.xyz * ((dot(pose.axis.xyz, p) - pose.axis.w) * (pose.longer - 1.0));
+    }
+    if (pose.what & AWAY) == 0u {
         return p;
     }
-    return turned(pose, p) + pose.shift.xyz;
+    return turned(pose, p) + pose.shift;
 }
 
 fn facing_as(pose: Pose, normal: vec3<f32>) -> vec3<f32> {
-    if pose.shift.w == 0.0 {
-        return normal;
+    var n = normal;
+    if (pose.what & SQUEEZED) != 0u {
+        // A slope gets flatter where the body gets shorter.
+        n += pose.axis.xyz * (dot(pose.axis.xyz, n) * (1.0 / pose.longer - 1.0));
+        n = normalize(n);
     }
-    return turned(pose, normal);
+    if (pose.what & AWAY) == 0u {
+        return n;
+    }
+    return turned(pose, n);
+}
+
+fn is_pale(pose: Pose) -> f32 {
+    return select(0.0, 1.0, (pose.what & PALE) != 0u);
+}
+
+// The lines of what is pale are fainter.
+fn line_of(pose: Pose) -> f32 {
+    return 1.0 - 0.65 * is_pale(pose);
 }
 
 fn has(flags: u32, bit: u32) -> f32 {
@@ -155,6 +191,8 @@ struct FaceOut {
     @location(2) color: vec3<f32>,
     // Selected, marked, hovered, moving.
     @location(3) marks: vec4<f32>,
+    // 1 when its shape is not the right one.
+    @location(4) pale: f32,
 }
 
 fn marks_of(flags: u32) -> vec4<f32> {
@@ -170,16 +208,19 @@ fn face_vertex(at: vec3<f32>, outward: vec4<f32>, face: u32, only_marked: bool) 
     let state = textureLoad(face_state, slot(face), 0);
     var position = at;
     var normal = outward.xyz;
+    var pale = 0.0;
     if frame.flags.w != 0.0 {
         let pose = pose_of(textureLoad(face_body, slot(face), 0).r);
         position = placed(pose, at);
         normal = facing_as(pose, normal);
+        pale = is_pale(pose);
     }
     var out: FaceOut;
     out.rel = position - frame.origin.xyz;
     out.normal = normal;
     out.color = rgb(state);
     out.marks = marks_of(state.a);
+    out.pale = pale;
     out.clip = frame.clip * vec4<f32>(out.rel, 1.0);
     let idle = (state.a & (SELECTED | MARKED | HOVERED | MOVING)) == 0u;
     if (state.a & HIDDEN) != 0u || (only_marked && idle) {
@@ -231,6 +272,13 @@ fn tint(color: vec3<f32>, marks: vec4<f32>) -> vec3<f32> {
     return mix(c, frame.selected.rgb, 0.78 * marks.x);
 }
 
+// Towards what is behind everything, the light on it included: brighter on a light page and darker on
+// a dark one, whatever colour it has. A selection still tells itself.
+fn faded(in: FaceOut, lit: vec3<f32>) -> vec4<f32> {
+    let behind = 0.5 * (frame.top.rgb + frame.bottom.rgb);
+    return vec4<f32>(mix(lit, behind, in.pale * (0.62 - 0.3 * in.marks.x)), 1.0);
+}
+
 @fragment
 fn fs_face(in: FaceOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let outward = normalize(in.normal);
@@ -240,12 +288,12 @@ fn fs_face(in: FaceOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     let base = tint(maybe_grey(in.color), in.marks);
     if !front {
         // The inside of a part, seen through a hidden face.
-        return vec4<f32>(base * 0.45 * shade(-outward), 1.0);
+        return faded(in, base * 0.45 * shade(-outward));
     }
     let light = shade(outward);
     // What exceeds the colour itself goes towards white, so tops look lit, not flat.
     let over = max(light - 0.94, 0.0);
-    return vec4<f32>(base * min(light, 1.0) + vec3<f32>(over), 1.0);
+    return faded(in, base * min(light, 1.0) + vec3<f32>(over));
 }
 
 // The colour as it is, for a picture whose pixels are looked up in a list. Its texture holds whole
@@ -378,10 +426,12 @@ fn vs_edge(
     }
     var a = a_in;
     var b = b_in;
+    var full = 1.0;
     if frame.flags.w != 0.0 {
         let pose = pose_of(textureLoad(edge_body, slot(edge), 0).r);
         a = placed(pose, a);
         b = placed(pose, b);
+        full = line_of(pose);
     }
     // Lines that stand closer than a few points melt into a black patch that hides the
     // colours, so they get fainter there. Never invisible: both edges of a narrow chamfer
@@ -394,7 +444,9 @@ fn vs_edge(
     var clear = mix(0.3, 1.0, smoothstep(2.0, 7.0, points));
     if (state.a & OUTLINE) != 0u {
         clear = 1.0;
-    } else if (state.a & SMOOTH) != 0u {
+    }
+    clear *= full;
+    if (state.a & (OUTLINE | SMOOTH)) == SMOOTH {
         // See-through and without round ends, which would show as dots where they overlap.
         return line(vertex, a, b, 1.0, vec4<f32>(frame.edge.rgb, 0.22 * clear), false);
     }
@@ -430,6 +482,7 @@ fn vs_silhouette(
     var n0 = n0_in.xyz;
     var n1 = n1_in.xyz;
     var n2 = n2_in.xyz;
+    var full = 1.0;
     if frame.flags.w != 0.0 {
         let pose = pose_of(textureLoad(face_body, slot(face), 0).r);
         p0 = placed(pose, p0);
@@ -438,6 +491,7 @@ fn vs_silhouette(
         n0 = facing_as(pose, n0);
         n1 = facing_as(pose, n1);
         n2 = facing_as(pose, n2);
+        full = line_of(pose);
     }
     let g0 = facing(p0 - frame.origin.xyz, n0);
     let g1 = facing(p1 - frame.origin.xyz, n1);
@@ -468,7 +522,8 @@ fn vs_silhouette(
         a = mix(p2, p0, g2 / (g2 - g0));
         b = mix(p2, p1, g2 / (g2 - g1));
     }
-    return line(vertex, a, b, 1.25, frame.edge, true);
+    // Round ends would show as dots where see-through lines overlap.
+    return line(vertex, a, b, 1.25, vec4<f32>(frame.edge.rgb, frame.edge.a * full), full == 1.0);
 }
 
 // The outline of a cap.
