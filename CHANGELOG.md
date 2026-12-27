@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.45.26.0] - 2026-12-27
+
+### Fixed
+
+- **`datum fusion-push` leaves a part alone when a parameter changes that the part does not read.** The fingerprint of every part had the
+  values of all parameters in it, so each change made a new version of every part (#96). **The first push after this update still
+  updates every part of an export with parameters once.** After that only the parts that read the changed value are updated.
+- **Parameter checks that a push left out are made up for.** When a part failed, the checks (`--param-check`) were skipped, and the next
+  push did not know that they were still to be done. The assembly document now names the checks that are owed, from before the first step
+  until each of them has passed itself, and pushes fail until then. `--dry-run` says what is owed (#109).
+
 ## [0.45.25.0] - 2026-12-27
 
 ### Added
