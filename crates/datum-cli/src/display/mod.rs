@@ -108,6 +108,9 @@ pub(crate) struct DisplayBuildArgs {
     /// a parameter of the design (`c.tb=4mm`). Repeatable.
     #[arg(long = "set")]
     set: Vec<String>,
+    /// Positions of joints in place of the source's, a file.
+    #[arg(long)]
+    joints: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]

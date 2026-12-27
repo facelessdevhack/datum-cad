@@ -3,6 +3,9 @@
 //! ```text
 //! datum __display-build <design> --out <dir> [--early] [--deflection <mm>]
 //!                       [--wrapper <file>] [--fn <part>] [--set <name>=<value>]…
+//!                       [--joints <file>]
+//!   --joints positions of joints, datum_core::joints::JointValues as JSON. Those of joints the
+//!            design does not have are left out, and a good build names them in summary.json
 //!   first    <dir>/sources.json, as soon as the source is read: it is there however the
 //!            build ends
 //!   --early  as soon as a body is finished, its chunk in <dir>/<name of the chunk>.chunk and
@@ -35,6 +38,7 @@
 //!
 //! None of them writes anything else to stdout. All log to stderr.
 
+use datum_core::joints::JointName;
 use datum_view_proto::{
     Answer, CameraSpec, ChainStep, ChunkId, ColorBy, Diagnostic, Query, QueryError, Scene,
     SectionPlane, SourceRef,
@@ -75,6 +79,9 @@ pub struct Summary {
     /// The design compiles but emits nothing.
     pub empty: bool,
     pub warnings: Vec<Diagnostic>,
+    /// The joints that were given a position and are not there (any more).
+    #[serde(default)]
+    pub gone: Vec<JointName>,
 }
 
 /// One exact shape beside the scene.

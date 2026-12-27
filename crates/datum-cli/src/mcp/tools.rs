@@ -1573,13 +1573,15 @@ pub fn message_text(record: &MessageRecord, now: Option<u64>, tried: &Tried) -> 
         text => format!("\"{text}\""),
     };
     let mut lines = vec![format!("MESSAGE {} from the user: {text}", record.id)];
-    if !m.parameters.is_empty() {
+    if !m.parameters.is_empty() || !m.joints.is_empty() {
         let ask = "They tried these values in the parameter panel and want them in the source:";
         lines = match text.is_empty() {
             true => vec![format!("{}{ask}", lines[0])],
             false => vec![lines.remove(0), ask.to_string()],
         };
-        lines.push(indented(&text::wanted(&m.parameters), "  "));
+        let wanted = [text::wanted(&m.parameters), text::wanted_of_joints(m)];
+        let wanted = wanted.iter().filter(|part| !part.is_empty());
+        lines.extend(wanted.map(|part| indented(part, "  ")));
         lines.push(format!(
             "The lines are those of build {}.",
             m.view.generation
@@ -1677,6 +1679,7 @@ fn message_json(record: &MessageRecord, now: Option<u64>, tried: &Tried) -> Valu
         "picks": m.picks.iter().map(|p| text::pick_json(p, now)).collect::<Vec<_>>(),
         "measurements": m.measurements.iter().map(|d| text::measured_json(d, now)).collect::<Vec<_>>(),
         "parameters": text::values_json(&m.parameters),
+        "joints": text::joints_json(&m.joints),
         "view": text::view_json(&m.view),
         "stale": stale,
         "tried": tried_json(tried, seen(record)),

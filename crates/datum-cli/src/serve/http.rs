@@ -24,7 +24,8 @@ use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use super::handle::{SessionError, SessionHandle};
-use super::outbox::{Frame, Outbox};
+use super::joints::JointEdits;
+use super::outbox::Frame;
 use super::session::{hello, Tab};
 use crate::web_assets;
 
@@ -243,7 +244,7 @@ impl Questions {
     fn ask(
         &mut self,
         session: &SessionHandle,
-        outbox: &Arc<Outbox>,
+        tab: &Tab,
         request: u64,
         generation: u64,
         query: Query,
@@ -256,10 +257,10 @@ impl Questions {
                  answered"
             );
             let result = Err(QueryError::Kernel { why });
-            return outbox.event(ServerMsg::Answer { request, result });
+            return tab.outbox.event(ServerMsg::Answer { request, result });
         };
-        let answer = session.query(Some(generation), query);
-        let outbox = outbox.clone();
+        let answer = session.query_from(Some(tab.id()), Some(generation), query);
+        let outbox = tab.outbox.clone();
         let task = self.open.spawn(async move {
             let result = answer.await.map(|a| a.answer);
             // Whoever has the answer may ask the next one.
@@ -339,7 +340,7 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
             request,
             generation,
             query,
-        } => questions.ask(session, outbox, request, generation, query),
+        } => questions.ask(session, tab, request, generation, query),
         ClientMsg::Cancel { request } => questions.cancel(request),
         // The refused rows carry their reasons; there is no need to say it twice.
         ClientMsg::SetParams {
@@ -348,15 +349,14 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
             edited,
             joints,
         } => {
-            if !joints.is_empty() {
-                outbox.failed("joint", "joint values are not ready yet".into());
-            }
-            if let Err(e) = tab.set_params(pins, live, edited).await {
+            let joints = JointEdits::Of(joints);
+            if let Err(e) = tab.set_params(pins, live, edited, joints).await {
                 tracing::info!(why = %e, "parameters refused");
             }
         }
         ClientMsg::ResetParams => {
-            if let Err(e) = tab.set_params(Default::default(), false, None).await {
+            let set = tab.set_params(Default::default(), false, None, JointEdits::Dropped);
+            if let Err(e) = set.await {
                 failed("parameters", e);
             }
         }

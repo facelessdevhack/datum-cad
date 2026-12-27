@@ -246,11 +246,51 @@ fn an_unknown_name_comes_back_as_gone() {
     let unknown = JointName {
         assembly: "machine".into(),
         copy: 2,
+        copies: 2,
         members: ["a".into(), "h".into()],
         number: 1,
     };
     let result = compile(&tree, &[(unknown.clone(), JointValue::Position(1.0))]);
     assert_eq!(report(&result).gone, [unknown]);
+}
+
+// Value: protects=a value for the first of two assemblies of one name is not given to another one
+// when an `emit` is added or taken away; fails_when=a name does not hold how many there are.
+#[test]
+fn another_number_of_emits_makes_other_names() {
+    let tree = module(TWICE);
+    let first = report(&compile(&tree, &[])).names[0].0.clone();
+    let emits = TWICE.replace("emit machine();", "emit machine(); emit machine();");
+    let two = module(&emits);
+    let result = compile(&two, &[(first.clone(), JointValue::Released)]);
+    let names = &report(&result).names;
+    assert_eq!((names[0].0.copy, names[0].0.copies), (1, 2));
+    assert_eq!(report(&result).gone, [first]);
+}
+
+// Value: protects=what is typed for a `rail_along` is the length along its path, as in the source;
+// fails_when=it is taken for the travel from where the carriage is drawn.
+#[test]
+fn a_length_along_a_path_is_given_as_the_source_writes_it() {
+    let machine = |at: &str| {
+        module(&format!(
+            "fn main() {{ process fdm; emit machine(); }}\nfn machine() -> Part {{\n\
+             let path = point_path([(100.0mm * i / 4, 0mm, 0mm) for i in 0..5], (0, 0, 1));\n\
+             let track = sweep(polygon_profile([(-9mm, -3mm), (9mm, -3mm), (9mm, 0mm), (-9mm, 0mm)]), path);\n\
+             let carriage = on_path(move(box(10mm, 3mm, 10mm), -5mm, 0.5mm, -5mm), path, 40mm);\n\
+             let frame = on_path(cylinder(0.1mm, 0.1mm, datum_z()), path, 40mm);\n\
+             rail_along(track, provide(carriage.rail, Seat {{ d: 1mm }}, frame), path, 20mm, 80mm{at});\n\
+             return assembly(track, carriage);\n}}\n"
+        ))
+    };
+    let at = |result: &CompileResult| result.design.as_ref().expect("a design").mech_joints[0].at;
+    let written = compile(&machine(", 55mm"), &[]);
+    assert_eq!(at(&written), Some(15.0));
+    let (name, _) = report(&written).names[0].clone();
+    let typed = JointValue::typed("55mm", "mm").expect("a length");
+    let given = compile(&machine(""), &[(name, typed)]);
+    assert_eq!(at(&given), at(&written));
+    assert!(JointValue::typed("55deg", "mm").is_err());
 }
 
 // Value: protects=asking about the joints changes nothing of the design; fails_when=recording
@@ -287,6 +327,7 @@ fn joint_values_are_written_and_read() {
     let name = JointName {
         assembly: "m".into(),
         copy: 1,
+        copies: 1,
         members: ["a".into(), "b".into()],
         number: 1,
     };

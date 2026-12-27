@@ -2,15 +2,16 @@
 //! every answer must be enough to act on by itself.
 
 use datum_view_proto::{
-    read_from_file, BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, FreePlane, MeasureContext,
+    read_from_file, BBox, Camera, ChainStep, ColorBy, Curve, Edge, Face, FreePlane, JointChange,
+    JointPin, MeasureContext,
     MeasureKind, MeasuredEnd, Measurement, NodeRole, ParamChange, PickContext, PickScope,
-    PickedNode, Scene, SectionPlane, SnapKind, SourceRef, Surface, ViewState,
+    PickedNode, Scene, SectionPlane, SnapKind, SourceRef, Surface, ViewState, ViewerMessage,
 };
 use serde_json::{json, Value};
 
 use super::apart;
 use super::names::{edge_id, face_id, node_id};
-use crate::serve::NotTaken;
+use crate::serve::{spelled, NotTaken};
 
 /// A number as people write it: at most four decimals, no trailing zeros, never `-0`.
 pub fn num(x: f64) -> String {
@@ -717,6 +718,54 @@ pub fn wanted(values: &[ParamChange]) -> String {
     all.join("\n")
 }
 
+/// The positions of joints a message asks for, counted on after its parameters. No parameter sets
+/// them, so what to write is an argument of the joint's call.
+pub fn wanted_of_joints(m: &ViewerMessage) -> String {
+    let one = |(i, c): (usize, &JointChange)| {
+        let joint = &c.joint;
+        let own = joint.own.map(|own| spelled(own, &joint.unit));
+        let first = match (&c.to, own) {
+            (JointPin::Position(to), Some(own)) => {
+                format!("{}: position {to} instead of {own}", joint.name)
+            }
+            (JointPin::Position(to), None) => format!("{}: position {to}", joint.name),
+            (JointPin::Released, Some(own)) => format!("{}: no position, not {own}", joint.name),
+            (JointPin::Released, None) => format!("{}: no position", joint.name),
+        };
+        let mut lines = vec![format!("{}. {first}", m.parameters.len() + i + 1)];
+        lines.push(match &joint.source {
+            Some(s) => format!("   the joint is at {}", place_and_excerpt(s)),
+            None => "   the viewer does not know where the joint is written".to_string(),
+        });
+        if let Some(position) = &joint.position {
+            let place = place_and_excerpt(position);
+            lines.push(format!("   its position is set at {place}"));
+        }
+        let given = matches!(c.to, JointPin::Position(_));
+        if given && joint.position.is_none() {
+            let argument = "its call has no position yet: it is the argument after the range";
+            lines.push(format!("   {argument}"));
+        }
+        if let (true, Some(formula)) = (given, &joint.formula) {
+            lines.push(format!(
+                "   that is the formula `{formula}`; with the value in its place it follows the \
+                 others no more"
+            ));
+        }
+        if !given {
+            let why = "it follows from the other positions now, and its own would contradict them";
+            lines.push(format!("   {why}"));
+        }
+        if given && joint.unranged {
+            let why = "the joint has no range, and it needs one to hold a position: write a range too";
+            lines.push(format!("   {why}"));
+        }
+        lines.join("\n")
+    };
+    let all: Vec<String> = m.joints.iter().enumerate().map(one).collect();
+    all.join("\n")
+}
+
 // ---------------------------------------------------------------------------
 // The same facts as data
 // ---------------------------------------------------------------------------
@@ -732,6 +781,27 @@ pub fn values_json(values: &[ParamChange]) -> Value {
         })
     };
     values.iter().map(one).collect()
+}
+
+pub fn joints_json(joints: &[JointChange]) -> Value {
+    let one = |c: &JointChange| {
+        json!({
+            "name": c.joint.name,
+            "assembly": c.joint.assembly,
+            "parts": c.joint.members,
+            "from": c.joint.own.map(|own| spelled(own, &c.joint.unit)),
+            "to": match &c.to {
+                JointPin::Position(to) => Some(to),
+                JointPin::Released => None,
+            },
+            "released": c.to == JointPin::Released,
+            "replaces_formula": c.joint.formula,
+            "needs_a_range": c.joint.unranged && c.to != JointPin::Released,
+            "joint_source": c.joint.source.as_ref().map(source_json),
+            "position_source": c.joint.position.as_ref().map(source_json),
+        })
+    };
+    joints.iter().map(one).collect()
 }
 
 pub fn not_taken_json(values: &[NotTaken]) -> Value {

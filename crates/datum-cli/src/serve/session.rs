@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use datum_view_proto::{
-    AgentLink, BuildState, BuildStatus, ChunkId, Layout, MessageRecord, ParamChange, Query,
-    QueryError, Scene, ServerMsg, Trigger, ViewerMessage, PROTO_VERSION,
+    AgentLink, Answer, BuildState, BuildStatus, ChunkId, Layout, MessageRecord, Movable,
+    ParamChange, Query, QueryError, Scene, ServerMsg, Trigger, ViewerMessage, PROTO_VERSION,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -36,6 +36,7 @@ use super::handle::{
     Shown, Unread,
 };
 use super::http::HttpServer;
+use super::joints::{self, JointEdits, JointPins};
 use super::layout::{self, Wanted};
 use super::messages::{Accepted, Messages};
 use super::numbers::{self, Counts};
@@ -105,9 +106,16 @@ pub(super) enum Cmd {
         reply: Reply<Result<MessageRecord, SessionError>>,
     },
     Query {
+        /// The tab it is from.
+        tab: Option<u64>,
         generation: Option<u64>,
         query: Query,
         reply: Reply<Result<Answered, QueryError>>,
+    },
+    /// The parts of this build can be moved.
+    Movable {
+        generation: u64,
+        movable: Box<Movable>,
     },
     Render {
         spec: RenderSpec,
@@ -133,6 +141,7 @@ pub(super) enum Cmd {
         pins: Pins,
         live: bool,
         edited: Option<BTreeMap<String, u64>>,
+        joints: JointEdits,
         reply: Reply<Result<u64, SessionError>>,
     },
     /// What these builds were made with instead of the source's values.
@@ -175,6 +184,7 @@ pub(super) enum Cmd {
     Ended(Box<Ended>),
     Saved {
         path: PathBuf,
+        joints_left_out: u32,
     },
     Shutdown {
         reply: Reply<()>,
@@ -197,6 +207,10 @@ pub(super) struct Tab {
 }
 
 impl Tab {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn refers_to(&self, builds: Vec<u64>) {
         let (tab, builds) = (self.id, builds.into_iter().collect());
         let _ = self.cmds.send(Cmd::RefersTo { tab, builds });
@@ -214,6 +228,7 @@ impl Tab {
         pins: Pins,
         live: bool,
         edited: Option<BTreeMap<String, u64>>,
+        joints: JointEdits,
     ) -> Result<u64, SessionError> {
         let (reply, result) = oneshot::channel();
         let by = Some(self.id);
@@ -222,6 +237,7 @@ impl Tab {
             pins,
             live,
             edited,
+            joints,
             reply,
         });
         result.await.unwrap_or(Err(SessionError::Ended))
@@ -286,6 +302,16 @@ struct Shows {
     measuring: Option<Desk>,
     volumes: Option<Desk>,
     mounting: Option<Desk>,
+    /// Who moves its parts. Also when it is not on screen any more ([`KeptBuild::motion`]).
+    motion: Option<Desk>,
+}
+
+/// A build that is not on screen any more, but what the user saw of it may still be asked for.
+struct KeptBuild {
+    dir: Arc<GenDir>,
+    counts: Counts,
+    /// As long as a tab refers to it: somebody may hold a part of it just now.
+    motion: Option<Desk>,
 }
 
 impl Shows {
@@ -329,6 +355,7 @@ pub(super) struct Session {
     status: BuildStatus,
     /// The pins of the last build that was started.
     built_with: Pins,
+    built_joints: JointPins,
     /// Newer ones wait for its end.
     again: bool,
     /// What the last finished build was made from, good or not.
@@ -336,9 +363,8 @@ pub(super) struct Session {
     /// The values the user tried that it was made with.
     finished_with: Vec<ParamChange>,
     shows: Option<Shows>,
-    /// The files of builds that are not on screen any more, but what the user saw of them may
-    /// still be asked for ([`Session::forget`]).
-    kept: BTreeMap<u64, (Arc<GenDir>, Counts)>,
+    /// Until nothing points to them any more ([`Session::forget`]).
+    kept: BTreeMap<u64, KeptBuild>,
     /// Of the build on screen, of those that are kept and of those a message without an answer was
     /// sent from: the values the user tried that they were made with, where there are any.
     tried: BTreeMap<u64, Vec<ParamChange>>,
@@ -400,6 +426,7 @@ impl Session {
                 tried: Vec::new(),
             },
             built_with: Pins::new(),
+            built_joints: JointPins::new(),
             again: false,
             finished_from: None,
             finished_with: Vec::new(),
@@ -536,10 +563,15 @@ impl Session {
                 let _ = reply.send(record);
             }
             Cmd::Query {
+                tab,
                 generation,
                 query,
                 reply,
-            } => self.query(generation, query, reply),
+            } => self.query(tab, generation, query, reply),
+            Cmd::Movable {
+                generation,
+                movable,
+            } => self.movable(generation, &movable),
             Cmd::Render { spec, reply } => self.render(spec, reply),
             Cmd::Scene { reply } => {
                 let _ = reply.send(self.shows.as_ref().map(|s| s.scene.clone()));
@@ -548,7 +580,9 @@ impl Session {
                 let shown = self.shows.as_ref().filter(|s| s.generation == generation);
                 let kept = match shown {
                     Some(shows) => Some(Kept::Scene(shows.scene.clone())),
-                    None => (self.kept.get(&generation)).map(|(dir, _)| Kept::Files(dir.clone())),
+                    None => {
+                        (self.kept.get(&generation)).map(|kept| Kept::Files(kept.dir.clone()))
+                    }
                 };
                 let _ = reply.send(kept);
             }
@@ -572,15 +606,21 @@ impl Session {
                 pins,
                 live,
                 edited,
+                joints,
                 reply,
             } => {
                 let tab = by.and_then(|tab| self.tabs.get(&tab));
+                if let (Some(panel), Some(tab)) = (&self.panel, tab) {
+                    for why in panel.joints.late(&joints) {
+                        tab.failed("joint", why);
+                    }
+                }
                 if let (Some(panel), Some(edited), Some(tab)) = (&self.panel, &edited, tab) {
                     for why in panel.late(edited) {
                         tab.failed("parameter", why);
                     }
                 }
-                let result = self.set_params(pins, live, edited.as_ref());
+                let result = self.set_params(pins, live, edited.as_ref(), &joints);
                 if let Some(heard) = by.and_then(|tab| self.heard.get_mut(&tab)) {
                     *heard += 1;
                 }
@@ -595,9 +635,12 @@ impl Session {
                 let _ = reply.send(tried.collect());
             }
             Cmd::SaveParams { reply } => self.save(reply),
-            Cmd::Saved { path } => self.tell(&ServerMsg::ParamsSaved {
+            Cmd::Saved {
+                path,
+                joints_left_out,
+            } => self.tell(&ServerMsg::ParamsSaved {
                 path: path.display().to_string(),
-                joints_left_out: 0,
+                joints_left_out,
             }),
             Cmd::Attach { holds, reply } => {
                 let _ = reply.send(self.attach(holds));
@@ -609,6 +652,8 @@ impl Session {
                 self.referred.remove(&id);
                 self.heard.remove(&id);
                 tracing::info!(tab = id, tabs = self.tabs.len(), "disconnected");
+                // Nobody holds a part in it now, and another tab starts it again.
+                self.end_motions();
             }
             Cmd::RefersTo { tab, builds } => {
                 if self.tabs.contains_key(&tab) {
@@ -703,8 +748,10 @@ impl Session {
         let generation = self.status.generation;
         let panel = self.panel.as_ref().map(|p| p.job(&design));
         self.built_with = panel.as_ref().map(|p| p.pins.clone()).unwrap_or_default();
-        let pins = self.built_with.len();
-        tracing::info!(generation, ?trigger, replaced, pins, "build started");
+        let held = self.panel.as_ref().map(|p| p.joints.pins().clone());
+        self.built_joints = held.unwrap_or_default();
+        let (pins, joints) = (self.built_with.len(), self.built_joints.len());
+        tracing::info!(generation, ?trigger, replaced, pins, joints, "build started");
         if !design.exists() {
             let path = design.display().to_string();
             self.finish(
@@ -740,6 +787,7 @@ impl Session {
                 _ => None,
             },
             pins: self.built_with.clone(),
+            joints: joints::values(&self.built_joints),
             begun: Instant::now(),
             timeout: self.cfg.build_timeout,
             generation,
@@ -869,11 +917,21 @@ impl Session {
         if !ended.reading.as_ref().is_some_and(fits) {
             self.panel_from = None;
         }
-        let made_with = match (&ended.reading, &self.panel) {
+        let mut made_with = match (&ended.reading, &self.panel) {
             (Some(reading), _) => reading.changes(),
             (None, Some(panel)) => panel.changes(&self.built_with),
             (None, None) => Vec::new(),
         };
+        if let Outcome::Done(built) = &ended.finished.outcome {
+            let gone = &built.summary.gone;
+            let why = self.panel.as_mut().map(|p| p.joints.gone(gone));
+            for why in why.unwrap_or_default() {
+                let what = "joint".into();
+                self.tell(&ServerMsg::Failed { what, why });
+            }
+            self.built_joints.retain(|_, held| !held.is_one_of(gone));
+        }
+        made_with.extend(joints::changes(&self.built_joints));
         let state = match ended.finished.outcome {
             Outcome::Done(built) => {
                 self.drop_scene(QueryError::StaleRef {
@@ -889,6 +947,7 @@ impl Session {
                     measuring: None,
                     volumes: None,
                     mounting: None,
+                    motion: None,
                 });
                 self.status.shown = Some(ended.generation);
                 self.status.tried = made_with.clone();
@@ -1021,7 +1080,18 @@ impl Session {
             (wanted.request.apart).take_if(|apart| matches!(apart, ApartRequest::Step { .. }));
         }
         let counts = shows.counts();
-        self.kept.insert(shows.generation, (shows.dir, counts));
+        let kept = KeptBuild {
+            dir: shows.dir,
+            counts,
+            motion: shows.motion,
+        };
+        self.kept.insert(shows.generation, kept);
+        if !matches!(why, QueryError::StaleRef { .. }) {
+            // Another design, or the end: there is nothing to go on with.
+            let motions = self.kept.values_mut().filter_map(|kept| kept.motion.take());
+            let motions = motions.map(|desk| desk.retire(why.clone()));
+            self.reaping.extend(motions);
+        }
         self.forget();
         let desks = [shows.measuring, shows.volumes, shows.mounting];
         let desks = desks.into_iter().flatten();
@@ -1033,6 +1103,7 @@ impl Session {
     /// and no tab. The one that was on screen last stays: a tab that is just getting it has not
     /// named it yet.
     fn forget(&mut self) {
+        self.end_motions();
         let last = self.kept.keys().next_back().copied();
         let (messages, referred) = (&self.messages, &self.referred);
         self.kept.retain(|generation, _| {
@@ -1047,16 +1118,73 @@ impl Session {
         });
     }
 
+    /// Nobody moves the parts of a build any more that no tab shows.
+    fn end_motions(&mut self) {
+        let current = self.status.generation;
+        let shown = self.shows.as_mut().filter(|_| self.tabs.is_empty());
+        let shown = shown.map(|s| (s.generation, &mut s.motion));
+        let referred = &self.referred;
+        let kept = (self.kept.iter_mut())
+            .filter(|(build, _)| !referred.values().any(|builds| builds.contains(build)))
+            .map(|(build, kept)| (*build, &mut kept.motion));
+        for (built, motion) in kept.chain(shown) {
+            if let Some(desk) = motion.take() {
+                let why = QueryError::StaleRef { built, current };
+                self.reaping.push(desk.retire(why));
+            }
+        }
+    }
+
+    /// The joint rows of the panel come from this, and the ends of the sliders that move parts.
+    fn movable(&mut self, generation: u64, movable: &Movable) {
+        let shown = self.shows.as_ref().map(|s| s.generation);
+        let Some(panel) = self.panel.as_mut().filter(|_| shown == Some(generation)) else {
+            return;
+        };
+        let built = *panel.joints.pins() == self.built_joints;
+        panel.joints.movable(movable, generation);
+        if built {
+            self.built_joints = panel.joints.pins().clone();
+        }
+        self.send_params();
+    }
+
     // -----------------------------------------------------------------------
     // Questions and layouts
     // -----------------------------------------------------------------------
 
     fn query(
         &mut self,
+        tab: Option<u64>,
         generation: Option<u64>,
         query: Query,
         reply: Reply<Result<Answered, QueryError>>,
     ) {
+        let work = Work::on(&query);
+        let (query, reply) = match work {
+            Work::Motion => {
+                let shown = self.shows.as_ref().map(|s| (s.generation, s.counts()));
+                let shown = shown.filter(|(built, _)| generation.is_none_or(|g| g == *built));
+                let kept = || Some(self.kept.get(&generation?)?.counts);
+                let counts = shown.map(|(_, counts)| counts).or_else(kept);
+                if let Some(Err(why)) = counts.map(|c| numbers::check_motion(&query, c)) {
+                    let _ = reply.send(Err(QueryError::Kernel { why }));
+                    return;
+                }
+                let reply = match query {
+                    Query::Movable => self.hears_of_movable(reply),
+                    _ => reply,
+                };
+                (query, reply)
+            }
+            _ => (query, reply),
+        };
+        // A part of an earlier build may be held while the next one arrives.
+        let earlier = generation.and_then(|g| self.kept.get(&g)?.motion.as_ref());
+        if let (Work::Motion, Some(desk)) = (work, earlier) {
+            desk.ask(Question { tab, query, reply });
+            return;
+        }
         let Some(shows) = &mut self.shows else {
             let _ = reply.send(Err(QueryError::NoScene));
             return;
@@ -1068,8 +1196,8 @@ impl Session {
             }));
             return;
         }
-        let work = Work::on(&query);
-        if work == Work::Mounting && shows.scene.assemblies.is_empty() {
+        let assembled = matches!(work, Work::Mounting | Work::Motion);
+        if assembled && shows.scene.assemblies.is_empty() {
             let _ = reply.send(Err(QueryError::OnePart));
             return;
         }
@@ -1077,6 +1205,7 @@ impl Session {
             Work::Measure => &mut shows.measuring,
             Work::Volume => &mut shows.volumes,
             Work::Mounting => &mut shows.mounting,
+            Work::Motion => &mut shows.motion,
         };
         let desk = desk.get_or_insert_with(|| {
             Desk::open(
@@ -1087,10 +1216,33 @@ impl Session {
                     generation: shows.generation,
                     dir: shows.dir.clone(),
                     timeout: work.limit(self.cfg.build_timeout),
+                    step: self.cfg.step_timeout,
                 },
             )
         });
-        desk.ask(Question { query, reply });
+        desk.ask(Question { tab, query, reply });
+    }
+
+    /// `reply`, after the session has heard the answer too.
+    fn hears_of_movable(
+        &self,
+        reply: Reply<Result<Answered, QueryError>>,
+    ) -> Reply<Result<Answered, QueryError>> {
+        let (heard, answer) = oneshot::channel::<Result<Answered, QueryError>>();
+        let cmds = self.cmds.clone();
+        tokio::spawn(async move {
+            let Ok(result) = answer.await else { return };
+            if let Ok(answered) = &result {
+                if let Answer::Movable(movable) = &answered.answer {
+                    let _ = cmds.send(Cmd::Movable {
+                        generation: answered.generation,
+                        movable: Box::new(movable.clone()),
+                    });
+                }
+            }
+            let _ = reply.send(result);
+        });
+        heard
     }
 
     /// Several may be drawn at once. One goes on when the scene is replaced: it holds that
@@ -1175,7 +1327,7 @@ impl Session {
         }
         let counts = |generation| match &self.shows {
             Some(shows) if shows.generation == generation => Some(shows.counts()),
-            _ => self.kept.get(&generation).map(|(_, counts)| *counts),
+            _ => self.kept.get(&generation).map(|kept| kept.counts),
         };
         if let Err(why) = numbers::check(&message, self.status.generation, counts) {
             let _ = reply.send(Err(SessionError::Refused(why)));
@@ -1255,11 +1407,15 @@ impl Session {
         pins: Pins,
         live: bool,
         edited: Option<&BTreeMap<String, u64>>,
+        joints: &JointEdits,
     ) -> Result<u64, SessionError> {
         let panel = self.panel.as_mut().filter(|p| !p.is_empty());
         let panel = panel.ok_or_else(|| SessionError::Refused(NO_PANEL.into()))?;
-        panel.set(pins, edited).map_err(SessionError::Refused)?;
-        let built = *panel.pins() == self.built_with;
+        // Each by itself: what is wrong with one is no reason to forget the other.
+        let of_joints = panel.joints.set(joints);
+        (panel.set(pins, edited).and(of_joints)).map_err(SessionError::Refused)?;
+        let built =
+            *panel.pins() == self.built_with && *panel.joints.pins() == self.built_joints;
         let done = matches!(self.status.state, BuildState::Done { .. });
         if built && (self.running.is_some() || done) {
             // They let go of a slider that stands where it stood: the build for it is there, or on
@@ -1279,6 +1435,7 @@ impl Session {
         let of_this = record.id > self.panel_after;
         if let Some(panel) = self.panel.as_mut().filter(|_| of_this) {
             panel.received(&record.message.parameters, arrived);
+            panel.joints.received(&record.message.joints, arrived);
         }
     }
 
@@ -1293,6 +1450,7 @@ impl Session {
             return;
         }
         let job = panel.job(design);
+        let joints_left_out = panel.joints.pins().len() as u32;
         let compiler = self.compiler.clone();
         let cmds = self.cmds.clone();
         let saving = self.saving.clone();
@@ -1302,7 +1460,10 @@ impl Session {
             match &saved {
                 Ok(path) => {
                     tracing::info!(path = %path.display(), "wrapper saved");
-                    let _ = cmds.send(Cmd::Saved { path: path.clone() });
+                    let _ = cmds.send(Cmd::Saved {
+                        path: path.clone(),
+                        joints_left_out,
+                    });
                 }
                 Err(why) => tracing::warn!(why, "wrapper not saved"),
             }
@@ -1409,7 +1570,7 @@ impl Session {
     }
 }
 
-const NO_PANEL: &str = "the design has no parameters to try";
+const NO_PANEL: &str = "the design has no parameters or joints to try";
 
 /// A task that does not outlive whoever waits for it.
 struct AbortOnDrop<T>(JoinHandle<T>);

@@ -130,10 +130,13 @@ pub struct Joint {
     /// Unique in the design, and what a value for it is sent under: ``the joint between `arm` and
     /// `wrist` of `robot` ``. For people too.
     pub name: String,
-    /// The emitted assembly, and which of the `emit`s of that name, from 1.
+    /// The emitted assembly, which of the `emit`s of that name, from 1, and how many there are.
+    /// With another number of them the same name can mean another assembly.
     pub assembly: String,
     #[serde(default = "first")]
     pub copy: u32,
+    #[serde(default = "first")]
+    pub copies: u32,
     /// The two parts it joins, and which of the joints between them it is, from 1.
     pub members: [String; 2],
     #[serde(default = "first")]

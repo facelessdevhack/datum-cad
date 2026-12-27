@@ -14,6 +14,7 @@ use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, SourceRef};
 use tokio::sync::{oneshot, Mutex};
 
 use super::handle::{NotTaken, Panel};
+use super::joints::JointPanel;
 use crate::configure;
 use crate::display::source::Places;
 
@@ -69,6 +70,7 @@ pub(super) struct PanelState {
     unread: bool,
     /// What an earlier wrapper held and could not be taken over.
     pub lost: Option<String>,
+    pub joints: JointPanel,
 }
 
 /// The rows as the source has them at one moment, and what they come to.
@@ -109,6 +111,7 @@ impl PanelState {
             given: Vec::new(),
             unread: true,
             lost: None,
+            joints: JointPanel::default(),
         }
     }
 
@@ -218,7 +221,7 @@ impl PanelState {
 
     /// Whether there is anything to try.
     pub fn is_empty(&self) -> bool {
-        self.of == Of::Design && self.rows.is_empty()
+        self.of == Of::Design && self.rows.is_empty() && self.joints.is_empty()
     }
 
     fn row(&self, key: &str) -> Option<&Row> {
@@ -306,6 +309,7 @@ impl PanelState {
     /// The agent shows its source: from here on that is the truth about the values it has got.
     pub fn agent_shows(&mut self) {
         self.unread = true;
+        self.joints.agent_shows();
         for name in std::mem::take(&mut self.received) {
             let Some(value) = self.pins.remove(&name) else {
                 continue;
@@ -364,7 +368,7 @@ impl PanelState {
     }
 
     /// The panel as a tab shows it of which `heard` changes were taken; `None` for a design
-    /// without parameters.
+    /// without anything to try.
     pub fn wire(&self, heard: u64) -> Option<Params> {
         if self.is_empty() {
             return None;
@@ -385,7 +389,7 @@ impl PanelState {
                 own,
                 pin: pins.get(&row.tune.key).cloned(),
                 formula: row.tune.arg.formula.clone(),
-                range: range(own, value),
+                range: (self.joints.range(&row.tune.key)).or_else(|| range(own, value)),
                 error: error(&row.tune.key),
                 since: row.since,
             }
@@ -400,7 +404,7 @@ impl PanelState {
             },
             rows: rows.collect(),
             heard,
-            joints: Vec::new(),
+            joints: self.joints.wire(),
         })
     }
 }

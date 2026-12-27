@@ -228,13 +228,7 @@ pub(crate) fn construct(
             .collect::<Vec<_>>(),
     );
     let gone = compiled.joints.iter().flat_map(|joints| &joints.gone);
-    let gone: Vec<_> = gone
-        .map(|name| {
-            let message = format!("{name} is gone: the position given for it is not used");
-            datum_core::Diagnostic::warning(message, Span::new(0, 0))
-        })
-        .collect();
-    warnings.extend(places.diagnostics(&gone));
+    let gone: Vec<_> = gone.cloned().collect();
     let names = Names::of(&compiled.program);
     let mut scene = Assembling {
         scene: Scene {
@@ -288,6 +282,7 @@ pub(crate) fn construct(
         faces_exact: scene.faces.iter().filter(|f| f.exact).count() as u64,
         empty: bodies.is_empty(),
         warnings,
+        gone,
     };
     Outcome::Built(Box::new(Built {
         scene,

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use datum_core::draw::SheetFormat;
 use datum_core::geom::GeometryError;
+use datum_core::joints::JointValues;
 use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPlane, Units};
 
 use super::build::{build, compile, compile_for_viewer, construct, BuildArgs, Built, Outcome};
@@ -117,7 +118,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
         function: a.function.clone(),
         sets: a.set.clone(),
         wrapper: a.wrapper.clone(),
-        joints: None,
+        joints: a.joints.as_deref().map(joints).transpose()?,
     };
     let compiled = compile_for_viewer(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
@@ -142,6 +143,12 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
             save(*built, packing, &made, &a.out).map(|()| ExitCode::SUCCESS)
         }
     }
+}
+
+fn joints(file: &Path) -> Result<JointValues, Failed> {
+    let fail = |why: String| usage(format!("cannot read `{}`: {why}", file.display()));
+    let bytes = std::fs::read(file).map_err(|e| fail(e.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))
 }
 
 fn save(mut built: Built, packing: Packing, made: &Made, dir: &Path) -> Result<(), Failed> {

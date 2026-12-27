@@ -11,20 +11,24 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::assembly::{build_graph_for, member_display_names};
+use crate::configure::parse_value;
 use crate::diag::Diagnostic;
 use crate::eval::{pose_outside_range, EmittedDeliverable, Position};
 use crate::ir::{Design, MechKind};
+use crate::mechanism::shown_value;
 use crate::span::Span;
 use crate::tune::{whole, TuneModel};
+use crate::units::Dimension;
 
 /// The name of a joint, which stays the same over an edit that leaves these four alone.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct JointName {
     /// The emitted assembly that holds it, the first if several do.
     pub assembly: String,
-    /// Which of the `emit`s of that name, counted from 1. It counts: with another one before
-    /// it, the number means another assembly.
+    /// Which of the `emit`s of that name, counted from 1, and how many there are. With another
+    /// one before it the number means another assembly, so a name of another count is no name.
     pub copy: u32,
+    pub copies: u32,
     /// The two members it joins, as [`member_display_names`] names them, in the joint's order.
     pub members: [String; 2],
     /// Which of the joints between these two, counted from 1 in source order.
@@ -49,11 +53,23 @@ impl fmt::Display for JointName {
 /// What a compile is told about one joint.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum JointValue {
-    /// Its coordinate, in the unit of [`crate::ir::MechJoint::at`]: radians for a pivot or a
-    /// flexure, else mm; for a `rail_along` the travel from its home.
+    /// Its position as the source writes it: radians for a pivot or a flexure, else mm; for a
+    /// `rail_along` the length along the path.
     Position(f64),
     /// The position the source gives is dropped: the joint is placed by the others.
     Released,
+}
+
+impl JointValue {
+    /// The position somebody typed (`37deg`) for a joint whose positions are in `unit`, `mm` or
+    /// `deg`.
+    pub fn typed(text: &str, unit: &str) -> Result<JointValue, String> {
+        let dim = match unit {
+            "deg" => Dimension::Angle,
+            _ => Dimension::Length,
+        };
+        parse_value("the position", text, dim).map(|q| JointValue::Position(q.value))
+    }
 }
 
 /// Joint values by name. Written as a list of pairs, since a name is no text.
@@ -140,6 +156,7 @@ pub fn joint_names(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(JointN
     let mut out = Vec::new();
     let mut named = BTreeSet::new();
     let mut copies: BTreeMap<&str, u32> = BTreeMap::new();
+    let all = |name: &str| emits.iter().filter(|e| e.name == name).count() as u32;
     for emit in emits {
         let copy = copies.entry(&emit.name).or_default();
         *copy += 1;
@@ -166,6 +183,7 @@ pub fn joint_names(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(JointN
                 let name = JointName {
                     assembly: emit.name.clone(),
                     copy: *copy,
+                    copies: all(&emit.name),
                     members: [a.clone(), b.clone()],
                     number: *number,
                 };
@@ -205,14 +223,17 @@ pub(crate) fn apply(
     let mut gone = Vec::new();
     let mut diagnostics = Vec::new();
     for (name, value) in &request.values.0 {
-        let joint = by_name.get(name);
-        let Some(joint) = joint.and_then(|&j| design.mech_joints.get_mut(j)) else {
+        let joint = by_name.get(name).copied();
+        // What the source writes for the pose the parts are drawn in.
+        let drawn = joint.map_or(0.0, |j| shown_value(design, j, 0.0));
+        let Some(joint) = joint.and_then(|j| design.mech_joints.get_mut(j)) else {
             gone.push(name.clone());
             continue;
         };
         let at = match *value {
             JointValue::Released => None,
             JointValue::Position(at) => {
+                let at = at - drawn;
                 let why = if !at.is_finite() {
                     Some(format!("the position given for {name} is no number"))
                 } else {

@@ -199,7 +199,11 @@ impl Machine {
                 Some(key) => {
                     parameters.insert(key.clone(), Quantity::mm(shown));
                 }
-                None => joints.push((name(row.joint), JointValue::Position(value))),
+                None => {
+                    let turns = self.design.mech_joints[row.joint].kind.is_angular();
+                    let value = if turns { value } else { shown };
+                    joints.push((name(row.joint), JointValue::Position(value)));
+                }
             }
         }
         joints.extend((numbers.released.iter()).map(|&j| (name(j), JointValue::Released)));

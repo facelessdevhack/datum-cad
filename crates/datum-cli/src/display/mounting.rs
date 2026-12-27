@@ -459,7 +459,7 @@ hole = { standing = \"0mm\" }
     // Value: protects=a joint value the design has no joint for is told to whoever reads the
     // build, which stays good; fails_when=it is dropped on the way, or rejects the design.
     #[test]
-    fn a_joint_value_without_its_joint_is_a_warning_of_a_good_build() {
+    fn a_good_build_names_the_joint_values_it_has_no_joint_for() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("datum.toml"), "").unwrap();
         let design = dir.path().join("pair.datum");
@@ -467,23 +467,19 @@ hole = { standing = \"0mm\" }
         let name = JointName {
             assembly: "union".into(),
             copy: 1,
+            copies: 1,
             members: ["a".into(), "b".into()],
             number: 1,
         };
         let args = BuildArgs {
-            joints: Some(vec![(name, JointValue::Position(1.0))].into()),
+            joints: Some(vec![(name.clone(), JointValue::Position(1.0))].into()),
             ..BuildArgs::default()
         };
         let compiled = compile_for_viewer(&design, &args);
         let Outcome::Built(built) = construct(&design, &args, &compiled, None) else {
             panic!("it is a good design")
         };
-        let told: Vec<&str> = (built.summary.warnings.iter())
-            .map(|w| w.message.as_str())
-            .filter(|m| m.contains("is gone"))
-            .collect();
-        assert_eq!(told.len(), 1, "{:?}", built.summary.warnings);
-        assert!(told[0].starts_with("the joint between `a` and `b` of `union`"));
+        assert_eq!(built.summary.gone, [name]);
     }
 
     #[test]

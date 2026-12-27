@@ -21,9 +21,11 @@
 
 mod build;
 mod child;
+mod drags;
 mod handle;
 mod host;
 mod http;
+mod joints;
 mod layout;
 mod log;
 mod messages;
@@ -53,6 +55,7 @@ pub use host::asked_to_end;
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]
 pub use host::host_configure;
 /// What a name in a layout means, for every other place that takes such names.
+pub(crate) use joints::spelled;
 pub(crate) use layout::{assembly_in, select, Id, IdKind};
 pub use log::log_to_file;
 #[cfg_attr(not(feature = "occt"), allow(unused_imports))]
@@ -63,6 +66,10 @@ pub use sources::Sources;
 /// mounting order may take [`SEARCH_TIMES`] as long.
 pub const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// How long one step of a drag may take before the process that works on it is replaced. On a
+/// machine of 228 parts it takes some milliseconds.
+pub const DEFAULT_STEP_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// What a session needs to start.
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
@@ -72,6 +79,7 @@ pub struct SessionConfig {
     /// collide. Any address is allowed (to watch over a VPN); who can reach it is up to the user.
     pub bind: SocketAddr,
     pub build_timeout: Duration,
+    pub step_timeout: Duration,
     /// Whether an agent belongs to the session. Without one, messages are refused.
     pub agent: bool,
     /// How far the shown mesh may lie off the exact surface, mm; `None`: the build's default.
@@ -85,6 +93,7 @@ impl SessionConfig {
             datum_exe: std::env::current_exe()?,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             build_timeout: DEFAULT_BUILD_TIMEOUT,
+            step_timeout: DEFAULT_STEP_TIMEOUT,
             agent: true,
             deflection: None,
         })

@@ -17,9 +17,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use datum_core::assembly::Transform;
-use datum_core::drag::{self, Drag, End, Grab, Mobility, Moved, Refused};
+use datum_core::drag::{self, Drag, End, Grab, Mobility, Moved, Numbers, Refused};
 use datum_core::ir::ShapeId;
 use datum_core::joints::{JointName, JointReport, JointValue, SetBy};
+use datum_core::mechanism::joint_values;
 use datum_core::mounting_pose::Deliverable;
 use datum_core::Span;
 use datum_view_proto::{
@@ -71,6 +72,8 @@ struct Mechanism {
 struct Shown {
     of: RowOf,
     unit: &'static str,
+    /// The source has a formula for it.
+    formula: bool,
 }
 
 impl Motion {
@@ -179,11 +182,15 @@ impl Motion {
         let mut pins = BTreeMap::new();
         let mut joints = BTreeMap::new();
         let mut args = self.made.args.clone();
+        let follows = self.follows(machine, drag, &numbers)?;
         let tried = args.joints.get_or_insert_default();
         for &(row, value) in &numbers.rows {
             let (Some(shown), Some(of)) = (machine.rows.get(row), drag.rows().get(row)) else {
                 return Err(gone("row"));
             };
+            if follows.contains(&row) {
+                continue;
+            }
             let text = format!("{value}{}", shown.unit);
             match &shown.of {
                 RowOf::Parameter { name } => {
@@ -192,7 +199,7 @@ impl Motion {
                 }
                 RowOf::Joint { name } => {
                     let known = machine.joints.get(&of.joint).ok_or_else(|| gone("joint"))?;
-                    let position = JointValue::Position(drag.coordinate(of.joint, value));
+                    let position = JointValue::typed(&text, shown.unit).map_err(internal)?;
                     tried.0.insert(known.clone(), position);
                     joints.insert(name.clone(), JointPin::Position(text));
                 }
@@ -208,7 +215,7 @@ impl Motion {
             left: 0.0,
             end: End::Reached,
         };
-        let mut stands = machine.stand(drag, &stands);
+        let mut stands = stands;
         // As the build does it: formulas, spring forces and checks are not in the drag.
         let compiled = compile_for_viewer(&self.made.design, &args);
         if !(compiled.sources(&self.made.design, args.wrapper.as_deref())).same_as(&self.sources) {
@@ -222,17 +229,68 @@ impl Motion {
         let assembled = (self.known.assemblies.iter()).find(|a| a.node == settle.assembly);
         if let Some(assembled) = assembled {
             let built = Deliverable::new(design, Some(ShapeId(assembled.shape)));
-            // A number can change which parts there are. Then only the build can show them.
-            if same_bodies(assembled, &built).is_ok() {
-                stands.moved = machine.moved(drag, &built.solved.placements);
+            // A number can change which parts there are, or where a joint is on them. Then only the
+            // build can show it, and until it is there the parts stand where they were let go.
+            if let Some(pose) = as_built(assembled, drag, &built) {
+                stands.pose = pose;
             }
         }
         Ok(Settled::Numbers {
             pins,
             joints,
-            stands: Box::new(stands),
+            stands: Box::new(machine.stand(drag, &stands)),
             other_side: numbers.other_side,
         })
+    }
+
+    /// The rows of formulas that come to these numbers by themselves, once the others have theirs.
+    /// They have moved because an earlier [`Settle`] of this build has moved them, and nobody has
+    /// put a value in the place of the formula.
+    fn follows(
+        &self,
+        machine: &Mechanism,
+        drag: &Drag,
+        numbers: &Numbers,
+    ) -> Result<Vec<usize>, QueryError> {
+        let mut args = self.made.args.clone();
+        let tried = args.joints.get_or_insert_default();
+        let mut formulas = Vec::new();
+        for &(row, value) in &numbers.rows {
+            let (Some(shown), Some(of)) = (machine.rows.get(row), drag.rows().get(row)) else {
+                return Err(gone("row"));
+            };
+            let text = format!("{value}{}", shown.unit);
+            match (&shown.of, machine.joints.get(&of.joint)) {
+                (RowOf::Parameter { name }, _) => set(&mut args.sets, name, &text),
+                (_, Some(name)) if shown.formula && !tried.0.contains_key(name) => {
+                    formulas.push((row, of.joint, value));
+                }
+                (_, Some(name)) => {
+                    let position = JointValue::typed(&text, shown.unit).map_err(internal)?;
+                    tried.0.insert(name.clone(), position);
+                }
+                (_, None) => return Err(gone("joint")),
+            }
+        }
+        if formulas.is_empty() {
+            return Ok(Vec::new());
+        }
+        let compiled = compile_for_viewer(&self.made.design, &args);
+        let assembled = (self.known.assemblies.iter()).find(|a| a.node == machine.node);
+        let (Some((design, _)), Some(assembled)) = (compiled.emitted(), assembled) else {
+            return Ok(Vec::new());
+        };
+        let built = Deliverable::new(design, Some(ShapeId(assembled.shape)));
+        let Some(pose) = as_built(assembled, drag, &built) else {
+            return Ok(Vec::new());
+        };
+        let same = |&(row, joint, value): &(usize, usize, f64)| {
+            let at = *pose.coordinates.get(joint)?.first()?;
+            // As the numbers are rounded.
+            let fine = if machine.is_turn(joint) { 0.01 } else { 0.001 };
+            ((drag.shown(joint, at) - value).abs() <= fine).then_some(row)
+        };
+        Ok(formulas.iter().filter_map(same).collect())
     }
 
     fn machine(&self, assembly: u32) -> Result<(&Mechanism, &Drag), QueryError> {
@@ -334,6 +392,26 @@ impl Mechanism {
     }
 }
 
+/// How far two poses may be apart and still count as one, mm.
+const SAME_PLACE: f64 = 1e-3;
+
+/// Where another build of the design has everything, as a pose a drag can go on from. `None` when it
+/// is no such pose, because its parts or its joints are not the same.
+fn as_built(assembled: &Assembled, drag: &Drag, built: &Deliverable<'_>) -> Option<drag::Pose> {
+    same_bodies(assembled, built).ok()?;
+    let read = joint_values(&built.design, &built.graph, &built.solved);
+    let home = &drag.home().coordinates;
+    let read = read.into_iter().zip(home);
+    let coordinates = read.map(|(q, home)| q.unwrap_or_else(|| home.clone()));
+    let pose = drag.pose_of(&coordinates.collect()).ok()?;
+    let near = |(a, b): (&Option<Transform>, &Option<Transform>)| match (a, b) {
+        (Some(a), Some(b)) => a.trans.iter().zip(b.trans).all(|(a, b)| (a - b).abs() <= SAME_PLACE),
+        (a, b) => a.is_none() == b.is_none(),
+    };
+    let mut places = pose.members.iter().zip(&built.solved.placements);
+    places.all(near).then_some(pose)
+}
+
 /// What moves in one assembly, and what the page is told about it.
 fn mechanism(
     made: &Made,
@@ -391,6 +469,7 @@ fn mechanism(
                 name: name.to_string(),
                 assembly: name.assembly.clone(),
                 copy: name.copy,
+                copies: name.copies,
                 members: name.members.clone(),
                 number: name.number,
                 source: at(Some(source.joint), &mut places),
@@ -440,8 +519,10 @@ fn mechanism(
                 drawn,
                 source: limit.source.clone(),
             });
+            let set_by = report.sources.get(row.joint).map(|s| &s.set_by);
             mechanism.rows.push(Shown {
                 of,
+                formula: matches!(set_by, Some(SetBy::Formula { .. })),
                 unit: if limit.unit == "deg" { "deg" } else { "mm" },
             });
         }

@@ -19,6 +19,7 @@ use crate::configure;
 use crate::display::protocol::{Legend, Missing, RenderSpec};
 
 use super::build;
+use super::joints::JointEdits;
 use super::panel::{Compiler, PanelState};
 use super::session::{Claim, Cmd, Kept, Tab};
 use super::sources::Sources;
@@ -415,7 +416,18 @@ impl SessionHandle {
         generation: Option<u64>,
         query: Query,
     ) -> impl Future<Output = Result<Answered, QueryError>> + Send + 'static {
+        self.query_from(None, generation, query)
+    }
+
+    /// [`SessionHandle::query`] by this tab.
+    pub(super) fn query_from(
+        &self,
+        tab: Option<u64>,
+        generation: Option<u64>,
+        query: Query,
+    ) -> impl Future<Output = Result<Answered, QueryError>> + Send + 'static {
         let answer = self.ask(move |reply| Cmd::Query {
+            tab,
             generation,
             query,
             reply,
@@ -484,6 +496,7 @@ impl SessionHandle {
             pins,
             live,
             edited: None,
+            joints: JointEdits::default(),
             reply,
         })
         .await?
