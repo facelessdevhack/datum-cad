@@ -41,13 +41,15 @@ mounted() {
     echo "{\"request\":1,\"missing\":[],\"result\":{\"Ok\":{\"answer\":\"mounting\",\"nodes\":3,\"assemblies\":[{\"assembly\":0,\"no_order\":{\"why\":\"$1\",\"stuck\":[2]},\"ways\":[],\"group_ways\":[],\"homes\":[],\"steps\":[],\"checked\":[],\"not_checked\":[]}]}}}"
 }
 
-# Answer the questions of a drag: what can be moved is in movable.json, and every step gets this
-# process's id as the distance that is left. $1, if any, runs before each step.
+# Answer the questions of a drag: what can be moved is in movable.json, the numbers of a letting go
+# are in settled.json, and every step gets this process's id as the distance that is left. $1, if
+# any, runs before each step.
 moves() {
     while read -r line; do
         request=$(echo "$line" | sed 's/^{"request":\([0-9]*\),.*/\1/')
         case "$line" in
         *'"query":"movable"'*) answer=$(cat "$here/movable.json") ;;
+        *'"query":"settle"'*) answer=$(cat "$here/settled.json") ;;
         *)
             [ "$#" -eq 0 ] || "$@"
             answer="{\"answer\":\"stand\",\"at\":[],\"moved\":[],\"values\":[],\"left\":$$,\"end\":{\"end\":\"reached\"}}"

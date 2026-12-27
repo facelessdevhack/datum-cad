@@ -5,7 +5,8 @@ use super::*;
 use datum_core::joints::{JointName, JointValue, JointValues};
 use datum_view_proto::{
     Answer, Assembly, ClientMsg, Joint, JointChange, JointEdit, JointPin, JointRow, Machine,
-    MachineRow, Movable, Params, Pull, QueryError, RowOf, ServerMsg, Sight, Way,
+    MachineRow, Movable, Params, Pull, QueryError, RowOf, ServerMsg, Settle, Settled, Sight, Stand,
+    StandEnd, Way,
 };
 use tokio::task::JoinHandle;
 
@@ -489,6 +490,137 @@ async fn both_orders_of_a_build_and_the_next_press_end_at_the_last_value() {
         let turned = JointValue::Position(30f64.to_radians());
         assert_eq!(given(&bench), vec![(name(1), turned)].into());
     }
+}
+
+// Value: protects=while a build runs and a second tab changes the same values, a press, a move, Esc,
+// a press and a letting go end at what was let go last: the answer nobody waits for does not come,
+// one child answers everything, and the other tab repeating its rows undoes nothing;
+// fails_when=an older value wins, a cancelled step is answered, or letting go waits for the build;
+// seam=real sockets, fake children at pause points.
+#[tokio::test]
+async fn letting_go_wins_over_a_running_build_and_another_tab() {
+    let bench = robot(DESIGN, |_| {}).await;
+    // (For the child that the next line starts: each step at a pause point of its own.)
+    bench.motion("n=0\nstep() { n=$((n + 1)); meet \"step$n\"; }\nmoves step");
+    let [pressed, again] = ["step1", "step2"].map(|name| bench.pause_point(name));
+    moved(&bench).await;
+    let mut one = Browser::connect(&bench).await;
+    let w = |p: &Params| p.rows.iter().find(|r| r.name == "plate.w").cloned();
+    let params = |msg| match msg {
+        ServerMsg::Params { params: Some(p) } => w(&p),
+        _ => None,
+    };
+    let since = one.until(params).await.since;
+    one.say(&ClientMsg::RefersTo { builds: vec![1] }).await;
+    let mut two = Browser::connect(&bench).await;
+    // `w` of the plate, and a joint beside it.
+    let set = |w: &str, edited: bool, joint: Option<&str>| ClientMsg::SetParams {
+        pins: pins(&[("plate.w", w)]),
+        live: false,
+        edited: Some(
+            edited
+                .then(|| ("plate.w".into(), since))
+                .into_iter()
+                .collect(),
+        ),
+        joints: (joint.into_iter())
+            .map(|to| {
+                let to = Some(JointPin::Position(to.into()));
+                (self::joint(1).name, JointEdit { to, built: 1 })
+            })
+            .collect(),
+    };
+
+    // The other tab's change builds, and the build is held.
+    bench.build(&format!("meet build\n{KEEPS}"));
+    let build = bench.pause_point("build");
+    two.say(&set("30mm", true, Some("20deg"))).await;
+    let first_build = build.reached().await;
+
+    // Press and move: the step is held in the child. Esc.
+    let child = bench.movers()[0];
+    let query = |request| ClientMsg::Query {
+        request,
+        generation: 1,
+        query: pull(request),
+    };
+    one.say(&query(1)).await;
+    let held = pressed.reached().await;
+    one.say(&ClientMsg::Cancel { request: 1 }).await;
+    // (Told what it does not know: the server has read the cancellation before this.)
+    one.say(&give(7, "3deg", 1)).await;
+    let told = |msg| match msg {
+        ServerMsg::Failed { what, .. } => (what == "joint").then_some(()),
+        ServerMsg::Answer { request, result } => panic!("{request}: {result:?}"),
+        _ => None,
+    };
+    one.until(told).await;
+
+    // Press again, and let go.
+    one.say(&query(2)).await;
+    held.release();
+    again.reached().await.release();
+    let answered = |wanted| {
+        move |msg| match msg {
+            ServerMsg::Answer { request, result } => {
+                assert_eq!(request, wanted, "{result:?}");
+                Some(result)
+            }
+            _ => None,
+        }
+    };
+    assert_eq!(one.until(answered(2)).await.map(mover), Ok(child));
+    let numbers = Settled::Numbers {
+        pins: pins(&[("plate.w", "25mm")]),
+        joints: BTreeMap::from([(joint(1).name, JointPin::Position("40deg".into()))]),
+        stands: Box::new(Stand {
+            at: Vec::new(),
+            moved: Vec::new(),
+            values: Vec::new(),
+            left: 0.0,
+            end: StandEnd::Reached,
+        }),
+        other_side: false,
+    };
+    let answer = serde_json::to_vec(&Answer::Settled(numbers.clone())).unwrap();
+    bench.put("settled.json", &answer);
+    let settle = Query::Settle(Settle {
+        drag: 2,
+        assembly: 0,
+        from: Vec::new(),
+        at: Vec::new(),
+    });
+    one.say(&ClientMsg::Query {
+        request: 3,
+        generation: 1,
+        query: settle,
+    })
+    .await;
+    assert_eq!(one.until(answered(3)).await, Ok(Answer::Settled(numbers)));
+    bench.build(KEEPS);
+    one.say(&set("25mm", true, Some("40deg"))).await;
+    drop(first_build);
+    let ends = |p: &Params| {
+        let pin = |to: &JointPin| *to == JointPin::Position("40deg".into());
+        let joint = p.joints.iter().any(|r| r.pin.as_ref().is_some_and(pin));
+        joint && w(p).is_some_and(|row| row.pin.as_deref() == Some("25mm"))
+    };
+    rows(&mut two, ends).await;
+    // The other tab still shows its own rows and says them again, with nothing it has edited.
+    two.say(&set("30mm", false, None)).await;
+    two.say(&give(7, "3deg", 1)).await;
+    let told = |msg| matches!(msg, ServerMsg::Failed { what, .. } if what == "joint").then_some(());
+    two.until(told).await;
+    let shown = bench.show().await;
+    let mut tried: Vec<_> = shown.made_with.iter().map(|c| c.to.as_str()).collect();
+    tried.sort_unstable();
+    assert_eq!(tried, ["25mm", "40deg"]);
+    let turned = JointValue::Position(40f64.to_radians());
+    assert_eq!(given(&bench), vec![(name(1), turned)].into());
+    let calls = bench.read("calls");
+    let last = calls.lines().rfind(|l| l.starts_with("__display-build"));
+    assert!(last.unwrap().contains("--set plate.w=25mm"), "{calls}");
+    assert_eq!(bench.movers(), [child]);
 }
 
 // Value: protects=once the agent has got a position and shows its source, the source has the word;
