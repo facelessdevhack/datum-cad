@@ -123,8 +123,8 @@ impl Checker<'_> {
     }
 
     /// `E0783`: what a `place(…)` names is a member of an assembly, bought there too, and not the part
-    /// the others are put on. (One that is emitted nowhere touches no deliverable, like a connector there: a library
-    /// that builds the machine is used for a picture of one part of it, too.)
+    /// the others are put on. (One that is emitted nowhere touches no deliverable, like a connector
+    /// there: a library that builds the machine is used for a picture of one part of it, too.)
     fn check_places(&mut self, roots: &[ShapeId]) {
         let design = self.design;
         if design.places.is_empty() {
