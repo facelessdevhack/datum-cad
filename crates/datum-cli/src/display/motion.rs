@@ -253,7 +253,7 @@ impl Motion {
             let built = Deliverable::new(design, Some(ShapeId(assembled.shape)));
             // A number can change which parts there are, or where a joint is on them. Then only the
             // build can show it, and until it is there the parts stand where they were let go.
-            if let Some(pose) = as_built(assembled, drag, &built) {
+            if let Some(pose) = as_built(assembled, drag, &built, &stands.pose.coordinates) {
                 stands.pose = pose;
             }
         }
@@ -322,7 +322,7 @@ impl Motion {
             return Ok(Vec::new());
         };
         let built = Deliverable::new(design, Some(ShapeId(assembled.shape)));
-        let Some(pose) = as_built(assembled, drag, &built) else {
+        let Some(pose) = as_built(assembled, drag, &built, &numbers.pose.coordinates) else {
             return Ok(Vec::new());
         };
         let same = |&(row, joint, value): &(usize, usize, f64)| {
@@ -453,14 +453,22 @@ impl Mechanism {
 const SAME_PLACE: f64 = 1e-3;
 
 /// Where another build of the design has everything, as a pose a drag can go on from. `None` when it
-/// is no such pose, because its parts or its joints are not the same.
-fn as_built(assembled: &Assembled, drag: &Drag, built: &Deliverable<'_>) -> Option<drag::Pose> {
+/// is no such pose, because its parts or its joints are not the same. Its turns are those next to
+/// `near`: frames do not say how many turns are between them.
+fn as_built(
+    assembled: &Assembled,
+    drag: &Drag,
+    built: &Deliverable<'_>,
+    near: &Coordinates,
+) -> Option<drag::Pose> {
     same_bodies(assembled, built).ok()?;
     let read = joint_values(&built.design, &built.graph, &built.solved);
     let home = &drag.home().coordinates;
     let read = read.into_iter().zip(home);
     let coordinates = read.map(|(q, home)| q.unwrap_or_else(|| home.clone()));
-    let pose = drag.pose_of(&coordinates.collect()).ok()?;
+    let mut coordinates = coordinates.collect();
+    drag.turns_next_to(&mut coordinates, near);
+    let pose = drag.pose_of(&coordinates).ok()?;
     let near = |(a, b): (&Option<Transform>, &Option<Transform>)| match (a, b) {
         (Some(a), Some(b)) => a
             .trans
@@ -930,6 +938,27 @@ fn main() { process fdm; emit machine(4.5mm); }
             at: machine.home.clone(),
         };
         assert_eq!(motion.settle(&still).unwrap(), Settled::Unchanged);
+    }
+
+    // Value: protects=a pivot let go past half a turn goes on from where it is; fails_when=the
+    // pose reads -90 degrees for 270, which is outside of its range.
+    #[test]
+    fn a_turn_past_half_stays_where_it_was_let_go() {
+        let wide = LIFT.replace("-90deg, 90deg, 10deg", "0deg, 300deg, 10deg");
+        let left = built_of(&wide, BuildArgs::default());
+        let motion = left.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        let (arm, _) = row(machine, "`arm`");
+        let turned = row_to(&motion, 0, arm, 270.0, &machine.home);
+        assert_eq!(turned.end, StandEnd::Reached);
+        let (_, _, stands) = settled(&motion, 0, &machine.home, &turned.at);
+        let value = stands.values[arm as usize];
+        assert!((value - 270.0).abs() < 1e-6, "{value}");
+        // Until the new scene is there the next drag starts from here.
+        let (hub, _) = row(machine, "hub");
+        let lifted = row_to(&motion, 0, hub, 2.0, &stands.at);
+        let (pins, _, _) = settled(&motion, 0, &stands.at, &lifted.at);
+        assert_eq!(pins.len(), 1);
     }
 
     // Value: protects=parts are moved only in the model the page shows; fails_when=a changed source,
