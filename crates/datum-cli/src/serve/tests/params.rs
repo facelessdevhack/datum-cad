@@ -862,6 +862,7 @@ fn change(all: &[(&str, &str)], edited: &[&str], since: u64) -> ClientMsg {
         live: false,
         edited: Some(edited.collect()),
         joints: BTreeMap::new(),
+        pose: false,
     }
 }
 

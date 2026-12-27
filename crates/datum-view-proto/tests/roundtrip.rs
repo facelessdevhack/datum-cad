@@ -243,6 +243,7 @@ fn session_messages_are_json_both_ways() {
         live: true,
         edited,
         joints: BTreeMap::new(),
+        pose: false,
     };
     for c in [
         set(None),
@@ -495,6 +496,7 @@ fn the_messages_of_a_drag_survive_json() {
         live: false,
         edited: None,
         joints: [(joint.name.clone(), edit)].into(),
+        pose: true,
     });
     for msg in said {
         let text = serde_json::to_string(&msg).unwrap();

@@ -179,18 +179,17 @@ impl PanelState {
 
     /// A change of parameters and joints: both are taken, or neither.
     ///
-    /// One with joints comes of a part that was moved by hand (or of a joint's row, which changes
-    /// no parameter): refused, its parameter values are not held as typed either, or they would
-    /// take effect later without the rest.
+    /// Refused, it stays in the rows as it was typed. But of a `pose` nothing stays: nobody has typed
+    /// it, and its numbers would take effect later, when something else is put right.
     pub fn take(
         &mut self,
         pins: Pins,
         edited: Option<&BTreeMap<String, u64>>,
         joints: &JointEdits,
+        pose: bool,
     ) -> Result<(), String> {
-        let with_joints = matches!(joints, JointEdits::Of(edits) if !edits.is_empty());
-        let typed = with_joints.then(|| self.refused.clone());
-        let undo = self.joints.set(joints)?;
+        let typed = pose.then(|| self.refused.clone());
+        let undo = self.joints.set(joints, pose)?;
         self.set(pins, edited).inspect_err(|_| {
             self.joints.undo(undo);
             if let Some(typed) = typed {

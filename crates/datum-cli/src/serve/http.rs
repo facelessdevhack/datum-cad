@@ -348,14 +348,15 @@ async fn react(session: &SessionHandle, tab: &Tab, questions: &mut Questions, ms
             live,
             edited,
             joints,
+            pose,
         } => {
             let joints = JointEdits::Of(joints);
-            if let Err(e) = tab.set_params(pins, live, edited, joints).await {
+            if let Err(e) = tab.set_params(pins, live, edited, joints, pose).await {
                 tracing::info!(why = %e, "parameters refused");
             }
         }
         ClientMsg::ResetParams => {
-            let set = tab.set_params(Default::default(), false, None, JointEdits::Dropped);
+            let set = tab.set_params(Default::default(), false, None, JointEdits::Dropped, false);
             if let Err(e) = set.await {
                 failed("parameters", e);
             }

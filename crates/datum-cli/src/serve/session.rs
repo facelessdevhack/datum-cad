@@ -142,6 +142,8 @@ pub(super) enum Cmd {
         live: bool,
         edited: Option<BTreeMap<String, u64>>,
         joints: JointEdits,
+        /// They are of a pose that was let go.
+        pose: bool,
         reply: Reply<Result<u64, SessionError>>,
     },
     /// What these builds were made with instead of the source's values.
@@ -264,6 +266,7 @@ impl Tab {
         live: bool,
         edited: Option<BTreeMap<String, u64>>,
         joints: JointEdits,
+        pose: bool,
     ) -> Result<u64, SessionError> {
         let (reply, result) = oneshot::channel();
         let by = Some(self.id);
@@ -273,6 +276,7 @@ impl Tab {
             live,
             edited,
             joints,
+            pose,
             reply,
         });
         result.await.unwrap_or(Err(SessionError::Ended))
@@ -643,6 +647,7 @@ impl Session {
                 live,
                 edited,
                 joints,
+                pose,
                 reply,
             } => {
                 let tab = by.and_then(|tab| self.tabs.get(&tab));
@@ -656,14 +661,14 @@ impl Session {
                         tab.failed("parameter", why);
                     }
                 }
-                let result = self.set_params(pins, live, edited.as_ref(), &joints);
-                // Why a parameter is refused stands in its row, which says nothing of what is
-                // lost with it: the positions of a part that was let go.
+                let result = self.set_params(pins, live, edited.as_ref(), &joints, pose);
+                // Why a value is refused stands in its row, which says nothing of what is lost
+                // with it: a part that was let go, the position of a joint.
                 if let (Err(SessionError::Refused(why)), Some(panel), false) =
                     (&result, &self.panel, live)
                 {
                     let tab = by.and_then(|tab| self.tabs.get(&tab));
-                    if let Some(tab) = tab.filter(|_| panel.joints.unsaid(&joints)) {
+                    if let Some(tab) = tab.filter(|_| pose || panel.joints.unsaid(&joints)) {
                         tab.failed("joint", format!("the new position is not taken: {why}"));
                     }
                 }
@@ -1468,10 +1473,11 @@ impl Session {
         live: bool,
         edited: Option<&BTreeMap<String, u64>>,
         joints: &JointEdits,
+        pose: bool,
     ) -> Result<u64, SessionError> {
         let panel = self.panel.as_mut().filter(|p| !p.is_empty());
         let panel = panel.ok_or_else(|| SessionError::Refused(NO_PANEL.into()))?;
-        (panel.take(pins, edited, joints)).map_err(SessionError::Refused)?;
+        (panel.take(pins, edited, joints, pose)).map_err(SessionError::Refused)?;
         let built = *panel.pins() == self.built_with && *panel.joints.pins() == self.built_joints;
         let done = matches!(self.status.state, BuildState::Done { .. });
         if built && (self.running.is_some() || done) {

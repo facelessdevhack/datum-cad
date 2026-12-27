@@ -304,6 +304,7 @@ enum Action {
         live: bool,
         edited: BTreeMap<String, u64>,
         joints: BTreeMap<String, JointEdit>,
+        pose: bool,
     },
     /// The slider or the field of a row that moves parts; `by_key`: an arrow key did it.
     MoveRow {
@@ -2139,6 +2140,7 @@ impl ViewerApp {
                 live,
                 edited,
                 joints,
+                pose,
             } => {
                 let edited = Some(edited);
                 self.link.send(&ClientMsg::SetParams {
@@ -2146,6 +2148,7 @@ impl ViewerApp {
                     live,
                     edited,
                     joints,
+                    pose,
                 });
             }
             Action::MoveRow { row, to, by_key } => {
@@ -2204,10 +2207,12 @@ impl ViewerApp {
             } => {
                 let stands = |of: &RowOf| self.moving.row_seen(of).value;
                 let panel = &mut self.params_panel;
-                let action = panel.pose(params, &numbers, stands, scene.generation, now);
+                let actions = panel.pose(params, &numbers, stands, scene.generation, now);
                 let in_force = |of: &RowOf| panel.in_force(params, of);
                 let elsewhere = self.moving.elsewhere(machine, &numbers, in_force);
-                self.wait_for_build(&action);
+                if let Some(pose) = actions.last() {
+                    self.wait_for_build(pose);
+                }
                 if other_side {
                     let text = "These numbers put the linkage on its other side.";
                     self.toasts.add(now, Tone::Info, text);
@@ -2217,7 +2222,9 @@ impl ViewerApp {
                     let text = format!("The other values stay as they are set: {all}.");
                     self.toasts.add(now, Tone::Info, text);
                 }
-                self.act_on_session(&egui::Context::default(), action);
+                for action in actions {
+                    self.act_on_session(&egui::Context::default(), action);
+                }
             }
             Effect::Say(tone, text) => self.toasts.add(now, tone, text),
         }

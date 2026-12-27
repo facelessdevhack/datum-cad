@@ -2154,6 +2154,42 @@ fn a_build_the_server_has_no_more_is_not_asked_about_again() {
 
 // ---- what the last review found ----------------------------------------------------------------
 
+/// Which changes were the numbers of a pose.
+fn poses(rig: &Rig) -> Vec<bool> {
+    let server = rig.server.get();
+    let of = |m: &ClientMsg| match m {
+        ClientMsg::SetParams { pose, .. } => Some(*pose),
+        _ => None,
+    };
+    server.heard.iter().filter_map(of).collect()
+}
+
+/// The server takes nothing of a refused pose, but leaves what somebody set in its row: so what was
+/// set a moment before goes by itself.
+#[test]
+fn a_pose_is_sent_as_one_and_apart_from_what_was_set_before() {
+    let mut rig = panel(ready());
+    let s = machine_scene(12);
+    let to = drag(&mut rig, Vec2::new(40.0, 0.0));
+    answer(&mut rig, Ok(reached(&s, 4.0)));
+    let_go(&mut rig, to);
+    let (request, _) = last(&rig);
+    rig.h.get_by_label("bores slider").focus();
+    rig.h.step();
+    rig.h.key_press(Key::ArrowRight);
+    rig.h.step();
+    assert!(changes(&rig).is_empty(), "another press may come");
+    let result = Ok(numbers(&s, 4.0));
+    let msg = ServerMsg::Answer { request, result };
+    rig.server.get().say(msg);
+    rig.h.step();
+    assert_eq!(poses(&rig), [false, true]);
+    let sent = changes(&rig);
+    assert_eq!((&*sent[0].0["bores"], &*sent[0].0["width"]), ("5", "120mm"));
+    assert_eq!((&*sent[1].0["bores"], &*sent[1].0["width"]), ("5", "4mm"));
+    assert_eq!(edited(&rig).0, ["width"]);
+}
+
 /// Another tab has taken a value back while a part of the machine was held here. The model on the
 /// screen still has it, and the build of what is let go does not.
 #[test]

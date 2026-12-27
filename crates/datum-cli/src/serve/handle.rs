@@ -497,6 +497,7 @@ impl SessionHandle {
             live,
             edited: None,
             joints: JointEdits::default(),
+            pose: false,
             reply,
         })
         .await?

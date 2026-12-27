@@ -879,6 +879,7 @@ async fn each_tab_hears_which_of_its_changes_the_rows_have() {
         live,
         edited: None,
         joints: BTreeMap::new(),
+        pose: false,
     };
     one.say(&change("30mm", true)).await;
     let mut building = false;

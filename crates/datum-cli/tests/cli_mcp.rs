@@ -368,6 +368,7 @@ impl Tab {
             live: false,
             edited: None,
             joints: Default::default(),
+            pose: false,
         })
         .await;
         self.until(|m| match m {
@@ -388,6 +389,7 @@ impl Tab {
             live: false,
             edited: None,
             joints: Default::default(),
+            pose: false,
         })
         .await;
         let rejected = |b: &BuildStatus| matches!(b.state, BuildState::Rejected { .. });
@@ -872,6 +874,7 @@ async fn a_saved_wrapper_does_not_lock_the_part_function() {
         live: false,
         edited: None,
         joints: Default::default(),
+        pose: false,
     })
     .await;
     tab.built(2).await;
@@ -1129,6 +1132,7 @@ async fn two_designs_in_one_folder_do_not_share_the_values_of_a_part() {
                 live: false,
                 edited: None,
                 joints: Default::default(),
+                pose: false,
             })
             .await;
         }
@@ -3380,12 +3384,21 @@ async fn dragged_and_built(design: &str, changing: &[&str], drags: &[Held]) {
         }
         let built = scene.generation;
         let joints = joints.into_iter().chain(still);
-        let joints = joints.map(|(name, to)| (name, JointEdit { to, built }));
+        let joints = joints.map(|(name, to)| {
+            (
+                name,
+                JointEdit {
+                    to,
+                    built,
+                },
+            )
+        });
         tab.say(&ClientMsg::SetParams {
             pins: pins.clone(),
             live: false,
             edited: None,
             joints: joints.collect(),
+            pose: false,
         })
         .await;
         let next = tab.scene().await;

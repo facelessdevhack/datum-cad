@@ -291,10 +291,12 @@ impl ParamsPanel {
         self.unsent = Some(now);
     }
 
-    /// Everything that has not gone out yet, and all pins of the rows with it.
-    fn take_edits(&mut self, p: &Params, over: &Pins, now: f64, live: bool) -> Action {
+    /// Everything that has not gone out yet, and all pins of the rows with it. `pose`: the pins of
+    /// one that was let go, if that is what goes out.
+    fn take_edits(&mut self, p: &Params, pose: Option<Pins>, now: f64, live: bool) -> Action {
         let mut pins = self.pins(p);
-        pins.extend(over.clone());
+        let is_pose = pose.is_some();
+        pins.extend(pose.into_iter().flatten());
         let new = self.edits.iter().filter(|(_, e)| e.sent.is_none());
         let edited = new.map(|(name, e)| (name.clone(), e.since)).collect();
         let new = self.joints.iter().filter(|(_, e)| e.sent.is_none());
@@ -310,11 +312,13 @@ impl ParamsPanel {
             live,
             edited,
             joints,
+            pose: is_pose,
         }
     }
 
-    /// Build with the numbers of a pose that was let go, over what is held already. `stands`: where
-    /// that pose has a joint.
+    /// Build with the numbers of a pose that was let go, over what is held already: the last of these
+    /// changes. What was set in a row and has not gone out goes before it, by itself, because a
+    /// refused pose takes all that came with it back. `stands`: where that pose has a joint.
     pub fn pose(
         &mut self,
         p: &Params,
@@ -322,7 +326,9 @@ impl ParamsPanel {
         stands: impl Fn(&RowOf) -> Option<f64>,
         built: u64,
         now: f64,
-    ) -> Action {
+    ) -> Vec<Action> {
+        let set = self.unsent.is_some();
+        let set = set.then(|| self.take_edits(p, None, now, false));
         for r in &p.rows {
             if let Some(to) = numbers.pins.get(&r.name) {
                 self.edit(r, to.clone(), now);
@@ -344,7 +350,8 @@ impl ParamsPanel {
         }
         let pins = numbers.pins.iter();
         let pins = pins.filter_map(|(name, to)| Some((name.clone(), to.clone()?)));
-        self.take_edits(p, &pins.collect(), now, false)
+        let pose = self.take_edits(p, Some(pins.collect()), now, false);
+        set.into_iter().chain([pose]).collect()
     }
 
     /// What puts a row that moves parts where it is: the value somebody holds it at, else the source.
@@ -390,7 +397,7 @@ impl ParamsPanel {
             Some(since) if now - since < IDLE => return None,
             Some(_) => self.dragging(),
         };
-        Some(self.take_edits(p, &Pins::new(), now, live))
+        Some(self.take_edits(p, None, now, live))
     }
 
     fn went_out(&mut self, now: f64, live: bool) {

@@ -67,6 +67,12 @@ pub enum ClientMsg {
         /// another tab has done to them.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         joints: BTreeMap<String, JointEdit>,
+        /// These are the numbers of a pose that was let go ([`crate::Settled::Numbers`]), all of them
+        /// or none: when one of the user's values is refused, also one from before, nothing of the
+        /// pose is kept, and [`ServerMsg::Failed`] says so. Without it they were typed: what is refused
+        /// stays in its row with the reason, to be put right.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pose: bool,
     },
     /// Parameter panel: drop every pin and every joint value and rebuild.
     ResetParams,

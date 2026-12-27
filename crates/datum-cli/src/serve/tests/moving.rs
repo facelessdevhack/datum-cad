@@ -352,7 +352,14 @@ fn give(number: u32, to: &str, built: u64) -> ClientMsg {
         pins: BTreeMap::new(),
         live: false,
         edited: Some(BTreeMap::new()),
-        joints: BTreeMap::from([(joint(number).name, JointEdit { to: pin, built })]),
+        joints: BTreeMap::from([(
+            joint(number).name,
+            JointEdit {
+                to: pin,
+                built,
+            },
+        )]),
+        pose: false,
     }
 }
 
@@ -455,6 +462,7 @@ async fn a_release_beside_an_invalid_value_is_not_taken_at_all() {
         live: false,
         edited: Some(BTreeMap::from([("plate.w".into(), 1)])),
         joints: BTreeMap::new(),
+        pose: false,
     };
     tab.say(&typed("3deg")).await;
     rows(&mut tab, |p| p.heard == 1).await;
@@ -471,6 +479,71 @@ async fn a_release_beside_an_invalid_value_is_not_taken_at_all() {
     rows(&mut tab, |p| p.heard == 3).await;
     bench.show().await;
     assert!(given(&bench).0.is_empty());
+}
+
+// Value: protects=a refused release takes nothing, be it parameters, a joint or a value taken back,
+// and the tab hears why, while what somebody typed stays in its row in red; fails_when=its numbers
+// wait in the refused text and move the part once that is put right, or only a position is told.
+#[tokio::test]
+async fn a_refused_release_takes_nothing_whatever_it_moves() {
+    let bench = robot(DESIGN, |_| {}).await;
+    bench.build(KEEPS);
+    moved(&bench).await;
+    let mut tab = Browser::connect(&bench).await;
+    let change = |set: &[(&str, &str)], turned: &[(u32, &str)], pose| ClientMsg::SetParams {
+        pins: pins(set),
+        live: false,
+        edited: Some(set.iter().map(|(name, _)| (name.to_string(), 1)).collect()),
+        joints: (turned.iter())
+            .map(|(number, to)| {
+                let to = (!to.is_empty()).then(|| JointPin::Position(to.to_string()));
+                (
+                    joint(*number).name,
+                    JointEdit {
+                        to,
+                        built: 1,
+                    },
+                )
+            })
+            .collect(),
+        pose,
+    };
+    tab.say(&change(&[], &[(1, "4deg")], true)).await;
+    for (heard, refused) in (2..).zip([
+        // Typed: the one that is wrong stays, the joint beside it is not taken.
+        change(&[("plate.w", "3deg")], &[(2, "9deg")], false),
+        change(&[("plate.h", "4mm")], &[], true),
+        change(&[("plate.h", "4mm")], &[(2, "9deg")], true),
+        change(&[], &[(1, "")], true),
+    ]) {
+        tab.say(&refused).await;
+        let mut told = Vec::new();
+        let (parameters, joints) = tab
+            .until(|msg| match msg {
+                ServerMsg::Failed { what, why } => {
+                    told.push(format!("{what}: {why}"));
+                    None
+                }
+                ServerMsg::Params { params: Some(p) } if p.heard == heard => {
+                    let set = p.rows.into_iter().filter(|r| r.pin.is_some());
+                    let set = set.map(|r| (r.name, r.pin.unwrap(), r.error.is_some()));
+                    let turned = p.joints.into_iter().filter_map(|r| r.pin);
+                    Some((set.collect::<Vec<_>>(), turned.collect::<Vec<_>>()))
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(told.len(), 1, "{refused:?}: {told:?}");
+        assert!(told[0].starts_with("joint: the new position is not taken: "));
+        let typed = ("plate.w".to_string(), "3deg".to_string(), true);
+        assert_eq!(parameters, [typed], "{refused:?}");
+        assert_eq!(joints, [JointPin::Position("4deg".into())], "{refused:?}");
+    }
+    tab.say(&change(&[("plate.w", "30mm")], &[], false)).await;
+    rows(&mut tab, |p| p.heard == 6).await;
+    let shown = bench.show().await;
+    let tried: Vec<_> = shown.made_with.iter().map(|c| c.to.as_str()).collect();
+    assert_eq!(tried, ["30mm", "4deg"]);
 }
 
 // Value: protects=a reset sent from rows of before leaves the value another tab gave the joint that
@@ -631,9 +704,16 @@ async fn letting_go_wins_over_a_running_build_and_another_tab() {
         joints: (joint.into_iter())
             .map(|to| {
                 let to = Some(JointPin::Position(to.into()));
-                (self::joint(1).name, JointEdit { to, built: 1 })
+                (
+                    self::joint(1).name,
+                    JointEdit {
+                        to,
+                        built: 1,
+                    },
+                )
             })
             .collect(),
+        pose: false,
     };
 
     // The other tab's change builds, and the build is held.

@@ -121,8 +121,8 @@ impl JointPanel {
     }
 
     /// `Err`: why some of them are refused. Then none is taken, and the rows of those show what
-    /// was typed.
-    pub fn set(&mut self, edits: &JointEdits) -> Result<Undo, String> {
+    /// was typed, if it is not a `pose`, which nobody has typed.
+    pub fn set(&mut self, edits: &JointEdits, pose: bool) -> Result<Undo, String> {
         let before = Undo {
             pins: self.pins.clone(),
             refused: self.refused.clone(),
@@ -186,7 +186,11 @@ impl JointPanel {
             return Ok(before);
         }
         let why = why.join("; ");
-        (self.pins, self.received, self.given) = (before.pins, before.received, before.given);
+        let refused = self.refused.clone();
+        self.undo(before);
+        if !pose {
+            self.refused = refused;
+        }
         Err(why)
     }
 
@@ -196,15 +200,12 @@ impl JointPanel {
         self.refused = before.refused;
     }
 
-    /// Whether these edits give a joint something that no row says is refused.
+    /// Whether one of these edits was refused with the rest and its row does not say so.
     pub fn unsaid(&self, edits: &JointEdits) -> bool {
         let JointEdits::Of(edits) = edits else {
             return false;
         };
-        let given = |(name, edit): (&String, &JointEdit)| {
-            edit.to.is_some() && !self.refused.contains_key(name)
-        };
-        edits.iter().any(given)
+        !edits.keys().all(|name| self.refused.contains_key(name))
     }
 
     fn drop_pin(&mut self, name: &str) {
@@ -443,7 +444,7 @@ impl Tried {
         };
         let edits = JointEdits::Of(pins.iter().map(edit).collect());
         assert_eq!(self.0.late(&edits), Vec::<String>::new());
-        self.0.set(&edits).unwrap();
+        self.0.set(&edits, false).unwrap();
     }
 
     pub fn for_build(&self) -> JointValues {

@@ -242,6 +242,7 @@ async fn a_part_is_tuned_in_the_viewer() {
         live: false,
         edited: None,
         joints: Default::default(),
+        pose: false,
     })
     .await;
     let tuned = tab.scene().await;
@@ -387,6 +388,7 @@ async fn a_drag_ends_at_the_last_value() {
             live,
             edited: None,
             joints: Default::default(),
+            pose: false,
         })
         .await;
     }
