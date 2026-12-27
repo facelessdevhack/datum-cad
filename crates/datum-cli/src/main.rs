@@ -1028,29 +1028,25 @@ fn run(command: Command) -> ExitCode {
             motion,
             param,
             param_check,
-            report,
             ..
-        } => run_target_export(
-            &param_export::TargetArgs {
-                target,
-                file: &file,
-                output: &output,
-                fn_name: fn_name.as_deref(),
-                sets: &set,
-                part: part.as_deref(),
-                strict,
-                check_obligations: !no_check_obligations,
-                fem,
-                no_references,
-                documents,
-                explain_frozen,
-                readable,
-                motions: &motion,
-                params: &param,
-                param_checks: &param_check,
-            },
-            report.json,
-        ),
+        } => run_target_export(&param_export::TargetArgs {
+            target,
+            file: &file,
+            output: &output,
+            fn_name: fn_name.as_deref(),
+            sets: &set,
+            part: part.as_deref(),
+            strict,
+            check_obligations: !no_check_obligations,
+            fem,
+            no_references,
+            documents,
+            explain_frozen,
+            readable,
+            motions: &motion,
+            params: &param,
+            param_checks: &param_check,
+        }),
         Command::Export {
             file,
             output,
@@ -1738,7 +1734,7 @@ fn select_export_target<'r>(
     output: &Path,
 ) -> Result<&'r datum_core::eval::EmittedDeliverable, ExitCode> {
     only_emit(&result.emits, |e| &e.name, output).map_err(|why| {
-        report::error(&why);
+        report::error(why);
         ExitCode::from(2)
     })
 }
@@ -2456,11 +2452,7 @@ fn run_export(
 /// `datum export <PATH> --target <t> -o <DIR>`: the PARAMETRIC export ([`param_export`]),
 /// after the same usage checks as the per-part export (a missing entry path, an `-o` that
 /// exists and is not a directory or names a single file: `E0508`, exit 2).
-fn run_target_export(args: &param_export::TargetArgs<'_>, json: bool) -> ExitCode {
-    if json {
-        report::error("`--json` does not cover `export --target` yet: leave it out");
-        return ExitCode::from(2);
-    }
+fn run_target_export(args: &param_export::TargetArgs<'_>) -> ExitCode {
     if let Some(code) = missing_file_guard(args.file) {
         return code;
     }
@@ -2559,6 +2551,7 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
             joints.status(),
             joints.rows.len(),
             &joints.render_table(),
+            &joints.holds(),
         );
         let mut diags = joints.kernel_diagnostics();
         let (order_status, order_diag) = insertion_verdict(&joints, &orders);
@@ -2824,7 +2817,7 @@ fn report_motion(
             ));
         } else {
             for timing in &report.outcome.timings {
-                report::line(&timing);
+                report::line(timing);
             }
         }
     }
@@ -3438,15 +3431,18 @@ fn report_checks(
                 && l.claims
                     .iter()
                     .all(|c| datum_core::assembly::claim_is_dovetail(design, c));
-            report::loose(format_args!(
-                "part #{} ({}){residual}{detail}",
-                l.member,
-                if dovetail_only {
-                    "not held in its dovetail: nothing holds the slide back out"
-                } else {
-                    l.reason.label()
-                },
-            ));
+            report::loose(
+                l.reason.status(),
+                format_args!(
+                    "part #{} ({}){residual}{detail}",
+                    l.member,
+                    if dovetail_only {
+                        "not held in its dovetail: nothing holds the slide back out"
+                    } else {
+                        l.reason.label()
+                    },
+                ),
+            );
         }
     } else {
         report::line("no loose parts: every sub-part is constrained to ground");
@@ -3636,6 +3632,7 @@ fn report_checks(
             joints.status(),
             joints.rows.len(),
             &joints.render_table(),
+            &joints.holds(),
         );
     }
     // DOVETAILS: every dovetail's proofs (the analytic ones again, and the measured ones on
@@ -3647,6 +3644,7 @@ fn report_checks(
             dovetails.status(),
             dovetails.rows.len(),
             &dovetails.render_table(),
+            &dovetails.holds(),
         );
         let diags = dovetails.kernel_diagnostics(design);
         report::diagnostics(&diags, source);
@@ -3994,7 +3992,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
     let format = match datum_core::draw::SheetFormat::of(output) {
         Ok(format) => format,
         Err(why) => {
-            report::error(&why);
+            report::error(why);
             return ExitCode::from(2);
         }
     };
@@ -6017,7 +6015,7 @@ fn discharge_obligations_with_backend(
     let report = datum_core::discharge::discharge_with_check_view(design, backend, &opts);
     // A FEM result that could not be cached still stands (best effort).
     for note in &report.notes {
-        report::note(&note);
+        report::note(note);
     }
     // `verify` builds the geometry ONLY here, so its build warnings (W0491) surface
     // here; `build -o` already printed them from the export.

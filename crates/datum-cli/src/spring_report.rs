@@ -855,7 +855,7 @@ pub(crate) fn render(
             );
         }
         if !swept && motion.status() == Status::Pass && collision.status() == Status::Pass {
-            said += &format!(" | fixed at this pose");
+            said += " | fixed at this pose";
         }
         crate::report::line(said);
     }

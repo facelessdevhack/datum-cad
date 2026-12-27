@@ -65,6 +65,10 @@ fn main() {{
 }}
 "
     );
+    design(&source)
+}
+
+fn design(source: &str) -> tempfile::NamedTempFile {
     let file = tempfile::Builder::new()
         .suffix(".datum")
         .tempfile()
@@ -151,6 +155,43 @@ fn brief_hides_only_what_passed() {
     }
 }
 
+// Value: protects=`--brief` keeps what a joint holds against the load the design asks for, and
+// counts its proofs; fails_when=a table is dropped whole; why_new=found in review; seam=none
+#[test]
+fn brief_keeps_what_a_joint_holds() {
+    let design = design(
+        "fn main() {
+    process fdm;
+    let j = ball_joint(14mm, 20deg, 90deg, snap, pla, 0.25N, 50N);
+    let s = move(j.socket, 30mm, 20mm, 8mm + j.receiver_bottom);
+    let plate = fuse(box(60mm, 40mm, 8mm), s);
+    let ball = j.ball;
+    let k = fuse(move(box(30mm, 12mm, 5mm), -15mm, -6mm, j.mover_top), ball);
+    joint(s, ball);
+    let c = assembly(plate, k);
+    c.material = pla;
+    emit c;
+}
+",
+    );
+    let case = design.path().to_str().expect("UTF-8");
+    let full = datum(&["verify", case]);
+    let brief = datum(&["verify", case, "--brief"]);
+    assert_eq!((full.exit, brief.exit), (0, 0), "{}", full.stdout);
+    let hold = (full.stdout.lines())
+        .find_map(|l| l.trim_start().strip_prefix("hold "))
+        .expect("a joint that holds a load")
+        .trim_start();
+    assert!(hold.contains("N required"), "{hold}");
+    assert!(
+        brief.stdout.contains(&format!(": {hold}\n")),
+        "{}",
+        brief.stdout
+    );
+    assert!(brief.stdout.contains("joint proofs "), "{}", brief.stdout);
+    assert!(!brief.stdout.contains("assembleable"), "{}", brief.stdout);
+}
+
 // Value: protects=with `--json` stdout is JSON Lines and nothing else in all five commands, ends
 // in the exit code, and says the same as the text; fails_when=a report line is printed past
 // `src/report.rs`, a status or place is missing, or an early end has no result; why_new=new
@@ -220,8 +261,16 @@ fn json_is_one_object_a_line_and_ends_in_the_result() {
     let omitted = of_kind(&brief, "omitted");
     assert_eq!(omitted[0]["passed"]["part pairs"], 1);
 
-    let (refused, _) = json(&["export", good, "--target", "fusion", "-o", &parts, "--json"]);
-    assert_eq!(refused.exit, 2);
+    // The code of a refusal is a field, not a part of the text.
+    let (_, lines) = json(&["export", good, "-o", &format!("{stl}/parts"), "--json"]);
+    let refused = of_kind(&lines, "error");
+    assert_eq!(refused[0]["code"], "E0508", "{}", refused[0]);
+    let fusion = out("fusion");
+    let (run, lines) = json(&[
+        "export", good, "--target", "fusion", "-o", &fusion, "--json",
+    ]);
+    assert_eq!(run.exit, 0, "{}{}", run.stdout, run.stderr);
+    assert!(of_kind(&lines, "line").len() > 1, "{}", run.stdout);
 }
 
 // Value: protects=the command finds builtins, codes, sections, commands and guides, and an

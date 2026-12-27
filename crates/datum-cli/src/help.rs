@@ -5,7 +5,7 @@
 
 use std::process::ExitCode;
 
-use crate::report;
+use crate::report::{self, is_code};
 
 /// The guides, printed whole.
 const GUIDES: [(&str, &str); 2] = [
@@ -28,6 +28,9 @@ const ERRORS: Manual = Manual {
 
 /// About how many bytes are printed of what the manuals say about a name (`--all`: everything).
 const ENOUGH: usize = 3500;
+
+/// A longer section is printed only up to its first subsection, with the list of them.
+const SECTION: usize = 3 * ENOUGH;
 
 struct Manual {
     name: &'static str,
@@ -94,8 +97,8 @@ impl Manual {
         out
     }
 
-    /// The text of the section numbered `number`, its subsections with it.
-    fn section(&self, number: &str) -> Option<&'static str> {
+    /// The text of the section with this number or title, its subsections with it.
+    fn section(&self, wanted: &str) -> Option<&'static str> {
         let mut start = None;
         let mut fenced = false;
         let mut at = 0;
@@ -105,8 +108,11 @@ impl Manual {
             if !fenced && level > 0 {
                 match start {
                     Some((from, above)) if level <= above => return Some(&self.text[from..at]),
-                    None if section_number(line.trim_start_matches('#').trim()) == number => {
-                        start = Some((at, level));
+                    None => {
+                        let title = line.trim_start_matches('#').trim();
+                        if section_number(title) == wanted || title.eq_ignore_ascii_case(wanted) {
+                            start = Some((at, level));
+                        }
                     }
                     _ => {}
                 }
@@ -115,6 +121,34 @@ impl Manual {
         }
         start.map(|(from, _)| &self.text[from..])
     }
+}
+
+/// The section `text` as `datum help` prints it: a long one only as far as it speaks for itself.
+fn section_shown(text: &str, wanted: &str, all: bool) -> String {
+    let mut titles = Vec::new();
+    let mut intro = text.len();
+    let mut fenced = false;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        fenced ^= line.starts_with("```");
+        if let Some(title) = heading(line.trim_end()).filter(|_| !fenced && at > 0) {
+            intro = intro.min(at);
+            titles.push(title);
+        }
+        at += line.len();
+    }
+    if all || text.len() <= SECTION || titles.is_empty() {
+        return unlinked(text);
+    }
+    let mut out = unlinked(&text[..intro]);
+    out += "Sections in it (`datum help` with the number or the title):\n";
+    for title in titles {
+        out += &format!("  {}\n", unlinked(title));
+    }
+    out + &format!(
+        "\nThe whole section, {} KB: datum help {wanted} --all\n",
+        text.len() / 1000
+    )
 }
 
 fn first_line(text: &str) -> &str {
@@ -286,11 +320,6 @@ fn unlinked(text: &str) -> String {
     out + rest
 }
 
-fn is_code(topic: &str) -> bool {
-    let b = topic.as_bytes();
-    b.len() == 5 && b"EWDN".contains(&b[0]) && b[1..].iter().all(u8::is_ascii_digit)
-}
-
 /// What the manuals say about `name`, best first; `true`: more than a mention.
 fn passages(name: &str) -> Vec<(Block, bool)> {
     let code = is_code(name);
@@ -314,15 +343,7 @@ fn passages(name: &str) -> Vec<(Block, bool)> {
         if titled {
             about.push((0, b));
         } else if subject {
-            let said_shorter = |(_, a): &&mut (usize, Block)| {
-                a.kind == Kind::Row && b.kind == Kind::Row && a.subjects() == b.subjects()
-            };
-            // The manuals repeat a signature in several tables: the one that says most.
-            match about.iter_mut().find(said_shorter).filter(|_| !code) {
-                Some((_, a)) if a.text.len() < b.text.len() => *a = b,
-                Some(_) => {}
-                None => about.push((if b.kind == Kind::Row { 1 } else { 2 }, b)),
-            }
+            about.push((if b.kind == Kind::Row { 1 } else { 2 }, b));
         } else if n > 0 {
             let in_its_section = Block::spans(b.section).any(|s| head(s) == name);
             mentions.push((n + if in_its_section { 100 } else { 0 }, b));
@@ -360,6 +381,7 @@ fn about(name: &str, all: bool) -> Option<String> {
     let has_example = shown.iter().any(|b| b.text.matches(&call).count() >= 2);
     let example = (found.iter().map(|(b, _)| *b))
         .filter(|b| b.kind == Kind::Code && b.text.contains(&call) && !has_example)
+        .filter(|b| !shown.iter().any(|s| std::ptr::eq(s.text, b.text)))
         .min_by_key(|b| b.text.len());
     shown.extend(example);
     let example = example.map(|e| e.text);
@@ -440,26 +462,27 @@ pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> Ex
         print!("{}", sub.clone().render_long_help());
         said = true;
     }
-    if rest.is_empty() {
-        let upper = first.to_uppercase();
-        let name = if is_code(&upper) { &upper } else { first };
-        let number = name.trim_start_matches('§');
-        let found = match LANGUAGE.section(number).filter(|_| !number.is_empty()) {
-            Some(section) => Some(unlinked(section)),
-            None => about(name, all),
-        };
-        if let Some(found) = found {
-            if said {
-                println!();
-            }
-            print!("{found}");
-            said = true;
+    let word = topic.join(" ");
+    let upper = word.to_uppercase();
+    let name = if is_code(&upper) { &upper } else { &word };
+    let wanted = name.trim_start_matches('§').trim();
+    let found = if wanted.is_empty() {
+        None
+    } else if let Some(section) = LANGUAGE.section(wanted) {
+        Some(section_shown(section, wanted, all))
+    } else {
+        about(wanted, all)
+    };
+    if let Some(found) = found {
+        if said {
+            println!();
         }
+        print!("{found}");
+        said = true;
     }
     if said {
         return ExitCode::SUCCESS;
     }
-    let word = topic.join(" ");
     let near = close_to(&word);
     report::error(format_args!("the manuals have nothing on `{word}`"));
     if !near.is_empty() {
@@ -506,6 +529,25 @@ mod tests {
         for name in builtins() {
             let text = about(name, false).expect(name);
             assert!(text.len() < 3 * ENOUGH, "{name}: {} bytes", text.len());
+            assert!(
+                about(name, true).expect(name).len() >= text.len() / 2,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_only_an_example_has_is_shown_once() {
+        // The functions the examples declare: some stand in a single program.
+        let declared = (LANGUAGE.text.split("\nfn ").skip(1))
+            .filter_map(|rest| rest.split('(').next())
+            .filter(|name| name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        for name in declared.take(40) {
+            for all in [false, true] {
+                let text = about(name, all).expect(name);
+                let passages = passages(name).len();
+                assert!(text.lines().count() >= passages.min(2), "{name}: {text}");
+            }
         }
     }
 
@@ -529,11 +571,17 @@ mod tests {
         let text = about("compression_spring", false).unwrap();
         assert!(
             text.starts_with(
-                "LANGUAGE.md: 9.6 Springs\n  `compression_spring(d, D, L0, n, wire)` | `Length`"
+                "LANGUAGE.md: 8.1 Geometry builders\n  `compression_spring(d, D, L0, n, wire)` | "
             ),
             "{text}"
         );
         assert!(!text.contains("]("), "{text}");
+        // `box(x, y, z)` heads a row in the table of face names too.
+        let text = about("box", false).unwrap();
+        assert!(
+            text.contains("| `(Length, Length, Length)` | `Solid`"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -553,11 +601,27 @@ mod tests {
         assert!(springs.contains("#### General spring kinds"));
         assert!(!springs.contains("## 10. Standard"));
         assert!(LANGUAGE.section("99").is_none());
+        let by_title = LANGUAGE.section("settled poses, stops and loads").unwrap();
+        assert!(springs.contains(by_title));
         // `# separator = ";"` in an example is a comment, no heading.
         assert!(LANGUAGE
             .section("7.5")
             .unwrap()
             .contains("[partlist.creator]"));
+    }
+
+    #[test]
+    fn a_long_section_is_its_beginning_and_a_list() {
+        let shown = |number: &str, all| {
+            let text = LANGUAGE.section(number).unwrap();
+            section_shown(text, number, all)
+        };
+        let nine = shown("9", false);
+        assert!(nine.len() < SECTION, "{}", nine.len());
+        assert!(nine.contains("\n  9.6 Springs\n"), "{nine}");
+        assert!(shown("9", true).len() > 10 * SECTION);
+        // Short enough to be whole.
+        assert!(!shown("7.2", false).contains("--all"));
     }
 
     #[test]

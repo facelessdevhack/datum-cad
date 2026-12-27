@@ -23,8 +23,7 @@ use crate::serve::sources::{datum_files, name};
 #[derive(Debug)]
 pub(crate) struct Fail {
     /// What is wrong in the source, and that source.
-    diagnostics: Vec<Diagnostic>,
-    sources: SourceMap,
+    found: Option<Box<(Vec<Diagnostic>, SourceMap)>>,
     /// The `error:` line below them.
     why: String,
     /// 1: the source is wrong; 2: the invocation is.
@@ -34,8 +33,7 @@ pub(crate) struct Fail {
 impl Fail {
     fn usage(why: String) -> Self {
         Fail {
-            diagnostics: Vec::new(),
-            sources: SourceMap::default(),
+            found: None,
             why,
             exit: 2,
         }
@@ -43,25 +41,26 @@ impl Fail {
 
     fn rejected(diagnostics: &[Diagnostic], sources: &SourceMap, why: String) -> Self {
         Fail {
-            diagnostics: diagnostics.to_vec(),
-            sources: sources.clone(),
+            found: Some(Box::new((diagnostics.to_vec(), sources.clone()))),
             why,
             exit: 1,
         }
     }
 
     pub(crate) fn print(&self) -> ExitCode {
-        report::diagnostics(&self.diagnostics, &self.sources);
+        if let Some((diagnostics, sources)) = self.found.as_deref() {
+            report::diagnostics(diagnostics, sources);
+        }
         report::error(&self.why);
         ExitCode::from(self.exit)
     }
 
     /// The same for the viewer's panel, which shows by itself that it is an error.
     pub(crate) fn drawn(&self) -> String {
-        if self.diagnostics.is_empty() {
+        let Some((diagnostics, sources)) = self.found.as_deref() else {
             return self.why.clone();
-        }
-        let drawn = render_all_mapped(&self.diagnostics, &self.sources, Style::Drawn);
+        };
+        let drawn = render_all_mapped(diagnostics, sources, Style::Drawn);
         format!("{drawn}error: {}", self.why)
     }
 }

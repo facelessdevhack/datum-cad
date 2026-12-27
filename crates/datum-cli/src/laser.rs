@@ -1,7 +1,6 @@
 //! Geometry checks shared by verification and the CAD export entry points.
 use datum_core::assembly::build_graph_for;
 use datum_core::assembly_export::panel_nut_sites;
-#[cfg(feature = "occt")]
 use datum_core::diag::SourceMap;
 use datum_core::ir::{Design, NutRef, ShapeId};
 use std::collections::BTreeMap;
@@ -45,7 +44,7 @@ pub fn verify(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Result<
     #[cfg(not(feature = "occt"))]
     {
         let _ = source;
-        eprintln!("laser plate verification requires OCCT");
+        crate::report::error("laser plate verification needs the `occt` build");
         Err(ExitCode::from(crate::EXIT_INDETERMINATE))
     }
     #[cfg(feature = "occt")]

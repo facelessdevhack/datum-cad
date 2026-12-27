@@ -18,6 +18,7 @@ use datum_core::diag::{in_source_order, render_all_mapped, Diagnostic, Severity,
 use datum_core::discharge::Status;
 use datum_core::pipeline::CompileResult;
 use datum_core::Span;
+use is_ai_agent::{Detector, EnvSource};
 use serde_json::{json, Value};
 
 pub(crate) use datum_core::diag::Style;
@@ -34,7 +35,7 @@ pub(crate) struct Flags {
     /// Print JSON Lines on stdout: one object per diagnostic, check or line, the last one
     /// `{"kind":"result","exit":N}`. Goes together with `--brief`.
     #[arg(long)]
-    pub(crate) json: bool,
+    json: bool,
 }
 
 static FLAGS: OnceLock<Flags> = OnceLock::new();
@@ -52,17 +53,22 @@ fn flags() -> Flags {
 pub(crate) fn style() -> Style {
     static STYLE: OnceLock<Style> = OnceLock::new();
     *STYLE.get_or_init(|| {
-        style_for(std::io::stderr().is_terminal(), |name| {
-            std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
-        })
+        style_for(
+            std::io::stderr().is_terminal(),
+            &Detector::process(),
+            |name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()),
+        )
     })
 }
 
 /// A drawing is for a person at a terminal. An agent may sit at one too (some run their commands
 /// in a pseudo-terminal): its tool says so in the environment, without anybody setting it up.
-fn style_for(terminal: bool, env: impl Fn(&str) -> Option<String>) -> Style {
-    let agent = is_ai_agent::Detector::from_env(&env).is_ai_agent();
-    if !terminal || agent || env("TERM").as_deref() == Some("dumb") {
+fn style_for<E: EnvSource, F: Fn(&str) -> bool>(
+    terminal: bool,
+    agent: &Detector<E, F>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Style {
+    if !terminal || agent.is_ai_agent() || env("TERM").as_deref() == Some("dumb") {
         Style::Plain
     } else if env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         Style::Drawn
@@ -119,9 +125,30 @@ pub(crate) fn note(text: impl Display) {
     eprintln!("note: {text}");
 }
 
+/// `[E0477] text` or `[E0477] Error: text` → its code and the text.
+fn coded(text: &str) -> (Option<&str>, &str) {
+    let code = text.strip_prefix('[').and_then(|t| t.split_once("] "));
+    match code.filter(|(code, _)| is_code(code)) {
+        Some((code, text)) => (Some(code), text.strip_prefix("Error: ").unwrap_or(text)),
+        None => (None, text),
+    }
+}
+
+/// Whether it is the name of a diagnostic: `E0422`.
+pub(crate) fn is_code(word: &str) -> bool {
+    let b = word.as_bytes();
+    b.len() == 5 && b"EWDN".contains(&b[0]) && b[1..].iter().all(u8::is_ascii_digit)
+}
+
 fn aside(level: &str, text: impl Display) {
     if flags().json {
-        object(json!({ "kind": level, "text": text.to_string() }));
+        let text = text.to_string();
+        let (code, text) = coded(&text);
+        let mut out = json!({ "kind": level, "text": text });
+        if let Some(code) = code {
+            out["code"] = code.into();
+        }
+        object(out);
     } else {
         eprintln!("{level}: {text}");
     }
@@ -129,11 +156,7 @@ fn aside(level: &str, text: impl Display) {
 
 /// `[E0508] Error: …` on stderr: the invocation is wrong, no place in the source is.
 pub(crate) fn refused(code: &str, text: impl Display) {
-    if flags().json {
-        object(json!({ "kind": "error", "code": code, "text": text.to_string() }));
-    } else {
-        eprintln!("[{code}] Error: {text}");
-    }
+    failed(&format!("[{code}] Error: {text}"));
 }
 
 /// Diagnostics on stderr, in source order. Nothing for none.
@@ -240,19 +263,29 @@ pub(crate) fn finding(what: &str, status: Status, tag: &str, text: impl Display)
     }
 }
 
-/// `LOOSE: …` on stderr: a part that nothing holds.
-pub(crate) fn loose(text: impl Display) {
+/// `LOOSE: …` on stderr: a part that nothing holds, or that is not proven to be held.
+pub(crate) fn loose(status: Status, text: impl Display) {
     if flags().json {
-        finding("loose parts", Status::Fail, "LOOSE", text);
+        finding("loose parts", status, "LOOSE", text);
     } else {
         eprintln!("LOOSE: {text}");
     }
 }
 
-/// A table of `rows` proofs, ready to print; `status` is the worst among them.
-pub(crate) fn table(what: &'static str, status: Status, rows: usize, table: &str) {
+/// A table of `rows` proofs, ready to print; `status` is the worst among them. `holds`: what it
+/// says about the loads the design asks for, which `--brief` keeps.
+pub(crate) fn table(
+    what: &'static str,
+    status: Status,
+    rows: usize,
+    table: &str,
+    holds: &[String],
+) {
     if flags().brief && status == Status::Pass {
         omit(|o| *o.passed.entry(what).or_default() += rows);
+        for hold in holds {
+            finding(what, status, status.tag(), hold);
+        }
     } else if flags().json {
         object(json!({
             "kind": "table",
@@ -319,10 +352,21 @@ mod tests {
     use super::*;
 
     fn style(terminal: bool, env: &[(&str, &str)]) -> Style {
-        style_for(terminal, |name| {
+        style_for(terminal, &Detector::from_env(env), |name| {
             let found = env.iter().find(|(k, _)| *k == name);
             found.map(|(_, v)| v.to_string())
         })
+    }
+
+    #[test]
+    fn a_code_in_front_of_a_message_is_told_apart() {
+        assert_eq!(coded("[E0477] no pin"), (Some("E0477"), "no pin"));
+        assert_eq!(coded("[E0508] Error: a file"), (Some("E0508"), "a file"));
+        assert_eq!(coded("[1, 2] is a list"), (None, "[1, 2] is a list"));
+        assert_eq!(
+            coded("no code [E0477] here"),
+            (None, "no code [E0477] here")
+        );
     }
 
     #[test]

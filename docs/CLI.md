@@ -51,7 +51,7 @@ of its own, with its text behind it.
 **`--brief`** (`check`, `build`, `verify`, `assembly`, `export`) is for a reader who wants to know what is wrong. datum's own checks
 that passed (collisions, washers, access to screws, retention, the tables of joints) are counted instead of listed; the assembly and mounting
 instructions and the diagnostics that are only advice (`N…`, `D0003`) are left out. Everything else stays: every failure, every INDETERMINATE result, every
-error and warning, every requirement of the design with its measured value, springs and motions, the sums and the verdict. The exit
+error and warning, every requirement of the design with its measured value (what a joint holds against the load it is made for, too), springs and motions, the sums and the verdict. The exit
 code is the same. The report ends in what was left out:
 
 ```text
@@ -59,7 +59,7 @@ passed, not listed: part pairs 3, retention 2, screw access 2
 left out by --brief: Assembly instructions, Mounting instructions (verified order)
 ```
 
-**`--json`** (the same five commands, not `export --target`) writes JSON Lines to stdout, one object per line. With `--brief` it holds what
+**`--json`** (the same five commands) writes JSON Lines to stdout, one object per line. With `--brief` it holds what
 `--brief` keeps. stderr may still carry a `note:` about the run itself, for example that a cache was used. An option that does not exist
 is refused before the report begins, as text and with exit `2`.
 
@@ -76,7 +76,7 @@ is refused before the report begins, as text and with exit `2`.
 
 **`datum help <name>`** prints the passages of the manuals about one thing: a builtin (`datum help compression_spring`), a code
 (`datum help E0422`), a section of the language reference (`datum help 9.6`), a command (`datum help assembly`), or a whole short guide (`datum help quickstart`, `datum help mechanisms`).
-It prints the few that say most; `--all` prints every one. The manuals are part of the program, so it needs no checkout. An unknown name is exit `2`, with the names that come close.
+It prints the few that say most, and of a long section its beginning and the list of what is in it; `--all` prints everything. The manuals are part of the program, so it needs no checkout. An unknown name is exit `2`, with the names that come close.
 
 ## Exit codes
 
