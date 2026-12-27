@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.45.19.0] - 2026-12-27
+## [0.45.22.0] - 2026-12-27
 
 ### Fixed
 
@@ -18,9 +18,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   or nothing joins them to the first part (#267). Where all parts stand in their seats already, nothing changes.
 - **`pocket_to_fit` cuts the pocket in the middle of its base**, also when the base is moved, turned, drilled or no box. It was
   cut at the origin, and the fit gate passed with "957 mm" of clearance (#265). The gate also passed falsely where a
-  connector places the pocket or where the bought part is moved in the source. A pocket that removes nothing is E0456.
+  connector places the pocket or where the bought part is moved in the source. A pocket that removes nothing is E0456, and
+  so is one that cuts its base in pieces.
 
 **Whoever exported a design of one of these kinds should look at the files again.**
+
+## [0.45.21.0] - 2026-12-27
+
+### Fixed
+
+- **A round whose surface lies more than 0.01 mm beside the rolling ball, or that sticks out over the next face at its end, is
+  refused (E0430)** with the place, instead of giving a wrong body. Of 2000 random round ends 32 were built wrong without an
+  error, by up to 1.6 mm; now none is (#282).
+- **A plain `fillet()` that is refused says why and where**, as `fillet_in` does, not only that the radius is likely too large.
+
+## [0.45.20.0] - 2026-12-27
+
+### Fixed
+
+- **`attach` takes a group that is marked `reference(…)` as a whole again.** v0.45.18.0 and v0.45.19.0 refused a right design with
+  E0782 when the reference was a `union`.
+
+## [0.45.19.0] - 2026-12-27
+
+### Fixed
+
+- **A fine mesh is no longer refused by the limit of work.** An STL or a check with a small `--deflection` could end with E0519,
+  although the mesh was only large. A body may have 10 million triangles now. One that needs more, or more than some 2 million on
+  one face, ends with E0519, which names the deflection (#290).
+- Meshes of large faces take a third less memory, those of a long cone two thirds of the computing time. The triangles are the
+  same.
 
 ## [0.45.18.0] - 2026-12-27
 

@@ -15,6 +15,8 @@ pub enum Error {
     /// Something below this crate is not ported.
     NotImplemented(String),
     OutOfRange(&'static str),
+    /// The deflection asks for more than [`crate::mesh_algo::MOST_NODES`] nodes, or the faces took too much work or memory.
+    TooFine,
     Failure(&'static str),
 }
 
@@ -30,6 +32,7 @@ impl fmt::Display for Error {
             Error::Extrema2(s) => write!(f, "extrema2 error: {s}"),
             Error::NotImplemented(s) => write!(f, "not ported: {s}"),
             Error::OutOfRange(s) => write!(f, "out of range: {s}"),
+            Error::TooFine => write!(f, "the deflection is too fine for this body"),
             Error::Failure(s) => write!(f, "mesh failure: {s}"),
         }
     }
