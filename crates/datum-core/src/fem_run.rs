@@ -761,7 +761,8 @@ fn assemble_assembly_case(
                 };
                 if !crate::assembly::connector_is_located(design, conn) {
                     return Err(invalid(
-                        "an un-located bolt has no mate frame to place its axis on (give both \
+                        "a load case takes the axis of a bolt from its mate frame alone, and an \
+                         un-located bolt has none, whatever hole it was measured in (give both \
                          interfaces a locator, LANGUAGE.md §9.1)",
                     ));
                 }
