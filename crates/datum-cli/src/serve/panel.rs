@@ -14,7 +14,7 @@ use datum_view_proto::{ParamChange, ParamRow, Params, ParamsOf, SourceRef};
 use tokio::sync::{oneshot, Mutex};
 
 use super::handle::{NotTaken, Panel};
-use super::joints::JointPanel;
+use super::joints::{JointEdits, JointPanel};
 use crate::configure;
 use crate::display::source::Places;
 
@@ -175,6 +175,28 @@ impl PanelState {
             .filter(late)
             .map(|(name, _)| other_calls(name))
             .collect()
+    }
+
+    /// A change of parameters and joints: both are taken, or neither.
+    ///
+    /// One with joints comes of a part that was moved by hand (or of a joint's row, which changes
+    /// no parameter): refused, its parameter values are not held as typed either, or they would
+    /// take effect later without the rest.
+    pub fn take(
+        &mut self,
+        pins: Pins,
+        edited: Option<&BTreeMap<String, u64>>,
+        joints: &JointEdits,
+    ) -> Result<(), String> {
+        let with_joints = matches!(joints, JointEdits::Of(edits) if !edits.is_empty());
+        let typed = with_joints.then(|| self.refused.clone());
+        let undo = self.joints.set(joints)?;
+        self.set(pins, edited).inspect_err(|_| {
+            self.joints.undo(undo);
+            if let Some(typed) = typed {
+                self.refused = typed;
+            }
+        })
     }
 
     /// Replace the pins. Refused as a whole when one is wrong: the old ones stay in force and

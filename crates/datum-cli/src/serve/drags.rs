@@ -7,6 +7,11 @@ use std::time::Duration;
 
 use datum_view_proto::{Answer, Movable, Query, QueryError, Settled, Stand, StandEnd};
 
+/// The steps of a drag whose times are kept: the last ones.
+const TIMES: usize = 1000;
+/// Drags that are open at once. A tab that is gone never lets go, and each that comes is a new one.
+const OPEN: usize = 16;
+
 /// The drags of one build, one for each tab.
 pub(super) struct Drags {
     generation: u64,
@@ -16,7 +21,10 @@ pub(super) struct Drags {
 struct Drag {
     number: u64,
     what: String,
-    steps: Vec<Duration>,
+    steps: usize,
+    /// Of the last [`TIMES`] steps, in no order.
+    times: Vec<Duration>,
+    slowest: Duration,
     /// What stopped it last.
     stopped: String,
     failed: Option<String>,
@@ -64,15 +72,23 @@ impl Drags {
         {
             self.end(tab, "given up");
         }
+        if self.open.len() >= OPEN && !self.open.contains_key(&tab) {
+            // Tabs are numbered as they come: the first is the one gone the longest.
+            if let Some(&oldest) = self.open.keys().next() {
+                self.end(oldest, "given up");
+            }
+        }
         let drag = self.open.entry(tab).or_insert_with(|| Drag {
             number,
             what,
-            steps: Vec::new(),
+            steps: 0,
+            times: Vec::new(),
+            slowest: Duration::ZERO,
             stopped: String::new(),
             failed: None,
         });
         if !matches!(query, Query::Settle(_)) {
-            drag.steps.push(took);
+            drag.step(took);
         }
         match result {
             Ok(Answer::Stand(stand)) => drag.stood(stand),
@@ -113,19 +129,17 @@ impl Drags {
         let Some(mut drag) = self.open.remove(&tab) else {
             return;
         };
-        drag.steps.sort_unstable();
-        let at = |part: f64| {
-            let i = (drag.steps.len() as f64 * part).ceil() as usize;
-            (drag.steps.get(i.saturating_sub(1))).map_or(0, |took| took.as_millis())
-        };
+        drag.times.sort_unstable();
+        let i = (drag.times.len() as f64 * 0.95).ceil() as usize;
+        let p95 = (drag.times.get(i.saturating_sub(1))).map_or(0, |took| took.as_millis());
         tracing::info!(
             generation = self.generation,
             ?tab,
             drag = drag.number,
             what = drag.what,
-            steps = drag.steps.len(),
-            p95_ms = at(0.95),
-            slowest_ms = at(1.0),
+            steps = drag.steps,
+            p95_ms = p95,
+            slowest_ms = drag.slowest.as_millis(),
             stopped = drag.stopped,
             failed = drag.failed,
             how,
@@ -141,6 +155,15 @@ impl Drags {
 }
 
 impl Drag {
+    fn step(&mut self, took: Duration) {
+        match self.times.get_mut(self.steps % TIMES) {
+            Some(old) => *old = took,
+            None => self.times.push(took),
+        }
+        self.steps += 1;
+        self.slowest = self.slowest.max(took);
+    }
+
     fn stood(&mut self, stand: &Stand) {
         self.stopped = match &stand.end {
             StandEnd::Stopped { by } if by.is_empty() => format!("out of reach by {}", stand.left),
@@ -213,6 +236,23 @@ mod tests {
                 }],
             },
         })
+    }
+
+    // Value: protects=drags that never end and tabs that never come back cost a bounded amount of
+    // memory; fails_when=a time is kept for every step, or a drag for every tab there ever was.
+    #[test]
+    fn drags_without_an_end_are_bounded() {
+        let mut drags = Drags::new(3);
+        let gone = QueryError::NoScene;
+        for tab in 0..100 {
+            drags.heard(Some(tab), &step(1), Err(&gone), Duration::ZERO);
+        }
+        for _ in 0..5 * TIMES {
+            drags.heard(Some(99), &step(1), Err(&gone), Duration::from_millis(1));
+        }
+        assert_eq!(drags.open.len(), OPEN);
+        let last = &drags.open[&Some(99)];
+        assert_eq!((last.steps, last.times.len()), (5 * TIMES + 1, TIMES));
     }
 
     // Value: protects=every drag leaves a line that says how many steps it took, what stopped it,

@@ -20,7 +20,7 @@ use crate::span::Span;
 use crate::tune::{whole, TuneModel};
 use crate::units::Dimension;
 
-/// The name of a joint, which stays the same over an edit that leaves these four alone.
+/// The name of a joint, which stays the same over an edit that leaves all of this alone.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct JointName {
     /// The emitted assembly that holds it, the first if several do.
@@ -33,6 +33,9 @@ pub struct JointName {
     pub members: [String; 2],
     /// Which of the joints between these two, counted from 1 in source order.
     pub number: u32,
+    /// Whether it turns. A value holds a number without a dimension, so one given to a pivot must
+    /// not reach the slide that has taken its place.
+    pub angular: bool,
 }
 
 impl fmt::Display for JointName {
@@ -171,9 +174,10 @@ pub fn joint_names(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(JointN
             let Some(joint) = joint.and_then(|c| c.kind.mech_joint()) else {
                 continue;
             };
-            if (design.mech_joints.get(joint)).is_none_or(|j| j.kind == MechKind::Rest) {
+            let kind = design.mech_joints.get(joint).map(|j| j.kind);
+            let Some(kind) = kind.filter(|kind| *kind != MechKind::Rest) else {
                 continue;
-            }
+            };
             let (Some(a), Some(b)) = (members.get(edge.a), members.get(edge.b)) else {
                 continue;
             };
@@ -186,6 +190,7 @@ pub fn joint_names(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(JointN
                     copies: all(&emit.name),
                     members: [a.clone(), b.clone()],
                     number: *number,
+                    angular: kind.is_angular(),
                 };
                 out.push((name, joint));
             }

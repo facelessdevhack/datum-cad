@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 use nalgebra::Vector3;
 
 use crate::assembly::{AssemblyGraph, Transform};
-use crate::ir::Design;
+use crate::ir::{Design, MechKind};
 use crate::mechanism::{near_range, read_coordinates, wrap_angle, CoordinateReach, FastWalk};
 
 mod model;
@@ -365,6 +365,19 @@ impl Drag {
         }
         let scope = self.scope(|b| b.joints.contains(&row.joint));
         Ok(self.towards(from, &scope, &Goal::Value { row, value }, 1e-9, STEPS))
+    }
+
+    /// Of every turn in `coordinates` take the one next to the turn in `near`, which leaves every
+    /// part where it is: coordinates read from frames are all within half a turn of 0.
+    pub fn turns_next_to(&self, coordinates: &mut Coordinates, near: &Coordinates) {
+        let joints = coordinates.iter_mut().zip(near);
+        for (joint, (q, near)) in self.design.mech_joints.iter().zip(joints) {
+            for (c, (v, near)) in q.iter_mut().zip(near).enumerate() {
+                if joint.kind.is_angular() || (joint.kind == MechKind::Rest && c == 2) {
+                    *v = near + wrap_angle(*v - near);
+                }
+            }
+        }
     }
 
     /// The pose with these coordinates, if it is one.

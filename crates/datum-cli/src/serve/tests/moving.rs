@@ -37,6 +37,7 @@ fn name(number: u32) -> JointName {
         copies: 1,
         members: ["arm".into(), "hand".into()],
         number,
+        angular: true,
     }
 }
 
@@ -278,6 +279,28 @@ async fn ask(tab: &mut Browser, request: u64, generation: u64) -> Result<i32, Qu
     answer.await.map(mover)
 }
 
+// Value: protects=a tab keeps the processes of the two scenes it can have, not of every build it
+// names; fails_when=a long list keeps them all.
+#[tokio::test]
+async fn a_tab_keeps_two_processes_whatever_it_names() {
+    let bench = robot(DESIGN, |_| {}).await;
+    let mut tab = Browser::connect(&bench).await;
+    let mut children = Vec::new();
+    for build in 1..=3 {
+        if build > 1 {
+            bench.show().await;
+        }
+        tab.say(&ClientMsg::RefersTo {
+            builds: (1..=build).collect(),
+            scenes: (1..=build).collect(),
+        })
+        .await;
+        children.push(ask(&mut tab, build, build).await.unwrap());
+    }
+    gone(children[0]).await;
+    assert_eq!(ask(&mut tab, 4, 2).await, Ok(children[1]));
+}
+
 // Value: protects=numbers and nodes a page cannot have reach no child; fails_when=one is passed on.
 #[tokio::test]
 async fn numbers_that_are_none_start_no_child() {
@@ -405,6 +428,58 @@ async fn a_position_that_is_none_is_refused_in_its_row() {
     let own = rows(&mut tab, |p| p.heard == 3).await;
     assert_eq!((&own[0].pin, &own[0].error), (&None, &None));
     assert_eq!(bench.session.status().await.unwrap().build.generation, 1);
+}
+
+// Value: protects=the joint positions and parameter values of one release are taken together or
+// not at all, and the tab hears why; fails_when=the position is held although an invalid parameter
+// stopped the build, and moves the part at a later one.
+#[tokio::test]
+async fn a_release_beside_an_invalid_value_is_not_taken_at_all() {
+    let bench = robot(DESIGN, |_| {}).await;
+    bench.build(KEEPS);
+    moved(&bench).await;
+    let mut tab = Browser::connect(&bench).await;
+    let typed = |value: &str| ClientMsg::SetParams {
+        pins: BTreeMap::from([("plate.w".into(), value.into())]),
+        live: false,
+        edited: Some(BTreeMap::from([("plate.w".into(), 1)])),
+        joints: BTreeMap::new(),
+    };
+    tab.say(&typed("3deg")).await;
+    rows(&mut tab, |p| p.heard == 1).await;
+    tab.say(&give(1, "37deg", 1)).await;
+    let told = |msg| match msg {
+        ServerMsg::Failed { what, why } if what == "joint" => Some(why),
+        _ => None,
+    };
+    assert!(tab.until(told).await.contains("not taken"));
+    let after = rows(&mut tab, |p| p.heard == 2).await;
+    assert_eq!(after[0].pin, None);
+    // The text is put right: nothing of the refused release comes with it.
+    tab.say(&typed("30mm")).await;
+    rows(&mut tab, |p| p.heard == 3).await;
+    bench.show().await;
+    assert!(given(&bench).0.is_empty());
+}
+
+// Value: protects=a reset sent from rows of before leaves the value another tab gave the joint that
+// has the name now; fails_when=it is dropped.
+#[tokio::test]
+async fn a_stale_reset_keeps_the_newer_value() {
+    let bench = robot(DESIGN, |_| {}).await;
+    bench.build(KEEPS);
+    moved(&bench).await;
+    let mut tab = Browser::connect(&bench).await;
+    let shown = bench.show().await;
+    let mut two = movable();
+    two.machines[0].joints.iter_mut().for_each(|j| j.copies = 2);
+    bench.can_move(&two);
+    moved(&bench).await;
+    tab.say(&give(1, "38deg", shown.asked)).await;
+    rows(&mut tab, |p| p.joints[0].pin.is_some()).await;
+    tab.say(&give(1, "", 1)).await;
+    let after = rows(&mut tab, |p| p.heard == 2).await;
+    assert_eq!(after[0].pin, Some(JointPin::Position("38deg".into())));
 }
 
 // Value: protects=a parameter that moves a joint has the joint's range as its slider;

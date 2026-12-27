@@ -11,7 +11,7 @@ use super::{CLOSED_MM, DEPENDENT, RANGE_SLACK};
 use crate::assembly::AssemblyGraph;
 use crate::ir::{Design, MechKind};
 use crate::joints::{JointSource, SetBy};
-use crate::mechanism::{coordinate_count, EdgeMotion, FastWalk, FD_STEP};
+use crate::mechanism::{coordinate_count, wrap_angle, EdgeMotion, FastWalk, FD_STEP};
 
 /// What all movement costs beside the distance to the pointer, so that no more moves than has to.
 const MOVE_COST: f64 = 1e-6;
@@ -69,6 +69,7 @@ impl Drag {
             walk,
         };
         drag.home = drag.pose(drag.home.coordinates.clone(), None);
+        drag.turn_followers_home();
         for (read, given) in drag.home.coordinates.iter_mut().zip(&drag.given) {
             // A joint that closes a loop was read from its frames, not to the last digit.
             if let (Some(read), Some(given)) = (read.first_mut(), given) {
@@ -120,8 +121,29 @@ impl Drag {
         Some(drag)
     }
 
+    /// Frames do not say how many turns are between them: of a joint that closes a loop take the
+    /// turn next to where the source has it (else as drawn, 0), if that is in its range. At the
+    /// end of a range of a whole turn the range alone would put it on the other end, away from
+    /// the joints it turns with.
+    fn turn_followers_home(&mut self) {
+        for f in &self.followers {
+            let joint = f.joint;
+            if !self.design.mech_joints[joint].kind.is_angular() {
+                continue;
+            }
+            let at = self.given[joint].unwrap_or(0.0);
+            let Some(now) = self.home.coordinates[joint].first().copied() else {
+                continue;
+            };
+            let turn = at + wrap_angle(now - at);
+            if self.inside(joint, turn) {
+                self.home.coordinates[joint][0] = turn;
+            }
+        }
+    }
+
     /// The joints of this deliverable that have a value: all but the rests.
-    fn joints_here(&self) -> Vec<usize> {
+    pub(super) fn joints_here(&self) -> Vec<usize> {
         let on_the_way = self.walk.tree.iter().filter_map(|e| match e.motion {
             EdgeMotion::Joint { joint, .. } => Some(joint),
             EdgeMotion::Fixed(_) => None,

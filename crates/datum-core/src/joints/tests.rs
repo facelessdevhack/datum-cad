@@ -259,6 +259,7 @@ fn an_unknown_name_comes_back_as_gone() {
         copies: 2,
         members: ["a".into(), "h".into()],
         number: 1,
+        angular: true,
     };
     let result = compile(&tree, &[(unknown.clone(), JointValue::Position(1.0))]);
     assert_eq!(report(&result).gone, [unknown]);
@@ -348,6 +349,7 @@ fn joint_values_are_written_and_read() {
         copies: 1,
         members: ["a".into(), "b".into()],
         number: 1,
+        angular: true,
     };
     let values: JointValues = vec![(name, JointValue::Position(0.5))].into();
     let text = serde_json::to_string(&values).expect("written");
@@ -402,4 +404,23 @@ fn a_flexure_and_a_path_rail_tell_their_parameter() {
     );
     assert_eq!(set[0], "constant 30.0mm + 5mm");
     assert!(at.is_some());
+}
+
+// Value: protects=an angle given to a pivot is never a travel of the slide that has its place after
+// an edit; fails_when=both have one name, and the slide goes 1.5708 mm.
+#[test]
+fn a_value_for_a_turn_is_not_given_to_a_travel() {
+    let pivot = module(TWICE);
+    let turns = report(&compile(&pivot, &[])).names[0].0.clone();
+    let slide = module(
+        "fn main() {\n    process fdm;\n    emit machine();\n}\n\
+         pub fn machine() -> Part {\n    let a = post(0mm);\n    let h = hub(0mm);\n    \
+         slide(a.axis, h.axis, 0mm, 10mm);\n    return assembly(a, h);\n}\n",
+    );
+    let quarter = JointValue::Position(90f64.to_radians());
+    let result = compile(&slide, &[(turns.clone(), quarter)]);
+    let (names, design) = (&report(&result).names, result.design.as_ref().unwrap());
+    assert_eq!(names[0].0.members, turns.members);
+    assert_eq!(report(&result).gone, [turns]);
+    assert_eq!(design.mech_joints[0].at, None);
 }

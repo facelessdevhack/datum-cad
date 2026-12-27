@@ -192,6 +192,35 @@ pub(super) enum Cmd {
     },
 }
 
+/// The scenes a tab has at a time: the one on screen and the one that waits for it.
+const SCENES_OF_A_TAB: usize = 2;
+
+/// A reply that lets the session hear an answer about what moves on its way to `reply`. Given up
+/// with it: the desk keeps who waits until the answer is there, and copies it for each.
+fn hearing(
+    cmds: mpsc::UnboundedSender<Cmd>,
+    mut reply: Reply<Result<Answered, QueryError>>,
+) -> Reply<Result<Answered, QueryError>> {
+    let (heard, answer) = oneshot::channel::<Result<Answered, QueryError>>();
+    tokio::spawn(async move {
+        let result = tokio::select! {
+            result = answer => result,
+            () = reply.closed() => return,
+        };
+        let Ok(result) = result else { return };
+        if let Ok(answered) = &result {
+            if let Answer::Movable(movable) = &answered.answer {
+                let _ = cmds.send(Cmd::Movable {
+                    generation: answered.generation,
+                    movable: Box::new(movable.clone()),
+                });
+            }
+        }
+        let _ = reply.send(result);
+    });
+    heard
+}
+
 /// A build's result.
 pub(super) struct Ended {
     pub generation: u64,
@@ -628,6 +657,16 @@ impl Session {
                     }
                 }
                 let result = self.set_params(pins, live, edited.as_ref(), &joints);
+                // Why a parameter is refused stands in its row, which says nothing of what is
+                // lost with it: the positions of a part that was let go.
+                if let (Err(SessionError::Refused(why)), Some(panel), false) =
+                    (&result, &self.panel, live)
+                {
+                    let tab = by.and_then(|tab| self.tabs.get(&tab));
+                    if let Some(tab) = tab.filter(|_| panel.joints.unsaid(&joints)) {
+                        tab.failed("joint", format!("the new position is not taken: {why}"));
+                    }
+                }
                 if let Some(heard) = by.and_then(|tab| self.heard.get_mut(&tab)) {
                     *heard += 1;
                 }
@@ -670,7 +709,10 @@ impl Session {
             } => {
                 if self.tabs.contains_key(&tab) {
                     self.referred.insert(tab, builds);
-                    self.scenes.insert(tab, scenes);
+                    // A tab shows one and holds back one. Each may keep a process, so no list
+                    // of it keeps more than that.
+                    let newest = scenes.into_iter().rev().take(SCENES_OF_A_TAB);
+                    self.scenes.insert(tab, newest.collect());
                     self.forget();
                 }
             }
@@ -1260,21 +1302,7 @@ impl Session {
         &self,
         reply: Reply<Result<Answered, QueryError>>,
     ) -> Reply<Result<Answered, QueryError>> {
-        let (heard, answer) = oneshot::channel::<Result<Answered, QueryError>>();
-        let cmds = self.cmds.clone();
-        tokio::spawn(async move {
-            let Ok(result) = answer.await else { return };
-            if let Ok(answered) = &result {
-                if let Answer::Movable(movable) = &answered.answer {
-                    let _ = cmds.send(Cmd::Movable {
-                        generation: answered.generation,
-                        movable: Box::new(movable.clone()),
-                    });
-                }
-            }
-            let _ = reply.send(result);
-        });
-        heard
+        hearing(self.cmds.clone(), reply)
     }
 
     /// Several may be drawn at once. One goes on when the scene is replaced: it holds that
@@ -1443,9 +1471,7 @@ impl Session {
     ) -> Result<u64, SessionError> {
         let panel = self.panel.as_mut().filter(|p| !p.is_empty());
         let panel = panel.ok_or_else(|| SessionError::Refused(NO_PANEL.into()))?;
-        // Each by itself: what is wrong with one is no reason to forget the other.
-        let of_joints = panel.joints.set(joints);
-        (panel.set(pins, edited).and(of_joints)).map_err(SessionError::Refused)?;
+        (panel.take(pins, edited, joints)).map_err(SessionError::Refused)?;
         let built = *panel.pins() == self.built_with && *panel.joints.pins() == self.built_joints;
         let done = matches!(self.status.state, BuildState::Done { .. });
         if built && (self.running.is_some() || done) {
@@ -1619,5 +1645,22 @@ pub(super) fn hello(title: String, session: u64) -> ServerMsg {
         datum: crate::gate_cache::DATUM_VERSION.into(),
         title,
         session,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=a question about what moves that is taken back leaves nobody waiting for its
+    // answer; fails_when=the desk keeps one, and a copy of the answer, for each.
+    #[tokio::test]
+    async fn a_cancelled_question_about_what_moves_is_let_go() {
+        let (cmds, _queue) = mpsc::unbounded_channel();
+        let (reply, asker) = oneshot::channel();
+        let mut heard = hearing(cmds, reply);
+        drop(asker);
+        let closed = tokio::time::timeout(Duration::from_secs(30), heard.closed());
+        assert!(closed.await.is_ok());
     }
 }
