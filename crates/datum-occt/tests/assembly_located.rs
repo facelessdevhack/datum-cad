@@ -38,6 +38,36 @@ fn design_of(src: &str) -> Design {
     r.design.expect("an IR")
 }
 
+// Value: protects=a round part whose pocket touches its floor in one point is retained in its nest, one whose
+// pocket lies beside its axis is not, and in between, where the difference is within what the kernel can lose,
+// nothing is claimed; fails_when=any difference above one part in a million is a FAIL (issue #106); why_new=
+// the discs in nests were plain cylinders; seam=probe_spin, round_by_construction; no_claim=how far beside
+// the axis a pocket has to lie to be felt
+#[test]
+fn a_round_disc_is_retained_and_one_within_the_kernels_doubt_is_undecided() {
+    let source = example_source();
+    let spin = |at: &str| {
+        let pocket = format!("move(sphere(5mm), {at}, 0mm, 2.5mm)");
+        let plain = "cylinder(20.0mm, 2.5mm, datum_z())";
+        assert_eq!(source.matches(plain).count(), 1);
+        let source = source.replace(
+            plain,
+            &format!("move(cut({plain}, {pocket}), 0mm, 0mm, 0mm)"),
+        );
+        let d = design_of(&source.replace("}, disc)", &format!("}}, {plain})")));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let loose = loose_parts(&d, &g, &s);
+        let report = prove_retention(&d, &g, &s, &loose, &mut OcctBackend::new());
+        let mut spins = report.results.into_iter();
+        let spin = spins.find(|r| r.member == 1 && r.claim.kind == ClaimKind::Spin);
+        spin.expect("the disc's spin claim").status
+    };
+    assert_eq!(spin("0mm"), Status::Pass);
+    assert_eq!(spin("0.001mm"), Status::Indeterminate);
+    assert_eq!(spin("0.02mm"), Status::Fail);
+}
+
 #[test]
 fn the_glued_assembly_example_is_fully_constrained_clear_ordered_and_reachable() {
     let path = PathBuf::from(format!(

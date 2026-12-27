@@ -304,14 +304,7 @@ impl<'a, B: GeometryBackend> LowerCx<'a, B> {
             } = &decl.origin
             {
                 self.builder
-                    .comment(
-                        &decl.name,
-                        &format!(
-                            "computed in fn main: `{src}` = {} at export (the formula is not \
-                             exported)",
-                            datum_core::ir::format_quantity(&decl.value)
-                        ),
-                    )
+                    .comment(&decl.name, &crate::model::computed_note(src, &decl.value))
                     .map_err(|e| {
                         internal(format!("parameter `{}`: {e}", decl.name), Span::new(0, 0))
                     })?;
