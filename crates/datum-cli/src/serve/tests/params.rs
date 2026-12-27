@@ -86,13 +86,13 @@ fn headless(bench: &Bench, sets: &[(&str, &str)]) -> String {
     let (file, output) = (bench.path("design.datum"), bench.path("tuned.gen.datum"));
     std::fs::remove_file(&output).unwrap();
     let target = crate::configure::load(&file, None, &output)
-        .unwrap_or_else(|fail| panic!("{}", fail.report));
+        .unwrap_or_else(|fail| panic!("{}", fail.drawn()));
     let sets = sets
         .iter()
         .map(|(name, value)| crate::parse_set(&format!("{name}={value}"), &target.model).unwrap())
         .collect();
     crate::configure::write_wrapper(&file, &output, &target, &sets)
-        .unwrap_or_else(|fail| panic!("{}", fail.report));
+        .unwrap_or_else(|fail| panic!("{}", fail.drawn()));
     bench.read("tuned.gen.datum")
 }
 

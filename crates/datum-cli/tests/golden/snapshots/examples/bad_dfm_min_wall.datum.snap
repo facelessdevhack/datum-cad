@@ -4,19 +4,13 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check examples/bad_dfm_min_wall.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2665 bytes, sha256 b3cb381c71723977b8e5761f7292da3e290ebc04373dedaabe876efb728a1bbb
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 425 bytes, sha256 16ef3e9d9bb30d6b414a3478fcb0346c2cea063dc3b482bf3f19748543796d43
+----- stdout -----
+----- stderr -----
 [E0500] Error: minimum wall 1mm is below fdm min_wall 1.2mm
-    ╭─[ examples/bad_dfm_min_wall.datum:30:17 ]
-    │
- 30 │     let body  = bore_hole(blank, bore_d, axis);     // 1.0mm wall — below fdm's 1.2mm
-    │                 ───────────────┬──────────────  
-    │                                ╰──────────────── minimum wall 1mm is below fdm min_wall 1.2mm
-    │                                │                
-    │                                ╰──────────────── this bored cylinder leaves a 1mm wall; fdm needs at least 1.2mm — widen the outer diameter or shrink the bore
-────╯
-
+  at examples/bad_dfm_min_wall.datum:30:17-47
+    30 |     let body  = bore_hole(blank, bore_d, axis);     // 1.0mm wall — below fdm's 1.2mm
+  at examples/bad_dfm_min_wall.datum:30:17-47: this bored cylinder leaves a 1mm wall; fdm needs at least 1.2mm — widen the outer diameter or shrink the bore
 error: `examples/bad_dfm_min_wall.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

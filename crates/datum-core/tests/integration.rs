@@ -19,7 +19,7 @@
 //! Every error must localize: we assert the diagnostic's source span actually
 //! covers the offending construct, not just that *an* error exists.
 
-use datum_core::diag::{render_all, Severity};
+use datum_core::diag::{render_all, Severity, Style};
 use datum_core::eval::evaluate;
 use datum_core::geom_stub::{center_distance, pitch_diameter};
 use datum_core::ir::{ShapeId, ShapeKind};
@@ -519,7 +519,7 @@ fn garbage_input_returns_diagnostics_and_does_not_panic() {
         let r = compile(src);
 
         // Whatever the verdict, rendering must also be panic-free (the CLI path).
-        let rendered = render_all(&r.diagnostics, "fuzz.datum", src);
+        let rendered = render_all(&r.diagnostics, "fuzz.datum", src, Style::Plain);
         // Touch the rendered output so the call is not optimized away. (We make
         // no claim about its contents here — only that rendering completes
         // without panicking; the `if r.has_errors()` block below is the real

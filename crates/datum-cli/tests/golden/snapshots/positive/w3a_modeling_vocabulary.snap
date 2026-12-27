@@ -5,10 +5,10 @@ $ datum check crates/datum-cli/tests/golden/positive/w3a_modeling_vocabulary.dat
 exit: 0
 stdout: 283 bytes, sha256 7afdb946f87563b74c6258a99c917414a872553cef2d022e0a14e761657c91fd
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: compiled 6 deliverables: sphere [fdm], ring [fdm], torus [fdm], track [fdm], climb [fdm], gauge [fdm]; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for climb (fdm), gauge (fdm), ring (fdm), sphere (fdm), torus (fdm), track (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

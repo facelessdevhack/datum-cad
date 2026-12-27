@@ -31,7 +31,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use datum_core::diag::{render_all_mapped, SourceMap};
+use datum_core::diag::SourceMap;
 use datum_core::discharge::{
     discharge_fem, fem_edge_peak_warning, fem_indeterminate_code, fem_indeterminate_detail,
     fem_indeterminate_span, fem_invalid_code, fem_invalid_span, fem_null_response, Status,
@@ -514,9 +514,7 @@ pub fn simulate(
         .filter_map(|r| run_diagnostic(design, r))
         .chain(runs.iter().filter_map(|r| fem_edge_peak_warning(design, r)))
         .collect();
-    if !case_diags.is_empty() {
-        eprint!("{}", render_all_mapped(&case_diags, source));
-    }
+    crate::report::diagnostics(&case_diags, source);
     let invalid = runs
         .iter()
         .filter(|r| matches!(r.outcome, FemRunOutcome::Outcome(FemOutcome::Invalid(_))))
@@ -572,9 +570,7 @@ pub fn simulate(
             }
         })
         .collect();
-    if !obligation_diags.is_empty() {
-        eprint!("{}", render_all_mapped(&obligation_diags, source));
-    }
+    crate::report::diagnostics(&obligation_diags, source);
     for r in &report.results {
         println!(
             "{}: {} [{}] — {}",

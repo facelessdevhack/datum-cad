@@ -5,10 +5,10 @@ $ datum check crates/datum-cli/tests/golden/positive/count_ratio_arithmetic.datu
 exit: 0
 stdout: 135 bytes, sha256 e299bcf6435a8c8b2b10f7b923f941212efec4cfdf436e091b46adb0a837de25
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: rack [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for rack (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

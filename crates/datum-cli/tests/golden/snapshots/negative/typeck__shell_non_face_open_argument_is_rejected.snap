@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__shell_non_face_open_argument_is_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1585 bytes, sha256 28e4c03d98336ba1a17c151e6aa02ac4a215465d275fec1c14f7d498af19053e
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 395 bytes, sha256 bd1461ca531ace136c0235aee34c8b22e0dbc4ed3eff8435e3cad529de7bd773
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 2 of `shell` must be a face set (a `.face_*`) or a list of them, found `Length`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__shell_non_face_open_argument_is_rejected.datum:4:37 ]
-   │
- 4 │                 return shell(block, 5.0mm, 2.0mm);
-   │                                     ──┬──  
-   │                                       ╰──── argument 2 of `shell` must be a face set (a `.face_*`) or a list of them, found `Length`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__shell_non_face_open_argument_is_rejected.datum:4:37-42
+    4 |                 return shell(block, 5.0mm, 2.0mm);
 error: `crates/datum-cli/tests/golden/negative/typeck__shell_non_face_open_argument_is_rejected.datum` rejected with 1 error
 ----- end -----

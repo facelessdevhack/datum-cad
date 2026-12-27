@@ -4,19 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/w5_ball_snap_chain_link.datum
 exit: 0
 stdout: 232 bytes, sha256 77fed2de21b5518c6ef20bf5098b3492b37f1c50e4fe572c3c29fb9ed07d7bd3
-stderr: 1519 bytes, sha256 2220457abe866ff3396f28daa08d317cbaa4e99d0b8140ea00f2e4b053a5e17a
------ stdout (ANSI styling stripped) -----
+stderr: 438 bytes, sha256 142629011954c7c3896f1f9d69820222268c340080629f5266ac9204e761cc15
+----- stdout -----
 OK: assembly [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [W0722] Warning: ball snap Ø10mm joint `cup` ⟵ `hanger`: its pull-out axis is vertical (it is pulled apart along gravity), yet only the DEFAULT hold of 0.5N is required — not derived from any load. Set `hold` (the builder's 6th argument) from the real load, e.g. the weight hanging below the joint with a safety factor
-    ╭─[ crates/datum-cli/tests/golden/positive/w5_ball_snap_chain_link.datum:12:5 ]
-    │
- 12 │     joint(sock, ball);
-    │     ────────┬────────  
-    │             ╰────────── ball snap Ø10mm joint `cup` ⟵ `hanger`: its pull-out axis is vertical (it is pulled apart along gravity), yet only the DEFAULT hold of 0.5N is required — not derived from any load. Set `hold` (the builder's 6th argument) from the real load, e.g. the weight hanging below the joint with a safety factor
-────╯
-
+  at crates/datum-cli/tests/golden/positive/w5_ball_snap_chain_link.datum:12:5-22
+    12 |     joint(sock, ball);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

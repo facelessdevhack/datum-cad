@@ -901,7 +901,6 @@ checksum = "e96a4956774c13c126a8b5af4daa79384f4d826534c95a02d76afb39e2ab64e3"
 dependencies = [
  "encode_unicode",
  "libc",
- "unicode-width 0.2.3",
  "windows-sys 0.61.2",
 ]
 
@@ -1121,7 +1120,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
- "console",
  "datum-core",
  "datum-occt",
  "datum-param",
@@ -1130,6 +1128,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "insta",
+ "is-ai-agent",
  "libc",
  "rayon",
  "rmcp",
@@ -2569,6 +2568,15 @@ dependencies = [
  "once_cell",
  "similar",
  "tempfile",
+]
+
+[[package]]
+name = "is-ai-agent"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35de3f372699a96c3c8c8f482b1cd6a2a830bb37b151a60ec930f097b031dcc0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

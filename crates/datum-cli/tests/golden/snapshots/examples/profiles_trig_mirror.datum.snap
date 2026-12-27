@@ -5,10 +5,10 @@ $ datum check examples/profiles_trig_mirror.datum
 exit: 0
 stdout: 147 bytes, sha256 56f3aa6ea8e6b13a1274a24b7f39e2173f08bacfaac505b572f14253f6fb0b5d
 stderr: 0 bytes
------ stdout (ANSI styling stripped) -----
+----- stdout -----
 OK: left_cleat [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for left_cleat (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

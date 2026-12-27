@@ -18,7 +18,7 @@
 #   docker run --rm --entrypoint bash datum-tight-fem -c 'ldconfig -p | grep -F libgmsh.so'
 # Check the Vulkan driver:
 #   docker run --rm --entrypoint bash datum-tight-fem -c 'ls /usr/share/vulkan/icd.d/lvp_icd*'
-# Run the gates: see AGENTS.md, "Build / test / lint".
+# Run the gates: see docs/COMPILER.md, "Build / test / lint".
 FROM datum-tight
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
