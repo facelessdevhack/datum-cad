@@ -197,8 +197,9 @@ impl MeshAlgo {
 }
 
 /// The steps of work (`occt_parallel::work`) that a node may take and that are not counted: the nodes are what the
-/// deflection asks for, however many. (A node takes some 3000 to 15000 steps.)
-const FREE_STEPS_PER_NODE: u64 = 20_000;
+/// deflection asks for, however many. (A node takes some 3000 to 15000 steps, one beside the pole of a finely meshed ball
+/// more than 20000. What has no end is stopped by `MOST_NODES` and `MOST_MADE`.)
+const FREE_STEPS_PER_NODE: u64 = 100_000;
 
 /// The most nodes that the faces of one mesh may get, half as many as its triangles. (9 million triangles on 40 balls take
 /// 2.3 GB of memory and 2 minutes of computing; as STL text they are 2.3 GB too.)

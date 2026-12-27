@@ -4442,8 +4442,8 @@ turn one of the bodies a little (0.01 mm), change the radius a little, or let th
 clearly. For an imported file: repair it in the program it comes from, or export it again.
 
 A mesh is also stopped, and the message names the deflection, when the deflection needs more than 10
-million triangles on the body, or too much work on one face: a ball may have about 3.5 million triangles,
-a long thin cone half as many. Often that is seen before they are made.
+million triangles on the body, or more work on one face than about 2 million triangles take. Often that is
+seen before they are made.
 **Fix:** choose a larger `--deflection`, or write large bodies one by one.
 
 ### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
