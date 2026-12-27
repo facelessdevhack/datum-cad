@@ -5,11 +5,12 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::places::{other_copies, With};
 use super::{
-    copies, deliverable_frames, is_connected, leaf_members, made_from, moves, moves_of, ways_in,
-    At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Step, Sure, Told,
+    copies, deliverable_frames, has_loose_members, is_connected, leaf_members, made_from, moves,
+    ways_in, At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Sure, Told,
 };
-use crate::ir::{Design, Shape, ShapeId, ShapeKind};
+use crate::ir::{CompareOp, Design, Metric, ObligationPredicate, Shape, ShapeId, ShapeKind};
 
 /// Whether the shape is what became of its first input and of nothing else: that is cut, rounded or hollowed out,
 /// put somewhere else or copied.
@@ -119,23 +120,13 @@ pub(super) fn frames_in(design: &Design, member: ShapeId) -> Frames {
     deliverable_frames(design, std::iter::once(&root), &[])
 }
 
-/// The `design` with the shape `id` once more, moved as the `body` that is made with it has it, and that copy.
-pub(in crate::discharge) fn moved_with(
-    design: &Design,
-    body: ShapeId,
-    id: ShapeId,
-) -> Option<(Design, ShapeId)> {
-    let moves = moves_of(&frames_in(design, body).get(&id)?.place)?;
-    let mut moved = design.clone();
-    // (The copy is not the assembly.)
-    moved.scope_root = crate::history::assembly_root(design);
-    let mut copy = id;
-    for step in moves.iter().rev() {
-        let (Step::Move(by) | Step::Connector(by)) = step;
-        let by = design.shapes.get(by.0)?;
-        copy = moved.add_shape(by.kind.clone(), by.span, vec![copy]);
+/// Whether a further copy of the part can violate the claim: one that is too near, or has too much in common. (That a
+/// part is near enough is said of its own pocket.)
+fn is_of_all_copies(pred: &ObligationPredicate) -> bool {
+    match pred.metric {
+        Metric::Clearance => !matches!(pred.op, CompareOp::Le | CompareOp::Lt),
+        _ => !matches!(pred.op, CompareOp::Ge | CompareOp::Gt),
     }
-    Some((moved, copy))
 }
 
 impl Held {
@@ -146,6 +137,7 @@ impl Held {
         root: Option<ShapeId>,
         frames: &Frames,
         fit @ (pocket, part): (ShapeId, ShapeId),
+        pred: &ObligationPredicate,
     ) -> Option<Result<Told, NotHeld>> {
         self.frame(frames, pocket)?;
         let root = self.root(root).next()?;
@@ -180,6 +172,12 @@ impl Held {
                     sure = Sure::ForAll(of, pairs);
                 }
             }
+            if is_of_all_copies(pred) {
+                let others = self.further_copies(design, (root.shape, &group), fit, &mut stand)?;
+                if others > 0 && pred.op != CompareOp::Eq {
+                    sure = Sure::ForAll(part, pairs.saturating_mul(1 + others));
+                }
+            }
             let told = self.together(design, Some(root.shape), &stand)?;
             Ok(Told {
                 sure: match told.sure {
@@ -190,6 +188,57 @@ impl Held {
             })
         };
         Some(told())
+    }
+
+    /// Add to how a pocket and its part `stand` in the `group` that has all there is of them what the further copies of
+    /// the group in the deliverable `root` have of the part: at so many places. (Any two copies stand to each other as
+    /// one of these does to the group.)
+    fn further_copies(
+        &self,
+        design: &Design,
+        (root, group): (ShapeId, &Root),
+        (pocket, part): (ShapeId, ShapeId),
+        stand: &mut Vec<Stand<'_>>,
+    ) -> Result<usize, NotHeld> {
+        let others = other_copies(design, root, group.shape).ok_or(NotHeld::Copies(pocket))?;
+        if others.is_empty() {
+            return Ok(0);
+        }
+        // They are all lowered by themselves, so nothing may be put somewhere else by a connector.
+        for there in stand.iter_mut().filter(|_| !self.built) {
+            let shape = there.piece.shape;
+            let is_set = group.connected.contains(&shape) || is_connected(&there.place);
+            if is_set || has_loose_members(design, shape) {
+                return Err(NotHeld::Piece(there.piece.of));
+            }
+            if there.piece.at == At::Placed {
+                there.piece.at = At::Built;
+            }
+        }
+        let further = stand.iter().filter(|there| there.piece.of == part);
+        let further: Vec<Stand<'_>> = further
+            .map(|there| {
+                let member = match there.piece.at {
+                    At::With(With::Member(member)) => member,
+                    _ => there.piece.shape,
+                };
+                let with = With::Copies {
+                    root,
+                    group: group.shape,
+                    member,
+                };
+                Stand {
+                    piece: Piece {
+                        at: At::With(with),
+                        ..there.piece
+                    },
+                    place: there.place.clone(),
+                    ..*there
+                }
+            })
+            .collect();
+        stand.extend(further);
+        Ok(others.len())
     }
 
     /// How the shape `of` a fit stands in this `member` (one of `several` that have material of it) of a `group` with
@@ -235,7 +284,7 @@ impl Held {
                 piece: Piece {
                     of,
                     shape: of,
-                    at: At::With(member),
+                    at: At::With(With::Member(member)),
                 },
                 kept: frame.kept,
                 place: Cow::Owned(Some(Vec::new())),

@@ -1765,6 +1765,89 @@ fn a_part_is_measured_where_the_deliverable_puts_it_and_else_in_its_pocket() {
     assert_fit("g6", "", "assembly(tray)", &of_others[..2]);
 }
 
+// Value: protects=where a pattern or several `move`s copy a tray and its part as one group, every part is held against
+// every tray, for all that one more part can violate; fails_when=the part of one copy stands in the wall of the next
+// tray and the gate of the fit passes since it has looked at the first copy alone (issue #305), or trays that are far
+// enough from each other fail or are open; why_new=the copies above are 90 mm apart, or written out one by one;
+// seam=held::places::other_copies; no_claim=trays without their parts, which are only laid out like that
+#[test]
+fn a_part_is_held_against_every_copy_of_its_tray() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    // The tray stands on its side, 60 mm high, and its part lies in the middle of that.
+    let groups = "let turned = rotate(union(pocket, seated), 0, 1, 0, 90deg);
+        let high = move(turned, 0mm, 0mm, 35mm);
+        let round = move(union(pocket, seated), -40mm, -10mm, 0mm);
+        let bodies = rotate(union(ribs, fuse(seated, move(pin, 30mm, 20mm, 0mm))), 0, 1, 0, 90deg);
+        let two = move(linear_pattern(turned, 2, 70mm, datum_z()), 5mm, 0mm, 0mm);";
+    let glue = format!(
+        "{groups} glue(provide(base.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+            provide(lid.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 60mm)));"
+    );
+    let (apart, wall) = ([yes; 4], [no, no, yes, no]);
+    for (glue, emit, verdicts) in [
+        (groups, "linear_pattern(turned, 2, 25mm, datum_z())", wall),
+        (groups, "linear_pattern(turned, 5, 70mm, datum_z())", apart),
+        (groups, "union(turned, move(turned, 0mm, 0mm, 25mm))", wall),
+        (
+            groups,
+            "union(turned, move(turned, 0mm, 0mm, 70mm), lid)",
+            apart,
+        ),
+        // A pattern of a pattern: the second tray and the first one of the next two.
+        (groups, "linear_pattern(two, 2, 45mm, datum_z())", wall),
+        (groups, "linear_pattern(two, 2, 140mm, datum_z())", apart),
+        (groups, "circular_pattern(round, 4, 10mm, datum_z())", wall),
+        (
+            groups,
+            "circular_pattern(round, 4, 200mm, datum_z())",
+            apart,
+        ),
+        (groups, "union(high, mirror(high, 0, 0, 1))", wall),
+        (groups, "union(turned, mirror(turned, 0, 0, 1))", apart),
+        // Each of the two in one body with something else: the tray is measured as it was.
+        (
+            groups,
+            "linear_pattern(bodies, 2, 25mm, datum_z())",
+            [no, no, open, no],
+        ),
+        (
+            groups,
+            "linear_pattern(bodies, 2, 90mm, datum_z())",
+            [yes, yes, open, open],
+        ),
+        // Beside parts that a connector places.
+        (
+            &glue,
+            "assembly(base, lid, linear_pattern(turned, 2, 25mm, datum_z()))",
+            wall,
+        ),
+        (
+            &glue,
+            "assembly(base, lid, linear_pattern(turned, 2, 70mm, datum_z()))",
+            apart,
+        ),
+        // More than are looked at, and trays alone.
+        (
+            groups,
+            "linear_pattern(turned, 2100, 70mm, datum_z())",
+            [open, open, yes, open],
+        ),
+        (
+            groups,
+            "linear_pattern(rotate(tray, 0, 1, 0, 90deg), 2, 25mm, datum_z())",
+            apart,
+        ),
+    ] {
+        let claims = [
+            ("interference(pocket, plug) <= 0.5", verdicts[0]),
+            ("clearance(plug, pocket) >= 0.005mm", verdicts[1]),
+            ("clearance(pocket, plug) <= 5mm", verdicts[2]),
+            ("interference(pocket, plug) == 0", verdicts[3]),
+        ];
+        assert_fit("g6", glue, emit, &claims);
+    }
+}
+
 // Value: protects=a piece that is cut out of an emitted part, or of several, to measure it is told where it was built if
 // the deliverable has the part there, whoever called the function that makes it, and its volume anywhere;
 // fails_when=the slice under a leg is INDETERMINATE since nobody emits it, or passes where it was built although the leg
