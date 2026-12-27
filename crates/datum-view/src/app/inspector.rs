@@ -14,6 +14,8 @@ pub struct Hints {
     /// There is no agent to write to.
     pub alone: bool,
     pub scrolling: Scrolling,
+    /// There are parts that can be moved by hand.
+    pub machine: bool,
     /// How what is selected moves.
     pub moves: Option<String>,
 }
@@ -235,6 +237,11 @@ fn nothing(ui: &mut Ui, hints: &Hints) {
         ("M", true, "measure"),
         ("S", true, "section"),
         ("E, B", true, "pull apart, mounting steps"),
+        (
+            "Drag a part",
+            hints.machine,
+            "move it, as far as its joints let it",
+        ),
         ("Drag its arrow", true, "move the cut, with Shift finely"),
         ("F", true, "fit everything"),
         ("1 to 7", true, "standard views"),

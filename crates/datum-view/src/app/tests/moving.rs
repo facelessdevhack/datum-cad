@@ -307,6 +307,7 @@ fn what_can_be_moved_is_asked_once_and_there_is_no_hand_before_the_answer() {
     let_go(&mut rig, at);
     let s = machine_scene(12);
     answer(&mut rig, Ok(Answer::Movable(movable(&s))));
+    rig.h.get_by_label("Drag a part");
     hover(&mut rig, at);
     assert_eq!(cursor(&rig), CursorIcon::Grab);
     let head = parts(&s).head;
