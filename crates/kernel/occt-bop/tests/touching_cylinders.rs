@@ -93,3 +93,16 @@ fn a_cylinder_that_touches_another_from_within() {
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
+
+/// Two cylinders that lean against each other by 5e-9 rad: they cross by 5e-8 mm at the one end and by 5e-7 at the other. That is
+/// no touch, whichever comes first.
+#[test]
+fn cylinders_that_lean_against_each_other() {
+    let one = || cylinder([0.0, 0.0], 0.0, 4.0, 100.0);
+    let down = Ax2::from_pnt_dir(Pnt::new(7.0 - 5e-8, 0.0, 100.0), Dir::new(-5e-9, 0.0, -1.0).unwrap());
+    let other = || MakeOneAxis::cylinder_axes(down, 3.0, 100.0).solid().unwrap().into_shape();
+    for bodies in [[one(), other()], [other(), one()]] {
+        let v = volume(Operation::Fuse, &bodies).unwrap();
+        assert!((v - 2500.0 * PI).abs() < 1e-3, "{v}");
+    }
+}
