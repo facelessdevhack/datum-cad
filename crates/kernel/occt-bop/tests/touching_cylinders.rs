@@ -94,6 +94,43 @@ fn a_cylinder_that_touches_another_from_within() {
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
+/// What a ball of radius `r` and a cylinder of radius `w` share whose wall goes through its middle: in each plane across the
+/// axis two circles, `w` apart.
+fn half_ball(r: f64, w: f64) -> f64 {
+    let lens = |a: f64| a * a * (0.5 * a / w).acos() + w * w * (1.0 - 0.5 * a * a / (w * w)).acos() - 0.5 * a * (4.0 * w * w - a * a).sqrt();
+    let n = 2000;
+    let at = |i: i32| (f64::from(i) + 0.5) * 0.5 * PI / f64::from(n);
+    2.0 * (0..n).map(|i| lens(r * at(i).cos()) * r * at(i).cos()).sum::<f64>() * 0.5 * PI / f64::from(n)
+}
+
+/// A ball with its middle on the line where two cylinders touch: both walls come to its poles on one way. Written to seven
+/// digits the second wall misses the poles by up to 0.00000007 mm.
+#[test]
+fn a_ball_on_the_line_where_two_cylinders_touch() {
+    let mut wrong = Vec::new();
+    for angle in [30.0, 120.0, 210.0, 330.0] {
+        for (r1, r2, r) in [(8.0, 2.0, 1.5), (4.0, 1.0, 2.0), (6.0, 1.5, 2.5), (5.0, 4.0, 4.5), (7.0, 3.0, 1.5), (3.0, 7.0, 2.5)] {
+            let at = [5.5, -2.5];
+            let one = cylinder(at, 0.0, r1, 12.0);
+            let other = cylinder(place(at, angle, [r1 + r2, 0.0], 7), -1.0, r2, 14.0);
+            let [x, y] = place(at, angle, [r1, 0.0], 9);
+            let ball = MakeOneAxis::sphere_center(Pnt::new(x, y, 6.0), r).solid().unwrap().into_shape();
+            let (in_one, in_other, whole) = (half_ball(r, r1), half_ball(r, r2), 4.0 / 3.0 * PI * r * r * r);
+            let both = boolean(Operation::Fuse, &[one.clone(), ball.clone()]).unwrap();
+            for (what, op, bodies, wanted) in [
+                ("cut", Operation::Cut, vec![both.clone(), other.clone()], PI * 12.0 * r1 * r1 + whole - in_one - in_other),
+                ("fuse", Operation::Fuse, vec![both, other.clone()], PI * (12.0 * r1 * r1 + 14.0 * r2 * r2) + whole - in_one - in_other),
+            ] {
+                match volume(op, &bodies) {
+                    Ok(v) if (v - wanted).abs() < 3e-3 => (),
+                    other => wrong.push(format!("{what} of {r1}, {r2} and {r}, turned by {angle}: {other:?} for {wanted}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
 /// Two cylinders that lean against each other by 5e-9 rad: they cross by 5e-8 mm at the one end and by 5e-7 at the other. That is
 /// no touch, whichever comes first.
 #[test]

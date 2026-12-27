@@ -413,8 +413,18 @@ impl FaceFace {
         let (Some(s1), Some(s2)) = (hs1.surface(), hs2.surface()) else { return Ok(true) };
         let astray = if asked == [true; 2] { crossings::ASTRAY } else { precision::confusion() };
         let quadrics = quadric(hs1).and_then(|a| Ok([a, quadric(hs2)?])).ok();
+        let (sa1, sa2) = (SurfaceAdaptor::Geom(hs1.clone()), SurfaceAdaptor::Geom(hs2.clone()));
+        let two = Two::new(&sa1, &sa2, self.my_tol)?;
         for c in &mut self.my_seq_of_curve {
-            let Some(off) = crossings::off(c, [s1, s2])?.filter(|off| *off > astray) else { continue };
+            let Some(off) = crossings::off(c, [s1, s2])? else { continue };
+            if off <= astray {
+                if quadrics.as_ref().is_some_and(|q| !crossings::is_exact(c, q)) && crossings::comes_askew(&two, c)? {
+                    if let Some(new) = crossings::anew(&two, c, astray)? {
+                        *c = new;
+                    }
+                }
+                continue;
+            }
             if let Some(q) = quadrics.as_ref().filter(|q| crossings::is_exact(c, q)) {
                 // OCCT's curve on a ball is that far off beside a pole. It is good for a line that goes through the pole.
                 if !crossings::passes_a_pole(c, q, self.my_tol, off)? {
@@ -425,8 +435,7 @@ impl FaceFace {
                     continue;
                 }
             }
-            let (sa1, sa2) = (SurfaceAdaptor::Geom(hs1.clone()), SurfaceAdaptor::Geom(hs2.clone()));
-            match crossings::anew(&Two::new(&sa1, &sa2, self.my_tol)?, c, off)? {
+            match crossings::anew(&two, c, off)? {
                 Some(new) => *c = new,
                 // (OCCT gives a circle for a cone that leans against a plane by a hair, with the tolerance that this needs.)
                 None if off <= c.tolerance() => (),

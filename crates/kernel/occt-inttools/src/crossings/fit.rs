@@ -5,10 +5,11 @@
 //! the curve is looked at between its knots too, and where it is off the line gets more points.
 
 use std::collections::BTreeSet;
+use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use occt_brepadaptor::SurfaceAdaptor;
-use occt_classify::pieces::vec3::{cross, dot, length, sub, times, V};
+use occt_classify::pieces::vec3::{cross, dot, length, off_the_way, sub, times, V};
 use occt_extrema::ProjectPointOnCurve;
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{BSplineCurve, Curve, GeomCurve, GeomSurface, HCurve, HSurface};
@@ -38,6 +39,8 @@ const ROUNDS: usize = 16;
 const MANY_POINTS: usize = 1000;
 /// A known curve that is farther than this from one of the faces is made anew.
 pub(crate) const ASTRAY: f64 = 1e-6;
+/// Half of the angle (rad) within which two lines come to a pole on one way for a boolean (`SAME_WAY` in occt-bopds).
+const ASKEW: f64 = 5e-6;
 
 /// A point of a crossing line: its place, its parameters on both surfaces, the way of the line and how fast the parameters
 /// change along it.
@@ -157,6 +160,12 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
     Ok(None)
 }
 
+/// Whether a point is the pole of a ball or the tip of a cone, by the derivative to the angle: no angle moves it by as much as
+/// the tolerance.
+fn is_in_pole(by_angle: &V) -> bool {
+    length(*by_angle) < 0.1 * occt_gp::precision::confusion()
+}
+
 /// The end of a line may be the pole of a ball or the tip of a cone, and any angle is right for that point. The curve needs
 /// the one with which the line comes there: it goes on as at the three points beside it.
 fn angles_in_poles(two: &Two<'_>, all: &mut [Point]) {
@@ -168,13 +177,47 @@ fn angles_in_poles(two: &Two<'_>, all: &mut [Point]) {
         let Some(g) = two.ders(&all[at[0]].x) else { continue };
         let far = at.map(|i| length(sub(all[i].p, all[at[0]].p)));
         for k in [0, 2] {
-            // (No angle moves the point by as much as the tolerance then.)
-            if length(g.d[k]) < 0.1 * occt_gp::precision::confusion() && far[0] < far[1] && far[1] < far[2] && far[2] < far[3] {
+            if is_in_pole(&g.d[k]) && far[0] < far[1] && far[1] < far[2] && far[2] < far[3] {
                 let share = |i: usize| [1, 2, 3].iter().filter(|&&j| j != i).map(|&j| far[j] / (far[j] - far[i])).product::<f64>();
                 all[at[0]].x[k] = (1..4).map(|i| share(i) * all[at[i]].x[k]).sum();
+                all[at[0]].x[k] += off_its_way(two, &all[at[0]], &all[at[1]], k).unwrap_or(0.0);
             }
         }
     }
+}
+
+/// By how much the angle `k` of the point `end`, in the pole of a ball, is off the way of the line there. A line that misses
+/// the pole by 0.00000005 mm turns about it in the points beside it, and what they say is off by up to 0.0001 rad.
+fn off_its_way(two: &Two<'_>, end: &Point, next: &Point, k: usize) -> Option<f64> {
+    let (mut across, g) = (end.x, two.ders(&end.x)?);
+    across[k] += FRAC_PI_2;
+    let sign = (dot(end.way, sub(next.p, end.p)) * (next.x[k + 1] - end.x[k + 1])).signum();
+    let ways = [g.d[k + 1], two.ders(&across)?.d[k + 1]].map(|d| times(d, sign));
+    // (Where the surfaces touch there, the way is not known better than the angle.)
+    off_the_way(end.way, ways).filter(|_| sine(&g.d) > 0.01)
+}
+
+/// Whether a curve comes to the pole of a ball at another angle than the line does. OCCT's curve is as near to the ball as any
+/// there, but the angle puts it on the wrong side of a line that comes the same way.
+pub(crate) fn comes_askew(two: &Two<'_>, c: &Curve3d) -> Result<bool> {
+    let (Some(c3), Some(p1), Some(p2)) = (c.curve(), c.first_curve2d(), c.second_curve2d()) else { return Ok(false) };
+    let (from, to) = (c3.first_parameter(), c3.last_parameter());
+    for (t, beside) in [(from, 0.99 * from + 0.01 * to), (to, 0.99 * to + 0.01 * from)] {
+        let at = |t: f64| -> Result<Uv> {
+            let (a, b) = (p1.d0(t)?, p2.d0(t)?);
+            Ok([a.x(), a.y(), b.x(), b.y()])
+        };
+        let (x, next) = (at(t)?, at(beside)?);
+        let (Some(g), Some(h)) = (two.ders(&x), two.ders(&next)) else { continue };
+        for k in [0, 2].into_iter().filter(|&k| is_in_pole(&g.d[k])) {
+            let (end, next) = (Point::new(two, x, sub(h.p, g.p)), Point::new(two, next, sub(h.p, g.p)));
+            let off = end.zip(next).and_then(|(end, next)| off_its_way(two, &end, &next, k));
+            if off.is_some_and(|off| off.abs() > ASKEW) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The points that a curve is laid along: none beside a node, where they lie to and fro, none twice, and more in a bend.
@@ -225,7 +268,10 @@ pub(crate) fn anew(two: &Two<'_>, c: &Curve3d, off: f64) -> Result<Option<Curve3
             let speed = length(two.ders(&x)?.d[k]);
             [two.lo[k], two.hi[k]].into_iter().find(|end| (x[k] - end).abs() * speed <= off).map(|end| Fix::Param(k, end))
         });
-        let on = border.and_then(|fix| two.solve(x, &fix)).or_else(|| two.solve(x, &ahead));
+        // (So does one in the pole of a ball that the other surface misses by less than the tolerance: no angle solves that.)
+        let is_pole = (i == 0 || i == pieces)
+            && two.ders(&x).is_some_and(|g| [0, 2].iter().any(|&k| is_in_pole(&g.d[k])) && length(sub(g.p, g.q)) <= two.tol());
+        let on = if is_pole { Some(x) } else { border.and_then(|fix| two.solve(x, &fix)).or_else(|| two.solve(x, &ahead)) };
         let Some((x, g)) = on.and_then(|x| Some((x, two.ders(&x)?))) else { return Ok(None) };
         if length(sub(g.p, p)) > 2.0 * off / sine(&g.d).max(1e-3) {
             return Ok(None);

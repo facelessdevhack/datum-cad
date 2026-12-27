@@ -13,6 +13,7 @@ use occt_brepadaptor::{BRepAdaptorSurface, SurfaceAdaptor};
 use occt_brepbuilder2::brep_lib::curves::same_range as brep_same_range;
 use occt_brepbuilder2::brep_lib::same_parameter::same_parameter_edge;
 use occt_classify::brep_class::FaceClassifier;
+use occt_classify::pieces::vec3::{off_the_way, times};
 use occt_extrema2::{ext_ps::ExtPS, gen_ext_ps::ExtFlag};
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::{CurveType, GeomAdaptorCurve, GeomCurve, GeomSurface, HCurve, SurfaceType};
@@ -697,7 +698,7 @@ fn pcurve_through_points(s: &SurfaceAdaptor, c3d: &HCurve, t1: f64, t2: f64) -> 
         parameters.push(t);
     }
     // An end in the pole of a ball or the tip of a cone: any angle is right for that point, and the curve needs the one with
-    // which it comes there, as the three points beside it say.
+    // which it comes there, as the three points beside it say, and in a ball its way there.
     for at in [[0, 1, 2, 3], [LAST, LAST - 1, LAST - 2, LAST - 3]] {
         let end = points[at[0]];
         let g = s.d1(end.x(), end.y()).ok()?;
@@ -708,6 +709,13 @@ fn pcurve_through_points(s: &SurfaceAdaptor, c3d: &HCurve, t1: f64, t2: f64) -> 
         let u = if is_free(&g.d1u) { ahead(&|p| p.x()) } else { end.x() };
         let v = if is_free(&g.d1v) { ahead(&|p| p.y()) } else { end.y() };
         points[at[0]] = Pnt2d::new(u, v);
+        if is_free(&g.d1u) {
+            let sign = if (points[at[1]].y() - v) * (parameters[at[1]] - parameters[at[0]]) < 0.0 { -1.0 } else { 1.0 };
+            let xyz = |d: &Vec3| [d.x(), d.y(), d.z()];
+            let ways = [s.d1(u, v).ok()?.d1v, s.d1(u + std::f64::consts::FRAC_PI_2, v).ok()?.d1v].map(|d| times(xyz(&d), sign));
+            let off = off_the_way(xyz(&c3d.d1(parameters[at[0]]).ok()?.d1), ways);
+            points[at[0]] = Pnt2d::new(u + off.unwrap_or(0.0), v);
+        }
     }
     let mut through = Geom2dApiInterpolate::with_parameters(&points, &parameters, false, precision::confusion()).ok()?;
     through.perform().ok()?;

@@ -104,3 +104,31 @@ fn circles_that_come_to_the_pole_along_the_seam() {
     let cut = volume(&boolean(Operation::Cut, &with_pin, &less).unwrap());
     assert!((cut - 435.755).abs() < 0.01, "{cut}");
 }
+
+/// A hole whose wall goes through both poles of a ball, but for the last of nine digits, and the ball put together again.
+#[test]
+fn a_hole_through_the_poles() {
+    let mut wrong = Vec::new();
+    for turn in 0..12 {
+        let (s, c) = (30.0 * f64::from(turn) + 7.0).to_radians().sin_cos();
+        for (r, w) in [(8.0, 4.0), (5.0, 3.0), (3.0, 7.0)] {
+            let round = |v: f64| (v * 1e9).round() / 1e9;
+            let one = || ball(4.0, 4.0, 4.0, r);
+            let through = pin(round(4.0 + c * w), round(4.0 + s * w), -8.0, w, 24.0);
+            // In each plane across the axis two circles, `w` apart.
+            let lens = |a: f64| a * a * (0.5 * a / w).acos() + w * w * (1.0 - 0.5 * a * a / (w * w)).acos() - 0.5 * a * (4.0 * w * w - a * a).sqrt();
+            let at = |i: i32| (f64::from(i) + 0.5) * PI / 4000.0;
+            let shared = (0..2000).map(|i| lens(r * at(i).cos()) * r * at(i).cos()).sum::<f64>() * PI / 2000.0;
+            let whole = 4.0 / 3.0 * PI * r * r * r;
+            let (less, common) = (boolean(Operation::Cut, &one(), &through), boolean(Operation::Common, &one(), &through));
+            let again = less.as_ref().map_err(String::clone).and_then(|a| boolean(Operation::Fuse, a, common.as_ref().map_err(String::clone)?));
+            for (what, made, wanted) in [("cut", less, whole - shared), ("common", common, shared), ("again", again, whole)] {
+                let made = made.map(|s| volume(&s));
+                if !matches!(made, Ok(v) if (v - wanted).abs() < 5e-3) {
+                    wrong.push(format!("{what} of {r} and {w}, turn {turn}: {made:?} for {wanted}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
