@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w5c__e0721_locked_hinge.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2610 bytes, sha256 e961274af3c1474779464a59e922f9cd4528595f538c9eef22b4fe272527de9a
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 410 bytes, sha256 8f41d7ec5d4bc3f468a86cebd4649d24d6aa6452bc534f783caac651bdcc3f44
+----- stdout -----
+----- stderr -----
 [E0721] Error: `snap_locked` is built for ball joints (and pegs); a hinge is `keyed`, `snap` or `snap_repeated`
-   ╭─[ crates/datum-cli/tests/golden/negative/w5c__e0721_locked_hinge.datum:1:73 ]
-   │
- 1 │ fn main() { process fdm; let j = hinge_joint(10mm, 12mm, -30deg, 30deg, snap_locked, pla); emit j.barrel; }
-   │                                                                         ─────┬─────  
-   │                                                                              ╰─────── `snap_locked` is built for ball joints (and pegs); a hinge is `keyed`, `snap` or `snap_repeated`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w5c__e0721_locked_hinge.datum:1:73-84
+    1 | fn main() { process fdm; let j = hinge_joint(10mm, 12mm, -30deg, 30deg, snap_locked, pla); emit j.barrel; }
 error: `crates/datum-cli/tests/golden/negative/w5c__e0721_locked_hinge.datum` rejected with 1 error
 ----- end -----

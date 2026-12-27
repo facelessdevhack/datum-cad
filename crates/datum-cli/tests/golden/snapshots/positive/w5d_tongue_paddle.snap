@@ -4,19 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/w5d_tongue_paddle.datum
 exit: 0
 stdout: 232 bytes, sha256 77fed2de21b5518c6ef20bf5098b3492b37f1c50e4fe572c3c29fb9ed07d7bd3
-stderr: 1492 bytes, sha256 4be2c48bea604a4c9fdbb5e6b6eee232b84d33bc8d6f2101e8b13aaf136eb2d9
------ stdout (ANSI styling stripped) -----
+stderr: 464 bytes, sha256 78db0590767abaca989e2bed62b731d9a7aa8ced1bb127e5a377a810181de7ca
+----- stdout -----
 OK: assembly [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [W0725] Warning: tongue snap_locked 5mm joint `link` ⟵ `paddle`: the tongue is held within its fit play — up to 2.002° of tilt, ±6.044° of twist and 1.05mm along its axis at worst-case tolerances (the slot, the posts' grooves, the hooks and the ceilings); every proof covers that play, but the part is not clamped: a paddle on it can rock by that much
-    ╭─[ crates/datum-cli/tests/golden/positive/w5d_tongue_paddle.datum:17:5 ]
-    │
- 17 │     joint(seat, t);
-    │     ───────┬──────  
-    │            ╰──────── tongue snap_locked 5mm joint `link` ⟵ `paddle`: the tongue is held within its fit play — up to 2.002° of tilt, ±6.044° of twist and 1.05mm along its axis at worst-case tolerances (the slot, the posts' grooves, the hooks and the ceilings); every proof covers that play, but the part is not clamped: a paddle on it can rock by that much
-────╯
-
+  at crates/datum-cli/tests/golden/positive/w5d_tongue_paddle.datum:17:5-19
+    17 |     joint(seat, t);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

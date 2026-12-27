@@ -4,17 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w6__e0753_pitch_mismatch.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2532 bytes, sha256 78fec753708da419c34d18579e11930a057b45b29f1f1040ffe90e06a6d91a16
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 385 bytes, sha256 1635309ec2dd5a0818bf497f2672e7f7ac0eeeacf898be3e952f3f0e87993232
+----- stdout -----
+----- stderr -----
 [E0753] Error: link 5 (b5) has its joint centres 27 mm apart but link 0 has 26 mm: every link of a ride has the same pitch
-    ╭─[ crates/datum-cli/tests/golden/negative/w6__e0753_pitch_mismatch.datum:83:5 ]
-    │
- 83 │     ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
-    │     ───────────────────────────────┬───────────────────────────────  
-    │                                    ╰───────────────────────────────── link 5 (b5) has its joint centres 27 mm apart but link 0 has 26 mm: every link of a ride has the same pitch
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w6__e0753_pitch_mismatch.datum:83:5-68
+    83 |     ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);
 error: `crates/datum-cli/tests/golden/negative/w6__e0753_pitch_mismatch.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

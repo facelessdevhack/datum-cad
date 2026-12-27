@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__chamfer_wrong_distance_dimension_is_rejected.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1451 bytes, sha256 d3a28139245f90239d0d53fd3437936dad23ea3f9a034d492fd0ee101d66d103
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 365 bytes, sha256 5aa1ef9daf8cc9e68287190f494aa439d33c9d4fb226c542d13b74eac02ef8ed
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 2 of `chamfer` expects `Length`, found `Angle`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__chamfer_wrong_distance_dimension_is_rejected.datum:4:39 ]
-   │
- 4 │                 return chamfer(block, 20deg);
-   │                                       ──┬──  
-   │                                         ╰──── argument 2 of `chamfer` expects `Length`, found `Angle`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__chamfer_wrong_distance_dimension_is_rejected.datum:4:39-44
+    4 |                 return chamfer(block, 20deg);
 error: `crates/datum-cli/tests/golden/negative/typeck__chamfer_wrong_distance_dimension_is_rejected.datum` rejected with 1 error
 ----- end -----

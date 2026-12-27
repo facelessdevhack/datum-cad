@@ -4,17 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w7__e0723_features_in_two_deliverables.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1294 bytes, sha256 db146648139e33811f6faa885394164a9d391702335eb747def23031daf8b9c1
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 432 bytes, sha256 44b2cf6a7aa8c0cbba709398d4b1206e994efadde3d581c75d47cd2053211ddd
+----- stdout -----
+----- stderr -----
 [E0723] Error: this ball joint does not join two members of the emitted assembly: fuse the placed `socket` and `ball` into two different parts and emit them together (`emit assembly(a, b);`)
-    ╭─[ crates/datum-cli/tests/golden/negative/w7__e0723_features_in_two_deliverables.datum:12:5 ]
-    │
- 12 │     joint(s, ball);
-    │     ───────┬──────  
-    │            ╰──────── this ball joint does not join two members of the emitted assembly: fuse the placed `socket` and `ball` into two different parts and emit them together (`emit assembly(a, b);`)
-────╯
-
+  at crates/datum-cli/tests/golden/negative/w7__e0723_features_in_two_deliverables.datum:12:5-19
+    12 |     joint(s, ball);
 error: `crates/datum-cli/tests/golden/negative/w7__e0723_features_in_two_deliverables.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

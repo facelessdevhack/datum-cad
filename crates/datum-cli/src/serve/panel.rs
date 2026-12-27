@@ -117,7 +117,7 @@ impl PanelState {
         let design = design.to_path_buf();
         let open = move || {
             let target = configure::load(&design, panel.function.as_deref(), &panel.output)
-                .map_err(|fail| plain(&fail))?;
+                .map_err(|fail| fail.drawn())?;
             let earlier =
                 configure::earlier(&panel.output, &target.model).map_err(|e| e.to_string())?;
             let mut pins = adopt(&target.model, &earlier.pins);
@@ -564,7 +564,7 @@ impl PanelJob {
         };
         let save = move || {
             let target =
-                configure::load(&self.design, Some(&name), &output).map_err(|fail| plain(&fail))?;
+                configure::load(&self.design, Some(&name), &output).map_err(|fail| fail.drawn())?;
             let mut pins = BTreeMap::new();
             for (name, value) in &self.pins {
                 let q = configure::parse_pin(&target.model, name, value)?;
@@ -572,7 +572,7 @@ impl PanelJob {
             }
             configure::replaceable(&output, &target).map_err(|e| e.to_string())?;
             configure::write_wrapper(&self.design, &output, &target, &pins)
-                .map_err(|fail| plain(&fail))?;
+                .map_err(|fail| fail.drawn())?;
             Ok(output)
         };
         compiler.run(save).await?
@@ -665,21 +665,6 @@ fn range(default: Option<f64>, value: Option<f64>) -> Option<[f64; 2]> {
         (2.0 * middle).min(0.0).min(at),
         (2.0 * middle).max(0.0).max(at),
     ])
-}
-
-/// A report without colour codes and without the word the panel shows anyway.
-fn plain(fail: &configure::Fail) -> String {
-    let mut out = String::with_capacity(fail.report.len());
-    let mut chars = fail.report.chars();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            // A colour code: ESC [ … m.
-            chars.by_ref().find(|c| *c == 'm');
-        } else {
-            out.push(c);
-        }
-    }
-    out.trim().trim_start_matches("error: ").to_string()
 }
 
 /// Runs a session's compiler code off the async threads, on the stack the compiler needs, and one

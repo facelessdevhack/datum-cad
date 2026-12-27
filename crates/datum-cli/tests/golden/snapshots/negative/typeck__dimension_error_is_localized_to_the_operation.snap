@@ -4,18 +4,12 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__dimension_error_is_localized_to_the_operation.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1652 bytes, sha256 f0f3f5edfbb9b5dbc6527abd5d6545286511cf8af034440b1ff9b9809ae6c529
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 499 bytes, sha256 3b486c52391923ee3eee1934a4089829441cc918b4976cc488d8096f725606d5
+----- stdout -----
+----- stderr -----
 [E0100] Error: incompatible dimensions for `+`: `Length` and `Angle`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__dimension_error_is_localized_to_the_operation.datum:3:24 ]
-   │
- 3 │                 return 2.0mm + 20deg;
-   │                        ──────┬──────  
-   │                              ╰──────── incompatible dimensions for `+`: `Length` and `Angle`
-   │                              │        
-   │                              ╰──────── `Length` here, `Angle` there
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__dimension_error_is_localized_to_the_operation.datum:3:24-37
+    3 |                 return 2.0mm + 20deg;
+  at crates/datum-cli/tests/golden/negative/typeck__dimension_error_is_localized_to_the_operation.datum:3:24-37: `Length` here, `Angle` there
 error: `crates/datum-cli/tests/golden/negative/typeck__dimension_error_is_localized_to_the_operation.datum` rejected with 1 error
 ----- end -----

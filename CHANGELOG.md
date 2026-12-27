@@ -4,55 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.45.14.0] - 2026-12-27
+## [0.45.15.0] - 2026-12-27
 
-### Fixed
+### Added
 
-- **An obligation is measured on what is emitted, and on nothing else.** `clearance`, `interference`, `volume`, `mass` and
-  `weight` took a shape that no deliverable holds (a copy that was moved and never emitted, the blank before a cut), or
-  one where it stood before a connector moved its part, and could pass on it. Now one place in the program says for each
-  deliverable which pieces of an operand it holds and where they stand, and only those are measured. Holes and pieces of a
-  part are measured as before, and so are slices and regions that are cut out of an emitted part only to ask something
-  about them, where that part is emitted whole and stands where it was built. Of a blank only what is sure is told:
-  `clearance(blank, b) >= 5mm` can pass, because a cut only takes away. Everything else is INDETERMINATE, and the report
-  names what to ask for instead (#145, #146).
-- **Several deliverables no longer hide each other.** Each one is judged by itself, and the worst verdict counts. An
-  unused shape after the `emit`, or a part that is emitted once more by itself, leaves nothing open any more, and one
-  that cannot be built is told (exit 3).
-- **`datum optimize` and `datum verify` say the same.** A value is feasible if `datum verify` passes the design with it.
-  Before, `optimize` looked at the obligations alone, so joints, springs, laser-cut plates and parts that cannot be
-  built were missed (#144). Where a better value is only not known, the answer is `best known` and not `optimal`, and the
-  value is named (#147). A gap beside the best mass is found (#174), two solids that just touch are an answer (#175), and
-  a source that does not compile shows its errors (#99).
-- **Reference geometry has no mass and is not printed, wherever it stands.** One that was moved, mirrored, copied or in a
-  group with a part counted as made, in obligations, in `optimize` and in the STL and 3MF. An obligation on a group with
-  a `reference(…)` in it is measured without it and with it, and is decided where both say the same (#176, #177).
-- **A pocket and the part it is made for** are measured where the deliverable has them. A plug that the design itself puts
-  into the wall of its tray passed in some designs with connectors or a moved pocket.
-- **`weight(part) >= x` fails** where not even the solid part is as heavy as that (#102).
+- **`--brief`** on `check`, `build`, `verify`, `assembly` and `export`: datum's own checks that passed are counted instead of listed,
+  and the assembly and mounting instructions are left out. Failures, whatever could not be measured, warnings and the design's own
+  requirements with their measured values stay.
+- **`--json`** on the same commands: JSON Lines, one object per diagnostic, check or line, the last one with the exit code.
+- **`datum help <name>`**: the passages of the manuals about one builtin, error code or section (`datum help compression_spring`, `E0422`,
+  `9.6`), out of the program itself. `datum help quickstart` and `datum help mechanisms` print two new short guides.
+- `docs/QUICKSTART.md` and `docs/MECHANISMS.md`: what an agent needs to write a part or a machine, instead of the long manuals.
 
 ### Changed
 
-- Some obligations that passed or failed before are INDETERMINATE now (exit 3), because they name a shape that is not
-  emitted. The report says which shape to name.
-
-## [0.45.13.0] - 2026-12-27
+- **Diagnostics are drawn only for a person at a terminal.** In a pipe, a log or CI, and where an agent runs the command, the same facts come
+  as plain lines: the message, `at file:line:column-column` and the source line. It is found out, there is nothing to set. The viewer's tools
+  give an agent the plain text too. **A script that reads the box drawing from a pipe has to read the `at` line now**; the first line,
+  `[E0422] Error: …`, is as it was.
+- `AGENTS.md` is a short entry (6 KB instead of 170). The rest is in `docs/CLI.md`, `docs/COMPILER.md`, `docs/VIEWER_AGENT.md` and
+  `docs/FILING_ISSUES.md`.
 
 ### Fixed
 
-- **A bolt without a locator is only ordered when no other place for it would fail.** Only round holes counted as places. A
-  square hole, a slot, a window or a hole in an STL part, where the bolt is too short or falls into a wide bore, was not
-  looked at, and `datum assembly` said ORDERED. Openings of every shape are places now (#187, #215), also where the kernel
-  cannot measure or mesh a piece (#216, #221). Before a bolt is ordered, a second step that uses nothing of the search
-  goes over the whole plane and shows that no place was missed; before one is told to be too short, too. Where that cannot
-  be shown the result is INDETERMINATE, and the report says why.
-
-### Changed
-
-- Adjustable brackets, crossing slots, square holes and lids with many vents are ordered now where they were INDETERMINATE.
-- Some bolts that were ordered are INDETERMINATE now, because another place may exist that does not hold them. State where
-  the hole is with a locator.
-- Bolts through countersunk holes without a thread take up to three times the time in `datum assembly`.
+- **`NO_COLOR` works.** It changed nothing before.
+- `drop_in`, `thread_from` and `reference` have their signature in the language reference.
 
 ## [0.45.12.0] - 2026-12-27
 

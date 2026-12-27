@@ -28,7 +28,6 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use datum_core::diag::render_all_mapped;
 use datum_core::naming::{self, Entry, LoadedProject, Registered};
 
 /// The `datum names` actions.
@@ -153,9 +152,7 @@ fn compile(
     let filename = file.display().to_string();
     let result = crate::compile_input(file);
     let source = result.source_map(&filename);
-    if !result.diagnostics.is_empty() {
-        eprint!("{}", render_all_mapped(&result.diagnostics, &source));
-    }
+    crate::report::diagnostics(&result.diagnostics, &source);
     if (need_accepted && !result.accepted()) || result.design.is_none() {
         eprintln!("error: `{filename}` rejected");
         return Err(ExitCode::FAILURE);
@@ -207,7 +204,7 @@ fn project_with_source(
     };
     if !diags.is_empty() {
         let map = datum_core::diag::SourceMap::new(file.display().to_string(), source, files);
-        eprint!("{}", render_all_mapped(&diags, &map));
+        crate::report::diagnostics(&diags, &map);
         return Err(refuse(format!(
             "the project file `{}` or its registry has errors",
             project.path.display()
@@ -518,9 +515,7 @@ fn csv(file: &Path, include_retired: bool, output: Option<&Path>) -> ExitCode {
     };
     let entries = project.registry.clone().unwrap_or_default();
     let (sheet, diags) = datum_core::partlist::sheet(pl, conv, &entries, include_retired);
-    if !diags.is_empty() {
-        eprint!("{}", render_all_mapped(&diags, &map));
-    }
+    crate::report::diagnostics(&diags, &map);
     let text = datum_core::partlist::to_csv(&sheet, pl.separator);
     match output {
         None => {

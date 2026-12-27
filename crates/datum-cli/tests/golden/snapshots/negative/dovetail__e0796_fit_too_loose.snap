@@ -4,21 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_too_loose.datum
 exit: 1
 stdout: 0 bytes
-stderr: 3147 bytes, sha256 4417f5ed842395e0b3755657e585cd995b1b79c31bf520f9b41e2b53c4357a1f
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 675 bytes, sha256 aefc1b5f1907d16ea641966b8d21d69a7d5576d7c37d3ddcdc24d7ac587dce9f
+----- stdout -----
+----- stderr -----
 [E0796] Error: the fit is TOO LOOSE: 0.6mm per side is more than the process' running clearance 0.3mm (its own sliding fit); at worst case 0.8mm per side, the halves rattle 3.307mm apart and ±0.824mm along the seam — use a fit between 0.25mm and 0.3mm per side (or leave it out)
-    ╭─[ crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_too_loose.datum:11:5 ]
-    │
-  4 │     let d = dovetail_joint(10mm, 9mm, 6mm, 14deg, 60N, 0.6mm);
-    │             ────────────────────────┬────────────────────────  
-    │                                     ╰────────────────────────── the dovetail
-    │ 
- 11 │     joint(s, t);
-    │     ─────┬─────  
-    │          ╰─────── the fit is TOO LOOSE: 0.6mm per side is more than the process' running clearance 0.3mm (its own sliding fit); at worst case 0.8mm per side, the halves rattle 3.307mm apart and ±0.824mm along the seam — use a fit between 0.25mm and 0.3mm per side (or leave it out)
-────╯
-
+  at crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_too_loose.datum:11:5-16
+    11 |     joint(s, t);
+  at crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_too_loose.datum:4:13-62: the dovetail
+    4 |     let d = dovetail_joint(10mm, 9mm, 6mm, 14deg, 60N, 0.6mm);
 error: `crates/datum-cli/tests/golden/negative/dovetail__e0796_fit_too_loose.datum` rejected with 1 error
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")

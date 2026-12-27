@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__let_tuple_arity_mismatch.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1550 bytes, sha256 ed58511df0b7b47b401b5e90c8c9c85647ab2fbda4348efded55178e91f9d629
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 346 bytes, sha256 70943cc5ee8f06dee8b40880aff690d4a3a7c7175f9c5e534727a1368d6a8478
+----- stdout -----
+----- stderr -----
 [E0113] Error: tuple destructuring arity mismatch: pattern binds 3 name(s) but value is a 2-tuple
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__let_tuple_arity_mismatch.datum:6:17 ]
-   │
- 6 │                 let (a, b, c) = (x, y);
-   │                 ───────────┬───────────  
-   │                            ╰───────────── tuple destructuring arity mismatch: pattern binds 3 name(s) but value is a 2-tuple
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__let_tuple_arity_mismatch.datum:6:17-40
+    6 |                 let (a, b, c) = (x, y);
 error: `crates/datum-cli/tests/golden/negative/typeck__let_tuple_arity_mismatch.datum` rejected with 1 error
 ----- end -----

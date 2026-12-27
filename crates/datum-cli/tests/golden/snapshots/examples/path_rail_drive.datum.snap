@@ -4,19 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check examples/path_rail_drive.datum
 exit: 0
 stdout: 228 bytes, sha256 0f49ef80742e8a38c9918afb3cebab6a5d5881256a36fdb4b339d57b0260d7c4
-stderr: 2981 bytes, sha256 de99e2dfdcc6c2337303fc76eaee227a5a9b22bc87013a24d508c31c1214f7ef
------ stdout (ANSI styling stripped) -----
+stderr: 342 bytes, sha256 303c782e1f22fdef0e4fcc2a2f1a15b63d1f7d9e894c9679332deb1bb791af27
+----- stdout -----
 OK: travel [fdm] {assembly: 5 parts joined by 4 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for travel (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [W0486] Warning: polygon_profile has 25 consecutive vertices on a circle (centre (0.000000, -4.000000) mm, radius 2.250000 mm, span 261.852deg). Use outline_profile with arc_through for an exact curve
-    ╭─[ examples/path_rail_drive.datum:57:12 ]
-    │
- 57 │     return polygon_profile(concat(arc, [(neck / 2.0, top), (0mm - neck / 2.0, top)]));
-    │            ─────────────────────────────────────┬────────────────────────────────────  
-    │                                                 ╰────────────────────────────────────── polygon_profile has 25 consecutive vertices on a circle (centre (0.000000, -4.000000) mm, radius 2.250000 mm, span 261.852deg). Use outline_profile with arc_through for an exact curve
-────╯
-
+  at examples/path_rail_drive.datum:57:12-86
+    57 |     return polygon_profile(concat(arc, [(neck / 2.0, top), (0mm - neck / 2.0, top)]));
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

@@ -4,53 +4,26 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/ctx_module_context
 exit: 0
 stdout: 218 bytes, sha256 5d09225ed23014f30b380367b9cf4636711e1d514198996d61849761e63c5076
-stderr: 7100 bytes, sha256 539bea2389112e7880566b0f79c8a78437e5967384616830ce10e17f184a1928
------ stdout (ANSI styling stripped) -----
+stderr: 1144 bytes, sha256 e3cb7f0276a3de517b13c2389f1bde291c62ff72241ace59d68e599d3449ce00
+----- stdout -----
 OK: p [fdm] {assembly: 2 parts joined by 0 connector(s); positions derived — see `datum assembly`} compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for p (fdm)
------ stderr (ANSI styling stripped) -----
+----- stderr -----
 [N0002] Advice: `lib::thickness` reads the context `c: Cfg` of lib (fields `tb`): set here by `c: …`
-   ╭─[ crates/datum-cli/tests/golden/positive/ctx_module_context/main.datum:7:17 ]
-   │
- 7 │         let t = lib::thickness(c: lib::cfg(tb: tb));
-   │                 ─────────────────┬─────────────────  
-   │                                  ╰─────────────────── `lib::thickness` reads the context `c: Cfg` of lib (fields `tb`): set here by `c: …`
-   │
-   ├─[ crates/datum-cli/tests/golden/positive/ctx_module_context/lib/params.datum:6:9 ]
-   │
- 6 │ context c: Cfg = cfg();
-   │         ┬  
-   │         ╰── the context
-───╯
-
+  at crates/datum-cli/tests/golden/positive/ctx_module_context/main.datum:7:17-52
+    7 |         let t = lib::thickness(c: lib::cfg(tb: tb));
+  at crates/datum-cli/tests/golden/positive/ctx_module_context/lib/params.datum:6:9-10: the context
+    6 | context c: Cfg = cfg();
 [N0002] Advice: `lib::thickness` reads the context `c: Cfg` of lib (fields `tb`): not set here, so it is the default `cfg()`
-    ╭─[ crates/datum-cli/tests/golden/positive/ctx_module_context/main.datum:11:13 ]
-    │
- 11 │     require(lib::thickness() == 3mm);
-    │             ────────┬───────  
-    │                     ╰───────── `lib::thickness` reads the context `c: Cfg` of lib (fields `tb`): not set here, so it is the default `cfg()`
-    │
-    ├─[ crates/datum-cli/tests/golden/positive/ctx_module_context/lib/params.datum:6:9 ]
-    │
-  6 │ context c: Cfg = cfg();
-    │         ┬  
-    │         ╰── the context
-────╯
-
+  at crates/datum-cli/tests/golden/positive/ctx_module_context/main.datum:11:13-29
+    11 |     require(lib::thickness() == 3mm);
+  at crates/datum-cli/tests/golden/positive/ctx_module_context/lib/params.datum:6:9-10: the context
+    6 | context c: Cfg = cfg();
 [N0002] Advice: `lib::pair` reads the context `c: Cfg` of lib (fields `tb`, `wb`): set here by `c: …`
-    ╭─[ crates/datum-cli/tests/golden/positive/ctx_module_context/main.datum:12:13 ]
-    │
- 12 │     let p = lib::pair(40mm, c: lib::cfg(tb: 4mm));
-    │             ──────────────────┬──────────────────  
-    │                               ╰──────────────────── `lib::pair` reads the context `c: Cfg` of lib (fields `tb`, `wb`): set here by `c: …`
-    │
-    ├─[ crates/datum-cli/tests/golden/positive/ctx_module_context/lib/params.datum:6:9 ]
-    │
-  6 │ context c: Cfg = cfg();
-    │         ┬  
-    │         ╰── the context
-────╯
-
+  at crates/datum-cli/tests/golden/positive/ctx_module_context/main.datum:12:13-50
+    12 |     let p = lib::pair(40mm, c: lib::cfg(tb: 4mm));
+  at crates/datum-cli/tests/golden/positive/ctx_module_context/lib/params.datum:6:9-10: the context
+    6 | context c: Cfg = cfg();
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

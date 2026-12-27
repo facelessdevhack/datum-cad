@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w3a__sphere_with_an_angle_is_e0100.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1017 bytes, sha256 cc327370730276919bed447f3e64f12a5d67ccefc9e6208053ce7c192e838665
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 306 bytes, sha256 673835a12a18ebbde4786b23da4436510e4ad8e49b5d8e7d721c2252ed51722e
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 1 of `sphere` expects `Length`, found `Angle`
-   ╭─[ crates/datum-cli/tests/golden/negative/w3a__sphere_with_an_angle_is_e0100.datum:4:17 ]
-   │
- 4 │     emit sphere(10deg);
-   │                 ──┬──  
-   │                   ╰──── argument 1 of `sphere` expects `Length`, found `Angle`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/w3a__sphere_with_an_angle_is_e0100.datum:4:17-22
+    4 |     emit sphere(10deg);
 error: `crates/datum-cli/tests/golden/negative/w3a__sphere_with_an_angle_is_e0100.datum` rejected with 1 error
 ----- end -----

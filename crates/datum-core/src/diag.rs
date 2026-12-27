@@ -3,13 +3,14 @@
 //! Every phase that can reject a program produces [`Diagnostic`] values rather
 //! than panicking. Malformed *input* must NEVER panic — it yields Diagnostics.
 //! A diagnostic carries a primary [`Span`] plus optional secondary [`Label`]s,
-//! and renders with `ariadne` (carets under the offending source).
+//! and renders in one of three [`Style`]s: drawn with `ariadne` (carets under the offending
+//! source) in colour or without, or as plain lines.
 //!
 //! This type is FROZEN. Downstream stages construct Diagnostics; the CLI and
 //! tests consume them.
 
 use crate::span::Span;
-use ariadne::{Color, Label as AriadneLabel, Report, ReportKind, Source};
+use ariadne::{Color, Config, Label as AriadneLabel, Report, ReportKind};
 
 /// Severity of a diagnostic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,6 +24,15 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// The word a report calls it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Error => "Error",
+            Severity::Warning => "Warning",
+            Severity::Note => "Advice",
+        }
+    }
+
     fn report_kind(self) -> ReportKind<'static> {
         match self {
             Severity::Error => ReportKind::Error,
@@ -116,76 +126,6 @@ impl Diagnostic {
         self.labels.push(label);
         self
     }
-
-    /// Render this diagnostic to a string using `ariadne`, with carets under the
-    /// offending source. `filename` is used for the source header; `source` is
-    /// the full original text the spans index into.
-    ///
-    /// This never panics on malformed spans: out-of-range spans are clamped to
-    /// the source length so a bad span can't crash the renderer.
-    pub fn render(&self, filename: &str, source: &str) -> String {
-        // ariadne's named-source span type is `(SourceId, Range<usize>)`. We use
-        // an owned `String` SourceId so the report builder owns its identifiers
-        // (no borrow juggling) and the cache key matches.
-        let id = filename.to_string();
-        // Our spans are BYTE offsets (from logos / the parser), but ariadne's
-        // `Source` indexes by CHARACTER offset. On any source with a multibyte
-        // character before a span — e.g. an em-dash `—` in a comment — a byte span
-        // would render one column too far right per extra UTF-8 byte (and bleed past
-        // its true end). Convert byte → char so the caret lands exactly. Clamps to
-        // the source and floors a mid-char byte to a boundary; never panics.
-        let byte_to_char = |byte: usize| -> usize {
-            let byte = byte.min(source.len());
-            source.char_indices().take_while(|(i, _)| *i < byte).count()
-        };
-        let clamp = |s: Span| -> (String, std::ops::Range<usize>) {
-            let start = byte_to_char(s.start);
-            let end = byte_to_char(s.end).max(start);
-            (id.clone(), start..end)
-        };
-
-        let primary = clamp(self.span);
-        let mut report = Report::build(self.severity.report_kind(), primary.clone());
-        report = report.with_message(&self.message);
-        if let Some(code) = &self.code {
-            report = report.with_code(code);
-        }
-
-        report = report.with_label(
-            AriadneLabel::new(primary)
-                .with_message(&self.message)
-                .with_color(self.severity.color()),
-        );
-
-        for label in &self.labels {
-            report = report.with_label(
-                AriadneLabel::new(clamp(label.span))
-                    .with_message(&label.message)
-                    .with_color(Color::Cyan),
-            );
-        }
-
-        let mut buf = Vec::new();
-        // ariadne writes to a Write sink; a Vec<u8> cannot fail to write, so any
-        // error here is unreachable for valid UTF-8 input. We fall back to a
-        // plain rendering rather than unwrapping, to uphold the no-panic rule.
-        if report
-            .finish()
-            .write((id, Source::from(source)), &mut buf)
-            .is_err()
-        {
-            return self.render_plain(filename, source);
-        }
-        String::from_utf8(buf).unwrap_or_else(|_| self.render_plain(filename, source))
-    }
-
-    /// A dependency-free fallback rendering used only if ariadne fails.
-    fn render_plain(&self, filename: &str, _source: &str) -> String {
-        format!(
-            "{:?}: {} ({}:{:?})",
-            self.severity, self.message, filename, self.span
-        )
-    }
 }
 
 /// One FILE's slice of a combined (multi-file) module source.
@@ -271,17 +211,121 @@ impl SourceMap {
     }
 }
 
-impl Diagnostic {
-    /// Render this diagnostic against a [`SourceMap`]: the primary caret and every
-    /// secondary label are shown in the FILE their span belongs to (a label may sit
-    /// in a different file than the primary — ariadne renders each file's snippet
-    /// under its own `path:line:col` header). With an empty file table this is
-    /// exactly [`Diagnostic::render`].
-    pub fn render_mapped(&self, map: &SourceMap) -> String {
-        if map.files.is_empty() {
-            return self.render(&map.name, &map.text);
+/// How a diagnostic is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// The source with carets and boxes under it, in colour: a person at a terminal.
+    Colour,
+    /// The same drawing without colour codes.
+    Drawn,
+    /// The same facts as lines of text, with nothing drawn: a program, a log, an agent.
+    Plain,
+}
+
+/// Where a span stands in its file. Lines and columns count from 1, columns in characters;
+/// the end is the place right after the span's last character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place<'a> {
+    pub file: &'a str,
+    pub line: usize,
+    pub column: usize,
+    pub end_line: usize,
+    pub end_column: usize,
+    /// The file's own text.
+    text: &'a str,
+}
+
+impl Place<'_> {
+    /// `file:line:column-column`, or `file:line:column-line:column` over several lines.
+    fn shown(&self) -> String {
+        let Place {
+            file, line, column, ..
+        } = self;
+        let end = match (self.end_line, self.end_column) {
+            (l, c) if (l, c) == (*line, *column) => String::new(),
+            (l, c) if l == *line => format!("-{c}"),
+            (l, c) => format!("-{l}:{c}"),
+        };
+        format!("{file}:{line}:{column}{end}")
+    }
+
+    /// The source lines it covers, each with its number: of more than three the first and the
+    /// last.
+    fn lines(&self) -> String {
+        let width = self.end_line.to_string().len();
+        let skips = self.end_line - self.line > 2;
+        let mut out = String::new();
+        for (i, text) in (1..).zip(self.text.lines()).skip(self.line - 1) {
+            if i > self.end_line {
+                break;
+            }
+            if skips && i > self.line && i < self.end_line {
+                if i == self.line + 1 {
+                    out += &format!("    {:>width$} | ...\n", "");
+                }
+                continue;
+            }
+            out += &format!("    {i:>width$} | {}\n", text.trim_end());
         }
-        // byte -> char offset within one file's text (ariadne indexes by char).
+        out
+    }
+}
+
+/// Line and column, from 1, of a byte offset; one past the end or inside a character counts as
+/// the place before it.
+fn line_column(text: &str, at: usize) -> (usize, usize) {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let before = &text[..at];
+    let start = before.rfind('\n').map_or(0, |n| n + 1);
+    (
+        before.matches('\n').count() + 1,
+        before[start..].chars().count() + 1,
+    )
+}
+
+impl SourceMap {
+    /// Where `span` stands in the file it belongs to ([`SourceMap::locate`]).
+    pub fn place(&self, span: Span) -> Place<'_> {
+        let (file, text, local) = self.locate(span);
+        let (line, column) = line_column(text, local.start);
+        let (end_line, end_column) = line_column(text, local.end.max(local.start));
+        Place {
+            file,
+            line,
+            column,
+            end_line,
+            end_column,
+            text,
+        }
+    }
+}
+
+impl Diagnostic {
+    /// Whether it is about the design as a whole: no place in the source belongs to it.
+    pub fn is_unplaced(&self) -> bool {
+        self.span == Span::new(0, 0) && self.labels.is_empty()
+    }
+
+    /// Render this diagnostic against a [`SourceMap`]: every span is shown in the FILE it
+    /// belongs to (a label may sit in a different file than the primary).
+    ///
+    /// Never panics: a span outside the source is clamped to it.
+    pub fn render_mapped(&self, map: &SourceMap, style: Style) -> String {
+        match style {
+            Style::Colour => self.drawn(map, true),
+            Style::Drawn => self.drawn(map, false),
+            Style::Plain => None,
+        }
+        .unwrap_or_else(|| self.plain(map))
+    }
+
+    /// `ariadne`'s drawing; `None` if it cannot be made.
+    fn drawn(&self, map: &SourceMap, colour: bool) -> Option<String> {
+        // byte -> char offset within one file's text: our spans are BYTE offsets, ariadne
+        // indexes by CHAR.
         fn to_chars(text: &str, s: Span) -> std::ops::Range<usize> {
             let conv = |byte: usize| -> usize {
                 let byte = byte.min(text.len());
@@ -309,8 +353,9 @@ impl Diagnostic {
             .map(|l| (place(l.span), l.message.as_str()))
             .collect();
 
-        let mut report =
-            Report::build(self.severity.report_kind(), primary.clone()).with_message(&self.message);
+        let mut report = Report::build(self.severity.report_kind(), primary.clone())
+            .with_config(Config::default().with_color(colour))
+            .with_message(&self.message);
         if let Some(code) = &self.code {
             report = report.with_code(code);
         }
@@ -328,78 +373,80 @@ impl Diagnostic {
         }
 
         let mut buf = Vec::new();
-        if report
+        report
             .finish()
             .write(ariadne::sources(texts), &mut buf)
-            .is_err()
-        {
-            let (path, _, local) = map.locate(self.span);
-            return format!(
-                "{:?}: {} ({}:{:?})",
-                self.severity, self.message, path, local
-            );
+            .ok()?;
+        String::from_utf8(buf).ok()
+    }
+
+    /// ```text
+    /// [E0100] Error: unknown name `nope`
+    ///   at lib.datum:3:12-16
+    ///     3 |     return nope;
+    ///   at entry.datum:3:10-16: called here
+    ///     3 |     emit lib::f();
+    /// ```
+    fn plain(&self, map: &SourceMap) -> String {
+        let mut out = String::new();
+        if let Some(code) = &self.code {
+            out += &format!("[{code}] ");
         }
-        String::from_utf8(buf).unwrap_or_else(|_| {
-            let (path, _, local) = map.locate(self.span);
-            format!(
-                "{:?}: {} ({}:{:?})",
-                self.severity, self.message, path, local
-            )
-        })
+        out += &format!("{}: {}\n", self.severity.name(), self.message);
+        if self.is_unplaced() {
+            // The first line of the file would only mislead.
+            return out + &format!("  in {}\n", map.place(self.span).file);
+        }
+        let mut quoted: Vec<(&str, usize, usize)> = Vec::new();
+        let spans = std::iter::once((self.span, None))
+            .chain(self.labels.iter().map(|l| (l.span, Some(&l.message))));
+        for (span, said) in spans {
+            let place = map.place(span);
+            out += &format!("  at {}", place.shown());
+            if let Some(said) = said {
+                out += &format!(": {said}");
+            }
+            out.push('\n');
+            // Several labels on one line quote it once.
+            let lines = (place.file, place.line, place.end_line);
+            if !quoted.contains(&lines) {
+                out += &place.lines();
+                quoted.push(lines);
+            }
+        }
+        out
     }
 }
 
-/// Render a batch of diagnostics against a [`SourceMap`], in source order
-/// (deterministic — sorted by combined primary span, like [`render_all`]). Each
-/// caret is shown under the path + line of the file its span came from, so an error
-/// raised inside an IMPORTED module points at that module's file.
-pub fn render_all_mapped(diags: &[Diagnostic], map: &SourceMap) -> String {
+/// The order diagnostics are shown in: that of the source, whatever order they were found in.
+pub fn in_source_order(diags: &[Diagnostic]) -> Vec<&Diagnostic> {
     let mut sorted: Vec<&Diagnostic> = diags.iter().collect();
     sorted.sort_by_key(|d| (d.span.start, d.span.end, d.severity));
+    sorted
+}
+
+/// Render a batch of diagnostics against a [`SourceMap`], [`in_source_order`]. Each is shown
+/// under the path + line of the file its span came from, so an error raised inside an IMPORTED
+/// module points at that module's file.
+pub fn render_all_mapped(diags: &[Diagnostic], map: &SourceMap, style: Style) -> String {
     let mut out = String::new();
-    for d in sorted {
-        out.push_str(&d.render_mapped(map));
-        out.push('\n');
+    for d in in_source_order(diags) {
+        out += &d.render_mapped(map, style);
+        if style != Style::Plain {
+            out.push('\n');
+        }
     }
     out
 }
 
-/// Render a batch of diagnostics in source order (deterministic).
-///
-/// Diagnostics are sorted by primary span start so output never depends on
-/// production order or hash iteration — satisfying the determinism requirement.
-pub fn render_all(diags: &[Diagnostic], filename: &str, source: &str) -> String {
-    let mut sorted: Vec<&Diagnostic> = diags.iter().collect();
-    sorted.sort_by_key(|d| (d.span.start, d.span.end, d.severity));
-    let mut out = String::new();
-    for d in sorted {
-        out.push_str(&d.render(filename, source));
-        out.push('\n');
-    }
-    out
+/// [`render_all_mapped`] for one source without a file table.
+pub fn render_all(diags: &[Diagnostic], filename: &str, source: &str, style: Style) -> String {
+    render_all_mapped(diags, &SourceMap::single(filename, source), style)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Strip ANSI CSI sequences (ESC `[` … `m`) so a test can assert on plain text.
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::new();
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                for n in chars.by_ref() {
-                    if n == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
 
     #[test]
     fn the_caret_column_is_a_char_offset_not_a_byte_offset() {
@@ -411,7 +458,7 @@ mod tests {
         let source = "x — yy zz";
         let start = source.find("zz").expect("zz present"); // a BYTE offset
         let d = Diagnostic::error("here", Span::new(start, start + 2));
-        let plain = strip_ansi(&d.render("t.datum", source));
+        let plain = render_all(&[d], "t.datum", source, Style::Drawn);
         assert!(
             plain.contains("t.datum:1:8"),
             "the caret should sit at CHAR column 8 (under `zz`), got:\n{plain}"
@@ -467,7 +514,7 @@ mod tests {
         let map = two_files();
         let at = map.text.find("nope").expect("nope");
         let d = Diagnostic::error("unknown name", Span::new(at, at + 4)).with_code("E0001");
-        let plain = strip_ansi(&render_all_mapped(&[d], &map));
+        let plain = render_all_mapped(&[d], &map, Style::Drawn);
         assert!(
             plain.contains("lib.datum:3:12"),
             "expected lib.datum:3:12, got:\n{plain}"
@@ -485,7 +532,7 @@ mod tests {
         let call = map.text.find("lib::f").expect("call");
         let d = Diagnostic::error("bad", Span::new(at, at + 4))
             .with_label(Label::new(Span::new(call, call + 6), "called here"));
-        let plain = strip_ansi(&d.render_mapped(&map));
+        let plain = d.render_mapped(&map, Style::Drawn);
         assert!(
             plain.contains("lib.datum:3:12"),
             "primary in lib.datum:\n{plain}"
@@ -498,10 +545,80 @@ mod tests {
     }
 
     #[test]
-    fn without_a_file_table_the_mapped_render_is_the_classic_render() {
-        let src = "fn main() { emit x; }";
-        let d = Diagnostic::error("here", Span::new(17, 18));
-        let map = SourceMap::single("t.datum", src);
-        assert_eq!(d.render_mapped(&map), d.render("t.datum", src));
+    fn only_the_coloured_style_has_escapes_and_only_the_plain_one_no_drawing() {
+        let map = two_files();
+        let at = map.text.find("nope").expect("nope");
+        let d = Diagnostic::error("bad", Span::new(at, at + 4)).with_code("E0100");
+        let shown = |style| d.render_mapped(&map, style);
+        assert!(shown(Style::Colour).contains('\u{1b}'));
+        assert!(!shown(Style::Drawn).contains('\u{1b}'));
+        assert!(shown(Style::Drawn).contains('╭'));
+        assert!(shown(Style::Plain).is_ascii(), "{}", shown(Style::Plain));
+        for style in [Style::Drawn, Style::Plain] {
+            assert!(shown(style).starts_with("[E0100] Error: bad\n"));
+        }
+    }
+
+    #[test]
+    fn the_plain_style_says_all_that_the_drawing_shows() {
+        let map = two_files();
+        let at = map.text.find("nope").expect("nope");
+        let call = map.text.find("lib::f").expect("call");
+        let d = Diagnostic::error("unknown name `nope`", Span::new(at, at + 4))
+            .with_code("E0100")
+            .with_label(Label::new(Span::new(call, call + 6), "called here"))
+            .with_label(Label::new(Span::new(at - 7, at + 4), "in this statement"));
+        assert_eq!(
+            render_all_mapped(&[d], &map, Style::Plain),
+            "[E0100] Error: unknown name `nope`\n  \
+               at lib.datum:3:12-16\n    \
+                 3 |     return nope;\n  \
+               at entry.datum:3:10-16: called here\n    \
+                 3 |     emit lib::f();\n  \
+               at lib.datum:3:5-16: in this statement\n"
+        );
+    }
+
+    #[test]
+    fn a_long_span_quotes_its_first_and_last_line() {
+        let source = "fn f() {\n  a\n  b\n  c\n}\n";
+        let quoted = |lines: usize| {
+            let end = source
+                .lines()
+                .take(lines)
+                .map(|l| l.len() + 1)
+                .sum::<usize>()
+                - 1;
+            let d = Diagnostic::warning("w", Span::new(0, end));
+            render_all(&[d], "t.datum", source, Style::Plain)
+        };
+        assert_eq!(
+            quoted(3),
+            "Warning: w\n  at t.datum:1:1-3:4\n    1 | fn f() {\n    2 |   a\n    3 |   b\n"
+        );
+        assert_eq!(
+            quoted(5),
+            "Warning: w\n  at t.datum:1:1-5:2\n    1 | fn f() {\n      | ...\n    5 | }\n"
+        );
+    }
+
+    #[test]
+    fn what_has_no_place_names_only_the_file() {
+        let d = Diagnostic::note("about the design", Span::new(0, 0)).with_code("N0001");
+        assert_eq!(
+            render_all(&[d], "t.datum", "fn main() {}", Style::Plain),
+            "[N0001] Advice: about the design\n  in t.datum\n"
+        );
+    }
+
+    #[test]
+    fn no_span_makes_a_style_panic() {
+        let source = "a — b";
+        for (start, end) in [(3, 4), (0, 99), (99, 120), (5, 2), (7, 7)] {
+            for style in [Style::Colour, Style::Drawn, Style::Plain] {
+                let d = Diagnostic::error("here", Span::new(start, end));
+                assert!(render_all(&[d], "t.datum", source, style).contains("here"));
+            }
+        }
     }
 }

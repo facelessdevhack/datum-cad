@@ -4,16 +4,11 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__1.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1469 bytes, sha256 2e2ed42516db377ce68d2f3fb01795afe6aeb1a372969cfa6eb641c5cb153585
------ stdout (ANSI styling stripped) -----
------ stderr (ANSI styling stripped) -----
+stderr: 374 bytes, sha256 68e6d6449dab122f8f89c7f7bbdb688798413aecb77e76eb21192536cc7bf4a5
+----- stdout -----
+----- stderr -----
 [E0100] Error: argument 1 of `sin` expects `Angle`, found `Length`
-   ╭─[ crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__1.datum:2:38 ]
-   │
- 2 │                 fn f() { let x = sin(1.0mm); }
-   │                                      ──┬──  
-   │                                        ╰──── argument 1 of `sin` expects `Angle`, found `Length`
-───╯
-
+  at crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__1.datum:2:38-43
+    2 |                 fn f() { let x = sin(1.0mm); }
 error: `crates/datum-cli/tests/golden/negative/typeck__trig_builtins_reject_wrong_dimensions_and_arity__1.datum` rejected with 1 error
 ----- end -----
