@@ -2108,7 +2108,8 @@ pub(crate) fn jacobian(
     jacobian_by(design, walk, q, of, r0, FD_STEP)
 }
 
-/// [`jacobian`] with the difference taken over the step `by`.
+/// [`jacobian`] with the difference taken over the step `by`. (A row that does not change is `+0`
+/// for a step back as well.)
 fn jacobian_by(
     design: &Design,
     walk: &FastWalk,
@@ -2147,7 +2148,7 @@ fn jacobian_by(
                         cut.clear();
                         if FastWalk::cut_residuals(edge, p, &mut cut) && cut.len() == *len {
                             for (i, v) in cut.iter().enumerate() {
-                                jac[(start + i) * n + k] = (v - r0[start + i]) / by;
+                                jac[(start + i) * n + k] = (v - r0[start + i]) / by + 0.0;
                             }
                         }
                     }
@@ -2169,7 +2170,7 @@ fn jacobian_by(
         let r1 = walk.residuals(design, &qq);
         qq[j][c] = saved;
         for i in 0..m.min(r1.len()) {
-            jac[i * n + k] = (r1[i] - r0[i]) / by;
+            jac[i * n + k] = (r1[i] - r0[i]) / by + 0.0;
         }
     }
     jac

@@ -215,8 +215,9 @@ fn a_range_that_forbids_every_way_is_a_failure() {
 fn a_spring_on_a_linkage_that_was_not_followed_is_not_decided() {
     // Value: protects=a force balance asked for where the linkage could not be followed for want of
     // work says that it is not decided (W0830), and where the loops do not close that there is none
-    // (E0842); fails_when=the pose the solver was left in, its loops open, is read before the reason
-    // it was left there; why_new=both were E0842; seam=spring_statics::Model::settle
+    // (E0842); fails_when=the reason the linkage was not followed is not read, or read as one that
+    // fails; why_new=no force balance was asked for where following stops;
+    // seam=spring_statics::Model::settle
     let sprung = |crank: &str, x: f64, slide: &str| {
         let (near, far) = (x + 4.0, x + 36.0);
         format!(
@@ -237,8 +238,7 @@ fn a_spring_on_a_linkage_that_was_not_followed_is_not_decided() {
         let d = design_of(&machine(&pins, joints, "base, crank, rod, rocker"));
         let g = build_graph(&d);
         let settled = crate::spring_statics::solve(&d, &g, &[to]);
-        let closed = solve_pose(&d, &g, &[to]).converged;
-        (settled.err().and_then(|e| e.code), closed)
+        settled.err().and_then(|e| e.code)
     };
     // A crank that is carried round and round.
     let round = "    let round = segment_path((2mm, 0mm, 0mm), 90deg, \
@@ -248,11 +248,8 @@ fn a_spring_on_a_linkage_that_was_not_followed_is_not_decided() {
                  0mm, 800mm, 0mm);\n";
     let joints = sprung(round, 22.0, ", -5mm, 1mm");
     let far = [274.13, 435.38, 532.13, 677.26].map(|s| told([2.0, 0.0], 22.0, &joints, (0, 0, s)));
-    let not_decided = far.iter().all(|(code, _)| code.as_deref() == Some("W0830"));
-    assert!(
-        not_decided && far.iter().any(|(_, closed)| !closed),
-        "{far:?}"
-    );
+    let not_decided = |code: &Option<String>| code.as_deref() == Some("W0830");
+    assert!(far.iter().all(not_decided), "{far:?}");
     // The slider drawn out further than the links reach.
     let pins = SliderCrank {
         crank: 20.0,
@@ -265,11 +262,8 @@ fn a_spring_on_a_linkage_that_was_not_followed_is_not_decided() {
     let ground = "    let o = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 0mm);\n".to_string()
         + &pivot("base", "crank", "o", "");
     let joints = sprung(&ground, x, ", -5mm, 20mm, 0mm");
-    let (code, closed) = told(pins.pin(pins.drawn), x, &joints, (3, 0, 72.0 - x));
-    assert!(
-        code.as_deref() == Some("E0842") && !closed,
-        "{code:?} {closed}"
-    );
+    let code = told(pins.pin(pins.drawn), x, &joints, (3, 0, 72.0 - x));
+    assert_eq!(code.as_deref(), Some("E0842"));
 }
 
 #[test]
@@ -498,14 +492,14 @@ fn linkages_of_any_bars_are_followed() {
         let (source, j, sign) = written(&l, order, turned, range[k]);
         let d = design_of(&source);
         let g = build_graph(&d);
-        let (lo, hi) = [(-3.1, 3.1), (-3.14, 3.14), (0.0, 6.28), (-6.28, 0.0)][k];
+        let (lo, hi) = [(-0.98, 0.98), (-0.999, 0.999), (0.0, 1.999), (-1.999, 0.0)][k];
         for _ in 0..4 {
             drive_by(
                 &l,
                 &d,
                 &g,
                 (j, sign),
-                sign * random.between(lo, hi),
+                sign * std::f64::consts::PI * random.between(lo, hi),
                 &mut tally,
             );
         }

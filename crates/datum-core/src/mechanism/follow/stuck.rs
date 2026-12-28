@@ -20,7 +20,7 @@ const TURNED: [f64; 4] = [0.5, -0.5, 1.5, -1.5];
 
 /// Where a way ended, and the closed poses just past it.
 pub(super) enum Ended {
-    Stuck(Place, Vec<Place>),
+    Stuck(Box<Place>, Vec<Place>),
     Spent(f64),
 }
 

@@ -196,7 +196,7 @@ impl Work {
 /// Where the jumps of a way ended before the drivers were at their full value.
 enum Halted {
     /// No jump from there is sure, however short.
-    Stuck(Place),
+    Stuck(Box<Place>),
     /// The work was used up.
     Spent(f64),
 }
@@ -832,7 +832,7 @@ impl<'a> Leg<'a> {
     fn measure_arms(&self, q: &[Vec<f64>]) -> Vec<f64> {
         let placed = self.walk.place(self.design, q);
         let mut body: Vec<usize> = (0..self.walk.n).collect();
-        let mut spots: Vec<(Option<usize>, [(usize, Transform); 2])> = Vec::new();
+        let mut spots: Vec<Spot> = Vec::new();
         for e in &self.walk.tree {
             match &e.motion {
                 EdgeMotion::Joint {
@@ -924,7 +924,7 @@ impl<'a> Leg<'a> {
                     let end = self.solved(here.q.clone(), 1.0, MAX_ITERATIONS, work);
                     return match end {
                         Some(end) if end.closed() && self.one_place(&here, &end) => Ok((end, true)),
-                        _ => Err(Halted::Stuck(here)),
+                        _ => Err(Halted::Stuck(Box::new(here))),
                     };
                 }
                 halved = true;
@@ -939,6 +939,9 @@ impl<'a> Leg<'a> {
 
 /// Why a leg was not followed to its end ([`Leg::follow`]).
 type NotFollowed = (f64, Halt, Vec<(usize, f64)>);
+
+/// A joint and its frame on each of the two members it holds.
+type Spot = (Option<usize>, [(usize, Transform); 2]);
 
 /// Where a way begins.
 enum Begin<'a> {
