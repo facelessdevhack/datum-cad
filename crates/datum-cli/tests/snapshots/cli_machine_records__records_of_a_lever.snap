@@ -14,26 +14,26 @@ expression: told
   "end_column": 140,
   "end_line": 7,
   "file": "d.datum",
-  "guide_holds_over_mm": 5.5,
-  "held_against": "slide-off",
   "held_by": "head",
   "in_the_way": [
     {
-      "part": "head",
-      "within_mm": 0.55
+      "met_within_mm": 0.55,
+      "part": "head"
     }
   ],
   "joint": "pivot #0",
   "kind": "retention",
   "line": 7,
   "off_after_mm": null,
+  "on_guide_for_mm": 5.5,
   "pairs": null,
   "part": "lever",
   "partner": "base",
   "reason": "stopped by part #2",
   "status": "pass",
   "tested_deg": null,
-  "tested_mm": 0.55
+  "tested_mm": 0.55,
+  "way_out": "slide-off"
 }
 {
   "assembly": "m",
@@ -47,26 +47,26 @@ expression: told
   "end_column": 140,
   "end_line": 7,
   "file": "d.datum",
-  "guide_holds_over_mm": 10.5,
-  "held_against": "slide-off",
   "held_by": "base",
   "in_the_way": [
     {
-      "part": "base",
-      "within_mm": 0.55
+      "met_within_mm": 0.55,
+      "part": "base"
     }
   ],
   "joint": "pivot #0",
   "kind": "retention",
   "line": 7,
   "off_after_mm": null,
+  "on_guide_for_mm": 10.5,
   "pairs": null,
   "part": "lever",
   "partner": "base",
   "reason": "stopped by part #0",
   "status": "pass",
   "tested_deg": null,
-  "tested_mm": 0.55
+  "tested_mm": 0.55,
+  "way_out": "slide-off"
 }
 {
   "assembly": "m",
@@ -78,8 +78,8 @@ expression: told
   "end_column": 133,
   "end_line": 4,
   "file": "d.datum",
-  "free": [],
-  "free_settled_by_springs": false,
+  "free_joints": [],
+  "free_joints_settled_by_springs": false,
   "kind": "freedom",
   "line": 4,
   "not_held": [],
@@ -142,7 +142,7 @@ expression: told
   ],
   "kind": "motion",
   "line": 7,
-  "not_closed_at": [],
+  "not_closed_at_drive": [],
   "out_of_range": [],
   "pairs": [
     {
@@ -150,11 +150,11 @@ expression: told
       "b": "lever",
       "clear_between_samples": true,
       "clearance_required": true,
-      "collides_at": null,
-      "gap_at": 0.0,
+      "collides_at_drive": null,
       "gap_at_least_mm": "a number",
-      "gap_mm": 0.3,
       "reason": null,
+      "smallest_gap_at_drive": 0.0,
+      "smallest_gap_mm": 0.3,
       "status": "pass"
     },
     {
@@ -162,11 +162,11 @@ expression: told
       "b": "head",
       "clear_between_samples": true,
       "clearance_required": false,
-      "collides_at": null,
-      "gap_at": 0.0,
+      "collides_at_drive": null,
       "gap_at_least_mm": "a number",
-      "gap_mm": 0.5,
       "reason": null,
+      "smallest_gap_at_drive": 0.0,
+      "smallest_gap_mm": 0.5,
       "status": "pass"
     }
   ],
@@ -179,7 +179,6 @@ expression: told
 }
 {
   "assembly": "m",
-  "at": 0.0,
   "bodies": [
     {
       "body": "base",
@@ -212,6 +211,7 @@ expression: told
   ],
   "column": 5,
   "drive": "pivot #0",
+  "drive_value": 0.0,
   "end_column": 140,
   "end_line": 7,
   "file": "d.datum",
@@ -233,7 +233,6 @@ expression: told
 }
 {
   "assembly": "m",
-  "at": 60.0,
   "bodies": [
     {
       "body": "base",
@@ -266,6 +265,7 @@ expression: told
   ],
   "column": 5,
   "drive": "pivot #0",
+  "drive_value": 60.0,
   "end_column": 140,
   "end_line": 7,
   "file": "d.datum",

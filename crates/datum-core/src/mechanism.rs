@@ -2025,7 +2025,8 @@ pub(crate) fn jacobian(
     let (m, n) = (r0.len(), unknowns.len());
     let mut jac = vec![0.0; m * n];
     let mut qq = q.to_vec();
-    if reach.len() == n && r0.iter().all(|v| v.is_finite()) {
+    // (Without an unknown there is no column: the check below would call itself for ever.)
+    if n > 0 && reach.len() == n && r0.iter().all(|v| v.is_finite()) {
         let p0 = walk.place(design, q);
         // Where each cut's residuals are in `r0` (`None`: unplaced, none).
         let mut layout = Vec::with_capacity(walk.cuts.len());
