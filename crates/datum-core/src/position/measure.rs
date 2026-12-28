@@ -403,15 +403,19 @@ impl Way<'_> {
         let (first, last) = self.covers().ok_or(Why::OutOfWork)?;
         let (lo, hi) = (lo.max(first), hi.min(last));
         let mut parts = Vec::new();
-        for mut p in self.pieces.clone() {
-            for cut in [lo, hi] {
-                if p.a.t() < cut && cut < p.b.t() {
-                    let [below, above] = self.halves(&p, Some(cut))?;
-                    parts.push(below);
-                    p = above;
-                }
-            }
-            parts.push(p);
+        let mut left: Vec<Piece> = self.pieces.iter().rev().cloned().collect();
+        while let Some(p) = left.pop() {
+            let inside = |cut: &f64| p.a.t() < *cut && *cut < p.b.t();
+            let Some(cut) = [lo, hi].into_iter().find(inside) else {
+                parts.push(p);
+                continue;
+            };
+            let [below, above] = match self.halves(&p, Some(cut)) {
+                // Halves are easier to prove than what a cut near the end leaves.
+                Err(Why::Close) => self.halves(&p, None)?,
+                cut => cut?,
+            };
+            left.extend([above, below]);
         }
         let ends = parts.first().map(|p| &p.a).into_iter();
         let all = ends.chain(parts.iter().map(|p| &p.b));
