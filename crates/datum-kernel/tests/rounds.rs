@@ -684,6 +684,167 @@ fn a_round_that_runs_out_at_a_square_corner_is_made() {
     }
 }
 
+/// A round boss on a plate, 80 mm wide, with a corner cut out of both from the top to the bottom. One wall of the cut goes
+/// from the edge of the plate along the line through the middle of the boss, and ends `behind` mm away from this middle at
+/// the other one.
+struct CutBoss {
+    radius: f64,
+    behind: f64,
+    r: f64,
+}
+
+impl CutBoss {
+    /// From where round the boss its foot is left, as an angle from the first wall.
+    fn from(&self) -> f64 {
+        (self.behind / self.radius).acos()
+    }
+
+    /// Where along the first wall the ball in the plate comes to the round at the foot: straight below the axis of that one.
+    fn meet(&self) -> f64 {
+        ((self.radius + self.r).powi(2) - self.r.powi(2)).sqrt()
+    }
+
+    /// The boss with a round at its foot and one on the edge of the plate on top of the first wall, and by how much this
+    /// makes it larger. The cut is turned by so many quarters; the seam of the boss stays at +X.
+    fn rounded(&self, mut c: Pin<&mut OcctCtx>, quarters: u8, wall_first: bool) -> (usize, f64) {
+        let turn = f64::from(quarters) * PI / 2.0;
+        let plate = c.as_mut().box3(80.0, 80.0, 10.0).unwrap();
+        let plate = c.as_mut().translate(plate, -40.0, -40.0, -10.0).unwrap();
+        let boss = c.as_mut().cylinder(2.0 * self.radius, 30.0).unwrap();
+        let whole = c.as_mut().fuse(plate, boss).unwrap();
+        let corner = c.as_mut().box3(100.0, 100.0, 100.0).unwrap();
+        let corner = (c.as_mut().translate(corner, self.behind, 0.0, -50.0)).unwrap();
+        let corner = c.as_mut().rotate(corner, 0.0, 0.0, 1.0, turn).unwrap();
+        let body = c.as_mut().cut(whole, corner).unwrap();
+        let before = c.volume(body).unwrap();
+
+        // Each edge by the middle of its mass and its length. The seam parts the foot, but where the cut begins at it.
+        let (from, to) = (turn + self.from(), turn + 2.0 * PI);
+        let arcs = match quarters {
+            0 => vec![[from, to]],
+            _ => vec![[from, 2.0 * PI], [2.0 * PI, to]],
+        };
+        let foot = arcs
+            .iter()
+            .filter(|[a, b]| b - a > 1.0e-9)
+            .flat_map(|[a, b]| {
+                let (mid, half) = ((a + b) / 2.0, (b - a) / 2.0);
+                let far = self.radius * half.sin() / half;
+                [
+                    far * mid.cos(),
+                    far * mid.sin(),
+                    0.0,
+                    2.0 * half * self.radius,
+                ]
+            });
+        let mid = (self.radius + 40.0) / 2.0;
+        let wall = [mid * turn.cos(), mid * turn.sin(), 0.0, 40.0 - self.radius];
+        let edges: Vec<f64> = match wall_first {
+            true => wall.into_iter().chain(foot).collect(),
+            false => foot.chain(wall).collect(),
+        };
+        let round = c.as_mut().fillet_edges(body, &edges, self.r).unwrap();
+        let more = c.volume(round).unwrap() - before;
+        (round, more)
+    }
+
+    /// How much the round at the foot fills, between the wall that the boss ends at behind the corner and the first one.
+    fn foot(&self) -> f64 {
+        const N: usize = 2000;
+        let at = |i: usize| (i as f64 + 0.5) / N as f64 * PI / 2.0;
+        let ring = (0..N).map(|i| {
+            let (sin, cos) = at(i).sin_cos();
+            let far = self.radius + self.r * (1.0 - cos);
+            let high = self.r * (1.0 - sin);
+            high * far * (2.0 * PI - (self.behind / far).acos()) * self.r * sin
+        });
+        ring.sum::<f64>() * PI / 2.0 / N as f64
+    }
+
+    /// How far the surface of `round` near the corner lies out of the body whose foot alone is rounded, and how deep in a
+    /// ball that rolls in this body along the first wall, below the plate, the round at the foot and the boss.
+    fn worst(&self, mut c: Pin<&mut OcctCtx>, round: usize, quarters: u8) -> [f64; 2] {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        (c.as_mut())
+            .triangulate(round, 0.01, &mut points, &mut triangles)
+            .unwrap();
+        let (sin, cos) = (f64::from(quarters) * PI / 2.0).sin_cos();
+        let (radius, r) = (self.radius, self.r);
+        // The middle of the ball, by the angle round the axis of the foot's round, and then up along the boss.
+        let middles: Vec<[f64; 3]> = (0..=2000)
+            .map(|k| {
+                let turn = f64::from(k) / 1000.0;
+                let (sin, cos) = (turn.min(1.0) * PI / 2.0).sin_cos();
+                let far = radius + r - 2.0 * r * sin;
+                let up = r - 2.0 * r * cos + (turn - 1.0).max(0.0) * 3.0 * r;
+                [(far * far - r * r).max(0.0).sqrt(), -r, up]
+            })
+            .collect();
+        let mut worst = [0.0; 2];
+        let mut seen = 0;
+        for &[x, y, z] in points.as_chunks::<3>().0 {
+            let [x, y] = [x * cos + y * sin, y * cos - x * sin];
+            let near = (x - radius).hypot(y).hypot(z) < 2.5 * r;
+            if !near || (y > 1.0e-6 && x < self.behind + 1.0e-6) {
+                continue;
+            }
+            seen += 1;
+            let far = x.hypot(y);
+            let hollow = (far - radius - r)
+                .max(z - r)
+                .max(r - (far - radius - r).hypot(z - r));
+            let out = y.max(z.min(far - radius).min(hollow));
+            let to = |m: &[f64; 3]| (x - m[0]).hypot(y - m[1]).hypot(z - m[2]);
+            let deep = r - middles.iter().map(to).fold(f64::MAX, f64::min);
+            worst = [f64::max(worst[0], out), f64::max(worst[1], deep)];
+        }
+        assert!(seen > 100, "{seen} points");
+        worst
+    }
+
+    /// With the cut in each quarter, and with each of the two edges first.
+    fn assert_right(&self) {
+        for (quarters, wall_first) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+            let mut c = new_ctx(DIGESTS);
+            let (round, more) = self.rounded(c.pin_mut(), quarters, wall_first);
+            // The ball takes this away along the wall, and at the corner less than one that keeps its size for a quarter of a
+            // turn: (1 - π/4) r² on a way of 1.22 r π/2.
+            let along = (1.0 - PI / 4.0) * self.r.powi(2) * (40.0 - self.meet());
+            let corner = self.foot() - along - more;
+            assert!(corner > 0.0 && corner < 0.42 * self.r.powi(3), "{corner}");
+            let [out, deep] = self.worst(c.pin_mut(), round, quarters);
+            assert!(out < 1.0e-2 && deep < 1.0e-2, "{out}, {deep}");
+        }
+    }
+}
+
+/// The round at the foot begins at the corner where the round along the first wall runs out, and comes back on the other side of
+/// this wall. It was measured against the wall there, too, and refused.
+#[test]
+fn a_round_that_goes_on_round_a_boss_is_made() {
+    for radius in [20.0, 4.0] {
+        CutBoss {
+            radius,
+            behind: 0.0,
+            r: 2.0,
+        }
+        .assert_right();
+    }
+}
+
+/// The same where the first wall ends 0.2 mm or 1 mm behind the corner, so that the other end of the foot is near to it.
+#[test]
+fn a_round_at_a_wall_that_ends_behind_the_corner_is_made() {
+    for (radius, behind) in [(20.0, 19.8), (4.0, 3.0)] {
+        CutBoss {
+            radius,
+            behind,
+            r: 2.0,
+        }
+        .assert_right();
+    }
+}
+
 /// The hollow edge between two walls under a dome, with the middle of the dome above the corner or straight above a wall. The
 /// round could not end at the pole of the ball, nor in the wall through it: both were refused, the first one after two
 /// minutes (#368).

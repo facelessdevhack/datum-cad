@@ -11,6 +11,9 @@
 //! - It adds nothing to that body.
 //! - It takes nothing away that a ball of this radius inside of that body reaches: that ball is full of smaller ones.
 //!
+//! The walls may end behind the corner. So both limits hold for the surfaces there, and for each of the two rounds up to where it
+//! lies on both of its faces. From there on it is held against its own ball.
+//!
 //! (Where the ridge gets its round first, and then the hollow up to what is left of it, more can be gone. But the round in the
 //! hollow leaves the wall below the top then.)
 
@@ -52,7 +55,46 @@ pub(super) struct Corner {
     /// A round runs out at the corner, between this face and the round in the hollow: every place between the balls and what
     /// they lie in is right.
     runs_out: Option<[usize; 2]>,
+    /// Those of the rounds where one runs out, in the order of the ends.
+    ways: Vec<Way>,
     r: f64,
+}
+
+/// The way of the ball of a round, from the corner on.
+struct Way {
+    /// The two faces of the round.
+    on: [usize; 2],
+    centres: Vec<XYZ>,
+    /// From here on (mm along the way) the round lies on both faces.
+    both: f64,
+}
+
+impl Way {
+    /// `lines`: the centres of the balls that touch the line on the one face and on the other, each from the corner on.
+    fn new(on: [usize; 2], lines: [Vec<XYZ>; 2]) -> Way {
+        let [a, b] = [0, 1].map(|k| lines[1 - k].first().map_or(0.0, |start| along(&lines[k], start)));
+        let [one, other] = lines;
+        match a >= b {
+            true => Way { on, centres: one, both: a },
+            false => Way { on, centres: other, both: b },
+        }
+    }
+}
+
+/// How far (mm) along the line through `places` it comes nearest to `p`.
+fn along(places: &[XYZ], p: &XYZ) -> f64 {
+    let (mut nearest, mut at, mut before) = (f64::MAX, 0.0, 0.0);
+    for ends in places.windows(2) {
+        let (way, to) = (ends[1] - ends[0], *p - ends[0]);
+        let long = way.modulus();
+        let part = if long > 0.0 { (to.dot(way) / (long * long)).clamp(0.0, 1.0) } else { 0.0 };
+        let off = (to - way * part).modulus();
+        if off < nearest {
+            (nearest, at) = (off, before + part * long);
+        }
+        before += long;
+    }
+    at
 }
 
 /// A round that bends the other way than those beside it. For the ball of these its two faces and it are one surface: the
@@ -128,7 +170,7 @@ impl Corner {
             return Ok(None);
         }
 
-        let mut runs_out = None;
+        let (mut runs_out, mut ways) = (None, vec![]);
         if let (true, &[k]) = (fades, &pivots[..]) {
             // The wall without a round on top: the balls inside roll along it, too.
             let walls = known[k].on;
@@ -139,6 +181,13 @@ impl Corner {
             if !end.is_some_and(|(_, deep)| deep.abs() < AT_TOP) {
                 return Ok(None);
             }
+            ways.extend(ends.iter().zip(&known).map(|(end, known)| {
+                let centres = |side: usize| {
+                    let places = end.faces[side].2.iter().skip(1);
+                    places.filter_map(|q| on[known.on[side]].ball(q.x(), q.y())).map(|(_, centre)| centre).collect()
+                };
+                Way::new(known.on, [0, 1].map(centres))
+            }));
             on.push(on[wall].other_side());
             numbers.push(numbers[wall]);
             starts.push(starts[wall]);
@@ -174,7 +223,7 @@ impl Corner {
             let two = touched.iter().enumerate().flat_map(|(n, &i)| touched[n + 1..].iter().map(move |&j| [i, j]));
             pairs = two.filter(|&[i, j]| apart(i, j)).collect();
         }
-        let mut corner = Corner { on, starts, touched, pairs, still: vec![], rails, turns, whole, runs_out, r };
+        let mut corner = Corner { on, starts, touched, pairs, still: vec![], rails, turns, whole, runs_out, ways, r };
         if whole {
             corner.stand();
         }
@@ -276,10 +325,29 @@ impl Corner {
         best
     }
 
-    /// The largest distance of `face`, the face at the corner, from the balls, and where it is.
-    pub(super) fn worst(&self, face: &Face) -> Result<(f64, Pnt)> {
+    /// The same as `off` for a place `p` of a round.
+    fn off_round(&self, way: &Way, p: &XYZ, last: &mut [Option<Ball>]) -> Option<f64> {
+        let on = way.on.map(|k| &self.on[k]);
+        let Some(ball) = ball_beside(on, p).filter(|ball| along(&way.centres, &ball.centre) > way.both + ENOUGH) else {
+            return self.off(p, last);
+        };
+        let [a, b] = ball.parts(p);
+        if a >= 0.0 && b >= 0.0 {
+            return Some((*p - ball.centre).modulus() - self.r);
+        }
+        // Behind the place where the ball touches a face, this face is right.
+        on[usize::from(a < b)].depth(p).map(|(_, deep)| -deep)
+    }
+
+    /// The largest distance of `face` from the balls, and where it is: a surface at the corner, or that of the `round` with
+    /// this place among the ends.
+    pub(super) fn worst(&self, face: &Face, round: Option<usize>) -> Result<(f64, Pnt)> {
+        let way = round.and_then(|k| self.ways.get(k));
         let mut last: Vec<Option<Ball>> = self.pairs.iter().map(|_| None).collect();
-        farthest(face, true, |p| self.off(p, &mut last))
+        farthest(face, true, |p| match way {
+            Some(way) => self.off_round(way, p, &mut last),
+            None => self.off(p, &mut last),
+        })
     }
 }
 

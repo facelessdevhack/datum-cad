@@ -711,7 +711,7 @@ impl Builder {
         let Some(corner) = Corner::new(&ends, r, vec![])? else { return Ok(None) };
         let Some(both) = corner.runs_out() else { return Ok(None) };
         let face = MakeFace::surface(filled, precision::confusion())?;
-        if corner.worst(face.face_result()?)?.0 <= BESIDE {
+        if corner.worst(face.face_result()?, None)?.0 <= BESIDE {
             return Ok(None);
         }
         run_out(both, r, first, last)

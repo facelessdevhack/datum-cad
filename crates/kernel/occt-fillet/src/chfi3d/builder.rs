@@ -499,9 +499,9 @@ impl Builder {
             }
             if self.repaired {
                 for (corner, surfaces) in self.corners()? {
-                    for surf in surfaces {
+                    for (surf, round) in surfaces {
                         for f in self.my_coup.new_faces(surf)?.to_vec() {
-                            self.note_off(corner.worst(&topods::face(&f)?)?);
+                            self.note_off(corner.worst(&topods::face(&f)?, round)?);
                         }
                     }
                 }
@@ -563,8 +563,9 @@ impl Builder {
         Ok(all)
     }
 
-    /// The corners where several rounds of one radius meet, each with the surfaces that are to be measured there.
-    fn corners(&self) -> Result<Vec<(Corner, Vec<i32>)>> {
+    /// The corners where several rounds of one radius meet, each with the surfaces that are to be measured there: that of a
+    /// round with the place of this one among the ends.
+    fn corners(&self) -> Result<Vec<(Corner, Vec<(i32, Option<usize>)>)>> {
         let mut all = vec![];
         for iv in 1..=self.my_v_data_map.extent() {
             let vtx = self.my_v_data_map.find_key(iv)?;
@@ -594,7 +595,8 @@ impl Builder {
             if let Some(corner) = Corner::new(&ends, r, self.edges_without_round(&vtx, stripes)?)? {
                 // A round that runs out may go on too far itself.
                 rounds.retain(|_| corner.runs_out().is_some());
-                all.push((corner, [&surfaces[..], &rounds].concat()));
+                let rounds = rounds.into_iter().enumerate().map(|(k, surf)| (surf, Some(k)));
+                all.push((corner, surfaces.iter().map(|&surf| (surf, None)).chain(rounds).collect()));
             }
         }
         Ok(all)

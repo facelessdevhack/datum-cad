@@ -234,6 +234,31 @@ fn a_ball_that_gets_smaller_keeps_both_limits() {
     }
 }
 
+/// The round on the ridge is a cylinder about x = z = -10. It may not begin before y = 10, where its ball touches the round in
+/// the hollow. Far from the corner a face of it on the other side of its ball is wrong, too.
+#[test]
+fn a_round_is_measured_at_the_corner_and_far_from_it() {
+    let [mut ridge, hollow, _] = inner_ends(0.0);
+    ridge.faces[0].2.push(Pnt2d::new(-R, 60.0));
+    ridge.faces[1].2.push(Pnt2d::new(60.0, -R));
+    let corner = Corner::new(&[ridge, hollow], R, vec![]).unwrap().unwrap();
+    // Angles from the top to the wall x = 0, and y.
+    let axis = Ax3::new(Pnt::new(-R, 0.0, -R), Dir::DY, Dir::DZ).unwrap();
+    let round: HSurface = Arc::new(Surface::Cylinder(CylindricalSurface::new(axis, R).unwrap()));
+    let worst = |from: f64, to: f64, low: f64, high: f64| {
+        let face = MakeFace::surface_bounds(&round, from, to, low, high, 1.0e-7).unwrap();
+        corner.worst(face.face_result().unwrap(), Some(0)).unwrap().0
+    };
+    assert!(worst(0.0, PI / 2.0, R, 60.0).abs() < 1.0e-6);
+    let begins = |turn: f64| -off_ring(&XYZ::new(R * (turn.sin() - 1.0), R - 3.0, R * (turn.cos() - 1.0)));
+    let deepest = (0..=1000).map(|i| begins(f64::from(i) / 1000.0 * PI / 2.0)).fold(0.0, f64::max);
+    let told = worst(0.0, PI / 2.0, R - 3.0, 60.0);
+    assert!(deepest > 0.1 && (told - deepest).abs() < 1.0e-3, "{told} is not {deepest}");
+    // The place that lies deepest below both faces.
+    let told = worst(PI / 2.0, 2.0 * PI, 40.0, 60.0);
+    assert!((told - R * (1.0 + 0.5f64.sqrt())).abs() < 1.0e-3, "{told}");
+}
+
 /// If the round in the hollow ends below the top, it is not known in which order the rounds were made.
 #[test]
 fn a_hollow_that_does_not_reach_the_top_tells_no_limits() {
@@ -283,7 +308,7 @@ fn a_bulge_is_measured_at_its_top() {
     });
     let corner = Corner::new(&ends, R, vec![]).unwrap().unwrap();
     for high in [0.0, 0.0101, -0.0101] {
-        let (told, at) = corner.worst(&bulged(high)).unwrap();
+        let (told, at) = corner.worst(&bulged(high), None).unwrap();
         assert!((told - f64::abs(high)).abs() < 1.0e-6, "{told}, not {high}, at {at:?}");
     }
 }
