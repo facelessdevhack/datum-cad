@@ -17,6 +17,7 @@ use occt_bspl::bsplclib::{self as cl, BSplKnotDistribution};
 use occt_bspl::bsplslib::{self as sl, PatchD1Prep, Surface as SlSurface};
 use occt_bspl::cache::CacheParams;
 use occt_bspl::scache::SurfaceCache;
+use occt_bspl::high_degree::MOST_FOR_POWERS;
 use occt_bspl::{epsilon, MAX_DEGREE};
 use occt_gp::{gp, precision, Pnt, Trsf, Vec3};
 
@@ -408,7 +409,8 @@ impl BSplineSurface {
         let u_max = self.uflat.len() as i32 - self.udeg - 1;
         let v_min = 1 + self.vdeg;
         let v_max = self.vflat.len() as i32 - self.vdeg - 1;
-        if ui >= u_min && ui <= u_max && vi >= v_min && vi <= v_max {
+        let prepared = self.udeg.max(self.vdeg) <= MOST_FOR_POWERS;
+        if prepared && ui >= u_min && ui <= u_max && vi >= v_min && vi <= v_max {
             let nu_s = (u_max - u_min + 1) as usize;
             let nv_s = (v_max - v_min + 1) as usize;
             let total = nu_s.saturating_mul(nv_s);

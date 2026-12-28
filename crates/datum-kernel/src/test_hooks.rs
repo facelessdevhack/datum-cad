@@ -136,3 +136,8 @@ impl OcctCtx {
 pub fn set_work_limit(steps: u64, per_piece: u64) {
     crate::error::set_limit(steps, per_piece);
 }
+
+/// What two solids share may take so many steps of work.
+pub fn set_shared_work_limit(steps: u64) {
+    crate::pairs::set_shared_work(steps);
+}

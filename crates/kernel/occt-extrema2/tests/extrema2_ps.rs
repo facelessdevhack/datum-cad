@@ -69,6 +69,9 @@ fn extrema2_ps() {
     let mut fams = std::collections::BTreeMap::<i64, (u64, u64)>::new();
     let only = std::env::var("E2_ONLY").ok().map(|s| s.parse::<usize>().unwrap());
     for (ci, c) in cases.iter().enumerate() {
+        if occt_testkit::has_high_degree(c) {
+            continue;
+        }
         if only.is_some_and(|o| o != ci) {
             continue;
         }

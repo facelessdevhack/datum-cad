@@ -4,7 +4,8 @@
 use std::path::Path;
 use std::process::Command;
 
-use datum_core::geom::{fnv1a_hex, GeometryBackend, Handle};
+use datum_core::geom::{fnv1a_hex, lower_with_placements_with_warnings, GeometryBackend, Handle};
+use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
 /// Shapes of every origin: primitives, booleans with round and slanted faces, moves on moves, a mirror image, a group with
@@ -78,5 +79,57 @@ fn the_same_shape_has_the_same_bytes_in_every_process() {
             .map(|line| format!("{line}\n"))
             .collect();
         assert_eq!(there, said, "{threads} threads: {child:?}");
+    }
+}
+
+/// Eight parts that are the same but for their place, two rounded ones that are joined, and another part.
+const EQUAL_PARTS: &str = "
+fn plate() -> Solid {
+    let body = cut(box(12mm, 6mm, 4mm), move(box(8mm, 2mm, 10mm), 2mm, 2mm, -1mm));
+    return cut(fillet(body, 0.5mm), move(cylinder(1mm, 30mm, datum_z()), 1mm, 1mm, -5mm));
+}
+fn at(x: Length) -> Solid {
+    return move(rotate(plate(), 1, 0, 0, 40deg), x, 0mm, 0mm);
+}
+fn pair(x: Length) -> Solid {
+    return move(fuse(plate(), move(plate(), 5mm, 3mm, 1mm)), x, 30mm, 0mm);
+}
+fn main() {
+    let other = move(cut(box(5mm, 5mm, 5mm), cylinder(2mm, 40mm, datum_z())), 0mm, 60mm, 0mm);
+    emit union(at(0mm), at(20mm), at(40mm), at(60mm), at(80mm), at(100mm), at(120mm), at(140mm), pair(0mm), pair(40mm), other);
+}
+";
+
+// Value: protects=which of several equal parts is built and which are taken from the memo leaves no trace in the exact bytes, so a design has the same ones with the memo and without, on one thread, and with as many workers as other lowerings leave free; fails_when=an instance of the memo is not to the last byte what was built (the kernel's own copy gives faces that share a surface one each); why_new=#133, the other comparisons look at volumes and files, which were equal; seam=GeometryBackend::memo_instance, rayon's thread count (the worker limit); no_claim=imported bodies, which the memo does not take.
+#[test]
+fn equal_parts_have_the_same_bytes_whoever_builds_them() {
+    let compiled = compile(EQUAL_PARTS);
+    assert!(compiled.accepted(), "{:#?}", compiled.diagnostics);
+    let design = compiled.design.expect("a design");
+    // The bytes of every placed shape, and how many parts workers have built.
+    let lowered = |memo: bool, parallel: bool| {
+        let mut b = OcctBackend::new();
+        b.set_geom_cache_dir(None);
+        b.set_lowering_memo(false);
+        b.set_geom_memo(memo);
+        b.set_parallel_lowering(parallel);
+        let before = datum_core::geom::parallel::jobs_adopted();
+        let placed = lower_with_placements_with_warnings(&design, &mut b)
+            .expect("lowered")
+            .placements;
+        let bytes: Vec<Vec<u8>> = (placed.iter())
+            .map(|&(_, h)| b.exact_brep_bytes(h).expect("bytes that read back"))
+            .collect();
+        (bytes, datum_core::geom::parallel::jobs_adopted() - before)
+    };
+    let (built, _) = lowered(false, false);
+    assert!(lowered(true, false).0 == built, "with the memo");
+    for workers in [1, 2, 3, 8] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .expect("a pool");
+        let (bytes, jobs) = pool.install(|| lowered(true, true));
+        assert!(jobs > 0 && bytes == built, "{workers} workers, {jobs} jobs");
     }
 }

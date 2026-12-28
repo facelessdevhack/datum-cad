@@ -1739,6 +1739,15 @@ or model a physical hold.
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
 interface on a `reference(…)` solid. **Fix:** join made parts with a real connector.
 
+#### E0783 — `place` names nothing the machine can stand in (eval, check)
+`place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and the
+insertion order leaves `x` out. So `x` is a bought member of the assembly (`reference(…)`, an import) or a
+group of them. Refused are a part that the design makes (also where `x` is `reference(union(part, field))`
+and the assembly has `part` by itself, without a mark), a shape that is in no `assembly(…)` (also the
+original of a copy that `move` or `rotate` made), and the first part of the assembly: the others are put
+onto that one. **Fix:** name the member itself, and put a part of the machine first in `assembly(…)`. A
+bought part of the machine (a motor, a servo) needs no word: it counts.
+
 #### E0786 — a `rest` does not set its part down on its support (assembly)
 `datum assembly` measures the kernel separation of the solved support and the part set down on
 it: more than 0.025 mm apart, the part floats (the locators' frames coincide, the solids do
@@ -3575,11 +3584,10 @@ transition, prove that the closure can hold preload, or finish within its cap.
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
-(`reference(…)`, imports) is not mounted. What is fixed to one part or nested with it goes along with that
-part and is in the way like it. The rest is neither ordered nor avoided: the place the machine stands in
-(`attach`ed to the ground part, or a panel that goes through), a workpiece, a plate that several parts
-stand on; but a spring that bears on it keeps it there, and a bolt or panel nut that goes into it has to
-pass it.
+(`reference(…)`, imports) that is fixed to one part or nested with it goes along with that part and is in
+the way like it; what is fixed to several parts or to none has a step of its own. Only the place the machine
+stands in (`place(…)`) is neither ordered nor avoided; but a spring that bears on it keeps it there, and a
+bolt or panel nut that goes into it has to pass it.
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and
@@ -3908,8 +3916,8 @@ disambiguation.
   the round reaches past the end of the face it ends on, and would stick out over the next one. The message names a
   place there. **Fix:** a smaller radius, or round first and `cut` the hole from the rounded body.
   It also says that `the surface of the round lies … mm beside the rolling ball`: the round leaves one of its two faces,
-  or the edge ends where several faces meet, and the kernel has only a surface there that is more than 0.01 mm off. The
-  message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take
+  or the edge ends where several faces or several rounds meet, and the kernel has only a surface there that is more than
+  0.01 mm off. The message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take
   another radius.
 - **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
   `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
@@ -4543,8 +4551,9 @@ face's domain. A kernel failure to construct the bounded face also reports E0515
 One operation of the kernel (a boolean, a fillet, a sweep, a mesh, the reading of a file) had not
 finished after many times the work that a shape of its size takes. The limit counts steps, not time:
 the same source gives the same answer on every computer and with any number of threads. It grows
-with the faces and edges of the operands and with the bytes of a file. For a mesh (STL, collisions) it
-grows with the nodes too, so a fine deflection is not stopped for the triangles that it asks for.
+with the faces and edges of the operands and with the bytes of a file, up to five billion steps: some
+3 to 10 minutes of computing. For a mesh (STL, collisions) it grows with the nodes too, so a fine
+deflection is not stopped for the triangles that it asks for.
 OpenCASCADE (the feature `opencascade`) has no such limit and may run for ever at such a place.
 
 **Fix:** surfaces that nearly touch, nearly coincide or meet in a very flat angle can do this. Move or
@@ -4555,6 +4564,11 @@ A mesh is also stopped, and the message names the deflection, when the deflectio
 million triangles on the body or more than some 2 million on one face, or when the faces take far more work
 than their triangles should. Often that is seen before the triangles are made.
 **Fix:** choose a larger `--deflection`, or write large bodies one by one.
+
+What two bodies share (`interference`, collisions, the volume of a group) may take two billion steps for each pair of
+solids, whatever their size: one to four minutes of computing. A mesh in nearly the same place as another one, or in the
+body it was made from, can need more. Where no volume comes out, datum still knows a ball that lies in both and the volume
+of the smaller one. A check that these two decide passes or fails; any other is INDETERMINATE.
 
 ### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 

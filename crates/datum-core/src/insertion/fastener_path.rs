@@ -1,5 +1,6 @@
 //! Local rigid motion after a printed fastener has cleared its threads.
 
+use super::rigid_path::{Budget, KERNEL_WORK, SLIDE_WORK};
 use super::{retraction_along, trusted_box, BBox, GeometryBackend, Handle};
 use crate::assembly_collision::box_separation;
 use crate::discharge::Status;
@@ -84,6 +85,8 @@ pub(super) struct Search<'a> {
     pub outward: [f64; 3],
     pub pivot: [f64; 3],
     pub lead: f64,
+    /// What it may still measure: with that spent, no path is found.
+    pub budget: &'a Budget,
 }
 
 impl Search<'_> {
@@ -299,14 +302,15 @@ impl Plane<'_> {
                     .iter()
                     .filter(|(_, s)| !clear(s, &swept, MARGIN))
                     .all(|&(other, s)| {
-                        super::continuous_translation_status(
-                            backend,
-                            at,
-                            other,
-                            (bounds, s),
-                            travel,
-                            1.0,
-                        ) == Status::Pass
+                        self.screw.budget.spend(SLIDE_WORK)
+                            && super::continuous_translation_status(
+                                backend,
+                                at,
+                                other,
+                                (bounds, s),
+                                travel,
+                                1.0,
+                            ) == Status::Pass
                     })
             });
             return backend.arena_truncate(mark).is_ok() && passed;
@@ -358,9 +362,13 @@ impl Plane<'_> {
                 let _ = backend.arena_truncate(mark);
                 return false;
             };
-            match backend.separation(at, other) {
-                Ok(gap) if gap > limit + MARGIN && gap.is_finite() => (),
-                Ok(gap) if gap > MARGIN && depth < 10 => pending.push((other, s)),
+            let gap = match self.screw.budget.spend(KERNEL_WORK) {
+                true => backend.separation(at, other).ok(),
+                false => None,
+            };
+            match gap {
+                Some(gap) if gap > limit + MARGIN && gap.is_finite() => (),
+                Some(gap) if gap > MARGIN && depth < 10 => pending.push((other, s)),
                 _ => {
                     let _ = backend.arena_truncate(mark);
                     return false;
@@ -388,6 +396,9 @@ mod tests {
     use super::*;
     use crate::insertion::tests::BoxWorld;
 
+    // Value: protects=no turn is certified between two poses that are clear when the way between them is not, nor
+    // any once the work limit is reached; fails_when=only the ends are looked at, or a limit reads as clear;
+    // why_new=the limit is; seam=a world of boxes
     #[test]
     fn endpoints_do_not_certify_the_turn_between_them() {
         let bar = ([1.0, -0.05, -0.05], [3.0, 0.05, 0.05]);
@@ -396,6 +407,7 @@ mod tests {
         backend.clips = true;
         let to_box = |(min, max)| BBox { min, max };
         let obstacle = to_box(post);
+        let budget = Budget::full();
         let screw = Search {
             body: handles[0],
             bounds: to_box(bar),
@@ -405,6 +417,7 @@ mod tests {
             outward: [1.0, 0.0, 0.0],
             pivot: [0.0; 3],
             lead: 1.0,
+            budget: &budget,
         };
         let plane = Plane {
             screw: &screw,
@@ -425,13 +438,12 @@ mod tests {
             assert!(backend.separation(shape, handles[1]).unwrap() > 0.0);
         }
         assert!(!plane.certify(&mut backend, from, to));
-        assert!(plane.certify(
-            &mut backend,
-            from,
-            FastenerPose {
-                angle: -to.angle,
-                ..to
-            }
-        ));
+        let away = FastenerPose {
+            angle: -to.angle,
+            ..to
+        };
+        assert!(plane.certify(&mut backend, from, away));
+        while budget.spend(KERNEL_WORK) {}
+        assert!(!plane.certify(&mut backend, from, away) && budget.spent());
     }
 }

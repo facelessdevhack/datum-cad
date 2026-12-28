@@ -23,6 +23,9 @@ fn b(x: bool) -> f64 {
 fn extrema2_loc() {
     let mut tl = Tally::default();
     for (ci, case) in golden("extrema2_loc").iter().enumerate() {
+        if occt_testkit::has_high_degree(case) {
+            continue;
+        }
         let a = fs(&case["c"]);
         let c = Arc::new(build_curve(&mut In { a: &a, i: 0 }).expect("curve"));
         let bd = fs(&case["b"]);

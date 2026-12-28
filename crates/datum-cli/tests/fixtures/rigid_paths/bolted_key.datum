@@ -39,5 +39,6 @@ fn main() {
     bolt(provide(field.two, Seat { d: 3mm }, at2), provide(key.two, Seat { d: 3mm }, at2), cap_screw(M3, 8));
     let ground = move(marker, -38mm, 38mm, 0mm);
     attach(provide(base.field, Seat { d: 1mm }, ground), provide(field.base, Seat { d: 1mm }, ground));
+    place(field);
     emit assembly(base, key, cap, field);
 }
