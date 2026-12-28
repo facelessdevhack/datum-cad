@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.36.0] - 2026-12-28
+
+### Changed
+
+- **The guide for machines (`datum help mechanisms`) starts with a whole machine.** It shows the requirements, the one command that checks all of it,
+  and the command that hands its poses and STL files to another program. It also says what datum does not check, for example two drives moved together.
+- `datum help` for a connector, a load or a requirement answers with the signature, what holds the part, the mistake made most often and an example.
+  `--all` still prints everything.
+- `datum help records` is new: the fields of `datum assembly --json`.
+
+### Fixed
+
+- With `--json`, a moving pair that no sample shows nearer than 2 mm no longer says `gap_at_least_mm: 2` where it may come nearer between two
+  samples (#507).
+
 ## [0.46.35.0] - 2026-12-28
 
 ### Fixed
