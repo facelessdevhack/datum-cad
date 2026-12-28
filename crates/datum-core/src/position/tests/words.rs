@@ -72,9 +72,11 @@ fn a_right_parallelogram_is_where_it_should_be() {
 // fails_when=the platform's turn or its miss is not seen, or measured at a pose the crank is not in.
 #[test]
 fn a_link_that_is_too_short_fails_with_its_true_numbers() {
-    let more = ask("point_distance(top, c_on, (one, two, 30deg)) <= 0.05mm")
-        + &ask("frame_angle(start, c_on, (one, two, 30deg)) <= 0.05deg");
-    let found = verdicts(&with_sides(79.0, &more));
+    let more = ask("point_distance(start, c_on, (one, two, 0deg)) <= 0.05mm")
+        + &ask("frame_angle(start, c_on, (one, two, 0deg)) <= 0.05deg");
+    // (As built the short link pushes the crank a little below its drawn place.)
+    let src = with_sides(79.0, &more).replace("0deg, 60deg", "0deg - 5deg, 60deg");
+    let found = verdicts(&src);
     // Drawn with the pins 1 mm apart, the loop closes with the crank held and the rest giving way.
     let bar = FourBar {
         ground: 80.0,
@@ -86,21 +88,21 @@ fn a_link_that_is_too_short_fails_with_its_true_numbers() {
     };
     let (pin, rod, _) = [1.0, -1.0]
         .into_iter()
-        .filter_map(|side| FourBar { side, ..bar }.pose(90.0_f64.to_radians()))
+        .filter_map(|side| FourBar { side, ..bar }.pose(bar.drawn))
         .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
         .expect("a pose");
-    let c = [pin[0] - 40.0 + 40.0 * rod.cos(), pin[1] + 40.0 * rod.sin()];
-    let miss = c[0].hypot(c[1] - ARM);
+    // The middle of the platform is 40 mm along the rod, drawn 40 mm beside the pin.
+    let miss = (40.0 * (rod.cos() - 1.0)).hypot(40.0 * rod.sin());
     let [far, turned] = &found[..] else {
         panic!("{found:?}");
     };
     assert_eq!((far.status, turned.status), (Status::Fail, Status::Fail));
     assert!(
-        (far.measured.expect("mm") - miss).abs() < 1e-6,
+        (far.measured.expect("mm") - miss).abs() < BAND.0,
         "{far:?} {miss}"
     );
     let angle = turned.measured.expect("rad");
-    assert!((angle - rod.abs()).abs() < 1e-7, "{turned:?} {rod}");
+    assert!((angle - rod.abs()).abs() < BAND.1, "{turned:?} {rod}");
 }
 
 // Value: protects=limits just beyond and just short of the true worst; fails_when=a comparison
