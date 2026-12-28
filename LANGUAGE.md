@@ -2567,8 +2567,9 @@ Key semantics:
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
   (a non-Length there is rejected; a non-positive value is `E0331`).
-  Two interfaces of one struct must agree field by field in their numbers, `Text`s and lists
-  (a list element by element and in length), else `E0410`.
+  Two interfaces of one struct must have the same fields with the same values, else `E0410`:
+  numbers (within tolerance), `Text`s, `Bool`s, fit classes, structs field by field, lists
+  element by element and in length. (`Bore`, `Shaft` and `GearMesh` have their own rules.)
 - `bayonet(a, b, angle)` is a coaxial seat LOCKED by a twist: the mated part is seated on the
   shared axis and turned by `angle` to lock. The twist locks the axial spin, so a **single**
   bayonet fully constrains the part (removes all 6 DOF — unlike a single `bolt`, which leaves the
