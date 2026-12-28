@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.25.0] - 2026-12-28
+
+### Fixed
+
+- **A stop holds a part on its pin or guide only if it is in the way at every angle the part can turn to, and wherever its play lets it be** (#374).
+  A lever under a tab that covers only part of its turn is now `E0366`, and the message names an angle at which it comes off.
+- A stop that reaches over a part by less than the play of its fit no longer counts. A real stop behind one that can be passed does, and a slotted
+  spring pin holds like a whole one.
+- Where datum cannot decide this, the claim is undecided and the line says why and what to change (`docs/ERRORS.md`, `E0366`).
+
 ## [0.46.24.0] - 2026-12-28
 
 ### Added
