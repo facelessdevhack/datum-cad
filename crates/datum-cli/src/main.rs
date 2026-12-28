@@ -78,6 +78,7 @@ mod phases;
 mod plan_view;
 mod quiet;
 mod report;
+mod requirements;
 mod serve;
 mod simulate;
 mod sources;
@@ -85,6 +86,8 @@ mod spring_report;
 mod threemf;
 mod verdict_cache;
 mod web_assets;
+
+use requirements::Within;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
@@ -596,10 +599,19 @@ enum Command {
     /// fastener/tool ACCESSIBILITY check (per bolted fastener: REACHABLE /
     /// OBSTRUCTED-by-part), and the collision-free INSERTION-ORDER search (the
     /// ordered part list, or the blocked parts), all in the solved positions, and
-    /// prints a deterministic, ordered assembly instruction sequence. Exits nonzero
-    /// if any part is LOOSE, any pair COLLIDES, any fastener is OBSTRUCTED, or no
-    /// insertion order exists. A form-fit `nest` is PROVEN retained (lift-out and
-    /// spin) with real geometry.
+    /// prints a deterministic, ordered assembly instruction sequence. A form-fit `nest`
+    /// is PROVEN retained (lift-out and spin) with real geometry. Every joint with a
+    /// range is swept over it, and the requirements (`obligation(…)`) are measured as
+    /// `datum verify` measures them.
+    ///
+    /// Exits 1 if any part is LOOSE, any pair COLLIDES (as built or on the way), any
+    /// fastener is OBSTRUCTED, no insertion order exists or a requirement FAILS; 3 if
+    /// one of these could not be decided or measured, FEM requirements without `--fem`
+    /// included; 0 only if all of them pass.
+    ///
+    /// `--json` also hands out the machine as numbers: what can move, joints, bodies,
+    /// motions with the gap of every pair, what holds each part, and with `--poses`
+    /// where everything stands (docs/CLI.md).
     ///
     /// With `-o out.step` it also writes ONE assembled STEP: every member at its
     /// solved pose as a separate named, coloured solid (names from the
@@ -1775,7 +1787,7 @@ fn run_build(
                 gated_exit(discharge_remaining_obligations(
                     design,
                     &source,
-                    false,
+                    Within::Export,
                     fem,
                     &emit_roots(&result),
                 ))
@@ -1908,7 +1920,7 @@ fn pre_write_gate(
     if !design.spring_sites.is_empty() || datum_core::spring_statics::requested(design) {
         let physics = spring_report::check_roots(design, roots, source, Some((&report, &orders)));
         let force = if check_obligations {
-            spring_report::force_obligations(design, roots, source)
+            spring_report::force_obligations(design, roots, source, Within::Export)
         } else {
             Status::Pass
         };
@@ -2531,7 +2543,7 @@ fn run_export(
                 gated_exit(discharge_remaining_obligations(
                     design,
                     &source,
-                    false,
+                    Within::Export,
                     fem,
                     &emit_roots(&result),
                 ))
@@ -2689,7 +2701,7 @@ fn verify_design(
         Some(datum_core::joint::worst(joints.status(), order_status))
     };
     let spring_status = spring_report::check_roots(design, roots, source, Some((&joints, &orders)));
-    let discharged = discharge_obligations(design, source, true, fem, roots);
+    let discharged = discharge_obligations(design, source, Within::Verify, fem, roots);
     let spring_status = datum_core::joint::worst(
         spring_status,
         spring_report::fem_status(design, roots, source, fem, None, true),
@@ -3150,7 +3162,7 @@ fn run_assembly(
     let several = targets.len() > 1;
     let orders = mounting_pose::Orders::new(design, &roots, &all_joints, &all_orders);
     let t_phase = datum_core::profile::Stamp::now();
-    let force = spring_report::force_obligations(design, &roots, &source);
+    let force = spring_report::force_obligations(design, &roots, &source, Within::Assembly);
     let support = datum_core::joint::worst(
         force,
         spring_report::fem_status(design, &roots, &source, fem, None, true),
@@ -3252,7 +3264,7 @@ fn requirements(
     let unit = (!fem).then(|| verdict_cache::Unit::new("requirements", what, digest, &roots));
     verdict_cache::run(unit.flatten().as_ref(), || {
         let t_phase = datum_core::profile::Stamp::now();
-        let code = discharge_remaining_obligations(design, source, false, fem, roots);
+        let code = discharge_remaining_obligations(design, source, Within::Assembly, fem, roots);
         datum_core::ride_assembly::note("assembly: the requirements", t_phase);
         code
     })
@@ -6314,18 +6326,18 @@ fn emit_layout_warnings(
 fn discharge_obligations(
     design: &datum_core::ir::Design,
     source: &SourceMap,
-    print_build_warnings: bool,
+    within: Within,
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {
-    discharge_obligations_with_backend(design, source, print_build_warnings, fem, roots, None)
+    discharge_obligations_with_backend(design, source, within, fem, roots, None)
 }
 
 #[cfg(feature = "occt")]
 fn discharge_obligations_with_backend(
     design: &datum_core::ir::Design,
     source: &SourceMap,
-    print_build_warnings: bool,
+    within: Within,
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
     backend: Option<&mut datum_occt::OcctBackend>,
@@ -6365,7 +6377,7 @@ fn discharge_obligations_with_backend(
     }
     // `verify` builds the geometry ONLY here, so its build warnings (W0491) surface
     // here; `build -o` already printed them from the export.
-    if print_build_warnings {
+    if within == Within::Verify {
         report::diagnostics(&report.warnings, source);
     } else {
         // A screwed part the obligations' CHECK VIEW could not turn (W0771) is no warning of
@@ -6381,7 +6393,7 @@ fn discharge_obligations_with_backend(
         report::diagnostics(&turns, source);
     }
 
-    print_obligation_results(&report, source);
+    print_obligation_results(&report, source, within);
     report::diagnostics(&report.unbuilt, source);
 
     let not_run = report
@@ -6417,43 +6429,53 @@ fn discharge_obligations_with_backend(
         Status::Indeterminate => report::error(
             "an emitted deliverable could NOT be built, so the design was not verified — exit 3",
         ),
+        // (The sum says it.)
+        Status::Pass if within.short() => {}
         Status::Pass => report::line("OK: all obligations discharged against the built geometry"),
     }
     status_exit(status)
 }
 
-fn print_obligation_results(report: &datum_core::discharge::DischargeReport, source: &SourceMap) {
+fn print_obligation_results(
+    report: &datum_core::discharge::DischargeReport,
+    source: &SourceMap,
+    within: Within,
+) {
     // Render each obligation result as a localized diagnostic (caret at the
     // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
     let diags = obligation_diagnostics(report);
     report::diagnostics(&diags, source);
 
     // A deterministic, machine-readable per-obligation summary on stdout.
-    for r in &report.results {
-        report::finding(
-            "obligation",
-            r.status,
-            r.status.tag(),
-            format_args!("{} [{}] — {}", r.description, r.target, r.detail),
-        );
+    let full = |r: &datum_core::discharge::ObligationResult| {
+        format!("{} [{}] — {}", r.description, r.target, r.detail)
+    };
+    let (lines, place) = if within.short() {
+        requirements::in_short(&report.results)
+    } else {
+        (report.results.iter().map(full).collect(), None)
+    };
+    for (r, text) in report.results.iter().zip(lines) {
+        report::finding("obligation", r.status, r.status.tag(), text);
     }
     report::line(format_args!(
-        "obligations: {} passed, {} failed, {} indeterminate",
+        "obligations: {} passed, {} failed, {} indeterminate{}",
         report.passed(),
         report.failed(),
-        report.indeterminate()
+        report.indeterminate(),
+        place.map_or(String::new(), |at| format!("; as built, with {at}"))
     ));
 }
 
 fn discharge_remaining_obligations(
     design: &datum_core::ir::Design,
     source: &SourceMap,
-    print_build_warnings: bool,
+    within: Within,
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {
     discharge_after_spring_gate(design, |design| {
-        discharge_obligations(design, source, print_build_warnings, fem, roots)
+        discharge_obligations(design, source, within, fem, roots)
     })
 }
 
@@ -6518,7 +6540,7 @@ fn obligation_diagnostics(
 fn discharge_obligations(
     design: &datum_core::ir::Design,
     _source: &SourceMap,
-    _print_build_warnings: bool,
+    _within: Within,
     _fem: bool,
     _roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {

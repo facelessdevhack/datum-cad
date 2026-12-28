@@ -2,7 +2,7 @@
 //! poses it: the same solver, the other drives where they are built.
 
 use super::{drives, SweepSample};
-use crate::assembly::{AssemblyGraph, Transform};
+use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::ir::Design;
 
 /// A machine with one drive at one value.
@@ -10,15 +10,55 @@ use crate::ir::Design;
 pub struct SteppedPose {
     /// The coordinate of the drive ([`super::Shown`] says it as the source counts it).
     pub q: f64,
-    /// By member; `None` where the machine has no pose.
-    pub placements: Option<Vec<Option<Transform>>>,
+    /// By member; `Err` where no pose is found.
+    pub placements: Result<Vec<Option<Transform>>, NoPose>,
     /// By joint of the design, a pivot's turn as it runs from where it is built (not wrapped into
     /// ±180°). `None` for a joint of another assembly, and where there is no pose.
     pub values: Vec<Option<f64>>,
 }
 
+/// Why a machine has no pose at a value of its drive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoPose {
+    /// The loops are shown not to close there (else it is not decided).
+    pub shown: bool,
+    pub why: String,
+}
+
+/// What every joint that moves in a sweep passes through at its samples: `(joint, lowest, highest
+/// value)`. `running`: by sample and joint.
+pub(super) fn travels(running: &[Vec<Option<f64>>]) -> Vec<(usize, f64, f64)> {
+    let joints = running.iter().map(Vec::len).max().unwrap_or(0);
+    (0..joints)
+        .filter_map(|k| {
+            let values = running.iter().filter_map(|v| v.get(k).copied().flatten());
+            let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+            (hi - lo > MOVES).then_some((k, lo, hi))
+        })
+        .collect()
+}
+
+/// A joint that turns or slides by no more (rad or mm) stands still: the solver's rounding.
+const MOVES: f64 = 1e-6;
+
 /// One value for each joint at every sample of a sweep.
 type Values = Vec<Option<Vec<Option<Vec<f64>>>>>;
+
+/// The coordinate of every joint of the machine as `solved`, a turn as its range counts it (not
+/// wrapped into ±180°).
+pub(crate) fn standing(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+) -> Vec<Option<f64>> {
+    let values = crate::mechanism::joint_values(design, graph, solved);
+    let one = [Some(values.clone())];
+    // (No joint drives it.)
+    let rows = drives::running_values(design, usize::MAX, &[0.0], &one, &values);
+    rows.into_iter().next().unwrap_or_default()
+}
 
 /// The poses with drive `joint` at `steps` even values over `lo..hi`. `samples`: the values of the
 /// sweep in ascending order with the joints there. A turn is followed over both, for a few steps
@@ -63,7 +103,11 @@ pub(super) fn even(
     let mut out: Vec<SteppedPose> = (qs.into_iter().zip(poses))
         .map(|(q, (placements, _))| SteppedPose {
             q,
-            placements,
+            // (The solver looks for a pose; that there is none it does not show.)
+            placements: placements.ok_or_else(|| NoPose {
+                shown: false,
+                why: "no pose was found in which the loops close here".into(),
+            }),
             values: Vec::new(),
         })
         .collect();

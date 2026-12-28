@@ -964,7 +964,12 @@ fn motion_error_diagnostic(
 }
 
 /// Print only the obligations that must be discharged before a geometry write.
-pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Status {
+pub(crate) fn force_obligations(
+    design: &Design,
+    roots: &[ShapeId],
+    source: &SourceMap,
+    within: crate::requirements::Within,
+) -> Status {
     if !design.obligations.iter().any(discharge::is_spring_metric) {
         return Status::Pass;
     }
@@ -977,7 +982,7 @@ pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &Sou
         return Status::Pass;
     }
     crate::report::diagnostics(&report.warnings, source);
-    crate::print_obligation_results(&report, source);
+    crate::print_obligation_results(&report, source, within);
     if report.has_hard_failure() {
         Status::Fail
     } else if report.indeterminate() > 0 {

@@ -120,7 +120,8 @@ pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use nearest::{Nearest, PairGap, GAP_MM, NEAR_MM};
-pub use poses::SteppedPose;
+pub(crate) use poses::standing;
+pub use poses::{NoPose, SteppedPose};
 pub use shown::Shown;
 pub(crate) use slide::slide_pairs;
 pub use springs::SpringRange;
@@ -163,6 +164,10 @@ pub struct Sweep {
     pub unsolved: Vec<f64>,
     /// As many even steps as were asked for ([`check_motion_with_poses`]).
     pub poses: Vec<SteppedPose>,
+    /// `(joint, lowest, highest value)` at the samples, for every joint that moves.
+    pub travels: Vec<(usize, f64, f64)>,
+    /// A pair that is not in `pairs` stands still or is shown to stay apart over the whole travel.
+    pub others_apart: bool,
     /// Bounds for each applicable spring, in stable site order.
     pub springs: Vec<SpringRange>,
     pub statics: Vec<StaticsRange>,
@@ -1199,6 +1204,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 partly: Vec::new(),
                 unsolved: Vec::new(),
                 poses: Vec::new(),
+                travels: Vec::new(),
+                others_apart: false,
                 springs: Vec::new(),
                 statics: Vec::new(),
                 spring_diagnostics: Vec::new(),
@@ -1215,6 +1222,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             if design.mech_joints[j].at.is_none() {
                 sweep.partly = drives::partly(design, j, &moved_with, &running);
             }
+            sweep.travels = poses::travels(&running);
             sweep.poses = poses::even(
                 (design, graph),
                 (j, lo, hi, steps),
@@ -1351,6 +1359,10 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 let open = |a: usize, b: usize| sprung || !path.bounds(a, b);
                 undersampled_sweep(design, graph, &mut sweep, why, &open);
             }
+            sweep.others_apart = pls.len() >= 2
+                && sweep.unsolved.is_empty()
+                && undersampled.is_none()
+                && hidden.is_none();
             note_motion(&format!("joint {j}: pairs"), t_sub);
             let t_sub = crate::profile::Stamp::now();
             if !pls.is_empty() {

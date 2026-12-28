@@ -5344,11 +5344,15 @@ Subcommands (each accepts a `.datum` file or a module directory):
   obligations' PASS / FAIL / INDETERMINATE, one `<part>-<case>.vtu` per case into `DIR` (ParaView),
   and LAST a `timings` block with wall-clock times, cache status, and solver work. Exit `1` on a
   defective case / failed FEM obligation, `3` when something could not be measured, else `0`.
-- `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
+- `datum assembly FILE [-o out.step] [--poses N] [--bodies DIR] [--fem]` — solve the EMITTED assembly (with several `emit`s: each
   emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
   built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +
   the `nest` retention proof), collision, insertion order with every bolt and panel nut in it (a tool
-  has to reach a bolt when it goes in). With `-o` it also writes
+  has to reach a bolt when it goes in), the motion of every joint with a range (§9.5) and the requirements
+  (`obligation(…)`, §9), measured as `datum verify` does. Exit `1` when any of them fails, `3` when one is not
+  decided or not measured (`safety_factor` / `max_deflection` without `--fem` too), else `0`.
+  `--json` hands out joints, bodies, motions and gaps as records, `--poses N` where every body is at N steps of
+  each drive, `--bodies DIR` one STL per body that moves as one (docs/CLI.md). With `-o` it also writes
   ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
   separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as
   `br/a`; fallback `part-<i>`) plus every bolted fastener's norm envelope (`ISO 4762 M2x6`, `-2`, …)

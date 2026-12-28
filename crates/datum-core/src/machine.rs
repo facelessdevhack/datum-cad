@@ -46,12 +46,15 @@ pub struct Joint {
     /// or travels along: `None` for a path, which has none.
     pub point: Option<[f64; 3]>,
     pub axis: Option<[f64; 3]>,
+    /// Its coordinate there (mm or radians), a turn as its range counts it.
+    pub value: Option<f64>,
     pub span: Span,
 }
 
 /// The joints of `graph` in the order of the source, a `rest` too; `solved` is the machine as it
 /// is emitted.
 pub fn joints(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> Vec<Joint> {
+    let values = crate::motion_check::standing(design, graph, solved);
     let mut out: Vec<Joint> = graph
         .edges
         .iter()
@@ -73,6 +76,7 @@ pub fn joints(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> V
                 axis: frame
                     .filter(|_| !matches!(spec.kind, MechKind::PathRail { .. }))
                     .map(|f| std::array::from_fn(|i| f.rot[i][2])),
+                value: values.get(joint).copied().flatten(),
                 span: spec.span,
             })
         })

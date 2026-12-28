@@ -8,14 +8,15 @@ use datum_core::assembly::{AssemblyGraph, LooseReport, SolveResult};
 use datum_core::diag::SourceMap;
 use datum_core::discharge::Status;
 use datum_core::ir::{Design, MechKind};
-use datum_core::machine::{self, Displacement, Joint};
-use datum_core::motion_check::{MotionReport, Nearest, Shown, SteppedPose, Sweep, GAP_MM, NEAR_MM};
+use datum_core::machine::{self, Joint};
+use datum_core::motion_check::{MotionReport, Shown};
 use datum_core::Span;
 use serde_json::{json, Value};
 
 use crate::bodies::Written;
 use crate::report;
 
+mod motion;
 mod retention;
 
 /// What the command was asked to hand out.
@@ -166,17 +167,14 @@ impl<'a> Machine<'a> {
         format!("{} #{joint}", self.design.mech_joints[joint].kind.form())
     }
 
-    fn joint_id(&self, joint: usize) -> Value {
-        json!({ "joint": joint, "form": self.design.mech_joints[joint].kind.form() })
-    }
-
     /// How it can move, its joints, its motions and its poses, once the motion check is through
     /// (`None`: nothing in it can move).
     pub(crate) fn report(&self, motion: Option<&MotionReport>, loose: &LooseReport) {
         let none = Vec::new();
         let sweeps = motion.map_or(&none, |m| &m.sweeps);
         let drives: Vec<usize> = sweeps.iter().map(|s| s.joint).collect();
-        let settled = motion.is_some_and(|m| m.statics.applies());
+        let settled = |m: &MotionReport| m.statics.applies() && m.statics.status() == Status::Pass;
+        let settled = motion.is_some_and(settled);
         self.freedom(&drives, settled, loose);
         if self.asked.parts_list() {
             for joint in machine::joints(self.design, self.graph, self.solved) {
@@ -185,7 +183,20 @@ impl<'a> Machine<'a> {
         }
         let error = motion.and_then(|m| m.error.as_deref());
         if let Some(why) = error {
-            let value = json!({ "status": status(Status::Indeterminate), "reason": why });
+            let value = json!({
+                "drive": Value::Null,
+                "unit": Value::Null,
+                "from": Value::Null,
+                "to": Value::Null,
+                "samples": 0,
+                "status": status(Status::Indeterminate),
+                "reason": why,
+                "joints": [],
+                "pairs_left_out": 0,
+                "pairs": [],
+                "out_of_range": [],
+                "not_closed_at": [],
+            });
             self.record("motion", self.span(0), value);
         }
         for sweep in sweeps {
@@ -211,12 +222,12 @@ impl<'a> Machine<'a> {
             let not_held: Vec<Value> = (loose.loose.iter())
                 .map(|l| json!({ "part": self.name(l.member), "status": status(l.reason.status()), "reason": l.reason.label() }))
                 .collect();
-            let ids = |all: &[usize]| all.iter().map(|&j| self.joint_id(j)).collect::<Vec<_>>();
+            let ids = |all: &[usize]| all.iter().map(|&j| self.joint_name(j)).collect::<Vec<_>>();
             let value = json!({
                 "degrees_of_freedom": found.degrees,
                 "drives": ids(drives),
                 "free": ids(&found.free),
-                "held_by_springs": settled,
+                "free_settled_by_springs": settled && !found.free.is_empty(),
                 "not_held": not_held,
             });
             self.record("freedom", self.span(0), value);
@@ -262,13 +273,14 @@ impl<'a> Machine<'a> {
                 })
             };
             let value = json!({
-                "joint": j.joint,
+                "joint": self.joint_name(j.joint),
                 "form": j.kind.form(),
                 "a": side(0),
                 "b": side(1),
                 "unit": scale.unit(),
                 "range": range.map(|(lo, hi)| [lo, hi]),
-                "drive": drives_it,
+                "value": j.value.map(|v| scale.value(v)),
+                "is_drive": drives_it,
                 "point_mm": j.point.map(exact_all),
                 "axis": j.axis.map(exact_all),
             });
@@ -299,210 +311,6 @@ impl<'a> Machine<'a> {
         ));
     }
 
-    /// (In text the sweep has its lines already: `print_motion`.)
-    fn motion(&self, s: &Sweep) {
-        if !report::json() {
-            return;
-        }
-        let scale = Scale::of(self.design, s.joint);
-        let mut pairs: Vec<(usize, usize)> = (s.pairs.iter().map(|p| (p.a, p.b)))
-            .chain(s.gaps.iter().map(|g| (g.a, g.b)))
-            .map(|(a, b)| (a.min(b), a.max(b)))
-            .collect();
-        pairs.sort_unstable();
-        pairs.dedup();
-        let mut listed = Vec::new();
-        let mut left_out = 0;
-        for (a, b) in pairs {
-            let is = |x: usize, y: usize| (x.min(y), x.max(y)) == (a, b);
-            let judged = s.pairs.iter().find(|p| is(p.a, p.b));
-            let gap = s.gaps.iter().find(|g| is(g.a, g.b));
-            let verdict = judged.map_or(Status::Pass, |p| p.status);
-            let near = |g: &Nearest| matches!(g, Nearest::Seen { gap, .. } if *gap < NEAR_MM);
-            let told = verdict != Status::Pass
-                || gap.is_some_and(|g| {
-                    g.asked || near(&g.nearest) || g.nearest == Nearest::Unmeasured
-                });
-            if report::brief() && !told {
-                left_out += 1;
-                continue;
-            }
-            let mut pair = json!({
-                "a": self.name(a),
-                "b": self.name(b),
-                "status": status(verdict),
-                "required": gap.is_some_and(|g| g.asked),
-            });
-            // (A pair the sweep has no verdict on: its boxes stay apart over the whole of it.)
-            if verdict == Status::Pass {
-                pair["between_samples"] = judged
-                    .map_or(s.status() == Status::Pass, |p| p.certified)
-                    .into();
-            }
-            if let Some(p) = judged.filter(|p| p.status != Status::Pass) {
-                pair["reason"] = p.detail.clone().into();
-                if let Some(q) = p.at {
-                    pair["collides_at"] = scale.value(q).into();
-                }
-            }
-            match gap.map(|g| g.nearest) {
-                Some(Nearest::Seen { gap, at, least }) => {
-                    pair["gap"] = "seen".into();
-                    pair["gap_mm"] = exact(gap).into();
-                    pair["gap_at"] = scale.counted(at).into();
-                    pair["no_sample_below_mm"] = exact(least).into();
-                }
-                Some(Nearest::Beyond) => {
-                    pair["gap"] = "beyond".into();
-                    pair["gap_more_than_mm"] = GAP_MM.into();
-                }
-                Some(Nearest::Unmeasured) | None => pair["gap"] = "not measured".into(),
-            }
-            listed.push(pair);
-        }
-        let out_of_range: Vec<Value> = (s.out_of_range.iter())
-            .map(|&(k, q, v)| {
-                let other = Scale::of(self.design, k);
-                json!({
-                    "joint": k,
-                    "at": scale.value(q),
-                    "value": other.value(v),
-                    "unit": other.unit(),
-                })
-            })
-            .collect();
-        let mut value = json!({
-            "drive": self.joint_id(s.joint),
-            "unit": scale.unit(),
-            "from": scale.value(s.lo),
-            "to": scale.value(s.hi),
-            "samples": s.samples,
-            "status": status(s.status()),
-            "moves_with_it": s.moved_with,
-            "pairs": listed,
-            "out_of_range": out_of_range,
-            "not_closed_at": s.unsolved.iter().map(|&q| scale.value(q)).collect::<Vec<_>>(),
-        });
-        if left_out > 0 {
-            value["pairs_left_out"] = left_out.into();
-        }
-        self.record("motion", self.design.mech_joints[s.joint].span, value);
-    }
-
-    fn poses(&self, s: &Sweep) {
-        for (i, pose) in s.poses.iter().enumerate() {
-            self.pose(s, (i + 1, s.poses.len()), pose);
-        }
-        if s.poses.is_empty() {
-            self.no_poses("the motion was not swept");
-        }
-    }
-
-    fn no_poses(&self, why: &str) {
-        if report::json() {
-            let value = json!({ "status": status(Status::Indeterminate), "reason": why });
-            self.record("pose", self.span(0), value);
-        } else {
-            report::line(format_args!("no poses: {why}"));
-        }
-    }
-
-    fn pose(&self, s: &Sweep, (step, steps): (usize, usize), pose: &SteppedPose) {
-        let scale = Scale::of(self.design, s.joint);
-        let joints: Vec<(usize, Scale, f64)> = (pose.values.iter().enumerate())
-            .filter_map(|(k, v)| {
-                let scale = Scale::of(self.design, k);
-                (*v).filter(|_| self.design.mech_joints[k].kind != MechKind::Rest)
-                    .map(|v| (k, scale, scale.value(v)))
-            })
-            .collect();
-        let outside: Vec<String> = (pose.values.iter().enumerate())
-            .filter(|&(k, v)| {
-                let range = self.design.mech_joints[k].range;
-                matches!((v, range), (Some(v), Some((lo, hi))) if *v < lo - 1e-6 || *v > hi + 1e-6)
-            })
-            .map(|(k, _)| format!("{} is out of its range", self.joint_name(k)))
-            .collect();
-        let (verdict, reason) = match &pose.placements {
-            // (Whether another way round would close is not said.)
-            None => (
-                Status::Fail,
-                Some("no pose found: the machine does not close here".to_string()),
-            ),
-            Some(_) if !outside.is_empty() => (Status::Fail, Some(outside.join(", "))),
-            Some(_) => (Status::Pass, None),
-        };
-        let moved: Vec<(&Body, Option<Displacement>)> = match &pose.placements {
-            None => Vec::new(),
-            Some(at) => (self.bodies.iter())
-                .map(|b| {
-                    let m = b.members[0];
-                    let to = at.get(m).copied().flatten();
-                    let way = |to| Some(Displacement::between(&self.solved.placement(m)?, to));
-                    (b, to.as_ref().and_then(way))
-                })
-                .collect(),
-        };
-        if report::json() {
-            let joints: Vec<Value> = (joints.iter())
-                .map(|(k, scale, v)| json!({ "joint": k, "value": v, "unit": scale.unit() }))
-                .collect();
-            let bodies: Vec<Value> = (moved.iter())
-                .map(|(b, way)| match way {
-                    Some(d) => json!({
-                        "body": b.name,
-                        "shift_mm": exact_all(d.shift),
-                        "turn_deg": exact(d.angle.to_degrees()),
-                        "turn_axis": d.axis.map(|x| (x * 1e12).round() / 1e12 + 0.0),
-                    }),
-                    None => json!({ "body": b.name, "reason": "nothing places it" }),
-                })
-                .collect();
-            let mut value = json!({
-                "drive": self.joint_id(s.joint),
-                "step": step,
-                "steps": steps,
-                "at": scale.value(pose.q),
-                "unit": scale.unit(),
-                "status": status(verdict),
-                "joints": joints,
-                "bodies": bodies,
-            });
-            if let Some(why) = reason {
-                value["reason"] = why.into();
-            }
-            self.record("pose", self.design.mech_joints[s.joint].span, value);
-            return;
-        }
-        let others: Vec<String> = (joints.iter())
-            .filter(|(k, ..)| *k != s.joint)
-            .map(|(k, scale, v)| format!("{} {v}{}", self.joint_name(*k), scale.sign()))
-            .collect();
-        report::line(format_args!(
-            "pose {step} of {steps}, {} at {}{}: {}",
-            self.joint_name(s.joint),
-            scale.value(pose.q),
-            scale.sign(),
-            match &reason {
-                Some(why) => why.clone(),
-                None if others.is_empty() => "no other joint".to_string(),
-                None => others.join(", "),
-            }
-        ));
-        for (b, way) in &moved {
-            let text = match way {
-                None => "nothing places it".to_string(),
-                Some(d) => {
-                    let [x, y, z] = exact_all(d.shift);
-                    let [u, v, w] = exact_all(d.axis);
-                    let turn = exact(d.angle.to_degrees());
-                    format!("shift ({x}, {y}, {z}) mm, turn {turn}° about ({u}, {v}, {w})")
-                }
-            };
-            report::line(format_args!("  `{}`: {text}", b.name));
-        }
-    }
-
     /// The bodies, with what became of their files.
     pub(crate) fn list_bodies(&self, written: Option<&[Written]>) {
         if !self.asked.parts_list() {
@@ -520,7 +328,16 @@ impl<'a> Machine<'a> {
             // `parts[0]` of the graph is the ground.
             let ground = b.members.contains(&0);
             if report::json() {
-                let mut value = json!({ "body": b.name, "parts": parts, "ground": ground });
+                let mut value = json!({
+                    "body": b.name,
+                    "parts": parts,
+                    "part_numbers": b.members,
+                    "ground": ground,
+                    "stl": Value::Null,
+                    "volume_mm3": Value::Null,
+                    "triangles": Value::Null,
+                    "reason": Value::Null,
+                });
                 match file {
                     Some(Written::File {
                         path,
@@ -529,13 +346,10 @@ impl<'a> Machine<'a> {
                         ..
                     }) => {
                         value["stl"] = path.display().to_string().into();
-                        value["volume_mm3"] = (*volume).into();
+                        value["volume_mm3"] = exact(*volume).into();
                         value["triangles"] = (*triangles).into();
                     }
-                    Some(Written::Left { why }) => {
-                        value["stl"] = Value::Null;
-                        value["reason"] = why.clone().into();
-                    }
+                    Some(Written::Left { why }) => value["reason"] = why.clone().into(),
                     None => {}
                 }
                 self.record("body", self.span(b.members[0]), value);

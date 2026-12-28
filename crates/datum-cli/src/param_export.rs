@@ -475,7 +475,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             crate::discharge_obligations_with_backend(
                 design,
                 &source,
-                true,
+                crate::Within::Verify,
                 args.fem,
                 &roots,
                 Some(&mut backend),
