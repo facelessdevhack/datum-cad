@@ -12,7 +12,7 @@ const TELLING_MM: f64 = 0.01;
 const NAMED: usize = 4;
 
 /// What a requirement names or what is nearer than [`NEAR_MM`] always; the rest is left out with
-/// `--brief`, but not a pair that was not measured. How small a gap may be elsewhere is told in
+/// `--brief`, but not a pair that was not measured and may be that near. How small a gap may be elsewhere is told in
 /// the full report, and with `--brief` for what a requirement names.
 pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> String) {
     let shown = Shown::of(design, sweep.joint);
@@ -47,11 +47,15 @@ pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> Stri
                 continue;
             }
             Nearest::Beyond => (false, format!("at no sample nearer than {GAP_MM:.0}mm")),
-            Nearest::Unmeasured if !g.asked => {
+            Nearest::Unmeasured { least } if !g.asked && least < NEAR_MM => {
                 unmeasured.push(pair);
                 continue;
             }
-            Nearest::Unmeasured => (true, "gap not measured".into()),
+            Nearest::Unmeasured { least } if least > TELLING_MM => (
+                false,
+                format!("gap not measured, but not smaller than {least:.3}mm"),
+            ),
+            Nearest::Unmeasured { .. } => (true, "gap not measured".into()),
         };
         let text = format!("{pair} — {text}");
         if g.asked || near {

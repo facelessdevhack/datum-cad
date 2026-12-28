@@ -373,13 +373,15 @@ impl Probe<'_> {
     }
 
     /// Of the joints of one motion the one that drives it, or all that can where that is not
-    /// clear. None can: `first`, whose sweep then says why, unless it takes joints along that
-    /// could move out of its way (`loose`).
+    /// clear. None can: `first`, whose sweep then says why, unless joints that it takes along
+    /// (`loose`) or that an `at` holds could move out of its way.
     fn pick(&self, all: Vec<Drive>, first: usize, loose: bool) -> Vec<Drive> {
         let design = self.design;
         let (mut can, cannot): (Vec<Drive>, Vec<Drive>) =
             all.into_iter().partition(|d| d.followed(design));
-        if can.is_empty() && !loose {
+        let none = can.is_empty() && !loose;
+        let held = self.held().next().is_some();
+        if none && !held {
             return cannot.into_iter().filter(|d| d.joint == first).collect();
         }
         let whole = can.iter().position(|d| {
@@ -398,7 +400,10 @@ impl Probe<'_> {
             for t in can.iter().filter_map(|o| o.travel(d.joint)) {
                 looked = (looked.0.min(t.lo), looked.1.max(t.hi));
             }
-            let open = loose && self.goes_on(&d, looked);
+            let open = (loose || held) && self.goes_on(&d, looked);
+            if none && !open {
+                continue;
+            }
             // (The ends are not known any nearer.)
             let (lo, hi) = (part.0 + BEYOND, part.1 - BEYOND);
             let seen = |o: &Drive| o.travel(d.joint).is_some_and(|t| t.covers((lo, hi)));
@@ -408,8 +413,8 @@ impl Probe<'_> {
                     let shown = super::Shown::of(design, d.joint);
                     cut.undersampled = Some(format!(
                         "{} #{} is swept from {} to {} only: farther on in its range other joints \
-                         have to make way for it, and those poses are not looked at; put `at` on the \
-                         joint that drives the machine",
+                         have to make way for it, and those poses are not looked at; put `at` on \
+                         each joint that drives the machine",
                         design.mech_joints[d.joint].kind.form(),
                         d.joint,
                         shown.text(part.0),
@@ -433,7 +438,14 @@ impl Probe<'_> {
         let (lo, hi) = d.range;
         let outside = |q: f64| q < looked.0 - SAME || q > looked.1 + SAME;
         let ends = [(looked.0 - BEYOND).max(lo), (looked.1 + BEYOND).min(hi)];
-        ends.into_iter().any(|q| outside(q) && self.may_reach(d, q))
+        let beside = |q: f64| {
+            self.may_reach(&[(d.joint, 0, q)])
+                || (self.held()).any(|h| {
+                    (self.along(h).into_iter())
+                        .any(|v| self.may_reach(&[(d.joint, 0, q), (h, 0, v)]))
+                })
+        };
+        ends.into_iter().any(|q| outside(q) && beside(q))
             || (0..d.qs.len()).filter(|&s| outside(d.qs[s])).any(|s| {
                 let mut fixed: Vec<CoordOverride> = vec![(d.joint, 0, d.qs[s])];
                 for (k, v) in d.values[s].iter().enumerate() {
@@ -448,17 +460,38 @@ impl Probe<'_> {
             })
     }
 
-    /// Whether some pose with every joint in its range may have the drive of `d` at `q`. On the way
+    /// The joints that stand at their `at` unless they are driven.
+    fn held(&self) -> impl Iterator<Item = usize> + '_ {
+        let stated = |j: &usize| self.design.mech_joints[*j].at.is_some();
+        self.ranged.iter().copied().filter(stated)
+    }
+
+    /// Where a joint that an `at` holds may go to make way: a little to each side, and far.
+    fn along(&self, h: usize) -> Vec<f64> {
+        let joint = &self.design.mech_joints[h];
+        let Some((lo, hi)) = joint.range else {
+            return Vec::new();
+        };
+        let at = crate::mechanism::pose_value(self.design, h);
+        let at = at.first().copied().unwrap_or(0.0);
+        let little = if joint.kind.is_angular() { 0.01 } else { 0.05 };
+        let far = (0..=4).map(|k| lo + (hi - lo) * f64::from(k) / 4.0);
+        let near = [at - little, at + little].map(|v| v.clamp(lo, hi));
+        near.into_iter().chain(far).collect()
+    }
+
+    /// Whether some pose with every joint in its range may have the coordinates `fixed`. On the way
     /// from the pose the solver finds to such a one, the last joint to get into its range stands at
     /// the end of it: each one that is out is put there. Where that closes and still leaves another
     /// one out, that one can get in only if it can move at all.
-    fn may_reach(&self, d: &Drive, q: f64) -> bool {
-        let Some(out) = self.pushed_out(&[(d.joint, 0, q)]) else {
+    fn may_reach(&self, fixed: &[CoordOverride]) -> bool {
+        let Some(out) = self.pushed_out(fixed) else {
             return false;
         };
         out.is_empty()
             || out.iter().any(|&(k, _, end)| {
-                let held = [(d.joint, 0, q), (k, 0, end)];
+                let mut held = fixed.to_vec();
+                held.push((k, 0, end));
                 self.pushed_out(&held)
                     .is_some_and(|still| still.iter().all(|&(m, v, _)| self.can_step(&held, m, v)))
             })
