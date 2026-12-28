@@ -2,7 +2,7 @@
 //!
 //! Every number comes from the kernel's shapes, never from the triangles on screen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use datum_core::discharge::{body_volume, shown_as_one};
@@ -416,13 +416,18 @@ impl Exact {
             if s.one {
                 continue;
             }
-            let open = self.backend.survey(s.handle)?.open;
+            let survey = self.backend.survey(s.handle)?;
+            let open = survey.open;
             if open.through_itself {
                 return Ok(Area::Unknown("its surface runs through itself".to_string()));
             }
             // Some of its faces may bound a volume and others lie inside it.
             if !open.is_empty() {
-                return Ok(Area::Unknown("it has an open surface".to_string()));
+                let alone = solids.len() == 1 && survey.solids == 0;
+                return Ok(match alone && self.is_sheet(s.faces.clone()) {
+                    true => Area::Of(faces),
+                    false => Area::Unknown("it has an open surface".to_string()),
+                });
             }
         }
         if !long {
@@ -433,6 +438,33 @@ impl Exact {
         let _ = self.backend.arena_truncate(mark);
         self.areas.insert(handles, area.clone());
         Ok(area)
+    }
+
+    /// Whether the `faces` are a sheet with no face inside: no edge lies on more than two of
+    /// them, and each piece of them that hangs together has a free edge, so none is closed.
+    fn is_sheet(&self, faces: std::ops::Range<u32>) -> bool {
+        let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut free = Vec::new();
+        for e in &self.scene.edges {
+            if e.count == 0 || !e.faces.iter().any(|f| faces.contains(f)) {
+                continue;
+            }
+            match e.faces[..] {
+                [one] => free.push(one),
+                [a, b] => {
+                    next.entry(a).or_default().push(b);
+                    next.entry(b).or_default().push(a);
+                }
+                _ => return false,
+            }
+        }
+        let mut reached = BTreeSet::new();
+        while let Some(face) = free.pop() {
+            if reached.insert(face) {
+                free.extend(next.get(&face).into_iter().flatten());
+            }
+        }
+        reached.len() == faces.len()
     }
 
     /// The outside area of `solids` that may share something: that of what they are fused to.

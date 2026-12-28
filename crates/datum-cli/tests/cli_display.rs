@@ -560,6 +560,27 @@ fn faces_that_may_lie_inside_give_no_area() {
     assert!(said.0.is_some_and(|a| near(a, 1200.0)), "{said:?}");
 }
 
+// Value: protects=an open sheet by itself has the area `datum inspect` states for it (#98);
+// fails_when=every open surface is refused; why_new=the test above has only meshes with faces
+// inside; seam=the real build and query children
+#[test]
+fn an_open_sheet_by_itself_has_an_area() {
+    let dir = Dir::new("sheet");
+    // The cube without the two triangles of its first side.
+    let cube = cube_mesh(true);
+    let rest = cube.splitn(3, "endfacet\n").nth(2).expect("more facets");
+    dir.write("sheet.stl", &format!("solid sheet\n{rest}"));
+    let source = "import_geometry c \"sheet.stl\";\nfn main() { emit c; }";
+    let path = dir.write("asked.datum", source);
+    let s = show(&path.to_string_lossy(), &[]);
+    let a = Target::Node { node: 0 };
+    let queries = [Query::Measure { a, b: None }, Query::Volume { node: 0 }];
+    let Some(Ok(Answer::Measure(m))) = s.ask(&queries).pop() else {
+        panic!("no measurement");
+    };
+    assert!(m.area.is_some_and(|a| near(a, 500.0)), "{m:?}");
+}
+
 /// A cube of 10 mm as the text of an STL file.
 fn cube_mesh(outwards: bool) -> String {
     let mut out = "solid cube\n".to_string();
