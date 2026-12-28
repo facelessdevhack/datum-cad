@@ -138,7 +138,7 @@ impl Bom {
                     *seen = true;
                 }
                 if let Some(qty) = installed.get_mut(index).filter(|_| counted) {
-                    *qty += made(c);
+                    *qty = qty.saturating_add(made(c));
                 }
             }
         }
@@ -154,7 +154,8 @@ impl Bom {
                 1
             };
             if qty > 0 {
-                *groups.entry(line_key(part)).or_insert(0) += qty;
+                let sum = groups.entry(line_key(part)).or_insert(0);
+                *sum = sum.saturating_add(qty);
             }
         }
         // Each site in a checked design belongs to at least one emitted assembly.
@@ -206,7 +207,7 @@ impl Bom {
                     && held.as_ref().is_none_or(|h| h.counts_connector(c))
             })
             .map(|(c, _)| made(c))
-            .sum();
+            .fold(0, usize::saturating_add);
         Bom {
             lines,
             adhesive_joints,
@@ -231,7 +232,9 @@ impl Bom {
 
     /// The total quantity across every line item (the part count).
     pub fn total_qty(&self) -> usize {
-        self.lines.iter().map(|l| l.qty).sum()
+        self.lines
+            .iter()
+            .fold(0, |sum, l| sum.saturating_add(l.qty))
     }
 
     /// Whether the design has no purchasable standard parts (an empty BOM).

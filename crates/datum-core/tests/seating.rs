@@ -1744,3 +1744,88 @@ fn every_placed_copy_of_a_bolted_pair_has_its_screw_in_the_bill_of_materials() {
         assert_eq!(bom.total_qty(), screws, "{emits}");
     }
 }
+
+// Value: protects=copies whose parts stand differently to each other stay E0336; fails_when=equal member sets and a joining group in each are enough, so that the lid of one copy stays off its seat unsaid; why_new=every accepted case had one group, copied; seam=none; no_claim=none
+#[test]
+fn copies_whose_parts_stand_differently_do_not_hold_inside_each() {
+    for lid in [
+        "move(lid, 40mm, 0mm, 0mm)",
+        "move(rotate(move(lid, -15mm, -15mm, 0mm), 0, 0, 1, 90deg), 15mm, 15mm, 0mm)",
+    ] {
+        for members in [
+            "move(first, 50mm, 0mm, 0mm), move(second, 150mm, 0mm, 0mm)",
+            "move(second, 50mm, 0mm, 0mm), move(first, 150mm, 0mm, 0mm)",
+        ] {
+            let r = design(&format!(
+                "{BASE_AND_LID}    let first = union(base, lid);
+    let second = union(base, {lid});
+    emit assembly({members});\n"
+            ));
+            assert_eq!(
+                codes(&r),
+                ["E0336"],
+                "{lid}: {members}: {:?}",
+                r.diagnostics
+            );
+        }
+    }
+    // Two groups that are written apart and stand alike.
+    for second in [
+        "union(base, lid)",
+        "union(move(base, 0mm, 70mm, 0mm), move(lid, 0mm, 70mm, 0mm))",
+        "union(rotate(base, 0, 0, 1, 90deg), rotate(lid, 0, 0, 1, 90deg))",
+    ] {
+        let r = design(&format!(
+            "{BASE_AND_LID}    let first = union(base, lid);
+    let second = {second};
+    emit assembly(move(first, 50mm, 0mm, 0mm), move(second, 150mm, 0mm, 0mm));\n"
+        ));
+        assert!(r.accepted(), "{second}: {:?}", r.diagnostics);
+    }
+}
+
+// Value: protects=hardware and bonds of placed copies are as many as the assembly has members with them; fails_when=a bound group reached through two unions is counted once per path, or the path count overflows or walks every path; why_new=every counted copy was reached one way; seam=none; no_claim=does not time `datum assembly` on such unions
+#[test]
+fn a_copy_reached_along_two_unions_is_counted_once() {
+    let copies = "    let a = move(pair, 50mm, 0mm, 0mm);
+    let b = move(pair, 90mm, 0mm, 0mm);
+    let c = move(pair, 130mm, 0mm, 0mm);\n";
+    let stack = "    let p = box(30mm, 30mm, 10mm);
+    let q = box(30mm, 30mm, 4mm);
+    let r = box(30mm, 30mm, 4mm);
+    glue(provide(p.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)), provide(q.b, S { d: 1mm }, q));
+    glue(provide(q.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 4mm)), provide(r.b, S { d: 1mm }, r));
+    let pair = union(p, q, r);\n";
+    let mut deep = String::from("    let u0 = union(a, b);\n    let u1 = union(u0, a);\n");
+    for i in 2..93 {
+        deep += &format!("    let u{i} = union(u{}, u{});\n", i - 1, i - 2);
+    }
+    let glued = format!("{BASE_AND_LID}{GLUED}{copies}");
+    let shared = "emit assembly(union(a, b), union(a, c));";
+    for (start, emit, screws, bonds) in [
+        (glued, shared.to_string(), 0, 3),
+        (format!("{BOLTED}{copies}"), shared.to_string(), 3, 0),
+        (
+            format!("{stack}{copies}{deep}"),
+            "emit assembly(u92);".to_string(),
+            0,
+            4,
+        ),
+        (
+            format!("{stack}{copies}{deep}"),
+            "emit assembly(move(u92, 0mm, 50mm, 0mm), move(u92, 0mm, 100mm, 0mm));".to_string(),
+            0,
+            8,
+        ),
+    ] {
+        let r = design(&format!("{start}    {emit}\n"));
+        assert!(r.accepted(), "{emit}: {:?}", r.diagnostics);
+        let design = r.design.as_ref().expect("an IR");
+        let bom = datum_core::bom::Bom::of_emits(design, &r.emits);
+        assert_eq!(
+            (bom.total_qty(), bom.adhesive_joints),
+            (screws, bonds),
+            "{emit}"
+        );
+    }
+}

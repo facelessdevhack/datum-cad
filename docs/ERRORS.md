@@ -913,7 +913,9 @@ each other where they were built.
 
 No error: placed copies of a group whose two parts the connector joins (`move(pair, …)` twice, with
 `let pair = union(base, lid)`). It holds inside each copy and joins no copy to another; `datum bom`
-counts its screws once per copy. A copy of one of the two parts alone beside them is the error again.
+counts its screws and bonds once per copy. The error again: a copy of one of the two parts alone
+beside them, or groups in which the two parts do not stand to each other alike (a second
+`union(base, move(lid, …))` with its lid elsewhere or turned).
 
 #### E0337 — a connector would move a group, not a part (genuinely fires, `check`)
 The interface was provided on a `union` that is a member of the emitted assembly. The assembly takes
