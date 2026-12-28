@@ -28,6 +28,8 @@ pub fn engine() -> Engine {
 pub fn surface(geometry: &Geometry) -> &'static [[Vec3; 3]] {
     let options = MeshOptions {
         size: 10.0,
+        refinement: 1.0,
+        finer_from: 1.0,
         local: Vec::new(),
         curvature: Some(CurvatureSizing {
             elements_per_turn: 40,

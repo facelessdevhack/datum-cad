@@ -8,8 +8,8 @@ use datum_fem::assembly::{
     FastenerKind, InterfaceModel, JOINT_GAP_FLOOR,
 };
 use datum_fem::{
-    CurvatureRefinement, FacetSelector, FemError, Geometry, Limits, LoadCase, NoClassifier,
-    PrintModel, Problem, Quantity, Settings,
+    CoarseCause, CurvatureRefinement, FacetSelector, FemError, Geometry, InnerRound, Limits,
+    LoadCase, NoClassifier, PrintModel, Problem, Quantity, Settings, Vec3,
 };
 
 const L: f64 = 100.0;
@@ -899,5 +899,143 @@ fn a_screw_whose_head_floats_is_e0817_in_every_interface_model() {
             }
             Err(e) => panic!("{interface:?}: expected Fastener (E0817), got {e}"),
         }
+    }
+}
+
+/// The faces on the plane `axis` = `at` with their centre between `z`, mm.
+fn face(axis: usize, at: f64, z: [f64; 2]) -> FacetSelector {
+    let (mut min, mut max) = ([-1e9, -1e9, z[0]], [1e9, 1e9, z[1]]);
+    (min[axis], max[axis]) = (at - 1e-6, at + 1e-6);
+    FacetSelector::in_box(min, max)
+}
+
+/// The edges of a hole of `radius` along z at `x` = `at[0]`, `y` = `at[1]`, from `z[0]` to `z[1]`.
+fn small_hole(body: usize, radius: f64, at: [f64; 2], z: [f64; 2]) -> InnerRound {
+    let rim = |z: f64| {
+        (0..24).map(move |i| -> Vec3 {
+            let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 24.0).sin_cos();
+            [at[0] + radius * cos, at[1] + radius * sin, z]
+        })
+    };
+    InnerRound {
+        body,
+        radius,
+        length: z[1] - z[0],
+        points: rim(z[0]).chain(rim(z[1])).collect(),
+    }
+}
+
+/// `bodies` (each held by itself) with a mesh of `h` mm and at most `element_cap` tetrahedra.
+fn held_apart(
+    bodies: &[(&'static str, Geometry, PrintModel)],
+    case: &LoadCase,
+    hole: InnerRound,
+    (h, element_cap): (f64, u64),
+) -> AssemblyAnalysis {
+    let m = pla();
+    let problem = AssemblyProblem {
+        bodies: bodies
+            .iter()
+            .map(|(name, geometry, print)| Body {
+                name,
+                geometry,
+                material: &m,
+                print,
+                surface: surface(geometry),
+            })
+            .collect(),
+        case,
+        interface: InterfaceModel::Tied,
+        bonded: Vec::new(),
+        joined: Vec::new(),
+        fasteners: Vec::new(),
+        contact_distance: 0.01,
+    };
+    let settings = Settings {
+        inner_rounds: vec![hole],
+        limits: Limits {
+            element_cap,
+            ..Limits::default()
+        },
+        ..Settings::with_mesh_size(h)
+    };
+    let analysis = engine().analyze_assembly_with(&problem, &settings, &mut NoClassifier);
+    analysis.unwrap()
+}
+
+/// A plate of 60 × 20 × 4 mm with a corner `at`.
+fn plate_with_a_hole(at: Vec3, radius: f64) -> Geometry {
+    let [x, y, z] = at;
+    geo(&format!(
+        "Box(1) = {{{x}, {y}, {z}, 60, 20, 4}};\n\
+         Cylinder(2) = {{{}, {}, {}, 0, 0, 6, {radius}}};\n\
+         BooleanDifference{{ Volume{{1}}; Delete; }}{{ Volume{{2}}; Delete; }}\n",
+        x + 30.1,
+        y + 10.0,
+        z - 1.0
+    ))
+}
+
+#[test]
+fn a_small_hole_is_no_hole_of_the_body_beside_it() {
+    // A plate under 10 MPa with a corner 0.1 mm from the rim of the hole in the plate above it, which
+    // has 0.1 MPa.
+    let below = [-1.0, 4.01];
+    let above = [4.01, 9.0];
+    let case = LoadCase::new("pull")
+        .fix("left", plane_x(0.0))
+        .force("solid", face(0, 30.0, below), [400.0, 0.0, 0.0])
+        .force("holed", face(0, 60.0, above), [8.0, 0.0, 0.0]);
+    let solid = PrintModel::solid();
+    let a = held_apart(
+        &[
+            ("solid", box_geo(30.0, 10.0, 4.0), solid.clone()),
+            ("holed", plate_with_a_hole([0.0, 0.0, 4.02], 0.2), solid),
+        ],
+        &case,
+        small_hole(1, 0.2, [30.1, 10.0], [4.02, 8.02]),
+        (3.0, 12_000),
+    );
+    let r = a.result().unwrap_or_else(|| panic!("{:?}", a.convergence));
+    let stress = r.bodies[0].max_von_mises.value;
+    assert!((stress / 10.0 - 1.0).abs() < 0.2, "{stress} MPa");
+}
+
+#[test]
+fn the_order_of_the_bodies_does_not_choose_the_answer() {
+    // A plate under 10 MPa with a hole no mesh reaches, and a pad of soft infill that is pressed flat.
+    let plate = || {
+        (
+            "plate",
+            plate_with_a_hole([0.0; 3], 0.5),
+            PrintModel::solid(),
+        )
+    };
+    let soft = PrintModel {
+        perimeters: 2,
+        line_width: 0.45,
+        infill: 0.2,
+        ..PrintModel::solid()
+    };
+    let pad = || {
+        let pad = geo("Box(1) = {100, 0, 0, 30, 30, 4};\n");
+        ("pad", pad, soft.clone())
+    };
+    let all = [-1.0, 9.0];
+    let on_the_pad =
+        |z: f64| FacetSelector::in_box([99.0, -1.0, z - 1e-6], [131.0, 31.0, z + 1e-6]);
+    let case = LoadCase::new("both")
+        .fix("left", face(0, 0.0, all))
+        .fix("below", on_the_pad(0.0))
+        .force("pull", face(0, 60.0, all), [800.0, 0.0, 0.0])
+        .force("press", on_the_pad(4.0), [0.0, 0.0, -5400.0]);
+    for (bodies, pad, plate) in [([plate(), pad()], 1, 0), ([pad(), plate()], 0, 1)] {
+        let hole = small_hole(plate, 0.5, [30.1, 10.0], [0.0, 4.0]);
+        let a = held_apart(&bodies, &case, hole, (6.0, 8_000));
+        let AssemblyConvergence::TooCoarse { body, detail } = &a.convergence else {
+            panic!("{:?}", a.convergence);
+        };
+        assert_eq!((*body, detail.cause), (pad, CoarseCause::InfillBehindWall));
+        assert!(a.deflects_more);
     }
 }

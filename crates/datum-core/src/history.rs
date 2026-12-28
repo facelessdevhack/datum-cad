@@ -16,7 +16,8 @@
 //!  - **On-axis `+Z` interval** ([`shape_z_interval`]): the EXACT `(z_min, z_max)` a
 //!    shape occupies on the bore axis (`x = y = 0`), FOLLOWING a pure-`+Z` move and a
 //!    `+Z` rotation, returning `None` for an XY move / non-Z rotate / union / import.
-//!    Used by `lower_bore_hole` to size AND place the through-cutter.
+//!    Used by `lower_bore_hole` to size AND place the through-cutter, and by the stacks of
+//!    un-located mates ([`crate::stack_height`]).
 //!  - **Identity / on-disk format** ([`strip_rigid_transforms`]): invariant under
 //!    BOTH `move` and `rotate` (a moved/rotated bought part is still that bought
 //!    part) — so peel both, all the way to the leaf.
@@ -25,6 +26,8 @@
 //! is defensive against a malformed cycle) — never an unbounded loop.
 
 use crate::ir::{Design, ShapeId, ShapeKind};
+use crate::param::slots::ShapeField;
+use crate::param::Slot;
 
 /// EPS for treating a rotation-axis component as zero (the direction is a unitless
 /// ratio, so a small absolute threshold is the right test).
@@ -41,11 +44,6 @@ const AXIS_EPS: f64 = 1e-9;
 /// return `None`; a `rotate` is peeled ONLY when it preserves the `+Z` axis
 /// ([`rotation_preserves_z`]). A `union` or an imported B-rep has no IR-readable
 /// height → `None` (the caller routes that loudly, never guesses).
-///
-/// This is strictly ≥ the pre-diff safe set (it now reads `Box`, the identity move,
-/// and the Z-rotate exactly) and identical (`None`) for the ambiguous cases — so it
-/// adds NO new false-safe. The deeper "use the exact `z_max` for the assembly stack
-/// top" refinement (via [`shape_z_interval`]) is deferred (see `TODOS.md`).
 ///
 /// Iterative, BOUNDED by `design.shapes.len() + 1` — never loops on a malformed
 /// cycle.
@@ -115,47 +113,6 @@ pub(crate) fn widest_bore(design: &Design, id: ShapeId) -> Option<f64> {
     None
 }
 
-/// The IR number [`shape_height`] reads — the height / `dz` / width slot of the base
-/// primitive, found by the same walk — or `None` exactly when [`shape_height`] is `None`.
-/// The parametric export expresses a legacy `+Z` stack offset by that slot's expression.
-pub fn shape_height_slot(design: &Design, id: ShapeId) -> Option<crate::param::Slot> {
-    use crate::param::slots::ShapeField;
-    let mut cur = id;
-    let mut guard = design.shapes.len() + 1;
-    loop {
-        if guard == 0 {
-            return None;
-        }
-        guard -= 1;
-        let s = design.shapes.get(cur.0)?;
-        let field = match &s.kind {
-            ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => ShapeField::Height,
-            ShapeKind::Gear { .. } => ShapeField::Width,
-            ShapeKind::Box { .. } => ShapeField::Dz,
-            ShapeKind::BoreHole { .. } => {
-                cur = *s.inputs.first()?;
-                continue;
-            }
-            ShapeKind::Translate { dx, dy, dz }
-                if dx.value.abs() < AXIS_EPS
-                    && dy.value.abs() < AXIS_EPS
-                    && dz.value.abs() < AXIS_EPS =>
-            {
-                cur = *s.inputs.first()?;
-                continue;
-            }
-            ShapeKind::Rotate {
-                ax, ay, az, angle, ..
-            } if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) => {
-                cur = *s.inputs.first()?;
-                continue;
-            }
-            _ => return None,
-        };
-        return Some(crate::param::Slot::Shape { shape: cur, field });
-    }
-}
-
 /// The exact `+Z` interval `(z_min, z_max)` (mm) a shape occupies ON THE BORE AXIS
 /// (`x = y = 0`), in the global frame, descending construction history — or `None`
 /// when the IR cannot know it exactly. A `+Z` origin bore commutes with a rotation
@@ -169,49 +126,68 @@ pub fn shape_height_slot(design: &Design, id: ShapeId) -> Option<crate::param::S
 /// Iterative, BOUNDED by `design.shapes.len() + 1` — never loops on a malformed
 /// cycle.
 pub fn shape_z_interval(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
+    interval_of(design, shape_z_slots(design, id)?)
+}
+
+/// An interval of `+Z` that holds all of the blank of a bore: [`shape_z_interval`], through what only
+/// takes material away, too (`cut`, `intersect`, `fillet`, `chamfer`). A cutter over it goes right through.
+pub(crate) fn bore_span(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
+    interval_of(design, z_slots(design, id, true)?)
+}
+
+/// The IR numbers of [`shape_z_interval`]: those of the moves along `+Z`, whose sum is `z_min`, and the height from
+/// there to `z_max`. `None` where that is.
+pub fn shape_z_slots(design: &Design, id: ShapeId) -> Option<(Vec<Slot>, Slot)> {
+    z_slots(design, id, false)
+}
+
+fn interval_of(design: &Design, (moves, height): (Vec<Slot>, Slot)) -> Option<(f64, f64)> {
+    let value = |slot: &Slot| Some(crate::param::slots::slot_value(design, slot)?.value);
+    let from = moves
+        .iter()
+        .try_fold(0.0, |z, slot| Some(z + value(slot)?))?;
+    Some((from, from + value(&height)?))
+}
+
+fn z_slots(design: &Design, id: ShapeId, holds: bool) -> Option<(Vec<Slot>, Slot)> {
     let mut cur = id;
-    let mut z_shift = 0.0;
-    let mut guard = design.shapes.len() + 1;
-    loop {
-        if guard == 0 {
-            return None;
-        }
-        guard -= 1;
+    let mut moves = Vec::new();
+    for _ in 0..=design.shapes.len() {
         let s = design.shapes.get(cur.0)?;
+        let slot = |field| Slot::Shape { shape: cur, field };
         match &s.kind {
-            ShapeKind::Cylinder { height, .. } => {
-                return Some((z_shift, z_shift + height.value));
+            // (All of them stand on the `Z = 0` plane where they are built.)
+            ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => {
+                return Some((moves, slot(ShapeField::Height)));
             }
-            // A cone/frustum occupies `[0, height]` on `+Z` (base on the `Z = 0`
-            // plane), exactly like a cylinder.
-            ShapeKind::Cone { height, .. } => {
-                return Some((z_shift, z_shift + height.value));
+            ShapeKind::Gear { .. } => return Some((moves, slot(ShapeField::Width))),
+            ShapeKind::Box { .. } => return Some((moves, slot(ShapeField::Dz))),
+            ShapeKind::BoreHole { .. } => {}
+            // (An XY move takes the blank off the bore axis.)
+            ShapeKind::Translate { dx, dy, .. }
+                if dx.value.abs() < AXIS_EPS && dy.value.abs() < AXIS_EPS =>
+            {
+                moves.push(slot(ShapeField::Dz));
             }
-            ShapeKind::Gear { width, .. } => return Some((z_shift, z_shift + width.value)),
-            ShapeKind::Box { dz, .. } => return Some((z_shift, z_shift + dz.value)),
-            ShapeKind::BoreHole { .. } => {
-                cur = *s.inputs.first()?;
-            }
-            ShapeKind::Translate { dx, dy, dz } => {
-                if dx.value.abs() < AXIS_EPS && dy.value.abs() < AXIS_EPS {
-                    // Pure-`+Z` move: follow it by shifting the interval.
-                    z_shift += dz.value;
-                    cur = *s.inputs.first()?;
-                } else {
-                    // An XY move takes the blank off the bore axis.
-                    return None;
-                }
-            }
-            // (A rotation that does NOT preserve `+Z` falls through to `_ => None`.)
             ShapeKind::Rotate {
                 ax, ay, az, angle, ..
-            } if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) => {
-                cur = *s.inputs.first()?;
-            }
+            } if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) => {}
+            ShapeKind::Cut
+            | ShapeKind::CutOpt
+            | ShapeKind::Intersect
+            | ShapeKind::Fillet { .. }
+            | ShapeKind::Chamfer { .. }
+            | ShapeKind::FilletEdges { .. }
+            | ShapeKind::ChamferEdges { .. }
+            | ShapeKind::FilletIn { .. }
+            | ShapeKind::ChamferIn { .. }
+                if holds => {}
             // Union / ImportedSolid / … : no IR-knowable axial extent.
             _ => return None,
         }
+        cur = *s.inputs.first()?;
     }
+    None
 }
 
 /// True iff a `rotate(ax, ay, az, angle)` keeps the `+Z` axis fixed: the identity
@@ -359,7 +335,7 @@ pub(crate) fn construction_frame(
 ///
 /// A design SCOPED to one deliverable ([`Design::scoped_to`]) has that deliverable as
 /// its root.
-pub(crate) fn assembly_root(design: &Design) -> Option<ShapeId> {
+pub fn assembly_root(design: &Design) -> Option<ShapeId> {
     if let Some(root) = design.scope_root.filter(|r| r.0 < design.shapes.len()) {
         return Some(root);
     }

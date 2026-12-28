@@ -1,16 +1,16 @@
 //! Every motion with its pairs, and where everything stands at even steps of a drive.
 
+use std::collections::BTreeSet;
+
 use datum_core::diag::Severity;
 use datum_core::discharge::Status;
 use datum_core::ir::MechKind;
 use datum_core::machine::Displacement;
-use datum_core::motion_check::{
-    MotionReport, Nearest, SteppedPose, Sweep, GAP_MM, NEAR_MM, NO_REST,
-};
+use datum_core::motion_check::{MotionReport, Nearest, SteppedPose, Sweep, NO_REST};
 use serde_json::{json, Value};
 
 use super::{exact, exact_all, status, Body, Machine, Scale};
-use crate::report;
+use crate::{gaps, report};
 
 /// Why the motion of a machine, or that of some of its drives, was not swept; `None` where it was, or
 /// where nothing drives it.
@@ -78,8 +78,14 @@ impl Machine<'_> {
         pairs.sort_unstable();
         pairs.dedup();
         let all = pairs.len();
+        let in_text: Option<BTreeSet<(usize, usize)>> = report::brief().then(|| {
+            let others = gaps::Others::of(s, &self.held_apart);
+            let mut named = gaps::told(s, &self.required);
+            named.extend(others.in_short());
+            named
+        });
         let listed: Vec<Value> = (pairs.into_iter())
-            .filter_map(|pair| self.pair(s, scale, pair))
+            .filter_map(|pair| self.pair(s, scale, pair, in_text.as_ref()))
             .collect();
         let out_of_range: Vec<Value> = (s.out_of_range.iter())
             .map(|&(k, q, v)| {
@@ -167,8 +173,15 @@ impl Machine<'_> {
         s.spring_diagnostics.iter().find(spring).map(coded)
     }
 
-    /// `None`: with `--brief` it is counted, not listed.
-    fn pair(&self, s: &Sweep, scale: Scale, (a, b): (usize, usize)) -> Option<Value> {
+    /// `in_text`: with `--brief`, the pairs whose gap the text tells; any other one that passed is
+    /// counted, not listed (`None`).
+    fn pair(
+        &self,
+        s: &Sweep,
+        scale: Scale,
+        (a, b): (usize, usize),
+        in_text: Option<&BTreeSet<(usize, usize)>>,
+    ) -> Option<Value> {
         let is = |x: usize, y: usize| (x.min(y), x.max(y)) == (a, b);
         let judged = s.pairs.iter().find(|p| is(p.a, p.b));
         let gap = s.gaps.iter().find(|g| is(g.a, g.b));
@@ -181,13 +194,12 @@ impl Machine<'_> {
         // Smallest seen and where, and what it is nowhere below.
         let (seen, at, least) = match gap.map(|g| g.nearest) {
             Some(Nearest::Seen { gap, at, least }) => (Some(gap), Some(at), Some(least)),
-            Some(Nearest::Beyond) => (None, None, Some(GAP_MM)),
-            Some(Nearest::Unmeasured { least }) => (None, None, Some(least).filter(|l| *l > 0.0)),
+            Some(Nearest::Beyond { least } | Nearest::Unmeasured { least }) => {
+                (None, None, Some(least).filter(|l| *l > 0.0))
+            }
             None => (None, None, None),
         };
-        let near = seen.or(least).is_none_or(|g| g < NEAR_MM);
-        let told = asked || near;
-        if report::brief() && verdict == Status::Pass && !told {
+        if verdict == Status::Pass && in_text.is_some_and(|told| !told.contains(&(a, b))) {
             return None;
         }
         let reason = match judged {
@@ -195,12 +207,7 @@ impl Machine<'_> {
             None => (!s.others_apart).then(|| "not judged over the whole travel".to_string()),
         };
         let collides = judged.filter(|p| p.status == Status::Fail);
-        // (What is said after the name of a part begins with a space.)
-        let measured_as: Vec<String> = (gap.into_iter())
-            .flat_map(|g| [(g.a, g.with[0]), (g.b, g.with[1])])
-            .filter(|(_, with)| !with.is_empty())
-            .map(|(m, with)| format!("`{}`{with}", self.name(m)))
-            .collect();
+        let measured_as = gap.map_or(Vec::new(), |g| gaps::measured_as(g, &|m| self.name(m)));
         Some(json!({
             "a": self.name(a),
             "b": self.name(b),

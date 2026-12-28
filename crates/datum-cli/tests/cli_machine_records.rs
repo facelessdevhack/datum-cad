@@ -452,6 +452,59 @@ fn the_records_of_a_machine_are_the_stored_ones() {
     insta::assert_snapshot!("records_of_a_lever", told);
 }
 
+// Value: protects=the record of a requirement says how near its parts come on the way, with the
+// fields docs/CLI.md lists, and of a pair that collides that and no gap; fails_when=a field is renamed or
+// dropped, or the number is that of the machine as built; why_new=it had the verdict alone;
+// seam=report::requirement; no_claim=none
+#[test]
+fn a_requirement_says_how_near_its_parts_come_on_the_way() {
+    let on_the_way = |post: &str| {
+        let all = assembly(&lever(post, "0.1", ""), &[]);
+        let found = (all.iter()).find(|r| r["check"] == "obligation");
+        let found = found.unwrap_or_else(|| panic!("{all:?}"));
+        let motion = of_kind(&all, "motion")[0].clone();
+        (found["on_the_way"].clone(), motion)
+    };
+    // The bore is 0.3 mm wider than the pin all round, at every angle.
+    let (mut way, _) = on_the_way(FAR);
+    let least = number(&way[0]["gap_at_least_mm"]);
+    assert!((0.0..0.3).contains(&least), "{way}");
+    way[0]["gap_at_least_mm"] = "a number".into();
+    let expected = serde_json::json!([{
+        "assembly_number": 1,
+        "drive": "pivot #0",
+        "unit": "deg",
+        "from": 0.0,
+        "to": 60.0,
+        "moving_pairs": 1,
+        "colliding_pairs": 0,
+        "unmeasured_pairs": 0,
+        "a": "base",
+        "b": "lever",
+        "collides_at_drive": null,
+        "smallest_gap_mm": 0.3,
+        "smallest_gap_at_drive": 0.0,
+        "gap_at_least_mm": "a number",
+        "measured_as": [],
+    }]);
+    assert_eq!(way, expected);
+
+    let (way, motion) = on_the_way(NEARBY);
+    let pairs = motion["pairs"].as_array().expect("pairs");
+    let hit = pairs.iter().find(|p| p["status"] == "fail").expect("a hit");
+    let way = &way[0];
+    assert_eq!((&way["a"], &way["b"]), (&hit["a"], &hit["b"]), "{way}");
+    assert_eq!(way["collides_at_drive"], hit["collides_at_drive"], "{way}");
+    assert_eq!(way["colliding_pairs"], 1, "{way}");
+    for none in [
+        "smallest_gap_mm",
+        "smallest_gap_at_drive",
+        "gap_at_least_mm",
+    ] {
+        assert!(way[none].is_null(), "{none}: {way}");
+    }
+}
+
 // Value: protects=another program can read the whole stream; fails_when=a line is no JSON (a NaN, a
 // line of plain text); why_new=the records are for programs that are not ours; seam=none.
 #[test]

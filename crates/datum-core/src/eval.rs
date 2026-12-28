@@ -577,6 +577,8 @@ struct Again {
     threads: Vec<ThreadHint>,
     /// Where the connectors of the groups inside parts put their parts.
     seats: crate::seating::Seats,
+    /// The heights that were measured for that.
+    stacks: crate::stack_height::Stacks,
 }
 
 /// So often is a design built anew for the groups inside its parts. Each run settles at least the innermost ones that
@@ -613,11 +615,15 @@ fn settled<'a>(mut run: impl FnMut(&Again) -> Evaluator<'a>) -> Evaluator<'a> {
         }
         runs += 1;
         again.seats = seats;
+        again.stacks = std::mem::take(&mut ev.design.stacks);
         drop(ev);
         ev = threads_settled(&mut run, &mut again);
     }
     ev.design.seats = Default::default();
     ev.bind_seats();
+    if let Some(roots) = ev.roots() {
+        crate::stack_height::settle_assemblies(&mut ev.design, &roots);
+    }
     ev
 }
 
@@ -1904,11 +1910,18 @@ impl<'a> Evaluator<'a> {
     fn built_with(&mut self, again: &Again) {
         self.thread_hints.clone_from(&again.threads);
         self.design.seats.clone_from(&again.seats);
+        self.design.stacks.clone_from(&again.stacks);
     }
 
     /// The seats of the parts in groups inside parts, where this run has not built one there, and the outermost
     /// group of which that is so.
-    fn open_seats(&self) -> Option<(crate::seating::Seats, Span)> {
+    fn open_seats(&mut self) -> Option<(crate::seating::Seats, Span)> {
+        let roots = self.roots()?;
+        crate::seating::seats(&mut self.design, &roots)
+    }
+
+    /// What the design emits, else what it would; `None` after an error.
+    fn roots(&self) -> Option<Vec<ShapeId>> {
         if self.aborted || self.has_errors() {
             return None;
         }
@@ -1916,7 +1929,7 @@ impl<'a> Evaluator<'a> {
         if roots.is_empty() {
             roots.extend(crate::history::assembly_root(&self.design));
         }
-        crate::seating::seats(&self.design, &roots)
+        Some(roots)
     }
 
     /// The moves into those seats follow no parameter: a connector derives them.
@@ -2195,6 +2208,21 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Records the shapes that `value` gives a name to ([`Design::named_shapes`]).
+    fn note_named(&mut self, value: &Value) {
+        let mut open = vec![value];
+        while let Some(value) = open.pop() {
+            match value {
+                Value::Shape(shape) | Value::Part { shape, .. } => {
+                    self.design.named_shapes.insert(*shape);
+                }
+                Value::List(values) | Value::Tuple(values) => open.extend(values),
+                Value::Signature(_, fields) => open.extend(fields.values()),
+                _ => {}
+            }
+        }
+    }
+
     // -- statements ---------------------------------------------------------
 
     /// Evaluate a block. Returns [`BlockOutcome::Returned`] with the value of a
@@ -2210,10 +2238,12 @@ impl<'a> Evaluator<'a> {
                         let prov = self.classify_prov(value, scope);
                         let v = self.eval_expr(value, scope)?;
                         self.name_load_case(&name.node, &v);
+                        self.note_named(&v);
                         scope.bind_prov(name.node.clone(), v, prov);
                     } else {
                         let v = self.eval_expr(value, scope)?;
                         self.name_load_case(&name.node, &v);
+                        self.note_named(&v);
                         scope.bind(name.node.clone(), v);
                     }
                 }
@@ -2224,6 +2254,7 @@ impl<'a> Evaluator<'a> {
                     match v {
                         Value::Tuple(vals) if vals.len() == names.len() => {
                             for (n, val) in names.iter().zip(vals) {
+                                self.note_named(&val);
                                 scope.bind(n.node.clone(), val);
                             }
                         }
@@ -2509,6 +2540,7 @@ impl<'a> Evaluator<'a> {
         let chain = self.design.build_chains.running().with(step);
         let outer = self.design.build_chains.run_in(chain);
         let mark = scope.bindings.len();
+        self.note_named(&item);
         scope.bind(var.node.clone(), item);
         self.block_nesting += 1; // override gate: nested => ineligible
         let out = body(self, scope);
@@ -7683,6 +7715,7 @@ impl<'a> Evaluator<'a> {
             } else if let Some(key) = &watched {
                 self.note_texts(key, &param_name, &v);
             }
+            self.note_named(&v);
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
             } else {
@@ -12597,7 +12630,11 @@ impl<'a> Evaluator<'a> {
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind,
             range,
-            at,
+            // (What `E0773` let pass as rounding stands on the end.)
+            at: match range {
+                Some((lo, hi)) => at.map(|v| crate::range_sample::within(v, lo, hi)),
+                None => at,
+            },
             fit,
             span,
         });
@@ -12928,7 +12965,7 @@ impl<'a> Evaluator<'a> {
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind: crate::ir::MechKind::PathRail { rail: k },
             range: Some((lo - home, hi - home)),
-            at: at.map(|v| v - home),
+            at: at.map(|v| crate::range_sample::within(v, lo, hi) - home),
             fit: None,
             span,
         });

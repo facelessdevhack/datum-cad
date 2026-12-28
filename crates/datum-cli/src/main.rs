@@ -591,19 +591,15 @@ enum Command {
         printed_threads: bool,
     },
 
-    /// Solve the assembly and report its instructions, loose/collision verdicts,
-    /// fastener ACCESSIBILITY, and collision-free INSERTION ORDER.
+    /// Solve the assembly and check it: every part held, nothing collides as built or on the way,
+    /// it can be put together, and its requirements hold.
     ///
-    /// Compiles the source (same checks as `check`), then derives every sub-part's
-    /// position from the connector graph (propagated from the ground part), runs the
-    /// no-loose-parts (DOF) check, the pairwise assembly-collision check, the
-    /// fastener/tool ACCESSIBILITY check (per bolted fastener: REACHABLE /
-    /// OBSTRUCTED-by-part), and the collision-free INSERTION-ORDER search (the
-    /// ordered part list, or the blocked parts), all in the solved positions, and
-    /// prints a deterministic, ordered assembly instruction sequence. A form-fit `nest`
-    /// is PROVEN retained (lift-out and spin) with real geometry. Every joint with a
-    /// range is swept over it, and the requirements (`obligation(…)`) are measured as
-    /// `datum verify` measures them.
+    /// Places every part by its connectors (the first one is the ground), takes every joint with
+    /// a range through it, one drive at a time, with the linkages solved, proves that no part comes loose or collides,
+    /// between the positions too, finds an order in which everything goes in, with room for the
+    /// tool at every bolt, and measures the requirements (`obligation(…)`) as `datum verify`
+    /// does. Prints that and the mounting instructions. How to write a machine and what the
+    /// answers mean: `datum help mechanisms`.
     ///
     /// Exits 1 if any part is LOOSE, any pair COLLIDES (as built or on the way), any
     /// fastener is OBSTRUCTED, no insertion order exists or a requirement FAILS; 3 if
@@ -612,7 +608,7 @@ enum Command {
     ///
     /// `--json` also hands out the machine as numbers: what can move, joints, bodies,
     /// motions with the gap of every pair, what holds each part, and with `--poses`
-    /// where everything stands (docs/CLI.md).
+    /// where everything stands: `datum help records`.
     ///
     /// With `-o out.step` it also writes ONE assembled STEP: every member at its
     /// solved pose as a separate named, coloured solid (names from the
@@ -984,6 +980,8 @@ fn main() -> ExitCode {
     if std::env::var_os("MESA_LOG").is_none() {
         std::env::set_var("MESA_LOG", "null");
     }
+    #[cfg(feature = "occt")]
+    datum_occt::measure_stacks();
     let cli = Cli::parse();
     let _ = PRINTER.set(cli.printer.clone());
     if let Command::Check { report: flags, .. }
@@ -1513,7 +1511,7 @@ fn misplaced(
     if placed.results.is_empty() {
         return ExitCode::SUCCESS;
     }
-    print_obligation_results(design, &placed, source, Within::Export);
+    print_obligation_results(design, &placed, source, Within::Export, &[]);
     report::error(MISPLACED);
     ExitCode::FAILURE
 }
@@ -1566,7 +1564,7 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
         let Some(design) = design.filter(|_| !placed.results.is_empty()) else {
             return ExitCode::SUCCESS;
         };
-        print_obligation_results(design, &placed, source, Within::Verify);
+        print_obligation_results(design, &placed, source, Within::Verify, &[]);
         match placed.has_hard_failure() {
             true => ExitCode::FAILURE,
             false => ExitCode::SUCCESS,
@@ -1752,7 +1750,8 @@ fn run_build(
         if motion && code == ExitCode::SUCCESS {
             if let Some(design) = &result.design {
                 let roots = emit_roots(&result);
-                let springs = spring_report::check_roots(design, &roots, &source, None);
+                let (springs, ways) = spring_report::check_roots(design, &roots, &source, None);
+                gaps::not_judged(design, &ways);
                 let code = combine_exit(code, status_exit(springs));
                 let reports = circulations(design, &roots, false, true);
                 return report_motion(code, design, &reports, &source);
@@ -1806,7 +1805,7 @@ fn run_build(
     // D13: the shared pre-write gate runs BEFORE the file is written.
     let roots = emit_roots(&result);
     let mut reports = Vec::new();
-    if let Err(code) = pre_write_gate(
+    let ways = match pre_write_gate(
         design,
         &roots,
         &source,
@@ -1814,15 +1813,15 @@ fn run_build(
         fem,
         motion.then_some(&mut reports),
     ) {
-        return if motion {
+        Ok(ways) => ways,
+        Err(code) if motion => {
             if reports.is_empty() {
                 reports = circulations(design, &roots, false, true);
             }
-            report_motion(code, design, &reports, &source)
-        } else {
-            code
-        };
-    }
+            return report_motion(code, design, &reports, &source);
+        }
+        Err(code) => return code,
+    };
     if !output
         .extension()
         .and_then(|s| s.to_str())
@@ -1847,6 +1846,7 @@ fn run_build(
                     Within::Export,
                     fem,
                     &emit_roots(&result),
+                    &ways,
                 ))
             } else {
                 let n = result.deferred_obligations;
@@ -1983,13 +1983,13 @@ fn pre_write_gate(
     check_obligations: bool,
     fem: bool,
     motion_report: Option<&mut Vec<Circulation>>,
-) -> Result<(), ExitCode> {
+) -> Result<Vec<gaps::Way>, ExitCode> {
     use datum_core::discharge::Status;
 
     let (report, orders) = gate_verdict(design, roots);
     let joints = joint_gate(&report, &orders, source, false);
     if joints == Err(ExitCode::FAILURE) && motion_report.is_none() {
-        return joints;
+        return Err(ExitCode::FAILURE);
     }
     let reports = circulations(design, roots, true, true);
     let motion = circulation_gate(&reports, source, motion_report.is_some());
@@ -2003,8 +2003,11 @@ fn pre_write_gate(
     if check_obligations {
         code = combine_exit(code, misplaced(design, roots, source));
     }
+    let mut ways = Vec::new();
     if !design.spring_sites.is_empty() || datum_core::spring_statics::requested(design) {
-        let physics = spring_report::check_roots(design, roots, source, Some((&report, &orders)));
+        let mounting = Some((&report, &orders[..]));
+        let physics;
+        (physics, ways) = spring_report::check_roots(design, roots, source, mounting);
         let force = if check_obligations {
             spring_report::force_obligations(design, roots, source, Within::Export)
         } else {
@@ -2015,8 +2018,12 @@ fn pre_write_gate(
         let springs = spring_report::allow_write(status);
         code = combine_exit(code, springs.err().unwrap_or(ExitCode::SUCCESS));
     }
+    if code != ExitCode::SUCCESS || !check_obligations {
+        gaps::not_judged(design, &ways);
+        ways.clear();
+    }
     match code {
-        ExitCode::SUCCESS => Ok(()),
+        ExitCode::SUCCESS => Ok(ways),
         code => Err(code),
     }
 }
@@ -2632,6 +2639,7 @@ fn run_export(
                     Within::Export,
                     fem,
                     &emit_roots(&result),
+                    &exported.ways,
                 ))
             } else {
                 let n = result.deferred_obligations;
@@ -2724,6 +2732,7 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
         return ExitCode::from(2);
     };
     let roots = emit_roots(&result);
+    say_not_checked(design, &roots);
     let code = verify_design(design, &roots, &source, fem, motion);
     // The checks of springs and settled forces sweep the motions of their assembly themselves.
     let unswept = |scoped: &_, graph: &_| !spring_report::measured_at_all(scoped, graph);
@@ -2735,6 +2744,35 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
         ));
     }
     code
+}
+
+/// Says how many connectors no `emit` holds, which no check looks at. Returns it with how many join
+/// nothing at all (W0368): no verdict says of either that they are fine.
+fn say_not_checked(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+) -> machine::LeftOut {
+    let unjoined = datum_core::unjoined::unjoined(design, roots);
+    let n = unjoined.not_checked.len();
+    if n > 0 {
+        let (connectors, join) = if n == 1 {
+            ("connector", "joins")
+        } else {
+            ("connectors", "join")
+        };
+        let together = if unjoined.apart.is_empty() {
+            ""
+        } else {
+            " together"
+        };
+        report::line(format_args!(
+            "note: {n} {connectors} {join} parts that are not emitted{together} here: not checked"
+        ));
+    }
+    machine::LeftOut {
+        not_checked: n,
+        joins_nothing: unjoined.joins_nothing.len(),
+    }
 }
 
 /// All that `datum verify` proves of a compiled design and its emitted deliverables `roots`, reported as
@@ -2786,8 +2824,9 @@ fn verify_design(
         report::diagnostics(&diags, source);
         Some(datum_core::joint::worst(joints.status(), order_status))
     };
-    let spring_status = spring_report::check_roots(design, roots, source, Some((&joints, &orders)));
-    let discharged = discharge_obligations(design, source, Within::Verify, fem, roots);
+    let mounting = Some((&joints, &orders[..]));
+    let (spring_status, ways) = spring_report::check_roots(design, roots, source, mounting);
+    let discharged = discharge_obligations(design, source, Within::Verify, fem, roots, &ways);
     let spring_status = datum_core::joint::worst(
         spring_status,
         spring_report::fem_status(design, roots, source, fem, None, true),
@@ -2905,7 +2944,8 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
         None
     };
     let roots = emit_roots(&result);
-    let springs = spring_report::check_roots(design, &roots, &source, None);
+    let (springs, ways) = spring_report::check_roots(design, &roots, &source, None);
+    gaps::not_judged(design, &ways);
     let code = combine_exit(
         fem_code.unwrap_or(ExitCode::SUCCESS),
         status_exit(datum_core::joint::worst(springs, spring_fem)),
@@ -3286,6 +3326,7 @@ fn run_assembly(
     // they are checked here).
     let digest = verdict_cache::Digest::of(design, &source);
     let roots = emit_roots(&result);
+    let left_out = say_not_checked(design, &roots);
     if let Err(code) = verdict_cache::laser_verify(design, &roots, &source, digest.as_ref()) {
         return code;
     }
@@ -3323,6 +3364,7 @@ fn run_assembly(
     // Known before anything is built. (Said with the other requirements, below.)
     let misplaced = writes && placed(design, &roots).has_hard_failure();
     let mut code = ExitCode::SUCCESS;
+    let mut ways = Vec::new();
     for (i, t) in targets.iter().enumerate() {
         let asked = machine::Asked {
             poses,
@@ -3330,6 +3372,7 @@ fn run_assembly(
             bodies: bodies.map(|dir| (dir, own)),
             number: emit_number(design, t.root),
             misplaced,
+            left_out,
         };
         if several {
             report::line(format_args!("== assembly `{}` ==", t.name));
@@ -3362,6 +3405,7 @@ fn run_assembly(
                 support,
                 poses,
                 asked.number,
+                left_out,
             );
             verdict_cache::Unit::new(
                 "assembly",
@@ -3377,8 +3421,9 @@ fn run_assembly(
             t.root,
             (&all_joints, &all_orders),
         );
-        let c = verdict_cache::run(unit.flatten().as_ref(), || {
+        let (c, seen) = verdict_cache::run(unit.flatten().as_ref(), || {
             let _prefill = verdict_cache::Prefill::install(prefill);
+            let mut seen = Vec::new();
             let code = assemble_deliverable(
                 &scoped,
                 &source,
@@ -3386,15 +3431,16 @@ fn run_assembly(
                 joints,
                 (&orders, orders.index(t.root).unwrap_or(usize::MAX)),
                 (i == 0, support),
-                asked,
+                (asked, &mut seen),
             );
             // Part of what the cache records and shows again.
             report::omitted();
-            code
+            (code, seen)
         });
         code = combine_exit(code, c);
+        ways.extend(seen);
     }
-    if let Some(measured) = requirements(design, &source, fem, &roots, digest.as_ref()) {
+    if let Some(measured) = requirements(design, &source, fem, &roots, digest.as_ref(), &ways) {
         if code != ExitCode::SUCCESS {
             // The last word is not that of the requirements alone.
             report::error("the assembly itself did not pass its checks (above)");
@@ -3417,16 +3463,19 @@ fn requirements(
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
     digest: Option<&verdict_cache::Digest>,
+    ways: &[gaps::Way],
 ) -> Option<ExitCode> {
     let measured_here = |o| !datum_core::discharge::is_spring_metric(o);
     if !design.obligations.iter().any(measured_here) {
         return None;
     }
     let what = "the requirements".to_string();
-    let unit = (!fem).then(|| verdict_cache::Unit::new("requirements", what, digest, &roots));
+    let inputs = (roots, ways);
+    let unit = (!fem).then(|| verdict_cache::Unit::new("requirements", what, digest, &inputs));
     Some(verdict_cache::run(unit.flatten().as_ref(), || {
         let t_phase = datum_core::profile::Stamp::now();
-        let code = discharge_remaining_obligations(design, source, Within::Assembly, fem, roots);
+        let within = Within::Assembly;
+        let code = discharge_remaining_obligations(design, source, within, fem, roots, ways);
         datum_core::ride_assembly::note("assembly: the requirements", t_phase);
         code
     }))
@@ -3514,7 +3563,8 @@ fn ambiguous_output(
 /// lowering and insertion order are the deliverable's), `joints` its joint rows; `top`
 /// names the assembled STEP's top product. `orders` settles its insertion order, as the
 /// `index`-th emitted deliverable ([`mounting_pose`]). `first` runs the design-wide
-/// insertion-channel check (once per run).
+/// insertion-channel check (once per run). `ways` gets what its motions have seen of the
+/// requirements.
 fn assemble_deliverable(
     design: &datum_core::ir::Design,
     source: &SourceMap,
@@ -3522,7 +3572,7 @@ fn assemble_deliverable(
     joints: datum_core::joint::JointReport,
     (orders, index): (&mounting_pose::Orders<'_>, usize),
     (first, force): (bool, datum_core::discharge::Status),
-    asked: machine::Asked<'_>,
+    (asked, ways): (machine::Asked<'_>, &mut Vec<gaps::Way>),
 ) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, solve};
     let output = asked.step.map(|(out, _)| out);
@@ -3546,6 +3596,11 @@ fn assemble_deliverable(
     }
 
     let solved = solve(design, &graph);
+    let unplaced = datum_core::stack_height::diagnostics(design, &graph);
+    if !unplaced.is_empty() {
+        report::diagnostics(&unplaced, source);
+        return assemble_the_rest(design, source, &graph, &solved);
+    }
     // The assembly CHECK VIEW (printed threads as conservative cylinders, screwed parts
     // as their turn envelopes) for collision / access / insertion; the design itself for
     // the retention proofs and the export. Identical to `design` without printed threads.
@@ -3664,8 +3719,92 @@ fn assemble_deliverable(
             gate_orders,
             (first, force),
             jobs,
+            ways,
         )
     })
+}
+
+fn report_loose(design: &datum_core::ir::Design, loose: &datum_core::assembly::LooseReport) {
+    if loose.has_loose() {
+        for l in &loose.loose {
+            let residual = if l.residual.is_empty() || l.detail.is_some() {
+                String::new()
+            } else {
+                format!(": residual free DOF {}", l.residual.describe())
+            };
+            let detail = l
+                .detail
+                .as_ref()
+                .map(|d| format!(": {d}"))
+                .unwrap_or_default();
+            let dovetail_only = l.reason == datum_core::assembly::LooseReason::Unretained
+                && !l.claims.is_empty()
+                && l.claims
+                    .iter()
+                    .all(|c| datum_core::assembly::claim_is_dovetail(design, c));
+            report::loose(
+                l.reason.status(),
+                format_args!(
+                    "part #{} ({}){residual}{detail}",
+                    l.member,
+                    if dovetail_only {
+                        "not held in its dovetail: nothing holds the slide back out"
+                    } else {
+                        l.reason.label()
+                    },
+                ),
+            );
+        }
+    } else {
+        report::line("no loose parts: every sub-part is constrained to ground");
+    }
+}
+
+fn report_pairs(collision: &datum_core::assembly_collision::CollisionReport) {
+    for p in &collision.pairs {
+        report::check(
+            "part pairs",
+            p.status,
+            p.status.tag(),
+            format_args!("parts #{} / #{} — {}", p.a, p.b, p.detail),
+        );
+    }
+}
+
+/// The checks of an assembly in which a part has no place: what is loose or collides whatever that place is.
+fn assemble_the_rest(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> ExitCode {
+    let root = datum_core::history::assembly_root(design);
+    let placed = root.and_then(|root| datum_core::stack_height::placed_only(design, root));
+    let design = placed.as_ref().map_or(design, |(placed, _)| placed);
+    let (loose, retention) = loose_report(design, graph, solved, &[]);
+    let retention = datum_core::retention::retention_diagnostics(design, &retention);
+    report::diagnostics(&retention, source);
+    report_loose(design, &loose);
+    let check = datum_core::mechanism::check_view(design);
+    let collision = collision_report(&check, design, graph);
+    report_pairs(&collision);
+    let collides = collision
+        .pairs
+        .iter()
+        .any(|p| p.status == datum_core::discharge::Status::Fail);
+    if loose.has_definite_loose() {
+        report::error("the assembly has loose (under-constrained) part(s)");
+        return ExitCode::FAILURE;
+    }
+    if collides {
+        report::error("the assembly has colliding part(s)");
+        return ExitCode::FAILURE;
+    }
+    report::error(format_args!(
+        "not every part of the assembly has its place (indeterminate), so no more of it was checked; \
+         treat as NOT verified — exit {EXIT_INDETERMINATE}"
+    ));
+    ExitCode::from(EXIT_INDETERMINATE)
 }
 
 /// The gate's insertion order [`assemble_deliverable`] reuses for the deliverable over
@@ -3716,6 +3855,7 @@ fn report_checks(
     gate_orders: &[(usize, datum_core::insertion::InsertionOrder)],
     (first, force): (bool, datum_core::discharge::Status),
     jobs: CheckJobs<'_>,
+    ways: &mut Vec<gaps::Way>,
 ) -> ExitCode {
     let Deliverable {
         design,
@@ -3754,39 +3894,7 @@ fn report_checks(
         ));
     }
     report::diagnostics(&retention_diags, source);
-    if loose.has_loose() {
-        for l in &loose.loose {
-            let residual = if l.residual.is_empty() || l.detail.is_some() {
-                String::new()
-            } else {
-                format!(": residual free DOF {}", l.residual.describe())
-            };
-            let detail = l
-                .detail
-                .as_ref()
-                .map(|d| format!(": {d}"))
-                .unwrap_or_default();
-            let dovetail_only = l.reason == datum_core::assembly::LooseReason::Unretained
-                && !l.claims.is_empty()
-                && l.claims
-                    .iter()
-                    .all(|c| datum_core::assembly::claim_is_dovetail(design, c));
-            report::loose(
-                l.reason.status(),
-                format_args!(
-                    "part #{} ({}){residual}{detail}",
-                    l.member,
-                    if dovetail_only {
-                        "not held in its dovetail: nothing holds the slide back out"
-                    } else {
-                        l.reason.label()
-                    },
-                ),
-            );
-        }
-    } else {
-        report::line("no loose parts: every sub-part is constrained to ground");
-    }
+    report_loose(design, &loose);
 
     // With the jobs on their own threads, this thread runs its own remaining checks (an
     // unsettled motion check, the accessibility scan) before it waits for them; otherwise
@@ -3799,14 +3907,7 @@ fn report_checks(
 
     // (3) Assembly collision in the solved positions.
     let collision = jobs.collision.get();
-    for p in &collision.pairs {
-        report::check(
-            "part pairs",
-            p.status,
-            p.status.tag(),
-            format_args!("parts #{} / #{} — {}", p.a, p.b, p.detail),
-        );
-    }
+    report_pairs(&collision);
     // A `panel_mount(hole, part, nut)`'s nut against every member but its own part.
     for n in &collision.nuts {
         report::check(
@@ -3862,16 +3963,13 @@ fn report_checks(
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
-    let motion = if let Some(r) = settled_motion {
-        print_motion(design, graph, &r);
-        Some(r)
-    } else if !has_motion {
-        None
-    } else {
-        let r = unsettled_motion.unwrap_or_else(|| motion_check(check, design, graph, side, steps));
-        print_motion(design, graph, &r);
-        Some(r)
-    };
+    let motion = settled_motion.or_else(|| {
+        let unsettled = || motion_check(check, design, graph, side, steps);
+        has_motion.then(|| unsettled_motion.unwrap_or_else(unsettled))
+    });
+    if let Some(r) = &motion {
+        ways.extend(print_motion(design, graph, r, asked.number));
+    }
     machine.report(motion.as_ref(), &loose);
 
     // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
@@ -4257,11 +4355,24 @@ fn report_checks(
             ExitCode::from(EXIT_INDETERMINATE)
         } else {
             if unwritten == ExitCode::SUCCESS {
-                report::line(
-                    "OK: assembly is fully constrained, with no collisions, all fasteners \
-                     reachable, a collision-free insertion order, and every insertion channel \
-                     clears its insert",
-                );
+                let of_these = if asked.left_out.not_checked > 0 {
+                    " of the parts that are emitted here"
+                } else {
+                    ""
+                };
+                match asked.left_out.joins_nothing {
+                    0 => report::line(format_args!(
+                        "OK: assembly is fully constrained, with no collisions, all fasteners \
+                         reachable{of_these}, a collision-free insertion order, and every \
+                         insertion channel clears its insert"
+                    )),
+                    n => report::line(format_args!(
+                        "OK, but for {n} connector(s) that join nothing (W0368, above): they are \
+                         not checked. The assembly without them is fully constrained, with no \
+                         collisions, a collision-free insertion order, and every insertion \
+                         channel clears its insert"
+                    )),
+                }
             }
             ExitCode::SUCCESS
         }
@@ -6023,12 +6134,14 @@ fn accessibility_check(
 }
 
 /// Print the motion report: one line per swept motion, then every pair that collides or
-/// could not be measured, every joint pushed out of range.
+/// could not be measured, every joint pushed out of range. Returned is what the sweeps have seen
+/// of the `clearance` requirements, to be told with them. `emit`: which one was swept.
 fn print_motion(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     r: &datum_core::motion_check::MotionReport,
-) {
+    emit: usize,
+) -> Vec<gaps::Way> {
     use datum_core::discharge::Status;
     use datum_core::motion_check::Shown;
     let names = datum_core::assembly::member_display_names(design, graph);
@@ -6045,8 +6158,11 @@ fn print_motion(
             Status::Indeterminate.tag(),
             format_args!("motion — {e}"),
         );
-        return;
+        return Vec::new();
     }
+    let required = datum_core::motion_check::required_gaps(design, graph);
+    let named = required.values().flatten().copied().collect();
+    let mut ways = Vec::new();
     for s in &r.sweeps {
         let spec = &design.mech_joints[s.joint];
         let unit = |v: f64| Shown::of(design, s.joint).text(v);
@@ -6118,7 +6234,8 @@ fn print_motion(
                 format_args!("{}", u.text(unit)),
             );
         }
-        gaps::print(design, s, nm);
+        gaps::Others::of(s, &named).print(design, s, nm);
+        ways.extend(gaps::ways(design, s, &required, emit, nm));
         // No `at` names the drive: say how far the one taken for it takes the others.
         if !s.partly.is_empty() {
             let part = |&(k, from, to): &(usize, f64, f64)| {
@@ -6169,6 +6286,7 @@ fn print_motion(
             "note: pivot #{j}{parts} turns freely and no swept motion turns it: its turn is not checked for collisions (give it a range to sweep it)"
         ));
     }
+    ways
 }
 
 /// Without OCCT there is no kernel to measure overlap, so every pair is
@@ -6644,8 +6762,30 @@ fn discharge_obligations(
     within: Within,
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
+    ways: &[gaps::Way],
 ) -> ExitCode {
-    discharge_obligations_with_backend(design, source, within, fem, roots, None)
+    discharge_obligations_with_backend(design, source, within, fem, (roots, ways), None)
+}
+
+/// A design without obligations: it is verified where each part of it has its place.
+fn nothing_to_discharge(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    roots: &[datum_core::ir::ShapeId],
+) -> ExitCode {
+    let graphs = datum_core::joint::deliverable_graphs(design, roots);
+    let unplaced = |g| datum_core::stack_height::diagnostics(design, g);
+    let unplaced: Vec<datum_core::Diagnostic> = graphs.iter().flat_map(unplaced).collect();
+    if unplaced.is_empty() {
+        report::line("OK: no obligations to discharge");
+        return ExitCode::SUCCESS;
+    }
+    report::diagnostics_once(&unplaced, source);
+    report::error(format_args!(
+        "not every part of what is emitted has its place, so the design was not verified — exit \
+         {EXIT_INDETERMINATE}"
+    ));
+    ExitCode::from(EXIT_INDETERMINATE)
 }
 
 #[cfg(feature = "occt")]
@@ -6654,13 +6794,12 @@ fn discharge_obligations_with_backend(
     source: &SourceMap,
     within: Within,
     fem: bool,
-    roots: &[datum_core::ir::ShapeId],
+    (roots, ways): (&[datum_core::ir::ShapeId], &[gaps::Way]),
     backend: Option<&mut datum_occt::OcctBackend>,
 ) -> ExitCode {
     use datum_core::discharge::Status;
     if design.obligations.is_empty() {
-        report::line("OK: no obligations to discharge");
-        return ExitCode::SUCCESS;
+        return nothing_to_discharge(design, source, roots);
     }
 
     let mut owned_backend;
@@ -6708,7 +6847,7 @@ fn discharge_obligations_with_backend(
         report::diagnostics(&turns, source);
     }
 
-    print_obligation_results(design, &report, source, within);
+    print_obligation_results(design, &report, source, within, ways);
     report::diagnostics(&report.unbuilt, source);
 
     let not_run = report
@@ -6742,7 +6881,7 @@ fn discharge_obligations_with_backend(
             report.indeterminate()
         )),
         Status::Indeterminate => report::error(
-            "an emitted deliverable could NOT be built, so the design was not verified — exit 3",
+            "an emitted deliverable could NOT be built, or not with all of its parts, so the design was not verified — exit 3",
         ),
         // (The sum says it.)
         Status::Pass if within.short() => {}
@@ -6751,11 +6890,14 @@ fn discharge_obligations_with_backend(
     status_exit(status)
 }
 
+/// `ways`: what was seen on the way of the requirements of `design`, if `report` has a result for each
+/// of them, in their order; else empty.
 fn print_obligation_results(
     design: &datum_core::ir::Design,
     report: &datum_core::discharge::DischargeReport,
     source: &SourceMap,
     within: Within,
+    ways: &[gaps::Way],
 ) {
     // Render each obligation result as a localized diagnostic (caret at the
     // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
@@ -6771,8 +6913,15 @@ fn print_obligation_results(
     } else {
         (report.results.iter().map(full).collect(), None)
     };
-    for (r, text) in report.results.iter().zip(lines) {
-        report::finding("obligation", r.status, r.status.tag(), text);
+    for (i, (r, text)) in report.results.iter().zip(lines).enumerate() {
+        let on_the_way = match design.obligations.get(i) {
+            Some(o) if !ways.is_empty() => gaps::Way::under(ways, o),
+            _ => Vec::new(),
+        };
+        report::requirement(r.status, text, gaps::Way::records(&on_the_way));
+        for line in gaps::Way::lines(&on_the_way) {
+            report::line(format_args!("  gap: {line}"));
+        }
         requirements::place_record(design, source, r);
     }
     report::line(format_args!(
@@ -6798,9 +6947,10 @@ fn discharge_remaining_obligations(
     within: Within,
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
+    ways: &[gaps::Way],
 ) -> ExitCode {
     discharge_after_spring_gate(design, |design| {
-        discharge_obligations(design, source, within, fem, roots)
+        discharge_obligations(design, source, within, fem, roots, ways)
     })
 }
 
@@ -6868,15 +7018,15 @@ fn discharge_obligations(
     within: Within,
     _fem: bool,
     roots: &[datum_core::ir::ShapeId],
+    _ways: &[gaps::Way],
 ) -> ExitCode {
     if design.obligations.is_empty() {
-        report::line("OK: no obligations to discharge");
-        return ExitCode::SUCCESS;
+        return nothing_to_discharge(design, source, roots);
     }
     // Where a part is needs no kernel.
     let placed = placed(design, roots);
     if !placed.results.is_empty() {
-        print_obligation_results(design, &placed, source, within);
+        print_obligation_results(design, &placed, source, within, &[]);
     }
     let n = design
         .obligations
