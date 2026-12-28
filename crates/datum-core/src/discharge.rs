@@ -56,6 +56,7 @@ use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
 
+mod effort;
 mod held;
 mod references;
 use held::{
@@ -428,6 +429,9 @@ pub fn discharge_spring_forces(
     }
 }
 
+/// Ends the detail of a limit on an effort that nothing is known of along the travel.
+const BUILT_ONLY: &str = "; in the built position only";
+
 struct SpringMetrics {
     forces: SpringForces,
     statics: std::collections::BTreeMap<usize, Vec<(usize, ObligationResult)>>,
@@ -498,40 +502,51 @@ impl SpringMetrics {
                 continue;
             }
 
+            let limits: Vec<_> = applicable
+                .iter()
+                .map(|&(_, obligation, pred, drive)| effort::Limit {
+                    obligation,
+                    pred,
+                    drive,
+                })
+                .collect();
             let mark = backend.arena_mark();
-            let proof = lower_with_placements(&scoped, backend)
-                .ok()
-                .map(|(_, placements)| {
-                    let base = crate::assembly::solve(&scoped, &graph);
-                    let members: Vec<_> = graph
-                        .parts
-                        .iter()
-                        .map(|p| placement_of(&placements, p.shape))
-                        .collect();
-                    FinishedStatics::measure(&scoped, &graph, &base, &members, backend).1
-                });
-            let arena_ok = backend.arena_truncate(mark).is_ok();
-            for (i, o, p, driver) in applicable {
+            // Each limit as built, and over the travel.
+            let mut told: Option<Vec<[Option<ObligationResult>; 2]>> =
+                lower_with_placements(&scoped, backend)
+                    .ok()
+                    .and_then(|(_, placements)| {
+                        let base = crate::assembly::solve(&scoped, &graph);
+                        let members: Vec<_> = graph
+                            .parts
+                            .iter()
+                            .map(|p| placement_of(&placements, p.shape))
+                            .collect();
+                        let (model, proof) =
+                            FinishedStatics::measure(&scoped, &graph, &base, &members, backend);
+                        let built = proof.equilibrium.as_ref();
+                        let machine = crate::motion_check::effort::Machine {
+                            design: &scoped,
+                            graph: &graph,
+                            model: &model?,
+                            base: &base,
+                            members: &members,
+                        };
+                        let sweeps = machine.sweeps(backend);
+                        let mut told = Vec::with_capacity(limits.len());
+                        for l in &limits {
+                            let travel = l.over_travel(built, &machine, &sweeps, backend);
+                            told.push([built.and_then(|b| l.as_built(b)), Some(travel)]);
+                        }
+                        Some(told)
+                    });
+            if backend.arena_truncate(mark).is_err() {
+                told = None;
+            }
+            for (k, (i, o, p, _)) in applicable.into_iter().enumerate() {
                 let mut result = None;
-                if let Some(eq) = proof
-                    .as_ref()
-                    .and_then(|p| p.equilibrium.as_ref())
-                    .filter(|_| arena_ok)
-                {
-                    result = match p.metric {
-                        Metric::StopReaction(id) => eq
-                            .stops
-                            .iter()
-                            .find(|s| s.site == id)
-                            .map(|s| bounded_reaction(o, p, s.bounds, s.reaction.value())),
-                        _ => eq
-                            .drivers
-                            .iter()
-                            .find(|d| Some(d.joint) == driver && d.component == 0)
-                            .and_then(|d| d.effort.value())
-                            .map(|value| measured_obligation(o, p, value)),
-                    };
-                    if result
+                if let Some([built, travel]) = told.as_mut().and_then(|t| t.get_mut(k)) {
+                    if built
                         .as_ref()
                         .is_none_or(|r| r.status == Status::Indeterminate && r.measured.is_none())
                     {
@@ -540,6 +555,7 @@ impl SpringMetrics {
                             p.span,
                         ).with_code("W0833"));
                     }
+                    result = travel.take();
                 }
                 let result = result.unwrap_or_else(|| {
                     indeterminate_obligation(
@@ -623,7 +639,16 @@ fn bounded_reaction(
 }
 
 #[derive(Default)]
-struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<(usize, Option<f64>)>>);
+struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<SpringForce>>);
+
+/// The effort of a spring in one emitted pose.
+struct SpringForce {
+    /// The number of the pose, from 1.
+    pose: usize,
+    value: Option<f64>,
+    /// The machine has a drive, and the effort is that of the built position.
+    driven: bool,
+}
 
 /// A leaf's point force needs its finished root and bearing pad. Lower those
 /// actual members at the assembly's solved poses, sharing a pad used by several
@@ -763,12 +788,13 @@ impl SpringForces {
             if backend.arena_truncate(mark).is_err() {
                 values.clear();
             }
+            let driven = crate::motion_check::drives::moves(&scoped, &graph);
             for id in sites {
-                forces
-                    .0
-                    .entry(id)
-                    .or_default()
-                    .push((i + 1, values.get(&id).copied()));
+                forces.0.entry(id).or_default().push(SpringForce {
+                    pose: i + 1,
+                    value: values.get(&id).copied(),
+                    driven,
+                });
             }
         }
         forces
@@ -789,9 +815,9 @@ impl SpringForces {
         };
         poses
             .iter()
-            .map(|(i, force)| {
-                let mut result = match force {
-                    Some(force) => measured_obligation(obligation, pred, *force),
+            .map(|force| {
+                let mut result = match force.value {
+                    Some(value) => measured_obligation(obligation, pred, value),
                     None => indeterminate_obligation(
                         obligation,
                         if matches!(pred.metric, Metric::SpringTorque(_)) {
@@ -801,10 +827,14 @@ impl SpringForces {
                         },
                     ),
                 };
+                if force.driven && force.value.is_some() && result.status != Status::Fail {
+                    result.detail.push_str(BUILT_ONLY);
+                }
                 if poses.len() > 1 {
-                    result
-                        .detail
-                        .push_str(&format!(" (spring #{} in emitted pose #{i})", id.0));
+                    result.detail.push_str(&format!(
+                        " (spring #{} in emitted pose #{})",
+                        id.0, force.pose
+                    ));
                 }
                 result
             })
