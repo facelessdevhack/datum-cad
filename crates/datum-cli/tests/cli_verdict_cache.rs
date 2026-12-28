@@ -616,7 +616,8 @@ fn a_capture_that_cannot_start_never_changes_or_poisons_the_output() {
 #[test]
 fn a_run_with_poses_stores_no_spring_check() {
     let dir = tmp("poses");
-    let case = "examples/spring_plunger.datum";
+    // (A spring over the range of a drive.)
+    let case = "examples/compression_spring_travel.datum";
     for (poses, reused) in [(&["--poses", "3"][..], false), (&[], true)] {
         let cache = dir.join(format!("cache{}", poses.len()));
         datum(&[&["assembly", case], poses].concat(), Some(&cache), &[]);
