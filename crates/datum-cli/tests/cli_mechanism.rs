@@ -360,9 +360,10 @@ fn a_lever_pinned_in_a_glued_bracket_must_be_stopped_both_ways() {
     let (code, out) = run(&["assembly", &capped]);
     assert!(!out.contains("NOT RETAINED"), "{out}");
     assert!(
-        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #0")
+        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #1")
             && out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #3"),
-        "the base holds the lever down, the glued cap holds it on its pin:\n{out}"
+        "the bracket is under the lever however it is turned (the base only as it is drawn), the glued \
+         cap holds it on its pin:\n{out}"
     );
     assert!(out.contains("no loose parts"), "{out}");
     // The lever carries the pin and turns in the bracket's bore: each side named by its role.
@@ -778,7 +779,13 @@ fn the_motion_sweep_finds_a_collision_inside_the_range() {
     let (code, out) = run(&["assembly", &post]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("FAIL: motion of pivot #0"), "{out}");
-    assert!(out.contains("collide at driver"), "{out}");
+    // The place in degrees, as the headline of the sweep counts it.
+    let at = out
+        .split("collide at driver ")
+        .nth(1)
+        .and_then(|t| t.split('°').next());
+    let at: f64 = at.and_then(|t| t.parse().ok()).expect("a place in degrees");
+    assert!((-30.0..=60.0).contains(&at) && at > 5.0, "{out}");
 }
 
 /// The four-bar with every hub held: a cap glued on each pin's top keeps the hub on it, so
@@ -847,12 +854,21 @@ fn a_coupled_joint_pushed_past_its_range_fails_the_motion() {
         "{out}"
     );
     assert!(out.contains("2 joint(s) moving with it"), "{out}");
-    // Ranged −10°..10°, the first crank's −30° takes it out of its range.
-    let narrow = write(
-        &dir,
-        "narrow.datum",
-        &capped_fourbar(", -10deg, 10deg", "40mm"),
+    // Ranged −10°..10° and nothing says which crank drives: the second does, as the first can
+    // follow it, and the report says how far the first one gets.
+    let narrow = capped_fourbar(", -10deg, 10deg", "40mm");
+    let unsaid = write(&dir, "unsaid.datum", &narrow);
+    let (code, out) = run(&["assembly", &unsaid]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("PASS: motion of pivot #1 from -10.00° to 10.00°")
+            && out.contains("pivot #0 moves from -10.00° to 10.00° of its -30.00° to 60.00°"),
+        "{out}"
     );
+    // With the first one the drive its −30° takes the second out of its range.
+    let driven = narrow.replace("-30deg, 60deg)", "-30deg, 60deg, 0deg)");
+    assert_ne!(driven, narrow);
+    let narrow = write(&dir, "narrow.datum", &driven);
     let (code, out) = run(&["assembly", &narrow]);
     assert_eq!(code, Some(1), "{out}");
     assert!(
@@ -1133,4 +1149,17 @@ fn every_command_tells_once_that_the_source_leaves_a_pose_open() {
     let right = four_bars("40mm", "3deg", ", -2deg, 2deg, -1deg");
     let (exit, out) = run(&["check", &write(&dir, "right.datum", &right)]);
     assert!(exit == Some(0) && !out.contains("[W"), "{out}");
+}
+
+// Value: protects=the gap line of a screwed part says that it was measured at every angle of the screw, not as drawn; fails_when=the line names the bare part; why_new=no test read what a gap line says beside the part's name; seam=PairGap::with; no_claim=the number
+#[test]
+fn a_gap_to_a_screwed_part_says_at_which_angle_it_was_measured() {
+    let dir = scratch("screw_gap");
+    let ranged = pivot_demo("5mm").replace("bore));\n", "bore), 0deg, 90deg);\n");
+    let f = write(&dir, "pivot.datum", &ranged);
+    let (_, out) = run(&["assembly", &f]);
+    assert!(
+        out.contains("gap: `bolt` at any angle of the screw / `link` — smallest gap seen "),
+        "{out}"
+    );
 }

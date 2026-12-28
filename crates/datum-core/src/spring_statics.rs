@@ -210,6 +210,28 @@ pub fn requested(design: &Design) -> bool {
         })
 }
 
+/// Whether a stop, a load, a spring or the effort of a drive that is asked for belongs to the assembly
+/// `graph`: a design keeps those of all its assemblies.
+pub fn has_forces(design: &Design, graph: &AssemblyGraph) -> bool {
+    let bindings = SpringBindings::new(design, graph);
+    let here = |f: PartFrame| bindings.owner(f) != Owner::Missing;
+    let drives = design.obligations.iter().filter_map(|o| {
+        let p = o.predicate.as_ref()?;
+        let (a, b, _) = drive_metric(p.metric)?;
+        Some([a, b].map(|interface| PartFrame {
+            interface,
+            span: p.span,
+        }))
+    });
+    let stops = design.spring_stops.iter().map(|s| [s.support, s.hit]);
+    stops.chain(drives).any(|ends| ends.into_iter().all(here))
+        || design.applied_loads.iter().any(|l| here(l.site))
+        || design
+            .spring_sites
+            .iter()
+            .any(|s| !matches!(bindings.resolve(s), Ok(None)))
+}
+
 fn drive_metric(metric: Metric) -> Option<(usize, usize, bool)> {
     match metric {
         Metric::DriveForce(a, b) => Some((a, b, false)),

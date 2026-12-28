@@ -822,10 +822,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #148, #151,
 #153 to #155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266,
 #271, #295, #304, #318, #319, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371,
-#372, #374 to #377, #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402, #406 to #409, #411, #412, #414 to #418, #420, #421, #424, #426
-to #428. Worst first (label `P1`): #374, #375, #402, #406, #411.
+#374 to #377, #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402, #406 to #409, #412, #414, #415, #417, #418, #420, #421, #424, #426 to
+#428, #430, #431, #433 to #437, #439 to #441. Worst first (label `P1`): #374, #375, #402, #406, #439.
 
 ## Completed
+
+- **[P2] Placed copies of a joined pair (#372)** — **Completed:** v0.46.23.0 (2026-12-28). `seating.rs`, `holds_inside_each`: where both sides of a connector are in the same members, it holds inside each of them and joins none to another.
+
+- **[P1] Joints that `datum simulate` missed (#411, #416)** — **Completed:** v0.46.22.0 (2026-12-28). `datum-fem/src/assembly/joints.rs`: every overlap of two facets counts, each place of a joint is held against the exact surfaces and compared with itself on both meshes; what is not found is `W0810`, a gap not measured on both is `W0808`.
 
 - **[P1] What counts as nothing on the way of a part or a bolt (#218, #322)** — **Completed:** v0.46.20.0 (2026-12-28). `insertion/shares.rs`: what two parts share at their place may stay, up to 0.004 mm times the cross-section, and must not grow by more than 0.01 mm³ on the way; bolts have no such excuse.
 

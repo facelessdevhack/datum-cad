@@ -5,7 +5,7 @@
 //! - with every shortcut off ([`SHORTCUTS`]): nothing read from a cache, the checks one after the
 //!   other on the main thread, each backend building its own collision meshes, the exhaustive
 //!   insertion-order search, every sample of a sweep measured by the kernel. This is the
-//!   REFERENCE;
+//!   REFERENCE (of a gap line all but [`gap_bounds`]);
 //! - by default, every check lane running, while it fills a verdict cache;
 //! - replayed from that cache; and `datum verify` after it reports what a `datum verify` that
 //!   measures reports;
@@ -27,6 +27,7 @@ use std::process::Command;
 #[macro_use]
 mod in_parts;
 mod designs;
+mod gap_bounds;
 
 /// A shortcut `datum assembly` takes by default.
 struct Shortcut {
@@ -146,6 +147,17 @@ impl Run {
         done.collect()
     }
 
+    /// The report for the comparison with one made without collision meshes.
+    fn without_bounds(&self) -> Run {
+        Run {
+            code: self.code,
+            stdout: gap_bounds::left_out(&self.stdout),
+            stderr: self.stderr.clone(),
+            cache: Vec::new(),
+            gate_reused: self.gate_reused,
+        }
+    }
+
     /// What differs from the report `want`, `how` this one came about.
     fn differences(&self, how: &str, want: &Run) -> Vec<String> {
         let mut out = Vec::new();
@@ -184,7 +196,12 @@ fn blame(design: &Path, off: &[(&str, &str)], default: &Run) -> Vec<String> {
     let mut out = default.differences("only recorded in the verdict cache", &plain);
     for &switch in off {
         let alone = datum("assembly", design, None, &[LANES, switch]);
-        out.extend(alone.differences(&format!("{}={} alone", switch.0, switch.1), &plain));
+        let how = format!("{}={} alone", switch.0, switch.1);
+        out.extend(if switch.0 == "DATUM_MESH_COLLISION" {
+            (alone.without_bounds()).differences(&how, &plain.without_bounds())
+        } else {
+            alone.differences(&how, &plain)
+        });
     }
     if out.is_empty() {
         out.push(format!(
@@ -282,7 +299,10 @@ fn compare(design: &Path, dir: &Path, spread: bool) -> Vec<String> {
             }
         }
         let reference = reference.join().expect("the reference run");
-        let differs = default.differences("the default run against the reference", &reference);
+        let differs = (default.without_bounds()).differences(
+            "the default run against the reference",
+            &reference.without_bounds(),
+        );
         if !differs.is_empty() {
             out.extend(differs);
             out.extend(blame(design, &off, &default));
