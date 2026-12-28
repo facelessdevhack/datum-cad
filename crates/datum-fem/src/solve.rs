@@ -86,8 +86,7 @@ impl Default for Limits {
 
 /// A concave boundary edge is a sharp RE-ENTRANT edge (a stress singularity,
 /// [`SingularEdge::ReentrantCorner`]) when the outward normals of its two facets
-/// turn by more than this, degrees (interior angle above 180° + this). Part of
-/// the cache key.
+/// turn by more than this, degrees (interior angle above 180° + this).
 pub const REENTRANT_TURN_DEG: f64 = 60.0;
 
 /// A node near several kinds belongs to the first in this order.
@@ -269,7 +268,7 @@ pub struct Field {
     pub interlayer: Vec<f64>,
     /// Safety factor per node, min over the in-plane and interlayer checks.
     pub safety_factor: Vec<f64>,
-    /// `true` for nodes inside the fixture-rim exclusion zone.
+    /// `true` for nodes inside an edge zone of any kind ([`SingularEdge`]).
     pub excluded: Vec<bool>,
 }
 

@@ -184,18 +184,12 @@ pub enum FemError {
         detail: String,
     },
     /// An assembly's CONTACT solve did not converge (structural solver cut the increment back
-    /// until it gave up): a member held only by frictionless / open contact, a gap that
-    /// never closes, a load that slides a joint apart. Could not be measured
-    /// (INDETERMINATE), never a number.
+    /// until it gave up). INDETERMINATE.
     ContactNotConverged {
         detail: String,
     },
     /// A fastener's preload (a contact case, a nonzero target) could not be applied or
-    /// its force not measured on a mesh level — a printed screw without a flat head face
-    /// bearing on a member ahead of the hole entry (a conical head, a shoulder seated at
-    /// the entry: no free shank), or with a free shank shorter than half an element: the
-    /// joint would be analysed without the clamping it has, so the case is not measured
-    /// (INDETERMINATE), never a number without the preload.
+    /// its force not measured on a mesh level (INDETERMINATE).
     PreloadNotApplied {
         name: String,
         detail: String,

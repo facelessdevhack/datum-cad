@@ -1,11 +1,6 @@
-//! The gmsh run is fully pinned (determinism invariant): one thread, fixed
-//! 2D/3D algorithms, fixed random seed, second-order tetrahedra with
-//! straight-sided (linear-placed) mid-edge nodes, ASCII msh 4.1, and only the
-//! tetrahedra of a single physical volume are written. EVERY option that
-//! shapes the mesh is written explicitly, defaults included
-//! (`PINNED_IMPORT_OPTIONS`, `PINNED_MESH_OPTIONS`), so a changed gmsh
-//! default can never change a mesh silently. The library worker disables
-//! loading configuration files. An explicitly selected legacy executable
+//! The options in `PINNED_IMPORT_OPTIONS` and `PINNED_MESH_OPTIONS` are written explicitly,
+//! defaults included. They are not every option that shapes the mesh
+//! (`Mesh.OldInitialDelaunay2D` does, too). An explicitly selected legacy executable
 //! uses the private work directory as `GMSH_HOME`.
 //!
 //! Pinned options make the run deterministic per gmsh build, not identical
@@ -16,9 +11,7 @@
 //! ≈ 0.1 %). A resolved stress does not notice; a peak at a feature smaller
 //! than the elements on it is mesh noise (a 1.4 mm fillet meshed at h = 2 mm
 //! without the curvature refinement below: ±10 % between builds or random
-//! seeds), which the convergence gate rightly refuses. The gmsh version is
-//! part of the result-cache key, and every analysis reports it.
-//!
+//! seeds), which the convergence gate rightly refuses.
 //!
 //! ## Curvature refinement (small fillets)
 //!
@@ -40,18 +33,13 @@ use crate::tools::Toolchain;
 /// Pre-mesh estimate of gmsh tetrahedra per unit `volume / h³`.
 ///
 /// Measured on gmsh 4.12.1 (Delaunay 3D, uniform size h) for boxes: about
-/// 5.1 tets per h³ of solid volume. The estimate uses a slightly lower value
-/// so the pre-check only rejects requests that are certainly over the cap;
-/// the exact post-mesh count catches the rest.
+/// 5.1 tets per h³ of solid volume.
 pub const TETS_PER_CUBIC_SIZE: f64 = 4.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Geometry {
     /// A STEP file's bytes (production path: datum's byte-deterministic STEP
-    /// export). Units are millimetres (gmsh `Geometry.OCCTargetUnit = "MM"`).
-    /// Every solid is meshed on its own: touching solids are NOT glued, so
-    /// each one needs its own fixture ([`FemError::Unconstrained`] otherwise).
-    /// Pass one part (one solid) per analysis.
+    /// export), read in millimetres. Pass one part (one solid) per analysis.
     Step(Vec<u8>),
     /// A gmsh `.geo` script that builds the solid(s) with the OpenCASCADE
     /// kernel (`SetFactory("OpenCASCADE"); Box(1) = {...};`). Test-only
@@ -70,8 +58,6 @@ impl Geometry {
             .map_err(|e| FemError::io(format!("read STEP {}", path.display()), e))
     }
 
-    /// The bytes that identify this geometry (STEP bytes or script text);
-    /// hashed into the result-cache key.
     pub fn content_bytes(&self) -> &[u8] {
         match self {
             Geometry::Step(b) => b,
@@ -125,10 +111,8 @@ pub struct CurvatureSizing {
     pub min_size: f64,
 }
 
-/// The curvature refinement of an analysis (part of
-/// [`crate::Settings`] and so of the cache key): the base level's elements
-/// per turn and floor fraction, scaled per level by [`CurvatureRefinement::at`]
-/// so the refined level refines curved faces by the same factor as h.
+/// The curvature refinement of an analysis: the base level's elements
+/// per turn and floor fraction.
 ///
 /// The defaults ([`DEFAULT_CURVATURE_ELEMENTS`],
 /// [`DEFAULT_CURVATURE_MIN_FRACTION`]) were chosen by measurement (gmsh 4.14,
@@ -168,11 +152,7 @@ impl CurvatureRefinement {
         min_size_fraction: 1.0,
     };
 
-    /// The sizing of a level meshed at `h` that is `scale` × the base size
-    /// (`1` for the base level, the refinement factor `r` for the refined
-    /// one): `elements_per_turn / scale` elements per turn (rounded; exact for
-    /// the default 12 and `r = 0.6`: 20) and a floor of `min_size_fraction ×
-    /// h`. `None` when disabled.
+    /// The sizing of a level meshed at `h` mm, `scale` × the base size. `None` when disabled.
     pub fn at(&self, h: f64, scale: f64) -> Option<CurvatureSizing> {
         if self.elements_per_turn == 0 {
             return None;
@@ -209,9 +189,7 @@ pub struct MeshOptions {
     pub local: Vec<LocalSize>,
     /// Curvature sizing (`None`: sizes from h and `local` only).
     pub curvature: Option<CurvatureSizing>,
-    /// Maximum number of tetrahedra (A4). Checked twice: before 3D meshing
-    /// from the solid volume ([`TETS_PER_CUBIC_SIZE`]), and exactly on the
-    /// written mesh before it is parsed.
+    /// Maximum number of tetrahedra (A4).
     pub element_cap: u64,
     pub timeout: Duration,
 }
@@ -379,9 +357,6 @@ impl TetMesh {
                 used[v as usize] = true;
             }
             for &v in &el[1..] {
-                // Both ends re-resolved to their CURRENT roots on every union: a
-                // stale root (one already linked below another) must never be
-                // re-parented, or the subtree it led is cut off as a phantom piece.
                 let a = find(&mut parent, el[0]);
                 let b = find(&mut parent, v);
                 if a != b {
@@ -407,17 +382,12 @@ impl TetMesh {
 /// Options the driver pins BEFORE the geometry is loaded: threads, verbosity
 /// and the OpenCASCADE STEP import (unit, scale, no healing).
 ///
-/// Every value is written explicitly, even where it equals the gmsh default,
-/// so a gmsh upgrade that changes a default cannot silently change datum's
-/// meshes (the result-cache key covers this source through
-/// [`crate::cache::SOURCE_HASH`]). The values are the defaults of both gmsh
+/// The values are the defaults of both gmsh
 /// 4.12.1 and 4.14.0 (`gmsh -help_options`) except where datum needs another
 /// (one thread, millimetres, Tet10 with straight mid-edge nodes, msh 4.1 of
 /// the physical volume). Each name exists in both versions — gmsh 4.14 renamed
 /// e.g. `Mesh.MinimumCircleNodes` to `Mesh.MinCircleNodes` but keeps the old
-/// name, which 4.12 needs. A future gmsh that drops a pinned option prints
-/// `Error : Unknown number option`, which [`mesh_geometry`] reports as
-/// [`FemError::MeshFailed`]: a removed option fails loudly, it never drifts.
+/// name, which 4.12 needs.
 const PINNED_IMPORT_OPTIONS: &[(&str, &str)] = &[
     ("General.Terminal", "1"),
     ("General.Verbosity", "4"),

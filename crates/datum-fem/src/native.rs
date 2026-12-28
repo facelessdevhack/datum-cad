@@ -29,8 +29,7 @@ fn failure(detail: impl fmt::Display) -> FemError {
     }
 }
 
-/// A scoped timer signals FieldCraft's cooperative cancellation points. All work
-/// (including the timer) has finished by the time the result is returned.
+/// A scoped timer signals FieldCraft's cooperative cancellation points.
 pub(crate) fn bounded<T>(
     timeout: Duration,
     solve: impl FnOnce() -> Result<T, FemError>,
@@ -579,5 +578,15 @@ mod tests {
             })
         );
         assert!(progress::current().is_none());
+    }
+
+    #[test]
+    fn a_solve_that_ends_in_time_does_not_wait_for_its_deadline() {
+        let limit = Duration::from_secs(3);
+        assert_eq!(
+            bounded(limit, || Ok(7)),
+            Ok(7),
+            "every solve would last until its deadline and be reported as too slow"
+        );
     }
 }

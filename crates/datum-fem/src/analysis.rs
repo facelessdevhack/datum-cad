@@ -96,12 +96,9 @@ pub struct Settings {
     /// Base (coarse) mesh size h, mm.
     pub mesh_size: f64,
     /// Local refinement boxes at the base level (e.g. around a small load
-    /// region); the refined level scales each box's size by
-    /// [`ConvergencePolicy::refinement`] like h. Part of the cache key.
+    /// region).
     pub local_sizes: Vec<LocalSize>,
-    /// Curvature-based local refinement of small fillets / holes / rounds
-    /// (default on; [`CurvatureRefinement::at`] scales it per level like h).
-    /// Part of the cache key.
+    /// Curvature-based local refinement of small fillets / holes / rounds.
     pub curvature: CurvatureRefinement,
     /// Element cap and deadline per mesh or solve.
     pub limits: Limits,

@@ -1,5 +1,4 @@
-//! Static assembly equilibrium in N, mm and MPa. Contact tractions and bolt tensions act on the two
-//! bodies with equal, opposite consistent nodal forces.
+//! Static assembly equilibrium in N, mm and MPa.
 use super::*;
 use crate::case::ResolvedCase;
 use fieldcraft_fem::{DofLayout, DofSet, Elasticity, Formulation, Solid, ThermalStrain};
@@ -27,8 +26,6 @@ fn solver_error(error: impl std::fmt::Display) -> FemError {
     }
 }
 
-/// A thermal strain is internal to the printed screw's free shank. Its nodal equivalent
-/// enters equilibrium and the same strain is subtracted when recovering its stresses.
 struct MaterialField {
     groups: Vec<Elasticity>,
     element_group: Vec<usize>,
@@ -348,11 +345,7 @@ impl<'a> System<'a> {
         });
         let mut bolt_force = vec![None; n_fasteners];
         for (i, b) in self.bolts.iter().enumerate() {
-            // Report the same axial force law used in the equilibrium residual.
             bolt_force[b.fastener] = if stage.preloading && b.preload > 0.0 {
-                // In the tightening step the length DOF is statically condensed:
-                // recover the transmitted force from virtual work of all *other*
-                // forces against a unit tension on this pair of bearing surfaces.
                 balance.as_ref().and_then(|residual| {
                     let (applied, axis, _) = b.force(&u, true, stage.thermal, pre_length[i]);
                     let mut unit = vec![0.0; u.len()];
@@ -469,8 +462,6 @@ impl System<'_> {
                 return Err(solver_error("non-finite assembly force residual"));
             }
             let scale = *reference.get_or_insert(residual);
-            // Use the roundoff floor once the current state carries deformation.
-            // A passive bolt's length scale must not absorb a first nonzero load.
             if residual <= 1e-8 * scale
                 || (roundoff.is_finite() && residual <= roundoff && q.iter().any(|&v| v != 0.0))
             {

@@ -1,10 +1,3 @@
-//! Build script: hash this crate's own source into `DATUM_FEM_SOURCE_HASH`
-//! so the FEM result-cache key changes whenever the code that produces the
-//! results changes (the workspace version is a constant `0.0.0`).
-//!
-//! Deterministic: files are hashed in sorted relative-path order, each as
-//! (path length, path, content length, content), with `/` separators.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

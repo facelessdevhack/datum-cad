@@ -1,10 +1,4 @@
-//! Load cases: fixtures and forces on boundary facets picked by selectors,
-//! resolved against a mesh into fixed nodes and consistent nodal loads.
-//!
-//! Resolution enforces the no-false-PASS rules (A8): a region that selects
-//! zero facets, a case without a fixture, a case without a nonzero force, a
-//! force swallowed by a fixture, and a mesh piece without a fixture are all
-//! typed errors, never a solved near-zero stress field.
+//! Load cases: fixtures and forces on boundary facets picked by selectors.
 
 use std::fmt;
 use std::sync::Arc;
@@ -35,9 +29,8 @@ pub type FacetPredicate = Arc<dyn Fn(&FacetGeometry) -> bool + Send + Sync>;
 /// Pass it to [`crate::Engine::analyze_with`] / [`crate::Engine::solve_with`].
 pub trait FacetClassifier {
     /// For every boundary facet in `facets` (in order), whether the region
-    /// named by `key` selects it. Must return exactly `facets.len()` flags and
-    /// be deterministic. An `Err` carries a one-line reason and becomes
-    /// [`FemError::SelectorFailed`] (the analysis could not be measured).
+    /// named by `key` selects it. Must be deterministic. An `Err` carries a one-line
+    /// reason and becomes [`FemError::SelectorFailed`] (the analysis could not be measured).
     fn classify(&mut self, key: &str, facets: &[FacetGeometry]) -> Result<Vec<bool>, String>;
 }
 
@@ -190,8 +183,6 @@ pub struct Fixture {
     pub selector: FacetSelector,
 }
 
-/// A total force, distributed over the selected facets as a uniform traction
-/// (area-weighted), applied as consistent nodal loads.
 #[derive(Debug, Clone)]
 pub struct ForceLoad {
     pub name: String,
@@ -203,9 +194,7 @@ pub struct ForceLoad {
 #[derive(Debug, Clone, Default)]
 pub struct LoadCase {
     pub name: String,
-    /// At least one fixture is required.
     pub fixtures: Vec<Fixture>,
-    /// At least one force with a nonzero vector is required.
     pub forces: Vec<ForceLoad>,
 }
 
@@ -260,8 +249,7 @@ pub struct ForceReport {
     pub area: f64,
     /// The requested total force, N.
     pub requested: Vec3,
-    /// The force applied to the structure, N: always the full `requested`
-    /// force (up to rounding), spread over the free nodes.
+    /// The force applied to the structure, N.
     pub applied: Vec3,
     /// Fraction of the region's consistent load that sat on fixed nodes and
     /// was redistributed to the free ones (`≤ MAX_FIXTURE_SHARE`).
@@ -349,9 +337,7 @@ pub(crate) fn resolve(
     resolve_with(case, mesh, facets, classifier, true)
 }
 
-/// [`resolve`]; `piece_fixtures = false` skips the "every connected mesh piece needs a
-/// fixture" rule — an ASSEMBLY's bodies are separate mesh pieces joined by interfaces
-/// (contact, ties, fasteners), which its own check groups first ([`crate::assembly`]).
+/// `piece_fixtures`: every connected mesh piece needs a fixture.
 pub(crate) fn resolve_with(
     case: &LoadCase,
     mesh: &TetMesh,
@@ -438,9 +424,6 @@ pub(crate) fn resolve_with(
                 fl.name
             )));
         }
-        // Uniform traction over the region. For a straight-sided quadratic
-        // triangle the consistent nodal loads of a uniform traction are 0 at
-        // the corners and t·a/3 at each mid-edge node (∫N_i dA).
         let free_weight: f64 = sel
             .iter()
             .map(|&i| {
@@ -502,4 +485,79 @@ pub(crate) fn resolve_with(
         forces,
         selections,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{cross, dot, scale, sub};
+
+    /// The nodal loads do the work of a uniform traction F / area on every quadratic
+    /// displacement; `dA` integrals over a triangle in closed form.
+    #[test]
+    fn a_force_on_a_region_loads_it_like_a_uniform_pressure() {
+        let tet = |at: Vec3| {
+            let c: [Vec3; 4] = [[0.0; 3], [4.0, 0.0, 0.0], [1.0, 3.0, 0.0], [0.5, 1.0, 5.0]]
+                .map(|p| [p[0] + at[0], p[1] + at[1], p[2] + at[2]]);
+            let mid = |(i, j): (usize, usize)| [0, 1, 2].map(|d| (c[i][d] + c[j][d]) / 2.0);
+            let edges = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)].map(mid);
+            c.into_iter().chain(edges)
+        };
+        // The first piece is loaded on two of its faces, the second one is clamped.
+        let mesh = TetMesh {
+            nodes: tet([0.0; 3]).chain(tet([20.0, 0.0, 0.0])).collect(),
+            elements: vec![
+                std::array::from_fn(|i| i as u32),
+                std::array::from_fn(|i| i as u32 + 10),
+            ],
+        };
+        let force = [30.0, -7.0, 11.0];
+        let loaded = |f: &FacetGeometry| f.centroid[0] < 10.0 && f.normal[1] < 0.1;
+        let case = LoadCase::new("press")
+            .fix(
+                "clamp",
+                FacetSelector::predicate("second", |f| f.centroid[0] > 10.0),
+            )
+            .force("press", FacetSelector::predicate("faces", loaded), force);
+        let facets = mesh.boundary_facets();
+        let faces: Vec<[Vec3; 3]> = facets
+            .iter()
+            .map(|f| facet_geometry(&mesh, f))
+            .filter(loaded)
+            .map(|f| f.corners)
+            .collect();
+        let area = |[a, b, c]: [Vec3; 3]| norm(cross(sub(b, a), sub(c, a))) / 2.0;
+        let total: f64 = faces.iter().map(|&t| area(t)).sum();
+        assert_eq!(faces.len(), 2);
+        assert!((area(faces[0]) - area(faces[1])).abs() > 1.0);
+        let resolved = resolve_with(&case, &mesh, &facets, &mut NoClassifier, false).unwrap();
+        let pressure = scale(force, 1.0 / total);
+        // Displacements 1, x_i and x_i x_j, along the force.
+        let along = |p: Vec3, i: usize| if i == 3 { 1.0 } else { p[i] };
+        for i in 0..4 {
+            for j in i..4 {
+                let nodal: f64 = resolved
+                    .nodal_forces
+                    .iter()
+                    .map(|&(n, f)| {
+                        let p = mesh.nodes[n as usize];
+                        dot(f, force) * along(p, i) * along(p, j)
+                    })
+                    .sum();
+                let exact: f64 = faces
+                    .iter()
+                    .map(|&t| {
+                        let sum = |k| t.iter().map(|&p| along(p, k)).sum::<f64>();
+                        let both: f64 = t.iter().map(|&p| along(p, i) * along(p, j)).sum();
+                        area(t) / 12.0 * (sum(i) * sum(j) + both) * dot(pressure, force)
+                    })
+                    .sum();
+                assert!(
+                    (nodal - exact).abs() < 1e-9 * exact.abs().max(1.0),
+                    "a force of {force:?} N acts with the wrong size or at the wrong place: \
+                     {nodal} instead of {exact} for displacement {i}{j}"
+                );
+            }
+        }
+    }
 }

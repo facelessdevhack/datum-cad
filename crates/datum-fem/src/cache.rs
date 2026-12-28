@@ -1,23 +1,5 @@
-//! Content-addressed result cache.
-//!
-//! Key = SHA-256 over a canonical binary encoding (postcard) of: the cache
-//! format version, this crate's version, a build-time SHA-256 of this
-//! crate's source ([`SOURCE_HASH`]), the geometry bytes' SHA-256, the
-//! load case (names, selector boxes as exact float bits, predicate / external
-//! keys, force vectors as exact bits), the material, the print model, the
-//! analysis settings except the timeout (local refinement boxes included), and
-//! the Gmsh version and numerical backend identity. Values are the [`Analysis`] encoded with postcard.
-//!
-//! ## Failure handling
-//!
-//! A missing, unreadable or foreign entry is a cache miss (recompute). A
-//! failed write is [`FemError::Cache`], which [`crate::Engine::analyze`]
-//! reports as [`crate::Analysis::cache_warning`] — storing is best effort and
-//! never discards a finished result. Entries are written to a uniquely named
-//! temporary file in the cache directory and atomically renamed into place
-//! (`tempfile::NamedTempFile::persist`), so readers never see a partial entry
-//! and concurrent writers (threads or processes) never share a temp file; the
-//! temporary file is deleted on every error path.
+//! Content-addressed result cache. Values are the [`Analysis`] encoded with postcard
+//! (floats stored bit-exact, so a cached rerun returns identical numbers).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -36,9 +18,7 @@ pub const CACHE_FORMAT_VERSION: u32 = 6;
 /// Default size cap of a cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-/// SHA-256 of datum-fem, the GPU adapter and the embedded solver sources,
-/// computed by the build script. Part of every cache key, so any change to
-/// the code that produces results invalidates cached results.
+/// Computed by the build script.
 pub const SOURCE_HASH: &str = env!("DATUM_FEM_SOURCE_HASH");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,9 +95,6 @@ struct AssemblyEntry {
     analysis: crate::assembly::AssemblyAnalysis,
 }
 
-/// The cache key of an assembly analysis request (see the module docs; every body's
-/// geometry, material and print model, the interface model, bonds, fasteners and the
-/// contact distance on top of the single-part key's case and settings).
 pub fn assembly_cache_key(
     problem: &crate::assembly::AssemblyProblem<'_>,
     settings: &Settings,
@@ -274,8 +251,8 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
         gmsh_version: &tools.gmsh.version,
         solver_version: &tools.solver_version,
     };
-    // Encoding plain data into a Vec cannot fail; fall back to an empty
-    // material (a guaranteed-unique-miss key) rather than panicking.
+    // Encoding plain data into a Vec cannot fail (an empty material would be the same key for
+    // every request).
     let material = postcard::to_stdvec(&km).unwrap_or_default();
     let digest = Sha256::digest(&material);
     let hex = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -600,6 +577,354 @@ mod tests {
         assert_eq!(
             hex, SOURCE_HASH,
             "a change in one of these files would leave old strength results in the cache: {names:?}"
+        );
+    }
+
+    #[derive(Clone)]
+    struct Request {
+        geometry: crate::Geometry,
+        case: crate::LoadCase,
+        material: crate::Material,
+        print: crate::PrintModel,
+        settings: Settings,
+        tools: Toolchain,
+        name: &'static str,
+        interface: crate::assembly::InterfaceModel,
+        bonded: Vec<(usize, usize)>,
+        fastener: crate::assembly::Fastener,
+        contact_distance: f64,
+    }
+
+    impl Request {
+        fn part(&self) -> CacheKey {
+            let problem = Problem {
+                geometry: &self.geometry,
+                case: &self.case,
+                material: &self.material,
+                print: &self.print,
+            };
+            cache_key(&problem, &self.settings, &self.tools)
+        }
+
+        /// The request's part is the second member.
+        fn assembly(&self) -> CacheKey {
+            let base = request();
+            let bodies = [&base, self].map(|r| crate::assembly::Body {
+                name: r.name,
+                geometry: &r.geometry,
+                material: &r.material,
+                print: &r.print,
+            });
+            let problem = crate::assembly::AssemblyProblem {
+                bodies: bodies.to_vec(),
+                case: &self.case,
+                interface: self.interface,
+                bonded: self.bonded.clone(),
+                fasteners: vec![self.fastener.clone()],
+                contact_distance: self.contact_distance,
+            };
+            assembly_cache_key(&problem, &self.settings, &self.tools)
+        }
+    }
+
+    fn request() -> Request {
+        use crate::assembly::{Fastener, FastenerKind, InterfaceModel};
+        let held = crate::FacetSelector::in_box([0.0; 3], [1.0; 3]);
+        let pushed = crate::FacetSelector::external("top");
+        Request {
+            geometry: crate::Geometry::Step(vec![1, 2]),
+            case: crate::LoadCase::new("case").fix("held", held).force(
+                "pushed",
+                pushed,
+                [0.0, 0.0, -10.0],
+            ),
+            material: crate::analysis::tests::material(),
+            print: crate::PrintModel::solid(),
+            settings: Settings {
+                local_sizes: vec![crate::LocalSize {
+                    min: [0.0; 3],
+                    max: [1.0; 3],
+                    size: 0.5,
+                }],
+                ..Settings::with_mesh_size(1.0)
+            },
+            tools: Toolchain {
+                gmsh: crate::tools::Tool {
+                    kind: crate::ToolKind::Gmsh,
+                    path: PathBuf::new(),
+                    version: "4.14.0".into(),
+                    shared_library: true,
+                },
+                solver_version: "solver".into(),
+            },
+            name: "member",
+            interface: InterfaceModel::Contact { friction: 0.3 },
+            bonded: Vec::new(),
+            fastener: Fastener {
+                name: "bolt".into(),
+                kind: FastenerKind::Bolt {
+                    head: 0,
+                    base: 1,
+                    stiffness: 5.0,
+                    head_radius: 4.0,
+                    hole_radius: 2.0,
+                    head_offset: 3.0,
+                },
+                origin: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                engaged: 5.0,
+                radius: 2.0,
+                tie_tolerance: 0.3,
+                preload: 100.0,
+            },
+            contact_distance: 0.3,
+        }
+    }
+
+    type Change = (&'static str, fn(&mut Request));
+
+    const PART_CHANGES: &[Change] = &[
+        ("the geometry", |r| {
+            r.geometry = crate::Geometry::Step(vec![1, 3])
+        }),
+        ("the case's name", |r| r.case.name.push('2')),
+        ("a fixture's name", |r| r.case.fixtures[0].name.push('2')),
+        ("a fixture's place", |r| {
+            r.case.fixtures[0].selector =
+                crate::FacetSelector::in_box([0.0; 3], [1.0, 1.0, 1.0 + f64::EPSILON]);
+        }),
+        ("a second fixture", |r| {
+            let first = r.case.fixtures[0].clone();
+            r.case.fixtures.push(first);
+        }),
+        ("a force's name", |r| r.case.forces[0].name.push('2')),
+        ("a force's region", |r| {
+            r.case.forces[0].selector = crate::FacetSelector::external("top 2");
+        }),
+        ("a predicate under the region's name", |r| {
+            r.case.forces[0].selector = crate::FacetSelector::predicate("top", |_| true);
+        }),
+        ("a force's size", |r| {
+            r.case.forces[0].force[2] = -10.000000000000002
+        }),
+        ("a force's direction", |r| r.case.forces[0].force[2] = 10.0),
+        ("the material's name", |r| r.material.name.push('2')),
+        ("Young's modulus", |r| r.material.youngs_modulus += 1.0),
+        ("Poisson's ratio", |r| r.material.poisson_ratio += 0.01),
+        ("the XY strength", |r| r.material.tensile_strength_xy += 1.0),
+        ("the Z strength", |r| r.material.tensile_strength_z += 1.0),
+        ("the perimeters", |r| r.print.perimeters += 1),
+        ("the line width", |r| r.print.line_width += 0.1),
+        ("the infill", |r| r.print.infill = 0.2),
+        ("the infill exponent", |r| r.print.infill_exponent += 0.1),
+        ("the build axis", |r| r.print.build_axis = [1.0, 0.0, 0.0]),
+        ("the mesh size", |r| r.settings.mesh_size = 1.5),
+        ("a local box", |r| r.settings.local_sizes[0].min[0] = 0.1),
+        ("a local box's end", |r| {
+            r.settings.local_sizes[0].max[0] = 0.9
+        }),
+        ("a local size", |r| r.settings.local_sizes[0].size = 0.4),
+        ("the curvature elements", |r| {
+            r.settings.curvature.elements_per_turn += 1;
+        }),
+        ("the curvature floor", |r| {
+            r.settings.curvature.min_size_fraction = 0.3;
+        }),
+        ("the element cap", |r| r.settings.limits.element_cap += 1),
+        ("the refinement", |r| {
+            r.settings.convergence.refinement = 0.5
+        }),
+        ("the stress tolerance", |r| {
+            r.settings.convergence.stress_tolerance = 0.2;
+        }),
+        ("the deflection tolerance", |r| {
+            r.settings.convergence.deflection_tolerance = 0.2;
+        }),
+        ("the exclusion", |r| {
+            r.settings.exclusion = crate::FixtureExclusion::Off;
+        }),
+        ("the gmsh version", |r| {
+            r.tools.gmsh.version.push_str("-git")
+        }),
+        ("the solver", |r| r.tools.solver_version.push_str(" (CUDA)")),
+    ];
+
+    fn bolt(r: &mut Request, change: fn([&mut f64; 4])) {
+        if let crate::assembly::FastenerKind::Bolt {
+            stiffness,
+            head_radius,
+            hole_radius,
+            head_offset,
+            ..
+        } = &mut r.fastener.kind
+        {
+            change([stiffness, head_radius, hole_radius, head_offset]);
+        }
+    }
+
+    const ASSEMBLY_CHANGES: &[Change] = &[
+        ("a member's name", |r| r.name = "member 2"),
+        ("tied instead of contact", |r| {
+            r.interface = crate::assembly::InterfaceModel::Tied;
+        }),
+        ("the friction", |r| {
+            r.interface = crate::assembly::InterfaceModel::Contact { friction: 0.2 };
+        }),
+        ("a glued pair", |r| r.bonded.push((0, 1))),
+        ("the contact distance", |r| r.contact_distance = 0.4),
+        ("the fastener's name", |r| r.fastener.name.push('2')),
+        ("a screw instead of a bolt", |r| {
+            r.fastener.kind = crate::assembly::FastenerKind::PrintedScrew {
+                screw: 0,
+                receiver: 1,
+            };
+        }),
+        ("the bolt's stiffness", |r| {
+            bolt(r, |[k, _, _, _]| *k += 1.0)
+        }),
+        ("the head's radius", |r| {
+            bolt(r, |[_, head, _, _]| *head += 1.0)
+        }),
+        ("the hole's radius", |r| {
+            bolt(r, |[_, _, hole, _]| *hole += 1.0)
+        }),
+        ("the head's place", |r| bolt(r, |[_, _, _, at]| *at += 1.0)),
+        ("the fastener's place", |r| r.fastener.origin[0] = 1.0),
+        ("the fastener's axis", |r| r.fastener.axis[2] = -1.0),
+        ("the engaged length", |r| r.fastener.engaged += 1.0),
+        ("the thread's radius", |r| r.fastener.radius += 1.0),
+        ("the thread's tolerance", |r| {
+            r.fastener.tie_tolerance += 0.1
+        }),
+        ("the preload", |r| r.fastener.preload += 1.0),
+    ];
+
+    #[test]
+    fn a_change_of_any_input_is_a_new_request() {
+        // A new field does not compile here before it is in the lists above.
+        let Settings {
+            mesh_size: _,
+            local_sizes: _,
+            curvature: _,
+            limits:
+                crate::Limits {
+                    element_cap: _,
+                    timeout: _,
+                },
+            convergence: _,
+            exclusion: _,
+        } = request().settings;
+        let crate::Material {
+            name: _,
+            youngs_modulus: _,
+            poisson_ratio: _,
+            tensile_strength_xy: _,
+            tensile_strength_z: _,
+        } = request().material;
+        let crate::PrintModel {
+            perimeters: _,
+            line_width: _,
+            infill: _,
+            infill_exponent: _,
+            build_axis: _,
+        } = request().print;
+        let stale = |key: fn(&Request) -> CacheKey, changes: &[Change]| -> Vec<&str> {
+            let unchanged = key(&request());
+            assert_eq!(unchanged, key(&request()), "the same request misses");
+            let same = |(_, change): &&Change| {
+                let mut r = request();
+                change(&mut r);
+                key(&r) == unchanged
+            };
+            changes.iter().filter(same).map(|c| c.0).collect()
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(
+            stale(Request::part, PART_CHANGES),
+            none,
+            "after such a change a part still gets the strength computed before it"
+        );
+        assert_eq!(
+            stale(
+                Request::assembly,
+                &[PART_CHANGES, ASSEMBLY_CHANGES].concat()
+            ),
+            none,
+            "after such a change an assembly still gets the strength computed before it"
+        );
+        // More time gives no other result.
+        let more_time: Change = ("", |r| r.settings.limits.timeout *= 2);
+        assert_eq!(stale(Request::part, &[more_time]), [""]);
+        assert_eq!(stale(Request::assembly, &[more_time]), [""]);
+    }
+
+    fn result(von_mises: f64) -> Analysis {
+        use crate::analysis::{convergence, tests, ConvergencePolicy};
+        let sol = tests::sol(von_mises, 1.0, 1.0, 0.0);
+        let policy = ConvergencePolicy::default();
+        Analysis {
+            case: "case".into(),
+            convergence: convergence(&sol, &sol, &policy, &tests::material()),
+            coarse: sol.clone(),
+            refined: sol,
+            gmsh_version: "4.14.0".into(),
+            solver_version: "solver".into(),
+            solver_work: String::new(),
+            elapsed: std::time::Duration::ZERO,
+            from_cache: false,
+            cache_warning: None,
+        }
+    }
+
+    #[test]
+    fn only_a_whole_entry_of_the_same_request_is_a_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ResultCache::new(dir.path());
+        let mut other = request();
+        other.material.tensile_strength_z += 1.0;
+        let (key, other) = (request().part(), other.part());
+        cache.store(&key, &result(10.0), false).unwrap();
+        assert!(cache.load(&key).is_some());
+        let entry = std::fs::read(cache.path(&key)).unwrap();
+        for part in 0..entry.len() {
+            std::fs::write(cache.path(&key), &entry[..part]).unwrap();
+            assert!(
+                cache.load(&key).is_none(),
+                "{part} of {} bytes are read as a strength result",
+                entry.len()
+            );
+        }
+        std::fs::write(cache.path(&other), &entry).unwrap();
+        assert!(
+            cache.load(&other).is_none(),
+            "a part gets the strength of another one"
+        );
+        let mut old_format = entry;
+        assert_eq!(u32::from(old_format[0]), CACHE_FORMAT_VERSION);
+        old_format[0] -= 1;
+        std::fs::write(cache.path(&key), &old_format).unwrap();
+        assert!(
+            cache.load(&key).is_none(),
+            "an entry in the old format is read"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_is_replaced_as_a_whole_never_written_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ResultCache::new(dir.path());
+        let key = request().part();
+        cache.store(&key, &result(10.0), false).unwrap();
+        // What a reader that has the entry open keeps on seeing.
+        let open = dir.path().join("open");
+        std::fs::hard_link(cache.path(&key), &open).unwrap();
+        let before = std::fs::read(&open).unwrap();
+        cache.store(&key, &result(20.0), false).unwrap();
+        assert_ne!(std::fs::read(cache.path(&key)).unwrap(), before);
+        assert!(
+            std::fs::read(&open).unwrap() == before,
+            "a run that reads the entry during the write gets half a result"
         );
     }
 }

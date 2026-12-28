@@ -2,7 +2,7 @@
 //! C3D10). Point arrays: `displacement` (mm, vector), `von_mises` (MPa),
 //! `layer_normal_stress`, `layer_shear_stress`, `interlayer_stress` (MPa),
 //! `safety_factor` (capped at 1e9 for display),
-//! `excluded` (1 inside the fixture exclusion zone). Cell arrays: `zone`
+//! `excluded` (1 inside an edge zone of any kind). Cell arrays: `zone`
 //! (0 shell, 1 infill) and `shell_fraction` (0..=1).
 
 use std::path::Path;
@@ -18,7 +18,7 @@ use crate::solve::Solution;
 /// Largest safety factor written.
 pub const VTU_SAFETY_FACTOR_CAP: f64 = 1e9;
 
-/// Write `solution`'s mesh and fields to `path` (must end in `.vtu`).
+/// Write `solution`'s mesh and fields to `path`.
 pub fn write_vtu(solution: &Solution, path: &Path) -> Result<(), FemError> {
     if path.extension().and_then(|e| e.to_str()) != Some("vtu") {
         return Err(FemError::Export {

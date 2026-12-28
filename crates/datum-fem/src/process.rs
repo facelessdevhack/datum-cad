@@ -1,6 +1,3 @@
-//! Bounded subprocess execution: every external run has a wall-clock limit
-//! (A4) and its stdout/stderr go to files (no pipe deadlock on chatty tools).
-
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -124,4 +121,28 @@ fn read_lossy(path: &Path) -> Result<String, FemError> {
     let bytes =
         std::fs::read(path).map_err(|e| FemError::io(format!("read {}", path.display()), e))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_prints_megabytes_does_not_hang() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut chatty = Command::new("sh");
+        chatty.args([
+            "-c",
+            "head -c 2000000 /dev/zero; head -c 2000000 /dev/zero >&2; echo done",
+        ]);
+        let limit = Duration::from_secs(20);
+        let run = run_bounded(chatty, dir.path(), "chatty", Stage::Mesh, limit);
+        match run.map_err(FemError::from) {
+            Ok(out) => {
+                assert_eq!((out.code, out.stderr.len()), (Some(0), 2_000_000));
+                assert!(out.stdout.ends_with("done\n"));
+            }
+            Err(e) => panic!("gmsh with a long log would never finish: {e}"),
+        }
+    }
 }

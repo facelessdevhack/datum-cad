@@ -1,4 +1,4 @@
-//! Small-sliding face contact. Each force has its virtual-work-consistent opposite on the master.
+//! Small-sliding face contact.
 use super::*;
 use std::sync::Arc;
 
@@ -148,9 +148,6 @@ impl ContactPoint {
             self.area * secant,
         );
         law.internal = add(law.internal, scale(shear, self.area));
-        // A sliding traction turns perpendicular to the slip direction, and has
-        // fixed magnitude at fixed pressure. Lag its pressure dependence in the
-        // tangent; the residual always uses the current Coulomb limit.
         if sliding {
             let dir = scale(elastic, 1.0 / slip);
             for i in 0..3 {
@@ -457,5 +454,137 @@ mod tests {
         let work: f64 = f.iter().zip(u).map(|(f, u)| f * u).sum();
         assert!((work - dot(law.internal, map.displacement(&u))).abs() < 1e-12);
         assert!(f.iter().sum::<f64>().abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_contact_force_and_its_opposite_cancel_in_force_and_moment() {
+        use crate::assembly::tests::{block, bodies, Parts};
+        // A 3 x 3 mm face on a 7 x 5 mm one, their meshes unrelated.
+        let mut model = bodies(vec![
+            block([-2.0, -1.0, -2.0], [7.0, 5.0, 2.0], [3, 2, 1]),
+            block([0.0; 3], [3.0, 3.0, 1.0], [2, 2, 1]),
+        ]);
+        let parts = Parts::new(crate::case::LoadCase::new("press"));
+        let problem = parts.problem(2, InterfaceModel::Contact { friction: 0.3 });
+        let no_thread = vec![false; model.facets.len()];
+        find_interfaces(&problem, &mut model, &no_thread);
+        let mut u = vec![0.0; 3 * model.mesh.nodes.len()];
+        let upper = model.bodies[1].node_off;
+        for (n, p) in model.mesh.nodes.iter().enumerate().skip(upper) {
+            u[3 * n] = 0.02 + 0.003 * p[1];
+            u[3 * n + 2] = -0.01 - 0.002 * p[0];
+        }
+        let mut nodal = vec![0.0; u.len()];
+        for point in points(&model, &problem, 1.0).unwrap() {
+            let (law, _) = point.response(point.map.displacement(&u), [0.0; 3]);
+            point.map.scatter(&law, &mut nodal, None);
+        }
+        let on = |nodes: std::ops::Range<usize>| {
+            let mut sum = [[0.0; 3]; 2];
+            for n in nodes {
+                let f = [nodal[3 * n], nodal[3 * n + 1], nodal[3 * n + 2]];
+                sum[0] = add(sum[0], f);
+                sum[1] = add(sum[1], crate::geom::cross(model.mesh.nodes[n], f));
+            }
+            sum
+        };
+        let (lower, upper) = (on(0..upper), on(upper..model.mesh.nodes.len()));
+        for (what, a, b) in [
+            ("force", lower[0], upper[0]),
+            ("moment", lower[1], upper[1]),
+        ] {
+            assert!(
+                norm(a) > 100.0 && norm(add(a, b)) < 1e-9 * norm(a),
+                "a joint makes or swallows a {what}: {a:?} on one part, {b:?} on the other"
+            );
+        }
+    }
+
+    #[test]
+    fn the_preload_reported_is_the_force_the_parts_carry_not_the_target() {
+        use crate::assembly::tests::{bolted_bars, Parts};
+        let parts = Parts::new(crate::case::LoadCase::new("tighten"));
+        let (model, bolt) = bolted_bars();
+        assert_eq!(bolt.preload, 30.0);
+        let mut problem = parts.problem(2, InterfaceModel::Contact { friction: 0.3 });
+        problem.fasteners.push(bolt);
+        let resolved = ResolvedCase {
+            fixed: model
+                .mesh
+                .nodes
+                .iter()
+                .map(|p| p[0] % 24.0 == 0.0)
+                .collect(),
+            fixture_facets: vec![],
+            nodal_forces: vec![],
+            fixtures: vec![],
+            forces: vec![],
+            selections: vec![],
+        };
+        let system = System::new(&model, &problem, &resolved, 1.0).unwrap();
+        let stage = StageLoad {
+            thermal: 1.0,
+            external: 0.0,
+            preloading: true,
+        };
+        for carried in [0.0, 12.0, 30.0] {
+            // Both 2 x 2 mm bars stretched by that force: N x / (E A) from their clamped ends.
+            let strain = carried / (parts.material.youngs_modulus * 4.0);
+            let stretched = |x: f64| strain * if x <= 10.0 { x } else { x - 24.0 };
+            let u: Vec<f64> = model
+                .mesh
+                .nodes
+                .iter()
+                .flat_map(|p| [stretched(p[0]), 0.0, 0.0])
+                .collect();
+            let state = State {
+                q: system.reduce.restrict(&u),
+                slip: vec![],
+            };
+            let result = system.result(&state, stage, &[4.0], 1).unwrap();
+            let reported = result.bolt_force[0].unwrap();
+            assert!(
+                (reported - carried).abs() < 1e-6,
+                "the parts carry {carried} N of a 30 N preload, {reported} N reported"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sliding_contact_resists_with_friction_times_pressure_in_every_direction() {
+        let (area, friction, penalty) = (2.0, 0.3, 1000.0);
+        let p = ContactPoint {
+            map: Map::new([(0, 1.0), (1, -1.0)]),
+            normal: [0., 0., 1.],
+            initial_gap: 0.,
+            penalty,
+            area,
+            friction,
+            face: (1, 1),
+        };
+        let force = |v: Vec3| p.response(v, [0.0; 3]).0.internal;
+        for (depth, degrees) in [(0.01, 0.0_f64), (0.01, 70.0), (0.03, 200.0)] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let v = [0.5 * cos, 0.5 * sin, -depth];
+            let f = force(v);
+            // Coulomb: friction x normal force, along the slip.
+            let limit = friction * penalty * depth * area;
+            for (d, expected) in [(0, limit * cos), (1, limit * sin)] {
+                assert!((f[d] - expected).abs() < 1e-9, "{f:?} at {degrees} degrees");
+            }
+            // The solver's tangent against differences of the force at constant pressure.
+            let tangent = p.response(v, [0.0; 3]).0.tangent;
+            for (j, step) in [[1e-6, 0.0, 0.0], [0.0, 1e-6, 0.0]].into_iter().enumerate() {
+                let (more, less) = (force(add(v, step)), force(sub(v, step)));
+                for i in 0..3 {
+                    let slope = (more[i] - less[i]) / 2e-6;
+                    assert!(
+                        (tangent[i][j] - slope).abs() < 1e-3,
+                        "a sliding joint does not settle: slope {slope}, the solver uses {}",
+                        tangent[i][j]
+                    );
+                }
+            }
+        }
     }
 }

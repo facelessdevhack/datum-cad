@@ -42,9 +42,9 @@ impl Worker {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        // Keep the worker away from shared temporary roots.
         #[cfg(not(windows))]
         let directory = builder.tempdir()?;
+        // [unverified] Keep the worker away from shared temporary roots.
         #[cfg(windows)]
         let directory = builder.tempdir_in(windows_local_app_data()?)?;
         let executable = directory
@@ -185,4 +185,34 @@ fn memory_image() -> io::Result<(std::fs::File, std::path::PathBuf)> {
     let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", image.as_raw_fd()));
     path.metadata()?;
     Ok((image, path))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_other_user_can_swap_the_worker_on_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let worker = Worker::disk().unwrap();
+        let Worker::Disk {
+            _directory,
+            executable,
+        } = &worker
+        else {
+            panic!("the worker is not on the disk")
+        };
+        for path in [_directory.path(), executable] {
+            let mode = path.metadata().unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "another user can put a program of his own at {}: {mode:o}",
+                path.display()
+            );
+        }
+        let mut files = std::fs::read_dir(_directory.path()).unwrap();
+        assert_eq!(files.next().unwrap().unwrap().path(), *executable);
+        assert!(files.next().is_none(), "a file beside the worker");
+    }
 }

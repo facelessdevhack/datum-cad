@@ -52,8 +52,7 @@ fn load(path: &OsStr) -> Result<*mut c_void, String> {
     const SEARCH_USER_DIRS: u32 = 0x0400;
     const SEARCH_SYSTEM32: u32 = 0x0800;
     const SEARCH_DLL_LOAD_DIR: u32 = 0x0100;
-    // The app directory contains only the extracted worker, never an installed
-    // Gmsh library. Leave it out of automatic and dependent DLL searches.
+    // [unverified] The app directory stays out of automatic and dependent DLL searches.
     const SEARCH_INSTALLED_DIRS: u32 = SEARCH_SYSTEM32 | SEARCH_USER_DIRS;
     let load = |path: &Path, flags| {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -149,7 +148,6 @@ fn run(handle: *mut c_void, probe: bool) -> Result<(), String> {
     let free = function!(gmshFree, unsafe extern "C" fn(*mut c_void));
 
     let mut error = 0;
-    // No command-line parser, no user configuration files and no GUI loop.
     unsafe { initialize(0, ptr::null_mut(), 0, 0, &mut error) };
     if error != 0 {
         return Err("Gmsh initialization failed".into());

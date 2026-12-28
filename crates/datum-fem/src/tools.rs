@@ -1,5 +1,3 @@
-//! Gmsh library versions and solver identities participate in result-cache keys.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -270,9 +268,6 @@ pub fn probe(kind: ToolKind, path: &Path) -> Result<Tool, FemError> {
     }
 }
 
-/// A version token: dotted digits (`4.12.1`, `2.21`), optionally followed by a
-/// packaging suffix after `-` / `+` / `~` — Debian/Ubuntu's gmsh prints `4.14.0-git`.
-/// The whole token (suffix included) is the reported version.
 fn looks_like_version(t: &str) -> bool {
     let core = t.split(['-', '+', '~']).next().unwrap_or_default();
     core.contains('.')

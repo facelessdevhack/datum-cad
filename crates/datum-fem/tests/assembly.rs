@@ -140,7 +140,6 @@ fn tied_split_cantilever_is_the_one_piece_beam() {
     let i = &a.refined.interfaces[0];
     assert!(i.tied);
     assert!(rel(i.area, B * H) < 0.01, "split plane area {}", i.area);
-    // A tied joint never opens BY THE MODEL: its gap is no measurement, never a `0`.
     assert!(
         r.joint_gap.is_none(),
         "a tied joint measures no gap: {:?}",

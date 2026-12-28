@@ -1,5 +1,4 @@
-//! Project a slave node onto a quadratic master face. The lateral footprint test keeps nodes beyond
-//! a thread end free even if its rim is nearby.
+//! Project a slave node onto a quadratic master face.
 use super::*;
 
 struct Face {
@@ -198,5 +197,31 @@ mod tests {
         for (a, e) in actual.into_iter().zip(expected) {
             assert!((a - e).abs() < 1e-8, "weight {a} expected {e}");
         }
+    }
+
+    #[test]
+    fn a_point_beyond_the_end_of_the_thread_stays_free() {
+        use crate::assembly::tests::{block, bodies};
+        // The mating face ends at x = 3 mm; surfaces up to 0.6 mm apart are tied.
+        let model = bodies(vec![block([0.0, 0.0, -1.0], [3.0, 4.0, 1.0], [2, 2, 1])]);
+        let top = (0..model.facets.len()).filter(|&k| model.facets[k].normal[2] > 0.9);
+        let surface = Surface::new(&model, &top.collect::<Vec<_>>(), 0.6);
+        for (x, y) in [(2.9, 1.3), (0.4, 3.9), (1.5, 2.0)] {
+            let (nodes, weights) = surface
+                .project([x, y, 0.1])
+                .unwrap_or_else(|| panic!("({x}, {y}) lies on the face and is not tied"));
+            let mut foot = [0.0; 3];
+            for (n, w) in nodes.into_iter().zip(weights) {
+                foot = add(foot, scale(model.mesh.nodes[n as usize], w));
+            }
+            assert!(norm(sub(foot, [x, y, 0.0])) < 1e-9, "tied to {foot:?}");
+        }
+        for (x, y) in [(3.2, 1.3), (-0.1, 2.0), (1.5, 4.3)] {
+            assert!(
+                surface.project([x, y, 0.1]).is_none(),
+                "({x}, {y}) lies beyond the face and is tied to its rim: the joint is too stiff"
+            );
+        }
+        assert!(surface.project([1.5, 2.0, 0.7]).is_none(), "too far apart");
     }
 }

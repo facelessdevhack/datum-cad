@@ -68,19 +68,9 @@
 //!
 //! ## Guarantees
 //!
-//! * **Bounded** (A4): every subprocess has a wall-clock limit
-//!   ([`Limits::timeout`], default 600 s) and every mesh an element cap
-//!   ([`Limits::element_cap`], default 1,000,000 tetrahedra), checked before
-//!   3D meshing from the solid volume and again on the written mesh.
-//! * **No false PASS** (A8): empty regions, missing fixture, no load, a load
-//!   swallowed by a fixture, unconstrained mesh pieces → typed errors; a
-//!   stress that grows under mesh refinement outside the singular-edge zone
-//!   (a point-like load, an unresolved concentration) →
-//!   [`Convergence::NonConverged`] naming the location, never a number.
 //! * **One-sided convergence gate** (approximate FEM, user decision D1): see
 //!   [`analysis`]. Of the two meshes' values the larger is reported, which can
-//!   still be below the true one: 11.45 MPa instead of 12 MPa at the root of the
-//!   20 mm benchmark beam at h = 2 mm.
+//!   still be below the true one.
 //! * **Deterministic**: Gmsh uses one thread and the numerical backend uses deterministic ordering; all iteration is over `Vec`s / sorted keys. Identical inputs give
 //!   identical numbers run-to-run (tested).
 //! * **Units**: millimetres, newtons, megapascals throughout.
