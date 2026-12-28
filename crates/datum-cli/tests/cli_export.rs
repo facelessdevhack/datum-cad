@@ -727,11 +727,16 @@ fn ascii_fallback_is_per_file_and_explicit_ascii_is_quiet() {
     );
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("solid") && text.ends_with("endsolid datum\n"));
-    let xs: Vec<f64> = text
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("vertex "))
-        .map(|xyz| xyz.split_whitespace().next().unwrap().parse().unwrap())
-        .collect();
+    let coordinates = |stl: &str| -> Vec<[f64; 3]> {
+        stl.lines()
+            .filter_map(|line| line.trim().strip_prefix("vertex "))
+            .map(|xyz| {
+                let mut values = xyz.split_whitespace();
+                std::array::from_fn(|_| values.next().unwrap().parse().unwrap())
+            })
+            .collect()
+    };
+    let xs: Vec<_> = coordinates(&text).into_iter().map(|p| p[0]).collect();
     assert_eq!(xs.len(), 36);
     for expected in [20000.00046, 20008.00046] {
         assert!(xs.iter().any(|x| (x - expected).abs() < 1e-9), "{xs:?}");
@@ -739,7 +744,10 @@ fn ascii_fallback_is_per_file_and_explicit_ascii_is_quiet() {
     let (code, stdout, stderr) = run(&["build", src, "-o", path, "--ascii-stl"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(!format!("{stdout}{stderr}").contains("W0517"));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    // The kernel formats the explicit ASCII file, so compare every coordinate.
+    let explicit = std::fs::read_to_string(&file).unwrap();
+    assert!(explicit.starts_with("solid"));
+    assert_eq!(coordinates(&explicit), coordinates(&text));
 
     std::fs::write(
         &source,

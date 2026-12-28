@@ -799,9 +799,10 @@ native build with "permission denied".
   rewrite — it must stay byte-identical except a reviewed intended-change list.
 - **Export bytes golden** — `crates/datum-cli/tests/cli_export_bytes_golden.rs` pins the
   SHA-256 of every file `datum export` writes for every example, with the geometry cache
-  empty and filled. The bytes depend on the kernel, so there is one snapshot per
-  version of the kernel (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2 of
-  OpenCASCADE and `8.0.2-rust` of the kernel in Rust). With a version that has none the test
+  empty and filled. The snapshots under `golden/snapshots/` depend on the kernel and mode.
+  `export_bytes_occt_<version>.snap` pins the original `--ascii-stl` output for OpenCASCADE 7.9.2 and
+  `8.0.2-rust`. `export_bytes_auto_occt_<version>.snap` pins the default for `8.0.2-rust`.
+  With no recording for a mode and kernel the test
   only compares the two runs, passes, and prints `NOT CHECKED` with the command that records a
   snapshot. After an
   INTENDED change:

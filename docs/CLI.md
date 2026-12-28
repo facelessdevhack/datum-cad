@@ -96,7 +96,7 @@ broken `import` / vanished member reached _from inside_ a loadable design. See
 ## STL files
 
 `datum build -o part.stl` and `datum export -o parts` write binary STL by default.
-Use `--ascii-stl` with either command for text files. The option leaves STEP and 3MF unchanged.
+Use `--ascii-stl` with either command for the original text format. The option leaves STEP and 3MF unchanged.
 
 Datum checks each file before writing it. If 32-bit coordinates would merge distinct vertices,
 move any vertex by more than 0.00005 mm or a tenth of the requested deflection (whichever is smaller),

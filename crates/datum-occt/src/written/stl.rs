@@ -29,16 +29,21 @@ pub fn write_print_stl(
     let mesh = backend
         .triangulate(handle, deflection)
         .map_err(not_written)?;
+    // Explicit ASCII is the compatibility path. Preserve the kernel's original
+    // formatting byte for byte. Automatic fallback uses round-trip decimals.
+    if ascii_requested {
+        backend.write_stl(handle, path, deflection)?;
+        return Ok(PrintStl {
+            mesh,
+            fallback: None,
+        });
+    }
     let count = u32::try_from(mesh.tris.len())
         .map_err(|_| not_written(GeometryError::new("too many triangles for binary STL")))?;
     validate(&mesh).map_err(not_written)?;
-    let fallback = if ascii_requested {
-        None
-    } else {
-        precision_loss(&mesh, deflection)
-    };
+    let fallback = precision_loss(&mesh, deflection);
     write_atomically(path, |staged| {
-        let ascii = ascii_requested || fallback.is_some();
+        let ascii = fallback.is_some();
         let file = File::create(staged).map_err(write_error)?;
         encode(&mesh, count, ascii, file).map_err(write_error)?;
         let file = read_again(staged)?;
