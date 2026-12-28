@@ -990,8 +990,10 @@ after 16.00mm, and nothing is in its way over those 16.00mm`` (the `LOOSE:` line
 off its pin / guide`). The pin, the guide and the bore are measured over everything rigidly fixed to
 them, and the way is certified between the samples, so this error means the part does come off.
 A pin holds its hub sideways where it is thicker than any opening in the hub's wall: a thin end of a
-stepped pin does not hold a hub with a slot, a counterbore does hold it. A slotted spring pin holds
-like a whole one.
+stepped pin does not hold a hub with a slot, a counterbore does hold it. A pin that stands in pieces
+round its axis (a slotted spring pin, prongs, ribs) holds like a whole one in a hub that is closed all
+round. In a hub with slots it does so only where the hub's wall beside them is thicker than the pieces are
+apart: else a prong may leave through a slot, and a stop met there is `INDETERMINATE`.
 
 A stop must be in the way at EVERY angle the part can turn to, and wherever its play lets it be. A
 `pivot` without a range turns to any angle, one with a range over that range. A part whose turn the
@@ -1014,7 +1016,7 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   is no longer shown to hold the carriage. Move the stop nearer or make the groove longer.
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
-  than the slot in the hub.
+  than the slot in the hub (one piece, or closed all round).
 - ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
   the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
   guides it). Make the stop reach farther over the part, or all round it.

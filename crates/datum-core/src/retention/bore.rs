@@ -26,7 +26,6 @@ use super::{boxes_overlap, intersect_spans, merge_spans, project};
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::Design;
-use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 /// The rings in the pin, as parts of its radius, and the rays of each.
@@ -145,6 +144,13 @@ impl Disc {
     fn play(&self, ring: f64, r: &Ring) -> Option<f64> {
         Some(self.off + play(ring, r.half, self.radius)?)
     }
+
+    /// The moves over which the disc is held in the wall's ring of radius `ring` that is `open` so far.
+    fn held_in(&self, ring: f64, open: &[Ring]) -> Vec<Held> {
+        let walls = open.iter();
+        let walls = walls.filter_map(|r| Some((r.from, r.to, self.play(ring, r)?)));
+        holds_of(&self.levels, walls.collect())
+    }
 }
 
 /// The disc a full ring of rays in the pin shows: what lies inside the polygon of its rays.
@@ -200,8 +206,10 @@ fn discs(r: f64, rays: &[Spans]) -> Vec<Disc> {
                     && intersect_spans(&d.levels, &levels) == levels
             });
             if !levels.is_empty() && !known {
-                let (s, c) = (TAU * k as f64 / PIN_RAYS as f64).sin_cos();
-                let round = Round {
+                // (In the middle of its rays.)
+                let on = round.iter().map(|r| r.1).sum::<isize>() as f64 / round.len() as f64;
+                let (s, c) = (TAU * (k as f64 + on) / PIN_RAYS as f64).sin_cos();
+                let place = Round {
                     at: [from_axis * r * c, from_axis * r * s],
                     from: 0.0,
                     to: radius * r,
@@ -211,7 +219,7 @@ fn discs(r: f64, rays: &[Spans]) -> Vec<Disc> {
                     radius: radius * r,
                     levels,
                     pieces: Some(Pieces {
-                        round,
+                        round: place,
                         gap: None,
                         open: false,
                     }),
@@ -404,10 +412,8 @@ impl Rod {
     fn holds_by<'a>(&'a self, of: impl Fn(&Disc) -> bool + 'a) -> impl Iterator<Item = Held> + 'a {
         let discs = self.pin.iter().filter(move |d| of(d));
         discs.flat_map(move |disc| {
-            self.wall.iter().flat_map(move |(ring, open)| {
-                let held = |r: &Ring| Some((r.from, r.to, disc.play(*ring, r)?));
-                holds_of(&disc.levels, open.iter().filter_map(held).collect())
-            })
+            let wall = self.wall.iter();
+            wall.flat_map(move |(ring, open)| disc.held_in(*ring, open))
         })
     }
 
@@ -420,6 +426,7 @@ impl Rod {
     /// Asks the geometry of `(pin, hub)` over which moves the pin's [`Pieces`] hold. Until then they
     /// do not.
     pub(super) fn show_pieces(&mut self, backend: &mut impl GeometryBackend, on: (&Body, &Body)) {
+        let t0 = std::time::Instant::now();
         let mark = backend.arena_mark();
         let mut ask = Between {
             backend,
@@ -428,6 +435,13 @@ impl Rod {
             asked: 0,
         };
         let shown = self.pieces_shown(&mut ask, on);
+        if ask.asked > 0 && crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]     between the rays of a pin and its hub: {} questions: {:.3} s",
+                ask.asked,
+                t0.elapsed().as_secs_f64()
+            );
+        }
         let _ = backend.arena_truncate(mark);
         self.shown = shown;
     }
@@ -437,44 +451,43 @@ impl Rod {
         ask: &mut Between<impl GeometryBackend>,
         (pin, hub): (&Body, &Body),
     ) -> Vec<Held> {
+        // (Only what bears on how far the hub is held from where it stands is asked for.)
+        let Some((against, along)) = reach_of_holds(self.holds_by(|_| true)) else {
+            return Vec::new();
+        };
         let filled: Vec<Held> = self.holds().collect();
         let mut shown: Vec<Held> = Vec::new();
-        // Per stretch of each ring of the wall: where it is closed, once that was asked.
-        let mut closed: BTreeMap<(usize, usize), Option<(f64, f64)>> = BTreeMap::new();
+        // Per ring of the wall: the levels at which it is closed all round, once that was asked.
+        let mut closed: Vec<Option<Spans>> = vec![None; self.wall.len()];
         for disc in &self.pin {
             let Some(pieces) = disc.pieces else {
                 continue;
             };
             // The disc at the levels at which the pin itself is closed round it.
             let mut whole: Option<Disc> = None;
-            for (k, (ring, open)) in self.wall.iter().enumerate() {
-                let at_best = |r: &Ring| Some((r.from, r.to, disc.play(*ring, r)?));
-                let at_best = holds_of(&disc.levels, open.iter().filter_map(at_best).collect());
+            for ((ring, open), closed) in self.wall.iter().zip(&mut closed) {
+                let at_best = disc.held_in(*ring, open);
                 let known = |h: &Held| {
                     let mut all = filled.iter().chain(&shown);
-                    all.any(|g| g.0 <= h.0 && h.1 <= g.1 && g.2 <= h.2)
+                    let less = OVERLAP_MM;
+                    let (from, to) = (h.0.max(-against) + less, h.1.min(along) - less);
+                    from >= to || all.any(|g| g.0 <= from && to <= g.1 && g.2 <= h.2)
                 };
                 if at_best.iter().all(known) {
                     continue;
                 }
-                let mut walls = Vec::new();
-                for (n, r) in open.iter().enumerate() {
-                    let Some(play) = disc.play(*ring, r) else {
-                        continue;
-                    };
-                    let seen_open = r.half > half_opening(*ring, 1, WALL_RAYS);
-                    let round = *closed.entry((k, n)).or_insert_with(|| {
-                        let round = Round::outside(*ring);
-                        (!seen_open)
-                            .then(|| ask.filled(hub, round, (r.from, r.to)))
-                            .flatten()
-                    });
-                    if let Some((from, to)) = round {
-                        walls.push((from, to, play));
-                    }
-                }
-                shown.extend(holds_of(&disc.levels, walls.clone()));
-                if walls.len() == open.len() {
+                let one = half_opening(*ring, 1, WALL_RAYS);
+                let closed = closed.get_or_insert_with(|| {
+                    let unopened = open.iter().filter(|r| r.half <= one);
+                    let round = Round::outside(*ring);
+                    unopened
+                        .filter_map(|r| ask.filled(hub, round, (r.from, r.to)))
+                        .collect()
+                });
+                let half = one;
+                let rings = closed.iter().map(|&(from, to)| Ring { from, to, half });
+                shown.extend(disc.held_in(*ring, &rings.collect::<Vec<_>>()));
+                if closed.len() == open.len() {
                     continue;
                 }
                 let whole = whole.get_or_insert_with(|| {
@@ -485,11 +498,7 @@ impl Rod {
                         ..disc.clone()
                     }
                 });
-                let held = |r: &Ring| Some((r.from, r.to, disc.play(*ring, r)?));
-                shown.extend(holds_of(
-                    &whole.levels,
-                    open.iter().filter_map(held).collect(),
-                ));
+                shown.extend(whole.held_in(*ring, open));
                 let Some(gap) = pieces.gap.filter(|_| whole.levels != disc.levels) else {
                     continue;
                 };

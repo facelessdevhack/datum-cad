@@ -130,6 +130,14 @@ fn pins_in_pieces_hold_an_ordinary_hub() {
             assert_eq!(up, Fail, "{what} {cut}: {why}");
         }
     }
+    // Half a tube, by its wall of 1.5 mm, in a hub with a slot of 0.3 mm that no ray meets.
+    let half = format!(
+        "cut({shank}, fuse(up(5mm, 0mm, 20mm), slab(-10mm, -0.2mm, -10mm, 10mm, 0mm, 20mm)))"
+    );
+    let thin = "rotate(slab(0mm, 20mm, -0.15mm, 0.15mm, 1mm, 9mm), 0, 0, 1, 2.8deg)";
+    let src = hub_on(&format!("{half}, {CAP}"), &bored(thin), "", "");
+    let [(up, why), (down, _)] = slides_off(&src, 2);
+    assert_eq!((up, down), (Pass, Pass), "{why}");
 }
 
 /// The pin's and the bore's radius, and the grid of [`Sideways::leaves`] (mm).
@@ -289,7 +297,7 @@ fn hub_on_pieces(r: &mut Random) -> Drawn {
             let next = at.get(k + 1).copied().unwrap_or(at[0] + 360.0);
             next - at[k]
         });
-        let seen = on_rays && gaps.all(|g| g < 179.0);
+        let seen = on_rays && gaps.all(|g| g < 140.0);
         let prong = |p: &[f64; 3]| {
             tall(&format!(
                 "move(cylinder({}mm, {len}mm, datum_z()), {}mm, {}mm, 0mm)",
@@ -394,7 +402,7 @@ fn hub_on_pieces(r: &mut Random) -> Drawn {
 // turn of the hub in plan view; what is closed holds; fails_when=pieces count as a whole where the hub has slots for them
 // (a false pass), or do not hold a closed hub (undecided); why_new=no pin was in pieces; seam=none;
 // no_claim=pieces in the slotted part of a hub that the search finds no way out of, prongs no ray
-// meets or all on one side
+// meets or that leave more than 140 degrees free
 #[test]
 fn a_hub_on_pieces_is_held_only_where_it_cannot_leave_them_sideways() {
     let mut wrong = Vec::new();
