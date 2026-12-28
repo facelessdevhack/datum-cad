@@ -3751,11 +3751,14 @@ For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification.
 
-Where a part goes in at no point of any order, the line `INDETERMINATE: …` of `datum assembly`
-and `datum verify` names it and what is always in its way: "`cap` (part #5) goes in neither
-straight nor round a corner in any order: `cord` (part #6) is always in its way". Move one of
-the two. Where one is a bought part that the machine stands in, write the `place(cord);` that
-the line ends with.
+Where a part finds no way in even with every other part gone that can go, the line
+`INDETERMINATE: …` of `datum assembly` and `datum verify` names it and what was found: "`shutter`
+(part #2) finds no way in: the straight way out with the fewest parts in it does not get past
+`frame` (part #0), and ways with turns were tried without finding one". The search for ways with
+turns is bounded, so this is no proof that there is none. Where it says they were not looked for
+(as for a part that takes a spring), only straight ways and ways round a
+corner were tried. Give the part a way, or change what it does not get past. Where that is a bought
+part that the machine stands in, write the `place(cord);` that the line ends with.
 
 Environment geometry (`reference(…)`, imports) that is fixed to one part or nested with it goes
 along with that part and is in the way like it; what is fixed to several parts or to none has a

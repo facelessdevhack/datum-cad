@@ -2919,6 +2919,9 @@ fn solve_spring_order(
                 .iter()
                 .find(|(b, _)| stall.remaining.contains(b))
                 .map(|(_, (_, d))| d.clone());
+            // (The stall is of the search without the paths with turns. What is asked from here on is of
+            // single parts, and is not why it stalled.)
+            let unmeasured = search.unmeasured_on_paths();
             let never_in = match wanted {
                 Wanted::Verdict => search.never_in(backend, &present),
                 Wanted::Order => Vec::new(),
@@ -2926,8 +2929,6 @@ fn solve_spring_order(
             let mut why_never = search.why_never_in(&never_in, carry.is_some());
             let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
             judged.in_the_way.borrow_mut().extend(in_the_way);
-            // (The stall is of the search without the paths with turns.)
-            let unmeasured = search.unmeasured_on_paths();
             let diagnostic = if let Some(carry) = carry {
                 // (Parts that stay whatever is carried say more than what was in the way of the carry.)
                 why_never.take().map_or(carry, |why| search.warning(&why))

@@ -123,8 +123,9 @@ fn a_part_that_never_goes_in_is_named_after_one_walk() {
         assert!(states <= walks, "{states} states with {pegs} pegs");
         let [cap, cord] = [pegs + 1, pegs + 2];
         let named = format!(
-            "`cap` (part #{cap}) goes in neither straight nor round a corner in any order: \
-             `cord_0` (part #{cord}) is always in its way; there is an order only without `cord_0`"
+            "`cap` (part #{cap}) finds no way in: the straight way out with the fewest parts in it \
+             does not get past `cord_0` (part #{cord}), and ways with turns were not looked for; there \
+             is an order only without `cord_0`"
         );
         let verified = datum("verify", &source);
         for order in [found.order(), verified.order()] {
@@ -143,9 +144,15 @@ fn two_parts_that_never_go_in_are_both_named() {
     let found = datum("assembly", &stand(8, &[true, false]));
     assert_eq!(found.code, Some(3), "{}", found.out);
     let order = found.order();
-    for (kept, cord) in [("`cap` (part #9)", 0), ("`peg_0` (part #1)", 1)] {
+    // (No path with turns is looked for where a part takes a spring, as the cap does.)
+    for (kept, cord, turns) in [
+        ("`cap` (part #9)", 0, "were not looked for"),
+        ("`peg_0` (part #1)", 1, "were tried without finding one"),
+    ] {
         let named = format!(
-            "{kept} goes in neither straight nor round a corner in any order: `cord_{cord}`"
+            "{kept} finds no way in: the straight way out with the fewest parts in it does not get \
+             past `cord_{cord}` (part #{}), and ways with turns {turns}",
+            10 + cord
         );
         assert!(order.contains(&named), "{order}");
     }
@@ -155,6 +162,62 @@ fn two_parts_that_never_go_in_are_both_named() {
     );
     assert!(found.states() <= 2 * 9, "{} states", found.states());
 }
+
+// Value: protects=a part is not said to be kept in by what it gets past: a key turns through a slot, and
+// while a shutter in closed guides stands across it, straight ways alone show the frame; the shutter is the
+// one named; fails_when=the key is said to find no way in, as "the frame is always in its way" was, or a
+// part is named without paths with turns having been searched; why_new=it was so (#452); seam=none;
+// no_claim=that no path exists where none was found.
+#[test]
+fn a_part_that_turns_past_what_is_on_its_straight_way_is_not_named() {
+    let found = datum("assembly", SHUTTER);
+    assert_eq!(found.code, Some(3), "{}", found.out);
+    let order = found.order();
+    let named = "`shutter` (part #2) finds no way in: the straight way out with the fewest parts in \
+                 it does not get past `base` (part #0), and ways with turns were tried without finding one";
+    assert!(order.contains(named), "{order}");
+    assert!(!order.contains("`key` (part #1) finds"), "{order}");
+    assert!(!order.contains("always"), "{order}");
+    assert!(!order.contains("place("), "{order}");
+}
+
+const SHUTTER: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let floor = move(box(12.5mm, 14mm, 1mm), -12mm, 6mm, 3mm);
+    let roof = move(box(12mm, 14mm, 1mm), -12mm, 6mm, 6.5mm);
+    let left = move(box(1mm, 14mm, 4mm), -12mm, 6mm, 3mm);
+    let right = move(box(1mm, 14mm, 4mm), -1mm, 6mm, 3mm);
+    let back = move(box(12mm, 1mm, 4mm), -12mm, 6mm, 3mm);
+    let face_a = move(box(5.2mm, 1mm, 4mm), -12mm, 17mm, 3mm);
+    let face_b = move(box(5.2mm, 1mm, 4mm), -5.2mm, 17mm, 3mm);
+    // Closed guides before the slot, open only through a second one, and a shutter that slides in them.
+    let front_a = move(box(5.2mm, 0.9mm, 4mm), -12mm, 19.1mm, 3mm);
+    let front_b = move(box(5.2mm, 0.9mm, 4mm), -5.2mm, 19.1mm, 3mm);
+    let shutter = move(box(9.8mm, 1mm, 2.45mm), -10.9mm, 18.05mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin, floor, roof, left, right, back, face_a, face_b, front_a, front_b);
+    let key = move(box(4mm, 1mm, 1mm), -8mm, 11.5mm, 4.6mm);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), hole);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let deck = move(marker, 44mm, 12mm, 36mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    let spot = move(marker, -6mm, 12mm, 4mm);
+    glue(provide(base.key, Seat { d: 1mm }, spot), provide(key.seat, Seat { d: 1mm }, spot));
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let sill = move(marker, -6mm, 18.5mm, 4mm);
+    rest(provide(base.sill, Seat { d: 1mm }, sill), provide(shutter.sill, Seat { d: 1mm }, sill));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(rod, 0.7mm));
+    emit assembly(base, key, shutter, cap);
+}
+"#;
 
 /// The machine goes together as `expected` says, which the search finds only when it goes back: it looks
 /// at more states than there are `parts` that leave.
