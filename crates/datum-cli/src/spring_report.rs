@@ -631,6 +631,10 @@ pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
     let Some(motion) = a.motion else {
         return;
     };
+    // It asks for no `--poses`, and those count for a motion.
+    if motion.sweeps.iter().any(|s| !s.poses.is_empty()) {
+        return;
+    }
     // `check_roots` measures the springs with `measure_spring_collisions` on the finished
     // design: the collision check's report is exactly that, or both are the empty report.
     let springs_same = if a.design.spring_sites.is_empty() || a.graph.parts.len() < 2 {

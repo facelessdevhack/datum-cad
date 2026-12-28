@@ -1248,8 +1248,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     sweep.unsolved.push(*q);
                     continue;
                 };
-                for (k, v) in v.into_iter().enumerate() {
-                    if let (Some(v), Some(b)) = (&v, base_values.get(k).cloned().flatten()) {
+                for (k, v) in v.iter().enumerate() {
+                    if let (Some(v), Some(b)) = (v, base_values.get(k).cloned().flatten()) {
                         if report.unswept_free.contains(&k) && drives::turned(v[0], b[0]) {
                             free_turned[k] = true;
                         }

@@ -188,7 +188,7 @@ fn not_found(
         }
         return NoPose { shown: false, why };
     }
-    if failed.is_empty() {
+    if failed.is_empty() && !beyond.is_empty() {
         let out: Vec<String> = (beyond.iter())
             .map(|&(k, _, v)| {
                 let (kind, value) = (design.mech_joints[k].kind, Shown::of(design, k).text(v));
