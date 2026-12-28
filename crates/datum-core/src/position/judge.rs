@@ -290,6 +290,15 @@ impl Assembly<'_> {
                         on the joints alone";
             return Ok(Told::open(says));
         }
+        // How far a screwed part is turned at last is not known.
+        let screwed = crate::mechanism::screwed_members(&self.design, &self.graph);
+        let turns = |m: usize| screwed.iter().any(|(s, ..)| *s == m);
+        if a.member != b.member && (turns(a.member) || turns(b.member)) {
+            let says = "one of the places is on a part that is screwed in, and how far it is \
+                        turned in the end is not known: put the place on a part that the screw \
+                        holds";
+            return Ok(Told::open(says));
+        }
         let ask = Ask { a, b, pred };
         let machine = match Machine::new(&self.design, &self.graph, Vec::new()) {
             Ok(m) => m,

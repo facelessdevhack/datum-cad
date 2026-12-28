@@ -19,6 +19,12 @@
 //! - A drive that starts at a place where it turns back may be drawn just short of it, and has to
 //!   give way first: once, by at most the band.
 //!
+//! Not counted, at misfits and sizes no machine is made with: loops that leave gaps between them as
+//! drawn (up to what counts as closed, 0.001 mm) may share them otherwise than the first pose here
+//! does, so a joint drawn that near its stop may be called past it; and a travel at the end of a
+//! lever some hundred thousand times as long as the crank that turns it (80 m on 0.1 mm) may be off
+//! by more than the band.
+//!
 //! What could be more is counted: a free pivot with next to no arm (up to 1e-9 mm per rad, over all
 //! it can turn), axes that nearly coincide (`chain::Machine::slip`), and in a travel, which follows
 //! the poses with `F_S = 0`, how far beside them a pose stands that shares the gaps
@@ -69,7 +75,8 @@
 //!
 //! *Ends.* Shown are:
 //! - a loop is open at `b` for every pose near the way: with all gaps that count as closed let into
-//!   `g`, 2. still holds, and a gap is more than that over the whole box;
+//!   `g`, 2. still holds, and a gap is more than that over the whole box (twice that where a driven joint
+//!   closes the loop: what is off along its way and across it counts one by one there);
 //! - a joint is past its range there with the whole box;
 //! - the drive turns back: numbered by another coordinate the way goes on, and on both sides, or on
 //!   the only one a range or a loop does not bar at once, `t` is behind again at the end of a piece.

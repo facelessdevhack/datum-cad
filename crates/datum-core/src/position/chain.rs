@@ -627,6 +627,13 @@ impl<'a> Machine<'a> {
         6 * self.loops.len()
     }
 
+    /// Whether a connector is a driven joint.
+    pub(super) fn is_driven(&self, connector: usize) -> bool {
+        let of = self.design.connectors.get(connector);
+        of.and_then(|c| c.kind.mech_joint())
+            .is_some_and(|j| self.driven(j))
+    }
+
     /// The connector whose loop equation `row` belongs to.
     pub(super) fn connector(&self, row: usize) -> Option<usize> {
         self.loops.get(row / 6).map(|(c, _)| *c)

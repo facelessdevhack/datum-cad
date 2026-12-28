@@ -569,3 +569,20 @@ fn beyond_its_size_nothing_is_said() {
     assert!(way_of(&d, (0, (0.0, 100.0 * TAU)), &[], 4000).is_ok());
     assert!(way_of(&d, (0, (0.0, 101.0 * TAU)), &[], 4000).is_err());
 }
+
+// Value: protects=a held rail that closes a loop is never called shown open where datum still takes
+// it for closed: 0.0009 mm across it and along it each; fails_when=both are put together again.
+#[test]
+fn a_held_rail_that_closes_a_loop_is_not_shown_open() {
+    let marks = [
+        ("o", [0.0; 2], Some(0.0)),
+        ("p", [10.0, 0.0], Some(PI / 4.0)),
+    ];
+    let joints = joint("rail", "base", "cart", "o", ", 0mm, 1mm")
+        + &joint("rail", "base", "cart", "p", ", 0mm - 1mm, 1mm, 0mm");
+    let design = design_of(&machine(&marks, &joints, "base, cart"));
+    let graph = build_graph(&design);
+    let way = Way::prove(&design, &graph, (0, (0.0, 0.00128)), &[(1, 0.0)], 4000);
+    let way = way.unwrap_or_else(|s| panic!("{s:?}"));
+    assert!(way.high.is_some_and(|s| !s.shown), "{:?}", way.high);
+}

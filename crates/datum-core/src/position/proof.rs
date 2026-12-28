@@ -321,11 +321,17 @@ fn allowed(row: usize) -> f64 {
 
 /// How the gaps of `size`, by rows, compare with what datum calls closed, in the loop that is worst,
 /// and its connector where that is more than 1. Datum measures the length of the shift and the turn,
-/// which is the length of the three turns.
-fn open(m: &Machine, size: &[f64]) -> (f64, Option<usize>) {
+/// which is the length of the three turns. Where a driven joint closes the loop it measures what is
+/// off along its way and across it one by one: `shown`, the gaps are the least there are, so there
+/// they count half.
+fn open(m: &Machine, size: &[f64], shown: bool) -> (f64, Option<usize>) {
     let length = |r: &[f64]| r.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let part = |g: &[f64; 6]| (length(&g[..3]) / allowed(0)).max(length(&g[3..]) / allowed(3));
-    let parts = size.as_chunks().0.iter().map(part).enumerate();
+    let part = |(l, g): (usize, &[f64; 6])| {
+        let split = shown && m.connector(6 * l).is_some_and(|c| m.is_driven(c));
+        let of = (length(&g[..3]) / allowed(0)).max(length(&g[3..]) / allowed(3));
+        of * if split { 0.5 } else { 1.0 }
+    };
+    let parts = size.as_chunks().0.iter().enumerate().map(part).enumerate();
     let (l, worst) = parts.fold((0, 0.0), |w, p| if p.1 > w.1 { p } else { w });
     (worst, m.connector(6 * l).filter(|_| worst > 1.0))
 }
@@ -391,10 +397,10 @@ pub(super) fn start(m: &Machine, z0: &[f64], by: Option<usize>) -> Result<Statio
             whole(area.solve(&add, &room)),
         );
         if wide {
-            let c = open(m, &gaps_near(&area, &f, &play).1).1;
+            let c = open(m, &gaps_near(&area, &f, &play).1, true).1;
             return Err(c.map_or(doubt, shown));
         }
-        match open(m, &gaps_near(&area, &f, &err).0).1 {
+        match open(m, &gaps_near(&area, &f, &err).0, false).1 {
             Some(c) => doubt = Fail::Unsure(Why::Open(c)),
             None => return Ok(Station { z, err, play }),
         }
@@ -498,15 +504,15 @@ pub(super) fn piece(m: &Machine, a: &Station, z: Vec<f64>, by: usize) -> Result<
         (p.a.err[by], p.a.play[by]) = (0.0, 0.0);
         p.load = 2.0 * part;
         if let Some(c) = wide {
-            let there = open(m, &gaps_near(&area, &f1, &p.b.play).1).1;
+            let there = open(m, &gaps_near(&area, &f1, &p.b.play).1, true).1;
             let shown = there.map(|c| Fail::Shown(Why::Open(c), p.gained()));
             return Err(shown.unwrap_or(fail(Some(c))));
         }
         let (gaps, ways) = left_over(&p, &basis, &area, [&f0, &f1]);
         let all = up(gaps.iter().map(|g| g * g).sum::<f64>().sqrt());
-        wide = open(m, &gaps).1;
+        wide = open(m, &gaps, false).1;
         // What comes from the length grows with its third power.
-        p.load = p.load.max(open(m, &ways).0.sqrt().sqrt());
+        p.load = p.load.max(open(m, &ways, false).0.sqrt().sqrt());
         if wide.is_none() && all <= let_in {
             let shared = sizes(basis.solve(|_| Num::within(0.0, up(all + m.hidden))));
             for (&j, s) in basis.cols.iter().zip(area.solve(&shared, &room)) {
