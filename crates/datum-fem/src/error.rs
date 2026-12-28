@@ -196,6 +196,33 @@ pub enum FemError {
         /// The mesh size of the level that could not apply it, mm.
         mesh_size: f64,
     },
+    /// A mesh does not have a joint of the assembly as large as the geometry has it.
+    JointUnderResolved {
+        /// Which joint, for a message.
+        joint: String,
+        /// Its area in the geometry, mm²; `None` for a fastener.
+        exact_area: Option<f64>,
+        /// Its area on the mesh, mm².
+        found_area: f64,
+        /// Its centre, mm.
+        location: [f64; 3],
+        /// The element size there, mm.
+        mesh_size: f64,
+        /// The element size it needs, mm.
+        needed: f64,
+        /// Where to mesh finer, for this and every other such joint. Empty: the elements for a
+        /// joint this long are left to the caller's mesh size.
+        refine: Vec<crate::mesh::LocalSize>,
+    },
+    /// A connector joins two bodies that face each other nowhere within the contact distance.
+    JointOutOfReach {
+        /// The names of the two bodies.
+        bodies: [String; 2],
+        /// The connector.
+        by: String,
+        /// The contact distance, mm.
+        contact_distance: f64,
+    },
     Export {
         detail: String,
     },
@@ -220,6 +247,8 @@ impl FemError {
                 | FemError::SelectorFailed { .. }
                 | FemError::ContactNotConverged { .. }
                 | FemError::PreloadNotApplied { .. }
+                | FemError::JointUnderResolved { .. }
+                | FemError::JointOutOfReach { .. }
         )
     }
 
@@ -349,6 +378,29 @@ impl fmt::Display for FemError {
                 f,
                 "fastener `{name}`: its preload could not be applied at h = {mesh_size:.3} mm: \
                  {detail}"
+            ),
+            FemError::JointUnderResolved {
+                joint,
+                exact_area,
+                found_area,
+                location,
+                mesh_size,
+                ..
+            } => {
+                write!(f, "{joint} near {}: the mesh has {found_area:.3} mm²", fmt_point(location))?;
+                if let Some(exact) = exact_area {
+                    write!(f, " of its {exact:.3} mm²")?;
+                }
+                write!(f, " at elements of {mesh_size:.3} mm")
+            }
+            FemError::JointOutOfReach {
+                bodies: [a, b],
+                by,
+                contact_distance,
+            } => write!(
+                f,
+                "the design joins `{a}` and `{b}` ({by}), but no faces of them face each other \
+                 within {contact_distance:.3} mm"
             ),
         }
     }

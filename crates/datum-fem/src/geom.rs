@@ -272,6 +272,13 @@ impl RTreeObject for IdTri {
     }
 }
 
+fn sorted(ids: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut ids: Vec<usize> = ids.collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 pub(crate) struct NearestTriangles {
     tree: RTree<IdTri>,
 }
@@ -299,14 +306,40 @@ impl NearestTriangles {
         }
     }
 
+    /// The numbers of the triangles whose box is within `d` of the box `lo..hi`, ascending.
+    pub(crate) fn near(&self, lo: Vec3, hi: Vec3, d: f64) -> Vec<usize> {
+        let env = AABB::from_corners(lo.map(|x| x - d), hi.map(|x| x + d));
+        let hits = self.tree.locate_in_envelope_intersecting(env);
+        sorted(hits.map(|t| t.id))
+    }
+
+    /// The numbers of the triangles within `d` of `p`, ascending.
+    pub(crate) fn within(&self, p: Vec3, d: f64) -> Vec<usize> {
+        let env = AABB::from_corners(p.map(|x| x - d), p.map(|x| x + d));
+        let hits = self.tree.locate_in_envelope_intersecting(env);
+        let near = |t: &&IdTri| point_triangle_dist2(p, t.tri.a, t.tri.b, t.tri.c) <= d * d;
+        sorted(hits.filter(near).map(|t| t.id))
+    }
+
     /// The triangle nearest to `p` within `d` (inclusive); ties go to the lower number.
     pub(crate) fn nearest(&self, p: Vec3, d: f64) -> Option<Nearest> {
+        self.nearest_of(p, d, |_| true)
+    }
+
+    /// [`NearestTriangles::nearest`] of the triangles whose number is `wanted`.
+    pub(crate) fn nearest_of(
+        &self,
+        p: Vec3,
+        d: f64,
+        wanted: impl Fn(usize) -> bool,
+    ) -> Option<Nearest> {
         let env = AABB::from_corners(
             [p[0] - d, p[1] - d, p[2] - d],
             [p[0] + d, p[1] + d, p[2] + d],
         );
         let mut best: Option<Nearest> = None;
-        for t in self.tree.locate_in_envelope_intersecting(env) {
+        let near = self.tree.locate_in_envelope_intersecting(env);
+        for t in near.filter(|t| wanted(t.id)) {
             let (q, bary) = closest_on_triangle(p, t.tri.a, t.tri.b, t.tri.c);
             let dist = norm(sub(p, q));
             if dist > d {
