@@ -450,6 +450,183 @@ fn the_rounds_of_two_boxes_on_one_ground_meet_in_a_ring() {
     }
 }
 
+/// A prism with an inner corner at the fourth point of its outline, below a slanting plane.
+struct InnerCorner {
+    /// Against the clock hands' way from above.
+    outline: [[f64; 2]; 6],
+    /// The normal of the top: turned from Z about Y, and then about Z, in degrees. The plane goes through z = 30.
+    top: [f64; 2],
+    r: f64,
+}
+
+impl InnerCorner {
+    fn normal(&self) -> [f64; 3] {
+        let [tilt, turn] = self.top.map(f64::to_radians);
+        [tilt.sin() * turn.cos(), tilt.sin() * turn.sin(), tilt.cos()]
+    }
+
+    /// The body with a round of radius `r` in the hollow edge and one on the edge on top towards the third point. The
+    /// other edge on top stays sharp. As a `pocket` the prism is taken out of a block.
+    fn rounded(
+        &self,
+        mut c: Pin<&mut OcctCtx>,
+        pocket: bool,
+    ) -> Result<usize, datum_kernel::Exception> {
+        let outline = self.outline.as_flattened();
+        let body = c.as_mut().gear_prism(outline, 60.0, 0.0).unwrap();
+        let above = c.as_mut().box3(200.0, 200.0, 100.0).unwrap();
+        let above = c.as_mut().translate(above, -100.0, -100.0, 0.0).unwrap();
+        let [tilt, turn] = self.top.map(f64::to_radians);
+        let above = c.as_mut().rotate(above, 0.0, 1.0, 0.0, tilt).unwrap();
+        let above = c.as_mut().rotate(above, 0.0, 0.0, 1.0, turn).unwrap();
+        let above = c.as_mut().translate(above, 0.0, 0.0, 30.0).unwrap();
+        let mut body = c.as_mut().cut(body, above).unwrap();
+        if pocket {
+            let block = c.as_mut().box3(200.0, 200.0, 100.0).unwrap();
+            let block = c.as_mut().translate(block, -100.0, -100.0, 0.0).unwrap();
+            body = c.as_mut().cut(block, body).unwrap();
+        }
+        let ([x, y], end) = (self.outline[3], self.outline[2]);
+        let (long, turn) = (
+            (end[0] - x).hypot(end[1] - y),
+            (end[1] - y).atan2(end[0] - x),
+        );
+        let upright = c.as_mut().box3(2.0, 2.0, 62.0).unwrap();
+        let upright = c
+            .as_mut()
+            .translate(upright, x - 1.0, y - 1.0, -1.0)
+            .unwrap();
+        let along = c.as_mut().box3(long + 2.0, 2.0, 60.0).unwrap();
+        let along = c.as_mut().translate(along, -1.0, -1.0, 5.0).unwrap();
+        let along = c.as_mut().rotate(along, 0.0, 0.0, 1.0, turn).unwrap();
+        let along = c.as_mut().translate(along, x, y, 0.0).unwrap();
+        let region = c.as_mut().fuse(upright, along).unwrap();
+        c.round_in(body, region, self.r, false)
+    }
+
+    /// How far a point near the corner lies out of the prism whose hollow edge alone is rounded, and how deep in a ball
+    /// of radius `r` that stands in this prism.
+    fn beyond(&self, p: [f64; 3]) -> [f64; 2] {
+        let (r, n, v) = (self.r, self.normal(), self.outline);
+        let above = p[0] * n[0] + p[1] * n[1] + (p[2] - 30.0) * n[2];
+        let way = |to: [f64; 2]| {
+            let d = [to[0] - v[3][0], to[1] - v[3][1]];
+            d.map(|x| x / d[0].hypot(d[1]))
+        };
+        // Along both walls, and out of them.
+        let (a, b) = (way(v[2]), way(v[4]));
+        let (out_a, out_b) = ([-a[1], a[0]], [b[1], -b[0]]);
+        let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+        // The axis of the round in the hollow, and where it touches the walls.
+        let touch = r / ((1.0 + dot(a, b)) / (1.0 - dot(a, b))).sqrt().recip();
+        let axis = [0, 1].map(|i| v[3][i] + touch * a[i] + r * out_a[i]);
+        let q = [p[0] - v[3][0], p[1] - v[3][1]];
+        let from_axis = [p[0] - axis[0], p[1] - axis[1]];
+        let (far, on_a, on_b) = (from_axis[0].hypot(from_axis[1]), dot(q, a), dot(q, b));
+        let past = |on: f64, out: f64| on > touch && out > -2.0 * r;
+        let out = if past(on_a, dot(q, out_a)) && dot(q, out_a) < r {
+            dot(q, out_a)
+        } else if past(on_b, dot(q, out_b)) && dot(q, out_b) < r {
+            dot(q, out_b)
+        } else {
+            r - far
+        };
+        // The middle of such a ball goes along a wall, round the axis, and along the other wall, up to where the ball
+        // touches the top.
+        let along = |t: f64, way: [f64; 2], out: [f64; 2]| {
+            [0, 1].map(|i| axis[i] + t * way[i] - 2.0 * r * out[i])
+        };
+        let from = f64::atan2(-out_a[1], -out_a[0]);
+        let turn = (f64::atan2(-out_b[1], -out_b[0]) - from).rem_euclid(-2.0 * PI);
+        let round = |t: f64| {
+            let at = from + turn * t;
+            [axis[0] + 2.0 * r * at.cos(), axis[1] + 2.0 * r * at.sin()]
+        };
+        let steps = (0..=1000).map(|k| f64::from(k) / 1000.0);
+        let middles = steps.flat_map(|t| {
+            [
+                along(15.0 * t, a, out_a),
+                round(t),
+                along(15.0 * t, b, out_b),
+            ]
+        });
+        let near = middles.map(|[x, y]| {
+            let high = 30.0 - (r + x * n[0] + y * n[1]) / n[2];
+            ((x - p[0]).powi(2) + (y - p[1]).powi(2) + (p[2].min(high) - p[2]).powi(2)).sqrt()
+        });
+        [out.max(above), r - near.fold(f64::MAX, f64::min)]
+    }
+
+    /// How far the surface of `round` lies beyond both at the most, near the corner.
+    fn worst(&self, mut c: Pin<&mut OcctCtx>, round: usize) -> [f64; 2] {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        (c.as_mut())
+            .triangulate(round, 0.01, &mut points, &mut triangles)
+            .unwrap();
+        let [x, y] = self.outline[3];
+        let near = |p: &&[f64; 3]| (p[0] - x).hypot(p[1] - y) < 2.5 * self.r && p[2] > 15.0;
+        let mut worst = [0.0; 2];
+        let mut seen = 0;
+        for p in points.as_chunks::<3>().0.iter().filter(near) {
+            let here = self.beyond(*p);
+            worst = [0, 1].map(|i| f64::max(worst[i], here[i]));
+            seen += 1;
+        }
+        assert!(seen > 200, "{seen} points");
+        worst
+    }
+}
+
+/// At this corner the round on top of one wall runs out, for the edge on top of the other wall stays sharp. Its surface
+/// stood up to 0.34 mm out of the round in the hollow edge, and nothing said so (#367).
+#[test]
+fn a_round_that_runs_out_at_an_inner_corner_adds_nothing_to_the_round_in_the_hollow() {
+    let corner = InnerCorner {
+        outline: [
+            [-19.0, -28.0],
+            [34.0, -27.0],
+            [26.0, 11.0],
+            [6.0, -4.0],
+            [7.0, 36.0],
+            [-28.0, 30.0],
+        ],
+        top: [25.0, 95.0],
+        r: 5.0,
+    };
+    for pocket in [false, true] {
+        let mut c = new_ctx(DIGESTS);
+        let place = match corner.rounded(c.pin_mut(), pocket) {
+            Ok(round) => panic!("{:?}", corner.worst(c.pin_mut(), round)),
+            Err(e) => place_beside_the_ball(Err::<usize, _>(e)),
+        };
+        let [out, deep] = corner.beyond(place);
+        assert!(out > 0.3 && deep < 0.0, "{out}, {deep} at {place:?}");
+    }
+}
+
+/// With upright walls at right angles and a level top the surface at such a corner was right, and stays.
+#[test]
+fn a_round_that_runs_out_at_a_square_corner_is_made() {
+    let corner = InnerCorner {
+        outline: [
+            [-28.0, -28.0],
+            [32.0, -28.0],
+            [32.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 32.0],
+            [-28.0, 32.0],
+        ],
+        top: [0.0, 0.0],
+        r: 4.0,
+    };
+    for pocket in [false, true] {
+        let mut c = new_ctx(DIGESTS);
+        let round = corner.rounded(c.pin_mut(), pocket).unwrap();
+        let [out, deep] = corner.worst(c.pin_mut(), round);
+        assert!(out < 1.0e-3 && deep < 1.0e-3, "{out}, {deep}");
+    }
+}
+
 /// What two crossing cylinders share, with a flat side (#283).
 #[test]
 fn the_round_of_crossed_cylinders_is_that_of_the_ball() {

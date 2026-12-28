@@ -3,6 +3,16 @@
 //! OCCT makes a ball or a ring at such a corner where it sees that one fits. Else it rolls a ball around the corner, with
 //! circles across a guide, or draws a free surface through the borders. That one keeps to the borders only, and the borders
 //! may be wrong too: where an edge is shorter than its rounds need, no ball touches all three faces.
+//!
+//! Where only a round in a hollow and one on a ridge meet, the third edge stays sharp. The round on the ridge runs out on the way
+//! to it, and no ball tells how. But the round in the hollow goes all the way up to the top on the wall beside the sharp edge.
+//! So the round on the ridge is one of the body that has the round in the hollow already, and two limits hold for each that is
+//! made with a ball of this radius or, where it runs out, of a smaller one:
+//! - It adds nothing to that body.
+//! - It takes nothing away that a ball of this radius inside of that body reaches: that ball is full of smaller ones.
+//!
+//! (Where the ridge gets its round first, and then the hollow up to what is left of it, more can be gone. But the round in the
+//! hollow leaves the wall below the top then.)
 
 use occt_gp::{Pnt, Pnt2d, XYZ};
 use occt_topo::Face;
@@ -18,6 +28,8 @@ pub(super) struct End {
     pub(super) faces: [(i32, HSurface, Vec<Pnt2d>); 2],
     /// The surface of the round, with places on it. The first one belongs to the same ball.
     pub(super) round: (HSurface, Vec<Pnt2d>),
+    /// Of the three edges at the corner this one alone bends its way.
+    pub(super) odd: bool,
 }
 
 /// The balls that may lie beside the surface of a corner.
@@ -37,6 +49,8 @@ pub(super) struct Corner {
     /// All sharp edges get a round, and all rounds but those of the `turns` are on one side of the faces. Then a ball may
     /// stand wherever it is not nearer to what is left of the body than its radius, and nowhere else.
     whole: bool,
+    /// A round runs out at the corner: every place between the balls and what they lie in is right.
+    fades: bool,
     r: f64,
 }
 
@@ -56,6 +70,9 @@ impl Turn {
     }
 }
 
+/// The largest distance (mm) between the top and the end of a round in a hollow that goes up to it.
+const AT_TOP: f64 = 1.0e-3;
+
 /// Where the first of the faces of a round is among all, and that of its ball.
 struct Known {
     faces: [i32; 2],
@@ -64,7 +81,7 @@ struct Known {
 
 impl Corner {
     /// The balls at a corner with the `ends` of rounds with the radius `r`. `rails`: the sharp edges there that get no
-    /// round. Nothing where it is not known which surface is right: where a round in a hollow goes over into one on a ridge.
+    /// round. Nothing where it is not known which surface is right.
     pub(super) fn new(ends: &[End], r: f64, rails: Vec<Rail>) -> Result<Option<Corner>> {
         let mut on: Vec<Support> = vec![];
         let mut numbers: Vec<i32> = vec![];
@@ -100,10 +117,29 @@ impl Corner {
         let others = |k: usize| (0..known.len()).filter(move |&j| j != k);
         let is_turned = |k: usize, j: usize| shared(&known[k], &known[j]) && !beside(&known[k], &known[j]);
         let turned = |k: usize| others(k).filter(|&j| is_turned(k, j)).count();
-        let is_pivot = |k: usize| turned(k) > 1 && others(k).all(|j| !beside(&known[k], &known[j]));
+        let fades = matches!(ends, [a, b] if a.odd != b.odd) && turned(0) == 1;
+        let is_pivot = |k: usize| match fades {
+            true => ends[k].odd,
+            false => turned(k) > 1 && others(k).all(|j| !beside(&known[k], &known[j])),
+        };
         let pivots: Vec<usize> = (0..known.len()).filter(|&k| is_pivot(k)).collect();
         if (0..known.len()).any(|k| turned(k) > 0 && !is_pivot(k) && !others(k).any(|j| pivots.contains(&j))) {
             return Ok(None);
+        }
+
+        if let (true, &[k]) = (fades, &pivots[..]) {
+            // The wall without a round on top: the balls inside roll along it, too.
+            let walls = known[k].on;
+            let Some(top) = (0..on.len()).find(|&i| !known[k].faces.contains(&numbers[i])) else { return Ok(None) };
+            let is_alone = |&i: &usize| (0..on.len()).all(|j| numbers[j] != numbers[i] || on[j].is_beside(&on[i]));
+            let Some(wall) = walls.into_iter().find(is_alone) else { return Ok(None) };
+            let end = on[wall].ball(starts[wall].x(), starts[wall].y()).and_then(|(end, _)| on[top].depth(&end));
+            if !end.is_some_and(|(_, deep)| deep.abs() < AT_TOP) {
+                return Ok(None);
+            }
+            on.push(on[wall].other_side());
+            numbers.push(numbers[wall]);
+            starts.push(starts[wall]);
         }
 
         // The ball of the other rounds rolls over the round of the pivot, not on its two faces.
@@ -125,6 +161,7 @@ impl Corner {
         }
         // Where a pivot lies beside another one, or a face of it has no other round, it is not known what is left.
         let is_known = |k: usize| others(k).all(|j| !is_turned(k, j) || is_pivot(j) != is_pivot(k));
+        let rails = if fades { vec![] } else { rails };
         let whole = rails.is_empty() && turns.len() == pivots.len() && (0..known.len()).all(is_known);
         let mut touched: Vec<usize> = (0..on.len()).collect();
         if whole {
@@ -133,7 +170,7 @@ impl Corner {
             let two = touched.iter().enumerate().flat_map(|(n, &i)| touched[n + 1..].iter().map(move |&j| [i, j]));
             pairs = two.filter(|&[i, j]| apart(i, j)).collect();
         }
-        let mut corner = Corner { on, starts, touched, pairs, still: vec![], rails, turns, whole, r };
+        let mut corner = Corner { on, starts, touched, pairs, still: vec![], rails, turns, whole, fades, r };
         if whole {
             corner.stand();
         }
@@ -157,23 +194,42 @@ impl Corner {
 
     /// Whether the ball about `c` keeps its distance from what is left of the body. It touches those in `but`.
     fn may_stand(&self, c: &XYZ, but: &[usize]) -> bool {
-        let free = |k: usize| but.contains(&k) || self.on[k].depth(c).is_none_or(|(_, deep)| deep > self.r - ENOUGH);
+        self.depth(c, but).is_some_and(|deep| deep > self.r - ENOUGH)
+    }
+
+    /// How deep `c` lies in what is left of the body (below 0: outside of it), without the faces in `but`.
+    fn depth(&self, c: &XYZ, but: &[usize]) -> Option<f64> {
+        let under = |k: usize| match but.contains(&k) {
+            true => f64::MAX,
+            false => self.on[k].depth(c).map_or(f64::MAX, |(_, deep)| deep),
+        };
         let past = |turn: &Turn| {
-            let Some(own) = ball_beside(turn.own.map(|k| &self.on[k]), c) else { return false };
+            let own = ball_beside(turn.own.map(|k| &self.on[k]), c)?;
             // Beside the round, or beside one of its faces.
             let [a, b] = own.parts(c);
             if a >= 0.0 && b >= 0.0 {
-                return (*c - own.centre).modulus() > 2.0 * self.r - ENOUGH;
+                return Some((*c - own.centre).modulus() - self.r);
             }
-            free(turn.walls[usize::from(a < b)])
+            Some(under(turn.walls[usize::from(a < b)]))
         };
         let alone = |k: &&usize| !self.turns.iter().any(|turn| turn.has(**k));
-        self.touched.iter().filter(alone).all(|&k| free(k)) && self.turns.iter().all(past)
+        let least = self.touched.iter().filter(alone).map(|&k| under(k)).fold(f64::MAX, f64::min);
+        self.turns.iter().map(past).try_fold(least, |least, deep| Some(deep?.min(least)))
+    }
+
+    /// How far `p` lies beside the right surface (below 0: inside of a ball). Nothing where none is found. `last`: for each of
+    /// the pairs the ball that was found for the point before.
+    fn off(&self, p: &XYZ, last: &mut [Option<Ball>]) -> Option<f64> {
+        let off = self.off_balls(p, last);
+        if !self.fades || off.is_some_and(|off| off < 0.0) {
+            return off;
+        }
+        self.depth(p, &[]).map(|deep| f64::max(-deep, 0.0))
     }
 
     /// How far `p` lies outside of the ball beside it (below 0: inside). Nothing where none is found. `last`: for each of
     /// the pairs the ball that was found for the point before.
-    fn off(&self, p: &XYZ, last: &mut [Option<Ball>]) -> Option<f64> {
+    fn off_balls(&self, p: &XYZ, last: &mut [Option<Ball>]) -> Option<f64> {
         // Where a ball may stand is known: then the nearest one counts. Else one that fits.
         let better = |a: f64, b: f64| if self.whole { a < b } else { a.abs() < b.abs() };
         let mut best: Option<f64> = None;

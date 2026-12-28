@@ -607,7 +607,8 @@ impl Builder {
                     on_round.extend((0..=4).map(mix));
                 }
                 let round = there(dstr.surface(sd.surf()).surface().cloned(), "TopOpeBRepDS_Surface::Surface")?;
-                ends.push(End { faces: [face(1)?, face(2)?], round: (round, on_round) });
+                let odd = spine_of(stripe)?.get().status(sens == 1) == ChFiDSState::OnDiff;
+                ends.push(End { faces: [face(1)?, face(2)?], round: (round, on_round), odd });
             }
             if ends.len() < stripes.len() {
                 continue;

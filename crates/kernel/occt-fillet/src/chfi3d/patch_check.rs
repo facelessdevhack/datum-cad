@@ -67,6 +67,11 @@ impl Support {
         Ok(Some(made))
     }
 
+    /// The same face for the ball on its other side.
+    pub(super) fn other_side(&self) -> Support {
+        Support { surface: self.surface.clone(), sphere: self.sphere, places: self.places.clone(), side: -self.side }
+    }
+
     /// Whether the ball lies on the same side of the face as that of `other`, a support on the same face.
     pub(super) fn is_beside(&self, other: &Support) -> bool {
         self.side * other.side > 0.0
