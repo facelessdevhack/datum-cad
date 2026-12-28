@@ -37,8 +37,8 @@
 //! conservative boxes prove the zero overlap the boolean could not report — but it is a
 //! difference, so neither the docs nor the tests claim the reports are identical.
 //!
-//! Determinism: pairs are measured in `(i, j)` member order with `i < j` (a `Vec`,
-//! never a `HashMap`), so the report is reproducible. Finiteness is validated at
+//! Determinism: pairs are measured in `(i, j)` member order with `i < j`, so
+//! the report is reproducible. Finiteness is validated at
 //! the lowering boundary before any coordinate reaches the kernel (a NaN/Inf
 //! coordinate can SIGSEGV OCCT).
 
@@ -1905,7 +1905,7 @@ fn unmeasured_nuts(design: &Design, graph: &AssemblyGraph, detail: &str) -> Vec<
 /// The member pairs directly joined by a [`crate::ir::ConnectorKind::Coaxial`] connector
 /// — intended shaft-in-bore SEATS whose solids overlap by design — as `(min, max)`
 /// member pairs, collected ONCE from the edge list (a per-pair edge scan made the pair
-/// loop `O(n²·edges)`). A `BTreeSet`, never a `HashMap`. Shared with the
+/// loop `O(n²·edges)`). Shared with the
 /// insertion-order search.
 #[derive(Clone)]
 pub(crate) struct CoaxialPairs(std::collections::BTreeSet<(usize, usize)>);

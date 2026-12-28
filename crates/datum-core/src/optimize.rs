@@ -2113,7 +2113,6 @@ mod tests {
 
     #[test]
     fn the_search_is_deterministic() {
-        // The same inputs always yield the same optimum (no HashMap in the path).
         let src = wall_fixture(1.0);
         let config = OptimizeConfig::new(&src, "outer_d", 4.0, 12.0, Objective::minimize_param());
         let mut make1 = WallBackend::new;

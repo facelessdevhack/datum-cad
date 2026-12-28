@@ -61,7 +61,7 @@ cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
 Run only the tests of what you changed on your machine. Invariants
 ([in full](docs/COMPILER.md#project-invariants)):
 
-- **Determinism**: same source, same result. `Vec` / `BTreeMap`, never `HashMap`.
+- **Determinism**: same source, same result.
 - **Total evaluator**: no I/O, no unbounded loop, everything paid for in fuel (`E0300`).
 - **No silent failures**: every error is an E-code with a source span, never a panic or `unwrap`.
 - **Every code is documented** in `docs/ERRORS.md`, in the same change.
