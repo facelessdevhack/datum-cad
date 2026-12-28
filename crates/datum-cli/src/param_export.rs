@@ -945,6 +945,16 @@ fn documents_files(
             .map(|(d, _, v)| format!("{d}={v}"))
             .collect();
         let (key, legacy) = keys[k].clone();
+        // its own name (a string literal) out of the structure: a rename alone is an
+        // update (checked, stamped, renamed), never a rebuild
+        let quoted = [
+            format!("`{name}`"),
+            format!("'{name}'"),
+            format!("\"{name}\""),
+        ];
+        let mut own: Vec<&str> = volatile.to_vec();
+        own.extend(quoted.iter().map(String::as_str));
+        let sites = sync::site_strings(model, Some(*id));
         let manifest = sync::manifest_line(&DocManifest {
             kind: "part".into(),
             key,
@@ -954,16 +964,8 @@ fn documents_files(
             fp: sync::fingerprint(&build, &volatile, &reads),
             // its own name (a string literal) out of the structure: a rename alone is an
             // update (checked, stamped, renamed), never a rebuild
-            structure: {
-                let quoted = [
-                    format!("`{name}`"),
-                    format!("'{name}'"),
-                    format!("\"{name}\""),
-                ];
-                let mut v: Vec<&str> = volatile.to_vec();
-                v.extend(quoted.iter().map(String::as_str));
-                sync::structure_masking(&texts, &v, &sync::site_strings(model, Some(*id)))
-            },
+            structure: sync::structure_masking(&texts, &own, &sites),
+            structure_held: Some(sync::structure_held(&texts, &own, &sites)),
             counts: None,
             folder: tree.and_then(|t| t.parts[k].clone().ok()),
             folder_error: tree.and_then(|t| t.parts[k].clone().err()),
@@ -1086,6 +1088,8 @@ fn documents_files(
     let assembly_manifest = {
         let mut texts: Vec<&str> = scripts.iter().map(String::as_str).collect();
         texts.extend(motion.iter().map(String::as_str));
+        let own = [identity.as_str()];
+        let sites = sync::site_strings(model, None);
         sync::manifest_line(&DocManifest {
             kind: "assembly".into(),
             key: "assembly".into(),
@@ -1093,11 +1097,8 @@ fn documents_files(
             legacy: None,
             identity: identity.clone(),
             fp: sync::fingerprint(&texts, &[identity.as_str()], &[]),
-            structure: sync::structure_masking(
-                &texts,
-                &[identity.as_str()],
-                &sync::site_strings(model, None),
-            ),
+            structure: sync::structure_masking(&texts, &own, &sites),
+            structure_held: Some(sync::structure_held(&texts, &own, &sites)),
             counts: Some(counts),
             folder: tree.and_then(|t| t.assembly.clone().ok()),
             folder_error: tree.and_then(|t| t.assembly.clone().err()),
@@ -1125,6 +1126,11 @@ fn documents_files(
                 identity: identity.clone(),
                 fp: sync::fingerprint(&[sc.as_str()], &[identity.as_str()], &[]),
                 structure: sync::structure(&[sc.as_str()], &[identity.as_str()]),
+                structure_held: Some(sync::structure_held(
+                    &[sc.as_str()],
+                    &[identity.as_str()],
+                    &[],
+                )),
                 counts: None,
                 folder: tree.and_then(|t| t.parameters.clone().ok()),
                 folder_error: tree.and_then(|t| t.parameters.clone().err()),

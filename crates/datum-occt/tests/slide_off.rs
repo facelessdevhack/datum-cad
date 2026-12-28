@@ -1,0 +1,742 @@
+//! Whether a part can slide off its pin / guide, against the answer the drawing gives by itself:
+//! where the part meets its stop, and where it leaves what guides it.
+
+use datum_core::assembly::{build_graph, loose_parts, solve, ClaimKind};
+use datum_core::discharge::Status::{self, Fail, Indeterminate, Pass};
+use datum_core::retention::prove_retention;
+use datum_occt::OcctBackend;
+
+/// The verdict on the part on the guide (part #1) sliding off, along `+` and against the axis `i`.
+fn slides_off(src: &str, i: usize) -> [(Status, String); 2] {
+    let compiled = datum_core::pipeline::compile(src);
+    assert!(compiled.accepted(), "{:?}\n{src}", compiled.diagnostics);
+    let design = compiled.design.unwrap();
+    let graph = build_graph(&design);
+    let solved = solve(&design, &graph);
+    let loose = loose_parts(&design, &graph, &solved);
+    let report = prove_retention(&design, &graph, &solved, &loose, &mut OcctBackend::new());
+    let of = |sign: f64| {
+        let mut ways = report.results.iter().filter(|r| {
+            r.member == 1 && r.claim.kind == ClaimKind::Axial && r.claim.axis[i] * sign > 0.5
+        });
+        let r = ways.next().unwrap_or_else(|| panic!("no claim\n{src}"));
+        (r.status, r.detail.clone())
+    };
+    [of(1.0), of(-1.0)]
+}
+
+const HEAD: &str = r#"
+struct Fit { d: Length }
+fn slab(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {
+    return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0);
+}
+fn alongx(d: Length, len: Length, x: Length, y: Length, z: Length) -> Solid {
+    return move(rotate(cylinder(d, len, datum_z()), 0, 1, 0, 90deg), x, y, z);
+}
+fn mark(x: Length, y: Length, z: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), x, y, z); }
+"#;
+
+/// `glue` of two parts at one place.
+fn glued(a: &str, b: &str, n: usize, at: &str) -> String {
+    format!(
+        "    glue(provide({a}.j{n}, Fit {{ d: 2mm }}, mark({at})), provide({b}.k{n}, Fit {{ d: 2mm }}, mark({at})));\n"
+    )
+}
+
+/// One part made of `pieces`: fused into one solid, or left as the solids they are (they may lie
+/// apart, and then they must be).
+fn one_part(pieces: &[String], r: &mut Random) -> String {
+    let all = pieces.join(", ");
+    match r.next() % 2 {
+        _ if pieces.len() == 1 => all,
+        0 => format!("move(union({all}), 0mm, 0mm, 0mm)"),
+        _ => format!("fuse({all})"),
+    }
+}
+
+fn machine(body: &str, members: &str) -> String {
+    format!("{HEAD}fn main() {{\n    process cnc_mill;\n{body}    emit assembly({members});\n}}\n")
+}
+
+/// The same numbers for every run (SplitMix64).
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    /// In hundredths of a millimetre, `lo..=hi` mm.
+    fn mm(&mut self, lo: f64, hi: f64) -> f64 {
+        let steps = ((hi - lo) * 100.0).round() as u64 + 1;
+        lo + (self.next() % steps) as f64 / 100.0
+    }
+    fn one_in(&mut self, n: u64) -> bool {
+        self.next().is_multiple_of(n)
+    }
+}
+
+/// How many random machines of each kind (a long run asks for more).
+fn cases() -> u64 {
+    let asked = std::env::var("DATUM_SLIDE_OFF_CASES").ok();
+    asked.and_then(|n| n.parse().ok()).unwrap_or(24)
+}
+
+/// The nearer (mm) a stop is met to the place where the guide ends, the less its verdict says.
+const NEAR_MM: f64 = 0.1;
+
+/// Where a body `from..to` that slides on leaves material in `stretches` (sorted, along the way):
+/// it has slid so far that it is beside none of them. It crosses a gap only where at least `spare`
+/// of its length is left over.
+fn leaves((from, to): (f64, f64), stretches: &[(f64, f64)], spare: f64) -> f64 {
+    let mut off = 0.0_f64;
+    for &(a, b) in stretches {
+        if a - to < off - spare || (a < to && b > from) {
+            off = off.max(b - from);
+        }
+    }
+    off
+}
+
+/// A machine with its answers: how far (mm) the part slides until it can leave its guide, how far of
+/// that must be shown, how far until nothing of the guide is in it any more, where it meets its
+/// stop, if it has one, and whether that stop is in the way wherever the part can be.
+struct Drawn {
+    src: String,
+    off: f64,
+    proven: f64,
+    clear: f64,
+    caught: bool,
+    /// The pin's part is the one that moves, the other way.
+    turned: bool,
+    stop: Option<f64>,
+}
+
+/// A hub (ring) on an upright pin of the base, maybe with a counterbore at either end and a slot
+/// from its bore to the outside; the pin's upper part in up to three pieces, as thick as its foot or
+/// thinner, in one part with the base or glued to it, maybe with gaps; a thin cap round the pin
+/// above the hub, or a tab beside it, fixed to the base, to the hub, or missing. The hub is on the
+/// ground in some, and the base moves.
+///
+/// A piece of the pin holds the hub while it is beside any of it, if it is thicker than the slot is
+/// wide. The hub gets past a tab where a thin pin or a counterbore lets it move aside far enough.
+fn hub_on_a_pin(r: &mut Random) -> Drawn {
+    let hub = (r.mm(2.0, 6.0), r.mm(3.0, 9.0));
+    let hub = (hub.0, hub.0 + hub.1);
+    let glue = r.one_in(2);
+    let mut top = hub.1 + r.mm(0.5, 4.0);
+    let mut pin = vec![(0.0, top)];
+    let mut thick_as = vec![8.0];
+    for _ in 0..r.next() % 3 {
+        let from = top + if r.one_in(3) { r.mm(1.0, 12.0) } else { 0.0 };
+        top = from + r.mm(2.0, 8.0);
+        pin.push((from, top));
+        thick_as.push(if r.one_in(2) { 8.0 } else { r.mm(1.0, 7.9) });
+    }
+    let slot = if r.one_in(2) { 0.0 } else { r.mm(0.2, 3.3) };
+    let bored = [r.one_in(3), r.one_in(3)].map(|b| b.then(|| r.mm(8.6, 13.0)));
+    let deep = bored.map(|_| r.mm(0.3, 0.45 * (hub.1 - hub.0)));
+    // How far a tab reaches over the hub's rim, if the stop is one.
+    let over = r.one_in(3).then(|| r.mm(0.1, 6.0));
+    let holding = |least: f64| -> Vec<(f64, f64)> {
+        let thick = |k: &usize| thick_as[*k] > least;
+        (0..pin.len()).filter(thick).map(|k| pin[k]).collect()
+    };
+    let off = leaves(hub, &holding(slot), 0.0);
+    let clear = leaves(hub, &pin, 0.0);
+    // Shown for a pin with some room to spare: rays 0.2 of a radius apart see no finer, and at the
+    // very end of a pin too little of it is left to keep a hub from moving aside.
+    let rough = if slot > 0.0 { slot + 2.0 } else { 1.0 };
+    let loosely = over.is_some() || bored[0].is_some() || bored[1].is_some();
+    let proven = leaves(hub, &holding(rough / 0.65), 0.0) - if loosely { 0.5 } else { 0.0 };
+    let (thick, gap) = (r.mm(0.1, 2.0), r.mm(0.2, off + 3.0));
+    let cap = hub.1 + gap;
+    let to_hub = r.one_in(5);
+    let missing = r.one_in(8);
+    // What is left of the tab's reach when the hub has moved aside as far as it can, at the place
+    // where it is held closest.
+    let aside = |s: f64| {
+        let foot = (
+            hub.0 + s,
+            hub.0 + s + if bored[0].is_some() { deep[0] } else { 0.0 },
+        );
+        let head = (
+            hub.1 + s - if bored[1].is_some() { deep[1] } else { 0.0 },
+            hub.1 + s,
+        );
+        let holes = [
+            (foot, bored[0].unwrap_or(0.0)),
+            ((foot.1, head.0), 8.4),
+            (head, bored[1].unwrap_or(0.0)),
+        ];
+        let mut least = f64::INFINITY;
+        for (k, by) in pin.iter().enumerate().filter(|(k, _)| thick_as[*k] > slot) {
+            for (at, d) in holes {
+                if at.0 < at.1 && at.0 < by.1 && by.0 < at.1 {
+                    least = least.min((d - thick_as[k]) / 2.0);
+                }
+            }
+        }
+        least
+    };
+    let closest = (0..)
+        .map(|k| gap + 0.01 * f64::from(k))
+        .take_while(|s| *s < off);
+    let left = over.map(|over| over - closest.map(aside).fold(f64::INFINITY, f64::min));
+    // (The 0.2 mm its bore leaves it are a fit: they are not judged.)
+    let caught = left.is_none_or(|left| left > -0.2);
+    // (Moved aside it must share more than 3 mm³: a rim that deep in the tab, and some room.)
+    let sure = left.is_none_or(|left| left > 1.5 + (3.0 / (5.96 * thick)).powf(2.0 / 3.0));
+    let mut body = String::new();
+    let mut base = vec![
+        "slab(-20mm, 40mm, -20mm, 20mm, -5mm, 0mm)".to_string(),
+        "slab(30mm, 40mm, -20mm, 20mm, -1mm, 80mm)".to_string(),
+        format!("cylinder(8mm, {}mm, datum_z())", pin[0].1),
+    ];
+    let turned = r.one_in(3);
+    let mut members = ["base, hub", "hub, base"][usize::from(turned)].to_string();
+    let mut fixed = String::new();
+    for (k, &(a, b)) in pin.iter().enumerate().skip(1) {
+        // (Its own post beside the hub's way, so that a piece past a gap stands on something.)
+        let piece = format!(
+            "move(cylinder({}mm, {}mm, datum_z()), 0mm, 0mm, {a}mm)",
+            thick_as[k],
+            b - a
+        );
+        if glue {
+            body += &format!("    let pin{k} = {piece};\n");
+            fixed += &glued("base", &format!("pin{k}"), k, "35mm, 0mm, 10mm");
+            members += &format!(", pin{k}");
+        } else {
+            base.push(piece);
+        }
+    }
+    body += &format!("    let base = {};\n", one_part(&base, r));
+    let mut hole = "move(cylinder(8.4mm, 30mm, datum_z()), 0mm, 0mm, -1mm)".to_string();
+    for (k, d) in bored.iter().enumerate() {
+        if let Some(d) = d {
+            let from = [-1.0, hub.1 - hub.0 - deep[1]][k];
+            hole = format!(
+                "fuse({hole}, move(cylinder({d}mm, {}mm, datum_z()), 0mm, 0mm, {from}mm))",
+                deep[k] + 1.0
+            );
+        }
+    }
+    if slot > 0.0 {
+        let turn = r.mm(0.0, 360.0);
+        hole = format!(
+            "fuse({hole}, rotate(slab(0mm, 20mm, -{0}mm, {0}mm, -1mm, 30mm), 0, 0, 1, {turn}deg))",
+            slot / 2.0
+        );
+    }
+    body += &format!(
+        "    let hub = move(cut(cylinder(20mm, {}mm, datum_z()), {hole}), 0mm, 0mm, {}mm);\n",
+        hub.1 - hub.0,
+        hub.0
+    );
+    let kind = ["pivot(p, h)", "rail(p, h, 0mm, 1mm)"][(r.next() % 2) as usize];
+    // (The locators name a length of their own: it decides nothing.)
+    let said = r.mm(1.0, 30.0);
+    body += &format!(
+        "    let p = provide(base.pin, Fit {{ d: 8mm }}, move(cylinder(8mm, {said}mm, datum_z()), 0mm, 0mm, {0}mm));\n    let h = provide(hub.bore, Fit {{ d: 8.4mm }}, move(cylinder(8.4mm, {1}mm, datum_z()), 0mm, 0mm, {0}mm));\n    {kind};\n",
+        hub.0,
+        hub.1 - hub.0
+    );
+    body += &fixed;
+    if !missing {
+        body += &match over {
+            Some(over) => format!(
+                "    let cap = rotate(slab({}mm, 26mm, -12mm, 12mm, {cap}mm, {}mm), 0, 0, 1, {}deg);\n",
+                10.0 - over,
+                cap + thick,
+                r.mm(0.0, 360.0)
+            ),
+            None => format!(
+                "    let cap = cut(slab(-12mm, 30mm, -12mm, 12mm, {cap}mm, {}mm), cylinder(12mm, 90mm, datum_z()));\n",
+                cap + thick
+            ),
+        };
+        let (a, at) = if to_hub {
+            ("hub", format!("9.5mm, 0mm, {}mm", hub.1))
+        } else {
+            ("base", format!("30mm, 0mm, {cap}mm"))
+        };
+        body += &glued(a, "cap", 9, &at);
+        members += ", cap";
+    }
+    Drawn {
+        src: machine(&body, &members),
+        off,
+        proven: if sure { proven } else { 0.0 },
+        clear,
+        caught,
+        turned,
+        stop: (!missing && !to_hub).then_some(gap),
+    }
+}
+
+/// A carriage with a T-shaped tenon in a groove along x, open at both ends; the groove's two lips
+/// in one part with the base or glued on, each in one or two lengths with a gap between them; a
+/// stop across the way of the carriage, fixed to the base, to the carriage, or missing.
+fn tenon_in_a_groove(r: &mut Random) -> Drawn {
+    let len = r.mm(8.0, 40.0);
+    let glue = r.one_in(2);
+    let mut lips: Vec<(usize, f64, f64)> = Vec::new();
+    for side in 0..2 {
+        let first = r.mm(3.0, 60.0);
+        lips.push((side, -60.0, first));
+        if r.one_in(2) {
+            let from = first + r.mm(2.0, 30.0);
+            lips.push((side, from, from + r.mm(5.0, 40.0)));
+        }
+    }
+    let mut along: Vec<(f64, f64)> = lips.iter().map(|&(_, a, b)| (a, b)).collect();
+    along.sort_by(|p, q| p.0.total_cmp(&q.0));
+    // The tenon's wings, all along the carriage or at one end of it: they alone are held.
+    let wing = r.mm(2.0, len / 2.0);
+    let wings = match r.next() % 4 {
+        0 => (-wing, 0.0),
+        1 => (-len, wing - len),
+        _ => (-len, 0.0),
+    };
+    let off = leaves(wings, &along, 0.0);
+    // Shown where both lips hold the carriage, and over a gap where enough of it is on either side.
+    let both = |side: usize| {
+        let own = lips.iter().filter(|l| l.0 == side).map(|l| (l.1, l.2));
+        leaves(wings, &own.collect::<Vec<_>>(), len / 8.0)
+    };
+    let proven = both(0).min(both(1));
+    let (thick, gap) = (r.mm(0.1, 3.0), r.mm(0.2, off + 5.0));
+    let to_carriage = r.one_in(6);
+    let missing = r.one_in(8);
+    let mut body = String::new();
+    let mut base = vec!["low".to_string()];
+    let mut members = "base, car".to_string();
+    let mut fixed = String::new();
+    body += "    let low = cut(slab(-70mm, 150mm, -20mm, 20mm, 0mm, 12.2mm), slab(-71mm, 151mm, -10.2mm, 10.2mm, 5mm, 13mm));\n";
+    for (k, &(side, a, b)) in lips.iter().enumerate() {
+        let (y0, y1) = if side == 0 {
+            (6.2, 20.0)
+        } else {
+            (-20.0, -6.2)
+        };
+        body += &format!("    let lip{k} = slab({a}mm, {b}mm, {y0}mm, {y1}mm, 12.2mm, 18mm);\n");
+        if glue {
+            let y = if side == 0 { 15 } else { -15 };
+            fixed += &glued(
+                "base",
+                &format!("lip{k}"),
+                k,
+                &format!("{}mm, {y}mm, 12.2mm", a + 1.0),
+            );
+            members += &format!(", lip{k}");
+        } else {
+            base.push(format!("lip{k}"));
+        }
+    }
+    body += &format!("    let base = {};\n", one_part(&base, r));
+    body += &format!(
+        "    let car = fuse(slab({}mm, {}mm, -10mm, 10mm, 5.2mm, 12mm), slab(-{len}mm, 0mm, -6mm, 6mm, 6mm, 30mm));\n",
+        wings.0, wings.1
+    );
+    let said = r.mm(1.0, 90.0);
+    body += &format!(
+        "    rail(provide(base.way, Fit {{ d: 6mm }}, alongx(6mm, {said}mm, -{len}mm, 0mm, 8mm)), provide(car.body, Fit {{ d: 5.8mm }}, alongx(5.8mm, {len}mm, -{len}mm, 0mm, 8mm)), 0mm, 1mm);\n"
+    );
+    body += &fixed;
+    if !missing {
+        // (Above the lips, across the carriage's neck.)
+        body += &format!(
+            "    let stop = fuse(slab({gap}mm, {}mm, -25mm, 25mm, 20mm, 28mm), slab({gap}mm, {}mm, -25mm, -21mm, 0mm, 28mm));\n",
+            gap + thick,
+            gap + thick
+        );
+        let (a, at) = if to_carriage {
+            ("car", "0mm, 0mm, 25mm".to_string())
+        } else {
+            ("base", format!("{gap}mm, -20mm, 5mm"))
+        };
+        body += &glued(a, "stop", 9, &at);
+        members += ", stop";
+    }
+    Drawn {
+        src: machine(&body, &members),
+        off,
+        proven,
+        clear: f64::INFINITY,
+        caught: true,
+        turned: false,
+        stop: (!missing && !to_carriage).then_some(gap),
+    }
+}
+
+// Value: protects=the verdict on a slide-off follows from where the part meets its stop and where it
+// leaves its pin / guide, on random machines: a thin stop at any place, a pin or groove in one or
+// several glued parts with or without gaps, a pin with thinner pieces, a hub with a slot and
+// counterbores, a tab the hub may pass by its play, locators of any length, a stop that moves along
+// or is missing, either part on the ground; fails_when=a stop is counted past the guide's end (a false pass), a held part is called
+// loose or a loose one undecided; why_new=issue #363 and guides made of several parts; seam=none;
+// no_claim=a stop met within 0.1 mm of the guide's end (0.5 mm in a counterbore or at a tab), past
+// the end of a groove, where only one of its lips holds the carriage, where only a pin little thicker
+// than the slot is left in the hub, or at a tab it hardly fails to pass (undecided there)
+#[test]
+fn a_part_is_loose_exactly_when_it_leaves_its_guide_before_its_stop() {
+    type Draw = fn(&mut Random) -> Drawn;
+    let kinds: [(&str, usize, Draw); 2] =
+        [("hub", 2, hub_on_a_pin), ("tenon", 0, tenon_in_a_groove)];
+    let mut wrong = Vec::new();
+    for (kind, axis, draw) in kinds {
+        for seed in 0..cases() {
+            let Drawn {
+                src,
+                off,
+                proven,
+                clear,
+                caught,
+                turned,
+                stop,
+            } = draw(&mut Random(seed * 7919 + axis as u64));
+            let [on, back] = slides_off(&src, axis);
+            let (ahead, why) = if turned { back } else { on };
+            let right = match (ahead, stop) {
+                (Pass, Some(s)) => s < off && caught,
+                (Pass, None) => false,
+                (Fail, Some(s)) => s > off - NEAR_MM,
+                (Fail, None) => true,
+                (Indeterminate, Some(s)) => s > proven - NEAR_MM && s < clear + NEAR_MM,
+                (Indeterminate, None) => false,
+            };
+            if !right {
+                wrong.push(format!(
+                    "{kind} {seed}: off after {off:.2} (shown {proven:.2}, clear {clear:.2}), stop {stop:?} caught {caught}: {ahead:?}, {why}\n{src}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A T-tenon carriage (30 mm long) in a closed 100 mm channel of the base, its two lips glued on.
+/// `LIPS` the end of the lips, `MARK` the guide's locator from the carriage's end, `EXTRA` more
+/// lines, `HOLD` what the lips are fixed to.
+const GLUED_LIPS: &str = r#"
+    let base = cut(slab(-70mm, 70mm, -20mm, 20mm, 0mm, 12.2mm), slab(-50mm, END, -10.2mm, 10.2mm, 5mm, 13mm));
+    let car = fuse(slab(-15mm, 15mm, -10mm, 10mm, 5.2mm, 12mm), slab(-15mm, 15mm, -6mm, 6mm, 6mm, 30mm));
+    let north = slab(-70mm, LIPS, 6.2mm, 20mm, 12.2mm, 20mm);
+    let south = slab(-70mm, LIPS, -20mm, -6.2mm, 12.2mm, 20mm);
+    rail(provide(base.way, Fit { d: 6mm }, alongx(6mm, MARK, -15mm, 0mm, 8mm)),
+         provide(car.body, Fit { d: 5.8mm }, alongx(5.8mm, 30mm, -15mm, 0mm, 8mm)), -30mm, 30mm);
+"#;
+
+/// [`GLUED_LIPS`] with the lips glued to the base and `extra` parts.
+fn glued_lips(end: &str, lips: &str, mark: &str, extra: &str, members: &str) -> String {
+    let body = GLUED_LIPS
+        .replace("END", end)
+        .replace("LIPS", lips)
+        .replace("MARK", mark)
+        + &glued("base", "north", 1, "-30mm, 15mm, 12.2mm")
+        + &glued("base", "south", 2, "-30mm, -15mm, 12.2mm")
+        + extra;
+    machine(&body, &format!("base, car, north, south{members}"))
+}
+
+// Value: protects=a guide holds with all it is rigidly made of, whatever its locator's length, and
+// with nothing else: held between the channel's ends; loose where an end is cut away, or where the
+// only stop rides on the carriage; undecided where the lips end before the stop; fails_when=the
+// guide is read on the part with the locator only (undecided or loose), or one of the four broken
+// ones is reported held; why_new=a guide glued from three parts was never held; seam=none;
+// no_claim=none
+#[test]
+fn a_guide_counts_whole_however_many_parts_it_is_made_of() {
+    for mark in ["10mm", "30mm", "65mm"] {
+        let [(ahead, why), (back, not)] = slides_off(&glued_lips("50mm", "70mm", mark, "", ""), 0);
+        assert_eq!((ahead, back), (Pass, Pass), "locator {mark}: {why} / {not}");
+    }
+    let [(ahead, why), (back, _)] = slides_off(&glued_lips("71mm", "70mm", "30mm", "", ""), 0);
+    assert_eq!((ahead, back), (Fail, Pass), "{why}");
+    assert!(
+        why.contains("nothing is in the way of part #1 (`car`) over"),
+        "{why}"
+    );
+    // The carriage's tail leaves the lips after 25 mm, the channel's end is 35 mm away.
+    let [(ahead, why), (back, _)] = slides_off(&glued_lips("50mm", "10mm", "30mm", "", ""), 0);
+    assert_eq!((ahead, back), (Indeterminate, Pass), "{why}");
+    // A stop that the carriage takes along.
+    let stop = "    let stop = slab(40mm, 45mm, -6mm, 6mm, 20.5mm, 29mm);\n".to_string()
+        + &glued("car", "stop", 9, "0mm, 0mm, 29mm");
+    let [(ahead, why), _] = slides_off(&glued_lips("71mm", "70mm", "30mm", &stop, ", stop"), 0);
+    assert_eq!(ahead, Fail, "{why}");
+}
+
+// Value: protects=what hangs on the guide by a joint that moves is no part of it; fails_when=the
+// lips on a sliding gate hold the carriage (RETAINED: the gate slides off and the carriage lifts
+// out); why_new=guides are read over rigid bodies; seam=none; no_claim=none
+#[test]
+fn lips_on_a_moving_gate_hold_nothing() {
+    let body = GLUED_LIPS
+        .replace("END", "50mm")
+        .replace("LIPS", "70mm")
+        .replace("MARK", "65mm")
+        + &glued("north", "south", 1, "-60mm, 0mm, 21mm")
+        + "    rail(provide(base.gate, Fit { d: 6mm }, alongx(6mm, 100mm, -70mm, 0mm, 40mm)),
+         provide(north.gate, Fit { d: 6mm }, alongx(6mm, 100mm, -70mm, 0mm, 40mm)), 0mm, 200mm);\n";
+    let src = machine(&body, "base, car, north, south");
+    let [(ahead, why), (back, not)] = slides_off(&src, 0);
+    assert_eq!(
+        (ahead, back),
+        (Indeterminate, Indeterminate),
+        "{why} / {not}"
+    );
+}
+
+// Value: protects=a pin and its hub are read over everything glued to them, as far as they go, and
+// a stop past the pin's end is none; fails_when=the pin ends with the part that carries its
+// locator (loose), or the pin is taken to reach the cap it ends below (a false pass);
+// why_new=only a directly attached shaft counted; seam=none; no_claim=none
+#[test]
+fn a_pin_glued_on_holds_its_hub_until_it_ends() {
+    let src = |tip: f64| {
+        let body = format!(
+            "    let base = fuse(slab(-20mm, 40mm, -20mm, 20mm, -5mm, 0mm), slab(30mm, 40mm, -20mm, 20mm, -1mm, 40mm), cylinder(8mm, 10mm, datum_z()));
+    let hub = move(cut(cylinder(20mm, 6mm, datum_z()), move(cylinder(8.4mm, 8mm, datum_z()), 0mm, 0mm, -1mm)), 0mm, 0mm, 2mm);
+    let tip = move(cylinder(8mm, {}mm, datum_z()), 0mm, 0mm, 10mm);
+    let cap = cut(slab(-12mm, 30mm, -12mm, 12mm, 23mm, 23.2mm), cylinder(12mm, 90mm, datum_z()));
+    pivot(provide(base.pin, Fit {{ d: 8mm }}, move(cylinder(8mm, 6mm, datum_z()), 0mm, 0mm, 2mm)),
+          provide(hub.bore, Fit {{ d: 8.4mm }}, move(cylinder(8.4mm, 6mm, datum_z()), 0mm, 0mm, 2mm)));\n",
+            tip - 10.0
+        ) + &glued("base", "tip", 1, "0mm, 0mm, 9mm")
+            + &glued("base", "cap", 2, "30mm, 0mm, 23mm");
+        machine(&body, "base, hub, tip, cap")
+    };
+    // The hub's foot stands at 2 mm, its head at 8 mm, the cap at 23 mm: met after 15 mm.
+    let [(up, why), (down, _)] = slides_off(&src(18.0), 2);
+    assert_eq!((up, down), (Pass, Pass), "{why}");
+    let [(up, why), (down, _)] = slides_off(&src(16.0), 2);
+    assert_eq!((up, down), (Fail, Pass), "{why}");
+    assert!(
+        why.contains("part #1 (`hub`) is off part #0 (`base`) after 14.00mm"),
+        "{why}"
+    );
+}
+
+/// A hub on the upright Ø8 pin of a base with a post at x = 30..40: `pin` what stands on the floor,
+/// `hub` the hub (z = 2..8 for most), `more` lines and the `members` they add.
+fn hub_on(pin: &str, hub: &str, more: &str, members: &str) -> String {
+    let body = format!(
+        "    let base = fuse(slab(-20mm, 40mm, -20mm, 20mm, -5mm, 0mm), slab(30mm, 40mm, -20mm, 20mm, -1mm, 40mm), {pin});
+    let hub = {hub};
+    pivot(provide(base.pin, Fit {{ d: 8mm }}, up(8mm, 2mm, 8mm)), provide(hub.bore, Fit {{ d: 8.4mm }}, up(8.4mm, 2mm, 8mm)));\n{more}"
+    );
+    let up = "fn up(d: Length, z0: Length, z1: Length) -> Solid { return move(cylinder(d, z1 - z0, datum_z()), 0mm, 0mm, z0); }\n";
+    up.to_string() + &machine(&body, &format!("base, hub{members}"))
+}
+
+/// The hub Ø20 of 6 mm with a Ø8.4 bore, and what else is cut from it.
+fn bored(cut: &str) -> String {
+    let bore = "up(8.4mm, 1mm, 9mm)";
+    match cut {
+        "" => format!("cut(up(20mm, 2mm, 8mm), {bore})"),
+        _ => format!("cut(up(20mm, 2mm, 8mm), fuse({bore}, {cut}))"),
+    }
+}
+
+/// A slot of the hub from the bore to the outside, 2.4 mm wide, halfway between 0 and 45 degrees.
+const SLOT: &str = "rotate(slab(0mm, 20mm, -1.2mm, 1.2mm, 1mm, 9mm), 0, 0, 1, 22.5deg)";
+/// A cap round the pin 15 mm above the hub, on the post.
+const CAP: &str =
+    "cut(slab(-12mm, 31mm, -12mm, 12mm, 23mm, 26mm), cylinder(12mm, 90mm, datum_z()))";
+
+// Value: protects=a pin holds a hub only while it is thicker than every opening the hub's wall may
+// have between the rays that measure it, made of one part or glued: with a slot no ray of a coarse
+// ring meets, the hub leaves its Ø2 end sideways after 8 mm, under the cap it would meet after 15;
+// fails_when=any pin material counts as a whole pin, or eight rays round the bore as a closed
+// wall (RETAINED: a false pass), or the rule lets go a thick pin, or a thin one in a whole hub
+#[test]
+fn a_thin_pin_end_does_not_hold_a_slotted_hub() {
+    let end = |d: f64| format!("up({d}mm, 9mm, 18mm)");
+    let glued_on =
+        format!("    let end = {};\n", end(2.0)) + &glued("base", "end", 1, "0mm, 0mm, 9.5mm");
+    let one = |d: f64, cut: &str| {
+        let pin = format!("up(8mm, -1mm, 10mm), {}, {CAP}", end(d));
+        hub_on(&pin, &bored(cut), "", "")
+    };
+    let glued = |cut: &str| {
+        let pin = format!("up(8mm, -1mm, 9mm), {CAP}");
+        hub_on(&pin, &bored(cut), &glued_on, ", end")
+    };
+    for (what, src, right) in [
+        ("one part", one(2.0, SLOT), Indeterminate),
+        ("glued", glued(SLOT), Indeterminate),
+        ("no slot", one(2.0, ""), Pass),
+        ("glued, no slot", glued(""), Pass),
+        ("a thick end", one(8.0, SLOT), Pass),
+    ] {
+        let [(up, why), (down, _)] = slides_off(&src, 2);
+        assert_eq!((up, down), (right, Pass), "{what}: {why}\n{src}");
+    }
+}
+
+// Value: protects=the measured length of a hub on its pin is a lower bound: a hub with a
+// counterbore (or a bush in a wider housing) is on its pin until its foot leaves it, so a cap met
+// before that stops it, and it is loose only where the cap comes later or is gone; fails_when=it is
+// called loose where the wall next to the bore ends (after 13 mm)
+#[test]
+fn a_counterbored_hub_is_on_its_pin_until_its_foot_leaves_it() {
+    let hub = bored("up(10.4mm, 1mm, 5mm)");
+    let on = |pin: &str| slides_off(&hub_on(pin, &hub, "", ""), 2);
+    let [(up, why), (down, _)] = on(&format!("up(8mm, -1mm, 18mm), {CAP}"));
+    assert_eq!((up, down), (Pass, Pass), "{why}");
+    for (pin, after) in [
+        (format!("up(8mm, -1mm, 16.5mm), {CAP}"), "after 14.50mm"),
+        ("up(8mm, -1mm, 18mm)".to_string(), "after 16.00mm"),
+    ] {
+        let [(up, why), (down, _)] = on(&pin);
+        assert_eq!((up, down), (Fail, Pass), "{why}");
+        assert!(why.contains(after), "{why}");
+    }
+    let bush = "    let bush = cut(up(16mm, 5mm, 8mm), up(8.4mm, 4mm, 9mm));\n".to_string()
+        + &glued("hub", "bush", 1, "6mm, 0mm, 5mm");
+    let housing = "cut(up(20mm, 2mm, 8mm), fuse(up(9.2mm, 1mm, 9mm), up(16mm, 5mm, 9mm)))";
+    let pin = format!("up(8mm, -1mm, 18mm), {CAP}");
+    let [(up, why), (down, _)] = slides_off(&hub_on(&pin, housing, &bush, ", bush"), 2);
+    assert_eq!((up, down), (Pass, Pass), "{why}");
+}
+
+// Value: protects=a stop holds only if it is in the way wherever the play of the pin lets the hub be:
+// a tab 1 mm over its rim does not hold a hub that only a wide counterbore or a thin pin end is left
+// to guide, one 5 mm over it does, and so does the 1 mm one while the hub is in its fit;
+// fails_when=only the hub in the middle of its pin is tried (RETAINED: a false pass), or any
+// loose fit is refused
+#[test]
+fn a_stop_counts_only_if_the_play_does_not_lead_past_it() {
+    let tab = |x: f64| format!("slab({x}mm, 31mm, -3mm, 3mm, 23mm, 26mm)");
+    let (thin, thick) = (
+        "up(8mm, -1mm, 10mm), up(3mm, 9mm, 19mm)",
+        "up(8mm, -1mm, 19mm)",
+    );
+    let wide = "up(13mm, 1mm, 5mm)";
+    for (what, pin, cut, x, right) in [
+        ("counterbore", thick, wide, 9.0, Indeterminate),
+        ("counterbore, long tab", thick, wide, 5.0, Pass),
+        ("thin end", thin, "", 9.0, Indeterminate),
+        ("in its fit", thick, "", 9.0, Pass),
+    ] {
+        let src = hub_on(&format!("{pin}, {}", tab(x)), &bored(cut), "", "");
+        let [(up, why), (down, _)] = slides_off(&src, 2);
+        assert_eq!((up, down), (right, Pass), "{what}: {why}\n{src}");
+    }
+}
+
+// Value: protects=pins that are no full cylinder still hold their hub: slit for a snap fit, slit and
+// hollow, a tube, flat on one side, half, of two crossed ribs; and a slit pin without its lips does
+// not; fails_when=a pin counts only where a full ring of rays is in it
+#[test]
+fn a_slit_a_hollow_and_a_flat_pin_hold_their_hub() {
+    let head = "up(9.6mm, 12mm, 14mm)";
+    let shank = "up(8mm, -1mm, 12mm)";
+    let slit = "slab(-10mm, 10mm, -1mm, 1mm, 1mm, 20mm)";
+    let ribs = "slab(-3.9mm, 3.9mm, -0.8mm, 0.8mm, -1mm, 12mm), slab(-0.8mm, 0.8mm, -3.9mm, 3.9mm, -1mm, 12mm)";
+    for (what, pin, right) in [
+        ("slit", format!("cut(fuse({shank}, {head}), {slit})"), Pass),
+        (
+            "slit twice and hollow",
+            format!("cut(fuse({shank}, {head}), fuse({slit}, up(5mm, 0.5mm, 20mm), slab(-1mm, 1mm, -10mm, 10mm, 1mm, 20mm)))"),
+            Pass,
+        ),
+        ("tube", format!("cut(fuse({shank}, {head}), up(6.4mm, 0mm, 20mm))"), Pass),
+        (
+            "flat",
+            format!("cut({shank}, slab(3mm, 10mm, -10mm, 10mm, 0mm, 20mm)), {head}"),
+            Pass,
+        ),
+        (
+            "half",
+            format!("cut({shank}, slab(0.2mm, 10mm, -10mm, 10mm, 0mm, 20mm)), {head}"),
+            Pass,
+        ),
+        ("ribs", format!("{ribs}, {head}"), Pass),
+        ("no lips", format!("cut({shank}, {slit})"), Fail),
+    ] {
+        let src = hub_on(&pin, &bored(""), "", "");
+        let [(up, why), (down, _)] = slides_off(&src, 2);
+        assert_eq!((up, down), (right, Pass), "{what}: {why}\n{src}");
+    }
+}
+
+/// A Ø7 pin of 16 mm in a bore of the base, its Ø20 flange `flange` mm thick on the base's face, under
+/// a cap `cap` mm thick with a hole of Ø`hole`, `gap` mm above the flange.
+fn flange_under_a_cap(flange: f64, cap: f64, hole: f64, gap: f64) -> String {
+    let under = 16.0 + flange + gap;
+    let body = format!(
+        "    let post = slab(24mm, 30mm, -15mm, 15mm, 0mm, {under}mm);
+    let bore = cylinder(7.8mm, 16mm, datum_z());
+    let base = cut(fuse(slab(-10mm, 30mm, -15mm, 15mm, 0mm, 16mm), post), bore);
+    let pin = cylinder(7mm, 16mm, datum_z());
+    let rotor = fuse(pin, move(cylinder(20mm, {flange}mm, datum_z()), 0mm, 0mm, 16mm));
+    let cap = cut(slab(-10mm, 30mm, -15mm, 15mm, {under}mm, {}mm), cylinder({hole}mm, 90mm, datum_z()));
+    pivot(provide(rotor.pin, Fit {{ d: 7mm }}, pin), provide(base.bore, Fit {{ d: 7.8mm }}, bore));\n",
+        under + cap
+    ) + &glued("base", "cap", 1, &format!("27mm, 0mm, {under}mm"));
+    machine(&body, "base, rotor, cap")
+}
+
+// Value: protects=a thin cap is found wherever the flange meets it: within the first 0.05 mm, and
+// where the motion check first sees them touch only after they shared most (at 12.51 of
+// 12.32..12.52 mm); a cap the flange fits through stops nothing; fails_when=the way is certified
+// from 0.05 mm on (loose), or the overlap is looked for only farther on (undecided)
+#[test]
+fn a_thin_cap_is_found_at_the_start_and_before_the_first_touch() {
+    for (flange, cap, hole, gap) in [
+        (0.02, 0.02, 12.0, 0.005),
+        (0.015, 0.015, 12.0, 0.01),
+        (0.1, 0.1, 18.0, 12.32),
+    ] {
+        let [(up, why), _] = slides_off(&flange_under_a_cap(flange, cap, hole, gap), 2);
+        assert_eq!(up, Pass, "{flange} {cap} {gap}: {why}");
+        let [(up, why), _] = slides_off(&flange_under_a_cap(flange, cap, 21.0, gap), 2);
+        assert_eq!(up, Fail, "{flange} {cap} {gap}: {why}");
+    }
+}
+
+// Value: protects=a carriage on two round rods (`slide`) whose bores are wider at the foot is on them
+// until its foot leaves them: held under a roof met after 16 mm, loose under one after 19;
+// fails_when=a `slide` is read by another rule than a `pivot` (loose after 14 mm); why_new=the
+// measured length was taken for the whole one; seam=none; no_claim=none
+#[test]
+fn a_carriage_on_two_rods_is_read_like_a_hub() {
+    let at = |d: f64, x: f64, z0: f64, z1: f64| {
+        format!(
+            "move(cylinder({d}mm, {}mm, datum_z()), {x}mm, 0mm, {z0}mm)",
+            z1 - z0
+        )
+    };
+    for (roof, right) in [(26.0, Pass), (29.0, Fail)] {
+        let both = |d: f64, z0: f64, z1: f64| [0.0, 40.0].map(|x| at(d, x, z0, z1)).join(", ");
+        let mut body = format!(
+            "    let base = fuse(slab(-20mm, 80mm, -20mm, 20mm, -5mm, 0mm), slab(70mm, 80mm, -20mm, 20mm, -1mm, 50mm), {});
+    let car = cut(slab(-12mm, 52mm, -12mm, 12mm, 2mm, 10mm), fuse({}, {}));
+    let roof = slab(-12mm, 72mm, -12mm, 12mm, {roof}mm, 32mm);\n",
+            both(8.0, -1.0, 20.0),
+            both(8.4, 1.0, 11.0),
+            both(11.0, 1.0, 6.0)
+        );
+        for (name, x) in [("a", 0.0), ("b", 40.0)] {
+            body += &format!(
+                "    slide(provide(base.{name}, Fit {{ d: 8mm }}, {}), provide(car.{name}, Fit {{ d: 8.4mm }}, {}), 0mm, 1mm);\n",
+                at(8.0, x, 2.0, 10.0),
+                at(8.4, x, 2.0, 10.0)
+            );
+        }
+        body += &glued("base", "roof", 1, &format!("71mm, 0mm, {roof}mm"));
+        let [(up, why), (down, _)] = slides_off(&machine(&body, "base, car, roof"), 2);
+        assert_eq!((up, down), (right, Pass), "a roof at {roof}: {why}");
+    }
+}

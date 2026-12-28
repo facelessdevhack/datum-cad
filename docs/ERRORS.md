@@ -979,8 +979,33 @@ held to it — must be stopped in BOTH directions along the axis before it leave
 the pin's / guide's own part (a screw head, a shoulder) or by a member held independently of it.
 This diagnostic names the connector, its partner and the direction, e.g. ``part #2 can slide off
 its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 0.000, 1.000) —
-nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
-off its pin / guide`).
+nothing stops it from sliding off its pin / guide this way: part #2 (`arm`) is off part #1 (`post`)
+after 16.00mm, and nothing is in its way over those 16.00mm`` (the `LOOSE:` line reads `free to slide
+off its pin / guide`). The pin, the guide and the bore are measured over everything rigidly fixed to
+them, and the way is certified between the samples, so this error means the part does come off.
+A pin holds its hub sideways where it is thicker than any opening in the hub's wall: a thin end of a
+stepped pin does not hold a hub with a slot, a counterbore does hold it. A stop must be in the way
+wherever the play lets the part be. The check is about sliding straight along the axis: a part that
+tilts on its pin / guide and gets past its stop that way is not judged.
+
+What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts with `UNPROVEN:`, not
+`LOOSE:`), and its line says which case it is:
+- ``it runs into part #… , but the finished geometry does not show …``: the guide cannot be measured
+  (a groove the carriage can lift out of, a pin that is not on the locator's axis). Give the guide a shape
+  that holds the part sideways, or put the locator on the axis of the pin.
+- ``… but its locators declare only …mm of guide``: the same, and the stop lies past the locator. Make
+  the locator as long as the guide.
+- ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the groove
+  is no longer shown to hold the carriage. Move the stop nearer or make the groove longer.
+- ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
+  longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
+  than the slot in the hub.
+- ``… its pin / guide leaves it room to move sideways …``: only a thin end of the pin or a counterbore
+  guides the part where it meets the stop, and moved to the side it may pass it. Make the stop reach
+  farther over the part, or all round it.
+- ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
+  on the way. Give them play, or make the stop a real face.
+- ``part #… is in the way, but its own retention is not proven``: hold that part first.
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
 its range it — with what is rigidly fixed to it — is driven on along the path (and past its end,
@@ -1008,7 +1033,7 @@ mounted after the two are threaded together.
 
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
 measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
-beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
+beyond it, before the carriage is clear of the parts round it, is `INDETERMINATE` (unproven, never a
 pass), not this error. With nothing in the way at all, the carriage slides off (`E0366`).
 
 Exit `1`. (Without a kernel the proof is `INDETERMINATE` — exit `3`, never a pass.)
@@ -3065,9 +3090,10 @@ moved, each occurrence is where datum's solve at that parameter value puts it. A
 stops the run, exit 1, and nothing more of that part or assembly is saved — with `--keep-going`
 a part that differs is saved anyway (left as it is where the folder holds that very build already), the
 run goes on, and it ends with this code naming every such part (`… part(s) do not match datum's
-geometry (saved anyway, --keep-going): <parts>`). The PARAMETER CHECKS (`--param-check`) that were left out
-then, or did not pass (`… parameter-check step(s) did not follow datum`), are owed (`parameter checks are
-owed (w=45mm)`): every later push of an export with one of them runs its checks and fails until they pass.
+geometry (saved anyway, --keep-going): <parts>`). A PARAMETER CHECK (`--param-check`) that has not passed for
+the documents as they are — left out, never run, or `… parameter-check step(s) did not follow datum` — is
+owed (`parameter checks are owed (w=45mm)`): every later push of an export with it runs that export's checks
+and fails until they pass.
 Message: ``fusion-push: `<script>` failed in Fusion: … datum check: part joch does not match
 datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume … mm3, datum … mm3 (within …)
 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion) built other
@@ -3878,7 +3904,7 @@ disambiguation.
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
 | E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` / `… a clearance of … mm is more than a quarter of the … mm pitch …` / `… (clearance … mm) … does not engage … with the tested clearances it engages by … mm: give the … a clearance of at most … mm` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, a clearance (4th argument) past a quarter pitch, or a printed pair that does not engage |
 | W0492 | — | (**warning**) `a `fuse` makes one body of a printed part and a bought one` — `datum export`: a printed part is welded to `reference(…)` geometry or an import, so the print files hold the bought one too. Join them with a connector in place of `fuse`. |
-| W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw` and `verify` |
+| W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw`, `verify` and `assembly` |
 | W0448 | — | (**warning**) `the imported assembly … holds surfaces that are no part of a solid, in …` — the STEP file of an `import_assembly` has surfaces beside its solids: they are left out, and no check sees them as an obstacle (exit code unaffected) |
 | E0469 | the same | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |
 
@@ -4096,9 +4122,9 @@ disambiguation.
   `import_assembly` holds surfaces that are no part of a solid, usually left over from the construction in the
   program it comes from. The message names their products (the first five). They are no members of the
   assembly, and **no check sees them as an obstacle**: a collision with one is not found. The exit code is
-  unaffected. Printed by `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`, `robot-plan` and
-  `verify` with obligations to measure, and shown in the viewer and the answers of `datum mcp`. `optimize`
-  and the pictures of `configure` leave the surfaces out without the warning; `check` reads no file.
+  unaffected. Printed by `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`, `robot-plan`,
+  `optimize` (its mass or volume is of the solids only), `configure --render` and `verify` with obligations
+  to measure, and shown in the viewer and the answers of `datum mcp`. `check` reads no file.
   **Fix:** nothing, if they are left over; if one stands for a part (a sheet, a
   membrane), export that part as a solid with its thickness.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
@@ -4326,7 +4352,7 @@ disambiguation.
   destroy, so `configure` refuses and leaves it as it is. Either it is **not** one of our generated wrappers: it
   does not open with the ``// GENERATED by `datum configure` `` header, or it holds anything `configure` would not
   have written, such as a parameter of the wrapper, a comment, a second function, or a value that is not a plain
-  number (another number is fine, it is taken over). Or it is the wrapper of **another function that is still
+  number (another number is fine, it is taken over; but `--headless` refuses to replace a number that no `--set` names, and names its line; it refuses too when a number in the file changes while it checks its values — run it again). Or it is the wrapper of **another function that is still
   there**, in this design, in another one of the same folder or in one beside the file at `-o`: the file is the
   only record of that function's values. The message names the function. It is refused too when the function **may**
   still be there, and the message says why: a design in one of the two folders has errors, or no design lies beside
@@ -4864,6 +4890,7 @@ a partial directory.
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| W0517 | Binary STL would lose precision on this mesh. Datum wrote the named file in ASCII to preserve its vertices. Use `--ascii-stl` to request text explicitly. | 0 |
 | W0516 | a printed part's 3MF mesh is not ONE closed, consistently wound surface after its per-face kernel mesh is welded (vertices that round to the same 1e-6 mm grid point): the message counts the edges not shared by exactly two triangles, one each way (a hole, a non-manifold edge where two bodies of a union only touch, an inward face). The 3MF is still written, the mesh as it is; slicers usually repair it | 0 |
 | E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf loses a cut feature: an opening or slot narrower than the kerf (also a slot at the tip of a corner), or a corner sharper than 15° (a wider one is accepted and stays rounded by the beam, LANGUAGE.md “Laser-cut sheet parts”). The message names the place in the coordinates of the DXF file. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
 

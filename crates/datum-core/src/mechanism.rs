@@ -183,8 +183,8 @@ pub fn locator_diameter(design: &Design, iface: usize) -> Option<f64> {
 /// (`z0, z1`) of its LOCATOR solid in the frame (a pin's / guide's locator spans the
 /// length a hub / carriage can ride on — a marker disc fused to a longer cylinder keeps the
 /// disc's frame). `None` when the locator cannot be traced. This is the DECLARED length: the
-/// slide-off proofs also bound it by the finished pin / guide and bore
-/// (`retention::rod_engagement`), since a locator longer than the real pin proves nothing.
+/// slide-off proofs measure the finished pin / guide and bore instead (`retention::slide_off`) and
+/// only quote it where those cannot be measured.
 pub fn engaged_span(design: &Design, iface: usize) -> Option<(f64, f64)> {
     let i = design.interfaces.get(iface)?;
     let loc = i.locator?;
