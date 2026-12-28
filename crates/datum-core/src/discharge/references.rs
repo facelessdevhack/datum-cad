@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::diag::Diagnostic;
 use crate::ir::{Design, Shape, ShapeId, ShapeKind};
+use crate::seating::Step;
 
 /// The leaf members of the emitted `roots` that are `reference(…)` geometry (in a design with printed
 /// screws or mechanism joints imports too) in all of them: they are not made.
@@ -20,6 +22,20 @@ pub(crate) fn not_made(design: &Design, roots: impl Iterator<Item = ShapeId>) ->
 /// so `not_made` cannot name what is in it.) A body that something is made with stays what it was, also where it
 /// is such a group: a hole for a field is made. `None` where there is none.
 pub fn groups_as_made(design: &Design, parts: &[ShapeId]) -> Option<(Design, BTreeSet<String>)> {
+    groups_without(design, parts, Design::is_environment)
+}
+
+/// [`groups_as_made`] for what is printed: what is bought ([`Design::is_reference`]) is in no print file, an
+/// import in any design.
+pub fn groups_as_printed(design: &Design, parts: &[ShapeId]) -> Option<Design> {
+    groups_without(design, parts, Design::is_reference).map(|(made, _)| made)
+}
+
+fn groups_without(
+    design: &Design,
+    parts: &[ShapeId],
+    left_out: fn(&Design, ShapeId) -> bool,
+) -> Option<(Design, BTreeSet<String>)> {
     if design.references.is_empty() && design.imported_assets.is_empty() {
         return None;
     }
@@ -32,7 +48,7 @@ pub fn groups_as_made(design: &Design, parts: &[ShapeId]) -> Option<(Design, BTr
         let Some(shape) = design.shapes.get(id.0) else {
             continue;
         };
-        if !seen.insert((id, below)) || design.is_environment(id) {
+        if !seen.insert((id, below)) || left_out(design, id) {
             continue;
         }
         let is_union = matches!(shape.kind, ShapeKind::Union);
@@ -40,7 +56,7 @@ pub fn groups_as_made(design: &Design, parts: &[ShapeId]) -> Option<(Design, BTr
             let told = design.union_member_names(id).unwrap_or_default();
             let mut made = Vec::new();
             for (i, &input) in shape.inputs.iter().enumerate() {
-                if design.is_environment(input) {
+                if left_out(design, input) {
                     let name = told.get(i).cloned().flatten();
                     names.insert(name.unwrap_or_else(|| "reference".to_string()));
                 } else {
@@ -110,6 +126,34 @@ fn copy_operands(design: &Design, made: &mut Design, changes: impl Fn(ShapeId) -
             copied(shape, &copies);
         }
     }
+}
+
+/// The names of a printed and a bought body that `part` has welded into one (a `fuse` of both, as one of the
+/// bodies that it is made of): it is printed as a whole, and that is said (`W0492`).
+pub fn fused_with_bought(design: &Design, part: ShapeId) -> Option<Diagnostic> {
+    if design.references.is_empty() && design.imported_assets.is_empty() {
+        return None;
+    }
+    let mut open = vec![part];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = open.pop() {
+        let Some(shape) = design.shapes.get(id.0).filter(|_| seen.insert(id)) else {
+            continue;
+        };
+        if matches!(shape.kind, ShapeKind::Fuse) && !design.is_reference(id) {
+            let bought = shape.inputs.iter().any(|&x| design.is_reference(x));
+            if bought && shape.inputs.iter().any(|&x| !design.is_reference(x)) {
+                let why = "a `fuse` makes one body of a printed part and a bought one (`reference(…)`, \
+                           an import): it is printed as a whole, the bought one too. Join them with a \
+                           connector (`glue`, `screw`, …) in place of `fuse` to leave it out";
+                return Some(Diagnostic::warning(why, shape.span).with_code("W0492"));
+            }
+        }
+        // (What it is made of, not what it is cut with.)
+        let made = crate::seating::operands(design, shape);
+        open.extend(made.filter(|(step, _)| *step != Step::Tool).map(|(_, input)| input));
+    }
+    None
 }
 
 /// The names of those of the `references` that the part `root` holds, copies of one part under one

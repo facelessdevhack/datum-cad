@@ -3988,8 +3988,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. The
   parts of a `union` that is marked are references, too, where the design has them only in such a group (a
   part that it also emits or assembles by itself is made), and `attach` on the group fixes each of them. A
-  `union(part, field)` that is moved as a whole is printed without the field; a hole that is cut with a
-  reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
+  `union(part, field)` that is moved as a whole is printed without the field, and without an import in it in
+  any design (what is bought is in no print file); a `fuse` of both is one body, printed whole (`W0492`); a
+  hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
   not a reference).
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;

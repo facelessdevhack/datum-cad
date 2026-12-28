@@ -30,7 +30,7 @@ use crate::ir::{Design, ManufacturingResolver, NutRef, PartManufacturing, ShapeI
 pub const MAX_STEM: usize = 96;
 
 /// What makes two parts ONE print: their geometry's content digest, the one of what of it is made
-/// ([`crate::discharge::groups_as_made`]) and their whole RESOLVED manufacturing — the `print_up` that decides the STL's frame, the process and
+/// ([`crate::discharge::groups_as_printed`]) and their whole RESOLVED manufacturing — the `print_up` that decides the STL's frame, the process and
 /// its settings, the material — so parts made or printed differently are separate prints.
 pub type PrintKey = ([GeomDigest; 2], PartManufacturing);
 
@@ -47,10 +47,10 @@ impl<'d> PrintKeys<'d> {
     /// The keys of `design`'s shapes.
     pub fn new(design: &'d Design) -> Self {
         let shapes: Vec<ShapeId> = design.shapes.iter().map(|shape| shape.id).collect();
-        let made = crate::discharge::groups_as_made(design, &shapes);
+        let made = crate::discharge::groups_as_printed(design, &shapes);
         PrintKeys {
             digests: crate::geom::memo::shape_digests(design),
-            as_made: made.map(|(made, _)| crate::geom::memo::shape_digests(&made)),
+            as_made: made.map(|made| crate::geom::memo::shape_digests(&made)),
             resolver: design.manufacturing_resolver(),
         }
     }
