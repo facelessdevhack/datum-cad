@@ -1,7 +1,7 @@
 //! Pairs of parts that one connector or one spring joins, copied by moves, mirrors and patterns inside one
 //! another, sometimes one part alone. How often the machine needs what joins them is counted from the motions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use super::Random;
@@ -120,8 +120,8 @@ enum Joined {
 
 pub struct Copies {
     pub source: String,
-    /// Bought pieces, and glued joints.
-    pub pieces: usize,
+    /// Bought pieces, by their kind and size, and glued joints.
+    pub bought: BTreeMap<String, usize>,
     pub glued: usize,
 }
 
@@ -145,7 +145,13 @@ pub fn copies(seed: usize) -> Copies {
     let r = &mut r;
     let (mut text, mut members) = (String::new(), Vec::new());
     let mut ground = None;
-    let (mut pieces, mut glued) = (0, 0);
+    let mut bought = BTreeMap::new();
+    let mut glued = 0;
+    let mut buy = |what: &str, n: usize| {
+        if n > 0 {
+            *bought.entry(what.to_string()).or_default() += n;
+        }
+    };
     let kinds = [
         Joined::Screw,
         Joined::Washer,
@@ -255,17 +261,22 @@ pub fn copies(seed: usize) -> Copies {
             point_and_axis.collect::<BTreeSet<_>>().len()
         };
         if kind == Joined::Spring {
-            pieces += places([12.0, 12.0, 4.0], false);
+            buy("compression spring", places([12.0, 12.0, 4.0], false));
             glued += places([44.0, 12.0, 36.0], true);
             continue;
         }
         let n = places([x as f64 + 15.0, 15.0, 12.0], true);
-        match kind {
-            Joined::Glue => glued += n,
-            _ => {
-                pieces +=
-                    n * (1 + usize::from(kind != Joined::Screw) + usize::from(kind == Joined::Nut))
-            }
+        if kind == Joined::Glue {
+            glued += n;
+            continue;
+        }
+        let screw = if kind == Joined::Nut { 25 } else { 10 };
+        buy(&format!("cap screw M3x{screw}"), n);
+        if kind != Joined::Screw {
+            buy("plain washer M3", n);
+        }
+        if kind == Joined::Nut {
+            buy("hex nut M3", n);
         }
     }
     r.shuffle(&mut members);
@@ -277,7 +288,7 @@ pub fn copies(seed: usize) -> Copies {
     );
     Copies {
         source,
-        pieces,
+        bought,
         glued,
     }
 }
