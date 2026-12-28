@@ -1,5 +1,3 @@
-//! Run the embedded worker with no dependency on a second installed executable.
-
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +16,6 @@ static IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/datum-gmsh-worke
 pub(crate) enum Worker {
     #[cfg(target_os = "linux")]
     Memory {
-        // Keep the worker executable alive until its child has finished.
         _image: std::fs::File,
         executable: PathBuf,
     },
@@ -30,8 +27,6 @@ pub(crate) enum Worker {
 
 impl Worker {
     pub(crate) fn new() -> io::Result<Self> {
-        // Linux can execute a file descriptor even when the mesh scratch
-        // directory is mounted noexec.
         #[cfg(target_os = "linux")]
         if let Ok((_image, executable)) = memory_image() {
             return Ok(Self::Memory { _image, executable });
@@ -47,9 +42,9 @@ impl Worker {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        // Keep the worker away from shared temporary roots.
         #[cfg(not(windows))]
         let directory = builder.tempdir()?;
+        // [unverified] Keep the worker away from shared temporary roots.
         #[cfg(windows)]
         let directory = builder.tempdir_in(windows_local_app_data()?)?;
         let executable = directory
@@ -96,8 +91,6 @@ impl Worker {
         match self {
             #[cfg(target_os = "linux")]
             Self::Memory { executable, .. } => match run(executable) {
-                // Some sandboxes allow creating an executable memfd but block
-                // executing through procfs. Retry only when no child started.
                 Err(RunError::Spawn { source, .. })
                     if matches!(
                         source.kind(),
@@ -178,8 +171,6 @@ fn windows_local_app_data() -> io::Result<PathBuf> {
 fn memory_image() -> io::Result<(std::fs::File, std::path::PathBuf)> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
-    // MFD_EXEC is required on systems that opt in to default noexec memfds.
-    // Kernels predating this flag return EINVAL and support the original call.
     let flags = libc::MFD_CLOEXEC;
     let mut fd =
         unsafe { libc::memfd_create(c"datum-gmsh-worker".as_ptr(), flags | libc::MFD_EXEC) };
@@ -194,4 +185,34 @@ fn memory_image() -> io::Result<(std::fs::File, std::path::PathBuf)> {
     let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", image.as_raw_fd()));
     path.metadata()?;
     Ok((image, path))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_other_user_can_swap_the_worker_on_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let worker = Worker::disk().unwrap();
+        let Worker::Disk {
+            _directory,
+            executable,
+        } = &worker
+        else {
+            panic!("the worker is not on the disk")
+        };
+        for path in [_directory.path(), executable] {
+            let mode = path.metadata().unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "another user can put a program of his own at {}: {mode:o}",
+                path.display()
+            );
+        }
+        let mut files = std::fs::read_dir(_directory.path()).unwrap();
+        assert_eq!(files.next().unwrap().unwrap().path(), *executable);
+        assert!(files.next().is_none(), "a file beside the worker");
+    }
 }

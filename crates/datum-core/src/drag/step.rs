@@ -84,7 +84,9 @@ impl Drag {
         let mut members = at.members.clone();
         for (k, (&of, reach)) in unknowns.of.iter().zip(&unknowns.reach).enumerate() {
             let both = (&at.members[..], &mut members[..]);
-            (self.walk).nudged(&self.design, &mut q, (of, reach), both, |m| seen(k, m));
+            (self.walk).nudged(&self.design, &mut q, (of, reach, FD_STEP), both, |m| {
+                seen(k, m)
+            });
         }
     }
 

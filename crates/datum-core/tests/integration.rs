@@ -3668,8 +3668,7 @@ mod cut_builtin {
     }
 
     // DETERMINISM: the SAME source compiled TWICE produces an IDENTICAL IR shape
-    // graph (the kind of every shape and its input edges, in order). Iteration is
-    // over `Vec`, never `HashMap`, so the graph is reproducible.
+    // graph (the kind of every shape and its input edges, in order).
     #[test]
     fn cut_produces_an_identical_ir_graph_across_two_compiles() {
         let src = r#"

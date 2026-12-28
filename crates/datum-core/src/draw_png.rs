@@ -12,8 +12,8 @@
 //! same layout ⇒ byte-identical PNG. Every f64→pixel conversion goes through ONE rounding
 //! rule ([`to_px`], Amendment N5); the raster size is fixed ([`PX_PER_MM`]); the font is a
 //! fixed `const` table; the DEFLATE compression is *stored* (uncompressed) blocks, so there
-//! is NO compressor nondeterminism; and iteration runs over `Vec`s in fixed order (never a
-//! `HashMap`). There are NO timestamps, absolute paths, or RNG ids.
+//! is NO compressor nondeterminism; and iteration runs over `Vec`s in fixed order.
+//! There are NO timestamps, absolute paths, or RNG ids.
 //!
 //! Byte-order locks (Amendment N7 — DO NOT swap to little-endian):
 //! - A stored DEFLATE block's leading header byte's low bit == the BFINAL flag; this byte

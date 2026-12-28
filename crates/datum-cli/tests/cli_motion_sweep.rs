@@ -380,3 +380,75 @@ fn a_carriage_running_into_a_panel_nut_fails_the_motion() {
     );
     assert_eq!(code, Some(1), "{out}");
 }
+
+/// Two equal cranks 50 mm apart and a coupler as long, drawn 3° above the pose where all of them
+/// lie in one line; every part in a plane of its own, with running gaps, so that nothing touches
+/// on the way through. `RANGE` is the first crank's.
+const FLAT_LINKAGE: &str = r#"
+struct Pin { d: Length }
+struct Cap { d: Length }
+fn crank() -> (Solid, Solid, Solid, Solid) {
+    let bore = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let pin = move(rotate(cylinder(6mm, 4.5mm, datum_z()), 0, 0, 1, 0deg - 3deg), 30mm, 0mm, 6.2mm);
+    let top = move(cylinder(6mm, 0.2mm, datum_z()), 30mm, 0mm, 10.7mm);
+    let post = fuse(move(cylinder(8mm, 2mm, datum_z()), 30mm, 0mm, 4mm),
+                    move(cylinder(6mm, 6.7mm, datum_z()), 30mm, 0mm, 4mm));
+    let bar = cut(move(box(39mm, 9mm, 4mm), -4.5mm, -4.5mm, 0mm), bore);
+    return (fuse(bar, post), bore, pin, top);
+}
+fn main() {
+    process fdm;
+    let pin1 = rotate(cylinder(6mm, 4.5mm, datum_z()), 0, 0, 1, 3deg);
+    let pin2 = move(pin1, 50mm, 0mm, 0mm);
+    let top1 = move(cylinder(6mm, 0.2mm, datum_z()), 0mm, 0mm, 4.5mm);
+    let top2 = move(top1, 50mm, 0mm, 0mm);
+    let rod = move(cylinder(6mm, 4.7mm, datum_z()), 0mm, 0mm, -0.2mm);
+    let base = fuse(move(box(70mm, 20mm, 3mm), -10mm, -10mm, -3.2mm), rod, move(rod, 50mm, 0mm, 0mm));
+    let (k1, b1, p1, t1) = crank();
+    let (k2, b2, p2, t2) = crank();
+    let c1 = move(cylinder(6.4mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let c2 = move(c1, 50mm, 0mm, 0mm);
+    let coupler = cut(cut(move(box(60mm, 9mm, 4mm), -5mm, -4.5mm, 0mm), c1), c2);
+    let a1 = cylinder(8mm, 1mm, datum_z());
+    let a2 = cylinder(8mm, 1mm, datum_z());
+    let a3 = cylinder(8mm, 1mm, datum_z());
+    let a4 = cylinder(8mm, 1mm, datum_z());
+    pivot(provide(base.pin1, Pin { d: 6mm }, pin1), provide(k1.bore, Pin { d: 6.4mm }, b1), RANGE);
+    pivot(provide(base.pin2, Pin { d: 6mm }, pin2), provide(k2.bore, Pin { d: 6.4mm }, b2));
+    pivot(provide(k1.pin, Pin { d: 6mm }, p1), provide(coupler.b1, Pin { d: 6.4mm }, c1));
+    pivot(provide(k2.pin, Pin { d: 6mm }, p2), provide(coupler.b2, Pin { d: 6.4mm }, c2));
+    glue(provide(base.top1, Cap { d: 6mm }, top1), provide(a1.bottom, Cap { d: 6mm }, a1));
+    glue(provide(base.top2, Cap { d: 6mm }, top2), provide(a2.bottom, Cap { d: 6mm }, a2));
+    glue(provide(k1.top, Cap { d: 6mm }, t1), provide(a3.bottom, Cap { d: 6mm }, a3));
+    glue(provide(k2.top, Cap { d: 6mm }, t2), provide(a4.bottom, Cap { d: 6mm }, a4));
+    let linkage = assembly(base, k1, k2, coupler, a1, a2, a3, a4);
+    emit linkage;
+}
+"#;
+
+// Value: protects=a parallelogram swept through its flat pose, where it can fold over, never passes and
+// is no failure either: exit 3, with the place; fails_when=the samples past it are left out, pass on
+// whichever way the solver went, or read as loops that do not close; why_new=such a sweep did not end at
+// all; seam=motion_check::Undecided
+#[test]
+fn a_linkage_swept_through_its_flat_pose_is_not_decided() {
+    let dir = scratch("flat");
+    let through = FLAT_LINKAGE.replace("RANGE", "-6deg, 1deg");
+    let (code, out) = run(&["assembly", &write(&dir, "through.datum", &through)]);
+    assert_eq!(code, Some(3), "{out}");
+    assert!(out.contains("INDETERMINATE: motion of pivot #0"), "{out}");
+    assert!(
+        out.contains("INDETERMINATE: the poses from driver -6.00° to"),
+        "{out}"
+    );
+    assert!(
+        out.contains("close to -3.00° the linkage can go two ways"),
+        "{out}"
+    );
+    assert!(!out.contains("FAIL"), "{out}");
+    // The range ends before it: nothing left to decide.
+    let before = FLAT_LINKAGE.replace("RANGE", "-2deg, 1deg");
+    let (code, out) = run(&["assembly", &write(&dir, "before.datum", &before)]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("PASS: motion of pivot #0"), "{out}");
+}

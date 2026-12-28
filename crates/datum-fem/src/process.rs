@@ -1,6 +1,3 @@
-//! Bounded subprocess execution: every external run has a wall-clock limit
-//! (A4) and its stdout/stderr go to files (no pipe deadlock on chatty tools).
-
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -12,7 +9,6 @@ use wait_timeout::ChildExt;
 
 use crate::error::{FemError, Stage};
 
-/// What a finished subprocess left behind.
 #[derive(Debug, Clone)]
 pub(crate) struct RunOutput {
     /// Exit code (`None` when killed by a signal).
@@ -23,8 +19,6 @@ pub(crate) struct RunOutput {
     pub stderr: String,
 }
 
-/// Threading environment pinned on every tool run (determinism invariant:
-/// one thread, fixed options).
 pub(crate) const SINGLE_THREAD_ENV: [(&str, &str); 3] = [
     ("OMP_NUM_THREADS", "1"),
     ("OPENBLAS_NUM_THREADS", "1"),
@@ -59,12 +53,9 @@ impl From<RunError> for FemError {
     }
 }
 
-/// How often a run that may be cancelled is asked whether it was.
 const CANCEL_POLL: Duration = Duration::from_millis(20);
 
-/// Run `cmd` in `dir`, killing it after `limit`, or as soon as the [`progress`] token
-/// installed on this thread is cancelled. `log_stem` names the `<stem>.stdout` /
-/// `<stem>.stderr` capture files inside `dir`.
+/// `log_stem` names the `<stem>.stdout` / `<stem>.stderr` capture files inside `dir`.
 pub(crate) fn run_bounded(
     mut cmd: Command,
     dir: &Path,
@@ -113,7 +104,6 @@ pub(crate) fn run_bounded(
         } else {
             continue;
         };
-        // Kill and reap so no zombie / runaway remains.
         let _ = child.kill();
         let _ = child.wait();
         return Err(error.into());
@@ -131,4 +121,29 @@ fn read_lossy(path: &Path) -> Result<String, FemError> {
     let bytes =
         std::fs::read(path).map_err(|e| FemError::io(format!("read {}", path.display()), e))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_prints_megabytes_does_not_hang() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut chatty = Command::new("sh");
+        chatty.args([
+            "-c",
+            "head -c 2000000 /dev/zero; head -c 2000000 /dev/zero >&2; echo done",
+        ]);
+        let limit = Duration::from_secs(20);
+        let run = run_bounded(chatty, dir.path(), "chatty", Stage::Mesh, limit);
+        match run.map_err(FemError::from) {
+            Ok(out) => {
+                assert_eq!((out.code, out.stderr.len()), (Some(0), 2_000_000));
+                assert_eq!(out.stdout.len(), 2_000_005);
+                assert!(out.stdout.ends_with("done\n"));
+            }
+            Err(e) => panic!("gmsh with a long log would never finish: {e}"),
+        }
+    }
 }

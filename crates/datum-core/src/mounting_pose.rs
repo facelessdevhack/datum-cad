@@ -229,7 +229,7 @@ pub fn reached_from(
                 return None;
             }
             let pose = crate::mechanism::solve_pose(&there.design, &there.graph, &[(k, 0, to)]);
-            if !pose.converged {
+            if !pose.reached() {
                 return None;
             }
             let moved = assembly::walk_with(&there.design, &there.graph, &pose.coords).0;

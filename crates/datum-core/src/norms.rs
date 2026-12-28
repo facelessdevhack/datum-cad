@@ -27,8 +27,8 @@
 //! the catalog is Rust data, and only a minimal set of language builders will
 //! instantiate from it.
 //!
-//! Determinism: every lookup is a `match`/linear scan over static slices — no
-//! `HashMap`, no global mutable state — so results are reproducible.
+//! Determinism: every lookup is a `match`/linear scan over static slices, with
+//! no global mutable state — so results are reproducible.
 
 use crate::units::Quantity;
 

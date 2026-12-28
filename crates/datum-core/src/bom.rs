@@ -16,7 +16,7 @@
 //! it installs.
 //!
 //! Determinism is a hard invariant: the grouping uses a [`BTreeMap`] keyed on the
-//! sort key (never a `HashMap`), so two runs of the same design produce a
+//! sort key, so two runs of the same design produce a
 //! byte-identical table. The order is `(designation, norm, kind-name)` — designation
 //! first because that is what a buyer scans, with the norm + kind name as stable
 //! tie-breakers so two different kinds that happen to share a designation never
@@ -121,8 +121,6 @@ impl Bom {
             .as_ref()
             .filter(|plan| !plan.repeated_poses.is_empty())
             .map(|plan| FirstHolders::new(design, emits, plan));
-        // Group into counted lines with a BTreeMap (NEVER a HashMap) so the order is
-        // a deterministic function of the key — same source ⇒ same BOM, byte for byte.
         let mut groups: BTreeMap<LineKey, usize> = BTreeMap::new();
         // Each installation consumes its hardware, even when several bolts refer
         // to the same let-bound catalog part. A loose purchased item counts once.

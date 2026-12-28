@@ -39,7 +39,7 @@
 //! ## Determinism & invariants
 //!
 //! Traversal is a depth-first walk over each emit's reachable shapes using the
-//! IR's `Vec<ShapeId>` inputs and a `BTreeSet` visited set — no `HashMap`, so the
+//! IR's `Vec<ShapeId>` inputs and a `BTreeSet` visited set, so the
 //! diagnostic order is a stable function of the source. The check reads only the
 //! already-evaluated IR (no I/O, no kernel), is bounded by the shape count (which
 //! the fuel-limited evaluator already bounded), and reports every violation as a
@@ -175,7 +175,7 @@ fn min_wall_violation(
 /// including the roots themselves, in a deterministic order.
 ///
 /// A depth-first walk over the `Vec<ShapeId>` inputs with a `BTreeSet` visited
-/// set (never a `HashMap`). The IR's shape graph is acyclic and the evaluator
+/// set. The IR's shape graph is acyclic and the evaluator
 /// already bounded its size, so this terminates; the `BTreeSet` guard makes a
 /// shared sub-shape safe to revisit at most once. Out-of-range ids (which the
 /// well-formedness check rejects upstream) are skipped defensively.

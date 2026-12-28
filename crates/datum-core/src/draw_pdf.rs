@@ -9,8 +9,8 @@
 //! Determinism is a hard invariant, exactly as in `bom.rs` / `draw.rs`: same layout ⇒
 //! byte-identical PDF. There are NO timestamps (`/CreationDate`, `/ModDate` are omitted),
 //! NO `/ID` with random bytes, a FIXED object order, every float printed via
-//! [`crate::ir::format_value`], and iteration runs over `Vec`s in fixed order (never a
-//! `HashMap`). The validity/determinism crux is the cross-reference table: every byte
+//! [`crate::ir::format_value`], and iteration runs over `Vec`s in fixed order.
+//! The validity/determinism crux is the cross-reference table: every byte
 //! OFFSET is computed from the actual bytes written, so a reader can seek to each object.
 //!
 //! Like the rest of the writer layer this is PURE [`crate`] (no OCCT, no I/O, no external

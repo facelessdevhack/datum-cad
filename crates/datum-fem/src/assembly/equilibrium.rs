@@ -1,6 +1,4 @@
-//! Static assembly equilibrium in N, mm and MPa. FieldCraft integrates the quadratic
-//! tetrahedra and eliminates the fixture and tie equations. Contact tractions and bolt
-//! tensions act on the two bodies with equal, opposite consistent nodal forces.
+//! Static assembly equilibrium in N, mm and MPa.
 use super::*;
 use crate::case::ResolvedCase;
 use fieldcraft_fem::{DofLayout, DofSet, Elasticity, Formulation, Solid, ThermalStrain};
@@ -28,8 +26,6 @@ fn solver_error(error: impl std::fmt::Display) -> FemError {
     }
 }
 
-/// A thermal strain is internal to the printed screw's free shank. Its nodal equivalent
-/// enters equilibrium and the same strain is subtracted when recovering its stresses.
 struct MaterialField {
     groups: Vec<Elasticity>,
     element_group: Vec<usize>,
@@ -88,7 +84,6 @@ fn tie_rows(
     problem: &AssemblyProblem<'_>,
     fixed: &[bool],
 ) -> Result<Vec<Row<'static>>, FemError> {
-    // Keep one interpolation per secondary node, including nodes on a fixture.
     let mut bindings = BTreeMap::new();
     let mut bind = |slave: &[usize], master: &[usize], tolerance: f64| -> Result<(), FemError> {
         let surface = tie::Surface::new(model, master, tolerance);
@@ -118,9 +113,6 @@ fn tie_rows(
         }
     }
     let mut rows = Vec::with_capacity(3 * bindings.len());
-    // Eliminate free secondary translations first so they keep their intended
-    // pivots. A fixed secondary still constrains the master interpolation.
-    // FieldCraft pivots on a free master term or drops a redundant equation.
     let is_fixed = |n: u32| fixed[n as usize];
     let free = bindings.iter().filter(|(n, _)| !is_fixed(**n));
     let held = bindings.iter().filter(|(n, _)| is_fixed(**n));
@@ -149,10 +141,7 @@ fn tie_rows(
 struct System<'a> {
     model: &'a Model,
     field: MaterialField,
-    /// Condensed elastic stiffness and loads, invariant across all increments.
     k: Csr,
-    /// Full pattern on contact nodes only; its reduced entries index the full
-    /// reduced stiffness matrix through `scatter` in the same fixed order.
     contact_pattern: Csr,
     scatter: Vec<usize>,
     external: Vec<f64>,
@@ -180,8 +169,6 @@ impl<'a> System<'a> {
             .map(|p| p.map.nodes.as_ref())
             .chain(bolts.iter().map(|b| b.map.nodes.as_ref()))
             .collect::<BTreeSet<_>>();
-        // A bolt's bearing and thread area create a dense low-rank nodal block.
-        // Bound its size before allocating adjacency (quadratic in bearing nodes).
         let limits = fieldcraft_solver::Limits::default();
         if interactions.iter().any(|nodes| {
             nodes.len().saturating_mul(3).saturating_pow(2) > limits.max_factor_entries / 2
@@ -358,11 +345,7 @@ impl<'a> System<'a> {
         });
         let mut bolt_force = vec![None; n_fasteners];
         for (i, b) in self.bolts.iter().enumerate() {
-            // Report the same axial force law used in the equilibrium residual.
             bolt_force[b.fastener] = if stage.preloading && b.preload > 0.0 {
-                // In the tightening step the length DOF is statically condensed:
-                // recover the transmitted force from virtual work of all *other*
-                // forces against a unit tension on this pair of bearing surfaces.
                 balance.as_ref().and_then(|residual| {
                     let (applied, axis, _) = b.force(&u, true, stage.thermal, pre_length[i]);
                     let mut unit = vec![0.0; u.len()];
@@ -411,8 +394,7 @@ fn length(x: &[f64]) -> f64 {
 }
 
 impl System<'_> {
-    /// Residual in free DOFs, optional tangent and the trial friction state. The old
-    /// slip stays fixed throughout Newton iterations and is committed only at equilibrium.
+    /// Residual in free DOFs, optional tangent and the trial friction state.
     fn residual(
         &self,
         q: &[f64],
@@ -439,7 +421,6 @@ impl System<'_> {
                 b.stiffness
             };
             if tangent.is_some() && !b.linear {
-                // Geometric bolt force subtracts two nearly equal lengths.
                 bolt_roundoff += 4.0 * f64::EPSILON * k_axial * (l.abs() + rest.abs());
             }
             let geometric = if b.linear { 0.0 } else { (force / l).max(0.0) };
@@ -481,8 +462,6 @@ impl System<'_> {
                 return Err(solver_error("non-finite assembly force residual"));
             }
             let scale = *reference.get_or_insert(residual);
-            // Use the roundoff floor once the current state carries deformation.
-            // A passive bolt's length scale must not absorb a first nonzero load.
             if residual <= 1e-8 * scale
                 || (roundoff.is_finite() && residual <= roundoff && q.iter().any(|&v| v != 0.0))
             {
@@ -518,9 +497,6 @@ impl System<'_> {
             for _ in 0..16 {
                 let trial: Vec<_> = q.iter().zip(&r).map(|(x, dx)| x + alpha * dx).collect();
                 let (rt, _, _) = self.residual(&trial, stage, &state.slip, pre_length, None);
-                // Directional residual (work) admits steps that redistribute load
-                // between contact points. The unweighted force norm can increase at
-                // such a step even when its energy is descending.
                 let trial_work = rt.iter().zip(&r).map(|(f, dx)| f * dx).sum::<f64>();
                 let trial_norm = length(&rt);
                 if trial_norm.is_finite() && (trial_norm < residual || trial_work <= 0.25 * descent)
@@ -597,8 +573,6 @@ pub(super) fn solve(
         result.push(sys.result(&state, stage, &pre_length, problem.fasteners.len())?);
         let u = sys.reduce.expand(&state.q, true);
         for (j, b) in sys.bolts.iter().enumerate() {
-            // Lock in the bolt's achieved preload by its zero-force length at the
-            // end of tightening. Service load may now increase or relax that tension.
             pre_length[j] = b.rest_after_tightening(&u, pre_length[j]);
         }
     }
