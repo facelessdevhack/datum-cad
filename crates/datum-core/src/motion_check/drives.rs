@@ -8,9 +8,14 @@
 //! joints that make no difference: each takes the other over its whole range, so both sweeps
 //! pass through the same poses.
 //!
+//! A joint is in the motion of a drive only where it stands still while the drive does. One that
+//! moves with the drive but could also move by itself (a rail between two carriages that each run
+//! on a rail of their own) has a motion of its own, and that is swept too.
+//!
 //! Where several can drive and none of them takes the others over their whole range (each
 //! passes through poses the other does not), the choice is not clear ([`Motion::drives`] has
-//! more than one): the motion check sweeps every one of them.
+//! more than one): the motion check sweeps every one of them. One that the others cannot follow
+//! to its ends is swept as far as they can, where it gets to poses that no other sweep has.
 
 use super::{along, continuous_turns, initial_samples, SweepSample};
 use crate::assembly::AssemblyGraph;
@@ -68,10 +73,30 @@ pub(super) fn ranged_joints(design: &Design, graph: &AssemblyGraph) -> Vec<usize
     joints
 }
 
+/// Keeps those of the `ranged` joints that are driven where the forces of the machine settle: a
+/// range without an `at` limits a coordinate that the balance finds.
+pub(super) fn retain_driven(design: &Design, ranged: &mut Vec<usize>) {
+    ranged.retain(|&j| {
+        let of = design.mech_joints.get(j);
+        of.is_some_and(|j| j.at.is_some() || matches!(j.kind, MechKind::Flexure { .. }))
+    });
+}
+
+/// Whether something drives the assembly `graph`.
+pub(crate) fn moves(design: &Design, graph: &AssemblyGraph) -> bool {
+    let mut ranged = ranged_joints(design, graph);
+    if crate::spring_statics::requested(design) {
+        retain_driven(design, &mut ranged);
+    }
+    !ranged.is_empty()
+}
+
 /// Joint `drive` taken through its range at the samples a sweep starts from, every other joint
 /// free.
 pub(super) struct Drive {
     pub joint: usize,
+    /// What it is taken through: its range, or the stretch of it that the others can follow.
+    pub range: (f64, f64),
     pub qs: Vec<f64>,
     /// Why these samples cannot resolve the motion ([`initial_samples`]).
     pub undersampled: Option<String>,
@@ -135,12 +160,31 @@ impl Drive {
 
     /// Whether every other joint can follow it through its whole range.
     fn followed(&self, design: &Design) -> bool {
-        self.poses.iter().all(|(p, _)| p.is_some())
+        (0..self.qs.len()).all(|s| self.followed_at(design, s))
+    }
+
+    /// Whether every other joint is in its range at sample `s`.
+    fn followed_at(&self, design: &Design, s: usize) -> bool {
+        self.poses.get(s).is_some_and(|(p, _)| p.is_some())
             && design.mech_joints.iter().enumerate().all(|(k, m)| {
-                let Some((lo, hi)) = m.range else { return true };
-                self.travel(k)
-                    .is_none_or(|t| t.lo >= lo - SAME && t.hi <= hi + SAME)
+                let at = self.values.get(s).and_then(|v| v.get(k).copied().flatten());
+                match (m.range, at) {
+                    (Some((lo, hi)), Some(v)) => v >= lo - SAME && v <= hi + SAME,
+                    _ => true,
+                }
             })
+    }
+
+    /// The samples round the one nearest `from` that the others can follow without a gap.
+    fn reached(&self, design: &Design, from: f64) -> Option<(usize, usize)> {
+        let ok = |s: &usize| self.followed_at(design, *s);
+        let start = (0..self.qs.len()).filter(ok).min_by(|&a, &b| {
+            let off = |s: usize| (self.qs[s] - from).abs();
+            off(a).total_cmp(&off(b))
+        })?;
+        let first = (0..start).rev().take_while(ok).last().unwrap_or(start);
+        let last = (start..self.qs.len()).take_while(ok).last()?;
+        Some((first, last))
     }
 
     /// Whether it takes joint `k` over the whole of that one's range.
@@ -165,7 +209,13 @@ pub(super) fn choose(
     most: usize,
 ) -> (Vec<(Motion, Vec<Drive>)>, Option<usize>) {
     let stated = |j: usize| design.mech_joints[j].at.is_some();
-    let probe = |j: usize| at_samples(design, graph, ranged, base_values, pose_at, j);
+    let probe = Probe {
+        design,
+        graph,
+        ranged,
+        base_values,
+        pose_at,
+    };
     let mut order: Vec<usize> = ranged.iter().copied().filter(|&j| stated(j)).collect();
     order.extend(ranged.iter().copied().filter(|&j| !stated(j)));
     let mut out: Vec<(Motion, Vec<Drive>)> = Vec::new();
@@ -179,13 +229,19 @@ pub(super) fn choose(
             left_out = Some(j);
             break;
         }
-        let first = probe(j);
-        let others: Vec<usize> = first
+        let first = probe.whole(j);
+        let (bound, loose): (Vec<usize>, Vec<usize>) = first
             .moved_with
             .iter()
             .copied()
-            .filter(|&k| k != j && !stated(k) && !covered.contains(&k))
+            .filter(|&k| k != j)
+            .partition(|&k| !probe.moves_alone(&first, k));
+        covered.push(j);
+        let others: Vec<usize> = bound
+            .into_iter()
+            .filter(|&k| !stated(k) && !covered.contains(&k))
             .collect();
+        covered.extend(others.iter().copied());
         let drives = if stated(j)
             || first.followed(design) && others.iter().all(|&k| first.covers(design, k))
         {
@@ -194,17 +250,16 @@ pub(super) fn choose(
             // (One that does not move `j` in turn is no drive of this motion.)
             let mut all: Vec<Drive> = others
                 .iter()
-                .map(|&k| probe(k))
+                .map(|&k| probe.whole(k))
                 .filter(|d| d.moved_with.contains(&j))
                 .collect();
             all.push(first);
             all.sort_by_key(|d| d.joint);
-            pick(design, all, j)
+            probe.pick(all, j, !loose.is_empty())
         };
         let mut joints: Vec<usize> = drives.iter().flat_map(|d| d.moved_with.clone()).collect();
         joints.sort_unstable();
         joints.dedup();
-        covered.extend(joints.iter().copied());
         let motion = Motion {
             drives: drives.iter().map(|d| d.joint).collect(),
             joints,
@@ -215,25 +270,161 @@ pub(super) fn choose(
     (out, left_out)
 }
 
-/// Of the joints of one motion the one that drives it, or all that can where that is not clear.
-/// None can: `first`, whose sweep then says why.
-fn pick(design: &Design, all: Vec<Drive>, first: usize) -> Vec<Drive> {
-    let can: Vec<bool> = all.iter().map(|d| d.followed(design)).collect();
-    if !can.contains(&true) {
-        return all.into_iter().filter(|d| d.joint == first).collect();
+/// Takes the joints of one assembly through their ranges.
+struct Probe<'a> {
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+    ranged: &'a [usize],
+    base_values: &'a [Option<Vec<f64>>],
+    pose_at: &'a (dyn Fn(&[CoordOverride]) -> SweepSample + Sync),
+}
+
+impl Probe<'_> {
+    fn whole(&self, j: usize) -> Drive {
+        let range = self.design.mech_joints[j].range.unwrap_or((0.0, 0.0));
+        self.over(j, range)
     }
-    let mut can: Vec<Drive> = all
-        .into_iter()
-        .zip(can)
-        .filter_map(|(d, can)| can.then_some(d))
-        .collect();
-    let whole = can.iter().position(|d| {
-        can.iter()
-            .all(|o| o.joint == d.joint || d.covers(design, o.joint))
-    });
-    match whole {
-        Some(i) => vec![can.swap_remove(i)],
-        None => can,
+
+    fn over(&self, j: usize, range: (f64, f64)) -> Drive {
+        let Probe {
+            design,
+            graph,
+            ranged,
+            base_values,
+            pose_at,
+        } = *self;
+        at_samples(design, graph, ranged, base_values, pose_at, j, range)
+    }
+
+    /// Whether joint `k` can move while the drive of `d` stands still. (Asked at two poses: at one
+    /// alone the drive could stand at a dead centre. Two steps: one alone could lead to the other
+    /// way of closing the loop.)
+    fn moves_alone(&self, d: &Drive, k: usize) -> bool {
+        let joint = &self.design.mech_joints[k];
+        let Some((lo, hi)) = joint.range else {
+            return false;
+        };
+        let least = if joint.kind.is_angular() { 0.01 } else { 0.05 };
+        let step = (0.05 * (hi - lo)).max(least);
+        [d.qs.len() / 3, 2 * d.qs.len() / 3].into_iter().any(|s| {
+            let at = d.values.get(s).and_then(|v| v.get(k).copied().flatten());
+            let (Some(&q), Some(v)) = (d.qs.get(s), at) else {
+                return false;
+            };
+            let step = if v > 0.5 * (lo + hi) { -step } else { step };
+            [step, 0.6 * step].iter().all(|by| {
+                (self.pose_at)(&[(d.joint, 0, q), (k, 0, v + by)])
+                    .0
+                    .is_some()
+            })
+        })
+    }
+
+    /// Of the joints of one motion the one that drives it, or all that can where that is not
+    /// clear. None can: `first`, whose sweep then says why, unless it takes joints along that
+    /// could move out of its way (`loose`).
+    fn pick(&self, all: Vec<Drive>, first: usize, loose: bool) -> Vec<Drive> {
+        let design = self.design;
+        let (mut can, cannot): (Vec<Drive>, Vec<Drive>) =
+            all.into_iter().partition(|d| d.followed(design));
+        if can.is_empty() && !loose {
+            return cannot.into_iter().filter(|d| d.joint == first).collect();
+        }
+        let whole = can.iter().position(|d| {
+            can.iter()
+                .all(|o| o.joint == d.joint || d.covers(design, o.joint))
+        });
+        if let Some(i) = whole {
+            can = vec![can.swap_remove(i)];
+        }
+        for d in cannot {
+            let Some(part) = self.as_far_as_followed(&d) else {
+                continue;
+            };
+            let seen = |o: &Drive| o.travel(d.joint).is_some_and(|t| t.covers(part));
+            if !can.iter().any(seen) {
+                let mut cut = self.over(d.joint, part);
+                if loose && self.goes_on(&d, part) {
+                    let shown = super::Shown::of(design, d.joint);
+                    cut.undersampled = Some(format!(
+                        "{} #{} is swept from {} to {} only: farther on in its range other joints \
+                         have to make way for it, and those poses are not looked at",
+                        design.mech_joints[d.joint].kind.form(),
+                        d.joint,
+                        shown.text(part.0),
+                        shown.text(part.1)
+                    ));
+                }
+                can.push(cut);
+            }
+        }
+        if can.is_empty() {
+            return vec![self.whole(first)];
+        }
+        can.sort_by_key(|d| d.joint);
+        can
+    }
+
+    /// Whether the drive of `d` gets beyond `part` of its range where the joints that it pushes out
+    /// of theirs stop at the ends.
+    fn goes_on(&self, d: &Drive, part: (f64, f64)) -> bool {
+        let joints = &self.design.mech_joints;
+        let inside = |k: usize, v: f64| {
+            let turns = if joints[k].kind.is_angular() { 1 } else { 0 };
+            joints[k].range.is_none_or(|(lo, hi)| {
+                (-turns..=turns)
+                    .map(|n| v + std::f64::consts::TAU * f64::from(n))
+                    .any(|v| v >= lo - SAME && v <= hi + SAME)
+            })
+        };
+        (0..d.qs.len())
+            .filter(|&s| d.qs[s] < part.0 - SAME || d.qs[s] > part.1 + SAME)
+            .any(|s| {
+                let mut fixed: Vec<CoordOverride> = vec![(d.joint, 0, d.qs[s])];
+                for (k, v) in d.values[s].iter().enumerate() {
+                    if let (Some((lo, hi)), Some(v)) = (joints[k].range, *v) {
+                        if k != d.joint && (v < lo - SAME || v > hi + SAME) {
+                            fixed.push((k, 0, v.clamp(lo, hi)));
+                        }
+                    }
+                }
+                let (posed, solved) = (self.pose_at)(&fixed);
+                posed.is_some()
+                    && crate::mechanism::joint_values(self.design, self.graph, &solved)
+                        .iter()
+                        .enumerate()
+                        .all(|(k, v)| {
+                            let v = v.as_ref().and_then(|v| v.first().copied());
+                            v.is_none_or(|v| inside(k, v))
+                        })
+            })
+    }
+
+    /// The stretch of its range round the built pose that the others can follow drive `d` through.
+    fn as_far_as_followed(&self, d: &Drive) -> Option<(f64, f64)> {
+        let from = self.base_values.get(d.joint)?.as_ref()?.first().copied()?;
+        let (a, b) = d.reached(self.design, from)?;
+        let (mut lo, mut hi) = (d.qs[a], d.qs[b]);
+        // The ends lie between two samples: look closer there, twice.
+        let mut below = a.checked_sub(1).map(|a| d.qs[a]);
+        let mut above = d.qs.get(b + 1).copied();
+        for _ in 0..2 {
+            if let Some(out) = below {
+                let near = self.over(d.joint, (out, lo));
+                if let Some((a, _)) = near.reached(self.design, lo) {
+                    lo = near.qs[a];
+                    below = a.checked_sub(1).map(|a| near.qs[a]);
+                }
+            }
+            if let Some(out) = above {
+                let near = self.over(d.joint, (hi, out));
+                if let Some((_, b)) = near.reached(self.design, hi) {
+                    hi = near.qs[b];
+                    above = near.qs.get(b + 1).copied();
+                }
+            }
+        }
+        (lo < hi).then_some((lo, hi))
     }
 }
 
@@ -244,9 +435,9 @@ fn at_samples(
     base_values: &[Option<Vec<f64>>],
     pose_at: &(dyn Fn(&[CoordOverride]) -> SweepSample + Sync),
     j: usize,
+    range: (f64, f64),
 ) -> Drive {
     use rayon::prelude::*;
-    let range = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
     // (Along a path as many more as its turning asks for: whole laps are one pose.)
     let (qs, undersampled) = initial_samples(design, j, range);
     // Where the path bends to and fro between two samples, what moves with it is looked for
@@ -296,6 +487,7 @@ fn at_samples(
     let values = running_values(design, j, &qs, &solved, base_values);
     Drive {
         joint: j,
+        range,
         qs,
         undersampled,
         poses,
@@ -304,11 +496,11 @@ fn at_samples(
     }
 }
 
-/// The joints that move with drive `j` and get through only a part of their range on the way, as
-/// `(joint, from, to)`. `values`: [`running_values`] of the whole sweep.
+/// The joints that get through only a part of their range in the sweep of drive `j` from `lo` to
+/// `hi`, itself included, as `(joint, from, to)`. `values`: [`running_values`] of the whole sweep.
 pub(super) fn partly(
     design: &Design,
-    j: usize,
+    (j, lo, hi): (usize, f64, f64),
     moved_with: &[usize],
     values: &[Vec<Option<f64>>],
 ) -> Vec<(usize, f64, f64)> {
@@ -321,9 +513,13 @@ pub(super) fn partly(
     };
     moved_with
         .iter()
-        .filter(|&&k| k != j)
         .filter_map(|&k| {
-            let t = travel(k)?;
+            let whole = Travel {
+                lo,
+                hi,
+                slack: (0.0, 0.0),
+            };
+            let t = if k == j { whole } else { travel(k)? };
             let range = design.mech_joints[k].range?;
             (!t.covers(range)).then_some((k, t.lo, t.hi))
         })

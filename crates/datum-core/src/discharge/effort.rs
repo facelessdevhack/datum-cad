@@ -1,16 +1,20 @@
 //! The verdict on a limit of a drive force, a drive torque or a stop reaction, judged over the
-//! travel of the machine: a pose that breaks the limit fails it, and it passes over a motion only
-//! where the effort is bounded all the way. Where it is not, the line says that only the built
-//! position was judged.
+//! travel of the machine: a pose that breaks the limit fails it. Where the effort is bounded all the
+//! way the line names the motion; where it is not, it says at how many poses the limit was looked
+//! at. How hard a stop pushes AT LEAST is asked of the built position alone: a stop
+//! that the drive leaves on the way pushes with nothing there, and that is no fault.
 
 use super::{
     bounded_reaction, decided_obligation, evaluate_predicate, indeterminate_obligation,
-    measured_obligation, ObligationResult, Status,
+    measured_obligation, ObligationResult, Status, BUILT_ONLY,
 };
 use crate::geom::GeometryBackend;
 use crate::ir::{CompareOp, Metric, Obligation, ObligationPredicate};
 use crate::motion_check::effort::{EffortSweep, Machine};
 use crate::spring_statics::{Equilibrium, ReactionBounds};
+
+/// At how many poses that break a limit the stops are asked for their proof.
+const PROOFS: usize = 24;
 
 /// One limit on an effort.
 #[derive(Clone, Copy)]
@@ -70,6 +74,12 @@ impl Limit<'_> {
         self.at(pose).map(|e| self.judged(e))
     }
 
+    /// Whether the limit holds wherever the machine goes: all but one that a stop pushes hard
+    /// enough.
+    fn everywhere(&self) -> bool {
+        self.drive.is_some() || matches!(self.pred.op, CompareOp::Le | CompareOp::Lt)
+    }
+
     /// How far the effort is certain to be beyond the limit.
     fn excess(&self, effort: Effort) -> f64 {
         let limit = self.pred.threshold.value;
@@ -81,26 +91,51 @@ impl Limit<'_> {
         }
     }
 
-    /// The verdict over the travel. `more`: there are drives that `sweeps` has not.
+    /// The verdict over the travel. `built`: the balance where the machine is built, `None` where it
+    /// has none.
     pub(super) fn over_travel(
         &self,
-        built: &Equilibrium,
+        built: Option<&Equilibrium>,
         machine: &Machine<'_>,
-        (sweeps, more): (&[EffortSweep], bool),
+        sweeps: &[EffortSweep],
         backend: &mut impl GeometryBackend,
-    ) -> Option<ObligationResult> {
-        let mut result = self.as_built(built)?;
+    ) -> ObligationResult {
+        let as_built = built.and_then(|b| self.as_built(b));
+        let unknown = as_built
+            .as_ref()
+            .is_none_or(|r| r.measured.is_none() && r.status == Status::Indeterminate);
+        let mut result = as_built.unwrap_or_else(|| {
+            indeterminate_obligation(
+                self.obligation,
+                "could not measure the effort at the verified settled pose",
+            )
+        });
         let design = machine.design;
+        let moves = self.drive.is_some() || !sweeps.is_empty();
+        let mut sweeps = if self.everywhere() {
+            sweeps.to_vec()
+        } else {
+            Vec::new()
+        };
+        for sweep in &mut sweeps {
+            machine.look_closer(sweep, &|pose| Some(self.excess(self.at(pose)?)));
+        }
         // The pose that breaks it by the most comes first.
         let mut broken: Vec<(f64, &EffortSweep, f64, &Equilibrium, ObligationResult)> = Vec::new();
-        for sweep in sweeps {
+        let mut undecided: Option<(f64, String, ObligationResult)> = None;
+        for sweep in &sweeps {
             for (q, pose) in &sweep.samples {
                 let Some(effort) = self.at(pose) else {
                     continue;
                 };
                 let there = self.judged(effort);
+                let excess = self.excess(effort);
                 if there.status == Status::Fail {
-                    broken.push((self.excess(effort), sweep, *q, pose, there));
+                    broken.push((excess, sweep, *q, pose, there));
+                } else if there.status == Status::Indeterminate
+                    && undecided.as_ref().is_none_or(|u| excess > u.0)
+                {
+                    undecided = Some((excess, sweep.place(design, *q), there));
                 }
             }
         }
@@ -108,32 +143,38 @@ impl Limit<'_> {
         let worst = broken
             .first()
             .map(|(_, sweep, q, ..)| sweep.place(design, *q));
-        for (_, sweep, q, pose, mut there) in broken {
+        // (A proof builds the machine: of many poses it is tried at some, the worst one first.)
+        let step = broken.len().div_ceil(PROOFS).max(1);
+        for (_, sweep, q, pose, mut there) in broken.into_iter().step_by(step) {
             if machine.proven(pose, backend) {
                 there.detail += &format!("; with {}", sweep.place(design, q));
-                return Some(there);
+                return there;
             }
         }
         if result.status == Status::Fail {
-            return Some(result);
+            return result;
         }
         if let Some(place) = worst {
-            return Some(indeterminate_obligation(
+            return indeterminate_obligation(
                 self.obligation,
                 &format!(
                     "{}; the limit is broken with {place}, where the stops that carry are not \
                      proven to bear",
                     result.detail
                 ),
-            ));
+            );
         }
-        if result.measured.is_none() && result.status == Status::Indeterminate {
-            return Some(result);
+        if unknown {
+            return result;
+        }
+        if let Some((_, place, mut there)) = undecided {
+            there.detail += &format!("; with {place}");
+            return there;
         }
         // The motions over which the effort is bounded, and what it is there.
         let mut ends: Vec<Effort> = Vec::new();
         let (mut over, mut open): (Vec<&EffortSweep>, Vec<&EffortSweep>) = Default::default();
-        for sweep in sweeps {
+        for sweep in &sweeps {
             let known = sweep
                 .ends(self.drive)
                 .and_then(|[a, b]| Some([self.at(a)?, self.at(b)?]))
@@ -146,21 +187,35 @@ impl Limit<'_> {
                 None => open.push(sweep),
             }
         }
+        let named = |sweeps: &[&EffortSweep]| {
+            let motions: Vec<String> = sweeps.iter().map(|s| s.motion(design)).collect();
+            motions.join(" and over ")
+        };
         if !over.is_empty() {
-            ends.extend(self.at(built));
+            ends.extend(built.and_then(|b| self.at(b)));
             result = self.within(&ends);
-            let motions: Vec<String> = over.iter().map(|s| s.motion(design)).collect();
-            result.detail += &format!("; over {}", motions.join(" and over "));
+            result.detail += &format!("; over {}", named(&over));
         }
-        let moves = self.drive.is_some() || !sweeps.is_empty();
-        if over.is_empty() && moves {
-            result.detail += "; in the built position only";
-        } else if !open.is_empty() || more {
-            let mut named: Vec<String> = open.iter().map(|s| s.drive(design)).collect();
-            named.extend(more.then(|| "the other drives".to_string()));
-            result.detail += &format!("; for {} in the built position only", named.join(", "));
+        if !open.is_empty() {
+            let poses = || open.iter().flat_map(|s| &s.samples);
+            let (all, told) = (
+                poses().count(),
+                poses().filter(|(_, p)| self.at(p).is_some()).count(),
+            );
+            let poses = if told == all {
+                format!("{all}")
+            } else {
+                format!("{told} of {all}")
+            };
+            let and = if over.is_empty() { "" } else { "and " };
+            result.detail += &format!(
+                "; {and}at {poses} poses over {}, not proven between them",
+                named(&open)
+            );
+        } else if over.is_empty() && moves {
+            result.detail += BUILT_ONLY;
         }
-        Some(result)
+        result
     }
 
     /// The verdict on an effort that lies between those of `poses`, none of which breaks the limit.

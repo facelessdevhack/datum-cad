@@ -8,8 +8,11 @@ use datum_core::motion_check::{Nearest, Shown, Sweep, GAP_MM, NEAR_MM};
 /// A bound this near (mm) to the measured gap is not worth a word.
 const TELLING_MM: f64 = 0.01;
 
+/// The most pairs without a measurement one line names.
+const NAMED: usize = 4;
+
 /// What a requirement names or what is nearer than [`NEAR_MM`] always; the rest is left out with
-/// `--brief`.
+/// `--brief`, but not a pair that was not measured.
 pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> String) {
     let shown = Shown::of(design, sweep.joint);
     let drive = format!(
@@ -18,13 +21,16 @@ pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> Stri
         sweep.joint
     );
     let mut beyond = 0;
+    let mut unmeasured: Vec<String> = Vec::new();
     for g in &sweep.gaps {
+        let [a, b] = g.with;
+        let pair = format!("`{}`{a} / `{}`{b}", name(g.a), name(g.b));
         let (near, text) = match g.nearest {
             Nearest::Seen { gap, at, least } => {
                 // (`at` counts as the report does.)
                 let at = shown.text(at - shown.value(0.0));
                 let bound = if gap - least > TELLING_MM {
-                    format!(", at no sample less than {least:.3}mm")
+                    format!("; elsewhere it may be down to {least:.3}mm")
                 } else {
                     String::new()
                 };
@@ -37,22 +43,38 @@ pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> Stri
                 beyond += 1;
                 continue;
             }
-            Nearest::Beyond => (false, format!("nowhere seen nearer than {GAP_MM:.0}mm")),
-            Nearest::Unmeasured => (false, "gap not measured".into()),
+            Nearest::Beyond => (false, format!("at no sample nearer than {GAP_MM:.0}mm")),
+            Nearest::Unmeasured if !g.asked => {
+                unmeasured.push(pair);
+                continue;
+            }
+            Nearest::Unmeasured => (true, "gap not measured".into()),
         };
-        let text = format!("`{}` / `{}` — {text}", name(g.a), name(g.b));
+        let text = format!("{pair} — {text}");
         if g.asked || near {
             report::line(format_args!("  gap: {text}"));
         } else {
             report::check("gap", Status::Pass, "  gap", text);
         }
     }
+    // (Never left out: any of them may be near.)
+    if !unmeasured.is_empty() {
+        let more = unmeasured.len().saturating_sub(NAMED);
+        unmeasured.truncate(NAMED);
+        let more = if more > 0 {
+            format!(", {more} more pair(s)")
+        } else {
+            String::new()
+        };
+        let named = unmeasured.join(", ");
+        report::line(format_args!("  gap: {named}{more} — gap not measured"));
+    }
     if beyond > 0 {
         report::check(
             "gap",
             Status::Pass,
             "  gap",
-            format_args!("{beyond} other moving pair(s) nowhere seen nearer than {GAP_MM:.0}mm"),
+            format_args!("{beyond} other moving pair(s) at no sample nearer than {GAP_MM:.0}mm"),
         );
     }
 }

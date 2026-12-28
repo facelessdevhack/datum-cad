@@ -331,7 +331,7 @@ fn release_previous_root() {
 
 /// Whether root `scoped` (its `graph`) gets its spring checks measured at all — else
 /// [`measure_root`] reports nothing, before measuring anything.
-fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool {
+pub(crate) fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool {
     let settled = datum_core::spring_statics::requested(scoped);
     if graph.parts.is_empty() || (!settled && graph.parts.len() < 2) {
         return false;

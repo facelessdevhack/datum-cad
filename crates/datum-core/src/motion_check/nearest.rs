@@ -5,9 +5,9 @@
 //! told is always the kernel's, at the pose it names. The search between the samples follows the
 //! lowest bound: a body that moves by `t` between two poses comes at most `t / 2` nearer than the
 //! mean of the two gaps. Every step has a limit, so what is told is the smallest gap SEEN;
-//! what no sample could rule out is told with it ([`Nearest::Seen::least`]).
+//! how small it may be where nothing was measured is told with it ([`Nearest::Seen::least`]).
 
-use super::{box_gap, corner_travel, moved_box, relative, PairMotion, Shown};
+use super::{box_gap, corner_travel, moved_box, relative, travel_bound, PairMotion, Shown};
 use crate::assembly::Transform;
 use crate::collide::{judge_overlap, MeshInstance, Verdict};
 use crate::discharge::Status;
@@ -31,18 +31,24 @@ const IN_VAIN: usize = 10;
 const ALONE: usize = 96;
 const AFTER_MESH: usize = 12;
 const UNASKED: usize = 200;
+/// How many of the poses between the samples that the certificate of a pair measured are taken
+/// over, the nearest first.
+pub(super) const FROM_PROOF: usize = 8;
 
 /// The smallest gap of one pair.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Nearest {
     Unmeasured,
-    /// At [`GAP_MM`] or more wherever it was looked at.
+    /// At [`GAP_MM`] or more at every sample.
     Beyond,
+    /// The smallest gap measured. ([`GAP_MM`] or more where a sample that may be nearer was not
+    /// measured.)
     Seen {
         gap: f64,
         /// The driver value there, as the report counts it.
         at: f64,
-        /// No sample is nearer than this.
+        /// What is known of the rest of the travel, at and between the samples: the gap is not
+        /// smaller than this (between samples that resolve how the pair moves).
         least: f64,
     },
 }
@@ -54,6 +60,8 @@ pub struct PairGap {
     pub b: usize,
     /// A `clearance` requirement names the pair.
     pub asked: bool,
+    /// What was measured of `a` / `b` beside the part as drawn, to be said after its name.
+    pub with: [&'static str; 2],
     pub nearest: Nearest,
 }
 
@@ -72,6 +80,8 @@ pub(super) struct Swept<'a> {
     /// The pairs a requirement names, the smaller index first.
     pub asked: &'a [(usize, usize)],
     pub lows: &'a SampleLows,
+    /// [`PairGap::with`] of every member.
+    pub with: &'a [&'static str],
 }
 
 /// A pose of a pair with what is known of the gap there.
@@ -94,6 +104,8 @@ struct Pair {
     nodes: Vec<Node>,
     /// The meshes have been asked at the samples.
     judged: bool,
+    /// Where between them the certificate measured it nearest.
+    between: Vec<f64>,
     meshes: Option<(MeshInstance, MeshInstance)>,
 }
 
@@ -133,6 +145,7 @@ pub(super) fn gaps(
                 a,
                 b,
                 asked: s.asked.contains(&(a, b)),
+                with: [a, b].map(|m| s.with.get(m).copied().unwrap_or_default()),
                 nearest: Nearest::Unmeasured,
             });
             let (Some(ha), Some(hb), Some(ba), Some(bb)) =
@@ -172,6 +185,7 @@ pub(super) fn gaps(
                 turned,
                 nodes,
                 judged: judged.is_some(),
+                between: listed.map(|p| p.between.clone()).unwrap_or_default(),
                 meshes: None,
             };
             if pair.lowest_between().is_none_or(|(_, low)| low >= GAP_MM) {
@@ -191,6 +205,14 @@ pub(super) fn gaps(
     {
         use rayon::prelude::*;
         open.par_iter_mut().for_each(Pair::judge_samples);
+    }
+    for p in &mut open {
+        for q in std::mem::take(&mut p.between) {
+            if let Some(n) = p.posed(s, q, pose_at) {
+                let k = p.nodes.partition_point(|n| n.q < q);
+                p.nodes.insert(k, n);
+            }
+        }
     }
     // What a requirement names comes first, then the nearest.
     open.sort_by(|p, r| {
@@ -238,7 +260,7 @@ impl Pair {
     /// Where the gap may be smallest between two poses beside each other, and how small.
     fn lowest_between(&self) -> Option<(usize, f64)> {
         let low = |w: &[Node]| {
-            let way = corner_travel(&self.moving.1, &w[0].rel, &w[1].rel);
+            let way = travel_bound(&self.moving.1, &w[0].rel, &w[1].rel);
             (0.5 * (w[0].low + w[1].low - way)).max(0.0)
         };
         let mut best: Option<(usize, f64)> = None;
@@ -258,6 +280,18 @@ impl Pair {
         for n in &mut self.nodes {
             judge(meshes, n);
         }
+    }
+
+    /// The pair at driver value `q`, with what the meshes say of the gap.
+    fn posed(&self, s: &Swept<'_>, q: f64, pose_at: &mut PoseAt<'_>) -> Option<Node> {
+        let (a, b) = self.members;
+        let rel = relative(s.base, &pose_at(q)?, a, b)?;
+        let rel = if self.turned { rel.inverse() } else { rel };
+        let mut n = node(q, rel, &self.moving.1, &self.still.1);
+        if let Some(meshes) = &self.meshes {
+            judge(meshes, &mut n);
+        }
+        Some(n)
     }
 
     /// The first of the nearest poses the kernel has measured.
@@ -327,7 +361,8 @@ impl Pair {
             return Nearest::Unmeasured;
         }
         // Between the samples: where the bound is lowest.
-        if asked || self.lowest() < NEAR_MM {
+        let near = |p: &Self| p.lowest_between().is_some_and(|(_, low)| low < NEAR_MM);
+        if asked || near(self) {
             let mut vain = 0;
             for _ in 0..BETWEEN {
                 let best = self.lowest().min(GAP_MM);
@@ -338,16 +373,10 @@ impl Pair {
                     break;
                 }
                 let q = 0.5 * (self.nodes[k].q + self.nodes[k + 1].q);
-                let rel = pose_at(q).and_then(|p| {
-                    let (a, b) = self.members;
-                    relative(s.base, &p, a, b)
-                });
-                let Some(rel) = rel else { break };
-                let rel = if self.turned { rel.inverse() } else { rel };
-                let mut n = node(q, rel, &self.moving.1, &self.still.1);
-                if let Some(meshes) = &self.meshes {
-                    judge(meshes, &mut n);
-                } else {
+                let Some(mut n) = self.posed(s, q, pose_at) else {
+                    break;
+                };
+                if !meshed {
                     *left -= 1;
                     n.gap = kernel_gap(backend, self.moving.0, self.still.0, &n.rel);
                     let Some(gap) = n.gap else { break };
@@ -361,13 +390,23 @@ impl Pair {
             return Nearest::Unmeasured;
         }
         match self.measured() {
-            Some((gap, q)) if gap < GAP_MM => Nearest::Seen {
+            _ if self.lowest() >= GAP_MM - MESH_MM && self.lowest_seen() >= GAP_MM => {
+                Nearest::Beyond
+            }
+            Some((gap, q)) => Nearest::Seen {
                 gap,
                 at: s.shown.value(q),
-                least: self.lowest().min(gap),
+                least: self
+                    .lowest_between()
+                    .map_or(self.lowest(), |(_, low)| low.min(self.lowest()))
+                    .min(gap),
             },
-            _ => Nearest::Beyond,
+            None => Nearest::Unmeasured,
         }
+    }
+
+    fn lowest_seen(&self) -> f64 {
+        self.measured().map_or(f64::INFINITY, |(gap, _)| gap)
     }
 }
 

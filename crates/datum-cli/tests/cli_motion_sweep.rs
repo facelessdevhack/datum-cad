@@ -439,3 +439,49 @@ fn the_drive_is_swept_whatever_the_order_of_the_source() {
         }
     }
 }
+
+// Value: protects=a carriage that the sweep of a rail between two carriages takes half the way is still driven over its own whole range, whatever the order of the source: at 16 mm it is in a wall; fails_when=a joint counts as looked at because it moved in another one's sweep; why_new=every other machine here has one freedom; seam=drives::choose; no_claim=poses with both carriages away from home
+#[test]
+fn a_carriage_that_moves_along_still_meets_its_own_wall() {
+    let dir = scratch("two_carriages");
+    let rail = |a: &str, b: &str, k: usize, hi: u32| {
+        format!("rail(provide({a}.r{k}, S {{ d: 2.4mm }}, way(2.4mm)), provide({b}.r{k}, S {{ d: 2mm }}, way(2mm)), -{hi}mm, {hi}mm);\n")
+    };
+    let rails = [
+        rail("base", "a", 0, 11),
+        rail("base", "b", 1, 18),
+        rail("a", "b", 2, 20),
+    ];
+    for (n, order) in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rails: String = order.iter().map(|&k| rails[k].as_str()).collect();
+        let source = format!(
+            "struct S {{ d: Length }}
+fn way(d: Length) -> Solid {{ return rotate(cylinder(d, 10mm, datum_z()), 0, 1, 0, 90deg); }}
+fn main() {{
+    process fdm;
+    let base = fuse(move(box(60mm, 60mm, 2mm), -30mm, -30mm, -30mm), move(box(2mm, 10mm, 40mm), 15mm, -5mm, -30mm));
+    let a = move(box(4mm, 4mm, 4mm), -2mm, -2mm, 14mm);
+    let b = move(box(2mm, 4mm, 4mm), -1mm, -2mm, 2mm);
+    {rails}
+    emit assembly(base, a, b);
+}}"
+        );
+        let file = write(&dir, &format!("order{n}.datum"), &source);
+        let (code, out) = run(&["assembly", &file]);
+        assert!(
+            out.contains("`base` and `b` collide at driver 1"),
+            "{order:?}:\n{out}"
+        );
+        assert_eq!(code, Some(1), "{out}");
+    }
+}

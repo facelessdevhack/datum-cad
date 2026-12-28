@@ -79,7 +79,9 @@ fn a_limit_broken_in_the_middle_of_the_stroke_fails() {
         for passing in &lines[1..3] {
             assert!(passing.starts_with("PASS"), "{passing}");
             assert!(
-                passing.ends_with("; in the built position only"),
+                passing.contains(
+                    " poses over pivot #0 from -60.00° to 60.00°, not proven between them"
+                ),
                 "{passing}"
             );
         }
@@ -134,7 +136,7 @@ fn a_certified_range_decides_the_limit() {
         ("drive_force(g, c) <= 0N", "FAIL"),
         ("drive_force(g, c) <= -19N", "FAIL"),
         ("stop_reaction(stop) <= 1N", "PASS"),
-        ("stop_reaction(stop) >= 1N", "FAIL"),
+        ("stop_reaction(stop) <= 0N", "PASS"),
     ];
     let text: String = asked
         .iter()
@@ -201,4 +203,150 @@ fn another_drive_can_break_the_limit() {
     assert!(line.ends_with("; with pivot #1 at -90.00°"), "{line}");
     let line = &obligations(&source(900.0))[0];
     assert!(line.starts_with("PASS"), "{line}");
+}
+
+/// A lever of [`lever`] with 10 N across it, turned from `lo` to `hi` and built at `lo`.
+fn lever_over(lo: f64, hi: f64, limit: &str) -> String {
+    lever(10.0, lo, &[])
+        .replace("-60deg, 60deg", &format!("{lo:.3} * 1deg, {hi:.3} * 1deg"))
+        .replace(
+            "return assembly",
+            &format!("obligation({limit}, fdm);\nreturn assembly"),
+        )
+}
+
+// Value: protects=the limit is judged at every pose the sweep settles and closer round the largest effort: 500 N mm at 0 degrees, 498.93 at the two starting samples beside it; fails_when=only the 17 starting samples are judged; why_new=the samples of the other tests hit the peak; seam=Machine::look_closer; no_claim=a second, higher peak between two fine steps
+#[test]
+fn a_limit_broken_between_the_starting_samples_fails() {
+    // (The other range has its peak on no halving of a step.)
+    for (lo, hi) in [(-56.25, 63.75), (-41.3, 72.9)] {
+        let line = &obligations(&lever_over(
+            lo,
+            hi,
+            "drive_torque(a, b) <= 499.5 * 1N * 1mm",
+        ))[0];
+        assert!(line.starts_with("FAIL"), "{line}");
+        assert!(line.contains("500N·mm"), "{line}");
+        assert!(
+            line.ends_with("; with pivot #0 at 0.00°")
+                || line.contains("at -0.0")
+                || line.contains("at 0.0"),
+            "{line}"
+        );
+        let line = &obligations(&lever_over(
+            lo,
+            hi,
+            "drive_torque(a, b) <= 500.5 * 1N * 1mm",
+        ))[0];
+        assert!(line.starts_with("PASS"), "{line}");
+    }
+}
+
+// Value: protects=of a machine with more drives than are settled finely none is left out, in whatever order they stand; fails_when=the drives past a bound are dropped and the limit passes on the built position; why_new=no design had nine drives; seam=Machine::sweeps; no_claim=what lies between the samples
+#[test]
+fn the_ninth_drive_is_judged_like_the_first() {
+    let idle: String = (1..=8)
+        .map(|k| {
+            let y = 100 * k;
+            format!(
+                "let arm{k} = cut(move(box(30mm, 10mm, 6mm), -8mm, {y}mm - 5mm, 6mm), move(cylinder(8.4mm, 8mm, datum_z()), 0mm, {y}mm, 5mm));
+                 pivot(provide(post.p{k}, Pin {{ d: 8mm }}, move(cylinder(8mm, 6mm, datum_z()), 0mm, {y}mm, 6mm)),
+                       provide(arm{k}.hub, Pin {{ d: 8.4mm }}, move(cylinder(8.4mm, 6mm, datum_z()), 0mm, {y}mm, 6mm)), -10deg, 10deg, 0deg);\n"
+            )
+        })
+        .collect();
+    let posts: String = (1..=8)
+        .map(|k| {
+            let y = 100 * k;
+            format!(", move(box(20mm, 104mm, 4mm), -10mm, {y}mm - 92mm, 0mm), move(cylinder(8mm, 14mm, datum_z()), 0mm, {y}mm, 0mm)")
+        })
+        .collect();
+    let one = lever_over(-60.0, 60.0, "drive_torque(a, b) <= 400 * 1N * 1mm")
+        .replace(
+            "cylinder(8mm, 14mm, datum_z()));",
+            &format!("cylinder(8mm, 14mm, datum_z()){posts});"),
+        )
+        .replace(
+            "assembly(post, arm)",
+            "assembly(post, arm, arm1, arm2, arm3, arm4, arm5, arm6, arm7, arm8)",
+        );
+    let loaded = "pivot(a, b,";
+    let first = one.replace("load(", &format!("{idle}load("));
+    let last = one.replace(loaded, &format!("{idle}{loaded}"));
+    for (source, place) in [(first, "pivot #0"), (last, "pivot #8")] {
+        let line = &obligations(&source)[0];
+        assert!(
+            line.starts_with("FAIL") && line.contains("500N·mm"),
+            "{line}"
+        );
+        assert!(line.contains(&format!("; with {place} at ")), "{line}");
+    }
+}
+
+/// The plunger with its rail driven from 1 mm to `hi`, built at `at`.
+fn driven_plunger(hi: &str, at: &str, limits: &str) -> String {
+    PLUNGER
+        .replace(
+            "rail(g, c, 0mm, 8mm)",
+            &format!("rail(g, c, 1mm, {hi}, {at})"),
+        )
+        .replace("plunger(10N)", "plunger(20N)")
+        .replace("obligation(stop_reaction(stop) >= 3N, fdm);", limits)
+}
+
+// Value: protects=an effort that is not determined where the machine is built (a stop and the drive share it) is still judged along the travel; fails_when=the undetermined built pose ends the look; why_new=every other design has a determined built pose; seam=Limit::over_travel without a built effort; no_claim=none
+#[test]
+fn an_undetermined_built_effort_does_not_hide_a_broken_limit() {
+    let source = |limit: &str| driven_plunger("8mm", "8mm", &format!("obligation({limit}, fdm);"));
+    let line = &obligations(&source("drive_force(g, c) >= -39N"))[0];
+    assert!(line.starts_with("FAIL"), "{line}");
+    assert!(line.ends_with("; with rail #0 at 1.000mm"), "{line}");
+    let line = &obligations(&source("drive_force(g, c) >= -41N"))[0];
+    assert!(line.starts_with("INDETERMINATE"), "{line}");
+}
+
+// Value: protects=how hard a stop pushes at least is asked of the built position alone, and the line says so: a stop the drive leaves on the way is no fault; how hard it pushes at most counts all the way; fails_when=an open stop on the way fails the lower limit, or the upper one is judged as built only; why_new=no design drove a part off its stop; seam=Limit::everywhere; no_claim=none
+#[test]
+fn a_stop_that_the_drive_leaves_is_no_fault() {
+    // Held down on its lower stop by a weak spring and 60 N where it is built, 8 mm open at the end.
+    let source = |limits: &str| {
+        driven_plunger("8mm", "1mm", limits)
+            .replace("rail(g, c, 1mm, 8mm, 1mm)", "rail(g, c, 0mm, 6mm, 3mm)")
+    };
+    let lines = obligations(&source(
+        "obligation(stop_reaction(stop) >= 0N, fdm);
+         obligation(stop_reaction(stop) > 1N, fdm);
+         obligation(stop_reaction(stop) <= 1N, fdm);",
+    ));
+    assert!(
+        lines[0].ends_with("; in the built position only"),
+        "{}",
+        lines[0]
+    );
+    // Open where it is built: that is a fault there.
+    assert!(lines[1].starts_with("FAIL"), "{}", lines[1]);
+    assert!(
+        !lines[2].contains("in the built position only"),
+        "{}",
+        lines[2]
+    );
+}
+
+// Value: protects=a limit on a spring's force says that it was judged as built where something drives the machine, and does not where nothing does; fails_when=the line is silent about the travel; why_new=as above; seam=SpringForces::discharge; no_claim=none
+#[test]
+fn a_spring_force_says_where_it_was_judged() {
+    let travel = include_str!("../../../examples/compression_spring_travel.datum");
+    let still = include_str!("../../../examples/compression_spring.datum");
+    let of = |source: &str| -> Vec<String> {
+        let mut lines = obligations(source);
+        lines.retain(|l| l.contains("spring_force"));
+        assert!(!lines.is_empty());
+        lines
+    };
+    for line in of(travel) {
+        assert!(line.ends_with("; in the built position only"), "{line}");
+    }
+    for line in of(still) {
+        assert!(!line.contains("in the built position only"), "{line}");
+    }
 }

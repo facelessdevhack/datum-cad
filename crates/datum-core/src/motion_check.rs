@@ -134,6 +134,8 @@ pub struct PairMotion {
     pub min_separation: Option<f64>,
     /// The driver value of the first collision.
     pub at: Option<f64>,
+    /// The poses between the samples that the certificate measured nearest (driver coordinates).
+    pub(crate) between: Vec<f64>,
     pub detail: String,
 }
 
@@ -348,6 +350,7 @@ fn undersampled_sweep(
         return;
     }
     sweep.pairs.push(PairMotion {
+        between: Vec::new(),
         a: edge.a.min(edge.b),
         b: edge.a.max(edge.b),
         status: Status::Indeterminate,
@@ -563,6 +566,7 @@ pub(crate) fn travel_clearance(
     let indeterminate = |why: String| TravelClearance {
         status: Status::Indeterminate,
         worst: Some(PairMotion {
+            between: Vec::new(),
             a: 0,
             b: 0,
             status: Status::Indeterminate,
@@ -942,14 +946,8 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
         };
         let finished: Option<&FinishedStatics> = finished_cell.get_or_init(|| finished).as_ref();
         if finished.is_some() {
-            // A passive range limits an equilibrium coordinate. It is not a driver
-            // and must never be imposed during a sweep.
-            ranged.retain(|&j| {
-                design
-                    .mech_joints
-                    .get(j)
-                    .is_some_and(|j| j.at.is_some() || matches!(j.kind, MechKind::Flexure { .. }))
-            });
+            // A passive range must never be imposed during a sweep.
+            drives::retain_driven(design, &mut ranged);
             if ranged.is_empty()
                 && report
                     .statics
@@ -1089,9 +1087,17 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
         }
         note_motion("the drives", t_sub);
         let asked = nearest::asked(actual, graph);
+        let mut with = vec![""; n];
+        if design.check_view {
+            for (m, ..) in crate::mechanism::screwed_members(design, graph) {
+                with[m] = " at any angle of the screw";
+            }
+        }
+        for (with, _) in with.iter_mut().zip(&nuts.carried).filter(|(_, &c)| c) {
+            *with = " with its panel nut";
+        }
         for drive in motions.into_iter().flat_map(|(_, drives)| drives) {
-            let j = drive.joint;
-            let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
+            let (j, (lo, hi)) = (drive.joint, drive.range);
             let t_sub = crate::profile::Stamp::now();
             let (mut qs, undersampled) = (drive.qs, drive.undersampled);
             let (initial_poses, moved_with) = (drive.poses, drive.moved_with);
@@ -1193,7 +1199,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 .collect();
             let running = drives::running_values(design, j, &qs, &values, &base_values);
             if design.mech_joints[j].at.is_none() {
-                sweep.partly = drives::partly(design, j, &moved_with, &running);
+                sweep.partly = drives::partly(design, (j, lo, hi), &moved_with, &running);
             }
             for (s, (q, v)) in qs.iter().zip(values).enumerate() {
                 let Some(v) = v else {
@@ -1336,6 +1342,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     shown: Shown::of(design, j),
                     asked: &asked,
                     lows: &lows,
+                    with: &with,
                 };
                 sweep.gaps = nearest::gaps(backend, &swept, &sweep.pairs, &mut pose_at);
             }
@@ -1524,6 +1531,7 @@ impl SpringSweep {
                 a: p.a,
                 b: p.b,
                 asked: false,
+                with: [""; 2],
                 nearest: Nearest::Unmeasured,
             };
             sweep.gaps = pairs.iter().map(unmeasured).collect();
@@ -1618,6 +1626,7 @@ impl SpringSide<'_, '_> {
                             .pairs
                             .into_iter()
                             .map(|(a, b)| PairMotion {
+                                between: Vec::new(),
                                 a,
                                 b,
                                 status: Status::Pass,
@@ -2066,6 +2075,7 @@ fn check_pairs(
         }
     };
     let indeterminate = |i: usize, j: usize, detail: String| PairMotion {
+        between: Vec::new(),
         a: i,
         b: j,
         status: Status::Indeterminate,
@@ -2442,6 +2452,8 @@ struct Certification {
     contacts: Vec<[Pt; 3]>,
     /// The nearest separation measured at a subdivision sample.
     nearest: Option<f64>,
+    /// The subdivision samples as `(driver value, lower bound of the gap)`.
+    looked: Vec<(f64, f64)>,
     /// The subdivision samples taken.
     added: usize,
 }
@@ -2737,7 +2749,8 @@ fn certify(
                     out.unmeasured.get_or_insert(m.q);
                     continue;
                 }
-                Probe::Clear { seen, .. } => {
+                Probe::Clear { seen, bound, .. } => {
+                    out.looked.push((m.q, bound));
                     if let Some(s) = seen.filter(|s| s.is_finite()) {
                         out.nearest = Some(out.nearest.map_or(s, |n: f64| n.min(s)));
                     }
@@ -3354,6 +3367,7 @@ fn resolve_pair<B: GeometryBackend>(
 ) -> Resolved {
     let mark = backend.arena_mark();
     let result = PairMotion {
+        between: Vec::new(),
         a: t.i,
         b: t.j,
         status: Status::Pass,
@@ -3490,6 +3504,13 @@ fn resolve_pair<B: GeometryBackend>(
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
+    let mut looked = c.looked;
+    looked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+    result.between = looked
+        .iter()
+        .take(nearest::FROM_PROOF)
+        .map(|l| l.0)
+        .collect();
     if let Some(q) = c.unmeasured {
         result.status = Status::Indeterminate;
         result.certified = false;

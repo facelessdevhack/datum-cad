@@ -148,3 +148,74 @@ fn main() { process fdm; emit stage(5mm); emit stage(10mm); }",
         );
     }
 }
+
+/// Two carriages A and B on parallel rails of one base (0: to ±11 mm, 1: to ±18 mm) and a rail
+/// between them (2: to ±`between`), written in this order.
+fn two_carriages(between: f64, order: [usize; 3]) -> (Design, AssemblyGraph) {
+    let rail = |a: &str, b: &str, k: usize, hi: f64| {
+        format!("rail(provide({a}.r{k}, Way {{ d: 2.4mm }}, line()), provide({b}.r{k}, Way {{ d: 2mm }}, line()), 0mm - {hi:.3}mm, {hi:.3}mm);")
+    };
+    let rails = [
+        rail("base", "a", 0, 11.0),
+        rail("base", "b", 1, 18.0),
+        rail("a", "b", 2, between),
+    ];
+    let rails: String = order.iter().map(|&i| rails[i].as_str()).collect();
+    built(&format!(
+        "struct Way {{ d: Length }}
+fn line() -> Solid {{ return rotate(cylinder(2mm, 10mm, datum_z()), 0, 1, 0, 90deg); }}
+fn main() {{
+    process fdm;
+    let base = move(box(60mm, 60mm, 2mm), -30mm, -30mm, -10mm);
+    let a = move(box(4mm, 4mm, 4mm), -2mm, -2mm, -6mm);
+    let b = move(box(4mm, 4mm, 4mm), -2mm, -2mm, 4mm);
+    {rails}
+    emit assembly(base, a, b);
+}}"
+    ))
+}
+
+// Value: protects=a joint that moves along with a drive and could also move by itself is swept itself, over its whole range, in any order of the source; one that the others cannot follow to its ends is swept as far as they can, and where it could go on if they made way that is not taken for looked at; fails_when=every joint that a probe moves counts as looked at, so the second carriage is never driven; why_new=all other machines here have one freedom; seam=none; no_claim=poses with both carriages away from home
+#[test]
+fn a_joint_that_can_move_alone_keeps_its_sweep() {
+    for order in ORDERS {
+        // Past ±22 mm of the rail between them the first carriage, taken half the way, is at its
+        // end; the second one alone takes that rail as far as it goes itself.
+        for (between, ends) in [
+            (20.0, [11.0, 18.0, 20.0]),
+            (12.0, [11.0, 12.0, 12.0]),
+            (40.0, [11.0, 18.0, 22.0]),
+        ] {
+            let (design, graph) = two_carriages(between, order);
+            let ranged = ranged_joints(&design, &graph);
+            let base = crate::mechanism::solve_pose(&design, &graph, &[]);
+            let (solved, _) = crate::assembly::walk_with(&design, &graph, &base.coords);
+            let values = crate::mechanism::joint_values(&design, &graph, &solved);
+            let pose = |o: &[CoordOverride]| crate::motion_check::placements_at(&design, &graph, o);
+            let (motions, _) = choose(&design, &graph, &ranged, &values, &pose, usize::MAX);
+            let mut drives: Vec<(usize, f64, f64, bool)> = motions
+                .iter()
+                .flat_map(|(_, d)| d)
+                .map(|d| {
+                    (
+                        order[d.joint],
+                        d.range.0,
+                        d.range.1,
+                        d.undersampled.is_some(),
+                    )
+                })
+                .collect();
+            drives.sort_by_key(|d| d.0);
+            for (d, (joint, hi)) in drives.iter().zip(ends.into_iter().enumerate()) {
+                assert_eq!(d.0, joint, "{drives:?} {order:?}");
+                assert!(
+                    (d.1 + hi).abs() < 0.05 && (d.2 - hi).abs() < 0.05,
+                    "{drives:?} {order:?}"
+                );
+                let whole = [11.0, 18.0, between][joint];
+                assert_eq!(d.3, hi < whole, "{drives:?} {order:?}");
+            }
+            assert_eq!(drives.len(), 3, "{drives:?} {order:?}");
+        }
+    }
+}
