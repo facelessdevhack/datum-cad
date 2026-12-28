@@ -55,6 +55,7 @@ pub(crate) mod call_texts;
 mod font;
 mod outline;
 mod params;
+mod position;
 mod segments;
 mod text;
 
@@ -3894,6 +3895,10 @@ impl<'a> Evaluator<'a> {
                 standard_part,
                 span,
             });
+            if let Some(shape) = shape {
+                let number = self.emits.len();
+                self.design.emit_numbers.entry(shape).or_insert(number);
+            }
         }
         Ok(())
     }
@@ -5298,7 +5303,8 @@ impl<'a> Evaluator<'a> {
         let untracked = Sym::Untracked;
         let (out, derived) = match name.as_str() {
             _ if user_shadows => (None, untracked),
-            "spring_force" | "spring_torque" | "stop_reaction" | "drive_force" | "drive_torque" => {
+            "spring_force" | "spring_torque" | "stop_reaction" | "drive_force" | "drive_torque"
+            | "point_distance" | "frame_angle" | "backtrack" => {
                 self.fatal(
                     format!("`{name}` may only appear inside `obligation(...)`"),
                     span,
@@ -9068,6 +9074,8 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
             normalized
+        } else if mentions_call(exprs[0], |name| self.is_position_word(name), true) {
+            Some(self.normalize_position(exprs[0], scope)?)
         } else {
             self.normalize_obligation_predicate(exprs[0], scope)?
         };

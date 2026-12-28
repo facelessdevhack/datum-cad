@@ -220,13 +220,16 @@ impl SweepContext<'_> {
         // is monotone. Dead-load work has constant slope. This certificate
         // excludes unilateral support changes and independently applied
         // reactions; the extrema of this one effort occur at the endpoints.
-        if !self.affine_translation
-            || self.graph.edges.iter().any(|edge| {
-                self.design.connectors.get(edge.connector).is_none_or(|c| {
-                    matches!(c.kind, ConnectorKind::Nested | ConnectorKind::Rest { .. })
-                })
+        self.affine_translation && self.springs_only_add()
+    }
+
+    /// What [`Self::affine_drive`] asks of the connectors, stops and springs; the motion aside.
+    pub(super) fn springs_only_add(&self) -> bool {
+        if self.graph.edges.iter().any(|edge| {
+            self.design.connectors.get(edge.connector).is_none_or(|c| {
+                matches!(c.kind, ConnectorKind::Nested | ConnectorKind::Rest { .. })
             })
-        {
+        }) {
             return false;
         }
         let bindings = crate::spring::SpringBindings::new(self.design, self.graph);

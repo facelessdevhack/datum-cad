@@ -717,6 +717,15 @@ pub fn solve_with_parents(
     solve_walk(design, graph)
 }
 
+/// [`solve`], with what the solver found of the mechanism's pose.
+pub(crate) fn solve_with_pose(
+    design: &Design,
+    graph: &AssemblyGraph,
+) -> (SolveResult, crate::mechanism::PoseSolution) {
+    let (solved, _, pose) = solved_walk(design, graph);
+    (solved, pose)
+}
+
 /// [`solve`] plus each member's PARENT EDGE in the walk (index into `graph.edges`: the
 /// edge that placed it; `None` for the ground and unplaced members).
 ///
@@ -732,13 +741,26 @@ pub(crate) fn solve_walk(
     design: &Design,
     graph: &AssemblyGraph,
 ) -> (SolveResult, Vec<Option<usize>>) {
-    if design.mech_joints.is_empty() {
-        return walk_with(design, graph, &[]);
-    }
+    let (solved, parents, _) = solved_walk(design, graph);
+    (solved, parents)
+}
+
+fn solved_walk(
+    design: &Design,
+    graph: &AssemblyGraph,
+) -> (
+    SolveResult,
+    Vec<Option<usize>>,
+    crate::mechanism::PoseSolution,
+) {
     // A mechanism: its joint coordinates are solved first (drivers at their `at`, every
     // loop closed — `crate::mechanism::solve_pose`), then the walk places at them.
-    let coords = crate::mechanism::solve_pose(design, graph, &[]).coords;
-    walk_with(design, graph, &coords)
+    let pose = match design.mech_joints.is_empty() {
+        true => Default::default(),
+        false => crate::mechanism::solve_pose(design, graph, &[]),
+    };
+    let (solved, parents) = walk_with(design, graph, &pose.coords);
+    (solved, parents, pose)
 }
 
 /// [`solve_walk`] at the given mechanism joint coordinates (`coords[j]` for
@@ -2282,7 +2304,7 @@ pub fn loose_parts_with_preload(
 
 /// One constraint ROW over the 6D twist `(ω·L, v)` at the reference point (see
 /// [`located_dof`]).
-type TwistRow = [f64; 6];
+pub(crate) type TwistRow = [f64; 6];
 
 /// The WORLD-FRAME DOF analysis of a member held by LOCATED connectors.
 ///
@@ -2468,31 +2490,8 @@ fn located_dof_held(
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
         })
         .fold(1.0_f64, f64::max);
-    let row_t = |w: &Transform, axis: usize| -> TwistRow {
-        let r = [w.rot[0][axis], w.rot[1][axis], w.rot[2][axis]];
-        let p = [
-            (w.trans[0] - c[0]) / scale,
-            (w.trans[1] - c[1]) / scale,
-            (w.trans[2] - c[2]) / scale,
-        ];
-        // r · (ω × p) = ω · (p × r)
-        let pxr = [
-            p[1] * r[2] - p[2] * r[1],
-            p[2] * r[0] - p[0] * r[2],
-            p[0] * r[1] - p[1] * r[0],
-        ];
-        [pxr[0], pxr[1], pxr[2], r[0], r[1], r[2]]
-    };
-    let row_r = |w: &Transform, axis: usize| -> TwistRow {
-        [
-            w.rot[0][axis],
-            w.rot[1][axis],
-            w.rot[2][axis],
-            0.0,
-            0.0,
-            0.0,
-        ]
-    };
+    let row_t = |w: &Transform, axis: usize| twist_row(w, axis, false, c, scale);
+    let row_r = |w: &Transform, axis: usize| twist_row(w, axis, true, c, scale);
     let mut hard: Vec<TwistRow> = stops
         .iter()
         .filter_map(|s| {
@@ -2834,9 +2833,37 @@ fn rank_label_set(rank: usize) -> DofSet {
     DofSet::from_slice(&Dof::ALL[..rank.min(6)])
 }
 
+/// What a mate that holds one direction of its world frame `w` says of a body's twist: its turn
+/// about `axis` is zero (`turns`), or its travel along it at the frame's origin. The twist is (turn,
+/// travel of the point `c`), with lengths in units of `scale`.
+pub(crate) fn twist_row(
+    w: &Transform,
+    axis: usize,
+    turns: bool,
+    c: [f64; 3],
+    scale: f64,
+) -> TwistRow {
+    let r = [w.rot[0][axis], w.rot[1][axis], w.rot[2][axis]];
+    if turns {
+        return [r[0], r[1], r[2], 0.0, 0.0, 0.0];
+    }
+    let p = [
+        (w.trans[0] - c[0]) / scale,
+        (w.trans[1] - c[1]) / scale,
+        (w.trans[2] - c[2]) / scale,
+    ];
+    // r · (ω × p) = ω · (p × r)
+    let pxr = [
+        p[1] * r[2] - p[2] * r[1],
+        p[2] * r[0] - p[0] * r[2],
+        p[0] * r[1] - p[1] * r[0],
+    ];
+    [pxr[0], pxr[1], pxr[2], r[0], r[1], r[2]]
+}
+
 /// The numeric rank of a set of 6-column rows: Gaussian elimination with partial
 /// pivoting, in row order (deterministic), pivot tolerance `1e-9`.
-fn twist_rank(rows: &[TwistRow]) -> usize {
+pub(crate) fn twist_rank(rows: &[TwistRow]) -> usize {
     let mut m: Vec<TwistRow> = rows.to_vec();
     let mut rank = 0;
     for col in 0..6 {

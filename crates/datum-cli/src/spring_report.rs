@@ -13,7 +13,6 @@ use datum_core::joint::{self, JointReport};
 use datum_core::motion_check::{MotionReport, StaticsRange};
 use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
-use datum_core::spring::SpringBindings;
 use datum_core::spring_pose::Effort;
 
 use crate::mounting_pose::Orders;
@@ -331,25 +330,22 @@ fn release_previous_root() {
 
 /// Whether root `scoped` (its `graph`) gets its spring checks measured at all — else
 /// [`measure_root`] reports nothing, before measuring anything.
-fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool {
-    let settled = datum_core::spring_statics::requested(scoped);
-    if graph.parts.is_empty() || (!settled && graph.parts.len() < 2) {
-        return false;
-    }
-    let bindings = SpringBindings::new(scoped, graph);
-    settled
-        || !scoped
-            .spring_sites
-            .iter()
-            .all(|s| matches!(bindings.resolve(s), Ok(None)))
+pub(crate) fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool {
+    let least = if datum_core::spring_statics::requested(scoped) {
+        1
+    } else {
+        2
+    };
+    graph.parts.len() >= least && datum_core::spring_statics::has_forces(scoped, graph)
 }
 
-/// Whether a measured root has a spring check to report (its spring poses and motion).
+/// Whether a measured root has anything to report: its spring poses, its forces, its motion.
 fn has_report(scoped: &Design, springs: &SpringCollisionReport, motion: &MotionReport) -> bool {
     let settled = datum_core::spring_statics::requested(scoped);
     !(springs.poses.is_empty()
         && springs.diagnostics.is_empty()
         && !motion.statics.applies()
+        && motion.sweeps.is_empty()
         && (!settled || motion.error.is_none()))
 }
 
@@ -528,14 +524,14 @@ impl RootReport<'_> {
         if !self.motion.sweeps.is_empty() {
             crate::print_motion(self.scoped, self.graph, self.motion);
         }
-        let mut status = Status::Pass;
+        let mut status = self.motion.status();
         if let Some(retention) = self.retention {
             crate::report::diagnostics(&retention.diagnostics, source);
             if retention.definite_loose {
                 crate::report::error("the settled assembly has loose parts");
                 status = Status::Fail;
             } else if retention.pending {
-                status = Status::Indeterminate;
+                status = joint::worst(status, Status::Indeterminate);
             }
         }
         if let Some(order) = self.order.filter(|o| o.mounting_pose.is_some()) {
@@ -995,7 +991,7 @@ pub(crate) fn fem_status(
     roots: &[ShapeId],
     source: &SourceMap,
     run: bool,
-    dir: Option<&std::path::Path>,
+    fields: Option<&crate::simulate::Fields>,
     spring_checks_run: bool,
 ) -> Status {
     if design.fem_springs.is_empty() {
@@ -1006,6 +1002,8 @@ pub(crate) fn fem_status(
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
     let mut status = Status::Pass;
+    let dir = fields.map(crate::simulate::Fields::staging);
+    let dir = dir.as_deref();
     for check in datum_core::fem_run::check_springs(design, roots, run, dir, &mut backend) {
         match check.result {
             Ok(r) => {
@@ -1035,9 +1033,21 @@ pub(crate) fn fem_status(
         }
         // The field export, as `datum simulate -o DIR` reports a load case's.
         match check.vtu {
-            Some(Ok(path)) => crate::report::line(format_args!("wrote {}", path.display())),
-            Some(Err(d)) => {
+            Some(Ok(path)) => match fields.map(|f| f.place_path(path)) {
+                Some(Ok(path)) => {
+                    crate::report::line(format_args!("wrote {}", path.display()));
+                }
+                Some(Err(e)) => {
+                    status = Status::Fail;
+                    e.print();
+                }
+                None => {}
+            },
+            Some(Err(mut d)) => {
                 status = Status::Fail;
+                if let Some(fields) = fields {
+                    d.message = fields.shown(&d.message);
+                }
                 crate::report::diagnostics(&[d], source);
             }
             None => {}

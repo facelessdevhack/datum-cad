@@ -43,7 +43,12 @@ fn write(dir: &std::path::Path, name: &str, src: &str) -> String {
 /// The arc length a motion collision is reported at (`collide at driver <s>`).
 fn collision_s(out: &str) -> Option<f64> {
     let at = out.find("collide at driver ")? + "collide at driver ".len();
-    out[at..].split_whitespace().next()?.parse().ok()
+    out[at..]
+        .split_whitespace()
+        .next()?
+        .strip_suffix("mm")?
+        .parse()
+        .ok()
 }
 
 // Value: protects=the whole path-travel connector end to end on the kernel: the sweep over s with

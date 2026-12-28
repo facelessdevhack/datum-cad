@@ -1529,6 +1529,33 @@ mod tests {
         assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
     }
 
+    // Value: protects=a requirement about a place, its places and its drive position are part of what
+    // a kept verdict is found by; fails_when=the IR's rendering leaves the list out and an old
+    // verdict answers for a new requirement.
+    #[test]
+    fn requirements_about_places_are_part_of_the_key() {
+        let with = |more: &str| {
+            let src = include_str!("../../../examples/spring_plunger.datum");
+            let end = "    return assembly(";
+            design(&src.replace(end, &format!("    {more}\n{end}")))
+        };
+        let key = |d: &Design| cache_key(d, &[], "7.9.2");
+        let asked = |a: &str| with(&format!("obligation(point_distance(g, c{a}) <= 1mm, fdm);"));
+        let all = [
+            with(""),
+            asked(""),
+            asked(", (g, c, 1mm)"),
+            asked(", (g, c, 2mm)"),
+        ];
+        for (i, d) in all.iter().enumerate() {
+            assert_eq!(d.positions.len(), usize::from(i > 0));
+            assert!(all[..i].iter().all(|e| key(e) != key(d)), "{i}");
+        }
+        let mut changed = all[1].clone();
+        changed.positions[0].names.reverse();
+        assert_ne!(key(&all[1]), key(&changed));
+    }
+
     #[test]
     fn a_verdict_round_trips_bit_exactly() {
         use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};
