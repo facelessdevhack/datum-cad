@@ -3888,8 +3888,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   say where the joint is; how long they are decides nothing where the guide can be measured.
   Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
   opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
-  counterbore still does. Where only that guides the hub, the stop must be in the way wherever the
-  play lets it be. The measured length is a LOWER bound: a stop within it holds the part; a stop met
+  counterbore still does. The stop must be in the way at every angle the part can turn to (any for a
+  `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
+  turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
+  Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
   beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
   when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
