@@ -2865,8 +2865,12 @@ fn main() {
   **Two meshes that agree are not enough** where neither can show the stress: elements that hold
   wall and infill at once are too stiff where the load goes through both, one after the other (a pad
   that is pressed flat). There the case is solved once more with elements as small as the wall is
-  thick (`h … mm where that was too coarse` in the report). Where such a mesh is too large, or not
-  enough, the case is INDETERMINATE (`W0802`, `NOT SETTLED`), never a pass.
+  thick, or as the infill between two walls where that is thinner (`h … mm where that was too coarse`
+  in the report). Where such a mesh is too large, or not enough, the case is INDETERMINATE (`W0802`,
+  `NOT SETTLED`), never a pass. The message names what helps: a mesh size, more tetrahedra
+  (`DATUM_FEM_ELEMENTS`, see *Cost* below), more time, or a change of the part. The part is weaker than what the meshes agree on,
+  so a `safety_factor >=` that this already violates FAILS. A part with infill of that kind also deflects
+  more than measured: its `max_deflection <=` can fail, but not pass.
   **Small fillets are refined automatically:** a curved face of radius `R` (a fillet, a hole, a
   round) gets elements of about `2πR / 12` (12 per full turn — three across a quarter-round
   fillet), never larger than `h` and never smaller than `h / 4`; the refined solve uses 20 per
@@ -2877,9 +2881,10 @@ fn main() {
   size that lets the refinement reach it. A **hole or inner rounding** too small for that (`R` under
   about `0.3 h`: the mesher's least number of edges, the same on both meshes, would make it) gets its
   12 and 20 elements per turn all the same where that at most doubles the mesh, or leaves it below
-  150,000 tetrahedra (an assembly 10,000). Otherwise the case is INDETERMINATE (`W0802`,
-  `NOT SETTLED`, with the radius and the mesh size it needs) if the peak at that hole, up to twice
-  what the mesh shows, can govern. Of free-form faces the radius is not known before; a hole of that
+  150,000 tetrahedra (an assembly 10,000). A tapered hole counts with its narrow end, the tip of a
+  drill not at all. Otherwise the case is INDETERMINATE (`W0802`, `NOT SETTLED`, with the radius and
+  the tetrahedra it needs) if the peak at that hole, up to twice what the mesh shows, can govern. Of
+  free-form faces the radius is not known before; a hole of that
   kind is refused where its edges on the mesh govern, or are left out, as sharp ones.
 - **Singular edges — peaks that keep rising never govern.** Some edges are stress singularities
   of the MODEL: there the FE stress grows without bound as the mesh is refined, so its value is
@@ -2914,9 +2919,11 @@ fn main() {
     — a warning only: it never changes a verdict or the exit code.
 
   The hot-spot stress needs room: in a thin web between a clamp and a step it would be read in the
-  thick block behind it. Where a zone itself carries more than what is reported, or where the next
-  edge leaves no place for both readings, the case is solved once more with elements a third of the
-  web's thickness (and a sixth of its length), and edge zones as wide as those. That second solve
+  thick block behind it. Where a zone carries more than what is reported and nothing beside it is
+  read, where two edges (or two sides of one clamp) are so near that their zones meet and there is
+  more stress half-way between them, or where the next edge leaves no place for both readings, the
+  case is solved once more with elements a third of the web's thickness (and a sixth of its length; a
+  quarter of a clamp's width), and edge zones as wide as those. That second solve
   is held to the same limits. Where that is not enough, the case is INDETERMINATE (`W0802`, `NOT SETTLED`), never a pass.
 
   So a sharp re-entrant corner is no longer NOT CONVERGED: its singular peak is a `W0816`, the
@@ -3098,6 +3105,8 @@ fn main() {
   *Cost:* nonlinear contact uses Newton iterations at each load increment. Give a
   large part an explicit mesh size (3–5 mm) and compare against `tied()` first.
   `DATUM_FEM_TIMEOUT` sets the deadline for each mesh or solve in seconds (default 600).
+  `DATUM_FEM_ELEMENTS` sets the most tetrahedra of a mesh (default 1,000,000, about what the solver
+  takes; more is `W0803`). Set, it is also what a mesh may have that datum makes finer by itself.
   Datum kills the Gmsh worker at its deadline. The native solver cancels at computation
   checkpoints and waits for an active library call to return. Exceeding a deadline reports
   `W0803`. A contact solve that cannot find equilibrium reports `W0807`. The cache key covers every

@@ -2547,14 +2547,17 @@ second try with a finer one (LANGUAGE.md §9.2): `` NOT SETTLED: the meshes (h =
 4.800 mm) are too coarse for the infill behind a wall, through which the load goes at … ; the safety
 factor is lower than the 8.4930 they agree on ``, or `` … for a hole or inner rounding of radius
 0.200 mm in stressed material … ``, or `` … for the stress between two clamped or sharp edges
-3.400 mm apart … ``. **Fix:** the mesh size that the message names.
+3.400 mm apart … ``. **Fix:** what the message names: a mesh size, `DATUM_FEM_ELEMENTS=<n>` in the
+environment for a mesh of so many tetrahedra (fine only where it has to be), a larger
+`DATUM_FEM_TIMEOUT`, or a change of the part where no mesh that can be solved shows that stress. A
+`safety_factor >=` that the agreed value already violates is a FAIL, not this code.
 
 Exit 3.
 
 #### W0803 — FEM resource limit (element cap / timeout)
-The mesh would exceed the element cap (1,000,000 tetrahedra), or a mesh or solve exceeded its
+The mesh would exceed the element cap (1,000,000 tetrahedra, or `DATUM_FEM_ELEMENTS`), or a mesh or solve exceeded its
 deadline (600 s by default). Datum kills the Gmsh worker at the deadline. The native solver
-cancels at computation checkpoints and waits for an active library call to return. Exit 3. **Fix:** give `load_case` a larger mesh size.
+cancels at computation checkpoints and waits for an active library call to return. Exit 3. **Fix:** give `load_case` a larger mesh size, or set `DATUM_FEM_TIMEOUT`.
 
 #### W0804 — FEM pipeline failure (or a numerically zero response)
 gmsh could not mesh the part, the structural solver failed, a part / region did not build, or another pipeline
