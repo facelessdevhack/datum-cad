@@ -36,7 +36,7 @@ struct Judged {
     meshes: u64,
     triangles: u64,
     apart: u64,
-    touch: u64,
+    collide: u64,
 }
 
 /// `datum assembly <path>` with `DATUM_ASSEMBLY_PROFILE=1`: the counts of the LAST
@@ -52,7 +52,9 @@ fn judge_counts(path: &Path, meshes: bool) -> (Judged, String) {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     let line = stderr
         .lines()
-        .rfind(|l| l.contains("mesh judge:"))
+        // (The line with the counts: the collision check also times "the mesh judge:", on a
+        // thread of its own.)
+        .rfind(|l| l.contains("mesh judge:") && l.contains(" apart,"))
         .unwrap_or_else(|| panic!("no `mesh judge:` line with DATUM_ASSEMBLY_PROFILE=1:\n{stderr}"))
         .to_string();
     // "mesh judge: A apart, T touch, … ; K kernel sweeps; M meshes, …"
@@ -70,7 +72,7 @@ fn judge_counts(path: &Path, meshes: bool) -> (Judged, String) {
         meshes: count(" meshes"),
         triangles: count(" triangles"),
         apart: count(" apart"),
-        touch: count(" touch"),
+        collide: count(" collide"),
     };
     (counts, line)
 }
@@ -87,13 +89,13 @@ fn the_mesh_judge_really_runs_in_the_default_mode() {
     let (judged, line) = judge_counts(pivot, true);
     assert!(judged.meshes > 0, "no part was meshed: {line}");
     assert!(
-        judged.apart > 0 && judged.touch > 0,
+        judged.apart > 0 && judged.collide > 0,
         "no pose was decided on the meshes: {line}"
     );
     // Switched off, no pose is judged on a mesh (they only tell where between two samples the kernel has
     // to look): the parity test's two runs differ.
     let (judged, line) = judge_counts(pivot, false);
-    assert_eq!((judged.apart, judged.touch), (0, 0), "{line}");
+    assert_eq!((judged.apart, judged.collide), (0, 0), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -103,7 +105,7 @@ fn collision_of(report: &str, part: &str) -> Option<(f64, f64)> {
         .lines()
         .find(|l| l.contains(&format!("and `{part}` collide at driver ")))?;
     let mut words = line.split("collide at driver ").nth(1)?.split_whitespace();
-    let s = words.next()?.parse().ok()?;
+    let s = words.next()?.strip_suffix("mm")?.parse().ok()?;
     let overlap = words.next()?.trim_start_matches('(').strip_suffix("mm³")?;
     Some((s, overlap.parse().ok()?))
 }

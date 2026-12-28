@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.21.0] - 2026-12-28
+
+### Changed
+
+- **A limit on `drive_force`, `drive_torque` or `stop_reaction <= x` is judged over the travel of every drive**, not only where the machine is built. So a
+  design that passed before may now fail or be undecided. A pose that breaks the limit is named.
+- **A machine in which one joint gets farther only if another makes way for it** (two carriages with a shorter rail between them) is `INDETERMINATE` until
+  each joint that drives it has an `at`; the line says so. Before, the order of the source lines decided.
+- A turning joint is told in degrees, with the unit, in collisions and gaps (#304).
+
+### Added
+
+- **`datum assembly` tells the smallest gap it has seen for moving pairs, and where.** What it has not measured says `gap not measured`.
+- **A `clearance` result on a machine with joints says in which position it was measured**, and `datum verify` names the motions it did not check and the
+  command that checks them.
+
+### Fixed
+
+- A sweep lists only the joints of the assembly it reports.
+- A rigid machine beside one with forces is named as not checked.
+
+## [0.46.20.0] - 2026-12-28
+
+### Changed
+
+- **`datum assembly` no longer lets a thin part through a thin wall.** Up to 1 mm³ of common volume on the way counted as nothing. Now two parts may
+  keep what they share at their place (a contact, a tight seat), and more than 0.01 mm³ beyond that is a collision, for parts, chain links, bolts
+  and washers (#322). Designs that were ORDERED only because of it are NO-ORDER now.
+- **A bolt that is too long for its hole is refused from about 0.05 mm on**, not only from 0.2 mm (#218).
+
+### Fixed
+
+- A part that shares a film with its seat and leaves on a path with turns finds its way out.
+- **A bolt on a chain link that stands in the track is refused.** It had the excuse of the plate it holds (#322).
+
 ## [0.46.19.0] - 2026-12-28
 
 ### Fixed

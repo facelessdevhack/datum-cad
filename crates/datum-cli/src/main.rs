@@ -58,6 +58,7 @@ mod configure;
 mod display;
 mod fusion_push;
 mod fusion_sync;
+mod gaps;
 mod gate_cache;
 mod help;
 mod imported_files;
@@ -2597,7 +2598,18 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
         report::error("internal: compile succeeded but produced no IR to verify");
         return ExitCode::from(2);
     };
-    verify_design(design, &emit_roots(&result), &source, fem, motion)
+    let roots = emit_roots(&result);
+    let code = verify_design(design, &roots, &source, fem, motion);
+    // The checks of springs and settled forces sweep the motions of their assembly themselves.
+    let unswept = |scoped: &_, graph: &_| !spring_report::measured_at_all(scoped, graph);
+    if let Some(motions) = datum_core::motion_check::position::motions_text(design, &roots, unswept)
+    {
+        report::line(format_args!(
+            "NOT CHECKED: the motion of {motions}. `datum verify` measures the machine as built; \
+             `datum assembly` sweeps it."
+        ));
+    }
+    code
 }
 
 /// All that `datum verify` proves of a compiled design and its emitted deliverables `roots`, reported as
@@ -5674,6 +5686,7 @@ fn print_motion(
     r: &datum_core::motion_check::MotionReport,
 ) {
     use datum_core::discharge::Status;
+    use datum_core::motion_check::Shown;
     let names = datum_core::assembly::member_display_names(design, graph);
     let nm = |m: usize| {
         names
@@ -5692,17 +5705,7 @@ fn print_motion(
     }
     for s in &r.sweeps {
         let spec = &design.mech_joints[s.joint];
-        // A `rail_along`'s coordinate is shown as the arc length along its path.
-        let unit = |v: f64| {
-            if spec.kind.is_angular() {
-                format!("{:.2}°", v.to_degrees())
-            } else {
-                format!(
-                    "{:.3}mm",
-                    datum_core::mechanism::shown_value(design, s.joint, v)
-                )
-            }
-        };
+        let unit = |v: f64| Shown::of(design, s.joint).text(v);
         let certified = s
             .pairs
             .iter()
@@ -5742,14 +5745,7 @@ fn print_motion(
                     "{} #{k} leaves its range at driver {} (it reaches {})",
                     kspec.kind.form(),
                     unit(*q),
-                    if kspec.kind.is_angular() {
-                        format!("{:.2}°", v.to_degrees())
-                    } else {
-                        format!(
-                            "{:.3}mm",
-                            datum_core::mechanism::shown_value(design, *k, *v)
-                        )
-                    }
+                    Shown::of(design, *k).text(*v)
                 ),
             );
         }
@@ -5768,6 +5764,29 @@ fn print_motion(
                 &format!("  {}", Status::Indeterminate.tag()),
                 format_args!("{}", u.text(unit)),
             );
+        }
+        gaps::print(design, s, nm);
+        // No `at` names the drive: say how far the one taken for it takes the others.
+        if !s.partly.is_empty() {
+            let part = |&(k, from, to): &(usize, f64, f64)| {
+                let (kspec, shown) = (&design.mech_joints[k], Shown::of(design, k));
+                let (lo, hi) = kspec.range.unwrap_or((from, to));
+                format!(
+                    "{} #{k} moves from {} to {} of its {} to {}",
+                    kspec.kind.form(),
+                    shown.text(from),
+                    shown.text(to),
+                    shown.text(lo),
+                    shown.text(hi)
+                )
+            };
+            let parts: Vec<String> = s.partly.iter().map(part).collect();
+            report::line(format_args!(
+                "  note: driven by {} #{} (no `at` names the drive): {}",
+                spec.kind.form(),
+                s.joint,
+                parts.join(", ")
+            ));
         }
     }
     if r.sweeps.len() > 1 {
@@ -6270,7 +6289,8 @@ fn discharge_obligations_with_backend(
     // other obligation (volume / mass / weight, FEM, the opposite bounds) is measured on
     // the REAL parts, as `datum simulate` does. Thread engagement is the `screw`
     // connector's own proof. One report, in the obligations' order.
-    let report = datum_core::discharge::discharge_with_check_view(design, backend, &opts);
+    let mut report = datum_core::discharge::discharge_with_check_view(design, backend, &opts);
+    datum_core::motion_check::position::say_where_measured(design, roots, &mut report.results);
     // A FEM result that could not be cached still stands (best effort).
     for note in &report.notes {
         report::note(note);

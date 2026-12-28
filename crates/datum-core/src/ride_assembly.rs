@@ -60,7 +60,8 @@
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::Diagnostic;
 use crate::discharge::Status;
-use crate::geom::{BBox, GeometryBackend, Handle, Placements};
+use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle, Placements};
+use crate::insertion::Shares;
 use crate::ir::{Design, RideAssembly};
 use crate::ride::RideSetup;
 use crate::ride_motion::{Carrier, ThreadCheck};
@@ -189,13 +190,13 @@ impl ChainAssembly {
     }
 
     /// The open chain checked once more, without what is `absent` yet: links, each with those of its
-    /// bodies (members and hardware, which is not in `placements` either).
+    /// bodies (members and hardware, which is not in `fitted` either).
     pub(crate) fn snap_without(
         &mut self,
         design: &Design,
         graph: &AssemblyGraph,
         solved: &SolveResult,
-        placements: &Placements,
+        fitted: &Fitted,
         absent: &[(usize, Vec<usize>)],
         backend: &mut impl GeometryBackend,
     ) {
@@ -205,9 +206,7 @@ impl ChainAssembly {
         };
         let carriers = crate::ride_motion::ride_groups(design, graph, s).carriers;
         let carriers = &carriers[..];
-        match open_chain(
-            design, graph, solved, placements, backend, s, carriers, absent,
-        ) {
+        match open_chain(design, graph, solved, fitted, backend, s, carriers, absent) {
             Ok((snaps, locks)) => {
                 let closing = self.locks.drain(..).filter(|l| l.link == 0);
                 self.locks = locks.into_iter().chain(closing).collect();
@@ -670,22 +669,88 @@ pub(crate) fn in_line(
     Some((motions, parked.map(|c| (c.member, c.park))))
 }
 
-/// A body: its handle at the build pose and its box.
-fn body(backend: &mut impl GeometryBackend, h: Handle) -> Option<(Handle, Option<BBox>)> {
-    let b = backend
-        .measure_bbox(h)
-        .ok()
-        .and_then(|b| crate::assembly_collision::trusted_box(&b));
-    Some((h, b))
+/// The members where they are placed, and the hardware on them. (Each piece is a body of its own: it
+/// may share less with what it passes than the part that carries it.)
+#[derive(Clone, Debug)]
+pub struct Fitted {
+    pub(crate) members: Placements,
+    /// Each piece of hardware, with the member it goes along with.
+    pub(crate) hardware: Vec<(usize, Handle)>,
 }
 
-fn moved(
+impl Fitted {
+    /// The bodies of member `m`, itself first, each with whether it is hardware. `None`: it has none.
+    pub(crate) fn of(&self, graph: &AssemblyGraph, m: usize) -> Option<Vec<(Handle, bool)>> {
+        let own = crate::geom::placement_of(&self.members, graph.parts.get(m)?.shape)?;
+        let on_it = self.hardware.iter().filter(|(member, _)| *member == m);
+        let on_it = on_it.map(|&(_, piece)| (piece, true));
+        Some(std::iter::once((own, false)).chain(on_it).collect())
+    }
+
+    /// The members, each one body with the hardware on it.
+    pub(crate) fn as_one(
+        &self,
+        graph: &AssemblyGraph,
+        backend: &mut impl GeometryBackend,
+    ) -> GeometryResult<Placements> {
+        let mut placements = self.members.clone();
+        for &(m, piece) in &self.hardware {
+            let shape = graph.parts[m].shape;
+            for (_, body) in placements.iter_mut().filter(|(s, _)| *s == shape) {
+                *body = backend.compound(&[*body, piece])?;
+            }
+        }
+        Ok(placements)
+    }
+}
+
+/// A body in one of the steps: its handle there, its box, and whether it is hardware.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Body {
+    pub(crate) handle: Handle,
+    pub(crate) bounds: Option<BBox>,
+    pub(crate) hardware: bool,
+}
+
+impl Body {
+    pub(crate) fn of(
+        backend: &mut impl GeometryBackend,
+        (handle, hardware): (Handle, bool),
+    ) -> Body {
+        let bounds = backend.measure_bbox(handle).ok();
+        Body {
+            handle,
+            bounds: bounds.and_then(|b| crate::assembly_collision::trusted_box(&b)),
+            hardware,
+        }
+    }
+
+    pub(crate) fn moved(
+        backend: &mut impl GeometryBackend,
+        (handle, hardware): (Handle, bool),
+        t: &Transform,
+    ) -> Option<Body> {
+        let there = crate::joint::apply_transform(backend, handle, t).ok()?;
+        Some(Body::of(backend, (there, hardware)))
+    }
+
+    /// What it and `other` may share on a way.
+    fn shares(&self, other: &Body) -> Shares {
+        match self.hardware || other.hardware {
+            true => Shares::HARDWARE,
+            false => Shares::Contact,
+        }
+    }
+}
+
+/// [`Body::moved`] of all of `bodies`. `None`: one of them could not be placed.
+fn all_moved(
     backend: &mut impl GeometryBackend,
-    h: Handle,
+    bodies: Vec<(Handle, bool)>,
     t: &Transform,
-) -> Option<(Handle, Option<BBox>)> {
-    let m = crate::joint::apply_transform(backend, h, t).ok()?;
-    body(backend, m)
+) -> Option<Vec<Body>> {
+    let bodies = bodies.into_iter();
+    bodies.map(|b| Body::moved(backend, b, t)).collect()
 }
 
 /// The retraction of a sweep of `moving` along `d`: the extent of every box along it.
@@ -720,28 +785,29 @@ fn retraction(moving: &Option<BBox>, others: &[Option<BBox>], d: [f64; 3]) -> f6
 /// Sweep each `moving` body along `d` against each static; the worst status.
 pub(crate) fn sweep(
     backend: &mut impl GeometryBackend,
-    moving: &[(Handle, Option<BBox>)],
-    statics: &[(Handle, Option<BBox>)],
+    moving: &[Body],
+    statics: &[Body],
     d: [f64; 3],
 ) -> Status {
-    let all: Vec<Option<BBox>> = moving.iter().chain(statics).map(|x| x.1).collect();
+    let all: Vec<Option<BBox>> = moving.iter().chain(statics).map(|x| x.bounds).collect();
     let mut st = Status::Pass;
-    for (mh, mb) in moving {
+    for m in moving {
+        let mb = &m.bounds;
         let r = retraction(mb, &all, d);
         let samples = crate::insertion::sample_count(r);
-        for (si, (sh, sb)) in statics.iter().enumerate() {
+        for (si, stat) in statics.iter().enumerate() {
+            let sb = &stat.bounds;
             let t0 = std::time::Instant::now();
             let s = crate::insertion::sweep_pair(
                 backend,
-                *mh,
+                m.handle,
                 mb.as_ref(),
                 d,
                 r,
                 samples,
-                *sh,
+                stat.handle,
                 sb.as_ref(),
-                false,
-                crate::assembly_collision::PRESS_FIT_ALLOWANCE,
+                m.shares(stat),
             );
             if profiling() && t0.elapsed().as_secs_f64() > 2.0 {
                 eprintln!(
@@ -767,21 +833,36 @@ pub fn check(
     placements: &Placements,
     backend: &mut impl GeometryBackend,
 ) -> Vec<ChainAssembly> {
+    let bare = Fitted {
+        members: placements.clone(),
+        hardware: Vec::new(),
+    };
+    check_fitted(design, graph, solved, bare, backend)
+}
+
+/// [`check`] with hardware on the members.
+pub(crate) fn check_fitted(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    mut fitted: Fitted,
+    backend: &mut impl GeometryBackend,
+) -> Vec<ChainAssembly> {
     if design.rides.is_empty() {
         return Vec::new();
     }
     // (The place the machine stands in is in no step's way: it is put together outside.)
-    let there = placements
-        .iter()
-        .filter(|(shape, _)| !design.is_place(*shape));
-    let placements: &Placements = &there.copied().collect();
+    (fitted.members).retain(|(shape, _)| !design.is_place(*shape));
+    let on_a_place = |m: usize| design.is_place(graph.parts[m].shape);
+    fitted.hardware.retain(|&(m, _)| !on_a_place(m));
+    let fitted = &fitted;
     let mut out = Vec::new();
     for (r, s) in crate::ride::setups(design, graph).into_iter().enumerate() {
         let Ok(s) = s else { continue };
         let groups = crate::ride_motion::ride_groups(design, graph, &s);
         let (carriers, wheel_idler) = (groups.carriers, groups.wheel_idler);
         let t0 = std::time::Instant::now();
-        let mut ca = check_one(design, graph, solved, placements, backend, r, &s, &carriers);
+        let mut ca = check_one(design, graph, solved, fitted, backend, r, &s, &carriers);
         note(&format!("ride #{r}: open chain + into the track"), t0);
         let t0 = std::time::Instant::now();
         if ca.unavailable.is_none() {
@@ -797,7 +878,7 @@ pub fn check(
                 design,
                 graph,
                 solved,
-                placements,
+                fitted,
                 backend,
                 &s,
                 &carriers,
@@ -823,7 +904,7 @@ fn closing_step(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    placements: &Placements,
+    fitted: &Fitted,
     backend: &mut impl GeometryBackend,
     s: &RideSetup,
     carriers: &[Carrier],
@@ -835,7 +916,7 @@ fn closing_step(
         design,
         graph,
         solved,
-        placements,
+        fitted,
         backend,
         s,
         carriers,
@@ -848,7 +929,7 @@ fn closing_step(
             design,
             graph,
             solved,
-            placements,
+            fitted,
             backend,
             s,
             carriers,
@@ -933,7 +1014,7 @@ fn closing_lock(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    placements: &Placements,
+    fitted: &Fitted,
     backend: &mut impl GeometryBackend,
     s: &RideSetup,
     carriers: &[Carrier],
@@ -958,18 +1039,17 @@ fn closing_lock(
         }
     };
     let mark = backend.arena_mark();
-    let place = |backend: &mut _, m: usize| -> Option<(usize, Handle, Option<BBox>)> {
-        let h = crate::geom::placement_of(placements, graph.parts.get(m)?.shape)?;
-        let (h, b) = moved(backend, h, at.motions.get(m)?)?;
-        Some((m, h, b))
+    let place = |backend: &mut _, m: usize| -> Option<Vec<Body>> {
+        all_moved(backend, fitted.of(graph, m)?, at.motions.get(m)?)
     };
     let st = match place(backend, c.member) {
-        Some((_, lh, lb)) => {
-            let others: Vec<(usize, Handle, Option<BBox>)> = (0..graph.parts.len())
-                .filter(|&m| m != c.member)
-                .filter_map(|m| place(backend, m))
-                .collect();
-            lock_step(backend, spec, &at.recv_world, c, (lh, lb), &others)
+        Some(locked) => {
+            let mut others: Vec<(usize, Body)> = Vec::new();
+            for m in (0..graph.parts.len()).filter(|&m| m != c.member) {
+                let there = place(backend, m).into_iter().flatten();
+                others.extend(there.map(|b| (m, b)));
+            }
+            lock_step(backend, spec, &at.recv_world, c, &locked, &others)
         }
         None => Status::Indeterminate,
     };
@@ -993,7 +1073,7 @@ fn closing_snap(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    placements: &Placements,
+    fitted: &Fitted,
     backend: &mut impl GeometryBackend,
     s: &RideSetup,
     carriers: &[Carrier],
@@ -1092,53 +1172,47 @@ fn closing_snap(
         let region = crate::joint::certified_region(jspec, deflection, &recv_world, backend)
             .ok_or("the snap's certified interference region could not be built")?;
         // W5c: the closing joint's collar is still PARKED on its socket (it locks after).
-        let moved = |backend: &mut _, m: usize| -> Option<(Handle, Option<BBox>)> {
-            let h = crate::geom::placement_of(placements, graph.parts[m].shape)?;
-            match collar.filter(|c| c.member == m) {
-                Some(c) => self::moved(
-                    backend,
-                    h,
-                    &motion(m).compose(&Transform::translation(c.park[0], c.park[1], c.park[2])),
-                ),
-                None => self::moved(backend, h, &motion(m)),
-            }
+        let moved = |backend: &mut _, m: usize| -> Option<Vec<Body>> {
+            let to = match collar.filter(|c| c.member == m) {
+                Some(c) => {
+                    motion(m).compose(&Transform::translation(c.park[0], c.park[1], c.park[2]))
+                }
+                None => motion(m),
+            };
+            all_moved(backend, fitted.of(graph, m)?, &to)
         };
         let mut moving = Vec::new();
         for m in (0..nm).filter(|&m| carriers[m] == Carrier::Link(mover_k)) {
-            moving.push(moved(backend, m).ok_or("a mover body could not be placed")?);
+            moving.extend(moved(backend, m).ok_or("a mover body could not be placed")?);
         }
         let mut hit = None;
         for (m, c) in carriers.iter().enumerate().take(nm) {
             if matches!(c, Carrier::Link(k) if *k == mover_k || *k == other_k) {
                 continue;
             }
-            let Some((h, b)) = moved(backend, m) else {
-                continue;
-            };
-            let (h, b) = if m == s.links[recv_k] {
-                let c = backend
-                    .cut(h, region)
-                    .map_err(|_| "the receiver could not be carved".to_string())?;
-                body(backend, c).ok_or("the receiver could not be measured")?
-            } else {
-                (h, b)
-            };
             let mut st = Status::Pass;
-            for (mh, mb) in &moving {
-                let samples = crate::insertion::sample_count(stroke);
-                let r = crate::insertion::sweep_pair(
-                    backend,
-                    *mh,
-                    mb.as_ref(),
-                    withdraw,
-                    stroke,
-                    samples,
-                    h,
-                    b.as_ref(),
-                    false,
-                    crate::assembly_collision::PRESS_FIT_ALLOWANCE,
-                );
-                st = crate::joint::worst(st, r);
+            for mut still in moved(backend, m).into_iter().flatten() {
+                if m == s.links[recv_k] && !still.hardware {
+                    let c = backend
+                        .cut(still.handle, region)
+                        .map_err(|_| "the receiver could not be carved".to_string())?;
+                    still = Body::of(backend, (c, false));
+                }
+                for body in &moving {
+                    let samples = crate::insertion::sample_count(stroke);
+                    let r = crate::insertion::sweep_pair(
+                        backend,
+                        body.handle,
+                        body.bounds.as_ref(),
+                        withdraw,
+                        stroke,
+                        samples,
+                        still.handle,
+                        still.bounds.as_ref(),
+                        body.shares(&still),
+                    );
+                    st = crate::joint::worst(st, r);
+                }
             }
             match st {
                 Status::Fail => {
@@ -1195,14 +1269,13 @@ fn open_chain(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    placements: &Placements,
+    fitted: &Fitted,
     backend: &mut impl GeometryBackend,
     s: &RideSetup,
     carriers: &[Carrier],
     absent: &[(usize, Vec<usize>)],
 ) -> Result<OpenChain, String> {
     let n = s.links.len();
-    let handle = placed_handles(graph, placements);
     let place = |m: usize| solved.placement(m);
     let mut there = vec![true; carriers.len()];
     for &x in absent.iter().flat_map(|(_, bodies)| bodies) {
@@ -1284,35 +1357,31 @@ fn open_chain(
         };
     // The group of link k moved from the build pose to its layout pose, its collars
     // parked; plus each collar's LOCKED layout body (member → body).
-    #[allow(clippy::type_complexity)]
-    let at_layout = |backend: &mut _,
-                     k: usize|
-     -> Option<(
-        Vec<(usize, Handle, Option<BBox>)>,
-        Vec<(usize, Handle, Option<BBox>)>,
-    )> {
+    type OfMembers = Vec<(usize, Body)>;
+    let at_layout = |backend: &mut _, k: usize| -> Option<(OfMembers, OfMembers)> {
         let pk = place(s.links[k])?;
         let delta = layout[k].compose(&pk.inverse());
         let mut v = Vec::new();
         let mut locked = Vec::new();
         for m in group(k) {
-            let (h, b) = moved(backend, handle[m]?, &delta)?;
-            match collar_of(m) {
-                Some(c) => {
-                    let p = delta.apply_dir(c.park);
-                    let parked = moved(backend, h, &Transform::translation(p[0], p[1], p[2]))?;
-                    v.push((m, parked.0, parked.1));
-                    locked.push((m, h, b));
+            for b in all_moved(backend, fitted.of(graph, m)?, &delta)? {
+                match collar_of(m) {
+                    Some(c) => {
+                        let p = delta.apply_dir(c.park);
+                        let park = Transform::translation(p[0], p[1], p[2]);
+                        v.push((m, Body::moved(backend, (b.handle, b.hardware), &park)?));
+                        locked.push((m, b));
+                    }
+                    None => v.push((m, b)),
                 }
-                None => v.push((m, h, b)),
             }
         }
         Some((v, locked))
     };
-    let mut locked_body: Vec<(usize, Handle, Option<BBox>)> = Vec::new();
+    let mut locked_body: OfMembers = Vec::new();
     let mut snaps = Vec::new();
     let mut locks: Vec<ChainStep> = Vec::new();
-    let mut chain: Vec<(usize, Handle, Option<BBox>)> = Vec::new();
+    let mut chain: OfMembers = Vec::new();
     let mark = backend.arena_mark();
     match at_layout(backend, 0) {
         Some((g, l)) => {
@@ -1391,12 +1460,13 @@ fn open_chain(
             continue;
         };
         // The parts in reach of this snap's sweep (by the sweep's own box gate), for REUSE.
-        let all_boxes: Vec<Option<BBox>> = g.iter().chain(&chain).map(|x| x.2).collect();
+        let all_boxes: Vec<Option<BBox>> = g.iter().chain(&chain).map(|x| x.1.bounds).collect();
         let mut reached: Vec<(usize, &'static str)> = Vec::new();
-        for &(m, _, b) in &chain {
-            let near = g.iter().any(|&(_, _, mb)| {
+        for &(m, b) in &chain {
+            let near = g.iter().any(|(_, mover)| {
+                let mb = mover.bounds;
                 let r = retraction(&mb, &all_boxes, d);
-                match (mb, b) {
+                match (mb, b.bounds) {
                     (Some(mb), Some(b)) => crate::insertion::sweep_window(
                         &mb,
                         &b,
@@ -1409,7 +1479,9 @@ fn open_chain(
                 }
             });
             if near {
-                let role = if m == recv_member {
+                let role = if b.hardware {
+                    "hardware"
+                } else if m == recv_member {
                     "recv"
                 } else if collar_of(m).is_some_and(|c| c.joint != 0 && c.joint < k) {
                     "locked"
@@ -1421,8 +1493,13 @@ fn open_chain(
                 reached.push((m, role));
             }
         }
-        for &(m, _, _) in &g {
-            reached.push((m, if m == recv_member { "new-recv" } else { "new" }));
+        for &(m, b) in &g {
+            let role = match (b.hardware, m == recv_member) {
+                (true, _) => "new hardware",
+                (_, true) => "new-recv",
+                _ => "new",
+            };
+            reached.push((m, role));
         }
         let key = window_key(
             "snap",
@@ -1454,29 +1531,22 @@ fn open_chain(
             continue;
         }
         // Carve the receiver: the previous link's member (on the chain) or the new link's.
-        let mut moving: Vec<(Handle, Option<BBox>)> = Vec::new();
-        let mut statics: Vec<(Handle, Option<BBox>)> = Vec::new();
         let mut carve_failed = false;
-        for &(m, h, b) in &g {
-            if m == recv_member {
-                match backend.cut(h, region).ok().and_then(|c| body(backend, c)) {
-                    Some(x) => moving.push(x),
-                    None => carve_failed = true,
+        let mut carved = |backend: &mut _, bodies: &[(usize, Body)]| -> Vec<Body> {
+            let mut out = Vec::new();
+            for &(m, b) in bodies {
+                if m != recv_member || b.hardware {
+                    out.push(b);
+                    continue;
                 }
-            } else {
-                moving.push((h, b));
-            }
-        }
-        for &(m, h, b) in &chain {
-            if m == recv_member {
-                match backend.cut(h, region).ok().and_then(|c| body(backend, c)) {
-                    Some(x) => statics.push(x),
-                    None => carve_failed = true,
+                match GeometryBackend::cut(backend, b.handle, region) {
+                    Ok(c) => out.push(Body::of(backend, (c, false))),
+                    Err(_) => carve_failed = true,
                 }
-            } else {
-                statics.push((h, b));
             }
-        }
+            out
+        };
+        let (moving, statics) = (carved(backend, &g), carved(backend, &chain));
         let st = if carve_failed {
             Status::Indeterminate
         } else {
@@ -1520,14 +1590,6 @@ fn open_chain(
     Ok((snaps, locks))
 }
 
-/// Every member's placed handle (build pose).
-fn placed_handles(graph: &AssemblyGraph, placements: &Placements) -> Vec<Option<Handle>> {
-    let parts = graph.parts.iter();
-    parts
-        .map(|p| crate::geom::placement_of(placements, p.shape))
-        .collect()
-}
-
 /// The members of link `k`'s group: the link and the parts it carries.
 fn link_group(s: &RideSetup, carriers: &[Carrier], k: usize) -> Vec<usize> {
     (0..carriers.len())
@@ -1540,7 +1602,7 @@ fn check_one(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    placements: &Placements,
+    fitted: &Fitted,
     backend: &mut impl GeometryBackend,
     r: usize,
     s: &RideSetup,
@@ -1563,12 +1625,11 @@ fn check_one(
         unavailable: Some(why),
         way: None,
     };
-    let (snaps, locks) =
-        match open_chain(design, graph, solved, placements, backend, s, carriers, &[]) {
-            Ok(done) => done,
-            Err(why) => return unavailable(why),
-        };
-    let handle = placed_handles(graph, placements);
+    let (snaps, locks) = match open_chain(design, graph, solved, fitted, backend, s, carriers, &[])
+    {
+        Ok(done) => done,
+        Err(why) => return unavailable(why),
+    };
     let place = |m: usize| solved.placement(m);
     let group = |k: usize| link_group(s, carriers, k);
     let collars = collars(design, graph, solved, s);
@@ -1582,7 +1643,7 @@ fn check_one(
     {
         let t_thread = std::time::Instant::now();
         let tc = crate::ride_motion::check_threading(
-            design, graph, solved, s, carriers, placements, *entry, *direction, backend,
+            design, graph, solved, s, carriers, fitted, *entry, *direction, backend,
         );
         note("threading (entry, along the path, joint ranges)", t_thread);
         let names = crate::assembly::member_display_names(design, graph);
@@ -1650,16 +1711,10 @@ fn check_one(
     // The lay-in: every link group at its final pose lowered along its up (or the declared
     // drop-in direction), against the structure (every non-chain member) at the build pose.
     let chain_set: Vec<usize> = (0..n).flat_map(group).collect();
-    let mut statics: Vec<(Handle, Option<BBox>)> = Vec::new();
-    for (m, h) in handle.iter().enumerate() {
-        if chain_set.contains(&m) {
-            continue;
-        }
-        if let Some(h) = *h {
-            if let Some(x) = body(backend, h) {
-                statics.push(x);
-            }
-        }
+    let mut statics: Vec<Body> = Vec::new();
+    for m in (0..graph.parts.len()).filter(|m| !chain_set.contains(m)) {
+        let there = fitted.of(graph, m).into_iter().flatten();
+        statics.extend(there.map(|b| Body::of(backend, b)));
     }
     let mut lay_in = Vec::new();
     let mut ways = Vec::new();
@@ -1683,28 +1738,39 @@ fn check_one(
             "along its up"
         };
         // (The closing joint's collar is still parked on its socket.)
-        let moving: Vec<(Handle, Option<BBox>)> = group(k)
-            .into_iter()
-            .filter_map(|m| {
-                let h = handle[m]?;
-                match closing.filter(|c| c.member == m) {
-                    Some(c) => moved(
-                        backend,
-                        h,
-                        &Transform::translation(c.park[0], c.park[1], c.park[2]),
-                    ),
-                    None => body(backend, h),
+        let mut moving: Vec<Body> = Vec::new();
+        // (Of each member with what is on it.)
+        let mut boxes: Vec<Option<BBox>> = Vec::new();
+        for m in group(k) {
+            let on_it = fitted.of(graph, m).into_iter().flatten();
+            let there: Vec<Body> = match closing.filter(|c| c.member == m) {
+                Some(c) => {
+                    let park = Transform::translation(c.park[0], c.park[1], c.park[2]);
+                    on_it
+                        .filter_map(|b| Body::moved(backend, b, &park))
+                        .collect()
                 }
-            })
-            .collect();
+                None => on_it.map(|b| Body::of(backend, b)).collect(),
+            };
+            if !there.is_empty() {
+                let bounds: Option<Vec<BBox>> = there.iter().map(|b| b.bounds).collect();
+                let whole = |b: Vec<BBox>| {
+                    let all: Vec<usize> = (0..b.len()).collect();
+                    crate::insertion::box_union(&b, &all)
+                };
+                boxes.push(bounds.map(whole));
+            }
+            moving.extend(there);
+        }
         let st = sweep(backend, &moving, &statics, up);
-        let all: Vec<Option<BBox>> = moving.iter().chain(&statics).map(|x| x.1).collect();
+        let still = statics.iter().map(|b| b.bounds);
+        let all: Vec<Option<BBox>> = boxes.iter().copied().chain(still).collect();
         ways.push(LinkWay {
             members: group(k),
             out: up,
-            travel: moving
+            travel: boxes
                 .iter()
-                .map(|(_, b)| retraction(b, &all, up))
+                .map(|b| retraction(b, &all, up))
                 .fold(f64::INFINITY, f64::min),
         });
         lay_in.push(ChainStep {
@@ -1777,8 +1843,8 @@ fn lock_now(
     collars: &[Collar],
     k: usize,
     recv_world: &Transform,
-    locked_body: &mut [(usize, Handle, Option<BBox>)],
-    chain: &mut [(usize, Handle, Option<BBox>)],
+    locked_body: &mut [(usize, Body)],
+    chain: &mut [(usize, Body)],
     locks: &mut Vec<ChainStep>,
     memo: &mut std::collections::BTreeMap<String, Status>,
     reused: &mut usize,
@@ -1789,26 +1855,29 @@ fn lock_now(
         return;
     };
     let _ = link_of;
-    let at = locked_body.iter().find(|x| x.0 == c.member).copied();
-    let (st, detail) = match (at, design.joints.get(c.spec)) {
-        (Some((_, lh, lb)), Some(spec)) => {
+    let locked = locked_body.iter().filter(|x| x.0 == c.member);
+    let locked: Vec<Body> = locked.map(|x| x.1).collect();
+    let (st, detail) = match (locked.is_empty(), design.joints.get(c.spec)) {
+        (false, Some(spec)) => {
             // The parts in reach of the collar's slide (the lock step's own box gate).
             let z = recv_world.z_axis();
             let d = [-z[0], -z[1], -z[2]];
             let samples = crate::insertion::sample_count(c.travel);
             let mut reached: Vec<(usize, &'static str)> = vec![(c.member, "collar")];
-            for &(m, _, b) in chain.iter() {
+            for &(m, b) in chain.iter() {
                 if m == c.member {
                     continue;
                 }
-                let near = match (lb, b) {
+                let near = locked.iter().any(|l| match (l.bounds, b.bounds) {
                     (Some(lb), Some(b)) => {
                         crate::insertion::sweep_window(&lb, &b, d, c.travel, samples).is_some()
                     }
                     _ => true,
-                };
+                });
                 if near {
-                    let role = if m == c.receiver {
+                    let role = if b.hardware {
+                        "hardware"
+                    } else if m == c.receiver {
                         "recv"
                     } else if collars
                         .iter()
@@ -1830,15 +1899,16 @@ fn lock_now(
                     st
                 }
                 None => {
-                    let st = lock_step(backend, spec, recv_world, c, (lh, lb), chain);
+                    let st = lock_step(backend, spec, recv_world, c, &locked, chain);
                     if let Some(key) = key {
                         memo.insert(key, st);
                     }
                     st
                 }
             };
-            if let Some(e) = chain.iter_mut().find(|x| x.0 == c.member) {
-                *e = (c.member, lh, lb);
+            let parked = chain.iter_mut().filter(|x| x.0 == c.member);
+            for (there, now) in parked.zip(locked) {
+                there.1 = now;
             }
             (st, lock_detail(st, c.travel, "the open chain"))
         }
@@ -1923,41 +1993,39 @@ fn lock_step(
     spec: &crate::joint::JointSpec,
     frame: &Transform,
     c: &Collar,
-    locked: (Handle, Option<BBox>),
-    others: &[(usize, Handle, Option<BBox>)],
+    locked: &[Body],
+    others: &[(usize, Body)],
 ) -> Status {
     let z = frame.z_axis();
     let d = [-z[0], -z[1], -z[2]];
     let samples = crate::insertion::sample_count(c.travel);
     let mut st = Status::Pass;
-    for &(m, h, b) in others {
+    for &(m, mut still) in others {
         if m == c.member {
             continue;
         }
-        let (h, b) = if m == c.receiver {
-            match crate::joint::carve_detent(spec, frame, h, backend).and_then(|x| body(backend, x))
-            {
-                Some(x) => x,
+        if m == c.receiver && !still.hardware {
+            match crate::joint::carve_detent(spec, frame, still.handle, backend) {
+                Some(carved) => still = Body::of(backend, (carved, false)),
                 None => return Status::Indeterminate,
             }
-        } else {
-            (h, b)
-        };
-        let s = crate::insertion::sweep_pair(
-            backend,
-            locked.0,
-            locked.1.as_ref(),
-            d,
-            c.travel,
-            samples,
-            h,
-            b.as_ref(),
-            false,
-            crate::assembly_collision::PRESS_FIT_ALLOWANCE,
-        );
-        st = crate::joint::worst(st, s);
-        if st == Status::Fail {
-            break;
+        }
+        for body in locked {
+            let s = crate::insertion::sweep_pair(
+                backend,
+                body.handle,
+                body.bounds.as_ref(),
+                d,
+                c.travel,
+                samples,
+                still.handle,
+                still.bounds.as_ref(),
+                body.shares(&still),
+            );
+            st = crate::joint::worst(st, s);
+            if st == Status::Fail {
+                return st;
+            }
         }
     }
     st

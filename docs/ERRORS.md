@@ -3749,7 +3749,9 @@ The equilibrium leaves multiple allocations of the contact reactions or driver
 efforts, and the certified bounds cannot decide the comparison. A requested
 printed-spring FEM check also reports W0833 when it was skipped, the operating
 load or mesh could not be resolved, or the available linear result did not
-corroborate the model. A living hinge reports W0833 if its root forces
+corroborate the model. It also reports a limit on a force or torque that is broken on the way of a
+drive where the stops that carry are not proven to bear, or that the balance does not decide at one
+of the poses; the line names the pose. A living hinge reports W0833 if its root forces
 cannot be bounded by a direct planar load path or requested FEM has no
 validated load and fixture model.
 

@@ -397,7 +397,7 @@ impl Loads {
             bodies.for_each(|&x| on[x] = false);
             let (design, graph) = (geom.design, geom.graph);
             let on = geom.standing_fittings(&on);
-            let on = hardware::on_members(design, graph, placements.clone(), &on, backend)?;
+            let on = hardware::on_members(design, graph, placements.clone(), &on);
             ca.snap_without(design, graph, solved, &on, absent, backend);
             Ok(())
         };
