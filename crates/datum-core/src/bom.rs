@@ -27,6 +27,7 @@
 
 use crate::ir::{Design, Process, StandardPart};
 use crate::material::WireMaterialId;
+use crate::places::Counted;
 use crate::spring::{Compression, SpringKind};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -78,9 +79,9 @@ pub struct Bom {
     /// trailing `consumables:` note — never a line item, never in the part total.
     /// `0` (the common case) renders nothing extra, so a glue-free BOM is unchanged.
     pub adhesive_joints: usize,
-    /// The connector whose places are too many to count. The quantities are then not to be used
-    /// ([`Bom::error`]).
-    uncounted: Option<crate::span::Span>,
+    /// The connector or spring whose places are too many to count. The quantities are then not
+    /// to be used ([`Bom::error`]).
+    uncounted: Option<(Counted, crate::span::Span)>,
 }
 
 impl Bom {
@@ -131,13 +132,15 @@ impl Bom {
         let mut installed = vec![0usize; design.standard_parts.len()];
         let mut referenced = vec![false; design.standard_parts.len()];
         let roots: Vec<_> = emits.iter().filter_map(|&(_, root)| root).collect();
-        // A connector is made once at every place of the machine that has its two parts joined.
+        // A connector is made once at every place of the machine that has its two parts joined,
+        // a spring at every one that has its two bearings.
         let mut uncounted = None;
         let places = crate::places::places_made(design, &roots).unwrap_or_else(|c| {
-            uncounted = design.connectors.get(c).map(|c| c.span);
+            uncounted = c.span(design).map(|span| (c, span));
             BTreeMap::new()
         });
-        let made = |c: usize| places.get(&c).copied().unwrap_or(1);
+        let at = |of| places.get(&of).copied().unwrap_or(1);
+        let made = |c: usize| at(Counted::Connector(c));
         for (c, connector) in design.connectors.iter().enumerate() {
             let counted = held.as_ref().is_none_or(|h| h.counts_connector(c));
             let panel_nut = connector.panel_nut.and_then(|n| match n.nut {
@@ -172,7 +175,8 @@ impl Bom {
                 continue;
             }
             if let Some(key) = site_line_key(design, site) {
-                *groups.entry(key).or_insert(0) += 1;
+                let sum = groups.entry(key).or_insert(0);
+                *sum = sum.saturating_add(at(Counted::SpringSite(i)));
             }
         }
 
@@ -222,12 +226,19 @@ impl Bom {
         }
     }
 
-    /// `E0359` where a connector has more places than can be counted: then there is no list.
+    /// `E0359` where a connector or a spring has more places than can be counted: then there is
+    /// no list.
     pub fn error(&self) -> Option<crate::diag::Diagnostic> {
-        let message = "the hardware of this connector cannot be counted: the copies of the parts \
-                       it joins are too many to follow (at most 1,000,000 places of one part, and \
-                       4,000,000 shapes and copies in a deliverable)";
-        let error = crate::diag::Diagnostic::error(message, self.uncounted?);
+        let (of, span) = self.uncounted?;
+        let (what, joins) = match of {
+            Counted::Connector(_) => ("the hardware of this connector", "it joins"),
+            Counted::SpringSite(_) => ("this spring", "it bears on"),
+        };
+        let message = format!(
+            "{what} cannot be counted: the copies of the parts {joins} are too many to follow (at \
+             most 1,000,000 places of one part, and 4,000,000 shapes and copies in a deliverable)"
+        );
+        let error = crate::diag::Diagnostic::error(message, span);
         Some(error.with_code("E0359"))
     }
 
@@ -684,5 +695,25 @@ mod tests {
         // A glue-free BOM renders exactly as before (no consumables line).
         let plain = Bom::of(&design_with(vec![cap_screw("M8x20")])).render();
         assert!(!plain.contains("consumables"));
+    }
+
+    // Value: protects=E0359 names what could not be counted; fails_when=a spring is called a connector's hardware; why_new=the message was for connectors alone; seam=Bom::uncounted; no_claim=that so many spring places are reached (about 100 s in a debug build)
+    #[test]
+    fn too_many_places_of_a_spring_name_the_spring() {
+        for (of, start) in [
+            (Counted::SpringSite(0), "this spring cannot be counted"),
+            (
+                Counted::Connector(0),
+                "the hardware of this connector cannot be counted",
+            ),
+        ] {
+            let bom = Bom {
+                uncounted: Some((of, crate::span::Span::new(0, 0))),
+                ..Bom::default()
+            };
+            let error = bom.error().expect("an error");
+            assert_eq!(error.code.as_deref(), Some("E0359"));
+            assert!(error.message.starts_with(start), "{}", error.message);
+        }
     }
 }

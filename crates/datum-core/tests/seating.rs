@@ -1975,3 +1975,111 @@ fn too_many_places_are_an_error_not_a_number() {
     emit assembly(linear_pattern(row, 1000, 100000mm, datum_z()));\n";
     assert_eq!(billed(&format!("{BOLTED}{many}")), (100_000, 0));
 }
+
+/// A base and a cap with one compression spring between them, returned as `assembly(base, cap)`.
+const SPRUNG: &str = include_str!("../../../examples/compression_spring.datum");
+
+/// The bill's quantity of each spring line of `example` with `members` in place of the members of
+/// its assembly, where `pair` is the union of these.
+fn springs_billed(example: &str, members: &str) -> Vec<usize> {
+    let from = example.find("assembly(").expect("an assembly");
+    let to = from + example[from..].find(");").expect("its end");
+    let own = &example[from + "assembly(".len()..to];
+    let line = example[..from].rfind('\n').expect("a line") + 1;
+    let source = format!(
+        "{}    let pair = union({own});\n{}assembly({members}{}",
+        &example[..line],
+        &example[line..from],
+        &example[to..]
+    );
+    let r = compile(&source);
+    assert!(r.accepted(), "{members}: {:?}", r.diagnostics);
+    let design = r.design.as_ref().expect("an IR");
+    let bom = datum_core::bom::Bom::of_emits(design, &r.emits);
+    let springs = bom.lines.iter().filter(|l| {
+        ["spring", "coil", "O-ring"]
+            .iter()
+            .any(|k| l.kind.ends_with(k))
+    });
+    springs.map(|l| l.qty).collect()
+}
+
+// Value: protects=every spring of a copied pair is in the bill once, however the copy was made; fails_when=a spring site is counted once although the machine has it several times; why_new=#451, only connectors were counted per place; seam=none; no_claim=none
+#[test]
+fn a_spring_is_counted_at_every_place_that_has_both_its_bearings() {
+    let moved = "move(pair, 100mm, 0mm, 0mm)";
+    let row = format!("linear_pattern({moved}, 2, 100mm, datum_z())");
+    // The cap of `SPRUNG`, turned a quarter about the spring's axis and set 100mm aside.
+    let turned = "move(rotate(move(cap, -12mm, -12mm, 0mm), 0, 0, 1, 90deg), 112mm, 12mm, 36mm)";
+    for (members, springs) in [
+        (format!("pair, {moved}"), 2),
+        (format!("pair, {row}"), 3),
+        (format!("pair, mirror({moved}, 1, 0, 0)"), 2),
+        (format!("pair, {moved}, {moved}"), 2),
+        (
+            "base, cap, move(base, 100mm, 0mm, 0mm), move(cap, 100mm, 0mm, 36mm)".into(),
+            2,
+        ),
+        (
+            format!("base, cap, move(base, 100mm, 0mm, 0mm), {turned}"),
+            2,
+        ),
+        (
+            "base, cap, move(base, 100mm, 0mm, 0mm), move(cap, 100mm, 0mm, 50mm)".into(),
+            1,
+        ),
+        ("pair, move(base, 100mm, 0mm, 0mm)".into(), 1),
+    ] {
+        assert_eq!(springs_billed(SPRUNG, &members), [springs], "{members}");
+    }
+}
+
+// Value: protects=a spring written on a copy of its pair, too, is one spring there; fails_when=the copy is counted by both sites; why_new=the bearings on the copy are then given twice; seam=none; no_claim=connectors, which are counted by each that names a place
+#[test]
+fn a_spring_written_again_on_a_copy_is_one_spring() {
+    let again = SPRUNG.replace(
+        "    return assembly(base, cap);",
+        "    let base2 = move(base, 100mm, 0mm, 0mm);
+    let cap2 = move(cap, 100mm, 0mm, 0mm);
+    let j = move(cylinder(1mm, 1mm, datum_z()), 100mm, 0mm, 0mm);
+    glue(provide(base.j, Seat { d: 1mm }, j), provide(base2.j, Seat { d: 1mm }, j));
+    glue(provide(base2.deck2, Seat { d: 1mm }, move(deck, 100mm, 0mm, 0mm)),
+         provide(cap2.deck2, Seat { d: 1mm }, move(top, 100mm, 0mm, 0mm)));
+    let a2 = provide(base2.seat2, Seat { d: 18mm }, move(pin, 100mm, 0mm, 0mm));
+    let b2 = provide(cap2.seat2, Seat { d: 18mm }, move(hole, 100mm, 0mm, 0mm));
+    spring(a2, b2, coil);
+    return assembly(base, cap, base2, cap2);",
+    );
+    let r = compile(&again);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let bom = datum_core::bom::Bom::of_emits(r.design.as_ref().expect("an IR"), &r.emits);
+    assert_eq!(bom.total_qty(), 2);
+}
+
+// Value: protects=two springs of one pair are each counted at every copy; fails_when=sites share a count or only one is multiplied; why_new=#451 with several sites; seam=none; no_claim=does not check that two coils fit one seat
+#[test]
+fn each_spring_of_a_copied_pair_is_counted() {
+    let two = SPRUNG.replace(
+        "    obligation(",
+        "    spring(a, b, compression_spring(2mm, 16mm, 40mm, 6, spring_wire_dh));\n    obligation(",
+    );
+    let members = "pair, move(pair, 100mm, 0mm, 0mm), move(pair, 200mm, 0mm, 0mm)";
+    assert_eq!(springs_billed(&two, members), [3, 3]);
+}
+
+// Value: protects=every kind of spring with a line in the bill is counted per copy; fails_when=only compression springs are multiplied; why_new=#451 names no kind; seam=none; no_claim=printed leaves and hinges have no line of their own
+#[test]
+fn every_kind_of_spring_is_counted_per_copy() {
+    for example in [
+        include_str!("../../../examples/disc_spring.datum"),
+        include_str!("../../../examples/wave_spring.datum"),
+        include_str!("../../../examples/extension_spring.datum"),
+        include_str!("../../../examples/torsion_spring.datum"),
+        include_str!("../../../examples/spring_o_ring.datum"),
+        include_str!("../../../examples/printed_coil_spring.datum"),
+        include_str!("../../../examples/spring_plunger.datum"),
+    ] {
+        let members = "pair, move(pair, 300mm, 0mm, 0mm)";
+        assert_eq!(springs_billed(example, members), [2], "{example}");
+    }
+}
