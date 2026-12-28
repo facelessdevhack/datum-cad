@@ -422,7 +422,7 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
         groups,
         ..Default::default()
     };
-    crate::seating::connect(design, members)
+    crate::seating::connect(design, roots, members)
 }
 
 /// The LEAF members under `root`, in deterministic order: a `union` (what
@@ -1390,7 +1390,15 @@ pub fn interface_member_frame(
     let Some(frame) = i.frame else {
         return Ok(None);
     };
-    let path = path_transform(design, member_shape, i.face.shape)?;
+    // A group that is marked as a whole and taken apart has each of its parts where that is.
+    let on = i.face.shape;
+    let taken_apart = design.references.contains(&on)
+        && unions_of(design, on).contains(&on)
+        && leaf_members(design, on).contains(&member_shape);
+    let path = match taken_apart {
+        true => Transform::IDENTITY,
+        false => path_transform(design, member_shape, on)?,
+    };
     Ok(Some(path.compose(&Transform::from_frame(&frame))))
 }
 
@@ -2174,7 +2182,7 @@ pub fn loose_parts_with_preload(
     // order. A location is the `FaceRef` (owning shape + symbolic face name) the
     // connector mates to on THIS member's side — two connectors at the same
     // `FaceRef` are collinear (the same axis); two at different `FaceRef`s are
-    // spatially separated. A `Vec` of `Vec`s (never a `HashMap`) for determinism.
+    // spatially separated.
     let mut attach_sites: Vec<Vec<crate::ir::FaceRef>> = vec![Vec::new(); n];
     // An edge's `a` is the member of the connector's interface `a`, its `b` that of `b`.
     let site = |interface: usize| design.interfaces.get(interface).map(|i| i.face.clone());
@@ -2898,8 +2906,8 @@ impl AssemblyInstructions {
 /// Generate the deterministic assembly instruction sequence.
 ///
 /// Topological order outward from ground: BFS over the connector graph from member
-/// `0` (the same propagation the solver uses), so the order is reproducible (no
-/// `HashMap`). Step 1 places the ground. Each later step names the sub-part being
+/// `0` (the same propagation the solver uses), so the order is reproducible.
+/// Step 1 places the ground. Each later step names the sub-part being
 /// mated, the connector KIND, the interface it mates to, and — for a bolted joint —
 /// the ISO designation of the fastener. Disconnected parts are listed last as
 /// explicit "not constrained" steps so the sequence is total.

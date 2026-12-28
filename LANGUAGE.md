@@ -3847,9 +3847,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   hold the pose: `lo < hi`, `at` inside, the modeled pose inside when there is no `at`; a pivot
   range is at most one turn (`E0773`).
 - **Loops are solved.** Joint coordinates inside a closed loop (a parallelogram linkage) are
-  solved so every loop-closing connector closes: damped Gauss-Newton from the modeled pose, the
-  drivers ramped in steps, bounded, deterministic. A loop that cannot close is `E0776` (naming the
-  connector and its residual); a ranged joint the drivers push past its range is `E0777`.
+  solved so every loop-closing connector closes. The linkage is FOLLOWED from the modeled pose to
+  the `at` values, and in a motion from there to every sample: it stays on the branch it is drawn on
+  and never comes out crossed, however far the drivers move; bounded, deterministic. A loop that
+  cannot close is `E0776` (naming the connector and its residual); a ranged joint the drivers push
+  past its range is `E0777`.
 - **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
   cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
   below the process `running_clearance` is `W0770`.
@@ -3902,7 +3904,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
-  every ranged joint checked against its range. Independent motions are each swept with the
+  every ranged joint checked against its range. A sample at which no closed pose is found, or only
+  poses with a joint out of its range, is a failure. Past a pose where the linkage can go two ways
+  (a parallelogram with all its bars in one line can fold over) nothing is decided: those samples are
+  INDETERMINATE, with the driver value of that pose, and so are samples at which the loops close but
+  the linkage is not shown to get there. End the range before it, lead the linkage through (a third
+  crank out of line), or give a joint the range that leaves one way. A linkage is followed with its
+  bars exactly as drawn: what play in the joints would let a near-parallelogram do is not judged.
+  Independent motions are each swept with the
   others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
@@ -3993,10 +4002,15 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   a plug's room, a bought servo); in a design with printed screws or mechanism joints, imports are
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
   References are assembled and checked like every part, shown in the global STEP, never printed,
-  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. A
-  `union(part, field)` that is moved as a whole is printed without the field; a hole that is cut with a
-  reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
-  not a reference).
+  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. The
+  mark counts where the marked solid stands, not for the shapes that it is put together from: the parts of a
+  marked `union` are references in that group, wherever the group is moved, and `attach` on the group, or on
+  one of them, fixes them; a part that the design also emits or assembles by itself is made, and so is a
+  moved copy of it outside of the group. An import is a reference wherever it is moved, its mirror image is a
+  part. A `union(part, field)` that is moved as a whole is printed without the field, and without an import in
+  it in any design (what is bought is in no print file); a `fuse` of both is one body, printed whole
+  (`W0492`); a hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part
+  (`E0782` when the second operand is not a reference).
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
   directly or through other reference geometry) is on that part from the start: it goes where the part
@@ -4010,7 +4024,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   body by itself: a part between two bought ones goes in between, and the bolts that hold the two
   together are put in after it, so they have to reach their thread.) Else the instructions name it in
   the step of its part, as the way in was checked with it in place (not what is only `attach`ed, which
-  may be the room a plug needs). What nothing fixes (it only rests somewhere, turns or slides: a
+  may be the room a plug needs). The step
+  that brings the later one of two joined parts says their joint, also where one of them is bought, or both
+  (but not of the place the machine stands in, and no bolts between two bought ones, which nobody puts in): a
+  bought one is brought by the part that it is on, by the base in the first step. What nothing fixes (it only rests somewhere, turns or slides: a
   battery in its tray, a workpiece) is a part like the others, with a step of its own. Reference geometry
   fixed to a part that is screwed in by turning is not followed round: the order is INDETERMINATE, unless
   it can go on later.

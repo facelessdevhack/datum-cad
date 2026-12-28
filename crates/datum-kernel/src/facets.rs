@@ -8,7 +8,7 @@
 //! Else its faces are a surface without a solid, as an STL is, and the body is noted as lost: who asks for the solids
 //! of a file gets an error that names it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use occt_brepbuilder::make_shape_on_mesh;
 use occt_gp::{Pnt, XYZ};
@@ -31,6 +31,7 @@ use crate::context::private_copy;
 use crate::doubled::without_doubled_walls;
 use crate::error::{fail, Answer};
 use crate::history::faces_of;
+use crate::lookup::Lookup;
 use crate::nested::{ClosedMesh, Stand, Triangle};
 use crate::volumes::area_of;
 
@@ -203,8 +204,8 @@ impl Facets {
 struct Mesh {
     corners: Vec<XYZ>,
     triangles: Vec<Triangle>,
-    /// The corners in each cell of 0.001 mm. (Asked for single cells only.)
-    by_cell: HashMap<[i64; 3], Vec<usize>>,
+    /// The corners in each cell of 0.001 mm.
+    by_cell: Lookup<[i64; 3], Vec<usize>>,
 }
 
 fn cell(x: f64) -> i64 {
@@ -231,7 +232,7 @@ impl Mesh {
         }
         self.corners.push(p);
         let place = self.corners.len() - 1;
-        self.by_cell.entry(at.map(cell)).or_default().push(place);
+        self.by_cell.at(at.map(cell)).push(place);
         Ok(place)
     }
 
@@ -301,7 +302,7 @@ impl Mesh {
                 .map(|k| [3 * k, 3 * k + 1, 3 * k + 2])
                 .collect(),
             corners,
-            by_cell: HashMap::new(),
+            by_cell: Lookup::default(),
         }
     }
 }

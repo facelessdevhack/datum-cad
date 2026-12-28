@@ -1,0 +1,1 @@
+# Keeps clippy from reading ../../clippy.toml: hash maps are allowed here (PORTING.md).

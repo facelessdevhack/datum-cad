@@ -16,7 +16,7 @@
 //!    any whose measured direction is foreshortened (unreadable) in that view.
 //!
 //! It is OCCT-free (std + crate types only) and deterministic — the walk runs over
-//! `Vec`s in IR order, never a `HashMap`, so the dimension list is reproducible.
+//! `Vec`s in IR order, so the dimension list is reproducible.
 
 use crate::draw::ViewDir;
 use crate::ir::{Design, Provenance, ShapeId, ShapeKind};

@@ -3,8 +3,6 @@
 //! The kernel has a reader that passes over what it cannot read. Here a file that ends too early, or holds anything
 //! else, is an error: nobody would see that a part of the body is missing.
 
-use std::collections::HashMap;
-
 use occt_brepbuilder::make_shape_on_mesh;
 use occt_gp::{precision, Pnt, XYZ};
 use occt_parallel::work;
@@ -13,6 +11,7 @@ use occt_topo::Shape;
 
 use crate::closed::{alone, Same, Way};
 use crate::error::{fail, Answer};
+use crate::lookup::Lookup;
 
 type Triangle = [[f64; 3]; 3];
 
@@ -313,11 +312,11 @@ fn without_lines(mesh: &mut Triangulation) {
     let mut triangles: Vec<Option<[usize; 3]>> = mesh.triangles.iter().copied().map(Some).collect();
     let ways = |[a, b, c]: [usize; 3]| [(a, b), (b, c), (c, a)];
     // By side, as it runs round a triangle, the triangles that have it.
-    let mut on: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    let mut on: Lookup<(usize, usize), Vec<usize>> = Lookup::default();
     for (k, &t) in mesh.triangles.iter().enumerate() {
         work::tick();
         for way in ways(t) {
-            on.entry(way).or_default().push(k);
+            on.at(way).push(k);
         }
     }
     // (Each division leaves one line less, or moves it on to the next triangle.)
@@ -338,7 +337,7 @@ fn without_lines(mesh: &mut Triangulation) {
         };
         for (n, t) in [(k, [a, b, c]), (other, [a, c, d])] {
             for way in ways(t) {
-                on.entry(way).or_default().retain(|&m| m != n);
+                on.at(way).retain(|&m| m != n);
             }
         }
         // (Two that lie back to back are nothing.)
@@ -347,7 +346,7 @@ fn without_lines(mesh: &mut Triangulation) {
             triangles[n] = (b != d).then_some(t);
             if b != d {
                 for way in ways(t) {
-                    on.entry(way).or_default().push(n);
+                    on.at(way).push(n);
                 }
                 lines.push(n);
             }

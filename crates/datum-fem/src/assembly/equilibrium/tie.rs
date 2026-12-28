@@ -1,7 +1,4 @@
-//! Project a slave node onto a quadratic master face. The four Tri6 subtriangles
-//! locate the face footprint; Gauss–Newton then finds the point on the curved
-//! surface used to interpolate all six nodal displacements. The lateral footprint
-//! test keeps nodes beyond a thread end free even if its rim is nearby.
+//! Project a slave node onto a quadratic master face.
 use super::*;
 
 struct Face {
@@ -101,9 +98,6 @@ impl Surface {
     }
 
     pub fn project(&self, x: Vec3) -> Option<([u32; 6], [f64; 6])> {
-        // Follow the connected master sheet. At a sharp thread crest several
-        // facets can have a valid orthogonal projection: a global minimum-distance
-        // selection can jump to an unrelated flank at the end of engagement.
         let mut current = self.centres.nearest_neighbor(x)?.data;
         let mut visited = Vec::new();
         loop {
@@ -124,8 +118,6 @@ impl Surface {
                     current = next;
                     continue;
                 }
-                // In the wedge between two noncoplanar facets both projections
-                // lead to their shared rim; interpolate on this side of that rim.
             }
             if dot(sub(x, corners[0]), patch.normal).abs() > self.tolerance {
                 return None;
@@ -204,6 +196,79 @@ mod tests {
         let expected = tri6_weights([1. - r - s, r, s]);
         for (a, e) in actual.into_iter().zip(expected) {
             assert!((a - e).abs() < 1e-8, "weight {a} expected {e}");
+        }
+    }
+
+    #[test]
+    fn a_point_beyond_the_end_of_the_thread_stays_free() {
+        use crate::assembly::tests::{block, bodies};
+        // The mating face ends at x = 3 mm; surfaces up to 0.6 mm apart are tied.
+        let model = bodies(vec![block([0.0, 0.0, -1.0], [3.0, 4.0, 1.0], [2, 2, 1])]);
+        let top = (0..model.facets.len()).filter(|&k| model.facets[k].normal[2] > 0.9);
+        let surface = Surface::new(&model, &top.collect::<Vec<_>>(), 0.6);
+        for (x, y) in [(2.9, 1.3), (0.4, 3.9), (1.5, 2.0)] {
+            let (nodes, weights) = surface
+                .project([x, y, 0.1])
+                .unwrap_or_else(|| panic!("({x}, {y}) lies on the face and is not tied"));
+            let mut foot = [0.0; 3];
+            for (n, w) in nodes.into_iter().zip(weights) {
+                foot = add(foot, scale(model.mesh.nodes[n as usize], w));
+            }
+            assert!(norm(sub(foot, [x, y, 0.0])) < 1e-9, "tied to {foot:?}");
+        }
+        for (x, y) in [(3.2, 1.3), (-0.1, 2.0), (1.5, 4.3)] {
+            assert!(
+                surface.project([x, y, 0.1]).is_none(),
+                "({x}, {y}) lies beyond the face and is tied to its rim: the joint is too stiff"
+            );
+        }
+        assert!(surface.project([1.5, 2.0, 0.7]).is_none(), "too far apart");
+    }
+
+    #[test]
+    fn a_tied_face_is_glued_where_it_lies_on_the_other_one_and_free_where_it_overhangs() {
+        use crate::assembly::tests::{block, bodies, Parts};
+        // An 8 x 4 mm face lies 0.1 mm above a 3.7 x 4 mm one; its element edges are at x = 2, 4,
+        // the row at 4 mm in reach of the other face (0.6 mm), but not over it.
+        let parts = Parts::new(crate::case::LoadCase::new("overhang"));
+        let problem = parts.problem(2, InterfaceModel::Tied);
+        let mut model = bodies(vec![
+            block([0.0, 0.0, -1.0], [3.7, 4.0, 1.0], [2, 2, 1]),
+            block([0.0, 0.0, 0.1], [8.0, 4.0, 1.0], [4, 2, 1]),
+        ]);
+        let no_thread = vec![false; model.facets.len()];
+        find_interfaces(&problem, &mut model, &no_thread);
+        let nodes = &model.mesh.nodes;
+        let rows = tie_rows(&model, &problem, &vec![false; nodes.len()]).unwrap();
+        let facing: BTreeSet<u32> = model.interfaces[0]
+            .slave
+            .iter()
+            .flat_map(|&k| model.facets[k].nodes)
+            .collect();
+        let over = |n: &&u32| nodes[**n as usize][0] < 3.7;
+        assert!(facing.iter().any(|n| !over(&n)), "no node overhangs");
+        let expected: BTreeSet<usize> = facing
+            .iter()
+            .filter(over)
+            .flat_map(|&n| (0..3).map(move |d| 3 * n as usize + d))
+            .collect();
+        let glued: BTreeSet<usize> = rows.iter().map(|row| row.pivot).collect();
+        assert_eq!(
+            glued, expected,
+            "a node over the other part is loose, or one beside it is glued to it: the joint \
+             gets the wrong stiffness"
+        );
+        // Two faces that shift, stretch and shear together satisfy every row.
+        for row in &rows {
+            for field in [|_: Vec3| 1.0, |p: Vec3| p[0], |p: Vec3| p[1]] {
+                let slip: f64 = row
+                    .terms
+                    .iter()
+                    .map(|&(dof, factor)| factor * field(nodes[dof / 3]))
+                    .sum();
+                assert!(slip.abs() < 1e-9, "glued to a point {slip} mm away");
+                assert!(row.terms.iter().all(|t| t.0 % 3 == row.pivot % 3));
+            }
         }
     }
 }

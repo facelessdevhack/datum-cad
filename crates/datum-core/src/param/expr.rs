@@ -5,7 +5,7 @@
 //! than its user's: the arena is a DAG in topological order, with no cycle possible.
 //! Structurally equal nodes are interned once (the key of a constant is its `f64` BITS,
 //! so `0.0` and `-0.0` stay distinct and nothing is merged that is not bit-identical).
-//! The index is a [`BTreeMap`] — never a `HashMap` (the determinism invariant).
+//! The index is a [`BTreeMap`].
 //!
 //! Each node stores its [`Dimension`] and its VALUE at the parameter point the arena was
 //! built at, computed by the very [`Quantity`] operations the evaluator uses

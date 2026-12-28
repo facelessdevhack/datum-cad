@@ -47,6 +47,7 @@ mod groups;
 mod history;
 mod import;
 mod integral;
+mod lookup;
 mod mesh_bounds;
 mod mesh_samples;
 mod meshed;

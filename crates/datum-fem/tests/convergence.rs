@@ -1,9 +1,3 @@
-//! The mesh-convergence gate: a sharp re-entrant corner is a stress
-//! singularity. Judged everywhere it comes back NON-CONVERGED naming the
-//! corner, never a number; with the default edge zones its growing peak is a
-//! listed edge peak and the safety factor is evaluated away from it. A smooth
-//! case converges.
-
 mod common;
 
 use common::*;
@@ -28,7 +22,6 @@ fn reentrant_corner_is_non_converged_at_the_corner_when_judged_everywhere() {
         material: &m,
         print: &p,
     };
-    // No edge zones: every stress is judged, the corner's included.
     let settings = Settings {
         exclusion: FixtureExclusion::Off,
         ..Settings::with_mesh_size(4.0)
@@ -72,6 +65,32 @@ fn reentrant_corner_peak_is_an_edge_peak_not_the_safety_factor() {
     let a = engine()
         .analyze(&problem, &Settings::with_mesh_size(4.0))
         .unwrap();
+    // The inner corner's edge and the clamp's rim, a square.
+    let edges = [
+        ([10.0, 10.0, 0.0], [10.0, 10.0, 10.0]),
+        ([0.0, 40.0, 0.0], [10.0, 40.0, 0.0]),
+        ([10.0, 40.0, 0.0], [10.0, 40.0, 10.0]),
+        ([10.0, 40.0, 10.0], [0.0, 40.0, 10.0]),
+        ([0.0, 40.0, 10.0], [0.0, 40.0, 0.0]),
+    ];
+    for s in [&a.coarse, &a.refined] {
+        assert_eq!(s.field.excluded.len(), s.field.mesh.nodes.len());
+        assert_eq!(s.nodes, s.field.mesh.nodes.len());
+        for (p, excluded) in s.field.mesh.nodes.iter().zip(&s.field.excluded) {
+            // Axis-parallel edges: the distance to the box they span.
+            let distance = |(a, b): &(Vec3, Vec3)| {
+                let gap = |k: usize| p[k] - p[k].clamp(a[k].min(b[k]), a[k].max(b[k]));
+                (gap(0).powi(2) + gap(1).powi(2) + gap(2).powi(2)).sqrt()
+            };
+            let r = edges.iter().map(distance).fold(f64::INFINITY, f64::min);
+            assert!(
+                (r - 4.0).abs() < 1e-6 || *excluded == (r < 4.0),
+                "on the {} mm mesh the zones do not end 4 mm from the edges (a node at {r} mm): \
+                 the two meshes compare different places",
+                s.mesh_size
+            );
+        }
+    }
     let corner = |s: &Solution| {
         s.edge_zones
             .iter()
@@ -155,4 +174,91 @@ fn filleted_corner_converges() {
     );
     let s = a.result().expect("a filleted corner converges");
     assert!(s.max_von_mises.value > 0.0);
+}
+
+#[test]
+fn the_refined_level_is_finer_inside_a_local_size_box_too() {
+    use datum_fem::assembly::{AssemblyProblem, Body, InterfaceModel};
+    let case = LoadCase::new("bar").fix("root", plane_x(0.0)).force(
+        "end",
+        plane_x(10.0),
+        [100.0, 0.0, 0.0],
+    );
+    let half = |x: f64| {
+        Geometry::GeoScript(format!(
+            "SetFactory(\"OpenCASCADE\");\nBox(1) = {{{x}, 0, 0, 5, 10, 10}};\n"
+        ))
+    };
+    let (whole, left, right) = (box_geo(10.0, 10.0, 10.0), half(0.0), half(5.0));
+    let (material, print) = (pla(), PrintModel::solid());
+    // The box covers the whole part, so its size sets every element.
+    let convergence = ConvergencePolicy {
+        refinement: 0.45,
+        ..ConvergencePolicy::default()
+    };
+    let settings = Settings {
+        convergence,
+        local_sizes: vec![LocalSize {
+            min: [-1.0; 3],
+            max: [11.0; 3],
+            size: 2.0,
+        }],
+        exclusion: FixtureExclusion::Off,
+        ..Settings::with_mesh_size(5.0)
+    };
+    let part = Problem {
+        geometry: &whole,
+        case: &case,
+        material: &material,
+        print: &print,
+    };
+    let body = |geometry| Body {
+        name: "half",
+        geometry,
+        material: &material,
+        print: &print,
+    };
+    let halves = AssemblyProblem {
+        bodies: vec![body(&left), body(&right)],
+        case: &case,
+        interface: InterfaceModel::Tied,
+        bonded: Vec::new(),
+        fasteners: Vec::new(),
+        contact_distance: 0.3,
+    };
+    let engine = engine();
+    let a = engine.analyze(&part, &settings).unwrap();
+    let b = engine
+        .analyze_assembly_with(&halves, &settings, &mut NoClassifier)
+        .unwrap();
+    // The longest element edge (its mid-edge node halves it) along the edge z = 0 at `x`.
+    let longest = |s: &Solution, x: f64| {
+        let on_edge = |p: &&Vec3| (p[0] - x).abs() < 1e-9 && p[2].abs() < 1e-9;
+        let nodes = &s.field.mesh.nodes;
+        let mut y: Vec<f64> = nodes.iter().filter(on_edge).map(|p| p[1]).collect();
+        y.sort_by(f64::total_cmp);
+        assert_eq!((y.first(), y.last()), (Some(&0.0), Some(&10.0)));
+        2.0 * y.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max)
+    };
+    for (what, base, refined, x) in [
+        ("part", &a.coarse, &a.refined, 0.0),
+        ("left half", &b.coarse.bodies[0], &b.refined.bodies[0], 0.0),
+        (
+            "right half",
+            &b.coarse.bodies[1],
+            &b.refined.bodies[1],
+            10.0,
+        ),
+    ] {
+        let (base, refined) = (longest(base, x), longest(refined, x));
+        assert!(
+            base > 1.4 && base <= 2.0 + 1e-9,
+            "{what}: {base} mm elements in a 2 mm local size box"
+        );
+        assert!(
+            refined <= 2.0 * 0.45 + 1e-9,
+            "{what}: {base} mm elements in a local size box are {refined} mm on the refined \
+             mesh instead of 0.45 times that"
+        );
+    }
 }
