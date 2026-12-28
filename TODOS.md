@@ -571,15 +571,6 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   fastenings._
   _Source: issue #28, the carry (2026-12-11)._
 
-- **[P2] A rail stop is found on the centred axial path only**  
-  **Priority:** P2  
-  `retention.rs` `axial_sweep` (code from main) treats a hit on the centred axial path as a
-  stop. A carriage with radial play can pass a stop that overlaps it by less than that play
-  (Codex: two tabs overlapping by 0.15 mm, 0.25 mm groove play, both ends RETAINED).  
-  _Fix: prove that the stop blocks every lateral position within the play, or report the
-  direction INDETERMINATE._  
-  _Source: issue #28 verdicts /ship review, Codex structured review (2026-12-11)._
-
 - **[P2] Withdrawal sweeps are sampled, not continuous, for single parts and L-shaped legs**  
   **Priority:** P2  
   `sweep_pair_from` (code from main) checks single parts and both legs of an L-shaped
@@ -809,10 +800,12 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 #155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266, #271,
 #295, #318, #319, #324, #328, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377, #379, #382 to
 #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437, #441, #447 to
-#450, #454 to #458, #460 to #462, #464, #467, #469, #470, #473 to #479, #482, #485, #488, #489, #491 to #495, #497, #498, #501 to #503, #505, #506,
-#508 to #523, #525 to #532, #534 to #536, #538 to #540, #543 to #548. Worst first (label `P1`): #447, #460, #512, #529.
+#450, #454 to #458, #460 to #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #501 to #503, #505, #506, #508 to
+#517, #520 to #523, #525 to #532, #534 to #536, #538 to #540, #543 to #548. Worst first (label `P1`): #447, #460, #512, #529.
 
 ## Completed
+
+- **[P2] What holds a `rail`'s carriage (#470, #489, #518, #519)** — **Completed:** v0.46.43.0 (2026-12-28). `retention/rail.rs` and `retention/kept.rs`: the room that the guide leaves the carriage, to the side and turned, is read on both parts, and a stop holds only if it is in the way of all of it. Still open: #409, #545, #546.
 
 - **[P2] Bolts without a locator (#327, #333)** — **Completed:** v0.46.41.0 (2026-12-28). `insertion/spots.rs`: such a bolt has a list of places, everything is asked at each of them, and several bolts are put into places of their own by a bounded search.
 
