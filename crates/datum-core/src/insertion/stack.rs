@@ -274,9 +274,17 @@ impl Stack<'_> {
             for m in (0..n).filter(|m| !b.members.contains(m)) {
                 verdicts[i * n + m] = match (&b.bodies, members[m]) {
                     (Ok(its), Some(body)) => {
+                        // A part comes down after the bolt. The place stands: the bolt and its tool
+                        // come down past that, from outside of everything.
+                        let stands = self.is_place(m) && self.goes_into_the_place(b);
                         let head = Shares::HARDWARE;
                         let way = its.way;
-                        let way = way.map(|way| self.past(backend, way, body, false, head));
+                        let way = way.map(|way| self.past(backend, way, body, stands, head));
+                        let way = way.unwrap_or(Status::Pass);
+                        let way = match stands {
+                            true => worst(way, self.past(backend, its.head, body, true, head)),
+                            false => way,
+                        };
                         let head = self.past(backend, body, its.head, true, head);
                         // (At another place it may not be in the way.)
                         let known = |st: Status| match st {
@@ -284,9 +292,9 @@ impl Stack<'_> {
                             st => st,
                         };
                         [
-                            self.past(backend, its.tool, body, false, room),
+                            self.past(backend, its.tool, body, stands, room),
                             known(head),
-                            known(way.unwrap_or(Status::Pass)),
+                            known(way),
                         ]
                     }
                     _ => [Status::Indeterminate; 3],

@@ -1617,10 +1617,11 @@ fn a_rail_moves_nothing_of_the_place() {
     }
 }
 
-// Value: protects=the same where nothing has a position and the parts are lowered one by one: a cap over the bolt into
-// the table comes down after it past a hood of the place, however high that hangs, and where a key reaches
-// through the cap the bolt goes in last; fails_when=that search leaves the place out, or lowers the cap from under
-// the hood; why_new=it is a search of its own; seam=none
+// Value: protects=the same where nothing has a position and the parts are lowered one by one: the bolt into the table,
+// with its tool, comes down past all of the place, however high a hood of that hangs over it; a cap over the bolt
+// comes down after it past a hood beside the bolt, and where a key reaches through the cap the bolt goes in last;
+// fails_when=that search leaves the place out, checks the bolt only as far as its tool is long (ORDERED under a
+// hood at 400 mm), or lowers the cap from under the hood; why_new=it is a search of its own; seam=none
 #[test]
 fn a_lowered_part_over_a_bolt_into_the_place_comes_down_past_that() {
     let machine = |deep: &str, hood: &str| {
@@ -1646,13 +1647,22 @@ fn main() {{
 "
         )
     };
-    for over in ["-30mm, -30mm, 80mm", "-30mm, -30mm, 400mm"] {
-        let (order, _) = mounted_by(&machine("14mm", over), OrderSearch::Pruned);
-        assert!(order.has_no_order(), "{over}: {}", order.detail);
-        let why = "`cap` (part #2), in the way of `ISO 4762 M8x25`, would have to go in after that, when the machine \
-                   stands in its place (`place`): `hood` (part #4) is in its way then";
+    for (deep, over) in [
+        ("14mm", "-30mm, -30mm, 80mm"),
+        ("24mm", "-30mm, -30mm, 80mm"),
+        ("24mm", "-30mm, -30mm, 400mm"),
+    ] {
+        let (order, _) = mounted_by(&machine(deep, over), OrderSearch::Pruned);
+        assert!(order.has_no_order(), "{deep} {over}: {}", order.detail);
+        let why = "`ISO 4762 M8x25` cannot be put in: `hood` (part #4) is in the way of its tool";
         assert!(order.detail.contains(why), "{}", order.detail);
     }
+    // (Over the rim of the cap, clear of the bolt and its tool.)
+    let (order, _) = mounted_by(&machine("14mm", "12mm, -30mm, 80mm"), OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    let why = "`cap` (part #2), in the way of `ISO 4762 M8x25`, would have to go in after that, when the machine \
+               stands in its place (`place`): `hood` (part #4) is in its way then";
+    assert!(order.detail.contains(why), "{}", order.detail);
     let beside = "100mm, -30mm, 80mm";
     for (deep, members) in [("14mm", 1), ("24mm", 2)] {
         let src = machine(deep, beside);
