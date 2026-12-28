@@ -208,6 +208,8 @@ pub mod retention;
 // Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
 // solver and the closure residuals.
 pub mod mechanism;
+// Where the members are between two solved positions of a drive: a proof.
+pub mod position;
 // Moving a mechanism by hand: from a pose and a pull on one part to the next pose.
 pub mod drag;
 pub mod spring;

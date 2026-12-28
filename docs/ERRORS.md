@@ -1815,6 +1815,27 @@ under a floating lid is `E0366`), even when its own slide-off claims hold. A hub
 floating part is still held on that pin. **Fix:** put the support's
 locator on the support's face (its `+Z` out of it) and the part's on the face it stands on.
 
+#### E0787 — a place of `point_distance`, `frame_angle` or `backtrack` is none (eval, check)
+A place is what `provide(face, signature, locator)` returns on a finished part (LANGUAGE.md §9.8). Refused are an
+interface without a `locator` or with one on no single part (``` `bare` has no place of its own```), a marker
+inside a `mirror` or a pattern of the emitted part (the message stands at the marker: a mirrored frame is none, a copy has several
+poses), and in `backtrack(from, to, point)` a line without a direction: `from` and `to` are not fixed to each
+other, not more than 0.001 mm apart, or more than 100 m from the origin. **Fix:** give the marker as the third argument
+of `provide`, on the part as it is emitted; put `from` and `to` on one part (or on parts that are glued or bolted together), apart
+from each other.
+
+#### E0788 — a drive position names no joint that drives (check)
+`(side, side, value)` in `point_distance` / `frame_angle` names a joint by its two sides, as they are given to
+`pivot`, `slide`, `rail` or `rail_along`, in the same order, and its own coordinate. The message says which it is: the
+sides stand the other way round, they are not the two sides of one joint, the joint has no range, it turns and
+the value is a length (or the other way round), it is given twice, or it only follows another joint, whose position is
+the one to state. **Fix:** as the message says; name what `provide(...)` returned:
+`let end = (axle, hub, 90deg);`.
+
+#### E0789 — a drive position outside of the joint's range (check)
+The joint never gets there: `the pivot never gets to 95.00°: its range is 0.00° to 90.00°`. The value is the joint's own coordinate,
+0 as drawn. **Fix:** state a position inside the range, or widen the range.
+
 #### E0792 — a requested `datum inspect` measurement failed (CLI)
 The kernel could not measure something `datum inspect` was asked for: a body's table (e.g. an
 STL sliver facet the kernel reads as flat, so it has no extent), a `--section`, a `--ray` (its crossings, or which
@@ -5071,6 +5092,12 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
   the message gives the `let` that makes it measured.
 - **D0003** (note) — the obligation **PASSED**.
 
+`point_distance`, `frame_angle` and `backtrack` (LANGUAGE.md §9.8) need no geometry: `datum check` attaches **D0001** and
+**D0003** to them, too, and exits **1** where one is broken; one that it cannot decide is deferred like the others. A
+**D0001** on them says how far off the place is, in which direction (along the axes of the first place's marker) and at
+which position of the drive, or that the machine does not get to that position. A **D0002** names the joint or the connector that
+leaves it open; what to do is in the table of §9.8.
+
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
 specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
 `W0800`–`W0810` for an INDETERMINATE one.
@@ -5104,8 +5131,8 @@ measured failure — not a false alarm.
   usage / I/O error ("you typed a bad path"), never conflated with a **rejection** (exit 1, "your
   design is broken"). `E0380` (exit 1) is reserved for a module reached _from inside_ a loadable
   design — a dangling `import`, a vanished directory member.
-- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected. The
-  `N0001` deferral note does not change a 0.
+- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected, or a requirement on
+  where a part is is broken (D0001; the only obligations it decides). The `N0001` deferral note does not change a 0.
 - **`datum lex FILE`** — token dump. **0** no lex errors, **1** lex errors present.
 - **`datum bom FILE`** — print a deterministic bill of materials of the design's purchasable standard
   parts (no file written). **0** on success — INCLUDING an empty BOM (a design with no standard parts
@@ -5114,6 +5141,9 @@ measured failure — not a false alarm.
   - With **no** `-o`: behaves exactly like `check` (0/1).
   - Rejected program → **1**. No-IR internal guard → **2**. Multiple `emit`s + one `-o` → **2**
     (ambiguous: "one output path cannot name which deliverable to write").
+  - A broken requirement on where a part is (`point_distance`, `frame_angle`, `backtrack`) → **1**, nothing written
+    (`export`, `assembly -o` too), unless `--no-check-obligations` is given (`build`, `export`); every other obligation is
+    measured after the file is written.
   - Export failure — including an **unsupported `-o` extension** (`.xyz`) — prints "geometry build
     failed" → exit **1** (verified; *not* 2).
   - After a successful export it discharges obligations (unless `--no-check-obligations`): **0** all
