@@ -734,7 +734,7 @@ fn a_tied_split_part_with_its_screw_is_as_stiff_as_one_piece() {
     let (stdout, all, _) = simulate_passes(
         "screw_tied",
         &screwed_lap(
-            "    let upper = load_case(joint, [fixture(root)], [force(tip, down)], 10mm, tied());",
+            "    let upper = load_case(joint, [fixture(root)], [force(tip, down)], 6mm, tied());",
         ),
     );
     let tied = deflection_note(&stdout, "joint / upper");
@@ -751,6 +751,126 @@ fn a_tied_split_part_with_its_screw_is_as_stiff_as_one_piece() {
     ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{all}");
     }
+}
+
+/// `datum simulate` on `src`: the exit code and stdout.
+fn simulate(tag: &str, src: &str) -> (Option<i32>, String) {
+    let (dir, file) = source(tag, src);
+    let (code, stdout, stderr) = run(&["simulate", file.to_str().unwrap()], None, &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(code.is_some(), "{stdout}{stderr}");
+    (code, stdout)
+}
+
+#[test]
+fn a_pad_of_soft_infill_pressed_flat_is_no_pass_on_a_coarse_mesh() {
+    // The infill carries 2 MPa with 0.2² of the stiffness: a safety factor of 1.3.
+    let (code, out) = simulate(
+        "pad",
+        r#"
+fn main() {
+    process fdm { infill: 0.2 };
+    let pad = box(30mm, 30mm, 4mm);
+    pad.material = pla;
+    let press = load_case(pad, [fixture(move(box(30mm, 30mm, 1mm), 0mm, 0mm, -1mm))], [force(move(box(30mm, 30mm, 1mm), 0mm, 0mm, 4mm), (0N, 0N, -1800N))], 8mm);
+    obligation(safety_factor(pad, press) >= 4.0, fdm);
+    emit pad;
+}
+"#,
+    );
+    assert_ne!(code, Some(0), "{out}");
+    assert!(!out.contains("PASS:"), "{out}");
+}
+
+#[test]
+fn a_block_that_hangs_on_a_narrow_strip_is_no_pass_on_the_stress_beside_it() {
+    // 480 N on a strip of 1 mm × 12 mm: 40 MPa across the layers, which hold 37.6 MPa.
+    let (code, out) = simulate(
+        "strip",
+        r#"
+fn main() {
+    process fdm { infill: 1.0 };
+    let block = box(40mm, 12mm, 6mm);
+    block.material = pla;
+    let lift = load_case(block, [fixture(move(box(1mm, 12mm, 1mm), 19.5mm, 0mm, -1mm))], [force(move(box(40mm, 12mm, 1mm), 0mm, 0mm, 6mm), (0N, 0N, 480N))], 3mm);
+    obligation(safety_factor(block, lift) >= 1.5, fdm);
+    emit block;
+}
+"#,
+    );
+    assert_ne!(code, Some(0), "{out}");
+    assert!(!out.contains("PASS:"), "{out}");
+}
+
+#[test]
+fn a_very_small_hole_is_no_pass_below_its_stress_peak() {
+    // 800 N on 20 mm × 4 mm are 10 MPa, and three times that at a small round hole (Kirsch): a
+    // safety factor of 50.8 / 30.
+    let (code, out) = simulate(
+        "small_hole",
+        r#"
+fn main() {
+    process fdm { infill: 1.0 };
+    let plate = cut(box(60mm, 20mm, 4mm), move(cylinder(0.4mm, 10mm, datum_z()), 30mm, 10mm, -3mm));
+    plate.material = pla;
+    let pull = load_case(plate, [fixture(move(box(1mm, 20mm, 4mm), -1mm, 0mm, 0mm))], [force(move(box(1mm, 20mm, 4mm), 60mm, 0mm, 0mm), (800N, 0N, 0N))]);
+    obligation(safety_factor(plate, pull) >= 2.0, fdm);
+    emit plate;
+}
+"#,
+    );
+    assert_eq!(code, Some(1), "{out}");
+    let factor = safety_factor_note(&out, "plate / pull");
+    assert!((factor / (50.8 / 30.0) - 1.0).abs() < 0.1, "{factor}");
+}
+
+#[test]
+fn a_very_small_free_form_hole_is_no_pass_below_its_stress_peak() {
+    // The same plate with an ellipse that is nearly a circle.
+    let (code, out) = simulate(
+        "small_ellipse",
+        r#"
+fn main() {
+    process fdm { infill: 1.0 };
+    let hole = extrude(ellipse_profile(0.4mm, 0.41mm), 6mm, datum_z());
+    let plate = cut(box(60mm, 20mm, 4mm), move(hole, 30mm, 10mm, -1mm));
+    plate.material = pla;
+    let pull = load_case(plate, [fixture(move(box(1mm, 20mm, 4mm), -1mm, 0mm, 0mm))], [force(move(box(1mm, 20mm, 4mm), 60mm, 0mm, 0mm), (800N, 0N, 0N))]);
+    obligation(safety_factor(plate, pull) >= 2.0, fdm);
+    obligation(safety_factor(plate, pull) >= 3.0, fdm);
+    emit plate;
+}
+"#,
+    );
+    // What the meshes show is less than the real peak, and too much for a safety factor of 3.
+    assert_eq!(code, Some(1), "{out}");
+    let said = |verdict: &str, least: u32| {
+        out.contains(&format!("{verdict}: safety_factor(plate, pull) >= {least}"))
+    };
+    assert!(said("INDETERMINATE", 2) && said("FAIL", 3), "{out}");
+}
+
+#[test]
+fn a_thin_web_beside_a_clamp_is_no_pass_where_it_breaks() {
+    // The 60 N act 6.4 mm above the middle of a web of 12 mm × 1.2 mm: a shear stress of 71 MPa
+    // (thin rectangle), 123 MPa von Mises with the bending, a safety factor of 0.41.
+    let (code, out) = simulate(
+        "web",
+        r#"
+fn main() {
+    process fdm { infill: 1.0 };
+    let bar = box(14mm + 3.4mm, 12mm, 14mm);
+    let part = cut(bar, move(box(3.4mm + 1mm, 14mm, 14mm), -1mm, -1mm, 1.2mm));
+    part.material = pla;
+    let push = load_case(part, [fixture(move(box(1mm, 12mm, 14mm), -1mm, 0mm, 0mm))], [force(move(box(1mm, 12mm, 14mm), 14mm + 3.4mm, 0mm, 0mm), (0N, 60N, 0N))]);
+    obligation(safety_factor(part, push) >= 2.0, fdm);
+    emit part;
+}
+"#,
+    );
+    assert_eq!(code, Some(1), "{out}");
+    let factor = safety_factor_note(&out, "part / push");
+    assert!((factor / 0.41 - 1.0).abs() < 0.1, "{factor}");
 }
 
 /// A beam on a 2 mm x 2 mm foot that stands on a plate, both parts clamped at their far ends and

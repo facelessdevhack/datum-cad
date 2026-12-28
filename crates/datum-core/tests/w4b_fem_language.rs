@@ -13,11 +13,11 @@ use datum_core::discharge::{
 };
 use datum_core::fem_run::{run_fem_cases, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{
-    FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak, FemExtremum,
-    FemForceReport, FemGoverningEdge, FemIndeterminate, FemInvalid, FemJointReport, FemLayerPeak,
-    FemLevel, FemMemberReport, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor,
-    FemStressMode, FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult,
-    Handle, StubBackend,
+    FemAssemblyReport, FemBound, FemCase, FemChanges, FemCoarseCause, FemEdgeKind, FemEdgePeak,
+    FemExtremum, FemForceReport, FemGoverningEdge, FemIndeterminate, FemInvalid, FemJointReport,
+    FemLayerPeak, FemLevel, FemMemberReport, FemOutcome, FemQuantity, FemRegionKind, FemRemedy,
+    FemReport, FemRun, FemSafetyFactor, FemStressMode, FemTimings, FemTool, FemZone,
+    GeometryBackend, GeometryError, GeometryResult, Handle, StubBackend,
 };
 use datum_core::ir::{CompareOp, Design, FemCaseId, Metric};
 use datum_core::pipeline::{compile, CompileResult};
@@ -720,6 +720,8 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
         run: FemRun {
             coarse: level(),
             refined: level(),
+            finer_mesh_size: None,
+            deflects_more: false,
             auto_mesh_size: true,
             exclusion_distance: 2.0,
             fixtures: Vec::new(),
@@ -979,6 +981,111 @@ fn an_indeterminate_case_carries_its_reason_and_code() {
             assert!(o.detail.contains(needle), "{} lacks {needle}", o.detail);
         }
     }
+}
+
+#[test]
+fn a_part_that_deflects_more_than_measured_fails_above_its_limit_and_never_passes() {
+    let d = accepted(&beam_src("", ""));
+    // `max_deflection(body, bend) <= 1.5mm`.
+    let status =
+        |deflection: f64, deflects_more: bool, stops: fn(Box<FemRun>) -> FemIndeterminate| {
+            let FemOutcome::Measured(m) = report(3.0, deflection, FemBound::Settled, false) else {
+                unreachable!()
+            };
+            let mut run = m.run.clone();
+            run.deflects_more = deflects_more;
+            run.coarse.max_deflection = deflection;
+            run.refined.max_deflection = deflection;
+            let outcome = FemOutcome::Indeterminate(Box::new(stops(Box::new(run))));
+            let mut b = Scripted::new(outcome);
+            discharge_with(&d, &mut b, &fem_opts()).results[1].status
+        };
+    let infill = |run| FemIndeterminate::TooCoarse {
+        cause: FemCoarseCause::InfillBehindWall,
+        member: None,
+        safety_factor: 3.0,
+        settled: true,
+        location: [0.0; 3],
+        remedy: FemRemedy::Time,
+        run,
+    };
+    let corner = |run| FemIndeterminate::NonConverged {
+        quantity: FemQuantity::MaxVonMises,
+        coarse: 1.0,
+        refined: 2.0,
+        relative_change: 0.5,
+        tolerance: 0.1,
+        location: [0.0; 3],
+        member: None,
+        peak_surface: None,
+        run,
+    };
+    for stops in [infill, corner] {
+        assert_eq!(status(2.0, true, stops), Status::Fail);
+        assert_eq!(status(1.0, true, stops), Status::Indeterminate);
+    }
+    assert_eq!(status(1.0, false, corner), Status::Pass);
+}
+
+#[test]
+fn a_case_that_is_too_coarse_names_what_gives_it_its_number() {
+    let hint = |remedy| {
+        let FemOutcome::Measured(m) = report(3.0, 1.0, FemBound::Settled, false) else {
+            unreachable!()
+        };
+        let i = FemIndeterminate::TooCoarse {
+            cause: FemCoarseCause::InnerRound { radius: 0.2 },
+            member: None,
+            safety_factor: 3.0,
+            settled: true,
+            location: [0.0; 3],
+            remedy,
+            run: Box::new(m.run.clone()),
+        };
+        i.hint()
+    };
+    let size = |tetrahedra| {
+        hint(FemRemedy::MeshSize {
+            size: 0.418,
+            tetrahedra,
+        })
+    };
+    assert!(size(900_000).contains("a mesh size of at most 0.418 mm"));
+    // Never less than the million that a mesh may have anyway: other cases may need it.
+    let few = hint(FemRemedy::Tetrahedra(200_000));
+    assert!(few.contains("DATUM_FEM_ELEMENTS=1000000"), "{few}");
+    assert!(hint(FemRemedy::Time).contains("DATUM_FEM_TIMEOUT"));
+    // More than the solver takes: neither a size nor a number of tetrahedra helps.
+    for hopeless in [size(1_300_000), hint(FemRemedy::Tetrahedra(1_300_000))] {
+        assert!(hopeless.contains("enlarge the radius"), "{hopeless}");
+        assert!(!hopeless.contains("0.418 mm"), "{hopeless}");
+        assert!(!hopeless.contains("DATUM_FEM_ELEMENTS"), "{hopeless}");
+    }
+}
+
+#[test]
+fn a_safety_factor_that_is_too_low_before_the_hidden_stress_is_a_failure() {
+    let d = accepted(&beam_src("", ""));
+    // `safety_factor(body, bend) >= 2`.
+    let status = |safety_factor: f64, settled: bool| {
+        let FemOutcome::Measured(m) = report(3.0, 1.0, FemBound::Settled, false) else {
+            unreachable!()
+        };
+        let i = FemIndeterminate::TooCoarse {
+            cause: FemCoarseCause::InnerRound { radius: 0.2 },
+            member: None,
+            safety_factor,
+            settled,
+            location: [0.0; 3],
+            remedy: FemRemedy::Time,
+            run: Box::new(m.run.clone()),
+        };
+        let mut b = Scripted::new(FemOutcome::Indeterminate(Box::new(i)));
+        discharge_with(&d, &mut b, &fem_opts()).results[0].status
+    };
+    assert_eq!(status(1.9, true), Status::Fail);
+    assert_eq!(status(1.9, false), Status::Indeterminate);
+    assert_eq!(status(2.1, true), Status::Indeterminate);
 }
 
 #[test]

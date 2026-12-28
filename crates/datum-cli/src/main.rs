@@ -591,19 +591,15 @@ enum Command {
         printed_threads: bool,
     },
 
-    /// Solve the assembly and report its instructions, loose/collision verdicts,
-    /// fastener ACCESSIBILITY, and collision-free INSERTION ORDER.
+    /// Solve the assembly and check it: every part held, nothing collides as built or on the way,
+    /// it can be put together, and its requirements hold.
     ///
-    /// Compiles the source (same checks as `check`), then derives every sub-part's
-    /// position from the connector graph (propagated from the ground part), runs the
-    /// no-loose-parts (DOF) check, the pairwise assembly-collision check, the
-    /// fastener/tool ACCESSIBILITY check (per bolted fastener: REACHABLE /
-    /// OBSTRUCTED-by-part), and the collision-free INSERTION-ORDER search (the
-    /// ordered part list, or the blocked parts), all in the solved positions, and
-    /// prints a deterministic, ordered assembly instruction sequence. A form-fit `nest`
-    /// is PROVEN retained (lift-out and spin) with real geometry. Every joint with a
-    /// range is swept over it, and the requirements (`obligation(…)`) are measured as
-    /// `datum verify` measures them.
+    /// Places every part by its connectors (the first one is the ground), takes every joint with
+    /// a range through it, one drive at a time, with the linkages solved, proves that no part comes loose or collides,
+    /// between the positions too, finds an order in which everything goes in, with room for the
+    /// tool at every bolt, and measures the requirements (`obligation(…)`) as `datum verify`
+    /// does. Prints that and the mounting instructions. How to write a machine and what the
+    /// answers mean: `datum help mechanisms`.
     ///
     /// Exits 1 if any part is LOOSE, any pair COLLIDES (as built or on the way), any
     /// fastener is OBSTRUCTED, no insertion order exists or a requirement FAILS; 3 if
@@ -612,7 +608,7 @@ enum Command {
     ///
     /// `--json` also hands out the machine as numbers: what can move, joints, bodies,
     /// motions with the gap of every pair, what holds each part, and with `--poses`
-    /// where everything stands (docs/CLI.md).
+    /// where everything stands: `datum help records`.
     ///
     /// With `-o out.step` it also writes ONE assembled STEP: every member at its
     /// solved pose as a separate named, coloured solid (names from the
@@ -984,6 +980,8 @@ fn main() -> ExitCode {
     if std::env::var_os("MESA_LOG").is_none() {
         std::env::set_var("MESA_LOG", "null");
     }
+    #[cfg(feature = "occt")]
+    datum_occt::measure_stacks();
     let cli = Cli::parse();
     let _ = PRINTER.set(cli.printer.clone());
     if let Command::Check { report: flags, .. }
@@ -3598,6 +3596,11 @@ fn assemble_deliverable(
     }
 
     let solved = solve(design, &graph);
+    let unplaced = datum_core::stack_height::diagnostics(design, &graph);
+    if !unplaced.is_empty() {
+        report::diagnostics(&unplaced, source);
+        return assemble_the_rest(design, source, &graph, &solved);
+    }
     // The assembly CHECK VIEW (printed threads as conservative cylinders, screwed parts
     // as their turn envelopes) for collision / access / insertion; the design itself for
     // the retention proofs and the export. Identical to `design` without printed threads.
@@ -3721,6 +3724,89 @@ fn assemble_deliverable(
     })
 }
 
+fn report_loose(design: &datum_core::ir::Design, loose: &datum_core::assembly::LooseReport) {
+    if loose.has_loose() {
+        for l in &loose.loose {
+            let residual = if l.residual.is_empty() || l.detail.is_some() {
+                String::new()
+            } else {
+                format!(": residual free DOF {}", l.residual.describe())
+            };
+            let detail = l
+                .detail
+                .as_ref()
+                .map(|d| format!(": {d}"))
+                .unwrap_or_default();
+            let dovetail_only = l.reason == datum_core::assembly::LooseReason::Unretained
+                && !l.claims.is_empty()
+                && l.claims
+                    .iter()
+                    .all(|c| datum_core::assembly::claim_is_dovetail(design, c));
+            report::loose(
+                l.reason.status(),
+                format_args!(
+                    "part #{} ({}){residual}{detail}",
+                    l.member,
+                    if dovetail_only {
+                        "not held in its dovetail: nothing holds the slide back out"
+                    } else {
+                        l.reason.label()
+                    },
+                ),
+            );
+        }
+    } else {
+        report::line("no loose parts: every sub-part is constrained to ground");
+    }
+}
+
+fn report_pairs(collision: &datum_core::assembly_collision::CollisionReport) {
+    for p in &collision.pairs {
+        report::check(
+            "part pairs",
+            p.status,
+            p.status.tag(),
+            format_args!("parts #{} / #{} — {}", p.a, p.b, p.detail),
+        );
+    }
+}
+
+/// The checks of an assembly in which a part has no place: what is loose or collides whatever that place is.
+fn assemble_the_rest(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+) -> ExitCode {
+    let root = datum_core::history::assembly_root(design);
+    let placed = root.and_then(|root| datum_core::stack_height::placed_only(design, root));
+    let design = placed.as_ref().map_or(design, |(placed, _)| placed);
+    let (loose, retention) = loose_report(design, graph, solved, &[]);
+    let retention = datum_core::retention::retention_diagnostics(design, &retention);
+    report::diagnostics(&retention, source);
+    report_loose(design, &loose);
+    let check = datum_core::mechanism::check_view(design);
+    let collision = collision_report(&check, design, graph);
+    report_pairs(&collision);
+    let collides = collision
+        .pairs
+        .iter()
+        .any(|p| p.status == datum_core::discharge::Status::Fail);
+    if loose.has_definite_loose() {
+        report::error("the assembly has loose (under-constrained) part(s)");
+        return ExitCode::FAILURE;
+    }
+    if collides {
+        report::error("the assembly has colliding part(s)");
+        return ExitCode::FAILURE;
+    }
+    report::error(format_args!(
+        "not every part of the assembly has its place (indeterminate), so no more of it was checked; \
+         treat as NOT verified — exit {EXIT_INDETERMINATE}"
+    ));
+    ExitCode::from(EXIT_INDETERMINATE)
+}
+
 /// The gate's insertion order [`assemble_deliverable`] reuses for the deliverable over
 /// `graph` (a jointed deliverable's: the gate solved it on the same graph), if any.
 fn deliverable_gate_order<'a>(
@@ -3808,39 +3894,7 @@ fn report_checks(
         ));
     }
     report::diagnostics(&retention_diags, source);
-    if loose.has_loose() {
-        for l in &loose.loose {
-            let residual = if l.residual.is_empty() || l.detail.is_some() {
-                String::new()
-            } else {
-                format!(": residual free DOF {}", l.residual.describe())
-            };
-            let detail = l
-                .detail
-                .as_ref()
-                .map(|d| format!(": {d}"))
-                .unwrap_or_default();
-            let dovetail_only = l.reason == datum_core::assembly::LooseReason::Unretained
-                && !l.claims.is_empty()
-                && l.claims
-                    .iter()
-                    .all(|c| datum_core::assembly::claim_is_dovetail(design, c));
-            report::loose(
-                l.reason.status(),
-                format_args!(
-                    "part #{} ({}){residual}{detail}",
-                    l.member,
-                    if dovetail_only {
-                        "not held in its dovetail: nothing holds the slide back out"
-                    } else {
-                        l.reason.label()
-                    },
-                ),
-            );
-        }
-    } else {
-        report::line("no loose parts: every sub-part is constrained to ground");
-    }
+    report_loose(design, &loose);
 
     // With the jobs on their own threads, this thread runs its own remaining checks (an
     // unsettled motion check, the accessibility scan) before it waits for them; otherwise
@@ -3853,14 +3907,7 @@ fn report_checks(
 
     // (3) Assembly collision in the solved positions.
     let collision = jobs.collision.get();
-    for p in &collision.pairs {
-        report::check(
-            "part pairs",
-            p.status,
-            p.status.tag(),
-            format_args!("parts #{} / #{} — {}", p.a, p.b, p.detail),
-        );
-    }
+    report_pairs(&collision);
     // A `panel_mount(hole, part, nut)`'s nut against every member but its own part.
     for n in &collision.nuts {
         report::check(
@@ -6720,6 +6767,27 @@ fn discharge_obligations(
     discharge_obligations_with_backend(design, source, within, fem, (roots, ways), None)
 }
 
+/// A design without obligations: it is verified where each part of it has its place.
+fn nothing_to_discharge(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    roots: &[datum_core::ir::ShapeId],
+) -> ExitCode {
+    let graphs = datum_core::joint::deliverable_graphs(design, roots);
+    let unplaced = |g| datum_core::stack_height::diagnostics(design, g);
+    let unplaced: Vec<datum_core::Diagnostic> = graphs.iter().flat_map(unplaced).collect();
+    if unplaced.is_empty() {
+        report::line("OK: no obligations to discharge");
+        return ExitCode::SUCCESS;
+    }
+    report::diagnostics_once(&unplaced, source);
+    report::error(format_args!(
+        "not every part of what is emitted has its place, so the design was not verified — exit \
+         {EXIT_INDETERMINATE}"
+    ));
+    ExitCode::from(EXIT_INDETERMINATE)
+}
+
 #[cfg(feature = "occt")]
 fn discharge_obligations_with_backend(
     design: &datum_core::ir::Design,
@@ -6731,8 +6799,7 @@ fn discharge_obligations_with_backend(
 ) -> ExitCode {
     use datum_core::discharge::Status;
     if design.obligations.is_empty() {
-        report::line("OK: no obligations to discharge");
-        return ExitCode::SUCCESS;
+        return nothing_to_discharge(design, source, roots);
     }
 
     let mut owned_backend;
@@ -6814,7 +6881,7 @@ fn discharge_obligations_with_backend(
             report.indeterminate()
         )),
         Status::Indeterminate => report::error(
-            "an emitted deliverable could NOT be built, so the design was not verified — exit 3",
+            "an emitted deliverable could NOT be built, or not with all of its parts, so the design was not verified — exit 3",
         ),
         // (The sum says it.)
         Status::Pass if within.short() => {}
@@ -6954,8 +7021,7 @@ fn discharge_obligations(
     _ways: &[gaps::Way],
 ) -> ExitCode {
     if design.obligations.is_empty() {
-        report::line("OK: no obligations to discharge");
-        return ExitCode::SUCCESS;
+        return nothing_to_discharge(design, source, roots);
     }
     // Where a part is needs no kernel.
     let placed = placed(design, roots);

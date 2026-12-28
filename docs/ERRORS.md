@@ -892,6 +892,20 @@ fasteners are reachable. Where one call writes several, one message says how man
 **Fix:** bind the feature once with `let` and use that name in both places, or remove the
 connector.
 
+#### E0369 — a part has no place in its stack (genuinely fires, `datum verify`, `datum assembly`, `datum build -o`)
+A `bolt` / face mate without locators stacks its parts along `+Z` so that flat faces of them touch
+([LANGUAGE.md §9.1](../LANGUAGE.md#91-located-interfaces-and-frame-mated-connectors)). This is said where they cannot: no flat faces that look along `Z` meet
+over 1 mm² (a slope, an edge, a crest), another face is then inside the other part, or the kernel cannot
+tell. The part is INDETERMINATE, and so is what depends on its place. All else is decided: `datum verify`
+and `datum assembly` exit `1` on a fault that is one wherever the part stands (a requirement between other parts,
+a loose part, two others that collide), else `3`. No file is written (`build -o`: exit `1`). The parametric
+export says `E0369` also for a height that only a measurement tells: it has no expression that follows the parameters.
+**Fix:** give both sides of the mate a locator.
+
+#### W0370 — a part has no place in its stack (warning)
+`E0369`, told by every command that compiles the design. `datum check` accepts it, since nothing it judges
+needs the place. **Fix:** as for `E0369`.
+
 #### E0335 — too many groups inside one another (genuinely fires, `check`)
 Connectors place the parts of a group inside a part (`E0338`), and the groups in it come first. Each group
 that is inside another one costs one more evaluation of the design, and after 128 of them this is the error,
@@ -1054,6 +1068,10 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
   on the way. Give them play, or make the stop a real face.
+- ``… the finished geometry does not show the `rail`'s guide inside its carriage's bore nor its carriage's
+  tenon held in a groove of its guide …``: name first the side of the `rail` that goes round the other (the
+  groove, the sleeve, the bore). For a sled that grips the bar of its base that is `rail(sled, base, -65mm, 0mm)`,
+  not `rail(base, sled, 0mm, 65mm)`. Longer locators do not help there.
 - ``part #… is in the way, but its own retention is not proven``: hold that part first.
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
@@ -2559,12 +2577,22 @@ geometry within one refined element of the peak:
   elements stop at 0.500 mm): give the load case a mesh size of at most 0.838 mm … ``), or enlarge
   the radius.
 
+The same code says that nothing grew, but both meshes are too coarse for a stress, also after the
+second try with a finer one (LANGUAGE.md §9.2): `` NOT SETTLED: the meshes (h = 8.000 mm and
+4.800 mm) are too coarse for the infill behind a wall, through which the load goes at … ; the safety
+factor is lower than the 8.4930 they agree on ``, or `` … for a hole or inner rounding of radius
+0.200 mm in stressed material … ``, or `` … for the stress between two clamped or sharp edges
+3.400 mm apart … ``. **Fix:** what the message names: a mesh size, `DATUM_FEM_ELEMENTS=<n>` in the
+environment for a mesh of so many tetrahedra (fine only where it has to be), a larger
+`DATUM_FEM_TIMEOUT`, or a change of the part where no mesh that can be solved shows that stress. A
+`safety_factor >=` that the agreed value already violates is a FAIL, not this code.
+
 Exit 3.
 
 #### W0803 — FEM resource limit (element cap / timeout)
-The mesh would exceed the element cap (1,000,000 tetrahedra), or a mesh or solve exceeded its
+The mesh would exceed the element cap (1,000,000 tetrahedra, or `DATUM_FEM_ELEMENTS`), or a mesh or solve exceeded its
 deadline (600 s by default). Datum kills the Gmsh worker at the deadline. The native solver
-cancels at computation checkpoints and waits for an active library call to return. Exit 3. **Fix:** give `load_case` a larger mesh size.
+cancels at computation checkpoints and waits for an active library call to return. Exit 3. **Fix:** give `load_case` a larger mesh size, or set `DATUM_FEM_TIMEOUT`.
 
 #### W0804 — FEM pipeline failure (or a numerically zero response)
 gmsh could not mesh the part, the structural solver failed, a part / region did not build, or another pipeline
@@ -4350,7 +4378,8 @@ disambiguation.
 - **`E0465` (geom): bore_hole blank has no IR-knowable `+Z` extent on the bore axis.** `bore_hole` drills a
   fixed `+Z` hole at the origin and sizes AND places its cutter from the blank's symbolic `+Z` interval. The
   interval is exact for a cylinder/box/gear-derived solid sitting on the `+Z` axis at the origin; a `+Z`
-  `move` is fine (the cutter follows it) and a rotation **about `+Z`** is fine (it commutes with the bore).
+  `move` is fine (the cutter follows it) and a rotation **about `+Z`** is fine (it commutes with the bore),
+  and so are `cut`, `intersect`, `fillet` and `chamfer`, which keep the blank within that interval.
   But an **XY move** (off the bore axis), a **rotation off `+Z`**, a **`union`**, or an **imported B-rep**
   has no IR-knowable through-extent → E0465. Note: every rotation in a chain must individually be about `+Z`
   — composed off-`+Z` rotations that net to a `+Z` rotation are still rejected (by design, the reader is

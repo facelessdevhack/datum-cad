@@ -42,6 +42,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     tree_walk.rs             the walk down the tree of a part that knows where each shape stands, through `move`, `rotate`, `mirror` and patterns (printed threads, texts)
     assembly.rs              connector-pair graph solver
     seating.rs               which member a connector seats (the one rule every reader of the graph asks), where the parts of a group inside a part stand (`eval::settled` evaluates again and builds the group with them there, `Design::seated`; E0335), and the connectors that would move a part or a group but place none (E0336–E0339)
+    stack_height.rs          where the parts stand that bolts and face mates without locators stack along `+Z` (E0369, W0370): read from the construction, else measured once in the evaluation (`eval::settled`) by the kernel that the program names (`measure_with`, called first in `main`) and kept in `Design::stacks`; stack_height/kernel.rs: the flat faces of two parts that meet, the farthest first, and what else the two share there
     assembly_collision.rs    collision detection
     retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/slide_off.rs: what stops a part before it is off its pin / guide; retention/everywhere.rs: whether that holds at every angle and place the part can be in, else an angle at which it comes off (retention/wall.rs: the search over angles and play; retention/plan_view.rs: a body's section across the axis from its collision mesh; retention/way_round.rs: the angles at which something is in the way; retention/turns.rs: the angles a joint can take); retention/bore.rs: how far a pin holds a hub sideways, with how much play, and where it is off; retention/body.rs: the material of a whole rigid body along rays; retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays; retention/sections.rs: how far that capture reaches, over many sections of the carriage; retention/travel.rs: the run-off proof of a `rail_along` carriage, or of the track over a fixed one (a stop before either end of its path, its capture in the path's sections); retention/follow.rs: that capture between two sections, the guide's walls followed along the path by exact rays; retention/slid.rs: the numbers of a claim
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
@@ -133,6 +134,7 @@ crates/datum-cli/     binary `datum`: CLI driver (src/gaps.rs: the `gap:` lines 
   tests/cli_mounting_steps.rs  every step the viewer shows, over all examples and fixtures, and its motions against the kernel: nothing goes through anything
   tests/cli_mcp.rs           `datum mcp` over stdio as a client sees it; tests/cli_viewer.rs: `datum configure` over the socket; tests/cli_configure_render.rs: `--render`
   tests/cli_export_bytes_golden.rs  the bytes of every file `datum export` writes for every example
+  tests/cli_guides.rs        the programs and quoted lines of the two short guides, and the one-line examples of `datum help <name>`
 crates/datum-view/    the viewer itself, an egui + wgpu app (wasm in the browser, native in its tests)
   src/viewport/              the 3D view, drawn by datum-render: what the pointer does, picking, the arrow that moves the cut, dimensions; snap.rs: the point one measures from (what is near the pointer, what is in sight, which goes first), border.rs: where a face ends and only its surface goes on, live.rs: measurements as they are drawn; `Viewport::set_arrangement`: bodies away from their places, picked in their own frames
   src/scroll.rs              what scrolling does: tells two fingers on a touchpad from a mouse wheel, per gesture, and what browsers send for each
@@ -287,7 +289,9 @@ MiB (default 256, least recently used entries evicted). Entries hold the reporte
 numbers only (per-node fields only when a VTU is requested); a cache that cannot be
 written is a warning on the result, never a lost result. `DATUM_FEM_TIMEOUT` (seconds, read by the
 CLI) sets the deadline for each mesh or solve (default 600 s — an assembly's
-contact solve on a big part can need more). The Gmsh worker is killed at its deadline. The native solver cancels at computation checkpoints and waits for an active library call to return; `DATUM_FEM_KEEP=1` keeps the scratch
+contact solve on a big part can need more). `DATUM_FEM_ELEMENTS` (read by the CLI, too) sets the most
+tetrahedra of a mesh, and lets a mesh that datum makes finer by itself have as many; a case that ran out
+of time for that one is not cached. The Gmsh worker is killed at its deadline. The native solver cancels at computation checkpoints and waits for an active library call to return; `DATUM_FEM_KEEP=1` keeps the scratch
 directories (the Gmsh meshes and logs) for debugging.
 
 Gate-verdict cache (read by the CLI only): the D13 pre-write gate's verdict — every
