@@ -1876,7 +1876,7 @@ Every keyed joint that passes (or cannot decide) its proofs is retained only INS
 operating range; the warning names the escape pose and how far it lies beyond the range
 (decision D14). A ball's retention is also checked at every REACHABLE tilt up to the physical
 stop (the neck meets the rim); a reachable pose where it comes apart is a second `W0720`
-(`… nothing stops the neck before that pose`):
+(`… nothing stops the neck before that pose`; `it may come apart …` where that could not be decided):
 `` retention is CONDITIONAL — it comes apart if twisted 90° about the neck (retention is
 lost beyond ±51.5° twist, 21.5° past the … operating range) ``. Only a `snap` joint (or a
 proven retaining part) is unconditional. Not an error.

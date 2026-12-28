@@ -59,7 +59,7 @@
 //! ## Determinism
 //!
 //! Channels are checked in source / [`crate::ir::ShapeId`] order (a `Vec` scan over
-//! [`crate::ir::Design::shapes`], never a `HashMap`), and each channel's verdict is a
+//! [`crate::ir::Design::shapes`]), and each channel's verdict is a
 //! pure function of the (bounded, fixed-order) sweep — so the report is reproducible.
 
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;

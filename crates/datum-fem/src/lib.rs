@@ -68,31 +68,17 @@
 //!
 //! ## Guarantees
 //!
-//! * **Bounded** (A4): every subprocess has a wall-clock limit
-//!   ([`Limits::timeout`], default 600 s) and every mesh an element cap
-//!   ([`Limits::element_cap`], default 1,000,000 tetrahedra), checked before
-//!   3D meshing from the solid volume and again on the written mesh.
-//! * **No false PASS** (A8): empty regions, missing fixture, no load, a load
-//!   swallowed by a fixture, unconstrained mesh pieces → typed errors; a
-//!   stress that grows under mesh refinement outside the singular-edge zone
-//!   (a point-like load, an unresolved concentration) →
-//!   [`Convergence::NonConverged`] naming the location, never a number.
-//! * **Never on the unsafe side**: the convergence gate is one-sided
-//!   (approximate FEM, user decision D1). Every reported value is the larger
-//!   of the base- and refined-mesh values; a value that shrank under
-//!   refinement is reported as a [`Bound::MeshLimitedUpperBound`]. See
-//!   [`analysis`] for the rule.
+//! * **One-sided convergence gate** (approximate FEM, user decision D1): see
+//!   [`analysis`]. Of the two meshes' values the larger is reported, which can
+//!   still be below the true one.
 //! * **Deterministic**: Gmsh uses one thread and the numerical backend uses deterministic ordering; all iteration is over `Vec`s / sorted keys. Identical inputs give
 //!   identical numbers run-to-run (tested).
 //! * **Units**: millimetres, newtons, megapascals throughout.
 //! * **Print strength in three modes**: in-plane von Mises vs XY strength,
 //!   and the interlayer traction (tension across and shear along the layer
 //!   plane) vs Z strength ([`StressDirection`]).
-//! * **Sandboxed input**: production accepts STEP bytes only; gmsh `.geo`
-//!   scripts (which can run shell commands) need the test-only `geo-script`
-//!   feature.
-//! * **Cache keyed on the code**: [`SOURCE_HASH`] (a build-time hash of this
-//!   crate's source) is part of every cache key.
+//! * **Input**: STEP bytes; gmsh `.geo` scripts only with the test-only
+//!   `geo-script` feature.
 //!
 //! ## Print-aware material model
 //!
@@ -107,12 +93,7 @@
 //! singularities of the model; nodes within [`Settings::exclusion`] (default:
 //! one base mesh size; a re-entrant edge's `√2 ×` the print shell depth more when the
 //! infill is softer than the shell) of such an edge form its edge zone, which the
-//! convergence gate does not judge. A zone whose peak GROWS under mesh
-//! refinement is singular: it never governs the safety factor and is reported
-//! separately ([`Reported::edge_peaks`]); a zone whose peak settles counts like
-//! any stress. See [`solve`] and [`analysis`].
-
-#![warn(missing_docs)]
+//! convergence gate does not judge. See [`solve`] and [`analysis`].
 
 pub mod analysis;
 pub mod assembly;

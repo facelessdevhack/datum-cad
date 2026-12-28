@@ -1,5 +1,3 @@
-//! Direction and limit tests of the approximate two-zone print model.
-
 mod common;
 
 use common::*;
@@ -30,7 +28,6 @@ fn run(geometry: &Geometry, case: &LoadCase, print: &PrintModel, h: f64) -> Anal
 
 #[test]
 fn lower_infill_deflects_more() {
-    // Direction of the zone model at one fixed mesh (no gate needed).
     let g = box_geo(100.0, 10.0, 10.0);
     let case = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
         "tip",
@@ -116,9 +113,6 @@ fn sparse_infill_box_beam_matches_thin_wall_theory() {
         an.refined.elements,
         an.convergence
     );
-    // The shell model converges from above, so the one-sided gate accepts
-    // it: settled, or a mesh-limited upper bound — never refused, never a
-    // value below either mesh's.
     let r = an
         .result()
         .expect("a smooth thin-wall beam is accepted (settled or upper bound)");
@@ -150,7 +144,6 @@ fn sparse_infill_box_beam_matches_thin_wall_theory() {
     );
     assert!((r.max_deflection.value - delta).abs() / delta < 0.08);
     assert!((f.max_deflection.value - delta).abs() / delta < 0.08);
-    // Strain equivalence: strengths are never scaled; SF from the envelope.
     let sf = r.safety_factor;
     assert!(sf.strength == 50.0 || sf.strength == 30.0);
     assert!((sf.value - sf.strength / sf.stress).abs() < 1e-12);
@@ -236,11 +229,103 @@ fn thin_shell_only_part_equals_solid() {
     }
 }
 
-/// Reviewer probe (interlayer shear): a 10×10×60 bar printed upright and
-/// twisted by a 5 N·m couple. In-plane von Mises alone gives SF ≈ 1.12 (a
-/// false PASS); the shear on the layer plane, τ ≈ T / (0.208·a³) = 24.0 MPa,
-/// gives the interlayer SF 30 / (√3·24) ≈ 0.72: the part fails between its
-/// layers.
+#[test]
+fn the_mesh_holds_as_much_solid_wall_as_the_print() {
+    // A 24 × 12 × 12 mm block with 2 mm walls: a core of 20 × 8 × 8 mm.
+    let g = box_geo(24.0, 12.0, 12.0);
+    let case = LoadCase::new("pull").fix("root", plane_x(0.0)).force(
+        "end",
+        plane_x(24.0),
+        [100.0, 0.0, 0.0],
+    );
+    let (m, walls) = (pla(), 24.0 * 12.0 * 12.0 - 20.0 * 8.0 * 8.0);
+    // Walls of three lines instead of four, 1.5 mm.
+    let one_line_less = 24.0 * 12.0 * 12.0 - 21.0 * 9.0 * 9.0;
+    let p = PrintModel {
+        perimeters: 4,
+        line_width: 0.5,
+        ..print(0.2, [0.0, 0.0, 1.0])
+    };
+    let problem = Problem {
+        geometry: &g,
+        case: &case,
+        material: &m,
+        print: &p,
+    };
+    for h in [5.0, 2.5] {
+        let s = engine()
+            .solve(&problem, h, FixtureExclusion::MeshSize, &Limits::default())
+            .unwrap();
+        let mesh = &s.field.mesh;
+        let solid: f64 = mesh
+            .elements
+            .iter()
+            .zip(&s.field.shell_level)
+            .map(|(e, &level)| {
+                let [a, b, c, d] = [0, 1, 2, 3].map(|i| mesh.nodes[e[i] as usize]);
+                let [u, v, w] = [b, c, d].map(|q| [q[0] - a[0], q[1] - a[1], q[2] - a[2]]);
+                let volume = u[0] * (v[1] * w[2] - v[2] * w[1])
+                    + u[1] * (v[2] * w[0] - v[0] * w[2])
+                    + u[2] * (v[0] * w[1] - v[1] * w[0]);
+                f64::from(level) / 64.0 * volume.abs() / 6.0
+            })
+            .sum();
+        eprintln!("h {h}: {solid} mm³ of {walls} mm³ of wall");
+        assert!(
+            (solid - walls).abs() < 0.1 * (walls - one_line_less),
+            "at h = {h} mm the model has {solid} mm³ of solid wall, the print {walls} mm³: off by \
+             more than a tenth of a line"
+        );
+    }
+}
+
+#[test]
+fn the_default_infill_is_softer_and_more_stressed_than_a_stretch_dominated_one() {
+    let g = box_geo(40.0, 10.0, 10.0);
+    let case = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
+        "tip",
+        plane_x(40.0),
+        [0.0, 0.0, -20.0],
+    );
+    let m = pla();
+    let solve = |p: PrintModel| {
+        let problem = Problem {
+            geometry: &g,
+            case: &case,
+            material: &m,
+            print: &p,
+        };
+        let s = engine()
+            .solve(
+                &problem,
+                2.5,
+                FixtureExclusion::Distance(5.0),
+                &Limits::default(),
+            )
+            .unwrap();
+        (s.max_deflection.value, s.max_von_mises.value)
+    };
+    let default = solve(print(0.2, [0.0, 0.0, 1.0]));
+    let stretch = solve(PrintModel {
+        infill_exponent: 1.0,
+        ..print(0.2, [0.0, 0.0, 1.0])
+    });
+    eprintln!("(mm, MPa): default {default:?}, k = 1 {stretch:?}");
+    // One mesh, so nothing but roundoff blurs the order.
+    assert!(
+        default.0 > stretch.0 * (1.0 + 1e-6) && default.1 > stretch.1 * (1.0 + 1e-6),
+        "with a grid infill (k ≈ 1) the part would bend by {} mm at {} MPa; datum promises {} mm \
+         at {} MPa",
+        stretch.0,
+        stretch.1,
+        default.0,
+        default.1
+    );
+}
+
+/// A 10×10×60 bar printed upright and twisted by a 5 N·m couple. In-plane von Mises alone gives SF
+/// ≈ 1.12 (a false PASS); the shear on the layer plane, τ ≈ T / (0.208·a³) = 24.0 MPa, gives the
+/// interlayer SF 30 / (√3·24) ≈ 0.72: the part fails between its layers.
 #[test]
 fn upright_bar_in_torsion_fails_in_layer_shear() {
     let (a, l, f) = (10.0, 60.0, 500.0);
@@ -287,9 +372,7 @@ fn upright_bar_in_torsion_fails_in_layer_shear() {
         .map(|(i, _)| fld.layer_shear[i])
         .fold(0.0, f64::max);
     assert!((mid - tau).abs() / tau < 0.05, "mid τ {mid} vs {tau}");
-    // In-plane alone would pass…
     assert!(m.tensile_strength_xy / r.max_von_mises.value > 1.0);
-    // …the interlayer check fails it, in shear.
     assert!(r.safety_factor.value < 1.0, "{:?}", r.safety_factor);
     assert_eq!(r.safety_factor.direction, StressDirection::LayerShear);
     assert_eq!(r.safety_factor.strength, m.tensile_strength_z);

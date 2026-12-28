@@ -23,7 +23,7 @@
 //! what `build` must reject.
 //!
 //! Determinism: the IR uses only `Vec`/`BTreeMap`, so every iteration here is in
-//! a stable (source / key) order. No `HashMap` in any output path.
+//! a stable (source / key) order.
 
 use std::collections::{BTreeMap, BTreeSet};
 

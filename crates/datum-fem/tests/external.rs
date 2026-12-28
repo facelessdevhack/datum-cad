@@ -1,8 +1,3 @@
-//! `FacetSelector::External` + `FacetClassifier` (wave W4b): the batch
-//! selection path the OCCT backend uses for region solids. It must select
-//! exactly what an equivalent box selector selects, fail (never select
-//! nothing) without a classifier, and keep its key in the cache key.
-
 mod common;
 
 use common::*;
@@ -30,7 +25,6 @@ impl FacetClassifier for XClassifier {
     }
 }
 
-/// Returns one flag too few.
 struct Short;
 
 impl FacetClassifier for Short {
@@ -120,7 +114,6 @@ fn external_selector_without_a_classifier_fails_never_selects_nothing() {
         other => panic!("expected SelectorFailed, got {other:?}"),
     }
     assert!(err.is_indeterminate());
-    // A classifier returning the wrong number of flags is refused too.
     let err = engine()
         .analyze_with(
             &problem(&g, &c, &m, &p),
@@ -174,7 +167,6 @@ fn external_keys_are_part_of_the_cache_key_and_a_hit_skips_the_classifier() {
     let k1 = cache_key(&problem(&g, &c1, &m, &p), &s, &tools);
     let k2 = cache_key(&problem(&g, &c2, &m, &p), &s, &tools);
     assert_ne!(k1.hex, k2.hex);
-    // External vs Predicate with the same key string are different selectors.
     let c3 = LoadCase::new("c")
         .fix("root", FacetSelector::predicate("x<=0", |_| true))
         .force("tip", FacetSelector::external("x>=100"), [0.0, 0.0, -10.0]);
