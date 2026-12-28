@@ -8,43 +8,9 @@ use datum_core::geom::TriMesh;
 
 use crate::machine::Machine;
 
-#[cfg(feature = "occt")]
 mod mark;
 
-/// Whose files may be written over.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Own {
-    /// The way from the folder to the design's file: two designs of one name are two, and a project
-    /// that is moved as a whole stays the same.
-    design: PathBuf,
-    /// The files the design reads.
-    reads: Vec<PathBuf>,
-}
-
-impl Own {
-    pub(crate) fn new(design: &Path, dir: &Path, reads: Vec<PathBuf>) -> Own {
-        let (design, dir) = (real(design), real(dir));
-        let shared = (design.components().zip(dir.components()))
-            .take_while(|(a, b)| a == b)
-            .count();
-        let up = dir.components().skip(shared).map(|_| "..".as_ref());
-        let down = design.components().skip(shared).map(|c| c.as_os_str());
-        Own {
-            design: up.chain(down).collect(),
-            reads,
-        }
-    }
-}
-
-/// `path` without links, also where the end of it does not exist yet.
-fn real(path: &Path) -> PathBuf {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let known = path.ancestors().find_map(|up| {
-        let end = path.strip_prefix(up).ok()?;
-        Some(up.canonicalize().ok()?.join(end))
-    });
-    known.unwrap_or(path)
-}
+pub(crate) use mark::Own;
 
 /// What became of one body.
 #[derive(Clone, Debug)]
@@ -80,12 +46,13 @@ fn volume(mesh: &TriMesh) -> f64 {
 }
 
 /// Write the bodies of `m` into `dir`; one answer for each, in their order. A file there that is not
-/// an earlier export's of this design stays, and one in the way refuses all. `Err`: nothing was
-/// written.
+/// an earlier export's of this design stays, and one in the way refuses all, as does a file `beside`
+/// them that may not be written ([`Own::bars`]). `Err`: nothing was written.
 #[cfg(feature = "occt")]
 pub(crate) fn write(
     m: &Machine<'_>,
     (dir, own): (&Path, &Own),
+    beside: Option<&Path>,
     deflection: f64,
 ) -> Result<Vec<Written>, crate::part_export::ExportError> {
     let failed = |message: String| crate::part_export::ExportError {
@@ -124,7 +91,7 @@ pub(crate) fn write(
                     let (bytes, text) = datum_occt::stl_bytes(&mesh, deflection).map_err(|e| {
                         failed(format!("the STL of `{}`: {}", body.name, e.message))
                     })?;
-                    let name = format!("{}.stl", body.stem);
+                    let name = body.file();
                     let path = dir.join(&name);
                     if let Some(why) = text {
                         warnings.push(crate::stl_warning(&path, why, m.span(body.members[0])));
@@ -134,37 +101,75 @@ pub(crate) fn write(
                         volume: volume(&mesh),
                         triangles: mesh.tris.len(),
                     });
-                    files.push((name, own.marked(bytes)));
+                    files.push((name, bytes));
                 }
             }
         }
-        let in_the_way: Vec<String> = (files.iter())
-            .filter_map(|(name, _)| own.keeps(dir, name))
-            .collect();
-        if !in_the_way.is_empty() {
-            let them = in_the_way.join("; ");
-            return Err(failed(format!(
-                "{them}: move it away or name another folder"
-            )));
-        }
-        // The file an earlier run wrote for a body this one leaves out would pass for it.
-        let mut left: Vec<String> = Vec::new();
-        for (body, written) in m.bodies.iter().zip(&mut out) {
-            if let Written::Left { why } = written {
-                let name = format!("{}.stl", body.stem);
-                match own.keeps(dir, &name) {
-                    None => left.push(name),
-                    Some(kept) => *why += &format!(" ({kept}: it stays, and is not this body)"),
+        let made = make(dir)?;
+        let place = || -> Result<(), crate::part_export::ExportError> {
+            // (Only now it is known where `dir` leads.)
+            let there = own.at(dir).map_err(&failed)?;
+            let mut in_the_way: Vec<String> = (files.iter())
+                .filter_map(|(name, _)| there.keeps(name))
+                .collect();
+            in_the_way.extend(beside.and_then(|file| own.bars(file, &m.body_files(dir))));
+            if !in_the_way.is_empty() {
+                let them = in_the_way.join("; ");
+                return Err(failed(format!(
+                    "{them}: move it away or name another folder"
+                )));
+            }
+            // The file an earlier run wrote for a body this one leaves out would pass for it.
+            let mut left: Vec<String> = Vec::new();
+            for (body, written) in m.bodies.iter().zip(&mut out) {
+                if let Written::Left { why } = written {
+                    let name = body.file();
+                    match there.keeps(&name) {
+                        None => left.push(name),
+                        Some(kept) => *why += &format!(" ({kept}: it stays, and is not this body)"),
+                    }
                 }
             }
+            let files: Vec<(String, Vec<u8>)> = (files.into_iter())
+                .map(|(name, stl)| (name.clone(), there.marked(&name, stl)))
+                .collect();
+            let files: Vec<(String, &[u8])> = (files.iter())
+                .map(|(name, bytes)| (name.clone(), bytes.as_slice()))
+                .collect();
+            crate::part_export::write_files(dir, &files, &|name| left.iter().any(|l| l == name))?;
+            Ok(())
+        };
+        if let Err(e) = place() {
+            // (Only an empty one goes.)
+            for folder in made.iter().rev() {
+                let _ = std::fs::remove_dir(folder);
+            }
+            return Err(e);
         }
-        let files: Vec<(String, &[u8])> = (files.iter())
-            .map(|(name, bytes)| (name.clone(), bytes.as_slice()))
-            .collect();
-        crate::part_export::write_files(dir, &files, &|name| left.iter().any(|l| l == name))?;
         crate::report::diagnostics(&warnings, m.source);
         Ok(out)
     })
+}
+
+/// Makes `dir` with the folders on the way to it; those that were not there, the innermost last.
+#[cfg(feature = "occt")]
+fn make(dir: &Path) -> Result<Vec<PathBuf>, crate::part_export::ExportError> {
+    let mut made: Vec<PathBuf> = Vec::new();
+    let mut way: Vec<&Path> = dir.ancestors().collect();
+    way.reverse();
+    for folder in way.into_iter().filter(|f| !f.as_os_str().is_empty()) {
+        match std::fs::create_dir(folder) {
+            Ok(()) => made.push(folder.canonicalize().unwrap_or_else(|_| folder.into())),
+            Err(_) if folder.is_dir() => {}
+            Err(e) => {
+                for folder in made.iter().rev() {
+                    let _ = std::fs::remove_dir(folder);
+                }
+                return Err(crate::part_export::no_folder(dir, &e));
+            }
+        }
+    }
+    Ok(made)
 }
 
 /// The triangles of all parts of `body`, or why it is no closed body. `Err`: a part could not be
@@ -211,6 +216,7 @@ fn mesh_of(
 pub(crate) fn write(
     _m: &Machine<'_>,
     (dir, _): (&Path, &Own),
+    _beside: Option<&Path>,
     _deflection: f64,
 ) -> Result<Vec<Written>, crate::part_export::ExportError> {
     Err(crate::part_export::ExportError {
@@ -226,32 +232,6 @@ pub(crate) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Value: protects=the way to the design is the same before and after its folder is made, through a
-    // link too, and another one for a design of the same name elsewhere; fails_when=a second run is
-    // refused its own files, or two designs share a mark.
-    #[test]
-    fn a_design_is_known_by_its_way_from_the_folder() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let at = |p: &str| dir.path().join(p);
-        for p in ["one", "two"] {
-            std::fs::create_dir(at(p)).expect("a folder");
-            std::fs::write(at(p).join("d.datum"), "").expect("write");
-        }
-        let way = |design: &str, out: &str| Own::new(&at(design), &at(out), Vec::new()).design;
-        let before = way("one/d.datum", "out/stl");
-        assert_eq!(before, Path::new("../../one/d.datum"));
-        std::fs::create_dir_all(at("out/stl")).expect("a folder");
-        assert_eq!(way("one/d.datum", "out/stl"), before);
-        assert_eq!(way("one/../one/./d.datum", "out/stl"), before);
-        assert_ne!(way("two/d.datum", "out/stl"), before);
-        assert_eq!(way("one/d.datum", "one"), Path::new("d.datum"));
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(at("out"), at("link")).expect("a link");
-            assert_eq!(way("one/d.datum", "link/stl"), before);
-        }
-    }
 
     #[test]
     fn the_triangles_of_a_tetrahedron_enclose_a_sixth() {

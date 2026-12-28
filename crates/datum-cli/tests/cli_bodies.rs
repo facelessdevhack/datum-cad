@@ -419,6 +419,22 @@ fn a_file_that_is_not_this_exports_is_left_alone() {
     assert_eq!(code, 1, "{said}");
     assert!(said.contains("E0510"), "{said}");
     assert!(block_of(&at.join("out")) == first, "{said}");
+    // A folder that is not there yet and leads back is this folder.
+    std::fs::write(at.join("out/block.stl"), "mine").expect("write");
+    let (code, said) = run(at, "new/../out");
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("E0510"), "{said}");
+    assert_eq!(block_of(&at.join("out")), b"mine", "{said}");
+    assert!(!at.join("new").exists());
+    // The mark is that of one body and of a whole file.
+    std::fs::copy(at.join("out/tray.stl"), at.join("out/block.stl")).expect("copy");
+    refused(at, "out", "block.stl", "the file of another body");
+    let mut header = first.clone();
+    assert_eq!(header[79], 0);
+    header[79] = b' ';
+    std::fs::write(at.join("out/block.stl"), &header).expect("write");
+    refused(at, "out", "block.stl", "an export whose header was changed");
+    std::fs::write(at.join("out/block.stl"), &first).expect("write");
     // (Its own files a design writes over.)
     std::fs::write(at.join("d.datum"), turning("7mm", boxed, "")).expect("write");
     let (_, said) = run(at, "out");
@@ -511,4 +527,88 @@ fn a_bent_leaf_is_written_bent() {
             .all(|z| hits.iter().any(|h| (h - z).abs() < 0.02)),
         "{hits:?}"
     );
+}
+
+// Value: protects=`-o` and `--bodies` write both or neither, and the STEP does not get at a file through a
+// link that is protected: one the design is made from, one that is in the way of a body; fails_when=a
+// refused `--bodies` is followed by a STEP written over the user's file, or a mesh the design imports is
+// replaced by a machine; seam=none.
+#[cfg(unix)]
+#[test]
+fn a_step_does_not_replace_what_is_protected() {
+    use std::os::unix::fs::symlink;
+    let boxed = "box(10mm, 10mm, 10mm)";
+    let dir = design(&turning("5mm", boxed, ""));
+    let at = dir.path();
+    let step = |more: &[&str]| {
+        let args = [&["assembly", "d.datum", "-o", "machine.step"], more].concat();
+        datum(at, &args)
+    };
+    let bodies = ["--bodies", "out"];
+    std::fs::create_dir(at.join("out")).expect("a folder");
+    std::fs::write(at.join("out/block.stl"), "mine").expect("write");
+    let (code, said) = step(&bodies);
+    assert_eq!(code, 1, "{said}");
+    assert!(!at.join("machine.step").exists(), "{said}");
+    symlink("out/block.stl", at.join("machine.step")).expect("a link");
+    let (code, said) = step(&bodies);
+    assert_eq!(code, 1, "{said}");
+    assert_eq!(block_of(&at.join("out")), b"mine", "{said}");
+    // The body's own file is no place for the STEP either.
+    std::fs::remove_file(at.join("out/block.stl")).expect("remove it");
+    let (_, said) = datum(at, &["assembly", "d.datum", "--bodies", "out"]);
+    let body = block_of(&at.join("out"));
+    let (code, _) = step(&bodies);
+    assert_eq!(code, 1, "{said}");
+    assert!(block_of(&at.join("out")) == body, "{said}");
+    // A mesh and the design itself, with `--bodies` and without.
+    let import = "import_geometry open \"open.stl\";\n";
+    std::fs::write(at.join("d.datum"), turning("5mm", "open", import)).expect("write");
+    open_box(at);
+    for source in ["open.stl", "d.datum"] {
+        std::fs::remove_file(at.join("machine.step")).expect("remove it");
+        symlink(source, at.join("machine.step")).expect("a link");
+        let before = std::fs::read(at.join(source)).expect("a source");
+        for more in [&[][..], &["--bodies", "fresh"]] {
+            let (code, said) = step(more);
+            assert_eq!(code, 1, "{said}");
+            let named = said.contains("E0510") && said.contains("machine.step");
+            assert!(named, "{said}");
+            assert!(std::fs::read(at.join(source)).unwrap() == before, "{said}");
+            assert!(!at.join("fresh").exists(), "{said}");
+        }
+    }
+}
+
+// Value: protects=where a joint fails its proof no body is written, and each says so; fails_when=the
+// bodies are missing from the records without a word; seam=none.
+#[test]
+fn bodies_of_a_joint_that_fails_are_told() {
+    let open = "fn main() {
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+    let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let cup = cut(fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock), move(cylinder(11.5mm, 20mm, datum_z()), 10mm, 0mm, 4mm + j.receiver_bottom));
+    cup.material = pla;
+    let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+    hanger.material = pla;
+    joint(sock, ball);
+    emit assembly(cup, hanger);
+}";
+    let dir = design(open);
+    let (code, said) = datum(
+        dir.path(),
+        &["assembly", "d.datum", "--json", "--bodies", "out"],
+    );
+    assert_eq!(code, 1, "{said}");
+    let bodies = records(&said, "body");
+    assert_eq!(bodies.len(), 2, "{said}");
+    for body in bodies {
+        assert!(
+            body["stl"].is_null() && body["reason"].is_string(),
+            "{body}"
+        );
+    }
+    assert!(!dir.path().join("out").exists());
 }

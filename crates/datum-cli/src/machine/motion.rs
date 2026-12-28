@@ -4,18 +4,26 @@ use datum_core::diag::Severity;
 use datum_core::discharge::Status;
 use datum_core::ir::MechKind;
 use datum_core::machine::Displacement;
-use datum_core::motion_check::{MotionReport, Nearest, SteppedPose, Sweep, GAP_MM, NEAR_MM};
+use datum_core::motion_check::{
+    MotionReport, Nearest, SteppedPose, Sweep, GAP_MM, NEAR_MM, NO_REST,
+};
 use serde_json::{json, Value};
 
 use super::{exact, exact_all, status, Body, Machine, Scale};
 use crate::report;
 
-/// Why the motion of a machine was not swept; `None` where it was, or where nothing drives it.
+/// Why the motion of a machine, or that of some of its drives, was not swept; `None` where it was, or
+/// where nothing drives it.
 pub(super) fn why_not_swept(m: &MotionReport) -> Option<String> {
     if let Some(why) = &m.error {
         return Some(why.clone());
     }
-    if !m.sweeps.is_empty() || m.status() == Status::Pass {
+    if !m.sweeps.is_empty() {
+        // (Swept are as many as the budget lets.)
+        let left_out = m.spring_diagnostics.first();
+        return left_out.filter(|_| !m.unswept.is_empty()).map(coded);
+    }
+    if m.status() == Status::Pass {
         return None;
     }
     let fails = m.status() == Status::Fail;
@@ -50,6 +58,7 @@ impl Machine<'_> {
             "pairs": [],
             "out_of_range": [],
             "not_closed_at_drive": [],
+            "not_settled_at_drive": [],
             "undecided": [],
         });
         let span = drive.map_or(self.span(0), |j| self.design.mech_joints[j].span);
@@ -117,6 +126,7 @@ impl Machine<'_> {
             "pairs": listed,
             "out_of_range": out_of_range,
             "not_closed_at_drive": s.unsolved.iter().map(|&q| scale.value(q)).collect::<Vec<_>>(),
+            "not_settled_at_drive": s.unsettled.iter().map(|u| scale.value(u.0)).collect::<Vec<_>>(),
             "undecided": undecided,
         });
         self.record("motion", self.design.mech_joints[s.joint].span, value);
@@ -134,6 +144,12 @@ impl Machine<'_> {
                 0 => format!("the loops do not close at driver {at}"),
                 n => format!("the loops do not close at driver {at}, and at {n} more"),
             });
+        }
+        if let Some((q, why)) = s.unsettled.first() {
+            return Some(format!(
+                "{NO_REST} at driver {}: {why}",
+                scale.shown.text(*q)
+            ));
         }
         if let Some(&(k, ..)) = s.out_of_range.first() {
             return Some(format!("{} leaves its range", self.joint_name(k)));

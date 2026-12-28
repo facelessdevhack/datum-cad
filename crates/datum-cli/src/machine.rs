@@ -2,7 +2,7 @@
 //! can move, its joints and bodies, every motion with its pairs, and where everything stands at
 //! even steps of a drive (`--poses`). With `--json` one record each, else a line.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{AssemblyGraph, LooseReport, SolveResult};
 use datum_core::diag::SourceMap;
@@ -24,9 +24,9 @@ mod retention;
 pub(crate) struct Asked<'a> {
     /// How many even steps of every drive; 0: none.
     pub(crate) poses: usize,
-    /// The file for the assembled STEP.
-    pub(crate) step: Option<&'a Path>,
-    /// The folder for one STL per body, and whose files may be written over there.
+    /// The file for the assembled STEP, and what may be written over.
+    pub(crate) step: Option<(&'a Path, &'a Own)>,
+    /// The folder for one STL per body, and what may be written over.
     pub(crate) bodies: Option<(&'a Path, &'a Own)>,
     /// Which `emit` of the program it is, from 1.
     pub(crate) number: usize,
@@ -47,6 +47,12 @@ pub(crate) struct Body {
     /// The stem of its file.
     pub(crate) stem: String,
     pub(crate) members: Vec<usize>,
+}
+
+impl Body {
+    pub(crate) fn file(&self) -> String {
+        format!("{}.stl", self.stem)
+    }
 }
 
 /// One emitted assembly.
@@ -167,6 +173,11 @@ impl<'a> Machine<'a> {
         node.map_or(Span::new(0, 0), |n| n.span)
     }
 
+    /// Where `--bodies dir` has its files.
+    pub(crate) fn body_files(&self, dir: &Path) -> Vec<PathBuf> {
+        self.bodies.iter().map(|b| dir.join(b.file())).collect()
+    }
+
     fn body_of(&self, member: usize) -> &str {
         let body = self.bodies.iter().find(|b| b.members.contains(&member));
         body.map_or("", |b| &b.name)
@@ -201,12 +212,16 @@ impl<'a> Machine<'a> {
             self.motion(sweep);
         }
         let why = motion.and_then(motion::why_not_swept);
-        if let (true, Some(why), Some(m)) = (sweeps.is_empty(), &why, motion) {
-            if unswept.is_empty() {
-                self.no_motion(None, m.status(), why);
+        if let (Some(why), Some(m)) = (&why, motion) {
+            let verdict = match sweeps.is_empty() {
+                true => m.status(),
+                false => Status::Indeterminate,
+            };
+            if sweeps.is_empty() && unswept.is_empty() {
+                self.no_motion(None, verdict, why);
             }
             for &drive in unswept {
-                self.no_motion(Some(drive), m.status(), why);
+                self.no_motion(Some(drive), verdict, why);
             }
         }
         if self.asked.poses > 0 {

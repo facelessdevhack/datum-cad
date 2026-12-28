@@ -1156,6 +1156,18 @@ impl Staging {
     }
 }
 
+/// The folder `dir` of an export cannot be made.
+pub(crate) fn no_folder(dir: &Path, why: &std::io::Error) -> ExportError {
+    ExportError {
+        diags: Vec::new(),
+        message: format!(
+            "[E0508] Error: cannot create the export directory `{}`: {why}",
+            dir.display()
+        ),
+        code: std::process::ExitCode::from(2),
+    }
+}
+
 /// Write `files` (`(file name, contents)`) into the export directory `dir` with the same
 /// discipline as the per-part export: `dir` created if missing (`E0508`, exit 2, if it cannot
 /// be), every file staged, then all moved into place at once ([`Staging`]) — and every file
@@ -1170,14 +1182,7 @@ pub(crate) fn write_files(
     stale: &dyn Fn(&str) -> bool,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ExportError> {
     let created = !dir.exists();
-    std::fs::create_dir_all(dir).map_err(|e| ExportError {
-        diags: Vec::new(),
-        message: format!(
-            "[E0508] Error: cannot create the export directory `{}`: {e}",
-            dir.display()
-        ),
-        code: std::process::ExitCode::from(2),
-    })?;
+    std::fs::create_dir_all(dir).map_err(|e| no_folder(dir, &e))?;
     let staged = || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         let staging = Staging::new(dir)?;
         for (name, contents) in files {

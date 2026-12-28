@@ -3230,18 +3230,15 @@ fn run_assembly(
         spring_report::fem_status(design, &roots, &source, fem, None, true),
     );
     datum_core::ride_assembly::note("assembly: force obligations + FEM status", t_phase);
-    let own = bodies.map(|dir| {
-        let reads = result.asset_paths.iter().map(|a| a.file.clone());
-        bodies::Own::new(file, dir, reads.collect())
-    });
+    let own = bodies::Own::new(file, &result);
     // Known before anything is built. (Said with the other requirements, below.)
     let misplaced = writes && placed(design, &roots).has_hard_failure();
     let mut code = ExitCode::SUCCESS;
     for (i, t) in targets.iter().enumerate() {
         let asked = machine::Asked {
             poses,
-            step: output,
-            bodies: bodies.zip(own.as_ref()),
+            step: output.map(|out| (out, &own)),
+            bodies: bodies.map(|dir| (dir, &own)),
             number: emit_number(design, t.root),
             misplaced,
         };
@@ -3346,6 +3343,9 @@ fn requirements(
     }))
 }
 
+/// Why no file of a machine is written.
+const REFUSED: &str = "a check that files have to pass did not pass";
+
 /// Which `emit` of the program made it, from 1, as the requirements about places name it.
 fn emit_number(design: &datum_core::ir::Design, root: Option<datum_core::ir::ShapeId>) -> usize {
     let of = root.and_then(|r| design.emit_numbers.get(&r));
@@ -3436,7 +3436,7 @@ fn assemble_deliverable(
     asked: machine::Asked<'_>,
 ) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, solve};
-    let output = asked.step;
+    let output = asked.step.map(|(out, _)| out);
 
     // Derive the part graph and SOLVE positions from the connector graph.
     let t_phase = datum_core::profile::Stamp::now();
@@ -3969,6 +3969,9 @@ fn report_checks(
     let joint_gate_result = if writes {
         let result = joint_gate(&joints, &joint_orders, source, true);
         if result == Err(ExitCode::FAILURE) {
+            if asked.bodies.is_some() {
+                machine.list_bodies(Some(Err(REFUSED)));
+            }
             return ExitCode::FAILURE;
         }
         result
@@ -4009,9 +4012,9 @@ fn report_checks(
             return Err("a part is not where it is required to be".to_string());
         }
         if refused {
-            return Err("a check that files have to pass did not pass".to_string());
+            return Err(REFUSED.to_string());
         }
-        bodies::write(&machine, into, MESH_DEFLECTION_MM).map_err(|e| {
+        bodies::write(&machine, into, output, MESH_DEFLECTION_MM).map_err(|e| {
             report::diagnostics(&e.diags, source);
             report::failed(&e.message);
             unwritten = combine_exit(unwritten, e.code);
@@ -4023,10 +4026,18 @@ fn report_checks(
             .as_ref()
             .map(|w| w.as_deref().map_err(String::as_str)),
     );
-    if let Some(out) = output.filter(|_| !refused) {
-        match assembly_step(design, graph, solved, top, out) {
-            Ok(summary) => report::line(&summary),
-            Err(diags) => {
+    // Both or neither.
+    let refused = refused || written.is_some_and(|w| w.is_err());
+    if let Some((out, own)) = asked.step.filter(|_| !refused) {
+        let bodies = asked.bodies.map(|(dir, _)| machine.body_files(dir));
+        let barred = own.bars(out, &bodies.unwrap_or_default());
+        match barred.map_or_else(|| Ok(assembly_step(design, graph, solved, top, out)), Err) {
+            Err(why) => {
+                report::refused("E0510", format_args!("{why} — it was not written"));
+                unwritten = combine_exit(unwritten, ExitCode::FAILURE);
+            }
+            Ok(Ok(summary)) => report::line(&summary),
+            Ok(Err(diags)) => {
                 report::diagnostics(&diags, source);
                 report::error("the assembled STEP was not written");
                 let code = if diags.is_empty() { 2 } else { 1 };
@@ -5932,6 +5943,15 @@ fn print_motion(
                 Status::Fail,
                 "  FAIL",
                 format_args!("the loops do not close at driver {}", unit(*q)),
+            );
+        }
+        for (q, why) in &s.unsettled {
+            let none = datum_core::motion_check::NO_REST;
+            report::finding(
+                "motion",
+                Status::Fail,
+                "  FAIL",
+                format_args!("{none} at driver {}: {why}", unit(*q)),
             );
         }
         for u in &s.undecided {

@@ -152,6 +152,7 @@ expression: told
   "kind": "motion",
   "line": 7,
   "not_closed_at_drive": [],
+  "not_settled_at_drive": [],
   "out_of_range": [],
   "pairs": [
     {

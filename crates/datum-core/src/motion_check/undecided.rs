@@ -167,6 +167,7 @@ mod tests {
             out_of_range: Vec::new(),
             partly: Vec::new(),
             unsolved: Vec::new(),
+            unsettled: Vec::new(),
             undecided,
             poses: Vec::new(),
             travels: Vec::new(),
@@ -176,6 +177,9 @@ mod tests {
             spring_diagnostics: Vec::new(),
         };
         assert_eq!(sweep.status(), Status::Indeterminate);
+        sweep.unsettled = vec![(1.0, "no rest".into())];
+        assert_eq!(sweep.status(), Status::Fail);
+        sweep.unsettled.clear();
         sweep.unsolved = failed;
         assert_eq!(sweep.status(), Status::Fail);
     }

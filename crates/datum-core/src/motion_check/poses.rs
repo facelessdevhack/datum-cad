@@ -38,6 +38,9 @@ pub struct NoPose {
     pub why: String,
 }
 
+/// Said of a pose the loops allow and the forces do not.
+pub const NO_REST: &str = "the springs, stops and loads find no place to rest";
+
 /// What every joint that moves in a sweep passes through at its samples: `(joint, lowest, highest
 /// value)`. `running`: by sample and joint.
 pub(super) fn travels(running: &[Vec<Option<f64>>]) -> Vec<(usize, f64, f64)> {
@@ -102,13 +105,15 @@ pub(crate) fn standing(
 pub(super) struct Finder<'a> {
     pub at: &'a (dyn Fn(f64) -> SweepSample + Sync),
     pub stop: &'a (dyn Fn(f64) -> Option<Stop> + Sync),
+    /// Why the springs and loads find no rest there, if it is that.
+    pub unsettled: &'a dyn Fn(f64) -> Option<String>,
 }
 
 /// Fills `sweep.poses`: its drive at `steps` even values over its range. `samples`: the values of
 /// the sweep in ascending order with the joints there. A turn is followed over both, for a few
 /// steps alone may be more than half a turn apart. What such a pose shows of the machine counts
-/// for the sweep like a sample: a joint out of its range, loops that do not close, a pose that is
-/// not decided.
+/// for the sweep like a sample: how far the joints move, one out of its range, loops that do not
+/// close, a pose that is not decided.
 pub(super) fn even(
     (design, graph): (&Design, &AssemblyGraph),
     sweep: &mut Sweep,
@@ -147,11 +152,12 @@ pub(super) fn even(
     let steps_in_row: Vec<Option<usize>> = row.iter().map(|r| r.1).collect();
     let values: Values = row.into_iter().map(|r| r.2).collect();
     let running = drives::running_values(design, joint, &at_values, &values, base_values);
+    sweep.travels = travels(&running);
 
     let mut out: Vec<SteppedPose> = (qs.into_iter().zip(poses))
         .map(|(q, (placements, _))| SteppedPose {
             q,
-            placements: placements.ok_or_else(|| not_found(design, sweep, q, find.stop)),
+            placements: placements.ok_or_else(|| not_found(design, sweep, q, find)),
             values: Vec::new(),
         })
         .collect();
@@ -171,14 +177,9 @@ pub(super) fn even(
 }
 
 /// Why there is no pose at `q`, told in `sweep` too.
-fn not_found(
-    design: &Design,
-    sweep: &mut Sweep,
-    q: f64,
-    stop: &(dyn Fn(f64) -> Option<Stop> + Sync),
-) -> NoPose {
+fn not_found(design: &Design, sweep: &mut Sweep, q: f64, find: &Finder<'_>) -> NoPose {
     let mut beyond = Vec::new();
-    let (failed, open) = undecided::sorted_out(sweep.joint, (&[q], &[q]), &mut beyond, stop);
+    let (failed, open) = undecided::sorted_out(sweep.joint, (&[q], &[q]), &mut beyond, find.stop);
     if let Some(open) = open.into_iter().next() {
         let shown = Shown::of(design, sweep.joint);
         let why = open.text(|v| shown.text(v));
@@ -203,6 +204,15 @@ fn not_found(
         return NoPose {
             shown: true,
             why: out.join(", "),
+        };
+    }
+    if let Some(why) = (find.unsettled)(q) {
+        if sweep.unsettled.iter().all(|known| known.0 != q) {
+            sweep.unsettled.push((q, why.clone()));
+        }
+        return NoPose {
+            shown: true,
+            why: format!("{NO_REST} here: {why}"),
         };
     }
     if !sweep.unsolved.contains(&q) {

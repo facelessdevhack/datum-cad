@@ -131,7 +131,7 @@ use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use nearest::{held_apart, Nearest, PairGap, GAP_MM, NEAR_MM};
 pub(crate) use poses::standing;
-pub use poses::{NoPose, SteppedPose};
+pub use poses::{NoPose, SteppedPose, NO_REST};
 pub use shown::Shown;
 pub(crate) use slide::slide_pairs;
 pub use springs::SpringRange;
@@ -176,11 +176,13 @@ pub struct Sweep {
     pub partly: Vec<(usize, f64, f64)>,
     /// The samples at which the loops did not close (driver values).
     pub unsolved: Vec<f64>,
+    /// The samples at which the loops close and the springs, stops and loads find no rest, and why.
+    pub unsettled: Vec<(f64, String)>,
     /// The samples whose pose is not decided.
     pub undecided: Vec<Undecided>,
     /// As many even steps as were asked for ([`check_motion_with_poses`]).
     pub poses: Vec<SteppedPose>,
-    /// `(joint, lowest, highest value)` at the samples, for every joint that moves.
+    /// `(joint, lowest, highest value)` at the samples and `poses`, for every joint that moves.
     pub travels: Vec<(usize, f64, f64)>,
     /// A pair that is not in `pairs` stands still or is shown to stay apart over the whole travel.
     pub others_apart: bool,
@@ -194,7 +196,8 @@ pub struct Sweep {
 impl Sweep {
     pub fn status(&self) -> Status {
         let mut st = Status::Pass;
-        if !self.out_of_range.is_empty() || !self.unsolved.is_empty() {
+        let none = self.unsolved.is_empty() && self.unsettled.is_empty();
+        if !self.out_of_range.is_empty() || !none {
             return Status::Fail;
         }
         if !self.undecided.is_empty() {
@@ -221,8 +224,7 @@ pub struct MotionReport {
     /// sample of every sweep (a pivot a loop drives with the swept joint, a link pivot
     /// of a swept yoke, is not one): their turn is not checked. Joint indices, ascending.
     pub unswept_free: Vec<usize>,
-    /// The drives of a machine whose motion could not be swept: `error`, `statics` or
-    /// `spring_diagnostics` say why.
+    /// The drives that were not swept: `error`, `statics` or `spring_diagnostics` say why.
     pub unswept: Vec<usize>,
     /// A failure that prevented the check (geometry could not be built).
     pub error: Option<String>,
@@ -1126,7 +1128,9 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             usize::MAX
         };
         let (motions, left_out) = drives::choose(&posing, &ranged, &base_values, most);
-        if let Some(j) = left_out {
+        if let Some(&j) = left_out.first() {
+            report.unswept = poses::unswept((design, actual, graph), base_solved, ranged.clone());
+            report.unswept.retain(|k| left_out.contains(k));
             report.spring_diagnostics.push(
                 crate::diag::Diagnostic::warning(
                     format!("settled motion exceeds the {MAX_SETTLED_SWEEPS}-driver sweep budget"),
@@ -1217,6 +1221,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 out_of_range: Vec::new(),
                 partly: Vec::new(),
                 unsolved: Vec::new(),
+                unsettled: Vec::new(),
                 undecided: Vec::new(),
                 poses: Vec::new(),
                 travels: Vec::new(),
@@ -1269,6 +1274,14 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     undecided::sorted_out(j, (&qs, &sweep.unsolved), &mut sweep.out_of_range, stop);
             }
             let first_unsolved = sweep.unsolved.first().copied();
+            let unsettled = |q: f64| posing.unsettled(&route, q);
+            sweep.unsolved.retain(|&q| match unsettled(q) {
+                Some(why) => {
+                    sweep.unsettled.push((q, why));
+                    false
+                }
+                None => true,
+            });
             poses::even(
                 (design, graph),
                 &mut sweep,
@@ -1276,6 +1289,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 &poses::Finder {
                     at: &at,
                     stop: &|q| posing.stop(&route, q),
+                    unsettled: &unsettled,
                 },
                 (&qs, &values),
                 &base_values,
@@ -1391,6 +1405,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             sweep.others_apart = pls.len() >= 2
                 && pls.len() == qs.len()
                 && sweep.unsolved.is_empty()
+                && sweep.unsettled.is_empty()
                 && sweep.undecided.is_empty()
                 && undersampled.is_none()
                 && hidden.is_none();

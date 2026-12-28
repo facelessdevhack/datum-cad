@@ -332,6 +332,11 @@ fn main() {{ process fdm; emit m(); }}"
     assert_eq!(left["joint"], "rail #3", "{motion}");
     assert!((number(&left["at_drive"]) + 30.0).abs() < 1e-9, "{motion}");
     assert!((number(&left["value"]) - top).abs() < NEAR, "{motion}");
+    // What a step shows of the travel is part of it.
+    let joints = motion["joints"].as_array().expect("joints");
+    let of = joints.iter().find(|j| j["joint"] == "rail #3");
+    let highest = number(&of.expect("rail #3")["highest"]);
+    assert!((highest - top).abs() < NEAR, "{motion}");
 
     // The driver goes up, and its slots at 3 : 4 push the jaws out.
     let slot = |jaw: &str, x: i32, u: &str| {
@@ -546,35 +551,41 @@ fn what_fails_is_told_with_its_reason() {
 // is still in the way; seam=none.
 #[test]
 fn where_a_part_gets_past_its_stop_is_told() {
-    let loose =
-        |post: &str| lever(post, "0.1", "").replace("pin(9mm, 11mm, 2mm)", "pin(4mm, 11mm, 2mm)");
-    let up = |source: &str| {
-        let all = assembly(source, &[]);
+    // The way up of what is under a `tab` that stands on a `post` beside it, in place of the head.
+    let bar = "move(box(30mm, 8mm, 5mm), -4mm, -4mm, 5.5mm)";
+    let up = |post: &str, tab: &str, arm: &str| {
+        let source = lever(post, "0.1", "").replace("pin(9mm, 11mm, 2mm)", tab);
+        let all = assembly(&source.replace(bar, arm), &[]);
         let claims = of_kind(&all, "retention");
         let up = (claims.iter()).find(|r| r["direction"] == serde_json::json!([0.0, 0.0, 1.0]));
         (*up.unwrap_or_else(|| panic!("{claims:?}"))).clone()
     };
     // The tab covers the arm (4 mm to either side of its middle line) up to 2 mm from that line,
     // from 15 mm off the pin on.
-    let tab = "move(box(10mm, 6mm, 13mm), 15mm, -14mm, 0mm), move(box(10mm, 12mm, 2mm), 15mm, -14mm, 11mm)";
-    let turned = up(&loose(tab));
+    let post = "move(box(10mm, 6mm, 11mm), 15mm, -14mm, 0mm)";
+    let turned = up(post, "move(box(10mm, 12mm, 2mm), 15mm, -14mm, 11mm)", bar);
     assert_eq!(turned["status"], "fail", "{turned}");
     let by = number(&turned["passes_turned_deg"]);
     let free = (4.0 / 15_f64.hypot(2.0)).asin().to_degrees() - 2_f64.atan2(15.0).to_degrees();
+    // (Moved aside by its play, 0.3 mm, it needs a little less.)
     assert!(
         (free - 2.0..=60.0).contains(&by),
         "{by}, free from {free} on"
     );
     assert_eq!(turned["passes_aside"], false, "{turned}");
-    assert!(number(&turned["off_after_mm"]) >= 7.5 - 1e-6, "{turned}");
-    assert_eq!(turned["in_the_way"][0]["part"], "base", "{turned}");
+    // (The pin ends 5.5 mm above the lever's underside.)
+    assert!(
+        (number(&turned["off_after_mm"]) - 5.5).abs() < 0.1,
+        "{turned}"
+    );
+    assert_eq!(turned["in_the_way"][0]["part"], "head", "{turned}");
     let says = turned["reason"].as_str().expect("a reason");
     assert!(says.contains(&format!("turned by {by:.1}deg")), "{says}");
 
-    let post =
-        "move(box(5mm, 6mm, 13mm), 11mm, -3mm, 0mm), move(box(6.2mm, 6mm, 2mm), 9.8mm, -3mm, 11mm)";
-    let bar = "move(box(30mm, 8mm, 5mm), -4mm, -4mm, 5.5mm)";
-    let aside = up(&loose(post).replace(bar, "pin(20mm, 5.5mm, 5mm)"));
+    // It reaches 0.2 mm over the rim of a disc.
+    let post = "move(box(5mm, 6mm, 11mm), 11mm, -3mm, 0mm)";
+    let tab = "move(box(6.2mm, 6mm, 2mm), 9.8mm, -3mm, 11mm)";
+    let aside = up(post, tab, "pin(20mm, 5.5mm, 5mm)");
     assert_eq!(aside["status"], "indeterminate", "{aside}");
     assert_eq!(aside["passes_aside"], true, "{aside}");
     assert!(aside["passes_turned_deg"].is_null(), "{aside}");
@@ -858,4 +869,98 @@ fn a_drive_is_named_when_the_springs_do_not_settle() {
     let motion = of_kind(&all, "motion")[0];
     assert_eq!((number(&motion["from"]), number(&motion["to"])), (0.0, 5.0));
     assert_ne!(motion["status"], "pass");
+}
+
+/// The plunger with its drive at 4 mm, which goes up to `most`, and nothing asked of its stops.
+fn driven_plunger(most: &str) -> String {
+    include_str!("../../../examples/spring_plunger.datum")
+        .replace(
+            "rail(g, c, 0mm, 8mm);",
+            &format!("rail(g, c, 0mm, {most}, 4mm);"),
+        )
+        .replace("    obligation(stop_reaction(stop) >= 3N, fdm);\n", "")
+}
+
+// Value: protects=a drive that is pushed on against a stop is told as that: the loops close (there is
+// none), the springs, stops and loads find no rest; fails_when=the record and the text blame a loop, and
+// a reader looks for a fault in the linkage; seam=none.
+#[test]
+fn a_drive_past_a_stop_is_no_open_loop() {
+    // The cap stops the plunger at 8 mm.
+    let dir = design(&driven_plunger("9mm"));
+    let args = ["assembly", "d.datum", "--json", "--poses", "2"];
+    let all = records(&datum(dir.path(), &args, None));
+    let motion = of_kind(&all, "motion")[0];
+    assert_eq!(motion["status"], "fail", "{motion}");
+    assert_eq!(
+        motion["not_closed_at_drive"],
+        serde_json::json!([]),
+        "{motion}"
+    );
+    let stuck = motion["not_settled_at_drive"].as_array().expect("values");
+    assert!(!stuck.is_empty(), "{motion}");
+    assert!(stuck.iter().all(|q| number(q) > 8.0), "{motion}");
+    let last = of_kind(&all, "pose")[1];
+    assert_eq!(
+        (&last["status"], number(&last["drive_value"])),
+        (&"fail".into(), 9.0)
+    );
+    for told in [motion, last] {
+        let why = told["reason"].as_str().expect("a reason");
+        assert!(why.contains("find no place to rest"), "{why}");
+        assert!(why.contains("equilibrium"), "{why}");
+    }
+    let text = datum(dir.path(), &["assembly", "d.datum"], None).stdout;
+    assert!(!text.contains("the loops do not close"), "{text}");
+    assert!(
+        text.contains("find no place to rest at driver 9.000mm: "),
+        "{text}"
+    );
+}
+
+// Value: protects=a drive that was not swept, because a machine that settles is swept over eight of
+// them, is still one: its motion and its poses are not decided and say why; fails_when=it is gone from
+// the records, and a reader takes its travel for checked; seam=none.
+#[test]
+fn a_drive_over_the_budget_is_still_a_drive() {
+    let mut more = String::new();
+    let mut parts = String::new();
+    for k in 0..9 {
+        let x = 90 + 20 * k;
+        more += &format!(
+            "    let s{k} = box(5mm, 5mm, 5mm);
+    let side{k} = move(cylinder(1mm, 1mm, datum_z()), {x}mm, 0mm, 0mm);
+    rail(provide(base.side{k}, Seat {{ d: 1mm }}, side{k}), provide(s{k}.side, Seat {{ d: 1mm }}, cylinder(1mm, 1mm, datum_z())), 0mm, 5mm, 1mm);\n"
+        );
+        parts += &format!(", s{k}");
+    }
+    let source = driven_plunger("8mm").replace(
+        "    return assembly(base, moving, cap);",
+        &format!("{more}    return assembly(base, moving, cap{parts});"),
+    );
+    let all = assembly(&source, &["--poses", "2", "--brief"]);
+    let names: Vec<String> = (0..10).map(|k| format!("rail #{k}")).collect();
+    let freedom = of_kind(&all, "freedom")[0];
+    assert_eq!(freedom["drives"], serde_json::json!(names), "{freedom}");
+    let joints = of_kind(&all, "joint");
+    assert!(joints.iter().all(|j| j["is_drive"] == true), "{joints:?}");
+    for name in &names {
+        let of = |kind| -> Vec<&Value> {
+            let all = of_kind(&all, kind).into_iter();
+            all.filter(|r| r["drive"] == *name).collect()
+        };
+        let (motion, poses) = (of("motion"), of("pose"));
+        assert_eq!(motion.len(), 1, "{name}");
+        let swept = number(&motion[0]["samples"]) > 0.0;
+        assert_eq!(swept, !["rail #8", "rail #9"].contains(&name.as_str()));
+        assert_eq!(poses.len(), if swept { 2 } else { 1 }, "{name}");
+        if !swept {
+            for told in [motion[0], poses[0]] {
+                assert_eq!(told["status"], "indeterminate", "{told}");
+                let why = told["reason"].as_str().expect("a reason");
+                assert!(why.contains("8-driver sweep budget"), "{why}");
+            }
+            assert_eq!(number(&motion[0]["to"]), 5.0, "{motion:?}");
+        }
+    }
 }
