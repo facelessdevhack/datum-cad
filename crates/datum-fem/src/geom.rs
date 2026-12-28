@@ -1,6 +1,3 @@
-//! Small vector helpers and a "is this point within distance d of these
-//! triangles" index (an R-tree over triangle bounding boxes, `rstar`).
-
 use rstar::{RTree, RTreeObject, AABB};
 
 /// A point or vector in 3D, mm.
@@ -102,7 +99,6 @@ impl RTreeObject for Tri {
     }
 }
 
-/// Answers "is `p` within distance `d` of any of these triangles".
 pub(crate) struct TriangleIndex {
     tree: RTree<Tri>,
 }
@@ -115,8 +111,7 @@ impl TriangleIndex {
         }
     }
 
-    /// `true` when some triangle is within `d` (inclusive) of `p`. The
-    /// answer is a pure function of the triangle set (no order dependence).
+    /// `true` when some triangle is within `d` (inclusive) of `p`.
     pub(crate) fn within(&self, p: Vec3, d: f64) -> bool {
         let env = AABB::from_corners(
             [p[0] - d, p[1] - d, p[2] - d],
@@ -129,13 +124,11 @@ impl TriangleIndex {
     }
 }
 
-/// Squared distance from `p` to segment `(a, b)`.
 pub(crate) fn point_segment_dist2(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     let d = sub(p, closest_on_segment(p, a, b));
     dot(d, d)
 }
 
-/// The point of segment `(a, b)` closest to `p`.
 pub(crate) fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     let ab = sub(b, a);
     let len2 = dot(ab, ab);
@@ -171,7 +164,6 @@ impl RTreeObject for Seg {
     }
 }
 
-/// Answers "is `p` within distance `d` of any of these segments" (and which).
 pub(crate) struct SegmentIndex {
     tree: RTree<Seg>,
 }
@@ -188,9 +180,8 @@ impl SegmentIndex {
         }
     }
 
-    /// The distance from `p` to the nearest segment, the nearest point on it and the
-    /// segment's position in the input, when it is at most `d` (inclusive; ties: the
-    /// first in input order — deterministic).
+    /// The distance from `p` to the nearest segment, the nearest point on it and the segment's
+    /// position in the input, when it is at most `d` (inclusive; ties: the first in input order).
     pub(crate) fn nearest_within_id(&self, p: Vec3, d: f64) -> Option<(f64, Vec3, usize)> {
         let env = AABB::from_corners(
             [p[0] - d, p[1] - d, p[2] - d],
@@ -281,21 +272,16 @@ impl RTreeObject for IdTri {
     }
 }
 
-/// The nearest of a set of numbered triangles to a point, within a search distance.
 pub(crate) struct NearestTriangles {
     tree: RTree<IdTri>,
 }
 
-/// One answer of [`NearestTriangles::nearest`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Nearest {
-    /// The triangle's number.
     pub id: usize,
     /// The distance, mm.
     pub distance: f64,
-    /// The closest point on it.
     pub point: Vec3,
-    /// Its barycentric coordinates there.
     pub bary: [f64; 3],
 }
 
@@ -313,8 +299,7 @@ impl NearestTriangles {
         }
     }
 
-    /// The triangle nearest to `p` within `d` (inclusive); ties go to the lower number,
-    /// so the answer is a pure function of the set (deterministic).
+    /// The triangle nearest to `p` within `d` (inclusive); ties go to the lower number.
     pub(crate) fn nearest(&self, p: Vec3, d: f64) -> Option<Nearest> {
         let env = AABB::from_corners(
             [p[0] - d, p[1] - d, p[2] - d],

@@ -3558,8 +3558,7 @@ pub enum StubNode {
 /// still yields *a* file, but the stub cannot produce real geometry.
 #[derive(Debug, Default)]
 pub struct StubBackend {
-    /// The recorded construction nodes, indexed by a handle's SLOT. Insertion-ordered
-    /// (deterministic), never a `HashMap`.
+    /// The recorded construction nodes, indexed by a handle's SLOT.
     nodes: Vec<StubNode>,
     /// Per-slot generation: the arena epoch current when the slot was filled.
     gens: Vec<u32>,
@@ -6216,7 +6215,7 @@ pub fn lower(
 /// [`crate::assembly::solve`] — not a local `+X` heuristic. [`Placements`] records
 /// the *placed* handle for each such member so a post-build measurement (the M2
 /// discharge engine) can measure parts in their assembled positions, not at the
-/// origin. Insertion-ordered for determinism (never a `HashMap`).
+/// origin.
 pub type Placements = Vec<(ShapeId, Handle)>;
 
 /// The shared build products of ONE `insertion_channel` node — produced by the same

@@ -577,7 +577,18 @@ async fn the_questions_of_a_tab_have_a_limit_and_go_with_it() {
                  cat > /dev/null");
     drop(greedy);
     let mut other = Browser::connect(&bench).await;
-    other.say(&ask(1)).await;
+    // Another question than the one that is being worked on: the same one would be answered with
+    // it, and then somebody still waits for it when the server hears that the first tab is gone.
+    other
+        .say(&ClientMsg::Query {
+            request: 1,
+            generation: 1,
+            query: Query::Measure {
+                a: Target::Face { face: 1 },
+                b: None,
+            },
+        })
+        .await;
     match other.until(answer).await {
         (1, Ok(Answer::Measure(m))) => assert_eq!(m.distance, Some(7.0)),
         other => panic!("{other:?}"),

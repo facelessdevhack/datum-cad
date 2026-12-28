@@ -46,8 +46,11 @@ names and source lines; sizes and gaps are not to be read off it.
 The volume `measure` gives for a part counts what its solids share once. Where they overlap, that can take
 minutes (printed threads), at most the `--build-timeout`. A client that gives up waiting does not stop it:
 call `measure` again later. Where the volume is known only between two bounds, or could not be measured in
-time, the answer says so; the area and the box are there all the same. An answer without a word about the
+time, the answer says so; the box is there all the same. An answer without a word about the
 volume is about something that has none to tell: an open surface, or a mesh that does not say what is inside.
+
+The area of a part is that of its outside: where solids of it overlap or touch, the faces inside are not
+counted, and it is measured with the volume. Where that cannot be told, the answer says why.
 
 A build can warn that a part cannot be shown (`E0471`), or that an assembly is shown without its
 bolts, nuts and springs. `measure` then refuses that part and every group it belongs to and names

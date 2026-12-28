@@ -1,6 +1,6 @@
 //! # `route` — path, arc-length and chain-motion math for the `ride` connector (W6)
 //!
-//! Pure, deterministic geometry: no kernel calls, no I/O, no `HashMap`, every loop bounded.
+//! Pure, deterministic geometry: no kernel calls, no I/O, every loop bounded.
 //! It owns only PATH and POSE math; the assembly walk (`assembly.rs`) owns every placement
 //! and calls in here (plan A5). Canonical units: mm and rad. Every failure is a typed
 //! [`RouteError`] (the `ride` wiring maps each to a localized E-code), never a panic.
