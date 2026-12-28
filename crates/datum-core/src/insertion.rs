@@ -3528,7 +3528,9 @@ impl SpringSearch<'_> {
         });
         // Where the machine stands in its place, what is in the way of the bolts into that first.
         let near = self.over_the_bolts(backend, &present);
-        members.sort_by_key(|m| near.iter().position(|x| x == m).unwrap_or(near.len()));
+        let mut rank = vec![usize::MAX; present.len()];
+        near.iter().enumerate().for_each(|(at, &m)| rank[m] = at);
+        members.sort_by_key(|&m| rank[m]);
         // A withdrawal that BEGINS a hold (in the mounting order: the part that releases a
         // held closing member) is tried after every other one, for the same reason.
         let begins: Vec<bool> = (0..present.len())
@@ -3567,7 +3569,7 @@ impl SpringSearch<'_> {
             trials.push(Trial::Carry);
         }
         for &m in &members {
-            priority[m] |= near.contains(&m);
+            priority[m] |= rank[m] != usize::MAX;
             priority[m] &= !carrier_member[m] && !begins[m];
             if priority[m] {
                 trials.extend([Trial::Single(m, false), Trial::Single(m, true)]);

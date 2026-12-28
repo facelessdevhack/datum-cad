@@ -226,11 +226,13 @@ pub(super) fn next(
     if let Some(out) = asked.iter().find_map(|&x| ask.out(x)) {
         return out;
     }
+    let mut known = vec![false; present.len()];
+    asked.iter().for_each(|&x| known[x] = true);
     let mut at = 0;
     while let Some(&x) = asked.get(at) {
         at += 1;
         for b in ask.keeps_in(x) {
-            if asked.contains(&b) {
+            if std::mem::replace(&mut known[b], true) {
                 continue;
             }
             match ask.out(b) {
@@ -274,11 +276,13 @@ pub(super) fn over(
         present,
     };
     let mut near = ask.waiting();
+    let mut known = vec![false; present.len()];
+    near.iter().for_each(|&x| known[x] = true);
     let mut at = 0;
     while let Some(&x) = near.get(at) {
         at += 1;
         for b in ask.keeps_in(x) {
-            if !near.contains(&b) {
+            if !std::mem::replace(&mut known[b], true) {
                 near.push(b);
             }
         }

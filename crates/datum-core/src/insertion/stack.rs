@@ -203,16 +203,19 @@ impl Stack<'_> {
     }
 
     /// The members `present` that are in the way of a `fitted` bolt into the place, then those in the way of
-    /// one of these, and so on: `past` is the verdict of a member (or, `Err`, a bolt) past a member.
+    /// one of these, and so on: the rank of every one in that row (`usize::MAX`: not in it), and how many
+    /// there are. `past` is the verdict of a member (or, `Err`, a bolt) past a member.
     fn over_the_bolts(
         &self,
         bolts: &[Bolt],
         fitted: &[bool],
         present: &[bool],
         past: &mut dyn FnMut(Result<usize, usize>, usize) -> Status,
-    ) -> Vec<usize> {
+    ) -> (Vec<usize>, usize) {
         let first = (0..bolts.len()).filter(|&i| fitted[i] && self.goes_into_the_place(&bolts[i]));
         let mut near: Vec<Result<usize, usize>> = first.map(Err).collect();
+        let mut rank = vec![usize::MAX; present.len()];
+        let mut found = 0;
         let mut at = 0;
         while let Some(&x) = near.get(at) {
             at += 1;
@@ -221,12 +224,14 @@ impl Stack<'_> {
                 Ok(o) => o == m,
             };
             for m in (1..present.len()).filter(|&m| present[m] && !self.is_place(m) && !own(m)) {
-                if !near.contains(&Ok(m)) && past(x, m) != Status::Pass {
+                if rank[m] == usize::MAX && past(x, m) != Status::Pass {
                     near.push(Ok(m));
+                    rank[m] = found;
+                    found += 1;
                 }
             }
         }
-        near.into_iter().filter_map(Result::ok).collect()
+        (rank, found)
     }
 
     /// Bring the bolts into the members' `order`: taking the stack apart from its end, each
@@ -325,6 +330,8 @@ impl Stack<'_> {
         let mut taken: Vec<Result<usize, usize>> = Vec::new(); // a member, or (`Err`) a bolt
         let mut in_the_place = 0;
         let mut open = false;
+        // Whether a member leaves past another one alone, by the pair.
+        let mut alone_past: Vec<Option<Status>> = vec![None; n * n];
         // Whether `m` leaves with its own bolts, and the others whose head is in its way.
         let mut asked = |backend: &mut B, m: usize, fitted: &[bool], present: &[bool]| {
             let own = |i: &usize| fitted[*i] && bolts[*i].members.contains(&m);
@@ -371,15 +378,16 @@ impl Stack<'_> {
             let mut first = left.len();
             if stands_there {
                 // What is in the way of a bolt into the place first, and what is on top of that.
-                let near = self.over_the_bolts(&bolts, &fitted, &present, &mut |x, m| match x {
-                    Err(i) => worst(verdicts[i * n + m][0], verdicts[i * n + m][2]),
-                    Ok(o) => {
-                        let alone: Vec<bool> = (0..n).map(|x| x == m).collect();
-                        asked(backend, o, &vec![false; bolts.len()], &alone).0
-                    }
-                });
-                left.sort_by_key(|m| near.iter().position(|x| x == m).unwrap_or(near.len()));
-                first = near.len();
+                let (rank, near) =
+                    self.over_the_bolts(&bolts, &fitted, &present, &mut |x, m| match x {
+                        Err(i) => worst(verdicts[i * n + m][0], verdicts[i * n + m][2]),
+                        Ok(o) => *alone_past[o * n + m].get_or_insert_with(|| {
+                            let alone: Vec<bool> = (0..n).map(|x| x == m).collect();
+                            asked(backend, o, &vec![false; bolts.len()], &alone).0
+                        }),
+                    });
+                left.sort_by_key(|&m| rank[m]);
+                first = near;
             }
             open = false;
             let mut leaves = None;
