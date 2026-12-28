@@ -160,16 +160,13 @@ impl ContactPoint {
     }
 }
 
-/// Integrate over the intersection of each facing pair.
+/// Integrate over the facet pairs of every contact interface.
 pub(super) fn points(
     model: &Model,
     problem: &AssemblyProblem<'_>,
     h: f64,
 ) -> Result<Vec<ContactPoint>, FemError> {
-    use fieldcraft_fem::{
-        contact::{bounds, Grid},
-        mortar,
-    };
+    use fieldcraft_fem::mortar;
     let mut points = Vec::new();
     let InterfaceModel::Contact { friction } = problem.interface else {
         return Ok(points);
@@ -177,91 +174,63 @@ pub(super) fn points(
     let d = problem.contact_distance;
     let coords = &model.mesh.nodes;
     for interface in model.interfaces.iter().filter(|i| !i.tied) {
-        let masters: Vec<_> = interface
-            .master
-            .iter()
-            .map(|&k| {
-                let f = &model.facets[k];
-                let xyz = f.nodes.map(|n| coords[n as usize]);
-                (f, xyz, bounds(&xyz, 0.0))
-            })
-            .collect();
-        let grid = Grid::new(
-            &masters.iter().map(|m| m.2).collect::<Vec<_>>(),
-            masters.len().saturating_mul(8).max(1),
-        );
         let e = problem.bodies[interface.a]
             .material
             .youngs_modulus
             .min(problem.bodies[interface.b].material.youngs_modulus);
         let penalty = PENALTY_FACTOR * e / h;
-        let mut candidates = Vec::new();
-        for (index, &s) in interface.slave.iter().enumerate() {
-            if index % 64 == 0 {
+        for (index, o) in interface.overlaps.iter().enumerate() {
+            if index % 256 == 0 {
                 fieldcraft_model::progress::check().map_err(solver_error)?;
             }
-            let sf = &model.facets[s];
+            let (mf, sf) = (&model.facets[o.a], &model.facets[o.b]);
             let side = model
                 .mesh
                 .facet_face_number(sf)
                 .ok_or_else(|| solver_error("unknown tet face in contact"))?;
-            let sx = sf.nodes.map(|n| coords[n as usize]);
-            let box_s = bounds(&sx, 2. * d);
-            grid.candidates_in(&box_s, &mut candidates);
-            for &candidate in &candidates {
-                let (mf, mx, box_m) = &masters[candidate as usize];
-                if dot(mf.normal, sf.normal) > -OPPOSED_COS
-                    || (0..3).any(|k| box_s[0][k] > box_m[1][k] || box_m[0][k] > box_s[1][k])
-                {
-                    continue;
-                }
-                let nodes: Arc<[usize]> = sf
-                    .nodes
-                    .into_iter()
-                    .chain(mf.nodes)
-                    .map(|n| n as usize)
-                    .collect();
-                let mut sample = |sw: [f64; 6], mw: [f64; 6], normal: Vec3, gap: f64, area: f64| {
-                    if gap.abs() > 2. * d || area <= 1e-14 * sf.area {
-                        return;
-                    }
-                    points.push(ContactPoint {
-                        map: Map {
-                            nodes: nodes.clone(),
-                            weights: sw.into_iter().chain(mw.map(|w| -w)).collect(),
-                            columns: Arc::default(),
-                        },
-                        normal,
-                        initial_gap: gap,
-                        penalty,
-                        friction,
-                        area,
-                        face: (sf.element + 1, side),
-                    });
+            let normal = joints::facing(mf.normal, sf.normal)
+                .ok_or_else(|| solver_error("faces in contact that do not face each other"))?;
+            let [mx, sx] = [mf, sf].map(|f| facet_tri(coords, f));
+            // Both faces seen along the normal between them, so that neither has the lead.
+            let flat = |x: Vec3| sub(x, scale(normal, dot(sub(x, sx[0]), normal)));
+            // Per area of the faces, not of what is seen of them.
+            let tilt = dot(mf.normal, normal);
+            let nodes: Arc<[usize]> = sf
+                .nodes
+                .into_iter()
+                .chain(mf.nodes)
+                .map(|n| n as usize)
+                .collect();
+            mortar::integrate(&sx.map(flat), &mx.map(flat), |p| {
+                let corners = |n: [f64; 4]| [n[0], n[1], n[2]];
+                let (s, m) = (corners(p.secondary), corners(p.main));
+                let at = |x: &[Vec3; 3], n: [f64; 3]| {
+                    (0..3).fold([0.0; 3], |sum, k| add(sum, scale(x[k], n[k])))
                 };
-                if straight(&sx) && straight(mx) {
-                    mortar::integrate(&sx[..3], &mx[..3], |p| {
-                        let sw = tri6_weights([p.secondary[0], p.secondary[1], p.secondary[2]]);
-                        let mw = tri6_weights([p.main[0], p.main[1], p.main[2]]);
-                        sample(sw, mw, scale(p.normal, -1.), p.gap(), p.weight);
-                    })
-                    .ok_or_else(|| solver_error("degenerate triangle in contact integration"))?;
-                } else {
-                    mortar::integrate_faces(&sx, mx, |p| {
-                        let sw = std::array::from_fn(|i| p.secondary[i]);
-                        let mw = std::array::from_fn(|i| p.main[i]);
-                        sample(sw, mw, scale(p.normal, -1.), p.gap(), p.weight);
-                    })
-                    .ok_or_else(|| solver_error("degenerate curved face in contact integration"))?;
+                let gap = dot(sub(at(&sx, s), at(&mx, m)), normal);
+                let area = p.weight / tilt;
+                if gap.abs() > 2. * d || area <= 1e-14 * sf.area {
+                    return;
                 }
-            }
+                let weights = tri6_weights(s).into_iter();
+                points.push(ContactPoint {
+                    map: Map {
+                        nodes: nodes.clone(),
+                        weights: weights.chain(tri6_weights(m).map(|w| -w)).collect(),
+                        columns: Arc::default(),
+                    },
+                    normal,
+                    initial_gap: gap,
+                    penalty,
+                    friction,
+                    area,
+                    face: (sf.element + 1, side),
+                });
+            })
+            .ok_or_else(|| solver_error("degenerate triangle in contact integration"))?;
         }
     }
     Ok(points)
-}
-
-fn straight(x: &[Vec3; 6]) -> bool {
-    (0..3).all(|i| norm(sub(x[i + 3], scale(add(x[i], x[(i + 1) % 3]), 0.5))) <= 1e-10)
 }
 
 pub(super) struct Bolt {
@@ -468,7 +437,7 @@ mod tests {
         let parts = Parts::new(crate::case::LoadCase::new("press"));
         let problem = parts.problem(2, InterfaceModel::Contact { friction: 0.3 });
         let no_thread = vec![false; model.facets.len()];
-        find_interfaces(&problem, &mut model, &no_thread);
+        find_interfaces(&problem, &mut model, &no_thread).unwrap();
         let mut u = vec![0.0; 3 * model.mesh.nodes.len()];
         let upper = model.bodies[1].node_off;
         for (n, p) in model.mesh.nodes.iter().enumerate().skip(upper) {
@@ -611,7 +580,7 @@ mod tests {
                 for meshes in [vec![plate.clone(), post.clone()], vec![post, plate]] {
                     let mut model = bodies(meshes);
                     let no_thread = vec![false; model.facets.len()];
-                    find_interfaces(&problem, &mut model, &no_thread);
+                    find_interfaces(&problem, &mut model, &no_thread).unwrap();
                     let points = points(&model, &problem, 1.0).unwrap();
                     let area: f64 = points.iter().map(|p| p.area).sum();
                     assert!(

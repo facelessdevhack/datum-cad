@@ -1,9 +1,6 @@
 //! Project a slave node onto a quadratic master face.
 use super::*;
 
-/// The nodes of a master facet and their weights at a point of it.
-pub(in crate::assembly) type Hold = ([u32; 6], [f64; 6]);
-
 struct Face {
     nodes: [u32; 6],
     xyz: [Vec3; 6],
@@ -240,7 +237,7 @@ mod tests {
             block([0.0, 0.0, 0.1], [8.0, 4.0, 1.0], [4, 2, 1]),
         ]);
         let no_thread = vec![false; model.facets.len()];
-        find_interfaces(&problem, &mut model, &no_thread);
+        find_interfaces(&problem, &mut model, &no_thread).unwrap();
         let nodes = &model.mesh.nodes;
         let rows = tie_rows(&model, &problem, &vec![false; nodes.len()]).unwrap();
         let facing: BTreeSet<u32> = model.interfaces[0]
@@ -271,6 +268,61 @@ mod tests {
                     .sum();
                 assert!(slip.abs() < 1e-9, "glued to a point {slip} mm away");
                 assert!(row.terms.iter().all(|t| t.0 % 3 == row.pivot % 3));
+            }
+        }
+    }
+    #[test]
+    fn three_parts_tied_round_one_edge_stretch_like_one_piece() {
+        use crate::assembly::tests::{block, bodies, plane_x, Parts};
+        // Two cubes side by side and a bar along both; the edge at x = 2, y = 2 belongs to all
+        // three. Each is tied to the next: a ring. The bar lies `off` mm out of place.
+        let pull = 120.0;
+        let case = crate::LoadCase::new("pull").fix("end", plane_x(0.0)).force(
+            "pull",
+            plane_x(4.0),
+            [pull, 0.0, 0.0],
+        );
+        let parts = Parts::new(case);
+        let problem = parts.problem(3, InterfaceModel::Tied);
+        for off in [0.0, 1e-7, 1e-6] {
+            let bar = block([0.0, 2.0, 0.0], [4.0, 2.0, 2.0], [2, 1, 1]);
+            let shifted = |p: &Vec3| [p[0] + off * (4.0 - p[0]) * p[0], p[1], p[2]];
+            let mut model = bodies(vec![
+                block([0.0; 3], [2.0, 2.0, 2.0], [1, 1, 1]),
+                block([2.0, 0.0, 0.0], [2.0, 2.0, 2.0], [1, 1, 1]),
+                TetMesh {
+                    nodes: bar.nodes.iter().map(shifted).collect(),
+                    ..bar
+                },
+            ]);
+            let no_thread = vec![false; model.facets.len()];
+            find_interfaces(&problem, &mut model, &no_thread).unwrap();
+            for (body, on) in [(0, 1), (1, 2), (2, 0)] {
+                let joins = |i: &Interface| [(i.a, i.b), (i.b, i.a)].contains(&(body, on));
+                let at = model.interfaces.iter().position(joins).unwrap();
+                let i = &model.interfaces[at];
+                let (master, slave) = (i.master.clone(), i.slave.clone());
+                let [slave, master] = if i.b == body {
+                    [slave, master]
+                } else {
+                    [master, slave]
+                };
+                model.interfaces[at].held = tied(&model, &slave, &master, 0.6).unwrap();
+            }
+            let (mesh, facets) = (&model.mesh, &model.facets);
+            let none = &mut crate::NoClassifier;
+            let held = crate::case::resolve_with(problem.case, mesh, facets, none, false).unwrap();
+            let result = solve(&problem, &model, &held, 2.0, 1).unwrap();
+            // Hooke: stress F / A on 2 x 4 mm, stretch F x / (E A).
+            let e = parts.material.youngs_modulus;
+            for (p, u) in mesh.nodes.iter().zip(&result[0].displacement) {
+                let expected = pull * p[0] / (e * 8.0);
+                assert!(
+                    (u[0] - expected).abs() < 1e-3 * pull * 4.0 / (e * 8.0),
+                    "{off} mm off, at x = {}: {} instead of {expected}",
+                    p[0],
+                    u[0]
+                );
             }
         }
     }

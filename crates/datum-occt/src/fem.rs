@@ -1512,34 +1512,6 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             g.max_interlayer,
             |m, e| if e.value > m.value { e } else { m },
         );
-    let gaps = joint_gaps(&a.coarse, &a.refined);
-    let joints = a
-        .refined
-        .interfaces
-        .iter()
-        .map(|i| {
-            let other = a
-                .coarse
-                .interfaces
-                .iter()
-                .find(|c| (c.a, c.b) == (i.a, i.b));
-            let gap = gaps
-                .iter()
-                .find(|g| g.bodies == (i.a, i.b))
-                .map(|g| g.envelope());
-            FemJointReport {
-                a: i.a,
-                b: i.b,
-                tied: i.tied,
-                area: i.area,
-                exact_area: i.exact_area,
-                closed_area: i.closed_area,
-                max_gap: gap.as_ref().map(extremum),
-                max_slip: other.map_or(i.max_slip, |c| c.max_slip.max(i.max_slip)),
-                max_pressure: other.map_or(i.max_pressure, |c| c.max_pressure.max(i.max_pressure)),
-            }
-        })
-        .collect();
     let fasteners = a
         .refined
         .fasteners
@@ -1589,10 +1561,54 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             deflection_member: rep.deflection_body,
             joint_gap: rep.joint_gap.as_ref().map(extremum),
             gaps_missed: rep.gaps_missed.clone(),
-            joints,
+            joints: joint_reports(a),
             fasteners,
         })),
     }
+}
+
+/// The joints of the refined level, one for each two members: the sum of the areas of their places
+/// and the largest gap, slip and pressure of any, on either level.
+fn joint_reports(a: &AssemblyAnalysis) -> Vec<FemJointReport> {
+    let mut joints: Vec<FemJointReport> = Vec::new();
+    for i in &a.refined.interfaces {
+        let same = |j: &FemJointReport| (j.a, j.b) == (i.a, i.b);
+        match joints.iter_mut().find(|j| same(j)) {
+            Some(j) => {
+                j.area += i.area;
+                j.exact_area += i.exact_area;
+                j.closed_area += i.closed_area;
+            }
+            None => joints.push(FemJointReport {
+                a: i.a,
+                b: i.b,
+                tied: i.tied,
+                area: i.area,
+                exact_area: i.exact_area,
+                closed_area: i.closed_area,
+                max_gap: None,
+                max_slip: 0.0,
+                max_pressure: 0.0,
+            }),
+        }
+    }
+    for j in &mut joints {
+        for i in a.coarse.interfaces.iter().chain(&a.refined.interfaces) {
+            if (j.a, j.b) == (i.a, i.b) {
+                j.max_slip = j.max_slip.max(i.max_slip);
+                j.max_pressure = j.max_pressure.max(i.max_pressure);
+            }
+        }
+    }
+    for g in joint_gaps(&a.coarse, &a.refined) {
+        let gap = extremum(&g.envelope());
+        for j in joints.iter_mut().filter(|j| (j.a, j.b) == g.bodies) {
+            if j.max_gap.as_ref().is_none_or(|m| gap.value > m.value) {
+                j.max_gap = Some(gap);
+            }
+        }
+    }
+    joints
 }
 
 /// Write the refined level's fields to `path` (parent directories created).

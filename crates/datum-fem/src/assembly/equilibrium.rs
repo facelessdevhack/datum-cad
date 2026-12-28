@@ -86,7 +86,7 @@ pub(super) fn tied(
     slave: &[usize],
     master: &[usize],
     tolerance: f64,
-) -> Result<BTreeMap<u32, tie::Hold>, FemError> {
+) -> Result<BTreeMap<u32, Hold>, FemError> {
     let surface = tie::Surface::new(model, master, tolerance);
     let nodes = slave
         .iter()
@@ -104,24 +104,45 @@ pub(super) fn tied(
     Ok(held)
 }
 
+/// Whether the point `on` already moves with node `n`: where three parts meet in one edge, two
+/// of the ties make the third.
+fn follows(bindings: &BTreeMap<u32, Hold>, on: &Hold, n: u32) -> bool {
+    let nodes = |(nodes, weights): &Hold| {
+        let held = nodes.iter().zip(weights).filter(|(_, w)| w.abs() > 1e-14);
+        held.map(|(&m, _)| m).collect::<Vec<_>>()
+    };
+    let mut next = nodes(on);
+    let mut seen = BTreeSet::new();
+    while let Some(m) = next.pop() {
+        if m == n {
+            return true;
+        }
+        if seen.insert(m) {
+            next.extend(bindings.get(&m).into_iter().flat_map(nodes));
+        }
+    }
+    false
+}
+
 fn tie_rows(
     model: &Model,
     problem: &AssemblyProblem<'_>,
     fixed: &[bool],
 ) -> Result<Vec<Row<'static>>, FemError> {
     let mut bindings = BTreeMap::new();
-    let mut bind = |slave: &[usize], master: &[usize], tolerance: f64| -> Result<(), FemError> {
-        for (n, binding) in tied(model, slave, master, tolerance)? {
-            bindings.entry(n).or_insert(binding);
+    let mut bind = |held: BTreeMap<u32, Hold>| {
+        for (n, binding) in held {
+            if !bindings.contains_key(&n) && !follows(&bindings, &binding, n) {
+                bindings.insert(n, binding);
+            }
         }
-        Ok(())
     };
     for i in model.interfaces.iter().filter(|i| i.tied) {
-        bind(&i.slave, &i.master, 2.0 * problem.contact_distance)?;
+        bind(i.held.clone());
     }
     for (f, p) in problem.fasteners.iter().zip(&model.fasteners) {
         if matches!(f.kind, FastenerKind::PrintedScrew { .. }) {
-            bind(&p.zone_a, &p.zone_b, f.tie_tolerance)?;
+            bind(tied(model, &p.zone_a, &p.zone_b, f.tie_tolerance)?);
         }
     }
     let mut rows = Vec::with_capacity(3 * bindings.len());

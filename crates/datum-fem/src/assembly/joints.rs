@@ -1,11 +1,11 @@
 //! The joints of an assembly: where the exact surfaces of two bodies face each other within
 //! the contact distance, and whether a mesh has them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    bbox_of, closed_gap, equilibrium, root, AssemblyProblem, Body, Fastener, FastenerKind, Model,
-    OPPOSED_COS,
+    bbox_of, closed_gap, equilibrium, root, tri6_weights, AssemblyProblem, Fastener, FastenerKind,
+    Interface, Model, NodePair, OPPOSED_COS,
 };
 use crate::error::FemError;
 use crate::geom::{add, closest_on_triangle, cross, dot, norm, scale, sub, NearestTriangles, Vec3};
@@ -21,23 +21,20 @@ pub const JOINT_ELEMENTS_ALONG: f64 = 30.0;
 /// the element size, and never by more than this share.
 pub const JOINT_AREA_TOLERANCE: f64 = 0.5;
 
-/// Places of one joint nearer than this are one place, mm.
-const SAME_PLACE: f64 = 0.01;
+/// Parts of a joint nearer than this are one place, mm.
+const SEAM: f64 = 0.01;
+
+/// Seen along the normals between them, the facets of two round faces leave seams of up to this
+/// share of the contact distance.
+const ROUND_SEAM: f64 = 0.25;
 
 /// A play of exactly the closed gap is one, whatever its last digits are, mm.
 pub(super) const ROUNDING: f64 = 1e-6;
 
-/// Faces with at most this share of the closed gap between them touch in the design, however
-/// far the triangles of a curved face are off it.
-const SURELY_CLOSED: f64 = 0.8;
-
-/// A place touches in the design when at least this share of its area does: a round face that
-/// is just the closed gap away does so along a line.
-const TOUCHING_SHARE: f64 = 0.01;
-
 pub(super) type Triangle = [Vec3; 3];
 
 /// The part of a facet of `b` that lies over a facet of `a` within the contact distance.
+#[derive(Clone)]
 pub(super) struct Overlap {
     pub(super) a: usize,
     pub(super) b: usize,
@@ -45,27 +42,58 @@ pub(super) struct Overlap {
     pub(super) area: f64,
 }
 
-/// An interface on one mesh.
+/// A place on one mesh.
 #[derive(Default)]
 pub(super) struct OnMesh {
-    /// The centre and the area of each overlap of two facets, mm and mm².
-    overlaps: Vec<(Vec3, f64)>,
     pub(super) area: f64,
     pub(super) exact_area: f64,
     pub(super) closed_area: f64,
     pub(super) gap_missed: bool,
 }
 
-impl OnMesh {
-    pub(super) fn new(overlaps: Vec<Overlap>) -> OnMesh {
-        OnMesh {
-            overlaps: overlaps
-                .iter()
-                .map(|o| (centre(&o.polygon), o.area))
-                .collect(),
-            ..OnMesh::default()
-        }
+/// Triangles and where they are.
+struct Faces {
+    triangles: Vec<Triangle>,
+    index: NearestTriangles,
+}
+
+impl Faces {
+    fn new(triangles: Vec<Triangle>) -> Faces {
+        let index = NearestTriangles::new(triangles.iter().copied().enumerate());
+        Faces { triangles, index }
     }
+
+    /// Whether one other than `skip` lies between two points.
+    fn between(&self, from: Vec3, to: Vec3, skip: usize) -> bool {
+        let Some((lo, hi)) = bbox_of([from, to].into_iter()) else {
+            return false;
+        };
+        let way = sub(to, from);
+        if norm(way) <= 2.0 * ROUNDING {
+            return false;
+        }
+        let pierced = |t: &Triangle| {
+            let n = normal(t)?;
+            let along = dot(sub(t[0], from), n) / dot(way, n);
+            let length = norm(way);
+            let inside = along * length > ROUNDING && (1.0 - along) * length > ROUNDING;
+            let p = add(from, scale(way, along));
+            let on = inside.then(|| closest_on_triangle(p, t[0], t[1], t[2]).0)?;
+            Some(norm(sub(p, on)) <= ROUNDING)
+        };
+        let near = self.index.near(lo, hi, 0.0);
+        let mut others = near.into_iter().filter(|&k| k != skip);
+        others.any(|k| pierced(&self.triangles[k]) == Some(true))
+    }
+}
+
+/// A point of a place that touches in the design.
+struct Touching {
+    /// On each of the two bodies.
+    on: [Vec3; 2],
+    /// From the first body to the second.
+    direction: Vec3,
+    play: f64,
 }
 
 /// One connected place where two bodies face each other in the geometry.
@@ -74,43 +102,56 @@ pub(crate) struct Place {
     b: usize,
     area: f64,
     closed: f64,
-    surely_closed: bool,
+    /// Length and width of the rectangle with its second moments of area, mm.
+    extents: [f64; 2],
     min: Vec3,
     max: Vec3,
+    /// Halfway between the two faces.
     polygons: Vec<Vec<Vec3>>,
+    touching: Vec<Touching>,
+    /// The faces of `a` and of `b` that make it.
+    faces: [Faces; 2],
 }
 
 impl Place {
-    /// The two larger extents of its box, mm.
-    fn extents(&self) -> [f64; 2] {
-        let mut e = [0, 1, 2].map(|k| self.max[k] - self.min[k]);
-        e.sort_by(|x, y| y.total_cmp(x));
-        [e[0], e[1]]
-    }
-
     /// The element size that puts [`JOINT_ELEMENTS_ACROSS`] elements across it, mm.
     fn size(&self) -> f64 {
-        self.extents()[1] / JOINT_ELEMENTS_ACROSS
+        self.extents[1] / JOINT_ELEMENTS_ACROSS
     }
 
     fn centre(&self) -> Vec3 {
         scale(add(self.min, self.max), 0.5)
     }
 
-    fn touches(&self) -> bool {
-        self.closed >= TOUCHING_SHARE * self.area
-    }
-
     /// Whether `found` mm² of it are all of it on a mesh with elements of `h` mm here.
     fn fits(&self, found: f64, h: f64) -> bool {
-        let [long, wide] = self.extents();
+        let [long, wide] = self.extents;
         let tolerance = (h * (long + wide)).min(JOINT_AREA_TOLERANCE * self.area);
         (found - self.area).abs() <= tolerance
     }
 
-    /// The place meshed with elements of `size` mm; `None` when that is too many of them.
-    fn refined(&self, size: f64) -> Option<LocalSize> {
-        (self.extents()[0] < JOINT_ELEMENTS_ALONG * size).then(|| around(self.min, self.max, size))
+    /// The place meshed with elements of `size` mm; nothing when that is too many of them.
+    fn refined(&self, size: f64) -> Vec<LocalSize> {
+        let [long, wide] = self.extents;
+        if long >= JOINT_ELEMENTS_ALONG * size {
+            return Vec::new();
+        }
+        let mut box_of = [0, 1, 2].map(|k| (self.max[k] - self.min[k], k));
+        box_of.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let [(longest, k), (second, _), _] = box_of;
+        // Turned out of the axes, a slender place fills little of its box: one box for each slice.
+        let slices = if second > 1.5 * wide {
+            (longest / wide).ceil().clamp(1.0, JOINT_ELEMENTS_ALONG) as usize
+        } else {
+            1
+        };
+        let at = |i: usize| self.min[k] + longest * i as f64 / slices as f64;
+        let slice = |i: usize| {
+            let cut = |p: &Vec<Vec3>| clip(&clip(p, |x| x[k] - at(i)), |x| at(i + 1) - x[k]);
+            let (min, max) = bbox_of(self.polygons.iter().flat_map(cut))?;
+            Some(around(min, max, size))
+        };
+        (0..slices).filter_map(slice).collect()
     }
 
     fn under_resolved(&self, problem: &AssemblyProblem<'_>, found: f64, h: f64) -> FemError {
@@ -124,6 +165,43 @@ impl Place {
             needed: finer(self.size(), h),
             refine: Vec::new(),
         }
+    }
+
+    /// The play at the point of the first (0) or second (1) body nearest to `p`, a point within
+    /// `reach` of it, mm: negative where they overlap, infinite beyond twice the distance `d`.
+    fn play(&self, side: usize, p: Vec3, reach: f64, d: f64) -> f64 {
+        let other = &self.faces[1 - side];
+        let play = |q: Vec3| {
+            let hit = other.index.nearest(q, 2.0 * d)?;
+            let n = normal(&other.triangles[hit.id])?;
+            // At an edge the nearest triangle may be the one round the corner: at right angles.
+            let inside = dot(sub(q, hit.point), n) < -0.1 * hit.distance;
+            Some(if inside { -hit.distance } else { hit.distance })
+        };
+        let on = self.faces[side].index.nearest(p, reach);
+        on.and_then(|q| play(q.point)).unwrap_or(f64::INFINITY)
+    }
+
+    /// The body whose nodes a tie binds to the other's faces, 0 or 1: the one with the smaller
+    /// faces, whichever of the two the design names first.
+    fn tied_side(&self) -> usize {
+        let corners = self.faces.iter().flat_map(|f| f.triangles.iter().flatten());
+        let middle = bbox_of(corners.copied()).map_or([0.0; 3], |(lo, hi)| scale(add(lo, hi), 0.5));
+        let rank = |side: &Faces| {
+            let mut of = [0.0; 5];
+            for t in &side.triangles {
+                let Some(n) = normal(t) else { continue };
+                let size = area(t);
+                of[0] -= size;
+                of[1] += size * dot(sub(centre(t), middle), n);
+                (0..3).for_each(|k| of[2 + k] += size * n[k]);
+            }
+            of
+        };
+        let (a, b) = (rank(&self.faces[0]), rank(&self.faces[1]));
+        let differ = |(x, y): &(f64, f64)| (x - y).abs() > ROUNDING * a[0].abs();
+        let first = a.into_iter().zip(b).find(differ);
+        usize::from(first.is_none_or(|(x, y)| y > x))
     }
 }
 
@@ -182,19 +260,31 @@ fn area(polygon: &[Vec3]) -> f64 {
     0.5 * norm(twice)
 }
 
-/// Every part of a triangle of `b` that faces one of `a` within `distance` (normals opposed
-/// as [`OPPOSED_COS`] says, and nothing else of `a` nearer).
+/// The direction in which a face with normal `na` and one with normal `nb` look at each other,
+/// from the first to the second; `None` for faces that do not ([`OPPOSED_COS`]).
+pub(super) fn facing(na: Vec3, nb: Vec3) -> Option<Vec3> {
+    let between = sub(na, nb);
+    (dot(na, nb) <= -OPPOSED_COS).then(|| scale(between, 1.0 / norm(between)))
+}
+
+/// How far two faces `distance` apart that look at each other are apart along [`facing`], mm.
+pub(super) fn reach(distance: f64) -> f64 {
+    distance / (0.5 * (1.0 + OPPOSED_COS)).sqrt()
+}
+
+/// Every part of a triangle of `b` that looks at one of `a` within `distance`, with nothing of
+/// the two bodies between them. The two bodies can change places.
 pub(super) fn overlaps(a: &[Triangle], b: &[Triangle], distance: f64) -> Vec<Overlap> {
-    let index = NearestTriangles::new(a.iter().copied().enumerate());
+    let (fa, fb) = (Faces::new(a.to_vec()), Faces::new(b.to_vec()));
     let mut out = Vec::new();
     for (ib, tb) in b.iter().enumerate() {
         let (Some(nb), Some((lo, hi))) = (normal(tb), bbox_of(tb.iter().copied())) else {
             continue;
         };
         let smallest = 1e-9 * area(tb);
-        for ia in index.near(lo, hi, distance) {
+        for ia in fa.index.near(lo, hi, reach(distance)) {
             let ta = &a[ia];
-            let Some(na) = normal(ta).filter(|na| dot(*na, nb) <= -OPPOSED_COS) else {
+            let Some((na, towards)) = normal(ta).and_then(|na| Some((na, facing(na, nb)?))) else {
                 continue;
             };
             let gap = |p: Vec3| dot(sub(p, ta[0]), na);
@@ -202,7 +292,7 @@ pub(super) fn overlaps(a: &[Triangle], b: &[Triangle], distance: f64) -> Vec<Ove
             polygon = clip(&polygon, |p| distance + gap(p));
             for k in 0..3 {
                 let (from, to) = (ta[k], ta[(k + 1) % 3]);
-                let inward = cross(nb, sub(to, from));
+                let inward = cross(towards, sub(to, from));
                 let inward = if dot(inward, sub(ta[(k + 2) % 3], from)) < 0.0 {
                     scale(inward, -1.0)
                 } else {
@@ -214,11 +304,9 @@ pub(super) fn overlaps(a: &[Triangle], b: &[Triangle], distance: f64) -> Vec<Ove
             if size <= smallest {
                 continue;
             }
-            let faces = index
-                .nearest(centre(&polygon), distance * (1.0 + 1e-9))
-                .and_then(|n| normal(&a[n.id]))
-                .is_some_and(|n| dot(n, nb) <= -OPPOSED_COS);
-            if faces {
+            let on_b = centre(&polygon);
+            let on_a = opposite(on_b, gap(on_b), na, towards);
+            if !fa.between(on_b, on_a, ia) && !fb.between(on_b, on_a, ib) {
                 out.push(Overlap {
                     a: ia,
                     b: ib,
@@ -229,6 +317,11 @@ pub(super) fn overlaps(a: &[Triangle], b: &[Triangle], distance: f64) -> Vec<Ove
         }
     }
     out
+}
+
+/// The point that `p`, `gap` mm off a face with normal `n`, looks at along `towards`.
+fn opposite(p: Vec3, gap: f64, n: Vec3, towards: Vec3) -> Vec3 {
+    sub(p, scale(towards, gap / dot(n, towards)))
 }
 
 /// Where the thread zone of `f` lies on `body`: from, to along its axis, and its radius, mm.
@@ -290,6 +383,17 @@ pub(super) fn near<K>(
     triangles.filter(meets).unzip()
 }
 
+/// A part of a place: where one triangle of `b` lies over one of `a`.
+struct Part {
+    /// Halfway between the two.
+    polygon: Vec<Vec3>,
+    area: f64,
+    triangles: [usize; 2],
+    direction: Vec3,
+    closed: f64,
+    touching: Vec<Touching>,
+}
+
 /// Every place where two of the bodies face each other, by body pair.
 pub(super) fn places(problem: &AssemblyProblem<'_>) -> Vec<Place> {
     let d = problem.contact_distance;
@@ -305,69 +409,124 @@ pub(super) fn places(problem: &AssemblyProblem<'_>) -> Vec<Place> {
                 continue;
             };
             let of = |body: usize| problem.bodies[body].surface.iter().map(|&t| ((), t));
-            let (_, sa) = near(of(a), bb, d);
-            let (_, sb) = near(of(b), ba, d);
-            let closed = closed_gap(d);
-            let mut polygons = Vec::new();
+            let (_, sa) = near(of(a), bb, reach(d));
+            let (_, sb) = near(of(b), ba, reach(d));
+            let mut parts = Vec::new();
             for o in overlaps(&sa, &sb, d) {
-                let (Some(na), Some(nb), from) = (normal(&sa[o.a]), normal(&sb[o.b]), sa[o.a][0])
-                else {
+                let (ta, tb) = (&sa[o.a], &sb[o.b]);
+                let (Some(na), Some(nb)) = (normal(ta), normal(tb)) else {
                     continue;
                 };
-                for p in outside_threads(problem, [(a, na), (b, nb)], o.polygon) {
-                    let within = |play: f64| area(&clip(&p, |x| play - dot(sub(x, from), na)));
-                    let touching = within(closed + ROUNDING);
-                    let surely = within(SURELY_CLOSED * closed) > 0.0;
-                    polygons.push((p, touching, surely));
+                let Some(direction) = facing(na, nb) else {
+                    continue;
+                };
+                for polygon in outside_threads(problem, [(a, na), (b, nb)], o.polygon) {
+                    let play = |x: Vec3| dot(sub(x, ta[0]), na);
+                    let closed = clip(&polygon, |x| closed_gap(d) + ROUNDING - play(x));
+                    let touching = closed.iter().map(|&x| Touching {
+                        on: [opposite(x, play(x), na, direction), x],
+                        direction,
+                        play: play(x).min(closed_gap(d)),
+                    });
+                    let halfway = polygon
+                        .iter()
+                        .map(|&x| opposite(x, 0.5 * play(x), na, direction));
+                    parts.push(Part {
+                        triangles: [o.a, o.b],
+                        direction,
+                        area: area(&polygon),
+                        closed: area(&closed),
+                        touching: touching.collect(),
+                        polygon: halfway.collect(),
+                    });
                 }
             }
-            out.extend(connected(a, b, polygons));
+            out.extend(connected([a, b], [&sa, &sb], d, parts));
         }
     }
     out
 }
 
-fn connected(a: usize, b: usize, polygons: Vec<(Vec<Vec3>, f64, bool)>) -> Vec<Place> {
-    let index = polygon_index(
-        polygons
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (i, p.0.as_slice())),
-    );
-    let mut parent: Vec<usize> = (0..polygons.len()).collect();
-    for (i, (polygon, ..)) in polygons.iter().enumerate() {
-        for &p in polygon {
-            for j in index.within(p, SAME_PLACE) {
+fn connected(
+    [a, b]: [usize; 2],
+    surfaces: [&[Triangle]; 2],
+    d: f64,
+    parts: Vec<Part>,
+) -> Vec<Place> {
+    let polygons = parts.iter().map(|p| p.polygon.as_slice());
+    let index = polygon_index(polygons.enumerate());
+    let mut parent: Vec<usize> = (0..parts.len()).collect();
+    for (i, part) in parts.iter().enumerate() {
+        for &p in &part.polygon {
+            let round = |&j: &usize| dot(part.direction, parts[j].direction) >= 0.5;
+            let round = index.within(p, ROUND_SEAM * d).into_iter().filter(round);
+            for j in index.within(p, SEAM).into_iter().chain(round) {
                 let (x, y) = (root(&mut parent, i), root(&mut parent, j));
                 parent[x.max(y)] = x.min(y);
             }
         }
     }
-    let mut places: BTreeMap<usize, Place> = BTreeMap::new();
-    for (i, (polygon, closed, surely)) in polygons.into_iter().enumerate() {
-        let Some((min, max)) = bbox_of(polygon.iter().copied()) else {
-            continue;
-        };
-        let place = places.entry(root(&mut parent, i)).or_insert(Place {
+    let mut groups: BTreeMap<usize, Vec<Part>> = BTreeMap::new();
+    for (i, part) in parts.into_iter().enumerate() {
+        groups.entry(root(&mut parent, i)).or_default().push(part);
+    }
+    let place = |parts: Vec<Part>| {
+        let polygons: Vec<Vec<Vec3>> = parts.iter().map(|p| p.polygon.clone()).collect();
+        let (min, max) = bbox_of(polygons.iter().flatten().copied())?;
+        let faces = [0, 1].map(|side| {
+            let used: BTreeSet<usize> = parts.iter().map(|p| p.triangles[side]).collect();
+            Faces::new(used.into_iter().map(|k| surfaces[side][k]).collect())
+        });
+        let area = parts.iter().map(|p| p.area).sum();
+        let closed = parts.iter().map(|p| p.closed).sum();
+        let mut touching: Vec<Touching> = parts.into_iter().flat_map(|p| p.touching).collect();
+        let key = |t: &Touching| t.on[1];
+        touching.sort_by(|x, y| {
+            let by = |k: usize| key(x)[k].total_cmp(&key(y)[k]);
+            by(0).then(by(1)).then(by(2))
+        });
+        touching.dedup_by(|x, y| norm(sub(key(x), key(y))) <= ROUNDING);
+        Some(Place {
             a,
             b,
-            area: 0.0,
-            closed: 0.0,
-            surely_closed: false,
+            area,
+            closed,
+            extents: extents(&polygons, scale(add(min, max), 0.5))?,
             min,
             max,
-            polygons: Vec::new(),
-        });
-        place.area += area(&polygon);
-        place.closed += closed;
-        place.surely_closed |= surely;
-        for k in 0..3 {
-            place.min[k] = place.min[k].min(min[k]);
-            place.max[k] = place.max[k].max(max[k]);
+            polygons,
+            touching,
+            faces,
+        })
+    };
+    groups.into_values().filter_map(place).collect()
+}
+
+/// Length and width of the flat rectangle that has the second moments of area of the polygons.
+fn extents(polygons: &[Vec<Vec3>], origin: Vec3) -> Option<[f64; 2]> {
+    let (mut size, mut first, mut second) = (0.0, [0.0; 3], [[0.0; 3]; 3]);
+    for p in polygons {
+        for k in 1..p.len().saturating_sub(1) {
+            let t = [p[0], p[k], p[k + 1]].map(|x| sub(x, origin));
+            let (part, sum) = (area(&t), add(add(t[0], t[1]), t[2]));
+            size += part;
+            first = add(first, scale(sum, part / 3.0));
+            for i in 0..3 {
+                for j in 0..3 {
+                    let corners: f64 = t.iter().map(|x| x[i] * x[j]).sum();
+                    second[i][j] += part / 12.0 * (corners + sum[i] * sum[j]);
+                }
+            }
         }
-        place.polygons.push(polygon);
     }
-    places.into_values().collect()
+    for i in 0..3 {
+        for j in 0..3 {
+            second[i][j] = (second[i][j] - first[i] * first[j] / size) / size;
+        }
+    }
+    let (mut of, _) = fieldcraft_fem::dense::symmetric_eigen(&second)?;
+    of.sort_by(|x, y| y.total_cmp(x));
+    Some([of[0], of[1]].map(|x| (12.0 * x.max(0.0)).sqrt()))
 }
 
 fn polygon_index<'a>(polygons: impl Iterator<Item = (usize, &'a [Vec3])>) -> NearestTriangles {
@@ -383,8 +542,8 @@ pub(super) fn local_sizes(
     places: &[Place],
     h: f64,
 ) -> Vec<LocalSize> {
-    let narrow = places.iter().filter(|p| p.extents()[1] < h);
-    let mut out: Vec<LocalSize> = narrow.filter_map(|p| p.refined(p.size())).collect();
+    let narrow = places.iter().filter(|p| p.extents[1] < h);
+    let mut out: Vec<LocalSize> = narrow.flat_map(|p| p.refined(p.size())).collect();
     for f in &problem.fasteners {
         if let FastenerKind::Bolt {
             head_radius,
@@ -463,65 +622,99 @@ impl Lacking<'_> {
     }
 }
 
-/// The exact surfaces of the bodies.
-struct Surfaces<'a> {
-    problem: &'a AssemblyProblem<'a>,
-    index: Vec<NearestTriangles>,
-}
-
-impl<'a> Surfaces<'a> {
-    fn new(problem: &'a AssemblyProblem<'a>) -> Surfaces<'a> {
-        let index = |b: &Body<'_>| NearestTriangles::new(b.surface.iter().copied().enumerate());
-        Surfaces {
-            problem,
-            index: problem.bodies.iter().map(index).collect(),
-        }
-    }
-
-    /// The play between `body` and the point of `other` nearest to `p`, a point within `reach`
-    /// of it, mm: negative where they overlap, infinite beyond twice the contact distance.
-    fn play(&self, body: usize, other: usize, p: Vec3, reach: f64) -> f64 {
-        let to_body = |q: Vec3| {
-            let hit = self.index[body].nearest(q, 2.0 * self.problem.contact_distance)?;
-            let n = normal(&self.problem.bodies[body].surface[hit.id])?;
-            // At an edge the nearest triangle may be the one round the corner: at right angles.
-            let inside = dot(sub(q, hit.point), n) < -0.1 * hit.distance;
-            Some(if inside { -hit.distance } else { hit.distance })
-        };
-        let on_other = self.index[other].nearest(p, reach);
-        on_other
-            .and_then(|q| to_body(q.point))
-            .unwrap_or(f64::INFINITY)
-    }
-}
-
-/// The area that the tied nodes of `slave` stand for, by the place `at` that they lie at, mm².
-fn tied_areas(
+/// The slave nodes over the master facets, each with the point of the facet that it lies over.
+pub(super) fn node_pairs(
     model: &Model,
     [slave, master]: [&[usize]; 2],
-    tolerance: f64,
-    places: usize,
-    at: impl Fn(Vec3) -> Option<usize>,
-) -> Result<Vec<f64>, FemError> {
-    let mut stands_for: BTreeMap<u32, f64> = BTreeMap::new();
-    for &k in slave {
-        let f = &model.facets[k];
-        for (corner, n) in f.nodes.into_iter().enumerate() {
-            let share = if corner < 3 { 1.0 / 12.0 } else { 0.25 };
-            *stands_for.entry(n).or_default() += share * f.area;
-        }
-    }
-    let mut found = vec![0.0; places];
-    for n in equilibrium::tied(model, slave, master, tolerance)?.into_keys() {
-        if let Some(k) = at(model.mesh.nodes[n as usize]) {
-            found[k] += stands_for.get(&n).copied().unwrap_or(0.0);
-        }
-    }
-    Ok(found)
+    distance: f64,
+) -> Vec<NodePair> {
+    let nodes = &model.mesh.nodes;
+    let over = facet_index(model, master);
+    let slave_nodes: BTreeSet<u32> = slave.iter().flat_map(|&k| model.facets[k].nodes).collect();
+    let pair = |n: u32| {
+        let p = nodes[n as usize];
+        let hit = over.nearest(p, 2.0 * distance)?;
+        let mf = &model.facets[hit.id];
+        let g0 = dot(sub(p, hit.point), mf.normal);
+        let lateral = norm(sub(sub(p, hit.point), scale(mf.normal, g0)));
+        (lateral <= 1e-3 + 0.05 * distance).then(|| NodePair {
+            slave: ([n; 6], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            master: (mf.nodes, tri6_weights(hit.bary)),
+            normal: mf.normal,
+            g0,
+            location: p,
+        })
+    };
+    slave_nodes.into_iter().filter_map(pair).collect()
 }
 
-/// Compare the interfaces of a mesh with the geometry's: their areas, and the play at every
-/// point. Refuses a mesh that lacks one.
+fn facet_index(model: &Model, facets: &[usize]) -> NearestTriangles {
+    let triangle = |&k: &usize| (k, super::facet_tri(&model.mesh.nodes, &model.facets[k]));
+    NearestTriangles::new(facets.iter().map(triangle))
+}
+
+/// The points of an interface that measure its slip, and its gap where the place touches: the
+/// nodes of either side over the other, and the corners of what touches in the geometry.
+fn gap_points(model: &Model, i: &Interface, place: &Place, d: f64, h: f64) -> Vec<NodePair> {
+    let mut out = Vec::new();
+    for (side, facets) in [(1, [&i.slave, &i.master]), (0, [&i.master, &i.slave])] {
+        for mut p in node_pairs(model, facets.map(Vec::as_slice), d) {
+            p.g0 = if place.touching.is_empty() {
+                f64::INFINITY
+            } else {
+                place.play(side, p.location, h + d, d)
+            };
+            out.push(p);
+        }
+    }
+    let on = [&i.master, &i.slave].map(|facets| facet_index(model, facets));
+    let hold = |side: usize, p: Vec3| {
+        let hit = on[side].nearest(p, h + d)?;
+        Some((model.facets[hit.id].nodes, tri6_weights(hit.bary)))
+    };
+    let corner = |t: &Touching| {
+        Some(NodePair {
+            slave: hold(1, t.on[1])?,
+            master: hold(0, t.on[0])?,
+            normal: t.direction,
+            g0: t.play,
+            location: t.on[1],
+        })
+    };
+    out.extend(place.touching.iter().filter_map(corner));
+    out
+}
+
+/// The nodes of the body `side` bound where they lie within the contact distance of the other
+/// body in the geometry, with the area that they stand for.
+fn tie(
+    model: &Model,
+    mut i: Interface,
+    place: &Place,
+    side: usize,
+    d: f64,
+    h: f64,
+) -> Result<Interface, FemError> {
+    if side == 0 {
+        std::mem::swap(&mut i.master, &mut i.slave);
+    }
+    i.held = equilibrium::tied(model, &i.slave, &i.master, 2.0 * d)?;
+    let play = |n: u32| place.play(side, model.mesh.nodes[n as usize], h + d, d);
+    i.held.retain(|&n, _| play(n) <= d + ROUNDING);
+    for &k in &i.slave {
+        let f = &model.facets[k];
+        for (corner, n) in f.nodes.iter().enumerate() {
+            let share = if corner < 3 { 1.0 / 12.0 } else { 0.25 };
+            if i.held.contains_key(n) {
+                i.joint.area += share * f.area;
+            }
+        }
+    }
+    Ok(i)
+}
+
+/// Compare the interfaces of a mesh with the geometry's places: their areas, and the play at
+/// every point. Each place gets its own interface; refuses a mesh that lacks one.
 pub(super) fn measure(
     problem: &AssemblyProblem<'_>,
     model: &mut Model,
@@ -530,68 +723,64 @@ pub(super) fn measure(
     local: &[LocalSize],
 ) -> Result<(), FemError> {
     let d = problem.contact_distance;
-    let closed = closed_gap(d) + ROUNDING;
-    let surfaces = Surfaces::new(problem);
-    let element = |p: &Place| {
-        let centre = p.centre();
-        let here = |l: &&LocalSize| (0..3).all(|k| (l.min[k]..=l.max[k]).contains(&centre[k]));
+    let size_at = |p: Vec3| {
+        let here = |l: &&LocalSize| (0..3).all(|k| (l.min[k]..=l.max[k]).contains(&p[k]));
         local.iter().filter(here).map(|l| l.size).fold(h, f64::min)
     };
+    let element = |p: &Place| {
+        let sizes = p.polygons.iter().map(|q| size_at(centre(q)));
+        sizes.fold(0.0, f64::max)
+    };
     let mut found = vec![0.0; places.len()];
-    let mut interfaces = std::mem::take(&mut model.interfaces);
-    for i in &mut interfaces {
-        let (a, b) = (i.a, i.b);
-        let own = || {
-            let same = |(_, p): &(usize, &Place)| (p.a, p.b) == (a, b);
-            places.iter().enumerate().filter(same)
-        };
-        let index =
-            polygon_index(own().flat_map(|(k, p)| p.polygons.iter().map(move |q| (k, &q[..]))));
-        let place = |p: Vec3| index.nearest(p, h + d).map(|n| n.id);
-        let areas = if i.tied {
-            let side = |slave: &[usize], master: &[usize], [to, on]: [usize; 2]| {
-                let at =
-                    |p: Vec3| place(p).filter(|_| surfaces.play(to, on, p, h + d) <= d + ROUNDING);
-                tied_areas(model, [slave, master], 2.0 * d, places.len(), at)
-            };
-            let has_all = |areas: &[f64]| own().all(|(k, p)| p.fits(areas[k], element(p)));
-            let areas = side(&i.slave, &i.master, [a, b])?;
-            let turned = if has_all(&areas) {
-                None
-            } else {
-                Some(side(&i.master, &i.slave, [b, a])?).filter(|t| has_all(t))
-            };
-            if turned.is_some() {
-                std::mem::swap(&mut i.master, &mut i.slave);
+    let mut interfaces = Vec::with_capacity(places.len());
+    for whole in std::mem::take(&mut model.interfaces) {
+        let own: Vec<(usize, &Place)> = places
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| (p.a, p.b) == (whole.a, whole.b))
+            .collect();
+        let polygons = own
+            .iter()
+            .flat_map(|&(k, p)| p.polygons.iter().map(move |q| (k, &q[..])));
+        let index = polygon_index(polygons);
+        let mut parts: BTreeMap<usize, Vec<Overlap>> = BTreeMap::new();
+        for o in whole.overlaps {
+            if let Some(at) = index.nearest(centre(&o.polygon), h + d) {
+                parts.entry(at.id).or_default().push(o);
             }
-            turned.unwrap_or(areas)
-        } else {
-            let mut areas = vec![0.0; places.len()];
-            for &(centre, area) in &i.joint.overlaps {
-                if let Some(k) = place(centre) {
-                    areas[k] += area;
+        }
+        for (k, overlaps) in parts {
+            let place = &places[k];
+            let joint = |overlaps| Interface {
+                place: k,
+                joint: OnMesh {
+                    exact_area: place.area,
+                    closed_area: place.closed,
+                    ..OnMesh::default()
+                },
+                ..Interface::new(whole.a, whole.b, whole.tied, overlaps)
+            };
+            let mut i = joint(overlaps);
+            if i.tied {
+                let has_all = |i: &Interface| place.fits(i.joint.area, element(place));
+                let side = place.tied_side();
+                i = tie(model, i, place, side, d, h)?;
+                if !has_all(&i) {
+                    let turned = tie(model, joint(i.overlaps.clone()), place, 1 - side, d, h)?;
+                    if has_all(&turned) {
+                        i = turned;
+                    }
                 }
+            } else {
+                i.joint.area = i.overlaps.iter().map(|o| o.area).sum();
+                i.pairs = gap_points(model, &i, place, d, h);
+                let closed = |p: &NodePair| p.g0 <= closed_gap(d) + ROUNDING;
+                i.joint.gap_missed = !place.touching.is_empty() && !i.pairs.iter().any(closed);
             }
-            areas
-        };
-        i.joint.area = areas.iter().sum();
-        i.joint.exact_area = own().map(|(_, p)| p.area).sum();
-        i.joint.closed_area = own().map(|(_, p)| p.closed).sum();
-        for (sum, area) in found.iter_mut().zip(areas) {
-            *sum += area;
+            found[k] = i.joint.area;
+            interfaces.push(i);
         }
-        let mut seen = vec![false; places.len()];
-        for p in &mut i.pairs {
-            p.g0 = surfaces.play(a, b, p.location, h + d);
-            match place(p.location).filter(|&k| places[k].touches()) {
-                Some(k) => seen[k] |= p.g0 <= closed,
-                None => p.g0 = f64::INFINITY,
-            }
-        }
-        i.joint.gap_missed =
-            !i.tied && own().any(|(k, p)| p.surely_closed && p.touches() && !seen[k]);
     }
-    interfaces.retain(|i| i.joint.exact_area > 0.0);
     model.interfaces = interfaces;
     for (f, p) in problem.fasteners.iter().zip(&model.fasteners) {
         if matches!(f.kind, FastenerKind::PrintedScrew { .. })
@@ -617,7 +806,7 @@ pub(super) fn measure(
     let mut error = first.under_resolved(problem, found, h);
     if let FemError::JointUnderResolved { refine, .. } = &mut error {
         let finer_there = |&(p, _, h): &(&Place, f64, f64)| p.refined(finer(p.size(), h));
-        refine.extend(missing.iter().filter_map(finer_there));
+        refine.extend(missing.iter().flat_map(finer_there));
     }
     Err(error)
 }
@@ -694,7 +883,7 @@ mod tests {
         let problem = with_surfaces(&parts, CONTACT, &surfaces);
         let mut found: Vec<_> = places(&problem)
             .iter()
-            .map(|p| (p.area.round(), p.closed.round(), p.touches()))
+            .map(|p| (p.area.round(), p.closed.round(), !p.touching.is_empty()))
             .collect();
         found.sort_by(|x, y| x.0.total_cmp(&y.0));
         // The feet stand 0, 0.05, 0.2 and 0.4 mm above the plate; the contact distance is 0.3 mm.
@@ -751,10 +940,10 @@ mod tests {
             let problem = with_surfaces(&parts, InterfaceModel::Tied, &surfaces);
             let mut model = bodies(meshes);
             let no_thread = vec![false; model.facets.len()];
-            find_interfaces(&problem, &mut model, &no_thread);
+            find_interfaces(&problem, &mut model, &no_thread).unwrap();
             measure(&problem, &mut model, &places(&problem), 10.0, &[]).unwrap();
             let i = &model.interfaces[0];
-            let held = equilibrium::tied(&model, &i.slave, &i.master, 0.6).unwrap();
+            let held = &i.held;
             // Two by two elements: five by five nodes.
             assert_eq!(held.len(), 25, "post first: {post_first}");
             assert!((i.joint.area - 4.0).abs() < 1e-9, "{}", i.joint.area);
@@ -775,7 +964,7 @@ mod tests {
         }
         let mut model = bodies(vec![block(plate().0, plate().1, [4, 4, 1]), lifted]);
         let no_thread = vec![false; model.facets.len()];
-        find_interfaces(&problem, &mut model, &no_thread);
+        find_interfaces(&problem, &mut model, &no_thread).unwrap();
         match measure(&problem, &mut model, &places(&problem), 10.0, &[]) {
             Err(FemError::JointUnderResolved {
                 exact_area: Some(exact),
@@ -809,7 +998,7 @@ mod tests {
             let mesh = |b: (Vec3, Vec3)| block(b.0, b.1, [2, 2, 1]);
             let mut model = bodies(vec![mesh(low), mesh(near)]);
             let no_thread = vec![false; model.facets.len()];
-            find_interfaces(&problem, &mut model, &no_thread);
+            find_interfaces(&problem, &mut model, &no_thread).unwrap();
             measure(&problem, &mut model, &places(&problem), 5.0, &[]).unwrap();
             let i = &model.interfaces[0];
             assert!(!i.pairs.is_empty() && !i.joint.gap_missed);
@@ -829,6 +1018,398 @@ mod tests {
             problem.joined.push((1, 0, "rest".into()));
             let checked = check_joined(&problem, &places(&problem));
             assert_eq!(checked.is_ok(), reached, "{play} mm apart: {checked:?}");
+        }
+    }
+
+    /// Blocks (corner, size, cells) as one body, its nodes moved by `to`.
+    fn body(blocks: &[(Vec3, Vec3, [usize; 3])], to: impl Fn(Vec3) -> Vec3) -> TetMesh {
+        let mut out = TetMesh::default();
+        for &(lo, size, cells) in blocks {
+            let mesh = block(lo, size, cells);
+            let from = out.nodes.len() as u32;
+            out.nodes.extend(mesh.nodes.iter().map(|&p| to(p)));
+            let elements = mesh.elements.iter().map(|el| el.map(|n| n + from));
+            out.elements.extend(elements);
+        }
+        out
+    }
+
+    fn skin(mesh: &TetMesh) -> Vec<Triangle> {
+        let facets = mesh.boundary_facets();
+        let of = facets
+            .iter()
+            .map(|f| super::super::facet_tri(&mesh.nodes, f));
+        of.collect()
+    }
+
+    fn found(problem: &AssemblyProblem<'_>, meshes: Vec<TetMesh>) -> super::super::Model {
+        let mut model = bodies(meshes);
+        let no_thread = vec![false; model.facets.len()];
+        find_interfaces(problem, &mut model, &no_thread).unwrap();
+        model
+    }
+
+    /// The solution of one mesh level whose nodes the load moves by `moved` (body, place).
+    fn solved(
+        problem: &AssemblyProblem<'_>,
+        meshes: Vec<TetMesh>,
+        h: f64,
+        moved: &dyn Fn(usize, Vec3) -> Vec3,
+    ) -> super::super::AssemblySolution {
+        let n = meshes.len();
+        let mut model = found(problem, meshes);
+        measure(problem, &mut model, &places(problem), h, &[]).unwrap();
+        let of = |b: usize| model.bodies[b].mesh.nodes.iter().map(move |&p| moved(b, p));
+        let result = super::super::StepResults {
+            displacement: (0..n).flat_map(of).collect(),
+            ip_stress: Vec::new(),
+            contact: Vec::new(),
+            bolt_force: Vec::new(),
+        };
+        let results = [result];
+        let report = |i| super::super::interface_report(problem, &model, i, &results, 1);
+        let interfaces = model.interfaces.iter().map(report).collect();
+        let sol = crate::analysis::tests::sol;
+        super::super::tests::level(vec![sol(10.0, 1.0, 1.0, 0.0); n], interfaces)
+    }
+
+    type Moved<'a> = &'a dyn Fn(usize, Vec3) -> Vec3;
+
+    /// The joint gap and the joints without one, or the change that keeps it from being a value.
+    type Judged = Result<(Option<f64>, Vec<(usize, usize)>), f64>;
+
+    fn gap_of(
+        problem: &AssemblyProblem<'_>,
+        levels: [(Vec<TetMesh>, f64, Moved<'_>); 2],
+    ) -> Judged {
+        let [coarse, refined] = levels.map(|(m, h, moved)| solved(problem, m, h, moved));
+        match super::super::tests::judge(&coarse, &refined) {
+            super::super::AssemblyConvergence::Converged(r) => Ok((
+                r.joint_gap.map(|g| (g.value * 1e6).round() / 1e6),
+                r.gaps_missed,
+            )),
+            super::super::AssemblyConvergence::NonConverged { detail, .. } => {
+                Err((detail.relative_change * 1e6).round() / 1e6)
+            }
+        }
+    }
+
+    const FLOOR: (Vec3, Vec3) = ([0.0, 0.0, -2.0], [40.0, 10.0, 2.0]);
+    const STEADY: (Vec3, Vec3) = ([30.0, 0.0, 0.0], [5.0, 5.0, 2.0]);
+
+    fn up(z: f64) -> Vec3 {
+        [0.0, 0.0, z]
+    }
+
+    #[test]
+    fn a_wedge_that_touches_with_its_edge_only_has_a_gap() {
+        let parts = Parts::new(crate::LoadCase::new("wedge"));
+        // The play grows from 0.098 to 0.398 mm: 0.7 % of the face is within 0.1 mm.
+        let wedge = |p: Vec3| [p[0], p[1], p[2] + 0.098 + 0.03 * p[0]];
+        let meshes = |n: usize| {
+            vec![
+                body(&[(FLOOR.0, FLOOR.1, [4 * n, n, 1])], |p| p),
+                body(&[(STEADY.0, STEADY.1, [n, n, 1])], |p| p),
+                body(&[([0.0; 3], [10.0, 10.0, 2.0], [2 * n, 2 * n, 1])], wedge),
+            ]
+        };
+        let surfaces: Vec<_> = meshes(1).iter().map(skin).collect();
+        let mut problem = with_surfaces(&parts, CONTACT, &surfaces);
+        problem.contact_distance = 0.45;
+        let moved = |b: usize, p: Vec3| match b {
+            1 => up(0.02),
+            2 => up(0.08 - 0.008 * p[0]),
+            _ => up(0.0),
+        };
+        let got = gap_of(
+            &problem,
+            [(meshes(2), 5.0, &moved), (meshes(3), 3.0, &moved)],
+        );
+        assert_eq!(got, Ok((Some(0.08), vec![])));
+    }
+
+    #[test]
+    fn a_pad_between_the_nodes_of_the_other_face_has_a_gap() {
+        let parts = Parts::new(crate::LoadCase::new("pad"));
+        let pad = ([4.8, 1.0, 0.09], [0.4, 8.0, 2.0]);
+        let meshes = |n: usize, alone: bool| {
+            let mut out = vec![
+                body(&[(pad.0, pad.1, [1, 2 * n, 1])], |p| p),
+                body(&[(FLOOR.0, FLOOR.1, [n, 2, 1])], |p| p),
+            ];
+            if !alone {
+                out.push(body(&[(STEADY.0, STEADY.1, [2, 2, 1])], |p| p));
+            }
+            out
+        };
+        for alone in [false, true] {
+            let surfaces: Vec<_> = meshes(1, alone).iter().map(skin).collect();
+            let mut problem = with_surfaces(&parts, CONTACT, &surfaces);
+            problem.contact_distance = 0.45;
+            // The rows of nodes along x: 40 / 6 mm and 40 / 14 mm apart.
+            let moved = |b: usize, _: Vec3| up([0.08, 0.0, 0.02][b]);
+            let got = gap_of(
+                &problem,
+                [
+                    (meshes(3, alone), 13.0, &moved),
+                    (meshes(7, alone), 6.0, &moved),
+                ],
+            );
+            assert_eq!(got, Ok((Some(0.08), vec![])), "alone: {alone}");
+        }
+    }
+
+    #[test]
+    fn each_foot_of_a_beam_is_compared_with_itself() {
+        let parts = Parts::new(crate::LoadCase::new("feet"));
+        let meshes = |n: usize| {
+            let foot = |x: f64| ([x, 2.0, 0.0], [4.0, 4.0, 2.0], [n, n, 1]);
+            vec![
+                body(&[(FLOOR.0, FLOOR.1, [8 * n, 2 * n, 1])], |p| p),
+                body(&[foot(2.0), foot(30.0)], |p| p),
+            ]
+        };
+        let surfaces: Vec<_> = meshes(1).iter().map(skin).collect();
+        let mut problem = with_surfaces(&parts, CONTACT, &surfaces);
+        problem.contact_distance = 0.45;
+        let lifted = |left: f64, right: f64| {
+            move |b: usize, p: Vec3| match (b, p[0] < 15.0) {
+                (0, _) => up(0.0),
+                (_, true) => up(left),
+                (_, false) => up(right),
+            }
+        };
+        let (coarse, refined) = (lifted(0.02, 0.08), lifted(0.08, 0.02));
+        let got = gap_of(
+            &problem,
+            [(meshes(2), 2.0, &coarse), (meshes(3), 1.3, &refined)],
+        );
+        assert_eq!(got, Err(0.75));
+    }
+
+    #[test]
+    fn of_two_equal_gaps_the_one_that_grows_decides_in_either_order() {
+        let parts = Parts::new(crate::LoadCase::new("tie"));
+        let foot = |x: f64, n: usize| body(&[([x, 2.0, 0.0], [4.0, 4.0, 2.0], [n, n, 1])], |p| p);
+        for growing in [1, 2] {
+            let meshes = |n: usize| {
+                vec![
+                    body(&[(FLOOR.0, FLOOR.1, [8 * n, 2 * n, 1])], |p| p),
+                    foot(2.0, n),
+                    foot(30.0, n),
+                ]
+            };
+            let surfaces: Vec<_> = meshes(1).iter().map(skin).collect();
+            let mut problem = with_surfaces(&parts, CONTACT, &surfaces);
+            problem.contact_distance = 0.45;
+            let lifted = |least: f64| {
+                move |b: usize, _: Vec3| match b {
+                    0 => up(0.0),
+                    b if b == growing => up(least),
+                    _ => up(0.08),
+                }
+            };
+            let (coarse, refined) = (lifted(0.04), lifted(0.08));
+            let got = gap_of(
+                &problem,
+                [(meshes(2), 2.0, &coarse), (meshes(3), 1.3, &refined)],
+            );
+            assert_eq!(got, Err(0.5), "body {growing} grows");
+        }
+    }
+
+    #[test]
+    fn a_sheet_between_two_jaws_touches_them_with_its_two_faces_only() {
+        let parts = Parts::new(crate::LoadCase::new("jaws"));
+        let clip = |n: usize| {
+            let jaw = |z: f64| ([0.0, 0.0, z], [10.0, 10.0, 0.12], [n, n, 1]);
+            body(&[jaw(-0.12), jaw(0.14)], |p| p)
+        };
+        let sheet = |n: usize| body(&[([0.0, 0.0, 0.02], [10.0, 10.0, 0.1], [n, n, 1])], |p| p);
+        for clip_first in [true, false] {
+            let meshes = |n: usize| {
+                let mut out = vec![clip(n), sheet(n)];
+                if !clip_first {
+                    out.reverse();
+                }
+                out
+            };
+            let surfaces: Vec<_> = meshes(1).iter().map(skin).collect();
+            let mut problem = with_surfaces(&parts, CONTACT, &surfaces);
+            problem.contact_distance = 0.45;
+            let all = places(&problem);
+            let area: f64 = all.iter().map(|p| p.area).sum();
+            let model = found(&problem, meshes(2));
+            let mesh: f64 = model.interfaces[0].overlaps.iter().map(|o| o.area).sum();
+            // Two faces of 10 x 10 mm; the outer face of a jaw is 0.24 mm behind the sheet's.
+            assert_eq!(all.len(), 2, "clip first: {clip_first}");
+            assert!((area - 200.0).abs() < 1e-6, "{area} mm²");
+            assert!((mesh - 200.0).abs() < 1e-6, "{mesh} mm² on the mesh");
+        }
+    }
+
+    #[test]
+    fn a_tilted_joint_is_the_same_whichever_part_comes_first() {
+        let parts = Parts::new(crate::LoadCase::new("angled"));
+        let flat = |n: usize| body(&[([-10.0, 0.0, -2.0], [10.0, 10.0, 2.0], [n, n, 1])], |p| p);
+        // A 26.6° slope over the end of a flat support, 0.25 mm above it at its own end.
+        for start in [-0.1, -0.6] {
+            let slope = |n: usize| {
+                body(&[([start, 0.0, 0.0], [10.0, 10.0, 2.0], [n, n, 1])], |p| {
+                    [p[0], p[1], p[2] + 0.25 + 0.5 * (p[0] - start)]
+                })
+            };
+            let mut seen = Vec::new();
+            for slope_first in [false, true] {
+                let meshes = |n: usize| {
+                    let mut out = vec![flat(n), slope(n)];
+                    if slope_first {
+                        out.reverse();
+                    }
+                    out
+                };
+                let surfaces: Vec<_> = meshes(1).iter().map(skin).collect();
+                let mut problem = with_surfaces(&parts, CONTACT, &surfaces);
+                problem.contact_distance = 0.45;
+                problem.joined.push((0, 1, "rest".into()));
+                let all = places(&problem);
+                check_joined(&problem, &all).unwrap();
+                let model = found(&problem, meshes(4));
+                let mesh = model.interfaces[0].overlaps.iter().map(|o| o.area);
+                seen.push([all.iter().map(|p| p.area).sum::<f64>(), mesh.sum()]);
+            }
+            assert!(seen[0][0] > 0.0, "{seen:?}");
+            for k in 0..2 {
+                let (one, other) = (seen[0][k], seen[1][k]);
+                assert!(
+                    (one - other).abs() < 1e-9 * one,
+                    "from {start} mm: {seen:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pin_in_its_hole_is_one_joint_with_its_whole_area() {
+        let parts = Parts::new(crate::LoadCase::new("pin"));
+        // Walls of n sides, seen from outside the material, 8 mm high.
+        let wall = |r: f64, n: usize, outward: bool| {
+            let at = |k: usize, z: f64| {
+                let (sin, cos) = (std::f64::consts::TAU * k as f64 / n as f64).sin_cos();
+                [r * cos, r * sin, z]
+            };
+            let side = |k: usize| {
+                let (a, b, c, d) = (at(k, 0.0), at(k + 1, 0.0), at(k + 1, 8.0), at(k, 8.0));
+                let sides = [[a, b, c], [a, c, d]];
+                sides.map(|[x, y, z]| if outward { [x, y, z] } else { [x, z, y] })
+            };
+            (0..n).flat_map(side).collect::<Vec<_>>()
+        };
+        for (play, touches) in [(0.05, true), (0.3, false)] {
+            let mut areas = Vec::new();
+            for pin_first in [true, false] {
+                let mut surfaces = [wall(1.0, 24, true), wall(1.0 + play, 31, false)];
+                if !pin_first {
+                    surfaces.reverse();
+                }
+                let mut problem = with_surfaces(&parts, CONTACT, &surfaces);
+                problem.contact_distance = 0.45;
+                let all = places(&problem);
+                assert_eq!(all.len(), 1, "{play} mm of play");
+                assert_eq!(!all[0].touching.is_empty(), touches);
+                areas.push(all[0].area);
+            }
+            // Between the pin's area and that of the hole.
+            let [pin, hole] = [1.0, 1.0 + play].map(|r| std::f64::consts::TAU * r * 8.0);
+            assert!((0.97 * pin..hole).contains(&areas[0]), "{areas:?}");
+            assert!((areas[0] - areas[1]).abs() < 1e-9 * hole, "{areas:?}");
+        }
+    }
+
+    #[test]
+    fn a_tie_binds_the_nodes_of_the_same_part_whichever_comes_first() {
+        let parts = Parts::new(crate::LoadCase::new("glued"));
+        let low = || body(&[(FLOOR.0, FLOOR.1, [8, 2, 1])], |p| p);
+        for (up, size) in [
+            ([4.0, 2.0, 0.0], [6.0, 6.0, 2.0]),
+            ([0.0; 3], [40.0, 10.0, 2.0]),
+            ([0.0, 0.0, 0.05], [40.0, 10.0, 2.0]),
+        ] {
+            let mut held = Vec::new();
+            for up_first in [false, true] {
+                let mut meshes = vec![low(), body(&[(up, size, [3, 3, 1])], |p| p)];
+                if up_first {
+                    meshes.reverse();
+                }
+                let surfaces: Vec<_> = meshes.iter().map(skin).collect();
+                let problem = with_surfaces(&parts, InterfaceModel::Tied, &surfaces);
+                let mut model = found(&problem, meshes);
+                measure(&problem, &mut model, &places(&problem), 5.0, &[]).unwrap();
+                let nodes = model.interfaces[0].held.keys();
+                let of_up = |&n: &u32| (n as usize >= model.bodies[1].node_off) != up_first;
+                held.push((nodes.len(), nodes.clone().all(of_up)));
+            }
+            assert_eq!(
+                held[0], held[1],
+                "a face of {size:?} mm on one of 40 x 10 mm"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tie_ends_where_the_joint_of_the_geometry_ends() {
+        let parts = Parts::new(crate::LoadCase::new("slope"));
+        let flat = |n: usize| body(&[(FLOOR.0, FLOOR.1, [4 * n, n, 1])], |p| p);
+        // The play grows from 0 to 0.4 mm over the first facets, 2 mm wide.
+        let slope = |n: usize| {
+            body(&[([0.0; 3], [10.0, 10.0, 2.0], [n, n, 1])], |p| {
+                [p[0], p[1], p[2] + 0.2 * p[0]]
+            })
+        };
+        let surfaces = [skin(&flat(1)), skin(&slope(1))];
+        let problem = with_surfaces(&parts, InterfaceModel::Tied, &surfaces);
+        let mut model = found(&problem, vec![flat(5), slope(5)]);
+        measure(&problem, &mut model, &places(&problem), 2.0, &[]).unwrap();
+        let i = &model.interfaces[0];
+        let far = i.held.keys().map(|&n| model.mesh.nodes[n as usize][0]);
+        let far = far.fold(0.0, f64::max);
+        // The contact distance is 0.3 mm: at x = 1.5 mm.
+        assert_eq!(far, 1.0, "the nodes are 1 mm apart");
+    }
+
+    #[test]
+    fn a_turned_foot_is_meshed_as_finely_and_nothing_else() {
+        let parts = Parts::new(crate::LoadCase::new("turned"));
+        for degrees in [0.0_f64, 30.0, 45.0, 80.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let turn = |p: Vec3| {
+                [
+                    20.0 + cos * p[0] - sin * p[1],
+                    20.0 + sin * p[0] + cos * p[1],
+                    p[2],
+                ]
+            };
+            let foot = body(&[([-4.5, -0.5, 5.0], [9.0, 1.0, 4.0], [1, 1, 1])], turn);
+            let surfaces = [surface(&[plate()]), skin(&foot)];
+            let problem = with_surfaces(&parts, CONTACT, &surfaces);
+            let sizes = local_sizes(&problem, &places(&problem), 2.0);
+            assert!(!sizes.is_empty(), "turned by {degrees} degrees");
+            assert!(sizes.iter().all(|l| (l.size - 1.0 / 3.0).abs() < 1e-6));
+            let finer = |x: f64, y: f64| {
+                let at = turn([x, y, 5.0]);
+                let holds = |l: &LocalSize| (0..3).all(|k| (l.min[k]..=l.max[k]).contains(&at[k]));
+                sizes.iter().any(holds)
+            };
+            for x in [-4.4, -2.0, 0.0, 3.0, 4.4] {
+                assert!(
+                    finer(x, -0.4) && finer(x, 0.4),
+                    "{degrees} degrees, {x} mm along"
+                );
+                assert!(
+                    !finer(x, -2.9) && !finer(x, 2.9),
+                    "{degrees} degrees, {x} mm along"
+                );
+            }
         }
     }
 }
