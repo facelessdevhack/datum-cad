@@ -4,15 +4,16 @@
 //! little with a thin pin, and a hole that is a little too shallow little with the tip of a bolt. Two
 //! parts that touch share more than that, though: a film of a few micrometres, a press fit. So that goes
 //! by GROWTH. What the two share where the way starts may stay shared until they are apart, and no more
-//! than nothing comes to the least they shared so far. Once they are apart nothing is excused any more.
+//! than nothing comes to the least they shared so far. Once they are apart nothing is excused any more. A way
+//! with bends is one way: the least goes along round each of them ([`Swept::came`]).
 //!
 //! A sweep is judged as if nothing were shared at its start first. Only one that finds something looks
 //! at what that is, from the start on ([`out_of_the_place`]).
 
-use super::between::{bends, shared, Swept};
+use super::between::{bends, Swept};
 use super::{
-    box_separation, clip_for_offsets, decide_overlap, offset_queries, shifted_box, worst,
-    LocatedGeom, MESH_PROOF_ATTEMPTS, MOTION_CLEARANCE_ALLOWANCE as NOTHING,
+    box_separation, clip_for_offsets, decide_overlap, offset_queries, sample_count, shifted_box,
+    worst, LocatedGeom, MESH_PROOF_ATTEMPTS, MOTION_CLEARANCE_ALLOWANCE as NOTHING,
 };
 use crate::assembly::Transform;
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
@@ -21,7 +22,9 @@ use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 
 /// How thick (mm) what two touching parts share may be, spread over the whole cross-section of the one
-/// that moves. The parts of real machines that touch share up to 0.0015 of it.
+/// that moves. The parts of real machines that touch share up to 0.0015 of it. (The cross-section is an
+/// upper estimate, [`MeshInstance::across`]: where a part has leaves behind each other, along the way, what it
+/// shares at its place may be somewhat thicker than this.)
 const FILM_MM: f64 = 0.004;
 
 /// What two bodies may share on a way.
@@ -37,7 +40,7 @@ pub(crate) enum Shares {
 
 impl Shares {
     /// A bolt and all that is put in with it: nothing, wherever it is.
-    pub(super) const HARDWARE: Shares = Shares::AtMost(NOTHING);
+    pub(crate) const HARDWARE: Shares = Shares::AtMost(NOTHING);
 
     /// Two parts, `coaxial` ones with a seat.
     pub(super) fn of_parts(coaxial: bool) -> Shares {
@@ -194,13 +197,16 @@ fn is_clear(v: Verdict) -> bool {
     matches!(v, Verdict::Apart(_) | Verdict::Touch)
 }
 
-/// The verdict on what two bodies share (mm³; `None`: not measured) on the way out of their place, at the
-/// poses in their order, the start first, each with the most they may share there at all: more than that, or
-/// more than nothing beyond the least they shared before, is a collision.
-fn growth(shared: impl Iterator<Item = (f64, Option<f64>)>) -> Status {
+/// One pose on a way: where that is, the most (mm³) two bodies may share there at all, and what they do
+/// (`None`: not measured).
+type Shared = (f64, f64, Option<f64>);
+
+/// The verdict on what two bodies share on the way out of their place, at the poses `on` it in their order:
+/// more than they may there, or more than nothing beyond the least they shared before, is a collision.
+/// `least`: that of the way up to here.
+fn growth(mut least: f64, on: &[Shared]) -> Status {
     let mut found = Status::Pass;
-    let mut least = f64::INFINITY;
-    for (most, v) in shared {
+    for &(_, most, v) in on {
         let there = v.map_or(Status::Indeterminate, |v| {
             least = least.min(v);
             worst(decide_overlap(v, most), decide_overlap(v - least, NOTHING))
@@ -211,6 +217,17 @@ fn growth(shared: impl Iterator<Item = (f64, Option<f64>)>) -> Status {
         }
     }
     found
+}
+
+/// What two bodies share on a straight stretch of a way, from its start to where they are apart.
+struct Walk {
+    /// The poses where they share something, in their order.
+    on: Vec<Shared>,
+    /// The first pose where they are apart, or as good as.
+    apart: Option<f64>,
+    /// `Fail` when they share more than they may, whatever it was before; `Indeterminate` when nobody
+    /// knows what is between two of the poses.
+    found: Status,
 }
 
 /// The verdict of the sweep `swept`, which `strictly` finds to be `found`, as if the two shared nothing where
@@ -238,10 +255,81 @@ pub(super) fn out_of_the_place<B: GeometryBackend>(
     }
 }
 
-impl Swept {
+impl Swept<'_> {
     /// The way out of a place the two share something at: the verdict up to where they are apart, or as good
     /// as, and that pose. `None` when they share nothing where it starts.
     fn leave(&self, backend: &mut impl GeometryBackend) -> Option<(Status, Option<f64>)> {
+        let across = match backend.collision_mesh(self.moving.0) {
+            Some(mesh) => mesh.across(self.axis),
+            None => mean_section(backend, self.moving.0, self.axis),
+        };
+        let start = self.shares.at_the_start(|| across);
+        let most = |at| match at == 0.0 {
+            true => start,
+            false => self.shares.at_a_sample(start),
+        };
+        let way = self.walk(backend, most, start + NOTHING);
+        let way = way.filter(|w| w.apart != Some(0.0))?;
+        if way.found == Status::Fail {
+            return Some((Status::Fail, None));
+        }
+        // (More than nothing beyond the least that was measured is so beyond the least there was, too.)
+        let (least, known) = self.least_before(backend);
+        let grown = worst(known, growth(least, &way.on));
+        Some((worst(way.found, grown), way.apart))
+    }
+
+    /// The least (mm³) the two shared on the way here: 0 once they were apart, or as good as. `Pass` when
+    /// that is all of it, `Indeterminate` when there may have been less.
+    fn least_before(&self, backend: &mut impl GeometryBackend) -> (f64, Status) {
+        let (mut least, mut known) = (f64::INFINITY, Status::Pass);
+        let mark = backend.arena_mark();
+        // Back from here, one stretch after the other.
+        let (mut at, mut bounds) = self.moving;
+        for &(axis, travel) in self.came.iter().rev() {
+            let back = Swept {
+                moving: (at, bounds),
+                axis: axis.map(|a| -a),
+                travel,
+                samples: sample_count(travel),
+                from: None,
+                came: &[],
+                ..*self
+            };
+            let way = back.walk(backend, |_| f64::INFINITY, f64::INFINITY);
+            let Some(way) = way.filter(|w| w.apart.is_none()) else {
+                least = 0.0;
+                known = Status::Pass;
+                break;
+            };
+            known = worst(known, way.found);
+            for (_, _, v) in way.on {
+                match v.filter(|v| v.is_finite()) {
+                    Some(v) => least = least.min(v),
+                    None => known = Status::Indeterminate,
+                }
+            }
+            bounds = bounds.map(|b| shifted_box(&b, back.axis, travel));
+            match super::translate_sample(backend, at, back.axis, travel) {
+                Ok(before) => at = before,
+                Err(()) => {
+                    known = Status::Indeterminate;
+                    break;
+                }
+            }
+        }
+        let _ = backend.arena_truncate(mark);
+        (least, known)
+    }
+
+    /// What the two share from the start on, up to where they are apart. `most`: what they may share at a
+    /// sample at all; `ever`: anywhere. `None` when they do not come near each other where it starts.
+    fn walk(
+        &self,
+        backend: &mut impl GeometryBackend,
+        most: impl Fn(f64) -> f64,
+        ever: f64,
+    ) -> Option<Walk> {
         let boxes = self.boxes(backend);
         let known = self.known(&boxes);
         if known.first() != Some(&0.0) {
@@ -255,25 +343,22 @@ impl Swept {
             bodies = clip_for_offsets(backend, bodies.0, self.axis, &known, bodies.1);
             meshes = meshes_of(backend, bodies);
         }
-        let out = self.leave_as(backend, (bodies, meshes), boxes, &known);
+        let way = self.walk_as(backend, (bodies, meshes), boxes, &known, (most, ever));
         let _ = backend.arena_truncate(mark);
-        out
+        Some(way)
     }
 
-    /// [`Self::leave`] with the `bodies` that stand for the two, and their meshes.
-    fn leave_as(
+    /// [`Self::walk`] over the samples `known` with the `bodies` that stand for the two, and their meshes.
+    fn walk_as(
         &self,
         backend: &mut impl GeometryBackend,
         (bodies, meshes): ((Handle, Handle), Option<(MeshInstance, MeshInstance)>),
         boxes: Option<(BBox, BBox)>,
         known: &[f64],
-    ) -> Option<(Status, Option<f64>)> {
+        (most, ever): (impl Fn(f64) -> f64, f64),
+    ) -> Walk {
         let axis = self.axis;
-        let across = match backend.collision_mesh(self.moving.0) {
-            Some(mesh) => mesh.across(axis),
-            None => mean_section(backend, self.moving.0, axis),
-        };
-        let start = self.shares.at_the_start(|| across);
+        let too_much = |v: f64| decide_overlap(v, ever) == Status::Fail;
         let mut proofs = MESH_PROOF_ATTEMPTS;
         let mut there = |backend: &mut _, at: f64, most: f64| {
             let apart = |(a, b): &(BBox, BBox)| box_separation(&shifted_box(a, axis, at), b);
@@ -293,60 +378,80 @@ impl Swept {
                     _ => There::Something,
                 };
             }
-            match shared(backend, bodies, axis, at) {
+            match self.shared_at(backend, bodies, at) {
                 Some(v) if decide_overlap(v, NOTHING) == Status::Pass => There::Nothing,
                 Some(v) if decide_overlap(v, most) == Status::Fail => There::TooMuch,
                 _ => There::Something,
             }
         };
-        // The samples up to where they are apart, each with the most they may share there.
-        let mut on: Vec<(f64, f64)> = Vec::new();
-        let mut apart = None;
+        let mut way = Walk {
+            on: Vec::new(),
+            apart: None,
+            found: Status::Pass,
+        };
+        // The samples up to where they are apart.
         for &at in known {
-            let most = match at == 0.0 {
-                true => start,
-                false => self.shares.at_a_sample(start),
-            };
+            let most = most(at);
             match there(backend, at, most) {
-                There::Nothing if at == 0.0 => return None,
                 There::Nothing => {
-                    apart = Some(at);
+                    way.apart = Some(at);
                     break;
                 }
-                There::Something => on.push((at, most)),
-                There::TooMuch => return Some((Status::Fail, None)),
+                There::Something => way.on.push((at, most, None)),
+                There::TooMuch => {
+                    way.found = Status::Fail;
+                    return way;
+                }
             }
         }
+        if way.on.is_empty() {
+            return way;
+        }
         // Between them: where that bends, and without a mesh only what the boxes and the distance clear.
-        let poses: Vec<f64> = on.iter().map(|p| p.0).chain(apart).collect();
-        let mut found = Status::Pass;
+        let poses: Vec<f64> = way.on.iter().map(|p| p.0).chain(way.apart).collect();
+        let mut looked: Vec<Shared> = Vec::new();
         match &meshes {
             Some((mi, si)) => match bends((mi, si), axis, &poses) {
                 Some(more) => {
-                    on.extend(more.into_iter().map(|at| (at, f64::INFINITY)));
-                    on.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let more = more.into_iter().map(|at| (at, f64::INFINITY, None));
+                    way.on.extend(more);
+                    way.on.sort_by(|a, b| a.0.total_cmp(&b.0));
                 }
-                None => found = Status::Indeterminate,
+                None => way.found = Status::Indeterminate,
             },
             None => {
                 let open = poses.windows(2).map(|w| (w[0], w[1])).collect();
-                // (What is there may be what was there before.)
-                let look = |_: &mut _, _| Status::Indeterminate;
-                found = self.without_a_mesh(backend, boxes, open, NOTHING, look);
+                // (What is there may be what was there before: that is told when all are measured.)
+                let look = |backend: &mut _, at| {
+                    let v = self.shared_at(backend, bodies, at);
+                    looked.push((at, f64::INFINITY, v));
+                    match v.is_some_and(too_much) {
+                        true => Status::Fail,
+                        false => Status::Indeterminate,
+                    }
+                };
+                way.found = self.without_a_mesh(backend, boxes, open, NOTHING, look);
+                if way.found == Status::Fail {
+                    return way;
+                }
             }
         }
-        let offsets: Vec<f64> = on.iter().map(|p| p.0).collect();
+        if !self.may_ask(way.on.len()) {
+            way.found = Status::Indeterminate;
+            return way;
+        }
+        let offsets: Vec<f64> = way.on.iter().map(|p| p.0).collect();
         let (moving, still) = clip_for_offsets(backend, bodies.0, axis, &offsets, bodies.1);
         let queries: Vec<_> = offset_queries(moving, axis, &offsets, still).collect();
         // (No answer is read after one with more than they may ever share.)
-        let too_much = |v: f64| decide_overlap(v, start + NOTHING) == Status::Fail;
         let answers =
             backend.pair_queries_until(&queries, &|a| a.first.as_ref().is_ok_and(|&v| too_much(v)));
-        let volumes = answers
-            .iter()
-            .map(|a| a.as_ref()?.first.as_ref().ok().copied());
-        let grown = growth(on.iter().zip(volumes).map(|(&(_, most), v)| (most, v)));
-        Some((worst(found, grown), apart))
+        for (pose, answer) in way.on.iter_mut().zip(&answers) {
+            pose.2 = answer.as_ref().and_then(|a| a.first.as_ref().ok().copied());
+        }
+        way.on.extend(looked);
+        way.on.sort_by(|a, b| a.0.total_cmp(&b.0));
+        way
     }
 }
 

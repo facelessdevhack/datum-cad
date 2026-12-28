@@ -142,10 +142,13 @@ pub(super) fn shared(
     shared
 }
 
+/// A straight stretch of a way: its direction, and how long it is (mm).
+pub(super) type Straight = ([f64; 3], f64);
+
 /// One straight sweep judged by the kernel: the bodies, each with its box, the way, and what they may
 /// share on it.
 #[derive(Clone, Copy)]
-pub(super) struct Swept {
+pub(super) struct Swept<'a> {
     pub moving: (Handle, Option<BBox>),
     pub still: (Handle, Option<BBox>),
     pub axis: [f64; 3],
@@ -154,9 +157,28 @@ pub(super) struct Swept {
     pub shares: Shares,
     /// Only the way from here on is judged, and not the pose itself.
     pub from: Option<f64>,
+    /// The stretches on which it came here from its place: they are one way with this one.
+    pub came: &'a [Straight],
+    /// Whether the kernel may be asked for so many more volumes and distances (`None`: for all).
+    pub ask: Option<&'a dyn Fn(usize) -> bool>,
 }
 
-impl Swept {
+impl Swept<'_> {
+    /// Whether the kernel may be asked for `n` more volumes and distances.
+    pub(super) fn may_ask(&self, n: usize) -> bool {
+        self.ask.is_none_or(|ask| ask(n))
+    }
+
+    /// [`shared`] of the two `bodies` that stand for the ones of this sweep.
+    pub(super) fn shared_at(
+        &self,
+        backend: &mut impl GeometryBackend,
+        bodies: (Handle, Handle),
+        at: f64,
+    ) -> Option<f64> {
+        (self.may_ask(1)).then(|| shared(backend, bodies, self.axis, at))?
+    }
+
     /// The boxes of the two bodies, measured where they are not known.
     pub(super) fn boxes(&self, backend: &mut impl GeometryBackend) -> Option<(BBox, BBox)> {
         let mut boxed = |(h, b): (Handle, Option<BBox>)| {
@@ -192,7 +214,7 @@ impl Swept {
             return Status::Pass;
         }
         let look = |backend: &mut _, at: f64| {
-            shared(backend, bodies, axis, at)
+            self.shared_at(backend, bodies, at)
                 .map_or(Status::Indeterminate, |v| decide_overlap(v, allowance))
         };
         let meshes = (backend.collision_mesh(bodies.0)).zip(backend.collision_mesh(bodies.1));
@@ -213,7 +235,7 @@ impl Swept {
         boxes: Option<(BBox, BBox)>,
         mut open: Vec<(f64, f64)>,
         allowance: f64,
-        look: impl Fn(&mut B, f64) -> Status,
+        look: impl FnMut(&mut B, f64) -> Status,
     ) -> Status {
         let (axis, bodies) = (self.axis, (self.moving.0, self.still.0));
         open.retain(|&(lo, hi)| {
@@ -223,7 +245,10 @@ impl Swept {
                 decide_overlap(volume(&there), allowance) != Status::Pass
             })
         });
-        let gap = |backend: &mut _, at| gap_at(backend, bodies, axis, at);
+        let gap = |backend: &mut _, at| match self.may_ask(1) {
+            true => gap_at(backend, bodies, axis, at),
+            false => None,
+        };
         past_what_has_no_mesh(backend, open, gap, look)
     }
 }
@@ -248,7 +273,7 @@ fn past_what_has_no_mesh<B>(
     backend: &mut B,
     open: Vec<(f64, f64)>,
     gap: impl Fn(&mut B, f64) -> Option<f64>,
-    look: impl Fn(&mut B, f64) -> Status,
+    mut look: impl FnMut(&mut B, f64) -> Status,
 ) -> Status {
     let mut found = Status::Pass;
     // (All of the way first, then closer.)

@@ -7,6 +7,7 @@
 //! on after it.
 
 use super::advanced::{plain, remaining, solids};
+use super::between::Straight;
 use super::rigid_path::Solid;
 use super::{Handle, LocatedGeom};
 use crate::discharge::Status;
@@ -226,11 +227,11 @@ impl<'a, 'g> Workbench<'a, 'g> {
                     whole(cut, its)
                         .zip(whole(geom.hole_cut(m, o, back), own))
                         .is_some_and(|(its, own)| {
-                            slides_clear(backend, own, its, leg, geom.shares(m, o))
+                            slides_clear(backend, own, its, (&[], leg), geom.shares(m, o))
                         })
                 })
                 && way.pre.is_none_or(|(axis, travel)| {
-                    let on = (way.axis, way.retraction);
+                    let on = (&[(axis, travel)][..], (way.axis, way.retraction));
                     moving.iter().zip(&ours).all(|(&m, &(body, bounds))| {
                         let corner = super::translate_sample(backend, body, axis, travel);
                         corner.is_ok_and(|h| {
@@ -247,15 +248,14 @@ impl<'a, 'g> Workbench<'a, 'g> {
     }
 }
 
-/// Whether `body` moved along `axis` by `travel` is certified clear of `other` all the way
-/// ([`super::continuous_slide_status`]).
+/// Whether `body` moved on by the last stretch of its `way` is certified clear of `other` all along that
+/// ([`super::slide_on`]).
 fn slides_clear(
     backend: &mut impl GeometryBackend,
     (body, bounds): Solid,
     (other, its): Solid,
-    (axis, travel): ([f64; 3], f64),
+    way: (&[Straight], Straight),
     shares: super::Shares,
 ) -> bool {
-    super::continuous_slide_status(backend, body, &bounds, other, &its, axis, travel, shares)
-        == Status::Pass
+    super::slide_on(backend, (body, &bounds), (other, &its), way, shares) == Status::Pass
 }
