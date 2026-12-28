@@ -50,7 +50,7 @@ fn main() {
 ```sh
 datum check part.datum                      # syntax, types, composition; fix every [Exxxx] first
 datum verify part.datum --brief             # measures what obligation(…) asks for
-datum assembly machine.datum --brief        # parts held, collisions, motion, mounting order
+datum assembly machine.datum --brief        # a machine: all of it, see below
 datum build part.datum -o part.stl          # or .step
 datum inspect part.stl                      # volume, box, faces; --section z=5, --ray x,y,z:dx,dy,dz
 datum draw part.datum -o part.png           # four views to look at
@@ -68,4 +68,5 @@ datum help cylinder                         # a builtin, an error code (E0422) o
 
 Parts that are screwed together, move or are sprung are an **assembly** with connectors, never solids moved into place and
 grouped with `union`: a union passes `datum check` and proves nothing about fit, motion or mounting. Read
-`datum help mechanisms` ([MECHANISMS.md](MECHANISMS.md)) before you write one.
+`datum help mechanisms` ([MECHANISMS.md](MECHANISMS.md), 6 KB) before you write one: a whole machine with its requirements, and
+what the one command `datum assembly machine.datum --brief` proves, so that you need no checking program of your own.

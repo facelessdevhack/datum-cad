@@ -1,118 +1,114 @@
 # datum mechanisms in short
 
-Write a machine as parts in their OWN frames, joined by connectors and returned as `assembly(...)`. datum places the parts,
-proves that each one is held, sweeps every motion for collisions, and finds an order in which everything goes in. A lever
-that turns on a post, held by a screwed cap:
+A machine is parts, connectors that join them, and requirements. `datum assembly` checks all of it over the whole motion.
 
 ```datum
-struct Post { d: Length }
-struct Hole { d: Length }
+struct Fit { d: Length }                      // `d` is the diameter a joint compares
 
-// Marks a point on a contact plane: its +Z is the interface's +Z.
+// A place: its +Z points up.
 fn mark(x: Length, y: Length, z: Length) -> Solid {
-    return move(cylinder(2mm, 1mm, datum_z()), x, y, z);
+    return move(cylinder(1mm, 1mm, datum_z()), x, y, z);
 }
 
-fn lever_on_post(turn: Angle = 0deg, play: Length = 0.3mm) -> Part {
-    let z = datum_z();
-    let post = move(cylinder(20mm, 6.4mm, z), 0mm, 0mm, 5mm);       // stands on the base
-    let holes = union(move(cylinder(2.5mm, 9mm, z), -5mm, 0mm, 3mm),
-                      move(cylinder(2.5mm, 9mm, z), 5mm, 0mm, 3mm));
-    let base = cut(fuse(move(box(60mm, 40mm, 5mm), -30mm, -20mm, 0mm), post), holes);
+// A square bar standing on z, centred on the origin.
+fn bar(w: Length, h: Length, z: Length) -> Solid {
+    return move(extrude(rect_profile(w, w), h, datum_z()), 0mm, 0mm, z);
+}
 
-    let bore = cylinder(20mm + 2 * play, 6mm, z);
-    let lever = cut(move(box(70mm, 28mm, 6mm), -14mm, -14mm, 0mm), bore);
+// A table that climbs a post, with a cap on top.
+fn lift(weight: Force = 0N, at: Length = 0mm) -> Part {
+    let base = fuse(bar(60mm, 5mm, 0mm), bar(12mm, 45mm, 5mm));
+    let table = cut(bar(40mm, 12mm, 5mm), bar(12.6mm, 14mm, 4mm));
+    let cap = bar(20mm, 4mm, 50mm);
+    let wall = reference(move(box(5mm, 40mm, 60mm), 24mm, -20mm, 5mm));       // a keep-out
 
-    let through = union(move(cylinder(3.4mm, 6mm, z), -5mm, 0mm, -1mm),
-                        move(cylinder(3.4mm, 6mm, z), 5mm, 0mm, -1mm));
-    let cap = cut(cylinder(26mm, 4mm, z), through);                 // wider than the bore: holds the lever
+    // All parts are drawn where they stand, so both sides of a joint get the same mark.
+    let guide = provide(base.guide, Fit { d: 12mm }, mark(0mm, 0mm, 5mm));
+    let hub = provide(table.hub, Fit { d: 12.6mm }, mark(0mm, 0mm, 5mm));
+    rail(guide, hub, 0mm, 33mm, at);          // from, to, where it is built; 0 is as drawn
+    glue(provide(base.top, Fit { d: 1mm }, mark(0mm, 0mm, 50mm)),
+         provide(cap.foot, Fit { d: 1mm }, mark(0mm, 0mm, 50mm)));
+    attach(provide(base.wall, Fit { d: 1mm }, mark(24mm, 0mm, 5mm)),
+           provide(wall.foot, Fit { d: 1mm }, mark(24mm, 0mm, 5mm)));
 
-    pivot(provide(base.post, Post { d: 20mm }, post),
-          provide(lever.bore, Post { d: 20mm + 2 * play }, bore), -90deg, 90deg, turn);
-    for x in [-5mm, 5mm] {
-        bolt(provide(base.top, Hole { d: 2.5mm }, mark(x, 0mm, 11.4mm)),
-             provide(cap.under, Hole { d: 3.4mm }, mark(x, 0mm, 0mm)), cap_screw(M3, 10));
+    let tip = provide(table.tip, Fit { d: 1mm }, mark(15mm, 0mm, 17mm));
+    if weight > 0N {
+        load(tip, (0N, 0N, -weight));
+        obligation(drive_force(guide, hub) <= 6N, fdm);
+        obligation(drive_force(guide, hub) >= -6N, fdm);
+    } else {
+        let goal = provide(base.goal, Fit { d: 1mm }, mark(15mm, 0mm, 50mm));
+        obligation(point_distance(goal, tip, (guide, hub, 33mm)) <= 0.05mm, fdm);
+        obligation(frame_angle(goal, tip) <= 0.05deg, fdm);
     }
-    obligation(clearance(lever, cap) >= 0.2mm, fdm);
-    return assembly(base, lever, cap);                              // the first member is the ground
+    obligation(clearance(table, wall) >= 2mm, fdm);
+    return assembly(base, table, cap, wall);  // the first one is the ground
 }
 
 fn main() {
     process fdm;
-    emit lever_on_post();
+    emit lift();
+    emit lift(5N);                            // the same machine under load
 }
 ```
 
-## Interfaces
+## Join the parts
 
-`provide(part.name, Sig { d: … }, locator)` returns an interface. You choose `name` and declare the struct `Sig`; `d` is the
-diameter that a joint compares. The **locator** is a solid that marks where the interface is:
-
-- Its frame counts: for a `cylinder` the centre of its base, `+Z` along it. The connector makes both frames **coincide**.
-- The origin lies on the contact plane. On the receiving part `+Z` points out of the material, on the mating part into
-  its body.
-- For a shaft or a bore pass the feature itself (`post`, `bore`): its length is the length that is engaged. For a screw hole
-  or a face pass a small marker, like `mark` above.
-- Provide on the part's FINAL solid. A part you turn or move takes its locators along.
-
-## Connectors
+`provide(part.name, Fit { d: … }, mark)` makes a place on a part's FINAL solid; you choose `name`. A connector makes two places
+coincide, origin and axes. A joint turns about, or travels along, the mark's `+Z`: `rotate(mark, 0, 1, 0, 90deg)` points it to
+`+X`. The frame of a `box` is its corner, that of a `cylinder` or an `extrude` its axis.
 
 | Connector | Joins |
 | --- | --- |
-| `bolt(a, b, cap_screw(M3, 10)[, washer])` | `a` has the thread, `b` lies under the head, `+Z` to the head. One bolt leaves the spin free: use two. |
-| `glue(a, b)` · `nest(pocket, part)` | bonded · set into a pocket (something must close over it) |
-| `screw(hole, thread)` | a printed screw: the placed `printed_thread_hole` and `printed_thread` themselves |
-| `pivot(axle, hub[, lo, hi[, at]])` | turns about the axle's `+Z` |
-| `slide(guide, part, lo, hi[, at])` | travels along `+Z`, round guide; `rail(…)` the same, but cannot turn |
-| `rest(support, part)` | set down, held by its weight |
+| `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One leaves the spin free: use two |
+| `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw |
+| `pivot(axle, hub[, lo, hi[, at]])` | turns |
+| `rail(guide, part, lo, hi[, at])` | travels and cannot turn. `slide(…)` can, on a round rod: use two |
+| `nest(pocket, part)` · `rest(support, part)` | lies in a pocket that something closes · set down |
+| `attach(part, reference)` | a keep-out, a workpiece, a bought part: on a moving part it is swept with it |
 
-- With `lo, hi` the whole range is swept. `at` sets the pose that is built: make it a parameter (`turn` above) and emit every
-  pose you want.
-- A hub or carriage must be STOPPED at both ends of its pin or guide by another part (the cap above), else it is loose (`E0366`). The guide may be glued or screwed together from several parts; the shape decides, not the locator's length. The stop must be in the way at every angle the part can turn to: a round cap or collar is, a tab over a lever only if it covers the `pivot`'s whole range (without a range: a full turn).
-- Bore larger than pin: a radial play below 0.3 mm is a warning in FDM (`W0770`), none is `E0774`.
-- The first part in `assembly(…)` is the ground. A part without a connector to it is loose.
+- **Held:** a hub or carriage must be stopped on BOTH sides by the part with the pin or guide, or by one fixed to it (`base` and
+  `cap` above), at every angle it can turn to. A linkage does not count as a stop.
+- **Drive:** `lo, hi` and `at` go on the joint that drives. A joint that follows needs no `at`, its range is only a limit. Loops
+  are solved from the pose you draw: draw it closed, and not stretched out flat.
+- **Play:** in FDM a bore is 0.6 mm wider than its pin (`W0770`).
+- **Springs:** `datum help 9.6`.
 
-## Springs and stops
+## Say what it must do
 
-Excerpt of [`spring_plunger.datum`](../examples/spring_plunger.datum), a carriage pressed against a stop:
+`obligation(<one measurement> <= <value>, fdm)`, also `<`, `>=`, `>`:
 
-```
-rail(g, c, 0mm, 8mm);
-let stop = spring_stop(provide(cap.stop, Seat { d: 1mm }, upper_face), provide(moving.top, Seat { d: 1mm }, upper_hit));
-let a = provide(base.bias, Seat { d: 18mm }, pin);
-let b = provide(moving.bias, Seat { d: 18mm }, clearance_hole);
-let guide = provide(base.guide, Seat { d: 13mm }, pin);
-let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
-spring(a, b, coil, spring_rod(guide, 0.7mm));
-load(c, (0N, 0N, -press));
-obligation(stop_reaction(stop) >= 3N, fdm);
-```
+| Measurement | Holds |
+| --- | --- |
+| `point_distance(goal, tip, (guide, hub, 33mm))` | where the drive stands at 33 mm; without that: always |
+| `frame_angle(goal, tip)` · `backtrack(from, to, tip)` | always: how far it turns · goes back (`datum help 9.8`) |
+| `drive_force(guide, hub)` · `drive_torque(axle, hub)` | always: what holds the drive against the `load`s. Signed: write both limits |
+| `clearance(a, b)` | only where the machine is built |
 
-- `compression_spring(wire d, mean D, free length, active turns, stock)`: rate `G·d⁴ / (8·D³·n)`, force = rate × (free length − gap
-  between the seats). Both seats' `+Z` point from `a` to `b`. A spring holds nothing in place: give the parts their own connectors.
-- Leave `at` off the `rail` and the carriage settles where spring, `load` and stops balance. With `at` it is held there, and
-  `drive_force(a, b)` is what that takes.
-- A `spring_stop(support, hit)` pushes only: both `+Z` point into the free side, the way the hit part may move. The end of the rail's range
-  must agree with the stop.
-- `load(face, (fx, fy, fz))` is in the axes of the ground. Weight is not added by itself.
+With a `load` or a spring places are undecided: `emit` the machine without and with it, as above.
 
-## Requirements
+## One command
 
-`obligation(<measurement> >= <value>, fdm)` states what must hold; datum measures it on the built parts: `clearance(a, b)`,
-`interference(a, b)`, `volume`, `mass`, `spring_force(site)`, `stop_reaction(stop)`, `drive_force(a, b)`. `datum assembly` checks
-those about springs, stops and drives, `datum verify` all of them: run both.
+`datum assembly machine.datum --brief` checks all of this. Do not write it yourself:
 
-A limit on `drive_force`, `drive_torque` or `stop_reaction <= x` holds over the travel of the drives;
-`stop_reaction >= x` (and `>`, `==`) and `clearance` are judged where the machine is built, and the
-line says so.
+| It prints | So this is checked |
+| --- | --- |
+| `PASS: motion of rail #0 from 0.000mm to 33.000mm` | poses, loops, collisions, keep-outs. `certified clear`: proven for the whole way, also between the samples |
+| `gap:` … `smallest gap seen 0.000mm, with rail #0 at 33.000mm` | how near they come. That nothing collides is proven; the size of the gap is measured at the samples |
+| `can move: 1 degree of freedom, driven by rail #0` | freedom |
+| `no loose parts` | stops and caps: nothing slides off |
+| `ORDERED`, `accessibility` | mounting order, room for the screwdriver |
 
-## Reading `datum assembly --brief`
+`--json --poses 21` adds every joint and body at 21 steps as numbers (`datum help records`), `--bodies DIR` writes one closed STL
+for each body (the parts that move as one), in place. Write files into a folder of their own.
 
-- `FAIL`, `LOOSE`, `NOT RETAINED`, `OBSTRUCTED`: exit `1`, change the design. A collision names both parts and, in a motion, the
-  position (`at driver 5.232mm`, a pivot's in degrees). `part #1` is the second one in `assembly(…)`.
-- `INDETERMINATE`: exit `3`, not a pass. Mostly a locator that is not on its face, or a proof the shape does not allow.
-- `W0369` a screw is covered by a later part, `W0770` little play: allowed, but read them.
-- `OK: assembly is fully constrained, …` ends the report of a machine that passed. `passed, not listed: …` counts datum's own checks;
-  without `--brief` you get each of them and the mounting instructions.
+NOT checked: play in the joints, friction, weight without a `load`, strength (`datum help 9.2`), a `clearance` as a proven limit
+over the motion.
 
-Each name here has its rules in `datum help <name>`.
+## What to do then
+
+- Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts and the position.
+- Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not known.
+- `W0830` under a `load`, where the drive turns or moves a linkage: the force was measured `at N poses` over the way, not between
+  them. The design cannot repair that, and a sweep of your own adds nothing.
+- A word or a code you do not know: `datum help rail`, `datum help E0366`.
