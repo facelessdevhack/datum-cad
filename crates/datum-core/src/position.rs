@@ -34,7 +34,7 @@
 //! # The argument
 //!
 //! *Assumed.* The joints are ideal, their frames are the ones the source gives (made true turns:
-//! `number::Rigid::of`), the connectors that hold two parts hold them as drawn, and the drive
+//! `number::Rigid::of`), the connectors that hold two parts by themselves (`holds`) hold them as drawn, and the drive
 //! is moved, the other drives held, all else follows. Numbers carry a radius that holds every
 //! rounding (`number`), so an inequality that is computed is one that holds. What the connectors
 //! that are no joints leave open (`holds`) may stand anywhere: it is let into the bounds where it

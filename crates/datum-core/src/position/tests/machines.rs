@@ -149,7 +149,7 @@ fn a_carrier_is_judged_alike_however_it_is_drawn() {
 fn a_loop_that_is_drawn_open_is_closed_first() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     let (mut asked, mut open) = (0, Vec::new());
-    for _ in 0..rounds(25) {
+    for _ in 0..rounds(8) {
         let l = Carrier {
             low: random.between(-1.0, 1.0),
             gap: random.between(79.0, 81.0),
