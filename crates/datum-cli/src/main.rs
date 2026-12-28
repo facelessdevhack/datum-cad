@@ -5227,8 +5227,9 @@ fn report_left_out(input: datum_core::pipeline::CompileInput, file: &Path) {
         let Some(design) = result.design.as_ref().filter(|_| result.accepted()) else {
             return;
         };
-        let imports =
-            |s: &datum_core::ir::Shape| matches!(s.kind, datum_core::ir::ShapeKind::ImportedAssembly { .. });
+        let imports = |s: &datum_core::ir::Shape| {
+            matches!(s.kind, datum_core::ir::ShapeKind::ImportedAssembly { .. })
+        };
         if !design.shapes.iter().any(imports) {
             return;
         }
