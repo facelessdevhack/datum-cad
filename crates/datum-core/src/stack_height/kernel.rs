@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 
 use super::{resting, Extent, Look, Rest, Said, Standing, NEAR};
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
-use crate::geom::brep::{BrepCurve, BrepDesc, BrepFace, BrepSurface};
+use crate::geom::display::{FaceSurface, PlacedMesh};
 use crate::geom::{lower_shape_to, BBox, GeometryBackend, GeometryError, Handle};
 use crate::ir::{Design, ShapeId};
 
 /// Two parts lie on each other where flat faces of them touch over at least this much (mm²).
 const BEARS_MM2: f64 = 1.0;
+
+/// How far (mm) the outline of a flat face may be from its triangles, on which that is measured.
+const CHORD_MM: f64 = 0.01;
 
 /// Parts that are drawn no farther (mm) from each other touch.
 const TOUCH_MM: f64 = 1e-3;
@@ -17,29 +20,27 @@ const TOUCH_MM: f64 = 1e-3;
 /// Where one part lies on another they share no more than this (mm³).
 const SHARED_MM3: f64 = 1e-6;
 
-/// How far (mm) the triangles of a part may be from its round faces where a contact is measured on them.
-const CHORD_MM: f64 = 0.01;
-
-/// How far (mm) a face may be from the plane that a contact is measured in.
-const IN_PLANE_MM: f64 = 1e-5;
-
-/// No more pairs of faces than these are held against each other for two parts, and no more contacts
-/// measured.
+/// No more pairs of faces and of their triangles than these are held against each other for two parts.
 const MOST_PAIRS: usize = 20_000_000;
-const MOST_CONTACTS: usize = 2_000;
 const TOO_MANY: &str = "the two have too many flat faces to try them all";
 
-/// The flat faces of a part at one height, by the boxes round them: least `x`, least `y`, greatest `x`, greatest `y`.
+/// A corner seen from above, in mm.
+type Corner = [f64; 2];
+
+struct Flat {
+    /// Least `x`, least `y`, greatest `x`, greatest `y`.
+    round: [f64; 4],
+    triangles: Vec<[Corner; 3]>,
+}
+
+/// The flat faces of a part at one height.
 struct Level {
     z: f64,
-    faces: Vec<[f64; 4]>,
+    faces: Vec<Flat>,
 }
 
 struct Body {
     handle: Handle,
-    /// Its flat triangles where it is measured on these: the kernel measures contacts of solids alone, and an STL
-    /// is none.
-    triangles: Option<Vec<Triangle>>,
     extent: BBox,
     /// The flat faces that look up, the highest first.
     tops: Vec<Level>,
@@ -84,26 +85,17 @@ impl<'d, 'b, B: GeometryBackend> Measured<'d, 'b, B> {
             None => "it cannot be built".into(),
         })?;
         let extent = self.backend.measure_bbox_tight(handle).map_err(why)?;
-        let shape = self.backend.describe_brep(handle).map_err(why)?;
-        let mut tops = levels(&shape, true);
+        let meshes = self.backend.display_meshes(&[handle], &|_| CHORD_MM);
+        let mesh = meshes.into_iter().next().ok_or("it was not measured")?;
+        let mesh = mesh.map_err(why)?;
+        let mut tops = levels(&mesh, 1.0);
         tops.reverse();
         Ok(Body {
             handle,
-            triangles: None,
             extent,
             tops,
-            feet: levels(&shape, false),
+            feet: levels(&mesh, -1.0),
         })
-    }
-
-    fn triangulate(&mut self, part: ShapeId) -> Result<(), String> {
-        if let Some(Ok(body)) = self.bodies.get_mut(&part) {
-            if body.triangles.is_none() {
-                let found = triangles(self.backend, body.handle).map_err(why)?;
-                body.triangles = Some(found);
-            }
-        }
-        Ok(())
     }
 
     /// How far `upper` has to be raised to lie on `lower` with flat faces, the farthest of all such heights;
@@ -116,12 +108,8 @@ impl<'d, 'b, B: GeometryBackend> Measured<'d, 'b, B> {
             let offset = below[1] - above[0];
             return Ok((offset > least).then_some(offset));
         }
-        let handles = [self.body(lower)?.handle, self.body(upper)?.handle];
-        let is_solid = handles.iter().all(|h| self.backend.all_solid(*h));
-        if !is_solid {
-            for part in [lower, upper] {
-                self.triangulate(part)?;
-            }
+        for part in [lower, upper] {
+            self.body(part)?;
         }
         let (Some(Ok(below)), Some(Ok(above))) = (self.bodies.get(&lower), self.bodies.get(&upper))
         else {
@@ -130,7 +118,7 @@ impl<'d, 'b, B: GeometryBackend> Measured<'d, 'b, B> {
         let (tops, feet) = (&below.tops, &above.feet);
         // By level of the lower part the next one of the upper part.
         let mut next = vec![0; tops.len()];
-        let (mut pairs, mut contacts) = (0, 0);
+        let mut pairs = 0;
         loop {
             let offset = |i: usize| Some(tops[i].z - feet.get(next[i])?.z);
             let farther = |a: (usize, f64), b: (usize, f64)| if b.1 > a.1 { b } else { a };
@@ -140,26 +128,21 @@ impl<'d, 'b, B: GeometryBackend> Measured<'d, 'b, B> {
             };
             let (top, foot) = (&tops[i], &feet[next[i]]);
             next[i] += 1;
-            pairs += tops.len() + top.faces.len() * foot.faces.len();
+            pairs += tops.len();
+            let mut area = 0.0;
+            for a in &top.faces {
+                pairs += foot.faces.len();
+                for b in foot.faces.iter().filter(|b| meet(&a.round, &b.round)) {
+                    pairs += a.triangles.len() * b.triangles.len();
+                    if pairs > MOST_PAIRS {
+                        return Err(TOO_MANY.into());
+                    }
+                    area += common_area(&a.triangles, &b.triangles);
+                }
+            }
             if pairs > MOST_PAIRS {
                 return Err(TOO_MANY.into());
             }
-            let faces = top.faces.iter();
-            let areas = faces.flat_map(|a| foot.faces.iter().map(|b| shared_area(a, b)));
-            let areas: Vec<f64> = areas.filter(|area| *area > 0.0).collect();
-            if areas.iter().sum::<f64>() < BEARS_MM2 {
-                continue;
-            }
-            contacts += if is_solid { areas.len() } else { 0 };
-            if contacts > MOST_CONTACTS {
-                return Err(TOO_MANY.into());
-            }
-            let area = match (&below.triangles, &above.triangles) {
-                (Some(tops), Some(feet)) if !is_solid => {
-                    common_area((tops, top.z, 1.0), (feet, foot.z, -1.0))
-                }
-                _ => contact(self.backend, handles, by, top.z).map_err(why)?,
-            };
             if area >= BEARS_MM2 {
                 return Ok(Some(by));
             }
@@ -325,133 +308,77 @@ fn shared(
     }
 }
 
-/// Over how much (mm²) the flat faces of the solids `lower` and `upper`, raised by `by`, touch in the plane at `z`.
-fn contact(
-    backend: &mut impl GeometryBackend,
-    [lower, upper]: [Handle; 2],
-    by: f64,
-    z: f64,
-) -> Result<f64, GeometryError> {
-    let mark = backend.arena_mark();
-    let down = [0.0, 0.0, -1.0];
-    let raised = backend.translate(upper, 0.0, 0.0, by);
-    let bearing = raised.and_then(|raised| {
-        backend.planar_bearing(raised, lower, [0.0, 0.0, z], down, down, IN_PLANE_MM)
-    });
-    let _ = backend.arena_truncate(mark);
-    Ok(bearing?.map_or(0.0, |(area, _, _)| area))
+/// Whether two outlines may have something in common.
+fn meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    (0..2).all(|k| a[k] < b[k + 2] && b[k] < a[k + 2])
 }
 
-type Triangle = [[f64; 3]; 3];
-
-/// The level triangles of `part`: those of its mesh, or of its faces, whose round edges are straight within
-/// [`CHORD_MM`].
-fn triangles(
-    backend: &mut impl GeometryBackend,
-    part: Handle,
-) -> Result<Vec<Triangle>, GeometryError> {
-    let mut all = backend.mesh_triangles(part)?;
-    if all.is_empty() {
-        let mesh = backend.triangulate(part, CHORD_MM)?;
-        let at = |i: u32| mesh.positions[i as usize];
-        all = mesh.tris.iter().map(|t| t.map(at)).collect();
-    }
-    all.retain(|t| t.iter().all(|p| (p[2] - t[0][2]).abs() <= IN_PLANE_MM));
-    Ok(all)
-}
-
-/// Level triangles, the height of those that count, and 1 for those that look up, -1 for those that look down.
-type Side<'a> = (&'a [Triangle], f64, f64);
-
-/// The area (mm²) that the triangles of both sides have in common, seen from above.
-fn common_area(a: Side, b: Side) -> f64 {
-    let counts = |(all, z, way): Side| -> Vec<Triangle> {
-        let lies =
-            |t: &&Triangle| (t[0][2] - z).abs() <= IN_PLANE_MM && twice_the_area(*t) * way > 0.0;
-        all.iter().filter(lies).copied().collect()
-    };
-    let (a, b) = (counts(a), counts(b));
-    let of = |a: &Triangle| b.iter().map(|b| common_area_of(a, b)).sum::<f64>();
+/// The area (mm²) that two faces have in common, seen from above.
+fn common_area(a: &[[Corner; 3]], b: &[[Corner; 3]]) -> f64 {
+    let of = |a: &[Corner; 3]| b.iter().map(|b| common_area_of(a, b)).sum::<f64>();
     a.iter().map(of).sum()
 }
 
-/// Twice the area (mm²) of a polygon seen from above, negative where it goes round clockwise.
-fn twice_the_area(polygon: &[[f64; 3]]) -> f64 {
+fn common_area_of(a: &[Corner; 3], b: &[Corner; 3]) -> f64 {
+    let least = |t: &[Corner; 3], k: usize| t.iter().map(|c| c[k]).fold(f64::MAX, f64::min);
+    let most = |t: &[Corner; 3], k: usize| t.iter().map(|c| c[k]).fold(f64::MIN, f64::max);
+    if (0..2).any(|k| most(a, k) <= least(b, k) || most(b, k) <= least(a, k)) {
+        return 0.0;
+    }
+    let way = twice_the_area(b).signum();
+    let mut common: Vec<[f64; 3]> = a.iter().map(|c| [c[0], c[1], 0.0]).collect();
+    for (p, q) in [(b[0], b[1]), (b[1], b[2]), (b[2], b[0])] {
+        common = crate::collide::clip_polygon(&common, |r| {
+            way * ((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]))
+        });
+    }
+    let common: Vec<Corner> = common.iter().map(|c| [c[0], c[1]]).collect();
+    0.5 * twice_the_area(&common).abs()
+}
+
+/// Twice the area (mm²) of a polygon, negative where it goes round clockwise.
+fn twice_the_area(polygon: &[Corner]) -> f64 {
     let ends = polygon.iter().zip(polygon.iter().cycle().skip(1));
     ends.map(|(p, q)| p[0] * q[1] - p[1] * q[0]).sum()
 }
 
-fn common_area_of(a: &Triangle, b: &Triangle) -> f64 {
-    let round = twice_the_area(b).signum();
-    let mut common = a.to_vec();
-    for (p, q) in [(b[0], b[1]), (b[1], b[2]), (b[2], b[0])] {
-        common = crate::collide::clip_polygon(&common, |r| {
-            round * ((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]))
-        });
-    }
-    0.5 * twice_the_area(&common).abs()
-}
-
-/// The area (mm²) that two boxes have in common.
-fn shared_area(a: &[f64; 4], b: &[f64; 4]) -> f64 {
-    let along = |k: usize| (a[k + 2].min(b[k + 2]) - a[k].max(b[k])).max(0.0);
-    along(0) * along(1)
-}
-
-/// The flat faces of `shape` that look `up` or down along `Z`, by height, ascending.
-fn levels(shape: &BrepDesc, up: bool) -> Vec<Level> {
-    let flat = |face: &BrepFace| {
-        let BrepSurface::Plane { frame } = &face.surface else {
-            return None;
-        };
-        let looks_up = (frame.x[0] * frame.y[1] - frame.x[1] * frame.y[0] > 0.0) != face.reversed;
-        let is_level = frame.z[2].abs() > 1.0 - 1e-12;
-        (is_level && looks_up == up).then(|| (frame.origin[2], outline(shape, face)))
+/// The flat faces of a part that look up, with `way` 1, or down, with -1, by height, ascending.
+fn levels(part: &PlacedMesh, way: f64) -> Vec<Level> {
+    let mut triangles: BTreeMap<u32, Vec<[Corner; 3]>> = BTreeMap::new();
+    let seen = |corner: u32| {
+        let at = part.mesh.positions[corner as usize].map(f64::from);
+        let [x, y, _] = part.at.apply(at);
+        [x, y]
     };
-    let mut flats: Vec<(f64, [f64; 4])> = shape.faces.iter().filter_map(flat).collect();
+    let mut flats: Vec<(f64, u32)> = Vec::new();
+    for (face, of) in (0..).zip(&part.mesh.faces) {
+        if let FaceSurface::Plane { origin, normal } = &of.surface {
+            if part.at.apply_dir(*normal)[2] * way > 1.0 - 1e-12 {
+                flats.push((part.at.apply(*origin)[2], face));
+                triangles.insert(face, Vec::new());
+            }
+        }
+    }
+    for (corners, face) in part.mesh.tris.iter().zip(&part.mesh.tri_face) {
+        if let Some(of_face) = triangles.get_mut(face) {
+            of_face.push(corners.map(seen));
+        }
+    }
     flats.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut levels: Vec<Level> = Vec::new();
-    for (z, outline) in flats {
+    for (z, face) in flats {
+        let BBox { min, max } = part.boxes[face as usize];
+        let flat = Flat {
+            round: [min[0], min[1], max[0], max[1]],
+            triangles: triangles.remove(&face).unwrap_or_default(),
+        };
         match levels.last_mut() {
-            Some(level) if z - level.z <= NEAR / 10.0 => level.faces.push(outline),
+            Some(level) if z - level.z <= NEAR / 10.0 => level.faces.push(flat),
             _ => levels.push(Level {
                 z,
-                faces: vec![outline],
+                faces: vec![flat],
             }),
         }
     }
     levels
-}
-
-/// A box round a flat face: least `x`, least `y`, greatest `x`, greatest `y`.
-fn outline(shape: &BrepDesc, face: &BrepFace) -> [f64; 4] {
-    let mut round = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-    let mut hold = |at: &[f64; 3], by: f64| {
-        for k in 0..2 {
-            round[k] = round[k].min(at[k] - by);
-            round[k + 2] = round[k + 2].max(at[k] + by);
-        }
-    };
-    let coedges = face.loops.iter().flat_map(|l| &l.coedges);
-    for edge in coedges.filter_map(|c| shape.edges.get(c.edge)) {
-        for end in [edge.start, edge.end] {
-            if let Some(vertex) = shape.vertices.get(end) {
-                hold(&vertex.point, vertex.tolerance);
-            }
-        }
-        match &edge.curve {
-            Some(BrepCurve::Line { .. }) | None => {}
-            Some(BrepCurve::Circle { frame, radius }) => hold(&frame.origin, *radius),
-            Some(BrepCurve::Ellipse {
-                frame,
-                major_radius,
-                ..
-            }) => hold(&frame.origin, *major_radius),
-            Some(BrepCurve::BSpline(curve)) => curve.poles.iter().for_each(|p| hold(p, 0.0)),
-            Some(BrepCurve::Hyperbola { .. } | BrepCurve::Parabola { .. }) => {
-                hold(&[0.0; 3], f64::INFINITY);
-            }
-        }
-    }
-    round
 }

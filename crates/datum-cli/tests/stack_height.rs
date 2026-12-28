@@ -79,16 +79,23 @@ fn datum(name: &str, source: &str, args: &[&str]) -> (Run, std::path::PathBuf) {
     (run, dir)
 }
 
-/// The lowest `z` of the first `n` bodies of the built STEP: the plates.
-fn feet(name: &str, source: &str, n: usize) -> Vec<f64> {
+/// The lowest and the highest `z` of each body of the built STEP.
+fn extents(name: &str, source: &str) -> Vec<[f64; 2]> {
     let (built, _) = datum(name, source, &["build", "m.datum", "-o", "m.step"]);
     assert_eq!(built.code, Some(0), "{}", built.said);
     let (seen, _) = datum(name, source, &["inspect", "m.step"]);
-    let low = |line: &str| {
+    let extent = |line: &str| {
         let z = line.trim().strip_prefix("box x ")?.split(" z ").nth(1)?;
-        z.split("..").next()?.parse::<f64>().ok()
+        let (foot, top) = z.split_whitespace().next()?.split_once("..")?;
+        Some([foot.parse().ok()?, top.parse().ok()?])
     };
-    seen.said.lines().filter_map(low).take(n).collect()
+    seen.said.lines().filter_map(extent).collect()
+}
+
+/// The lowest `z` of the first `n` bodies: the plates.
+fn feet(name: &str, source: &str, n: usize) -> Vec<f64> {
+    let bodies = extents(name, source).into_iter().take(n);
+    bodies.map(|[foot, _]| foot).collect()
 }
 
 fn stands(name: &str, makes: &[String], at: &[f64]) {
@@ -363,8 +370,28 @@ fn a_plate_stands_on_one_that_is_an_stl() {
         let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("stack_{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(&from, dir.join("plate.stl")).unwrap();
-        stands_as(name, &source, &[0.0, 6.0]);
+        // (Every triangle of an STL is a body in the STEP.)
+        let all = extents(name, &source);
+        let foot = all.iter().map(|e| e[0]).fold(f64::MAX, f64::min);
+        let top = all.iter().map(|e| e[1]).fold(f64::MIN, f64::max);
+        assert!(
+            foot.abs() < 1e-3 && (top - 12.0).abs() < 1e-3,
+            "{name}: {foot} to {top}"
+        );
     }
+}
+
+#[test]
+fn a_plate_stands_on_one_with_a_free_form_face() {
+    // A thin curved skin is cut out of the lower plate: its offset faces have no exact description.
+    let rows = "[[(-9mm, 8mm, 2mm), (-3mm, 8mm, 3mm), (3mm, 8mm, 2mm)], \
+                [(-9mm, 12mm, 3mm), (-3mm, 12mm, 4.5mm), (3mm, 12mm, 3mm)], \
+                [(-9mm, 16mm, 2mm), (-3mm, 16mm, 3mm), (3mm, 16mm, 2mm)]]";
+    let hollow = cut(&format!("thicken(surface_patch({rows}), 1mm)"));
+    assert_eq!(
+        feet("free_form", &design(&[hollow, PLAIN.into()], ""), 2),
+        [0.0, 6.0]
+    );
 }
 
 #[test]
