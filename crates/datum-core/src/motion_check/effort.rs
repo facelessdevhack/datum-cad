@@ -5,7 +5,7 @@
 
 use super::statics::SweepContext;
 use super::{
-    drives, held_joints, moved_box, refine, settled_pose, springs, step_travel, PathSweep, Shown,
+    drives, held_joints, moved_box, refine, springs, step_travel, PathSweep, Shown,
     MAX_SETTLED_SWEEPS,
 };
 use crate::assembly::{AssemblyGraph, SolveResult};
@@ -157,17 +157,14 @@ impl Machine<'_> {
             return Vec::new();
         }
         let base_values = crate::mechanism::joint_values(design, graph, self.base);
-        let pose = |route: &crate::mechanism::Route, v: f64| {
-            settled_pose(
-                design,
-                design,
-                graph,
-                self.base,
-                Some(self.model),
-                (route, v),
-            )
+        let posing = drives::Posing {
+            design,
+            actual: design,
+            graph,
+            base: self.base,
+            finished: Some(self.model),
         };
-        let choose = |most| drives::choose(design, graph, &ranged, &base_values, &pose, most);
+        let choose = |most| drives::choose(&posing, &ranged, &base_values, most);
         let (mut motions, left_out) = choose(MAX_SETTLED_SWEEPS);
         let swept: Vec<usize> = motions.iter().flat_map(|(m, _)| m.drives.clone()).collect();
         if left_out.is_some() {
@@ -189,7 +186,7 @@ impl Machine<'_> {
         let mut out = Vec::new();
         for drive in drives {
             let (j, range) = (drive.joint, drive.range);
-            let (mut qs, mut poses, route) = (drive.qs, drive.poses, drive.route);
+            let (mut qs, mut poses) = (drive.qs, drive.poses);
             if swept.contains(&j) {
                 let held = |k: usize| {
                     let m = &design.mech_joints[k];
@@ -198,9 +195,12 @@ impl Machine<'_> {
                 let at_home = (&self.base.placements[..], &world[..]);
                 let coords = &self.base.coords;
                 let path = PathSweep::of_mechanism(design, graph, at_home, coords, j, &held, true);
-                refine(&mut qs, &mut poses, &|q| pose(&route, q), &|u, a, b| {
-                    step_travel(&boxes, &path, u, a, b)
-                });
+                refine(
+                    &mut qs,
+                    &mut poses,
+                    &|q| posing.at(&drive.route, q),
+                    &|u, a, b| step_travel(&boxes, &path, u, a, b),
+                );
                 let halves: Vec<f64> = qs.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
                 qs.extend(halves);
                 qs.sort_by(f64::total_cmp);

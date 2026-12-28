@@ -511,7 +511,7 @@ fn main() {{
     let b = move(box(2mm, 4mm, 4mm), -1mm, -2mm, 2mm);
     {}{}{}    emit assembly(base, a, b);
 }}",
-            rail("base", "a", 0, 11, ""),
+            rail("base", "a", 0, 11, at),
             rail("base", "b", 1, 18, ""),
             rail("a", "b", 2, 12, at),
         )
@@ -521,11 +521,52 @@ fn main() {{
     let line = line.unwrap_or_else(|| panic!("{out}"));
     assert!(line.trim_start().starts_with("INDETERMINATE: "), "{line}");
     assert!(
-        line.ends_with("put `at` on the joint that drives the machine"),
+        line.ends_with("put `at` on each joint that drives the machine"),
         "{line}"
     );
     let (_, out) = run(&["assembly", &write(&dir, "at.datum", &machine(", 0mm"))]);
     assert!(!out.contains("INDETERMINATE: motion of"), "{out}");
+}
+
+// Value: protects=a part of a range that a joint gets to only where another one that an `at` holds makes way is not passed: the second carriage goes to 12 of its 18 mm while the first one stands at its `at`; fails_when=an `at` on one of two drives settles the other one's range too, or a joint of another mechanism counts as one that could make way; why_new=no test had an `at` on a joint that is not the drive in question; seam=drives::Probe::goes_on through the CLI; no_claim=what the poses beyond the stretch hold
+#[test]
+fn a_joint_that_an_at_holds_may_have_to_make_way_too() {
+    let dir = scratch("held");
+    let rail = |a: &str, b: &str, k: usize, hi: u32, at: &str| {
+        format!("rail(provide({a}.r{k}, S {{ d: 2.4mm }}, way(2.4mm)), provide({b}.r{k}, S {{ d: 2mm }}, way(2mm)), -{hi}mm, {hi}mm{at});\n")
+    };
+    let motion = |name: &str, first: &str, last: (&str, &str)| {
+        let source = format!(
+            "struct S {{ d: Length }}
+fn way(d: Length) -> Solid {{ return rotate(cylinder(d, 10mm, datum_z()), 0, 1, 0, 90deg); }}
+fn main() {{
+    process fdm;
+    let base = move(box(60mm, 60mm, 2mm), -30mm, -30mm, -30mm);
+    let a = move(box(4mm, 4mm, 4mm), -2mm, -2mm, 14mm);
+    let b = move(box(2mm, 4mm, 4mm), -1mm, -2mm, 2mm);
+    {}{}{}    emit assembly(base, a, b);
+}}",
+            rail("base", "a", 0, 11, first),
+            rail("base", "b", 1, 18, ""),
+            rail(last.0, "b", 2, 12, last.1),
+        );
+        run(&["assembly", "--brief", &write(&dir, name, &source)]).1
+    };
+    // Whichever of the two drives has the `at`.
+    for (first, last, seen) in [(", 0mm", "", 12), ("", ", 0mm", 11)] {
+        let text = motion("between.datum", first, ("a", last));
+        let line = text.lines().find(|l| l.contains("have to make way for it"));
+        let line = line.unwrap_or_else(|| panic!("{text}"));
+        let swept = format!("rail #1 is swept from -{seen}.000mm to {seen}.000mm only");
+        assert!(line.trim_start().starts_with("INDETERMINATE: "), "{line}");
+        assert!(line.contains(&swept), "{line}");
+    }
+    // The short rail is on the base as well: nothing that makes way takes the carriage any farther.
+    let text = motion("beside.datum", ", 0mm", ("base", ""));
+    assert!(!text.contains("INDETERMINATE: motion of"), "{text}");
+    assert!(text.contains("PASS: motion of rail #2 from "), "{text}");
+    let note = "rail #1 moves from -12.000mm to 12.000mm of its -18.000mm to 18.000mm";
+    assert!(text.contains(note), "{text}");
 }
 
 // Value: protects=poses that a rail between two carriages gets to only while one of them stands at its end are not passed: past 22 mm the first carriage is there, at 22.4 mm its finger meets the second; fails_when=the next sample of the sweep, which neither gets to, decides that nothing lies between; why_new=the carriages of the test above never reach an end together; seam=drives::Probe::goes_on through the CLI; no_claim=the collision itself
@@ -630,4 +671,24 @@ fn a_linkage_swept_through_its_flat_pose_is_not_decided() {
     let (code, out) = run(&["assembly", &write(&dir, "before.datum", &before)]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("PASS: motion of pivot #0"), "{out}");
+}
+
+// Value: protects=as above where a carriage with an `at` stands beside the linkage: what is not decided is said, and is not cut off as a stretch that the others cannot follow; fails_when=the sweep of a linkage ends where its way is not known; why_new=no design had both; seam=drives::Drive::undecided; no_claim=none
+#[test]
+fn an_undecided_linkage_beside_a_drive_is_swept_whole() {
+    let dir = scratch("flat_beside");
+    let cart = "let way = rotate(cylinder(2mm, 10mm, datum_z()), 0, 1, 0, 90deg);
+    let cart = move(box(4mm, 4mm, 4mm), 20mm, -2mm, -20mm);
+    rail(provide(base.way, Cap { d: 2.4mm }, way), provide(cart.way, Cap { d: 2mm }, way), -1mm, 1mm, 0mm);
+    let linkage = assembly(cart, ";
+    let machine = FLAT_LINKAGE.replace("RANGE", "-6deg, 1deg");
+    let machine = machine.replace("let linkage = assembly(", cart);
+    let (_, out) = run(&["assembly", &write(&dir, "beside.datum", &machine)]);
+    let text = "INDETERMINATE: motion of pivot #0 from -6.00° to 1.00°";
+    assert!(out.contains(text), "{out}");
+    assert!(
+        out.contains("close to -3.00° the linkage can go two ways"),
+        "{out}"
+    );
+    assert!(out.contains("PASS: motion of rail #4"), "{out}");
 }

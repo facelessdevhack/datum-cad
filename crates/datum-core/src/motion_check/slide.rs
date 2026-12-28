@@ -62,6 +62,6 @@ pub(crate) fn slide_pairs(
             moves[a] && still.contains(&b)
         },
         // (No gaps are told of a slide.)
-        &mut Default::default(),
+        None,
     )
 }

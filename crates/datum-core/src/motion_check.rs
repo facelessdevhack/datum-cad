@@ -147,7 +147,8 @@ pub struct PairMotion {
     pub min_separation: Option<f64>,
     /// The driver value of the first collision.
     pub at: Option<f64>,
-    /// The nearest poses the certificate looked at, those that the kernel measured first.
+    /// The nearest poses between the samples that the certificate looked at, those that the kernel
+    /// measured first.
     pub(crate) looked: Vec<nearest::Looked>,
     pub detail: String,
 }
@@ -761,7 +762,7 @@ pub(crate) fn travel_clearance(
         &path,
         Shown::of(design, j),
         &include,
-        &mut nearest::SampleLows::new(),
+        None,
     );
     let status = pairs
         .iter()
@@ -1076,8 +1077,12 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
         // Every sweep's rigid half in sweep order, with its spring half (`None`: on the side
         // lane, merged at the end).
         let mut sweeps: Vec<(Sweep, Option<SpringSweep>)> = Vec::new();
-        let poses_on = |route: &Route, v: f64| {
-            settled_pose(design, actual, graph, base_solved, finished, (route, v))
+        let posing = drives::Posing {
+            design,
+            actual,
+            graph,
+            base: base_solved,
+            finished,
         };
         let t_sub = crate::profile::Stamp::now();
         // A parallel guide the loop solver sweeps through the same coordinate is covered.
@@ -1087,8 +1092,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
         } else {
             usize::MAX
         };
-        let (motions, left_out) =
-            drives::choose(design, graph, &ranged, &base_values, &poses_on, most);
+        let (motions, left_out) = drives::choose(&posing, &ranged, &base_values, most);
         if let Some(j) = left_out {
             report.spring_diagnostics.push(
                 crate::diag::Diagnostic::warning(
@@ -1113,8 +1117,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             let (j, (lo, hi)) = (drive.joint, drive.range);
             let t_sub = crate::profile::Stamp::now();
             let (mut qs, undersampled) = (drive.qs, drive.undersampled);
-            let (initial_poses, moved_with) = (drive.poses, drive.moved_with);
-            let alone = drive.route;
+            let (initial_poses, moved_with, alone) = (drive.poses, drive.moved_with, drive.route);
             // The other ranged joints stay at their pose.
             let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
             for &k in &ranged {
@@ -1133,7 +1136,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 true => alone.clone(),
                 false => std::sync::Arc::new(Route::new(j, fixed.clone(), (lo, hi))),
             };
-            let at = |v: f64| poses_on(&route, v);
+            let at = |v: f64| posing.at(&route, v);
             // Samples: 17 even, refined until no part moves more than the step (widest first).
             let mut poses = if fixed.is_empty() {
                 initial_poses
@@ -1224,14 +1227,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 }
             }
             if !sweep.unsolved.is_empty() {
-                // (The settled poses are solved without a route.)
-                let stop = |q: f64| match finished {
-                    Some(_) => {
-                        crate::mechanism::solve_geometric_pose(actual, graph, &route.overrides(q))
-                            .stop
-                    }
-                    None => crate::mechanism::solve_pose_on(design, graph, &route, q).stop,
-                };
+                let stop = |q: f64| posing.stop(&route, q);
                 (sweep.unsolved, sweep.undecided) =
                     undecided::sorted_out(j, (&qs, &sweep.unsolved), &mut sweep.out_of_range, stop);
             }
@@ -1311,7 +1307,9 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             };
             note_motion(&format!("joint {j}: midpoints"), t_sub);
             let t_sub = crate::profile::Stamp::now();
-            let mut lows = nearest::SampleLows::new();
+            // (The clips that the gaps are measured on live until those are.)
+            let mark = backend.arena_mark();
+            let mut left = nearest::Left::new();
             if pls.len() >= 2 {
                 sweep.pairs = check_pairs(
                     backend,
@@ -1328,7 +1326,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     &path,
                     Shown::of(design, j),
                     &|_, _| true,
-                    &mut lows,
+                    Some(&mut left),
                 );
             }
             // Samples too far apart along a path to resolve its turns: no pair passes on them,
@@ -1344,18 +1342,15 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             let t_sub = crate::profile::Stamp::now();
             if !pls.is_empty() {
                 let swept = nearest::Swept {
-                    handles: &handles,
-                    boxes: &world_boxes,
                     base: &base_pl,
-                    poses: &pls,
                     qs: &qv,
                     shown: Shown::of(design, j),
                     asked: &asked,
-                    lows: &lows,
                     with: &with,
                 };
-                sweep.gaps = nearest::gaps(backend, &swept, &sweep.pairs, &mut pose_at);
+                sweep.gaps = nearest::gaps(backend, &swept, left, &sweep.pairs, &mut pose_at);
             }
+            let _ = backend.arena_truncate(mark);
             note_motion(&format!("joint {j}: gaps"), t_sub);
             let springs = inline_plan.map(|mut plan| {
                 plan.poses = poses;
@@ -1544,7 +1539,7 @@ impl SpringSweep {
                 b: p.b,
                 asked: false,
                 with: [""; 2],
-                nearest: Nearest::Unmeasured,
+                nearest: Nearest::Unmeasured { least: 0.0 },
             };
             sweep.gaps = pairs.iter().map(unmeasured).collect();
             sweep.pairs = pairs;
@@ -2050,7 +2045,7 @@ fn check_pairs(
     path: &PathSweep,
     shown: Shown,
     include: &dyn Fn(usize, usize) -> bool,
-    lows: &mut nearest::SampleLows,
+    mut left: Option<&mut nearest::Left>,
 ) -> Vec<PairMotion> {
     let n = handles.len();
     let mut out = Vec::new();
@@ -2217,6 +2212,18 @@ fn check_pairs(
                     }
                 })
                 .fold(0.0, f64::max);
+            let task = PairTask {
+                i,
+                j,
+                s,
+                m,
+                sbox,
+                mbox,
+                swept,
+                rel: rel_m,
+                inv,
+                slack,
+            };
             if boxes_apart(&swept, &sbox, 0.1 + slack) {
                 // Provably apart over the whole sweep — but a screwed part the view could
                 // not turn (W0771) is boxed at its modeled angle only: at another angle it
@@ -2231,21 +2238,13 @@ fn check_pairs(
                         ),
                     )));
                 }
+                if let Some(left) = &mut left {
+                    left.insert((i, j), nearest::Checked::by_boxes(task));
+                }
                 continue;
             }
             slots.push(Ok(tasks.len()));
-            tasks.push(PairTask {
-                i,
-                j,
-                s,
-                m,
-                sbox,
-                mbox,
-                swept,
-                rel: rel_m,
-                inv,
-                slack,
-            });
+            tasks.push(task);
         }
     }
     // The collision meshes (the backend: in pair order), then every pair's samples judged
@@ -2270,12 +2269,6 @@ fn check_pairs(
             .map(|(t, m)| m.as_ref().map(|m| mesh_samples(t, m)))
             .collect()
     };
-    for (t, judged) in tasks.iter().zip(&judged) {
-        if let Some(judged) = judged {
-            let low = judged.iter().map(MeshSample::at_least).collect();
-            lows.insert((t.i, t.j), low);
-        }
-    }
     let ctx = PairContext {
         qs,
         poses,
@@ -2288,11 +2281,19 @@ fn check_pairs(
     };
     let mut resolved: Vec<Option<PairMotion>> = Vec::with_capacity(tasks.len());
     let mut touching: Vec<(usize, PairMotion, Vec<[Pt; 3]>)> = Vec::new();
+    let mut found: Vec<nearest::Told> = Vec::with_capacity(tasks.len());
     for (k, ((t, j), m)) in tasks.iter().zip(judged).zip(&meshes).enumerate() {
         let t_pair = std::time::Instant::now();
         let probes0 = KERNEL_PROBES.load(std::sync::atomic::Ordering::Relaxed);
         let micros0 = KERNEL_PROBE_MICROS.load(std::sync::atomic::Ordering::Relaxed);
-        let r = resolve_pair(backend, t, m.as_ref(), j, &ctx, pose_at);
+        let mark = backend.arena_mark();
+        let mut told = nearest::Told::default();
+        let r = resolve_pair(backend, t, m.as_ref(), j, &ctx, pose_at, &mut told);
+        if left.is_none() || told.kernel.is_none() {
+            told.kernel = None;
+            let _ = backend.arena_truncate(mark);
+        }
+        found.push(told);
         if t_pair.elapsed().as_secs_f64() > 1.0 {
             crate::ride_assembly::note(
                 &format!(
@@ -2358,6 +2359,11 @@ fn check_pairs(
             resolved[k] = Some(split);
         }
         let _ = backend.arena_truncate(mark);
+    }
+    if let Some(left) = left {
+        for (task, told) in tasks.into_iter().zip(found) {
+            left.insert((task.i, task.j), nearest::Checked { task, told });
+        }
     }
     // In pair order.
     for slot in slots {
@@ -3071,11 +3077,14 @@ const LOOSE_MARGIN_MM: f64 = 0.1;
 /// The most (mm) of a pair's slack between samples its clip box covers ([`clip_box`]).
 const CLIP_SLACK_MM: f64 = 10.0;
 
+/// How far (mm) a clip reaches beyond the moving body's swept box and slack.
+const CLIP_MARGIN_MM: f64 = 1.0;
+
 /// The box pair `t`'s kernel probes clip its still body to — the moving body's swept box
-/// grown by 1 mm plus its slack between samples (at most [`CLIP_SLACK_MM`]) — and whether that clip is
-/// cut at all (the still body's box more than twice its volume).
-fn clip_box(t: &PairTask) -> (BBox, bool) {
-    let m = 1.0 + t.slack.min(CLIP_SLACK_MM);
+/// grown by `margin` plus its slack between samples (at most [`CLIP_SLACK_MM`]) — and whether that
+/// clip is cut at all (the still body's box more than twice its volume).
+fn clip_box(t: &PairTask, margin: f64) -> (BBox, bool) {
+    let m = margin + t.slack.min(CLIP_SLACK_MM);
     let col = BBox {
         min: std::array::from_fn(|k| t.swept.min[k] - m),
         max: std::array::from_fn(|k| t.swept.max[k] + m),
@@ -3103,7 +3112,7 @@ fn pair_meshes(backend: &mut impl GeometryBackend, t: &PairTask) -> Option<PairM
             within: None,
         });
     }
-    let (col, worth) = clip_box(t);
+    let (col, worth) = clip_box(t, CLIP_MARGIN_MM);
     if !worth {
         return None;
     }
@@ -3149,6 +3158,10 @@ struct KernelSide {
     /// The clip is still to be cut (at the first kernel probe).
     pending: bool,
     col: BBox,
+    /// The still body is large against `col`: a clip of it is measured, not the whole.
+    worth: bool,
+    /// Nothing of the still body is inside `col`.
+    empty: bool,
     /// A LONG sweep (its swept box too large to clip the still body to, `clip_box`): the
     /// still body clipped per WINDOW of consecutive samples instead ([`sweep_windows`]),
     /// each cut at its first kernel probe; a pose whose moving box lies inside a window's
@@ -3208,7 +3221,71 @@ fn sweep_windows(t: &PairTask, m: f64) -> Vec<Window> {
     out
 }
 
+impl Window {
+    /// The clip of the still body `s` to this window, cut at the first call.
+    fn cut(&mut self, backend: &mut impl GeometryBackend, s: Handle) -> Option<(Handle, bool)> {
+        let col = self.col;
+        *self.clip.get_or_insert_with(|| {
+            WINDOW_CLIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            clip_still(backend, s, &col)
+        })
+    }
+}
+
 impl KernelSide {
+    /// Of pair `t`, no clip cut yet; `solids_only`: its still mesh stands for the clip alone.
+    fn of(t: &PairTask, solids_only: bool, margin: f64) -> KernelSide {
+        let (col, worth) = clip_box(t, margin);
+        KernelSide {
+            clip: None,
+            pending: false,
+            col,
+            worth,
+            empty: false,
+            windows: if worth || solids_only {
+                Vec::new()
+            } else {
+                sweep_windows(t, margin + t.slack.min(CLIP_SLACK_MM))
+            },
+        }
+    }
+
+    /// Cuts the clip; `false` when the kernel cannot.
+    fn cut(&mut self, backend: &mut impl GeometryBackend, t: &PairTask) -> bool {
+        let Some((c, empty)) = clip_still(backend, t.s, &self.col) else {
+            return false;
+        };
+        self.empty = empty;
+        if !empty {
+            self.clip = Some((c, self.col));
+        }
+        true
+    }
+
+    /// What [`KernelSide::probes`] measures at `r` instead of the whole of a large still body, `None`
+    /// inside where nothing of it is near, and how far (mm) that stands for the whole. `None`: it
+    /// measures the whole of a large one.
+    fn near(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        t: &PairTask,
+        r: &Transform,
+    ) -> Option<(Option<Handle>, f64)> {
+        let mb = moved_box(&t.mbox, r);
+        let reach = clip_reach(&mb, &self.col);
+        if self.worth {
+            let body = self.clip.map(|(c, _)| c);
+            return (reach > 0.0 && (self.empty || body.is_some())).then_some((body, reach));
+        }
+        if self.windows.is_empty() {
+            return Some((Some(t.s), f64::INFINITY));
+        }
+        let reach = |w: &Window| clip_reach(&mb, &w.col);
+        let window = self.windows.iter_mut().find(|w| reach(w) > 0.0)?;
+        let (c, empty) = window.cut(backend, t.s)?;
+        Some(((!empty).then_some(c), reach(window)))
+    }
+
     /// The kernel probes at the relative poses `rs` ([`still_probes`]), the clip cut first
     /// when it is still to be cut and there is one to measure.
     fn probes<B: GeometryBackend>(
@@ -3223,9 +3300,7 @@ impl KernelSide {
         }
         if std::mem::take(&mut self.pending) {
             // (An empty clip: the meshes judged the rest; the whole body is measured.)
-            if let Some((c, false)) = clip_still(backend, t.s, &self.col) {
-                self.clip = Some((c, self.col));
-            }
+            self.cut(backend, t);
         }
         if self.windows.is_empty() {
             return still_probes(backend, t, self.clip, rs, until_collision);
@@ -3247,10 +3322,7 @@ impl KernelSide {
                 Some(w) => {
                     let win = &mut self.windows[w];
                     let col = win.col;
-                    match *win.clip.get_or_insert_with(|| {
-                        WINDOW_CLIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        clip_still(backend, t.s, &col)
-                    }) {
+                    match win.cut(backend, t.s) {
                         Some((_, true)) => {
                             let reach = clip_reach(&mb, &col);
                             out[i] = Some(Probe::apart(reach, None));
@@ -3395,8 +3467,8 @@ fn resolve_pair<B: GeometryBackend>(
     judged: Option<Vec<MeshSample>>,
     ctx: &PairContext<'_>,
     pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
+    told: &mut nearest::Told,
 ) -> Resolved {
-    let mark = backend.arena_mark();
     let result = PairMotion {
         looked: Vec::new(),
         a: t.i,
@@ -3413,35 +3485,20 @@ fn resolve_pair<B: GeometryBackend>(
     // the meshes leave undecided needs the kernel (most pairs never do). A mesh of the still
     // body's solids alone stands for that clip only ([`PairMeshes`]): the pair runs as
     // without meshes, the clip cut here — measured without meshes when it cannot be.
-    let (col, worth) = clip_box(t);
     let solids_only = mesh.is_some_and(|m| m.within.is_some());
     let (mut mesh, mut judged) = (mesh, judged);
-    let mut kernel = KernelSide {
-        clip: None,
-        pending: worth && judged.is_some() && !solids_only,
-        col,
-        windows: if worth || solids_only {
-            Vec::new()
-        } else {
-            sweep_windows(t, 1.0 + t.slack.min(CLIP_SLACK_MM))
-        },
-    };
-    if worth && (judged.is_none() || solids_only) {
-        match clip_still(backend, t.s, &col) {
-            Some((c, empty)) => {
-                if !empty {
-                    kernel.clip = Some((c, col));
-                } else if t.slack <= CLIP_SLACK_MM {
-                    let _ = backend.arena_truncate(mark);
-                    return Resolved::Done(result); // nothing of the still body where the other one moves
-                }
-                // (Empty, but between two samples the other one may leave the box: the whole
-                // body is measured.)
-            }
-            None => {
-                (mesh, judged) = (None, None);
-            }
+    let up_front = judged.is_none() || solids_only;
+    let mut kernel = KernelSide::of(t, solids_only, CLIP_MARGIN_MM);
+    kernel.pending = kernel.worth && !up_front;
+    if kernel.worth && up_front {
+        if !kernel.cut(backend, t) {
+            (mesh, judged) = (None, None);
+        } else if kernel.empty && t.slack <= CLIP_SLACK_MM {
+            told.kernel = Some(kernel);
+            return Resolved::Done(result); // nothing of the still body where the other one moves
         }
+        // (Empty, but between two samples the other one may leave the box: the whole body is
+        // measured.)
     }
     let mut pts: Vec<Pt> = Vec::with_capacity(t.rel.len());
     let mut unmeasured = false;
@@ -3472,14 +3529,15 @@ fn resolve_pair<B: GeometryBackend>(
         .collect();
     let mut measured = kernel.probes(backend, t, &asked, true).into_iter();
     for (k, (r, decided)) in t.rel.iter().zip(decided).enumerate() {
+        let by_kernel = decided.is_none();
         // (A sample the kernel left unmeasured lies past a collision: never read.)
         let probe =
             decided.unwrap_or_else(|| measured.next().flatten().unwrap_or(Probe::Unmeasured));
         if let Probe::Collide(v) = probe {
-            let _ = backend.arena_truncate(mark);
             return Resolved::Done(collided(result, t, ctx, ctx.qs[k], v));
         }
         unmeasured |= probe == Probe::Unmeasured;
+        told.samples.push(nearest::Sample::of(&probe, by_kernel));
         let world = |m: usize| ctx.poses.get(k).and_then(|p| p.get(m).copied().flatten());
         pts.push(Pt {
             q: ctx.qs[k],
@@ -3497,7 +3555,6 @@ fn resolve_pair<B: GeometryBackend>(
         .fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d))));
     let mut result = result;
     if unmeasured {
-        let _ = backend.arena_truncate(mark);
         result.status = Status::Indeterminate;
         result.certified = false;
         result.min_separation = seen;
@@ -3527,7 +3584,10 @@ fn resolve_pair<B: GeometryBackend>(
             &mut sampler,
         )
     };
-    let _ = backend.arena_truncate(mark);
+    if mesh.is_none_or(|m| m.within.is_some()) {
+        told.meshes = mesh.cloned();
+        told.kernel = Some(kernel);
+    }
     if let Some((q, v)) = c.collision {
         return Resolved::Done(collided(result, t, ctx, q, v));
     }
@@ -3535,12 +3595,7 @@ fn resolve_pair<B: GeometryBackend>(
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
-    let at_samples = pts.iter().filter_map(|p| match p.probe {
-        Probe::Clear { bound, seen, .. } => Some((p.q, bound, seen)),
-        _ => None,
-    });
-    result.looked =
-        nearest::Looked::nearest(c.looked.into_iter().chain(at_samples), mesh.is_none());
+    result.looked = nearest::Looked::nearest(c.looked.into_iter(), mesh.is_none());
     if let Some(q) = c.unmeasured {
         result.status = Status::Indeterminate;
         result.certified = false;
@@ -4276,16 +4331,6 @@ enum MeshSample {
     Touch(f64),
     /// A proven collision or an undecided sample: the kernel measures it.
     Kernel,
-}
-
-impl MeshSample {
-    /// The gap (mm) is not smaller.
-    fn at_least(&self) -> f64 {
-        match *self {
-            MeshSample::BoxApart(d) | MeshSample::Apart(d) | MeshSample::Capped(d) => d,
-            MeshSample::Missing | MeshSample::Touch(_) | MeshSample::Kernel => 0.0,
-        }
-    }
 }
 
 /// The mesh verdict of every sample of `t` (pure: runs in parallel over the pairs).
@@ -5353,7 +5398,15 @@ fn main() {
                 path: &PathSweep::default(),
                 shown: Shown::default(),
             };
-            let p = match resolve_pair(&mut b, &t, None, Some(vec![judged]), &ctx, &mut |_| None) {
+            let p = match resolve_pair(
+                &mut b,
+                &t,
+                None,
+                Some(vec![judged]),
+                &ctx,
+                &mut |_| None,
+                &mut Default::default(),
+            ) {
                 Resolved::Done(p) | Resolved::Contacts(p, _) => p,
             };
             (p, b.probed, b.clip, s)
@@ -5577,7 +5630,7 @@ fn main() {
         let mut b = LooseStill::new(far);
         let at = |z: f64| Some(Transform::translation(0.0, 0.0, z));
         let t = b.task(vec![at(0.5), at(0.8), at(1.5), None]);
-        let (col, worth) = clip_box(&t);
+        let (col, worth) = clip_box(&t, CLIP_MARGIN_MM);
         assert!(worth);
         assert_eq!((col.min, col.max), ([-1.0; 3], [2.0; 3]));
         let m = pair_meshes(&mut b, &t).expect("the solids' mesh stands for the clip");
@@ -5663,7 +5716,15 @@ fn main() {
             let m = meshed.then(|| pair_meshes(&mut b, &t).expect("the solids' mesh"));
             let judged = m.as_ref().map(|m| mesh_samples(&t, m));
             let mut pose_at = |q: f64| Some(place(q));
-            let p = match resolve_pair(&mut b, &t, m.as_ref(), judged, &ctx, &mut pose_at) {
+            let p = match resolve_pair(
+                &mut b,
+                &t,
+                m.as_ref(),
+                judged,
+                &ctx,
+                &mut pose_at,
+                &mut Default::default(),
+            ) {
                 Resolved::Done(p) | Resolved::Contacts(p, _) => p,
             };
             (p, b.probed, b.clip)

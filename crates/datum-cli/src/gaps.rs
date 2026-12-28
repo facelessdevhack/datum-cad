@@ -12,8 +12,8 @@ const TELLING_MM: f64 = 0.01;
 const NAMED: usize = 4;
 
 /// What a requirement names or what is nearer than [`NEAR_MM`] always; the rest is left out with
-/// `--brief`, but not a pair that was not measured. How small a gap may be elsewhere is told in
-/// the full report, and with `--brief` for what a requirement names.
+/// `--brief`, but not a pair that was not measured and may be that near. How small a gap may be
+/// elsewhere is told in the full report, and with `--brief` for what a requirement names.
 pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> String) {
     let shown = Shown::of(design, sweep.joint);
     let drive = format!(
@@ -30,8 +30,6 @@ pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> Stri
             Nearest::Seen { gap, at, least } => {
                 // (`at` counts as the report does.)
                 let at = shown.text(at - shown.value(0.0));
-                // (With `--brief` only for what a requirement names: nearly every level stretch
-                // of a machine has such a bound.)
                 let bound = if gap - least > TELLING_MM && (g.asked || !report::brief()) {
                     format!("; elsewhere it may be down to {least:.3}mm")
                 } else {
@@ -47,11 +45,15 @@ pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> Stri
                 continue;
             }
             Nearest::Beyond => (false, format!("at no sample nearer than {GAP_MM:.0}mm")),
-            Nearest::Unmeasured if !g.asked => {
+            Nearest::Unmeasured { least } if !g.asked && least < NEAR_MM => {
                 unmeasured.push(pair);
                 continue;
             }
-            Nearest::Unmeasured => (true, "gap not measured".into()),
+            Nearest::Unmeasured { least } if least > TELLING_MM => (
+                false,
+                format!("gap not measured, but not smaller than {least:.3}mm"),
+            ),
+            Nearest::Unmeasured { .. } => (true, "gap not measured".into()),
         };
         let text = format!("{pair} — {text}");
         if g.asked || near {
@@ -60,7 +62,6 @@ pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> Stri
             report::check("gap", Status::Pass, "  gap", text);
         }
     }
-    // (Never left out: any of them may be near.)
     if !unmeasured.is_empty() {
         let more = unmeasured.len().saturating_sub(NAMED);
         unmeasured.truncate(NAMED);

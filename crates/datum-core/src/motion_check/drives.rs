@@ -18,10 +18,60 @@
 //! to its ends is swept as far as they can, where it gets to poses that no other sweep has.
 
 use super::{along, continuous_turns, initial_samples, SweepSample};
-use crate::assembly::AssemblyGraph;
+use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::ir::{Design, MechKind};
-use crate::mechanism::{CoordOverride, Route};
+use crate::mechanism::{CoordOverride, Halt, Route, Stop};
+use crate::spring_statics::FinishedStatics;
 use std::sync::Arc;
+
+/// How the poses of a sweep are solved.
+pub(super) struct Posing<'a> {
+    pub design: &'a Design,
+    /// The same with its springs.
+    pub actual: &'a Design,
+    pub graph: &'a AssemblyGraph,
+    /// The built pose.
+    pub base: &'a SolveResult,
+    /// Set where the forces settle the poses.
+    pub finished: Option<&'a FinishedStatics>,
+}
+
+impl Posing<'_> {
+    /// The parts with the driver of `route` at `v`, where the linkage gets there.
+    pub(super) fn at(&self, route: &Route, v: f64) -> SweepSample {
+        super::settled_pose(
+            self.design,
+            self.actual,
+            self.graph,
+            self.base,
+            self.finished,
+            (route, v),
+        )
+    }
+
+    /// Why [`Posing::at`] has no pose there. (The settled poses are solved without a route.)
+    pub(super) fn stop(&self, route: &Route, v: f64) -> Option<Stop> {
+        let (design, graph) = (self.design, self.graph);
+        let pose = match self.finished {
+            Some(_) => {
+                crate::mechanism::solve_geometric_pose(self.actual, graph, &route.overrides(v))
+            }
+            None => crate::mechanism::solve_pose_on(design, graph, route, v),
+        };
+        pose.stop
+    }
+
+    /// A pose with the coordinates `fixed`, whether or not the linkage is known to get there.
+    fn closed(&self, fixed: &[CoordOverride]) -> Option<SolveResult> {
+        if let Some(model) = self.finished {
+            let settled = model.settle(self.actual, self.graph, fixed);
+            return settled.ok()?.map(|s| s.solved);
+        }
+        let pose = crate::mechanism::solve_pose(self.design, self.graph, fixed);
+        let solved = crate::assembly::walk_with(self.design, self.graph, &pose.coords).0;
+        pose.converged.then_some(solved)
+    }
+}
 
 /// The ranged joints that move together, and which of them drive.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,8 +93,14 @@ pub fn motions(design: &Design, graph: &AssemblyGraph) -> Vec<Motion> {
     let base = crate::mechanism::solve_pose(design, graph, &[]);
     let (solved, _) = crate::assembly::walk_with(design, graph, &base.coords);
     let base_values = crate::mechanism::joint_values(design, graph, &solved);
-    let pose = |route: &Route, v: f64| super::placements_at(design, graph, route, v);
-    choose(design, graph, &ranged, &base_values, &pose, usize::MAX)
+    let posing = Posing {
+        design,
+        actual: design,
+        graph,
+        base: &solved,
+        finished: None,
+    };
+    choose(&posing, &ranged, &base_values, usize::MAX)
         .0
         .into_iter()
         .map(|(motion, _)| motion)
@@ -112,18 +168,15 @@ pub(super) fn counted(design: &Design, k: usize, v: f64) -> f64 {
     v + std::f64::consts::TAU * n
 }
 
-/// The pose with the driver of a [`Route`] at a value.
-pub(super) type PoseOn<'a> = dyn Fn(&Route, f64) -> SweepSample + Sync + 'a;
-
 /// Joint `drive` taken through its range at the samples a sweep starts from, every other joint
 /// free.
 pub(super) struct Drive {
     pub joint: usize,
     /// What it is taken through: its range, or the stretch of it that the others can follow.
     pub range: (f64, f64),
-    /// Its way over that, nothing else held.
-    pub route: Arc<Route>,
     pub qs: Vec<f64>,
+    /// Its way over that range.
+    pub route: Arc<Route>,
     /// Why these samples cannot resolve the motion ([`initial_samples`]).
     pub undersampled: Option<String>,
     pub poses: Vec<SweepSample>,
@@ -131,6 +184,8 @@ pub(super) struct Drive {
     pub moved_with: Vec<usize>,
     /// The coordinate of every joint at every sample, a pivot's turn as it runs.
     values: Vec<Vec<Option<f64>>>,
+    /// Some sample has no pose for a reason that is no failure ([`super::Undecided`]).
+    undecided: bool,
 }
 
 /// The travel of a joint over a sweep: its ends, and how far the true ones may lie beyond them
@@ -238,24 +293,21 @@ impl Drive {
 }
 
 /// The motions of the `ranged` joints with their drives at the starting samples, in the order of
-/// the drives; `pose_at` places the parts. At most `most` drives: the first joint left out for
-/// that is the second result.
+/// the drives. At most `most` drives: the first joint left out for that is the second result.
 #[allow(clippy::type_complexity)]
 pub(super) fn choose(
-    design: &Design,
-    graph: &AssemblyGraph,
+    posing: &Posing<'_>,
     ranged: &[usize],
     base_values: &[Option<Vec<f64>>],
-    pose_at: &PoseOn<'_>,
     most: usize,
 ) -> (Vec<(Motion, Vec<Drive>)>, Option<usize>) {
+    let design = posing.design;
     let stated = |j: usize| design.mech_joints[j].at.is_some();
     let probe = Probe {
         design,
-        graph,
+        posing,
         ranged,
         base_values,
-        pose_at,
     };
     let mut order: Vec<usize> = ranged.iter().copied().filter(|&j| stated(j)).collect();
     order.extend(ranged.iter().copied().filter(|&j| !stated(j)));
@@ -314,39 +366,27 @@ pub(super) fn choose(
 /// Takes the joints of one assembly through their ranges.
 struct Probe<'a> {
     design: &'a Design,
-    graph: &'a AssemblyGraph,
+    posing: &'a Posing<'a>,
     ranged: &'a [usize],
     base_values: &'a [Option<Vec<f64>>],
-    pose_at: &'a PoseOn<'a>,
 }
 
 impl Probe<'_> {
-    /// The pose with the first coordinate of these joints (one or more) at these values.
-    fn pose(&self, fixed: &[CoordOverride]) -> SweepSample {
-        let (&(j, _, v), held) = fixed.split_last().unwrap_or((&(usize::MAX, 0, 0.0), &[]));
-        (self.pose_at)(&Route::new(j, held.to_vec(), (v, v)), v)
-    }
-
     fn whole(&self, j: usize) -> Drive {
         let range = self.design.mech_joints[j].range.unwrap_or((0.0, 0.0));
         self.over(j, range)
     }
 
     fn over(&self, j: usize, range: (f64, f64)) -> Drive {
-        let Probe {
-            design,
-            graph,
-            ranged,
-            base_values,
-            pose_at,
-        } = *self;
-        at_samples(design, graph, ranged, base_values, pose_at, j, range)
+        at_samples(self.posing, self.ranged, self.base_values, j, range)
     }
 
     /// [`Probe::over`] a short range beside the pose at `from`: the turns are counted on from there.
     fn beside(&self, j: usize, from: f64, to: f64) -> Drive {
-        let (_, solved) = self.pose(&[(j, 0, from)]);
-        let base_values = &crate::mechanism::joint_values(self.design, self.graph, &solved);
+        let (_, solved) = self
+            .posing
+            .at(&Route::new(j, Vec::new(), (from, from)), from);
+        let base_values = &crate::mechanism::joint_values(self.design, self.posing.graph, &solved);
         let range = (from.min(to), from.max(to));
         Probe {
             base_values,
@@ -380,18 +420,20 @@ impl Probe<'_> {
         [step, 0.6 * step].iter().all(|by| {
             let mut at = held.to_vec();
             at.push((k, 0, v + by));
-            self.pose(&at).0.is_some()
+            self.posing.closed(&at).is_some()
         })
     }
 
     /// Of the joints of one motion the one that drives it, or all that can where that is not
-    /// clear. None can: `first`, whose sweep then says why, unless it takes joints along that
-    /// could move out of its way (`loose`).
+    /// clear. None can: `first`, whose sweep then says why, unless joints that it takes along
+    /// (`loose`) or that an `at` holds could move out of its way.
     fn pick(&self, all: Vec<Drive>, first: usize, loose: bool) -> Vec<Drive> {
         let design = self.design;
         let (mut can, cannot): (Vec<Drive>, Vec<Drive>) =
             all.into_iter().partition(|d| d.followed(design));
-        if can.is_empty() && !loose {
+        let none = can.is_empty() && !loose;
+        let held = self.held().next().is_some();
+        if none && !held {
             return cannot.into_iter().filter(|d| d.joint == first).collect();
         }
         let whole = can.iter().position(|d| {
@@ -402,6 +444,11 @@ impl Probe<'_> {
             can = vec![can.swap_remove(i)];
         }
         for d in cannot {
+            // (Its sweep says where it is not decided.)
+            if d.undecided && !can.iter().any(|o| o.covers(design, d.joint)) {
+                can.push(d);
+                continue;
+            }
             let Some(part) = self.as_far_as_followed(&d) else {
                 continue;
             };
@@ -410,7 +457,10 @@ impl Probe<'_> {
             for t in can.iter().filter_map(|o| o.travel(d.joint)) {
                 looked = (looked.0.min(t.lo), looked.1.max(t.hi));
             }
-            let open = loose && self.goes_on(&d, looked);
+            let open = (loose || held) && self.goes_on(&d, looked);
+            if none && !open {
+                continue;
+            }
             // (The ends are not known any nearer.)
             let (lo, hi) = (part.0 + BEYOND, part.1 - BEYOND);
             let seen = |o: &Drive| o.travel(d.joint).is_some_and(|t| t.covers((lo, hi)));
@@ -420,8 +470,8 @@ impl Probe<'_> {
                     let shown = super::Shown::of(design, d.joint);
                     cut.undersampled = Some(format!(
                         "{} #{} is swept from {} to {} only: farther on in its range other joints \
-                         have to make way for it, and those poses are not looked at; put `at` on the \
-                         joint that drives the machine",
+                         have to make way for it, and those poses are not looked at; put `at` on \
+                         each joint that drives the machine",
                         design.mech_joints[d.joint].kind.form(),
                         d.joint,
                         shown.text(part.0),
@@ -445,7 +495,14 @@ impl Probe<'_> {
         let (lo, hi) = d.range;
         let outside = |q: f64| q < looked.0 - SAME || q > looked.1 + SAME;
         let ends = [(looked.0 - BEYOND).max(lo), (looked.1 + BEYOND).min(hi)];
-        ends.into_iter().any(|q| outside(q) && self.may_reach(d, q))
+        let beside = |q: f64| {
+            self.may_reach(&[(d.joint, 0, q)])
+                || (self.held()).any(|h| {
+                    (self.along(h).into_iter())
+                        .any(|v| self.may_reach(&[(d.joint, 0, q), (h, 0, v)]))
+                })
+        };
+        ends.into_iter().any(|q| outside(q) && beside(q))
             || (0..d.qs.len()).filter(|&s| outside(d.qs[s])).any(|s| {
                 let mut fixed: Vec<CoordOverride> = vec![(d.joint, 0, d.qs[s])];
                 for (k, v) in d.values[s].iter().enumerate() {
@@ -460,17 +517,38 @@ impl Probe<'_> {
             })
     }
 
-    /// Whether some pose with every joint in its range may have the drive of `d` at `q`. On the way
+    /// The joints that stand at their `at` unless they are driven.
+    fn held(&self) -> impl Iterator<Item = usize> + '_ {
+        let stated = |j: &usize| self.design.mech_joints[*j].at.is_some();
+        self.ranged.iter().copied().filter(stated)
+    }
+
+    /// Where a joint that an `at` holds may go to make way: a little to each side, and far.
+    fn along(&self, h: usize) -> Vec<f64> {
+        let joint = &self.design.mech_joints[h];
+        let Some((lo, hi)) = joint.range else {
+            return Vec::new();
+        };
+        let at = crate::mechanism::pose_value(self.design, h);
+        let at = at.first().copied().unwrap_or(0.0);
+        let little = if joint.kind.is_angular() { 0.01 } else { 0.05 };
+        let far = (0..=4).map(|k| lo + (hi - lo) * f64::from(k) / 4.0);
+        let near = [at - little, at + little].map(|v| v.clamp(lo, hi));
+        near.into_iter().chain(far).collect()
+    }
+
+    /// Whether some pose with every joint in its range may have the coordinates `fixed`. On the way
     /// from the pose the solver finds to such a one, the last joint to get into its range stands at
     /// the end of it: each one that is out is put there. Where that closes and still leaves another
     /// one out, that one can get in only if it can move at all.
-    fn may_reach(&self, d: &Drive, q: f64) -> bool {
-        let Some(out) = self.pushed_out(&[(d.joint, 0, q)]) else {
+    fn may_reach(&self, fixed: &[CoordOverride]) -> bool {
+        let Some(out) = self.pushed_out(fixed) else {
             return false;
         };
         out.is_empty()
             || out.iter().any(|&(k, _, end)| {
-                let held = [(d.joint, 0, q), (k, 0, end)];
+                let mut held = fixed.to_vec();
+                held.push((k, 0, end));
                 self.pushed_out(&held)
                     .is_some_and(|still| still.iter().all(|&(m, v, _)| self.can_step(&held, m, v)))
             })
@@ -480,9 +558,8 @@ impl Probe<'_> {
     /// its own and the end of the range that it is beyond. `None`: the loops do not close.
     fn pushed_out(&self, fixed: &[CoordOverride]) -> Option<Vec<(usize, f64, f64)>> {
         let design = self.design;
-        let (posed, solved) = self.pose(fixed);
-        posed?;
-        let values = crate::mechanism::joint_values(design, self.graph, &solved);
+        let solved = self.posing.closed(fixed)?;
+        let values = crate::mechanism::joint_values(design, self.posing.graph, &solved);
         let out = values.iter().enumerate().filter_map(|(k, v)| {
             let (lo, hi) = design.mech_joints[k].range?;
             let v = counted(design, k, v.as_ref()?.first().copied()?);
@@ -511,15 +588,15 @@ impl Probe<'_> {
 }
 
 fn at_samples(
-    design: &Design,
-    graph: &AssemblyGraph,
+    posing: &Posing<'_>,
     ranged: &[usize],
     base_values: &[Option<Vec<f64>>],
-    pose_at: &PoseOn<'_>,
     j: usize,
     range: (f64, f64),
 ) -> Drive {
     use rayon::prelude::*;
+    let (design, graph) = (posing.design, posing.graph);
+    let route = Arc::new(Route::new(j, Vec::new(), range));
     // (Along a path as many more as its turning asks for: whole laps are one pose.)
     let (qs, undersampled) = initial_samples(design, j, range);
     // Where the path bends to and fro between two samples, what moves with it is looked for
@@ -528,15 +605,18 @@ fn at_samples(
         .filter(|_| ranged.len() > 1)
         .map(|rail| along::off_phase(rail, &qs))
         .unwrap_or_default();
-    let route = Arc::new(Route::new(j, Vec::new(), range));
-    let poses: Vec<SweepSample> = qs.par_iter().map(|&v| pose_at(&route, v)).collect();
+    let poses: Vec<SweepSample> = qs.par_iter().map(|&v| posing.at(&route, v)).collect();
+    let undecided = (qs.par_iter().zip(&poses))
+        .filter(|(_, (p, _))| p.is_none())
+        .filter_map(|(&v, _)| posing.stop(&route, v))
+        .any(|s| !matches!(s.why, Halt::Ends | Halt::OutOfRange));
     let raw = |solved: &crate::assembly::SolveResult| {
         crate::mechanism::joint_values(design, graph, solved)
     };
     let probes: Vec<_> = poses
         .iter()
         .map(|(_, solved)| raw(solved))
-        .chain(between.iter().map(|&v| raw(&pose_at(&route, v).1)))
+        .chain(between.iter().map(|&v| raw(&posing.at(&route, v).1)))
         .collect();
     // A joint that comes back to where it was at the far end (a slider-crank's slide over a
     // symmetric crank range, a pivot turned a full turn) still moves in between. A pivot's turn
@@ -571,12 +651,13 @@ fn at_samples(
     Drive {
         joint: j,
         range,
-        route,
         qs,
+        route,
         undersampled,
         poses,
         moved_with,
         values,
+        undecided,
     }
 }
 
