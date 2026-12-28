@@ -177,6 +177,33 @@ fn the_design_is_not_written_over() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn many_sources_leave_open_files_for_the_output() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = dir.path();
+    let cube = "fn main() { process fdm; emit box(10mm, 10mm, 10mm); }\n";
+    write(at, "d.datum", cube);
+    for i in 0..64 {
+        write(at, &format!("m{i}.datum"), "// empty\n");
+    }
+    // In a shell of its own: the limit is that process's alone.
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -n 64 && exec \"$@\"", "sh"])
+        .args([
+            env!("CARGO_BIN_EXE_datum"),
+            "draw",
+            "d.datum",
+            "-o",
+            "s.svg",
+        ])
+        .current_dir(at)
+        .output()
+        .expect("run datum");
+    assert!(out.status.success(), "{out:?}");
+    assert!(at.join("s.svg").is_file());
+}
+
 #[test]
 fn the_part_list_keeps_an_imported_file() {
     let dir = design("tray.stl", TRAY);

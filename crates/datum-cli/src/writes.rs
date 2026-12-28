@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use datum_core::module::{canonicalize_existing_prefix, AssetPath};
 use datum_core::pipeline::CompileResult;
@@ -25,6 +26,61 @@ struct Input {
     /// Canonical.
     path: PathBuf,
     disk: Option<(u64, u64)>,
+    /// Open, so that the disk cannot give the number to a later file. `None` past
+    /// [`held_at_most`], or where it cannot be opened: then the number alone tells.
+    _held: Option<Arc<File>>,
+}
+
+/// So many sources are held open at most.
+const HELD: usize = 128;
+
+/// A quarter of `open_files`, the files a process may have open at once: the rest is for the
+/// command itself.
+#[cfg(unix)]
+fn share(open_files: libc::rlim_t) -> usize {
+    usize::try_from(open_files / 4).map_or(HELD, |quarter| quarter.min(HELD))
+}
+
+#[cfg(unix)]
+fn held_at_most() -> usize {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the call writes into `limit` only.
+    let told = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0;
+    share(if told { limit.rlim_cur } else { 0 })
+}
+
+#[cfg(not(unix))]
+fn held_at_most() -> usize {
+    0
+}
+
+/// `path` held open, without waiting for the writer of a pipe and without the right to read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn hold(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut how = OpenOptions::new();
+    how.read(true).custom_flags(libc::O_PATH);
+    how.open(path).ok()
+}
+
+/// `path` held open. A pipe is not: its writer would take this for its reader.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn hold(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let mut how = OpenOptions::new();
+    how.read(true).custom_flags(libc::O_NONBLOCK);
+    how.open(path).ok()
+}
+
+#[cfg(not(unix))]
+fn hold(_: &Path) -> Option<File> {
+    None
 }
 
 /// The device and the number of a file on it.
@@ -105,16 +161,22 @@ impl Inputs {
         all.extend(assets);
 
         let mut inputs = Inputs::default();
+        let most = held_at_most();
         for file in all {
             for on_the_way in file.ancestors().filter(|p| !p.as_os_str().is_empty()) {
                 if std::fs::symlink_metadata(on_the_way).is_ok_and(|m| m.is_symlink()) {
                     inputs.links.insert(entry(on_the_way));
                 }
             }
-            let found = (std::fs::canonicalize(&file).ok()).zip(std::fs::metadata(&file).ok());
-            if let Some((path, meta)) = found {
+            let held = (inputs.files.len() < most).then(|| hold(&file)).flatten();
+            let meta = match &held {
+                Some(held) => held.metadata(),
+                None => std::fs::metadata(&file),
+            };
+            if let (Ok(path), Ok(meta)) = (std::fs::canonicalize(&file), meta) {
                 let disk = disk(&meta);
-                inputs.files.push(Input { path, disk });
+                let _held = held.map(Arc::new);
+                inputs.files.push(Input { path, disk, _held });
             }
         }
         inputs
@@ -296,6 +358,48 @@ mod tests {
         let why = write(&inputs, &[(other.clone(), b"picture")], "file").unwrap_err();
         assert!(matches!(why, NotWritten::Source(_)), "{why:?}");
         assert_eq!(std::fs::read(other).unwrap(), b"the user's");
+    }
+
+    #[test]
+    fn a_removed_source_keeps_its_number_to_itself() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_dir, design, inputs) = design();
+        std::fs::remove_file(design).unwrap();
+        let held = inputs.files[0]._held.as_ref().unwrap().metadata().unwrap();
+        assert_eq!((held.nlink(), disk(&held)), (0, inputs.files[0].disk));
+    }
+
+    #[test]
+    fn a_quarter_of_the_open_files_are_held_at_most() {
+        let limits = [0, 64, 256, 1024, libc::RLIM_INFINITY];
+        assert_eq!(limits.map(share), [0, 16, 64, 128, 128]);
+    }
+
+    #[test]
+    fn a_source_that_is_not_held_is_kept_under_its_number() {
+        let (dir, design, _) = design();
+        let at = |i: usize| dir.path().join(format!("{i}.datum"));
+        for i in 0..HELD {
+            std::fs::write(at(i), "a module").unwrap();
+        }
+        let inputs = Inputs::new(&design, (0..HELD).map(at), &[]);
+        let (last, other) = (at(HELD - 1), dir.path().join("other.stl"));
+        std::fs::hard_link(&last, &other).unwrap();
+        std::fs::write(dir.path().join("new"), "saved again").unwrap();
+        std::fs::rename(dir.path().join("new"), last).unwrap();
+        assert!(inputs.hit(&other));
+    }
+
+    /// Says nothing on a disk that never gives a freed number again.
+    #[test]
+    fn a_new_file_after_a_source_was_replaced_is_written() {
+        let (dir, design, inputs) = design();
+        std::fs::write(dir.path().join("new"), "saved again").unwrap();
+        std::fs::rename(dir.path().join("new"), design).unwrap();
+        let files: Vec<(PathBuf, &[u8])> = (0..16)
+            .map(|i| (dir.path().join(i.to_string()), &b"made"[..]))
+            .collect();
+        write(&inputs, &files, "file").unwrap();
     }
 
     // Value: protects=a file that is written after others were put in place does not get into one of
