@@ -156,6 +156,8 @@ fn tension_bar_from_step_bytes() {
     ));
     let options = MeshOptions {
         size: 10.0,
+        refinement: 1.0,
+        finer_from: 1.0,
         local: Vec::new(),
         curvature: None,
         element_cap: 10_000,
@@ -251,17 +253,9 @@ fn cantilever_matches_beam_theory() {
 /// 10.42 MPa / SF 4.80 at h = 2 (unsafe), and the gate agreed. The reported
 /// stress must now never fall (materially) below the root stress and the
 /// safety factor never above the beam-theory one:
-/// * h = 4: the clamp rim's zone peak SETTLES under refinement (12.45 → 12.55
-///   MPa: the root bending stress, not a singularity), so it counts (3 %
-///   discretization slack, as before) — flagged as governed at the fixture
-///   edge — and is no edge peak.
-/// * h = 2: the rim zone's peak GROWS (12.6 → 15.9 MPa, the clamp-edge
-///   singularity; its layer-normal component implies SF 2.05): it is a listed
-///   edge peak, and the zone contributes its HOT-SPOT stress, the outside field
-///   (10.4 MPa at 2.1 mm, ~3 % under beam theory there on this mesh) linearly
-///   extrapolated back to the clamp: 11.45 MPa. The slack is 5 % there — the
-///   FE field's own 3 % at the reference points plus the extrapolation —
-///   against −13 % for merely dropping the zone.
+/// the rim zone's peak grows on both sizes (12.5 → 14.4 and 12.6 → 15.9 MPa, the clamp-edge
+/// singularity), so it is a listed edge peak and the outside field extrapolated to the clamp
+/// counts, within 5 % of the root stress.
 #[test]
 fn short_cantilever_never_under_reports_the_root_stress() {
     let (l, p) = (20.0, 100.0);
@@ -299,8 +293,8 @@ fn short_cantilever_never_under_reports_the_root_stress() {
             r.edge_peaks
         );
         let hot_spot = r.governing_edge.is_some_and(|g| g.hot_spot);
-        assert_eq!(hot_spot, h == 2.0, "h = {h}: {:?}", r.governing_edge);
-        let slack = if hot_spot { 0.95 } else { 0.97 };
+        assert!(hot_spot, "h = {h}: {:?}", r.governing_edge);
+        let slack = 0.95;
         assert!(
             r.max_von_mises.value >= slack * root,
             "h = {h}: reported {} < root stress {root}",
@@ -322,12 +316,7 @@ fn short_cantilever_never_under_reports_the_root_stress() {
             assert!(e.safety_factor.value < r.safety_factor.value);
             assert!(e.growth > 0.10, "{e:?}");
         }
-        assert_eq!(
-            r.edge_peaks.is_empty(),
-            !hot_spot,
-            "h = {h}: {:?}",
-            r.edge_peaks
-        );
+        assert!(!r.edge_peaks.is_empty(), "h = {h}");
         assert!(a.refined.excluded_nodes > 0);
         assert!(rim(&a.refined).is_some());
     }

@@ -2170,7 +2170,8 @@ fn fem_cache_note(run: &FemCaseRun) -> Option<&str> {
     match &run.outcome {
         FemRunOutcome::Outcome(FemOutcome::Measured(r)) => r.run.cache_warning.as_deref(),
         FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
-            FemIndeterminate::NonConverged { run, .. } => run.cache_warning.as_deref(),
+            FemIndeterminate::NonConverged { run, .. }
+            | FemIndeterminate::TooCoarse { run, .. } => run.cache_warning.as_deref(),
             _ => None,
         },
         _ => None,
@@ -2358,7 +2359,7 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         FemIndeterminate::NoKernel { .. }
         | FemIndeterminate::ToolMissing { .. }
         | FemIndeterminate::ToolUnusable { .. } => "W0801",
-        FemIndeterminate::NonConverged { .. } => "W0802",
+        FemIndeterminate::NonConverged { .. } | FemIndeterminate::TooCoarse { .. } => "W0802",
         FemIndeterminate::Timeout { .. } | FemIndeterminate::ElementCap { .. } => "W0803",
         FemIndeterminate::MeshFailed { .. }
         | FemIndeterminate::SolverFailed { .. }
@@ -2559,6 +2560,17 @@ fn fem_deflection_despite_stress(
     let mut status = evaluate_predicate(measured, pred);
     let mut code = None;
     let mut detail = verdict_detail(status, [measured; 2], pred);
+    if status == Status::Pass && levels.deflects_more {
+        status = Status::Indeterminate;
+        code = Some("W0802");
+        detail = format!(
+            "measured max deflection {}mm would satisfy the required {} {}mm, but the infill \
+             behind a wall is softer than the meshes show, and the part deflects more",
+            trim(measured),
+            pred.op.symbol(),
+            trim(pred.threshold.value)
+        );
+    }
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");
@@ -2580,7 +2592,7 @@ fn fem_deflection_despite_stress(
         metric: Some(pred.metric),
         detail: format!(
             "{detail} — load case `{case}` (the envelope of {} mm at h = {} mm and {} mm at h = \
-             {} mm; its STRESS did not converge — a sharp corner — so no safety factor is \
+             {} mm; its STRESS did not settle — a sharp corner, a very small hole — so no safety factor is \
              claimed)",
             trim(c),
             trim(levels.coarse.mesh_size),
@@ -2624,21 +2636,17 @@ pub fn fem_obligation_result(
             // (a sharp corner of the one-piece part) does not stop a stiffness comparison.
             let levels = match &ref_run.outcome {
                 FemRunOutcome::Outcome(FemOutcome::Measured(rep)) => &rep.run,
-                FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
-                    FemIndeterminate::NonConverged { quantity, run, .. }
-                        if *quantity != crate::geom::FemQuantity::MaxDeflection =>
-                    {
-                        run.as_ref()
-                    }
-                    other => {
+                FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.deflection() {
+                    Some(run) if !run.deflects_more => run,
+                    _ => {
                         return fem_indeterminate(
                             obligation,
                             pred,
-                            fem_indeterminate_code(other),
+                            fem_indeterminate_code(i),
                             format!(
                                 "the reference load case `{}`: {}; left indeterminate",
                                 ref_run.case,
-                                fem_indeterminate_detail(other)
+                                fem_indeterminate_detail(i)
                             ),
                         );
                     }
@@ -2711,16 +2719,38 @@ pub fn fem_obligation_result(
     // obligation, as it does not stop the reference of a comparison. Its value is the
     // envelope of both mesh levels and must itself have converged (it grows ≤ 5 %).
     if let FemOutcome::Indeterminate(i) = outcome {
-        if let FemIndeterminate::NonConverged {
-            quantity,
-            run: levels,
-            ..
-        } = i.as_ref()
+        if let (Metric::MaxDeflection(_), Some(levels)) = (pred.metric, i.deflection()) {
+            return fem_deflection_despite_stress(obligation, pred, case, levels);
+        }
+    }
+    // The part's safety factor is lower than the one that the meshes agree on.
+    if let FemOutcome::Indeterminate(i) = outcome {
+        if let (
+            Metric::SafetyFactor(..),
+            FemIndeterminate::TooCoarse {
+                safety_factor,
+                settled: true,
+                ..
+            },
+        ) = (pred.metric, i.as_ref())
         {
-            if matches!(pred.metric, Metric::MaxDeflection(_))
-                && *quantity != crate::geom::FemQuantity::MaxDeflection
-            {
-                return fem_deflection_despite_stress(obligation, pred, case, levels);
+            let status = evaluate_predicate(*safety_factor, pred);
+            if status == Status::Fail {
+                return ObligationResult {
+                    status,
+                    description: obligation.description.clone(),
+                    target: obligation.target.clone(),
+                    measured: Some(*safety_factor),
+                    threshold: Some(pred.threshold.value),
+                    metric: Some(pred.metric),
+                    detail: format!(
+                        "{} — load case `{case}`: {i}",
+                        verdict_detail(status, [*safety_factor; 2], pred)
+                    ),
+                    span: pred.span,
+                    code: None,
+                    placed: None,
+                };
             }
         }
     }

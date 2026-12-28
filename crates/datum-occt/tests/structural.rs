@@ -625,7 +625,8 @@ fn a_fillet_below_the_refinement_floor_gets_mesh_size_advice() {
     let mut b = backend();
     // The L bracket of the sharp-corner test with its re-entrant edge rounded at 0.3 mm,
     // meshed at h = 4 mm: the curvature refinement's floor (h / 4 = 1 mm) is far above
-    // 2π·0.3/12 = 0.157 mm, so the fillet is one element across and its peak grows.
+    // 2π·0.3/12 = 0.157 mm. Elements of that size do not fit under the cap here, so the fillet is
+    // one element across and its peak grows.
     let part = filleted_l_bracket(&mut b, 0.3);
     let fix = b.box3(20.0, 1.0, 20.0).unwrap();
     let fix = b.translate(fix, -5.0, 40.0, -5.0).unwrap();
@@ -649,7 +650,10 @@ fn a_fillet_below_the_refinement_floor_gets_mesh_size_advice() {
             size: Some(4.0),
             ..FemMeshSpec::default()
         },
-        limits: FemLimits::default(),
+        limits: FemLimits {
+            element_cap: 12_000,
+            ..FemLimits::default()
+        },
         vtu: None,
     };
     match b.structural(&case).unwrap() {
