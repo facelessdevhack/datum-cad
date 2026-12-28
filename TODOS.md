@@ -807,12 +807,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #151, #153 to
 #155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266, #271,
-#295, #318, #319, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377,
-#379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437,
-#441, #447 to #450, #454 to #458, #460 to #462, #464, #467, #469, #470, #473 to #479, #482, #485, #488, #489, #491 to #495, #497, #498, #501 to #503,
-#505, #506, #508 to #523, #525 to #532, #534 to #536, #538 to #540. Worst first (label `P1`): #447, #460, #512, #529.
+#295, #318, #319, #324, #328, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377, #379, #382 to
+#385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437, #441, #447 to
+#450, #454 to #458, #460 to #462, #464, #467, #469, #470, #473 to #479, #482, #485, #488, #489, #491 to #495, #497, #498, #501 to #503, #505, #506,
+#508 to #523, #525 to #532, #534 to #536, #538 to #540, #543 to #548. Worst first (label `P1`): #447, #460, #512, #529.
 
 ## Completed
+
+- **[P2] Bolts without a locator (#327, #333)** — **Completed:** v0.46.41.0 (2026-12-28). `insertion/spots.rs`: such a bolt has a list of places, everything is asked at each of them, and several bolts are put into places of their own by a bounded search.
 
 - **[P1] The search for the order that grew without end (#452)** — **Completed:** v0.46.40.0 (2026-12-28). `insertion/stuck.rs`: going back is only for steps where the part that left did more than stand in the way; what gets out in no order is found in one go and named.
 
