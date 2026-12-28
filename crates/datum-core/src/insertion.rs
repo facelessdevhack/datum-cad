@@ -1673,6 +1673,8 @@ fn solve_order_located_on(
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
     let mut subassemblies = Vec::new();
     let mut faces_followed = false;
+    // Whether something that is in the way of nothing may leave a machine in its place.
+    let mut all_may_leave = false;
     // Whether something could not be measured with every bought part on its part ([`aboard`]).
     let mut unsure_aboard = false;
     // The parts that lost their hold when another one was threaded out, each with that one.
@@ -1801,7 +1803,9 @@ fn solve_order_located_on(
             state.take_hardware(&geom, h, way, maneuvers.len());
             continue;
         }
-        // What goes into the place the machine stands in first, and what is in the way of that.
+        // What goes into the place the machine stands in first, and what is in the way of that: along
+        // its ways, else on a path with turns. Where that does not help, whatever gets out.
+        let mut removal: Option<advanced::Removal> = None;
         if stands_there {
             let out = (&mut chosen[..], &mut chosen_pre[..]);
             let step = (maneuvers.len(), &[][..]);
@@ -1810,6 +1814,16 @@ fn solve_order_located_on(
             if let Some(still) = still {
                 stands_there = still;
                 continue;
+            }
+            if chain.is_empty() && !all_may_leave {
+                let near = place::over(&geom, &mut judge, backend, &state.present);
+                let steps = geom.steps(&state.present);
+                if !steps.iter().all(|m| near.contains(m)) {
+                    let there = (&state.present[..], &maneuvers[..], Some(&near[..]));
+                    let found = along_a_path(&geom, solved, &mut judge, backend, there);
+                    removal = found.ok().and_then(Result::ok);
+                }
+                all_may_leave = removal.is_none();
             }
         }
         let remaining: Vec<usize> = geom.steps(&state.present);
@@ -1968,6 +1982,9 @@ fn solve_order_located_on(
         let mut tried = 0usize;
         let mut in_order = remaining.clone();
         in_order.sort_by_key(|&m| !geom.bought(m));
+        if removal.is_some() {
+            in_order.clear();
+        }
         let (pick, mut any_indeterminate) = pick_candidate(
             &in_order,
             |m| !geom.has_dependents(&parents, &remaining, m),
@@ -2001,7 +2018,11 @@ fn solve_order_located_on(
             continue;
         }
         // Hardware is all that keeps something in: it comes out before (goes in after).
-        if let Some(h) = judge.in_the_way(&geom, backend, &state.present) {
+        let in_the_way = match removal {
+            Some(_) => None,
+            None => judge.in_the_way(&geom, backend, &state.present),
+        };
+        if let Some(h) = in_the_way {
             if let Some(way) = judge.first_clear(&geom, backend, h, &state.present) {
                 state.take_hardware(&geom, h, way, maneuvers.len());
                 continue;
@@ -2014,8 +2035,7 @@ fn solve_order_located_on(
         // then, so whatever is still undecided at the end is found there, and nothing older
         // (a carriage out by now, a part gone from its way) explains the parts left.
         let mut thread_unsure: Option<String> = None;
-        let mut removal: Option<advanced::Removal> = None;
-        if chain.is_empty() && !design.path_rails.is_empty() {
+        if removal.is_none() && chain.is_empty() && !design.path_rails.is_empty() {
             let t_th = std::time::Instant::now();
             let found = threading::thread_out(
                 &geom,
@@ -2162,23 +2182,11 @@ fn solve_order_located_on(
         }
         let mut no_path = advanced::NoPath::NotSearched;
         if removal.is_none() && chain.is_empty() && unapplied.is_none() {
-            let mark = backend.arena_mark();
-            let moved: Vec<bool> = (0..n)
-                .map(|m| maneuvers.iter().any(|mv| mv.members.contains(&m)))
-                .collect();
-            let found = advanced::RigidAssembly {
-                geom: &geom,
-                solved,
-                base: 0,
-                present: &state.present,
-                moved: &moved,
-            }
-            .withdraw(&mut judge, backend)
-            .map_err(|why| no_path = why);
-            if let Err(e) = backend.arena_truncate(mark) {
-                unapplied = Some(e.message);
-            } else {
-                removal = found.ok();
+            let there = (&state.present[..], &maneuvers[..], None);
+            match along_a_path(&geom, solved, &mut judge, backend, there) {
+                Ok(Ok(found)) => removal = Some(found),
+                Ok(Err(why)) => no_path = why,
+                Err(e) => unapplied = Some(e.message),
             }
         }
         if let Some(out) = removal {
@@ -2410,6 +2418,31 @@ fn take_out(
     let way = judge.first_clear(geom, backend, m, &state.present);
     state.take(geom, m, way);
     way.map(|k| geom.cands[m][k])
+}
+
+/// A part or a group out of the state `present` on a path with turns, `maneuvers` after the solved
+/// pose, one of the parts `only` where that says some. `Err`: the backend failed.
+fn along_a_path(
+    geom: &LocatedGeom<'_>,
+    solved: &SolveResult,
+    judge: &mut Judge,
+    backend: &mut impl GeometryBackend,
+    (present, maneuvers, only): (&[bool], &[Maneuver], Option<&[usize]>),
+) -> GeometryResult<Result<advanced::Removal, advanced::NoPath>> {
+    let mark = backend.arena_mark();
+    let is_moved = |m: usize| maneuvers.iter().any(|mv| mv.members.contains(&m));
+    let moved: Vec<bool> = (0..geom.graph.parts.len()).map(is_moved).collect();
+    let found = advanced::RigidAssembly {
+        geom,
+        solved,
+        base: 0,
+        present,
+        moved: &moved,
+        only,
+    }
+    .withdraw(judge, backend);
+    backend.arena_truncate(mark)?;
+    Ok(found)
 }
 
 /// The certified way out of every member: its axis, and the first leg of a bent one.

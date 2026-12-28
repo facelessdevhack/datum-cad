@@ -181,6 +181,7 @@ fn off_the_link(
             base,
             present: &bench.present,
             moved: &vec![false; geom.graph.parts.len()],
+            only: None,
         }
         .withdraw(judge, backend);
         match round {

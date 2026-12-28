@@ -1378,20 +1378,31 @@ fn a_bolt_into_the_place_goes_in_last_where_it_can() {
     assert!(all.is_sorted(), "{steps:#?}");
 }
 
-// Value: protects=only what is in the way of a bolt into the place goes in after it, with what is mounted on that;
-// fails_when=every part that can leaves the place before the bolt; why_new=nothing had to choose; seam=none
+// Value: protects=only what is in the way of a bolt into the place goes in after it, with what is mounted on that,
+// also where that has a way with a corner alone; fails_when=every part that can leaves the place before the bolt;
+// why_new=nothing had to choose; seam=none
 #[test]
 fn as_little_as_needed_goes_in_after_a_bolt_into_the_place() {
-    let more = "    let knob = move(cylinder(10mm, 5mm, z), 30mm, 20mm, 20mm);
+    let knob = "    let knob = move(cylinder(10mm, 5mm, z), 30mm, 20mm, 20mm);
     let top = move(m, 30mm, 20mm, 20mm);
     glue(provide(lid.knob, Seat { d: 1mm }, top), provide(knob.lid, Seat { d: 1mm }, top));
-    let ear = move(box(3mm, 10mm, 4mm), 60mm, 15mm, 0mm);
+";
+    let ear = "    let ear = move(box(3mm, 10mm, 4mm), 60mm, 15mm, 0mm);
     let side = move(rotate(m, 0, 1, 0, 90deg), 60mm, 20mm, 2mm);
     glue(provide(base.ear, Seat { d: 1mm }, side), provide(ear.base, Seat { d: 1mm }, side));
 ";
     let wide = "move(box(70mm, 50mm, 90mm), -5mm, -5mm, 0mm)";
-    let (order, at, _) = set_in(&in_a_case(false, wide, more, ", knob, ear"));
+    let (order, at, _) = set_in(&in_a_case(
+        false,
+        wide,
+        &format!("{knob}{ear}"),
+        ", knob, ear",
+    ));
     assert_eq!((&order.order[..], at), (&[0, 3, 1, 2][..], [2, 0]));
+    // The lid is lifted over the head and goes through the side then; the ear could go out there straight.
+    let side = window("44mm", "-2mm", "28mm");
+    let (order, at, _) = set_in(&in_a_case(false, &side, ear, ", ear"));
+    assert_eq!((&order.order[..], at), (&[0, 2, 1][..], [2, 0]));
 }
 
 // Value: protects=a place of several bodies is there as a whole from the first bolt into one of them on, with the

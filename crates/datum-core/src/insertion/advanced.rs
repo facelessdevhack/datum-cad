@@ -172,6 +172,8 @@ pub(super) struct RigidAssembly<'a, 'g> {
     pub present: &'a [bool],
     /// The members earlier maneuvers moved off their seated poses.
     pub moved: &'a [bool],
+    /// Only these parts, and the groups with one of them. `None`: all.
+    pub only: Option<&'a [usize]>,
 }
 
 impl RigidAssembly<'_, '_> {
@@ -192,6 +194,10 @@ impl RigidAssembly<'_, '_> {
                     .filter(|g| g.len() > 1 && !g.contains(&self.base)),
             )
             .filter(|g| g[..] != [self.base])
+            .filter(|g| {
+                let only = self.only;
+                only.is_none_or(|only| g.iter().any(|m| only.contains(m)))
+            })
             // A path's offsets are measured from the seated pose.
             .filter(|g| !g.iter().any(|&m| self.moved[m]))
             .filter_map(|g| {
