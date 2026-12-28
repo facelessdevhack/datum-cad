@@ -178,10 +178,10 @@ fn a_carriage_under_a_roof_is_threaded_in_with_its_pinion_and_cap() {
     let steps = "Mounting instructions (verified order):
 1. Place `part-0` (the base).
 2. Pre-assemble `carriage`, `pinion`, `cap` on their own (they go in together later): start with `carriage`.
-3. Lay `pinion` onto its pin on `carriage` (it turns freely), moving along (0.257, 0.099, -0.961).
-4. Bond `cap` to `carriage` with adhesive, moving along (0.257, 0.099, -0.961).
+3. Lay `pinion` onto its pin on `carriage` (it turns freely), moving along (0.25745, 0.09892, -0.96121).
+4. Bond `cap` to `carriage` with adhesive, moving along (0.25745, 0.09892, -0.96121).
 5. Allow the group's adhesive joints to cure. Thread `carriage`, `pinion` and `cap` as one unit onto its guide on `part-0` (`carriage` travels along its path from s = 30mm to s = 80mm), in at the start of its path (s = 0mm) and along the path to its seat at s = 56.85mm. Keep `pinion` in place on the way: nothing fastens it to the others.
-6. Bond `stop` to `part-0` with adhesive, moving along (0.005, 0.000, -1.000).
+6. Bond `stop` to `part-0` with adhesive, moving along (0.0052, 0.0000, -1.0000).
 ";
     assert!(out.contains(steps), "{out}");
 }
