@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.15.0] - 2026-12-28
+
+### Fixed
+
+- **`connect` compares every field of two interfaces** (E0410): lists element by element, `Bool` fields, fit classes, materials, the fields of a struct one by one, and a field
+  that only one side has. They were passed over, so `[1mm, 2mm]` was connected to `[3mm]` (#149).
+- **A small lug on a large wheel is seen when the wheel turns.** A millionth of the volume of the whole wheel counted as nothing, more than a lug of
+  0.4 mm on a wheel of 100 mm (#344).
+- **The viewer shows the area of the outside of a part.** Where solids overlap, the faces inside were counted, too; where the area cannot be told, it says why (#98).
+
 ## [0.46.14.0] - 2026-12-28
 
 ### Fixed

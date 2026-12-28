@@ -233,6 +233,35 @@ fn a_volume_that_takes_long_comes_after_the_rest() {
     }
 }
 
+// Value: protects=the viewer shows no area where it cannot be told, and says why, and shows the one that
+// comes with the volume (#98); fails_when=the row is left out without a word, or a number is shown;
+// why_new=the area was always there at once; seam=none; no_claim=which parts these are (cli_display.rs)
+#[test]
+fn an_area_that_is_not_there_says_why() {
+    let mut rig = Rig::ready();
+    things(&mut rig);
+    rig.click("M6x20_ISO4762, part");
+    answer_with(
+        &mut rig,
+        Measurement {
+            volume_open: true,
+            ..Default::default()
+        },
+    );
+    rig.must_say("is being measured");
+    answer_with(
+        &mut rig,
+        Measurement {
+            area_unknown: Some("bodies in it overlap".to_string()),
+            volume: Some(1500.0),
+            ..Default::default()
+        },
+    );
+    rig.must_say("not known: bodies in it overlap");
+    rig.must_say("1500.00 mm³");
+    assert!(!rig.says("is being measured") && !rig.says("mm²"));
+}
+
 /// A measured part whose volume the server is still measuring.
 fn with_open_volume() -> Rig {
     let mut rig = Rig::ready();

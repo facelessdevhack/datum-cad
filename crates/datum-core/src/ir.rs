@@ -976,6 +976,26 @@ pub enum Signature {
     },
 }
 
+/// A field of a generic interface as `connect` compares it ([`Design::interface_values`]), or
+/// a field or element inside one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InterfaceValue {
+    Number(Quantity),
+    Text(String),
+    Bool(bool),
+    Fit(FitSymbol),
+    List(Vec<InterfaceValue>),
+    Tuple(Vec<InterfaceValue>),
+    /// A material or a spring wire stock, by the ident that names it.
+    Material(&'static str),
+    /// A struct: its name and its fields. A process is one, named `process <ident>`, with its
+    /// settings.
+    Struct(String, BTreeMap<String, InterfaceValue>),
+    /// A value of a kind that cannot be compared, by the name of the kind: two of them are
+    /// never taken for equal.
+    Other(&'static str),
+}
+
 impl Signature {
     /// The struct name this signature corresponds to, for diagnostics.
     pub fn struct_name(&self) -> &str {
@@ -2920,6 +2940,10 @@ pub struct Design {
     /// The `Text` fields of a [`Signature::Generic`] interface, by its index into
     /// [`Design::interfaces`] and by name. Rendered only when non-empty.
     pub interface_texts: BTreeMap<usize, BTreeMap<String, String>>,
+    /// The other fields of a [`Signature::Generic`] interface that `connect` compares (those
+    /// that are no number and no text), indexed like [`Design::interface_texts`]. Rendered
+    /// only when non-empty.
+    pub interface_values: BTreeMap<usize, BTreeMap<String, InterfaceValue>>,
     /// The calls and loop passes each shape was built in ([`Design::build_chain`]), filled by
     /// [`Design::add_shape`]. Never rendered.
     pub(crate) build_chains: crate::build_chain::BuildChains,
@@ -3158,6 +3182,7 @@ impl std::fmt::Debug for Design {
             part_names,
             coil_names,
             interface_texts,
+            interface_values,
             // Every design with a helper or a loop has chains, so "omitted while empty" would
             // still change nearly every golden dump.
             build_chains: _,
@@ -3268,6 +3293,9 @@ impl std::fmt::Debug for Design {
         // Only a design with a text in an interface renders them.
         if !interface_texts.is_empty() {
             d.field("interface_texts", interface_texts);
+        }
+        if !interface_values.is_empty() {
+            d.field("interface_values", interface_values);
         }
         // Only a design with a connector inside a part that moves something renders them.
         if !seated.is_empty() {

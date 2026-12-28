@@ -3832,7 +3832,7 @@ disambiguation.
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
 | E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
 | E0409 | `cannot connect `A` to `B`: different interfaces` | `non-finite assembly placement transform; cannot build geometry` |
-| E0410 | generic-interface field mismatch, of a number or a `Text`: `field `f` is `A` ≠ `B`` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
+| E0410 | generic-interface field mismatch, of a number, a `Text`, a `Bool`, a fit class, a material, a process, a struct (field by field), a list or a tuple (element by element), or a value of a kind that cannot be compared (`field `f` cannot be compared: it is a solid on both sides`): `field `f` is `A` ≠ `B`` / `field `f[1]` is …` / `field `f` has 2 elements ≠ 1 element` / field missing on one side | a non-rigid (non-orthonormal) placement matrix — general 3D rotations ARE applied; OR (stub) `distance() is unmeasurable without a real kernel (built without OCCT)` |
 | E0411 | — | (stub) `common_volume() is unmeasurable without a real kernel` |
 | E0412 | — | (stub) `volume() is unmeasurable without a real kernel` |
 | E0413 | — | (stub) `bounding_extent() is unmeasurable without a real kernel` |

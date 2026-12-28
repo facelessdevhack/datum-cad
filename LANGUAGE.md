@@ -2567,6 +2567,11 @@ Key semantics:
   (typically `mesh(part)` or a `provide`d `part.field`). A face with no provided interface is
   rejected at eval. The optional 3rd arg of `connect` is a positive `Length` center distance
   (a non-Length there is rejected; a non-positive value is `E0331`).
+  Two interfaces of one struct must have the same fields with the same values, else `E0410`:
+  numbers (within tolerance), `Text`s, `Bool`s, fit classes, materials, processes with their
+  settings, structs field by field, lists and tuples element by element and in length. A list is
+  no tuple. A field holding anything else (a solid, a face, …) cannot be compared, which is
+  `E0410`, too. (`Bore`, `Shaft` and `GearMesh` have their own rules.)
 - `bayonet(a, b, angle)` is a coaxial seat LOCKED by a twist: the mated part is seated on the
   shared axis and turned by `angle` to lock. The twist locks the axial spin, so a **single**
   bayonet fully constrains the part (removes all 6 DOF — unlike a single `bolt`, which leaves the
@@ -3610,7 +3615,8 @@ between them by the bodies' proven motion bounds — the bodies' boxes (axis-ali
 part's own frame, oriented: a separating-axis gap) when they are at least 1 mm apart, the
 kernel separation when they come closer (`0` also for a body wholly inside another) — a contact or overlap at some phase is `E0759`. A WHEEL turns with the chain in this check. Over
 a pattern period, datum checks each wheel part for symmetry under the period's turn
-(`m` tooth angles) by measuring its overlap with a rotated copy. It can certify an
+(`m` tooth angles) by measuring its overlap with a rotated copy (at most 0.01 mm³ may be missing,
+however large the wheel, so a small lug counts). It can certify an
 asymmetric part by a cylinder around its core plus its symmetric outer body, or by the
 envelope of all its turns. When those bounds cannot prove clearance, every pair involving
 that part is checked over the complete circulation with its actual geometry. A wheel whose teeth hit the links (a
