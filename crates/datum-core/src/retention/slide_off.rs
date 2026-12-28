@@ -451,6 +451,26 @@ pub(super) fn probe_axial(
         Way::Open(why) => return undecided(probe, Some(why)),
         Way::Stop(stop, at) => (stop, at),
     };
+    // As it is drawn that is not decided. Turned to another angle it may well be loose.
+    let rod = matches!(&limit, AxialLimit::Held { on, .. } if matches!(on.hold, Hold::Rod(_)));
+    if rod {
+        let sampled = axial_sweep(scene, backend, shared, (&own, &theirs), d, to);
+        let asked = Asked {
+            claim: (member, claim),
+            moving: &traced,
+            own: &own,
+            stops: &sampled.stops,
+            met: Some((stop, at)),
+        };
+        match held(scene, backend, shared, &limit, &asked, true) {
+            Ok(by) => probe.hits = vec![by],
+            Err(Past::Loose(why)) => probe.unproven = Some(format!("{FREE}: {why}")),
+            Err(Past::Open(_)) => {}
+        }
+        if !probe.hits.is_empty() || probe.unproven.is_some() {
+            return probe;
+        }
+    }
     let why = match limit {
         AxialLimit::Unmeasured { declared, why } => match declared {
             Some(l) if at > l => format!(
@@ -528,9 +548,11 @@ fn held(
     };
     let mut edges = scene.graph.edges.iter();
     let hub = edges.any(|e| e.connector == claim.connector && member == e.b);
-    let stops: Vec<usize> = (asked.stops.iter().copied())
+    // (The one it runs into first comes first: it is the one to name.)
+    let mut stops: Vec<usize> = (asked.stops.iter().copied())
         .filter(|&m| !scene.is_untraced(m))
         .collect();
+    stops.sort_by_key(|&m| asked.met.is_none_or(|met| met.0 != m));
     let slide = Slide {
         rod,
         connector: claim.connector,

@@ -89,7 +89,11 @@ impl<'a> Everywhere<'a> {
         scene: &Scene,
         (from, to): (f64, f64),
     ) -> Result<Vec<usize>, Gap> {
-        let places = self.pair.places((from - BEFORE_MM).max(0.0), to);
+        let before = (from - BEFORE_MM).max(0.0);
+        if before >= to {
+            return Err(Gap::Open);
+        }
+        let places = self.pair.places((before, to), from);
         let gap = match self.wall_for(&places, &self.turns.clone()) {
             Ok(by) => return Ok(by),
             Err(gap) => gap,
@@ -115,12 +119,15 @@ impl<'a> Everywhere<'a> {
     }
 
     fn wall_for(&mut self, places: &[f64], turns: &[Arc]) -> Result<Vec<usize>, Gap> {
+        self.work = 0;
         let hub = self.slide.hub;
         let turns: Vec<Arc> = match hub {
             true => turns.to_vec(),
             false => turns.iter().map(|&(a, b)| (-b, -a)).collect(),
         };
         let mut gap = None;
+        // (No angle at all is nothing shown.)
+        let places = if turns.is_empty() { &[] } else { places };
         for &s in places {
             let Some(room) = self.slide.room(s) else {
                 continue;

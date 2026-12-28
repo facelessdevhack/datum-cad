@@ -16,8 +16,11 @@ pub(super) type Arc = (f64, f64);
 
 /// Two levels nearer than this (mm) are one, and a triangle no taller is level.
 const LEVEL_MM: f64 = 1e-6;
+/// The rows an outline is sorted into: a point asks only those beside it.
+const ROWS: usize = 64;
 /// The most points of an outline [`Outline::marks`] gives, and how far apart (mm) they are at least.
 const MARKS: usize = 160;
+const STRIDE: usize = 13;
 const MARK_MM: f64 = 0.4;
 
 /// One triangle of a mesh in the frame of the axis (`z` along it), how far (mm) the real surface
@@ -37,6 +40,8 @@ pub(super) struct Solid {
     pub span: (f64, f64),
     /// The levels of its faces across the axis, sorted.
     pub levels: Vec<f64>,
+    /// How far (mm) it reaches from the axis.
+    pub reach: f64,
 }
 
 impl Solid {
@@ -78,51 +83,78 @@ impl Solid {
             });
         levels.sort_by(f64::total_cmp);
         levels.dedup_by(|b, a| *b - *a <= 1e-4);
+        let corners = facets.iter().flat_map(|f| f.at);
+        let reach = corners.map(|p| p[0].hypot(p[1])).fold(0.0, f64::max);
         Solid {
             member,
             facets,
             span,
             levels,
+            reach,
         }
     }
 
-    /// Its outline at the level `u`; `None` where it has none.
-    pub(super) fn at(&self, u: f64) -> Option<Outline> {
+    /// Its outline at the level `u`, read up to `keep` mm from the axis; `None` where it has none.
+    pub(super) fn at(&self, u: f64, keep: f64) -> Option<Outline> {
         if u < self.span.0 || u > self.span.1 {
             return None;
         }
         let near = |f: &&Facet| f.span.0 - f.tall <= u && u <= f.span.1 + f.tall;
-        let walls: Vec<Wall> = self
-            .facets
-            .iter()
-            .filter(near)
-            .filter_map(|f| wall(f, u))
-            .collect();
-        if !walls.iter().any(|w| w.cut.is_some()) {
+        let mut walls = Vec::new();
+        let mut beyond: Vec<Cut> = Vec::new();
+        let mut reach = 0.0_f64;
+        for w in self.facets.iter().filter(near).filter_map(|f| wall(f, u)) {
+            if from_stretch([0.0; 2], w.a, w.b) - w.off <= keep {
+                let far = w.a[0].hypot(w.a[1]).max(w.b[0].hypot(w.b[1]));
+                reach = reach.max(far.min(keep));
+                walls.push(w);
+            } else {
+                beyond.extend(w.cut);
+            }
+        }
+        if walls.iter().all(|w| w.cut.is_none()) && beyond.is_empty() {
             return None;
         }
-        let reach = walls
-            .iter()
-            .map(|w| w.a[0].hypot(w.a[1]).max(w.b[0].hypot(w.b[1])));
-        let reach = reach.fold(0.0, f64::max);
+        // (A part that goes on beyond may be material all over what is read.)
+        if !beyond.is_empty() {
+            reach = keep;
+        }
         let mut out = Outline {
+            rows: vec![Row::default(); ROWS],
+            marks: marks(&walls),
             walls,
-            marks: Vec::new(),
             reach,
+            keep,
         };
-        out.marks = out.marked();
+        for (k, w) in out.walls.iter().enumerate() {
+            let (lo, hi) = (w.a[1].min(w.b[1]) - w.off, w.a[1].max(w.b[1]) + w.off);
+            for r in out.row(lo)..=out.row(hi) {
+                out.rows[r].walls.push(k as u32);
+            }
+        }
+        for cut in out.walls.iter().filter_map(|w| w.cut).chain(beyond) {
+            let (lo, hi) = (cut.0[1].min(cut.1[1]), cut.0[1].max(cut.1[1]));
+            if hi >= -keep && lo <= keep {
+                for r in out.row(lo)..=out.row(hi) {
+                    out.rows[r].cuts.push(cut);
+                }
+            }
+        }
         Some(out)
     }
 }
 
 /// A piece of a part's surface at one level: within `off` (mm) of the stretch `a..b`. `cut`: where
-/// it crosses the level itself, the material on the left.
+/// it crosses the level itself.
 struct Wall {
     a: Point,
     b: Point,
     off: f64,
-    cut: Option<(Point, Point)>,
+    cut: Option<Cut>,
 }
+
+/// From where to where a piece of surface crosses a level, the material on the left.
+type Cut = (Point, Point);
 
 /// The surface near the level `u` that `f` stands for.
 fn wall(f: &Facet, u: f64) -> Option<Wall> {
@@ -213,33 +245,75 @@ fn square_from_stretch(p: Point, a: Point, b: Point) -> f64 {
     (e[0] - t * d[0]).powi(2) + (e[1] - t * d[1]).powi(2)
 }
 
+/// The pieces of an outline that reach into one row of it. (A cut farther out than is read is here
+/// too: it says on which side of it a point lies.)
+#[derive(Clone, Default)]
+struct Row {
+    walls: Vec<u32>,
+    cuts: Vec<Cut>,
+}
+
 /// The material of a part at one level.
 pub(super) struct Outline {
     walls: Vec<Wall>,
+    rows: Vec<Row>,
     /// Points on its surface, all round it.
     pub marks: Vec<Point>,
-    /// How far it reaches from the axis.
+    /// How far it reaches from the axis, and how far out it is read.
     pub reach: f64,
+    keep: f64,
 }
 
 impl Outline {
-    /// How many pieces of surface it is made of: what a question costs.
+    /// How many pieces of surface it is made of: what [`Self::arcs`] costs.
     pub(super) fn size(&self) -> usize {
         self.walls.len()
     }
 
+    /// About how many of them [`Self::depth`] looks at.
+    pub(super) fn few(&self) -> usize {
+        8 + self.walls.len() / 16
+    }
+
+    fn row(&self, y: f64) -> usize {
+        let at = (y + self.keep) / (2.0 * self.keep) * ROWS as f64;
+        at.clamp(0.0, ROWS as f64 - 1.0) as usize
+    }
+
     /// How far (mm) at least there is material round `p`; 0 or less where none is shown.
     pub(super) fn depth(&self, p: Point) -> f64 {
-        let (mut near, mut round) = (f64::INFINITY, 0i64);
-        for w in &self.walls {
-            // (Without a root where the wall is farther than the nearest one so far.)
-            let far = square_from_stretch(p, w.a, w.b);
-            if far < (near + w.off).powi(2) || near + w.off < 0.0 {
-                near = near.min(far.sqrt() - w.off);
-            }
-            round += w.turn(p);
+        // (What is not read lies farther out.)
+        let mut near = self.keep - p[0].hypot(p[1]);
+        if near <= 0.0 {
+            return near;
         }
-        if round > 0 {
+        let own = self.row(p[1]);
+        let high = 2.0 * self.keep / ROWS as f64;
+        let from = |r: usize| r as f64 * high - self.keep;
+        let look = |r: usize, near: &mut f64| {
+            for &k in &self.rows[r].walls {
+                let w = &self.walls[k as usize];
+                // (Without a root where the wall is farther than the nearest one so far.)
+                let far = square_from_stretch(p, w.a, w.b);
+                if *near + w.off < 0.0 || far < (*near + w.off).powi(2) {
+                    *near = near.min(far.sqrt() - w.off);
+                }
+            }
+        };
+        look(own, &mut near);
+        for r in (0..own).rev() {
+            if p[1] - from(r + 1) > near.max(0.0) {
+                break;
+            }
+            look(r, &mut near);
+        }
+        for r in own + 1..ROWS {
+            if from(r) - p[1] > near.max(0.0) {
+                break;
+            }
+            look(r, &mut near);
+        }
+        if self.holds(p) {
             near
         } else {
             -near.abs()
@@ -247,12 +321,16 @@ impl Outline {
     }
 
     fn holds(&self, p: Point) -> bool {
-        self.walls.iter().map(|w| w.turn(p)).sum::<i64>() > 0
+        let cuts = self.rows[self.row(p[1])].cuts.iter();
+        cuts.map(|c| times_round(*c, p)).sum::<i64>() > 0
     }
 
     /// The arcs of the circle of radius `r` round `centre` on which there is material for `margin`
     /// mm round every point.
     pub(super) fn arcs(&self, centre: Point, r: f64, margin: f64) -> Vec<Arc> {
+        if centre[0].hypot(centre[1]) + r + margin > self.keep {
+            return Vec::new();
+        }
         let mut shut: Vec<Arc> = Vec::new();
         for w in &self.walls {
             let from = |p: Point| [p[0] - centre[0], p[1] - centre[1]];
@@ -283,45 +361,47 @@ impl Outline {
         });
         open
     }
-
-    fn marked(&self) -> Vec<Point> {
-        let cuts: Vec<(Point, Point)> = self.walls.iter().filter_map(|w| w.cut).collect();
-        let long = |&(a, b): &(Point, Point)| (a[0] - b[0]).hypot(a[1] - b[1]);
-        let step = (cuts.iter().map(long).sum::<f64>() / MARKS as f64).max(MARK_MM);
-        let mut out = Vec::new();
-        let mut left = 0.0;
-        for cut in &cuts {
-            let (a, b) = *cut;
-            let len = long(cut);
-            // (The corners of a plain outline are its ends.)
-            if len > step {
-                out.push(a);
-                out.push(b);
-            }
-            while left < len {
-                let t = left / len;
-                out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
-                left += step;
-            }
-            left -= len;
-        }
-        out
-    }
 }
 
-impl Wall {
-    /// What this piece adds to the number of times the surface goes round `p`.
-    fn turn(&self, p: Point) -> i64 {
-        let Some((a, b)) = self.cut else { return 0 };
-        if (a[1] <= p[1]) == (b[1] <= p[1]) {
-            return 0;
+/// Points all along the outline that `walls` are.
+fn marks(walls: &[Wall]) -> Vec<Point> {
+    let cuts: Vec<Cut> = walls.iter().filter_map(|w| w.cut).collect();
+    let long = |&(a, b): &Cut| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let step = (cuts.iter().map(long).sum::<f64>() / MARKS as f64).max(MARK_MM);
+    let mut out = Vec::new();
+    let mut left = 0.0;
+    for cut in &cuts {
+        let (a, b) = *cut;
+        let len = long(cut);
+        // (The corners of a plain outline are its ends.)
+        if len > step {
+            out.push(a);
+            out.push(b);
         }
-        let left = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
-        match (a[1] <= p[1], left > 0.0) {
-            (true, true) => 1,
-            (false, false) => -1,
-            _ => 0,
+        while left < len {
+            let t = left / len;
+            out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            left += step;
         }
+        left -= len;
+    }
+    // (Not one side after the other: a few of them show most.)
+    let n = out.len();
+    (0..STRIDE)
+        .flat_map(|k| (k..n).step_by(STRIDE).map(|i| out[i]).collect::<Vec<_>>())
+        .collect()
+}
+
+/// What a piece of surface adds to the number of times all of it goes round `p`.
+fn times_round((a, b): Cut, p: Point) -> i64 {
+    if (a[1] <= p[1]) == (b[1] <= p[1]) {
+        return 0;
+    }
+    let left = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+    match (a[1] <= p[1], left > 0.0) {
+        (true, true) => 1,
+        (false, false) => -1,
+        _ => 0,
     }
 }
 

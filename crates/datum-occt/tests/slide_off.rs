@@ -970,6 +970,7 @@ fn a_thin_cap_is_found_at_the_start_and_before_the_first_touch() {
         (0.02, 0.02, 12.0, 0.005),
         (0.015, 0.015, 12.0, 0.01),
         (0.1, 0.1, 18.0, 12.32),
+        (0.02, 0.02, 18.2, 0.236),
     ] {
         let [(up, why), _] = slides_off(&flange_under_a_cap(flange, cap, hole, gap), 2);
         assert_eq!(up, Pass, "{flange} {cap} {gap}: {why}");
@@ -990,12 +991,13 @@ fn a_carriage_on_two_rods_is_read_like_a_hub() {
             z1 - z0
         )
     };
-    for (roof, right) in [(26.0, Pass), (29.0, Fail)] {
+    // (A roof over one rod only holds, too: the other rod does not let the carriage turn.)
+    for (roof, left, right) in [(26.0, -12.0, Pass), (26.0, 42.0, Pass), (29.0, -12.0, Fail)] {
         let both = |d: f64, z0: f64, z1: f64| [0.0, 40.0].map(|x| at(d, x, z0, z1)).join(", ");
         let mut body = format!(
             "    let base = fuse(slab(-20mm, 80mm, -20mm, 20mm, -5mm, 0mm), slab(70mm, 80mm, -20mm, 20mm, -1mm, 50mm), {});
     let car = cut(slab(-12mm, 52mm, -12mm, 12mm, 2mm, 10mm), fuse({}, {}));
-    let roof = slab(-12mm, 72mm, -12mm, 12mm, {roof}mm, 32mm);\n",
+    let roof = slab({left}mm, 72mm, -12mm, 12mm, {roof}mm, 32mm);\n",
             both(8.0, -1.0, 20.0),
             both(8.4, 1.0, 11.0),
             both(11.0, 1.0, 6.0)
@@ -1009,6 +1011,231 @@ fn a_carriage_on_two_rods_is_read_like_a_hub() {
         }
         body += &glued("base", "roof", 1, &format!("71mm, 0mm, {roof}mm"));
         let [(up, why), (down, _)] = slides_off(&machine(&body, "base, car, roof"), 2);
-        assert_eq!((up, down), (right, Pass), "a roof at {roof}: {why}");
+        assert_eq!(
+            (up, down),
+            (right, Pass),
+            "a roof at {roof} from {left}: {why}"
+        );
     }
+}
+
+/// [`hub_on`] with a lever: a boss of Ø20 with an arm 8 mm wide and 25 mm long along +x. `turned`
+/// from there (degrees) it is drawn, `range` the pivot's.
+fn lever_on(pin: &str, turned: f64, range: &str) -> String {
+    let arm = format!("rotate(slab(0mm, 25mm, -4mm, 4mm, 2mm, 8mm), 0, 0, 1, {turned}deg)");
+    let hub = format!("cut(fuse(up(20mm, 2mm, 8mm), {arm}), up(8.4mm, 1mm, 9mm))");
+    let src = hub_on(&format!("up(8mm, -1mm, 18mm), {pin}"), &hub, "", "");
+    src.replace(
+        "up(8.4mm, 2mm, 8mm)));",
+        &format!("up(8.4mm, 2mm, 8mm)){range});"),
+    )
+}
+
+// Value: protects=issue #374: a tab over a lever holds it only if it covers every angle the lever can
+// turn to; a loose one is named with an angle at which it comes off; a boss under the same tab, a
+// cover all round and a tab over the whole range hold; a range that the lever cannot leave without
+// running into a post must be written down; fails_when=the drawn angle alone is judged (a false
+// pass), or an ordinary stop of a lever is refused; why_new=the issue; seam=none; no_claim=none
+#[test]
+fn a_tab_holds_a_lever_only_over_all_its_turn() {
+    let tab =
+        |from: f64, half: f64| format!("slab({from}mm, 31mm, -{half}mm, {half}mm, 12mm, 15mm)");
+    let (narrow, wide, boss) = (tab(18.0, 5.0), tab(18.0, 15.0), tab(9.0, 5.0));
+    let cover = "cut(slab(-20mm, 31mm, -20mm, 20mm, 12mm, 15mm), up(16mm, 0mm, 20mm))";
+    let posts = format!(
+        "{narrow}, slab(14mm, 31mm, 5mm, 9mm, -1mm, 20mm), slab(14mm, 31mm, -9mm, -5mm, -1mm, 20mm)"
+    );
+    for (what, stop, turned, range, right, says) in [
+        (
+            "free",
+            &narrow[..],
+            0.0,
+            "",
+            Fail,
+            "with its `pivot` turned by ",
+        ),
+        (
+            "drawn clear of it",
+            &narrow,
+            45.0,
+            "",
+            Fail,
+            "after 16.00mm",
+        ),
+        (
+            "a range past it",
+            &narrow,
+            0.0,
+            ", -60deg, 10deg",
+            Fail,
+            "with its `pivot` turned by -",
+        ),
+        (
+            "a range under it",
+            &wide,
+            0.0,
+            ", -20deg, 20deg",
+            Pass,
+            "part #0",
+        ),
+        ("a boss under it", &boss, 0.0, "", Pass, "part #0"),
+        ("a cover", cover, 0.0, "", Pass, "part #0"),
+        (
+            "posts",
+            &posts,
+            0.0,
+            "",
+            Indeterminate,
+            "so give the `pivot` the range it has",
+        ),
+        (
+            "posts and a range",
+            &posts,
+            0.0,
+            ", -4deg, 4deg",
+            Pass,
+            "part #0",
+        ),
+    ] {
+        let src = lever_on(stop, turned, range);
+        let [(up, why), (down, _)] = slides_off(&src, 2);
+        assert_eq!((up, down), (right, Pass), "{what}: {why}\n{src}");
+        assert!(why.contains(says), "{what}: {why}");
+    }
+}
+
+// Value: protects=a stop that reaches less far over a hub than the play of an ordinary fit lets the
+// hub move holds nothing (0.16 mm over a Ø40 rim, 0.2 mm play), one that reaches farther does;
+// fails_when=play below 0.5 mm is not looked at (a false pass), or a stop needs more than the play;
+// why_new=only loose fits were judged; seam=none; no_claim=none
+#[test]
+fn a_stop_that_reaches_less_far_than_the_play_holds_nothing() {
+    let hub = "cut(up(40mm, 2mm, 8mm), up(8.4mm, 1mm, 9mm))";
+    for (inner, right) in [(19.84, Indeterminate), (19.7, Pass)] {
+        let pin = format!("up(8mm, -1mm, 18mm), slab({inner}mm, 31mm, -5mm, 5mm, 10mm, 17mm)");
+        let [(up, why), (down, _)] = slides_off(&hub_on(&pin, hub, "", ""), 2);
+        assert_eq!((up, down), (right, Pass), "{inner}: {why}");
+    }
+}
+
+// Value: protects=the first thing in the way of a hub is not the end of the question: past a tab that it
+// can get by it is held by a cap farther on, and only by that; fails_when=the first stop decides
+// (undecided under the cap), or a stop that is passed holds (a false pass without the cap);
+// why_new=the first hit ended the search; seam=none; no_claim=none
+#[test]
+fn a_stop_behind_one_that_is_passed_holds() {
+    let pin = "up(8mm, -1mm, 10mm), up(3mm, 9mm, 24mm), slab(9mm, 31mm, -3mm, 3mm, 23mm, 24mm)";
+    let cap = "cut(slab(-12mm, 31mm, -12mm, 12mm, 27mm, 30mm), up(12mm, 20mm, 90mm))";
+    for (pin, right) in [
+        (format!("{pin}, {cap}"), Pass),
+        (pin.to_string(), Indeterminate),
+    ] {
+        let [(up, why), (down, _)] = slides_off(&hub_on(&pin, &bored(""), "", ""), 2);
+        assert_eq!((up, down), (right, Pass), "{why}");
+    }
+}
+
+// Value: protects=a slotted spring pin (a tube with a slit, whichever way that points) holds its hub as
+// a whole one does, under a cap, and lets it go where nothing is above it; but not in a hub whose
+// wall is a post narrower than the slit; fails_when=a pin counts only as thick as a full ring of rays
+// shows (undecided both ways), or a slit is no way out for a narrow wall (a false pass);
+// why_new=rays fell into the slit; seam=none; no_claim=none
+#[test]
+fn a_slotted_spring_pin_holds_like_a_whole_one() {
+    for turn in [0.0, 10.0, 22.5] {
+        let slit = format!("rotate(slab(0mm, 10mm, -0.5mm, 0.5mm, 0mm, 20mm), 0, 0, 1, {turn}deg)");
+        let pin = format!("cut(up(8mm, -1mm, 18mm), fuse(up(6.4mm, 0mm, 20mm), {slit}))");
+        for (pin, right) in [(format!("{pin}, {CAP}"), Pass), (pin, Fail)] {
+            let [(up, why), (down, _)] = slides_off(&hub_on(&pin, &bored(""), "", ""), 2);
+            assert_eq!((up, down), (right, Pass), "{turn}: {why}");
+        }
+    }
+}
+
+/// The rocker of a parallel crank (arms of 20 mm, the crank from -20 to 20 degrees) under a plate
+/// from `left` to 75 mm: the rocker turns on its pin at x = 60 as the crank does, its own `pivot`
+/// has no range.
+fn rocker_under_a_plate(left: f64) -> String {
+    let pin = |x: f64, y: f64, z0: f64, z1: f64, d: f64| {
+        format!(
+            "move(cylinder({d}mm, {}mm, datum_z()), {x}mm, {y}mm, {z0}mm)",
+            z1 - z0
+        )
+    };
+    let arm = |x: f64| {
+        format!(
+            "fuse(cut(fuse({}, slab({}mm, {}mm, 0mm, 24mm, 0.5mm, 4.5mm)), {}), {})",
+            pin(x, 0.0, 0.5, 4.5, 14.0),
+            x - 4.0,
+            x + 4.0,
+            pin(x, 0.0, 0.0, 5.0, 6.4),
+            pin(x, 20.0, 4.0, 9.0, 4.0)
+        )
+    };
+    let joint = |a: &str, pa: String, b: &str, pb: String, more: &str| {
+        format!(
+            "    pivot(provide({a}, Fit {{ d: 6mm }}, {pa}), provide({b}, Fit {{ d: 6.4mm }}, {pb}){more});\n"
+        )
+    };
+    let mut body = format!(
+        "    let plate = fuse(slab({left}mm, 80mm, 8mm, 13mm, 5.5mm, 7.5mm), slab(75mm, 80mm, 8mm, 13mm, -1mm, 7.5mm));
+    let base = fuse(slab(-20mm, 80mm, -20mm, 40mm, -5mm, 0mm), {}, {}, plate);
+    let rocker = {};
+    let crank = {};
+    let link = cut(slab(-5mm, 65mm, 16mm, 24mm, 5mm, 8mm), fuse({}, {}));\n",
+        pin(0.0, 0.0, -1.0, 14.0, 6.0),
+        pin(60.0, 0.0, -1.0, 14.0, 6.0),
+        arm(60.0),
+        arm(0.0),
+        pin(0.0, 20.0, 4.0, 9.0, 4.4),
+        pin(60.0, 20.0, 4.0, 9.0, 4.4)
+    );
+    let low = |x: f64, d: f64| pin(x, 0.0, 0.5, 4.5, d);
+    let high = |x: f64, d: f64| pin(x, 20.0, 5.0, 8.0, d);
+    body += &joint(
+        "base.a",
+        low(0.0, 6.0),
+        "crank.a",
+        low(0.0, 6.4),
+        ", -20deg, 20deg",
+    );
+    body += &joint("base.b", low(60.0, 6.0), "rocker.b", low(60.0, 6.4), "");
+    let small = |s: String| {
+        s.replace("d: 6mm", "d: 4mm")
+            .replace("d: 6.4mm", "d: 4.4mm")
+    };
+    body += &small(joint(
+        "crank.c",
+        high(0.0, 4.0),
+        "link.c",
+        high(0.0, 4.4),
+        "",
+    ));
+    body += &small(joint(
+        "rocker.d",
+        high(60.0, 4.0),
+        "link.d",
+        high(60.0, 4.4),
+        "",
+    ));
+    machine(&body, "base, rocker, crank, link")
+}
+
+// Value: protects=a link in a loop turns only as far as the drives of the loop take it: a rocker
+// without a range of its own is held by a plate over the 40 degrees its crank gives it, and is loose
+// where the plate ends before; fails_when=it is taken to turn to any angle (loose under the plate), or
+// to stand still (held by the short one: a false pass); why_new=nothing turned a part before;
+// seam=none; no_claim=none
+#[test]
+fn a_rocker_is_held_over_the_angles_its_crank_gives_it() {
+    let [(up, why), (down, not)] = slides_off(&rocker_under_a_plate(48.0), 2);
+    assert_eq!((up, down), (Pass, Pass), "{why} / {not}");
+    let [(up, why), (down, _)] = slides_off(&rocker_under_a_plate(62.0), 2);
+    assert_eq!((up, down), (Fail, Pass), "{why}");
+    let turn = why
+        .split("turned by ")
+        .nth(1)
+        .and_then(|w| w.split("deg").next());
+    let turn: f64 = turn.and_then(|t| t.parse().ok()).expect(&why);
+    assert!((5.0..=20.1).contains(&turn), "{why}");
 }
