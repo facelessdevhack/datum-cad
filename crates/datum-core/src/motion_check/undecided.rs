@@ -33,6 +33,10 @@ impl Undecided {
                 "close to {at} the linkage can go two ways and nothing in the design says which one it \
                  takes: end the range before it, or add a part that leads the linkage through"
             ),
+            Halt::NotShown => format!(
+                "the loops close there, but the linkage could be followed to {at} only: its way ends \
+                 there or runs through a place too narrow to tell"
+            ),
             Halt::OutOfWork | Halt::Ends => format!(
                 "following the linkage there took more work than one pose may, it got to {at}"
             ),
@@ -41,16 +45,19 @@ impl Undecided {
     }
 }
 
-/// The samples `unsolved` of a sweep of joint `joint`, sorted: those that are failures (the
-/// loops do not close there), and the undecided ones. `stop` says what stopped a sample.
+/// The samples `unsolved` of the samples `all` of a sweep of joint `joint`, sorted: those that are
+/// failures (no closed pose is found there), and the undecided ones. `stop` says what stopped a
+/// sample.
 pub(super) fn sorted_out(
     joint: usize,
-    unsolved: &[f64],
+    (all, unsolved): (&[f64], &[f64]),
     stop: impl Fn(f64) -> Option<Stop> + Sync,
 ) -> (Vec<f64>, Vec<Undecided>) {
     use rayon::prelude::*;
     let stops: Vec<Option<Stop>> = unsolved.par_iter().map(|&q| stop(q)).collect();
     let (mut failed, mut undecided) = (Vec::new(), Vec::<Undecided>::new());
+    let place = |q: f64| all.iter().position(|&x| x == q);
+    let next = |a: f64, b: f64| place(a).map(|k| k + 1) == place(b);
     for (&q, stop) in unsolved.iter().zip(stops) {
         let Some(Stop { why, at }) = stop.filter(|s| s.why != Halt::Ends) else {
             failed.push(q);
@@ -60,11 +67,11 @@ pub(super) fn sorted_out(
         let at = driver.map_or(q, |&(_, _, v)| v);
         match undecided.last_mut() {
             // The place is found anew for every sample, to within the solver's shortest jump.
-            Some(u) if u.why == why && why == Halt::TwoWays && (u.at - at).abs() <= SAME_PLACE => {
-                u.to = q;
-                u.samples += 1;
-            }
-            Some(u) if u.why == why && why == Halt::OutOfWork => {
+            Some(u)
+                if u.why == why
+                    && next(u.to, q)
+                    && (why == Halt::OutOfWork || (u.at - at).abs() <= SAME_PLACE) =>
+            {
                 u.to = q;
                 u.samples += 1;
             }
@@ -78,11 +85,6 @@ pub(super) fn sorted_out(
         }
     }
     (failed, undecided)
-}
-
-/// Whether samples are undecided because their work was used up.
-pub(super) fn out_of_work(undecided: &[Undecided]) -> bool {
-    undecided.iter().any(|u| u.why == Halt::OutOfWork)
 }
 
 /// Two samples that stop this near to each other (mm or rad) stop at the same place.
@@ -109,14 +111,16 @@ mod tests {
             let at = vec![(7, 0, 0.0), (3, 0, at)];
             Some(Stop { why, at })
         };
-        let (failed, undecided) = sorted_out(3, &[0.5, 1.5, 2.5, 3.0, 3.5, 5.0, 6.0], stop);
+        let unsolved = [0.5, 1.5, 2.5, 3.0, 3.5, 5.0, 6.0, 8.0];
+        // At 7 there is a pose: what is undecided on either side of it is told apart.
+        let all = [0.5, 1.0, 1.5, 2.5, 3.0, 3.5, 5.0, 6.0, 7.0, 8.0];
+        let (failed, undecided) = sorted_out(3, (&all, &unsolved), stop);
         assert_eq!(failed, [0.5, 1.5]);
         let told: Vec<_> = undecided
             .iter()
             .map(|u| (u.from, u.to, u.samples))
             .collect();
-        assert_eq!(told, [(2.5, 3.5, 3), (5.0, 6.0, 2)]);
-        assert!(out_of_work(&undecided) && !out_of_work(&undecided[..1]));
+        assert_eq!(told, [(2.5, 3.5, 3), (5.0, 6.0, 2), (8.0, 8.0, 1)]);
         let text = undecided[0].text(|v| format!("{v:.2}mm"));
         assert!(
             text.contains("from driver 2.50mm to 3.50mm (3 samples)"),

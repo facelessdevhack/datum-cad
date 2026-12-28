@@ -1303,7 +1303,7 @@ pub(crate) fn run_clear(
     }
     // Every body's world box with the carriage at coordinate `u`.
     let boxes_at = |u: f64| -> Result<Vec<BBox>, String> {
-        view.pose(design, graph, &base, (joint, u))
+        view.pose(design, graph, &base, u)
             .and_then(|p| {
                 bodies
                     .iter()

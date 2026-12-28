@@ -102,6 +102,7 @@ use crate::geom::{
 };
 use crate::insertion::hardware::Fitting;
 use crate::ir::{Design, MechKind};
+use crate::mechanism::Route;
 
 /// The largest displacement (mm) of any part between two neighbouring samples.
 pub const MOTION_STEP_MM: f64 = 0.25;
@@ -218,14 +219,15 @@ impl MotionReport {
     }
 }
 
-/// The placements of every member at the driver overrides (`None` when the linkage is not
-/// known to get there: [`crate::mechanism::PoseSolution::reached`]).
+/// The placements of every member with the driver of `route` at `v` (`None` when the linkage is
+/// not known to get there: [`crate::mechanism::PoseSolution::reached`]).
 fn placements_at(
     design: &Design,
     graph: &AssemblyGraph,
-    overrides: &[crate::mechanism::CoordOverride],
+    route: &Route,
+    v: f64,
 ) -> (Option<Vec<Option<Transform>>>, crate::assembly::SolveResult) {
-    let sol = crate::mechanism::solve_pose(design, graph, overrides);
+    let sol = crate::mechanism::solve_pose_on(design, graph, route, v);
     let (solved, _) = crate::assembly::walk_with(design, graph, &sol.coords);
     let ok = sol.reached();
     (ok.then(|| solved.placements.clone()), solved)
@@ -428,8 +430,8 @@ pub(crate) enum RunView<'a> {
     /// The whole mechanism moves, posed by the solver — which moves whichever side of the joint
     /// hangs on the other (the ground and the walk decide). The run is about the two sides'
     /// RELATIVE motion, so it is seen from one of them: this member stands where it does in the
-    /// solved pose and everything moves past it.
-    Mechanism(usize),
+    /// solved pose and everything moves past it. With the joint's way over its range.
+    Mechanism(usize, &'a Route),
     /// Some parts are out already: no connector of theirs moves anything, and one part leaves
     /// the others, which stand still.
     Leaving(&'a Leaving<'a>),
@@ -459,7 +461,7 @@ impl RunView<'_> {
     /// The placements of the solved pose, where the parts' geometry is built.
     pub(crate) fn base(&self, design: &Design, graph: &AssemblyGraph) -> BasePose {
         match self {
-            RunView::Mechanism(_) => {
+            RunView::Mechanism(..) => {
                 let sol = crate::mechanism::solve_pose(design, graph, &[]);
                 let (base, _) = crate::assembly::walk_with(design, graph, &sol.coords);
                 BasePose {
@@ -474,18 +476,18 @@ impl RunView<'_> {
         }
     }
 
-    /// The placements with joint `j` at coordinate `u`, `base` the solved pose's; `None` where the
+    /// The placements with the joint at coordinate `u`, `base` the solved pose's; `None` where the
     /// mechanism does not close or a member the run is seen from is not placed.
     pub(crate) fn pose(
         &self,
         design: &Design,
         graph: &AssemblyGraph,
         base: &[Option<Transform>],
-        (j, u): (usize, f64),
+        u: f64,
     ) -> Option<Vec<Option<Transform>>> {
         match self {
-            RunView::Mechanism(still) => {
-                seen_from(*still, base, placements_at(design, graph, &[(j, 0, u)]).0?)
+            RunView::Mechanism(still, route) => {
+                seen_from(*still, base, placements_at(design, graph, route, u).0?)
             }
             RunView::Leaving(run) => (run.pose)(u),
         }
@@ -494,7 +496,7 @@ impl RunView<'_> {
     /// The hardware that rides along ([`Leaving::hardware`]).
     pub(crate) fn hardware(&self) -> &[Fitting] {
         match self {
-            RunView::Mechanism(_) => &[],
+            RunView::Mechanism(..) => &[],
             RunView::Leaving(run) => run.hardware,
         }
     }
@@ -502,7 +504,7 @@ impl RunView<'_> {
     /// The point of its own frame member `k` turns about on the run ([`Leaving::turning`]).
     pub(crate) fn turns_about(&self, k: usize) -> Option<[f64; 3]> {
         match self {
-            RunView::Mechanism(_) => None,
+            RunView::Mechanism(..) => None,
             RunView::Leaving(run) => {
                 let about = run.turning.get(k).copied().flatten()?;
                 Some(run.now.get(k).copied().flatten()?.inverse().apply(about))
@@ -621,10 +623,7 @@ pub(crate) fn travel_clearance(
         })
         .collect();
     // A pose the mechanism does not close in is `None`.
-    let at = |v: f64| {
-        view.pose(design, graph, &base_pl, (j, v))
-            .map(with_hardware)
-    };
+    let at = |v: f64| view.pose(design, graph, &base_pl, v).map(with_hardware);
     // What the path says of the motion between the samples.
     let path = match view {
         RunView::Leaving(run) => match along::path_rail(design, j) {
@@ -645,7 +644,7 @@ pub(crate) fn travel_clearance(
             }
             None => return indeterminate("the joint is no `rail_along`".into()),
         },
-        RunView::Mechanism(_) => {
+        RunView::Mechanism(..) => {
             let held = |k: usize| {
                 let m = &design.mech_joints[k];
                 m.at.is_some() && m.kind != MechKind::Rest
@@ -1116,8 +1115,9 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             // end (a slider-crank's slide over a symmetric crank range, a pivot turned a full
             // turn) still moves with it in between. A pivot's turn is compared modulo a full
             // turn.
-            let poses_at = |overrides: &[crate::mechanism::CoordOverride]| {
-                settled_pose(design, actual, graph, base_solved, finished, overrides)
+            let alone = std::sync::Arc::new(Route::new(j, Vec::new(), (lo, hi)));
+            let poses_on = |route: &Route, v: f64| {
+                settled_pose(design, actual, graph, base_solved, finished, (route, v))
             };
             let t_sub = crate::profile::Stamp::now();
             // (Along a path as many more as its turning asks for: whole laps are one pose.)
@@ -1130,13 +1130,13 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 .unwrap_or_default();
             let initial_poses: Vec<_> = {
                 use rayon::prelude::*;
-                qs.par_iter().map(|&v| poses_at(&[(j, 0, v)])).collect()
+                qs.par_iter().map(|&v| poses_on(&alone, v)).collect()
             };
             let probes: Vec<_> = initial_poses
                 .iter()
                 .map(|(_, solved)| crate::mechanism::joint_values(design, graph, solved))
                 .chain(between.iter().map(|&v| {
-                    let (_, solved) = poses_at(&[(j, 0, v)]);
+                    let (_, solved) = poses_on(&alone, v);
                     crate::mechanism::joint_values(design, graph, &solved)
                 }))
                 .collect();
@@ -1171,20 +1171,19 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 if finished.is_some() || moved_with.contains(&k) {
                     continue;
                 }
-                if let Some(v) = base_values
+                // (Its `at` says which turn it is on, what is read off the parts does not.)
+                let read = base_values
                     .get(k)
-                    .cloned()
-                    .flatten()
-                    .and_then(|v| v.first().copied())
-                {
+                    .and_then(|v| v.as_ref()?.first().copied());
+                if let Some(v) = design.mech_joints[k].at.or(read) {
                     fixed.push((k, 0, v));
                 }
             }
-            let at = |v: f64| {
-                let mut o = fixed.clone();
-                o.push((j, 0, v));
-                poses_at(&o)
+            let route = match fixed.is_empty() {
+                true => alone.clone(),
+                false => std::sync::Arc::new(Route::new(j, fixed.clone(), (lo, hi))),
             };
+            let at = |v: f64| poses_on(&route, v);
             // Samples: 17 even, refined until no part moves more than the step (widest first).
             let mut poses = if fixed.is_empty() {
                 initial_poses
@@ -1288,19 +1287,23 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 }
             }
             if !sweep.unsolved.is_empty() {
-                let of = if finished.is_some() { actual } else { design };
-                let stop = |q: f64| {
-                    let mut o = fixed.clone();
-                    o.push((j, 0, q));
-                    crate::mechanism::solve_geometric_pose(of, graph, &o).stop
+                // (The settled poses are solved without a route.)
+                let stop = |q: f64| match finished {
+                    Some(_) => {
+                        crate::mechanism::solve_geometric_pose(actual, graph, &route.overrides(q))
+                            .stop
+                    }
+                    None => crate::mechanism::solve_pose_on(design, graph, &route, q).stop,
                 };
-                (sweep.unsolved, sweep.undecided) = undecided::sorted_out(j, &sweep.unsolved, stop);
+                (sweep.unsolved, sweep.undecided) =
+                    undecided::sorted_out(j, (&qs, &sweep.unsolved), stop);
             }
             let mut plan = SweepPlan {
                 joint: j,
                 lo,
                 hi,
                 fixed: fixed.clone(),
+                route: route.clone(),
                 drivers: ranged.clone(),
                 first_unsolved: sweep.unsolved.first().copied(),
                 qs: qs.clone(),
@@ -1363,13 +1366,10 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 }
                 None => Some(plan),
             };
-            // Where samples took all the work a pose may, no more are solved between them: the
-            // sweep does not pass any more, and an interval without a pose is never certified.
-            let spent = undecided::out_of_work(&sweep.undecided);
             let mut pose_at = |q: f64| {
                 solved_at
                     .entry(q.to_bits())
-                    .or_insert_with(|| if spent { None } else { at(q).0 })
+                    .or_insert_with(|| at(q).0)
                     .clone()
             };
             note_motion(&format!("joint {j}: midpoints"), t_sub);
@@ -1500,16 +1500,16 @@ fn settled_pose(
     graph: &AssemblyGraph,
     base: &crate::assembly::SolveResult,
     finished: Option<&FinishedStatics>,
-    overrides: &[crate::mechanism::CoordOverride],
+    (route, v): (&Route, f64),
 ) -> SweepSample {
     if let Some(model) = finished {
-        let result = model.settle(actual, graph, overrides);
+        let result = model.settle(actual, graph, &route.overrides(v));
         if let Ok(Some(settled)) = result {
             return (Some(settled.solved.placements.clone()), settled.solved);
         }
         return (None, base.clone());
     }
-    placements_at(design, graph, overrides)
+    placements_at(design, graph, route, v)
 }
 
 /// What a sweep's spring half reads of its rigid half: the driver and its range, the other
@@ -1522,6 +1522,8 @@ struct SweepPlan {
     hi: f64,
     /// The other ranged joints at their pose (the sweep's poses are solved with them).
     fixed: Vec<crate::mechanism::CoordOverride>,
+    /// The driver's way over its range, the same one for both halves.
+    route: std::sync::Arc<Route>,
     /// The ranged joints (the statics bounds' drivers).
     drivers: Vec<usize>,
     first_unsolved: Option<f64>,
@@ -1851,15 +1853,13 @@ impl SideLane<'_> {
                 known
                     .entry(q.to_bits())
                     .or_insert_with(|| {
-                        let mut o = plan.fixed.clone();
-                        o.push((plan.joint, 0, q));
                         settled_pose(
                             self.design,
                             self.actual,
                             self.graph,
                             self.base,
                             finished,
-                            &o,
+                            (&plan.route, q),
                         )
                         .0
                     })

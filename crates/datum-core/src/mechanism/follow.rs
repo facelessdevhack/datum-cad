@@ -3,14 +3,18 @@
 //!
 //! A closed loop has several poses at one driver value (a four-bar linkage two: open and
 //! crossed), and a solver started far away can land on any of them. The drivers therefore move
-//! in jumps, and a jump counts only when it is SURE: on the straight line between the two poses
-//! (in the coordinates of the joints) the loop equations have exactly one solution nearby
-//! ([`Leg::sure`]). Any other jump is halved. This asks nothing about how far a jump may go: a
-//! parallelogram takes long ones, a linkage near its flat pose short ones.
+//! in jumps, and a jump counts only when it is SURE ([`Leg::sure`]): the loops are closed at both
+//! ends and half way, and the derivatives of the loop equations change so little between them
+//! that no other pose comes near. Any other jump is halved. This asks nothing about how far a
+//! jump may go: a parallelogram takes long ones, a linkage near its flat pose short ones.
 //!
-//! Halving ends where the parts hardly move any more ([`STUCK_MM`]). There the linkage is in a
-//! pose it can leave in two ways, or can go no further; which one is found by asking for closed
-//! poses just past it ([`Leg::why_stuck`]). All work is counted ([`WORK`]).
+//! What stands between the ends and the middle of a jump is concluded from these three places,
+//! not shown: they are samples. (That a joint turns little in one jump, [`SURE_TURN`], is what
+//! makes them good ones.)
+//!
+//! Halving ends where the parts hardly move any more ([`STUCK_MM`]); what is there says
+//! [`stuck`]. A long way is walked once for all the poses of a sweep ([`Route`]). All work is
+//! counted ([`WORK`]).
 //!
 //! The first attempt is always [`RAMP_STEPS`] equal jumps. Everything is a pure function of the
 //! design and the driver values: no pose depends on another one of a sweep.
@@ -19,14 +23,20 @@ use nalgebra::{DMatrix, DVector};
 
 use super::*;
 
+mod route;
+mod stuck;
+pub use route::Route;
+use stuck::Ended;
+
 /// The first attempt at a motion of the drivers: this many equal jumps.
 const RAMP_STEPS: usize = 8;
 /// Gauss-Newton / Levenberg-Marquardt iterations per jump of the first attempt.
 const MAX_ITERATIONS: usize = 60;
 /// The same for a jump that was halved: from a pose close enough to be sure of, a few do.
 const HALVED_ITERATIONS: usize = 20;
-/// The most work one motion of the drivers may take: solver iterations, a check counting as
-/// two. A crank turned half round to within [`STUCK_MM`] of a flat pose takes about 300.
+/// The most work one motion of the drivers may take: solver iterations, a look at what they
+/// found counting as two. A crank turned half round to within [`STUCK_MM`] of a flat pose takes
+/// about 300.
 const WORK: usize = 2_500;
 /// A loop is closed when no residual is above this (mm).
 const CLOSED_MM: f64 = CONVERGED_MM * 1e3;
@@ -37,10 +47,16 @@ const SURE_CHANGE: f64 = 0.5;
 /// The most a joint in a loop may turn in one jump (rad): the derivatives are looked at in the
 /// middle and at the end of it, which shows all they do only when they do not come round.
 const SURE_TURN: f64 = 1.0;
-/// A direction whose singular value (mm of gap per mm of motion) is below this, and below this
-/// part of the largest one, is FREE: the loops do not feel it. Above the error of the finite
-/// differences.
-const FREE: f64 = 1e-5;
+/// How much of its turning a path may take back within one jump (rad): a bend and its
+/// counter-bend look like nothing from the ends.
+const SURE_BACK: f64 = 0.1;
+/// The step of the differences the derivatives are read from (rad or mm), taken to both sides:
+/// their error is its square.
+const STEP: f64 = 1e-4;
+/// A direction whose singular value is below this part of the largest one is FREE: the loops do
+/// not feel it. (Every coordinate counted by its own column, so that a long bar hides no short
+/// one.) A gap this small over the length of a machine is no gap.
+const FREE: f64 = 1e-8;
 
 /// A jump this short (mm) that is still not sure is not halved again: two poses of the linkage
 /// come closer to each other than the parts are made.
@@ -49,16 +65,16 @@ const STUCK_MM: f64 = 1e-3;
 /// meet (a toggle pushed to its dead centre). Well above [`STUCK_MM`]: close to such a pose a
 /// jump is only sure when it is several times shorter than the way left.
 const ONE_PLACE_MM: f64 = 2e-2;
-/// How far past a pose it is stuck in the drivers are moved to see what is there (mm).
-const PROBE_MM: f64 = 2e-2;
-
 /// Why a linkage could not be followed to a driver value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Halt {
-    /// The loops do not close further on: shown, a failure of the design.
+    /// No closed pose was found at that driver value: a failure of the design.
     Ends,
     /// Two ways lead on from there and nothing in the design says which one it takes.
     TwoWays,
+    /// The loops do close at that driver value, but the linkage was not followed to that pose:
+    /// its way ends before it, or runs through a place too narrow to tell.
+    NotShown,
     /// The bound on the work was reached first.
     OutOfWork,
 }
@@ -83,20 +99,23 @@ pub(super) struct Leg<'a> {
     cuts: Vec<Option<(f64, f64)>>,
     unknowns: Vec<(usize, usize)>,
     reach: Vec<CoordinateReach>,
-    /// What a radian counts in mm: the longest arm a joint of a loop turns.
-    arm: f64,
+    /// What a radian of each mechanism joint counts in mm: its own arm ([`Leg::measure_arms`]).
+    arms: Vec<f64>,
     ramp: usize,
 }
 
 /// A solved pose with what the loop equations look like around it.
+#[derive(Clone)]
 struct Place {
     s: f64,
     q: Vec<Vec<f64>>,
     residuals: Vec<f64>,
-    /// The derivatives by the unknowns, these in mm ([`Leg::scale`]).
+    /// The derivatives by the unknowns.
     jacobian: DMatrix<f64>,
     inverse: DMatrix<f64>,
-    /// The directions the loops feel little or not at all, the least first.
+    /// What each unknown counts among the others: the length of its column.
+    columns: DVector<f64>,
+    /// The directions the loops feel little or not at all, the least first, 1 mm long.
     weak: Vec<DVector<f64>>,
     /// How many directions the loops do feel.
     rank: usize,
@@ -106,13 +125,28 @@ impl Place {
     fn closed(&self) -> bool {
         largest(&self.residuals) <= CLOSED_MM
     }
+}
 
-    /// Whether the solver is done here: closed, or as near to closed as it gets. (With a
-    /// direction the loops do not feel, a gap may still close by going far that way.)
-    fn settled(&self) -> bool {
-        let left = &self.inverse * DVector::from_column_slice(&self.residuals);
-        self.closed() || (self.rank == left.len() && left.amax() <= CLOSED_MM * 10.0)
+/// The work that is left.
+pub(super) struct Work(usize);
+
+impl Work {
+    /// What one pose may take.
+    pub(super) fn of_a_pose() -> Work {
+        Work(WORK)
     }
+
+    fn spend(&mut self, done: usize) {
+        self.0 = self.0.saturating_sub(done);
+    }
+}
+
+/// Where the jumps of a way ended before the drivers were at their full value.
+enum Halted {
+    /// No jump from there is sure, however short.
+    Stuck(Place),
+    /// The work was used up.
+    Spent(f64),
 }
 
 fn largest(r: &[f64]) -> f64 {
@@ -195,7 +229,7 @@ impl<'a> Leg<'a> {
             cuts,
             unknowns,
             reach,
-            arm: ROT_SCALE_MM,
+            arms: vec![ROT_SCALE_MM; design.mech_joints.len()],
             ramp: if still { 1 } else { RAMP_STEPS },
         }
     }
@@ -235,6 +269,12 @@ impl<'a> Leg<'a> {
         }
         let of = (&self.unknowns[..], &self.reach[..]);
         levenberg_marquardt(self.design, walk, q, of, iterations)
+    }
+
+    /// The same motion of the drivers taken in one jump first: for a short one.
+    pub(super) fn at_once(mut self) -> Self {
+        self.ramp = 1;
+        self
     }
 
     /// The drivers in [`RAMP_STEPS`] jumps from `q`, whatever they land on.
@@ -367,7 +407,7 @@ impl<'a> Leg<'a> {
             reach: unknowns.iter().map(|&(j, _)| walk.reach(j)).collect(),
             unknowns,
             walk,
-            arm: self.arm,
+            arms: self.arms.clone(),
             ramp: self.ramp,
         })
     }
@@ -375,7 +415,7 @@ impl<'a> Leg<'a> {
     /// What one unit of a coordinate counts in mm.
     fn scale(&self, (j, c): (usize, usize)) -> f64 {
         if turns(self.design.mech_joints[j].kind, c) {
-            self.arm
+            self.arms[j]
         } else {
             1.0
         }
@@ -399,15 +439,14 @@ impl<'a> Leg<'a> {
         speed * part
     }
 
-    /// The derivatives of the loop equations at `q` by the unknowns in mm.
+    /// The derivatives of the loop equations at `q` by the unknowns.
     fn derivatives(&self, walk: &FastWalk, q: &[Vec<f64>], r: &[f64]) -> DMatrix<f64> {
-        let (m, n) = (r.len(), self.unknowns.len());
         let of = (&self.unknowns[..], &self.reach[..]);
-        let mut jac = DMatrix::from_row_slice(m, n, &jacobian(self.design, walk, q, of, r));
-        for (mut column, &u) in jac.column_iter_mut().zip(&self.unknowns) {
-            column /= self.scale(u);
-        }
-        jac
+        let to = |step| {
+            let rows = jacobian_by(self.design, walk, q, of, r, step);
+            DMatrix::from_row_slice(r.len(), self.unknowns.len(), &rows)
+        };
+        0.5 * (to(STEP) + to(-STEP))
     }
 
     /// The pose `q` at `s` as it was solved. `None`: numbers no computer can use.
@@ -418,37 +457,67 @@ impl<'a> Leg<'a> {
         if residuals.is_empty() || !jacobian.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let parts = jacobian
-            .clone()
-            .try_svd(true, true, 5.0 * f64::EPSILON, 1_000)?;
-        let (u, v, values) = (parts.u?, parts.v_t?, parts.singular_values);
-        let felt = values.amax().max(1.0) * FREE;
-        let mut inverse = DMatrix::zeros(self.unknowns.len(), residuals.len());
-        for (k, &value) in values.iter().enumerate() {
-            if value > felt {
-                inverse += v.row(k).transpose() * u.column(k).transpose() / value;
-            }
+        // Rounding in the places of the parts, as the differences see it.
+        let placed = walk.place(self.design, &q);
+        let far = |t: &Transform| t.trans.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        let size = placed.iter().flatten().map(far).fold(1.0, f64::max);
+        let rounding = 16.0 * f64::EPSILON * size / STEP;
+        let columns = DVector::from_iterator(
+            self.unknowns.len(),
+            jacobian.column_iter().map(|c| c.norm().max(SHORTEST_ARM)),
+        );
+        let mut even = jacobian.clone();
+        for (mut column, size) in even.column_iter_mut().zip(columns.iter()) {
+            column /= *size;
         }
-        let mut order: Vec<usize> = (0..values.len())
-            .filter(|&k| values[k] <= values.amax() * WEAK)
-            .collect();
+        let parts = even.try_svd(true, true, 5.0 * f64::EPSILON, 1_000)?;
+        let (u, v, values) = (parts.u?, parts.v_t?, parts.singular_values);
+        let feels = |k: usize| {
+            let noise: f64 = (v.row(k).iter().zip(columns.iter()))
+                .map(|(v, size)| v.abs() * rounding / size)
+                .sum();
+            values[k] > values.amax() * FREE + noise
+        };
+        let mut inverse = DMatrix::zeros(self.unknowns.len(), residuals.len());
+        for k in (0..values.len()).filter(|&k| feels(k)) {
+            inverse += v.row(k).transpose() * u.column(k).transpose() / values[k];
+        }
+        for (mut row, size) in inverse.row_iter_mut().zip(columns.iter()) {
+            row /= *size;
+        }
+        let mut order: Vec<usize> = (0..values.len()).collect();
         order.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
+        order.retain(|&k| values[k] <= values.amax() * WEAK || k == values.imin());
+        let weak = |&k: &usize| {
+            let way = v.row(k).transpose().component_div(&columns);
+            let units = self.unknowns.iter().map(|&u| self.scale(u));
+            let long =
+                (way.iter().zip(units)).fold(0.0, |m: f64, (d, unit)| m.max((d * unit).abs()));
+            way / long.max(f64::MIN_POSITIVE)
+        };
         Some(Place {
             s,
             q,
             residuals,
             jacobian,
             inverse,
-            weak: order.iter().map(|&k| v.row(k).transpose()).collect(),
-            rank: values.iter().filter(|&&v| v > felt).count(),
+            weak: order.iter().map(weak).collect(),
+            rank: (0..values.len()).filter(|&k| feels(k)).count(),
+            columns,
         })
     }
 
-    /// The pose the solver finds from `q` with the drivers at `s`, and the iterations it took.
-    fn solved(&self, mut q: Vec<Vec<f64>>, s: f64, iterations: usize) -> (Option<Place>, usize) {
+    /// The pose the solver finds from `q` with the drivers at `s`.
+    fn solved(
+        &self,
+        mut q: Vec<Vec<f64>>,
+        s: f64,
+        iterations: usize,
+        work: &mut Work,
+    ) -> Option<Place> {
         let walk = self.at(s, &mut q);
-        let used = self.close(&walk, &mut q, iterations);
-        (self.place(s, q), used + 2)
+        work.spend(self.close(&walk, &mut q, iterations) + 2);
+        self.place(s, q)
     }
 
     /// How far apart two poses are (mm): the joint that stands furthest from where it stood, a
@@ -483,10 +552,9 @@ impl<'a> Leg<'a> {
         most
     }
 
-    /// Whether two poses are one place: as near as makes no difference, or as the solver tells
-    /// poses apart on long arms.
+    /// Whether two poses are one place: as near as makes no difference.
     fn one_place(&self, a: &Place, b: &Place) -> bool {
-        self.apart(a, b) <= ONE_PLACE_MM.max(4.0 * FREE * self.arm)
+        self.apart(a, b) <= ONE_PLACE_MM
     }
 
     /// Whether no joint of a loop turns more than [`SURE_TURN`] between the coordinates `a` and
@@ -494,8 +562,15 @@ impl<'a> Leg<'a> {
     fn turns_little(&self, (a, from): (&[Vec<f64>], f64), (b, to): (&[Vec<f64>], f64)) -> bool {
         let little = |j: usize, x: f64, y: f64, c: usize| match self.design.mech_joints[j].kind {
             MechKind::PathRail { rail } => self.design.path_rails.get(rail).is_some_and(|p| {
-                let turned = p.frames.0.turning(p.shown(x), p.shown(y));
-                turned.is_some_and(|t| t <= SURE_TURN)
+                let (x, y) = (p.shown(x), p.shown(y));
+                let (Some(a), Some(b)) = (p.frame(x), p.frame(y)) else {
+                    return false;
+                };
+                let between = a.inverse().compose(&b).rot;
+                let cosine = 0.5 * (between[0][0] + between[1][1] + between[2][2] - 1.0);
+                let back = cosine.clamp(-1.0, 1.0).acos() + SURE_BACK;
+                let turned = p.frames.0.turning(x, y);
+                turned.is_some_and(|t| t <= SURE_TURN && t <= back)
             }),
             kind => !turns(kind, c) || (y - x).abs() <= SURE_TURN,
         };
@@ -526,9 +601,9 @@ impl<'a> Leg<'a> {
     /// Whether the linkage gets from `a` to `b` without another pose of it coming near.
     ///
     /// Where the derivatives of the loop equations stay close to those in `a` all along the way,
-    /// the equations have exactly one solution near every point of it, and these solutions join
-    /// `a` to `b`. The derivatives of a linkage are sines and cosines of its angles, so over a
-    /// turn below [`SURE_TURN`] the middle and the ends show how they change.
+    /// the equations have one solution at most near every point of it (up to the directions the
+    /// loops do not feel). The derivatives of a linkage are sines and cosines of its angles, so
+    /// over a turn below [`SURE_TURN`] the middle and the ends show how they change.
     ///
     /// The way runs beside the straight line between the two poses, most in its middle, `aside`
     /// by the solver's first step from there. While the derivatives change by no more than half,
@@ -536,8 +611,12 @@ impl<'a> Leg<'a> {
     /// and it is the only one that near if they do so as far out as that. (Where two ways of a
     /// linkage cross, this is what tells the way on from the one that bends off: the line to a
     /// pose on the other way passes the crossing, and its derivatives are far off.)
+    ///
+    /// That there IS a pose is another question: loops have more equations than unknowns, and a
+    /// gap across everything the unknowns can do changes no derivative (a pin on a circle that
+    /// a straight guide cuts twice). So the loops have to close in the middle as well.
     fn sure(&self, a: &Place, b: &Place) -> bool {
-        if !(b.settled() && a.rank == b.rank && self.turns_little((&a.q, a.s), (&b.q, b.s))) {
+        if !(b.closed() && a.rank == b.rank && self.turns_little((&a.q, a.s), (&b.q, b.s))) {
             return false;
         }
         let change = |base: &Place, to: &DMatrix<f64>| &base.inverse * (to - &base.jacobian);
@@ -546,67 +625,110 @@ impl<'a> Leg<'a> {
             return false;
         }
         let s = 0.5 * (a.s + b.s);
-        let mut q = a.q.clone();
-        for (x, y) in q.iter_mut().flatten().zip(b.q.iter().flatten()) {
+        let mut line = a.q.clone();
+        for (x, y) in line.iter_mut().flatten().zip(b.q.iter().flatten()) {
             *x = 0.5 * (*x + y);
         }
-        let walk = self.at(s, &mut q);
-        let r = walk.residuals(self.design, &q);
-        if r.len() != a.residuals.len() || r.len() != b.residuals.len() {
-            return false;
-        }
-        // (A gap at the ends that the loops cannot close is there half way as well.)
-        let gaps = a.residuals.iter().zip(&b.residuals);
-        let left = r.iter().zip(gaps).map(|(m, (a, b))| m - 0.5 * (a + b));
-        let aside = &a.inverse * DVector::from_iterator(r.len(), left);
-        let line = q.clone();
-        for (&(j, c), d) in self.unknowns.iter().zip(aside.iter()) {
-            q[j][c] -= 2.0 * d / self.scale((j, c));
-        }
-        if !self.turns_little((&line, s), (&q, s)) {
+        let walk = self.at(s, &mut line);
+        // One step of the solver with the derivatives of `a`, `far` times as long as it says.
+        let step = |q: &mut [Vec<f64>], far: f64| {
+            let r = walk.residuals(self.design, q);
+            if r.len() != a.residuals.len() {
+                return None;
+            }
+            let by = &a.inverse * DVector::from_column_slice(&r);
+            for (&(j, c), d) in self.unknowns.iter().zip(by.iter()) {
+                q[j][c] -= far * d;
+            }
+            Some(largest(&r))
+        };
+        let mut q = line.clone();
+        if step(&mut q, 2.0).is_none() || !self.turns_little((&line, s), (&q, s)) {
             return false;
         }
         let r = walk.residuals(self.design, &q);
         // One unit per coordinate has to do for the middle and the end.
         let middle = change(a, &self.derivatives(&walk, &q, &r));
-        stretch(&middle.zip_map(&along, |m, e| m.abs().max(e.abs()))) <= SURE_CHANGE
+        if stretch(&middle.zip_map(&along, |m, e| m.abs().max(e.abs()))) > SURE_CHANGE {
+            return false;
+        }
+        // (The derivatives being near those of `a`, every step leaves less than half.)
+        let mut q = line;
+        (0..MIDDLE_STEPS).any(|_| step(&mut q, 1.0).is_some_and(|gap| gap <= CLOSED_MM))
     }
 
-    /// Follow the linkage from the pose `start` until the drivers are at their full value.
-    /// `Err`: how far they got, and why not further.
-    pub(super) fn follow(&self, start: Vec<Vec<f64>>) -> Result<Vec<Vec<f64>>, (f64, Halt)> {
+    /// What the way from the pose `start` begins with.
+    fn begin(&self, start: &[Vec<f64>], work: &mut Work) -> Begin<'a> {
         let Some(mut loops) = self.moved_loops() else {
-            return Ok(self.ramp(start));
+            return Begin::Anywhere;
         };
-        let mut closed = start.clone();
+        let mut closed = start.to_vec();
         let walk = self.at(0.0, &mut closed);
         let gap = largest(&walk.residuals(self.design, &closed));
         if gap > CONVERGED_MM {
-            self.close(&walk, &mut closed, MAX_ITERATIONS);
+            work.spend(self.close(&walk, &mut closed, MAX_ITERATIONS));
         }
-        loops.measure_arm(&closed);
-        if gap > CLOSED_MM {
-            // Drawn with a gap: it starts where the loops close, if that is sure to be the same
-            // pose. If not, there is none the linkage could be followed from.
-            let (drawn, first) = (
-                loops.place(0.0, start.clone()),
-                loops.place(0.0, closed.clone()),
-            );
-            let sure = drawn
-                .zip(first)
-                .is_some_and(|(a, b)| b.closed() && loops.sure(&a, &b));
-            if !sure {
-                return Ok(self.ramp(start));
-            }
-        }
-        let Some(here) = loops.place(0.0, closed) else {
-            return Err((0.0, Halt::OutOfWork));
+        loops.arms = loops.measure_arms(&closed);
+        let here = loops.place(0.0, closed);
+        // Drawn with a gap: it starts where the loops close, if that is sure to be the same
+        // pose. If not, there is none the linkage could be followed from.
+        let known = |here: &Place| {
+            gap <= CLOSED_MM
+                || (loops.place(0.0, start.to_vec()))
+                    .is_some_and(|drawn| here.closed() && loops.sure(&drawn, here))
         };
-        let (end, unsteady) = loops.follow_from(here)?;
+        match here {
+            Some(here) if known(&here) => Begin::At(Box::new(loops), Box::new(here)),
+            _ => Begin::Anywhere,
+        }
+    }
+
+    /// The drivers in [`RAMP_STEPS`] equal jumps from `start`: `None` when one of them is not
+    /// sure.
+    pub(super) fn even_jumps(&self, start: &[Vec<f64>], work: &mut Work) -> Option<Vec<Vec<f64>>> {
+        let (loops, mut here) = match self.begin(start, work) {
+            Begin::At(loops, here) => (loops, *here),
+            Begin::Anywhere => return Some(self.ramp(start.to_vec())),
+        };
+        for step in 1..=self.ramp {
+            let s = step as f64 / self.ramp as f64;
+            let there = loops.solved(here.q.clone(), s, MAX_ITERATIONS, work)?;
+            if !loops.sure(&here, &there) {
+                return None;
+            }
+            here = there;
+        }
+        Some(here.q)
+    }
+
+    /// Follow the linkage from the pose `start` until the drivers are at their full value.
+    /// `even`: the pose equal jumps from the built pose end in. `Err`: how far the drivers got,
+    /// and why not further.
+    pub(super) fn follow(
+        &self,
+        start: &[Vec<f64>],
+        work: &mut Work,
+        even: &dyn Fn() -> Vec<Vec<f64>>,
+    ) -> Result<Vec<Vec<f64>>, (f64, Halt)> {
+        let (loops, here) = match self.begin(start, work) {
+            Begin::At(loops, here) => (loops, *here),
+            Begin::Anywhere => return Ok(self.ramp(start.to_vec())),
+        };
+        let (end, unsteady) = match loops.run_on(here, work, &mut |_| {}) {
+            Ok(done) => done,
+            Err(Ended::Spent(s)) => return Err((s, Halt::OutOfWork)),
+            Err(Ended::Stuck(here, ways)) => {
+                let closes = |work: &mut Work| {
+                    work.spend(RAMP_STEPS * MAX_ITERATIONS / 4);
+                    self.closes(&even())
+                };
+                return Err((here.s, loops.why_stuck(&here, ways, closes)));
+            }
+        };
         // Coordinates the loops leave free, and a pose where two ways meet, come out a little
         // different for other jumps. Where the equal ones lead to the same place, they decide.
         if unsteady {
-            let even = self.ramp(start);
+            let even = even();
             if let Some(place) = loops.place(1.0, even.clone()) {
                 let same = loops.one_place(&end, &place) || loops.sure(&end, &place);
                 if place.closed() && same {
@@ -617,108 +739,120 @@ impl<'a> Leg<'a> {
         Ok(end.q)
     }
 
-    /// The longest arm of the loops, read off their derivatives: a point turns by its distance.
-    fn measure_arm(&mut self, q: &[Vec<f64>]) {
-        let mut q = q.to_vec();
-        let walk = self.at(0.0, &mut q);
-        let r = walk.residuals(self.design, &q);
-        let jacobian = self.derivatives(&walk, &q, &r);
-        let mut arm = self.arm;
-        for (column, &(j, c)) in jacobian.column_iter().zip(&self.unknowns) {
-            let length = column.norm() * self.scale((j, c));
-            if turns(self.design.mech_joints[j].kind, c) && length.is_finite() {
-                arm = arm.max(length);
+    /// What a radian of every joint counts in mm: how far the next joints on the parts it holds
+    /// are from it, on the part where they are nearer (either part can be seen as the one that
+    /// turns), and [`ROT_SCALE_MM`] at least.
+    fn measure_arms(&self, q: &[Vec<f64>]) -> Vec<f64> {
+        let placed = self.walk.place(self.design, q);
+        let mut body: Vec<usize> = (0..self.walk.n).collect();
+        let mut spots: Vec<(Option<usize>, [(usize, Transform); 2])> = Vec::new();
+        for e in &self.walk.tree {
+            match &e.motion {
+                EdgeMotion::Joint {
+                    joint,
+                    f_from,
+                    f_to,
+                    ..
+                } => {
+                    let sides = [(e.parent, *f_from), (e.child, *f_to)];
+                    spots.push((Some(*joint), sides));
+                }
+                _ => body[e.child] = body[e.parent],
             }
         }
-        self.arm = arm;
+        for c in &self.walk.cuts {
+            spots.push((c.joint, [(c.member_a, c.f_a), (c.member_b, c.f_b)]));
+        }
+        let on = |&(m, frame): &(usize, Transform)| {
+            let at = placed.get(m).copied().flatten()?.compose(&frame);
+            Some((body[m], at.trans))
+        };
+        let spots: Vec<_> = (spots.iter())
+            .map(|(joint, sides)| (*joint, [on(&sides[0]), on(&sides[1])]))
+            .collect();
+        let mut arms = vec![ROT_SCALE_MM; self.arms.len()];
+        for (k, (joint, sides)) in spots.iter().enumerate() {
+            let furthest = |side: &Option<(usize, [f64; 3])>| {
+                let Some((body, at)) = side else { return 0.0 };
+                let others = spots.iter().enumerate().filter(|(o, _)| *o != k);
+                let others = others.flat_map(|(_, (_, sides))| sides.iter().flatten());
+                others
+                    .filter(|(other, _)| other == body)
+                    .map(|(_, p)| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>().sqrt())
+                    .fold(0.0, f64::max)
+            };
+            if let Some(arm) = joint.and_then(|j| arms.get_mut(j)) {
+                *arm = furthest(&sides[0]).min(furthest(&sides[1])).max(*arm);
+            }
+        }
+        arms
     }
 
-    /// The jumps from `here` to the end, and whether other jumps would end a little elsewhere.
-    fn follow_from(&self, mut here: Place) -> Result<(Place, bool), (f64, Halt)> {
-        let mut work = 0;
+    /// The jumps from `here` to the end, `passed` told every place on the way, and whether other
+    /// jumps would end a little elsewhere.
+    fn run(
+        &self,
+        mut here: Place,
+        work: &mut Work,
+        passed: &mut dyn FnMut(&Place),
+    ) -> Result<(Place, bool), Halted> {
         let mut halved = false;
-        let mut met = false;
         for step in 1..=self.ramp {
             let goal = step as f64 / self.ramp as f64;
             let mut far = goal - here.s;
             let mut iterations = MAX_ITERATIONS;
             while here.s < goal {
-                if work > WORK {
-                    return Err((here.s, Halt::OutOfWork));
-                }
                 let s = if here.s + far >= goal {
                     goal
                 } else {
                     here.s + far
                 };
-                let (there, used) = self.solved(here.q.clone(), s, iterations);
-                work += used;
-                let Some(there) = there else {
-                    return Err((here.s, Halt::OutOfWork));
+                if work.0 == 0 {
+                    return Err(Halted::Spent(here.s));
+                }
+                let Some(there) = self.solved(here.q.clone(), s, iterations, work) else {
+                    return Err(Halted::Spent(here.s));
                 };
                 if self.sure(&here, &there) {
                     here = there;
+                    passed(&here);
                     far *= 2.0;
                     continue;
                 }
-                let apart = self.apart(&here, &there);
-                if apart <= STUCK_MM {
-                    match self.solved(here.q.clone(), 1.0, MAX_ITERATIONS).0 {
-                        Some(end) if end.closed() && self.one_place(&here, &end) => {
-                            here = end;
-                            met = true;
-                            break;
-                        }
-                        _ => return Err((here.s, self.why_stuck(&here))),
-                    }
+                // (Two ways are one place within [`ONE_PLACE_MM`] of where they meet: what is
+                // asked for there is reached on either.)
+                if s <= here.s || self.apart(&here, &there) <= STUCK_MM {
+                    let end = self.solved(here.q.clone(), 1.0, MAX_ITERATIONS, work);
+                    return match end {
+                        Some(end) if end.closed() && self.one_place(&here, &end) => Ok((end, true)),
+                        _ => Err(Halted::Stuck(here)),
+                    };
                 }
                 halved = true;
                 iterations = HALVED_ITERATIONS;
                 far = 0.5 * (s - here.s);
             }
         }
-        if !here.closed() {
-            return Err((1.0, Halt::Ends));
-        }
-        let unsteady = halved && (here.rank < self.unknowns.len() || met);
+        let unsteady = halved && here.rank < self.unknowns.len();
         Ok((here, unsteady))
-    }
-
-    /// What is there past the pose `here`, which no short jump leads on from: closed poses near
-    /// it mean that the linkage can go on, but not which way; none, that it ends there.
-    fn why_stuck(&self, here: &Place) -> Halt {
-        let past = here.s + PROBE_MM / self.shift(1.0);
-        // A joint leaves a dead centre by the root of what its driver moves.
-        let root = (2.0 * PROBE_MM * self.arm).sqrt();
-        let still = DVector::zeros(self.unknowns.len());
-        let mut starts = vec![still];
-        for v in here.weak.iter().take(MOST_WEAK) {
-            for size in [PROBE_MM, root] {
-                starts.extend([v * size, v * -size]);
-            }
-        }
-        for start in starts {
-            let mut q = here.q.clone();
-            for (&(j, c), d) in self.unknowns.iter().zip(start.iter()) {
-                q[j][c] += d / self.scale((j, c));
-            }
-            match self.solved(q, past, MAX_ITERATIONS).0 {
-                Some(there) if self.apart(here, &there) > 4.0 * root => {}
-                Some(there) if largest(&there.residuals) > SHOWN_OPEN_MM => {}
-                _ => return Halt::TwoWays,
-            }
-        }
-        Halt::Ends
     }
 }
 
+/// Where a way begins.
+enum Begin<'a> {
+    /// Its loops, and the pose they are closed in.
+    At(Box<Leg<'a>>, Box<Place>),
+    /// The drivers move no loop, or no pose is known: any solution will do.
+    Anywhere,
+}
+
+/// The steps the middle of a jump has to close in.
+const MIDDLE_STEPS: usize = 40;
+/// The least a column of the derivatives counts for (mm): below it there is no arm.
+const SHORTEST_ARM: f64 = 1e-3;
 /// A direction whose singular value is below this part of the largest one may be the one a
 /// linkage leaves a pose in where two ways meet.
 const WEAK: f64 = 0.05;
-/// The most such directions that are tried.
-const MOST_WEAK: usize = 12;
-/// A loop is shown to stay open when this much of it is left (mm): well above [`CLOSED_MM`].
-const SHOWN_OPEN_MM: f64 = 1e-5;
 
 #[cfg(test)]
 mod tests;

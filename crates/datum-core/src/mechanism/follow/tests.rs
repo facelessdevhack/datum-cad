@@ -4,6 +4,8 @@
 use super::*;
 use crate::assembly::{build_graph, walk_with, AssemblyGraph};
 
+mod ways;
+
 type P = [f64; 2];
 
 fn design_of(src: &str) -> Design {
@@ -95,30 +97,22 @@ impl FourBar {
         (pin, line + self.side * open)
     }
 
+    /// The cosine of the angle between the rod and the rocker; past ±1 there is no pose.
+    fn bend(&self, angle: f64) -> f64 {
+        let far = 2.0 * self.ground * self.crank * angle.cos();
+        let line = self.ground.powi(2) + self.crank.powi(2) - far;
+        (self.rod.powi(2) + self.rocker.powi(2) - line) / (2.0 * self.rod * self.rocker)
+    }
+
     /// How near the rod and the rocker come to lying in one line between two crank angles: the
     /// least of `1 - |cosine|`, below 0 where the linkage does not close. The line from the
     /// crank's pin is longest and shortest at whole half turns, and nothing else is extreme.
     fn margin(&self, a: f64, b: f64) -> f64 {
-        let half = std::f64::consts::PI;
         let (lo, hi) = (a.min(b), a.max(b));
-        let ends = (-3..=3)
-            .map(|k| f64::from(k) * half)
-            .filter(|x| (lo..=hi).contains(x));
-        // Where the line is √|rod² − rocker²| long the cosine itself is extreme.
-        let still = (self.rod.powi(2) - self.rocker.powi(2)).max(0.0).sqrt();
-        let at = (self.ground.powi(2) + self.crank.powi(2) - still.powi(2))
-            / (2.0 * self.ground * self.crank);
-        let inner = (at.abs() <= 1.0).then(|| at.acos()).into_iter();
-        let inner = inner.flat_map(|x| {
-            (-2..=2).flat_map(move |k| {
-                let turn = f64::from(k) * std::f64::consts::TAU;
-                [turn + x, turn - x]
-            })
-        });
-        let inner: Vec<f64> = inner.filter(|x| (lo..=hi).contains(x)).collect();
-        ends.chain(inner)
+        let half = (-5..=5).map(|k| f64::from(k) * std::f64::consts::PI);
+        half.filter(|x| (lo..=hi).contains(x))
             .chain([a, b])
-            .map(|x| 1.0 - self.cosine(x).abs())
+            .map(|x| 1.0 - self.bend(x).abs())
             .fold(f64::INFINITY, f64::min)
     }
 
@@ -162,18 +156,26 @@ fn solved(d: &Design, g: &AssemblyGraph, to: CoordOverride) -> (PoseSolution, Ve
     (found, placed.placements.into_iter().flatten().collect())
 }
 
-/// What following linkages gave, against the truth: the `margin` of the way (as
+/// What following linkages gave, against the truth: the `margin` of the way and of its end (as
 /// [`FourBar::margin`]) and how far the pose is off the right one.
 #[derive(Default, Debug)]
 struct Tally {
     right: usize,
     ends: usize,
     open: usize,
+    /// Called an end though the loops close again behind it.
+    behind: usize,
     wrong: Vec<String>,
 }
 
 impl Tally {
-    fn add(&mut self, found: &PoseSolution, margin: f64, off: f64, what: impl Fn() -> String) {
+    fn add(
+        &mut self,
+        found: &PoseSolution,
+        (margin, there): (f64, f64),
+        off: f64,
+        what: impl Fn() -> String,
+    ) {
         let why = found.stop.as_ref().map(|s| s.why);
         // Two poses that come close to each other on the way, and one so near the end of it that
         // they are one place there.
@@ -181,13 +183,17 @@ impl Tally {
         match why {
             // Never a pose of the other branch, never one past an end.
             None if found.converged && margin > -1e-9 && (off < 1e-4 || end) => self.right += 1,
-            // An end is one: not on a way that is open all along.
-            Some(Halt::Ends) if margin < 1e-9 => self.ends += 1,
-            Some(Halt::TwoWays) if close => self.open += 1,
+            // Not where the linkage gets to.
+            Some(Halt::Ends) if there < 1e-6 => self.ends += 1,
+            Some(Halt::Ends) if margin < 1e-9 => self.behind += 1,
+            // Undecided only where a pose is.
+            Some(Halt::TwoWays | Halt::NotShown) if there > -1e-6 && (close || margin < 0.0) => {
+                self.open += 1;
+            }
             // Work may run out in front of an end, never on a way that goes on.
             Some(Halt::OutOfWork) if close || margin < 0.0 => self.open += 1,
             _ => self.wrong.push(format!(
-                "{why:?} converged {} margin {margin:.3e} off {off:.3e} {}",
+                "{why:?} converged {} margin {margin:.3e} there {there:.3e} off {off:.3e} {}",
                 found.converged,
                 what()
             )),
@@ -200,8 +206,8 @@ impl Tally {
             self.wrong.iter().take(8).collect::<Vec<_>>(),
         );
         eprintln!(
-            "{what}: right {} ends {} undecided {} wrong {n}",
-            self.right, self.ends, self.open
+            "{what}: right {} ends {} undecided {} ends before a pose {} wrong {n}",
+            self.right, self.ends, self.open, self.behind
         );
         assert!(few.is_empty(), "{n} wrong: {few:#?}");
         assert!(
@@ -213,11 +219,25 @@ impl Tally {
 }
 
 fn drive(l: &FourBar, d: &Design, g: &AssemblyGraph, by: f64, tally: &mut Tally) {
-    let (found, placed) = solved(d, g, (0, 0, by));
+    drive_by(l, d, g, (0, 1.0), by, tally);
+}
+
+/// The crank turned `by`, its pivot joint `j` counting turns `sign` times.
+fn drive_by(
+    l: &FourBar,
+    d: &Design,
+    g: &AssemblyGraph,
+    (j, sign): (usize, f64),
+    by: f64,
+    tally: &mut Tally,
+) {
+    let (found, placed) = solved(d, g, (j, 0, sign * by));
     let (a0, r0) = l.pose(l.drawn);
     let (a, r) = l.pose(l.drawn + by);
     let off = off(&placed[2], r - r0, a0, a).max(off(&placed[1], by, a0, a));
-    tally.add(&found, l.margin(l.drawn, l.drawn + by), off, || {
+    let to = l.drawn + by;
+    let margin = (l.margin(l.drawn, to), l.margin(to, to));
+    tally.add(&found, margin, off, || {
         format!("{l:?} by {:.6}° stop {:?}", by.to_degrees(), found.stop)
     });
 }
@@ -447,7 +467,10 @@ fn a_slider_crank_is_followed_from_either_end() {
             let (x, _) = l.slider(l.drawn + by);
             let at = off(&placed[3], 0.0, [x0, l.aside], [x, l.aside]);
             let at = at.max(off(&placed[1], by, a0, l.pin(l.drawn + by)));
-            tally.add(&found, margin, at, || format!("{l:?} crank by {by}"));
+            let there = l.slider(l.drawn + by).1;
+            tally.add(&found, (margin, there), at, || {
+                format!("{l:?} crank by {by}")
+            });
             // The slider drives.
             let by = random.between(-1.2, 1.2) * l.crank;
             let x = x0 + by;
@@ -458,7 +481,10 @@ fn a_slider_crank_is_followed_from_either_end() {
             let (found, placed) = solved(&d, &g, (3, 0, by));
             let (angle, _) = l.angle(x, elbow);
             let at = off(&placed[1], angle - l.drawn, a0, l.pin(angle));
-            tally.add(&found, margin, at, || format!("{l:?} slider by {by}"));
+            let there = l.angle(x, elbow).1;
+            tally.add(&found, (margin, there), at, || {
+                format!("{l:?} slider by {by}")
+            });
         }
         // To the outer dead centre, crank and rod in one line.
         if l.crank + l.rod > l.aside.abs() + 1.0 && (l.rod - l.crank).abs() > l.aside.abs() {
@@ -628,6 +654,8 @@ fn a_linkage_driven_by_another_one_is_followed_with_it() {
             // The rocker's way, turn by turn, and how near the second loop comes to its ends.
             let mut margin = l.first.margin(l.first.drawn, l.first.drawn + by);
             let mut turned = beta;
+            let end = l.first.drawn + by;
+            let mut there = l.first.margin(end, end);
             if margin > 0.0 {
                 for k in 0..=4000 {
                     let at = l.rocker(l.first.drawn + by * f64::from(k) / 4000.0);
@@ -638,10 +666,15 @@ fn a_linkage_driven_by_another_one_is_followed_with_it() {
             if margin.abs() < 1e-4 {
                 continue;
             }
+            // Behind an end of the first loop the second one is anywhere.
+            if there > 0.0 {
+                let second = 1.0 - second.cosine(turned + l.ahead - l.beside).abs();
+                there = if margin > 0.0 { there.min(second) } else { 0.0 };
+            }
             let (found, placed) = solved(&d, &g, (0, 0, by));
             let ((from, was), (to, is)) = (l.second_rod(beta), l.second_rod(turned));
             let at = off(&placed[4], is - was, from, to);
-            tally.add(&found, margin, at, || format!("{l:?} by {by}"));
+            tally.add(&found, (margin, there), at, || format!("{l:?} by {by}"));
         }
     }
     tally.checked("two in a row", made);

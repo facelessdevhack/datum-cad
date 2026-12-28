@@ -25,8 +25,8 @@ use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 use crate::path_rail::ON_RACK_MM;
 
 mod follow;
-use follow::Leg;
-pub use follow::{Halt, Stop};
+pub use follow::{Halt, Route, Stop};
+use follow::{Leg, Work};
 
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
@@ -882,14 +882,14 @@ impl FastWalk {
         CoordinateReach { edges, cuts }
     }
 
-    /// Show `seen` the placements with coordinate `c` of joint `j` moved [`FD_STEP`] on from
+    /// Show `seen` the placements with coordinate `c` of joint `j` moved `by` on from
     /// `q`: only what it reaches is placed again. `p` holds the placements at `q`, the same as
     /// `p0`, and does so again afterwards; so does `q`.
     pub(crate) fn nudged(
         &self,
         design: &Design,
         q: &mut [Vec<f64>],
-        ((j, c), reach): ((usize, usize), &CoordinateReach),
+        ((j, c), reach, by): ((usize, usize), &CoordinateReach, f64),
         (p0, p): (&[Option<Transform>], &mut [Option<Transform>]),
         seen: impl FnOnce(&[Option<Transform>]),
     ) {
@@ -897,7 +897,7 @@ impl FastWalk {
             return;
         };
         let saved = *slot;
-        *slot = saved + FD_STEP;
+        *slot = saved + by;
         self.couple(design, q);
         for &e in &reach.edges {
             Self::place_edge(design, &self.tree[e], q, &[], p);
@@ -1908,10 +1908,34 @@ pub fn solve_pose(
     solve_geometric_pose(design, graph, overrides)
 }
 
+/// [`solve_pose`] with the driver of `route` at `v`.
+pub fn solve_pose_on(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    route: &Route,
+    v: f64,
+) -> PoseSolution {
+    let overrides = route.overrides(v);
+    if crate::spring_statics::requested(design) {
+        return solve_pose(design, graph, &overrides);
+    }
+    geometric_pose(design, graph, &overrides, Some(route))
+}
+
 pub(crate) fn solve_geometric_pose(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
     overrides: &[CoordOverride],
+) -> PoseSolution {
+    geometric_pose(design, graph, overrides, None)
+}
+
+/// `route`: the one whose [`Route::overrides`] these are.
+fn geometric_pose(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    overrides: &[CoordOverride],
+    route: Option<&Route>,
 ) -> PoseSolution {
     let drawn: Vec<Vec<f64>> = (design.mech_joints.iter())
         .map(|m| vec![0.0; coordinate_count(m.kind)])
@@ -1920,33 +1944,48 @@ pub(crate) fn solve_geometric_pose(
         .map(|(m, q)| vec![m.at.is_some() && m.kind != MechKind::Rest; q.len()])
         .collect();
     let walk = FastWalk::build(design, graph, &drawn);
-    // The way of every driver that closes a loop, from where it is read in the pose `q`.
-    let cuts = |q: &[Vec<f64>], fixed: &[Vec<bool>], to: &[Vec<f64>]| -> Vec<Option<(f64, f64)>> {
+    // The coordinate of a joint that closes a loop is read from the parts around it.
+    let read = |q: &[Vec<f64>], all: &mut [Vec<f64>], which: &dyn Fn(usize) -> bool| {
         let placed = walk.place(design, q);
-        let way = |cut: &CutEdge| {
-            let j = cut.joint?;
-            if design.mech_joints.get(j)?.kind == MechKind::Rest || !*fixed.get(j)?.first()? {
-                return None;
+        for cut in &walk.cuts {
+            let Some(j) = cut.joint.filter(|&j| which(j)) else {
+                continue;
+            };
+            let guess = all[j].first().copied().unwrap_or(0.0);
+            let read = cut.read(design, j, &placed, guess);
+            if let (Some(x), [v]) = (read, &mut all[j][..]) {
+                *v = standing(&design.mech_joints[j], x);
             }
-            let to = *to.get(j)?.first()?;
-            let from = cut
-                .read(design, j, &placed, to)
-                .map(|x| start_of(design, j, x, to));
-            Some((from.unwrap_or(to), to))
-        };
-        walk.cuts.iter().map(way).collect()
+        }
     };
+    // The way of every driver that closes a loop.
+    let cuts =
+        |from: &[Vec<f64>], fixed: &[Vec<bool>], to: &[Vec<f64>]| -> Vec<Option<(f64, f64)>> {
+            let way = |cut: &CutEdge| {
+                let j = cut.joint?;
+                let driven =
+                    design.mech_joints.get(j)?.kind != MechKind::Rest && *fixed.get(j)?.first()?;
+                driven.then_some((*from.get(j)?.first()?, *to.get(j)?.first()?))
+            };
+            walk.cuts.iter().map(way).collect()
+        };
 
     let to = full_coords(design, &[]);
-    let drivers = cuts(&drawn, &fixed, &to);
-    let (first, goal) = (drawn.clone(), to.clone());
-    let leg = Leg::new(design, &walk, fixed.clone(), first, goal, drivers);
-    let (mut built, stop) = match leg.follow(drawn.clone()) {
+    let mut first = drawn.clone();
+    read(&drawn, &mut first, &|j| design.mech_joints[j].at.is_some());
+    let drivers = cuts(&first, &fixed, &to);
+    let leg = Leg::new(design, &walk, fixed.clone(), first, to.clone(), drivers);
+    let mut work = Work::of_a_pose();
+    let even = || leg.ramp(drawn.clone());
+    let (mut built, stop) = match leg.follow(&drawn, &mut work, &even) {
         Ok(q) => (q, None),
-        Err((_, why)) => {
-            let at = Vec::new();
-            (leg.ramp(drawn.clone()), Some(Stop { why, at }))
-        }
+        Err((_, why)) => (
+            even(),
+            Some(Stop {
+                why,
+                at: Vec::new(),
+            }),
+        ),
     };
     if overrides.is_empty() {
         return leg.solution(built, stop);
@@ -1957,42 +1996,90 @@ pub(crate) fn solve_geometric_pose(
     walk.couple(design, &mut built);
     let mut from = if closed { built } else { drawn };
     let mut to = if closed { from.clone() } else { to };
+    let tree = from.clone();
+    read(&tree, &mut from, &|j| {
+        let asked = overrides.iter().any(|&(k, _, _)| k == j);
+        asked && !(closed && design.mech_joints[j].at.is_some())
+    });
     for &(j, c, v) in overrides {
         if let (Some(from), Some(to), Some(f)) = (
-            from.get_mut(j).and_then(|q| q.get_mut(c)),
+            from.get(j).and_then(|q| q.get(c)),
             to.get_mut(j).and_then(|q| q.get_mut(c)),
             fixed.get_mut(j).and_then(|q| q.get_mut(c)),
         ) {
-            (*from, *to, *f) = (start_of(design, j, *from, v), v, true);
+            (*to, *f) = (asked(&design.mech_joints[j], *from, v), true);
         }
     }
-    let drivers = cuts(&from, &fixed, &to);
-    let leg = Leg::new(design, &walk, fixed, from.clone(), to, drivers);
+    let motion = |from: &[Vec<f64>], to: Vec<Vec<f64>>| {
+        let drivers = cuts(from, &fixed, &to);
+        Leg::new(design, &walk, fixed.clone(), from.to_vec(), to, drivers)
+    };
+    let leg = motion(&from, to.clone());
+    let even = || leg.ramp(from.clone());
     if !closed {
-        return leg.solution(leg.ramp(from), None);
+        return leg.solution(even(), None);
     }
-    match leg.follow(from.clone()) {
-        Ok(q) => leg.solution(q, None),
+    let mut work = Work::of_a_pose();
+    // A long way goes on from its last mark.
+    let mut marked = None;
+    if let (Some(route), Some(&(j, c, _))) = (route, overrides.last()) {
+        if let Some(q) = leg.even_jumps(&from, &mut work) {
+            return leg.solution(q, None);
+        }
+        let mark = route.mark((from[j][c], to[j][c]), &from, |end| {
+            let mut to = to.clone();
+            to[j][c] = end;
+            motion(&from, to)
+        });
+        marked = mark.map(|(at, mut q)| {
+            q[j][c] = at;
+            (motion(&q, to.clone()).at_once(), q)
+        });
+    }
+    let (rest, start) = match &marked {
+        Some((rest, q)) => (rest, q),
+        None => (&leg, &from),
+    };
+    match rest.follow(start, &mut work, &even) {
+        Ok(q) => rest.solution(q, None),
         Err((s, why)) => {
-            let at = overrides
-                .iter()
-                .map(|&(j, c, _)| (j, c, leg.driver(j, c, s)))
+            let at = (overrides.iter())
+                .map(|&(j, c, _)| (j, c, rest.driver(j, c, s)))
                 .collect();
-            leg.solution(leg.ramp(from), Some(Stop { why, at }))
+            leg.solution(even(), Some(Stop { why, at }))
         }
     }
 }
 
-/// Where a driver that is read at `x` starts to `to`: a pivot's turn is the same a full turn
-/// further, so it is taken in its range, and `to` itself when it stands there.
-fn start_of(design: &Design, j: usize, x: f64, to: f64) -> f64 {
-    let Some(spec) = design.mech_joints.get(j) else {
-        return x;
-    };
-    if spec.kind == MechKind::Pivot && wrap_angle(x - to).abs() <= 1e-9 {
-        return to;
+/// The coordinate of joint `spec` read as `x` off two frames: a pivot's turn shows there only up
+/// to whole turns, so it is taken in its range.
+fn standing(spec: &crate::ir::MechJoint, x: f64) -> f64 {
+    if holds(spec, x) {
+        x
+    } else {
+        near_range(spec, x)
     }
-    near_range(spec, x)
+}
+
+/// The value `v` asked for of joint `spec`, which stands at `x`. A turn that is not in the range
+/// was read off frames as well: the one next to `x` is meant.
+fn asked(spec: &crate::ir::MechJoint, x: f64, v: f64) -> f64 {
+    let next = x + wrap_angle(v - x);
+    let meant = match spec.range {
+        _ if spec.kind != MechKind::Pivot => true,
+        Some(_) => holds(spec, v),
+        None => (next - x).abs() > 1e-9,
+    };
+    if meant {
+        v
+    } else {
+        next
+    }
+}
+
+/// Whether `x` is in the range of joint `spec`.
+fn holds(spec: &crate::ir::MechJoint, x: f64) -> bool {
+    (spec.range).is_some_and(|(lo, hi)| x >= lo - 1e-9 && x <= hi + 1e-9)
 }
 
 /// The forward-difference Jacobian (row-major, `m × n`) of the residuals `r0` at `q`
@@ -2007,8 +2094,20 @@ pub(crate) fn jacobian(
     design: &Design,
     walk: &FastWalk,
     q: &[Vec<f64>],
+    of: (&[(usize, usize)], &[CoordinateReach]),
+    r0: &[f64],
+) -> Vec<f64> {
+    jacobian_by(design, walk, q, of, r0, FD_STEP)
+}
+
+/// [`jacobian`] with the difference taken over the step `by`.
+fn jacobian_by(
+    design: &Design,
+    walk: &FastWalk,
+    q: &[Vec<f64>],
     (unknowns, reach): (&[(usize, usize)], &[CoordinateReach]),
     r0: &[f64],
+    by: f64,
 ) -> Vec<f64> {
     let (m, n) = (r0.len(), unknowns.len());
     let mut jac = vec![0.0; m * n];
@@ -2030,7 +2129,7 @@ pub(crate) fn jacobian(
                 if reach.cuts.is_empty() {
                     continue;
                 }
-                walk.nudged(design, &mut qq, (unknown, reach), (&p0, &mut p), |p| {
+                walk.nudged(design, &mut qq, (unknown, reach, by), (&p0, &mut p), |p| {
                     for &ci in &reach.cuts {
                         let (Some(edge), Some(Some((start, len)))) =
                             (walk.cuts.get(ci), layout.get(ci))
@@ -2040,7 +2139,7 @@ pub(crate) fn jacobian(
                         cut.clear();
                         if FastWalk::cut_residuals(edge, p, &mut cut) && cut.len() == *len {
                             for (i, v) in cut.iter().enumerate() {
-                                jac[(start + i) * n + k] = (v - r0[start + i]) / FD_STEP;
+                                jac[(start + i) * n + k] = (v - r0[start + i]) / by;
                             }
                         }
                     }
@@ -2049,7 +2148,7 @@ pub(crate) fn jacobian(
             // Debug builds check every column against the full walks.
             debug_assert!(
                 jac.iter()
-                    .zip(&jacobian(design, walk, q, (unknowns, &[]), r0))
+                    .zip(&jacobian_by(design, walk, q, (unknowns, &[]), r0, by))
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "an incremental loop-solver Jacobian differs"
             );
@@ -2058,11 +2157,11 @@ pub(crate) fn jacobian(
     }
     for (k, &(j, c)) in unknowns.iter().enumerate() {
         let saved = qq[j][c];
-        qq[j][c] = saved + FD_STEP;
+        qq[j][c] = saved + by;
         let r1 = walk.residuals(design, &qq);
         qq[j][c] = saved;
         for i in 0..m.min(r1.len()) {
-            jac[i * n + k] = (r1[i] - r0[i]) / FD_STEP;
+            jac[i * n + k] = (r1[i] - r0[i]) / by;
         }
     }
     jac
