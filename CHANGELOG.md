@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.32.0] - 2026-12-28
+
+### Changed
+
+- **What goes on after a bolt into the place has to pass the place.** A machine stands in a `place(…)` and is bolted to it. If a part covers that bolt,
+  the part goes on afterwards, inside of the place, and `datum assembly` did not check it against the place: a lid could go through the roof of a
+  closed case. Now it is checked with its way and its tool. If it does not fit, there is no order, and the bolt, the part and the place are named
+  (#375).
+- The mounting steps say when the machine is set into its place.
+
 ## [0.46.31.0] - 2026-12-28
 
 ### Changed

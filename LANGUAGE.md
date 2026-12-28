@@ -2552,7 +2552,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (holding one `rack_along` / one `spur_gear`) | the pinion's free `pivot` is turned by the `rail_along` on the rack's path so it ROLLS on the rack (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
-| `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, so the insertion order leaves `x` out (§9.5); joins nothing |
+| `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, and what goes in after the first bolt into `x` has to pass it (§9.5); joins nothing |
 | `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite` (§9.6) |
 
 Key semantics:
@@ -4093,15 +4093,22 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   it can go on later.
 - **The place the machine stands in.** Every bought part counts in the insertion order, also one that is
   `attach`ed to the ground part (the first one), that the ground part goes through like through a panel,
-  or that several parts stand on. Only what `place(x);` names does not: the field, the table, the plate on
-  the floor, and what is drawn there for one pose (a string).
+  or that several parts stand on. Only what `place(x);` names does not, before the machine stands there: the
+  field, the table, the plate on the floor, and what is drawn there for one pose (a string).
   ```
   attach(provide(base.field, Seat { d: 1mm }, at), provide(field.base, Seat { d: 1mm }, at));
   place(field);
   ```
-  The machine is put together outside of it and set into it at the end; how it gets in there is not
-  searched, and the report says so. What is fixed to it is still checked: a bolt into it goes in past all
-  of the place. Every check of the finished machine (collision, clearance, motion) counts it. `x` is a
+  The machine is put together outside of it and set into it as a whole; how it gets in there is not
+  searched, and the report says so. What is screwed into it (a bolt, a panel nut behind it, a printed
+  screw) goes in when the machine stands there, past all of the place (and until then nothing moves a
+  body of the place, on a rail or otherwise): last, if a tool reaches it with
+  everything on. A part that covers it goes in after it, so that part has to pass the place as well: a lid over
+  the bolt does not go through the roof of the case, and then there is no order. The mounting
+  instructions say when the machine is set into its place. A bolt that the chain of a `ride` covers is
+  INDETERMINATE (chains are laid in outside); a machine with a spring that bears on the place is put
+  together there from the start.
+  Every check of the finished machine (collision, clearance, motion) counts the place. `x` is a
   bought member of the assembly or a group of them; name each if there are several. A part that the design
   makes (also in a group, where the assembly has it by itself: `place(reference(union(part, field)))`), a
   shape that is no member, and the first part of the assembly, which the others are put onto, are `E0783`.

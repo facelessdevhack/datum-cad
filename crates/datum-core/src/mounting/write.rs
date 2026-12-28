@@ -32,6 +32,11 @@ enum LineKind {
         displaced: usize,
         bench: bool,
     },
+    /// The machine set into its place (`place(…)`), before what goes into that: hardware that goes in
+    /// `displaced` maneuvers after the solved pose, or a part.
+    IntoPlace {
+        displaced: Option<usize>,
+    },
     /// The undoing of a maneuver (its number).
     Undo(usize),
     /// The links of a ride's chain snapped together.
@@ -188,14 +193,59 @@ impl<'a> Writer<'a> {
         for f in &self.fastening {
             let own = |l: &Line| matches!(l.kind, LineKind::Hardware { number, .. } if number == f.number);
             if !self.lines.iter().any(own) {
+                self.lines.extend(self.set_in_place(Some(f)));
                 self.lines.push(f.line());
             }
         }
+        self.lines.extend(self.set_in_place(None));
         self.undo_lines();
         let mut steps = vec![base];
         steps.extend(self.numbered());
         references::go_along(&mut steps);
         steps
+    }
+
+    /// Whether `m` is of the place the machine stands in, and that is there when what is at place `at` in
+    /// the order goes in.
+    fn is_there(&self, m: usize, at: usize) -> bool {
+        let stands = self.order.in_place.is_some_and(|p| p.members <= at);
+        stands && self.design.is_place(self.graph.parts[m].shape)
+    }
+
+    /// The line of the machine set into its place, right before the hardware `next`, or, `None`, before
+    /// a part.
+    fn set_in_place(&self, next: Option<&Fastening>) -> Option<Line> {
+        let at = self.order.in_place?;
+        let hardware = self.order.hardware.get(at.hardware);
+        let hardware = hardware.filter(|h| h.after == at.members);
+        if hardware.is_some() != next.is_some()
+            || next.is_some_and(|f| !hardware.is_some_and(|h| f.connectors.contains(&h.connector)))
+        {
+            return None;
+        }
+        let members = 0..self.graph.parts.len();
+        let place = members.filter(|&m| self.design.is_place(self.graph.parts[m].shape));
+        let place: Vec<usize> = place.collect();
+        let names: Vec<String> = place
+            .iter()
+            .map(|&m| format!("`{}`", self.name(m)))
+            .collect();
+        let text = format!(
+            "Set the machine, as it is now, into its place in {}, where it stands from here on (how it \
+             gets in there is not searched).",
+            super::and_list(&names)
+        );
+        let ground = self.order.order.first().copied().map(Item::Member);
+        Some(Line {
+            at: at.members.saturating_sub(1),
+            kind: LineKind::IntoPlace {
+                displaced: hardware.map(|h| h.displaced),
+            },
+            step: Step {
+                references: self.not_mounted(&place),
+                ..Step::about(text, ground.into_iter().collect())
+            },
+        })
     }
 
     fn name(&self, m: usize) -> String {
@@ -543,6 +593,11 @@ impl<'a> Writer<'a> {
                 }
                 continue;
             }
+            // (What goes in when the machine stands in its place finds that there.)
+            if self.is_there(other, at) && self.kind(c) != Some(ConnectorKind::Attach) {
+                now.push((c, other));
+                continue;
+            }
             // What is not mounted comes with the part that it is on: the later of the two says it.
             let not_mounted = self.is_reference(other);
             if not_mounted && !self.says_joint_to(c, other) {
@@ -798,8 +853,16 @@ impl<'a> Writer<'a> {
                     ..
                 } => (0, 2 * usize::from(later.contains(&number))),
                 LineKind::Snapped => (0, 1),
-                LineKind::Hardware { .. } if chained && line.at == end => (3, 0),
-                LineKind::Hardware { displaced, .. } => (1, 2 * (last - displaced.min(last))),
+                LineKind::IntoPlace { displaced: None } => (4, 0),
+                LineKind::Hardware { .. } | LineKind::IntoPlace { .. }
+                    if chained && line.at == end =>
+                {
+                    (3, 0)
+                }
+                LineKind::Hardware { displaced, .. }
+                | LineKind::IntoPlace {
+                    displaced: Some(displaced),
+                } => (1, 2 * (last - displaced.min(last))),
                 LineKind::Undo(i) => (1, 2 * (last - i) - 1),
                 LineKind::Chain => (2, 0),
                 LineKind::Closing => (2, 1),
@@ -809,8 +872,23 @@ impl<'a> Writer<'a> {
         });
         let springs = self.spring_lines();
         let line_kind: Vec<LineKind> = self.lines.iter().map(|l| l.kind).collect();
+        // (A preload is released before the machine is set into its place, where nothing goes in after that
+        // but what goes into the place.)
+        let into_place = |k: &LineKind| matches!(k, LineKind::IntoPlace { .. });
+        let there = line_kind.iter().position(into_place);
+        let there = there.map(|i| (i, self.lines[i].at));
+        let parts = self.order.order.len();
+        let at = |i: usize, at: usize| match there {
+            Some((first, there)) if i >= first && at == there => {
+                (if at == end { parts } else { at }, 3)
+            }
+            _ => (at, 1),
+        };
         let lines = self.lines.drain(..).enumerate();
-        let mut indexed: Vec<_> = lines.map(|(i, l)| (l.at, 1, Some(i), l.step)).collect();
+        let lines = lines.map(|(i, l)| (at(i, l.at), Some(i), l.step));
+        let mut indexed: Vec<_> = lines
+            .map(|((p, phase), i, step)| (p, phase, i, step))
+            .collect();
         let releases = self.releases.drain(..);
         indexed.extend(releases.map(|(at, step)| (at, 2, None, step)));
         indexed.extend(
