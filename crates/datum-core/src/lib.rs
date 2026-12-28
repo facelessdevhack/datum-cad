@@ -206,6 +206,8 @@ pub mod collide;
 // part cannot lift out of — or spin in — its pocket, discharging the
 // `PendingRetention` claims the kernel-free DOF check leaves (E0366).
 pub mod retention;
+// The bodies, the joints and the freedom of an assembled machine, for its report.
+pub mod machine;
 // Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
 // solver and the closure residuals.
 pub mod mechanism;

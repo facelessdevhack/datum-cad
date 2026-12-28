@@ -25,7 +25,7 @@ use super::everywhere::{Everywhere, Gap, Seen, Slide, Source};
 use super::plan_view::Arc;
 use super::{
     boxes_overlap, decide_block, groove_engagement, mesh_lift_sweep, project, rest_overlap,
-    ClearWindow, Probe, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
+    ClearWindow, Passes, Probe, Slid, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
 };
 use crate::assembly::{AssemblyGraph, RetentionClaim, SolveResult};
 use crate::discharge::Status;
@@ -99,7 +99,7 @@ struct Judged {
     from: f64,
     rod: Rod,
     turns: Vec<Arc>,
-    found: Result<Vec<usize>, Gap>,
+    found: Result<(Vec<usize>, f64), Gap>,
 }
 
 /// The moving members, the partner's, the direction and the length (bit patterns).
@@ -325,6 +325,7 @@ pub(super) fn probe_axial(
         tainted: false,
         unproven: None,
         held: None,
+        slid: Slid::default(),
     };
     let cluster = scene.cluster;
     let body = |of: usize| (0..cluster.len()).filter(move |&m| cluster[m] == cluster[of]);
@@ -350,8 +351,9 @@ pub(super) fn probe_axial(
                 met: Some((stop, at)),
             };
             if let Ok(by) = held(scene, backend, shared, limit, &asked, false) {
-                probe.hits = vec![by];
+                probe.hits = vec![by.0];
                 probe.tainted = met.tainted;
+                probe.slid = Slid::into(stop, at, Some(*length)).and(by);
                 return probe;
             }
         }
@@ -378,6 +380,7 @@ pub(super) fn probe_axial(
         return undecided(probe, None);
     };
     let held_for = limit.length();
+    probe.slid.held = held_for;
     if let Some(l) = held_for {
         let found = way(scene, backend, shared, (&traced, &theirs), d, l);
         let (met, open) = match found {
@@ -386,6 +389,9 @@ pub(super) fn probe_axial(
             Way::Clear => (None, None),
         };
         if met.is_some() || open.is_some() {
+            if let Some((stop, at)) = met {
+                probe.slid = Slid::into(stop, at, held_for);
+            }
             let sampled = axial_sweep(scene, backend, shared, (&traced, &theirs), d, l);
             let asked = Asked {
                 claim: (member, claim),
@@ -395,16 +401,23 @@ pub(super) fn probe_axial(
                 met,
             };
             match held(scene, backend, shared, &limit, &asked, true) {
-                Ok(by) => probe.hits = vec![by],
-                Err(Past::Loose(why)) => probe.unproven = Some(format!("{FREE}: {why}")),
-                Err(Past::Open(why)) => match met.filter(|m| scene.is_untraced(m.0)) {
+                Ok(by) => {
+                    probe.hits = vec![by.0];
+                    probe.slid = probe.slid.and(by);
+                }
+                Err(Past::Loose(free)) => probe.comes_off(free),
+                Err(Past::Open(why, passes)) => match met.filter(|m| scene.is_untraced(m.0)) {
                     // (A screwed part at its modeled angle only is none: `prove_retention` says so.)
                     Some((stop, _)) => probe.hits = vec![stop],
-                    None => return undecided(probe, Some(open.unwrap_or(why))),
+                    None => {
+                        probe.slid.passes = passes.filter(|_| open.is_none());
+                        return undecided(probe, Some(open.unwrap_or(why)));
+                    }
                 },
             }
             return probe;
         }
+        probe.slid.tested = Some(l);
         if traced.len() < own.len() {
             let riders: Vec<usize> = own.iter().copied().filter(|&m| rider(m)).collect();
             let note = crate::mechanism::untraced_note(scene.untraced, &riders);
@@ -424,6 +437,7 @@ pub(super) fn probe_axial(
     let clear = |off: &f64| way(scene, backend, shared, (&own, &theirs), d, *off) == Way::Clear;
     if let Some(off) = off.filter(clear) {
         probe.unproven = Some(format!("{FREE}: {}", off_after(&me, &other, off)));
+        (probe.slid.off, probe.slid.tested) = (Some(off), Some(off));
         return probe;
     }
     // Not known where it leaves its guide: it is loose only if nothing is in the way until it is
@@ -438,6 +452,7 @@ pub(super) fn probe_axial(
         .max(declared.unwrap_or(0.0));
     let (stop, at) = match way(scene, backend, shared, (&own, &theirs), d, to) {
         Way::Clear => {
+            probe.slid.tested = Some(to);
             // (A pin that is not found where the locators say: that comes first.)
             let conn = scene.design.connectors.get(claim.connector);
             let pivot = conn.is_some_and(|c| matches!(c.kind, ConnectorKind::Pivot { .. }));
@@ -451,11 +466,13 @@ pub(super) fn probe_axial(
             probe.unproven = Some(format!(
                 "{FREE}: nothing is in the way of {me} over {to:.2}mm, until it is clear of {other}"
             ));
+            probe.slid.off = Some(to);
             return probe;
         }
         Way::Open(why) => return undecided(probe, Some(why)),
         Way::Stop(stop, at) => (stop, at),
     };
+    probe.slid = Slid::into(stop, at, held_for);
     // As it is drawn that is not decided. Turned to another angle it may well be loose.
     let rod = matches!(&limit, AxialLimit::Held { on, .. } if matches!(on.hold, Hold::Rod(_)));
     if rod {
@@ -468,9 +485,13 @@ pub(super) fn probe_axial(
             met: Some((stop, at)),
         };
         match held(scene, backend, shared, &limit, &asked, true) {
-            Ok(by) => probe.hits = vec![by],
-            Err(Past::Loose(why)) => probe.unproven = Some(format!("{FREE}: {why}")),
-            Err(Past::Open(_)) => {}
+            Ok(by) => {
+                probe.hits = vec![by.0];
+                probe.slid = probe.slid.and(by);
+            }
+            Err(Past::Loose(free)) => probe.comes_off(free),
+            // (That it is not shown to be on its guide there comes first.)
+            Err(Past::Open(..)) => {}
         }
         if !probe.hits.is_empty() || probe.unproven.is_some() {
             return probe;
@@ -523,13 +544,29 @@ struct Asked<'a> {
 /// Why a stop holds nothing.
 enum Past {
     /// Turned to some angle the claimant comes off.
-    Loose(String),
-    /// It may get past it.
-    Open(String),
+    Loose(Free),
+    /// It may get past it: why, and where that was seen.
+    Open(String, Option<Passes>),
+}
+
+/// How the claimant comes off once it is turned.
+struct Free {
+    why: String,
+    /// How far it is turned (rad), and after how much (mm) it is off there.
+    turned: f64,
+    off: f64,
+}
+
+impl Probe {
+    fn comes_off(&mut self, free: Free) {
+        self.unproven = Some(format!("{FREE}: {}", free.why));
+        self.slid.off = Some(free.off);
+        self.slid.passes = Some(Passes::Turned(free.turned));
+    }
 }
 
 /// The part that holds the claimant at every angle and wherever the play of its pin / guide lets it
-/// be ([`super::everywhere`]). Where none is shown: why, and with `or_loose` an angle is looked for
+/// be ([`super::everywhere`]), and after how much (mm) at most. Where none is shown: why, and with `or_loose` an angle is looked for
 /// at which the claimant comes off.
 fn held(
     scene: &Scene,
@@ -538,18 +575,16 @@ fn held(
     limit: &AxialLimit,
     asked: &Asked,
     or_loose: bool,
-) -> Result<usize, Past> {
+) -> Result<(usize, f64), Past> {
+    let nothing = || Past::Open(String::new(), None);
     let AxialLimit::Held { length, on, .. } = limit else {
-        return Err(Past::Open(String::new()));
+        return Err(nothing());
     };
     let (member, claim) = asked.claim;
     let rod = match &on.hold {
         Hold::Rod(rod) => rod,
         // (A tenon in its groove neither turns nor is its play known.)
-        Hold::Groove(_) => {
-            let stop = asked.met.map(|m| m.0);
-            return stop.ok_or(Past::Open(String::new()));
-        }
+        Hold::Groove(_) => return asked.met.ok_or_else(nothing),
     };
     let mut edges = scene.graph.edges.iter();
     let hub = edges.any(|e| e.connector == claim.connector && member == e.b);
@@ -601,10 +636,10 @@ fn held(
         }
     };
     let gap = match found {
-        Ok(by) => {
+        Ok((by, at)) => {
             let first = asked.met.map(|m| m.0).filter(|m| by.contains(m));
             let stop = first.or(by.first().copied());
-            return stop.ok_or(Past::Open(String::new()));
+            return stop.map(|stop| (stop, at)).ok_or_else(nothing);
         }
         Err(gap) => gap,
     };
@@ -634,15 +669,18 @@ fn held(
                     ),
                     None => "it is not shown that it can turn that far".to_string(),
                 };
-                kept.get_or_insert(format!(
-                    "{runs}, but {by} nothing is seen in its way; {way}"
+                kept.get_or_insert((
+                    format!("{runs}, but {by} nothing is seen in its way; {way}"),
+                    Passes::Turned(to),
                 ));
                 continue;
             }
-            if let Some(free) = comes_off(scene, backend, &all, asked, (limit, turn)) {
-                return Err(Past::Loose(format!(
-                    "{by} from where it is drawn, {free} (as it is drawn, {runs})"
-                )));
+            if let Some((off, free)) = comes_off(scene, backend, &all, asked, (limit, turn)) {
+                return Err(Past::Loose(Free {
+                    why: format!("{by} from where it is drawn, {free} (as it is drawn, {runs})"),
+                    turned: to,
+                    off,
+                }));
             }
         }
         if crate::ride_assembly::profiling() {
@@ -652,10 +690,15 @@ fn held(
             );
         }
     }
-    if let Some(why) = kept {
-        return Err(Past::Open(why));
+    if let Some((why, passes)) = kept {
+        return Err(Past::Open(why, Some(passes)));
     }
-    Err(Past::Open(match gap {
+    let passes = match gap {
+        Gap::Aside => Some(Passes::Aside),
+        Gap::Turned(turn) => Some(Passes::Turned(turn)),
+        Gap::Open => None,
+    };
+    let why = match gap {
         Gap::Aside => format!(
             "{runs}, but there its pin / guide leaves it room to move sideways, and moved to the side \
              it may pass that stop"
@@ -669,17 +712,19 @@ fn held(
             "{runs}, but it is not shown that this stop is in its way at every angle it can turn to \
              and wherever its play lets it be"
         ),
-    }))
+    };
+    Err(Past::Open(why, passes))
 }
 
-/// How the claimant, turned by `turn` (rad), comes off its pin / guide and meets nothing: certified.
+/// How the claimant, turned by `turn` (rad), comes off its pin / guide and meets nothing, certified:
+/// after how much (mm), and in words.
 fn comes_off(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     all: &Everywhere,
     asked: &Asked,
     (limit, turn): (&AxialLimit, f64),
-) -> Option<String> {
+) -> Option<(f64, String)> {
     let mark = backend.arena_mark();
     let turned = all.turned(scene, backend, asked.own, turn)?;
     let there = Scene {
@@ -702,7 +747,7 @@ fn free_slide(
     (own, stops): (&[usize], &[usize]),
     (member, claim): (usize, &RetentionClaim),
     limit: &AxialLimit,
-) -> Option<String> {
+) -> Option<(f64, String)> {
     let mut fresh = AxialShared::default();
     let (me, other) = (scene.name(member), scene.name(claim.partner));
     let mut clear = |scene: &Scene, backend: &mut _, to: f64| {
@@ -712,11 +757,13 @@ fn free_slide(
             && way(scene, backend, &mut fresh, (own, stops), claim.axis, to) == Way::Clear
     };
     if let Some(off) = off_by_shape(backend, limit) {
-        return clear(scene, backend, off).then(|| off_after(&me, &other, off));
+        return clear(scene, backend, off).then(|| (off, off_after(&me, &other, off)));
     }
     let to = clear_of(scene, (own, stops), claim.axis).max(limit.length()?);
     clear(scene, backend, to).then(|| {
-        format!("nothing is in the way of {me} over {to:.2}mm, until it is clear of {other}")
+        let why = "nothing is in the way of";
+        let why = format!("{why} {me} over {to:.2}mm, until it is clear of {other}");
+        (to, why)
     })
 }
 

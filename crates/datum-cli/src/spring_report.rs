@@ -425,7 +425,7 @@ fn measure_root<'d>(
         let searched = lane_orders.map(|orders| lane.add(move || search(orders)));
         lane.start(scope, &format!("datum-springs-order-{}", i + 1));
         let t0 = Stamp::now();
-        let motion = crate::motion_report(&check, &scoped, &graph, lanes);
+        let motion = crate::motion_report(&check, &scoped, &graph, lanes, 0);
         step("motion", t0);
         if !has_report(&scoped, &springs, &motion) {
             return None;
@@ -627,6 +627,10 @@ pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
     let Some(motion) = a.motion else {
         return;
     };
+    // It asks for no `--poses`, and those count for a motion.
+    if motion.sweeps.iter().any(|s| !s.poses.is_empty()) {
+        return;
+    }
     // `check_roots` measures the springs with `measure_spring_collisions` on the finished
     // design: the collision check's report is exactly that, or both are the empty report.
     let springs_same = if a.design.spring_sites.is_empty() || a.graph.parts.len() < 2 {
@@ -960,7 +964,12 @@ fn motion_error_diagnostic(
 }
 
 /// Print only the obligations that must be discharged before a geometry write.
-pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Status {
+pub(crate) fn force_obligations(
+    design: &Design,
+    roots: &[ShapeId],
+    source: &SourceMap,
+    within: crate::requirements::Within,
+) -> Status {
     if !design.obligations.iter().any(discharge::is_spring_metric) {
         return Status::Pass;
     }
@@ -973,7 +982,7 @@ pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &Sou
         return Status::Pass;
     }
     crate::report::diagnostics(&report.warnings, source);
-    crate::print_obligation_results(&report, source);
+    crate::print_obligation_results(design, &report, source, within);
     if report.has_hard_failure() {
         Status::Fail
     } else if report.indeterminate() > 0 {

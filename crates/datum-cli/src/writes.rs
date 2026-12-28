@@ -48,6 +48,27 @@ fn entry(path: &Path) -> PathBuf {
     }
 }
 
+/// Whether bytes written into `file` get into what a rename puts at `target`, or into the file that
+/// is there now: also through a link to a file that is not there yet.
+pub(crate) fn leads_to(file: &Path, target: &Path) -> bool {
+    let target_at = entry(target);
+    let mut at = entry(file);
+    // (As many links as Linux follows.)
+    for _ in 0..40 {
+        if at == target_at {
+            return true;
+        }
+        let Ok(to) = std::fs::read_link(&at) else {
+            break;
+        };
+        at = entry(&at.parent().unwrap_or(Path::new("/")).join(to));
+    }
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    let number = |path: &Path| std::fs::metadata(path).ok().as_ref().and_then(disk);
+    real(file).is_some_and(|it| real(target) == Some(it))
+        || number(file).is_some_and(|it| number(target) == Some(it))
+}
+
 impl Inputs {
     /// Those of `compiled`, the compile of `design`.
     pub(crate) fn of(design: &Path, compiled: &CompileResult) -> Self {
@@ -111,7 +132,7 @@ impl Inputs {
     }
 
     /// Whether writing or replacing `target` would harm one of the files.
-    fn hit(&self, target: &Path) -> bool {
+    pub(crate) fn hit(&self, target: &Path) -> bool {
         if self.links.contains(&entry(target)) {
             return true;
         }
@@ -275,6 +296,35 @@ mod tests {
         let why = write(&inputs, &[(other.clone(), b"picture")], "file").unwrap_err();
         assert!(matches!(why, NotWritten::Source(_)), "{why:?}");
         assert_eq!(std::fs::read(other).unwrap(), b"the user's");
+    }
+
+    // Value: protects=a file that is written after others were put in place does not get into one of
+    // them; fails_when=a link to a file that is still to come, or a second name of one that is there,
+    // is not seen; seam=none.
+    #[test]
+    fn a_link_leads_to_a_file_that_is_still_to_come() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("out")).unwrap();
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, at(name)).unwrap();
+        link("out/tray.stl", "one.step");
+        link("one.step", "two.step");
+        link("round.step", "round.step");
+        let leads = |from: &str| leads_to(&at(from), &at("out/tray.stl"));
+        let told = |want: [bool; 5]| {
+            let from = [
+                "one.step",
+                "two.step",
+                "out/../out/tray.stl",
+                "round.step",
+                "other.step",
+            ];
+            assert_eq!(from.map(leads), want);
+        };
+        told([true, true, true, false, false]);
+        std::fs::write(at("out/tray.stl"), "a body").unwrap();
+        std::fs::hard_link(at("out/tray.stl"), at("other.step")).unwrap();
+        told([true, true, true, false, true]);
     }
 
     #[test]

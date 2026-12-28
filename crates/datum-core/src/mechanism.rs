@@ -19,6 +19,8 @@
 //! Everything here is kernel-free, deterministic (fixed operation order, `Vec`s only)
 //! and total (every loop is bounded).
 
+use std::collections::BTreeSet;
+
 use crate::assembly::Transform;
 use crate::diag::{Diagnostic, Label};
 use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
@@ -1274,6 +1276,23 @@ impl StaticsWalk {
             .flat_map(|r| r.edges.iter().map(|&e| self.walk.tree[e].child))
     }
 
+    /// The joints whose own coordinate changes when `coordinates` do, ascending: those they are of,
+    /// and one that closes a loop when one of them moves only one of its sides.
+    pub fn joints_moved_by(&self, coordinates: &BTreeSet<usize>) -> Vec<usize> {
+        let own = coordinates.iter().filter_map(|&i| self.coordinates.get(i));
+        let parted = |a: usize, b: usize| {
+            coordinates.iter().any(|&i| {
+                let [a, b] = [a, b].map(|m| self.moved_by(i).any(|moved| moved == m));
+                a != b
+            })
+        };
+        let closing = (self.walk.cuts.iter())
+            .filter(|c| parted(c.member_a, c.member_b))
+            .filter_map(|c| c.joint);
+        let all: BTreeSet<usize> = own.map(|&(joint, _)| joint).chain(closing).collect();
+        all.into_iter().collect()
+    }
+
     /// Whether the rows of [`Self::constraints`] can depend on coordinate `index` (a joint
     /// coordinate of [`Self::coordinates`], or past them a virtual one), or it can move one
     /// of the `watched` members: it is virtual (its own row), a driver (its own row), or it
@@ -2128,7 +2147,8 @@ fn jacobian_by(
     let (m, n) = (r0.len(), unknowns.len());
     let mut jac = vec![0.0; m * n];
     let mut qq = q.to_vec();
-    if reach.len() == n && r0.iter().all(|v| v.is_finite()) {
+    // (Without an unknown there is no column: the check below would call itself for ever.)
+    if n > 0 && reach.len() == n && r0.iter().all(|v| v.is_finite()) {
         let p0 = walk.place(design, q);
         // Where each cut's residuals are in `r0` (`None`: unplaced, none).
         let mut layout = Vec::with_capacity(walk.cuts.len());
