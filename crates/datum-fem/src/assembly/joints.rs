@@ -108,6 +108,8 @@ pub(crate) struct Place {
     max: Vec3,
     /// Halfway between the two faces.
     polygons: Vec<Vec<Vec3>>,
+    /// Of each polygon, from `a` to `b`.
+    directions: Vec<Vec3>,
     touching: Vec<Touching>,
     /// The faces of `a` and of `b` that make it.
     faces: [Faces; 2],
@@ -447,6 +449,11 @@ pub(super) fn places(problem: &AssemblyProblem<'_>) -> Vec<Place> {
     out
 }
 
+/// Whether two parts with these directions can belong to one side of a body, not to its two.
+fn alike(one: Vec3, other: Vec3) -> bool {
+    dot(one, other) >= 0.5
+}
+
 fn connected(
     [a, b]: [usize; 2],
     surfaces: [&[Triangle]; 2],
@@ -458,7 +465,7 @@ fn connected(
     let mut parent: Vec<usize> = (0..parts.len()).collect();
     for (i, part) in parts.iter().enumerate() {
         for &p in &part.polygon {
-            let round = |&j: &usize| dot(part.direction, parts[j].direction) >= 0.5;
+            let round = |&j: &usize| alike(part.direction, parts[j].direction);
             let round = index.within(p, ROUND_SEAM * d).into_iter().filter(round);
             for j in index.within(p, SEAM).into_iter().chain(round) {
                 let (x, y) = (root(&mut parent, i), root(&mut parent, j));
@@ -472,6 +479,7 @@ fn connected(
     }
     let place = |parts: Vec<Part>| {
         let polygons: Vec<Vec<Vec3>> = parts.iter().map(|p| p.polygon.clone()).collect();
+        let directions = parts.iter().map(|p| p.direction).collect();
         let (min, max) = bbox_of(polygons.iter().flatten().copied())?;
         let faces = [0, 1].map(|side| {
             let used: BTreeSet<usize> = parts.iter().map(|p| p.triangles[side]).collect();
@@ -495,6 +503,7 @@ fn connected(
             min,
             max,
             polygons,
+            directions,
             touching,
             faces,
         })
@@ -734,19 +743,24 @@ pub(super) fn measure(
     let mut found = vec![0.0; places.len()];
     let mut interfaces = Vec::with_capacity(places.len());
     for whole in std::mem::take(&mut model.interfaces) {
-        let own: Vec<(usize, &Place)> = places
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| (p.a, p.b) == (whole.a, whole.b))
+        let same = |&(_, p): &(usize, &Place)| (p.a, p.b) == (whole.a, whole.b);
+        let own = places.iter().enumerate().filter(same);
+        let polygons: Vec<(usize, &[Vec3], Vec3)> = own
+            .flat_map(|(k, p)| {
+                let of = p.polygons.iter().zip(&p.directions);
+                of.map(move |(polygon, &towards)| (k, polygon.as_slice(), towards))
+            })
             .collect();
-        let polygons = own
-            .iter()
-            .flat_map(|&(k, p)| p.polygons.iter().map(move |q| (k, &q[..])));
-        let index = polygon_index(polygons);
+        let index = polygon_index(polygons.iter().map(|p| p.1).enumerate());
         let mut parts: BTreeMap<usize, Vec<Overlap>> = BTreeMap::new();
         for o in whole.overlaps {
-            if let Some(at) = index.nearest(centre(&o.polygon), h + d) {
-                parts.entry(at.id).or_default().push(o);
+            let [na, nb] = [o.a, o.b].map(|k| model.facets[k].normal);
+            let Some(towards) = facing(na, nb) else {
+                continue;
+            };
+            let side = |k: usize| alike(polygons[k].2, towards);
+            if let Some(at) = index.nearest_of(centre(&o.polygon), h + d, side) {
+                parts.entry(polygons[at.id].0).or_default().push(o);
             }
         }
         for (k, overlaps) in parts {
@@ -1245,6 +1259,16 @@ mod tests {
             assert_eq!(all.len(), 2, "clip first: {clip_first}");
             assert!((area - 200.0).abs() < 1e-6, "{area} mm²");
             assert!((mesh - 200.0).abs() < 1e-6, "{mesh} mm² on the mesh");
+            // The chords of a round sheet are off it by more than half its thickness.
+            let lowered = |mut mesh: TetMesh| {
+                mesh.nodes.iter_mut().for_each(|p| p[2] -= 0.07);
+                mesh
+            };
+            let mut model = found(&problem, meshes(2).into_iter().map(lowered).collect());
+            measure(&problem, &mut model, &all, 5.0, &[]).unwrap();
+            for i in &model.interfaces {
+                assert!((i.joint.area - 100.0).abs() < 1e-6, "{} mm²", i.joint.area);
+            }
         }
     }
 

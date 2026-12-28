@@ -323,12 +323,23 @@ impl NearestTriangles {
 
     /// The triangle nearest to `p` within `d` (inclusive); ties go to the lower number.
     pub(crate) fn nearest(&self, p: Vec3, d: f64) -> Option<Nearest> {
+        self.nearest_of(p, d, |_| true)
+    }
+
+    /// [`NearestTriangles::nearest`] of the triangles whose number is `wanted`.
+    pub(crate) fn nearest_of(
+        &self,
+        p: Vec3,
+        d: f64,
+        wanted: impl Fn(usize) -> bool,
+    ) -> Option<Nearest> {
         let env = AABB::from_corners(
             [p[0] - d, p[1] - d, p[2] - d],
             [p[0] + d, p[1] + d, p[2] + d],
         );
         let mut best: Option<Nearest> = None;
-        for t in self.tree.locate_in_envelope_intersecting(env) {
+        let near = self.tree.locate_in_envelope_intersecting(env);
+        for t in near.filter(|t| wanted(t.id)) {
             let (q, bary) = closest_on_triangle(p, t.tri.a, t.tri.b, t.tri.c);
             let dist = norm(sub(p, q));
             if dist > d {
