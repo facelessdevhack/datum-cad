@@ -1,6 +1,6 @@
-//! The places of the finished machine where a connector has its two parts joined, or a spring has
-//! its two bearings. A place is a frame (mm, in the deliverable's coordinates): where the two mate
-//! frames meet, or that of the spring's first bearing.
+//! How often the finished machine needs what a connector or a spring installs. A place is a kind of
+//! hardware between two bodies at one frame (mm, in the deliverable's coordinates): where the two
+//! mate frames meet, or the two bearings of a spring.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,8 +11,9 @@ use crate::span::Span;
 use crate::spring::{SpringBindings, SpringEnd};
 use crate::tree_walk::{walk, Frame};
 
-/// The most places of one part of one connector or spring in one deliverable.
-const MAX_PLACES: usize = 1_000_000;
+/// The most places of the parts of all connectors and springs together that are kept of one
+/// deliverable.
+const MAX_RECORDS: usize = 2_000_000;
 /// The most shapes and copies that are followed in one deliverable.
 const MAX_STEPS: usize = 4_000_000;
 
@@ -85,6 +86,80 @@ impl Frames {
 
     fn iter(&self) -> impl Iterator<Item = &Transform> {
         self.cells.values().flatten()
+    }
+}
+
+/// One of the two sides of a place: the body and the frame there. The sense of the axis and the
+/// turn about it are not part of it.
+#[derive(Clone, Copy)]
+struct End {
+    body: ShapeId,
+    at: [f64; 3],
+    axis: [f64; 3],
+}
+
+impl End {
+    fn new(body: ShapeId, frame: &Transform) -> Self {
+        End {
+            body,
+            at: frame.trans,
+            axis: frame.z_axis(),
+        }
+    }
+
+    fn same(&self, other: &End) -> bool {
+        let all =
+            |a: [f64; 3], b: [f64; 3], by: f64| (0..3).all(|k| (a[k] - by * b[k]).abs() <= AXIS);
+        self.body == other.body
+            && (0..3).all(|k| (self.at[k] - other.at[k]).abs() <= ORIGIN)
+            && (all(self.axis, other.axis, 1.0) || all(self.axis, other.axis, -1.0))
+    }
+}
+
+/// Values by a pair of ends, either way round.
+struct Pairs<V> {
+    /// By the grid cell of the first end's origin.
+    cells: BTreeMap<[i64; 3], Vec<usize>>,
+    entries: Vec<([End; 2], V)>,
+}
+
+impl<V> Pairs<V> {
+    fn new() -> Self {
+        Pairs {
+            cells: BTreeMap::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn find(&self, [a, b]: &[End; 2]) -> Option<usize> {
+        [a, b].into_iter().find_map(|end| {
+            let lo: [i64; 3] = std::array::from_fn(|k| cell(k, end.at[k], -ORIGIN));
+            let hi: [i64; 3] = std::array::from_fn(|k| cell(k, end.at[k], ORIGIN));
+            (0..8u32).find_map(|choice| {
+                let of = |k: usize| if choice >> k & 1 == 1 { hi[k] } else { lo[k] };
+                if (0..3).any(|k| choice >> k & 1 == 1 && lo[k] == hi[k]) {
+                    return None;
+                }
+                let near = self.cells.get(&std::array::from_fn(of))?;
+                near.iter().copied().find(|&i| {
+                    let [c, d] = &self.entries[i].0;
+                    (a.same(c) && b.same(d)) || (a.same(d) && b.same(c))
+                })
+            })
+        })
+    }
+
+    /// The value of `ends`, `new` where there was none.
+    fn entry(&mut self, ends: [End; 2], new: impl FnOnce() -> V) -> &mut V {
+        let i = self.find(&ends).unwrap_or_else(|| {
+            let key = std::array::from_fn(|k| cell(k, ends[0].at[k], 0.0));
+            let near = self.cells.entry(key);
+            near.or_insert_with(|| Vec::with_capacity(1))
+                .push(self.entries.len());
+            self.entries.push((ends, new()));
+            self.entries.len() - 1
+        });
+        &mut self.entries[i].1
     }
 }
 
@@ -187,52 +262,125 @@ fn spring_joint(
     })
 }
 
-/// The springs of one deliverable: each site with how it joins its bearings and the places found.
-/// Two sites with one line of the list at one first bearing are one spring (one written again on a
-/// copy): each keeps its own, a copy counts for the first site that reaches it.
-fn count_springs(
-    design: &Design,
-    springs: Vec<(usize, Joint, Frames)>,
-    made: &mut BTreeMap<Counted, usize>,
-) {
-    let mut taken: BTreeMap<crate::bom::LineKey, Frames> = BTreeMap::new();
-    let mut counts = vec![0usize; springs.len()];
-    for own in [true, false] {
-        for ((si, joint, places), count) in springs.iter().zip(&mut counts) {
-            let site = design.spring_sites.get(*si);
-            let Some(key) = site.and_then(|s| crate::bom::site_line_key(design, s)) else {
-                continue;
+/// One thing that the bill of materials counts.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Item {
+    Adhesive,
+    Line(crate::bom::LineKey),
+}
+
+/// What one connector or spring installs at each of its places.
+pub(crate) fn installs(design: &Design, of: Counted) -> Vec<(Item, usize)> {
+    let mut items: Vec<Item> = Vec::new();
+    match of {
+        Counted::Connector(c) => {
+            let Some(connector) = design.connectors.get(c) else {
+                return Vec::new();
             };
-            let taken = taken.entry(key).or_insert_with(|| Frames {
-                spin_free: true,
-                ..Frames::default()
+            let panel_nut = connector.panel_nut.and_then(|n| match n.nut {
+                crate::ir::NutRef::Standard(index) => Some(index),
+                crate::ir::NutRef::Solid(_) => None,
             });
-            let frames: Vec<&Transform> = match own {
-                true => joint.own.iter().collect(),
-                false => places.iter().collect(),
-            };
-            for frame in frames {
-                if own || !taken.contains(frame) {
-                    taken.add(*frame);
-                    *count += 1;
+            let bought = connector.bought().chain(panel_nut);
+            let parts = bought.filter_map(|i| design.standard_parts.get(i));
+            items.extend(parts.map(|p| Item::Line(crate::bom::line_key(p))));
+            if connector.kind == ConnectorKind::Glued {
+                items.push(Item::Adhesive);
+            }
+        }
+        Counted::SpringSite(s) => {
+            let site = design.spring_sites.get(s);
+            let key = site.and_then(|s| crate::bom::site_line_key(design, s));
+            items.extend(key.map(Item::Line));
+        }
+    }
+    let mut counted: BTreeMap<Item, usize> = BTreeMap::new();
+    for item in items {
+        *counted.entry(item).or_default() += 1;
+    }
+    counted.into_iter().collect()
+}
+
+/// A connector or spring that can have places.
+struct Statement {
+    of: Counted,
+    sides: [Side; 2],
+    items: Vec<(Item, usize)>,
+    /// The first statement that is written on the same shapes at the same frames. Statements
+    /// written alike are each installed; written in another way (on a copy) they are one with what
+    /// is there already.
+    alike: usize,
+}
+
+/// A connector or spring that has places.
+struct Placed {
+    /// The first deliverable that has one.
+    emit: usize,
+    /// The most of each item that is counted for it in one deliverable.
+    quantity: BTreeMap<Item, usize>,
+}
+
+/// What [`places_made`] found.
+#[derive(Default)]
+pub(crate) struct Made(BTreeMap<Counted, Placed>);
+
+impl Made {
+    /// How many of `item` are counted for `of`, which installs `once` at each place. Without a
+    /// place it is what is written.
+    pub(crate) fn quantity(&self, of: Counted, item: &Item, once: usize) -> usize {
+        self.0
+            .get(&of)
+            .map_or(once, |p| p.quantity.get(item).copied().unwrap_or(0))
+    }
+
+    /// The first deliverable that has `of` at a place.
+    pub(crate) fn first_emit(&self, of: Counted) -> Option<usize> {
+        self.0.get(&of).map(|p| p.emit)
+    }
+}
+
+/// Count one deliverable: at each place, the statements written alike that need the most.
+fn count(statements: &[Statement], places: &Pairs<Vec<usize>>, emit: usize, made: &mut Made) {
+    let mut here: BTreeMap<usize, BTreeMap<&Item, usize>> = BTreeMap::new();
+    for (_, reaching) in &places.entries {
+        let mut sums: BTreeMap<(&Item, usize), usize> = BTreeMap::new();
+        for &s in reaching {
+            here.entry(s).or_default();
+            for (item, n) in &statements[s].items {
+                *sums.entry((item, statements[s].alike)).or_default() += n;
+            }
+        }
+        let mut most: BTreeMap<&Item, (usize, usize)> = BTreeMap::new();
+        for (&(item, alike), &n) in &sums {
+            let best = most.entry(item).or_insert((n, alike));
+            if n > best.0 {
+                *best = (n, alike);
+            }
+        }
+        for &s in reaching {
+            for (item, n) in &statements[s].items {
+                if most.get(item).is_some_and(|m| m.1 == statements[s].alike) {
+                    *here.entry(s).or_default().entry(item).or_default() += n;
                 }
             }
         }
     }
-    for ((si, ..), count) in springs.iter().zip(counts) {
-        let most = made.entry(Counted::SpringSite(*si)).or_insert(0);
-        *most = count.max(*most);
+    for (s, quantity) in here {
+        let placed = made.0.entry(statements[s].of).or_insert_with(|| Placed {
+            emit,
+            quantity: BTreeMap::new(),
+        });
+        for (item, n) in quantity {
+            let most = placed.quantity.entry(item.clone()).or_default();
+            *most = n.max(*most);
+        }
     }
 }
 
-/// At how many places each connector that needs hardware or adhesive, and each spring that is a
-/// line of the list, is made in the deliverable of `roots` that has the most. What is made
-/// nowhere is not listed; a spring that another site counts is listed with 0. `Err` with the first
-/// whose places are too many to follow.
-pub(crate) fn places_made(
-    design: &Design,
-    roots: &[ShapeId],
-) -> Result<BTreeMap<Counted, usize>, Counted> {
+/// The connectors and springs that need hardware or adhesive, and at how many places of the
+/// deliverables (`roots`, each with the number of its `emit`). `Err` with the one with the most
+/// places where these are too many to follow.
+pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result<Made, Counted> {
     let needs = |c: &Connector| {
         c.kind == ConnectorKind::Glued || c.bought().next().is_some() || c.panel_nut.is_some()
     };
@@ -248,15 +396,36 @@ pub(crate) fn places_made(
             let both = sides(design, [a.interface, s.b.interface])?;
             Some((Counted::SpringSite(si), both))
         });
-    let counted: Vec<(Counted, [Side; 2])> = connectors.chain(springs).collect();
-    let mut made = BTreeMap::new();
-    if counted.is_empty() {
+    let shape_of = |side: &Side| {
+        let interface = design.interfaces.get(side.interface);
+        interface.map(|i| i.face.shape)
+    };
+    let mut written: Pairs<usize> = Pairs::new();
+    let mut statements: Vec<Statement> = Vec::new();
+    let mut bodies: Vec<[ShapeId; 2]> = Vec::new();
+    for (of, sides) in connectors.chain(springs) {
+        let [Some(a), Some(b)] = [shape_of(&sides[0]), shape_of(&sides[1])] else {
+            continue;
+        };
+        let ends = [End::new(a, &sides[0].frame), End::new(b, &sides[1].frame)];
+        let number = statements.len();
+        let alike = *written.entry(ends, || number);
+        bodies.push([a, b].map(|s| crate::history::strip_rigid_transforms(design, s)));
+        statements.push(Statement {
+            of,
+            sides,
+            items: installs(design, of),
+            alike,
+        });
+    }
+    let mut made = Made::default();
+    if statements.is_empty() {
         return Ok(made);
     }
-    // Per shape the sides (number in `counted`, side) that it provides.
+    // Per shape the sides (number of the statement, side) that it provides.
     let mut provides: BTreeMap<ShapeId, Vec<(usize, usize)>> = BTreeMap::new();
-    for (c, (_, both)) in counted.iter().enumerate() {
-        for (s, side) in both.iter().enumerate() {
+    for (c, statement) in statements.iter().enumerate() {
+        for (s, side) in statement.sides.iter().enumerate() {
             if let Some(i) = design.interfaces.get(side.interface) {
                 provides.entry(i.face.shape).or_default().push((c, s));
             }
@@ -271,8 +440,11 @@ pub(crate) fn places_made(
         below[id] = material.any(|(_, i)| has[i.0]);
         has[id] = below[id] || provides.contains_key(&ShapeId(id));
     }
+    let springs = statements
+        .iter()
+        .any(|s| matches!(s.of, Counted::SpringSite(_)));
     let mut seen = BTreeSet::new();
-    for &root in roots.iter().filter(|r| seen.insert(**r)) {
+    for &(emit, root) in roots.iter().filter(|r| seen.insert(r.1)) {
         let graph = crate::assembly::build_graph_for(design, root);
         // Only an assembly is solved: a part alone stands where it was built.
         let solved =
@@ -287,25 +459,27 @@ pub(crate) fn places_made(
                 at.unwrap_or(Transform::IDENTITY)
             })
             .collect();
-        let mut found: Vec<[Frames; 2]> = counted
+        let mut found: Vec<[Frames; 2]> = statements
             .iter()
-            .map(|(of, _)| {
-                let spin_free = matches!(of, Counted::SpringSite(_));
+            .map(|statement| {
+                let spin_free = matches!(statement.of, Counted::SpringSite(_));
                 [(); 2].map(|()| Frames {
                     spin_free,
                     ..Frames::default()
                 })
             })
             .collect();
-        let mut full = None;
+        let mut records = 0;
         let mut record = |found: &mut Vec<[Frames; 2]>, id: ShapeId, at: &Transform| {
             for &(c, s) in provides.get(&id).into_iter().flatten() {
-                let (of, both) = &counted[c];
-                found[c][s].add(at.compose(&both[s].frame));
-                if found[c][s].len > MAX_PLACES {
-                    full.get_or_insert(*of);
+                if records > MAX_RECORDS {
+                    break;
                 }
+                let before = found[c][s].len;
+                found[c][s].add(at.compose(&statements[c].sides[s].frame));
+                records += found[c][s].len - before;
             }
+            records <= MAX_RECORDS
         };
         let mut budget = MAX_STEPS;
         let mut whole = true;
@@ -318,35 +492,32 @@ pub(crate) fn places_made(
                 let Some(at) = m.at else {
                     return false;
                 };
-                record(&mut found, id, &at);
-                below.get(id.0) == Some(&true)
+                whole &= record(&mut found, id, &at);
+                whole && below.get(id.0) == Some(&true)
             });
+            if !whole {
+                break;
+            }
         }
         // A group that was taken apart can have an interface as a whole.
         for &group in &graph.groups {
-            record(&mut found, group, &Transform::IDENTITY);
-        }
-        if let Some(of) = full {
-            return Err(of);
+            whole &= record(&mut found, group, &Transform::IDENTITY);
         }
         if !whole {
             let most = |c: &usize| found[*c][0].len.max(found[*c][1].len);
-            let worst = (0..counted.len()).max_by_key(most).unwrap_or(0);
-            return Err(counted[worst].0);
+            let worst = (0..statements.len()).max_by_key(most).unwrap_or(0);
+            return Err(statements[worst].of);
         }
-        let springs = counted
-            .iter()
-            .any(|c| matches!(c.0, Counted::SpringSite(_)));
         let bindings = springs.then(|| SpringBindings::new(design, &graph));
-        let mut sprung = Vec::new();
-        for (&(of, both), [a, b]) in counted.iter().zip(&found) {
-            let joint = match of {
+        let mut places: Pairs<Vec<usize>> = Pairs::new();
+        for (number, (statement, [a, b])) in statements.iter().zip(&found).enumerate() {
+            let interface = statement.sides[0].interface;
+            let joint = match statement.of {
                 Counted::Connector(ci) => {
                     // What the assembly itself joins is a place.
                     let edges = graph.edges.iter().filter(|e| e.connector == ci);
                     let own = edges.filter_map(|edge| {
                         let part = graph.parts.get(edge.a)?;
-                        let interface = both[0].interface;
                         let frame =
                             crate::assembly::interface_member_frame(design, interface, part.shape);
                         Some(poses.get(edge.a)?.compose(&frame.ok()??))
@@ -364,26 +535,18 @@ pub(crate) fn places_made(
             let Some(joint) = joint else {
                 continue;
             };
-            let mut places = Frames {
-                spin_free: a.spin_free,
-                ..Frames::default()
-            };
-            for &frame in &joint.own {
-                places.add(frame);
-            }
-            for frame in a.iter() {
-                if b.contains(&frame.compose(&joint.twist)) {
-                    places.add(*frame);
+            let copies = a.iter().filter(|f| b.contains(&f.compose(&joint.twist)));
+            let [first, second] = bodies[number];
+            for frame in joint.own.iter().chain(copies) {
+                let other = frame.compose(&joint.twist);
+                let ends = [End::new(first, frame), End::new(second, &other)];
+                let reaching = places.entry(ends, Vec::new);
+                if reaching.last() != Some(&number) {
+                    reaching.push(number);
                 }
             }
-            if let Counted::SpringSite(si) = of {
-                sprung.push((si, joint, places));
-            } else if places.len > 0 {
-                let most = made.entry(of).or_insert(0);
-                *most = places.len.max(*most);
-            }
         }
-        count_springs(design, sprung, &mut made);
+        count(&statements, &places, emit, &mut made);
     }
     Ok(made)
 }

@@ -27,7 +27,7 @@
 
 use crate::ir::{Design, Process, StandardPart};
 use crate::material::WireMaterialId;
-use crate::places::Counted;
+use crate::places::{Counted, Item};
 use crate::spring::{Compression, SpringKind};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -121,28 +121,26 @@ impl Bom {
         let poses = crate::mounting::applies(design)
             && emits.iter().filter(|(_, root)| root.is_some()).count() > 1;
         let plan = (has_hinge || poses).then(|| crate::part_plan::plan_named_parts(design, emits));
-        let held = plan
-            .as_ref()
-            .filter(|plan| !plan.repeated_poses.is_empty())
-            .map(|plan| FirstHolders::new(design, emits, plan));
         let mut groups: BTreeMap<LineKey, usize> = BTreeMap::new();
-        // Each installation consumes its hardware, even when several bolts refer
-        // to the same let-bound catalog part. A loose purchased item counts once.
-        // An installation first held by another pose of a machine is that machine's.
-        let mut installed = vec![0usize; design.standard_parts.len()];
-        let mut referenced = vec![false; design.standard_parts.len()];
-        let roots: Vec<_> = emits.iter().filter_map(|&(_, root)| root).collect();
-        // A connector is made once at every place of the machine that has its two parts joined,
-        // a spring at every one that has its two bearings.
+        let roots: Vec<_> = emits
+            .iter()
+            .enumerate()
+            .filter_map(|(e, &(_, root))| Some((e, root?)))
+            .collect();
+        // What is installed is counted at every place of the machine that has it.
         let mut uncounted = None;
         let places = crate::places::places_made(design, &roots).unwrap_or_else(|c| {
             uncounted = c.span(design).map(|span| (c, span));
-            BTreeMap::new()
+            Default::default()
         });
-        let at = |of| places.get(&of).copied().unwrap_or(1);
-        let made = |c: usize| at(Counted::Connector(c));
-        for (c, connector) in design.connectors.iter().enumerate() {
-            let counted = held.as_ref().is_none_or(|h| h.counts_connector(c));
+        // An installation first held by another pose of a machine is that machine's.
+        let held = plan
+            .as_ref()
+            .filter(|plan| !plan.repeated_poses.is_empty())
+            .map(|plan| FirstHolders::new(design, emits, plan, &places));
+        // A loose purchased item, which no connector installs, counts once.
+        let mut referenced = vec![false; design.standard_parts.len()];
+        for connector in &design.connectors {
             let panel_nut = connector.panel_nut.and_then(|n| match n.nut {
                 crate::ir::NutRef::Standard(index) => Some(index),
                 crate::ir::NutRef::Solid(_) => None,
@@ -151,32 +149,40 @@ impl Bom {
                 if let Some(seen) = referenced.get_mut(index) {
                     *seen = true;
                 }
-                if let Some(qty) = installed.get_mut(index).filter(|_| counted) {
-                    *qty = qty.saturating_add(made(c));
-                }
             }
         }
-        for (index, part) in design.standard_parts.iter().enumerate() {
-            // A part that no connector installs is a loose one.
-            let qty = if referenced[index] {
-                installed[index]
-            } else {
-                1
-            };
-            if qty > 0 {
-                let sum = groups.entry(line_key(part)).or_insert(0);
-                *sum = sum.saturating_add(qty);
-            }
+        for (part, _) in design
+            .standard_parts
+            .iter()
+            .zip(&referenced)
+            .filter(|(_, referenced)| !**referenced)
+        {
+            *groups.entry(line_key(part)).or_insert(0) += 1;
         }
         // Each site in a checked design belongs to at least one emitted assembly.
         // A site ID is the same physical application in every view of that assembly.
-        for (i, site) in design.spring_sites.iter().enumerate() {
-            if held.as_ref().is_some_and(|h| !h.counts_site(i)) {
-                continue;
-            }
-            if let Some(key) = site_line_key(design, site) {
-                let sum = groups.entry(key).or_insert(0);
-                *sum = sum.saturating_add(at(Counted::SpringSite(i)));
+        let connectors =
+            (0..design.connectors.len())
+                .map(Counted::Connector)
+                .filter(|&of| match of {
+                    Counted::Connector(c) => held.as_ref().is_none_or(|h| h.counts_connector(c)),
+                    Counted::SpringSite(_) => true,
+                });
+        let sites = (0..design.spring_sites.len())
+            .filter(|&i| held.as_ref().is_none_or(|h| h.counts_site(i)))
+            .map(Counted::SpringSite);
+        let mut adhesive_joints = 0usize;
+        for of in connectors.chain(sites) {
+            for (item, once) in crate::places::installs(design, of) {
+                let qty = places.quantity(of, &item, once);
+                match item {
+                    Item::Adhesive => adhesive_joints = adhesive_joints.saturating_add(qty),
+                    Item::Line(key) if qty > 0 => {
+                        let sum = groups.entry(key).or_insert(0);
+                        *sum = sum.saturating_add(qty);
+                    }
+                    Item::Line(_) => {}
+                }
             }
         }
 
@@ -208,17 +214,6 @@ impl Bom {
             })
             .collect();
 
-        // A glued joint first held by another pose of a machine is that machine's bond.
-        let adhesive_joints = design
-            .connectors
-            .iter()
-            .enumerate()
-            .filter(|&(c, connector)| {
-                connector.kind == crate::ir::ConnectorKind::Glued
-                    && held.as_ref().is_none_or(|h| h.counts_connector(c))
-            })
-            .map(|(c, _)| made(c))
-            .fold(0, usize::saturating_add);
         Bom {
             lines,
             adhesive_joints,
@@ -236,7 +231,7 @@ impl Bom {
         };
         let message = format!(
             "{what} cannot be counted: the copies of the parts {joins} are too many to follow (at \
-             most 1,000,000 places of one part, and 4,000,000 shapes and copies in a deliverable)"
+             most 2,000,000 places of parts, and 4,000,000 shapes and copies in a deliverable)"
         );
         let error = crate::diag::Diagnostic::error(message, span);
         Some(error.with_code("E0359"))
@@ -345,7 +340,8 @@ impl Bom {
 /// first emit holding it is such a pose — the rule the print plan counts printed coils by.
 /// A connector is held by an emit whose graph has it as an edge (the hardware its
 /// assembled STEP places); a site by an emit whose graph resolves both its seats. One that no
-/// emit holds is counted, as before.
+/// emit holds is counted, as before. A place of one ([`crate::places`]) holds it, too: a copied
+/// group has no edge of its own.
 struct FirstHolders {
     connectors: Vec<Option<usize>>,
     sites: Vec<Option<usize>>,
@@ -357,6 +353,7 @@ impl FirstHolders {
         design: &Design,
         emits: &[(&str, Option<crate::ir::ShapeId>)],
         plan: &crate::part_plan::PartPlan,
+        places: &crate::places::Made,
     ) -> Self {
         let mut held = FirstHolders {
             connectors: vec![None; design.connectors.len()],
@@ -382,6 +379,15 @@ impl FirstHolders {
                     first.get_or_insert(e);
                 }
             }
+        }
+        let earlier = |first: &mut Option<usize>, of| {
+            *first = (*first).into_iter().chain(places.first_emit(of)).min();
+        };
+        for (c, first) in held.connectors.iter_mut().enumerate() {
+            earlier(first, Counted::Connector(c));
+        }
+        for (s, first) in held.sites.iter_mut().enumerate() {
+            earlier(first, Counted::SpringSite(s));
         }
         held
     }

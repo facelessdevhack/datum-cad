@@ -2083,3 +2083,197 @@ fn every_kind_of_spring_is_counted_per_copy() {
         assert_eq!(springs_billed(example, members), [2], "{example}");
     }
 }
+
+/// `SPRUNG` with `before` its obligation and `members` as its assembly; `pair` is base and cap.
+fn sprung(before: &str, members: &str) -> (usize, usize) {
+    let source = SPRUNG
+        .replace("    obligation(", &format!("{before}    obligation("))
+        .replace(
+            "    return assembly(base, cap);",
+            &format!("    let pair = union(base, cap);\n    return assembly({members});"),
+        );
+    bought(&source)
+}
+
+/// The quantity and the bonds in the bill of `source`.
+fn bought(source: &str) -> (usize, usize) {
+    let r = compile(source);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let bom = datum_core::bom::Bom::of_emits(r.design.as_ref().expect("an IR"), &r.emits);
+    assert!(bom.error().is_none(), "{:?}", bom.error());
+    (bom.total_qty(), bom.adhesive_joints)
+}
+
+const SECOND_SPRING: &str = "    spring(a, b, coil);\n";
+
+// Value: protects=two springs written at one site are two at every copy, and writing one of them again on a copy adds none; fails_when=places hold no number, or the first spring takes the place of the second; why_new=the count was for one site at a place; seam=none; no_claim=does not check that two coils fit one seat
+#[test]
+fn two_springs_at_one_site_are_two_at_every_copy() {
+    let moved = "pair, move(pair, 100mm, 0mm, 0mm)";
+    assert_eq!(sprung(SECOND_SPRING, moved).0, 4);
+    let three = "pair, move(pair, 100mm, 0mm, 0mm), move(pair, 200mm, 0mm, 0mm)";
+    assert_eq!(sprung(SECOND_SPRING, three).0, 6);
+}
+
+/// Base and cap once more, 100 mm along x, glued together and to the first base.
+const AGAIN: &str = "    let base2 = move(base, 100mm, 0mm, 0mm);
+    let cap2 = move(cap, 100mm, 0mm, 0mm);
+    let j = move(cylinder(1mm, 1mm, datum_z()), 100mm, 0mm, 0mm);
+    glue(provide(base.j, Seat { d: 1mm }, j), provide(base2.j, Seat { d: 1mm }, j));
+    glue(provide(base2.deck2, Seat { d: 1mm }, move(deck, 100mm, 0mm, 0mm)),
+         provide(cap2.deck2, Seat { d: 1mm }, move(top, 100mm, 0mm, 0mm)));
+";
+
+fn again(written: &str) -> (usize, usize) {
+    let source = SPRUNG.replace(
+        "    return assembly(base, cap);",
+        &format!("{AGAIN}{written}    return assembly(base, cap, base2, cap2);"),
+    );
+    bought(&source)
+}
+
+// Value: protects=glue and springs written again on a copy, from either end, are the ones that are there; fails_when=each connector or spring has places of its own; why_new=#484, and a spring declared from the opposite end was listed twice; seam=none; no_claim=none
+#[test]
+fn what_is_written_again_on_a_copy_is_one() {
+    let same = "    let a2 = provide(base2.s, Seat { d: 18mm }, move(pin, 100mm, 0mm, 0mm));
+    let b2 = provide(cap2.s, Seat { d: 18mm }, move(hole, 100mm, 0mm, 0mm));
+    spring(a2, b2, coil);\n";
+    let opposite = "    let down = rotate(cylinder(1mm, 1mm, datum_z()), 1, 0, 0, 180deg);
+    let a2 = provide(cap2.s, Seat { d: 18mm }, move(down, 112mm, 12mm, 0mm));
+    let b2 = provide(base2.s, Seat { d: 18mm }, move(down, 112mm, 12mm, 4mm));
+    let rod = provide(base2.rod, Seat { d: 13mm }, move(pin, 100mm, 0mm, 0mm));
+    spring(a2, b2, coil, spring_rod(rod, 0.7mm));\n";
+    // Two springs, and the bonds: one between the two bases and one in each pair.
+    assert_eq!(again(""), (2, 3));
+    assert_eq!(again(same), (2, 3));
+    assert_eq!(again(opposite), (2, 3));
+}
+
+// Value: protects=a screw written again on a copy is one screw, and other hardware written there is added; fails_when=places are kept per connector, or one connector takes the whole place; why_new=#484 for bought parts; seam=none; no_claim=that the two fit one hole
+#[test]
+fn a_screw_written_again_on_a_copy_is_one_screw() {
+    let written = |hardware: &str| {
+        let body = format!(
+            "{BOLTED}    let up = move(base, 100mm, 0mm, 0mm);
+    let top = move(lid, 100mm, 0mm, 0mm);
+    bolt(provide(up.t, S {{ d: 3mm }}, move(cylinder(3mm, 1mm, datum_z()), 115mm, 15mm, 12mm)),
+         provide(top.h, S {{ d: 3mm }}, move(cylinder(3mm, 1mm, datum_z()), 115mm, 15mm, 0mm)),
+         {hardware});
+    glue(provide(base.j, S {{ d: 3mm }}, move(cylinder(1mm, 1mm, datum_z()), 100mm, 0mm, 0mm)),
+         provide(up.j, S {{ d: 3mm }}, move(cylinder(1mm, 1mm, datum_z()), 100mm, 0mm, 0mm)));
+    emit assembly(base, lid, up, top);\n"
+        );
+        billed(&body).0
+    };
+    assert_eq!(written("cap_screw(M3, 10)"), 2);
+    // One screw at each of the two places, and the washer at one.
+    assert_eq!(written("cap_screw(M3, 10), plain_washer(M3)"), 3);
+}
+
+// Value: protects=the order of the members changes no count; fails_when=a place is read from the way the walk reached a part; why_new=a second reader saw a pair lost with the cap listed first; seam=none; no_claim=does not show on this branch after the merge of v0.46.32.0
+#[test]
+fn the_order_of_the_members_changes_no_count() {
+    for members in [
+        "cap, base, move(union(base, cap), 100mm, 0mm, 0mm)",
+        "base, cap, move(union(base, cap), 100mm, 0mm, 0mm)",
+        "cap, base, move(union(cap, base), 100mm, 0mm, 0mm)",
+    ] {
+        assert_eq!(sprung("", members), (2, 2), "{members}");
+    }
+}
+
+/// `examples/compression_spring_travel.datum` without its spring, its keeper held by `keeper`,
+/// with the members `members` in the poses 32 mm and 28 mm; `pair` is all three parts.
+fn travel(keeper: &str, members: &str) -> (usize, usize) {
+    let example = include_str!("../../../examples/compression_spring_travel.datum");
+    let from = example.find("    let a = provide(").expect("the spring");
+    let to = example.find("    return assembly(").expect("the members");
+    let source = format!("{}{}", &example[..from], &example[to..])
+        .replace(
+            "    glue(provide(base.keeper_seat",
+            "    KEEPER(provide(base.keeper_seat",
+        )
+        .replace("keeper_bore));", &format!("keeper_bore){keeper});"))
+        .replace("KEEPER", if keeper.is_empty() { "glue" } else { "bolt" })
+        .replace(
+            "    return assembly(base, plunger, keeper);",
+            &format!(
+                "    let pair = union(base, plunger, keeper);\n    return assembly({members});"
+            ),
+        );
+    bought(&source)
+}
+
+// Value: protects=two poses of one machine are bought once also where the pair is copied as a group; fails_when=the prints of the copied group, which differ between the poses, make two machines, or a copy without an edge of its own is not held by its pose; why_new=#483; seam=none; no_claim=the files of the export
+#[test]
+fn two_poses_with_a_copied_pair_are_bought_once() {
+    let beside = "pair, move(pair, 300mm, 0mm, 0mm)";
+    let copies = "move(pair, 300mm, 0mm, 0mm), move(pair, 600mm, 0mm, 0mm)";
+    for members in [beside, copies] {
+        assert_eq!(travel("", members), (0, 2), "{members}");
+        assert_eq!(travel(", cap_screw(M3, 10)", members), (2, 0), "{members}");
+    }
+    let spring = include_str!("../../../examples/compression_spring_travel.datum").replace(
+        "    return assembly(base, plunger, keeper);",
+        &format!("    let pair = union(base, plunger, keeper);\n    return assembly({beside});"),
+    );
+    assert_eq!(bought(&spring), (2, 2));
+}
+
+// Value: protects=two machines with copied groups that differ in what is installed or in their number of copies are each bought; fails_when=copied groups are compared by their parts alone; why_new=the comparison of groups is new with #483; seam=none; no_claim=none
+#[test]
+fn machines_with_copied_groups_that_differ_are_each_bought() {
+    let example = include_str!("../../../examples/compression_spring_travel.datum");
+    let from = example.find("fn plunger_fixture").expect("the fixture");
+    let to = example.find("fn main").expect("main");
+    let fixture = |name: &str, screw: &str, members: &str| {
+        let own = &example[from..to];
+        let own = &own[..own.find("    let a = provide(").expect("the spring")];
+        let own = own
+            .replace("plunger_fixture", name)
+            .replace("    glue(", "    bolt(")
+            .replace(
+                "keeper_bore));",
+                &format!("keeper_bore), cap_screw({screw}));"),
+            );
+        format!(
+            "{own}    let pair = union(base, plunger, keeper);\n    return assembly({members});\n}}\n"
+        )
+    };
+    let two = "move(pair, 300mm, 0mm, 0mm), move(pair, 600mm, 0mm, 0mm)";
+    let three =
+        "move(pair, 300mm, 0mm, 0mm), move(pair, 600mm, 0mm, 0mm), move(pair, 900mm, 0mm, 0mm)";
+    let both = |screw: &str, members: &str| {
+        bought(&format!(
+            "{}{}{}fn main() {{\n    process fdm;\n    emit one();\n    emit two(at: 28mm);\n}}\n",
+            &example[..from],
+            fixture("one", "M3, 10", two),
+            fixture("two", screw, members),
+        ))
+        .0
+    };
+    assert_eq!(both("M3, 10", two), 2);
+    assert_eq!(both("M3, 12", two), 4);
+    assert_eq!(both("M3, 10", three), 5);
+}
+
+// Value: protects=the limit counts what is kept, so memory does not grow with the number of connectors and springs; fails_when=each may keep as many places as one alone; why_new=100 springs in 100,000 pairs built 20,000,000 records; seam=none; no_claim=the memory in bytes
+#[test]
+fn places_of_all_connectors_together_are_limited() {
+    let mut body = String::from(
+        "    let base = box(30mm, 30mm, 12mm);
+    let lid = box(30mm, 30mm, 5mm);\n",
+    );
+    for x in [5, 15, 25] {
+        body += &format!(
+            "    glue(provide(base.a{x}, S {{ d: 3mm }}, move(cylinder(1mm, 1mm, datum_z()), {x}mm, 15mm, 12mm)),
+         provide(lid.a{x}, S {{ d: 3mm }}, move(cylinder(1mm, 1mm, datum_z()), {x}mm, 15mm, 0mm)));\n"
+        );
+    }
+    body += "    let row = linear_pattern(union(base, lid), 400, 100mm, datum_z());
+    emit assembly(linear_pattern(row, 1000, 100000mm, datum_z()));\n";
+    let r = design(&body);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let bom = datum_core::bom::Bom::of_emits(r.design.as_ref().expect("an IR"), &r.emits);
+    assert_eq!(bom.error().and_then(|e| e.code).as_deref(), Some("E0359"));
+}
