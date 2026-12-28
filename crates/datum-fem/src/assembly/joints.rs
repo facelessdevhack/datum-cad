@@ -27,6 +27,14 @@ const SAME_PLACE: f64 = 0.01;
 /// A play of exactly the closed gap is one, whatever its last digits are, mm.
 pub(super) const ROUNDING: f64 = 1e-6;
 
+/// Faces with at most this share of the closed gap between them touch in the design, however
+/// far the triangles of a curved face are off it.
+const SURELY_CLOSED: f64 = 0.8;
+
+/// A place touches in the design when at least this share of its area does: a round face that
+/// is just the closed gap away does so along a line.
+const TOUCHING_SHARE: f64 = 0.01;
+
 pub(super) type Triangle = [Vec3; 3];
 
 /// The part of a facet of `b` that lies over a facet of `a` within the contact distance.
@@ -45,6 +53,7 @@ pub(super) struct OnMesh {
     pub(super) area: f64,
     pub(super) exact_area: f64,
     pub(super) closed_area: f64,
+    pub(super) gap_missed: bool,
 }
 
 impl OnMesh {
@@ -65,6 +74,7 @@ pub(crate) struct Place {
     b: usize,
     area: f64,
     closed: f64,
+    surely_closed: bool,
     min: Vec3,
     max: Vec3,
     polygons: Vec<Vec<Vec3>>,
@@ -85,6 +95,10 @@ impl Place {
 
     fn centre(&self) -> Vec3 {
         scale(add(self.min, self.max), 0.5)
+    }
+
+    fn touches(&self) -> bool {
+        self.closed >= TOUCHING_SHARE * self.area
     }
 
     /// Whether `found` mm² of it are all of it on a mesh with elements of `h` mm here.
@@ -303,7 +317,8 @@ pub(super) fn places(problem: &AssemblyProblem<'_>) -> Vec<Place> {
                 for p in outside_threads(problem, [(a, na), (b, nb)], o.polygon) {
                     let within = |play: f64| area(&clip(&p, |x| play - dot(sub(x, from), na)));
                     let touching = within(closed + ROUNDING);
-                    polygons.push((p, touching));
+                    let surely = within(SURELY_CLOSED * closed) > 0.0;
+                    polygons.push((p, touching, surely));
                 }
             }
             out.extend(connected(a, b, polygons));
@@ -312,7 +327,7 @@ pub(super) fn places(problem: &AssemblyProblem<'_>) -> Vec<Place> {
     out
 }
 
-fn connected(a: usize, b: usize, polygons: Vec<(Vec<Vec3>, f64)>) -> Vec<Place> {
+fn connected(a: usize, b: usize, polygons: Vec<(Vec<Vec3>, f64, bool)>) -> Vec<Place> {
     let index = polygon_index(
         polygons
             .iter()
@@ -320,7 +335,7 @@ fn connected(a: usize, b: usize, polygons: Vec<(Vec<Vec3>, f64)>) -> Vec<Place> 
             .map(|(i, p)| (i, p.0.as_slice())),
     );
     let mut parent: Vec<usize> = (0..polygons.len()).collect();
-    for (i, (polygon, _)) in polygons.iter().enumerate() {
+    for (i, (polygon, ..)) in polygons.iter().enumerate() {
         for &p in polygon {
             for j in index.within(p, SAME_PLACE) {
                 let (x, y) = (root(&mut parent, i), root(&mut parent, j));
@@ -329,7 +344,7 @@ fn connected(a: usize, b: usize, polygons: Vec<(Vec<Vec3>, f64)>) -> Vec<Place> 
         }
     }
     let mut places: BTreeMap<usize, Place> = BTreeMap::new();
-    for (i, (polygon, closed)) in polygons.into_iter().enumerate() {
+    for (i, (polygon, closed, surely)) in polygons.into_iter().enumerate() {
         let Some((min, max)) = bbox_of(polygon.iter().copied()) else {
             continue;
         };
@@ -338,12 +353,14 @@ fn connected(a: usize, b: usize, polygons: Vec<(Vec<Vec3>, f64)>) -> Vec<Place> 
             b,
             area: 0.0,
             closed: 0.0,
+            surely_closed: false,
             min,
             max,
             polygons: Vec::new(),
         });
         place.area += area(&polygon);
         place.closed += closed;
+        place.surely_closed |= surely;
         for k in 0..3 {
             place.min[k] = place.min[k].min(min[k]);
             place.max[k] = place.max[k].max(max[k]);
@@ -513,6 +530,7 @@ pub(super) fn measure(
     local: &[LocalSize],
 ) -> Result<(), FemError> {
     let d = problem.contact_distance;
+    let closed = closed_gap(d) + ROUNDING;
     let surfaces = Surfaces::new(problem);
     let element = |p: &Place| {
         let centre = p.centre();
@@ -562,6 +580,16 @@ pub(super) fn measure(
         for (sum, area) in found.iter_mut().zip(areas) {
             *sum += area;
         }
+        let mut seen = vec![false; places.len()];
+        for p in &mut i.pairs {
+            p.g0 = surfaces.play(a, b, p.location, h + d);
+            match place(p.location).filter(|&k| places[k].touches()) {
+                Some(k) => seen[k] |= p.g0 <= closed,
+                None => p.g0 = f64::INFINITY,
+            }
+        }
+        i.joint.gap_missed =
+            !i.tied && own().any(|(k, p)| p.surely_closed && p.touches() && !seen[k]);
     }
     interfaces.retain(|i| i.joint.exact_area > 0.0);
     model.interfaces = interfaces;
@@ -666,11 +694,14 @@ mod tests {
         let problem = with_surfaces(&parts, CONTACT, &surfaces);
         let mut found: Vec<_> = places(&problem)
             .iter()
-            .map(|p| (p.area.round(), p.closed.round()))
+            .map(|p| (p.area.round(), p.closed.round(), p.touches()))
             .collect();
         found.sort_by(|x, y| x.0.total_cmp(&y.0));
         // The feet stand 0, 0.05, 0.2 and 0.4 mm above the plate; the contact distance is 0.3 mm.
-        assert_eq!(found, [(4.0, 4.0), (16.0, 0.0), (50.0, 50.0)]);
+        assert_eq!(
+            found,
+            [(4.0, 4.0, true), (16.0, 0.0, false), (50.0, 50.0, true)]
+        );
     }
 
     #[test]
@@ -762,6 +793,29 @@ mod tests {
                 );
             }
             other => panic!("the post stands on nothing: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn faces_touch_by_their_play_in_the_geometry_not_on_the_mesh() {
+        let parts = Parts::new(crate::LoadCase::new("play"));
+        for (play, touching) in [(0.2, false), (0.05, true)] {
+            let low = ([0.0; 3], [10.0, 10.0, 5.0]);
+            let up = ([0.0, 0.0, 5.0 + play], [10.0, 10.0, 5.0]);
+            let surfaces = [surface(&[low]), surface(&[up])];
+            let problem = with_surfaces(&parts, CONTACT, &surfaces);
+            // On the mesh the upper block is 0.02 mm away, whatever its play.
+            let near = ([0.0, 0.0, 5.02], up.1);
+            let mesh = |b: (Vec3, Vec3)| block(b.0, b.1, [2, 2, 1]);
+            let mut model = bodies(vec![mesh(low), mesh(near)]);
+            let no_thread = vec![false; model.facets.len()];
+            find_interfaces(&problem, &mut model, &no_thread);
+            measure(&problem, &mut model, &places(&problem), 5.0, &[]).unwrap();
+            let i = &model.interfaces[0];
+            assert!(!i.pairs.is_empty() && !i.joint.gap_missed);
+            for p in &i.pairs {
+                assert_eq!(p.g0 <= 0.1, touching, "{play} mm of play: {}", p.g0);
+            }
         }
     }
 

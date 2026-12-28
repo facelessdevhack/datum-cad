@@ -71,8 +71,8 @@ use datum_core::geom::{
     GeometryResult, Handle, PointClass,
 };
 use datum_fem::assembly::{
-    closed_gap, AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, AssemblyReported,
-    AssemblySolution, Body, Fastener, FastenerKind, InterfaceModel,
+    closed_gap, joint_gaps, AssemblyAnalysis, AssemblyConvergence, AssemblyProblem,
+    AssemblyReported, AssemblySolution, Body, Fastener, FastenerKind, InterfaceModel,
 };
 use datum_fem::{
     Analysis, Bound, Convergence, ConvergencePolicy, CurvatureRefinement, Engine, Extremum,
@@ -1512,6 +1512,7 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             g.max_interlayer,
             |m, e| if e.value > m.value { e } else { m },
         );
+    let gaps = joint_gaps(&a.coarse, &a.refined);
     let joints = a
         .refined
         .interfaces
@@ -1522,20 +1523,10 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
                 .interfaces
                 .iter()
                 .find(|c| (c.a, c.b) == (i.a, i.b));
-            // A gap only where this joint measured one on BOTH levels (contact, faces that
-            // touch in the design): never a `0` for a tied joint or one with only play.
-            let measures =
-                |r: &datum_fem::assembly::InterfaceReport| !r.tied && r.closed_points > 0;
-            let gap = match other {
-                Some(c) if measures(i) && measures(c) => {
-                    Some(if c.max_gap.value > i.max_gap.value {
-                        c.max_gap
-                    } else {
-                        i.max_gap
-                    })
-                }
-                _ => None,
-            };
+            let gap = gaps
+                .iter()
+                .find(|g| g.bodies == (i.a, i.b))
+                .map(|g| g.envelope());
             FemJointReport {
                 a: i.a,
                 b: i.b,
@@ -1597,6 +1588,7 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             governing: rep.governing,
             deflection_member: rep.deflection_body,
             joint_gap: rep.joint_gap.as_ref().map(extremum),
+            gaps_missed: rep.gaps_missed.clone(),
             joints,
             fasteners,
         })),

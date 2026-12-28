@@ -818,3 +818,47 @@ fn a_connector_whose_parts_do_not_meet_is_not_measured() {
     assert!(all.contains("[W0810]"), "{all}");
     assert!(all.contains("joins `plate` and `beam` (rest)"), "{all}");
 }
+
+/// A pin with 0.2 mm of play all round in the hole of a base, and an arm that touches the base
+/// with 1 mm². On the coarse mesh the chords of the hole come nearer to the pin than 0.1 mm.
+const PIN_WITH_PLAY: &str = r#"
+struct Seat { w: Length }
+fn main() {
+    process fdm { infill: 1.0 };
+    let base = cut(box(40mm, 20mm, 10mm), move(cylinder(10.4mm, 12mm, datum_z()), 12mm, 10mm, -1mm));
+    let pin = move(cylinder(10mm, 38mm, datum_z()), 12mm, 10mm, 2mm);
+    let arm = cut(cut(cut(move(box(52mm, 10mm, 9mm), 28mm, 5mm, 10mm), move(box(52mm, 12mm, 3mm), 29mm, 4mm, 10mm)), move(box(3mm, 5mm, 3mm), 27mm, 4.5mm, 10mm)), move(box(3mm, 5mm, 3mm), 27mm, 10.5mm, 10mm));
+    provide(base.p, Seat { w: 1mm }, box(1mm, 1mm, 1mm));
+    provide(pin.p, Seat { w: 1mm }, box(1mm, 1mm, 1mm));
+    provide(base.q, Seat { w: 1mm }, box(1mm, 1mm, 1mm));
+    provide(arm.q, Seat { w: 1mm }, box(1mm, 1mm, 1mm));
+    rest(base.p, pin.p);
+    rest(base.q, arm.q);
+    let all = assembly(base, pin, arm);
+    all.material = pla;
+    let under = move(box(40mm, 20mm, 1mm), 0mm, 0mm, -1mm);
+    let top = move(box(20mm, 20mm, 1mm), 2mm, 0mm, 40mm);
+    let far = move(box(1mm, 20mm, 10mm), 80mm, 0mm, 12mm);
+    let pin_end = move(box(8mm, 8mm, 1mm), 8mm, 6mm, 1mm);
+    let arm_end = move(box(1mm, 20mm, 8mm), 27mm, 0mm, 12mm);
+    let side = move(box(1mm, 20mm, 10mm), 40mm, 0mm, 0mm);
+    let push = load_case(all, [fixture(under), fixture(top), fixture(far)],
+        [force(pin_end, (5N, 0N, 0N)), force(arm_end, (0N, 0N, 0.3N)), force(side, (-20N, 0N, 0N))], 4.5mm);
+    obligation(joint_gap(all, push) <= 0.1mm, fdm);
+    emit all;
+}
+"#;
+
+#[test]
+fn a_pin_that_touches_nothing_in_the_design_has_no_part_in_the_joint_gap() {
+    let (stdout, all, _) = simulate_passes("pin_with_play", PIN_WITH_PLAY);
+    let gap = number_after(&stdout, "note: all / push: joint gap ");
+    let arm = stdout
+        .lines()
+        .find(|l| l.starts_with("note: all / push: joint `base`–`arm`: contact, "))
+        .and_then(|l| l.split(", gap ").nth(1)?.split(' ').next()?.parse().ok());
+    assert_eq!(Some(gap), arm, "{all}");
+    let pin = "joint `base`–`pin`: contact, ";
+    let pin = stdout.lines().find(|l| l.contains(pin)).unwrap_or_default();
+    assert!(pin.contains("(nothing touches in the design)"), "{all}");
+}

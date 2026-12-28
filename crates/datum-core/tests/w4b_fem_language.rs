@@ -361,6 +361,7 @@ fn assembly_outcome(joint_gap: Option<f64>, joints: Vec<FemJointReport>) -> FemO
                 location: [40.0, 5.0, 10.0],
                 zone: None,
             }),
+            gaps_missed: Vec::new(),
             joints,
             fasteners: Vec::new(),
         }));
@@ -441,6 +442,28 @@ fn assembly_of(outcome: &mut FemOutcome) -> &mut FemAssemblyReport {
         panic!("not measured");
     };
     r.assembly.as_mut().expect("an assembly")
+}
+
+#[test]
+fn a_joint_without_a_gap_keeps_the_joint_gap_from_passing_but_not_from_failing() {
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(joint_gap(both, c) <= 0.05mm, fdm);",
+    ));
+    for (gap, status, code) in [
+        (Some(0.01), Status::Indeterminate, Some("W0808")),
+        (Some(0.08), Status::Fail, None),
+        (None, Status::Indeterminate, Some("W0808")),
+    ] {
+        let mut outcome = assembly_outcome(gap, vec![joint(false, 400.0, gap)]);
+        assembly_of(&mut outcome).gaps_missed = vec![(0, 2)];
+        let r = discharge_with(&d, &mut Scripted::new(outcome), &fem_opts());
+        let o = &r.results[0];
+        assert_eq!((o.status, o.code), (status, code), "{gap:?}: {}", o.detail);
+        if status == Status::Indeterminate {
+            assert!(o.detail.contains("was not measured on both mesh levels"));
+        }
+    }
 }
 
 #[test]

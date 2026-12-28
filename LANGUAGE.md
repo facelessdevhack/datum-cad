@@ -3041,13 +3041,15 @@ fn main() {
   a `tied()` case: a tied face never opens, so its gap is zero by the model, not a
   measurement), and only `<=` / `<` (an upper bound). When no contact joint has faces that touch
   in the design on both mesh levels (all play, nothing within the contact distance, every joint
-  glued) the gap measured nothing: `W0808` (INDETERMINATE), never `0 mm`. The joint rims (where an interface, a tied
+  glued) the gap measured nothing: `W0808` (INDETERMINATE), never `0 mm`. When one joint that
+  touches was not measured on both, the largest gap of the others can still fail the limit, but not
+  pass it (`W0808`). The joint rims (where an interface, a tied
   thread zone or a head's bearing ends) and each member's sharp re-entrant edges are edge zones
   like a fixture's rim (above): a singular peak there (the start of a thread's tie, a contact
   pair's boundary, a dovetail root, a screw head's edge) does not count in the member's safety
   factor and is a `W0816` naming the member.
   Both mesh levels are solved; each member is gated like a part, the joint gap on its OWN
-  scale: its change between the levels relative to the larger gap (at least 0.05 mm, half the
+  scale: the change of the joint that opens furthest, between the levels, relative to the larger gap (at least 0.05 mm, half the
   touching play — or the assembly's own deflection when that is smaller) within the 5 %
   deflection tolerance, else `W0802` — a gap doubling from 0.02 to 0.04 mm is no settled value
   however compliant the assembly, and on a stiff one deflecting 0.02 mm a gap growing from

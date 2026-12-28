@@ -957,6 +957,9 @@ pub struct FemAssemblyReport {
     /// mesh levels — every face pair has more play, none lie within the contact distance,
     /// or every joint is tied): `joint_gap` is then INDETERMINATE (`W0808`), never `0`.
     pub joint_gap: Option<FemExtremum>,
+    /// The contact joints (members `a`, `b`) that touch in the design and whose gap was not
+    /// measured on both mesh levels: an upper limit on `joint_gap` cannot pass.
+    pub gaps_missed: Vec<(usize, usize)>,
     /// The interfaces found (refined level, gap / pressure / slip the envelope).
     pub joints: Vec<FemJointReport>,
     /// The fasteners.
@@ -971,6 +974,12 @@ impl FemAssemblyReport {
         let idle = |m: &&FemMemberReport| stress(m) <= FEM_NO_STRESS * largest;
         let names = self.members.iter().filter(idle).map(|m| m.name.as_str());
         names.collect()
+    }
+
+    /// The joint of two members, for a message.
+    pub fn joint_name(&self, (a, b): (usize, usize)) -> String {
+        let name = |i: usize| self.members.get(i).map_or("?", |m| m.name.as_str());
+        format!("`{}`–`{}`", name(a), name(b))
     }
 }
 

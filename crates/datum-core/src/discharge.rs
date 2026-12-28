@@ -2298,6 +2298,16 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
     }
 }
 
+/// Which joints lack a gap that both mesh levels measured.
+pub fn fem_gaps_missed_text(asm: &crate::geom::FemAssemblyReport) -> String {
+    let joints: Vec<String> = asm.gaps_missed.iter().map(|&j| asm.joint_name(j)).collect();
+    format!(
+        "the gap of joint{} {} was not measured on both mesh levels",
+        if joints.len() == 1 { "" } else { "s" },
+        joints.join(", ")
+    )
+}
+
 /// The reason + fix of an INDETERMINATE FEM outcome in one line (the tool variants'
 /// messages carry their install hint already).
 pub fn fem_indeterminate_detail(i: &FemIndeterminate) -> String {
@@ -2707,6 +2717,8 @@ pub fn fem_obligation_result(
                                 .to_string()
                         } else if contact == 0 {
                             "every joint is tied (a tied face never opens)".to_string()
+                        } else if !asm.gaps_missed.is_empty() {
+                            fem_gaps_missed_text(asm)
                         } else {
                             format!(
                                 "no face of its {contact} contact joint{} touches in the \
@@ -2769,6 +2781,20 @@ pub fn fem_obligation_result(
     let mut status = evaluate_predicate(measured, pred);
     let mut code = None;
     let mut detail = verdict_detail(status, [measured; 2], pred);
+    let missed = report.assembly.as_ref();
+    let missed = missed.filter(|a| !a.gaps_missed.is_empty());
+    if let (Status::Pass, Metric::JointGap(_), Some(asm)) = (status, pred.metric, missed) {
+        status = Status::Indeterminate;
+        code = Some("W0808");
+        detail = format!(
+            "{}: the largest gap of the other joints, {}mm, is within the required {} {}mm, but \
+             this one may open further — give `load_case` a smaller mesh size",
+            fem_gaps_missed_text(asm),
+            trim(measured),
+            pred.op.symbol(),
+            trim(pred.threshold.value),
+        );
+    }
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");

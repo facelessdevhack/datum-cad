@@ -2375,7 +2375,9 @@ any threshold on nothing. The obligation is INDETERMINATE (exit 3); the case's o
 are unaffected. `datum simulate` notes `joint gap not measured (W0808)` and, per contact joint
 with only play, `gap not measured (nothing touches in the design)`. Message: `` load case `bend`:
 no joint gap was measured — no face of its 1 contact joint touches in the design on both mesh
-levels (every face pair has more play) … ``. **Fix:** model the joint's faces touching (a seat,
+levels (every face pair has more play) … ``. The same code when one touching joint was not measured
+on both mesh levels and the largest gap of the others is within the limit: `` the gap of joint
+`low`–`up` was not measured on both mesh levels: … `` (a gap that is too large already still fails). **Fix:** model the joint's faces touching (a seat,
 a rest, a dovetail flank modelled without play), or drop the `joint_gap` obligation if the parts
 are not meant to touch.
 

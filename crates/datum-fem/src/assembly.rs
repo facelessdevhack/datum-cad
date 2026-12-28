@@ -210,6 +210,8 @@ pub struct InterfaceReport {
     pub exact_area: f64,
     /// The part of the geometry's area that touches in the design ([`closed_gap`]), mm².
     pub closed_area: f64,
+    /// A place of it that touches in the design has no point on this mesh that measures its gap.
+    pub gap_missed: bool,
     /// The paired slave points that touch in the design (modelled gap ≤ the closed gap): where
     /// [`InterfaceReport::max_gap`] is measured. `0`: this interface measures no gap at all.
     pub closed_points: usize,
@@ -335,6 +337,9 @@ pub struct AssemblyReported {
     pub deflection_body: usize,
     /// The largest joint gap over all interfaces and both levels; `None` when a level measured none.
     pub joint_gap: Option<Extremum>,
+    /// The contact interfaces (`a`, `b`) that touch in the design and whose gap was not measured
+    /// on both levels.
+    pub gaps_missed: Vec<(usize, usize)>,
     /// Settled, or a mesh-limited upper bound (any body's flags).
     pub bound: Bound,
 }
@@ -390,6 +395,62 @@ impl AssemblyAnalysis {
     }
 }
 
+/// The gap of one interface that both mesh levels measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointGap {
+    /// The interface's bodies.
+    pub bodies: (usize, usize),
+    /// On the base level.
+    pub coarse: Extremum,
+    /// On the refined level.
+    pub refined: Extremum,
+}
+
+impl JointGap {
+    /// The larger of the two.
+    pub fn envelope(&self) -> Extremum {
+        if self.coarse.value > self.refined.value {
+            self.coarse
+        } else {
+            self.refined
+        }
+    }
+}
+
+/// The gap of every interface that measured one on both levels.
+pub fn joint_gaps(coarse: &AssemblySolution, refined: &AssemblySolution) -> Vec<JointGap> {
+    let on = |s: &AssemblySolution, bodies| {
+        let same = |i: &&InterfaceReport| (i.a, i.b) == bodies && measures_gap(i);
+        s.interfaces.iter().find(same).map(|i| i.max_gap)
+    };
+    let gap = |i: &InterfaceReport| {
+        let bodies = (i.a, i.b);
+        Some(JointGap {
+            bodies,
+            coarse: on(coarse, bodies)?,
+            refined: on(refined, bodies)?,
+        })
+    };
+    refined.interfaces.iter().filter_map(gap).collect()
+}
+
+/// The contact interfaces that touch in the design and lack a gap on one of the levels.
+fn gaps_missed(coarse: &AssemblySolution, refined: &AssemblySolution) -> Vec<(usize, usize)> {
+    let both = joint_gaps(coarse, refined);
+    let interfaces = || coarse.interfaces.iter().chain(&refined.interfaces);
+    let missed = |i: &InterfaceReport| {
+        let measured = both.iter().any(|g| g.bodies == (i.a, i.b));
+        !i.tied && (i.gap_missed || (measures_gap(i) && !measured))
+    };
+    let mut out: Vec<(usize, usize)> = interfaces()
+        .filter(|i| missed(i))
+        .map(|i| (i.a, i.b))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 pub fn assembly_convergence(
     coarse: &AssemblySolution,
     refined: &AssemblySolution,
@@ -418,40 +479,41 @@ pub fn assembly_convergence(
             }
         }
     }
-    let joint_gap = match (coarse.max_joint_gap(), refined.max_joint_gap()) {
-        (Some(gc), Some(gr)) => {
-            let deflection =
-                |s: &AssemblySolution| s.max_deflection().map_or(0.0, |(_, e)| e.value);
-            let displacement = deflection(coarse)
-                .max(deflection(refined))
-                .max(gc.value)
-                .max(gr.value);
-            let scale = gc
-                .value
-                .max(gr.value)
-                .max(JOINT_GAP_FLOOR.min(displacement));
-            let change = if gr.value == gc.value {
-                0.0
-            } else {
-                (gr.value - gc.value) / scale.max(f64::MIN_POSITIVE)
+    let gaps = joint_gaps(coarse, refined);
+    let largest = gaps.iter().flat_map(|g| [g.coarse.value, g.refined.value]);
+    let largest = largest.fold(0.0, f64::max);
+    if let Some(g) = gaps
+        .iter()
+        .max_by(|x, y| x.refined.value.total_cmp(&y.refined.value))
+    {
+        let (gc, gr) = (g.coarse, g.refined);
+        let deflection = |s: &AssemblySolution| s.max_deflection().map_or(0.0, |(_, e)| e.value);
+        let displacement = deflection(coarse).max(deflection(refined)).max(largest);
+        let scale = largest.max(JOINT_GAP_FLOOR.min(displacement));
+        let change = if gr.value == gc.value {
+            0.0
+        } else {
+            (gr.value - gc.value) / scale.max(f64::MIN_POSITIVE)
+        };
+        if !change.is_finite() || change > policy.deflection_tolerance {
+            return AssemblyConvergence::NonConverged {
+                body: None,
+                detail: NonConvergence {
+                    quantity: Quantity::JointGap,
+                    coarse: gc.value,
+                    refined: gr.value,
+                    relative_change: change,
+                    tolerance: policy.deflection_tolerance,
+                    location: gr.location,
+                },
             };
-            if !change.is_finite() || change > policy.deflection_tolerance {
-                return AssemblyConvergence::NonConverged {
-                    body: None,
-                    detail: NonConvergence {
-                        quantity: Quantity::JointGap,
-                        coarse: gc.value,
-                        refined: gr.value,
-                        relative_change: change,
-                        tolerance: policy.deflection_tolerance,
-                        location: gr.location,
-                    },
-                };
-            }
-            Some(if gc.value > gr.value { gc } else { gr })
         }
-        _ => None,
-    };
+    }
+    let joint_gap =
+        gaps.iter()
+            .map(JointGap::envelope)
+            .reduce(|x, y| if y.value > x.value { y } else { x });
+    let gaps_missed = gaps_missed(coarse, refined);
     let mut governing = 0;
     let mut deflection_body = 0;
     for (b, r) in bodies.iter().enumerate() {
@@ -502,6 +564,7 @@ pub fn assembly_convergence(
         deflection_body,
         max_deflection,
         joint_gap,
+        gaps_missed,
         bound,
         bodies,
     }))
@@ -1408,6 +1471,7 @@ fn interface_report(
         area: i.joint.area,
         exact_area: i.joint.exact_area,
         closed_area: i.joint.closed_area,
+        gap_missed: i.joint.gap_missed,
         closed_points,
         max_gap,
         max_slip,
@@ -1698,6 +1762,42 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(gap(Vec::new(), Vec::new()), None, "no joint at all");
+    }
+
+    #[test]
+    fn the_joint_gap_is_the_largest_of_the_joints_that_both_meshes_measured() {
+        let on = |b: usize, play: f64, gap: f64| {
+            let mut i = joint(play, 0.3, false);
+            (i.b, i.max_gap.value) = (b, gap);
+            i
+        };
+        let judged = |coarse: Vec<InterfaceReport>, refined: Vec<InterfaceReport>| {
+            let bodies = || vec![sol(10.0, 1.0, 1.0, 0.0); 3];
+            match judge(&level(bodies(), coarse), &level(bodies(), refined)) {
+                AssemblyConvergence::Converged(r) => {
+                    Ok((r.joint_gap.map(|g| g.value), r.gaps_missed))
+                }
+                AssemblyConvergence::NonConverged { detail, .. } => Err(detail.quantity),
+            }
+        };
+        // The other joint is measured on one mesh, and opens further there.
+        for (coarse, refined) in [(0.0, 0.2), (0.2, 0.0)] {
+            let other = |play| on(2, play, 0.07);
+            let answer = judged(
+                vec![on(1, 0.0, 0.035), other(coarse)],
+                vec![on(1, 0.0, 0.035), other(refined)],
+            );
+            assert_eq!(answer, Ok((Some(0.035), vec![(0, 2)])));
+        }
+        // Each joint is measured on one mesh only, both open equally far.
+        let answer = judged(vec![on(1, 0.0, 0.05)], vec![on(2, 0.0, 0.05)]);
+        assert_eq!(answer, Ok((None, vec![(0, 1), (0, 2)])));
+        // The joint that is the widest on the fine mesh was half as wide on the coarse one.
+        let answer = judged(
+            vec![on(1, 0.0, 0.2), on(2, 0.0, 0.1)],
+            vec![on(1, 0.0, 0.1), on(2, 0.0, 0.2)],
+        );
+        assert_eq!(answer, Err(Quantity::JointGap));
     }
 
     #[test]

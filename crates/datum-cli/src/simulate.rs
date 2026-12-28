@@ -33,9 +33,9 @@ use std::process::ExitCode;
 
 use datum_core::diag::SourceMap;
 use datum_core::discharge::{
-    discharge_fem, fem_edge_peak_warning, fem_indeterminate_code, fem_indeterminate_detail,
-    fem_indeterminate_span, fem_invalid_code, fem_invalid_span, fem_null_response,
-    fem_unloaded_warning, Status,
+    discharge_fem, fem_edge_peak_warning, fem_gaps_missed_text, fem_indeterminate_code,
+    fem_indeterminate_detail, fem_indeterminate_span, fem_invalid_code, fem_invalid_span,
+    fem_null_response, fem_unloaded_warning, Status,
 };
 use datum_core::fem_run::{run_fem_cases, FemCaseRun, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{FemBound, FemOutcome, FemReport, FemZone};
@@ -340,7 +340,14 @@ fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<Str
                 sig(j.exact_area),
                 sig(j.closed_area),
                 j.max_gap.as_ref().map_or_else(
-                    || "not measured (nothing touches in the design)".to_string(),
+                    || {
+                        let why = if a.gaps_missed.contains(&(j.a, j.b)) {
+                            "on both mesh levels"
+                        } else {
+                            "(nothing touches in the design)"
+                        };
+                        format!("not measured {why}")
+                    },
                     |g| format!("{} mm at {}", sig(g.value), point(&g.location))
                 ),
                 sig(j.max_slip),
@@ -360,6 +367,9 @@ fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<Str
              the design on both mesh levels"
         ),
     });
+    if !a.gaps_missed.is_empty() {
+        v.push(format!("{who}: {} (W0808)", fem_gaps_missed_text(a)));
+    }
     for f in &a.fasteners {
         let n = |x: Option<f64>| x.map_or("-".to_string(), |x| format!("{} N", sig(x)));
         v.push(format!(
