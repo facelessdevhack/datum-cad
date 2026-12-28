@@ -7613,8 +7613,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// no two shapes of a lowering share a face of the kernel. Shapes read back from the geometry
     /// cache never do, and the kernel joins two bodies in another way when a face of one IS a face of
     /// the other: its boxes, its files and what it can decide at all would tell which of them were read
-    /// back, and so how long the machine took to build them. (A shape the kernel cannot copy has a part
-    /// without geometry; it is handed out as it is.)
+    /// back, and so how long the machine took to build them. (A shape the backend cannot copy is handed
+    /// out as it is.)
     fn copy_for_another_parent(&mut self, id: ShapeId, h: Handle) -> Handle {
         let Ok(copy) = self.backend.copy_shape(h) else {
             return h;

@@ -4,13 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.46.6.0] - 2026-12-28
+## [0.46.9.0] - 2026-12-28
 
 ### Changed
 
 - `datum build` and `datum export` write smaller binary STL files by default. When rounding to 32-bit
   coordinates would lose detail, datum writes the affected file in ASCII and reports `W0517`.
   Use `--ascii-stl` to request text files explicitly.
+
+## [0.46.6.0] - 2026-12-28
+
+### Fixed
+
+- **The bytes of a shape no longer depend on how many threads were free.** Eight equal parts gave another file with one worker than with two, so
+  the geometry cache could hold two results for one design (#133).
+- **A volume that two bodies share and that cannot be told exactly is told as a range that certainly holds it**, so an obligation can pass or fail
+  on it instead of staying open. Two balls of triangles in nearly one place: "between 7057.27 and 7176.94 mm³" (#181, #238).
+- **Two nearly equal meshes are compared in 34 s instead of more than 15 minutes** (#181), and a ring of 30,000 triangles in its exact ring in 160 s
+  of CPU instead of 735 s (#238).
+- **Every kernel operation ends.** The limit of work grew with the number of faces, up to an hour for bodies of thousands of faces; it stops at 3 to 10
+  minutes now, about five times what the largest body tried so far needs (#129). One pair that is stopped no longer ends the check of all others.
 
 ## [0.46.5.0] - 2026-12-28
 
