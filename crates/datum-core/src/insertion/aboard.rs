@@ -61,7 +61,7 @@ pub(super) struct Aboard {
     depth: Vec<usize>,
     /// The bought bodies the machine may stand in though the design does not say so: what the ground
     /// part is attached to, goes through, is screwed to or sits in, what several parts stand on, and
-    /// what nothing fixes.
+    /// what nothing fixes and no joint moves.
     maybe_the_place: Vec<usize>,
 }
 
@@ -154,7 +154,15 @@ impl Aboard {
             }
             let several = |all: &BTreeSet<usize>| all.iter().filter(|&&h| held[h]).count() > 1;
             let between = several(&holders);
-            maybe_the_place |= holders.is_empty() || several(&fixed_to);
+            // (What slides or turns on the machine belongs to it; the machine may slide on what it stands in.)
+            let moves = graph.edges.iter().any(|e| {
+                let kind = design.connectors.get(e.connector).map(|c| c.kind);
+                let joint = kind.filter(|k| !matches!(k, ConnectorKind::Rest { .. }));
+                joint.is_some_and(|k| k.mech_joint().is_some())
+                    && body[e.a] != body[e.b]
+                    && !(place(e.a) || place(e.b) || e.b == 0)
+            });
+            maybe_the_place |= (holders.is_empty() && !moves) || several(&fixed_to);
             let body: Vec<usize> = (start..n).filter(|&m| body[m]).collect();
             if maybe_the_place {
                 read.maybe_the_place.extend(&body);
@@ -533,8 +541,14 @@ pub(super) fn in_a_place(
         [_] => ("counts as a part", "it"),
         _ => ("count as parts", "one of them"),
     };
+    // (They keep nothing else out: that they do not go in themselves may be for want of trying.)
+    let alone = order.blocked.iter().all(|m| named.contains(m));
+    let alone = match alone && !order.blocked.is_empty() {
+        true => "for which no way in was found and ",
+        false => "",
+    };
     order.detail.push_str(&format!(
-        "; {there_is} without {all}, which {counts} of the machine: if the machine stands in {one}, write {calls}"
+        "; {there_is} without {all}, {alone}which {counts} of the machine: if the machine stands in {one}, write {calls}"
     ));
     order
 }
@@ -1091,6 +1105,10 @@ mod tests {
             ("glue(base.s, servo.s);", false),
             ("attach(arm.s, servo.s);", false),
             ("attach(base.s, servo.s); place(servo);", false),
+            // (A pump on a rail of the machine is a part of it; the machine may slide on a bought one.)
+            ("rail(base.s, servo.s, 0mm, 1mm);", false),
+            ("pivot(arm.s, servo.s, 0deg, 10deg);", false),
+            ("rail(servo.s, base.s, 0mm, 1mm);", true),
         ] {
             let all: &[usize] = if wanted { &[3] } else { &[] };
             assert_eq!(maybe("", joins), all, "{joins}");
