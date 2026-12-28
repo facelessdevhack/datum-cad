@@ -52,6 +52,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion/aboard.rs      `reference(…)` geometry fixed to a part or nested with it goes along with it and is in the way wherever that is (`Aboard`; one rule for every search: ask `with_hardware` / `along` what moves, `present` what is in the way); set apart, with a step of its own, where nothing fixes it or nothing gets in otherwise; only what a design names with `place(…)` is left out, and `in_a_place` names what a machine that does not go together may stand in. `LocatedGeom::reload` is the one place that changes what goes along: it brings ways, hardware and memos up to date
     insertion/bench.rs       a group put together on its own before it goes in as one unit: how each part and each bolt comes off it there, past what else is on it (bought parts included)
     insertion/between.rs     a straight way without gaps: where between two samples of a sweep the bodies may meet, and one more sample there (collide/swept.rs says where: the common volume of two meshes on every pose of a stretch, `Between`)
+    insertion/shares.rs      what counts as nothing on a way (`Shares`): 0.01 mm³ for everything that moves, beyond what two parts share where they sit; that may stay, and not grow, until they are apart
     insertion/leads.rs       where the faces round a part lead it (`Leads`): the ways of what a link carries, of every part nothing else gets out, and of the search for a path with turns
     insertion/links.rs       a link of a ride's chain put together with what it carries, on the bench, along its mates or where the faces round a part lead it, and whether that is before its link is snapped on or when the chain is together in its straight line (`Loads`)
     insertion/threading.rs   a `rail_along` carriage threaded out along its path to an open end, or the track off its carriage(s), alone or as one unit with what it still carries (put together on the bench first), the bolts between and the environment geometry on them included; only what leaves moves, posed without the solver (certified by motion_check::travel_clearance); `Replay`, the same run for the mounting steps
@@ -640,8 +641,11 @@ connectors' mate axes (module docs "Located connectors: every mate axis, both wa
 verdict depends neither on a connector's operand order nor on which connector is declared first;
 each such candidate also sweeps its first step 8× finer. Between its samples every sweep looks where
 the meshes of the two bodies meet (`insertion/between.rs`), so nothing passes a wall in a gap but one
-thinner than about half the 0.02 mm step of that (`STEP_MM` in `collide/swept.rs` has the exact limit). A
-coaxial seat is excused at the seated pose alone: on the way out of it the overlap may shrink, not grow.
+thinner than about half the 0.02 mm step of that (`STEP_MM` in `collide/swept.rs` has the exact limit). More
+than 0.01 mm³ in the way of a part, a chain link or a bolt is a collision; the room of a tool may be cut
+by 1 mm³. What two parts share where the way starts goes by growth (`insertion/shares.rs`): a contact (up
+to `FILM_MM` over the cross-section of what moves) or a coaxial seat may stay shared until they are apart,
+and may shrink, not grow. A bolt has no such excuse.
 Without a mesh only the measured distance clears a stretch, or the two boxes where they share too little
 to matter. What that or the bound of the work leaves
 open is INDETERMINATE. When nothing leaves straight and no maneuver frees a part, both searches

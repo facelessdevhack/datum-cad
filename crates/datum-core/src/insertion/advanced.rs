@@ -4,7 +4,8 @@ use super::bench::{Piece, Workbench};
 use super::rigid_path::{self, JointTrial, Solid};
 use super::threading::Threading;
 use super::{
-    BBox, GeometryBackend, Judge, LocatedGeom, PathJoint, RigidPath, RigidWaypoint, Subassembly,
+    BBox, GeometryBackend, Judge, LocatedGeom, PathJoint, RigidPath, RigidWaypoint, Shares,
+    Subassembly,
 };
 use crate::assembly::SolveResult;
 use crate::discharge::Status;
@@ -290,6 +291,7 @@ impl RigidAssembly<'_, '_> {
                     let search = rigid_path::Search {
                         moving: &moving,
                         fixed: &fixed,
+                        shares: &|m, o| geom.shares_of(m, o),
                         envelopes: &[],
                         joints: &joint_data,
                         pivot,
@@ -469,8 +471,8 @@ pub(super) fn unmeasured(geom: &LocatedGeom<'_>, pair: &rigid_path::Unmeasured) 
     let names = crate::assembly::member_display_names(geom.design, geom.graph);
     let (a, b) = pair.get()?;
     let [a, b] = [a, b].map(|h| {
-        let x = geom.handles.iter().position(|&other| other == h);
-        super::dismantle::called(geom, &names, x.unwrap_or(usize::MAX)).1
+        let x = geom.whose(h).unwrap_or(usize::MAX);
+        super::dismantle::called(geom, &names, x).1
     });
     Some(format!("how far {a} is from {b}"))
 }
@@ -528,6 +530,7 @@ pub(super) fn hardware_path(
             let search = rigid_path::Search {
                 moving: &moving,
                 fixed: &fixed,
+                shares: &|_, _| Shares::HARDWARE,
                 envelopes: &[],
                 joints: &[],
                 pivot: rigid_path::center(&moving)?,

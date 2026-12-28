@@ -731,10 +731,8 @@ impl LocatedGeom<'_> {
                     spec.axis,
                     spec.travel,
                     spec.samples,
-                    &[spec.stat],
-                    &[spec.excused],
+                    &[(spec.stat, spec.shares)],
                     false,
-                    spec.allowance,
                 ),
                 Err(()) => Status::Indeterminate,
             };

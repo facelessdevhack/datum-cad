@@ -539,6 +539,23 @@ impl MeshInstance {
             .collect()
     }
 
+    /// The cross-section (mm²) of the body seen along the unit `axis`: its silhouette, where one part of
+    /// the body behind another counts too, but no more than that of its box.
+    pub(crate) fn across(&self, axis: V) -> f64 {
+        let (mesh, way) = (&*self.mesh, self.pose.inverse().apply_dir(axis));
+        let faces = (0..mesh.tris.len() as u32).map(|t| {
+            let [a, b, c] = mesh.tri(t);
+            dot(cross(sub(b, a), sub(c, a)), way).abs()
+        });
+        // (Half of each cross product is the triangle, and each line in and out passes two.)
+        let seen = 0.25 * faces.sum::<f64>();
+        let long = sub(mesh.bb.max, mesh.bb.min);
+        let boxed: f64 = (0..3)
+            .map(|k| way[k].abs() * long[(k + 1) % 3] * long[(k + 2) % 3])
+            .sum();
+        seen.min(boxed)
+    }
+
     /// The world box of the mesh at its pose (conservative for a rotation).
     pub fn world_box(&self) -> BBox {
         let b = self.mesh.bb.moved(&self.pose);
