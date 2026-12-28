@@ -314,7 +314,7 @@ const SAMPLE_TURN: f64 = std::f64::consts::FRAC_PI_4;
 fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>, Option<String>) {
     let even = |intervals: usize| -> Vec<f64> {
         (0..=intervals)
-            .map(|i| lo + (hi - lo) * i as f64 / intervals as f64)
+            .map(|i| crate::range_sample::sample(lo, hi, i, intervals))
             .collect()
     };
     let start = even(16);

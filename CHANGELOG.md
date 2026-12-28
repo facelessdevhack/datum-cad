@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.35.0] - 2026-12-28
+
+### Fixed
+
+- **A machine with a load, a spring or a stop is swept to the exact end of each joint's range.** For some ranges, for example -30° to 60°, the last
+  sample could land one rounding step above the upper limit, and the machine failed with `E0842` (#487).
+- An `at` that is computed and meets the end of the range apart from rounding (`0.1deg * 3` with a limit of `0.3deg`) is put on that end.
+
 ## [0.46.34.0] - 2026-12-28
 
 ### Changed

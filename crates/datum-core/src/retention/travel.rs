@@ -218,7 +218,7 @@ pub(super) fn probe_travel(
     let grid = |a: f64, b: f64| -> Vec<f64> {
         let count = (((b - a) / STATION_MM).ceil() as usize + 1).max(2);
         (0..count)
-            .map(|k| a + (b - a) * k as f64 / (count - 1) as f64)
+            .map(|k| crate::range_sample::sample(a, b, k, count - 1))
             .collect()
     };
     if rail.closed() {
