@@ -159,9 +159,12 @@ impl Bom {
         {
             *groups.entry(line_key(part)).or_insert(0) += 1;
         }
-        // A connector that joins nothing (W0368) has no hardware in the machine.
+        // A connector that joins nothing (W0368) has no hardware in the machine, and one that is
+        // written a second time no more than the first.
         let bodies: Vec<_> = roots.iter().map(|&(_, root)| root).collect();
-        let unjoined = crate::unjoined::unjoined(design, &bodies).joins_nothing;
+        let unjoined = crate::unjoined::unjoined(design, &bodies);
+        let bought =
+            |c: usize| !unjoined.joins_nothing.contains(&c) && !unjoined.repeats.contains(&c);
         // Each site in a checked design belongs to at least one emitted assembly.
         // A site ID is the same physical application in every view of that assembly.
         let connectors =
@@ -169,8 +172,7 @@ impl Bom {
                 .map(Counted::Connector)
                 .filter(|&of| match of {
                     Counted::Connector(c) => {
-                        !unjoined.contains(&c)
-                            && held.as_ref().is_none_or(|h| h.counts_connector(c))
+                        bought(c) && held.as_ref().is_none_or(|h| h.counts_connector(c))
                     }
                     Counted::SpringSite(_) => true,
                 });

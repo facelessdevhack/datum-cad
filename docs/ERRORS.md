@@ -860,8 +860,9 @@ word. Two cases are this error:
 - **One side is in an emitted ASSEMBLY**, the other in no emitted deliverable (a second call, or
   a whole part left out of the `emit`).
 - **Neither side is in an emitted assembly**, and what the connector stands on is built a second
-  time: the same operations with the same numbers as something that is emitted. The message names
-  the emitted part that has the equal shape.
+  time: the same operations with the same numbers as something that is emitted (bought parts by
+  their designation and sizes, minus zero as zero). The message names the emitted part that has the
+  equal shape.
 
 ```
 let base = cut(plate(), hole());                    // the hole IN the part
@@ -870,9 +871,14 @@ emit assembly(base, lid);
 ```
 Not reported: a connector on parts that this file does not emit (a print file of one part of a
 machine; `datum assembly` and `datum verify` say how many connectors they did not check), a
-connector between two parts built alike of which one is emitted (equal legs), one that repeats a
-connection the machine has, and one that any one of several deliverables has. A joint or dovetail
-that joins nothing keeps its own `E0723` / `E0794`.
+connector between two parts built alike of which one is emitted, moved or turned as it may be
+(equal legs), one that writes a connection of the emitted parts a second time, and one that any one
+of several deliverables has. A second writing is one that says all the same: kind, shapes,
+interface, hardware, range, home, pose and options; `datum bom` buys nothing for it. One that says
+something else is reported. A connector whose two parts are only in two separate `emit`s is not
+checked either: `datum assembly` and `datum verify` count it. A joint or dovetail that joins nothing
+keeps its own `E0723` / `E0794`. Where one call writes several such connectors, one message says
+how many.
 **Fix:** bind the feature once (`let pilot = hole();`), cut / fuse that name into the part and
 pass the same name to the connector — or, if the other side is a whole part, emit it with the
 assembly.
@@ -882,7 +888,7 @@ A side of the connector is on a shape that no part has, that nothing is built fr
 `let`, loop or parameter names: a builder call inside the connector's own line, with numbers that
 no emitted shape has (with the same numbers it is `E0368`). The connector is left out: it is not
 checked, `datum bom` lists no hardware for it, and `datum assembly` does not say that all
-fasteners are reachable.
+fasteners are reachable. Where one call writes several, one message says how many.
 **Fix:** bind the feature once with `let` and use that name in both places, or remove the
 connector.
 

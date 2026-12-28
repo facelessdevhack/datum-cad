@@ -1,4 +1,5 @@
-//! Connectors with a side in no emitted part, which every connector graph leaves out.
+//! Connectors that no deliverable has: a side is in no emitted part, or the two sides are in two
+//! separate emits.
 //!
 //! A file may emit some parts of a machine only, while its functions write all connectors: these are
 //! left out without a word. What a connector of an author's second call of a builder function stands
@@ -6,26 +7,34 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::assembly::{member_display_names, member_in_words, AssemblyGraph};
+use crate::assembly::{member_display_names, member_in_words};
 use crate::diag::{Diagnostic, Label};
+use crate::history::strip_rigid_transforms;
 use crate::ir::{
-    Connector, ConnectorKind, Design, PathId, Profile, ProfileId, Shape, ShapeId, ShapeKind,
+    Connector, ConnectorKind, Design, MechKind, PathId, Profile, ProfileId, RideAssembly, Shape,
+    ShapeId, ShapeKind,
 };
 use crate::seating::{construction_of, operands};
+use crate::span::Span;
 
 /// The connectors that the deliverables do not have, by index into [`Design::connectors`].
 #[derive(Debug, Default)]
 pub struct Unjoined {
-    /// `E0368` and `W0368`, in connector order.
+    /// `E0368` and `W0368`, one for each code and call, in connector order.
     pub(crate) diagnostics: Vec<Diagnostic>,
     /// Those of `W0368`: they join nothing, so nothing is bought for them.
     pub joins_nothing: BTreeSet<usize>,
-    /// Those on parts that are not emitted here, of which nothing is said: they are not checked.
+    /// Those that no one deliverable holds, of which nothing is said: they are not checked.
     pub not_checked: BTreeSet<usize>,
+    /// Those of `not_checked` whose two sides are emitted, each in an `emit` of its own.
+    pub apart: BTreeSet<usize>,
+    /// Those written a second time on shapes that are not emitted: the emitted ones have them,
+    /// so nothing more is bought.
+    pub repeats: BTreeSet<usize>,
 }
 
 /// What a side of a connector stands on.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Side {
     /// A shape in the construction of a deliverable.
     Emitted,
@@ -44,30 +53,59 @@ pub fn unjoined(design: &Design, roots: &[ShapeId]) -> Unjoined {
     if roots.is_empty() || design.connectors.is_empty() {
         return found;
     }
-    let emitted = construction_of(design, roots);
-    let is_emitted = |s: ShapeId| emitted.get(s.0) == Some(&true);
     let sides_of = |c: &Connector| {
         let shape = |i: usize| design.interfaces.get(i).map(|i| i.face.shape);
         Some([shape(c.a)?, shape(c.b)?])
     };
-    let mut connectors = design.connectors.iter();
-    if connectors.all(|c| sides_of(c).is_none_or(|s| s.into_iter().all(is_emitted))) {
+    // Whether one deliverable has both sides of each connector.
+    let mut together = vec![false; design.connectors.len()];
+    let mut emitted = vec![false; design.shapes.len()];
+    for &root in roots {
+        let of = construction_of(design, &[root]);
+        let has = |s: ShapeId| of.get(s.0) == Some(&true);
+        for (held, c) in together.iter_mut().zip(&design.connectors) {
+            *held |= sides_of(c).is_some_and(|s| s.into_iter().all(has));
+        }
+        emitted.iter_mut().zip(&of).for_each(|(e, &o)| *e |= o);
+    }
+    let checked = |(c, &held): (&Connector, &bool)| held || sides_of(c).is_none();
+    if design.connectors.iter().zip(&together).all(checked) {
         return found;
     }
-    let view = View::new(design, roots, emitted.clone());
-    // The connections that the machine has, so that a second copy of the whole of one is no loss.
-    let made: BTreeSet<String> = design
-        .connectors
-        .iter()
-        .filter(|c| sides_of(c).is_some_and(|s| s.into_iter().all(is_emitted)))
-        .map(|c| view.connection(c))
-        .collect();
+    let view = View::new(design, roots, emitted);
+    // The connections that are written on emitted parts, and those of them that are checked.
+    let mut made = BTreeSet::new();
+    let mut held_alike = BTreeSet::new();
+    for (conn, &held) in design.connectors.iter().zip(&together) {
+        let all_emitted = sides_of(conn)
+            .is_some_and(|s| s.into_iter().all(|s| view.emitted.get(s.0) == Some(&true)));
+        if all_emitted {
+            let written = view.written(conn);
+            if held {
+                held_alike.insert(written.clone());
+            }
+            made.insert(written);
+        }
+    }
+    // One diagnostic for each code and call, with the number of connectors that it is true of.
+    let mut told: Vec<(&str, Span, usize, Diagnostic)> = Vec::new();
+    let mut tell = |code, span, of: &dyn Fn() -> Diagnostic| match told
+        .iter_mut()
+        .find(|t| t.0 == code && t.1 == span)
+    {
+        Some(t) => t.2 += 1,
+        None => told.push((code, span, 1, of())),
+    };
     for (ci, conn) in design.connectors.iter().enumerate() {
         let Some(shapes) = sides_of(conn) else {
             continue;
         };
         let sides = shapes.map(|s| view.side(s));
         if sides.iter().all(|s| *s == Side::Emitted) {
+            if together.get(ci) == Some(&false) && !held_alike.contains(&view.written(conn)) {
+                found.not_checked.insert(ci);
+                found.apart.insert(ci);
+            }
             continue;
         }
         let ifaces = [conn.a, conn.b];
@@ -79,26 +117,93 @@ pub fn unjoined(design: &Design, roots: &[ShapeId]) -> Unjoined {
                 && view.in_assembly.get(shapes[i].0) == Some(&true)
         });
         if let Some(i) = held {
-            let d = view.one_side(conn, ifaces[1 - i], shapes[1 - i], &sides[1 - i]);
-            found.diagnostics.push(d);
+            tell("E0368", conn.span, &|| {
+                view.one_side(conn, ifaces[1 - i], shapes[1 - i], sides[1 - i])
+            });
+        } else if made.contains(&view.written(conn)) {
+            found.repeats.insert(ci);
         } else if sides.contains(&Side::Copy)
             && sides
                 .iter()
                 .all(|s| matches!(s, Side::Emitted | Side::Copy))
-            && !view.identical_parts(shapes, &sides)
-            && !made.contains(&view.connection(conn))
+            && !view.identical_parts(shapes, sides)
         {
-            found.diagnostics.push(view.copies(conn, shapes, &sides));
+            tell("E0368", conn.span, &|| view.copies(conn, shapes, sides));
         } else if let Some(i) = sides.iter().position(|s| *s == Side::Dead) {
             found.joins_nothing.insert(ci);
-            found
-                .diagnostics
-                .push(view.nothing(conn, ifaces[i], shapes[i]));
+            tell("W0368", conn.span, &|| {
+                view.nothing(conn, ifaces[i], shapes[i])
+            });
         } else {
             found.not_checked.insert(ci);
         }
     }
+    found.diagnostics = told
+        .into_iter()
+        .map(|(_, _, n, mut d)| {
+            if n > 1 {
+                d.message = format!(
+                    "{}. This call writes {n} connectors of which this is true",
+                    d.message
+                );
+            }
+            d
+        })
+        .collect();
     found
+}
+
+/// The word that stands in the source for a connector of this kind.
+fn word(kind: ConnectorKind) -> &'static str {
+    match kind {
+        ConnectorKind::Coaxial | ConnectorKind::FaceMate | ConnectorKind::GearMesh => "connect",
+        ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } => "bolt",
+        ConnectorKind::Bayonet { .. } => "bayonet",
+        ConnectorKind::Glued => "glue",
+        ConnectorKind::Nested => "nest",
+        ConnectorKind::PanelMount => "panel_mount",
+        ConnectorKind::Ball { .. }
+        | ConnectorKind::Hinge { .. }
+        | ConnectorKind::Peg { .. }
+        | ConnectorKind::Lock { .. }
+        | ConnectorKind::Dovetail { .. } => "joint",
+        ConnectorKind::Ride { .. } => "ride",
+        ConnectorKind::Screw { .. } => "screw",
+        ConnectorKind::Pivot { .. } => "pivot",
+        ConnectorKind::Flexure { .. } => "flexure_joint",
+        ConnectorKind::Slide { .. } => "slide",
+        ConnectorKind::Rail { .. } => "rail",
+        ConnectorKind::PathRail { .. } => "rail_along",
+        ConnectorKind::Rest { .. } => "rest",
+        ConnectorKind::Attach => "attach",
+    }
+}
+
+/// `text` (a `Debug` output) with minus zero written as zero, outside of its strings.
+fn plain(text: String) -> String {
+    if !text.contains("-0.0") {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let (mut quoted, mut escaped) = (false, false);
+    let mut rest = text.as_str();
+    while let Some(c) = rest.chars().next() {
+        let after = rest.strip_prefix("-0.0").filter(|after| {
+            !quoted && !after.starts_with(|c: char| c.is_ascii_digit() || c == 'e')
+        });
+        if let Some(after) = after {
+            out.push_str("0.0");
+            rest = after;
+            continue;
+        }
+        if c == '"' && !escaped {
+            quoted = !quoted;
+        }
+        escaped = c == '\\' && !escaped;
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 struct View<'d> {
@@ -108,17 +213,21 @@ struct View<'d> {
     in_assembly: Vec<bool>,
     /// Shapes built the same way (same operations, same numbers) have the same number.
     class: Vec<usize>,
+    /// The same for paths.
+    paths: Vec<PathId>,
     /// The shapes built from each shape.
     users: Vec<Vec<usize>>,
-    /// The classes of what the deliverables are built from.
-    emitted_classes: BTreeSet<usize>,
-    /// Each member of a deliverable: its class, its construction and its name in words.
-    members: Vec<(usize, Vec<bool>, String)>,
+    /// Whether all that is built from a shape is built like something emitted.
+    only_copies: Vec<bool>,
+    /// Each member of a deliverable: its class without its outer moves, and its name in words.
+    members: Vec<(usize, String)>,
+    /// The index into `members` of a member's shape.
+    member_of: BTreeMap<usize, usize>,
 }
 
 impl<'d> View<'d> {
     fn new(design: &'d Design, roots: &[ShapeId], emitted: Vec<bool>) -> Self {
-        let class = classes(design);
+        let (class, paths) = classes(design);
         let n = design.shapes.len();
         let mut users = vec![Vec::new(); n];
         for shape in &design.shapes {
@@ -128,85 +237,100 @@ impl<'d> View<'d> {
                 }
             }
         }
-        let emitted_classes = (0..n).filter(|&s| emitted[s]).map(|s| class[s]).collect();
-        let graphs: Vec<AssemblyGraph> = crate::joint::deliverable_graphs(design, roots);
-        let shapes_of = |g: &AssemblyGraph| g.parts.iter().map(|p| p.shape).collect::<Vec<_>>();
-        let several: Vec<ShapeId> = graphs
-            .iter()
-            .filter(|g| g.parts.len() > 1)
-            .flat_map(shapes_of)
-            .collect();
-        let in_assembly = construction_of(design, &several);
+        let emitted_classes: BTreeSet<usize> =
+            (0..n).filter(|&s| emitted[s]).map(|s| class[s]).collect();
+        // A shape is built from shapes with smaller ids only.
+        let mut only_copies = vec![false; n];
+        for s in (0..n).rev() {
+            only_copies[s] = match users[s].as_slice() {
+                [] => emitted_classes.contains(&class[s]),
+                of => of.iter().all(|&u| only_copies[u]),
+            };
+        }
+        let mut several = Vec::new();
         let mut members = Vec::new();
-        let mut seen = BTreeSet::new();
-        for graph in &graphs {
+        let mut member_of = BTreeMap::new();
+        for graph in &crate::joint::deliverable_graphs(design, roots) {
             let names = member_display_names(design, graph);
-            for (i, shape) in shapes_of(graph).into_iter().enumerate() {
-                if seen.insert(shape) {
-                    let of = construction_of(design, &[shape]);
-                    let class = class.get(shape.0).copied().unwrap_or(usize::MAX);
-                    members.push((class, of, member_in_words(&names, i)));
+            for (i, part) in graph.parts.iter().enumerate() {
+                let shape = part.shape;
+                if graph.parts.len() > 1 {
+                    several.push(shape);
                 }
+                member_of.entry(shape.0).or_insert_with(|| {
+                    let whole = strip_rigid_transforms(design, shape);
+                    let class = class.get(whole.0).copied().unwrap_or(usize::MAX);
+                    members.push((class, member_in_words(&names, i)));
+                    members.len() - 1
+                });
             }
         }
         View {
             design,
             emitted,
-            in_assembly,
+            in_assembly: construction_of(design, &several),
             class,
+            paths,
             users,
-            emitted_classes,
+            only_copies,
             members,
+            member_of,
         }
+    }
+
+    /// `from` and all that is built from them.
+    fn above(&self, from: impl IntoIterator<Item = usize>) -> BTreeSet<usize> {
+        let mut seen = BTreeSet::new();
+        let mut open: Vec<usize> = from.into_iter().collect();
+        while let Some(s) = open.pop() {
+            if seen.insert(s) {
+                open.extend(self.users.get(s).into_iter().flatten());
+            }
+        }
+        seen
+    }
+
+    /// The members that have one of `shapes` in their construction, the first one first.
+    fn holders(&self, shapes: impl IntoIterator<Item = usize>) -> BTreeSet<usize> {
+        let above = self.above(shapes).into_iter();
+        above
+            .filter_map(|s| self.member_of.get(&s).copied())
+            .collect()
     }
 
     /// The shapes built from `shape` that nothing is built from (itself, where nothing is).
     fn tops(&self, shape: ShapeId) -> Vec<usize> {
-        let mut seen = BTreeSet::new();
-        let mut open = vec![shape.0];
-        let mut tops = Vec::new();
-        while let Some(s) = open.pop() {
-            if !seen.insert(s) {
-                continue;
-            }
-            match self.users.get(s) {
-                Some(users) if !users.is_empty() => open.extend(users),
-                _ => tops.push(s),
-            }
-        }
-        tops
+        let mut tops = self.above([shape.0]);
+        tops.retain(|&s| self.users.get(s).is_none_or(Vec::is_empty));
+        tops.into_iter().collect()
     }
 
     fn side(&self, shape: ShapeId) -> Side {
         if self.emitted.get(shape.0) == Some(&true) {
-            return Side::Emitted;
-        }
-        let tops = self.tops(shape);
-        let copy = |s: &usize| {
-            let class = self.class.get(*s);
-            class.is_some_and(|c| self.emitted_classes.contains(c))
-        };
-        if tops.iter().all(copy) {
+            Side::Emitted
+        } else if self.only_copies.get(shape.0) == Some(&true) {
             Side::Copy
-        } else if tops == [shape.0] && !self.design.named_shapes.contains(&shape) {
+        } else if self.users.get(shape.0).is_none_or(Vec::is_empty)
+            && !self.design.named_shapes.contains(&shape)
+        {
             Side::Dead
         } else {
             Side::Elsewhere
         }
     }
 
-    /// The classes of the whole parts that a side is on: none for a copy of a feature.
-    fn whole_parts(&self, shape: ShapeId, side: &Side) -> Option<BTreeSet<usize>> {
-        if *side == Side::Emitted {
-            let holds = self
-                .members
-                .iter()
-                .filter(|m| m.1.get(shape.0) == Some(&true));
-            return Some(holds.map(|m| m.0).collect());
+    /// The classes of the whole parts that a side is on, moved or turned as they may be: none for
+    /// a copy of a feature.
+    fn whole_parts(&self, shape: ShapeId, side: Side) -> Option<BTreeSet<usize>> {
+        let class_of = |m: usize| self.members.get(m).map(|m| m.0);
+        if side == Side::Emitted {
+            let holds = self.holders([shape.0]).into_iter();
+            return Some(holds.filter_map(class_of).collect());
         }
         let tops = self.tops(shape).into_iter();
         tops.map(|t| {
-            let class = *self.class.get(t)?;
+            let whole = strip_rigid_transforms(self.design, ShapeId(t));
+            let class = *self.class.get(whole.0)?;
             self.members.iter().any(|m| m.0 == class).then_some(class)
         })
         .collect()
@@ -214,34 +338,186 @@ impl<'d> View<'d> {
 
     /// Whether the two sides are on two parts that are built alike (two equal legs, one of them
     /// emitted): a connector between those is not one that was meant for a single part.
-    fn identical_parts(&self, shapes: [ShapeId; 2], sides: &[Side; 2]) -> bool {
-        let [a, b] = [0, 1].map(|i| self.whole_parts(shapes[i], &sides[i]));
+    fn identical_parts(&self, shapes: [ShapeId; 2], sides: [Side; 2]) -> bool {
+        let [a, b] = [0, 1].map(|i| self.whole_parts(shapes[i], sides[i]));
         a.zip(b).is_some_and(|(a, b)| !a.is_disjoint(&b))
     }
 
-    /// Everything that says which connection `conn` is, by construction.
-    fn connection(&self, conn: &Connector) -> String {
-        let side = |i: usize| {
-            let Some(i) = self.design.interfaces.get(i) else {
+    fn class_of(&self, shape: ShapeId) -> Option<usize> {
+        self.class.get(shape.0).copied()
+    }
+
+    /// A bought part by its designation and sizes, whichever call wrote it.
+    fn hardware(&self, index: usize) -> String {
+        let part = self.design.standard_parts.get(index);
+        format!(
+            "{:?}",
+            part.map(|p| (&p.designation, p.kind.name(), &p.dimensions))
+        )
+    }
+
+    /// Everything that the author wrote of `conn`, by value: two connectors with the same are one
+    /// connection written twice.
+    fn written(&self, conn: &Connector) -> String {
+        let generated = |side: usize| match conn.kind {
+            // Names with a running number, which datum makes for every call.
+            ConnectorKind::Screw { .. }
+            | ConnectorKind::Ball { .. }
+            | ConnectorKind::Hinge { .. }
+            | ConnectorKind::Peg { .. }
+            | ConnectorKind::Lock { .. }
+            | ConnectorKind::Dovetail { .. }
+            | ConnectorKind::Ride { .. } => true,
+            ConnectorKind::PathRail { .. } => side == 0,
+            _ => false,
+        };
+        let side = |(side, i): (usize, usize)| {
+            let Some(iface) = self.design.interfaces.get(i) else {
                 return String::new();
             };
-            let class = |s: ShapeId| self.class.get(s.0).copied();
-            // `screw` makes a name of its own for every call.
-            let name = match conn.kind {
-                ConnectorKind::Screw { .. } => "",
-                _ => &i.face.name,
+            let name = if generated(side) {
+                ""
+            } else {
+                &iface.face.name
             };
             format!(
-                "{:?} {name} {:?} {:?}",
-                class(i.face.shape),
-                i.signature,
-                i.locator.map(class)
+                "{:?} {name:?} {:?} {:?} {:?} {:?} {:?}",
+                self.class_of(iface.face.shape),
+                iface.signature,
+                self.design.interface_values.get(&i),
+                self.design.interface_texts.get(&i),
+                iface.locator.and_then(|s| self.class_of(s)),
+                iface.frame,
             )
         };
-        let mut sides = [side(conn.a), side(conn.b)];
-        sides.sort();
-        let bought: Vec<usize> = conn.bought().collect();
-        format!("{} {bought:?} {sides:?}", conn.kind.name())
+        let mut sides = [(0, conn.a), (1, conn.b)].map(side);
+        // These say the same with their two sides swapped.
+        if matches!(
+            conn.kind,
+            ConnectorKind::Glued
+                | ConnectorKind::Coaxial
+                | ConnectorKind::FaceMate
+                | ConnectorKind::GearMesh
+        ) {
+            sides.sort();
+        }
+        let hardware = |i: Option<usize>| i.map(|i| self.hardware(i));
+        let panel_nut = conn.panel_nut.map(|n| {
+            let nut = match n.nut {
+                crate::ir::NutRef::Standard(i) => self.hardware(i),
+                crate::ir::NutRef::Solid(s) => format!("{:?}", self.class_of(s)),
+            };
+            (nut, n.panel_t)
+        });
+        plain(format!(
+            "{} {sides:?} {:?} {:?} {:?} {panel_nut:?} {:?} {:?}",
+            self.of_kind(conn.kind),
+            hardware(conn.fastener()),
+            hardware(conn.washer()),
+            hardware(conn.nut),
+            conn.cd_override,
+            conn.intended_free,
+        ))
+    }
+
+    /// What the kind of a connector says, with no number that only counts.
+    fn of_kind(&self, kind: ConnectorKind) -> String {
+        let design = self.design;
+        let class = |s: ShapeId| self.class_of(s);
+        let path = |p: PathId| self.paths.get(p.0).copied();
+        match kind {
+            // Its hardware is written by the caller.
+            ConnectorKind::Bolted { .. } => "bolt".to_owned(),
+            ConnectorKind::BoltedWithWasher { .. } => "bolt with washer".to_owned(),
+            ConnectorKind::Coaxial
+            | ConnectorKind::FaceMate
+            | ConnectorKind::GearMesh
+            | ConnectorKind::Bayonet { .. }
+            | ConnectorKind::Glued
+            | ConnectorKind::Nested
+            | ConnectorKind::PanelMount
+            | ConnectorKind::Attach => format!("{kind:?}"),
+            ConnectorKind::Ball { joint }
+            | ConnectorKind::Hinge { joint }
+            | ConnectorKind::Peg { joint }
+            | ConnectorKind::Lock { joint } => {
+                let of = design.joints.get(joint).map(|j| {
+                    let lock = j.ext.lock.map(|l| (l.dims, class(l.shape)));
+                    let tongue = j.ext.tongue.map(|t| (t.dims, t.views.map(class)));
+                    format!(
+                        "{:?}",
+                        (
+                            (j.kind, j.style, j.range, j.hold, j.hold_set, j.max_insert),
+                            (j.sized_for, &j.sizing, &j.dims),
+                            (class(j.mover), class(j.receiver), lock, tongue, j.ext.peg),
+                        )
+                    )
+                });
+                format!("{} {of:?}", kind.name())
+            }
+            ConnectorKind::Pivot { joint }
+            | ConnectorKind::Flexure { joint }
+            | ConnectorKind::Slide { joint }
+            | ConnectorKind::Rail { joint }
+            | ConnectorKind::PathRail { joint }
+            | ConnectorKind::Rest { joint } => {
+                let of = design.mech_joints.get(joint).map(|j| {
+                    let more = match j.kind {
+                        MechKind::PathRail { rail } => design.path_rails.get(rail).map(|r| {
+                            format!("{:?}", (path(r.path), class(r.track), r.home, r.home_frame))
+                        }),
+                        MechKind::Flexure { site } => design
+                            .spring_sites
+                            .get(site.0)
+                            .and_then(|s| design.springs.get(s.spring.0))
+                            .map(|s| format!("{:?}", s.kind)),
+                        _ => None,
+                    };
+                    format!("{:?}", (j.range, j.at, j.fit, more))
+                });
+                format!("{} {of:?}", kind.name())
+            }
+            ConnectorKind::Screw { screw } => {
+                let of = design.screws.get(screw).map(|s| (s.engaged, s.turning));
+                format!("screw {of:?}")
+            }
+            ConnectorKind::Dovetail { dovetail } => {
+                let of = design.dovetails.get(dovetail).map(|d| {
+                    let flags = (d.hold, d.hold_set, d.fit_set, d.supported);
+                    format!("{:?}", (&d.dims, flags, class(d.tail), class(d.socket)))
+                });
+                format!("dovetail {of:?}")
+            }
+            ConnectorKind::Ride { ride, link } => {
+                let of = design.rides.get(ride).map(|r| {
+                    let links: Vec<_> = r.links.iter().map(|&l| class(l)).collect();
+                    let tensioner = r.tensioner.as_ref().map(|t| {
+                        let idler = t.idler.and_then(class);
+                        (&t.points, t.direction, t.travel, idler)
+                    });
+                    let wheels: Vec<_> = r
+                        .wheels
+                        .iter()
+                        .map(|w| (class(w.part), w.center, w.axis, w.pitch_radius))
+                        .collect();
+                    let assembly = match r.assembly {
+                        RideAssembly::LayIn => (0, None, None),
+                        RideAssembly::DropIn { direction, .. } => (1, None, Some(direction)),
+                        RideAssembly::Thread {
+                            entry, direction, ..
+                        } => (2, Some(entry), direction),
+                    };
+                    format!(
+                        "{:?}",
+                        (
+                            (class(r.track), path(r.path), links),
+                            (r.phase, tensioner, wheels, assembly),
+                        )
+                    )
+                });
+                format!("ride {link} {of:?}")
+            }
+        }
     }
 
     /// The emitted part that has a shape built like `shape` (else like what is built from it).
@@ -249,12 +525,9 @@ impl<'d> View<'d> {
         let of = std::iter::once(shape.0).chain(self.tops(shape));
         let of: Vec<usize> = of.filter_map(|s| self.class.get(s).copied()).collect();
         of.into_iter().find_map(|class| {
-            let has = |m: &&(usize, Vec<bool>, String)| {
-                m.1.iter()
-                    .enumerate()
-                    .any(|(s, &in_it)| in_it && self.class.get(s) == Some(&class))
-            };
-            self.members.iter().find(has).map(|m| m.2.as_str())
+            let alike = (0..self.class.len()).filter(|&s| self.class[s] == class);
+            let first = self.holders(alike).into_iter().next()?;
+            self.members.get(first).map(|m| m.1.as_str())
         })
     }
 
@@ -286,10 +559,10 @@ impl<'d> View<'d> {
     }
 
     /// `E0368`: one side is in an emitted assembly, the other (`shape`) in no deliverable.
-    fn one_side(&self, conn: &Connector, iface: usize, shape: ShapeId, side: &Side) -> Diagnostic {
+    fn one_side(&self, conn: &Connector, iface: usize, shape: ShapeId, side: Side) -> Diagnostic {
         let what = self.what(conn, iface);
         let consumed = self.users.get(shape.0).is_some_and(|u| !u.is_empty());
-        let twin = (*side == Side::Copy).then(|| self.twin(shape)).flatten();
+        let twin = (side == Side::Copy).then(|| self.twin(shape)).flatten();
         let (why, fix) = match twin {
             Some(part) if !consumed => (
                 format!(
@@ -320,9 +593,9 @@ impl<'d> View<'d> {
         };
         let d = Diagnostic::error(
             format!(
-                "this {} joins a shape that is material of no emitted part: {what} {why}, so the \
-                 connector would hold nothing in place — {fix}",
-                conn.kind.name()
+                "this `{}` joins a shape that is material of no emitted part: {what} {why}, so \
+                 the connector would hold nothing in place — {fix}",
+                word(conn.kind)
             ),
             conn.span,
         )
@@ -331,7 +604,7 @@ impl<'d> View<'d> {
     }
 
     /// `E0368`: no side is in an emitted assembly, and the connector stands on second copies.
-    fn copies(&self, conn: &Connector, shapes: [ShapeId; 2], sides: &[Side; 2]) -> Diagnostic {
+    fn copies(&self, conn: &Connector, shapes: [ShapeId; 2], sides: [Side; 2]) -> Diagnostic {
         let copied = |i: &usize| sides[*i] == Side::Copy;
         let mut parts: Vec<&str> = [0, 1]
             .iter()
@@ -349,11 +622,11 @@ impl<'d> View<'d> {
         };
         let mut d = Diagnostic::error(
             format!(
-                "this {} joins {joins}: built a second time, like what {} {} — each call of a \
+                "this `{}` joins {joins}: built a second time, like what {} {} — each call of a \
                  builder function makes a NEW shape, so the connector holds nothing and nothing \
                  of it is checked. Bind each shape once with `let`, and use that name both where \
                  it is cut / fused into the part and in the connector",
-                conn.kind.name(),
+                word(conn.kind),
                 parts.join(" and "),
                 if parts.len() == 1 { "has" } else { "have" },
             ),
@@ -372,12 +645,12 @@ impl<'d> View<'d> {
     fn nothing(&self, conn: &Connector, iface: usize, shape: ShapeId) -> Diagnostic {
         let d = Diagnostic::warning(
             format!(
-                "this {} joins nothing that is emitted: {} is on a shape that is fused into / cut \
+                "this `{}` joins nothing that is emitted: {} is on a shape that is fused into / cut \
                  from nothing and has no name, so the connector is left out: it is not checked \
                  and `datum bom` lists nothing for it. Each call of a builder function makes a \
                  NEW shape: for a feature of a part, bind it once with `let` and use that name in \
                  both places",
-                conn.kind.name(),
+                word(conn.kind),
                 self.what(conn, iface),
             ),
             conn.span,
@@ -387,8 +660,8 @@ impl<'d> View<'d> {
     }
 }
 
-/// A number for every shape: the same one for shapes that are built the same way.
-fn classes(design: &Design) -> Vec<usize> {
+/// A number for every shape and every path: the same one for those that are built the same way.
+fn classes(design: &Design) -> (Vec<usize>, Vec<PathId>) {
     // The profiles and paths that are built alike get one number, too: a second call of a builder
     // makes new ones. Each names only earlier ones.
     let mut seen = BTreeMap::new();
@@ -399,7 +672,7 @@ fn classes(design: &Design) -> Vec<usize> {
             *base = profiles.get(base.0).copied().unwrap_or(*base);
         }
         let next = ProfileId(profiles.len());
-        profiles.push(*seen.entry(format!("{profile:?}")).or_insert(next));
+        profiles.push(*seen.entry(plain(format!("{profile:?}"))).or_insert(next));
     }
     let mut seen = BTreeMap::new();
     let mut paths: Vec<PathId> = Vec::new();
@@ -409,7 +682,7 @@ fn classes(design: &Design) -> Vec<usize> {
             *base = paths.get(base.0).copied().unwrap_or(*base);
         }
         let next = PathId(paths.len());
-        paths.push(*seen.entry(format!("{path:?}")).or_insert(next));
+        paths.push(*seen.entry(plain(format!("{path:?}"))).or_insert(next));
     }
     let profile = |p: &mut ProfileId| *p = profiles.get(p.0).copied().unwrap_or(*p);
     let mut seen = BTreeMap::new();
@@ -454,10 +727,10 @@ fn classes(design: &Design) -> Vec<usize> {
         }
         let inputs: Vec<usize> = inputs.iter().map(|&i| class_of(i)).collect();
         let next = classes.len();
-        let key = format!("{kind:?} {asset:?} {inputs:?}");
-        classes.push(*seen.entry(key).or_insert(next));
+        let value = plain(format!("{kind:?} {asset:?} {inputs:?}"));
+        classes.push(*seen.entry(value).or_insert(next));
     }
-    classes
+    (classes, paths)
 }
 
 #[cfg(test)]
@@ -689,5 +962,162 @@ fn main() {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, "E0368");
         assert!(found[0].1.contains("`block`"), "{}", found[0].1);
+    }
+
+    /// The plates, glue and bolt in a function, so that `main` builds the machine twice.
+    #[test]
+    fn a_machine_that_is_built_a_second_time_is_told_nothing_and_buys_one_screw() {
+        let call = bolt("pilot.wall", "through.wall");
+        let all = plates("");
+        let (helpers, _) = all.split_once("fn main()").expect("the main of the plates");
+        let source = format!(
+            "{helpers}
+             fn machine() -> Part {{
+                 let pilot = pilot_hole();
+                 let through = through_hole();
+                 let base = base_of(pilot);
+                 let lid = lid_of(through);
+                 glue(provide(base.top, Hole {{ d: 2mm }}, mark(10mm)),
+                      provide(lid.under, Hole {{ d: 2mm }}, mark(10mm)));
+                 {call}
+                 return assembly(base, lid);
+             }}
+             fn main() {{ process fdm; let spare = machine(); emit machine(); }}"
+        );
+        assert_eq!(told(&source), (vec![], 0, 0));
+        let r = compile(&source);
+        let bom = crate::bom::Bom::of_emits(&r.design.expect("an IR"), &r.emits);
+        assert_eq!(bom.total_qty(), 1, "{}", bom.render());
+    }
+
+    #[test]
+    fn a_rail_along_that_is_built_a_second_time_is_told_nothing() {
+        let source = r#"
+struct Seat { d: Length }
+fn main() { process fdm; let spare = machine(); emit machine(); }
+fn machine() -> Part {
+    let path = point_path([(0mm, 0mm, 0mm), (100mm, 0mm, 0mm)], (0, 0, 1));
+    let track = sweep(polygon_profile([(-12mm, -3mm), (12mm, -3mm), (12mm, 0mm), (-12mm, 0mm)]), path);
+    let carriage = on_path(move(box(10mm, 3mm, 10mm), -5mm, 0.5mm, -5mm), path, 40mm);
+    let frame = on_path(cylinder(0.1mm, 0.1mm, datum_z()), path, 40mm);
+    rail_along(track, provide(carriage.rail, Seat { d: 1mm }, frame), path, 20mm, 80mm);
+    return assembly(track, carriage);
+}
+"#;
+        assert_eq!(told(source), (vec![], 0, 0));
+    }
+
+    #[test]
+    fn an_equal_leg_that_is_emitted_moved_or_turned_is_still_the_same_leg() {
+        for emit in [
+            "move(l1, 50mm, 0mm, 0mm)",
+            "rotate(l1, 1, 0, 0, 90deg)",
+            "move(rotate(l1, 1, 0, 0, 90deg), 50mm, 0mm, 0mm)",
+        ] {
+            let source = plates(&format!(
+                "let l1 = box(8mm, 8mm, 30mm);
+                 let l2 = box(8mm, 8mm, 30mm);
+                 glue(provide(l1.side, Hole {{ d: 2mm }}, mark(3mm)),
+                      provide(l2.side, Hole {{ d: 2mm }}, mark(3mm)));
+                 emit assembly(base, lid);
+                 emit {emit};"
+            ));
+            let (found, not_checked, _) = told(&source);
+            assert_eq!((found, not_checked), (vec![], 1), "{emit}");
+        }
+    }
+
+    /// What the second writing changes is not in the machine, so it is told.
+    #[test]
+    fn a_second_writing_with_another_range_or_screw_is_e0368() {
+        let pivot = |a: &str, b: &str, range: &str| {
+            format!(
+                "pivot(provide({a}, Hole {{ d: 2.5mm }}, mark(-10mm)),
+                       provide({b}, Hole {{ d: 3.4mm }}, mark(-10mm)), {range});"
+            )
+        };
+        let screwed =
+            |a: &str, b: &str, screw: &str| bolt(a, b).replace("cap_screw(M3, 30)", screw);
+        let first = pivot("pilot.axis", "through.axis", "-10deg, 10deg");
+        let again = |range| pivot("pilot_hole().axis", "through_hole().axis", range);
+        let cases = [
+            (first.clone(), again("-90deg, 90deg"), vec!["E0368"]),
+            (first.clone(), again("-10deg, 10deg, 5deg"), vec!["E0368"]),
+            (first, again("-10deg, 10deg"), vec![]),
+            (
+                bolt("pilot.wall", "through.wall"),
+                screwed(
+                    "pilot_hole().wall",
+                    "through_hole().wall",
+                    "cap_screw(M3, 25)",
+                ),
+                vec!["E0368"],
+            ),
+            (
+                bolt("pilot.wall", "through.wall"),
+                bolt("pilot_hole().wall", "through_hole().wall"),
+                vec![],
+            ),
+        ];
+        for (first, second, want) in cases {
+            let source = plates(&format!("{first} {second} emit assembly(base, lid);"));
+            assert_eq!(codes(&source), want, "{second}");
+        }
+    }
+
+    #[test]
+    fn minus_zero_is_zero_in_a_second_copy() {
+        let hole = |d: &str, z: &str, h: &str| {
+            format!("move(cylinder({d}, {h}, datum_z()), -10mm, -0mm, {z}).wall")
+        };
+        let call = bolt(&hole("2.5mm", "2mm", "3mm"), &hole("3.4mm", "5mm", "5mm"));
+        let source = plates(&format!("{call} emit assembly(base, lid);"));
+        assert_eq!(codes(&source), ["E0368"]);
+    }
+
+    #[test]
+    fn minus_zero_in_a_string_of_a_value_stays() {
+        assert_eq!(
+            plain(r#"a(-0.0, -0.05, "-0.0 \" -0.0", -0.0)"#.to_owned()),
+            r#"a(0.0, -0.05, "-0.0 \" -0.0", 0.0)"#
+        );
+    }
+
+    #[test]
+    fn parts_that_are_emitted_apart_are_not_checked_and_nothing_is_said() {
+        let call = bolt("pilot.wall", "through.wall");
+        let source = plates(&format!("{call} emit base; emit lid;"));
+        assert_eq!(told(&source), (vec![], 2, 0));
+    }
+
+    #[test]
+    fn two_connectors_of_one_call_that_join_nothing_are_told_as_two() {
+        let source = plates("dead(2.6mm, 3.6mm); dead(2.7mm, 3.7mm); emit assembly(base, lid);")
+            .replace(
+                "fn main() {",
+                &format!(
+                    "fn dead(a: Length, b: Length) {{ {} }} fn main() {{",
+                    bolt("hole(a, 2mm, 3mm).wall", "hole(b, 5mm, 5mm).wall")
+                ),
+            );
+        let (found, _, nothing) = told(&source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].1.contains("This call writes 2 connectors"),
+            "{}",
+            found[0].1
+        );
+        assert_eq!(nothing, 2);
+    }
+
+    #[test]
+    fn the_message_has_the_word_of_the_source() {
+        let glue = "glue(provide(base_part().top, Hole { d: 2mm }, mark(3mm)),
+                         provide(lid_part().under, Hole { d: 2mm }, mark(3mm)));";
+        let bolt = bolt("pilot_hole().wall", "through_hole().wall");
+        for (call, word) in [(glue, "this `glue` joins"), (&bolt, "this `bolt` joins")] {
+            let (found, ..) = told(&plates(&format!("{call} emit assembly(base, lid);")));
+            assert!(found[0].1.contains(word), "{}", found[0].1);
+        }
     }
 }

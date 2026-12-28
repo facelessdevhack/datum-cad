@@ -33,7 +33,14 @@ pub(crate) struct Asked<'a> {
     pub(crate) number: usize,
     /// A part is known not to be where it is required to be: no file is written.
     pub(crate) misplaced: bool,
-    /// How many connectors join nothing (W0368): the last line does not call those reachable.
+    pub(crate) left_out: LeftOut,
+}
+
+/// The connectors that the checks do not look at, which the last line does not call reachable.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LeftOut {
+    pub(crate) not_checked: usize,
+    /// Those of W0368.
     pub(crate) joins_nothing: usize,
 }
 

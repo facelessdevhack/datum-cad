@@ -19,13 +19,17 @@ fn main() {
 "#;
 
 fn datum(command: &str, name: &str, bolt: &str, emit: &str) -> (bool, String) {
+    run(&[command], name, bolt, emit)
+}
+
+fn run(args: &[&str], name: &str, bolt: &str, emit: &str) -> (bool, String) {
     let dir = std::env::temp_dir().join(format!("datum-unjoined-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder");
     let file = dir.join("m.datum");
     let source = MACHINE.replace("BOLT", bolt).replace("EMIT", emit);
     std::fs::write(&file, source).expect("the design");
     let out = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args([command])
+        .args(args)
         .arg(&file)
         .env("DATUM_GATE_CACHE", "off")
         .output()
@@ -69,4 +73,39 @@ fn connectors_of_parts_that_are_not_emitted_are_counted_by_assembly_and_verify()
             "{command}: {text}"
         );
     }
+}
+
+/// Two plates in two `emit`s: no assembly holds the glue or the bolt, and the OK of each says
+/// that "reachable" is of what it holds. The same words in the JSON records.
+#[test]
+fn the_ok_of_an_assembly_with_connectors_not_checked_says_of_what_it_speaks() {
+    for (name, emit) in [
+        ("apart", "emit base; emit lid;"),
+        ("own", "emit assembly(base, lid); emit base;"),
+    ] {
+        let (ok, text) = datum("check", &format!("{name}-check"), BOUND, emit);
+        assert!(ok && !text.contains("note:"), "{text}");
+    }
+    let emit = "emit assembly(base, lid); emit mark(0mm);";
+    let other = "bolt(provide(box(9mm, 9mm, 9mm).wall, Hole { d: 2.5mm }, mark(-10mm)),
+         provide(box(8mm, 8mm, 8mm).wall, Hole { d: 3.4mm }, mark(-10mm)), cap_screw(M3, 30));
+    let a = box(7mm, 7mm, 7mm); let b = box(6mm, 6mm, 6mm);
+    glue(provide(a.side, Hole { d: 2mm }, mark(3mm)), provide(b.side, Hole { d: 2mm }, mark(3mm)));";
+    for command in [&["assembly"][..], &["assembly", "--json"]] {
+        let (ok, text) = run(command, &format!("of-{}", command.len()), other, emit);
+        assert!(ok, "{text}");
+        assert!(
+            text.contains("note: 1 connector joins parts that are not emitted here: not checked"),
+            "{text}"
+        );
+        assert!(
+            text.contains("all fasteners reachable of the parts that are emitted here, "),
+            "{text}"
+        );
+    }
+    let (_, text) = datum("assembly", "apart", BOUND, "emit base; emit lid;");
+    assert!(
+        text.contains("2 connectors join parts that are not emitted together here"),
+        "{text}"
+    );
 }
