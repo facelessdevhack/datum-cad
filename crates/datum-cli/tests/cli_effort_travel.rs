@@ -283,6 +283,88 @@ fn the_ninth_drive_is_judged_like_the_first() {
     }
 }
 
+// Value: protects=a pose that the motion check settles counts for the limit whatever else moves in the machine: a load on a path that bends to and fro takes 520 N mm at 45 mm, between two starting samples, and less than 515 at each of them; fails_when=a machine with more drives is judged at the starting samples alone; why_new=the lever of the test above has its peak beside the best starting sample; seam=Machine::sweeps for the drives that the motion check sweeps; no_claim=a drive past those
+#[test]
+fn a_peak_that_the_motion_check_settles_counts_beside_eight_other_drives() {
+    // Along +Y, 20 degrees to +X, the other way from 45 mm on and back from 104.5 mm on.
+    let (r, tilt) = (12.0, 20_f64.to_radians());
+    let bend = 2.0 * r * tilt;
+    let first = 45.0 - 0.5 * bend;
+    let start = 52.0 - r * (1.0 - tilt.cos()) - first * tilt.sin();
+    let lines = [first, 104.5 - 45.0 - bend, 160.001 - 104.5 - 0.5 * bend];
+    let pin = |y: i32| format!("move(cylinder(8mm, 6mm, datum_z()), 0mm, {y}mm, 6mm)");
+    let hole = |y: i32| format!("move(cylinder(8.4mm, 8mm, datum_z()), 0mm, {y}mm, 5mm)");
+    let hub = |y: i32| pin(y).replace("8mm", "8.4mm");
+    let (mut posts, mut idle, mut names) = (String::new(), String::new(), String::new());
+    for k in 1..=7 {
+        let y = -100 * k;
+        posts += &format!(", move(box(20mm, 104mm, 4mm), -10mm, {y}mm - 8mm, 0mm), move(cylinder(8mm, 14mm, datum_z()), 0mm, {y}mm, 0mm)");
+        idle += &format!(
+            "let arm{k} = cut(move(box(30mm, 10mm, 6mm), -8mm, {y}mm - 5mm, 6mm), {});
+             pivot(provide(post.p{k}, Pin {{ d: 8mm }}, {}), provide(arm{k}.hub, Pin {{ d: 8.4mm }}, {}), -10deg, 10deg, 0deg);\n",
+            hole(y), pin(y), hub(y)
+        );
+        names += &format!(", arm{k}");
+    }
+    let lines = obligations(&format!(
+        "struct Pin {{ d: Length }}
+         fn machine() -> Part {{
+             let post = fuse(move(box(20mm, 20mm, 4mm), -10mm, -10mm, 0mm), cylinder(8mm, 14mm, datum_z()){posts});
+             let plate = cut(move(box(100mm, 170mm, 6mm), -8mm, -8mm, 6mm), {});
+             let path = segment_path(({start:.6}mm, 0mm, 20mm), 70deg, [path_line({:.6}mm), path_turn(12mm, 40deg),
+                 path_line({:.6}mm), path_turn(12mm, -40deg), path_line({:.6}mm)]);
+             let car = on_path(move(box(4mm, 4mm, 4mm), -2mm, -2mm, -2mm), path, 0mm);
+             let mark = on_path(cylinder(1mm, 1mm, datum_z()), path, 0mm);
+             rail_along(plate, provide(car.way, Pin {{ d: 1mm }}, mark), path, 0mm, 160mm, 0mm);
+             let a = provide(post.pin, Pin {{ d: 8mm }}, {});
+             let b = provide(plate.hub, Pin {{ d: 8.4mm }}, {});
+             pivot(a, b, 0deg, 1deg, 0deg);
+             {idle}
+             load(provide(car.load, Pin {{ d: 1mm }}, mark), (0N, -10N, 0N));
+             obligation(drive_torque(a, b) <= 515 * 1N * 1mm, fdm);
+             obligation(drive_torque(a, b) <= 521 * 1N * 1mm, fdm);
+             return assembly(post, plate, car{names});
+         }}
+         fn main() {{ process fdm; emit machine(); }}",
+        hole(0), lines[0], lines[1], lines[2], pin(0), hub(0)
+    ));
+    assert!(lines[0].starts_with("FAIL"), "{}", lines[0]);
+    assert!(lines[0].contains("520N·mm"), "{}", lines[0]);
+    assert!(
+        lines[0].ends_with("; with rail_along #0 at 45.000mm"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[1].starts_with("PASS"), "{}", lines[1]);
+}
+
+// Value: protects=an effort is judged at every sample of the motion check and halfway between them, and one that the drive does not change is not searched for its largest value: two more poses show that; fails_when=the poses between the samples are left out, or 26 poses are settled for a level effort; why_new=no design had an unloaded drive with a limit; seam=Machine::sweeps and look_closer by the number of poses told; no_claim=none
+#[test]
+fn a_level_effort_is_not_searched() {
+    let source = lever(10.0, 0.0, &[("<=", 5.0)]);
+    let load = source.lines().find(|l| l.contains("load(")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("machine.datum");
+    std::fs::write(&file, source.replace(load, "").replace("60deg", "10deg")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["verify", file.to_str().unwrap()])
+        .env("DATUM_GATE_CACHE", "off")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let before = |what: &str| -> usize {
+        let rest = &text[..text.find(what).unwrap_or_else(|| panic!("{text}"))];
+        let digits = rest.rsplit(|c: char| !c.is_ascii_digit()).next();
+        digits.unwrap().parse().unwrap()
+    };
+    let samples = before(" samples, ");
+    assert_eq!(
+        before(" poses over pivot #0"),
+        2 * samples - 1 + 2,
+        "{text}"
+    );
+}
+
 /// The plunger with its rail driven from 1 mm to `hi`, built at `at`.
 fn driven_plunger(hi: &str, at: &str, limits: &str) -> String {
     PLUNGER

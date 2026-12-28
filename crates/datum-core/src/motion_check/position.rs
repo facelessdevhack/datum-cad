@@ -48,25 +48,6 @@ fn named(design: &Design, joints: &[usize], say: impl Fn(usize) -> String) -> St
     out.join(", ")
 }
 
-/// The coordinate `v` of joint `k` as the source counts it: a turn is read off its frames within
-/// ±180°, the source may go on counting past that.
-fn as_declared(design: &Design, k: usize, v: f64) -> f64 {
-    let Some(joint) = design.mech_joints.get(k).filter(|j| j.kind.is_angular()) else {
-        return v;
-    };
-    let (lo, hi) = joint.range.unwrap_or((v, v));
-    let home = crate::mechanism::pose_value(design, k);
-    let home = home.first().copied().unwrap_or(0.0);
-    let off = |x: f64| ((x < lo - 1e-9 || x > hi + 1e-9), (x - home).abs());
-    (-2..=2)
-        .map(|n| v + std::f64::consts::TAU * f64::from(n))
-        .min_by(|a, b| {
-            let ((a_out, a), (b_out, b)) = (off(*a), off(*b));
-            a_out.cmp(&b_out).then(a.total_cmp(&b))
-        })
-        .unwrap_or(v)
-}
-
 /// Every `clearance` / `interference` result between parts of a machine that moves says where the
 /// machine stood: `as built, with rail #0 at 0.000mm`. `results`: one for each obligation of the
 /// design, in their order.
@@ -91,7 +72,7 @@ pub fn say_where_measured(
                 match at.get(j).and_then(|v| v.as_ref()?.first().copied()) {
                     Some(v) => format!(
                         "at {}",
-                        Shown::of(&scoped, j).text(as_declared(&scoped, j, v))
+                        Shown::of(&scoped, j).text(drives::counted(&scoped, j, v))
                     ),
                     None => "at an unknown position".into(),
                 }

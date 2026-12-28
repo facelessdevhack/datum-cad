@@ -112,19 +112,19 @@ impl Limit<'_> {
         });
         let design = machine.design;
         let moves = self.drive.is_some() || !sweeps.is_empty();
-        let mut sweeps = if self.everywhere() {
-            sweeps.to_vec()
-        } else {
-            Vec::new()
-        };
-        for sweep in &mut sweeps {
-            machine.look_closer(sweep, &|pose| Some(self.excess(self.at(pose)?)));
-        }
+        // Every sweep with the poses looked at for its worst.
+        type Looked<'s> = (&'s EffortSweep, Vec<(f64, Equilibrium)>);
+        let worst = |pose: &Equilibrium| Some(self.excess(self.at(pose)?));
+        let sweeps: Vec<Looked<'_>> = sweeps
+            .iter()
+            .filter(|_| self.everywhere())
+            .map(|sweep| (sweep, machine.look_closer(sweep, &worst)))
+            .collect();
         // The pose that breaks it by the most comes first.
         let mut broken: Vec<(f64, &EffortSweep, f64, &Equilibrium, ObligationResult)> = Vec::new();
         let mut undecided: Option<(f64, String, ObligationResult)> = None;
-        for sweep in &sweeps {
-            for (q, pose) in &sweep.samples {
+        for (sweep, closer) in &sweeps {
+            for (q, pose) in sweep.samples.iter().chain(closer) {
                 let Some(effort) = self.at(pose) else {
                     continue;
                 };
@@ -173,9 +173,10 @@ impl Limit<'_> {
         }
         // The motions over which the effort is bounded, and what it is there.
         let mut ends: Vec<Effort> = Vec::new();
-        let (mut over, mut open): (Vec<&EffortSweep>, Vec<&EffortSweep>) = Default::default();
+        let (mut over, mut open): (Vec<&Looked<'_>>, Vec<&Looked<'_>>) = Default::default();
         for sweep in &sweeps {
             let known = sweep
+                .0
                 .ends(self.drive)
                 .and_then(|[a, b]| Some([self.at(a)?, self.at(b)?]))
                 .filter(|ends| ends.iter().all(|e| e.ends()[1].is_finite()));
@@ -187,8 +188,8 @@ impl Limit<'_> {
                 None => open.push(sweep),
             }
         }
-        let named = |sweeps: &[&EffortSweep]| {
-            let motions: Vec<String> = sweeps.iter().map(|s| s.motion(design)).collect();
+        let named = |sweeps: &[&Looked<'_>]| {
+            let motions: Vec<String> = sweeps.iter().map(|s| s.0.motion(design)).collect();
             motions.join(" and over ")
         };
         if !over.is_empty() {
@@ -197,7 +198,7 @@ impl Limit<'_> {
             result.detail += &format!("; over {}", named(&over));
         }
         if !open.is_empty() {
-            let poses = || open.iter().flat_map(|s| &s.samples);
+            let poses = || open.iter().flat_map(|s| s.0.samples.iter().chain(&s.1));
             let (all, told) = (
                 poses().count(),
                 poses().filter(|(_, p)| self.at(p).is_some()).count(),

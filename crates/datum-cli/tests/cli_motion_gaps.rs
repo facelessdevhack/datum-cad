@@ -116,6 +116,17 @@ fn a_pair_beyond_two_millimetres_has_no_number() {
         text.contains("gap: 2 other moving pair(s) at no sample nearer than 2mm"),
         "{text}"
     );
+    // Through a round bore with 3.7 mm of room, which the meshes know to a few hundredths only.
+    let bore = slide(
+        30.0,
+        "block(-15mm, -3mm, -3mm, 30mm, 6mm, 6mm)",
+        "let post = move(rotate(cut(cylinder(24mm, 20mm, datum_z()), cylinder(16mm, 50mm, datum_z())), 0, 1, 0, 90deg), 10mm, 0mm, 0mm);
+         obligation(clearance(car, post) >= 1mm, fdm);",
+        "post",
+    );
+    let text = assembly(&bore, &["--brief"], true);
+    let asked = line(&text, "post").unwrap_or_else(|| panic!("{text}"));
+    assert!(asked.ends_with("— at no sample nearer than 2mm"), "{asked}");
 }
 
 // Value: protects=a gap that nobody measured is said to be so, also with --brief; fails_when=parts that bend are told a gap of their unbent bodies, or the line is counted as passed; why_new=as above; seam=the pairs of a flexure's sweep; no_claim=none
@@ -158,13 +169,38 @@ fn a_rib_the_proof_has_found_is_told() {
         "let bed = fuse(block(-5mm, -10mm, -5mm, 525mm, 20mm, 5mm), block(400.9mm, -10mm, -1mm, 0.2mm, 20mm, 1.55mm));",
         "bed",
     );
-    let text = assembly(&source, &["--brief"], true);
-    let line = line(&text, "bed").unwrap_or_else(|| panic!("{text}"));
-    let (gap, at, _) = told(line);
-    assert!(
-        (gap - 0.05).abs() < 1e-3 && (at - 401.0).abs() < 0.3,
-        "{line}"
+    // (Without meshes the box of the bed is 0.05 mm away all along, and the first of these poses
+    // take all the measurements: the one that the proof has made there counts.)
+    for meshes in [true, false] {
+        let text = assembly(&source, &["--brief"], meshes);
+        let line = line(&text, "bed").unwrap_or_else(|| panic!("{text}"));
+        let (gap, at, _) = told(line);
+        assert!(
+            (gap - 0.05).abs() < 1e-3 && (at - 401.0).abs() < 0.3,
+            "{line}"
+        );
+    }
+}
+
+// Value: protects="at no sample nearer than 2mm" is said only where that is known of every sample: the last of a long bed is 1.99 mm away; fails_when=a bound a little under 2 mm is taken for 2 mm; why_new=as above; seam=Pair::nearest at its limit; no_claim=none
+#[test]
+fn a_sample_just_under_two_millimetres_is_not_denied() {
+    let source = slide(
+        2048.0,
+        "block(-2mm, -2mm, 2.2mm, 4mm, 4mm, 40mm)",
+        "let bed = fuse(block(-10mm, -5mm, -5mm, 2080mm, 10mm, 5mm), block(2043mm, -5mm, -1mm, 27mm, 10mm, 1.21mm));
+         obligation(clearance(car, bed) >= 0.1mm, fdm);",
+        "bed",
     );
+    for meshes in [true, false] {
+        let text = assembly(&source, &["--brief"], meshes);
+        let line = line(&text, "bed").unwrap_or_else(|| panic!("{text}"));
+        let (gap, _, least) = told(line);
+        assert!(
+            (gap - 1.99).abs() < 1e-6 || least.is_some_and(|l| l <= 1.99),
+            "{line}"
+        );
+    }
 }
 
 // Value: protects=where the measurements run out the line says how near the pair may come elsewhere, and never that it stays beyond 2 mm; fails_when=the smallest of the gaps measured so far decides; why_new=as above; seam=ALONE measurements of a long flat pair without meshes; no_claim=none
