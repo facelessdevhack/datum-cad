@@ -35,7 +35,7 @@ pub(crate) fn slide_pairs(
     let steps = ((s1 - s0) / MOTION_STEP_MM).ceil().max(1.0) as usize;
     let steps = steps.min(MAX_SAMPLES - 1);
     let qs: Vec<f64> = (0..=steps)
-        .map(|k| s0 + (s1 - s0) * k as f64 / steps as f64)
+        .map(|k| crate::range_sample::sample(s0, s1, k, steps))
         .collect();
     let poses: Vec<Vec<Option<Transform>>> = qs.iter().map(|&s| at(s)).collect();
     let nuts = PanelNuts {

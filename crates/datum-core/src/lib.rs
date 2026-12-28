@@ -355,6 +355,7 @@ pub mod draw_png;
 
 // Orchestration.
 pub mod pipeline;
+mod range_sample;
 
 // ---- convenient top-level re-exports ----
 pub use diag::{Diagnostic, Severity};

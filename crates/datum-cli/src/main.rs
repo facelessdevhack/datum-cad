@@ -1515,7 +1515,7 @@ fn misplaced(
     if placed.results.is_empty() {
         return ExitCode::SUCCESS;
     }
-    print_obligation_results(design, &placed, source, Within::Export);
+    print_obligation_results(design, &placed, source, Within::Export, &[]);
     report::error(MISPLACED);
     ExitCode::FAILURE
 }
@@ -1568,7 +1568,7 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
         let Some(design) = design.filter(|_| !placed.results.is_empty()) else {
             return ExitCode::SUCCESS;
         };
-        print_obligation_results(design, &placed, source, Within::Verify);
+        print_obligation_results(design, &placed, source, Within::Verify, &[]);
         match placed.has_hard_failure() {
             true => ExitCode::FAILURE,
             false => ExitCode::SUCCESS,
@@ -1754,7 +1754,8 @@ fn run_build(
         if motion && code == ExitCode::SUCCESS {
             if let Some(design) = &result.design {
                 let roots = emit_roots(&result);
-                let springs = spring_report::check_roots(design, &roots, &source, None);
+                let (springs, ways) = spring_report::check_roots(design, &roots, &source, None);
+                gaps::not_judged(design, &ways);
                 let code = combine_exit(code, status_exit(springs));
                 let reports = circulations(design, &roots, false, true);
                 return report_motion(code, design, &reports, &source);
@@ -1808,7 +1809,7 @@ fn run_build(
     // D13: the shared pre-write gate runs BEFORE the file is written.
     let roots = emit_roots(&result);
     let mut reports = Vec::new();
-    if let Err(code) = pre_write_gate(
+    let ways = match pre_write_gate(
         design,
         &roots,
         &source,
@@ -1816,15 +1817,15 @@ fn run_build(
         fem,
         motion.then_some(&mut reports),
     ) {
-        return if motion {
+        Ok(ways) => ways,
+        Err(code) if motion => {
             if reports.is_empty() {
                 reports = circulations(design, &roots, false, true);
             }
-            report_motion(code, design, &reports, &source)
-        } else {
-            code
-        };
-    }
+            return report_motion(code, design, &reports, &source);
+        }
+        Err(code) => return code,
+    };
     if !output
         .extension()
         .and_then(|s| s.to_str())
@@ -1849,6 +1850,7 @@ fn run_build(
                     Within::Export,
                     fem,
                     &emit_roots(&result),
+                    &ways,
                 ))
             } else {
                 let n = result.deferred_obligations;
@@ -1985,13 +1987,13 @@ fn pre_write_gate(
     check_obligations: bool,
     fem: bool,
     motion_report: Option<&mut Vec<Circulation>>,
-) -> Result<(), ExitCode> {
+) -> Result<Vec<gaps::Way>, ExitCode> {
     use datum_core::discharge::Status;
 
     let (report, orders) = gate_verdict(design, roots);
     let joints = joint_gate(&report, &orders, source, false);
     if joints == Err(ExitCode::FAILURE) && motion_report.is_none() {
-        return joints;
+        return Err(ExitCode::FAILURE);
     }
     let reports = circulations(design, roots, true, true);
     let motion = circulation_gate(&reports, source, motion_report.is_some());
@@ -2005,8 +2007,11 @@ fn pre_write_gate(
     if check_obligations {
         code = combine_exit(code, misplaced(design, roots, source));
     }
+    let mut ways = Vec::new();
     if !design.spring_sites.is_empty() || datum_core::spring_statics::requested(design) {
-        let physics = spring_report::check_roots(design, roots, source, Some((&report, &orders)));
+        let mounting = Some((&report, &orders[..]));
+        let physics;
+        (physics, ways) = spring_report::check_roots(design, roots, source, mounting);
         let force = if check_obligations {
             spring_report::force_obligations(design, roots, source, Within::Export)
         } else {
@@ -2017,8 +2022,12 @@ fn pre_write_gate(
         let springs = spring_report::allow_write(status);
         code = combine_exit(code, springs.err().unwrap_or(ExitCode::SUCCESS));
     }
+    if code != ExitCode::SUCCESS || !check_obligations {
+        gaps::not_judged(design, &ways);
+        ways.clear();
+    }
     match code {
-        ExitCode::SUCCESS => Ok(()),
+        ExitCode::SUCCESS => Ok(ways),
         code => Err(code),
     }
 }
@@ -2634,6 +2643,7 @@ fn run_export(
                     Within::Export,
                     fem,
                     &emit_roots(&result),
+                    &exported.ways,
                 ))
             } else {
                 let n = result.deferred_obligations;
@@ -2788,8 +2798,9 @@ fn verify_design(
         report::diagnostics(&diags, source);
         Some(datum_core::joint::worst(joints.status(), order_status))
     };
-    let spring_status = spring_report::check_roots(design, roots, source, Some((&joints, &orders)));
-    let discharged = discharge_obligations(design, source, Within::Verify, fem, roots);
+    let mounting = Some((&joints, &orders[..]));
+    let (spring_status, ways) = spring_report::check_roots(design, roots, source, mounting);
+    let discharged = discharge_obligations(design, source, Within::Verify, fem, roots, &ways);
     let spring_status = datum_core::joint::worst(
         spring_status,
         spring_report::fem_status(design, roots, source, fem, None, true),
@@ -2907,7 +2918,8 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
         None
     };
     let roots = emit_roots(&result);
-    let springs = spring_report::check_roots(design, &roots, &source, None);
+    let (springs, ways) = spring_report::check_roots(design, &roots, &source, None);
+    gaps::not_judged(design, &ways);
     let code = combine_exit(
         fem_code.unwrap_or(ExitCode::SUCCESS),
         status_exit(datum_core::joint::worst(springs, spring_fem)),
@@ -3325,6 +3337,7 @@ fn run_assembly(
     // Known before anything is built. (Said with the other requirements, below.)
     let misplaced = writes && placed(design, &roots).has_hard_failure();
     let mut code = ExitCode::SUCCESS;
+    let mut ways = Vec::new();
     for (i, t) in targets.iter().enumerate() {
         let asked = machine::Asked {
             poses,
@@ -3379,8 +3392,9 @@ fn run_assembly(
             t.root,
             (&all_joints, &all_orders),
         );
-        let c = verdict_cache::run(unit.flatten().as_ref(), || {
+        let (c, seen) = verdict_cache::run(unit.flatten().as_ref(), || {
             let _prefill = verdict_cache::Prefill::install(prefill);
+            let mut seen = Vec::new();
             let code = assemble_deliverable(
                 &scoped,
                 &source,
@@ -3388,15 +3402,16 @@ fn run_assembly(
                 joints,
                 (&orders, orders.index(t.root).unwrap_or(usize::MAX)),
                 (i == 0, support),
-                asked,
+                (asked, &mut seen),
             );
             // Part of what the cache records and shows again.
             report::omitted();
-            code
+            (code, seen)
         });
         code = combine_exit(code, c);
+        ways.extend(seen);
     }
-    if let Some(measured) = requirements(design, &source, fem, &roots, digest.as_ref()) {
+    if let Some(measured) = requirements(design, &source, fem, &roots, digest.as_ref(), &ways) {
         if code != ExitCode::SUCCESS {
             // The last word is not that of the requirements alone.
             report::error("the assembly itself did not pass its checks (above)");
@@ -3419,16 +3434,19 @@ fn requirements(
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
     digest: Option<&verdict_cache::Digest>,
+    ways: &[gaps::Way],
 ) -> Option<ExitCode> {
     let measured_here = |o| !datum_core::discharge::is_spring_metric(o);
     if !design.obligations.iter().any(measured_here) {
         return None;
     }
     let what = "the requirements".to_string();
-    let unit = (!fem).then(|| verdict_cache::Unit::new("requirements", what, digest, &roots));
+    let inputs = (roots, ways);
+    let unit = (!fem).then(|| verdict_cache::Unit::new("requirements", what, digest, &inputs));
     Some(verdict_cache::run(unit.flatten().as_ref(), || {
         let t_phase = datum_core::profile::Stamp::now();
-        let code = discharge_remaining_obligations(design, source, Within::Assembly, fem, roots);
+        let within = Within::Assembly;
+        let code = discharge_remaining_obligations(design, source, within, fem, roots, ways);
         datum_core::ride_assembly::note("assembly: the requirements", t_phase);
         code
     }))
@@ -3516,7 +3534,8 @@ fn ambiguous_output(
 /// lowering and insertion order are the deliverable's), `joints` its joint rows; `top`
 /// names the assembled STEP's top product. `orders` settles its insertion order, as the
 /// `index`-th emitted deliverable ([`mounting_pose`]). `first` runs the design-wide
-/// insertion-channel check (once per run).
+/// insertion-channel check (once per run). `ways` gets what its motions have seen of the
+/// requirements.
 fn assemble_deliverable(
     design: &datum_core::ir::Design,
     source: &SourceMap,
@@ -3524,7 +3543,7 @@ fn assemble_deliverable(
     joints: datum_core::joint::JointReport,
     (orders, index): (&mounting_pose::Orders<'_>, usize),
     (first, force): (bool, datum_core::discharge::Status),
-    asked: machine::Asked<'_>,
+    (asked, ways): (machine::Asked<'_>, &mut Vec<gaps::Way>),
 ) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, solve};
     let output = asked.step.map(|(out, _)| out);
@@ -3671,6 +3690,7 @@ fn assemble_deliverable(
             gate_orders,
             (first, force),
             jobs,
+            ways,
         )
     })
 }
@@ -3806,6 +3826,7 @@ fn report_checks(
     gate_orders: &[(usize, datum_core::insertion::InsertionOrder)],
     (first, force): (bool, datum_core::discharge::Status),
     jobs: CheckJobs<'_>,
+    ways: &mut Vec<gaps::Way>,
 ) -> ExitCode {
     let Deliverable {
         design,
@@ -3913,16 +3934,13 @@ fn report_checks(
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
-    let motion = if let Some(r) = settled_motion {
-        print_motion(design, graph, &r);
-        Some(r)
-    } else if !has_motion {
-        None
-    } else {
-        let r = unsettled_motion.unwrap_or_else(|| motion_check(check, design, graph, side, steps));
-        print_motion(design, graph, &r);
-        Some(r)
-    };
+    let motion = settled_motion.or_else(|| {
+        let unsettled = || motion_check(check, design, graph, side, steps);
+        has_motion.then(|| unsettled_motion.unwrap_or_else(unsettled))
+    });
+    if let Some(r) = &motion {
+        ways.extend(print_motion(design, graph, r, asked.number));
+    }
     machine.report(motion.as_ref(), &loose);
 
     // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
@@ -6074,12 +6092,14 @@ fn accessibility_check(
 }
 
 /// Print the motion report: one line per swept motion, then every pair that collides or
-/// could not be measured, every joint pushed out of range.
+/// could not be measured, every joint pushed out of range. Returned is what the sweeps have seen
+/// of the `clearance` requirements, to be told with them. `emit`: which one was swept.
 fn print_motion(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     r: &datum_core::motion_check::MotionReport,
-) {
+    emit: usize,
+) -> Vec<gaps::Way> {
     use datum_core::discharge::Status;
     use datum_core::motion_check::Shown;
     let names = datum_core::assembly::member_display_names(design, graph);
@@ -6096,8 +6116,11 @@ fn print_motion(
             Status::Indeterminate.tag(),
             format_args!("motion — {e}"),
         );
-        return;
+        return Vec::new();
     }
+    let required = datum_core::motion_check::required_gaps(design, graph);
+    let named = required.values().flatten().copied().collect();
+    let mut ways = Vec::new();
     for s in &r.sweeps {
         let spec = &design.mech_joints[s.joint];
         let unit = |v: f64| Shown::of(design, s.joint).text(v);
@@ -6169,7 +6192,8 @@ fn print_motion(
                 format_args!("{}", u.text(unit)),
             );
         }
-        gaps::print(design, s, nm);
+        gaps::Others::of(s, &named).print(design, s, nm);
+        ways.extend(gaps::ways(design, s, &required, emit, nm));
         // No `at` names the drive: say how far the one taken for it takes the others.
         if !s.partly.is_empty() {
             let part = |&(k, from, to): &(usize, f64, f64)| {
@@ -6220,6 +6244,7 @@ fn print_motion(
             "note: pivot #{j}{parts} turns freely and no swept motion turns it: its turn is not checked for collisions (give it a range to sweep it)"
         ));
     }
+    ways
 }
 
 /// Without OCCT there is no kernel to measure overlap, so every pair is
@@ -6695,8 +6720,9 @@ fn discharge_obligations(
     within: Within,
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
+    ways: &[gaps::Way],
 ) -> ExitCode {
-    discharge_obligations_with_backend(design, source, within, fem, roots, None)
+    discharge_obligations_with_backend(design, source, within, fem, (roots, ways), None)
 }
 
 /// A design without obligations: it is verified where each part of it has its place.
@@ -6726,7 +6752,7 @@ fn discharge_obligations_with_backend(
     source: &SourceMap,
     within: Within,
     fem: bool,
-    roots: &[datum_core::ir::ShapeId],
+    (roots, ways): (&[datum_core::ir::ShapeId], &[gaps::Way]),
     backend: Option<&mut datum_occt::OcctBackend>,
 ) -> ExitCode {
     use datum_core::discharge::Status;
@@ -6779,7 +6805,7 @@ fn discharge_obligations_with_backend(
         report::diagnostics(&turns, source);
     }
 
-    print_obligation_results(design, &report, source, within);
+    print_obligation_results(design, &report, source, within, ways);
     report::diagnostics(&report.unbuilt, source);
 
     let not_run = report
@@ -6822,11 +6848,14 @@ fn discharge_obligations_with_backend(
     status_exit(status)
 }
 
+/// `ways`: what was seen on the way of the requirements of `design`, if `report` has a result for each
+/// of them, in their order; else empty.
 fn print_obligation_results(
     design: &datum_core::ir::Design,
     report: &datum_core::discharge::DischargeReport,
     source: &SourceMap,
     within: Within,
+    ways: &[gaps::Way],
 ) {
     // Render each obligation result as a localized diagnostic (caret at the
     // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
@@ -6842,8 +6871,15 @@ fn print_obligation_results(
     } else {
         (report.results.iter().map(full).collect(), None)
     };
-    for (r, text) in report.results.iter().zip(lines) {
-        report::finding("obligation", r.status, r.status.tag(), text);
+    for (i, (r, text)) in report.results.iter().zip(lines).enumerate() {
+        let on_the_way = match design.obligations.get(i) {
+            Some(o) if !ways.is_empty() => gaps::Way::under(ways, o),
+            _ => Vec::new(),
+        };
+        report::requirement(r.status, text, gaps::Way::records(&on_the_way));
+        for line in gaps::Way::lines(&on_the_way) {
+            report::line(format_args!("  gap: {line}"));
+        }
         requirements::place_record(design, source, r);
     }
     report::line(format_args!(
@@ -6869,9 +6905,10 @@ fn discharge_remaining_obligations(
     within: Within,
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
+    ways: &[gaps::Way],
 ) -> ExitCode {
     discharge_after_spring_gate(design, |design| {
-        discharge_obligations(design, source, within, fem, roots)
+        discharge_obligations(design, source, within, fem, roots, ways)
     })
 }
 
@@ -6939,6 +6976,7 @@ fn discharge_obligations(
     within: Within,
     _fem: bool,
     roots: &[datum_core::ir::ShapeId],
+    _ways: &[gaps::Way],
 ) -> ExitCode {
     if design.obligations.is_empty() {
         return nothing_to_discharge(design, source, roots);
@@ -6946,7 +6984,7 @@ fn discharge_obligations(
     // Where a part is needs no kernel.
     let placed = placed(design, roots);
     if !placed.results.is_empty() {
-        print_obligation_results(design, &placed, source, within);
+        print_obligation_results(design, &placed, source, within, &[]);
     }
     let n = design
         .obligations

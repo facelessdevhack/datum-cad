@@ -326,7 +326,7 @@ pub(super) fn sampled(
     const DEEPEST: usize = 7;
     let mut out: Samples = vec![(from, poses(from)?)];
     for i in 1..=FIRST {
-        let u = from + (to - from) * i as f64 / FIRST as f64;
+        let u = crate::range_sample::sample(from, to, i, FIRST);
         // What is still to be looked at, the next one last.
         let mut todo = vec![(u, poses(u)?, 0)];
         while let Some((u, there, depth)) = todo.pop() {

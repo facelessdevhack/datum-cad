@@ -160,6 +160,8 @@ pub struct Exported {
     pub prints: Vec<WrittenPrintSet>,
     /// Non-fatal warnings (`W0491` lowering, `W0516` print meshes), rendered by the caller.
     pub warnings: Vec<datum_core::Diagnostic>,
+    /// What the motions have seen of the `clearance` requirements that are judged after the export.
+    pub ways: Vec<crate::gaps::Way>,
 }
 
 /// Checks required before the staged files can be written.
@@ -320,7 +322,7 @@ pub fn export_parts(
         }
     }
     let step_design = iso.as_ref().map_or(design, |v| &v.design);
-    let written = write_part_files(
+    let (written, ways) = write_part_files(
         &mut backend,
         (design, step_design, &step_handles),
         roots,
@@ -335,6 +337,7 @@ pub fn export_parts(
         assemblies: written.assemblies,
         prints: written.prints,
         warnings,
+        ways,
     })
 }
 
@@ -417,7 +420,7 @@ fn write_part_files(
     ),
     (dir, inputs): (&Path, &crate::writes::Inputs),
     options: crate::StlOptions,
-) -> Result<Written, ExportError> {
+) -> Result<(Written, Vec<crate::gaps::Way>), ExportError> {
     // Told before the work; the commit asks again.
     let parts = lowered.iter().flat_map(|(part, _)| {
         let (step, stl) = part_paths(dir, &part.stem);
@@ -443,7 +446,7 @@ fn write_part_files(
         "pre-write gate (joint, insertion, spring and circulation proofs)",
         t0,
     );
-    gate.map_err(|code| ExportError {
+    let ways = gate.map_err(|code| ExportError {
         diags: Vec::new(),
         message: "error: the design was refused before writing — nothing was written".into(),
         code,
@@ -478,7 +481,7 @@ fn write_part_files(
         // Only succeeds when the directory is empty again — never removes user files.
         let _ = std::fs::remove_dir(dir);
     }
-    result
+    result.map(|written| (written, ways))
 }
 
 /// Return the heap memory the pre-write gate freed to the system before the writes start.

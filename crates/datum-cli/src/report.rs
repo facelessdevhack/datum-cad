@@ -349,14 +349,31 @@ pub(crate) fn check(what: &'static str, status: Status, tag: &str, text: impl Di
 /// obligation, a motion), or one that says something about the machine (the insertion order).
 pub(crate) fn finding(what: &str, status: Status, tag: &str, text: impl Display) {
     if flags().json {
-        object(json!({
-            "kind": "check",
-            "check": what,
-            "status": status.tag().to_lowercase(),
-            "text": text.to_string(),
-        }));
+        object(found(what, status, text));
     } else {
         println!("{tag}: {text}");
+    }
+}
+
+fn found(what: &str, status: Status, text: impl Display) -> Value {
+    json!({
+        "kind": "check",
+        "check": what,
+        "status": status.tag().to_lowercase(),
+        "text": text.to_string(),
+    })
+}
+
+/// The verdict on a requirement of the design. `on_the_way`: for `--json`, how near its parts come in
+/// every motion that moves them.
+pub(crate) fn requirement(status: Status, text: impl Display, on_the_way: Vec<Value>) {
+    const WHAT: &str = "obligation";
+    if on_the_way.is_empty() || !flags().json {
+        finding(WHAT, status, status.tag(), text);
+    } else {
+        let mut all = found(WHAT, status, text);
+        all["on_the_way"] = on_the_way.into();
+        object(all);
     }
 }
 
