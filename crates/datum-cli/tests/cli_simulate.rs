@@ -837,12 +837,17 @@ fn main() {
     plate.material = pla;
     let pull = load_case(plate, [fixture(move(box(1mm, 20mm, 4mm), -1mm, 0mm, 0mm))], [force(move(box(1mm, 20mm, 4mm), 60mm, 0mm, 0mm), (800N, 0N, 0N))]);
     obligation(safety_factor(plate, pull) >= 2.0, fdm);
+    obligation(safety_factor(plate, pull) >= 3.0, fdm);
     emit plate;
 }
 "#,
     );
-    assert_eq!(code, Some(3), "{out}");
-    assert!(!out.contains("PASS:"), "{out}");
+    // What the meshes show is less than the real peak, and too much for a safety factor of 3.
+    assert_eq!(code, Some(1), "{out}");
+    let said = |verdict: &str, least: u32| {
+        out.contains(&format!("{verdict}: safety_factor(plate, pull) >= {least}"))
+    };
+    assert!(said("INDETERMINATE", 2) && said("FAIL", 3), "{out}");
 }
 
 #[test]

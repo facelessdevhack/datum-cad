@@ -279,7 +279,7 @@ pub struct Reported {
 
 impl Reported {
     /// Whether the stress behind the safety factor did not shrink with the finer mesh.
-    pub(crate) fn settled(&self) -> bool {
+    pub fn settled(&self) -> bool {
         match (self.bound, self.safety_factor.direction) {
             (Bound::Settled, _) => true,
             (Bound::MeshLimitedUpperBound { von_mises, .. }, StressDirection::InPlane) => {

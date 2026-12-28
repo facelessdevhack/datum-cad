@@ -1049,7 +1049,7 @@ fn round_told_as_a_corner(
         (small && beside_free_form(backend, part, location, floor)).then(|| TooCoarse {
             cause: CoarseCause::InnerRound { radius },
             safety_factor: told.safety_factor.value,
-            settled: false,
+            settled: told.settled(),
             utilization: 1.0 / told.safety_factor.value,
             location,
             needed: Vec::new(),
