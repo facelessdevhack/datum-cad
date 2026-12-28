@@ -14,6 +14,7 @@
 //! These types are FROZEN; the evaluator constructs them, the checker reads
 //! them.
 
+use crate::bought::Way;
 pub use crate::shapes::{Shapes, ShapesId};
 use crate::span::Span;
 use crate::units::Dimension;
@@ -2900,8 +2901,8 @@ pub struct Design {
     /// and checked but never exported as a print part. Rendered only when non-empty.
     pub references: Vec<ShapeId>,
     /// The parts that the design has only inside a group which is marked `reference(…)` as a whole
-    /// ([`crate::part_plan::bought_by_group`], filled when the deliverables are known). Asked through
-    /// [`Design::is_marked`]. Rendered only when non-empty.
+    /// ([`crate::part_plan::bought_by_group`], filled when the deliverables are known). It holds of them
+    /// as members, not where they are in another part, so only [`Way`] asks it. Rendered only when non-empty.
     pub bought_by_group: std::collections::BTreeSet<ShapeId>,
     /// Every `place(…)`: what the machine stands in. Rendered only when non-empty.
     pub places: Vec<Place>,
@@ -3052,54 +3053,32 @@ impl Design {
         [(a, b), (b, a)].into_iter().find(is_pair)
     }
 
-    /// Whether the shape is marked `reference(…)`, also where it is moved, mirrored or copied after that, or is a
-    /// group of nothing else. With `imports` an imported solid counts as well, moved or turned (its mirror image
-    /// is another part).
+    /// Whether the member is marked `reference(…)`, also where it is moved, mirrored or copied after that, or is a
+    /// group of nothing else ([`crate::bought`]). With `imports` an imported solid counts as well, moved or
+    /// turned (its mirror image is another part).
     fn is_nothing_but_references(&self, id: ShapeId, imports: bool) -> bool {
         if self.references.is_empty() && self.imported_assets.is_empty() {
             return false;
         }
-        // (`as_it_is`: not under a `move`, which gives another body than the one that a marked group has.)
-        let mut open = vec![(id, imports, true)];
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some((id, imports, as_it_is)) = open.pop() {
-            let marked = self.references.contains(&id) || as_it_is && self.is_marked(id);
-            if marked || !seen.insert((id, imports, as_it_is)) {
-                continue;
-            }
-            let Some(shape) = self.shapes.get(id.0) else {
-                return false;
-            };
-            let rigid = match shape.kind {
-                ShapeKind::ImportedSolid { .. } if imports => continue,
-                _ if shape.grouped().is_empty() => return false,
-                ShapeKind::Union | ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => true,
-                _ => false,
-            };
-            let as_it_is = as_it_is && matches!(shape.kind, ShapeKind::Union);
-            let inputs = shape.grouped().iter();
-            open.extend(inputs.map(|&of| (of, imports && rigid, as_it_is)));
-        }
-        true
+        Way::to_a_member(imports).buys(self, id)
     }
 
-    /// Whether `id` itself is marked `reference(…)`, or is a part that only a marked group has.
+    /// Whether member shape `id` is bought for a mark `reference(…)`, not only because it is an import.
     pub(crate) fn is_marked(&self, id: ShapeId) -> bool {
-        self.references.contains(&id) || self.bought_by_group.contains(&id)
+        self.is_nothing_but_references(id, false)
     }
 
-    /// Whether some group that is marked `reference(…)` holds `id`. What the design has by itself too
+    /// Whether `id` or some group that holds it is marked `reference(…)`. What the design has by itself too
     /// is made all the same: that is known when the deliverables are ([`Self::bought_by_group`]).
     pub(crate) fn is_in_a_marked_group(&self, id: ShapeId) -> bool {
         let mut open = self.references.clone();
         let mut seen = std::collections::BTreeSet::new();
         while let Some(of) = open.pop() {
-            let shape = self.shapes.get(of.0).filter(|_| seen.insert(of));
-            let inputs = shape.map_or(&[][..], |s| s.grouped());
-            if inputs.contains(&id) {
+            if of == id {
                 return true;
             }
-            open.extend(inputs);
+            let shape = self.shapes.get(of.0).filter(|_| seen.insert(of));
+            open.extend(shape.map_or(&[][..], |s| s.grouped()));
         }
         false
     }

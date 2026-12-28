@@ -896,11 +896,9 @@ pub(crate) fn bought_by_group(design: &Design, roots: &[ShapeId]) -> BTreeSet<Sh
     if design.references.is_empty() {
         return BTreeSet::new();
     }
-    let marked = |shape| design.is_reference(shape);
+    let marked = |shape| design.is_marked(shape);
     let found = reference_only(design, roots.iter().copied(), marked);
-    let found = found
-        .into_iter()
-        .filter(|&shape| !design.is_reference(shape));
+    let found = found.into_iter().filter(|&shape| !marked(shape));
     let as_built = |shape| [Some(shape), design.seated.get(&shape).copied()];
     found.flat_map(as_built).flatten().collect()
 }

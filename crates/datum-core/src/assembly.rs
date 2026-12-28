@@ -422,7 +422,7 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
         groups,
         ..Default::default()
     };
-    crate::seating::connect(design, members)
+    crate::seating::connect(design, roots, members)
 }
 
 /// The LEAF members under `root`, in deterministic order: a `union` (what

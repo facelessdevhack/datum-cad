@@ -3988,12 +3988,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
   References are assembled and checked like every part, shown in the global STEP, never printed,
   never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. The
-  parts of a `union` that is marked are references, too, where the design has them only in such a group (a
-  part that it also emits or assembles by itself is made), and `attach` on the group fixes each of them. A
-  `union(part, field)` that is moved as a whole is printed without the field, and without an import in it in
-  any design (what is bought is in no print file); a `fuse` of both is one body, printed whole (`W0492`); a
-  hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
-  not a reference).
+  mark counts where the marked solid stands, not for the shapes that it is put together from: the parts of a
+  marked `union` are references in that group, wherever the group is moved, and `attach` on the group, or on
+  one of them, fixes them; a part that the design also emits or assembles by itself is made, and so is a
+  moved copy of it outside of the group. An import is a reference wherever it is moved, its mirror image is a
+  part. A `union(part, field)` that is moved as a whole is printed without the field, and without an import in
+  it in any design (what is bought is in no print file); a `fuse` of both is one body, printed whole
+  (`W0492`); a hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part
+  (`E0782` when the second operand is not a reference).
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
   directly or through other reference geometry) is on that part from the start: it goes where the part

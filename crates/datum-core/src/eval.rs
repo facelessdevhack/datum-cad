@@ -6987,7 +6987,8 @@ impl<'a> Evaluator<'a> {
             // of the assembly is checked when that is known, `Checker::check_places`.)
             "place" => {
                 let id = self.arg_shape(name, argv, 0, span)?;
-                if !self.design.is_reference(id) {
+                let members = crate::assembly::leaf_members(&self.design, id);
+                if !members.iter().all(|&member| self.may_be_bought(member)) {
                     self.fatal(
                         "`place` names what the machine stands in, and that is bought: a \
                          `reference(…)`, an import, or a group of nothing else. This is a part that the \
@@ -6998,7 +6999,6 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
                 if !self.design.places.iter().any(|p| p.shape == id) {
-                    let members = crate::assembly::leaf_members(&self.design, id);
                     self.design.places.push(crate::ir::Place {
                         shape: id,
                         members,
@@ -13303,14 +13303,19 @@ impl<'a> Evaluator<'a> {
         // A `union` is no part of its own, an assembly has its members; one that is marked is.
         let is_part = !matches!(self.design.shapes[shape.0].kind, ShapeKind::Union)
             || self.design.references.contains(&shape);
-        let bought = self.design.is_reference(shape) || self.design.is_in_a_marked_group(shape);
-        if !is_part || !bought {
+        if !is_part || !self.may_be_bought(shape) {
             self.attached_to_a_made_part(exprs[1].span());
             return Err(Abort);
         }
         self.design
             .add_connector(Connector::new(ConnectorKind::Attach, a, b, span));
         Ok(Value::Unit)
+    }
+
+    /// Whether `shape` is bought, by itself or by a group that holds it. (Whether the design also has it
+    /// by itself, and so makes it, is known when the deliverables are.)
+    fn may_be_bought(&self, shape: ShapeId) -> bool {
+        self.design.is_reference(shape) || self.design.is_in_a_marked_group(shape)
     }
 
     fn attached_to_a_made_part(&mut self, span: Span) {
@@ -13331,11 +13336,23 @@ impl<'a> Evaluator<'a> {
             roots.extend(crate::history::assembly_root(&self.design));
         }
         self.design.bought_by_group = crate::part_plan::bought_by_group(&self.design, &roots);
-        let made = |c: &&Connector| {
-            let on = self.design.interfaces.get(c.b).map(|i| i.face.shape);
-            c.kind == ConnectorKind::Attach && on.is_some_and(|s| !self.design.is_reference(s))
+        let design = &self.design;
+        // (What is attached by its group's mark may be in another member there, as that group moved.)
+        let by_group = |c: &Connector| {
+            let on = design.interfaces.get(c.b).map(|i| i.face.shape);
+            c.kind == ConnectorKind::Attach && on.is_some_and(|on| !design.is_reference(on))
         };
-        if let Some(span) = self.design.connectors.iter().find(made).map(|c| c.span) {
+        if !design.connectors.iter().any(by_group) {
+            return;
+        }
+        let made = |root: &ShapeId| {
+            let graph = crate::assembly::build_graph_for(design, *root);
+            let is_made = |b: usize| !design.is_reference(graph.parts[b].shape);
+            let mut edges = graph.edges.iter();
+            let on = edges.find(|e| by_group(&design.connectors[e.connector]) && is_made(e.b));
+            on.map(|e| design.connectors[e.connector].span)
+        };
+        if let Some(span) = roots.iter().find_map(made) {
             self.attached_to_a_made_part(span);
         }
     }
