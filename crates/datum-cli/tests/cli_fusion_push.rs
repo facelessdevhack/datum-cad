@@ -533,7 +533,10 @@ impl Bench {
     fn passed(&self) -> Option<String> {
         let fusion = &mut self.fusion();
         let stamp = fusion.named("rig").attributes.get("passed")?.clone();
-        Some(stamp.split_once(' ').expect("a parts hash").1.to_string())
+        let checks = stamp.split_once(' ').expect("a parts hash").1;
+        // (each with what it expects, `<param>=<value>#<hash>`)
+        let names = checks.split(' ').map(|c| c.split('#').next().unwrap_or(c));
+        Some(names.collect::<Vec<_>>().join(" "))
     }
 }
 
@@ -1114,7 +1117,9 @@ fn only_a_real_change_starts_the_parameter_checks() {
         block.off = off;
         drop(fusion);
         let (checks, did, said) = push();
-        let mut saved = vec!["compare block", "save block", "save rig"];
+        // (The assembly says first that nothing has passed: the comparison may find a face
+        // elsewhere.)
+        let mut saved = vec!["save rig", "compare block", "save block", "save rig"];
         // (The assembly says that they passed.)
         saved.extend(off.then_some("save rig"));
         assert_eq!(did, saved, "{said}");
@@ -1486,6 +1491,119 @@ fn a_stamp_of_another_datum_is_read_as_owed() {
         .insert("passed".into(), "0123456789abcdef w=45mm".into());
     assert_eq!(check_steps_run(&bench, &[]).0, every);
     assert_eq!(bench.push(&[]).0, [""; 0]);
+}
+
+// Value: protects=a check that datum expects another result of than the one that passed is owed,
+// also where every script of the documents is the same; fails_when=a change that shows at the check
+// value alone says `up to date`; why_new=every other change here is one of a document; seam=checks_of;
+// no_claim=what a check does in Fusion
+#[test]
+fn a_check_that_expects_something_else_has_not_passed() {
+    let bench = Bench::new("expects");
+    let rig = |thicker: &str| {
+        let rig = RIG.replace(
+            "fn rig(w: Length = 40mm)",
+            &format!(
+                "fn thick(w: Length, d: Length) -> Length {{
+    if w > d {{ return {thicker}; }}
+    return 5mm;
+}}
+fn rig(w: Length = 40mm, d: Length = 42mm)"
+            ),
+        );
+        rig.replace("box(w, 20mm, 5mm)", "box(w, 20mm, thick(w, d))")
+    };
+    bench.export_with(&rig("5mm"), &["--param-check", "w=45mm"]);
+    let (every, _) = check_steps_run(&bench, &[]);
+    assert!(every > 0);
+    bench.export_with(&rig("5mm"), &["--param-check", "w=45mm"]);
+    assert_eq!(bench.push(&[]).0, [""; 0]);
+    bench.export_with(&rig("6mm"), &["--param-check", "w=45mm"]);
+    bench.fusion().checks = Checks::Miss;
+    let (good, said, wrong) = bench.try_push(&[]);
+    assert!(!good && wrong.contains("E0926"), "{said}\n{wrong}");
+    assert!(wrong.contains("are owed (w=45mm)"), "{wrong}");
+    bench.fusion().checks = Checks::Pass;
+    assert!(check_steps_run(&bench, &[]).0 > 0);
+    assert_eq!(bench.push(&[]).0, [""; 0]);
+}
+
+// Value: protects=checks that run in several folders on a part that someone changed in Fusion are not
+// recorded as passed; fails_when=a tree's `--checks-only` stamps them, and after the edit is undone no
+// push runs them; why_new=the test of an edited part has one folder; seam=push; no_claim=as above
+#[test]
+fn checks_of_an_edited_part_in_several_folders_do_not_count() {
+    let bench = Bench::new("edited_folders");
+    bench.export_with(RIG, &["--param-check", "w=45mm"]);
+    bench.fusion().checks = Checks::Miss;
+    assert!(!bench.try_push(&[]).0);
+    bench.fusion().checks = Checks::Pass;
+    for force in [&[][..], &["--force"]] {
+        bench.fusion().named("plate").edited = true;
+        let args = ["fusion-push", "out/rig.fusion.ts", "--checks-only"];
+        let folders = ["--folder", "urn:f urn:g"];
+        let (good, said, wrong) = bench.run(&[&args[..], &folders, force].concat());
+        assert!(good, "{said}\n{wrong}");
+        assert_eq!(bench.passed(), None, "{force:?}\n{said}");
+    }
+    bench.fusion().named("plate").edited = false;
+    assert!(check_steps_run(&bench, &[]).0 > 0);
+    assert_eq!(bench.push(&[]).0, [""; 0]);
+}
+
+// Value: protects=a part that was changed in Fusion and that `--force` signs as datum's takes what
+// had passed before it with it, and one that stays edited gets nothing recorded; fails_when=a check
+// that ran before the edit, or one that ran on an edited document, still counts; why_new=no
+// `--checks-only --force` here; seam=finalize; no_claim=as above
+#[test]
+fn signing_an_edited_part_takes_the_passed_checks_with_it() {
+    let bench = Bench::new("signed");
+    let export = |values: &[&str]| {
+        let checks = values.iter().flat_map(|v| ["--param-check", v]);
+        bench.export_with(RIG, &checks.collect::<Vec<_>>());
+    };
+    export(&["w=45mm", "w=50mm"]);
+    let (every, _) = check_steps_run(&bench, &[]);
+    export(&["w=50mm"]);
+    {
+        let mut fusion = bench.fusion();
+        let plate = fusion.named("plate");
+        (plate.edited, plate.sketch) = (true, true);
+    }
+    bench.push(&["--checks-only", "--force"]);
+    assert_eq!(bench.passed(), Some("w=50mm".to_string()));
+    export(&["w=45mm", "w=50mm"]);
+    assert_eq!(check_steps_run(&bench, &[]).0, every);
+
+    // Nothing of it is saved: it stays edited.
+    export(&["w=45mm"]);
+    bench.fusion().checks = Checks::Miss;
+    assert!(!bench.try_push(&["--checks-only"]).0);
+    bench.fusion().checks = Checks::Pass;
+    bench.fusion().named("plate").edited = true;
+    bench.push(&["--checks-only", "--force"]);
+    assert_eq!(bench.passed(), Some("w=50mm".to_string()));
+}
+
+// Value: protects=a part that `--only` builds anew, because its comparison found a face elsewhere,
+// takes what had passed with it, and one that is only compared does not; fails_when=the push after
+// it runs no check; why_new=the other `--only` changes a script; seam=incremental; no_claim=as above
+#[test]
+fn a_part_that_one_part_alone_builds_anew_leaves_the_checks_owed() {
+    let bench = Bench::new("only_rebuilt");
+    bench.export_with(RIG, &["--param-check", "w=45mm"]);
+    let (every, _) = check_steps_run(&bench, &[]);
+    for wrong in [false, true] {
+        let mut fusion = bench.fusion();
+        let plate = fusion.named("plate");
+        plate.attributes.remove("parts");
+        plate.wrong = wrong;
+        drop(fusion);
+        let (did, said) = bench.push(&["--only", "plate"]);
+        assert!(did.contains(&"compare plate".to_string()), "{said}");
+        let ran = check_steps_run(&bench, &[]).0;
+        assert_eq!(ran, if wrong { every } else { 0 }, "{said}");
+    }
 }
 
 // Value: protects=a scan opens no part again that it read at this version; fails_when=the stamp of a

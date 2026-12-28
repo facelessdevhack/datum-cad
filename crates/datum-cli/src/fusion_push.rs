@@ -24,7 +24,7 @@
 //! the folder the export's `[tree]` rules give it, moved there when it lies elsewhere
 //! (docs/targets/FUSION.md §15).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -1315,10 +1315,11 @@ fn run_checks(
     };
     let assembly = of(datum_param::targets::fusion::documents::ASSEMBLY_DOC_MARK);
     let folders = of(datum_param::targets::fusion::documents::FOLDER_MARK);
+    let ids = check_ids(&c.files, checks)?;
     let (before, run) = checks.split_at(start_at.saturating_sub(1).min(checks.len()));
-    let (before, run) = (checks_of(before), checks_of(run));
+    let (before, run) = (checks_of(&ids, before), checks_of(&ids, run));
     if owe && !run.is_empty() {
-        restamp_checks(c, folders, assembly, OWED, |f| &f.passed - &run)?;
+        restamp_checks(c, folders, assembly, OWED, |f| without(&f.passed, &run))?;
     }
     let mut saves = CheckSaves::default();
     if c.mcp.desktop {
@@ -1362,10 +1363,45 @@ fn run_checks(
     }
 }
 
-/// The parameter checks these steps belong to, each as `<param>=<value>` ([`check_label`]).
-fn checks_of(steps: &[(String, PathBuf)]) -> BTreeSet<String> {
-    let checks = steps.iter().map(|(what, _)| check_label(what).1);
-    checks.map(str::to_string).collect()
+/// Each parameter check of `steps`, by its `<param>=<value>` ([`check_label`]): that and the
+/// fingerprint of the scripts of all its steps, `<param>=<value>#<hash>`. A check that passed is
+/// one that expected the same: datum's build at the value can change while no document's script
+/// does.
+fn check_ids(
+    files: &Files,
+    steps: &[(String, PathBuf)],
+) -> Result<BTreeMap<String, String>, PushError> {
+    let mut texts: BTreeMap<&str, Vec<Rc<str>>> = BTreeMap::new();
+    for (what, path) in steps {
+        let name = check_label(what).1;
+        texts.entry(name).or_default().push(files.text(path)?);
+    }
+    let id = |(name, texts): (&str, Vec<Rc<str>>)| {
+        let texts: Vec<&str> = texts.iter().map(|t| &**t).collect();
+        let hash = datum_param::targets::fusion::sync::fingerprint(&texts, &[], &[]);
+        (name.to_string(), format!("{name}#{hash}"))
+    };
+    Ok(texts.into_iter().map(id).collect())
+}
+
+/// The parameter checks these steps belong to, as `ids` ([`check_ids`]) has them.
+fn checks_of(ids: &BTreeMap<String, String>, steps: &[(String, PathBuf)]) -> BTreeSet<String> {
+    let checks = steps
+        .iter()
+        .filter_map(|(what, _)| ids.get(check_label(what).1));
+    checks.cloned().collect()
+}
+
+/// The `<param>=<value>` of a parameter check ([`check_ids`]).
+fn check_name(check: &str) -> &str {
+    check.split_once('#').map_or(check, |(name, _)| name)
+}
+
+/// The checks of `passed` that `run` has none of, whatever they expected.
+fn without(passed: &BTreeSet<String>, run: &BTreeSet<String>) -> BTreeSet<String> {
+    let names: BTreeSet<&str> = run.iter().map(|c| check_name(c)).collect();
+    let left = passed.iter().filter(|c| !names.contains(check_name(c)));
+    left.cloned().collect()
 }
 
 /// The document a parameter-check step `label` ([`check_label`]) opens; it saves it, except
@@ -1838,12 +1874,40 @@ fn push(args: &PushArgs<'_>, files: &Rc<Files>) -> Result<(), PushError> {
                     );
                     if !shared.checks.is_empty() {
                         let wanted = export_wanted(files, args, d, &doc)?;
-                        let now = |f: &crate::fusion_sync::Found| match holds(f, &wanted) {
+                        // As in the final step: checks that ran on a document that was
+                        // edited in Fusion say nothing of datum's.
+                        let mut found = Vec::new();
+                        for id in folder.split(' ') {
+                            for f in scan(&mut conn, id)? {
+                                let new = |x: &crate::fusion_sync::Found| x.id != f.id;
+                                if found.iter().all(new) {
+                                    found.push(f);
+                                }
+                            }
+                        }
+                        let script = files.text(args.script)?;
+                        let scope = script
+                            .lines()
+                            .take_while(|l| l.starts_with("//"))
+                            .find_map(crate::fusion_sync::TreeHeader::parse)
+                            .map(|h| h.scope);
+                        let p = crate::fusion_sync::plan_scoped(
+                            &wanted,
+                            &found,
+                            args.force,
+                            scope.as_deref(),
+                        );
+                        let ours = p.steps.iter().all(|s| {
+                            wanted[s.wanted].kind == "assembly"
+                                || s.found.is_some_and(|i| !found[i].hand_edited())
+                        });
+                        let now = |f: &crate::fusion_sync::Found| match ours && holds(f, &wanted) {
                             true => &f.passed | &passed,
                             false => f.passed.clone(),
                         };
                         let now = restamp_checks(&mut conn, folder, &doc, PASSED, now)?;
-                        let left = &checks_of(&shared.checks) - &now;
+                        let ids = check_ids(files, &shared.checks)?;
+                        let left = &checks_of(&ids, &shared.checks) - &now;
                         if !left.is_empty() {
                             println!("note: {}", owed_note(&left));
                         }
@@ -2803,9 +2867,9 @@ fn read_row(f: &mut crate::fusion_sync::Found, row: &Value) {
         .next()
         .is_some_and(|at| f.parts.as_deref() == Some(at));
     f.passed = words.filter(|_| held).map(str::to_string).collect();
-    for owed in s("checks").unwrap_or_default().split_whitespace() {
-        f.passed.remove(owed);
-    }
+    let owed = s("checks").unwrap_or_default();
+    let owed = owed.split_whitespace().map(str::to_string).collect();
+    f.passed = without(&f.passed, &owed);
     f.export = s("export");
     f.parameters = s("parameters");
     f.scope = s("scope");
@@ -3989,6 +4053,7 @@ fn tree_attrs(
 
 /// These parameter checks in one line, `by` between them.
 fn listed_checks(checks: &BTreeSet<String>, by: &str) -> String {
+    let checks: BTreeSet<String> = checks.iter().map(|c| check_name(c).to_string()).collect();
     let checks: Vec<&str> = checks.iter().map(String::as_str).collect();
     checks.join(by)
 }
@@ -4009,7 +4074,10 @@ fn owed_note(owed: &BTreeSet<String>) -> String {
 /// goes with it.
 fn checks_attrs(parts: &str, passed: &BTreeSet<String>) -> [(&'static str, Option<String>); 2] {
     let some = !passed.is_empty();
-    let stamp = some.then(|| format!("{parts} {}", listed_checks(passed, " ")));
+    let stamp = some.then(|| {
+        let checks: Vec<&str> = passed.iter().map(String::as_str).collect();
+        format!("{parts} {}", checks.join(" "))
+    });
     [("passed", stamp), ("checks", None)]
 }
 
@@ -4264,9 +4332,11 @@ fn incremental(
         let export = export_wanted(&files, args, docs, doc)?;
         let whole = plan_scoped(&export, &found, args.force, scope.as_deref());
         p.removed = whole.removed;
-        for why in whole.ambiguous.iter().filter(|a| !p.refusals.contains(a)) {
-            println!("note: {why}");
-        }
+        p.ambiguous = whole.ambiguous;
+    }
+    // (those that are no refusal)
+    for why in p.ambiguous.iter().filter(|a| !p.refusals.contains(a)) {
+        println!("note: {why}");
     }
     c.own = Own::of(&wanted, &found, &p, scope.as_deref());
     let tp = tree
@@ -4362,7 +4432,8 @@ fn incremental(
     }
     // The parameter checks of this export, and those that the assembly says have passed: every
     // other one is owed. (An export without any owes none.)
-    let asked = checks_of(&shared.checks);
+    let ids = check_ids(&files, &shared.checks)?;
+    let asked = checks_of(&ids, &shared.checks);
     let is_assembly = |s: &&crate::fusion_sync::Step| wanted[s.wanted].kind == "assembly";
     let assembly = p.steps.iter().find(is_assembly).and_then(|s| s.found);
     let mut passed_before = assembly.map_or_else(BTreeSet::new, |i| found[i].passed.clone());
@@ -4441,28 +4512,34 @@ fn incremental(
         return Ok(());
     }
     // What has passed is not of what is there once a part or a value is changed, and the push may end
-    // anywhere after the first one: the assembly says so before that. (`--only` finds it beside the
-    // documents of its plan.)
-    let changes = p.steps.iter().any(|st| {
+    // anywhere after the first one: the assembly says so before that, also where a part is only to be
+    // compared, which may find a face elsewhere. (`--only` finds it beside the documents of its plan.)
+    let touched = |st: &&crate::fusion_sync::Step| {
         matches!(st.action, Action::Update | Action::Rebuild)
             && wanted[st.wanted].kind != "assembly"
-            && !st
-                .found
-                .is_some_and(|i| found[i].only_compared(&wanted[st.wanted]))
+    };
+    let changes = p.steps.iter().filter(touched).any(|st| {
+        !st.found
+            .is_some_and(|i| found[i].only_compared(&wanted[st.wanted]))
     });
     let ours =
         |&i: &usize| p.owner[i] == Owner::Ours && found[i].key.as_deref() == Some("assembly");
     // (versions of the assembly that this adds)
     let mut restamped = 0;
+    // What it said, while nothing but comparisons is planned: `--only` puts it back.
+    let mut stamp_before = None;
     if let Some(f) = (0..found.len()).find(ours).map(|i| &found[i]) {
-        if changes && !f.passed.is_empty() {
+        if p.steps.iter().any(|st| touched(&st)) && !f.passed.is_empty() {
             let at = match tree.as_ref() {
                 Some(t) => t.ids.get(&f.folder).map_or(folder, String::as_str),
                 None => folder,
             };
             restamp_checks(c, at, &f.name, OWED, |_| BTreeSet::new())?;
-            passed_before = BTreeSet::new();
             restamped = 1;
+            match changes {
+                true => passed_before = BTreeSet::new(),
+                false => stamp_before = Some((f.name.clone(), f.passed.clone())),
+            }
         }
     }
     // 0. The moves (a rename, a retire, a Rang change, a subfolder grown to two or shrunk to
@@ -4923,6 +5000,10 @@ fn incremental(
     }
     settle(c)?;
     if !args.only.is_empty() {
+        let same = failed.is_empty() && new_versions.iter().all(|n| only_stamped.contains(n));
+        if let Some((name, passed)) = stamp_before.filter(|_| same) {
+            restamp_checks(c, folder, &name, PASSED, |_| passed.clone())?;
+        }
         close_library(&mut c.mcp, &c.session, c.lib_open)?;
         println!("--only: the assembly is not updated");
         return report_failed(&failed, &new_versions);
@@ -4950,12 +5031,14 @@ fn incremental(
     };
     let runs = !asked.is_subset(&stand);
     let kept = match runs {
-        true => &stand - &asked,
+        true => without(&stand, &asked),
         false => stand,
     };
     // A part got a new version in this run (a forced rebuild of a document edited in Fusion,
     // its fingerprint unchanged): the assembly's references follow it.
-    if action == Action::Unchanged && (!new_versions.is_empty() || kept != passed_before) {
+    if action == Action::Unchanged
+        && (!new_versions.is_empty() || kept != passed_before || restamped > 0)
+    {
         action = Action::Update;
     }
     // Where the export's documents lie: the one folder, or every folder of the tree that holds
@@ -5231,9 +5314,10 @@ fn finalize(
         .map(|w| w.identity.clone())
         .unwrap_or_default();
     let updates = header_files(&files, args.script, "UPDATE ")?;
-    let asked = checks_of(&shared(&files, args.script)?.checks);
+    let checks = shared(&files, args.script)?.checks;
+    let asked = checks_of(&check_ids(&files, &checks)?, &checks);
     // (read first: a copy with unsaved changes is refused, never closed)
-    let (found, scope) = match target {
+    let (mut found, scope) = match target {
         Target::Flat(f) => (scan(c, f)?, None),
         Target::Tree(root, scope) => (scan_tree(c, root)?.0, Some(scope.clone())),
     };
@@ -5241,20 +5325,39 @@ fn finalize(
     // this export's — but never re-signed as datum's without it, `final_plan`)
     let p = plan_scoped(&wanted, &found, args.force, scope.as_deref());
     c.own = Own::of(&wanted, &found, &p, scope.as_deref());
-    // (checks that passed on a document that was edited in Fusion say nothing of datum's)
-    let edited = p.steps.iter().any(|s| {
-        wanted[s.wanted].kind != "assembly" && s.found.is_some_and(|i| found[i].hand_edited())
-    });
-    let none = BTreeSet::new();
-    let passed = match edited && !args.force {
-        true => &none,
-        false => passed,
-    };
     // (the parameters document closed: a part reads a derived value only from the saved
     // version of a closed source, §13.6)
     let held: Vec<String> = c.params_open.take().into_iter().collect();
     close_marked(c, "parameters", &held)?;
     let fin = final_plan(&wanted, &found, &p, args.force);
+    // Checks that ran on a document that was edited in Fusion say nothing of datum's, unless
+    // this step signs every one as datum's (`--force`). And what passed before the edit is not of
+    // what it signs: that stands no more, said before the first document is saved.
+    let edited: Vec<usize> = p
+        .steps
+        .iter()
+        .filter(|s| wanted[s.wanted].kind != "assembly")
+        .filter_map(|s| s.found)
+        .filter(|&i| found[i].hand_edited())
+        .collect();
+    let signed = |i: &usize| fin.docs.iter().any(|d| d.1 == *i);
+    let none = BTreeSet::new();
+    let passed = match edited.iter().all(signed) {
+        true => passed,
+        false => &none,
+    };
+    if edited.iter().any(signed) {
+        let mut steps = p.steps.iter();
+        let assembly = steps.find(|s| wanted[s.wanted].kind == "assembly");
+        if let Some(i) = assembly
+            .and_then(|s| s.found)
+            .filter(|&i| !found[i].passed.is_empty())
+        {
+            restamp_checks(c, folders, &found[i].name, OWED, |_| BTreeSet::new())?;
+            found[i].passed.clear();
+            found[i].version += 1;
+        }
+    }
     for name in &fin.edited {
         eprintln!(
             "warning: `{name}` was edited in Fusion since datum saved it — the final step leaves \

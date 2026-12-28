@@ -451,6 +451,18 @@ pub fn plan(wanted: &[Wanted], found: &[Found], force: bool) -> Plan {
     plan_scoped(wanted, found, force, None)
 }
 
+/// Whether `f`, a document of an older datum export (no key), could be `w`: a part by its
+/// component name, the parameters and assembly documents by their kind.
+fn older_of(f: &Found, w: &Wanted) -> bool {
+    f.legacy().is_some_and(|(kind, name)| {
+        kind == w.kind
+            && (kind != "part"
+                || (name.is_some()
+                    && (name.as_deref() == w.legacy.as_deref()
+                        || name.as_deref() == Some(w.name.as_str()))))
+    })
+}
+
 /// Plan the push of `wanted` into a folder — or a folder TREE shared by several exports, of
 /// which this one has `scope` — holding `found`. Only a document that provably belongs to THIS
 /// export ([`owner`]: the same scope, or an export stamp naming this export) is a candidate: the
@@ -544,16 +556,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
         let cands: Vec<usize> = found
             .iter()
             .enumerate()
-            .filter(|(i, f)| {
-                !taken[*i]
-                    && f.legacy().is_some_and(|(kind, name)| {
-                        kind == w.kind
-                            && (kind != "part"
-                                || (name.is_some()
-                                    && (name.as_deref() == w.legacy.as_deref()
-                                        || name.as_deref() == Some(w.name.as_str()))))
-                    })
-            })
+            .filter(|(i, f)| !taken[*i] && older_of(f, w))
             .map(|(i, _)| i)
             .collect();
         match cands.as_slice() {
@@ -581,6 +584,23 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                 }
                 out.ambiguous.push(why.clone());
                 out.refusals.push(why);
+            }
+        }
+    }
+    // An older export's document beside the one that has the identity of what it was: a copy of
+    // it may carry that, and this one be the one in use. None to delete.
+    for (w, m) in wanted.iter().zip(&matched) {
+        let Some(k) = m.filter(|&i| found[i].key.is_some()) else {
+            continue;
+        };
+        for (i, f) in found.iter().enumerate() {
+            if !taken[i] && !unsure[i] && older_of(f, w) {
+                unsure[i] = true;
+                out.ambiguous.push(format!(
+                    "`{}` carries the datum identity of `{}`, and `{}` of an older datum export \
+                     could be it as well — datum cannot tell which of them is in use",
+                    found[k].name, w.name, f.name
+                ));
             }
         }
     }
@@ -1441,6 +1461,24 @@ mod tests {
             p.removed.is_empty(),
             "the outside document is no datum document"
         );
+    }
+
+    #[test]
+    fn a_keyed_copy_does_not_make_the_original_one_to_delete() {
+        let w = base();
+        let mut f = saved(&w);
+        f.push(Found {
+            id: "old".into(),
+            name: "b original".into(),
+            export: Some("rig.b.fusion (component #1 b) 77".into()),
+            ..Found::default()
+        });
+        let p = plan(&w, &f, false);
+        assert!(p.removed.is_empty(), "{:?}", p.removed);
+        assert!(p.refusals.is_empty(), "{:?}", p.refusals);
+        assert_eq!(p.ambiguous.len(), 1, "{:?}", p.ambiguous);
+        let why = &p.ambiguous[0];
+        assert!(why.contains("`b`") && why.contains("`b original`"), "{why}");
     }
 
     #[test]
