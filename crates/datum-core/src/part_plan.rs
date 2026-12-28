@@ -30,7 +30,7 @@ use crate::ir::{Design, ManufacturingResolver, NutRef, PartManufacturing, ShapeI
 pub const MAX_STEM: usize = 96;
 
 /// What makes two parts ONE print: their geometry's content digest, the one of what of it is made
-/// ([`crate::discharge::groups_as_made`]) and their whole RESOLVED manufacturing — the `print_up` that decides the STL's frame, the process and
+/// ([`crate::discharge::groups_as_printed`]) and their whole RESOLVED manufacturing — the `print_up` that decides the STL's frame, the process and
 /// its settings, the material — so parts made or printed differently are separate prints.
 pub type PrintKey = ([GeomDigest; 2], PartManufacturing);
 
@@ -47,10 +47,10 @@ impl<'d> PrintKeys<'d> {
     /// The keys of `design`'s shapes.
     pub fn new(design: &'d Design) -> Self {
         let shapes: Vec<ShapeId> = design.shapes.iter().map(|shape| shape.id).collect();
-        let made = crate::discharge::groups_as_made(design, &shapes);
+        let made = crate::discharge::groups_as_printed(design, &shapes);
         PrintKeys {
             digests: crate::geom::memo::shape_digests(design),
-            as_made: made.map(|(made, _)| crate::geom::memo::shape_digests(&made)),
+            as_made: made.map(|made| crate::geom::memo::shape_digests(&made)),
             resolver: design.manufacturing_resolver(),
         }
     }
@@ -887,6 +887,20 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     }
     plan.print_sets = print_sets(design, emits, &plan.parts);
     plan
+}
+
+/// The parts that are bought because a group round them is marked `reference(…)`, and only for that: the
+/// leaves of the `roots` that have no mark of their own and are [`reference_only`], also as they were built
+/// where they are in their seats now ([`Design::seated`]).
+pub(crate) fn bought_by_group(design: &Design, roots: &[ShapeId]) -> BTreeSet<ShapeId> {
+    if design.references.is_empty() {
+        return BTreeSet::new();
+    }
+    let marked = |shape| design.is_marked(shape);
+    let found = reference_only(design, roots.iter().copied(), marked);
+    let found = found.into_iter().filter(|&shape| !marked(shape));
+    let as_built = |shape| [Some(shape), design.seated.get(&shape).copied()];
+    found.flat_map(as_built).flatten().collect()
 }
 
 /// The leaves that the emitted `roots` hold ONLY inside what `is_reference` says of: environment
