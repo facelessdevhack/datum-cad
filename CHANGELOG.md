@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.33.0] - 2026-12-28
+
+### Changed
+
+- **A `clearance` requirement tells the smallest gap on the way in one line.** Under it stands how near its parts come while the machine moves: the
+  nearest pair, the place in the travel, and of how many pairs. Before, every pair had a line of its own, and a requirement between two groups names
+  thousands of them. Verdicts and measurements are the same. In a report, the pairs that no requirement names still stand under their motion.
+- With `--json`, the `check` of such a requirement has `on_the_way` with the same facts (`docs/CLI.md`). Stored reports of an older version are not
+  read, the next run measures them again.
+
 ## [0.46.32.0] - 2026-12-28
 
 ### Changed
