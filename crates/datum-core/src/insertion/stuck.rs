@@ -184,14 +184,20 @@ impl SpringSearch<'_> {
     }
 
     /// Whether a screw is not tilted out of the state `present`, although it might be: some part gets
-    /// out in no order, so that changes nothing. (It takes minutes on a large machine.)
+    /// out in no order, so that changes nothing. (It takes minutes on a large machine; and so does the
+    /// question, which is only asked where a screw stayed in or a bought part is around.)
     pub(super) fn waits_for_the_verdict(
         &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> bool {
+        let geom = self.geom;
+        let bought = |m: usize| geom.bought(m) || geom.aboard.goes_along(m);
+        let doubt = !self.judged.tilts_blocked.borrow().is_empty()
+            || (1..geom.graph.parts.len()).any(|m| present[m] && bought(m));
         // (Where paths with turns are looked at some of what stays may yet leave.)
-        let waits = !self.tilt_always && !self.widen && self.some_stay(backend, present);
+        let asked = doubt && !self.tilt_always && !self.widen;
+        let waits = asked && self.some_stay(backend, present);
         self.tilt_left_out |= waits;
         waits
     }
@@ -250,7 +256,7 @@ impl SpringSearch<'_> {
                 }
             }
             // (What costs more is only asked of what is still in then.)
-            for way in [Alone::Straight, Alone::RoundACorner, Alone::Tilted] {
+            for way in [Alone::Straight, Alone::Tilted, Alone::RoundACorner] {
                 if !out.is_empty() {
                     break;
                 }
