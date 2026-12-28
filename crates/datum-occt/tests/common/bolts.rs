@@ -50,6 +50,7 @@ fn main() {{ process fdm; emit it(); }}
 }
 
 pub fn design(body: &str) -> Design {
+    datum_occt::measure_stacks();
     let source = source(body);
     let r = compile(&source);
     assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
@@ -87,6 +88,7 @@ pub fn as_file(dir: &Path, name: &str, made: &str, kind: &str) -> String {
 
 /// The order of `body` after the `imports`, whose files are in `dir`.
 pub fn ordered_in(dir: &Path, imports: &str, body: &str) -> InsertionOrder {
+    datum_occt::measure_stacks();
     let path = dir.join("design.datum");
     std::fs::write(&path, format!("{imports}{}", source(body))).unwrap();
     let r = compile_path(&path);

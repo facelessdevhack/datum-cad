@@ -16,6 +16,7 @@ use crate::ir::{
 use crate::motion_check::drives::{motions, Motion};
 use crate::motion_check::Shown;
 use crate::seating::Owner;
+use crate::stack_height::NO_PLACE;
 use std::collections::BTreeMap;
 
 /// The most positions solved for one requirement in one assembly over one drive.
@@ -61,6 +62,8 @@ struct Assembly<'d> {
     design: std::borrow::Cow<'d, Design>,
     graph: AssemblyGraph,
     motions: Vec<Motion>,
+    /// The members whose place is not known ([`crate::stack_height`]).
+    open: std::collections::BTreeSet<usize>,
 }
 
 fn assemblies<'d>(design: &'d Design, roots: &[ShapeId]) -> Vec<Assembly<'d>> {
@@ -78,11 +81,13 @@ fn assemblies<'d>(design: &'d Design, roots: &[ShapeId]) -> Vec<Assembly<'d>> {
         let design = crate::joint::scoped_design(design, root);
         let graph = build_graph(&design);
         let motions = motions(&design, &graph);
+        let open = crate::stack_height::unplaced(&design, &graph);
         Assembly {
             emit,
             design,
             graph,
             motions,
+            open,
         }
     };
     all.into_iter().map(of).collect()
@@ -403,8 +408,10 @@ impl Assembly<'_> {
             Some((name, NoPlace::Changed(why))) => return Err(no_frame(name, why)),
             None => {}
         }
-        if let Some(why) = crate::stack_height::diagnostics(&self.design, &self.graph).first() {
-            return Ok(Told::open(why.message.clone()));
+        // (Two places on one part are where they are, wherever that stands.)
+        let on_one = on.windows(2).all(|of| of[0].member == of[1].member);
+        if !on_one && on.iter().any(|p| self.open.contains(&p.member)) {
+            return Ok(Told::open(NO_PLACE));
         }
         let (a, b, line) = match on[..] {
             [a, b] => (a, b, None),

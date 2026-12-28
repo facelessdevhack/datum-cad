@@ -577,6 +577,8 @@ struct Again {
     threads: Vec<ThreadHint>,
     /// Where the connectors of the groups inside parts put their parts.
     seats: crate::seating::Seats,
+    /// The heights that were measured for that.
+    stacks: crate::stack_height::Stacks,
 }
 
 /// So often is a design built anew for the groups inside its parts. Each run settles at least the innermost ones that
@@ -613,11 +615,15 @@ fn settled<'a>(mut run: impl FnMut(&Again) -> Evaluator<'a>) -> Evaluator<'a> {
         }
         runs += 1;
         again.seats = seats;
+        again.stacks = std::mem::take(&mut ev.design.stacks);
         drop(ev);
         ev = threads_settled(&mut run, &mut again);
     }
     ev.design.seats = Default::default();
     ev.bind_seats();
+    if let Some(roots) = ev.roots() {
+        crate::stack_height::settle_assemblies(&mut ev.design, &roots);
+    }
     ev
 }
 
@@ -1904,11 +1910,18 @@ impl<'a> Evaluator<'a> {
     fn built_with(&mut self, again: &Again) {
         self.thread_hints.clone_from(&again.threads);
         self.design.seats.clone_from(&again.seats);
+        self.design.stacks.clone_from(&again.stacks);
     }
 
     /// The seats of the parts in groups inside parts, where this run has not built one there, and the outermost
     /// group of which that is so.
-    fn open_seats(&self) -> Option<(crate::seating::Seats, Span)> {
+    fn open_seats(&mut self) -> Option<(crate::seating::Seats, Span)> {
+        let roots = self.roots()?;
+        crate::seating::seats(&mut self.design, &roots)
+    }
+
+    /// What the design emits, else what it would; `None` after an error.
+    fn roots(&self) -> Option<Vec<ShapeId>> {
         if self.aborted || self.has_errors() {
             return None;
         }
@@ -1916,7 +1929,7 @@ impl<'a> Evaluator<'a> {
         if roots.is_empty() {
             roots.extend(crate::history::assembly_root(&self.design));
         }
-        crate::seating::seats(&self.design, &roots)
+        Some(roots)
     }
 
     /// The moves into those seats follow no parameter: a connector derives them.

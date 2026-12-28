@@ -7000,8 +7000,10 @@ fn lower_root(
     backend: &mut impl GeometryBackend,
     root: ShapeId,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    // (A caller that has not measured the design's stacks gets them measured here.)
-    let design = &*crate::stack_height::measured_for(design, root, backend);
+    let open = crate::stack_height::open_inside(design, root);
+    if !open.is_empty() {
+        return Err(open);
+    }
     let mut lowerer = Lowerer::new(design, backend);
     lowerer.root = Some(root);
     lowerer.poses = MemberTransforms::to_lower(design, root).map_err(|d| vec![d])?;

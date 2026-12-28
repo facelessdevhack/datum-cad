@@ -55,7 +55,6 @@ use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPred
 use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
-use std::borrow::Cow;
 
 mod effort;
 mod held;
@@ -273,19 +272,6 @@ pub struct DischargeOptions {
 /// The detail of a FEM obligation that plain `build`/`verify` did not run (D5).
 pub const FEM_NOT_RUN: &str = "FEM obligations not run (datum simulate or --fem)";
 
-/// `design` with the stack offsets that only the kernel can tell.
-pub(crate) fn stacked<'d>(
-    design: &'d Design,
-    backend: &mut impl GeometryBackend,
-) -> Cow<'d, Design> {
-    if !crate::stack_height::needed(design) {
-        return Cow::Borrowed(design);
-    }
-    let mut design = design.clone();
-    crate::stack_height::measure(&mut design, backend);
-    Cow::Owned(design)
-}
-
 /// [`discharge`] with options: whether the FEM obligations run (see
 /// [`DischargeOptions`]). The geometric obligations discharge exactly as in
 /// [`discharge`]; a FEM obligation's case runs at most once however many obligations
@@ -296,7 +282,6 @@ pub fn discharge_with(
     opts: &DischargeOptions,
 ) -> DischargeReport {
     let design = &*scoped_to_emitted(design, &opts.roots);
-    let design = &*stacked(design, backend);
     let mut spring_forces = SpringMetrics::collect(design, &opts.roots, backend);
     // (No spring obligation asks for a deliverable to be built.)
     let springs_only = design.obligations.iter().all(is_spring_metric);
@@ -909,6 +894,8 @@ struct Pose {
     /// The screwed parts that the pose's view could not turn (W0771): they stand at their modeled
     /// angle only.
     untraced: Vec<crate::mechanism::UntracedTurn>,
+    /// The parts that have no place there ([`crate::stack_height`]): it was built without them.
+    left_out: std::collections::BTreeSet<ShapeId>,
     /// The assembly graph and its solution, built on first use (the thread exemptions).
     solved: Option<(crate::assembly::AssemblyGraph, crate::assembly::SolveResult)>,
     /// `(hole member, screwed member, connector)` of every `screw` of the pose.
@@ -951,6 +938,7 @@ impl Pose {
             frames,
             error,
             untraced,
+            left_out: Default::default(),
             solved: None,
             screws,
             exemptions: std::collections::BTreeMap::new(),
@@ -967,6 +955,19 @@ impl Pose {
             |id: ShapeId, s| id == s || crate::assembly::leaf_members(design, id).contains(&s);
         let mut untraced = self.untraced.iter();
         untraced.find(|u| reads(pred.a, u.shape) || reads(pred.b, u.shape))
+    }
+
+    /// Whether one of the two operands is, holds or is in a part that this pose was built without.
+    fn lacks(&self, design: &Design, pred: &ObligationPredicate) -> bool {
+        let lacks = |id: ShapeId| {
+            let parts = crate::seating::construction_of(design, &[id]);
+            let is_in = |part: &ShapeId| {
+                let made_of = crate::seating::construction_of(design, &[*part]);
+                parts[part.0] || made_of[id.0]
+            };
+            self.left_out.iter().any(is_in)
+        };
+        !self.left_out.is_empty() && (lacks(pred.a) || lacks(pred.b))
     }
 
     /// The thread exemption of `screw` connector `ci` in this pose (built once).
@@ -1130,14 +1131,27 @@ impl Poses {
             if crate::history::assembly_root(&scoped) != root {
                 scoped.to_mut().scope_root = root;
             }
-            let lowered = match lower_with_placements_with_warnings(&scoped, backend) {
+            let placed = root.and_then(|r| crate::stack_height::placed_only(&scoped, r));
+            if placed.is_some() {
+                let graph = crate::assembly::build_graph(&scoped);
+                for why in crate::stack_height::diagnostics(&scoped, &graph) {
+                    if !unbuilt.contains(&why) {
+                        unbuilt.push(why);
+                    }
+                }
+            }
+            let (view, left_out) = match &placed {
+                Some((placed, left_out)) => (placed, left_out.clone()),
+                None => (&*scoped, Default::default()),
+            };
+            let lowered = match lower_with_placements_with_warnings(view, backend) {
                 Ok(l) => {
                     for w in l.warnings {
                         if !warnings.contains(&w) {
                             warnings.push(w);
                         }
                     }
-                    working_placements(&scoped, l.placements, backend).map(|p| (p, l.untraced))
+                    working_placements(view, l.placements, backend).map(|p| (p, l.untraced))
                 }
                 Err(diags) => {
                     let why = diags.first().map(|d| d.message.clone());
@@ -1150,7 +1164,10 @@ impl Poses {
                 }
             };
             if asked {
-                poses.push(Pose::new(&scoped, root, frames, lowered));
+                poses.push(Pose {
+                    left_out,
+                    ..Pose::new(view, root, frames, lowered)
+                });
             }
         }
         Poses {
@@ -1270,6 +1287,9 @@ impl Poses {
             for told in self.held.told_of_all(design, pred) {
                 results.push(match told {
                     Err(why) => self.not_held(design, obligation, pred, why),
+                    Ok(_) if self.poses.iter().any(|pose| pose.lacks(design, pred)) => {
+                        indeterminate_obligation(obligation, crate::stack_height::NO_PLACE)
+                    }
                     Ok(told) => match self.broken(design, pred) {
                         (Some(why), _) => unbuilt_obligation(obligation, why),
                         _ => {
@@ -1307,8 +1327,10 @@ impl Poses {
         let mut last: Option<(Told, ObligationResult)> = None;
         for (i, Answer { some, told, own }) in each {
             // (What one tray and its part prove by themselves stays proven, whatever stands beside them.)
-            let built =
-                self.poses[i].error.is_none() && self.poses[i].untraced(design, pred).is_none();
+            let lacks = self.poses[i].lacks(design, pred);
+            let built = self.poses[i].error.is_none()
+                && self.poses[i].untraced(design, pred).is_none()
+                && !lacks;
             let own = own.filter(|_| built).map(|own| {
                 let measured = self.measure(design, obligation, pred, &own, backend);
                 self.as_sure(design, obligation, pred, own.sure, measured)
@@ -1316,6 +1338,7 @@ impl Poses {
             let pose = &self.poses[i];
             let mut result = match (&pose.error, pose.untraced(design, pred), told) {
                 (Some(e), ..) => unbuilt_obligation(obligation, e),
+                _ if lacks => indeterminate_obligation(obligation, crate::stack_height::NO_PLACE),
                 (_, _, Err(why)) => self.not_held(design, obligation, pred, why),
                 (_, Some(u), _) => {
                     let detail = format!(

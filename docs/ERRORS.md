@@ -879,15 +879,19 @@ connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E079
 pass the same binding to the connector — or, if the other side is a whole part, emit it with
 the assembly.
 
-#### E0369 — how high one part stands on another cannot be told (genuinely fires, `datum assembly`)
-A `bolt` / face mate without locators stacks the second part on the first along `+Z`. Where the
-construction of the lower part does not say its height (a `cut`, a `fuse`, a `fillet`, a moved or
-imported part), the upper one is lowered onto it from above with the geometry kernel: it stands
-where the two first come to rest on flat faces that look along `Z` (0 where, as drawn, they share
-no more than 1 mm³). Where it comes to rest on no such face (a slope, an edge, a crest), or the
-kernel cannot tell, the part has no place: INDETERMINATE (exit 3), and no file is written. The
-parametric export says `E0369` for a measured height other than 0: it has no expression that
-follows the parameters. **Fix:** give both sides of the mate a locator.
+#### E0369 — a part has no place in its stack (genuinely fires, `datum verify`, `datum assembly`, `datum build -o`)
+A `bolt` / face mate without locators stacks its parts along `+Z` so that flat faces of them touch
+([LANGUAGE.md §9.1](../LANGUAGE.md#91-located-interfaces-and-frame-mated-connectors)). This is said where they cannot: no flat faces that look along `Z` meet
+over 1 mm² (a slope, an edge, a crest), another face is then inside the other part, or the kernel cannot
+tell. The part is INDETERMINATE, and so is what depends on its place. All else is decided: `datum verify`
+and `datum assembly` exit `1` on a fault that is one wherever the part stands (a requirement between other parts,
+a loose part, two others that collide), else `3`. No file is written (`build -o`: exit `1`). The parametric
+export says `E0369` also for a height that only a measurement tells: it has no expression that follows the parameters.
+**Fix:** give both sides of the mate a locator.
+
+#### W0370 — a part has no place in its stack (warning)
+`E0369`, told by every command that compiles the design. `datum check` accepts it, since nothing it judges
+needs the place. **Fix:** as for `E0369`.
 
 #### E0335 — too many groups inside one another (genuinely fires, `check`)
 Connectors place the parts of a group inside a part (`E0338`), and the groups in it come first. Each group

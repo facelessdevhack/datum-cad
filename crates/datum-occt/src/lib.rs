@@ -1413,6 +1413,14 @@ pub struct OcctBackend {
     parallel_lowering: bool,
 }
 
+/// Let this kernel measure where stacked parts stand, for every design that is evaluated from now on
+/// ([`datum_core::stack_height`]). Without it a stack whose construction says no height stays open.
+pub fn measure_stacks() {
+    datum_core::stack_height::measure_with(|design, graphs| {
+        datum_core::stack_height::measure(design, graphs, &mut OcctBackend::new());
+    });
+}
+
 impl OcctBackend {
     /// TESTS: the volume (mm³) that `a` and `b` share as the shim's `Overlap`, which uses no
     /// boolean, measures it from where their crossings are seen best, and how far that may be off

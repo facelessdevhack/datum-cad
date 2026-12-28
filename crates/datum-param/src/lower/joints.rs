@@ -10,7 +10,7 @@
 //! - **Frames** ([`SymFrame`], model expressions): a located interface's frame from its
 //!   (tracked) frame slots, carried into its member through the `move` / `rotate` chain on
 //!   the way ([`iface_frame`]); a legacy `+Z` stack `T(0, 0, h)` with `h` the base member's
-//!   height slot ([`datum_core::history::shape_height_slot`]); a gear mesh `T(cd, 0, 0)` with
+//!   interval slots ([`datum_core::history::shape_z_slots`]); a gear mesh `T(cd, 0, 0)` with
 //!   the centre distance from the two gears' module / teeth slots (or the explicit one); a
 //!   panel nut the hole's frame moved `−t` (the connector's tracked panel thickness).
 //! - **Motion**: `K = F_base⁻¹ ∘ P_base⁻¹ ∘ P_placed ∘ F_placed` from datum's SOLVED poses at
@@ -664,38 +664,58 @@ fn gear_cd<B: GeometryBackend>(
     sx.div(s, two).map(Some)
 }
 
-/// The legacy `+Z` stack offset of member shape `m` (`T(0, 0, h)`): its height slot's
-/// expression, `0` where datum reads no height.
-fn stack<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, m: ShapeId) -> Result<SymFrame, Diagnostic> {
-    let design = sx.cx.design();
-    let zero = sx.c(0.0, Dimension::Length)?;
-    let h = match datum_core::history::shape_height_slot(design, m) {
-        Some(slot) => sx.cx.slot_expr(&slot)?,
-        None => zero,
+/// The lower and the upper end of `part` along `+Z` as it is drawn, where its construction says them.
+fn ends<B: GeometryBackend>(
+    sx: &mut Sx<'_, '_, B>,
+    part: ShapeId,
+) -> Result<Option<[ExprId; 2]>, Diagnostic> {
+    let Some((moves, height)) = datum_core::history::shape_z_slots(sx.cx.design(), part) else {
+        return Ok(None);
     };
-    sx.translation([zero, zero, h])
+    let mut foot = sx.c(0.0, Dimension::Length)?;
+    for slot in &moves {
+        let by = sx.cx.slot_expr(slot)?;
+        foot = sx.add(foot, by)?;
+    }
+    let height = sx.cx.slot_expr(&height)?;
+    Ok(Some([foot, sx.add(foot, height)?]))
 }
 
-/// [`stack`] of the lower part of a legacy mate, under `upper`. A height that only a measurement tells has
-/// no expression to follow the parameters with: refused, unless it is 0.
+/// The top of the stacked member `m` (`T(0, 0, top)`), `0` where its construction says none.
+fn top<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, m: ShapeId) -> Result<SymFrame, Diagnostic> {
+    let zero = sx.c(0.0, Dimension::Length)?;
+    let top = ends(sx, m)?.map_or(zero, |[_, top]| top);
+    sx.translation([zero, zero, top])
+}
+
+/// How far `upper` is raised over `lower` in a stack, which is `raised` (mm) at the default point. What only a
+/// measurement tells has no expression that follows the parameters: refused, unless it is 0.
 fn stacked<B: GeometryBackend>(
     sx: &mut Sx<'_, '_, B>,
-    lower: ShapeId,
-    upper: ShapeId,
+    [lower, upper]: [ShapeId; 2],
+    raised: f64,
+    span: Span,
 ) -> Result<SymFrame, Diagnostic> {
-    let design = sx.cx.design();
-    let said = datum_core::history::shape_height_slot(design, lower).is_some();
-    let mut offset =
-        || datum_core::stack_height::offset_or_measure(design, lower, upper, sx.cx.backend);
-    if !said && offset() != Some(0.0) {
+    let zero = sx.c(0.0, Dimension::Length)?;
+    let is_raised = |sx: &Sx<'_, '_, B>, by: ExprId| (sx.value(by) - raised).abs() <= 1e-9;
+    let (below, above) = (ends(sx, lower)?, ends(sx, upper)?);
+    let foot = above.map_or(zero, |[foot, _]| foot);
+    let mut by = zero;
+    if let Some([_, top]) = below {
+        by = sx.sub(top, foot)?;
+    }
+    if let (Some([foot, _]), Some([_, top]), false) = (below, above, is_raised(sx, by)) {
+        by = sx.sub(foot, top)?;
+    }
+    if !is_raised(sx, by) {
         return Err(Diagnostic::error(
-            "the parametric export cannot express how high a part stands on one whose height the \
+            "the parametric export cannot express how high a part stands on others whose height the \
              construction does not say (a cut, a union): give both sides of the mate a locator",
-            Span::new(0, 0),
+            span,
         )
         .with_code("E0369"));
     }
-    stack(sx, lower)
+    sx.translation([zero, zero, by])
 }
 
 /// The default-point poses, solve and names a deliverable's joints are made from.
@@ -1013,7 +1033,12 @@ fn member_joint<B: GeometryBackend>(
         match conn.kind {
             ConnectorKind::Bolted { .. }
             | ConnectorKind::BoltedWithWasher { .. }
-            | ConnectorKind::FaceMate => (stacked(sx, shape(from), shape(m))?, sx.identity()?),
+            | ConnectorKind::FaceMate => {
+                let z = |k: usize| s.solved.placement(k).map_or(0.0, |t| t.trans[2]);
+                let raised = z(m) - z(from);
+                let raised = stacked(sx, [shape(from), shape(m)], raised, conn.span)?;
+                (raised, sx.identity()?)
+            }
             ConnectorKind::GearMesh => match gear_cd(sx, e.connector)? {
                 Some(cd) => {
                     let zero = sx.c(0.0, Dimension::Length)?;
@@ -1192,16 +1217,13 @@ fn fastener_joint<B: GeometryBackend>(
     } else {
         // The head sits on the higher top of the two clamped members (datum's
         // `fastener_pose`): that member's stack top.
-        let top = |m: usize| -> f64 {
+        let height = |m: usize| -> f64 {
             let z = s.solved.placement(m).map(|t| t.trans[2]).unwrap_or(0.0);
-            let h = datum_core::history::shape_height_slot(design, s.graph.parts[m].shape)
-                .and_then(|slot| datum_core::param::slots::slot_value(design, &slot))
-                .map(|q| q.value)
-                .unwrap_or(0.0);
-            z + h
+            let said = datum_core::history::shape_z_interval(design, s.graph.parts[m].shape);
+            z + said.map_or(0.0, |(_, top)| top)
         };
-        let m = if top(e.a) > top(e.b) { e.a } else { e.b };
-        (m, stack(sx, s.graph.parts[m].shape)?)
+        let m = if height(e.a) > height(e.b) { e.a } else { e.b };
+        (m, top(sx, s.graph.parts[m].shape)?)
     };
     let Some((base, p_base)) = s.member_occ[member].and_then(|i| at(plan, paths, i)) else {
         return Ok(None);

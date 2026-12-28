@@ -1585,7 +1585,7 @@ fn crossings(
 }
 
 /// The part of the convex polygon `poly` where `side` is not negative.
-fn clip_polygon(poly: &[V], side: impl Fn(V) -> f64) -> Vec<V> {
+pub(crate) fn clip_polygon(poly: &[V], side: impl Fn(V) -> f64) -> Vec<V> {
     let mut out = Vec::with_capacity(poly.len() + 1);
     for k in 0..poly.len() {
         let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);

@@ -2609,11 +2609,14 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
 - **Pairing rule (`E0358`).** Both interfaces of a connector are located, or neither. `glue`, `nest`
   and `panel_mount` require both. A gear mesh is never located. A part may not mix located and
   un-located connectors.
-- **Without locators** a `bolt` or face mate stacks the second part on the first along `+Z`, by the
-  first one's height as its construction says it (a cylinder, box, cone or gear, also bored). Of any
-  other first part (a `cut` for a label or a notch, a `fuse`, a `fillet`) the second one is lowered
-  onto it until it rests on a flat face, so a recess takes only a part that fits into it and a boss
-  carries the part that lies on it; where it rests on none, the part has no place (`E0369`).
+- **Without locators** a `bolt` or face mate stacks its two parts along `+Z` (`X` and `Y` stay as
+  drawn). The first part of the assembly stays where it is drawn, and each further one comes to lie on
+  the part it is mated with and on what lies on that already: flat faces touch, over at least 1 mm². So
+  a boss carries the part on it, and a recess takes only a part that fits into it. How high a part is
+  drawn does not matter, but one that is drawn wholly below its mate comes under it. Nor does the order of
+  the mates. A part that already touches its mate as it is drawn, without being in it, stays there. Where no
+  flat faces meet (a slope, an edge), the part has no place: `W0370` in `datum check`, `E0369` and exit
+  `3` where the place is needed. Give both sides a locator then.
 - **Consistency (`E0364`, `E0365`, checked by `datum check`).** A frame must be carried into its
   assembly member (provide on the member's final solid). Where the member has the shape in several ways
   it is the closest one that counts, as for the owner below: `cut(lid, move(lid, …))` is seated by the
