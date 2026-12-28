@@ -7,16 +7,17 @@ use datum_core::discharge::{ObligationResult, Status};
 pub(crate) enum Within {
     /// `datum verify`: nothing else was said yet.
     Verify,
-    /// After the files of a build or an export, which told its warnings.
+    /// After the files of a build or an export, which told its warnings; and what is judged with the
+    /// springs.
     Export,
     /// `datum assembly`, after everything about the machine.
     Assembly,
 }
 
 impl Within {
-    /// Whether nothing is said twice: in the text of `datum assembly --brief`.
+    /// Whether nothing is said twice: in the text of `datum assembly`, long enough without it.
     pub(crate) fn short(self) -> bool {
-        self == Within::Assembly && crate::report::brief() && !crate::report::json()
+        self == Within::Assembly && !crate::report::json()
     }
 }
 

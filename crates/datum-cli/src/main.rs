@@ -3158,7 +3158,7 @@ fn run_assembly(file: &Path, fem: bool, asked: machine::Asked<'_>) -> ExitCode {
     let several = targets.len() > 1;
     let orders = mounting_pose::Orders::new(design, &roots, &all_joints, &all_orders);
     let t_phase = datum_core::profile::Stamp::now();
-    let force = spring_report::force_obligations(design, &roots, &source, Within::Assembly);
+    let force = spring_report::force_obligations(design, &roots, &source, Within::Export);
     let support = datum_core::joint::worst(
         force,
         spring_report::fem_status(design, &roots, &source, fem, None, true),
