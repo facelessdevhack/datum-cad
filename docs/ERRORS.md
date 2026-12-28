@@ -984,9 +984,18 @@ after 16.00mm, and nothing is in its way over those 16.00mm`` (the `LOOSE:` line
 off its pin / guide`). The pin, the guide and the bore are measured over everything rigidly fixed to
 them, and the way is certified between the samples, so this error means the part does come off.
 A pin holds its hub sideways where it is thicker than any opening in the hub's wall: a thin end of a
-stepped pin does not hold a hub with a slot, a counterbore does hold it. A stop must be in the way
-wherever the play lets the part be. The check is about sliding straight along the axis: a part that
-tilts on its pin / guide and gets past its stop that way is not judged.
+stepped pin does not hold a hub with a slot, a counterbore does hold it. A slotted spring pin holds
+like a whole one.
+
+A stop must be in the way at EVERY angle the part can turn to, and wherever its play lets it be. A
+`pivot` without a range turns to any angle, one with a range over that range. A part whose turn the
+rest of the machine ties to its drives (a link of a four-bar, a carriage on two rods) turns only as
+far as they take it. So a round flange, collar or cap holds at every angle, a tab over a lever only if it
+covers the whole range. Where some angle is free, the message names it: ``with its `pivot` turned by
+-60.0deg from where it is drawn, part #1 (`lever`) is off part #0 (`base`) after 10.00mm, and nothing is
+in its way over those 10.00mm (as it is drawn, it runs into part #0 after 4.05mm)``. The check is about
+sliding straight along the axis: a part that tilts on its pin / guide and gets past its stop that way is
+not judged.
 
 What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts with `UNPROVEN:`, not
 `LOOSE:`), and its line says which case it is:
@@ -1000,9 +1009,17 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.
-- ``… its pin / guide leaves it room to move sideways …``: only a thin end of the pin or a counterbore
-  guides the part where it meets the stop, and moved to the side it may pass it. Make the stop reach
-  farther over the part, or all round it.
+- ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
+  the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
+  guides it). Make the stop reach farther over the part, or all round it.
+- ``… with its `pivot` turned by …deg from where it is drawn it may pass that stop``: at that angle nothing
+  was seen in its way, but the way off is not certified free. Make the stop round about the axis or wide
+  enough for every angle, or give the `pivot` the range it has.
+- ``… it cannot turn that far without running into part #…``: another part stops the turn. Give the
+  `pivot` that range: then the stop is asked for over the range only, and the turn is checked for
+  collisions.
+- ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
+  more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
   on the way. Give them play, or make the stop a real face.
 - ``part #… is in the way, but its own retention is not proven``: hold that part first.
@@ -1039,7 +1056,8 @@ pass), not this error. With nothing in the way at all, the carriage slides off (
 Exit `1`. (Without a kernel the proof is `INDETERMINATE` — exit `3`, never a pass.)
 **Fix:** a nest — close something constrained over it (a bolted cover), key a non-round part, or
 bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
-the pin / guide, or a member held independently of it (a cap fixed to the frame).
+the pin / guide, or a member held independently of it (a cap fixed to the frame). If the message names an
+angle, the stop there is too narrow: make it round, or give the `pivot` the range it really has.
 
 #### W0369 — a bolt is covered by a part that goes in later (warning; `datum assembly`)
 `datum assembly` puts every bolt (with its washer) and every panel nut into the mounting order: it
