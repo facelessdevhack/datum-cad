@@ -1,4 +1,5 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
+use std::f64::consts::PI;
 use std::sync::Arc;
 
 use occt_brepadaptor::BRepAdaptorCurve;
@@ -11,7 +12,7 @@ use occt_gp::{Ax2, Ax3, Circ, Dir, Pln, Pnt, Pnt2d};
 use occt_inttools::{BeanFaceIntersector, CommonPrt, Context, EdgeEdge, EdgeFace};
 use occt_testkit::{f, fa, golden, Agreement};
 use occt_topo::Builder;
-use occt_topo::{Edge, Face};
+use occt_topo::{Edge, Face, ShapeEnum};
 
 fn make_bspl_curve(y_off: f64, z_scale: f64) -> HCurve {
     let poles = vec![
@@ -242,4 +243,38 @@ fn inttools_ctx_ef_differential() {
         }
     }
     ag.assert_within("inttools_ctx_ef", 0);
+}
+
+/// Of a full circle and a rational B-spline or an arc on a part of it, the part they share is all of the edge, whichever comes
+/// first. The rest of the circle is far from the edge.
+#[test]
+fn an_edge_on_a_part_of_a_full_circle_is_shared_as_a_whole() {
+    let circle = |turn: f64| {
+        let axes = Ax2::new(Pnt::new(0.0, 0.0, 0.0), Dir::DZ, Dir::new(turn.cos(), turn.sin(), 0.0).unwrap()).unwrap();
+        MakeEdge::circle(&Circ::new(axes, 1.0).unwrap())
+    };
+    let whole = MakeEdge::curve(&circle(0.0)).unwrap().edge().unwrap().clone();
+    let end = 2.0 * PI / 3.0;
+    // (An arc across the seam of the circle comes out in two parts, as in OCCT.)
+    for (is_spline, turn) in [(true, 0.0), (true, 0.5), (true, 2.0), (true, 5.0), (false, 2.0), (false, PI), (false, 5.0)] {
+        let part = if is_spline {
+            let at = |angle: f64, far: f64| Pnt::new(far * (turn + angle).cos(), far * (turn + angle).sin(), 0.0);
+            let poles = vec![at(-0.5 * end, 1.0), at(0.0, 2.0), at(0.5 * end, 1.0)];
+            let c: HCurve = Arc::new(Curve::BSpline(
+                BSplineCurve::new_rational(poles, vec![1.0, 0.5, 1.0], vec![0.0, 1.0], vec![3, 3], 2, false, true).unwrap(),
+            ));
+            MakeEdge::curve(&c).unwrap().edge().unwrap().clone()
+        } else {
+            MakeEdge::curve_params(&circle(turn - 0.5 * end), 0.0, end).unwrap().edge().unwrap().clone()
+        };
+        for is_first in [true, false] {
+            let (e1, e2) = if is_first { (&part, &whole) } else { (&whole, &part) };
+            let mut ee = EdgeEdge::from_edges(e1.clone(), e2.clone());
+            ee.perform().unwrap();
+            let [common] = ee.common_parts() else { panic!("spline {is_spline} at {turn}, first {is_first}: {}", ee.common_parts().len()) };
+            assert_eq!(common.shape_type(), ShapeEnum::Edge, "spline {is_spline} at {turn}, first {is_first}");
+            let range = if is_first { common.range1_bounds() } else { (common.ranges2()[0].first(), common.ranges2()[0].last()) };
+            assert_eq!(range, (0.0, if is_spline { 1.0 } else { end }), "spline {is_spline} at {turn}, first {is_first}");
+        }
+    }
 }

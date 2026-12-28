@@ -33,10 +33,13 @@ use crate::ir::{
 mod fit;
 mod measuring;
 mod places;
-use fit::{frames_in, is_material_of};
+mod together;
+use fit::frames_in;
+pub(super) use fit::is_material_of;
 use measuring::{Amiss, CutOut};
 pub(super) use places::moved_with;
 use places::With;
+pub(super) use together::{Beside, Only, Together};
 
 /// The detail of an obligation whose two operands the emitted deliverable moves differently.
 const UNFRAMED_OPERANDS: &str = "the emitted deliverable places the two operands differently (a `move` / `rotate` / `mirror` or a pattern applies to one and not to the other), and each is measured where it was before that: not measured; left indeterminate, never reported where they are not";
@@ -226,6 +229,17 @@ struct Root {
     screws: Vec<[ShapeId; 2]>,
 }
 
+impl Root {
+    /// A shape by itself, in which connectors place nothing.
+    fn alone(shape: ShapeId) -> Root {
+        Root {
+            shape,
+            connected: BTreeSet::new(),
+            screws: Vec::new(),
+        }
+    }
+}
+
 /// So many ways to hold one shape are told apart; of more only that it stands at several places
 /// ([`Frame::place`]).
 const WAYS: usize = 8;
@@ -358,13 +372,15 @@ fn one_down(shape: &Shape, i: usize, way: &Frame, root: &Root) -> Frame {
         (_, Kept::Tool) => Kept::ChangedTool,
         _ => Kept::Changed,
     };
+    // (Connectors place the members of the unions that the assembly takes apart, and no others.)
+    let taken_apart = way.member && way.place.as_ref().is_some_and(|at| at.is_empty());
     way.member &= is_group;
     way.placed = matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse);
     way.further |= matches!(shape.kind, ShapeKind::LinearPattern { .. });
     match (&shape.kind, &mut way.place, input) {
         (kind, place, _) if copies(kind) => *place = None,
         (kind, Some(at), _) if moves(kind) => at.push(Step::Move(shape.id)),
-        (ShapeKind::Union | ShapeKind::Fuse, Some(at), Some(x)) if root.connected.contains(x) => {
+        (ShapeKind::Union, Some(at), Some(x)) if taken_apart && root.connected.contains(x) => {
             at.push(Step::Connector(*x));
         }
         _ => {}
@@ -402,6 +418,22 @@ fn operands(pred: &ObligationPredicate) -> Vec<ShapeId> {
         true => vec![pred.a],
         false => vec![pred.a, pred.b],
     }
+}
+
+/// The leaf members of the operands.
+fn leaves_of(design: &Design, pred: &ObligationPredicate) -> BTreeSet<ShapeId> {
+    let operands = [pred.a, pred.b].into_iter();
+    operands.flat_map(|id| leaf_members(design, id)).collect()
+}
+
+/// Those of the shapes `all` that another one of them is a piece of.
+fn made_from_another(design: &Design, all: &BTreeSet<ShapeId>) -> Vec<ShapeId> {
+    let of_another = |leaf: &ShapeId| {
+        any_below(design, *leaf, |shape| {
+            shape != *leaf && all.contains(&shape)
+        })
+    };
+    all.iter().copied().filter(of_another).collect()
 }
 
 /// What a measurement of the operands says of what a deliverable holds.
@@ -445,6 +477,14 @@ pub(super) struct Piece {
 }
 
 impl Piece {
+    /// The pocket that it is seated in.
+    pub fn pocket(&self) -> Option<ShapeId> {
+        match self.at {
+            At::Seated(pocket) => Some(pocket),
+            _ => None,
+        }
+    }
+
     /// The members of a `union` that the deliverable places one by one; else itself.
     pub fn members(self, design: &Design) -> Vec<Piece> {
         let members = match self.at {
@@ -469,6 +509,8 @@ pub(super) struct Told {
     pub infill: BTreeMap<ShapeId, f64>,
     /// The pieces that are slices of `reference(…)` geometry, which is not made (of a volume or a mass).
     pub references: BTreeSet<ShapeId>,
+    /// The one place of those that have all of the operand that this is of. `None`: all of them (of a volume or a mass).
+    pub only: Option<Only>,
     pieces: Vec<Piece>,
 }
 
@@ -538,6 +580,17 @@ impl Stand<'_> {
     }
 }
 
+/// Whether one group of the deliverable with these frames has all of these as its own parts, not in further groups.
+fn is_one_group(design: &Design, frames: &Frames, these: &[(ShapeId, Stand<'_>)]) -> bool {
+    let mut groups = frames.keys().filter_map(|id| design.shapes.get(id.0));
+    groups.any(|group| {
+        let parts = crate::seating::parts_of_group(design, group);
+        let is = |part: &ShapeId, x: ShapeId| *part == x || design.seated.get(part) == Some(&x);
+        let mut these = these.iter();
+        these.all(|(x, _)| parts.iter().any(|part| is(part, *x)))
+    })
+}
+
 /// What a measurement of these pieces is sure of.
 fn sure(stand: &[Stand<'_>]) -> Sure {
     let cut = stand.iter().find(|s| s.kept == Kept::Part);
@@ -585,7 +638,8 @@ impl Held {
                 scoped.to_mut().scope_root = root;
             }
             let (mut moved, screws) = turned(&scoped, root);
-            moved.extend(MemberTransforms::new(&scoped, root, false).moved());
+            let places = root.map(|root| MemberTransforms::new(&scoped, root));
+            moved.extend(places.iter().flat_map(MemberTransforms::moved));
             (moved, screws)
         };
         let root = |shape| {
@@ -659,6 +713,26 @@ impl Held {
         }
     }
 
+    /// [`Self::pieces`], each as the deliverable has it: a part that the deliverable has only in the seats of
+    /// groups inside parts ([`Design::seated`]) is the one in its seat there. (Not where there are two.)
+    fn pieces_there(&self, design: &Design, frames: &Frames, id: ShapeId) -> Vec<ShapeId> {
+        let in_seat = |piece: ShapeId| {
+            let frame = self.frame(frames, piece)?;
+            let moves = moves_of(&frame.place).unwrap_or_default();
+            let is_seat = |step: &Step| match step {
+                Step::Move(by) => design.seated.get(by) == Some(&piece),
+                Step::Connector(_) => false,
+            };
+            // (The outermost one: a part can be turned into its seat and then moved.)
+            match moves.iter().find(|step| is_seat(step)) {
+                Some(Step::Move(by)) => Some(*by),
+                _ => None,
+            }
+        };
+        let pieces = self.pieces(design, frames, id).into_iter();
+        pieces.map(|x| in_seat(x).unwrap_or(x)).collect()
+    }
+
     /// Whether the deliverable with these `frames` is made from the operand, or from a member of it.
     pub fn holds_some_of(&self, design: &Design, frames: &Frames, id: ShapeId) -> bool {
         let pieces = self.pieces(design, frames, id);
@@ -678,16 +752,8 @@ impl Held {
         frames: &'f Frames,
         pred: &ObligationPredicate,
     ) -> Cow<'f, Frames> {
-        let all: BTreeSet<ShapeId> = [pred.a, pred.b]
-            .into_iter()
-            .flat_map(|id| leaf_members(design, id))
-            .collect();
-        let of_another = |leaf: &ShapeId| {
-            any_below(design, *leaf, |shape| {
-                shape != *leaf && all.contains(&shape)
-            })
-        };
-        let but: Vec<ShapeId> = all.iter().copied().filter(of_another).collect();
+        let all = leaves_of(design, pred);
+        let but = made_from_another(design, &all);
         let mut frames = match but.is_empty() {
             true => Cow::Borrowed(frames),
             false => Cow::Owned(deliverable_frames(design, roots, &but)),
@@ -848,6 +914,7 @@ impl Held {
             apart: false,
             infill: BTreeMap::new(),
             references: BTreeSet::new(),
+            only: None,
             pieces: stand.iter().map(|s| s.piece).collect(),
         })
     }
@@ -877,7 +944,7 @@ impl Held {
     ) -> Result<Told, NotHeld> {
         let mut stand = Vec::new();
         for id in operands(pred) {
-            for shape in self.pieces(design, frames, id) {
+            for shape in self.pieces_there(design, frames, id) {
                 stand.push(self.piece(design, (root, frames), pred, (shape, id))?);
             }
         }
@@ -912,7 +979,7 @@ impl Held {
         let mut all: Vec<Piece> = Vec::new();
         for id in operands(pred) {
             let before = there.len();
-            for shape in self.pieces(design, frames, id) {
+            for shape in self.pieces_there(design, frames, id) {
                 match self.frame(frames, shape).map(|frame| frame.kept) {
                     None if self.is_lacking(design, frames, shape) => {
                         partly = true;
@@ -1087,6 +1154,7 @@ impl Held {
                 apart,
                 infill: BTreeMap::new(),
                 references: BTreeSet::new(),
+                only: None,
                 pieces: leaves.map(|shape| Piece { of: id, shape, at }).collect(),
             }
         };
@@ -1106,7 +1174,7 @@ impl Held {
             let mut bodies = bodies.iter();
             bodies.any(|body| !self.is_one_body(design, (root, frames), pred, body))
         };
-        let mut apart = is_apart(None, all);
+        let mut apart = false;
         let mut stand = Vec::new();
         for &piece in bodies.iter().flatten() {
             stand.push(anywhere(piece)?);
@@ -1122,6 +1190,10 @@ impl Held {
             if let (Ok(stand), None | Some(Sure::ForLess(_))) = (stand, at_once) {
                 at_once = Some(sure(&stand));
             }
+        }
+        // (Each deliverable has seats of its own, so where one has them all these are not held against each other.)
+        if at_once.is_none() || design.seated.is_empty() {
+            apart |= is_apart(None, all);
         }
         Ok(told(at_once.unwrap_or_else(|| sure(&stand)), apart))
     }
@@ -1141,7 +1213,7 @@ impl Held {
     }
 
     /// Whether those of the members of a `body` that a deliverable has stand to each other as they are measured. (Where
-    /// connectors put the members of a deliverable the measurement asks itself.)
+    /// connectors put the members of a deliverable, or of a group inside a part, the measurement asks itself.)
     fn is_one_body(
         &self,
         design: &Design,
@@ -1149,8 +1221,28 @@ impl Held {
         pred: &ObligationPredicate,
         body: &[ShapeId],
     ) -> bool {
-        let stand = |&piece| self.emitted(design, there, pred, (piece, pred.a)).ok();
-        let there: Vec<Stand<'_>> = body.iter().filter_map(stand).collect();
+        let stand = |&part| {
+            Some((
+                part,
+                self.emitted(design, there, pred, (part, pred.a)).ok()?,
+            ))
+        };
+        let mut stand: Vec<(ShapeId, Stand<'_>)> = body.iter().filter_map(stand).collect();
+        // (The seats of a group that has all of them are known. Another move into a seat is one like any other.)
+        let is_seat = |step: &Step, part: &ShapeId| matches!(step, Step::Move(by) if design.seated.get(by) == Some(part));
+        let mut steps = stand.iter().flat_map(|(part, s)| {
+            let steps = s.place.iter().flatten();
+            steps.map(move |step| (step, part))
+        });
+        let seated = steps.any(|(step, part)| is_seat(step, part));
+        if seated && is_one_group(design, there.1, &stand) {
+            for (part, s) in &mut stand {
+                if let Some(place) = s.place.to_mut() {
+                    place.retain(|step| !is_seat(step, part));
+                }
+            }
+        }
+        let there: Vec<Stand<'_>> = stand.into_iter().map(|(_, s)| s).collect();
         let Some((first, others)) = there.split_first() else {
             return true;
         };

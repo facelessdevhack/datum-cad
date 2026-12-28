@@ -692,6 +692,7 @@ fn build_round(solid: &Shape, selected: &[Edge], size: f64, chamfer: bool) -> An
                     format!("the kernel failed: {what}")
                 }
                 Failure::Coded(_, what) => what,
+                e @ Failure::Between(..) => e.told("fillet"),
             });
         }
     }

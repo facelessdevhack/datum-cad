@@ -23,6 +23,7 @@ fn build(src: &Path, out: &Path) -> (Option<i32>, String, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             src.to_str().expect("utf-8"),
             "-o",
             out.to_str().expect("utf-8"),

@@ -5,6 +5,7 @@
 
 pub mod algo;
 pub mod alerts;
+mod new_vertices;
 pub mod options;
 pub mod pave_filler;
 mod pave_filler_1;
@@ -27,4 +28,5 @@ pub use algo::{Algo, PISteps};
 pub use alerts::{Alert, AlertKind, Report};
 pub use options::Options;
 pub use pave_filler::{EdgeRangeDistance, GlueEnum, PaveFiller, SectionAttribute};
+pub use pave_filler_8::SAME_WAY;
 pub use tools::{AlgoToolsBOP, OrderedPbMap};

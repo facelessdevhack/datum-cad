@@ -59,8 +59,8 @@ use crate::units::approx_eq;
 mod held;
 mod references;
 use held::{
-    copies, has_loose_members, is_union, moves, Answer, At, Frames, Held, NotHeld, Piece, Sure,
-    Told,
+    copies, has_loose_members, is_union, moves, Answer, At, Beside, Frames, Held, NotHeld, Only,
+    Piece, Sure, Together, Told,
 };
 pub use references::groups_as_made;
 pub(crate) use references::{not_made, references_in};
@@ -972,6 +972,8 @@ struct Poses {
     held: Held,
     /// Pieces lowered by themselves, where they were built or in their pocket (`None`: they cannot be).
     alone: std::collections::BTreeMap<(ShapeId, At), Option<Handle>>,
+    /// Why the part of a pocket could not be seated in it.
+    unseated: std::collections::BTreeMap<ShapeId, String>,
     /// The pieces of the operands so far, in one body each.
     compounds: std::collections::BTreeMap<(Option<ShapeId>, Vec<Piece>), Option<Handle>>,
 }
@@ -1098,6 +1100,7 @@ impl Poses {
             unbuilt,
             held,
             alone: std::collections::BTreeMap::new(),
+            unseated: std::collections::BTreeMap::new(),
             compounds: std::collections::BTreeMap::new(),
         }
     }
@@ -1141,9 +1144,21 @@ impl Poses {
             Err(_) if broken.is_some() => {}
             Err(why) => results.push(self.not_held(design, obligation, pred, why)),
             Ok(told) => {
-                let measured =
-                    discharge_physical(design, obligation, pred, &told, resolver, backend, volumes);
-                results.push(self.as_sure(design, obligation, pred, told.sure, measured));
+                let places = |body: &[ShapeId]| self.held.places_of(design, &built, pred, body);
+                let mut measured = |told: &Told| {
+                    let told_there = (told, &places as Places<'_>);
+                    let (o, r) = (obligation, resolver);
+                    let measured =
+                        discharge_physical(design, o, pred, told_there, r, backend, volumes);
+                    self.as_sure(design, obligation, pred, told.sure, measured)
+                };
+                results.push(measured(&told));
+                // (What is violated in one place is, whatever the others say or leave open.)
+                if results[0].status == Status::Indeterminate {
+                    let each = self.held.one_by_one(design, &built, pred, &told);
+                    let each = each.iter().map(measured);
+                    results.extend(each.filter(|one| one.status == Status::Fail));
+                }
             }
         }
         results.extend(broken.map(|why| unbuilt_obligation(obligation, why)));
@@ -1361,8 +1376,20 @@ impl Poses {
         }
         let mut mini: Placements = Vec::new();
         for id in [pred.a, pred.b] {
-            let h = self.one_body(design, told.root, told.of(id), backend);
-            mini.extend(h.map(|h| (id, h)));
+            let pieces = told.of(id);
+            let pockets: Vec<ShapeId> = pieces.iter().filter_map(|piece| piece.pocket()).collect();
+            match self.one_body(design, told.root, pieces, backend) {
+                Some(h) => mini.push((id, h)),
+                None => {
+                    if let Some(why) = pockets.iter().find_map(|x| self.unseated.get(x)) {
+                        let why = format!(
+                            "where the bought part stands in its pocket is not known: {why}; not \
+                             measured, left indeterminate"
+                        );
+                        return indeterminate_obligation(obligation, &why);
+                    }
+                }
+            }
         }
         discharge_one(obligation, &mini, backend)
     }
@@ -1397,12 +1424,21 @@ impl Poses {
         let there = match piece.at {
             At::Seated(pocket) => {
                 // (The pocket and the part in it are both there then.)
-                let seat = crate::geom::lower_shape_to(design, backend, pocket);
-                let placed = seat.map(|(_, placed)| placed).unwrap_or_default();
-                for &(shape, h) in &placed {
-                    self.alone.entry((shape, piece.at)).or_insert(Some(h));
+                let lowered = crate::geom::lower_shape_to_with_warnings(design, backend, pocket);
+                let mut there = std::collections::BTreeMap::new();
+                if let Ok(lowered) = lowered {
+                    there.insert(pocket, lowered.handle);
+                    match lowered.seat {
+                        Some(Ok((part, h))) => drop(there.insert(part, h)),
+                        Some(Err(why)) => drop(self.unseated.insert(pocket, why)),
+                        None => {}
+                    }
                 }
-                placement_of(&placed, id)
+                let both = there
+                    .iter()
+                    .map(|(&shape, &h)| ((shape, piece.at), Some(h)));
+                self.alone.extend(both);
+                there.get(&id).copied()
             }
             At::With(body) => held::moved_with(design, body, id).and_then(|(design, moved)| {
                 let lowered = crate::geom::lower_shape_to(&design, backend, moved);
@@ -1495,9 +1531,10 @@ impl Poses {
             return unmeasured(UNRESOLVED.to_string());
         };
         let leaves: Vec<ShapeId> = pieces.iter().map(|piece| piece.shape).collect();
-        let measured = (|| -> Result<(Vec<crate::geom::SolidOverlap>, Option<String>), String> {
-            let c = backend.compound(&handles).map_err(|e| e.message)?;
-            let mut pairs = backend.interference_within(c).map_err(|e| e.message)?;
+        let measured = (|| -> GeometryResult<(Vec<crate::geom::SolidOverlap>, Option<String>)> {
+            let c = backend.compound(&handles)?;
+            // (What an error still tells, no less than nothing and no more than so much, holds without the threads too.)
+            let mut pairs = backend.interference_within(c)?;
             let mut unproven = None;
             let Some(i) = self.pose_of(told.root).filter(|_| design.check_view) else {
                 return Ok((pairs, unproven));
@@ -1520,15 +1557,19 @@ impl Poses {
                 }
                 let ex = self.poses[i]
                     .exemption(design, ci, backend)
-                    .ok_or_else(|| screw_zone_unbuilt(ci))?;
-                let outside = backend.cut(handles[lj], ex.region).map_err(|e| e.message)?;
-                let v = backend
-                    .common_volume(outside, handles[li])
-                    .map_err(|e| e.message)?;
+                    .ok_or_else(|| GeometryError::new(screw_zone_unbuilt(ci)))?;
+                let outside = backend.cut(handles[lj], ex.region)?;
+                let [low, high] = match backend.common_volume(outside, handles[li]) {
+                    Ok(v) => [v; 2],
+                    // (Of this pair alone.)
+                    Err(e) => e.between.ok_or(e)?,
+                };
                 let mut first = true;
                 for p in pairs.iter_mut().filter(|p| between(p)) {
-                    p.volume = if std::mem::take(&mut first) { v } else { 0.0 };
-                    p.error = 0.0;
+                    (p.volume, p.error) = match std::mem::take(&mut first) {
+                        true => (0.5 * (low + high), 0.5 * (high - low)),
+                        false => (0.0, 0.0),
+                    };
                 }
                 if let Some(why) = &ex.unbounded {
                     unproven.get_or_insert_with(|| unbounded_screw(ci, why));
@@ -1541,13 +1582,14 @@ impl Poses {
             Ok((pairs, unproven)) => {
                 let mut tree = crate::step_names::flat_tree(design, x, "");
                 let mut all = crate::assembly::leaf_members(design, x).into_iter();
-                (tree.children).retain(|_| all.next().is_none_or(|leaf| leaves.contains(&leaf)));
+                // (A part in its seat has the name of the part.)
+                let named = |x: &ShapeId| design.seated.get(x).copied();
+                let is = |x: &ShapeId, leaf| *x == leaf || named(x) == Some(leaf);
+                let has = |leaf| leaves.iter().any(|x| is(x, leaf));
+                (tree.children).retain(|_| all.next().is_none_or(has));
                 within_result(obligation, pred, &pairs, Some(&tree), unproven.as_deref())
             }
-            Err(e) => unmeasured(format!(
-                "could not measure {}: {e}; left indeterminate, not silently passed",
-                pred.metric.name()
-            )),
+            Err(e) => unmeasured_result(obligation, pred, e),
         }
     }
 
@@ -2885,6 +2927,18 @@ fn layout_result(
             let tree = crate::step_names::named_tree(design, pred.a, "");
             within_result(obligation, pred, &pairs, tree.as_ref(), None)
         }
+        Err(e) => unmeasured_result(obligation, pred, e),
+    }
+}
+
+/// The result where nobody can tell what the solids share: what the error still tells may decide it ([`decided`]).
+fn unmeasured_result(
+    obligation: &Obligation,
+    pred: &ObligationPredicate,
+    e: GeometryError,
+) -> ObligationResult {
+    match decided(Err(e), |range| evaluate_between(range, pred)) {
+        Ok((range, status)) => decided_obligation(obligation, pred, range, status),
         Err(e) => indeterminate_obligation(
             obligation,
             &format!(
@@ -2893,6 +2947,19 @@ fn layout_result(
                 e.message
             ),
         ),
+    }
+}
+
+/// Between which two volumes (mm³) lies what all `pairs` share, added up: twice the same number where each one is known. Many
+/// small ones beside a large one are lost in the rounding of the sum, so that counts.
+fn shared_in_all(pairs: &[SolidOverlap]) -> [f64; 2] {
+    let volume: f64 = pairs.iter().map(|p| p.volume).sum();
+    let error: f64 = pairs.iter().map(|p| p.error).sum();
+    if error > 0.0 {
+        let off = error + (pairs.len() + 1) as f64 * f64::EPSILON * (volume + error);
+        [(volume - off).max(0.0), volume + off]
+    } else {
+        [volume; 2]
     }
 }
 
@@ -2907,12 +2974,7 @@ fn within_result(
     tree: Option<&crate::step_names::NamedNode>,
     unproven: Option<&str>,
 ) -> ObligationResult {
-    let volume: f64 = pairs.iter().map(|p| p.volume).sum();
-    let error: f64 = pairs.iter().map(|p| p.error).sum();
-    let measured @ [low, high] = match error > 0.0 {
-        true => [(volume - error).max(0.0), volume + error],
-        false => [volume; 2],
-    };
+    let measured @ [low, high] = shared_in_all(pairs);
     let mut status = evaluate_between(measured, pred);
     let mut detail = verdict_detail(status, measured, pred);
     let one_number = trim(low) == trim(high);
@@ -3084,11 +3146,10 @@ fn measure(
         // Measured pair by pair (with the pairs' names) by `discharge_within`.
         Metric::InterferenceWithin => {
             let pairs = backend.interference_within(a)?;
-            let volume: f64 = pairs.iter().map(|p| p.volume).sum();
-            let error: f64 = pairs.iter().map(|p| p.error).sum();
-            if error > 0.0 {
+            let range @ [volume, most] = shared_in_all(&pairs);
+            if volume < most {
                 let why = "no boolean could tell how much is shared";
-                Err(GeometryError::new(why).with_between([volume - error, volume + error]))
+                Err(GeometryError::new(why).with_between(range))
             } else {
                 Ok(volume)
             }
@@ -3145,8 +3206,6 @@ struct VolumeMemo {
     shared: std::collections::BTreeMap<String, Result<Vec<SolidOverlap>, String>>,
     /// The unions of a deliverable, or of a part by itself.
     layouts: std::collections::BTreeMap<ShapeId, std::rc::Rc<Layout>>,
-    /// Whether a leaf with unions inside stands in every deliverable as it is measured.
-    settled: std::collections::BTreeMap<ShapeId, Result<(), String>>,
 }
 
 /// A leaf member by itself.
@@ -3161,60 +3220,85 @@ struct Leaf {
 
 /// Where the lowering of one shape puts the members of the unions in it.
 struct Layout {
+    /// Those of the assembly that the shape is. (In a part they stand where the design has them.)
     poses: Result<crate::geom::MemberTransforms, String>,
-    /// The outermost unions of several members, each as its leaf members.
-    unions: Vec<std::collections::BTreeSet<ShapeId>>,
+    /// The groups of several members.
+    groups: Vec<Members>,
     /// Every shape the lowering builds.
     built: std::collections::BTreeSet<ShapeId>,
 }
 
+/// The leaf members of a group: of an outermost union, or of a `fuse`.
+struct Members {
+    group: ShapeId,
+    /// Each by the shape that the design has for it, and where its seat is ([`Design::seated`]).
+    at: std::collections::BTreeMap<ShapeId, crate::assembly::Transform>,
+    /// It is the assembly, whose connectors place them ([`Layout::poses`]).
+    assembly: bool,
+}
+
+impl Members {
+    fn has_all(&self, members: &[ShapeId]) -> bool {
+        members.iter().all(|m| self.at.contains_key(m))
+    }
+}
+
 impl Layout {
     fn new(design: &Design, root: ShapeId) -> Self {
-        let mut unions = Vec::new();
+        let mut groups = Vec::new();
         let mut built = std::collections::BTreeSet::new();
         let mut open = vec![root];
         while let Some(id) = open.pop() {
             let Some(shape) = design.shapes.get(id.0).filter(|_| built.insert(id)) else {
                 continue;
             };
-            if matches!(shape.kind, crate::ir::ShapeKind::Union) {
-                let members = crate::assembly::leaf_members(design, id);
-                open.extend(&members);
-                if members.len() > 1 {
-                    unions.push(members.into_iter().collect());
-                }
-            } else {
-                open.extend(&shape.inputs);
+            let is_union = matches!(shape.kind, crate::ir::ShapeKind::Union);
+            let members = crate::seating::parts_of_group(design, shape);
+            open.extend(if is_union { &members } else { &shape.inputs });
+            if members.len() > 1 {
+                let seats = crate::seating::seated_in(design, id);
+                let named = |m: &ShapeId| design.seated.get(m).copied().unwrap_or(*m);
+                let home = crate::assembly::Transform::IDENTITY;
+                let seat = |m| (m, seats.get(&m).copied().unwrap_or(home));
+                groups.push(Members {
+                    group: id,
+                    at: members.iter().map(named).map(seat).collect(),
+                    assembly: is_union && id == root,
+                });
             }
         }
         // (Where nothing is placed there is nothing to solve, and nothing that can fail.)
-        let poses = if unions.is_empty() || crate::geom::design_is_unplaced(design) {
+        let poses = if crate::geom::design_is_unplaced(design) {
             Ok(crate::geom::MemberTransforms::default())
         } else {
-            crate::geom::MemberTransforms::of_unions(design, Some(root)).map_err(|d| d.message)
+            crate::geom::MemberTransforms::to_lower(design, root).map_err(|d| d.message)
         };
         Layout {
             poses,
-            unions,
+            groups,
             built,
         }
     }
 
-    /// How `members` stand to the first of them, and where that one stands.
-    fn arrangement(&self, members: &[ShapeId]) -> Result<Arrangement, String> {
+    /// How `members` stand to the first of them, and where that one stands: in this `group`, or as they were built.
+    fn arrangement(
+        &self,
+        members: &[ShapeId],
+        group: Option<&Members>,
+    ) -> Result<Arrangement, String> {
         use crate::assembly::Transform;
-        let poses = self.poses.as_ref().map_err(String::clone)?;
-        let at: Vec<Transform> = members.iter().map(|&m| poses.get(m)).collect();
-        let first = at.first().copied().unwrap_or(Transform::IDENTITY);
-        let back = first.inverse();
-        let to_first = |t: Transform| match t == first {
-            true => Transform::IDENTITY,
-            false => back.compose(&t),
+        let at: Vec<Transform> = match group {
+            Some(group) if group.assembly => {
+                let poses = self.poses.as_ref().map_err(String::clone)?;
+                members.iter().map(|&m| poses.get(m)).collect()
+            }
+            Some(group) => {
+                let at = members.iter().map(|m| group.at.get(m).copied());
+                at.map(|at| at.unwrap_or(Transform::IDENTITY)).collect()
+            }
+            None => vec![Transform::IDENTITY; members.len()],
         };
-        Ok(Arrangement {
-            first,
-            to_first: at.into_iter().map(to_first).collect(),
-        })
+        Ok(Arrangement::new(at))
     }
 }
 
@@ -3224,6 +3308,21 @@ struct Arrangement {
 }
 
 impl Arrangement {
+    /// Of members that stand at these places.
+    fn new(at: Vec<crate::assembly::Transform>) -> Self {
+        use crate::assembly::Transform;
+        let first = at.first().copied().unwrap_or(Transform::IDENTITY);
+        let back = first.inverse();
+        let to_first = |t: Transform| match t == first {
+            true => Transform::IDENTITY,
+            false => back.compose(&t),
+        };
+        Arrangement {
+            first,
+            to_first: at.into_iter().map(to_first).collect(),
+        }
+    }
+
     /// Whether the members stand to each other as in `other`, to within the rounding of a solve.
     fn is_like(&self, other: &Arrangement) -> bool {
         let numbers = |a: &Arrangement| -> Vec<f64> {
@@ -3236,32 +3335,18 @@ impl Arrangement {
 }
 
 /// Equal numbers for shapes that are the same geometry when each is lowered by itself: those
-/// written alike ([`crate::joint::Canon`]), unless a connector moves the members of a union or a
-/// fuse inside one of them.
+/// written alike ([`crate::joint::Canon`]). A `union` may be an assembly then, whose connectors place its
+/// members, so it is like no other where there are any.
 fn same_geometry(design: &Design) -> Vec<usize> {
-    use crate::ir::ShapeKind;
     let canon = crate::joint::Canon::new(design);
-    let poses = (!crate::geom::design_is_unplaced(design))
-        .then(|| crate::geom::MemberTransforms::new(design, None, false));
-    let mut moved: Vec<bool> = Vec::with_capacity(design.shapes.len());
-    let mut same = Vec::with_capacity(design.shapes.len());
-    for (i, shape) in design.shapes.iter().enumerate() {
-        let placed = |id: &ShapeId| {
-            let at = poses.as_ref().map(|p| p.get(*id));
-            at.is_some_and(|at| at != crate::assembly::Transform::IDENTITY)
-        };
-        // (An input after its user is not known yet.)
-        let here = design.check_view
-            || shape.inputs.iter().any(|x| moved.get(x.0) != Some(&false))
-            || matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse)
-                && shape.inputs.iter().any(placed);
-        moved.push(here);
-        same.push(match canon.id(ShapeId(i)) {
-            Some(id) if !here => id,
-            _ => design.shapes.len() + i,
-        });
-    }
-    same
+    let unplaced = crate::geom::design_is_unplaced(design);
+    let n = design.shapes.len();
+    let same = |shape: &crate::ir::Shape| {
+        let id = shape.id;
+        let own = design.check_view || !unplaced && shape.kind == crate::ir::ShapeKind::Union;
+        canon.id(id).filter(|_| !own).unwrap_or(n + id.0)
+    };
+    design.shapes.iter().map(same).collect()
 }
 
 impl VolumeMemo {
@@ -3279,7 +3364,6 @@ impl VolumeMemo {
             leaves: std::collections::BTreeMap::new(),
             shared: std::collections::BTreeMap::new(),
             layouts: std::collections::BTreeMap::new(),
-            settled: std::collections::BTreeMap::new(),
         }
     }
 
@@ -3305,7 +3389,6 @@ impl VolumeMemo {
         backend: &mut impl GeometryBackend,
         shape: ShapeId,
     ) -> Result<Leaf, String> {
-        self.settled(design, shape)?;
         let key = self.same(design, shape);
         if let Some(hit) = self.leaves.get(&key) {
             return hit.clone();
@@ -3317,49 +3400,34 @@ impl VolumeMemo {
         measured
     }
 
-    /// A leaf is measured as it is lowered by itself. A union inside it (below a `move`) must
-    /// then stand as in the deliverables that build the leaf.
-    fn settled(&mut self, design: &Design, leaf: ShapeId) -> Result<(), String> {
-        if let Some(hit) = self.settled.get(&leaf) {
-            return hit.clone();
-        }
-        let alone = self.layout(design, leaf);
-        let mut settled = Ok(());
-        for inner in &alone.unions {
-            let members: Vec<ShapeId> = inner.iter().copied().collect();
-            for root in self.roots.clone() {
-                let there = self.layout(design, root);
-                if settled.is_ok() && there.built.contains(&leaf) {
-                    settled = alone.arrangement(&members).and_then(|here| {
-                        if here.is_like(&there.arrangement(&members)?) {
-                            Ok(())
-                        } else {
-                            Err(UNSETTLED_UNION.to_string())
-                        }
-                    });
-                }
-            }
-        }
-        self.settled.insert(leaf, settled.clone());
-        settled
-    }
-
-    /// How the `members` (two or more) of one body of `parts` stand to each other: as in the
-    /// emitted deliverables that put all of them into one union, each arrangement once, and in
-    /// none as the part that holds them places them. (A deliverable that holds only some of them
-    /// says nothing about how they stand to the others.)
+    /// How the `members` (two or more) of one body of `parts` stand to each other: as in all of
+    /// these `places` of the emitted deliverables ([`Held::places_of`]), or in the `only` one that is asked
+    /// for, and in every other group of one that lists all of them, each arrangement once; in none as
+    /// the part that holds them places them. (A deliverable that holds only some of them says nothing
+    /// about how they stand to the others.)
     fn arrangements(
         &mut self,
         design: &Design,
         parts: &[ShapeId],
         members: &[ShapeId],
+        (places, only): (&[Together], Option<Only>),
     ) -> Result<Vec<Arrangement>, String> {
+        let one = only.map(|only| only.of(places).ok_or(APART)).transpose()?;
         let mut out: Vec<Arrangement> = Vec::new();
-        for root in self.roots.clone() {
+        for place in one.as_ref().map_or(places, std::slice::from_ref) {
+            let here = self.arrangement_at(design, *place, members)?;
+            if !out.iter().any(|a| a.is_like(&here)) {
+                out.push(here);
+            }
+        }
+        for root in self.roots.clone().into_iter().filter(|_| one.is_none()) {
             let layout = self.layout(design, root);
-            let holds = |u: &std::collections::BTreeSet<_>| members.iter().all(|m| u.contains(m));
-            if layout.unions.iter().any(holds) {
-                let here = layout.arrangement(members)?;
+            for group in layout.groups.iter().filter(|g| g.has_all(members)) {
+                // (One that something is only cut with says nothing where another one is made.)
+                if !places.is_empty() && !held::is_material_of(design, root, group.group) {
+                    continue;
+                }
+                let here = layout.arrangement(members, Some(group))?;
                 if !out.iter().any(|a| a.is_like(&here)) {
                     out.push(here);
                 }
@@ -3368,9 +3436,37 @@ impl VolumeMemo {
         if out.is_empty() {
             let mut layouts = parts.iter().map(|&part| self.layout(design, part));
             let holder = layouts.find(|l| members.iter().all(|m| l.built.contains(m)));
-            out.push(holder.ok_or(SPLIT_BODY)?.arrangement(members)?);
+            let holder = holder.ok_or(SPLIT_BODY)?;
+            let mut groups = holder.groups.iter().filter(|group| group.assembly);
+            let assembly = groups.find(|group| group.has_all(members));
+            out.push(holder.arrangement(members, assembly)?);
         }
         Ok(out)
+    }
+
+    /// How the `members` stand to each other in this place of a deliverable.
+    fn arrangement_at(
+        &mut self,
+        design: &Design,
+        place: Together,
+        members: &[ShapeId],
+    ) -> Result<Arrangement, String> {
+        use crate::assembly::Transform;
+        let at = match place.stand {
+            Beside::Unknown => return Err(APART.to_string()),
+            Beside::Built => vec![Transform::IDENTITY; members.len()],
+            Beside::Placed => {
+                let layout = self.layout(design, place.root);
+                let poses = layout.poses.as_ref().map_err(String::clone)?;
+                members.iter().map(|&m| poses.get(m)).collect()
+            }
+            Beside::Seated(group) => {
+                let seats = crate::seating::seated_in(design, group);
+                let seat = |m| seats.get(m).copied().unwrap_or(Transform::IDENTITY);
+                members.iter().map(seat).collect()
+            }
+        };
+        Ok(Arrangement::new(at))
     }
 
     /// What the solids of `members` share with one another, in each of the ways they stand to
@@ -3381,8 +3477,9 @@ impl VolumeMemo {
         backend: &mut impl GeometryBackend,
         parts: &[ShapeId],
         members: &[ShapeId],
+        places: (&[Together], Option<Only>),
     ) -> Result<Vec<Vec<SolidOverlap>>, String> {
-        self.arrangements(design, parts, members)?
+        self.arrangements(design, parts, members, places)?
             .iter()
             .map(|at| self.shared(design, backend, members, at))
             .collect()
@@ -3417,10 +3514,6 @@ impl VolumeMemo {
         })
     }
 }
-
-/// Why a part is not measured whose lowering by itself is not what a deliverable holds.
-const UNSETTLED_UNION: &str = "connectors place the members of a union inside it, and an emitted \
-                               deliverable that holds it places them differently";
 
 /// Why it is not known what the unions of several deliverables share that have a solid in common.
 const SPLIT_BODY: &str =
@@ -3644,6 +3737,9 @@ fn counted_twice(pairs: &[SolidOverlap], density: impl Fn(&[u32]) -> f64) -> (f6
     })
 }
 
+/// Where the emitted deliverables have all members of a body ([`Held::places_of`]); none where nobody says.
+type Places<'p> = &'p dyn Fn(&[ShapeId]) -> Vec<Together>;
+
 /// The solids of a part, or of several together, measured. What they hold together lies between two
 /// bounds ([`PartSolids::bounds`]).
 struct PartSolids {
@@ -3700,13 +3796,14 @@ impl PartSolids {
         })
     }
 
-    /// Measure what the solids of every body share with one another. Without it only what holds
-    /// whatever they share is known.
+    /// Measure what the solids of every body share with one another, where the deliverables have it
+    /// at these `places`. Without it only what holds whatever they share is known.
     fn look_closer(
         &mut self,
         design: &Design,
         backend: &mut impl GeometryBackend,
         memo: &mut VolumeMemo,
+        (places, only): (Places<'_>, Option<Only>),
     ) {
         for body in &mut self.bodies {
             let members = &body.members;
@@ -3714,7 +3811,8 @@ impl PartSolids {
                 body.shared = Some(vec![self.alone[&one].pairs.clone()]);
                 continue;
             }
-            match memo.shared_ways(design, backend, &self.parts, members) {
+            let places = places(members);
+            match memo.shared_ways(design, backend, &self.parts, members, (&places, only)) {
                 Ok(mut ways) => {
                     let at = |m: u32| self.leaves.iter().position(|l| *l == members[m as usize]);
                     for p in ways.iter_mut().flatten() {
@@ -3818,7 +3916,8 @@ pub(crate) fn part_volume(
     let mut leaves = crate::assembly::parts_of(design, parts);
     leaves.retain(|leaf| !but.contains(leaf));
     let mut solids = PartSolids::measure(design, backend, &mut memo, parts, leaves)?;
-    solids.look_closer(design, backend, &mut memo);
+    // (The parts are the deliverables, and what is in them.)
+    solids.look_closer(design, backend, &mut memo, (&|_| Vec::new(), None));
     let resolver = design.manufacturing_resolver();
     let sparse = |leaf| sparse_infill(&resolver.part(leaf));
     let made = |leaf| f64::from(u8::from(sparse(leaf).is_none()));
@@ -4045,7 +4144,7 @@ fn discharge_physical(
     design: &Design,
     obligation: &Obligation,
     pred: &ObligationPredicate,
-    told: &Told,
+    (told, places): (&Told, Places<'_>),
     resolver: &crate::ir::ManufacturingResolver<'_>,
     backend: &mut impl GeometryBackend,
     memo: &mut VolumeMemo,
@@ -4057,6 +4156,8 @@ fn discharge_physical(
         leaves: told.of(pred.a).iter().map(|leaf| leaf.shape).collect(),
         apart: told.apart,
         infill: told.infill.clone(),
+        places,
+        only: told.only,
     };
     let mut made = all.clone();
     made.leaves.retain(|leaf| !references.contains(leaf));
@@ -4100,13 +4201,16 @@ fn discharge_physical(
 
 /// What is measured of a part.
 #[derive(Clone)]
-struct Asked {
+struct Asked<'p> {
     /// Its leaf members that count.
     leaves: Vec<ShapeId>,
     /// Nothing says what they share ([`Told::apart`]).
     apart: bool,
     /// [`Told::infill`].
     infill: std::collections::BTreeMap<ShapeId, f64>,
+    /// Where the deliverables have a body of it, and the one place that is asked for ([`Told::only`]).
+    places: Places<'p>,
+    only: Option<Only>,
 }
 
 /// [`discharge_physical`] of what is `asked` of the part.
@@ -4117,7 +4221,7 @@ fn physical_of(
     resolver: &crate::ir::ManufacturingResolver<'_>,
     backend: &mut impl GeometryBackend,
     memo: &mut VolumeMemo,
-    asked: Asked,
+    asked: Asked<'_>,
 ) -> ObligationResult {
     let metric = pred.metric.name();
     let indeterminate = |detail: String| ObligationResult {
@@ -4203,7 +4307,7 @@ fn physical_of(
     } else if asked.apart {
         solids.unknown = Some(APART.to_string());
     } else {
-        solids.look_closer(design, backend, memo);
+        solids.look_closer(design, backend, memo, (asked.places, asked.only));
     }
     let mut pairs = solids.pairs();
     let unknown = (solids.unknown.take()).or_else(|| pairs.iter().find_map(|p| p.unknown.clone()));
@@ -4654,6 +4758,13 @@ mod tests {
             self.distance
                 .ok_or_else(|| GeometryError::new("fake backend: no scripted distance"))
         }
+        fn interference_within(&mut self, _h: Handle) -> GeometryResult<Vec<SolidOverlap>> {
+            let error = GeometryError::new("no boolean tells");
+            Err(match self.common_between {
+                Some(between) => error.with_between(between),
+                None => error,
+            })
+        }
         fn common_volume(&mut self, _a: Handle, _b: Handle) -> GeometryResult<f64> {
             if let Some(between) = self.common_between {
                 return Err(GeometryError::new("no boolean tells").with_between(between));
@@ -4908,7 +5019,14 @@ mod tests {
             );
             let both = format!("between {} and {}", trim(between[0]), trim(between[1]));
             assert!(within.detail.contains(&both), "{}", within.detail);
-            for r in [result, &within] {
+            // Nobody can say which pairs these are.
+            let group = layout_result(&d, &d.obligations[0], &pred, Handle(0), &mut b);
+            assert_eq!(
+                group.status, want,
+                "{between:?} {allowed}: {}",
+                group.detail
+            );
+            for r in [result, &within, &group] {
                 let told = want != Status::Indeterminate;
                 assert!(!told || r.detail.contains(&both), "{}", r.detail);
                 // (One of the two that were measured.)

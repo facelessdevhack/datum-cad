@@ -211,6 +211,66 @@ pub(crate) fn idle_walls(ds: &DS, idle: &[Shape], images: &HashMap<ShapeKey, Vec
     idle.iter().find(|f| pieces.contains(&ShapeKey((*f).clone()))).cloned()
 }
 
+/// A wall of a solid of the one side that lies inside a solid of the other side, where the two were not cut into one piece
+/// behind it. What is behind such a wall lies in both solids, so it is a piece of both, and a cut and a common look for it.
+///
+/// `images`: the pieces of the solids; `inside`: the pieces of faces inside each solid.
+pub(crate) fn wall_without_common(
+    sides: [&[Shape]; 2],
+    images: &HashMap<ShapeKey, Vec<Shape>>,
+    inside: &HashMap<ShapeKey, Vec<Shape>>,
+) -> Option<Shape> {
+    let walls = |s: &Shape| inside.get(&ShapeKey(s.clone())).map_or(&[][..], Vec::as_slice);
+    for (these, others) in [(sides[0], sides[1]), (sides[1], sides[0])] {
+        if these.iter().all(|s| walls(s).is_empty()) {
+            continue;
+        }
+        let there = pieces_at_faces(others, images);
+        for s in these.iter().filter(|s| !walls(s).is_empty()) {
+            let here = pieces_at_faces(std::slice::from_ref(s), images);
+            for wall in walls(s) {
+                let key = ShapeKey(wall.clone());
+                for at in there.get(&key).into_iter().flat_map(|all| all.chunk_by(|a, b| a.solid == b.solid)) {
+                    // (A wall with a piece on both sides is no bound of that solid.)
+                    let [bound] = at else { continue };
+                    let own = here.get(&key).into_iter().flatten().find(|own| own.side == bound.side);
+                    let is_apart = own.is_some_and(|own| !own.piece.is_same(bound.piece));
+                    if is_apart && has_inside(s) && has_inside(&others[bound.solid]) {
+                        return Some(wall.clone());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A piece of a solid beside one of its faces: on which side of the face it lies, and which solid of the list was cut.
+struct AtFace<'a> {
+    solid: usize,
+    side: Orientation,
+    piece: &'a Shape,
+}
+
+/// The pieces of the solids by their faces. A solid that was not cut is its own piece.
+fn pieces_at_faces<'a>(solids: &'a [Shape], images: &'a HashMap<ShapeKey, Vec<Shape>>) -> HashMap<ShapeKey, Vec<AtFace<'a>>> {
+    let mut at: HashMap<ShapeKey, Vec<AtFace<'a>>> = HashMap::new();
+    for (solid, s) in solids.iter().enumerate() {
+        for piece in images.get(&ShapeKey(s.clone())).map_or(std::slice::from_ref(s), Vec::as_slice) {
+            let mut faces = Explorer::find(piece, ShapeEnum::Face);
+            while faces.more() {
+                occt_parallel::tick();
+                let side = faces.current().orientation();
+                if matches!(side, Orientation::Forward | Orientation::Reversed) {
+                    at.entry(ShapeKey(faces.current().clone())).or_default().push(AtFace { solid, side, piece });
+                }
+                faces.next();
+            }
+        }
+    }
+    at
+}
+
 /// A line in which a face crosses a solid, but the face is inside the solid, or outside, on both sides of it; or one where
 /// it touches the solid only, and is inside on one side.
 ///

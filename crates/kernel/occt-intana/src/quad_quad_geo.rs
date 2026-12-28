@@ -374,6 +374,44 @@ mod tests {
     use super::*;
     use occt_gp::{Ax3, Dir};
 
+    /// Two cylinders beside each other or one in the other have one line in common, half way between their walls, where these
+    /// cross or are apart by no more than the tolerance. A little more, and it is two lines or none.
+    #[test]
+    fn cylinders_that_touch_within_the_tolerance_have_one_line() {
+        let cylinder = |x: f64, r: f64| Cylinder::new(Ax3::from_pnt_dir(Pnt::new(x, 2.0, -1.0), Dir::DZ), r).unwrap();
+        let tol = 1e-7;
+        for off in [-0.9e-7, -1e-10, 0.0, 1e-10, 0.9e-7] {
+            for ([r1, r2], x, at) in [([4.0, 3.0], 7.0 + off, 4.0), ([4.0, 3.0], 1.0 + off, 4.0), ([3.0, 4.0], 1.0 + off, -3.0)] {
+                let g = QuadQuadGeo::cylinder_cylinder(&cylinder(0.0, r1), &cylinder(x, r2), tol);
+                assert_eq!((g.type_inter().unwrap(), g.nb_solutions().unwrap()), (ResultType::Line, 1), "{r1} {r2} {off}");
+                let p = *g.line(1).unwrap().location();
+                assert!((p.x() - at).abs() <= 5e-7 && (p.y() - 2.0).abs() < 1e-12, "{r1} {r2} {off}: {p:?}");
+            }
+        }
+        for (r1, r2, x, lines) in [(4.0, 3.0, 7.0 - 2e-7, 2), (4.0, 3.0, 7.0 + 2e-7, 0), (4.0, 3.0, 1.0 + 2e-7, 2), (4.0, 3.0, 1.0 - 2e-7, 0)] {
+            let g = QuadQuadGeo::cylinder_cylinder(&cylinder(0.0, r1), &cylinder(x, r2), tol);
+            assert_eq!(if g.type_inter().unwrap() == ResultType::Empty { 0 } else { g.nb_solutions().unwrap() }, lines, "{x}");
+        }
+        // Two walls that are nearly one touch nowhere better than elsewhere.
+        let g = QuadQuadGeo::cylinder_cylinder(&cylinder(0.0, 4.0), &cylinder(5e-6 + 5e-8, 4.0 - 5e-6), tol);
+        assert_eq!(g.nb_solutions().unwrap(), 2);
+    }
+
+    /// OCCT takes these axes for parallel, but the walls cross by 5e-8 at the one origin and by 1e-6 at the other. They do not
+    /// touch, whichever cylinder comes first.
+    #[test]
+    fn cylinders_that_lean_do_not_touch_in_a_line() {
+        let tilted = Dir::new(1e-8, 0.0, 1.0).unwrap();
+        for (r1, x) in [(4.0, 7.0 - 5e-8), (10.0, 7.0 + 1.05e-6)] {
+            let a = Cylinder::new(Ax3::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), Dir::DZ), r1).unwrap();
+            let b = Cylinder::new(Ax3::from_pnt_dir(Pnt::new(x, 0.0, 100.0), tilted), 3.0).unwrap();
+            for (one, other) in [(&a, &b), (&b, &a)] {
+                let g = QuadQuadGeo::cylinder_cylinder(one, other, 1e-7);
+                assert_eq!((g.type_inter().unwrap(), g.nb_solutions().unwrap()), (ResultType::Line, 2), "{r1} {x}");
+            }
+        }
+    }
+
     /// The balls lie two units in the last place in the other surface.
     #[test]
     fn a_ball_that_touches_but_for_rounding_crosses_in_no_circle() {
@@ -820,10 +858,15 @@ impl QuadQuadGeo {
                     p2t.z() - proj * dir_cyl.z(),
                 );
                 let r1pr2 = r1 + r2;
+                // (OCCT takes axes that are up to 1.5e-8 rad off an axis of the room for parallel. Such walls touch at one place
+                // and cross at the next, and how near they are depends on which cylinder comes first.)
+                let near = if cyl1.axis().direction().is_parallel(cyl2.axis().direction(), self.eps_axes_para) { tol } else { REAL_SMALL };
                 if dist_a1a2 > (r1pr2 + tol) {
                     self.typeres = ResultType::Empty;
                     self.nbint = 0;
-                } else if (r1pr2 - dist_a1a2) <= REAL_SMALL {
+                } else if (r1pr2 - dist_a1a2) <= near {
+                    // (OCCT has one line only up to the last digit here, though up to the tolerance on the other side, where
+                    // they are apart, and on both sides for a plane and a cylinder.)
                     self.typeres = ResultType::Line;
                     self.nbint = 1;
                     self.dir1 = dir_cyl;
@@ -833,6 +876,13 @@ impl QuadQuadGeo {
                         p1.y() + r1_r1pr2 * (p2.y() - p1.y()),
                         p1.z() + r1_r1pr2 * (p2.z() - p1.z()),
                     );
+                } else if dist_a1a2 > rmr && dist_a1a2 <= rmr + near && rmr > 100.0 * tol {
+                    // (The same where the one lies in the other: half way between the two walls.)
+                    self.typeres = ResultType::Line;
+                    self.nbint = 1;
+                    self.dir1 = dir_cyl;
+                    let far = if r1 > r2 { r1 + r2 + dist_a1a2 } else { dist_a1a2 - r1 - r2 };
+                    self.pt1 = Pnt(p1.xyz() + (p2.xyz() - p1.xyz()) * (0.5 * far / dist_a1a2));
                 } else if dist_a1a2 > rmr {
                     self.typeres = ResultType::Line;
                     self.nbint = 2;

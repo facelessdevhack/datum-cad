@@ -113,6 +113,7 @@ impl PaveFiller {
             let n1 = vert_indices[i];
             self.ds_mut().add_shape_sd(n1, nv);
             let r1 = self.ds().rank(n1);
+            occt_parallel::ticks((vert_indices.len() - i) / 4);
             for &n2 in &vert_indices[i + 1..] {
                 if r1 >= 0 && r1 == self.ds().rank(n2) {
                     self.warn_of_pair(AlertKind::SelfInterferingShape, n1, n2);

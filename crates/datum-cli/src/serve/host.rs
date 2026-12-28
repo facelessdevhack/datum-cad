@@ -4,25 +4,27 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{ExitCode, Stdio};
 
+use crate::report;
+
 use super::{log_to_file, start, Open, Panel, SessionConfig};
 
 /// Serve `design` with a parameter panel, print the address and open it in the browser.
 /// Returns after Ctrl+C (or a closed terminal), with everything cleaned up.
 pub fn host_configure(design: &Path, panel: Panel, bind: SocketAddr) -> ExitCode {
     if let Err(e) = log_to_file("configure") {
-        eprintln!("warning: no log is written: {e}");
+        report::to_stderr(format_args!("warning: no log is written: {e}\n"));
     }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("error: cannot start the viewer: {e}");
+            report::error(format_args!("cannot start the viewer: {e}"));
             return ExitCode::from(2);
         }
     };
     match runtime.block_on(host(design, panel, bind)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("error: {why}");
+            report::error(why);
             ExitCode::from(2)
         }
     }
@@ -45,7 +47,7 @@ async fn host(design: &Path, panel: Panel, bind: SocketAddr) -> Result<(), Strin
     };
     match session.open(open).await {
         Ok(None) => {}
-        Ok(Some(lost)) => eprintln!("note: {lost}"),
+        Ok(Some(lost)) => report::note(lost),
         Err(e) => {
             session.shutdown().await;
             return Err(e.to_string());
@@ -54,7 +56,7 @@ async fn host(design: &Path, panel: Panel, bind: SocketAddr) -> Result<(), Strin
     // The tabs show how it ends; a tab that comes late gets the result.
     let _ = session.reload().await;
     let url = session.url();
-    println!("The viewer is at {url}\nCtrl+C ends it.");
+    report::to_stdout(format_args!("The viewer is at {url}\nCtrl+C ends it.\n"));
     tokio::select! {
         () = open_browser(&url) => end.await,
         () = &mut end => {}
@@ -84,7 +86,9 @@ async fn open_browser(url: &str) {
         Ok(status) => status.to_string(),
         Err(e) => e.to_string(),
     };
-    eprintln!("note: no browser was opened (`{program}`: {why}); open the address yourself");
+    report::note(format_args!(
+        "no browser was opened (`{program}`: {why}); open the address yourself"
+    ));
 }
 
 /// Ctrl+C, a closed terminal or a plain `kill`. Listens from the call on, not from the first
