@@ -527,3 +527,35 @@ fn main() {{
     let (_, out) = run(&["assembly", &write(&dir, "at.datum", &machine(", 0mm"))]);
     assert!(!out.contains("INDETERMINATE: motion of"), "{out}");
 }
+
+// Value: protects=poses that a rail between two carriages gets to only while one of them stands at its end are not passed: past 22 mm the first carriage is there, at 22.4 mm its finger meets the second; fails_when=the next sample of the sweep, which neither gets to, decides that nothing lies between; why_new=the carriages of the test above never reach an end together; seam=drives::Probe::goes_on through the CLI; no_claim=the collision itself
+#[test]
+fn a_rail_that_goes_on_beyond_its_sweep_does_not_pass() {
+    let dir = scratch("goes_on");
+    let rail = |a: &str, b: &str, k: usize, hi: f64| {
+        format!("rail(provide({a}.r{k}, S {{ d: 2.4mm }}, way()), provide({b}.r{k}, S {{ d: 2mm }}, way()), -{hi}mm, {hi}mm);\n")
+    };
+    let machine = |second: f64| {
+        let rails = rail("base", "a", 0, 11.0) + &rail("base", "b", 1, second);
+        format!(
+            "struct S {{ d: Length }}
+fn way() -> Solid {{ return rotate(cylinder(2mm, 10mm, datum_z()), 0, 1, 0, 90deg); }}
+fn main() {{
+    process fdm;
+    let base = move(box(60mm, 60mm, 2mm), -30mm, -30mm, -10mm);
+    let a = fuse(move(box(30.4mm, 4mm, 4mm), -2mm, -2mm, -6mm), move(box(4mm, 4mm, 14mm), 24.4mm, -2mm, -6mm));
+    let b = move(box(4mm, 4mm, 4mm), -2mm, -2mm, 4mm);
+    {rails}{}
+    emit assembly(base, a, b);
+}}",
+            rail("a", "b", 2, 23.5)
+        )
+    };
+    // With 11 mm each they are both at their ends at 22 mm: there is nothing beyond.
+    for (second, verdict) in [(12.0, "INDETERMINATE"), (11.0, "PASS")] {
+        let file = write(&dir, "machine.datum", &machine(second));
+        let (_, out) = run(&["assembly", &file]);
+        let line = format!("{verdict}: motion of rail #2 from -22.000mm to 22.000mm");
+        assert!(out.contains(&line), "{out}");
+    }
+}

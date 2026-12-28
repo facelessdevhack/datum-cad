@@ -102,6 +102,8 @@ use crate::ir::{Design, MechKind};
 pub const MOTION_STEP_MM: f64 = 0.25;
 /// The most samples one sweep may take (a bound, never a hang).
 pub const MAX_SAMPLES: usize = 400;
+/// The most drives of a settled machine that are swept.
+const MAX_SETTLED_SWEEPS: usize = 8;
 /// Overlap above this (mm³) at a sample is a collision.
 pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
@@ -136,8 +138,8 @@ pub struct PairMotion {
     pub min_separation: Option<f64>,
     /// The driver value of the first collision.
     pub at: Option<f64>,
-    /// The poses between the samples that the certificate measured nearest (driver coordinates).
-    pub(crate) between: Vec<f64>,
+    /// The nearest poses the certificate looked at, those that the kernel measured first.
+    pub(crate) looked: Vec<nearest::Looked>,
     pub detail: String,
 }
 
@@ -352,7 +354,7 @@ fn undersampled_sweep(
         return;
     }
     sweep.pairs.push(PairMotion {
-        between: Vec::new(),
+        looked: Vec::new(),
         a: edge.a.min(edge.b),
         b: edge.a.max(edge.b),
         status: Status::Indeterminate,
@@ -568,7 +570,7 @@ pub(crate) fn travel_clearance(
     let indeterminate = |why: String| TravelClearance {
         status: Status::Indeterminate,
         worst: Some(PairMotion {
-            between: Vec::new(),
+            looked: Vec::new(),
             a: 0,
             b: 0,
             status: Status::Indeterminate,
@@ -1056,9 +1058,6 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             scene: inline_scene.as_ref(),
             finished,
         };
-        // Each settled sample has its own dense solve budget. Bound the total
-        // number of driver slices as well when a design exposes many drivers.
-        const MAX_SETTLED_SWEEPS: usize = 8;
         // The free pivots some sweep turns (their angle differs from the build pose's at a
         // sample): moved with a swept joint, so their turn is checked with it.
         let mut free_turned = vec![false; design.mech_joints.len()];
@@ -1130,22 +1129,6 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 use rayon::prelude::*;
                 qs.par_iter().map(|&q| at(q)).collect()
             };
-            let travel =
-                |a: &Option<Vec<Option<Transform>>>, b: &Option<Vec<Option<Transform>>>| -> f64 {
-                    let (Some(a), Some(b)) = (a, b) else {
-                        return 0.0;
-                    };
-                    let mut d: f64 = 0.0;
-                    // A member without a box does not refine the samples: none of its moving
-                    // pairs is measured (each reads INDETERMINATE in `check_pairs`), so no
-                    // verdict rests on its sampling.
-                    for m in 0..n {
-                        if let (Some(lb), Some(ta), Some(tb)) = (local_boxes[m], a[m], b[m]) {
-                            d = d.max(corner_travel(&lb, &ta, &tb));
-                        }
-                    }
-                    d
-                };
             // What the paths say of the motion between the samples.
             let held = |k: usize| {
                 let m = &design.mech_joints[k];
@@ -1161,9 +1144,8 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 &held,
                 finished.is_some(),
             );
-            refine(&mut qs, &mut poses, &at, &|[u0, u1], a, b| {
-                let seen = travel(&a.0, &b.0);
-                seen + path.unseen(u0, u1, seen)
+            refine(&mut qs, &mut poses, &at, &|between, a, b| {
+                step_travel(&local_boxes, &path, between, a, b)
             });
             // A loop's parts and a spring's seats are bounded by the poses alone.
             let sprung = !actual.spring_sites.is_empty() || finished.is_some();
@@ -1628,7 +1610,7 @@ impl SpringSide<'_, '_> {
                             .pairs
                             .into_iter()
                             .map(|(a, b)| PairMotion {
-                                between: Vec::new(),
+                                looked: Vec::new(),
                                 a,
                                 b,
                                 status: Status::Pass,
@@ -1851,6 +1833,27 @@ static KERNEL_PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 static KERNEL_PROBE_MICROS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static WINDOW_CLIPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// How far (mm) the farthest corner of a member's box (`boxes`, each in its own frame) moves between
+/// two samples of a sweep, with what its `path` does not show there. A member without a box does not
+/// count: [`check_pairs`] measures none of its pairs, so no verdict rests on its sampling.
+fn step_travel(
+    boxes: &[Option<BBox>],
+    path: &PathSweep<'_>,
+    [u0, u1]: [f64; 2],
+    a: &SweepSample,
+    b: &SweepSample,
+) -> f64 {
+    let (Some(a), Some(b)) = (&a.0, &b.0) else {
+        return path.unseen(u0, u1, 0.0);
+    };
+    let corner = |((x, a), b): ((&Option<BBox>, &Option<Transform>), &Option<Transform>)| {
+        Some(corner_travel(x.as_ref()?, a.as_ref()?, b.as_ref()?))
+    };
+    let seen = boxes.iter().zip(a).zip(b).filter_map(corner);
+    let seen = seen.fold(0.0, f64::max);
+    seen + path.unseen(u0, u1, seen)
+}
+
 /// Refine a sweep's samples `qs` (with their `poses`, `pose_at` solving a new one) until no
 /// interval's `travel` (of its two driver values and their poses) exceeds [`MOTION_STEP_MM`] or there are [`MAX_SAMPLES`] of them,
 /// halving the WIDEST interval first (the first of those within a part in 10⁹ of it): a
@@ -1942,22 +1945,7 @@ fn continuous_turns(
             .and_then(|v| v.first().copied())
     };
     let first = |v: Option<Vec<f64>>| v.and_then(|v| v.first().copied());
-    // A build-pose turn `b` of pivot `k`: inside its range nearest its declared pose, else
-    // nearest the range's middle.
-    let in_range = |k: usize, b: f64| -> f64 {
-        let Some((lo, hi)) = design.mech_joints[k].range else {
-            return b;
-        };
-        let pose = first(Some(crate::mechanism::pose_value(design, k))).unwrap_or(0.0);
-        (-2..=2)
-            .map(|n| b + tau * f64::from(n))
-            .filter(|x| *x >= lo - 1e-9 && *x <= hi + 1e-9)
-            .min_by(|a, c| (a - pose).abs().total_cmp(&(c - pose).abs()))
-            .unwrap_or_else(|| {
-                let mid = 0.5 * (lo + hi);
-                mid + wrap(b - mid)
-            })
-    };
+    let in_range = |k: usize, b: f64| drives::counted(design, k, b);
     let mut out = vec![vec![None; nj]; qs.len()];
     let q0 = first(base_values.get(driver).cloned().flatten()).map(|b| {
         if pivot(driver) {
@@ -2077,7 +2065,7 @@ fn check_pairs(
         }
     };
     let indeterminate = |i: usize, j: usize, detail: String| PairMotion {
-        between: Vec::new(),
+        looked: Vec::new(),
         a: i,
         b: j,
         status: Status::Indeterminate,
@@ -2454,8 +2442,9 @@ struct Certification {
     contacts: Vec<[Pt; 3]>,
     /// The nearest separation measured at a subdivision sample.
     nearest: Option<f64>,
-    /// The subdivision samples as `(driver value, lower bound of the gap)`.
-    looked: Vec<(f64, f64)>,
+    /// What the subdivision samples tell of the gap: a lower bound and, where it was measured, the
+    /// separation.
+    looked: Vec<(f64, f64, Option<f64>)>,
     /// The subdivision samples taken.
     added: usize,
 }
@@ -2752,7 +2741,7 @@ fn certify(
                     continue;
                 }
                 Probe::Clear { seen, bound, .. } => {
-                    out.looked.push((m.q, bound));
+                    out.looked.push((m.q, bound, seen));
                     if let Some(s) = seen.filter(|s| s.is_finite()) {
                         out.nearest = Some(out.nearest.map_or(s, |n: f64| n.min(s)));
                     }
@@ -2848,8 +2837,8 @@ fn kernel_probe_untimed(
             .filter(|d| d.is_finite())
         {
             Some(d) if d > PROBE_APART_MM => Probe::apart(d, Some(d)),
-            _ => match backend.common_volume(placed, still) {
-                Ok(v) => volume_probe(v),
+            d => match backend.common_volume(placed, still) {
+                Ok(v) => touching(d, v),
                 Err(_) => Probe::Unmeasured,
             },
         },
@@ -2928,8 +2917,22 @@ fn kernel_probes(
 fn answer_probe(a: &crate::geom::PairAnswer) -> Probe {
     match (&a.first, &a.then) {
         (Ok(d), _) if d.is_finite() && *d > PROBE_APART_MM => Probe::apart(*d, Some(*d)),
-        (_, Some(Ok(v))) => volume_probe(*v),
+        (d, Some(Ok(v))) => touching(d.as_ref().ok().copied(), *v),
         _ => Probe::Unmeasured,
+    }
+}
+
+/// The common volume `v` (mm³) of two bodies whose separation `d` (mm) does not show them apart
+/// ([`volume_probe`]). Where neither tells that they meet, no gap was seen.
+fn touching(d: Option<f64>, v: f64) -> Probe {
+    let meet = d.is_some_and(f64::is_finite) || v > crate::discharge::NEAR_BOUNDARY_EPSILON;
+    match volume_probe(v) {
+        Probe::Clear { bound, overlap, .. } if !meet => Probe::Clear {
+            bound,
+            seen: None,
+            overlap,
+        },
+        p => p,
     }
 }
 
@@ -3369,7 +3372,7 @@ fn resolve_pair<B: GeometryBackend>(
 ) -> Resolved {
     let mark = backend.arena_mark();
     let result = PairMotion {
-        between: Vec::new(),
+        looked: Vec::new(),
         a: t.i,
         b: t.j,
         status: Status::Pass,
@@ -3506,13 +3509,12 @@ fn resolve_pair<B: GeometryBackend>(
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
-    let mut looked = c.looked;
-    looked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
-    result.between = looked
-        .iter()
-        .take(nearest::FROM_PROOF)
-        .map(|l| l.0)
-        .collect();
+    let at_samples = pts.iter().filter_map(|p| match p.probe {
+        Probe::Clear { bound, seen, .. } => Some((p.q, bound, seen)),
+        _ => None,
+    });
+    result.looked =
+        nearest::Looked::nearest(c.looked.into_iter().chain(at_samples), mesh.is_none());
     if let Some(q) = c.unmeasured {
         result.status = Status::Indeterminate;
         result.certified = false;
@@ -5814,6 +5816,23 @@ fn main() {
                 "common volume {v}, batched"
             );
         }
+    }
+
+    // Value: protects=a contact whose distance the kernel could not measure is told as no measured
+    // gap, and one that it measured is; fails_when=every contact counts as a gap of 0 mm that was
+    // seen; why_new=no kernel here fails on a distance; seam=touching; no_claim=what OCCT returns
+    #[test]
+    fn a_contact_without_a_distance_is_no_measured_gap() {
+        let told = |d, v| match touching(d, v) {
+            Probe::Clear { bound, seen, .. } => (bound, seen),
+            p => panic!("{p:?}"),
+        };
+        assert_eq!(told(Some(0.0), 0.0), (0.0, Some(0.0)));
+        assert_eq!(told(None, 0.0), (0.0, None));
+        assert_eq!(told(Some(f64::NAN), 0.0), (0.0, None));
+        // They overlap: that tells it as well.
+        assert_eq!(told(None, 0.004), (0.0, Some(0.0)));
+        assert_eq!(touching(None, 1.0), Probe::Collide(1.0));
     }
 
     /// The stub with a kernel scripted by the moving body's placed x offset ([`script`]):

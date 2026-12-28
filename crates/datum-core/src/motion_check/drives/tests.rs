@@ -149,18 +149,14 @@ fn main() { process fdm; emit stage(5mm); emit stage(10mm); }",
     }
 }
 
-/// Two carriages A and B on parallel rails of one base (0: to ±11 mm, 1: to ±18 mm) and a rail
-/// between them (2: to ±`between`), written in this order.
-fn two_carriages(between: f64, order: [usize; 3]) -> (Design, AssemblyGraph) {
-    let rail = |a: &str, b: &str, k: usize, hi: f64| {
-        format!("rail(provide({a}.r{k}, Way {{ d: 2.4mm }}, line()), provide({b}.r{k}, Way {{ d: 2mm }}, line()), 0mm - {hi:.3}mm, {hi:.3}mm);")
+/// Two carriages A and B on parallel rails of one base (0 and 1) and a rail between them (2), with
+/// these `ranges` in mm, written in this order.
+fn two_carriages(ranges: [(f64, f64); 3], order: [usize; 3]) -> (Design, AssemblyGraph) {
+    let rail = |k: usize| {
+        let ((a, b), (lo, hi)) = ([("base", "a"), ("base", "b"), ("a", "b")][k], ranges[k]);
+        format!("rail(provide({a}.r{k}, Way {{ d: 2.4mm }}, line()), provide({b}.r{k}, Way {{ d: 2mm }}, line()), 0mm - {:.3}mm, {hi:.3}mm);", -lo)
     };
-    let rails = [
-        rail("base", "a", 0, 11.0),
-        rail("base", "b", 1, 18.0),
-        rail("a", "b", 2, between),
-    ];
-    let rails: String = order.iter().map(|&i| rails[i].as_str()).collect();
+    let rails: String = order.iter().map(|&k| rail(k)).collect();
     built(&format!(
         "struct Way {{ d: Length }}
 fn line() -> Solid {{ return rotate(cylinder(2mm, 10mm, datum_z()), 0, 1, 0, 90deg); }}
@@ -175,6 +171,24 @@ fn main() {{
     ))
 }
 
+/// The sweeps of [`two_carriages`]: each joint once, from where to where, and whether it is said
+/// to go on.
+fn swept(ranges: [(f64, f64); 3], order: [usize; 3]) -> Vec<(f64, f64, bool)> {
+    let (design, graph) = two_carriages(ranges, order);
+    let ranged = ranged_joints(&design, &graph);
+    let base = crate::mechanism::solve_pose(&design, &graph, &[]);
+    let (solved, _) = crate::assembly::walk_with(&design, &graph, &base.coords);
+    let values = crate::mechanism::joint_values(&design, &graph, &solved);
+    let pose = |o: &[CoordOverride]| crate::motion_check::placements_at(&design, &graph, o);
+    let (motions, _) = choose(&design, &graph, &ranged, &values, &pose, usize::MAX);
+    let mut drives: Vec<&Drive> = motions.iter().flat_map(|(_, d)| d).collect();
+    drives.sort_by_key(|d| order[d.joint]);
+    let joints: Vec<usize> = drives.iter().map(|d| order[d.joint]).collect();
+    assert_eq!(joints, [0, 1, 2], "{ranges:?} {order:?}");
+    let told = |d: &&Drive| (d.range.0, d.range.1, d.undersampled.is_some());
+    drives.iter().map(told).collect()
+}
+
 // Value: protects=a joint that moves along with a drive and could also move by itself is swept itself, over its whole range, in any order of the source; one that the others cannot follow to its ends is swept as far as they can, and where it could go on if they made way that is not taken for looked at; fails_when=every joint that a probe moves counts as looked at, so the second carriage is never driven; why_new=all other machines here have one freedom; seam=none; no_claim=poses with both carriages away from home
 #[test]
 fn a_joint_that_can_move_alone_keeps_its_sweep() {
@@ -186,36 +200,86 @@ fn a_joint_that_can_move_alone_keeps_its_sweep() {
             (12.0, [11.0, 12.0, 12.0]),
             (40.0, [11.0, 18.0, 22.0]),
         ] {
-            let (design, graph) = two_carriages(between, order);
-            let ranged = ranged_joints(&design, &graph);
-            let base = crate::mechanism::solve_pose(&design, &graph, &[]);
-            let (solved, _) = crate::assembly::walk_with(&design, &graph, &base.coords);
-            let values = crate::mechanism::joint_values(&design, &graph, &solved);
-            let pose = |o: &[CoordOverride]| crate::motion_check::placements_at(&design, &graph, o);
-            let (motions, _) = choose(&design, &graph, &ranged, &values, &pose, usize::MAX);
-            let mut drives: Vec<(usize, f64, f64, bool)> = motions
-                .iter()
-                .flat_map(|(_, d)| d)
-                .map(|d| {
-                    (
-                        order[d.joint],
-                        d.range.0,
-                        d.range.1,
-                        d.undersampled.is_some(),
-                    )
-                })
-                .collect();
-            drives.sort_by_key(|d| d.0);
-            for (d, (joint, hi)) in drives.iter().zip(ends.into_iter().enumerate()) {
-                assert_eq!(d.0, joint, "{drives:?} {order:?}");
+            let ranges = [(-11.0, 11.0), (-18.0, 18.0), (-between, between)];
+            let drives = swept(ranges, order);
+            for (k, (d, hi)) in drives.iter().zip(ends).enumerate() {
                 assert!(
-                    (d.1 + hi).abs() < 0.05 && (d.2 - hi).abs() < 0.05,
+                    (d.0 + hi).abs() < 1e-4 && (d.1 - hi).abs() < 1e-4,
                     "{drives:?} {order:?}"
                 );
-                let whole = [11.0, 18.0, between][joint];
-                assert_eq!(d.3, hi < whole, "{drives:?} {order:?}");
+                assert_eq!(d.2, hi < ranges[k].1, "{drives:?} {order:?}");
             }
-            assert_eq!(drives.len(), 3, "{drives:?} {order:?}");
+        }
+    }
+}
+
+// Value: protects=a sweep that is cut because the joints that follow it are at their ends ends just there, and says so wherever it could go on with them standing still, by however little; fails_when=only the samples of the whole range are asked, or the last way to the end is left out in silence, or a joint that nothing more can take on is left undecided; why_new=the ends of the test above lie samples apart; seam=drives::Probe::goes_on against the reach of two carriages by hand; no_claim=ends nearer to each other than 0.01 mm
+#[test]
+fn a_cut_sweep_ends_where_it_must_and_says_whether_it_goes_on() {
+    let same = |v: f64| (-v, v);
+    let mut cases = vec![
+        // They reach 23 mm, the next sample stands at 23.5.
+        [same(11.0), same(12.0), same(23.5)],
+        [same(11.0), same(11.0), same(23.5)],
+        [same(11.0), same(11.1), same(30.0)],
+        // One of them is out as soon as the rail between them moves.
+        [(0.0, 11.0), (0.0, 12.0), same(23.5)],
+        [(0.0, 11.0), (0.0, 12.0), (-20.0, 23.5)],
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = |lo: f64, hi: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let v = lo + (hi - lo) * (seed >> 11) as f64 / (1u64 << 53) as f64;
+        (v * 1e3).round() / 1e3
+    };
+    for _ in 0..40 {
+        let mut range = |most: f64| {
+            let lo = if random(0.0, 1.0) < 0.3 {
+                0.0
+            } else {
+                -random(1.0, most)
+            };
+            (lo, random(1.0, most))
+        };
+        cases.push([range(20.0), range(20.0), range(40.0)]);
+    }
+    for (n, ranges) in cases.into_iter().enumerate() {
+        let [a, b, between] = ranges;
+        // The rail between them takes each carriage half the way; one that stands at its end
+        // leaves the rest to the other.
+        let up = [2.0 * b.1, -2.0 * a.0].map(|v| v.min(between.1));
+        let down = [2.0 * b.0, -2.0 * a.1].map(|v| v.max(between.0));
+        let ends = (down[0].max(down[1]), up[0].min(up[1]));
+        let reach = ((b.0 - a.1).max(between.0), (b.1 - a.0).min(between.1));
+        let more = [ends.0 - reach.0, reach.1 - ends.1];
+        if more.iter().any(|m| (1e-9..0.01).contains(m)) {
+            continue;
+        }
+        let got = swept(ranges, ORDERS[n % ORDERS.len()])[2];
+        assert!(
+            (got.0 - ends.0).abs() < 1e-4 && (got.1 - ends.1).abs() < 1e-4,
+            "{ranges:?}: {got:?}, not {ends:?}"
+        );
+        assert_eq!(got.2, more.iter().any(|&m| m > 0.0), "{ranges:?}: {got:?}");
+    }
+}
+
+// Value: protects=a turn read off the frames is told as the source counts it, however many turns that is; fails_when=only a turn or two are added; why_new=no pivot here is counted past a turn; seam=none; no_claim=a turn at both ends of a full turn's range
+#[test]
+fn a_turn_is_counted_as_the_source_does() {
+    let mut design = wedge([9.0, 12.0, 15.0], "", [0, 1, 2]).0;
+    design.mech_joints[0].kind = MechKind::Pivot;
+    for turns in -9..=9 {
+        for (lo, hi) in [(0.0, 4.7), (-0.4, 0.3), (-3.0, 3.2)] {
+            for part in [0.02, 0.3, 0.97] {
+                let from = f64::from(turns) * std::f64::consts::TAU;
+                let turn = from + lo + part * (hi - lo);
+                design.mech_joints[0].range = Some((from + lo, from + hi));
+                let read = turn.sin().atan2(turn.cos());
+                assert!((counted(&design, 0, read) - turn).abs() < 1e-9);
+            }
         }
     }
 }

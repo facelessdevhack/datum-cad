@@ -91,6 +91,26 @@ pub(crate) fn moves(design: &Design, graph: &AssemblyGraph) -> bool {
     !ranged.is_empty()
 }
 
+/// The coordinate `v` of joint `k` as the source counts it. A turn is read off the frames within
+/// ±180°, the source may count on past that, by any number of turns: the one meant lies in the
+/// joint's range, nearest its declared pose (none does: nearest the middle of the range).
+pub(super) fn counted(design: &Design, k: usize, v: f64) -> f64 {
+    let joint = design.mech_joints.get(k).filter(|j| j.kind.is_angular());
+    let Some((lo, hi)) = joint.and_then(|j| j.range) else {
+        return v;
+    };
+    let turns = |to: f64| (to - v) / std::f64::consts::TAU;
+    let (first, last) = (turns(lo - 1e-9).ceil(), turns(hi + 1e-9).floor());
+    let n = if first <= last {
+        let pose = crate::mechanism::pose_value(design, k);
+        let pose = pose.first().copied().unwrap_or(0.0);
+        turns(pose).round().clamp(first, last)
+    } else {
+        turns(0.5 * (lo + hi)).round()
+    };
+    v + std::f64::consts::TAU * n
+}
+
 /// Joint `drive` taken through its range at the samples a sweep starts from, every other joint
 /// free.
 pub(super) struct Drive {
@@ -117,6 +137,13 @@ pub(super) struct Travel {
 }
 
 const SAME: f64 = 1e-6;
+/// How near (mm, rad) the end of a stretch that the others can follow is looked for, and in how many
+/// steps at most (each one sixteen times as near).
+const EXACT: f64 = 1e-5;
+const CLOSER: usize = 8;
+/// How far (mm, rad) beyond that end it is asked whether the drive goes on: well more than the end is
+/// uncertain by and than a loop may stay open (1e-6).
+const BEYOND: f64 = 1e-4;
 
 impl Travel {
     /// Of the values of one joint at the samples in order; `None` without any.
@@ -175,16 +202,24 @@ impl Drive {
             })
     }
 
-    /// The samples round the one nearest `from` that the others can follow without a gap.
-    fn reached(&self, design: &Design, from: f64) -> Option<(usize, usize)> {
-        let ok = |s: &usize| self.followed_at(design, *s);
-        let start = (0..self.qs.len()).filter(ok).min_by(|&a, &b| {
-            let off = |s: usize| (self.qs[s] - from).abs();
-            off(a).total_cmp(&off(b))
-        })?;
-        let first = (0..start).rev().take_while(ok).last().unwrap_or(start);
-        let last = (start..self.qs.len()).take_while(ok).last()?;
-        Some((first, last))
+    /// How far down and up from `from` the others can follow without a gap: the last sample each
+    /// way (`from` itself where there is none), and the one after it that they cannot.
+    fn stretch(&self, design: &Design, from: f64) -> [(f64, Option<f64>); 2] {
+        let walk = |samples: &mut dyn Iterator<Item = usize>| {
+            let mut last = from;
+            for s in samples {
+                if !self.followed_at(design, s) {
+                    return (last, Some(self.qs[s]));
+                }
+                last = self.qs[s];
+            }
+            (last, None)
+        };
+        let samples = 0..self.qs.len();
+        [
+            walk(&mut samples.clone().rev().filter(|&s| self.qs[s] < from)),
+            walk(&mut samples.filter(|&s| self.qs[s] > from)),
+        ]
     }
 
     /// Whether it takes joint `k` over the whole of that one's range.
@@ -296,27 +331,44 @@ impl Probe<'_> {
         at_samples(design, graph, ranged, base_values, pose_at, j, range)
     }
 
+    /// [`Probe::over`] a short range beside the pose at `from`: the turns are counted on from there.
+    fn beside(&self, j: usize, from: f64, to: f64) -> Drive {
+        let (_, solved) = (self.pose_at)(&[(j, 0, from)]);
+        let base_values = &crate::mechanism::joint_values(self.design, self.graph, &solved);
+        let range = (from.min(to), from.max(to));
+        Probe {
+            base_values,
+            ..*self
+        }
+        .over(j, range)
+    }
+
     /// Whether joint `k` can move while the drive of `d` stands still. (Asked at two poses: at one
-    /// alone the drive could stand at a dead centre. Two steps: one alone could lead to the other
-    /// way of closing the loop.)
+    /// alone the drive could stand at a dead centre.)
     fn moves_alone(&self, d: &Drive, k: usize) -> bool {
+        [d.qs.len() / 3, 2 * d.qs.len() / 3].into_iter().any(|s| {
+            let at = d.values.get(s).and_then(|v| v.get(k).copied().flatten());
+            let (Some(&q), Some(v)) = (d.qs.get(s), at) else {
+                return false;
+            };
+            self.can_step(&[(d.joint, 0, q)], k, v)
+        })
+    }
+
+    /// Whether joint `k` can move from its coordinate `v` where the joints of `held` stand still.
+    /// (Two steps: one alone could lead to the other way of closing the loop.)
+    fn can_step(&self, held: &[CoordOverride], k: usize, v: f64) -> bool {
         let joint = &self.design.mech_joints[k];
         let Some((lo, hi)) = joint.range else {
             return false;
         };
         let least = if joint.kind.is_angular() { 0.01 } else { 0.05 };
         let step = (0.05 * (hi - lo)).max(least);
-        [d.qs.len() / 3, 2 * d.qs.len() / 3].into_iter().any(|s| {
-            let at = d.values.get(s).and_then(|v| v.get(k).copied().flatten());
-            let (Some(&q), Some(v)) = (d.qs.get(s), at) else {
-                return false;
-            };
-            let step = if v > 0.5 * (lo + hi) { -step } else { step };
-            [step, 0.6 * step].iter().all(|by| {
-                (self.pose_at)(&[(d.joint, 0, q), (k, 0, v + by)])
-                    .0
-                    .is_some()
-            })
+        let step = if v > 0.5 * (lo + hi) { -step } else { step };
+        [step, 0.6 * step].iter().all(|by| {
+            let mut at = held.to_vec();
+            at.push((k, 0, v + by));
+            (self.pose_at)(&at).0.is_some()
         })
     }
 
@@ -341,10 +393,18 @@ impl Probe<'_> {
             let Some(part) = self.as_far_as_followed(&d) else {
                 continue;
             };
-            let seen = |o: &Drive| o.travel(d.joint).is_some_and(|t| t.covers(part));
-            if !can.iter().any(seen) {
+            // How far the sweeps take it, this one included.
+            let mut looked = part;
+            for t in can.iter().filter_map(|o| o.travel(d.joint)) {
+                looked = (looked.0.min(t.lo), looked.1.max(t.hi));
+            }
+            let open = loose && self.goes_on(&d, looked);
+            // (The ends are not known any nearer.)
+            let (lo, hi) = (part.0 + BEYOND, part.1 - BEYOND);
+            let seen = |o: &Drive| o.travel(d.joint).is_some_and(|t| t.covers((lo, hi)));
+            if open || part.0 < part.1 && !can.iter().any(seen) {
                 let mut cut = self.over(d.joint, part);
-                if loose && self.goes_on(&d, part) {
+                if open {
                     let shown = super::Shown::of(design, d.joint);
                     cut.undersampled = Some(format!(
                         "{} #{} is swept from {} to {} only: farther on in its range other joints \
@@ -366,66 +426,75 @@ impl Probe<'_> {
         can
     }
 
-    /// Whether the drive of `d` gets beyond `part` of its range where the joints that it pushes out
-    /// of theirs stop at the ends.
-    fn goes_on(&self, d: &Drive, part: (f64, f64)) -> bool {
-        let joints = &self.design.mech_joints;
-        let inside = |k: usize, v: f64| {
-            let turns = if joints[k].kind.is_angular() { 1 } else { 0 };
-            joints[k].range.is_none_or(|(lo, hi)| {
-                (-turns..=turns)
-                    .map(|n| v + std::f64::consts::TAU * f64::from(n))
-                    .any(|v| v >= lo - SAME && v <= hi + SAME)
-            })
-        };
-        (0..d.qs.len())
-            .filter(|&s| d.qs[s] < part.0 - SAME || d.qs[s] > part.1 + SAME)
-            .any(|s| {
+    /// Whether the drive of `d` may get beyond the stretch `looked` of its range where the joints
+    /// that it pushes out of theirs stop at the ends. `false` only where that is certain just
+    /// beyond the ends (what moves gets there first) and no sample farther on is found either.
+    fn goes_on(&self, d: &Drive, looked: (f64, f64)) -> bool {
+        let (lo, hi) = d.range;
+        let outside = |q: f64| q < looked.0 - SAME || q > looked.1 + SAME;
+        let ends = [(looked.0 - BEYOND).max(lo), (looked.1 + BEYOND).min(hi)];
+        ends.into_iter().any(|q| outside(q) && self.may_reach(d, q))
+            || (0..d.qs.len()).filter(|&s| outside(d.qs[s])).any(|s| {
                 let mut fixed: Vec<CoordOverride> = vec![(d.joint, 0, d.qs[s])];
                 for (k, v) in d.values[s].iter().enumerate() {
-                    if let (Some((lo, hi)), Some(v)) = (joints[k].range, *v) {
+                    let range = self.design.mech_joints[k].range;
+                    if let (Some((lo, hi)), Some(v)) = (range, *v) {
                         if k != d.joint && (v < lo - SAME || v > hi + SAME) {
                             fixed.push((k, 0, v.clamp(lo, hi)));
                         }
                     }
                 }
-                let (posed, solved) = (self.pose_at)(&fixed);
-                posed.is_some()
-                    && crate::mechanism::joint_values(self.design, self.graph, &solved)
-                        .iter()
-                        .enumerate()
-                        .all(|(k, v)| {
-                            let v = v.as_ref().and_then(|v| v.first().copied());
-                            v.is_none_or(|v| inside(k, v))
-                        })
+                self.pushed_out(&fixed).is_some_and(|out| out.is_empty())
             })
+    }
+
+    /// Whether some pose with every joint in its range may have the drive of `d` at `q`. On the way
+    /// from the pose the solver finds to such a one, the last joint to get into its range stands at
+    /// the end of it: each one that is out is put there. Where that closes and still leaves another
+    /// one out, that one can get in only if it can move at all.
+    fn may_reach(&self, d: &Drive, q: f64) -> bool {
+        let Some(out) = self.pushed_out(&[(d.joint, 0, q)]) else {
+            return false;
+        };
+        out.is_empty()
+            || out.iter().any(|&(k, _, end)| {
+                let held = [(d.joint, 0, q), (k, 0, end)];
+                self.pushed_out(&held)
+                    .is_some_and(|still| still.iter().all(|&(m, v, _)| self.can_step(&held, m, v)))
+            })
+    }
+
+    /// The joints that are out of their range in the pose with the coordinates `fixed`, each with
+    /// its own and the end of the range that it is beyond. `None`: the loops do not close.
+    fn pushed_out(&self, fixed: &[CoordOverride]) -> Option<Vec<(usize, f64, f64)>> {
+        let design = self.design;
+        let (posed, solved) = (self.pose_at)(fixed);
+        posed?;
+        let values = crate::mechanism::joint_values(design, self.graph, &solved);
+        let out = values.iter().enumerate().filter_map(|(k, v)| {
+            let (lo, hi) = design.mech_joints[k].range?;
+            let v = counted(design, k, v.as_ref()?.first().copied()?);
+            (v < lo - SAME || v > hi + SAME).then_some((k, v, v.clamp(lo, hi)))
+        });
+        Some(out.collect())
     }
 
     /// The stretch of its range round the built pose that the others can follow drive `d` through.
     fn as_far_as_followed(&self, d: &Drive) -> Option<(f64, f64)> {
+        let design = self.design;
         let from = self.base_values.get(d.joint)?.as_ref()?.first().copied()?;
-        let (a, b) = d.reached(self.design, from)?;
-        let (mut lo, mut hi) = (d.qs[a], d.qs[b]);
-        // The ends lie between two samples: look closer there, twice.
-        let mut below = a.checked_sub(1).map(|a| d.qs[a]);
-        let mut above = d.qs.get(b + 1).copied();
-        for _ in 0..2 {
-            if let Some(out) = below {
-                let near = self.over(d.joint, (out, lo));
-                if let Some((a, _)) = near.reached(self.design, lo) {
-                    lo = near.qs[a];
-                    below = a.checked_sub(1).map(|a| near.qs[a]);
-                }
+        let from = counted(design, d.joint, from);
+        let [(mut lo, mut below), (mut hi, mut above)] = d.stretch(design, from);
+        // The ends lie between two samples: look closer there, until no way is left.
+        for _ in 0..CLOSER {
+            if let Some(out) = below.filter(|out| lo - out > EXACT) {
+                [(lo, below), _] = self.beside(d.joint, lo, out).stretch(design, lo);
             }
-            if let Some(out) = above {
-                let near = self.over(d.joint, (hi, out));
-                if let Some((_, b)) = near.reached(self.design, hi) {
-                    hi = near.qs[b];
-                    above = near.qs.get(b + 1).copied();
-                }
+            if let Some(out) = above.filter(|out| out - hi > EXACT) {
+                [_, (hi, above)] = self.beside(d.joint, hi, out).stretch(design, hi);
             }
         }
-        (lo < hi).then_some((lo, hi))
+        Some((lo, hi))
     }
 }
 

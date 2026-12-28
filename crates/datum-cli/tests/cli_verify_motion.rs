@@ -67,6 +67,8 @@ fn a_built_turn_past_half_a_turn_is_told_as_declared() {
         ("0deg, 270deg", 225),
         ("0deg, 360deg", 270),
         ("-300deg, 0deg", -225),
+        ("1080deg, 1350deg", 1305),
+        ("-2000deg, -1700deg", -1990),
     ] {
         let text = verify(&format!(
             "struct Pin {{ d: Length }}
@@ -102,4 +104,26 @@ fn a_spring_in_another_assembly_does_not_hide_an_unchecked_motion() {
     let line = line.unwrap_or_else(|| panic!("{text}"));
     assert_eq!(line.matches(" from ").count(), 1, "{line}");
     assert!(line.contains(" from 0.000mm to 10.000mm"), "{line}");
+    // The same beside a machine whose forces settle, with a wall in the way of the stage.
+    let text = verify(&format!(
+        "{}struct Pin {{ d: Length }}
+         fn lever() -> Part {{
+             let post = fuse(move(box(20mm, 20mm, 4mm), -10mm, -10mm, 0mm), cylinder(8mm, 14mm, datum_z()));
+             let arm = cut(move(box(60mm, 10mm, 6mm), -8mm, -5mm, 6mm), move(cylinder(8.4mm, 8mm, datum_z()), 0mm, 0mm, 5mm));
+             pivot(provide(post.pin, Pin {{ d: 8mm }}, move(cylinder(8mm, 6mm, datum_z()), 0mm, 0mm, 6mm)),
+                   provide(arm.hub, Pin {{ d: 8.4mm }}, move(cylinder(8.4mm, 6mm, datum_z()), 0mm, 0mm, 6mm)), 0deg, 5deg, 0deg);
+             load(provide(arm.tip, Pin {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 50mm, 0mm, 11mm)), (0N, -10N, 0N));
+             return assembly(post, arm);
+         }}
+         fn main() {{ process fdm; emit lever(); emit stage(0mm); }}",
+        STAGE.replace("-6mm, -5mm, -8mm", "7mm, -5mm, -8mm")
+    ));
+    assert!(
+        text.contains("motion of pivot #0 from 0.00° to 5.00°"),
+        "{text}"
+    );
+    assert!(
+        text.contains("NOT CHECKED: the motion of rail #1 from 0.000mm to 10.000mm."),
+        "{text}"
+    );
 }

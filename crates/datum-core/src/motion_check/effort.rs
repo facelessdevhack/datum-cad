@@ -5,13 +5,13 @@
 
 use super::statics::SweepContext;
 use super::{
-    corner_travel, drives, held_joints, moved_box, refine, settled_pose, springs, Shown,
-    SweepSample,
+    drives, held_joints, moved_box, refine, settled_pose, springs, step_travel, PathSweep, Shown,
+    MAX_SETTLED_SWEEPS,
 };
-use crate::assembly::{AssemblyGraph, SolveResult, Transform};
+use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
-use crate::ir::Design;
+use crate::ir::{Design, MechKind};
 use crate::spring_statics::{Equilibrium, FinishedStatics};
 
 /// One emitted machine with its finished statics model.
@@ -24,7 +24,6 @@ pub(crate) struct Machine<'a> {
 }
 
 /// The machine settled along the range of one drive, the other drives as built.
-#[derive(Clone)]
 pub(crate) struct EffortSweep {
     drive: usize,
     range: (f64, f64),
@@ -83,10 +82,6 @@ impl EffortSweep {
     }
 }
 
-/// Up to this many drives are settled in the motion check's fine steps. Of a machine with more
-/// each one is settled at the samples a sweep starts from: the work stays bounded, none is left
-/// out, and the order of the source does not matter.
-const FINE_DRIVES: usize = 8;
 /// The settles spent on finding the extreme of an effort between two samples.
 const CLOSER: usize = 24;
 
@@ -97,18 +92,20 @@ impl Machine<'_> {
         settled.ok()?
     }
 
-    /// Looks in `sweep` for the pose where `worth` is largest: beside the best sample, closer and
-    /// closer. The poses looked at join the samples.
+    /// The poses looked at beside the best sample of `sweep` for the one where `worth` is largest.
     pub(crate) fn look_closer(
         &self,
-        sweep: &mut EffortSweep,
+        sweep: &EffortSweep,
         worth: &dyn Fn(&Equilibrium) -> Option<f64>,
-    ) {
+    ) -> Vec<(f64, Equilibrium)> {
         let samples = &sweep.samples;
-        let best = (0..samples.len())
-            .filter_map(|k| Some((k, worth(&samples[k].1)?)))
-            .reduce(|a, b| if b.1 > a.1 { b } else { a });
-        let Some((k, _)) = best else { return };
+        let worths = || (0..samples.len()).filter_map(|k| Some((k, worth(&samples[k].1)?)));
+        let best = worths().reduce(|a, b| if b.1 > a.1 { b } else { a });
+        let Some((k, most)) = best else {
+            return Vec::new();
+        };
+        let same = |v: f64| (most - v).abs() <= 1e-9 * most.abs().max(1.0);
+        let level = worths().all(|(_, v)| same(v));
         let q = |k: usize| samples.get(k).map(|s| s.0);
         let (mut lo, mut hi) = (
             k.checked_sub(1).and_then(q).unwrap_or(samples[k].0),
@@ -126,9 +123,14 @@ impl Machine<'_> {
         let inner = |lo: f64, hi: f64| (hi - PART * (hi - lo), lo + PART * (hi - lo));
         let (mut a, mut b) = inner(lo, hi);
         let (Some(mut va), Some(mut vb)) = (at(a), at(b)) else {
-            return;
+            return found;
         };
-        for _ in 0..CLOSER {
+        let steps = if level && same(va) && same(vb) {
+            0
+        } else {
+            CLOSER
+        };
+        for _ in 0..steps {
             let new = if va >= vb {
                 (hi, b, vb) = (b, a, va);
                 a = inner(lo, hi).0;
@@ -142,11 +144,11 @@ impl Machine<'_> {
                 break;
             }
         }
-        sweep.samples.extend(found);
-        sweep.samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found
     }
 
-    /// Every drive's sweep.
+    /// Every drive's sweep: those that the motion check sweeps ([`MAX_SETTLED_SWEEPS`]) at its samples
+    /// and halfway between them, the others at the samples a sweep starts from.
     pub(crate) fn sweeps(&self, backend: &mut impl GeometryBackend) -> Vec<EffortSweep> {
         let (design, graph) = (self.design, self.graph);
         let mut ranged = drives::ranged_joints(design, graph);
@@ -158,43 +160,44 @@ impl Machine<'_> {
         let pose = |o: &[crate::mechanism::CoordOverride]| {
             settled_pose(design, design, graph, self.base, Some(self.model), o)
         };
-        let (motions, _) = drives::choose(design, graph, &ranged, &base_values, &pose, usize::MAX);
+        let choose = |most| drives::choose(design, graph, &ranged, &base_values, &pose, most);
+        let (mut motions, left_out) = choose(MAX_SETTLED_SWEEPS);
+        let swept: Vec<usize> = motions.iter().flat_map(|(m, _)| m.drives.clone()).collect();
+        if left_out.is_some() {
+            motions = choose(usize::MAX).0;
+        }
         let drives: Vec<drives::Drive> = motions.into_iter().flat_map(|(_, d)| d).collect();
-        // Every member's box in its own frame.
-        let boxes: Vec<Option<BBox>> = self
+        // Every member's box, and in its own frame.
+        let world: Vec<Option<BBox>> = self
             .members
             .iter()
-            .zip(&self.base.placements)
-            .map(|(m, p)| {
-                Some(moved_box(
-                    &backend.measure_bbox((*m)?).ok()?,
-                    &p.as_ref()?.inverse(),
-                ))
-            })
+            .map(|m| backend.measure_bbox((*m)?).ok())
             .collect();
-        let travel = |a: &SweepSample, b: &SweepSample| {
-            let (Some(a), Some(b)) = (&a.0, &b.0) else {
-                return 0.0;
-            };
-            let of = |((x, y), z): ((&Option<BBox>, &Option<Transform>), &Option<Transform>)| {
-                Some(corner_travel(x.as_ref()?, y.as_ref()?, z.as_ref()?))
-            };
-            boxes
-                .iter()
-                .zip(a)
-                .zip(b)
-                .filter_map(of)
-                .fold(0.0, f64::max)
-        };
-        let fine = drives.len() <= FINE_DRIVES;
+        let boxes: Vec<Option<BBox>> = world
+            .iter()
+            .zip(&self.base.placements)
+            .map(|(b, p)| Some(moved_box(b.as_ref()?, &p.as_ref()?.inverse())))
+            .collect();
         let mut scene = None;
         let mut out = Vec::new();
         for drive in drives {
             let (j, range) = (drive.joint, drive.range);
             let (mut qs, mut poses) = (drive.qs, drive.poses);
-            if fine {
-                let at = |q: f64| pose(&[(j, 0, q)]);
-                refine(&mut qs, &mut poses, &at, &|_, a, b| travel(a, b));
+            if swept.contains(&j) {
+                let held = |k: usize| {
+                    let m = &design.mech_joints[k];
+                    m.at.is_some() && m.kind != MechKind::Rest
+                };
+                let at_home = (&self.base.placements[..], &world[..]);
+                let coords = &self.base.coords;
+                let path = PathSweep::of_mechanism(design, graph, at_home, coords, j, &held, true);
+                refine(&mut qs, &mut poses, &|q| pose(&[(j, 0, q)]), &|u, a, b| {
+                    step_travel(&boxes, &path, u, a, b)
+                });
+                let halves: Vec<f64> = qs.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+                qs.extend(halves);
+                qs.sort_by(f64::total_cmp);
+                qs.dedup();
             }
             let samples: Vec<(f64, Equilibrium)> = {
                 use rayon::prelude::*;
