@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.27.0] - 2026-12-28
+
+### Fixed
+
+- **`datum bom` counts the hardware of a joined pair once for each copy.** A bolted pair copied by a pattern or a mirror (#435), or standing beside a
+  moved copy of itself (#440), had its screws, washers, nuts and adhesive listed once.
+- A nut that two panel mounts share as one binding (`let n = hex_nut(…)`) is listed once for each mount.
+- More than about a million places of one connector are the error `E0359`; `datum bom` printed a wrong number.
+
 ## [0.46.26.0] - 2026-12-28
 
 ### Added
