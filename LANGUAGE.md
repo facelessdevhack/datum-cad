@@ -2633,7 +2633,13 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   connector's hardware (screw, washer, nut, insert, a panel mount's norm nut, adhesive) once for every
   place where the finished machine has its two mate frames in each other, however the parts came
   there (`move`, `rotate`, `mirror`, every pattern, groups, one by one). One place reached twice is
-  one. Too many copies to follow are `E0359`.
+  one. A spring is counted in the same way: once for every place where the
+  finished machine has both of its bearings, standing to each other as in the assembly that has the
+  spring. A place is a kind of hardware between two bodies at one frame: turned about its axis, or
+  written from the other body, is the same place, and the same hardware written there again (another
+  connector or spring on a copy) is one. Statements written on the same shapes at the same frames are
+  each installed: two springs written at one site are two at every copy. Poses of one machine are
+  counted once, also where a group of it is copied. Too many copies to follow are `E0359`.
   A connector on a `union` that is itself a member places nothing, because the assembly takes
   the group apart: where it would move or turn the group from where it was built it is `E0337`.
   Provide the interface on one of its parts and connect the others to that one, or make one body of
