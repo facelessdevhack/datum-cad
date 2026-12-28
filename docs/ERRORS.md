@@ -1055,6 +1055,9 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   its own way. Close that room, or let the stop reach across all of it.
 - ``… its guide leaves it free to turn, and turned it may pass what is in its way``: a `rail` on a round
   guide only. Key it, give it a second guide, or make the stop round about the axis.
+- ``… its guide is neither shown to hold its turn nor to leave it free all the way round …``: a `rail`
+  whose guide, or something else of the frame, stops the turn only far from where the carriage is drawn.
+  Give it a guide with less play in the turn, or make the stop round about the axis.
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.

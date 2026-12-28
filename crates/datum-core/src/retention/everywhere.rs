@@ -7,7 +7,7 @@ use super::kept::{Kept, Proofs, Sought, SIZES};
 use super::plan_view::{Arc, Extent, Solid};
 use super::slide_off::Scene;
 use super::wall::{Pair, Place, Proof, Slid, MAX_WORK, PLACE_WORK};
-use super::{boxes_overlap, way_round};
+use super::{boxes_overlap, round, way_round};
 use crate::assembly::Transform;
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::collide::{judge_verdict, MeshInstance, Verdict};
@@ -18,6 +18,10 @@ use std::rc::Rc;
 
 /// How far (mm) before the first sampled hit the stop may begin.
 const BEFORE_MM: f64 = 0.5;
+/// So far (mm) after a slide begins what a part only touches where it is drawn is no longer beside it, and
+/// so far before the first sampled hit it may touch what it runs into.
+const TOUCH_MM: f64 = 0.1;
+const STOP_MM: f64 = 1.0;
 /// Of how many angles at which nothing is seen in the way the way off is certified.
 const TRIED: usize = 3;
 /// How many parts are asked by themselves, at how many places, and how long at each.
@@ -446,6 +450,27 @@ pub(super) fn close(
         turns: &[(0.0, 0.0)],
     };
     read(from, frame, parts, slid).close()
+}
+
+/// Whether the claimant can turn all the way round its pin / guide, past everything of `slide`, from
+/// where it is drawn until it comes to its stop after `at` mm ([`round`]).
+pub(super) fn turns_round(from: &mut Source<impl GeometryBackend>, slide: Slide, at: f64) -> bool {
+    let to = (at - STOP_MM).max(0.0);
+    let slid = Slid {
+        up: slide.up(),
+        far: to,
+        play: 0.0,
+        turns: &[(-PI, PI)],
+    };
+    let pair = read(from, slide.frame, (slide.moving, slide.stops), slid);
+    // (Of a part that cannot be read nothing is known.)
+    let known = |m: &usize| {
+        let boxed = from.scene.bboxes.get(*m).is_some_and(Option::is_some);
+        boxed && !matches!(from.seen.parts.get(m), Some(None))
+    };
+    let way = [to.min(TOUCH_MM), to].map(|s| s * slide.up());
+    let way = (way[0].min(way[1]), way[0].max(way[1]));
+    slide.moving.iter().chain(slide.stops).all(known) && round::free(pair.beside(), way)
 }
 
 /// The parts of `moving` and `stops` that may meet at all on a slide `slid`, in `frame`.

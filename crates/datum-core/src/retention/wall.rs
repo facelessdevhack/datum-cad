@@ -1037,7 +1037,11 @@ pub(super) mod tests {
     }
 
     /// [`tube`] with the outer ring `low` at its lower end and `high` at its upper one.
-    fn funnel((low, high): (&[Point], &[Point]), inner: &[Point], (from, to): (f64, f64)) -> Solid {
+    pub(in crate::retention) fn funnel(
+        (low, high): (&[Point], &[Point]),
+        inner: &[Point],
+        (from, to): (f64, f64),
+    ) -> Solid {
         let n = low.len() as u32;
         let mut at = Vec::new();
         for (ring, z) in [(low, from), (high, to), (inner, from), (inner, to)] {

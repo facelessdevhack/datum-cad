@@ -23,7 +23,7 @@
 
 use super::body::Body;
 use super::bore::Rod;
-use super::everywhere::{Everywhere, Gap, Seen, Slide, Source};
+use super::everywhere::{self, Everywhere, Gap, Seen, Slide, Source};
 use super::plan_view::{steady, Arc};
 use super::rail::{self, Carriage, Held, Room};
 use super::{
@@ -174,7 +174,7 @@ impl AxialLimit {
 /// guide, read on the FINISHED pin / guide and bore ([`Rod`]: a pivot's pin
 /// in its hub, a slide's or a rail's guide inside the carriage's bore). `wide`: over
 /// everything fixed to the connector's two parts, else on those two alone. A `rail`'s is read only
-/// where its guide leaves it free to `turn`.
+/// where its guide is not shown to hold its `turn`.
 ///
 /// Where that cannot be measured, the locators' own length (`crate::mechanism::disengage_travel` at
 /// the solved coordinate) is only quoted: it proves no stop and no slide-off.
@@ -776,6 +776,27 @@ fn held(
     let gap = match found {
         Ok((by, at)) => {
             let stop = asked.named(&by).ok_or_else(nothing)?;
+            // (That a `rail` does not turn is its word alone. It counts where its guide says nothing of
+            // it: one that stops the turn anywhere lets the claimant turn until there.)
+            let whole = Slide {
+                moving: asked.own,
+                stops: asked.theirs,
+                ..slide
+            };
+            let mut source = Source {
+                scene,
+                backend,
+                seen: &mut shared.seen,
+            };
+            if matches!(joint, Some(ConnectorKind::Rail { .. }))
+                && !everywhere::turns_round(&mut source, whole, from)
+            {
+                return open(
+                    "its guide is neither shown to hold its turn nor to leave it free all the way \
+                     round, and turned it may pass that stop",
+                    None,
+                );
+            }
             return Ok((stop, at));
         }
         Err(gap) => gap,

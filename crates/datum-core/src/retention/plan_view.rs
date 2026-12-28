@@ -44,10 +44,10 @@ const LINE_MM: f64 = 1e-6;
 
 /// One triangle of a mesh in the frame of the axis (`z` along it), how far (mm) the real surface
 /// may lie from it across the axis (`off`) and along it (`tall`).
-struct Facet {
-    at: [[f64; 3]; 3],
-    off: f64,
-    tall: f64,
+pub(super) struct Facet {
+    pub at: [[f64; 3]; 3],
+    pub off: f64,
+    pub tall: f64,
 }
 
 /// `v` on whole [`STEPS`].
@@ -154,7 +154,7 @@ impl Solid {
     }
 
     /// Its triangles that stand for some surface at a level of `from..=to`.
-    fn facets(&self, (from, to): (f64, f64)) -> impl Iterator<Item = Facet> + '_ {
+    pub(super) fn facets(&self, (from, to): (f64, f64)) -> impl Iterator<Item = Facet> + '_ {
         let there = (from - self.beyond, to + self.beyond);
         let facet = move |(t, at): (u32, [[f64; 3]; 3])| {
             let (mesh, at) = (&self.mesh.mesh, at.map(|p| p.map(steady)));
@@ -329,7 +329,7 @@ impl Bounds {
 }
 
 /// How far (mm) from the axis the triangle `p`, `q`, `r` begins.
-fn from_axis(p: Point, q: Point, r: Point) -> f64 {
+pub(super) fn from_axis(p: Point, q: Point, r: Point) -> f64 {
     let left = |a: Point, b: Point| a[0] * b[1] - a[1] * b[0];
     let sides = [left(p, q), left(q, r), left(r, p)];
     if sides.iter().all(|s| *s > 0.0) || sides.iter().all(|s| *s < 0.0) {
