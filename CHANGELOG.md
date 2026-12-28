@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.33.0] - 2026-12-28
+
+### Fixed
+
+- **`datum bom` counts a spring in a copied pair once for each copy**, like the screws since v0.46.27.0 (#451).
+- **Two poses of one machine are bought once, also with a copied pair in it.** Since v0.46.27.0 its screws and adhesive were listed twice (#483).
+- A joint or a spring that is written again on a copy counts once (#484), and two springs at one site count as two at every copy.
+- `E0359` (too many copies to count) now looks at a whole deliverable: more than two million places in all.
+
 ## [0.46.32.0] - 2026-12-28
 
 ### Changed
