@@ -657,10 +657,10 @@ fn comes_off(
     (limit, turn): (&AxialLimit, f64),
 ) -> Option<String> {
     let mark = backend.arena_mark();
-    let (handles, bboxes) = all.turned(scene, backend, asked.own, turn)?;
+    let turned = all.turned(scene, backend, asked.own, turn)?;
     let there = Scene {
-        handles: &handles,
-        bboxes: &bboxes,
+        handles: &turned.handles,
+        bboxes: &turned.boxes,
         names: scene.names.clone(),
         ..*scene
     };

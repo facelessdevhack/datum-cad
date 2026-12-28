@@ -33,6 +33,12 @@ pub(super) struct Slide<'a> {
     pub d: [f64; 3],
 }
 
+/// Every part of a machine: its solid and its box, by member.
+pub(super) struct Solids {
+    pub handles: Vec<Option<Handle>>,
+    pub boxes: Vec<Option<BBox>>,
+}
+
 /// What was found where the slide has no wall.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Gap {
@@ -194,7 +200,7 @@ impl<'a> Everywhere<'a> {
         backend: &mut impl GeometryBackend,
         own: &[usize],
         turn: f64,
-    ) -> Option<(Vec<Option<Handle>>, Vec<Option<BBox>>)> {
+    ) -> Option<Solids> {
         let to = self.slide.turn_by(turn);
         let (mut handles, mut boxes) = (scene.handles.to_vec(), scene.bboxes.to_vec());
         for &m in own {
@@ -202,7 +208,7 @@ impl<'a> Everywhere<'a> {
             *boxes.get_mut(m)? = Some(backend.measure_bbox(h).ok()?);
             *handles.get_mut(m)? = Some(h);
         }
-        Some((handles, boxes))
+        Some(Solids { handles, boxes })
     }
 
     /// Whether the claimant can turn to `turn` where it stands, one way round or the other, without

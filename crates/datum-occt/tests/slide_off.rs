@@ -612,7 +612,7 @@ impl Lever {
             // It turns there as far as it can.
             for _ in 0..2 {
                 for k in (0..2 * n).chain((0..2 * n).rev()) {
-                    let beside = |k: usize| self.free || k % n != 0;
+                    let beside = |k: usize| self.free || !k.is_multiple_of(n);
                     let k = k % n;
                     if next[k] {
                         let up = (k + 1) % n;
