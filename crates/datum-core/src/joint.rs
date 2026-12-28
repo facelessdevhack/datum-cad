@@ -1903,7 +1903,8 @@ pub enum Certified {
 }
 
 /// Proves `f >= threshold` in a box. `lower(centre, ρ, f(centre))` must be a lower bound of `f` over a box whose
-/// points are all within `ρ = radius(half widths, centre)` of its centre. Rounding of 1e-9 of the threshold is allowed.
+/// points are all within `ρ = radius(half widths, centre)` of its centre. Rounding is allowed: 1e-9, of a threshold above 1
+/// 1e-9 of it.
 pub fn certify_min(
     lo: [f64; 3],
     hi: [f64; 3],
@@ -2309,7 +2310,7 @@ pub struct AnalyticProof {
 pub struct Reach {
     /// The largest tilt before the neck touches the rim, worst case.
     pub stop: f64,
-    /// A pose up to that tilt without retention, or that retention up to it could not be decided.
+    /// What the joint does up to that tilt (`comes apart when …`, `may come apart …`); `None`: it holds.
     pub escape: Option<String>,
 }
 
@@ -2679,13 +2680,17 @@ fn reach_of(spec: &JointSpec, t: &Tol) -> Option<Reach> {
         let d_min = dm.d - t.tm;
         let w_min = dm.flats - t.tm;
         let threshold = dm.opening + t.tr + t.m;
-        let cert = certify_min(
+        let cert = certify_min_focused(
             [0.0, 0.0, -tw],
             [stop, std::f64::consts::TAU, tw],
             threshold,
             |c: &[f64; 3], rho: f64, _v: f64| {
                 let r = ball_pose(c[0], c[1], c[2]);
-                if c[0] - rho > stop {
+                let past = |i: usize, most: f64| {
+                    r[i][2].abs() * most.cos() - r[2][2] * most.sin()
+                        > rho.min(std::f64::consts::FRAC_PI_2).sin()
+                };
+                if past(0, x) || past(1, y) {
                     return UNREACHABLE;
                 }
                 let nearest = (r[0][1].abs().min(1.0).acos() - rho).max(0.0);
@@ -2703,7 +2708,7 @@ fn reach_of(spec: &JointSpec, t: &Tol) -> Option<Reach> {
         );
         escape = match cert {
             Certified::Fail { at, .. } => Some(format!(
-                "tilted {}° toward {}° with {}° of twist (reachable: the neck only meets the \
+                "comes apart when tilted {}° toward {}° with {}° of twist (reachable: the neck only meets the \
                  rim at {}°)",
                 deg(at[0]),
                 deg(at[1]),
@@ -2711,8 +2716,8 @@ fn reach_of(spec: &JointSpec, t: &Tol) -> Option<Reach> {
                 deg(stop)
             )),
             Certified::Indeterminate { .. } => Some(format!(
-                "possibly beyond the {}° operating tilt (retention up to the {}° stop could not \
-                 be decided)",
+                "may come apart beyond the {}° operating tilt (retention up to the {}° stop could \
+                 not be decided)",
                 deg(tilt),
                 deg(stop)
             )),
@@ -3674,7 +3679,7 @@ pub fn proof_diagnostics(
             out.push(
                 Diagnostic::warning(
                     format!(
-                        "{head}: retention is CONDITIONAL — it comes apart when {e}; the \
+                        "{head}: retention is CONDITIONAL — it {e}; the \
                          operating range ({}) is proven, but nothing stops the neck before \
                          that pose. Narrow the slot side's reach (a stop on the part) or use \
                          `snap`",
@@ -7134,8 +7139,7 @@ impl JointReport {
                     "reach",
                     deg(reach.stop),
                     match &reach.escape {
-                        Some(e) =>
-                            format!("NOT retained everywhere it can go — comes apart when {e}"),
+                        Some(e) => format!("NOT retained everywhere it can go — {e}"),
                         None =>
                             "retained at every reachable tilt (prying past the stop is not covered)"
                                 .to_string(),
@@ -7156,7 +7160,7 @@ impl JointReport {
                 ),
                 (None, Status::Indeterminate) => "NOT PROVEN (indeterminate)".to_string(),
                 (None, Status::Pass) => match r.analytic.reach.as_ref().and_then(|x| x.escape.as_ref()) {
-                    Some(e) => format!("CONDITIONAL — comes apart when {e} [W0720]"),
+                    Some(e) => format!("CONDITIONAL — {e} [W0720]"),
                     None if r.analytic.tongue.is_some() => {
                         "UNCONDITIONAL (tongue snap, LOCKED by its own geometry: retained by \
                          strength)"
@@ -7322,7 +7326,8 @@ pub struct JointScope {
 }
 
 /// Where, in the world, the feature may pass through the receiver when it snaps in along the joint's axis.
-/// `deflection`: the proven worst case ([`snap_deflection`]). `None`: a keyed joint, or the kernel failed.
+/// `deflection`: the proven worst case ([`snap_deflection`]). `None`: a keyed joint, no such
+/// deflection (> 0), or the kernel failed.
 pub fn certified_region(
     spec: &JointSpec,
     deflection: f64,

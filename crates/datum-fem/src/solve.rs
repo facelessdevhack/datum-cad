@@ -568,7 +568,7 @@ pub(crate) struct NodeEdge {
     /// (1: `(d, 2d]`, 2: `(2d, 3d]`), the distance to that edge, mm, and the edge point
     /// nearest to the node — the reference points of that group's hot-spot
     /// extrapolation (see [`EdgeZone`]). In reach of several edges: band 1 before band 2,
-    /// then the first kind in the order of [`SingularEdge`], then the nearest edge; an edge
+    /// then the kind that comes first in the list of edges, then the nearest edge; an edge
     /// of a later kind can be nearer and does not get the node.
     pub band: Option<(usize, u8, f64, Vec3)>,
 }

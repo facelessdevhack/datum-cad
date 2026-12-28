@@ -159,6 +159,7 @@ fn retention_is_looked_at_as_far_as_the_neck_can_tilt_in_any_direction() {
         "10mm, 0deg, 60deg, keyed",
         "10mm, 20deg, 30deg, keyed",
         "40mm, 0deg, 66deg, keyed",
+        "40mm, 0deg, 69deg, keyed",
         "10mm, 20deg, 360deg, snap, pla",
     ] {
         let (spec, proof) = ball(args);
@@ -218,13 +219,12 @@ fn retention_is_looked_at_as_far_as_the_neck_can_tilt_in_any_direction() {
             .map(|flats| flatted_width(dm.d - tol, dm.flats - tol, flats, [1.0, 0.0, 0.0]))
             .fold(f64::INFINITY, f64::min);
         let held = least >= dm.opening + tol + retention_margin(&spec.sizing) - 1e-6;
-        assert_eq!(
-            reach.escape.is_none(),
-            held,
-            "ball_joint({args}): the slot is {:.3} mm wide, the ball at least {least:.3} mm in every pose its neck \
-             can reach; datum says: {:?}",
-            dm.opening + tol,
-            reach.escape
+        let told = reach.escape.as_deref();
+        assert!(
+            if held { told.is_none() } else { told.is_some_and(|e| e.starts_with("comes apart when")) },
+            "ball_joint({args}): the slot is {:.3} mm wide, the ball at least {least:.3} mm in the sampled poses that \
+             its neck can reach; datum says: {told:?}",
+            dm.opening + tol
         );
     }
 }
