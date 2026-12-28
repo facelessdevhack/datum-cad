@@ -223,13 +223,12 @@ impl SpringSearch<'_> {
         some
     }
 
-    /// What gets out of the state `present` in no order, by all the ways the parts have now.
+    /// What gets out of the state `present` in no order.
     pub(super) fn what_stays(
         &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> Vec<bool> {
-        self.stuck = Stuck::default();
         self.some_stay(backend, present);
         self.stuck.left.clone().unwrap_or_default()
     }

@@ -115,6 +115,9 @@
 //! What is stuck even then is tried where the faces round it lead ([`leads`]), straight on and with
 //! turns: last, so that an order found without stays as it is.
 //!
+//! And then it is asked where it can turn aside, for the ways round a corner go as far along their first
+//! leg as the part is long and a bit more, wherever it is free ([`aside`]).
+//!
 //! ## Between the samples
 //!
 //! Every straight sweep, of every body, is checked between its samples too ([`between`]): a thin part

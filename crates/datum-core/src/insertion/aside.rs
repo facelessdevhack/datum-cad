@@ -40,6 +40,10 @@ const STEP_MM: f64 = 1.0;
 /// meshes are off.
 const DEEP_MM: f64 = 2.0 * CONTACT_TOLERANCE_MM;
 
+/// Where a part is deep in what is over it the next pose is so far (mm) back at most: a gap up to this wide
+/// may be passed there.
+const NARROW_MM: f64 = 0.25;
+
 /// How many poses are looked at at most to get out from under something.
 const MAX_POSES: f64 = 400.0;
 
@@ -260,7 +264,8 @@ enum There {
     /// So far (mm) apart at least; 0 where they touch.
     Clear(f64),
     Unsure,
-    Collide,
+    /// They run into each other, about so deep (mm).
+    Collide(f64),
 }
 
 impl Pair {
@@ -286,25 +291,25 @@ impl Pair {
         std::array::from_fn(|k| self.came[k] + along(k))
     }
 
-    fn at(&self, to: [f64; 3]) -> There {
+    /// `cap`: gaps are told up to this (mm).
+    fn at(&self, to: [f64; 3], cap: f64) -> There {
         let there = self
             .moving
             .moved(&Transform::translation(to[0], to[1], to[2]));
-        let nothing = MOTION_CLEARANCE_ALLOWANCE;
-        match judge_quick(&there, &self.still, nothing, MESH_DISTANCE_CAP_MM) {
+        match judge_quick(&there, &self.still, MOTION_CLEARANCE_ALLOWANCE, cap) {
             Quick::Done(Verdict::Apart(gap)) => There::Clear(gap),
             Quick::Done(Verdict::Touch) => There::Clear(0.0),
-            Quick::Done(Verdict::Collide) => There::Collide,
-            Quick::Deep(depth) if depth > DEEP_MM => There::Collide,
+            Quick::Done(Verdict::Collide) => There::Collide(0.0),
+            Quick::Deep(depth) if depth > DEEP_MM => There::Collide(depth),
             Quick::Done(Verdict::Unsure) | Quick::Deep(_) => There::Unsure,
         }
     }
 
     /// Whether they are clear of each other there: by what they share where the meshes do not say.
     fn clear(&self, backend: &mut impl GeometryBackend, to: [f64; 3]) -> bool {
-        match self.at(to) {
+        match self.at(to, NEAR_MM) {
             There::Clear(_) => true,
-            There::Collide => false,
+            There::Collide(_) => false,
             There::Unsure => {
                 let shared = super::between::shared(backend, self.bodies, to, 1.0);
                 shared.is_some_and(|v| v <= MOTION_CLEARANCE_ALLOWANCE)
@@ -319,14 +324,14 @@ impl Pair {
     fn first_hit(&self, sweep: &SweepSpec, far: f64) -> Option<[f64; 2]> {
         let boxes = sweep.mbox.zip(sweep.sbox);
         let (mut at, mut last) = (0.0, 0.0);
-        let from_the_start = self.at(self.to([])) == There::Collide;
+        let from_the_start = matches!(self.at(self.to([]), NEAR_MM), There::Collide(_));
         let mut apart = !(from_the_start && sweep.shares.excuses());
         while at <= far {
             let gap = boxes
                 .and_then(|(own, its)| box_separation(&shifted_box(&own, sweep.axis, at), &its));
             let there = match gap {
                 Some(gap) => There::Clear(gap),
-                None => self.at(self.to([(sweep.axis, at)])),
+                None => self.at(self.to([(sweep.axis, at)]), MESH_DISTANCE_CAP_MM),
             };
             let mut on = STEP_MM.max(far / super::MAX_SAMPLES as f64);
             match there {
@@ -334,8 +339,8 @@ impl Pair {
                     (apart, last) = (true, at);
                     on = on.max(gap);
                 }
-                There::Collide if apart => return Some([last, at]),
-                There::Collide | There::Unsure => {}
+                There::Collide(_) if apart => return Some([last, at]),
+                There::Collide(_) | There::Unsure => {}
             }
             at += on;
         }
@@ -350,10 +355,21 @@ impl Pair {
         (aside, out): ([f64; 3], f64),
         step: f64,
     ) -> Option<f64> {
-        let clear = |at: f64| self.at(self.to([(axis, at - from), (aside, out)])) != There::Collide;
-        let mut poses = (1..).map(|k| from - f64::from(k) * step);
-        let first = poses.find(|&at| at <= LEAST_MM || clear(at))?;
-        (first > LEAST_MM).then(|| nearest([first, first + step], clear)[0])
+        let there = |at: f64| self.at(self.to([(axis, at - from), (aside, out)]), NEAR_MM);
+        let mut at = from;
+        loop {
+            let on = match there(at) {
+                There::Collide(deep) => deep.min(NARROW_MM).max(step),
+                _ if at == from => step,
+                _ => break,
+            };
+            at -= on;
+            if at <= LEAST_MM {
+                return None;
+            }
+        }
+        let clear = |at: f64| !matches!(there(at), There::Collide(_));
+        Some(nearest([at, (at + step).min(from)], clear)[0])
     }
 }
 
@@ -416,7 +432,7 @@ impl<'a> LocatedGeom<'a> {
         let minor = &self.minor[m];
         let straight = self.cands[m].iter().enumerate();
         let straight = straight.filter(|(k, c)| c.pre.is_none() && !minor.contains(k));
-        let straight = each_once(straight.map(|(_, c)| c.axis));
+        let straight = each_once(straight.map(|(_, c)| c.axis).chain(DIAGONALS));
         let asides = self.asides(solved, m);
         let mut asked = Asked::new(self, backend, m, present);
         for axis in straight {
@@ -466,9 +482,8 @@ impl<'a> LocatedGeom<'a> {
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> bool {
-        // (The exhaustive reference goes round no corner, and only a machine with mounting steps says
-        // that one does.)
-        if judge.pruned.is_none() || !crate::mounting::applies(self.design) {
+        // (The exhaustive reference goes round no corner.)
+        if judge.pruned.is_none() {
             return false;
         }
         let parents = crate::assembly::parent_edges(self.graph);
@@ -522,9 +537,6 @@ impl<'a> SpringSearch<'a> {
         whole: &[bool],
         wider: &'a [OnceCell<LocatedGeom<'a>>],
     ) -> bool {
-        if !crate::mounting::applies(self.geom.design) {
-            return false;
-        }
         let mut more = false;
         let mut left = self.what_stays(backend, whole);
         for wider in wider.iter().filter(|w| w.get().is_none()) {
@@ -560,6 +572,7 @@ impl<'a> SpringSearch<'a> {
             if let Some(judge) = &mut self.judge {
                 judge.grow(self.geom);
             }
+            self.stuck = Default::default();
             let now = self.what_stays(backend, whole);
             if now == left {
                 break;
