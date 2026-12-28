@@ -360,9 +360,10 @@ fn a_lever_pinned_in_a_glued_bracket_must_be_stopped_both_ways() {
     let (code, out) = run(&["assembly", &capped]);
     assert!(!out.contains("NOT RETAINED"), "{out}");
     assert!(
-        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #0")
+        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #1")
             && out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #3"),
-        "the base holds the lever down, the glued cap holds it on its pin:\n{out}"
+        "the bracket is under the lever however it is turned (the base only as it is drawn), the glued \
+         cap holds it on its pin:\n{out}"
     );
     assert!(out.contains("no loose parts"), "{out}");
     // The lever carries the pin and turns in the bracket's bore: each side named by its role.
