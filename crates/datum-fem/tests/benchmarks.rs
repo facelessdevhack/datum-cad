@@ -131,7 +131,6 @@ fn check_tension(a: &Analysis) {
         assert!(e.safety_factor.location[0] <= 5.0 + 1e-9, "{e:?}");
     }
     assert!(rel(r.max_deflection.value, delta) < 0.03);
-    // Every requested newton reached free nodes.
     let applied = sol.forces[0].applied;
     assert!(
         (applied[0] - 1000.0).abs() < 1e-9 && applied[1].abs() < 1e-9 && applied[2].abs() < 1e-9
@@ -313,7 +312,6 @@ fn short_cantilever_never_under_reports_the_root_stress() {
             r.safety_factor.value,
             m.tensile_strength_xy / root
         );
-        // The governing value sits next to the idealized clamp's rim: flagged.
         assert_eq!(
             r.governing_edge.map(|g| g.edge),
             Some(SingularEdge::FixtureRim),

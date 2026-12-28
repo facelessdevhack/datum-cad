@@ -103,9 +103,10 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     calibration/coupon.rs    the marked thread test coupon as datum source (`datum calibrate coupon`), its machine-readable ladder lines and a best pair read by its marks (`fit_from_marks`)
     calibration/discover.rs  the only I/O: the nearest `datum-printer.toml` walking up from a design (to the repo root), the default printer from `--printer` / datum.toml `[printer] default` / the only printer (E0713), diagnostics with their own source map
     mechanism.rs             pivot / slide / rail / `rail_along` / rest joint coordinates, the loop solver (LM), closure residuals, the check / retention views, turn envelopes / cores, thread zones; a `rack_drive`'s checks on each deliverable's pose (E0526, E0527)
-    drag.rs                  moving a mechanism by hand, for the viewer: from a pose and a pull on one part (`Drag::pull`) or a value for one joint (`Drag::set`) to the next pose; which joints get a row, which member moves with which, the numbers for letting go (`let_go`), wider ranges from the drawn pose (`widen`). The only file that uses clarabel and nalgebra; no verdict of `datum check` depends on it
+    mechanism/follow.rs      following a linkage to a pose: which jump of the drivers is sure to stay on its branch, halving, the bound on the work (follow/: stuck.rs what is there where halving ends (`Halt`: no closed pose, only one out of a joint's range, two ways, not shown, out of work), route.rs the way over a sweep's range, walked once for all its poses)
+    drag.rs                  moving a mechanism by hand, for the viewer: from a pose and a pull on one part (`Drag::pull`) or a value for one joint (`Drag::set`) to the next pose; which joints get a row, which member moves with which, the numbers for letting go (`let_go`), wider ranges from the drawn pose (`widen`). The only file that uses clarabel; no verdict of `datum check` depends on it
     motion_check.rs          the motion sweep: every ranged coordinate swept, moving pairs certified; `travel_clearance`: a `rail_along` carriage's run along its path, certified the same way (the run-off stop, threading)
-    motion_check/            along.rs: what a `rail_along`'s path bounds between two samples, and where the samples leave it open; slide.rs: a body slid straight past others, certified the same way (the slide-off proof); springs.rs: spring certificates on the sweep's samples and subdivision frontier; statics.rs: where the settled statics is certified continuously
+    motion_check/            along.rs: what a `rail_along`'s path bounds between two samples, and where the samples leave it open; slide.rs: a body slid straight past others, certified the same way (the slide-off proof); springs.rs: spring certificates on the sweep's samples and subdivision frontier; statics.rs: where the settled statics is certified continuously; undecided.rs: samples the linkage could not be followed to
     spring.rs                kernel-free spring specifications and applications (`SpringSite`: a force element between located interfaces, no connector edge of its own; a flexure shares its site with one mechanism joint) + the round-wire compression law
     spring/                  the other kinds: wire_ends.rs (EN 13906-2 / -3 extension and torsion springs and their end forms), strip.rs (disc and wave springs), seal.rs (O-ring face glands, geometry only), printed.rs (printed leaf and rectangular-wire coil), elastica.rs (the leaf's large-deflection solve with an optional rigid stem), flexure.rs + flexure/ (the integral living hinge: its one-print mounting, its continuous clearance)
     spring_pose.rs           per-deliverable spring poses on the finished seats, one shape recipe for the proofs and the exports (spring_pose/: general.rs the other kinds, printed.rs printed springs' bearings and roots)
@@ -831,9 +832,7 @@ link warnings but succeeds.)
 
 These hold across the codebase; preserve them in any change:
 
-- **Determinism.** Same source ⇒ same result, always. Iteration uses `Vec` /
-  `BTreeMap`, **never** `HashMap` — never introduce a hash-ordered iteration into
-  output or IR.
+- **Determinism.** Same source ⇒ same result, always.
 - **Total, fuel-limited evaluator.** There is no I/O, no randomness, no unbounded
   loop. The evaluator is bounded by fuel; a runaway is the compile error `E0300`,
   never a hang. This is the untrusted-AI sandbox property — keep it total. Work AND

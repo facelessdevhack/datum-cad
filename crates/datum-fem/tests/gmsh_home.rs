@@ -1,6 +1,4 @@
-//! gmsh reads the user's `~/.gmshrc` and (after "save options" in its GUI)
-//! `~/.gmsh-options` at startup, even in batch runs: datum's mesh must not
-//! depend on them. One test per binary: it mutates the process environment.
+//! One test per binary: it mutates the process environment.
 
 mod common;
 

@@ -1,5 +1,4 @@
-//! Native FieldCraft adapter. Datum owns load integration, material assignment and
-//! stress recovery. Its 10-node solid kernels use consistent N, mm and MPa units.
+//! FieldCraft's 10-node solid kernels use consistent N, mm and MPa units.
 
 mod two_level;
 
@@ -20,8 +19,8 @@ use crate::geom::Vec3;
 use crate::material::{level_fraction, Material, PrintModel, SHELL_SAMPLES};
 use crate::mesh::TetMesh;
 
-/// Keep at most 4096 local stiffness matrices (30 × 30 doubles apiece) alive
-/// between parallel integration and deterministic assembly.
+/// Local stiffness matrices (30 × 30 doubles apiece) alive between parallel integration and
+/// deterministic assembly.
 const ELEMENT_BATCH: usize = 4096;
 
 fn failure(detail: impl fmt::Display) -> FemError {
@@ -30,8 +29,7 @@ fn failure(detail: impl fmt::Display) -> FemError {
     }
 }
 
-/// A scoped timer signals FieldCraft's cooperative cancellation points. All work
-/// (including the timer) has finished by the time the result is returned.
+/// A scoped timer signals FieldCraft's cooperative cancellation points.
 pub(crate) fn bounded<T>(
     timeout: Duration,
     solve: impl FnOnce() -> Result<T, FemError>,
@@ -82,11 +80,8 @@ pub(crate) struct Fields {
     pub ip_stress: Vec<[[f64; 6]; 4]>,
 }
 
-/// Reorder the translations of `k` in node blocks (`dofs`: the original translation of every
-/// row) and return the order with the reordered matrix. A multilevel separator sees the
-/// actual condensed couplings across member interfaces and folds; a plane cutting the
-/// coordinates, or an order found before the ties were condensed, can create enormous
-/// dense fronts.
+/// Reorder the translations of `k` in node blocks (`dofs`: the original translation of every row)
+/// and return the order with the reordered matrix.
 fn dissect(k: &Csr, dofs: &[usize]) -> Result<(Vec<usize>, Csr), FemError> {
     let mut by_node = std::collections::BTreeMap::<usize, usize>::new();
     let mut block = Vec::with_capacity(k.n);
@@ -150,8 +145,6 @@ fn dissect(k: &Csr, dofs: &[usize]) -> Result<(Vec<usize>, Csr), FemError> {
     Ok((order, ordered))
 }
 
-/// Solve on the selected backend. Large systems and over-budget CPU factors
-/// use the quadratic-to-linear preconditioner on the original reduced system.
 pub(crate) fn solve_spd(
     k: Csr,
     rhs: &mut [f64],
@@ -190,9 +183,6 @@ pub(crate) fn solve_spd(
     Ok(())
 }
 
-/// FieldCraft's `ordering::fill_reducing_order`, its two candidates worked out at the same
-/// time: the nested dissection by coordinate planes or by the graph's levels, whichever
-/// fills the factor less (the planes on a tie).
 pub(crate) fn fill_reducing_order(nodes: &[Vec3], adjacency: &[Vec<usize>]) -> Vec<usize> {
     let filled = |order: Vec<usize>| (fill(adjacency, &order), order);
     let ((planes, by_planes), (levels, by_levels)) = rayon::join(
@@ -206,9 +196,6 @@ pub(crate) fn fill_reducing_order(nodes: &[Vec3], adjacency: &[Vec<usize>]) -> V
     }
 }
 
-/// Homogeneous fixtures remove all three translations of a node. Build the
-/// stiffness pattern directly on the remaining nodes, in fill-reducing order.
-/// This avoids storing a second whole matrix just to eliminate fixed rows.
 struct FreeNodes {
     index: Vec<Option<usize>>,
     graph: NodeGraph,
@@ -221,9 +208,6 @@ impl FreeNodes {
             mesh.elements.iter().map(|tet| tet.map(|n| n as usize)),
         );
         let free_dofs = 3 * fixed.iter().filter(|held| !**held).count();
-        // cuDSS performs its own symbolic ordering. Avoid estimating the fill
-        // of two CPU orderings on that path; a geometric order still bounds
-        // CPU fill if automatic acceleration falls back after device setup.
         let order = if datum_cudss::prefers_gpu(free_dofs) {
             nested_dissection(&mesh.nodes, &graph.adjacency)
         } else {
@@ -253,9 +237,7 @@ impl FreeNodes {
         })
     }
 
-    /// The local 3×3 block occupies three consecutive columns in each Cartesian
-    /// row. Fixed-node columns multiply prescribed zero displacement; fixed rows
-    /// contribute only to the fixture reactions.
+    /// The local 3×3 block occupies three consecutive columns in each Cartesian row.
     fn add_stiffness(&self, k: &mut Csr, tet: &[u32; 10], local: &[f64]) {
         let nodes = tet.map(|n| self.index[n as usize]);
         for (a, row) in nodes.iter().enumerate() {
@@ -267,7 +249,6 @@ impl FreeNodes {
                 let Some(c) = *col else {
                     continue;
                 };
-                // Every pair of nodes of this tet was inserted in the graph.
                 let at = neighbours.partition_point(|node| *node < c) * 3;
                 for d in 0..3 {
                     let dst = k.ptr[3 * r + d] + at;
@@ -369,9 +350,6 @@ pub(crate) fn solve(
             })
             .collect();
         drop(rhs);
-        // Recovery can write its compact result directly. Keeping only four
-        // stress tensors per tet avoids allocating the solver's full nodal,
-        // reaction, strain and rotation output for a solid.
         let token = progress::current();
         let ip_stress = mesh
             .elements
@@ -600,5 +578,15 @@ mod tests {
             })
         );
         assert!(progress::current().is_none());
+    }
+
+    #[test]
+    fn a_solve_that_ends_in_time_does_not_wait_for_its_deadline() {
+        let (limit, start) = (Duration::from_secs(60), Instant::now());
+        assert_eq!(bounded(limit, || Ok(7)), Ok(7));
+        assert!(
+            start.elapsed() < limit / 2,
+            "every solve lasts until its deadline"
+        );
     }
 }

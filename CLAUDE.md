@@ -21,8 +21,7 @@ what you changed, push, and wait for the check `passed`.
 
 ## Invariants (preserve in every change)
 
-- **Determinism** — same source ⇒ same result. Iteration uses `Vec` / `BTreeMap`,
-  never `HashMap`.
+- **Determinism** — same source ⇒ same result.
 - **Total, fuel-limited evaluator** — no I/O, no unbounded loop; a runaway is the
   compile error `E0300`, never a hang. This is the untrusted-AI sandbox property.
 - **No silent failures** — every error is a localized E-code with a source span,

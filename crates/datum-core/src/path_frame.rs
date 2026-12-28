@@ -3,7 +3,7 @@
 //! The PATH FRAME at spine arc length `s` is exactly the frame `sweep(profile, path)` seats
 //! the profile in there: a part placed in it (`on_path`) coincides with a sweep of the same
 //! section at that `s`, so things built by sweeping and things placed along the path fit by
-//! construction. No kernel calls, no I/O, no `HashMap`, every loop bounded; deterministic.
+//! construction. No kernel calls, no I/O, every loop bounded; deterministic.
 //!
 //! - **Point paths** (`point_path` / `closed_point_path`, and a `sub_path` of one): the frame
 //!   of [`crate::route::Route`] — the kernel's own spine (OCCT `GeomAPI_Interpolate` on the
