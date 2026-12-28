@@ -41,11 +41,13 @@ pub(super) enum Held {
 }
 
 /// What holds the `carriage`; `wide`: its guide is read over all that is fixed to the two parts, else
-/// on those two alone.
+/// on those two alone. `about`: the frame whose `z` axis it turns about, where a pin in a bore is known;
+/// else the middle of its guide.
 pub(super) fn held(
     source: &mut Source<impl GeometryBackend>,
     carriage: &Carriage,
     wide: bool,
+    about: Option<Transform>,
 ) -> Held {
     let ((own, other), (part, partner)) = (carriage.bodies, carriage.parts);
     let only = |of: &[usize], m: usize| -> Vec<usize> {
@@ -54,7 +56,8 @@ pub(super) fn held(
     };
     let guided = (only(own, part), only(other, partner));
     let guided: (&[usize], &[usize]) = (&guided.0, &guided.1);
-    let Some(frame) = across(source, carriage.parts, guided, carriage.d) else {
+    let middle = || across(source, carriage.parts, guided, carriage.d);
+    let Some(frame) = about.or_else(middle) else {
         return Held::Unknown;
     };
     let slide = Slide {

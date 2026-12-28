@@ -178,15 +178,9 @@ fn axial_limit(
         along
     };
     let rail = matches!(conn.kind, ConnectorKind::Rail { .. });
-    let measured = match shared.engagement.get(&(ci, wide)) {
-        _ if rail && !turn => None,
-        Some(known) => known.clone(),
-        None => {
-            let known = engagement(scene, backend, ci, (e.a, e.b), wide).map(Rc::new);
-            shared.engagement.insert((ci, wide), known.clone());
-            known
-        }
-    };
+    let read = !rail || turn;
+    let measured = read.then(|| pin_in_bore(scene, backend, shared, ci, wide));
+    let measured = measured.flatten();
     if let Some(on) = measured {
         let z = on.rod.frame().z_axis();
         let along: f64 = (0..3).map(|i| z[i] * claim.axis[i]).sum();
@@ -226,6 +220,23 @@ fn axial_limit(
         declared: crate::mechanism::disengage_travel(design, ci, q, dir),
         why: why.to_string(),
     })
+}
+
+/// The [`engagement`] of connector `ci`, read once.
+fn pin_in_bore(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    ci: usize,
+    wide: bool,
+) -> Option<Rc<Guided>> {
+    if let Some(known) = shared.engagement.get(&(ci, wide)) {
+        return known.clone();
+    }
+    let e = scene.graph.edges.iter().find(|e| e.connector == ci)?;
+    let known = engagement(scene, backend, ci, (e.a, e.b), wide).map(Rc::new);
+    shared.engagement.insert((ci, wide), known.clone());
+    known
 }
 
 /// The engagement of connector `ci` between its parts `a` (pin / guide) and `b` (hub /
@@ -392,6 +403,16 @@ pub(super) fn probe_axial(
                         probe.hits = vec![stop];
                         return probe;
                     }
+                    // (Where its guide ends before the stop, a pin shows whether it is off there.)
+                    let pin = over.and_then(|_| {
+                        axial_limit(scene, backend, shared, member, claim, (true, true))
+                    });
+                    let bodies = (&own[..], &theirs[..]);
+                    let off =
+                        pin.and_then(|pin| off_before(scene, backend, shared, bodies, d, &pin));
+                    if let Some(off) = off {
+                        return probe.slid_off(&me, &other, off);
+                    }
                     (probe.slid.passes, probe.slid.held) = (passes, over);
                     return undecided(probe, Some(why));
                 }
@@ -493,12 +514,8 @@ pub(super) fn probe_axial(
         }
     }
     // Past that length nothing is proven: is it off its pin by the shape of both?
-    let off = off_by_shape(backend, &limit);
-    let clear = |off: &f64| way(scene, backend, shared, (&own, &theirs), d, *off) == Way::Clear;
-    if let Some(off) = off.filter(clear) {
-        probe.unproven = Some(format!("{FREE}: {}", off_after(&me, &other, off)));
-        (probe.slid.off, probe.slid.tested) = (Some(off), Some(off));
-        return probe;
+    if let Some(off) = off_before(scene, backend, shared, (&own, &theirs), d, &limit) {
+        return probe.slid_off(&me, &other, off);
     }
     // Not known where it leaves its guide: it is loose only if nothing is in the way until it is
     // clear of the parts round it. A stop on that way proves nothing either.
@@ -643,6 +660,18 @@ struct Free {
 }
 
 impl Probe {
+    /// `me` is off `other` after `off` mm, as it is drawn.
+    fn slid_off(mut self, me: &str, other: &str, off: f64) -> Probe {
+        self.unproven = Some(format!("{FREE}: {}", off_after(me, other, off)));
+        self.slid = Slid {
+            held: self.slid.held,
+            off: Some(off),
+            tested: Some(off),
+            ..Slid::default()
+        };
+        self
+    }
+
     fn comes_off(&mut self, free: Free) {
         self.unproven = Some(format!("{FREE}: {}", free.why));
         self.slid.off = Some(free.off);
@@ -830,16 +859,25 @@ fn on_its_rail(
         to,
     };
     let mut found = Held::Unknown;
-    for wide in [false, true] {
+    // (A carriage that turns far turns about its pin, not about the middle of all that guides it.)
+    for (about_pin, wide) in [(false, false), (false, true), (true, false), (true, true)] {
+        if about_pin && found != Held::Unknown {
+            break;
+        }
+        let pin = about_pin.then(|| pin_in_bore(scene, backend, shared, claim.connector, wide));
+        let about = pin.flatten().map(|pin| *pin.rod.frame());
+        if about_pin && about.is_none() {
+            continue;
+        }
         let mut source = Source {
             scene,
             backend,
             seen: &mut shared.seen,
         };
-        let new = rail::held(&mut source, &carriage, wide);
+        let new = rail::held(&mut source, &carriage, wide, about);
         if crate::ride_assembly::profiling() {
             eprintln!(
-                "[assembly-profile]     on its rail, wide {wide}: {new:?}: {:.3} s",
+                "[assembly-profile]     on its rail, about its pin {about_pin}, wide {wide}: {new:?}: {:.3} s",
                 t0.elapsed().as_secs_f64()
             );
         }
@@ -912,6 +950,20 @@ fn free_slide(
         let why = format!("{why} {me} over {to:.2}mm, until it is clear of {other}");
         (to, why)
     })
+}
+
+/// How far (mm) the claimant slides along `d` until it is off its pin by the shape of both, if nothing is
+/// in the way of its body `own` until then.
+fn off_before(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    (own, theirs): (&[usize], &[usize]),
+    d: [f64; 3],
+    limit: &AxialLimit,
+) -> Option<f64> {
+    let off = off_by_shape(backend, limit)?;
+    (way(scene, backend, shared, (own, theirs), d, off) == Way::Clear).then_some(off)
 }
 
 /// How far (mm) the claimant slides until it is off its pin by the shape of both, if that shows it.
