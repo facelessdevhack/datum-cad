@@ -74,7 +74,8 @@ impl Assembly<'_> {
     fn owner(&self, interface: usize) -> Owner {
         let shape = self.design.interfaces.get(interface).map(|i| i.face.shape);
         let of = shape.map(|s| crate::seating::owners(&self.design, &self.graph, &[s]));
-        of.and_then(|o| o.first().copied()).unwrap_or(Owner::Missing)
+        of.and_then(|o| o.first().copied())
+            .unwrap_or(Owner::Missing)
     }
 
     /// `None`: it is not in this assembly.
@@ -101,7 +102,11 @@ impl Assembly<'_> {
             let c = self.design.connectors.get(e.connector)?;
             (c.kind.mech_joint() == Some(j)).then(|| Some((on(c.a)?, on(c.b)?)))?
         });
-        let form = self.design.mech_joints.get(j).map_or("joint", |m| m.kind.form());
+        let form = self
+            .design
+            .mech_joints
+            .get(j)
+            .map_or("joint", |m| m.kind.form());
         match of {
             Some((a, b)) => format!("{form} #{j} (`{a}` / `{b}`)"),
             None => format!("{form} #{j}"),
@@ -109,7 +114,11 @@ impl Assembly<'_> {
     }
 
     fn at(&self, j: usize, q: f64) -> String {
-        format!("{} at {}", self.sides(j), Shown::of(&self.design, j).text(q))
+        format!(
+            "{} at {}",
+            self.sides(j),
+            Shown::of(&self.design, j).text(q)
+        )
     }
 
     /// The joint of a drive position, `None` where a side of it is not in this assembly.
@@ -129,7 +138,8 @@ impl Assembly<'_> {
             turned |= (c.a, c.b) == (b, a);
         }
         if turned {
-            let says = "these two sides stand the other way round in the line of their joint: write \
+            let says =
+                "these two sides stand the other way round in the line of their joint: write \
                         them in its order. The value is how far the second side has moved against \
                         the first, positive along (of a pivot: about) the +Z of their frames, 0 as \
                         drawn";
@@ -228,9 +238,11 @@ impl Assembly<'_> {
         let of = |j| self.sides(j);
         match why {
             Why::Open(_) => "a loop of the linkage does not close there".into(),
-            Why::TurnsBack => "the linkage is stretched out or folded up there, so the drive cannot \
+            Why::TurnsBack => {
+                "the linkage is stretched out or folded up there, so the drive cannot \
                                go on"
-                .into(),
+                    .into()
+            }
             Why::PastRange(j) => format!("{} is past its range there", of(j)),
             Why::TwoWays => "the linkage stands where it can go on two ways".into(),
             Why::Close => "two ways of the linkage come too close to be told apart there".into(),
@@ -335,8 +347,10 @@ impl Assembly<'_> {
                 }
                 let says = match several.len() {
                     1 => "it is not clear which joint drives the machine: put `at` on one of",
-                    _ => "several joints move the two places against each other, and only one can \
-                          be left open: state the position of all but one of",
+                    _ => {
+                        "several joints move the two places against each other, and only one can \
+                          be left open: state the position of all but one of"
+                    }
                 };
                 Told::open(format!("{says} {}", names.join(", ")))
             }
@@ -413,17 +427,18 @@ impl Assembly<'_> {
                 all.join(" and ")
             }
             false if status == Status::Pass => {
-                format!("{} from {} to {}", self.sides(j), shown.text(lo), shown.text(hi))
+                format!(
+                    "{} from {} to {}",
+                    self.sides(j),
+                    shown.text(lo),
+                    shown.text(hi)
+                )
             }
             false => self.at(j, told.at),
         };
         let detail = match status {
             Status::Pass if lo == hi => format!("{} with {where_}", ask.text(ask.value(&told))),
-            Status::Pass => format!(
-                "{} {} with {where_}",
-                ask.side(),
-                ask.text(told.bound)
-            ),
+            Status::Pass => format!("{} {} with {where_}", ask.side(), ask.text(told.bound)),
             Status::Fail => format!("{} with {where_}", ask.text(ask.value(&told))),
             Status::Indeterminate => format!(
                 "{} with {where_}, but {} {} is all that is shown",
@@ -582,7 +597,10 @@ pub fn judge(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, ObligationRe
         let mut result = indeterminate_obligation(o, "");
         match worst {
             None => {
-                result.detail = format!("no emitted assembly holds the places ({})", skipped.join("; "));
+                result.detail = format!(
+                    "no emitted assembly holds the places ({})",
+                    skipped.join("; ")
+                );
             }
             Some((n, told)) => {
                 (result.status, result.measured) = (told.status, told.value);
@@ -590,7 +608,9 @@ pub fn judge(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, ObligationRe
                 if all.len() > 1 {
                     result.detail.push_str(&format!(" (emit #{}", n + 1));
                     if !skipped.is_empty() {
-                        result.detail.push_str(&format!("; not in {}", skipped.join("; ")));
+                        result
+                            .detail
+                            .push_str(&format!("; not in {}", skipped.join("; ")));
                     }
                     result.detail.push(')');
                 }

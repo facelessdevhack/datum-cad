@@ -150,6 +150,8 @@ pub struct Way<'a> {
     machine: Machine<'a>,
     /// From the lower end of the range to the upper.
     pieces: Vec<Piece>,
+    /// The pose at the end of the range that is nearer to the drawing (0 where it holds that).
+    from: Option<Station>,
     /// Where the proof ends short of the lower and of the upper end of the range.
     pub low: Option<Stop>,
     pub high: Option<Stop>,
@@ -221,6 +223,7 @@ impl<'a> Way<'a> {
         let mut way = Way {
             machine,
             pieces: Vec::new(),
+            from: None,
             low: None,
             high: None,
             solved: 0,
@@ -257,6 +260,7 @@ impl<'a> Way<'a> {
             return Err(s);
         }
         at = pieces.last().map_or(at, |p| p.b.clone());
+        way.from = Some(at.clone());
         let (down, low) = way.follow(at.clone(), lo);
         let (up, high) = way.follow(at, hi);
         way.pieces = down.into_iter().rev().map(Piece::reversed).collect();
@@ -272,7 +276,12 @@ impl<'a> Way<'a> {
 
     /// The part of the drive's way that is proven.
     pub fn covers(&self) -> Option<(f64, f64)> {
-        Some((self.pieces.first()?.a.t(), self.pieces.last()?.b.t()))
+        let from = self.from.as_ref()?;
+        let (first, last) = (self.pieces.first(), self.pieces.last());
+        Some((
+            first.map_or(from, |p| &p.a).t(),
+            last.map_or(from, |p| &p.b).t(),
+        ))
     }
 
     /// Whether one more position may be solved.

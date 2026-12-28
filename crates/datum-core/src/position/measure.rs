@@ -429,7 +429,8 @@ impl Way<'_> {
             };
             left.extend([above, below]);
         }
-        let ends = parts.first().map(|p| &p.a).into_iter();
+        let alone = self.from.as_ref().filter(|_| parts.is_empty());
+        let ends = parts.first().map(|p| &p.a).or(alone).into_iter();
         let all = ends.chain(parts.iter().map(|p| &p.b));
         let mut at: Vec<Station> = all
             .filter(|s| lo <= s.t() && s.t() <= hi)

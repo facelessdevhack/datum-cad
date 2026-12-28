@@ -20,9 +20,7 @@ pub(super) fn meant(name: &str) -> Option<&'static str> {
              of two parts `clearance(a, b)`"
         }
         "angle" | "rotation" => ": between two places of a machine it is `frame_angle(a, b)`",
-        "monotonic" => {
-            ": that a place never goes back is `backtrack(from, to, point) <= 0mm`"
-        }
+        "monotonic" => ": that a place never goes back is `backtrack(from, to, point) <= 0mm`",
         _ => return None,
     })
 }
@@ -46,7 +44,10 @@ impl Checker {
                 _ => "2 places and any number of drive positions `(side, side, value)`",
             };
             let found = args.len();
-            self.error(format!("`{name}` takes {wants}, found {found} arguments"), span);
+            self.error(
+                format!("`{name}` takes {wants}, found {found} arguments"),
+                span,
+            );
         }
         for (i, a) in args.iter().enumerate() {
             let (found, at) = (self.infer_expr(&a.value, scope), a.value.span());

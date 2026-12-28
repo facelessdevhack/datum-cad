@@ -7,6 +7,7 @@ use std::f64::consts::{PI, TAU};
 
 mod edges;
 mod spatial;
+mod words;
 
 type P = [f64; 2];
 
