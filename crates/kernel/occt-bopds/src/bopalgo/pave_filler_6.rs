@@ -22,6 +22,7 @@ use occt_topo::brep::tool as bt;
 use occt_topo::nc_map::{IntMap, IntSet};
 use occt_topo::{Builder, Edge, Face, IndexedMapOfShape, Location, ShapeEnum, Vertex};
 
+use crate::bopalgo::new_vertices::NewVertices;
 use crate::bopalgo::pave_filler::{GlueEnum, PaveFiller};
 use crate::bopalgo::pave_filler_6_post::{append_vertex, Section};
 use crate::bopalgo::tools::AlgoToolsBOP;
@@ -158,6 +159,7 @@ impl PaveFiller {
             }
         }
 
+        let crossings = NewVertices::of(self.ds());
         let mut tasks: Vec<FfTask> = Vec::new();
         for (nf1, nf2) in pairs {
             let mut nothing = InterfFF::default();
@@ -179,7 +181,7 @@ impl PaveFiller {
             } else {
                 self.shift_to_seam(&f1, &f2, &ee_map)?
             };
-            let points = self.get_ef_pnts(nf1, nf2)?;
+            let points = self.get_ef_pnts(nf1, nf2, &crossings)?;
             tasks.push(FfTask {
                 nf1,
                 nf2,
@@ -354,16 +356,14 @@ impl PaveFiller {
 
     /// `BOPAlgo_PaveFiller::GetEFPnts`: where the edges of either face cross the other, as start points for the
     /// intersection of the two.
-    fn get_ef_pnts(&mut self, nf1: i32, nf2: i32) -> Result<Vec<PntOn2S>> {
+    fn get_ef_pnts(&mut self, nf1: i32, nf2: i32, crossings: &NewVertices) -> Result<Vec<PntOn2S>> {
         let mut mi = IntSet::new();
         self.get_full_shape_map(nf1, &mut mi);
         self.get_full_shape_map(nf2, &mut mi);
-        let hits: Vec<(i32, i32, f64)> = self
-            .ds()
-            .interf_ef()
-            .iter()
-            .filter(|ef| ef.get_index_new().is_some() && mi.contains(&ef.index1()) && mi.contains(&ef.index2()))
-            .map(|ef| (ef.index1(), ef.index2(), ef.common_part().vertex_parameter1()))
+        let all = self.ds().interf_ef();
+        let of_an_edge = crossings.between(&mi).into_iter().filter_map(|one| crossings.edge_with_face(&one));
+        let hits: Vec<(i32, i32, f64)> = of_an_edge
+            .map(|k| (all[k].index1(), all[k].index2(), all[k].common_part().vertex_parameter1()))
             .collect();
         let mut out = Vec::new();
         for (ne, nf_opposite, par) in hits {
@@ -405,6 +405,8 @@ impl PaveFiller {
         let mut verts_on_rejected_pb = IndexedMapOfShape::new();
 
         let nb_ff = self.ds().interf_ff().len();
+        // (What follows makes section edges and adds no interference.)
+        let new_vertices = NewVertices::of(self.ds());
         let mut order: Vec<usize> = (0..nb_ff).collect();
         let mut i = 0;
         while i < order.len() {
@@ -452,7 +454,7 @@ impl PaveFiller {
                 mv_on_in.insert(v2);
             }
             let (mut mv_stick, mut mv_ef, mut mi) = (IntSet::new(), IntSet::new(), IntSet::new());
-            self.get_stick_vertices(nf1, nf2, &mut mv_stick, &mut mv_ef, &mut mi);
+            self.get_stick_vertices(nf1, nf2, &new_vertices, &mut mv_stick, &mut mv_ef, &mut mi);
 
             let mut mv_tol: IntMap<f64> = IntMap::new();
             for j in 0..nb_c {
@@ -619,7 +621,7 @@ impl PaveFiller {
 
         self.remove_micro_section_edges(&mut s, &mut micro_pb)?;
         let mut dm_new_sd = self.make_sd_vertices_ff(&dm_vlv)?;
-        let mut dm_ex_edges = self.post_treat_ff(&s, &mut dm_new_sd, &micro_pb, &verts_on_rejected_pb)?;
+        let mut dm_ex_edges = self.post_treat_ff(&s, &mut dm_new_sd, &micro_pb, &verts_on_rejected_pb, &new_vertices)?;
         if self.has_errors() {
             return Ok(());
         }
@@ -1079,27 +1081,25 @@ impl PaveFiller {
 
     /// `BOPAlgo_PaveFiller::GetStickVertices`: the vertices that intersections between the two faces and their bounds
     /// have given (`mv_stick`), those of them between an edge and a face (`mv_ef`), and the faces' own shapes (`mi`).
-    pub(crate) fn get_stick_vertices(&self, nf1: i32, nf2: i32, mv_stick: &mut IntSet, mv_ef: &mut IntSet, mi: &mut IntSet) {
+    pub(crate) fn get_stick_vertices(
+        &self,
+        nf1: i32,
+        nf2: i32,
+        new_vertices: &NewVertices,
+        mv_stick: &mut IntSet,
+        mv_ef: &mut IntSet,
+        mi: &mut IntSet,
+    ) {
         mi.clear();
         self.get_full_shape_map(nf1, mi);
         self.get_full_shape_map(nf2, mi);
-        let ds = self.ds();
-        let mut add = |base: &crate::bopds::InterfBase, is_ef: bool| {
-            if let Some(nv) = base.get_index_new() {
-                if mi.contains(&base.index1()) && mi.contains(&base.index2()) {
-                    let nv = ds.get_same_domain_index(nv);
-                    mv_stick.insert(nv);
-                    if is_ef {
-                        mv_ef.insert(nv);
-                    }
-                }
+        for one in new_vertices.between(mi) {
+            let nv = self.ds().get_same_domain_index(one.vertex);
+            mv_stick.insert(nv);
+            if new_vertices.edge_with_face(&one).is_some() {
+                mv_ef.insert(nv);
             }
-        };
-        ds.interf_vv().iter().for_each(|x| add(&x.base, false));
-        ds.interf_ve().iter().for_each(|x| add(&x.base, false));
-        ds.interf_ee().iter().for_each(|x| add(&x.base, false));
-        ds.interf_vf().iter().for_each(|x| add(&x.base, false));
-        ds.interf_ef().iter().for_each(|x| add(&x.base, true));
+        }
     }
 
     /// `BOPAlgo_PaveFiller::GetFullShapeMap`.

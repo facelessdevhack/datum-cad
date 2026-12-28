@@ -134,8 +134,8 @@
 //!
 //! Environment geometry (`reference(…)`, an import in a mechanism design) is never mounted. What is
 //! rigidly fixed to a part is on it from the start: it goes along on every way of that part and is in
-//! the way of whatever comes later ([`aboard`]). What stands without being fixed to a part is left
-//! out.
+//! the way of whatever comes later ([`aboard`]). What nothing fixes has a step of its own. The place the
+//! machine stands in (`place(…)`) is left out.
 //!
 //! ## Determinism
 //!
@@ -710,16 +710,24 @@ pub fn solve_order_with_search(
     search: OrderSearch,
 ) -> InsertionOrder {
     let mut untraced = Vec::new();
-    let order = solve_order_legacy(
-        design,
-        graph,
-        solved,
-        backend,
-        uncertified,
-        search,
-        &mut untraced,
-    );
-    fold_untraced(design, graph.parts.len(), order, &untraced)
+    let mut solve = |design: &Design, backend: &mut _| {
+        let untraced = &mut untraced;
+        solve_order_legacy(
+            design,
+            graph,
+            solved,
+            backend,
+            uncertified,
+            search,
+            untraced,
+        )
+    };
+    let mut order = solve(design, backend);
+    // (The search along the mates has asked that itself.)
+    if !along_the_mates(design) {
+        order = aboard::in_a_place(design, graph, order, |design| solve(design, backend));
+    }
+    fold_untraced(design, graph.parts.len(), order, &untraced).outside_the_place(design, graph)
 }
 
 /// A search outcome on a view with screwed parts it could not turn (`untraced`, `W0771`):
@@ -812,7 +820,8 @@ fn solve_order_legacy(
     // transform), a part needing a rotated/lateral approach could not be cleared by a
     // `+Z` drop and we must NOT silently report it `Ordered`. Degrade the whole search
     // to `Indeterminate` (a soft fail) rather than trust the `+Z`-only model.
-    for m in 0..n {
+    // (The place the machine stands in is not dropped.)
+    for m in (0..n).filter(|&m| !design.is_place(graph.parts[m].shape)) {
         if let Some(tf) = solved.placement(m) {
             if !(tf.is_finite() && tf.rotation_is_identity()) {
                 return InsertionOrder {
@@ -897,7 +906,8 @@ fn solve_order_legacy(
     // clear insertion). At most `n` passes (one part per pass), so the loop always
     // terminates — no motion search, no backtracking.
     loop {
-        let remaining: Vec<usize> = (0..n).filter(|&m| !placed[m]).collect();
+        let left = (0..n).filter(|&m| !placed[m] && !design.is_place(graph.parts[m].shape));
+        let remaining: Vec<usize> = left.collect();
         if remaining.is_empty() {
             // Every part placed: a full collision-free order exists, if the bolts fit in.
             let stack = stack::Stack {
@@ -936,14 +946,17 @@ fn solve_order_legacy(
                         )
                     };
                     let why: Vec<&str> = stuck_hardware.iter().map(|s| s.why.as_str()).collect();
+                    let who = match blocked.is_empty() {
+                        true => String::new(),
+                        false => format!(
+                            "parts {} and their bolts keep each other out: ",
+                            member_list(&blocked)
+                        ),
+                    };
                     InsertionOrder {
                         outcome,
                         order: vec![0],
-                        detail: format!(
-                            "{lead}: parts {} and their bolts keep each other out: {}",
-                            member_list(&blocked),
-                            why.join("; ")
-                        ),
+                        detail: format!("{lead}: {who}{}", why.join("; ")),
                         blocked,
                         stuck_hardware,
                         ..Default::default()
@@ -997,11 +1010,25 @@ fn solve_order_legacy(
             OrderOutcome::Blocked
         };
         let detail = match outcome {
-            OrderOutcome::Blocked => format!(
-                "no insertion order: parts {} are blocked in every order found \
-                 (each collides with an already-placed part along its insertion axis)",
-                member_list(&remaining)
-            ),
+            OrderOutcome::Blocked => {
+                let mut detail = format!(
+                    "no insertion order: parts {} are blocked in every order found \
+                     (each collides with an already-placed part along its insertion axis)",
+                    member_list(&remaining)
+                );
+                // (No search leaves out the part that the others are put onto.)
+                let alone: Vec<bool> = (0..n).map(|m| m == 0).collect();
+                let in_the_way = |c: &usize| status(*c, &alone) == Status::Fail;
+                if design.is_reference(graph.parts[0].shape) && remaining.iter().any(in_the_way) {
+                    let ground = &crate::assembly::member_display_names(design, graph)[0];
+                    detail.push_str(&format!(
+                        "; `{ground}`, the first part, is bought and in the way: if the machine stands \
+                         in it, name a part of the machine first in `assembly(…)`, and write {}",
+                        aboard::place_call(ground)
+                    ));
+                }
+                detail
+            }
             OrderOutcome::Indeterminate => {
                 let names = crate::assembly::member_display_names(design, graph);
                 let mut open = |c, placed: &[bool]| status(c, placed) == Status::Indeterminate;
@@ -1069,41 +1096,40 @@ fn solve_order_located(
     seed_trials: bool,
 ) -> InsertionOrder {
     let mut untraced = Vec::new();
-    let mut solve = |count: Count, backend: &mut _| {
-        solve_order_located_on(
-            design,
-            graph,
-            solved,
-            backend,
-            uncertified,
-            (search, seed_trials),
-            (count, false),
-            &mut untraced,
-        )
-    };
-    let mut order = solve(Count::Aboard, backend);
-    // The search with springs has no way back to a bought part that has to go on later than its
-    // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
-    let springs = !design.spring_sites.is_empty();
-    let bought = Aboard::read(design, graph);
-    if springs && bought.any() {
-        let several = bought.of_several_bodies(design, graph);
-        for count in [Some(Count::Apart), several.then_some(Count::Each)] {
-            let Some(count) = count.filter(|_| !order.is_ordered()) else {
-                break;
-            };
-            let with_steps = solve(count, backend);
-            if with_steps.is_ordered() {
-                order = with_steps;
+    let mut solve = |design: &Design, backend: &mut _| {
+        let mut solve = |count: Count| {
+            solve_order_located_on(
+                design,
+                graph,
+                solved,
+                backend,
+                uncertified,
+                (search, seed_trials),
+                (count, false),
+                &mut untraced,
+            )
+        };
+        let mut order = solve(Count::Aboard);
+        // The search with springs has no way back to a bought part that has to go on later than its
+        // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
+        let springs = !design.spring_sites.is_empty();
+        let bought = Aboard::read(design, graph);
+        if springs && bought.any() {
+            let several = bought.of_several_bodies(design, graph);
+            for count in [Some(Count::Apart), several.then_some(Count::Each)] {
+                let Some(count) = count.filter(|_| !order.is_ordered()) else {
+                    break;
+                };
+                let with_steps = solve(count);
+                if with_steps.is_ordered() {
+                    order = with_steps;
+                }
             }
         }
-    }
-    let place = bought.maybe_the_place(design, graph);
-    if let Some(place) = place.filter(|_| !order.is_ordered()) {
-        if solve(Count::WithoutThePlace, backend).is_ordered() {
-            order = order.but_for(&place);
-        }
-    }
+        order
+    };
+    let order = solve(design, backend);
+    let order = aboard::in_a_place(design, graph, order, |design| solve(design, backend));
     fold_untraced(design, graph.parts.len(), order, &untraced)
 }
 
@@ -1160,6 +1186,10 @@ fn solve_order_located_on(
     // Withdrawal axis per member (ground: none).
     let mut axes: Vec<[f64; 3]> = vec![[0.0, 0.0, 1.0]; n];
     for (m, axis) in axes.iter_mut().enumerate().skip(1) {
+        // (The place the machine stands in is not withdrawn.)
+        if design.is_place(graph.parts[m].shape) {
+            continue;
+        }
         // A bayonet parent's twist cannot be a straight withdrawal — located or not:
         // only straight translation is swept here, so the twist motion is unchecked.
         let bayonet_parent = parents[m]
@@ -1597,9 +1627,9 @@ fn solve_order_located_on(
     // The parts that lost their hold when another one was threaded out, each with that one.
     let mut left_behind: Vec<(usize, usize)> = Vec::new();
     let held_together = crate::retention::rigid_clusters(design, graph);
-    // ENVIRONMENT geometry (`reference(…)`, imports) is not mounted. What stands about (the field,
-    // the workpieces) is absent from the search and the order; what is fixed to a part is there
-    // with that part and has no step of its own ([`aboard`]).
+    // The place the machine stands in is absent from the search and the order. The rest of the
+    // ENVIRONMENT geometry (`reference(…)`, imports) counts: what is fixed to a part is there with that
+    // part and has no step of its own ([`aboard`]).
     for m in (1..n).filter(|&m| geom.aboard.stands(m)) {
         state.present[m] = false;
     }
@@ -2589,15 +2619,16 @@ fn solve_spring_order(
         carry_refusals: BTreeMap::new(),
         carry_blockers: BTreeMap::new(),
         rigid_budget: rigid_path::Budget::full(),
+        tilt_budget: rigid_path::Budget::full_ones(SpringSearch::TILTS * SpringSearch::TILT),
+        tilt_limited: false,
         leads: None,
         unmeasured_paths: Vec::new(),
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
-    // ENVIRONMENT geometry that stands about (the field, a string drawn for one pose) is absent
-    // from this search as from the rigid one ([`solve_order_located_on`]), unless a spring bears on
-    // it, whose seat must stay where the spring is installed. What is aboard a part is there with it
-    // ([`aboard`]).
+    // The place the machine stands in is absent from this search as from the rigid one
+    // ([`solve_order_located_on`]), unless a spring bears on it, whose seat must stay where the spring is
+    // installed. What is aboard a part is there with it ([`aboard`]).
     let present: Vec<bool> = (0..n)
         .map(|m| !search.geom.aboard.stands(m) || search.scene.is_spring_seat(m))
         .chain(geom.pieces().map(|h| geom.is_in(h)))
@@ -2682,15 +2713,14 @@ fn solve_spring_order(
                 carry
             } else if let Some(why) = unmeasured {
                 search.warning(&format!("{}; {why}", stall.diagnostic.message))
-            } else if d.severity == crate::diag::Severity::Warning || search.exhausted {
-                match search.geom.hardware().next() {
-                    // It names its spring already.
-                    Some(_) => crate::diag::Diagnostic {
-                        severity: crate::diag::Severity::Warning,
-                        ..stall.diagnostic.with_code("W0832")
-                    },
-                    // (The report of a design without bolts and nuts stays word for word.)
-                    None => search.warning(&stall.diagnostic.message),
+            } else if d.severity == crate::diag::Severity::Warning
+                || search.exhausted
+                || search.tilt_limited
+            {
+                // (It names its spring already.)
+                crate::diag::Diagnostic {
+                    severity: crate::diag::Severity::Warning,
+                    ..stall.diagnostic.with_code("W0832")
                 }
             } else {
                 stall.diagnostic
@@ -2705,6 +2735,10 @@ fn solve_spring_order(
                 result
                     .detail
                     .push_str(" (mounting search state budget exhausted)");
+            }
+            if search.tilt_limited {
+                let what = " (the search for ways to tilt screws out reached its work limit)";
+                result.detail.push_str(what);
             }
             result.blocked = stall.remaining;
             // (What this search does not find proves nothing, but for a bolt no order helps.)
@@ -3221,6 +3255,10 @@ struct SpringSearch<'a> {
     /// Parts witnessed obstructing a carry, by closing member. These only order trials.
     carry_blockers: BTreeMap<usize, BTreeSet<usize>>,
     rigid_budget: rigid_path::Budget,
+    /// The work limit of all screws that could not be tilted out ([`Self::tilt_fastener`]).
+    tilt_budget: rigid_path::Budget,
+    /// Whether one of them reached a limit.
+    tilt_limited: bool,
     /// The faces of all the parts, for the paths with turns ([`leads`]).
     leads: Option<leads::Leads>,
     /// What could not be measured where a path with turns is neither found nor ruled out.
@@ -3232,6 +3270,13 @@ struct SpringSearch<'a> {
 }
 
 impl SpringSearch<'_> {
+    /// How many full work limits one screw may take to be tilted out. (Those of a machine of 200 parts take
+    /// a bit more than a half.)
+    const TILT: usize = 2;
+    /// How many screws may take all of that for nothing: that takes minutes each, and where a part that does
+    /// not go is in the way of all screws, every state asks them all.
+    const TILTS: usize = 4;
+
     fn withdraw(
         &mut self,
         backend: &mut impl GeometryBackend,
@@ -4266,11 +4311,15 @@ impl SpringSearch<'_> {
     }
 
     fn tilt_fastener(
-        &self,
+        &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
         m: usize,
     ) -> Option<(Candidate, FastenerPath)> {
+        if self.tilt_budget.spent() {
+            self.tilt_limited = true;
+            return None;
+        }
         let FastenerLead {
             body,
             bounds,
@@ -4286,6 +4335,7 @@ impl SpringSearch<'_> {
             .chain(springs.iter().copied())
             .collect();
         let t0 = std::time::Instant::now();
+        let budget = self.tilt_budget.share(Self::TILT);
         let path = fastener_path::Search {
             body,
             bounds,
@@ -4295,8 +4345,13 @@ impl SpringSearch<'_> {
             outward,
             pivot,
             lead,
+            budget: &budget,
         }
         .find(backend);
+        if path.is_none() {
+            self.tilt_limited |= budget.spent();
+            self.tilt_budget.settle(Self::TILT, &budget);
+        }
         if crate::ride_assembly::profiling() {
             eprintln!(
                 "[assembly-profile]     mounting search: tilted withdrawal of {} (lead {lead:.3} mm): {} in {:.2} s",

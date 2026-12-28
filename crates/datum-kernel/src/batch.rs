@@ -12,7 +12,7 @@ const WORKER_STACK_BYTES: usize = 256 * 1024 * 1024;
 /// them; the results in order. So the result does not depend on the threads as long as `make(k)` reads
 /// nothing that another one writes. `make` catches the kernel itself
 /// ([`message`](crate::error::message)), so that one failure is not that of the others: a panic of
-/// `make` is one of the whole batch.
+/// `make` is one of the whole batch. It has a limit of work of its own there, too: none of it counts for the batch.
 pub(crate) fn side_by_side<T: Send + Sync>(
     costs: &[usize],
     threads: usize,
@@ -25,7 +25,7 @@ pub(crate) fn side_by_side<T: Send + Sync>(
     let work = || {
         while let Some(&k) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
             work::tick();
-            let _ = made[k].set(make(k));
+            let _ = made[k].set(work::on_its_own(|| make(k)));
         }
     };
     std::thread::scope(|scope| {

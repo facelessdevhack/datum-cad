@@ -1436,10 +1436,10 @@ to a union layout.
   a `rest`'s locators sit ON the touching faces — a part `datum assembly` measures more than
   0.025 mm off its support is loose (`E0786`);
 - several identical seats on one part: keep the interface `provide` returns;
-- the field, workpieces: `reference(…)`, `attach`ed to the ground part or set down with `rest`: no
-  obstacle to the insertion order. A bought part, a plug's room: `reference(…)`, fixed to its part
-  with `attach`, `glue`, `nest` or bolts (on the ground part not with `attach`): it goes in with that
-  part, and every way is kept clear of it;
+- the field, the table: `reference(…)`, `attach`ed to the ground part, and `place(field);`: the machine is
+  put together outside of it. A bought part, a plug's room: `reference(…)`, fixed to its part with
+  `attach`, `glue`, `nest` or bolts: it goes in with that part, and every way is kept clear of it. What is
+  set down with `rest` (a workpiece, a battery) goes in like a part;
 - poses: write the machine as a function of its drivers (`fn maschine(hub: Length)` with
   `slide(guide, bush, 0mm, travel, hub)`) and emit each pose to check;
 - groups for obligations: `union(..boards)` of members is measured where the assembly puts them.
@@ -1979,7 +1979,8 @@ Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/p
 not carried into its member, `E0365` a redundant located connector that does not line up (a
 mis-drilled hole pattern), `E0368` a connector to a shape in no emitted deliverable (a second
 builder call fused into nothing, or a whole part left out of the `emit`), `E0336` a connector that
-could mean two members, `E0337` one that would move a whole group, `E0338` one between parts that nothing places, `E0366` (`datum assembly`) a nested part not retained,
+could mean two members, `E0335` more than 128 groups inside one another, `E0337` one that would move a whole group, `E0338` one between parts that nothing places,
+`E0339` one with both interfaces on one part, `E0366` (`datum assembly`) a nested part not retained,
 `W0369` (`datum assembly`, a warning) a bolt that a later part covers, `E0367`
 robot-plan on located connectors. Assembled export (`datum assembly -o`): `E0501` not `.step`,
 `E0502` writer failure, `E0503` an unplaced member, `E0504` an unplaceable fastener. Per-part

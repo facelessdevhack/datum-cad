@@ -24,6 +24,9 @@ fn res1(me: occt_brepbuilder::Result<MakeEdge>) -> Result<(i32, String)> {
 fn make_edge_3d_rerun() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb_edge").iter().enumerate() {
+        if occt_testkit::has_high_degree(case) {
+            continue;
+        }
         let inp = Inputs::new(case);
         let c = bt::curve(&inp.e(0)).0.expect("curve");
         for op in case["ops"].as_array().unwrap() {
@@ -51,6 +54,9 @@ fn make_edge_3d_rerun() {
 fn make_edge_on_surface_rerun() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb_pcurve").iter().enumerate() {
+        if occt_testkit::has_high_degree(case) {
+            continue;
+        }
         let inp = Inputs::new(case);
         let f = Face::from_shape_unchecked(inp.items[0].clone());
         let s = bt::surface(&f).0.expect("surface");

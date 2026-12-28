@@ -17,6 +17,7 @@ use occt_topo::nc_map::{IntMap, IntSet};
 use occt_topo::{Builder, Edge, IndexedDataMapOfShape, IndexedMapOfShape, MapOfShape, Shape, ShapeEnum, Vertex};
 
 use crate::bopalgo::alerts::AlertKind;
+use crate::bopalgo::new_vertices::NewVertices;
 use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopalgo::pave_filler_6::remove_used_vertices;
 use crate::bopalgo::tools::AlgoToolsBOP;
@@ -73,21 +74,87 @@ fn widen(verts: &[Vertex; 2]) -> Result<()> {
     Ok(())
 }
 
-/// The vertices of each pair that lies in one argument go before all arguments, each as one of its own.
-fn in_front(ls: &mut Vec<Shape>, pairs: &[[Vertex; 2]]) {
-    let mut first: Vec<Shape> = Vec::new();
-    for pair in pairs.iter().filter(|[a, b]| !a.as_shape().is_same(b.as_shape())) {
-        if ls.iter().any(|x| pair.iter().all(|v| has_vertex(x, v))) {
-            first.extend(pair.iter().map(|v| v.as_shape().clone()).filter(|v| !first.iter().any(|x| x.is_same(v))).collect::<Vec<_>>());
-        }
+/// The ends of a line that is longer than this (mm) are not brought together, however far they have grown: the tolerances of
+/// swept bodies are a tenth of it. Without such a bound vertices that were joined cover the edges beside them, whose ends
+/// are joined in turn: of two meshes in nearly the same place whole triangles went into one vertex, a round of the
+/// intersection for each step.
+const A_POINT: f64 = 1e-3;
+/// So often the lines are intersected again after some of their ends were brought together. What is covered then stays as
+/// OCCT leaves it, with two ends.
+const MOST_ROUNDS: usize = 8;
+
+/// Pairs of vertices that are to become one.
+#[derive(Default)]
+struct OnePlace {
+    pairs: Vec<[Vertex; 2]>,
+    vertices: IndexedMapOfShape,
+    /// The pairs by the numbers of their vertices, the smaller first.
+    known: HashSet<(usize, usize)>,
+}
+
+impl OnePlace {
+    /// Two more, which are widened until they meet.
+    fn join(&mut self, verts: [Vertex; 2]) -> Result<()> {
+        widen(&verts)?;
+        let numbers = self.numbers(&verts);
+        self.known.insert(numbers);
+        self.pairs.push(verts);
+        Ok(())
     }
-    if !first.is_empty() {
-        ls.retain(|x| !first.iter().any(|v| v.is_same(x)));
-        ls.splice(0..0, first);
+
+    fn numbers(&mut self, [a, b]: &[Vertex; 2]) -> (usize, usize) {
+        let (a, b) = (self.vertices.add(a.as_shape()), self.vertices.add(b.as_shape()));
+        (a.min(b), a.max(b))
+    }
+
+    fn knows(&mut self, verts: &[Vertex; 2]) -> bool {
+        let numbers = self.numbers(verts);
+        self.known.contains(&numbers)
     }
 }
 
-/// The ends of an edge that `pf` has not divided, if they cover all of it and are still two.
+/// The vertices of each pair that lies in one argument go before all arguments, each as one of its own.
+fn in_front(ls: &mut Vec<Shape>, pairs: &[[Vertex; 2]]) {
+    let two = || pairs.iter().filter(|[a, b]| !a.as_shape().is_same(b.as_shape()));
+    // By vertex the arguments it lies in, in their order.
+    let mut lies_in: IndexedDataMapOfShape<Vec<usize>> = IndexedDataMapOfShape::new();
+    for v in two().flatten() {
+        lies_in.add(v.as_shape(), Vec::new());
+    }
+    if lies_in.is_empty() {
+        return;
+    }
+    for (at, x) in ls.iter().enumerate() {
+        note_vertices(x, at, &mut lies_in);
+    }
+    let mut first = IndexedMapOfShape::new();
+    for [a, b] in two() {
+        occt_parallel::tick();
+        let (Some(of_a), Some(of_b)) = (lies_in.seek(a.as_shape()), lies_in.seek(b.as_shape())) else { continue };
+        if of_a.iter().any(|at| of_b.binary_search(at).is_ok()) {
+            first.add(a.as_shape());
+            first.add(b.as_shape());
+        }
+    }
+    if !first.is_empty() {
+        ls.retain(|x| !first.contains(x));
+        ls.splice(0..0, first.iter().cloned());
+    }
+}
+
+/// Notes for the vertices of argument `at`, which is `s` or has it inside, that they lie in it.
+fn note_vertices(s: &Shape, at: usize, lies_in: &mut IndexedDataMapOfShape<Vec<usize>>) {
+    occt_parallel::tick();
+    if let Some(of_one) = lies_in.change_seek(s).filter(|of_one| of_one.last() != Some(&at)) {
+        of_one.push(at);
+    }
+    for x in s.children(true, true) {
+        note_vertices(&x, at, lies_in);
+    }
+}
+
+/// The ends of an edge that `pf` has not divided, if they cover all of it, are still two, and are no farther apart than
+/// [`A_POINT`].
 fn covered(pf: &PaveFiller, e: &Edge) -> Option<[Vertex; 2]> {
     let ds = pf.ds();
     let n = ds.index(e.as_shape());
@@ -97,12 +164,7 @@ fn covered(pf: &PaveFiller, e: &Edge) -> Option<[Vertex; 2]> {
         return None;
     }
     let ends: Vec<Vertex> = e.as_shape().children(true, true).iter().filter_map(|v| v.as_vertex()).collect();
-    <[Vertex; 2]>::try_from(ends).ok()
-}
-
-/// Whether `v` is a vertex of `s`, or of a shape inside it.
-fn has_vertex(s: &Shape, v: &Vertex) -> bool {
-    s.is_same(v.as_shape()) || s.children(true, true).iter().any(|x| has_vertex(x, v))
+    <[Vertex; 2]>::try_from(ends).ok().filter(|[a, b]| bt::pnt(a).distance(&bt::pnt(b)) <= A_POINT)
 }
 
 /// Appends a shape as it is; like OCCT, without a box.
@@ -262,6 +324,7 @@ impl PaveFiller {
         dm_new_sd: &mut IntMap<i32>,
         micro_pb: &IndexedPbSet,
         verts_on_rejected_pb: &IndexedMapOfShape,
+        new_vertices: &NewVertices,
     ) -> Result<ExistingEdges> {
         let mut dm_ex_edges = ExistingEdges::new();
         let nb_s = s.shapes.extent();
@@ -274,7 +337,7 @@ impl PaveFiller {
         for i in 0..self.ds().interf_ff().len() {
             let ff = &self.ds().interf_ff()[i];
             let (mut mv, mut mv_ef, mut mi) = (IntSet::new(), IntSet::new(), IntSet::new());
-            self.get_stick_vertices(ff.index1(), ff.index2(), &mut mv, &mut mv_ef, &mut mi);
+            self.get_stick_vertices(ff.index1(), ff.index2(), new_vertices, &mut mv, &mut mv_ef, &mut mi);
             remove_used_vertices(ff.curves(), &mut mv);
             for &nv in &mv {
                 let v = self.ds().shape(nv);
@@ -330,7 +393,7 @@ impl PaveFiller {
             ls.push(existing_edges.as_shape().clone());
         }
         // The ends of edges that were too short are widened until they meet.
-        let mut one_place: Vec<[Vertex; 2]> = Vec::new();
+        let mut one_place = OnePlace::default();
         for pb in micro_pb.iter() {
             let (n1, n2) = pb.borrow().indices();
             let ends = [n1, n2].map(|n| self.vertex(dm_new_sd.get(&n).copied().unwrap_or(n)));
@@ -341,8 +404,7 @@ impl PaveFiller {
                     ls.push(v.as_shape().clone());
                 }
             }
-            widen(&verts)?;
-            one_place.push(verts);
+            one_place.join(verts)?;
         }
         for v in verts_on_rejected_pb.iter().chain(verts_unused.iter()) {
             let v = dm_new_sd.get(&self.ds().index(v)).map_or(v, |sd| self.ds().shape(*sd));
@@ -356,10 +418,12 @@ impl PaveFiller {
         // are too short came apart. (A self check only asks whether there is a line: it is not to become a point.)
         let joins = !self.is_as_occt && self.self_check.is_none();
         let mut pf;
+        let mut round = 0;
         loop {
             occt_parallel::tick();
+            round += 1;
             if joins {
-                in_front(&mut ls, &one_place);
+                in_front(&mut ls, &one_place.pairs);
             }
             pf = PaveFiller::new();
             pf.is_as_occt = self.is_as_occt;
@@ -372,20 +436,18 @@ impl PaveFiller {
                 self.options.add_error(AlertKind::PostTreatFF);
                 return Ok(dm_ex_edges);
             }
-            if !joins {
+            if !joins || round > MOST_ROUNDS {
                 break;
             }
-            let known = one_place.len();
+            let known = one_place.pairs.len();
             for (shape, _) in s.shapes.iter() {
-                let Some([v1, v2]) = shape.as_edge().and_then(|e| covered(&pf, &e)) else { continue };
-                let is_same = |a: &Vertex, b: &Vertex| a.as_shape().is_same(b.as_shape());
-                if !one_place.iter().any(|[a, b]| is_same(a, &v1) && is_same(b, &v2) || is_same(a, &v2) && is_same(b, &v1)) {
-                    let ends = [v1, v2];
-                    widen(&ends)?;
-                    one_place.push(ends);
+                occt_parallel::tick();
+                let Some(ends) = shape.as_edge().and_then(|e| covered(&pf, &e)) else { continue };
+                if !one_place.knows(&ends) {
+                    one_place.join(ends)?;
                 }
             }
-            if one_place.len() == known {
+            if one_place.pairs.len() == known {
                 break;
             }
         }

@@ -11,6 +11,7 @@ use occt_geom::*;
 
 fn bspline(i: &mut In) -> Result<BSplineCurve> {
     let deg = i.int();
+    i.degree(deg);
     let periodic = i.bool();
     let nk = i.int() as usize;
     let knots = i.fs(nk);
@@ -27,6 +28,7 @@ fn bspline(i: &mut In) -> Result<BSplineCurve> {
 
 fn bezier(i: &mut In) -> Result<BezierCurve> {
     let np = i.int() as usize;
+    i.degree(np as i32 - 1);
     let poles = i.pnts(np);
     if i.bool() {
         let w = i.fs(np);
@@ -287,6 +289,7 @@ fn ops(op: &str, i: &mut In) -> R {
                 "bs_increase_degree" => {
                     let d = 25.min(n.degree() + m);
                     n.increase_degree(d)?;
+                    i.degree(d);
                     tail(&mut o, &n)?;
                 }
                 "bs_segment" => {

@@ -205,11 +205,12 @@ fn spring_preload_and_printed_screw_dovetail_mount_in_one_assembly() {
     );
 }
 
+// Value: protects=what the design names with `place(…)`, a string drawn right over the cap for one pose, is
+// no obstacle and in no step: the cap still closes the spring straight down; without the word it is a part like
+// the others, and goes on after the cap; fails_when=the search with springs reads another rule than the one
+// without; why_new=whatever was attached to the ground part was left out (#189); seam=none
 #[test]
-fn environment_over_the_closing_member_is_no_obstacle_to_mounting() {
-    // A reference drawn right over the cap (as a machine's string is drawn at one pose) is
-    // environment: not mounted, so — as in the rigid order search — it is no obstacle either.
-    // The cap still closes the spring straight down, and the order is found.
+fn the_place_over_the_closing_member_is_no_obstacle_to_mounting() {
     let src = CAPTURED.replace(
         "emit assembly(base, cap);",
         r#"
@@ -217,9 +218,13 @@ fn environment_over_the_closing_member_is_no_obstacle_to_mounting() {
     let knot = move(marker, 44mm, 12mm, 41mm);
     attach(provide(base.string, Seat { d: 1mm }, knot),
            provide(string.knot, Seat { d: 1mm }, knot));
+    place(string);
     emit assembly(base, cap, string);
 "#,
     );
+    let (out, _) = assemble(&src.replace("    place(string);\n", ""), 0);
+    let at = |step: &str| out.find(step).unwrap_or_else(|| panic!("no {step}: {out}"));
+    assert!(at("Bond `cap`") < at("Fit `string` to `base`"), "{out}");
     let (out, err) = assemble(&src, 0);
     assert!(!err.contains("W0832"), "{out}\n{err}");
     let mounting = out
@@ -1155,6 +1160,7 @@ fn the_bolts_that_tie_a_group_to_a_reference_go_in_after_it() {
              let stands = move(marker, 78mm, -100mm, -12mm);\n    \
              attach(provide(base.field, Seat { d: 1mm }, stands), \
              provide(field.base, Seat { d: 1mm }, stands));\n    \
+             place(field);\n    \
              emit assembly(base, cap, plate, socket, field);",
         ),
     ]

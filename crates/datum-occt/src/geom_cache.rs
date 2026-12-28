@@ -77,6 +77,7 @@ const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/pair_batch.rs", include_bytes!("pair_batch.rs")),
     ("src/shared_meshes.rs", include_bytes!("shared_meshes.rs")),
     ("src/written.rs", include_bytes!("written.rs")),
+    ("src/written/stl.rs", include_bytes!("written/stl.rs")),
 ];
 
 /// The hash of every source that decides what a construction builds (see the module docs):

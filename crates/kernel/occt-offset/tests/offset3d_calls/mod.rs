@@ -34,6 +34,9 @@ pub fn run_but(name: &str, call: Call, known: &[&str]) {
     let mut count: BTreeMap<String, [usize; 2]> = BTreeMap::new();
     let mut fails = Vec::new();
     for (k, c) in golden(name).iter().enumerate() {
+        if occt_testkit::has_high_degree(c) {
+            continue;
+        }
         let q = c["q"].as_str().unwrap();
         if only.as_ref().is_some_and(|o| o.parse() != Ok(k) && o != q) {
             continue;

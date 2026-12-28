@@ -408,10 +408,13 @@ pub fn build_graph_for(design: &Design, root: ShapeId) -> AssemblyGraph {
     graph_over(design, &[root])
 }
 
-/// The graph over the leaf members of all `roots` together (see [`build_graph`]).
+/// The graph over the leaf members of all `roots` together (see [`build_graph`]). A part that was moved
+/// into its seat inside a group ([`Design::seated`]) is a member as it was built: the seat is what the
+/// graph is solved for.
 pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
     let (members, groups) = taken_apart(design, roots);
-    let parts = members.into_iter().enumerate();
+    let as_built = |m: ShapeId| design.seated.get(&m).copied().unwrap_or(m);
+    let parts = members.into_iter().map(as_built).enumerate();
     let members = AssemblyGraph {
         parts: parts
             .map(|(index, shape)| SubPart { shape, index })
@@ -436,8 +439,14 @@ pub fn parts_of(design: &Design, roots: &[ShapeId]) -> Vec<ShapeId> {
     taken_apart(design, roots).0
 }
 
+/// The `union`s that the deliverable `root` is taken apart by, itself included.
+pub(crate) fn unions_of(design: &Design, root: ShapeId) -> Vec<ShapeId> {
+    taken_apart(design, &[root]).1
+}
+
 /// The leaf members of all `roots`, each once, and the `union`s that were taken apart for them, by
-/// shape id. (Another `union` of the same parts is none of these.)
+/// shape id. (Another `union` of the same parts is none of these, but the one that such a `union` stands
+/// for is, [`Design::seated`].)
 fn taken_apart(design: &Design, roots: &[ShapeId]) -> (Vec<ShapeId>, Vec<ShapeId>) {
     let mut members = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -448,34 +457,69 @@ fn taken_apart(design: &Design, roots: &[ShapeId]) -> (Vec<ShapeId>, Vec<ShapeId
         let shape = design.shapes.get(id.0);
         shape.is_some_and(|s| matches!(s.kind, crate::ir::ShapeKind::Union))
     };
-    (members, seen.into_iter().filter(is_union).collect())
+    seen.retain(is_union);
+    let stand_for: Vec<ShapeId> = seen
+        .iter()
+        .filter_map(|g| design.seated.get(g))
+        .copied()
+        .collect();
+    seen.extend(stand_for);
+    (members, seen.into_iter().collect())
 }
 
-/// Append the leaf members reachable from `shape`: a `union` contributes its inputs
-/// (recursing into any nested `union`); any other shape is a leaf member. The
-/// `seen` set guards against a cyclic IR (acyclic by construction, but this runs
-/// before the checker's acyclicity guard) so it can never loop or stack-overflow.
+/// Whether all of `shape`, a part or a group of them, is in an assembly (any group but itself), or is
+/// one of the emitted `roots`.
+pub(crate) fn is_in_an_assembly(design: &Design, shape: ShapeId, roots: &[ShapeId]) -> bool {
+    // What `shape` groups; the rest of the groups are the assemblies.
+    let mut own = std::collections::BTreeSet::new();
+    let mut open = vec![shape];
+    while let Some(id) = open.pop() {
+        let s = design.shapes.get(id.0);
+        let s = s.filter(|s| matches!(s.kind, crate::ir::ShapeKind::Union) && own.insert(id));
+        open.extend(s.into_iter().flat_map(|s| s.inputs.iter().copied()));
+    }
+    let mut held: std::collections::BTreeSet<ShapeId> = roots.iter().copied().collect();
+    for (i, s) in design.shapes.iter().enumerate() {
+        if matches!(s.kind, crate::ir::ShapeKind::Union) && !own.contains(&ShapeId(i)) {
+            held.extend(s.inputs.iter().copied());
+        }
+    }
+    let mut open = vec![shape];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = open.pop() {
+        if held.contains(&id) || !seen.insert(id) {
+            continue;
+        }
+        if !own.contains(&id) {
+            return false;
+        }
+        open.extend(design.shapes[id.0].inputs.iter().copied());
+    }
+    true
+}
+
+/// Append the leaf members reachable from `shape`, in the order in which they are written: a `union`
+/// contributes its inputs, those of any `union` in it included; any other shape is a leaf member. The
+/// `seen` set guards against a cyclic IR (acyclic by construction, but this runs before the checker's
+/// acyclicity guard) so it can never loop, and the walk is a list, since unions may be inside one
+/// another to any depth.
 fn flatten_union_members(
     design: &Design,
     shape: ShapeId,
     members: &mut Vec<ShapeId>,
     seen: &mut std::collections::BTreeSet<ShapeId>,
 ) {
-    if !seen.insert(shape) {
-        return;
-    }
-    match design.shapes.get(shape.0).map(|s| &s.kind) {
-        Some(crate::ir::ShapeKind::Union) => {
-            let inputs = design
-                .shapes
-                .get(shape.0)
-                .map(|s| s.inputs.clone())
-                .unwrap_or_default();
-            for input in inputs {
-                flatten_union_members(design, input, members, seen);
-            }
+    let mut open = vec![shape];
+    while let Some(shape) = open.pop() {
+        if !seen.insert(shape) {
+            continue;
         }
-        _ => members.push(shape),
+        match design.shapes.get(shape.0) {
+            Some(s) if matches!(s.kind, crate::ir::ShapeKind::Union) => {
+                open.extend(s.inputs.iter().rev());
+            }
+            _ => members.push(shape),
+        }
     }
 }
 
@@ -1219,90 +1263,103 @@ fn gear_params(sig: &Signature) -> Option<(f64, f64)> {
 /// The transform `T` mapping the coordinates of `target` (a shape in `member`'s
 /// construction history) into `member`'s coordinates, so a frame `F` expressed in
 /// `target` is `T ∘ F` in the member. Composes every `move`/`rotate` on the way
-/// down; frame-preserving ops pass through. Computed by a forward pass over shape
-/// ids (an input always has a smaller id than its consumer), so it is iterative and
-/// bounded. `Err` when `target` is reached only through a pattern (its copies sit at
-/// different poses) or a `mirror` (it flips handedness), through two operands with
-/// DIFFERENT transforms (ambiguous), or not at all.
+/// down; frame-preserving ops pass through. Where a shape has `target` through several operands, it
+/// is the closest way that counts, as for the owner of a connector ([`crate::seating`]): the part
+/// itself, before a moved copy of it, a mirror image or something that was only cut with it.
+/// Computed by a forward pass over shape ids (an input always has a smaller id than its consumer),
+/// so it is iterative and bounded. `Err` when that way goes through a pattern (its copies sit at
+/// different poses), a `mirror` (it flips handedness) or a group whose parts connectors move, when
+/// two equally close ones have DIFFERENT transforms (ambiguous), or when there is none.
 pub(crate) fn path_transform(
     design: &Design,
     member: ShapeId,
     target: ShapeId,
 ) -> Result<Transform, String> {
-    #[derive(Clone)]
-    enum Reach {
-        No,
-        Yes(Transform),
-        Bad(String),
-    }
+    use crate::ir::ShapeKind;
+    use crate::seating::{along, operands, Kinship, ITSELF};
+    /// How close a shape is to the target, and where it has it.
+    type Way = (Kinship, Result<Transform, String>);
     if member == target {
         return Ok(Transform::IDENTITY);
     }
+    let none = "the interface's shape is not part of this member's construction";
     if target.0 > member.0 || member.0 >= design.shapes.len() {
-        return Err("the interface's shape is not part of this member's construction".into());
+        return Err(none.into());
     }
     // Only this interval can lie on a path from target to member. In a large
     // assembly a late member often wraps an immediately preceding shape.
-    let mut reach = vec![Reach::No; member.0 - target.0 + 1];
-    reach[0] = Reach::Yes(Transform::IDENTITY);
+    let mut reach: Vec<Option<Way>> = vec![None; member.0 - target.0 + 1];
+    reach[0] = Some((ITSELF, Ok(Transform::IDENTITY)));
     for id in (target.0 + 1)..=member.0 {
         let shape = &design.shapes[id];
-        let mut found: Option<Transform> = None;
-        let mut bad: Option<String> = None;
-        for inp in &shape.inputs {
-            match inp.0.checked_sub(target.0).and_then(|i| reach.get(i)) {
-                Some(Reach::Yes(t)) => match found {
-                    None => found = Some(*t),
-                    Some(prev) if !transforms_agree(&prev, t) => {
-                        bad = Some(
+        let mut found: Option<Way> = None;
+        for (step, input) in operands(design, shape) {
+            let way = input.0.checked_sub(target.0).and_then(|i| reach.get(i));
+            let Some((kinship, at)) = way.and_then(Option::as_ref) else {
+                continue;
+            };
+            let kinship = along(*kinship, step);
+            let at = match at {
+                // The group that this one stands for, where its parts were not moved yet.
+                _ if !shape.inputs.contains(&input) => match input == target {
+                    true => Err(
+                        "connectors move the parts of the group that provides it, so where \
+                                 it is on them cannot be told; provide it on one of the parts"
+                            .into(),
+                    ),
+                    false => continue,
+                },
+                at => at.clone(),
+            };
+            found = Some(match found {
+                None => (kinship, at),
+                Some((closest, known)) => match (&known, &at) {
+                    (Ok(a), Ok(b)) if transforms_agree(a, b) => (closest.min(kinship), known),
+                    _ if kinship < closest => (kinship, at),
+                    (Ok(_), Ok(_)) if kinship == closest => (
+                        closest,
+                        Err(
                             "the interface's shape is reached through two operands with \
                              different transforms, so its frame is ambiguous"
                                 .into(),
-                        )
-                    }
-                    Some(_) => {}
+                        ),
+                    ),
+                    (Ok(_), Err(_)) if kinship == closest => (closest, at),
+                    _ => (closest, known),
                 },
-                Some(Reach::Bad(e)) => bad = Some(e.clone()),
-                _ => {}
-            }
+            });
         }
-        reach[id - target.0] = match (bad, found) {
-            (Some(e), _) => Reach::Bad(e),
-            (None, None) => Reach::No,
-            (None, Some(t)) => match &shape.kind {
-                crate::ir::ShapeKind::Translate { dx, dy, dz } => {
-                    Reach::Yes(Transform::translation(dx.value, dy.value, dz.value).compose(&t))
+        reach[id - target.0] = found.map(|(kinship, at)| {
+            let at = at.and_then(|t| match &shape.kind {
+                ShapeKind::Translate { dx, dy, dz } => {
+                    Ok(Transform::translation(dx.value, dy.value, dz.value).compose(&t))
                 }
-                crate::ir::ShapeKind::Rotate {
+                ShapeKind::Rotate {
                     ax, ay, az, angle, ..
                 } => match Transform::rotation(ax.value, ay.value, az.value, angle.value) {
-                    Some(r) => Reach::Yes(r.compose(&t)),
-                    None => Reach::Bad("a `rotate` on the way has a zero axis".into()),
+                    Some(r) => Ok(r.compose(&t)),
+                    None => Err("a `rotate` on the way has a zero axis".into()),
                 },
                 // A pattern places COPIES of its input at several poses: no single frame.
                 // (A `union` inside a member keeps each input where it is — like a `fuse` —
-                // so it is transparent; a shape reached through two of its inputs at
-                // different poses is caught by the `found` comparison above.)
-                crate::ir::ShapeKind::LinearPattern { .. }
-                | crate::ir::ShapeKind::CircularPattern { .. } => Reach::Bad(
+                // so it is transparent.)
+                ShapeKind::LinearPattern { .. } | ShapeKind::CircularPattern { .. } => Err(
                     "the interface's shape sits inside a pattern of this member, whose copies \
                      have no single frame"
                         .into(),
                 ),
-                crate::ir::ShapeKind::Mirror { .. } => Reach::Bad(
+                ShapeKind::Mirror { .. } => Err(
                     "the interface's shape sits inside a `mirror` of this member, whose \
                      reflection flips handedness, so it has no rigid mate frame"
                         .into(),
                 ),
-                _ => Reach::Yes(t),
-            },
-        };
+                _ => Ok(t),
+            });
+            (kinship, at)
+        });
     }
-    match &reach[member.0 - target.0] {
-        Reach::Yes(t) => Ok(*t),
-        Reach::Bad(e) => Err(e.clone()),
-        Reach::No => Err("the interface's shape is not part of this member's construction".into()),
-    }
+    let way = reach.pop().flatten();
+    way.map_or_else(|| Err(none.into()), |(_, at)| at)
 }
 
 /// Whether two transforms agree within float noise (rotation entries 1e-9, offsets

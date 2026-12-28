@@ -1170,6 +1170,7 @@ mod tests {
         MateMeasurement {
             diameter: 12.0,
             depth: 18.0,
+            start: 0.0,
             axis_dir,
             axis_loc,
         }
@@ -1890,6 +1891,7 @@ mod tests {
             Ok(MateMeasurement {
                 diameter: 12.0,
                 depth: 18.0,
+                start: 0.0,
                 axis_dir: [0.0, 0.0, 1.0],
                 axis_loc: [0.0, 0.0, 0.0],
             })

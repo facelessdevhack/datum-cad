@@ -457,3 +457,24 @@ fn points_lists_every_sample_of_a_section_curve() {
     }
     assert_eq!(curves, 2, "{out}");
 }
+
+// Value: protects=`datum inspect` of a design lists a surface that stands beside a solid, as for the STEP file itself; fails_when=only the solids are listed; why_new=it was left out without a word (#183); seam=none; no_claim=designs of surfaces alone.
+#[test]
+fn a_surface_beside_a_solid_of_a_design_is_a_body_of_its_own() {
+    let dir = unique_tmp("sheet");
+    write(
+        &dir,
+        "a.step",
+        include_str!("../../datum-occt/tests/fixtures/solid_and_sheet.step"),
+    );
+    let src = write(
+        &dir,
+        "d.datum",
+        "import_geometry t \"a.step\";\nfn main() { process fdm; emit p(); }\n\
+         fn p() -> Solid { return t; }\n",
+    );
+    let (code, out, err) = run(&["inspect", &src]);
+    assert_eq!(code, Some(0), "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("2 bodies (design)"), "{out}");
+    assert!(out.contains("1 open shell"), "{out}");
+}

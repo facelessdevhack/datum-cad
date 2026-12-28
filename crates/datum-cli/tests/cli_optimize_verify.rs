@@ -362,14 +362,15 @@ fn reference_geometry_that_is_moved_is_not_made() {
         );
         assert_eq!(code, Some(3), "{all}\n{said}");
     }
-    // A hole that is made with the field is there, also where a connector puts the group that cuts it.
+    // A hole that is made with the field is there, where the group that cuts it was built: the connector
+    // moves the group as a member of the assembly, not in the jig.
     let jig = "struct Seat { d: Length }
         fn rig(w: Length) -> Part {
             let base = box(10mm, 10mm, 10mm);
             let field = reference(move(box(10mm, 10mm, 10mm), 0mm, 20mm, 0mm));
             let m = move(union(box(10mm, 10mm, 10mm), field), 0mm, 0mm, 40mm);
             let z = move(box(2mm, 2mm, 2mm), 90mm, 0mm, 0mm);
-            let jig = cut(box(w, 40mm, 25mm), union(m, z));
+            let jig = cut(move(box(w, 40mm, 25mm), 0mm, 0mm, 30mm), union(m, z));
             glue(provide(base.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
                 provide(m.foot, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 40mm)));
             let all = assembly(base, m, z, jig);
@@ -1135,15 +1136,6 @@ fn assert_says(source: &str, claims: &[(&str, &str)]) {
     assert_said(source, &verify(source).1, claims);
 }
 
-/// Assert that `verify` measures nothing and has this `code` for the design.
-fn assert_refused(source: &str, code: &str) {
-    let (exit, said) = verify(source);
-    assert!(
-        exit == Some(1) && said.contains(code),
-        "{code}\n{source}\n{said}"
-    );
-}
-
 /// [`assert_says`] where it `said` that of the `source`.
 fn assert_said(source: &str, said: &str, claims: &[(&str, &str)]) {
     for (claim, verdict) in claims {
@@ -1251,12 +1243,15 @@ fn some_members_of_a_union_only_violate_what_is_asked_of_it() {
 // deliverable; seam=Poses::pose_by_pose; no_claim=-
 #[test]
 fn a_moved_group_is_measured_in_every_deliverable() {
-    // By itself the group is no assembly: the connector in it would do nothing, which is an error.
-    for (emit, verdict) in [
-        ("assembly(a, b, group)", "PASS"),
-        ("group", "[E0338]"),
-        ("assembly(a, b, group); emit group", "[E0338]"),
-        ("group; emit assembly(a, b, group)", "[E0338]"),
+    // By itself the group is no assembly: there its own connector seats `b`, 2 mm deep in the second case.
+    for (emit, seat, verdict) in [
+        ("assembly(a, b, group)", "10mm", "PASS"),
+        ("group", "10mm", "PASS"),
+        ("assembly(a, b, group); emit group", "10mm", "PASS"),
+        ("group; emit assembly(a, b, group)", "10mm", "PASS"),
+        ("assembly(a, b, group)", "8mm", "FAIL"),
+        ("group", "8mm", "FAIL"),
+        ("group; emit assembly(a, b, group)", "8mm", "FAIL"),
     ] {
         let claims = [("interference(group) <= 0", verdict)];
         let told = obligations(&claims);
@@ -1266,17 +1261,14 @@ fn a_moved_group_is_measured_in_every_deliverable() {
                 process fdm;
                 let a = box(10mm, 10mm, 10mm);
                 let b = box(10mm, 10mm, 10mm);
-                glue(provide(a.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+                glue(provide(a.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, {seat})),
                     provide(b.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm)));
                 let group = move(union(a, b), 0mm, 0mm, 5mm);
                 {told}
                 emit {emit};
             }}"
         );
-        match verdict {
-            "PASS" => assert_says(&source, &claims),
-            _ => assert_refused(&source, verdict),
-        }
+        assert_says(&source, &claims);
     }
 }
 
@@ -2779,13 +2771,22 @@ fn a_member_that_a_connector_places_goes_before_its_pattern() {
         );
         assert_says(&source, &claims);
     }
-    // In a section view the connectors put nothing together, as they do with the union by itself: it is refused.
+    // In a section view the connectors put the same parts together. It has less of each, so what is so the
+    // more the less there is of them is proven, and the rest is open.
+    let claims = [
+        ("interference(machine) <= 0", "PASS"),
+        ("clearance(base, knob) >= 4mm", "PASS"),
+        ("clearance(knob, base) >= 6mm", "INDETERMINATE"),
+        ("clearance(machine, post) >= 9mm", "PASS"),
+        ("clearance(post, machine) >= 11mm", "INDETERMINATE"),
+    ];
+    let told = obligations(&claims);
     let source = format!(
         "struct Seat {{ d: Length }}
         fn main() {{ process fdm; {parts} {told}
             emit cut(union(machine, post), move(box(99mm, 99mm, 99mm), 20mm, -1mm, -1mm)); }}"
     );
-    assert_refused(&source, "[E0338]");
+    assert_says(&source, &claims);
 }
 
 // Value: protects=the first line says `best known` exactly where a better value is INDETERMINATE: also one
@@ -3410,36 +3411,41 @@ impl Boxes {
 
     /// What they say of the volume of an operand: it is the same wherever each part of it stands, and where two of
     /// them stand to each other as they were built. Where nobody emits any of them it is told of the operand itself.
-    fn told_of_volume(&self, (_, of, itself): Operand) -> Says {
+    /// And where they are apart in some deliverable, one that has them as they were built still violates what it does.
+    fn told_of_volume(&self, (_, of, itself): Operand) -> Vec<Says> {
         let emitted = of.iter().filter(|&&part| self.uses(part).next().is_some());
         let less = |a: Says, b: Says| if a > b { a } else { b };
         let all: Vec<_> = emitted.map(|&part| self.anywhere(part)).collect();
         let says = all.iter().map(|(says, _)| *says).fold(Says::All, less);
         if !all.is_empty() && !(itself && all.len() == of.len()) {
-            return Says::Nothing;
+            return vec![Says::Nothing];
         }
         if all.is_empty() || of.len() == 1 || says == Says::Nothing {
-            return says;
+            return vec![says];
         }
         let there: Option<Vec<Has>> = all.iter().map(|(_, at)| *at).collect();
         let mut apart = !there.is_some_and(|there| Boxes::is_one_body(there.iter()));
         // (Where one deliverable has both of them, that is what is asked for.)
         let mut at_once: Option<Says> = None;
+        let mut as_built = false;
         for d in &self.deliverables {
             let there = of.iter().filter_map(|&part| self.has(d, part));
             let tells = |has: &Has| has.how.says() != Says::Nothing;
             let there: Vec<Has> = there.filter(tells).collect();
-            apart |= !Boxes::is_one_body(there.iter());
+            let one = Boxes::is_one_body(there.iter());
+            apart |= !one;
             if there.len() == of.len() {
                 let says = there.iter().map(|has| has.how.says());
                 let says = says.fold(Says::All, less);
+                as_built |= one && says == Says::All;
                 at_once = Some(at_once.map_or(says, |best| if says < best { says } else { best }));
             }
         }
         // (Two that nothing says of what they share hold no more than both, and no less than one.)
         match at_once.unwrap_or(says) {
-            Says::All if apart => Says::Less,
-            says => says,
+            Says::All if apart && as_built => vec![Says::Less, Says::Some],
+            Says::All if apart => vec![Says::Less],
+            says => vec![says],
         }
     }
 }
@@ -3750,7 +3756,8 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
         // known between two bounds.)
         let into = seated.is_some_and(|(_, how, _, by)| how == How::Itself && by[1] == 7.0);
         if r.below(2) == 0 && a != both && !(into && a.1.len() > 1) {
-            let says = vec![(boxes.told_of_volume(a), volume(&built))];
+            let says = boxes.told_of_volume(a).into_iter();
+            let says = says.map(|says| (says, volume(&built))).collect();
             let name = format!("volume({})", a.0);
             claims.push((name, " * 1mm * 1mm * 1mm", 100.0, &volume, says, false));
         }

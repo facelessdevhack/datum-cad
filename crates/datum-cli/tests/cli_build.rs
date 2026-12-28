@@ -27,6 +27,7 @@ fn build_bushing_to_stl_exits_zero_and_writes_solid() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("bushing.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -292,6 +293,7 @@ fn build_box_plate_to_stl_exits_zero_and_writes_solid() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("box_plate.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -470,6 +472,7 @@ fn build_passing_example_discharges_and_keeps_the_export() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("spaced_gears.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -492,6 +495,7 @@ fn build_failing_obligation_exits_nonzero_but_still_exports() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("interference_demo.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -550,6 +554,7 @@ fn build_indeterminate_obligation_exits_three_but_still_exports() {
     let _ = std::fs::remove_file(&out);
     let (code, stdout, _stderr) = run_code(&[
         "build",
+        "--ascii-stl",
         &example("indeterminate_obligation.datum"),
         "-o",
         out.to_str().unwrap(),
@@ -612,8 +617,13 @@ fn build_exports_the_emitted_shape_not_a_trailing_shape() {
     std::fs::write(&path, src).expect("write fixture");
     let out = unique_tmp("datum_cli_d2_trailing", "stl");
     let _ = std::fs::remove_file(&out);
-    let (code, stdout, stderr) =
-        run_code(&["build", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let (code, stdout, stderr) = run_code(&[
+        "build",
+        "--ascii-stl",
+        path.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
     let _ = std::fs::remove_file(&path);
     assert_eq!(
         code,
@@ -765,6 +775,7 @@ fn build_bolted_plate_to_stl_exits_zero_and_writes_solid() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("bolted_plate.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -1135,6 +1146,7 @@ fn build_gear_chain_to_stl_exits_zero_and_writes_solid() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("gear_chain.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -4139,4 +4151,70 @@ fn a_shape_written_in_place_is_told_the_way_out() {
     // The way it names does work.
     let (code, said) = design("let g = union(a, b);", "clearance(g, c)");
     assert_eq!(code, Some(0), "{said}");
+}
+
+// Value: protects=the command that checks a machine says that a cut missed; fails_when=`assembly` drops a warning of its build; why_new=only `build` and `verify` had it (#182); seam=none; no_claim=nothing about a design with no member at all.
+#[test]
+fn assembly_reports_a_missing_cut_opt_as_w0491() {
+    let src = unique_tmp("cut_opt_miss_assembly", "datum");
+    std::fs::write(
+        &src,
+        "fn a() -> Solid { return cut_opt(box(10mm,10mm,10mm), \
+         move(box(2mm,2mm,2mm), 50mm, 0mm, 0mm)); }\n\
+         fn main() { process fdm; emit assembly(a()); }\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_full(&["assembly", src.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stderr.matches("[W0491]").count(), 1, "{stderr}");
+}
+
+// Value: protects=one cut that misses is said once by `assembly`; fails_when=each deliverable that holds the part says it again; why_new=it did; seam=none; no_claim=two cuts.
+#[test]
+fn assembly_says_a_warning_of_a_shared_part_once() {
+    let src = unique_tmp("cut_opt_miss_shared", "datum");
+    std::fs::write(
+        &src,
+        "fn a() -> Solid { return cut_opt(box(10mm,10mm,10mm), \
+         move(box(2mm,2mm,2mm), 50mm, 0mm, 0mm)); }\n\
+         fn main() { process fdm; let shared = a(); \
+         let b = move(box(2mm, 2mm, 2mm), 20mm, 0mm, 0mm); \
+         let c = move(box(3mm, 3mm, 3mm), 40mm, 0mm, 0mm); \
+         emit assembly(shared, b); emit assembly(shared, c); }\n",
+    )
+    .unwrap();
+    for json in [false, true] {
+        let mut args = vec!["assembly", src.to_str().unwrap()];
+        args.extend(json.then_some("--json"));
+        let (code, stdout, stderr) = run_full(&args);
+        // (Nothing holds `b` and `c`.)
+        assert_eq!(code, Some(1), "{stdout}{stderr}");
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(said.matches("W0491").count(), 1, "{said}");
+    }
+}
+
+// Value: protects=a number somebody changed in a wrapper is not replaced without a word; fails_when=`--headless` writes the default over it; why_new=only a changed text was refused (#150); seam=none; no_claim=a value `--set` names, which the run replaces as asked.
+#[test]
+fn configure_refuses_to_replace_a_number_that_no_set_names() {
+    let part = "fn main() { process fdm; emit tiny(); }\n\
+                fn tiny(w: Length = 5mm, h: Length = 2mm) -> Solid { return box(w, w, h); }\n";
+    let case = Configured::new("datum_cli_cfg_number", &[("part.datum", part)]);
+    let (code, stderr) = case.run("part.datum", &["--set", "w=6mm"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let edited = case.out().replace("w: 6mm", "w: 7mm");
+    case.put("out.gen.datum", &edited);
+    let line = 1 + edited.lines().position(|l| l.contains("w: 7mm")).unwrap();
+    let (code, stderr) = case.run("part.datum", &["--set", "h=3mm"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    let said = format!("line {line} holds `w: 7mm`");
+    assert!(
+        stderr.contains("[E0479]") && stderr.contains(&said),
+        "{stderr}"
+    );
+    assert_eq!(case.out(), edited);
+    // Named, it is kept or replaced as asked.
+    let (code, stderr) = case.run("part.datum", &["--set", "w=7mm", "--set", "h=3mm"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(case.out().contains("w: 7mm"), "{}", case.out());
 }

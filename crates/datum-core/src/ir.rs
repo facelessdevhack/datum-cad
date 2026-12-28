@@ -2899,6 +2899,8 @@ pub struct Design {
     /// Shapes marked `reference(…)`: ENVIRONMENT geometry (a field, a fixture), assembled
     /// and checked but never exported as a print part. Rendered only when non-empty.
     pub references: Vec<ShapeId>,
+    /// Every `place(…)`: what the machine stands in. Rendered only when non-empty.
+    pub places: Vec<Place>,
     /// The names of the elements an `assembly(...)` spread brings in (`brett 3`): a
     /// presentation table (the mechanism designs' instructions, reports and STEP names read
     /// it); not rendered.
@@ -2921,6 +2923,25 @@ pub struct Design {
     /// The calls and loop passes each shape was built in ([`Design::build_chain`]), filled by
     /// [`Design::add_shape`]. Never rendered.
     pub(crate) build_chains: crate::build_chain::BuildChains,
+    /// The shapes that no source line made: the moves that put parts of a group inside a part into the
+    /// seats of the group's own connectors, and that group with the moved parts. Each with the shape it
+    /// stands for there ([`crate::seating`]). Rendered only when non-empty.
+    pub seated: BTreeMap<ShapeId, ShapeId>,
+    /// The seats that this evaluation builds those groups with; empty once it is over. Not rendered.
+    pub(crate) seats: crate::seating::Seats,
+}
+
+/// One `place(x);`: the machine stands in `x`. It is put together outside and set into it at the end,
+/// so the insertion order leaves it out ([`Design::is_place`]); every check of the finished machine
+/// counts it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// The bought part, or the group of them, as it was named.
+    pub shape: ShapeId,
+    /// The assembly members that is ([`crate::assembly::leaf_members`]).
+    pub members: Vec<ShapeId>,
+    /// The `place(…)` call.
+    pub span: Span,
 }
 
 /// One named shape's NAME and every place in the source that wrote it (LANGUAGE.md §7.5).
@@ -2996,7 +3017,8 @@ impl Design {
         }
         let mut cur = id;
         for _ in 0..=self.shapes.len() {
-            if let Some(n) = self.part_names.get(&cur) {
+            let named = |id| self.part_names.get(id);
+            if let Some(n) = named(&cur).or_else(|| named(self.seated.get(&cur)?)) {
                 return Some(n);
             }
             let s = self.shapes.get(cur.0)?;
@@ -3061,10 +3083,16 @@ impl Design {
 
     /// Whether member shape `id` stands where the assembly is put together and is not mounted
     /// itself: marked `reference(…)`, or an imported solid in a design that gets mounting
-    /// instructions ([`crate::mounting::applies`]), or a group of such alone. In any other design an import (a
-    /// bought bearing glued in) is a part like the others.
+    /// instructions ([`crate::mounting::applies`]), or a group of such alone, or the place the machine
+    /// stands in ([`Self::is_place`]). In any other design an import (a bought bearing glued in) is a part
+    /// like the others.
     pub fn is_environment(&self, id: ShapeId) -> bool {
-        self.is_nothing_but_references(id, crate::mounting::applies(self))
+        self.is_place(id) || self.is_nothing_but_references(id, crate::mounting::applies(self))
+    }
+
+    /// Whether the machine stands in member shape `id`: the design says so (`place(…)`).
+    pub fn is_place(&self, id: ShapeId) -> bool {
+        self.places.iter().any(|p| p.members.contains(&id))
     }
 
     /// A copy of this design whose single-root analyses (the assembly graph, the
@@ -3124,6 +3152,7 @@ impl std::fmt::Debug for Design {
             check_view: _,
             view_subset: _,
             references,
+            places,
             spread_names: _,
             param,
             part_names,
@@ -3132,6 +3161,8 @@ impl std::fmt::Debug for Design {
             // Every design with a helper or a loop has chains, so "omitted while empty" would
             // still change nearly every golden dump.
             build_chains: _,
+            seated,
+            seats: _,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -3216,6 +3247,9 @@ impl std::fmt::Debug for Design {
         if !references.is_empty() {
             d.field("references", references);
         }
+        if !places.is_empty() {
+            d.field("places", places);
+        }
         // Never set by the compiler (only on an analysis copy, `Design::scoped_to`).
         if let Some(root) = scope_root {
             d.field("scope_root", root);
@@ -3234,6 +3268,10 @@ impl std::fmt::Debug for Design {
         // Only a design with a text in an interface renders them.
         if !interface_texts.is_empty() {
             d.field("interface_texts", interface_texts);
+        }
+        // Only a design with a connector inside a part that moves something renders them.
+        if !seated.is_empty() {
+            d.field("seated", seated);
         }
         d.finish()
     }
@@ -3888,7 +3926,15 @@ impl Design {
     /// Allocate a new shape, returning its id. Deterministic: ids are assigned
     /// sequentially in evaluation order. During evaluation the running calls and loop passes
     /// become its [`Design::build_chain`].
-    pub fn add_shape(&mut self, kind: ShapeKind, span: Span, inputs: Vec<ShapeId>) -> ShapeId {
+    pub fn add_shape(
+        &mut self,
+        mut kind: ShapeKind,
+        span: Span,
+        mut inputs: Vec<ShapeId>,
+    ) -> ShapeId {
+        if !self.seats.is_empty() {
+            self.seat_operands(&mut kind, span, &mut inputs);
+        }
         let id = ShapeId(self.shapes.len());
         self.build_chains.record(id);
         self.shapes.push(Shape {

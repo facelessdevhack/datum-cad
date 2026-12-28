@@ -3746,6 +3746,7 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "rest"
             | "attach"
             | "reference"
+            | "place"
             | "compression_spring"
             | "extension_spring"
             | "torsion_spring"
@@ -4387,6 +4388,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         // `reference(solid)` -> the same Solid, marked as ENVIRONMENT geometry (a field,
         // a fixture, a workpiece): assembled and checked, never printed or listed.
         "reference" => b(vec![Type::Solid], Type::Solid),
+        // `place(x)`: the machine stands in `x`, a bought member of the assembly or a group of them.
+        "place" => b(vec![Type::Part], Type::Unit),
         "helical_gear" => b(
             vec![
                 Type::length(),
