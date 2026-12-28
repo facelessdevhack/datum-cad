@@ -827,14 +827,14 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #138 to #140,
-#142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #189, #190, #195 to #199, #201 to #203, #206 to #208, #217,
-#218, #220, #229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304, #318, #319, #322, #324, #327 to #333, #337,
-#338, #340, #341, #343 to #347, #352 to #354, #356, #358, #359, #361, #363 to #365, #367, #368, #370, #371. Worst first: wrong geometry or results
-that pass (#189, #190).
+#142, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #195 to #199, #203, #206 to #208, #217, #218, #220,
+#229, #231, #232, #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304, #310, #311, #313, #318 to #324, #327 to #333, #337,
+#338, #340, #341, #343 to #347, #352 to #354, #356, #358, #359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #378. Worst first: wrong
+geometry or results that pass (#310).
 
 ## Completed
 
-- **[P1] Groups inside parts, bought parts in pockets (#310, #311, #313, #320, #321, #323)** — **Completed:** v0.46.4.0 (2026-12-27). The evaluator places the parts of a group by the group's own connectors (`Design::seated`), a bought part is seated by the face the kernel measured, and a connector within one part is E0339.
+- **[P1] Bought parts as obstacles, `place(…)` (#189, #190, #201, #202, #233)** — **Completed:** v0.46.4.0 (2026-12-28). `insertion/aboard.rs` counts every bought part but the ones that `place` names, also beside springs; bolts into the place are checked against all of it.
 
 - **[P2] Fit of a part in copies of its pocket, `fusion-push --only` (#305, #306, #336)** — **Completed:** v0.46.3.0 (2026-12-27). `discharge/held/places.rs` holds every copy of a part against every copy of its tray, what is emitted is measured where the pocket was built, and `--only` compares with the whole export.
 

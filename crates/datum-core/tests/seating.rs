@@ -1602,3 +1602,37 @@ fn a_hundred_thousand_unions_in_a_row_need_no_deep_stack() {
     let done = small.spawn(evaluated).expect("a thread").join();
     done.expect("it was evaluated");
 }
+
+// Value: protects=the place the machine stands in (a group) stays that beside a glued group inside a part and a section view of both, which shows the group with its parts in their seats; fails_when=the seats make the field no member of the assembly or no place, or the view shows the body as built; why_new=`place` and the groups inside parts were built apart; seam=none; no_claim=no insertion order
+#[test]
+fn a_placed_field_a_group_in_a_body_and_a_section_view_of_both() {
+    let r = design(&format!(
+        "{BASE_AND_LID}    let body = fuse(union(base, lid), move(box(5mm, 5mm, 5mm), 28mm, 0mm, 0mm));
+    let near = reference(move(box(90mm, 5mm, 1mm), 0mm, -20mm, 0mm));
+    let field = union(near, reference(move(box(90mm, 5mm, 1mm), 0mm, -30mm, 0mm)));
+    let machine = union(body, field);
+    place(field);
+    emit machine;
+    emit cut(machine, move(box(9mm, 99mm, 99mm), 15mm, -40mm, -9mm));\n"
+    ));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let design = r.design.as_ref().expect("an IR");
+    let roots = [0, 1].map(|e| r.emits[e].shape.expect("a solid"));
+    let graph = build_graph_for(design, roots[0]);
+    let placed: Vec<bool> = graph
+        .parts
+        .iter()
+        .map(|p| design.is_place(p.shape))
+        .collect();
+    assert_eq!(placed, [false, true, true]);
+    for root in roots {
+        let machine = match design.shapes[root.0].kind {
+            ShapeKind::Cut => design.shapes[root.0].inputs[0],
+            _ => root,
+        };
+        let body = design.shapes[machine.0].inputs[0];
+        assert_eq!(design.shapes[body.0].kind, ShapeKind::Fuse);
+        let at = parts_in(design, root, body);
+        assert_eq!(at, [STAYS, lifted(10.0), STAYS]);
+    }
+}

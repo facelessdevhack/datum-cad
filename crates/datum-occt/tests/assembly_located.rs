@@ -8,7 +8,8 @@
 
 use datum_core::accessibility::check_accessibility;
 use datum_core::assembly::{
-    build_graph, loose_parts, member_display_names, solve, ClaimKind, LooseReason,
+    build_graph, connector_is_located, loose_parts, member_display_names, solve, ClaimKind,
+    LooseReason,
 };
 use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
@@ -321,6 +322,27 @@ fn a_located_bayonet_is_not_ordered_by_a_straight_withdrawal_alone() {
         order.detail
     );
     assert!(order.detail.contains("bayonet"), "{}", order.detail);
+    // Value: protects=the place a machine is locked into needs no twist of its own, located or not;
+    // fails_when=the twist is asked for before the place is left out (INDETERMINATE); why_new=no place had
+    // a turned placement; seam=none
+    let plug = "let plug = cylinder(14.0mm, 3.0mm, z);";
+    assert!(src.contains(plug), "the design changed");
+    let placed = src
+        .replace(plug, "let plug = reference(cylinder(14.0mm, 3.0mm, z));")
+        .replace("return assembly", "place(plug); return assembly");
+    let bare = ", move(cylinder(10.0mm, 1.0mm, z), 20.0mm, 20.0mm, 2.0mm)";
+    let unlocated = placed
+        .replace(bare, "")
+        .replace("}, cylinder(10.0mm, 1.0mm, z))", "})");
+    for (src, located) in [(placed, true), (unlocated, false)] {
+        let d = design_of(&src);
+        let mut kinds = d.connectors.iter();
+        assert_eq!(kinds.all(|c| connector_is_located(&d, c)), located);
+        let g = build_graph(&d);
+        let order = solve_order(&d, &g, &solve(&d, &g), &mut b);
+        assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+        assert_eq!(order.order, [0]);
+    }
 }
 
 #[test]

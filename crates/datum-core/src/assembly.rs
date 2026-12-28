@@ -467,6 +467,37 @@ fn taken_apart(design: &Design, roots: &[ShapeId]) -> (Vec<ShapeId>, Vec<ShapeId
     (members, seen.into_iter().collect())
 }
 
+/// Whether all of `shape`, a part or a group of them, is in an assembly (any group but itself), or is
+/// one of the emitted `roots`.
+pub(crate) fn is_in_an_assembly(design: &Design, shape: ShapeId, roots: &[ShapeId]) -> bool {
+    // What `shape` groups; the rest of the groups are the assemblies.
+    let mut own = std::collections::BTreeSet::new();
+    let mut open = vec![shape];
+    while let Some(id) = open.pop() {
+        let s = design.shapes.get(id.0);
+        let s = s.filter(|s| matches!(s.kind, crate::ir::ShapeKind::Union) && own.insert(id));
+        open.extend(s.into_iter().flat_map(|s| s.inputs.iter().copied()));
+    }
+    let mut held: std::collections::BTreeSet<ShapeId> = roots.iter().copied().collect();
+    for (i, s) in design.shapes.iter().enumerate() {
+        if matches!(s.kind, crate::ir::ShapeKind::Union) && !own.contains(&ShapeId(i)) {
+            held.extend(s.inputs.iter().copied());
+        }
+    }
+    let mut open = vec![shape];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = open.pop() {
+        if held.contains(&id) || !seen.insert(id) {
+            continue;
+        }
+        if !own.contains(&id) {
+            return false;
+        }
+        open.extend(design.shapes[id.0].inputs.iter().copied());
+    }
+    true
+}
+
 /// Append the leaf members reachable from `shape`, in the order in which they are written: a `union`
 /// contributes its inputs, those of any `union` in it included; any other shape is a leaf member. The
 /// `seen` set guards against a cyclic IR (acyclic by construction, but this runs before the checker's

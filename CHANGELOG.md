@@ -4,23 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.46.4.0] - 2026-12-27
+## [0.46.4.0] - 2026-12-28
 
 ### Added
 
-- **Section views of an assembly**: `emit cut(union(base, lid), half);` shows the parts in their seats, in any order of the `emit` lines, also without the
-  assembly (#323). A group inside a part (`union`, `fuse`) is placed by its own connectors: the first part stays, the others stand in their seats.
+- **`place(x);` says what a machine stands in** (a field, a base plate, a rack; #189). It is left out of the search for the order of assembly. The
+  finished machine is checked against it as before, and so are the bolts that go into it.
+
+### Changed
+
+- **Every other bought part is an obstacle now**, also one that is attached to the ground part, that the ground part goes through, or that stands
+  between two parts beside springs. They were left out without a word, so parts were led through them (#189, #190). A bought part that nothing fixes gets
+  a step of its own.
+- **Designs that stand in something need the new word.** Without it the order can be NO-ORDER or take longer; the message names the part and the
+  line to write, `place(<name>);`.
 
 ### Fixed
 
-- **A fused body stays one body.** When the assembly moved one of the parts it was made from, the STEP had it torn in two, and datum said OK (#320).
-- **The fit of a bought part in its pocket is right wherever the part stands in its STEP file.** A press fit that does not go in passed with "64 mm of
-  clearance". A mate face that is flat gives no seat, so its fit is INDETERMINATE now; it passed before (#310).
-- **A connector with both sides on the same part is an error** (E0339, #311). It did nothing.
-- **A part that is made from itself and a moved copy can be seated**: `cut(lid, move(lid, …))` was refused with E0364 (#321).
-- **`pocket_to_fit` goes in the middle of what a `bore_hole` has left** (#313).
-- **Measures of a named group see its parts in their seats**: `volume(pair)` of a group that is moved or cut later. Groups can lie in each other up to 128
-  deep; more is E0335.
+- **A bolt into the place is checked against all of it**: one with a beam of the place over its head was called reachable.
+- **The wire of a spring that lies wholly inside an obstacle is no longer called clear** (#233).
+- **The messages about parts that keep a machine apart name the ones that are really in the way** (#201, #202).
 
 ## [0.46.3.0] - 2026-12-27
 
