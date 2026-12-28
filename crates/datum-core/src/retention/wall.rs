@@ -197,11 +197,27 @@ impl Pair {
     /// Whether the slide is shut at `s` for a part turned by any of `turns` and moved to the side by
     /// up to `play`. `work` counts what has been looked at.
     pub(super) fn at(&self, s: f64, turns: &[Arc], play: f64, work: &mut usize) -> Place {
-        let layers = self.layers(s, self.keep(play));
         let stops: Vec<usize> = self.still.iter().map(|s| s.member).collect();
+        self.shut_by(&stops, s, (turns, play), work)
+    }
+
+    /// Whether the part `stop` alone is in the way at `s` at each of `turns` of a part that is not
+    /// moved to the side.
+    pub(super) fn alone(&self, stop: usize, s: f64, turns: &[Arc], work: &mut usize) -> bool {
+        matches!(self.shut_by(&[stop], s, (turns, 0.0), work), Place::Shut(by) if !by.is_empty())
+    }
+
+    fn shut_by(
+        &self,
+        stops: &[usize],
+        s: f64,
+        (turns, play): (&[Arc], f64),
+        work: &mut usize,
+    ) -> Place {
+        let layers = self.layers(s, self.keep(play));
         let mut look = Look {
             layers: &layers,
-            stops: &stops,
+            stops,
             known: Vec::new(),
             work,
         };

@@ -70,7 +70,7 @@ impl<'a> Everywhere<'a> {
         let mut read = |of: &[usize]| -> Vec<Solid> {
             let mesh = |&m: &usize| {
                 let h = scene.handles.get(m).copied().flatten()?;
-                Some(Solid::read(m, &backend.coarse_mesh(h)?, &home))
+                Some(Solid::read(m, &mesh_of(backend, h)?, &home))
             };
             of.iter().filter_map(mesh).collect()
         };
@@ -139,7 +139,14 @@ impl<'a> Everywhere<'a> {
                 continue;
             };
             match self.pair.at(s, &turns, room, &mut self.work) {
-                Place::Shut(by) => return Ok(by),
+                Place::Shut(by) => {
+                    // (Several may hold it here: the one it runs into first is the one to name.)
+                    let first = self.pair.still.first().map(|s| s.member);
+                    let met = first.filter(|&m| {
+                        gap.is_none() && self.pair.alone(m, s, &turns, &mut self.work)
+                    });
+                    return Ok(met.map_or(by, |m| vec![m]));
+                }
                 Place::Free(turn, [x, y]) => {
                     let aside = x != 0.0 || y != 0.0;
                     let turn = back(if hub { turn } else { -turn });
@@ -225,7 +232,7 @@ impl<'a> Everywhere<'a> {
         let mut read = |of: &[usize]| -> Vec<(usize, MeshInstance)> {
             let mesh = |&m: &usize| {
                 let h = scene.handles.get(m).copied().flatten()?;
-                Some((m, backend.coarse_mesh(h)?))
+                Some((m, mesh_of(backend, h)?))
             };
             of.iter().filter_map(mesh).collect()
         };
@@ -253,6 +260,12 @@ impl<'a> Everywhere<'a> {
             _ => Ok(()),
         }
     }
+}
+
+/// The mesh of the solids of `h`, however far it is from the real surface.
+fn mesh_of(backend: &mut impl GeometryBackend, h: Handle) -> Option<MeshInstance> {
+    let whole = backend.coarse_mesh(h);
+    whole.or_else(|| Some(backend.solids_collision_mesh(h)?.mesh))
 }
 
 /// The same angle (rad) the shorter way round.
