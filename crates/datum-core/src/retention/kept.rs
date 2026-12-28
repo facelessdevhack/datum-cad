@@ -21,12 +21,29 @@ const PLAY_MM: f64 = 0.1;
 const LARGER: f64 = 1.5;
 /// The turns tried (degrees).
 const TURNS: [f64; 7] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
-/// In how many pieces the way is looked at, at most, and how short (mm) one may be.
-const PIECES: usize = 64;
+/// How short (mm) a piece of the way may be that is looked at by itself.
 const PIECE_MM: f64 = 0.02;
-/// How much is looked at for one box, and for one side of it.
-const BOX_WORK: usize = MAX_WORK / 2;
-const SIDE_WORK: usize = MAX_WORK / 16;
+
+/// How long a box is looked at: in how many pieces the way at most, how much for one side of it and
+/// how much in all.
+#[derive(Clone, Copy)]
+struct Patience {
+    pieces: usize,
+    side: usize,
+    all: usize,
+}
+
+/// A box that is shown over the whole way at once comes before one that takes longer.
+const QUICK: Patience = Patience {
+    pieces: 1,
+    side: MAX_WORK / 64,
+    all: MAX_WORK / 8,
+};
+const PATIENT: Patience = Patience {
+    pieces: 64,
+    side: MAX_WORK / 16,
+    all: MAX_WORK / 2,
+};
 
 /// How many plays and turns are tried. (What lies beside a large machine's guide by a hand's breadth
 /// is read only where a small box is not shown.)
@@ -67,11 +84,12 @@ pub(super) struct Kept {
     /// From here on (mm) it is not shown to.
     ends: f64,
     work: usize,
+    patience: Patience,
 }
 
 impl Kept {
-    /// The first box that lasts over `to` mm, else the one that lasts longest. `None`: not even where
-    /// the body stands.
+    /// A box that lasts over `to` mm, else the one that lasts longest. `None`: not even where the
+    /// body stands.
     pub(super) fn find(pair: Pair, to: f64, size: Size) -> Option<Kept> {
         let mut kept = Kept {
             pair,
@@ -80,40 +98,57 @@ impl Kept {
             over: 0.0,
             ends: f64::INFINITY,
             work: 0,
+            patience: QUICK,
         };
-        let (_, any) = size.most();
+        if kept.look(to, size).is_none() {
+            kept.patience = PATIENT;
+            [kept.play, kept.turn, kept.over, kept.ends] = kept.look(to, size)?;
+        }
+        kept.patience = PATIENT;
+        Some(kept)
+    }
+
+    /// Tries one box after the other. Those numbers of the one that lasts longest; with the first one
+    /// that lasts over `to` it stops. Without patience: that one or none.
+    fn look(&mut self, to: f64, size: Size) -> Option<[f64; 4]> {
+        let mut turns: Vec<f64> = TURNS[..size.turns].iter().map(|t| t.to_radians()).collect();
+        turns.extend(Some(size.most().1).filter(|turn| *turn >= PI));
         let here = (0.0, 0.0);
         let mut best: Option<[f64; 4]> = None;
-        let mut turns = TURNS[..size.turns].iter().map(|t| t.to_radians());
-        let mut turn = turns.next();
+        let mut least = 0;
+        self.work = 0;
         for n in 0..size.plays {
-            kept.play = PLAY_MM * LARGER.powi(n);
-            if !kept.side(here, &[(0.0, 0.0)], true) {
+            self.play = PLAY_MM * LARGER.powi(n);
+            if !self.side(here, &[(0.0, 0.0)], true) {
                 continue;
             }
             // (A turn that is free in a small box is free in a larger one.)
-            while let Some(by) = turn.filter(|&by| !kept.side(here, &[(-by, -by), (by, by)], false))
-            {
-                turn = turns.next().filter(|&next| next > by);
+            while (turns.get(least)).is_some_and(|&turn| !self.ends_at(here, turn)) {
+                least += 1;
             }
-            let Some(by) = turn.or((any >= PI).then_some(PI)) else {
-                break;
-            };
-            (kept.turn, kept.over, kept.ends) = (by, 0.0, f64::INFINITY);
-            if kept.shut(here) {
-                if kept.reaches(to) {
-                    return Some(kept);
+            // (Farther on the guide may leave it more play or turn than here.)
+            for &turn in &turns[least..] {
+                if self.work > self.patience.all {
+                    return best;
                 }
-                if best.is_none_or(|b| kept.over > b[2]) {
-                    best = Some([kept.play, kept.turn, kept.over, kept.ends]);
+                (self.turn, self.over, self.ends) = (turn, 0.0, f64::INFINITY);
+                if !self.side(here, &[(-turn, turn)], true) {
+                    break;
                 }
-            }
-            if kept.work > BOX_WORK {
-                break;
+                if !self.ends_at(here, turn) {
+                    continue;
+                }
+                let lasts = self.reaches(to);
+                let this = [self.play, self.turn, self.over, self.ends];
+                if lasts {
+                    return Some(this);
+                }
+                if self.patience.pieces > 1 && best.is_none_or(|b| self.over > b[2]) {
+                    best = Some(this);
+                }
             }
         }
-        [kept.play, kept.turn, kept.over, kept.ends] = best?;
-        Some(kept)
+        best
     }
 
     /// Over how much of its way (mm) it is shown to stay in the box, so far.
@@ -136,7 +171,10 @@ impl Kept {
             }
             let half = self.pair.halfway((from, to));
             let short = half - from < PIECE_MM || to - half < PIECE_MM;
-            if short || pieces >= PIECES || self.work > BOX_WORK {
+            let Patience {
+                pieces: most, all, ..
+            } = self.patience;
+            if short || pieces >= most || self.work > all {
                 self.ends = to;
                 return false;
             }
@@ -148,14 +186,18 @@ impl Kept {
     /// Whether the edge of the box is shut all along `way`.
     fn shut(&mut self, way: (f64, f64)) -> bool {
         let turn = self.turn;
-        let ends: &[Arc] = &[(-turn, -turn), (turn, turn)];
-        (turn >= PI || self.side(way, ends, false)) && self.side(way, &[(-turn, turn)], true)
+        self.ends_at(way, turn) && self.side(way, &[(-turn, turn)], true)
+    }
+
+    /// Whether it cannot turn farther than by `turn` either way, all along `way`.
+    fn ends_at(&mut self, way: (f64, f64), turn: f64) -> bool {
+        turn >= PI || self.side(way, &[(-turn, -turn), (turn, turn)], false)
     }
 
     /// Whether every place of the box at `turns` is shut all along `way`; `rim`: every one as far to
     /// the side as can be.
     fn side(&mut self, way: (f64, f64), turns: &[Arc], rim: bool) -> bool {
-        let work = (&mut self.work, SIDE_WORK);
+        let work = (&mut self.work, self.patience.side);
         let place = (self.pair).all_along(way, (turns, self.play, rim), work);
         matches!(place, Place::Shut(_))
     }
