@@ -49,7 +49,7 @@
 //!
 //! A [`FemReport`] is never a guess: every value is the envelope (maximum) of a
 //! base-mesh and a refined-mesh solve, and a value that shrank under refinement is
-//! flagged as a mesh-limited UPPER BOUND ([`FemBound`]) — always on the safe side.
+//! flagged as a mesh-limited UPPER BOUND ([`FemBound`]): the larger of the two, not a bound of the true value.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -528,7 +528,7 @@ pub enum FemBound {
     /// Every quantity settled within its tolerance under refinement.
     Settled,
     /// A quantity SHRANK beyond its tolerance under refinement: the reported value is
-    /// the larger (base-mesh) one, an upper bound limited by the mesh (safe side).
+    /// the larger (base-mesh) one, an upper bound of the two meshes only.
     /// The flags say which; display it.
     MeshLimitedUpperBound {
         /// Max von Mises is an upper bound.

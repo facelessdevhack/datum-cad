@@ -1,6 +1,3 @@
-//! Every typed failure path: missing tools, limits, and the no-false-PASS
-//! rules for load cases (A8).
-
 mod common;
 
 use std::ffi::OsString;
@@ -73,6 +70,7 @@ fn native_solver_does_not_require_a_ccx_executable() {
     assert!(t.solver_version.starts_with("FieldCraft"));
 }
 
+#[cfg(unix)]
 #[test]
 fn tool_that_is_not_gmsh_is_unusable() {
     // An executable that runs but prints no version.
@@ -229,7 +227,6 @@ fn empty_predicate_selection() {
 
 #[test]
 fn predicate_selector_sees_facet_geometry() {
-    // Select the +X end face by its outward normal instead of a box.
     let case = LoadCase::new("t")
         .fix(
             "root",
@@ -284,10 +281,9 @@ fn load_on_the_fixture_is_rejected() {
     );
 }
 
-/// Reviewer probe (vanishing load): a force strip on the top face next to
-/// the clamped root used to apply only part of its force (662 of 1000 N)
-/// without an error. More than 5 % on fixed nodes is now an error; below
-/// that the full force is applied.
+/// A force strip on the top face next to the clamped root used to apply only part of its force (662
+/// of 1000 N) without an error. More than 5 % on fixed nodes is now an error; below that the full
+/// force is applied.
 #[test]
 fn force_next_to_a_fixture_is_full_or_an_error() {
     let strip = |w: f64| {
@@ -381,6 +377,32 @@ fn geometry_without_a_volume() {
         Geometry::GeoScript("SetFactory(\"OpenCASCADE\");\nPoint(1) = {0, 0, 0};\n".to_string());
     let err = analyze(&g, &good_case(), &Settings::with_mesh_size(5.0)).unwrap_err();
     assert!(matches!(err, FemError::MeshFailed { .. }), "{err:?}");
+}
+
+#[test]
+fn a_script_handed_in_as_step_never_runs() {
+    let script = "SystemCall \"touch ran\";\nSetFactory(\"OpenCASCADE\");\n\
+                  Box(1) = {0, 0, 0, 10, 10, 10};\n";
+    let options = MeshOptions {
+        size: 5.0,
+        local: Vec::new(),
+        curvature: None,
+        element_cap: 1_000_000,
+        timeout: Duration::from_secs(120),
+    };
+    let ran = |geometry: Geometry| {
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = mesh_geometry(&tools(), &geometry, &options, dir.path());
+        (dir.path().join("ran").exists(), mesh.is_ok())
+    };
+    let (command, _) = ran(Geometry::GeoScript(script.into()));
+    assert!(command, "no command runs where scripts are allowed");
+    let (command, meshed) = ran(Geometry::Step(script.into()));
+    assert!(
+        !command,
+        "a downloaded .step file can run shell commands on the user's machine"
+    );
+    assert!(!meshed, "a script is meshed as a STEP file");
 }
 
 #[test]

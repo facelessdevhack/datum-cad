@@ -75,7 +75,7 @@
 //!
 //! Fasteners are checked in connector source order; for each, the OTHER parts are
 //! scanned in member order; the FIRST blocking part (lowest member index) names the
-//! obstruction. Everything is a `Vec`, never a `HashMap`. Finiteness is validated
+//! obstruction. Finiteness is validated
 //! before any coordinate reaches the kernel (a NaN/Inf can FAULT OCCT).
 //!
 //! ## Bounding-box prefilter (perf)
@@ -698,8 +698,7 @@ fn scan_tool_volume(
     backend: &mut impl GeometryBackend,
 ) -> FastenerAccess {
     // Scan every OTHER member (not the two the joint clamps) in member order; the
-    // FIRST positive overlap (lowest member index) names the blocker. Determinism:
-    // a plain ascending member loop, never a HashMap.
+    // FIRST positive overlap (lowest member index) names the blocker.
     let mut indeterminate_detail: Option<String> = None;
     // The tool's box, only when some member box is known (else nothing can be skipped).
     let tool_box = if boxes.iter().any(Option::is_some) {

@@ -5,9 +5,10 @@
 //! bodies (STEP, placed in ONE frame) ─ gmsh per body (same h / local sizes / curvature)
 //!   → combined mesh (node / element offsets per body) → load case resolved on all facets
 //!   → interfaces found GEOMETRICALLY: facets of two bodies that face each other (normals
-//!     opposed within ~45°) closer than the contact distance (the fit play)
+//!     opposed within ~45°), their CENTROIDS closer than the contact distance (the fit play)
+//!     to the other body: a face smaller than the other body's facets can be missed
 //!       contact model: quadrature over the slave faces (normal penalty, Coulomb friction)
-//!       tied model / bonded pair: eliminate the slave interpolation equations (the upper bound: the halves act as one piece)
+//!       tied model / bonded pair: eliminate the slave interpolation equations
 //!   → fasteners
 //!       printed screw (a meshed member): thread zone TIED to the hole over the engaged
 //!         length, head contact found like any interface, preload = thermal shrink of the
@@ -28,42 +29,23 @@
 //! ## What is never reported as measured
 //!
 //! * The JOINT GAP is measured only where a CONTACT interface has faces that touch in the
-//!   design (modelled gap ≤ [`CLOSED_GAP`]) on BOTH mesh levels; otherwise (every face
-//!   pair has more play, no faces within the contact distance, every interface tied — a
-//!   tied face never opens) [`AssemblyReported::joint_gap`] is `None`, never `0`. Its
-//!   convergence is judged on the gap itself: the change between the levels relative to
-//!   the larger gap, at least [`JOINT_GAP_FLOOR`] — or the assembly's own displacement
-//!   scale (the larger deflection or gap) when that is smaller, so the floor never
-//!   loosens the gate on a stiff assembly.
-//! * A FASTENER's preload under contact is applied or the analysis stops: a printed
-//!   screw of which nothing at or before the hole entry touches another member (it
-//!   floats, clamping nothing) is [`FemError::Fastener`] (a defect of the case, in every
-//!   interface model); one with no flat bearing face ahead of the hole entry (a conical
-//!   head, a shoulder seated at the entry, a stud: no free shank), one whose free shank
-//!   the mesh cannot resolve (shorter than half an element) or whose force was not
-//!   measured is [`FemError::PreloadNotApplied`] (INDETERMINATE). (Under `tied()` no
-//!   preload is applied by design: it changes nothing tied; such a screw runs with a
-//!   note.)
-//! * Each REGION's selected area is reported PER BODY ([`AssemblySolution::region_areas`])
-//!   so the caller can check every member's share of a region against its exact overlap,
-//!   not just the sum.
+//!   design (modelled gap ≤ [`CLOSED_GAP`], or a third of the contact distance when less).
+//!   [`AssemblyReported::joint_gap`] is `None` unless each mesh level has such an interface;
+//!   the two levels' interfaces are NOT matched and can be two different joints.
 //!
 //! ## Why geometric interfaces
 //!
 //! A connector says how the parts are PLACED, not where they touch: a dovetail's flanks,
 //! a split plane, a screw head on a plate are all just faces of two bodies that coincide
-//! (or nearly — the modelled fit play). So every pair of facing faces within the contact
-//! distance is an interface whatever placed the parts, and only what geometry cannot
+//! (or nearly — the modelled fit play). Only what geometry cannot
 //! show comes from a connector: a fastener's thread engagement and preload, a bond.
 //!
 //! ## Defaults (documented in LANGUAGE.md §9.2)
 //!
-//! * Friction [`DEFAULT_FRICTION`] = 0.3 (printed PLA / PETG on itself is 0.3–0.5; the
-//!   lower value slips more — the compliant, safe side for stiffness).
+//! * [unverified] Friction [`DEFAULT_FRICTION`] = 0.3 (printed PLA / PETG on itself is
+//!   0.3–0.5; the lower value slips more — the compliant side for stiffness).
 //! * Penalty stiffness `K = 10 · E_min / h` (MPa/mm), stick slope `K / 10`: a 10 MPa
 //!   contact pressure penetrates `h · p / (10 E)` ≈ 1 µm on PETG at h = 2 mm.
-//! * Initial gap = the MODELLED gap: builders model the
-//!   process's fit play in the geometry (a printed thread, a dovetail).
 
 use std::collections::BTreeMap;
 mod equilibrium;
@@ -87,7 +69,6 @@ use crate::solve::{
 };
 use crate::tools::Toolchain;
 
-/// Default Coulomb friction coefficient of a contact interface.
 pub const DEFAULT_FRICTION: f64 = 0.3;
 
 /// Two facets face each other when their outward normals are opposed within this
@@ -97,26 +78,19 @@ pub const OPPOSED_COS: f64 = 0.7;
 /// Penalty stiffness factor: `K = PENALTY_FACTOR · E_min / h`.
 pub const PENALTY_FACTOR: f64 = 10.0;
 
-/// Stick slope as a fraction of the penalty stiffness.
 pub const STICK_SLOPE_FRACTION: f64 = 0.1;
 
-/// Most increments one contact step may take.
 pub const MAX_INCREMENTS: u32 = 200;
 
 /// A face point counts as TOUCHING in the design (its opening is a joint gap) when its
 /// modelled gap is at most this, mm (capped further at a third of the contact distance).
 pub const CLOSED_GAP: f64 = 0.1;
 
-/// The joint gap's convergence is its change between the mesh levels relative to the
-/// larger gap but at least this, mm (half of [`CLOSED_GAP`]): an opening of a few µm
-/// (penalty-contact noise at a joint's edge) is no signal, while a gap that doubles from
-/// 0.02 to 0.04 mm is not converged whatever the assembly's deflection. On a stiff
-/// assembly whose displacement scale (the larger deflection or gap) is below this, that
-/// scale is the floor instead: never looser than the deflection.
+/// The least scale, mm, a change of the joint gap between the mesh levels is judged on: an
+/// opening of a few µm (penalty-contact noise at a joint's edge) is no signal.
 pub const JOINT_GAP_FLOOR: f64 = 0.5 * CLOSED_GAP;
 
-/// The thermal expansion coefficient given to a printed screw's shank for its preload
-/// (any value works: only `α · ΔT` matters).
+/// The thermal expansion coefficient given to a printed screw's shank for its preload.
 const PRELOAD_ALPHA: f64 = 1e-5;
 
 /// One body of an assembly analysis: its geometry already placed in the ASSEMBLY frame
@@ -124,36 +98,27 @@ const PRELOAD_ALPHA: f64 = 1e-5;
 /// axis in the assembly frame).
 #[derive(Debug, Clone, Copy)]
 pub struct Body<'a> {
-    /// Name used in reports.
     pub name: &'a str,
     /// The placed geometry (one solid).
     pub geometry: &'a Geometry,
-    /// Solid material.
     pub material: &'a Material,
-    /// Print model.
     pub print: &'a PrintModel,
 }
 
-/// How touching faces of two bodies are modelled.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum InterfaceModel {
-    /// Surface-to-surface contact: compression only, Coulomb friction `friction`
-    /// (`0` = frictionless) — faces may open and slide.
+    /// Surface-to-surface contact.
     Contact {
         /// The friction coefficient, `≥ 0`.
         friction: f64,
     },
-    /// Every interface tied (bonded): the upper bound of the joint's stiffness.
+    /// Every interface tied (bonded).
     Tied,
 }
 
-/// What kind of fastener joins two bodies.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FastenerKind {
-    /// A printed screw: body `screw` (meshed) threaded into body `receiver` over the
-    /// engaged length.
     PrintedScrew {
-        /// The screw's body.
         screw: usize,
         /// The body with the threaded hole.
         receiver: usize,
@@ -161,9 +126,7 @@ pub enum FastenerKind {
     /// A bought bolt (not meshed): its head bears on body `head` (the clamped part)
     /// at `head_offset` before the thread origin, its thread engages body `base`.
     Bolt {
-        /// The clamped body (under the head).
         head: usize,
-        /// The body the thread engages.
         base: usize,
         /// Axial stiffness of the bolt, N/mm.
         stiffness: f64,
@@ -176,12 +139,9 @@ pub enum FastenerKind {
     },
 }
 
-/// A fastener between two bodies.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fastener {
-    /// Name used in reports.
     pub name: String,
-    /// Printed screw or bolt.
     pub kind: FastenerKind,
     /// The point on the axis where the thread engagement starts (the hole's entry), mm.
     pub origin: Vec3,
@@ -194,43 +154,38 @@ pub struct Fastener {
     /// How far apart the thread surfaces may be and still be tied, mm (the printed
     /// thread's flank gap plus the facets' chord).
     pub tie_tolerance: f64,
-    /// Preload target, N (`0`: none).
+    /// Preload target, N (`0`: none). Not applied under [`InterfaceModel::Tied`]
+    /// ([`FastenerReport::note`] then says so).
     pub preload: f64,
 }
 
-/// An assembly analysis problem.
 #[derive(Debug, Clone)]
 pub struct AssemblyProblem<'a> {
-    /// The bodies (at least two).
+    /// At least two.
     pub bodies: Vec<Body<'a>>,
     /// Fixtures and forces, selected on the facets of ALL bodies (assembly frame).
     pub case: &'a LoadCase,
-    /// The interface model.
     pub interface: InterfaceModel,
     /// Body pairs whose touching faces are always tied (glued, panel-mounted).
     pub bonded: Vec<(usize, usize)>,
-    /// Screws and bolts.
     pub fasteners: Vec<Fastener>,
     /// Faces of two bodies closer than this (and facing each other) form an interface, mm.
     pub contact_distance: f64,
 }
 
-/// One interface (two bodies' facing faces) as measured on one mesh level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InterfaceReport {
     /// The first body (the master side).
     pub a: usize,
     /// The second body (the slave side).
     pub b: usize,
-    /// Tied (bonded) instead of contact.
     pub tied: bool,
     /// The slave side's interface area, mm².
     pub area: f64,
     /// The part of it that touches in the design (modelled gap ≤ the closed gap), mm².
     pub closed_area: f64,
-    /// The paired slave points that touch in the design (modelled gap ≤ the closed gap):
-    /// where [`InterfaceReport::max_gap`] is measured. `0`: this interface measures no
-    /// gap at all (and a tied interface never opens).
+    /// The paired slave points that touch in the design (modelled gap ≤ the closed gap): where
+    /// [`InterfaceReport::max_gap`] is measured. `0`: this interface measures no gap at all.
     pub closed_points: usize,
     /// The largest OPENING of a point that touches in the design (preload + load), mm,
     /// and where (`0` when nothing opens; meaningless when
@@ -242,10 +197,8 @@ pub struct InterfaceReport {
     pub max_pressure: f64,
 }
 
-/// One fastener as measured on one mesh level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FastenerReport {
-    /// The fastener's name.
     pub name: String,
     /// The preload target, N.
     pub preload_target: f64,
@@ -257,25 +210,19 @@ pub struct FastenerReport {
     pub note: Option<String>,
 }
 
-/// One fixture / force region's selected area on each body of one mesh level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RegionAreas {
-    /// Fixture or force.
     pub kind: RegionKind,
-    /// The region's name.
     pub name: String,
     /// Per body (problem order): the area of its facets the region selected, mm².
     pub per_body: Vec<f64>,
 }
 
-/// Everything one assembly solve at one mesh size measured.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AssemblySolution {
     /// The mesh size h, mm.
     pub mesh_size: f64,
-    /// Nodes over all bodies.
     pub nodes: usize,
-    /// Tetrahedra over all bodies.
     pub elements: usize,
     /// Per body: the single-part solution (deflection = the load's: step 2 − step 1).
     pub bodies: Vec<Solution>,
@@ -283,19 +230,14 @@ pub struct AssemblySolution {
     pub interfaces: Vec<InterfaceReport>,
     /// The fasteners, in problem order.
     pub fasteners: Vec<FastenerReport>,
-    /// How each fixture resolved (over all bodies).
     pub fixtures: Vec<FixtureReport>,
-    /// How each force resolved.
     pub forces: Vec<ForceReport>,
-    /// Per region (the fixtures in case order, then the forces): the selected area on
-    /// each body — a region's share of every member, not only its sum.
+    /// Per region (the fixtures in case order, then the forces): the selected area on each body.
     pub region_areas: Vec<RegionAreas>,
-    /// Stage timings (mesh = all gmsh runs).
     pub timings: Timings,
 }
 
 impl AssemblySolution {
-    /// Without the per-node fields (what the cache stores by default).
     pub fn without_field(&self) -> AssemblySolution {
         AssemblySolution {
             bodies: self.bodies.iter().map(Solution::without_field).collect(),
@@ -314,8 +256,7 @@ impl AssemblySolution {
         best
     }
 
-    /// The largest joint gap over the CONTACT interfaces with faces that touch in the
-    /// design; `None` when there is none (nothing measured a gap: never `0`).
+    /// `None`: no interface measured a gap.
     pub fn max_joint_gap(&self) -> Option<Extremum> {
         let mut best: Option<Extremum> = None;
         for i in self.interfaces.iter().filter(|i| measures_gap(i)) {
@@ -326,9 +267,8 @@ impl AssemblySolution {
         best
     }
 
-    /// All bodies' fields as ONE [`Solution`] (for the VTU export): the meshes
-    /// concatenated, every per-node / per-element field likewise; the headline numbers
-    /// are body 0's (the VTU writer reads only the fields).
+    /// All bodies' fields as ONE [`Solution`] (for the VTU export); the headline numbers are
+    /// body 0's.
     pub fn combined(&self) -> Option<Solution> {
         let first = self.bodies.first()?;
         let mut out = first.clone();
@@ -356,71 +296,47 @@ impl AssemblySolution {
     }
 }
 
-/// Whether interface `i` measures a joint gap: a contact interface (a tied one never
-/// opens) with points that touch in the design.
 fn measures_gap(i: &InterfaceReport) -> bool {
     !i.tied && i.closed_points > 0
 }
 
-/// The gated values of an assembly analysis.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AssemblyReported {
-    /// Per body, the single-part gate's reported values (envelope of both levels).
     pub bodies: Vec<Reported>,
-    /// The body whose safety factor governs.
     pub governing: usize,
     /// The largest load deflection (envelope) and its body.
     pub max_deflection: Extremum,
-    /// The body of [`AssemblyReported::max_deflection`].
     pub deflection_body: usize,
-    /// The largest joint gap (envelope); `None` when it was not measured on both levels:
-    /// no contact interface has faces that touch in the design (every face pair has more
-    /// play than the closed gap, none lie within the contact distance, or every interface
-    /// is tied — a tied face never opens).
+    /// The largest joint gap over all interfaces and both levels; `None` when a level measured none.
     pub joint_gap: Option<Extremum>,
     /// Settled, or a mesh-limited upper bound (any body's flags).
     pub bound: Bound,
 }
 
-/// Outcome of the assembly gate.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AssemblyConvergence {
-    /// Measured.
     Converged(Box<AssemblyReported>),
     /// A quantity of body `body` (or the joint gap: `body` = `None`) grew under
     /// refinement.
     NonConverged {
-        /// The body, `None` for the joint gap.
         body: Option<usize>,
-        /// What grew.
         detail: NonConvergence,
     },
 }
 
-/// A convergence-gated assembly analysis.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AssemblyAnalysis {
-    /// The load case name.
     pub case: String,
     /// The body names, in problem order.
     pub bodies: Vec<String>,
-    /// The gate.
     pub convergence: AssemblyConvergence,
-    /// The base level.
     pub coarse: AssemblySolution,
-    /// The refined level.
     pub refined: AssemblySolution,
-    /// gmsh version.
     pub gmsh_version: String,
-    /// FieldCraft solver and numerical backend.
     pub solver_version: String,
-    /// Linear solves and factorization work actually performed, for timing reports.
     pub solver_work: String,
-    /// Wall-clock time of the analysis when computed.
     pub elapsed: Duration,
-    /// Loaded from the cache.
     pub from_cache: bool,
-    /// Why it could not be cached.
     pub cache_warning: Option<String>,
 }
 
@@ -448,15 +364,12 @@ impl AssemblyAnalysis {
     }
 }
 
-/// The per-body / joint-gap convergence gate of two levels.
 pub fn assembly_convergence(
     coarse: &AssemblySolution,
     refined: &AssemblySolution,
     policy: &crate::analysis::ConvergencePolicy,
     materials: &[&Material],
 ) -> AssemblyConvergence {
-    // The assembly's governing utilization: every member's stress changes are relative
-    // to at least this (see `crate::analysis`).
     let floor = coarse
         .bodies
         .iter()
@@ -479,13 +392,6 @@ pub fn assembly_convergence(
             }
         }
     }
-    // The joint gap (measured on both levels, else none): a growth beyond the
-    // deflection tolerance of the larger gap, at least `JOINT_GAP_FLOOR` — the gap's own
-    // scale, never a compliant assembly's large deflection (a gap doubling on a compliant
-    // part is no settled value; a tiny opening's relative noise is no signal). The floor
-    // is never looser than the assembly's own displacement scale (the larger deflection
-    // or gap): on a stiff assembly deflecting 0.02 mm a gap growing 0.010 → 0.012 mm is a
-    // 10 % change, not 4 % of the floor.
     let joint_gap = match (coarse.max_joint_gap(), refined.max_joint_gap()) {
         (Some(gc), Some(gr)) => {
             let deflection =
@@ -575,11 +481,6 @@ pub fn assembly_convergence(
     }))
 }
 
-// ---------------------------------------------------------------------------
-// One level
-// ---------------------------------------------------------------------------
-
-/// A body's mesh inside the combined model.
 struct BodyMesh {
     mesh: TetMesh,
     node_off: usize,
@@ -599,7 +500,6 @@ struct NodePair {
     location: Vec3,
 }
 
-/// A found interface.
 struct Interface {
     a: usize,
     b: usize,
@@ -609,7 +509,6 @@ struct Interface {
     pairs: Vec<NodePair>,
 }
 
-/// A fastener resolved on the mesh.
 struct PlacedFastener {
     /// Tie (printed screw) or coupling surfaces (bolt): (slave/head facets, master/thread facets).
     zone_a: Vec<usize>,
@@ -664,7 +563,6 @@ fn bbox_of(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
     out
 }
 
-/// Union-find root.
 fn root(parent: &mut [usize], mut x: usize) -> usize {
     while parent[x] != x {
         parent[x] = parent[parent[x]];
@@ -673,7 +571,6 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Mesh, interfaces and fasteners shared by equilibrium and recovery.
 struct Model {
     bodies: Vec<BodyMesh>,
     mesh: TetMesh,
@@ -683,7 +580,6 @@ struct Model {
     fasteners: Vec<PlacedFastener>,
 }
 
-/// Solve the assembly once at mesh size `h`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_assembly_level(
     tools: &Toolchain,
@@ -703,7 +599,6 @@ pub(crate) fn solve_assembly_level(
         axes.push(check_material(b.material, b.print)?);
     }
 
-    // Mesh every body on its own; the cap covers all of them together.
     let t0 = Instant::now();
     let mut bodies: Vec<BodyMesh> = Vec::with_capacity(problem.bodies.len());
     let (mut node_off, mut elem_off) = (0usize, 0usize);
@@ -783,8 +678,6 @@ pub(crate) fn solve_assembly_level(
     find_interfaces(problem, &mut model, &in_zone);
     measure_shanks(problem, &mut model, h)?;
     check_held(problem, &model, &resolved.fixed)?;
-    // Each region's share of every body (the caller checks it against the body's exact
-    // overlap: a member's share the mesh misses is no load / support on it).
     let region_areas: Vec<RegionAreas> = problem
         .case
         .fixtures
@@ -847,11 +740,6 @@ pub(crate) fn solve_assembly_level(
         None => last.displacement.clone(),
     };
 
-    // Per body: the single-part recovery with its EDGE ZONES (see `crate::solve`): the
-    // RIMS where a fixture (fixture rim), an interface side or a fastener's thread zone /
-    // bearing (joint rim) ENDS — each group's own boundary (a tied thread zone that
-    // borders a contact face still has its start edge) — and the body's sharp
-    // re-entrant edges.
     let n_bodies = model.bodies.len();
     let mut fixture_groups: Vec<Vec<Vec<usize>>> = vec![Vec::new(); n_bodies];
     let mut joint_groups: Vec<Vec<Vec<usize>>> = vec![Vec::new(); n_bodies];
@@ -889,8 +777,6 @@ pub(crate) fn solve_assembly_level(
                 .map(seg)
                 .collect()
         };
-        // The body's own sharp re-entrant edges (a dovetail root, a screw head's
-        // underside meeting its shank).
         let own = (0..model.facets.len()).filter(|&f| model.facet_body[f] == b);
         let corners: Vec<[Vec3; 2]> = reentrant_edges(&model.mesh.nodes, &model.facets, own)
             .into_iter()
@@ -940,9 +826,6 @@ pub(crate) fn solve_assembly_level(
         .enumerate()
         .map(|(k, (f, p))| fastener_report(&model, f, p, k, &results, steps))
         .collect();
-    // Under contact every preloaded fastener's preload and force are MEASURED (the
-    // placement already refused what it could not preload): a result without them would
-    // be a joint analysed without its clamping.
     if matches!(problem.interface, InterfaceModel::Contact { .. }) {
         for (f, r) in problem.fasteners.iter().zip(&fasteners) {
             if f.preload > 0.0 && (r.preload.is_none() || r.force.is_none()) {
@@ -1065,8 +948,8 @@ fn check_problem(p: &AssemblyProblem<'_>) -> Result<(), FemError> {
     Ok(())
 }
 
-/// Resolve every fastener's surfaces; returns per facet whether it lies in a fastener's
-/// thread zone (never part of a contact interface).
+/// Resolve every fastener's surfaces; returns per facet whether it lies in a fastener's thread
+/// zone.
 fn place_fasteners(
     problem: &AssemblyProblem<'_>,
     model: &mut Model,
@@ -1163,7 +1046,6 @@ fn place_fasteners(
     Ok(in_zone)
 }
 
-/// Find the interfaces between every pair of bodies (see the module docs).
 fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[bool]) {
     let d = problem.contact_distance;
     let nb = model.bodies.len();
@@ -1211,7 +1093,6 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
             if slave.is_empty() || master.is_empty() {
                 continue;
             }
-            // Pair every slave node with the nearest master point (undeformed).
             let master_idx = NearestTriangles::new(
                 master
                     .iter()
@@ -1229,8 +1110,6 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
                 };
                 let mf = &model.facets[hit.id];
                 let g0 = dot(sub(p, hit.point), mf.normal);
-                // Only a node over the master face pairs (one beyond its edge has no
-                // partner).
                 let lateral = norm(sub(sub(p, hit.point), scale(mf.normal, g0)));
                 if lateral > 1e-3 + 0.05 * d {
                     continue;
@@ -1263,18 +1142,6 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
 
 /// For each printed screw: its free shank (between the head's bearing face and the hole
 /// entry) — where the preload strain goes and where the axial force is measured.
-///
-/// A screw of which NOTHING at or before the hole entry (outside its thread zone) lies in
-/// an interface with another member floats: it clamps nothing, [`FemError::Fastener`]
-/// (the case's defect). A screw that does touch a member there but has no FLAT bearing
-/// face ahead of the hole entry (a conical / countersunk head, a shoulder or face seated
-/// on the receiver AT the hole entry, a headless stud) has no free shank to pre-strain:
-/// under contact with a preload target that is [`FemError::PreloadNotApplied`]
-/// (INDETERMINATE, never numbers without the clamping), otherwise its force is unmeasured
-/// with a note. Under contact a preloaded screw whose free shank the mesh cannot resolve
-/// (shorter than half an element, or no element in it) would silently lose its preload:
-/// [`FemError::PreloadNotApplied`] (a smaller mesh size fixes it). Under `tied()` no
-/// preload is applied by design; the force is then unmeasured with a note.
 fn measure_shanks(
     problem: &AssemblyProblem<'_>,
     model: &mut Model,
@@ -1285,9 +1152,6 @@ fn measure_shanks(
         let FastenerKind::PrintedScrew { screw, .. } = f.kind else {
             continue;
         };
-        // What of the screw at or before the hole entry touches another member (its
-        // thread zone is never part of an interface), and of that its flat bearing face:
-        // facing along the axis (toward the thread), ahead of the hole entry.
         let mut touches = false;
         let mut head_s: Option<f64> = None;
         for i in &model.interfaces {
@@ -1298,7 +1162,6 @@ fn measure_shanks(
                 let fc = &model.facets[fk];
                 let (s, _, _) = axial(f, fc.centroid);
                 if s > f.tie_tolerance {
-                    // Beyond the hole entry: the shank inside the hole, not the head.
                     continue;
                 }
                 touches = true;
@@ -1380,8 +1243,7 @@ fn measure_shanks(
         if contact && f.preload > 0.0 && area > 0.0 {
             // F ≈ k_s k_c / (k_s + k_c) · α ΔT L with the clamped plastic about as stiff as
             // the plastic screw (k_c ≈ k_s, measured on the split-block fixture: 0.71 of
-            // the target with k_c = 3 k_s): α ΔT = −2 F / (E A). The force reached is
-            // measured and reported either way.
+            // the target with k_c = 3 k_s): α ΔT = −2 F / (E A).
             let e = problem.bodies[screw].material.youngs_modulus;
             let strain = 2.0 * f.preload / (e * area);
             place.delta_t = Some(-strain / PRELOAD_ALPHA);
@@ -1398,7 +1260,6 @@ fn measure_shanks(
     Ok(())
 }
 
-/// Every group of bodies joined by interfaces / fasteners needs a fixture.
 fn check_held(
     problem: &AssemblyProblem<'_>,
     model: &Model,
@@ -1602,16 +1463,7 @@ fn fastener_force(
     }
 }
 
-// ---------------------------------------------------------------------------
-// The analysis: both levels, the gate, the cache
-// ---------------------------------------------------------------------------
-
 impl Engine {
-    /// Analyse an assembly ([`AssemblyProblem`]) at `settings.mesh_size` and the refined
-    /// size, apply the per-body convergence gate and the joint gap's, and cache the
-    /// result like [`Engine::analyze_with`] (the key covers every body's geometry,
-    /// material and print model, the interface model, the bonds, the fasteners and the
-    /// contact distance).
     pub fn analyze_assembly_with(
         &self,
         problem: &AssemblyProblem<'_>,
@@ -1696,8 +1548,617 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::analysis::tests::{material, sol};
+    use crate::analysis::ConvergencePolicy;
+
+    /// The interface of two faces `play` mm apart in the design that the load opens by
+    /// 0.02 mm, as the solver reports it.
+    fn joint(play: f64, contact_distance: f64, tied: bool) -> InterfaceReport {
+        let case = LoadCase::default();
+        let problem = AssemblyProblem {
+            bodies: Vec::new(),
+            case: &case,
+            interface: InterfaceModel::Contact { friction: 0.3 },
+            bonded: Vec::new(),
+            fasteners: Vec::new(),
+            contact_distance,
+        };
+        let model = Model {
+            bodies: Vec::new(),
+            mesh: TetMesh::default(),
+            facets: Vec::new(),
+            facet_body: Vec::new(),
+            interfaces: Vec::new(),
+            fasteners: Vec::new(),
+        };
+        let interface = Interface {
+            a: 0,
+            b: 1,
+            tied,
+            master: Vec::new(),
+            slave: Vec::new(),
+            pairs: vec![NodePair {
+                slave: 1,
+                master: [0; 6],
+                weights: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                g0: play,
+                location: [0.0; 3],
+            }],
+        };
+        let opened = StepResults {
+            displacement: vec![[0.0; 3], [0.0, 0.0, 0.02]],
+            ip_stress: Vec::new(),
+            contact: Vec::new(),
+            bolt_force: Vec::new(),
+        };
+        interface_report(&problem, &model, &interface, &[opened], 1)
+    }
+
+    fn level(bodies: Vec<Solution>, interfaces: Vec<InterfaceReport>) -> AssemblySolution {
+        AssemblySolution {
+            mesh_size: 1.0,
+            nodes: 0,
+            elements: 0,
+            timings: bodies[0].timings,
+            bodies,
+            interfaces,
+            fasteners: Vec::new(),
+            fixtures: Vec::new(),
+            forces: Vec::new(),
+            region_areas: Vec::new(),
+        }
+    }
+
+    fn judge(coarse: &AssemblySolution, refined: &AssemblySolution) -> AssemblyConvergence {
+        let m = material();
+        let materials = vec![&m; coarse.bodies.len()];
+        assembly_convergence(coarse, refined, &ConvergencePolicy::default(), &materials)
+    }
+
+    #[test]
+    fn a_joint_gap_is_reported_only_when_each_level_has_touching_faces() {
+        let gap = |coarse: Vec<InterfaceReport>, refined: Vec<InterfaceReport>| {
+            let bodies = || vec![sol(10.0, 1.0, 1.0, 0.0); 2];
+            match judge(&level(bodies(), coarse), &level(bodies(), refined)) {
+                AssemblyConvergence::Converged(rep) => rep.joint_gap.map(|g| g.value),
+                other => panic!("expected converged: {other:?}"),
+            }
+        };
+        let touching = || joint(0.08, 0.3, false);
+        assert_eq!(gap(vec![touching()], vec![touching()]), Some(0.02));
+        for (what, coarse, refined) in [
+            ("tied", joint(0.0, 0.3, true), joint(0.0, 0.3, true)),
+            (
+                "0.12 mm apart in the design",
+                joint(0.12, 0.3, false),
+                joint(0.12, 0.3, false),
+            ),
+            // LANGUAGE.md: a play of at most 0.1 mm, or a third of the contact distance
+            // when less.
+            (
+                "0.08 mm apart, contact distance 0.15 mm",
+                joint(0.08, 0.15, false),
+                joint(0.08, 0.15, false),
+            ),
+            (
+                "touching on the base mesh only",
+                touching(),
+                joint(0.12, 0.3, false),
+            ),
+            (
+                "touching on the refined mesh only",
+                joint(0.12, 0.3, false),
+                touching(),
+            ),
+        ] {
+            assert_eq!(
+                gap(vec![coarse], vec![refined]),
+                None,
+                "faces {what}: a required `joint_gap <= x` would pass on a joint nobody measured"
+            );
+        }
+        assert_eq!(gap(Vec::new(), Vec::new()), None, "no joint at all");
+    }
+
+    #[test]
+    fn a_member_far_below_the_governing_one_does_not_refuse_the_assembly() {
+        // XY strength 50 MPa. The arm carries 20 MPa (utilization 0.4) on both meshes; the
+        // cover's stress grows from `c` to `r` MPa.
+        let arm = || sol(20.0, 0.2, 1.0, 0.0);
+        let cover = |vm: f64| sol(vm, 0.0, 0.1, 5.0);
+        let two = |c: f64, r: f64| {
+            judge(
+                &level(vec![arm(), cover(c)], Vec::new()),
+                &level(vec![arm(), cover(r)], Vec::new()),
+            )
+        };
+        // 0.5 → 0.9 MPa: 44 % of its own stress, (0.9 − 0.5) / 20 = 2 % of the arm's.
+        match two(0.5, 0.9) {
+            AssemblyConvergence::Converged(rep) => {
+                assert_eq!(rep.governing, 0);
+                assert_eq!(rep.bodies[0].safety_factor.value, 50.0 / 20.0);
+            }
+            other => panic!(
+                "a cover at 0.9 MPa leaves an assembly whose arm carries 20 MPa without a \
+                 safety factor: {other:?}"
+            ),
+        }
+        // 5 → 10 MPa: (10 − 5) / 20 = 25 % of the arm's.
+        assert!(
+            matches!(
+                two(5.0, 10.0),
+                AssemblyConvergence::NonConverged { body: Some(1), .. }
+            ),
+            "a cover stress that doubles to half the governing one is reported as measured"
+        );
+    }
+
+    /// A box of straight Tet10 elements, six to a cell.
+    pub(crate) fn block(lo: Vec3, size: Vec3, cells: [usize; 3]) -> TetMesh {
+        let [nx, ny, nz] = cells.map(|n| 2 * n + 1);
+        let mut mesh = TetMesh::default();
+        for n in 0..nx * ny * nz {
+            let at = [n % nx, n / nx % ny, n / nx / ny];
+            let p = |d: usize| lo[d] + size[d] * at[d] as f64 / (2 * cells[d]) as f64;
+            mesh.nodes.push([p(0), p(1), p(2)]);
+        }
+        for n in 0..cells.iter().product() {
+            let cell = [
+                n % cells[0],
+                n / cells[0] % cells[1],
+                n / cells[0] / cells[1],
+            ];
+            for path in [
+                [0, 1, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [1, 0, 2],
+                [0, 2, 1],
+                [2, 1, 0],
+            ] {
+                let mut c = [cell.map(|i| 2 * i); 4];
+                for (step, axis) in path.into_iter().enumerate() {
+                    c[step + 1..].iter_mut().for_each(|p| p[axis] += 2);
+                }
+                if (path[1] + 3 - path[0]) % 3 == 2 {
+                    c.swap(1, 2);
+                }
+                let id = |i: usize, j: usize| {
+                    let [x, y, z] = [0, 1, 2].map(|d| (c[i][d] + c[j][d]) / 2);
+                    (x + nx * (y + ny * z)) as u32
+                };
+                let ends = [(0, 0), (1, 1), (2, 2), (3, 3)];
+                let edges = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
+                let mut el = [0; 10];
+                for (slot, (i, j)) in el.iter_mut().zip(ends.into_iter().chain(edges)) {
+                    *slot = id(i, j);
+                }
+                mesh.elements.push(el);
+            }
+        }
+        mesh
+    }
+
+    /// The meshed bodies side by side, no interface or fastener looked for yet.
+    pub(super) fn bodies(meshes: Vec<TetMesh>) -> Model {
+        let mut model = Model {
+            bodies: Vec::new(),
+            mesh: TetMesh::default(),
+            facets: Vec::new(),
+            facet_body: Vec::new(),
+            interfaces: Vec::new(),
+            fasteners: Vec::new(),
+        };
+        for (body, mesh) in meshes.into_iter().enumerate() {
+            let (node_off, elem_off) = (model.mesh.nodes.len(), model.mesh.elements.len());
+            let global = |n: u32| n + node_off as u32;
+            model.mesh.nodes.extend(&mesh.nodes);
+            let elements = mesh.elements.iter().map(|el| el.map(global));
+            model.mesh.elements.extend(elements);
+            for f in mesh.boundary_facets() {
+                model.facet_body.push(body);
+                model.facets.push(BoundaryFacet {
+                    element: f.element + elem_off as u32,
+                    nodes: f.nodes.map(global),
+                    ..f
+                });
+            }
+            model.bodies.push(BodyMesh {
+                levels: vec![crate::material::SHELL_SAMPLES as u8; mesh.elements.len()],
+                mesh,
+                node_off,
+                elem_off,
+                build_axis: [0.0, 0.0, 1.0],
+            });
+        }
+        model
+    }
+
+    pub(super) struct Parts {
+        geometry: Geometry,
+        pub(super) material: Material,
+        print: PrintModel,
+        pub(super) case: LoadCase,
+    }
+
+    impl Parts {
+        /// Without a Poisson effect, so that a bar is exactly a spring of stiffness EA/L.
+        pub(super) fn new(case: LoadCase) -> Parts {
+            Parts {
+                geometry: Geometry::Step(Vec::new()),
+                material: Material {
+                    poisson_ratio: 0.0,
+                    ..material()
+                },
+                print: PrintModel::solid(),
+                case,
+            }
+        }
+
+        pub(super) fn problem(&self, n: usize, interface: InterfaceModel) -> AssemblyProblem<'_> {
+            let body = Body {
+                name: "part",
+                geometry: &self.geometry,
+                material: &self.material,
+                print: &self.print,
+            };
+            AssemblyProblem {
+                bodies: vec![body; n],
+                case: &self.case,
+                interface,
+                bonded: Vec::new(),
+                fasteners: Vec::new(),
+                contact_distance: 0.3,
+            }
+        }
+    }
+
+    pub(super) fn plane_x(x: f64) -> crate::FacetSelector {
+        crate::FacetSelector::in_box([x - 1e-6, -1e3, -1e3], [x + 1e-6, 1e3, 1e3])
+    }
+
+    fn solve_bars(problem: &AssemblyProblem<'_>, model: &Model, steps: usize) -> Vec<StepResults> {
+        let (mesh, facets) = (&model.mesh, &model.facets);
+        let held = resolve_with(problem.case, mesh, facets, &mut crate::NoClassifier, false);
+        equilibrium::solve(problem, model, &held.unwrap(), 1.0, steps).unwrap()
+    }
+
+    /// The force through a bar along x: the mean axial stress of its elements times its area.
+    fn section_force(model: &Model, body: usize, area: f64, r: &StepResults) -> f64 {
+        let from = model.bodies[body].elem_off;
+        let to = from + model.bodies[body].mesh.elements.len();
+        let mut mean = [0.0; 2];
+        for (e, points) in r.ip_stress.iter().enumerate().take(to).skip(from) {
+            let v = model.mesh.corner_volume(e);
+            mean[0] += v * points.iter().map(|s| s[0]).sum::<f64>() / 4.0;
+            mean[1] += v;
+        }
+        area * mean[0] / mean[1]
+    }
+
+    const CONTACT: InterfaceModel = InterfaceModel::Contact { friction: 0.3 };
+
+    fn close(what: &str, measured: f64, expected: f64) {
+        assert!(
+            (measured - expected).abs() <= 1e-6 * expected.abs().max(1.0),
+            "{what}: {measured} instead of {expected}"
+        );
+    }
+
+    #[test]
+    fn two_bars_with_play_share_a_push_like_springs_once_the_play_is_used_up() {
+        // Both 10 mm long and clamped at their far ends, 2 x 2 mm, their free ends 0.1 mm apart;
+        // the first one is pushed (or pulled) at its free end.
+        let (area, play) = (4.0, 0.1);
+        for force in [-300.0, 100.0, 700.0] {
+            let parts = Parts::new(
+                LoadCase::new("push")
+                    .fix("first", plane_x(0.0))
+                    .fix("second", plane_x(20.0 + play))
+                    .force("push", plane_x(10.0), [force, 0.0, 0.0]),
+            );
+            let mut model = bodies(vec![
+                block([0.0; 3], [10.0, 2.0, 2.0], [4, 1, 1]),
+                block([10.0 + play, 0.0, 0.0], [10.0, 2.0, 2.0], [4, 1, 1]),
+            ]);
+            let problem = parts.problem(2, CONTACT);
+            let no_thread = vec![false; model.facets.len()];
+            find_interfaces(&problem, &mut model, &no_thread);
+            let result = &solve_bars(&problem, &model, 1)[0];
+            // LANGUAGE.md: the contact itself gives by p / (10 E / h), here h = 1 mm.
+            let e = parts.material.youngs_modulus;
+            let bar = e * area / 10.0;
+            let give = 2.0 / bar + 1.0 / (10.0 * e * area);
+            let passed = ((force / bar - play) / give).max(0.0);
+            let what = format!("{force} N on a joint with {play} mm play");
+            let first = section_force(&model, 0, area, result);
+            let second = section_force(&model, 1, area, result);
+            close(&format!("{what}, the pushed bar"), first, force - passed);
+            close(&format!("{what}, the bar behind it"), second, -passed);
+            assert!(
+                !result.contact.is_empty(),
+                "{what}: no pressure is measured"
+            );
+            for &(_, _, pressure) in &result.contact {
+                close(&format!("{what}, pressure"), pressure, passed / area);
+            }
+        }
+    }
+
+    fn fastener(kind: FastenerKind, preload: f64) -> Fastener {
+        Fastener {
+            name: "fastener".into(),
+            kind,
+            origin: [12.0, 1.0, 1.0],
+            axis: [1.0, 0.0, 0.0],
+            engaged: 4.0,
+            radius: 3.0,
+            tie_tolerance: 0.3,
+            preload,
+        }
+    }
+
+    pub(super) const BOLT: FastenerKind = FastenerKind::Bolt {
+        head: 0,
+        base: 1,
+        stiffness: 5000.0,
+        head_radius: 3.0,
+        hole_radius: 0.0,
+        head_offset: 2.0,
+    };
+
+    /// Two clamped 10 x 2 x 2 mm bars, their free ends 4 mm apart and joined by a bolt alone.
+    pub(super) fn bolted_bars() -> (Model, Fastener) {
+        let mut model = bodies(vec![
+            block([0.0; 3], [10.0, 2.0, 2.0], [4, 1, 1]),
+            block([14.0, 0.0, 0.0], [10.0, 2.0, 2.0], [4, 1, 1]),
+        ]);
+        let end = |x: f64| {
+            let at = |&k: &usize| (model.facets[k].centroid[0] - x).abs() < 1e-9;
+            (0..model.facets.len()).filter(at).collect::<Vec<_>>()
+        };
+        let placed = PlacedFastener {
+            zone_a: end(10.0),
+            zone_b: end(14.0),
+            shank: Vec::new(),
+            shank_length: 0.0,
+            delta_t: None,
+            note: None,
+        };
+        model.fasteners.push(placed);
+        (model, fastener(BOLT, 30.0))
+    }
+
+    #[test]
+    fn a_bolt_pulls_both_parts_with_the_force_it_reports() {
+        let pull = -200.0;
+        let parts = Parts::new(
+            LoadCase::new("pull")
+                .fix("first", plane_x(0.0))
+                .fix("second", plane_x(24.0))
+                .force("pull", plane_x(10.0), [pull, 0.0, 0.0]),
+        );
+        let (model, bolt) = bolted_bars();
+        let mut problem = parts.problem(2, CONTACT);
+        problem.fasteners.push(bolt);
+        let results = solve_bars(&problem, &model, 2);
+        // Springs in a row: each bar EA/L, the bolt 5000 N/mm. The pull shortens the first bar by
+        // pull / bar; the locked bolt takes its share of that.
+        let bar = parts.material.youngs_modulus * 4.0 / 10.0;
+        let share = 5000.0 * (-pull / bar) / (1.0 + 5000.0 * 2.0 / bar);
+        for (step, tension, load) in [(0, 30.0, 0.0), (1, 30.0 + share, pull)] {
+            let force = |body| section_force(&model, body, 4.0, &results[step]);
+            let reported = results[step].bolt_force[0].unwrap();
+            close("the reported bolt force", reported, tension);
+            close(
+                "the force in the part under the head",
+                force(0),
+                tension + load,
+            );
+            close("the force in the threaded part", force(1), tension);
+        }
+    }
+
+    #[test]
+    fn a_printed_screws_shrinking_shank_pulls_with_the_reported_force() {
+        // One 10 x 2 x 2 mm bar clamped at both ends; its middle 5 mm shrinks by 0.4 %.
+        let parts = Parts::new(LoadCase::new("tighten"));
+        let mut model = bodies(vec![block([0.0; 3], [10.0, 2.0, 2.0], [4, 1, 1])]);
+        let elements = 0..model.mesh.elements.len();
+        let shank = |&e: &usize| (model.mesh.centroid(e)[0] - 5.0).abs() < 2.5;
+        let placed = PlacedFastener {
+            zone_a: Vec::new(),
+            zone_b: Vec::new(),
+            shank: elements.filter(shank).collect(),
+            shank_length: 5.0,
+            delta_t: Some(-0.004 / PRELOAD_ALPHA),
+            note: None,
+        };
+        model.fasteners.push(placed);
+        let mut problem = parts.problem(1, CONTACT);
+        let kind = FastenerKind::PrintedScrew {
+            screw: 0,
+            receiver: 1,
+        };
+        problem.fasteners.push(fastener(kind, 50.0));
+        let resolved = crate::case::ResolvedCase {
+            fixed: model
+                .mesh
+                .nodes
+                .iter()
+                .map(|p| p[0] % 10.0 == 0.0)
+                .collect(),
+            fixture_facets: Vec::new(),
+            nodal_forces: Vec::new(),
+            fixtures: Vec::new(),
+            forces: Vec::new(),
+            selections: Vec::new(),
+        };
+        let results = equilibrium::solve(&problem, &model, &resolved, 1.0, 2).unwrap();
+        // The bar cannot get shorter: E A times the mean shrinkage, 0.4 % over half its length.
+        let expected = parts.material.youngs_modulus * 4.0 * 0.004 * 0.5;
+        close(
+            "whole bar",
+            section_force(&model, 0, 4.0, &results[0]),
+            expected,
+        );
+        let (f, p) = (&problem.fasteners[0], &model.fasteners[0]);
+        let report = fastener_report(&model, f, p, 0, &results, 2);
+        assert_eq!(report.preload_target, 50.0);
+        close("the reported preload", report.preload.unwrap(), expected);
+        close("the reported force", report.force.unwrap(), expected);
+    }
+
+    #[test]
+    fn faces_tilted_up_to_about_45_degrees_are_found_as_a_joint_in_either_order() {
+        // A 1 mm wide post stands tilted 0.3 mm above a plate; the contact distance is 0.5 mm.
+        // The documented cosine 0.7 is 45.57 degrees.
+        for (degrees, joint) in [(0.0, true), (45.0, true), (46.0, false)] {
+            let (sin, cos) = f64::to_radians(degrees).sin_cos();
+            let mut post = block([-0.5, -0.5, 0.0], [1.0, 1.0, 4.0], [1, 1, 1]);
+            for p in &mut post.nodes {
+                *p = [p[0], cos * p[1] - sin * p[2], sin * p[1] + cos * p[2] + 0.3];
+            }
+            let plate = block([-4.0, -4.0, -1.0], [8.0, 8.0, 1.0], [16, 16, 1]);
+            let parts = Parts::new(LoadCase::new("tilt"));
+            let problem = AssemblyProblem {
+                contact_distance: 0.5,
+                ..parts.problem(2, CONTACT)
+            };
+            for (order, meshes) in [
+                ("plate first", vec![plate.clone(), post.clone()]),
+                ("post first", vec![post, plate]),
+            ] {
+                let mut model = bodies(meshes);
+                let no_thread = vec![false; model.facets.len()];
+                find_interfaces(&problem, &mut model, &no_thread);
+                assert_eq!(
+                    model.interfaces.len(),
+                    usize::from(joint),
+                    "faces at {degrees} degrees, {order}: a joint is found where there is none, or \
+                     missed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_points_over_the_other_face_measure_the_joint_gap() {
+        // An 8 x 4 mm face lies 0.1 mm above a 3.7 x 4 mm one; its element edges are at x = 2, 4,
+        // the row at 4 mm in reach of the other face (0.6 mm), but not over it.
+        let parts = Parts::new(LoadCase::new("overhang"));
+        let problem = parts.problem(2, InterfaceModel::Tied);
+        let mut model = bodies(vec![
+            block([0.0, 0.0, -1.0], [3.7, 4.0, 1.0], [2, 2, 1]),
+            block([0.0, 0.0, 0.1], [8.0, 4.0, 1.0], [4, 2, 1]),
+        ]);
+        let no_thread = vec![false; model.facets.len()];
+        find_interfaces(&problem, &mut model, &no_thread);
+        let joint = &model.interfaces[0];
+        let x = |n: u32| model.mesh.nodes[n as usize][0];
+        let on_joined_facets = joint.slave.iter().flat_map(|&k| model.facets[k].nodes);
+        assert!(on_joined_facets.map(x).any(|x| x > 3.7));
+        let over = joint.pairs.iter().filter(|p| x(p.slave) < 3.7).count();
+        assert_eq!(over, 4 * 5, "a point over the face measures no gap");
+        for pair in &joint.pairs {
+            assert!(
+                x(pair.slave) < 3.7,
+                "a point {} mm beyond the edge of the face counts in the joint gap",
+                x(pair.slave) - 3.7
+            );
+            assert!((pair.g0 - 0.1).abs() < 1e-12, "play {}", pair.g0);
+        }
+    }
+
+    #[test]
+    fn a_member_that_nothing_holds_is_refused_with_its_number_and_place() {
+        let parts = Parts::new(LoadCase::new("held"));
+        let cube = |z: f64| block([0.0, 0.0, z], [1.0; 3], [1, 1, 1]);
+        // The first is clamped, the second touches it, the third stands `z` mm up.
+        let held = |z: f64, screwed_to: Option<usize>| {
+            let mut problem = parts.problem(3, CONTACT);
+            if let Some(receiver) = screwed_to {
+                let kind = FastenerKind::PrintedScrew { screw: 2, receiver };
+                problem.fasteners.push(fastener(kind, 0.0));
+            }
+            let mut model = bodies(vec![cube(0.0), cube(1.0), cube(z)]);
+            let no_thread = vec![false; model.facets.len()];
+            find_interfaces(&problem, &mut model, &no_thread);
+            let fixed: Vec<bool> = model.mesh.nodes.iter().map(|p| p[2] == 0.0).collect();
+            check_held(&problem, &model, &fixed)
+        };
+        assert_eq!(held(2.0, None), Ok(()), "a stack on a clamped member");
+        assert_eq!(held(5.0, Some(1)), Ok(()), "held by a fastener");
+        match held(5.0, None) {
+            Err(FemError::Unconstrained {
+                component,
+                location,
+                ..
+            }) => assert_eq!((component, location[2]), (2, 5.0)),
+            other => panic!("a loose member was let through to the solver: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_member_that_slides_or_lifts_off_gets_no_result() {
+        // A block pressed on the ground with 10 N at friction 0.3 holds a push of up to 3 N, at
+        // 0.5 up to 5 N; glued to it, it holds a pull, too.
+        let contact = |friction| InterfaceModel::Contact { friction };
+        for (force, interface, holds) in [
+            ([2.0, 0.0, -10.0], contact(0.3), true),
+            ([4.0, 0.0, -10.0], contact(0.3), false),
+            ([4.0, 0.0, -10.0], contact(0.5), true),
+            ([0.0, 0.0, 1.0], contact(0.3), false),
+            ([0.0, 0.0, 1.0], InterfaceModel::Tied, true),
+        ] {
+            let flat = |z: f64| {
+                crate::FacetSelector::in_box([-1.0, -1.0, z - 1e-6], [21.0, 21.0, z + 1e-6])
+            };
+            let case =
+                LoadCase::new("push")
+                    .fix("ground", flat(0.0))
+                    .force("push", flat(10.0), force);
+            let parts = Parts::new(case);
+            let problem = parts.problem(2, interface);
+            let mut model = bodies(vec![
+                block([0.0; 3], [20.0, 20.0, 5.0], [4, 4, 1]),
+                block([5.0; 3], [10.0, 10.0, 5.0], [2, 2, 1]),
+            ]);
+            let no_thread = vec![false; model.facets.len()];
+            find_interfaces(&problem, &mut model, &no_thread);
+            let (mesh, facets) = (&model.mesh, &model.facets);
+            let held = resolve_with(problem.case, mesh, facets, &mut crate::NoClassifier, false);
+            match equilibrium::solve(&problem, &model, &held.unwrap(), 5.0, 1) {
+                Ok(_) => assert!(
+                    holds,
+                    "{force:?} N moves the block away, yet it gets a stress"
+                ),
+                // Nothing resists the motion: a singular stiffness, or no equilibrium found.
+                Err(FemError::ContactNotConverged { .. }) if !holds => {}
+                Err(FemError::SolverFailed { detail })
+                    if !holds && detail.contains("NotPositiveDefinite") => {}
+                Err(e) => panic!("{force:?} N, {interface:?}: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_assembly_of_one_member_is_refused() {
+        let parts = Parts::new(LoadCase::new("one"));
+        for members in [0, 1] {
+            assert!(
+                matches!(
+                    check_problem(&parts.problem(members, CONTACT)),
+                    Err(FemError::InvalidInput { .. })
+                ),
+                "{members} member(s) analysed as an assembly: a joint nobody modelled"
+            );
+        }
+        assert_eq!(check_problem(&parts.problem(2, CONTACT)), Ok(()));
+    }
 
     #[test]
     fn quadratic_triangle_weights_partition_unity() {
@@ -1705,7 +2166,6 @@ mod tests {
             let w = tri6_weights(l);
             assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12);
         }
-        // At a corner only that corner node counts; at an edge midpoint only its mid node.
         assert_eq!(tri6_weights([0.0, 1.0, 0.0])[1], 1.0);
         let w = tri6_weights([0.5, 0.5, 0.0]);
         assert!((w[3] - 1.0).abs() < 1e-12 && w[0].abs() < 1e-12);

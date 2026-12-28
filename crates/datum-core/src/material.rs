@@ -200,7 +200,7 @@ pub enum PropertyValue {
 
 /// A tabulated engineering material: a name, a density, and a relative cost
 /// factor. All fields are plain data; the table ([`MATERIALS`]) is a `&'static`
-/// slice in a fixed, deterministic order (never a `HashMap`).
+/// slice in a fixed, deterministic order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
     /// A short, stable, human-readable name (e.g. `"PLA"`, `"Aluminium 6061"`).
@@ -358,8 +358,7 @@ pub fn property_dimension(name: &str) -> Option<Dimension> {
 }
 
 /// The material table, in a fixed, deterministic order (lightest → densest, which
-/// is also a stable, reproducible iteration order). A `&'static` slice, never a
-/// `HashMap`, so any selection over it is reproducible.
+/// is also a stable, reproducible iteration order).
 ///
 /// The densities are nominal handbook figures (g/cm³) and the cost factors are
 /// coarse RELATIVE ratios normalized to PLA = 1.0 — see the module docs for the

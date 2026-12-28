@@ -832,9 +832,7 @@ link warnings but succeeds.)
 
 These hold across the codebase; preserve them in any change:
 
-- **Determinism.** Same source ⇒ same result, always. Iteration uses `Vec` /
-  `BTreeMap`, **never** `HashMap` — never introduce a hash-ordered iteration into
-  output or IR.
+- **Determinism.** Same source ⇒ same result, always.
 - **Total, fuel-limited evaluator.** There is no I/O, no randomness, no unbounded
   loop. The evaluator is bounded by fuel; a runaway is the compile error `E0300`,
   never a hang. This is the untrusted-AI sandbox property — keep it total. Work AND

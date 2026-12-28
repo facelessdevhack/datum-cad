@@ -487,6 +487,9 @@ pub fn measurement(m: &Measurement) -> String {
     value("length", m.length, " mm");
     value("area", m.area, " mm²");
     value("volume", m.volume, " mm³");
+    if let Some(why) = &m.area_unknown {
+        lines.push(format!("area: not known: {why}"));
+    }
     if let Some([low, high]) = m.volume_between {
         lines.push(format!(
             "volume: between {} and {} mm³",
@@ -495,6 +498,9 @@ pub fn measurement(m: &Measurement) -> String {
         ));
     }
     if m.volume_open {
+        if m.area.is_none() && m.area_unknown.is_none() {
+            lines.push("area: not measured, because solids may overlap".to_string());
+        }
         lines.push("volume: not measured, because solids may overlap".to_string());
     }
     if let Some(b) = &m.bbox {

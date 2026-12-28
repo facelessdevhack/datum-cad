@@ -1256,5 +1256,91 @@ design: Design {
             "body",
         ),
     ],
+    interface_values: {
+        0: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        1: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        2: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        3: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        4: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        5: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        6: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        7: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        8: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        9: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        10: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+        11: {
+            "fit": Fit(
+                FitSymbol(
+                    "H12",
+                ),
+            ),
+        },
+    },
 }
 ----- end -----
