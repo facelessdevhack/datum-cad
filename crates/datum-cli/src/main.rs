@@ -5757,6 +5757,14 @@ fn print_motion(
                 format_args!("the loops do not close at driver {}", unit(*q)),
             );
         }
+        for u in &s.undecided {
+            report::finding(
+                "motion",
+                Status::Indeterminate,
+                &format!("  {}", Status::Indeterminate.tag()),
+                format_args!("{}", u.text(unit)),
+            );
+        }
         gaps::print(design, s, nm);
         // No `at` names the drive: say how far the one taken for it takes the others.
         if !s.partly.is_empty() {

@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.19.0] - 2026-12-28
+
+### Fixed
+
+- **A round that ends where another edge stays sharp follows the ball, or is an error.** The inner edge of a corner and one of the two edges on top of it:
+  a third of 400 random corners were off by more than 0.01 mm, up to 2.2 mm, without a word. They are measured now, and nearly all are built right, whichever
+  round comes first (#367). OpenCASCADE has the same fault.
+- **An edge that ends at the pole or the seam of a ball can be rounded**; one took 116 s to be refused and is built in 0.2 s now (#368).
+
+**Whoever exported a body with such a corner should look at the file again.** Some that were right change by up to 0.02 mm.
+
+## [0.46.18.0] - 2026-12-28
+
+### Fixed
+
+- **`datum export` prints no bought part any more** when it is moved together with a printed one (#264). A part that is fused from a printed and a bought one
+  is one body and is printed whole; the new warning W0492 says so.
+- **The parts of `reference(union(a, b))` are bought parts**: an `attach` on the group fixes each of them, and they are no longer LOOSE (#378).
+- **The mounting steps say how a part is fastened to a bought one**, for example "Bond `horn` to `servo` with adhesive" instead of "Put `horn` in place" (#199).
+
+## [0.46.17.0] - 2026-12-28
+
+### Fixed
+
+- **A machine with closed loops gets the same motion check wherever in its range it is drawn** (a parallelogram, a slider-crank, a carrier on cranks). datum
+  follows the linkage from the drawn pose in steps that it checks, and no longer takes eight equal jumps. Some sweeps that did not end are checked in seconds.
+- **A linkage no longer passes on the wrong branch.** Where it can go two ways, or datum cannot show that it gets to a position, the sweep is `INDETERMINATE`
+  and says at which driver value. A position where no closed pose is found, or only one with a joint out of its range, is still a failure. A range on a passive
+  joint now decides which way a linkage goes out of a dead centre. Known exceptions that start exactly in a dead centre are left to a later change.
+- **A force balance says why a pose was not reached** (W0830 or E0842) before it says that there is none.
+
 ## [0.46.16.0] - 2026-12-28
 
 ### Fixed

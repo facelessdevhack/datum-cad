@@ -179,8 +179,14 @@ fn swept(ranges: [(f64, f64); 3], order: [usize; 3]) -> Vec<(f64, f64, bool)> {
     let base = crate::mechanism::solve_pose(&design, &graph, &[]);
     let (solved, _) = crate::assembly::walk_with(&design, &graph, &base.coords);
     let values = crate::mechanism::joint_values(&design, &graph, &solved);
-    let pose = |o: &[CoordOverride]| crate::motion_check::placements_at(&design, &graph, o);
-    let (motions, _) = choose(&design, &graph, &ranged, &values, &pose, usize::MAX);
+    let posing = Posing {
+        design: &design,
+        actual: &design,
+        graph: &graph,
+        base: &solved,
+        finished: None,
+    };
+    let (motions, _) = choose(&posing, &ranged, &values, usize::MAX);
     let mut drives: Vec<&Drive> = motions.iter().flat_map(|(_, d)| d).collect();
     drives.sort_by_key(|d| order[d.joint]);
     let joints: Vec<usize> = drives.iter().map(|d| order[d.joint]).collect();

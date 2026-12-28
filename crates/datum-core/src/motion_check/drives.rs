@@ -18,9 +18,60 @@
 //! to its ends is swept as far as they can, where it gets to poses that no other sweep has.
 
 use super::{along, continuous_turns, initial_samples, SweepSample};
-use crate::assembly::AssemblyGraph;
+use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::ir::{Design, MechKind};
-use crate::mechanism::CoordOverride;
+use crate::mechanism::{CoordOverride, Halt, Route, Stop};
+use crate::spring_statics::FinishedStatics;
+use std::sync::Arc;
+
+/// How the poses of a sweep are solved.
+pub(super) struct Posing<'a> {
+    pub design: &'a Design,
+    /// The same with its springs.
+    pub actual: &'a Design,
+    pub graph: &'a AssemblyGraph,
+    /// The built pose.
+    pub base: &'a SolveResult,
+    /// Set where the forces settle the poses.
+    pub finished: Option<&'a FinishedStatics>,
+}
+
+impl Posing<'_> {
+    /// The parts with the driver of `route` at `v`, where the linkage gets there.
+    pub(super) fn at(&self, route: &Route, v: f64) -> SweepSample {
+        super::settled_pose(
+            self.design,
+            self.actual,
+            self.graph,
+            self.base,
+            self.finished,
+            (route, v),
+        )
+    }
+
+    /// Why [`Posing::at`] has no pose there. (The settled poses are solved without a route.)
+    pub(super) fn stop(&self, route: &Route, v: f64) -> Option<Stop> {
+        let (design, graph) = (self.design, self.graph);
+        let pose = match self.finished {
+            Some(_) => {
+                crate::mechanism::solve_geometric_pose(self.actual, graph, &route.overrides(v))
+            }
+            None => crate::mechanism::solve_pose_on(design, graph, route, v),
+        };
+        pose.stop
+    }
+
+    /// A pose with the coordinates `fixed`, whether or not the linkage is known to get there.
+    fn closed(&self, fixed: &[CoordOverride]) -> Option<SolveResult> {
+        if let Some(model) = self.finished {
+            let settled = model.settle(self.actual, self.graph, fixed);
+            return settled.ok()?.map(|s| s.solved);
+        }
+        let pose = crate::mechanism::solve_pose(self.design, self.graph, fixed);
+        let solved = crate::assembly::walk_with(self.design, self.graph, &pose.coords).0;
+        pose.converged.then_some(solved)
+    }
+}
 
 /// The ranged joints that move together, and which of them drive.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,8 +93,14 @@ pub fn motions(design: &Design, graph: &AssemblyGraph) -> Vec<Motion> {
     let base = crate::mechanism::solve_pose(design, graph, &[]);
     let (solved, _) = crate::assembly::walk_with(design, graph, &base.coords);
     let base_values = crate::mechanism::joint_values(design, graph, &solved);
-    let pose = |o: &[CoordOverride]| super::placements_at(design, graph, o);
-    choose(design, graph, &ranged, &base_values, &pose, usize::MAX)
+    let posing = Posing {
+        design,
+        actual: design,
+        graph,
+        base: &solved,
+        finished: None,
+    };
+    choose(&posing, &ranged, &base_values, usize::MAX)
         .0
         .into_iter()
         .map(|(motion, _)| motion)
@@ -118,6 +175,8 @@ pub(super) struct Drive {
     /// What it is taken through: its range, or the stretch of it that the others can follow.
     pub range: (f64, f64),
     pub qs: Vec<f64>,
+    /// Its way over that range.
+    pub route: Arc<Route>,
     /// Why these samples cannot resolve the motion ([`initial_samples`]).
     pub undersampled: Option<String>,
     pub poses: Vec<SweepSample>,
@@ -125,6 +184,8 @@ pub(super) struct Drive {
     pub moved_with: Vec<usize>,
     /// The coordinate of every joint at every sample, a pivot's turn as it runs.
     values: Vec<Vec<Option<f64>>>,
+    /// Some sample has no pose for a reason that is no failure ([`super::Undecided`]).
+    undecided: bool,
 }
 
 /// The travel of a joint over a sweep: its ends, and how far the true ones may lie beyond them
@@ -232,24 +293,21 @@ impl Drive {
 }
 
 /// The motions of the `ranged` joints with their drives at the starting samples, in the order of
-/// the drives; `pose_at` places the parts. At most `most` drives: the first joint left out for
-/// that is the second result.
+/// the drives. At most `most` drives: the first joint left out for that is the second result.
 #[allow(clippy::type_complexity)]
 pub(super) fn choose(
-    design: &Design,
-    graph: &AssemblyGraph,
+    posing: &Posing<'_>,
     ranged: &[usize],
     base_values: &[Option<Vec<f64>>],
-    pose_at: &(dyn Fn(&[CoordOverride]) -> SweepSample + Sync),
     most: usize,
 ) -> (Vec<(Motion, Vec<Drive>)>, Option<usize>) {
+    let design = posing.design;
     let stated = |j: usize| design.mech_joints[j].at.is_some();
     let probe = Probe {
         design,
-        graph,
+        posing,
         ranged,
         base_values,
-        pose_at,
     };
     let mut order: Vec<usize> = ranged.iter().copied().filter(|&j| stated(j)).collect();
     order.extend(ranged.iter().copied().filter(|&j| !stated(j)));
@@ -308,10 +366,9 @@ pub(super) fn choose(
 /// Takes the joints of one assembly through their ranges.
 struct Probe<'a> {
     design: &'a Design,
-    graph: &'a AssemblyGraph,
+    posing: &'a Posing<'a>,
     ranged: &'a [usize],
     base_values: &'a [Option<Vec<f64>>],
-    pose_at: &'a (dyn Fn(&[CoordOverride]) -> SweepSample + Sync),
 }
 
 impl Probe<'_> {
@@ -321,20 +378,15 @@ impl Probe<'_> {
     }
 
     fn over(&self, j: usize, range: (f64, f64)) -> Drive {
-        let Probe {
-            design,
-            graph,
-            ranged,
-            base_values,
-            pose_at,
-        } = *self;
-        at_samples(design, graph, ranged, base_values, pose_at, j, range)
+        at_samples(self.posing, self.ranged, self.base_values, j, range)
     }
 
     /// [`Probe::over`] a short range beside the pose at `from`: the turns are counted on from there.
     fn beside(&self, j: usize, from: f64, to: f64) -> Drive {
-        let (_, solved) = (self.pose_at)(&[(j, 0, from)]);
-        let base_values = &crate::mechanism::joint_values(self.design, self.graph, &solved);
+        let (_, solved) = self
+            .posing
+            .at(&Route::new(j, Vec::new(), (from, from)), from);
+        let base_values = &crate::mechanism::joint_values(self.design, self.posing.graph, &solved);
         let range = (from.min(to), from.max(to));
         Probe {
             base_values,
@@ -368,7 +420,7 @@ impl Probe<'_> {
         [step, 0.6 * step].iter().all(|by| {
             let mut at = held.to_vec();
             at.push((k, 0, v + by));
-            (self.pose_at)(&at).0.is_some()
+            self.posing.closed(&at).is_some()
         })
     }
 
@@ -392,6 +444,11 @@ impl Probe<'_> {
             can = vec![can.swap_remove(i)];
         }
         for d in cannot {
+            // (Its sweep says where it is not decided.)
+            if d.undecided && !none && !can.iter().any(|o| o.covers(design, d.joint)) {
+                can.push(d);
+                continue;
+            }
             let Some(part) = self.as_far_as_followed(&d) else {
                 continue;
             };
@@ -501,9 +558,8 @@ impl Probe<'_> {
     /// its own and the end of the range that it is beyond. `None`: the loops do not close.
     fn pushed_out(&self, fixed: &[CoordOverride]) -> Option<Vec<(usize, f64, f64)>> {
         let design = self.design;
-        let (posed, solved) = (self.pose_at)(fixed);
-        posed?;
-        let values = crate::mechanism::joint_values(design, self.graph, &solved);
+        let solved = self.posing.closed(fixed)?;
+        let values = crate::mechanism::joint_values(design, self.posing.graph, &solved);
         let out = values.iter().enumerate().filter_map(|(k, v)| {
             let (lo, hi) = design.mech_joints[k].range?;
             let v = counted(design, k, v.as_ref()?.first().copied()?);
@@ -532,15 +588,15 @@ impl Probe<'_> {
 }
 
 fn at_samples(
-    design: &Design,
-    graph: &AssemblyGraph,
+    posing: &Posing<'_>,
     ranged: &[usize],
     base_values: &[Option<Vec<f64>>],
-    pose_at: &(dyn Fn(&[CoordOverride]) -> SweepSample + Sync),
     j: usize,
     range: (f64, f64),
 ) -> Drive {
     use rayon::prelude::*;
+    let (design, graph) = (posing.design, posing.graph);
+    let route = Arc::new(Route::new(j, Vec::new(), range));
     // (Along a path as many more as its turning asks for: whole laps are one pose.)
     let (qs, undersampled) = initial_samples(design, j, range);
     // Where the path bends to and fro between two samples, what moves with it is looked for
@@ -549,14 +605,18 @@ fn at_samples(
         .filter(|_| ranged.len() > 1)
         .map(|rail| along::off_phase(rail, &qs))
         .unwrap_or_default();
-    let poses: Vec<SweepSample> = qs.par_iter().map(|&v| pose_at(&[(j, 0, v)])).collect();
+    let poses: Vec<SweepSample> = qs.par_iter().map(|&v| posing.at(&route, v)).collect();
+    let undecided = (qs.par_iter().zip(&poses))
+        .filter(|(_, (p, _))| p.is_none())
+        .filter_map(|(&v, _)| posing.stop(&route, v))
+        .any(|s| !matches!(s.why, Halt::Ends | Halt::OutOfRange));
     let raw = |solved: &crate::assembly::SolveResult| {
         crate::mechanism::joint_values(design, graph, solved)
     };
     let probes: Vec<_> = poses
         .iter()
         .map(|(_, solved)| raw(solved))
-        .chain(between.iter().map(|&v| raw(&pose_at(&[(j, 0, v)]).1)))
+        .chain(between.iter().map(|&v| raw(&posing.at(&route, v).1)))
         .collect();
     // A joint that comes back to where it was at the far end (a slider-crank's slide over a
     // symmetric crank range, a pivot turned a full turn) still moves in between. A pivot's turn
@@ -592,10 +652,12 @@ fn at_samples(
         joint: j,
         range,
         qs,
+        route,
         undersampled,
         poses,
         moved_with,
         values,
+        undecided,
     }
 }
 
