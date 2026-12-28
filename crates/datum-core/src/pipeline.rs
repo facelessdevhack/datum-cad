@@ -332,6 +332,9 @@ fn run_semantic_phases(
                 }
             }
         }
+        // A part whose place in a stack of plates is not known (W0370).
+        let unplaced = crate::stack_height::warnings(&eval.design, machines);
+        result.diagnostics.extend(unplaced);
         // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
         let [not_followed, on_one_part] =
             crate::seating::diagnostics(&eval.design, &roots, &checked);

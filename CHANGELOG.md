@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.38.0] - 2026-12-28
+
+### Fixed
+
+- **Bolted plates with a label, a notch, a pocket or a boss stand on each other, not in each other.** The height of a plate was read from its
+  construction, which knows no `cut`; such a plate counted as 0 mm high. Now it is measured: the next part comes to lie where flat faces meet over at
+  least 1 mm² (#148).
+- **A plate that is drawn off Z = 0 no longer floats above the one below it**, with an assembly that says OK (#496).
+- Groups that are moved as a whole, stacks of three and more, and `optimize` get the same heights.
+
+### Added
+
+- `E0369`: the height of a plate cannot be told (a slope, an edge). `datum assembly` and `datum verify` end undecided and name the parts, `build` and
+  `export` write nothing; `datum check` warns with `W0370`. Give the bolt a locator then.
+
 ## [0.46.37.0] - 2026-12-28
 
 ### Changed

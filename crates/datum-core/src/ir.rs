@@ -3019,6 +3019,9 @@ pub struct Design {
     pub seated: BTreeMap<ShapeId, ShapeId>,
     /// The seats that this evaluation builds those groups with; empty once it is over. Not rendered.
     pub(crate) seats: crate::seating::Seats,
+    /// The heights of the parts that mates without locators stack, where they had to be measured
+    /// ([`crate::stack_height`]). Rendered only when there are any.
+    pub stacks: crate::stack_height::Stacks,
 }
 
 /// One `place(x);`: the machine stands in `x`. It is put together outside and set into it as a whole, so
@@ -3260,6 +3263,7 @@ impl std::fmt::Debug for Design {
             build_chains: _,
             seated,
             seats: _,
+            stacks,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -3379,6 +3383,10 @@ impl std::fmt::Debug for Design {
         // Only a design with a connector inside a part that moves something renders them.
         if !seated.is_empty() {
             d.field("seated", seated);
+        }
+        // Only a design whose stacks were measured renders them.
+        if !stacks.is_empty() {
+            d.field("stacks", stacks);
         }
         d.finish()
     }

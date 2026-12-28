@@ -7001,6 +7001,10 @@ fn lower_root(
     backend: &mut impl GeometryBackend,
     root: ShapeId,
 ) -> Result<Lowered, Vec<Diagnostic>> {
+    let open = crate::stack_height::open_inside(design, root);
+    if !open.is_empty() {
+        return Err(open);
+    }
     let mut lowerer = Lowerer::new(design, backend);
     lowerer.root = Some(root);
     lowerer.poses = MemberTransforms::to_lower(design, root).map_err(|d| vec![d])?;
@@ -8203,18 +8207,17 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // than a coincident-face sliver. A blank with no IR-knowable on-axis extent (an
         // imported B-rep, a union, an XY move off the bore axis, or a rotation off `+Z`)
         // is E0465 — never a silent shallow / mispositioned pocket.
-        let (z0, z1) =
-            crate::history::shape_z_interval(self.design, blank_id).ok_or_else(|| {
-                Diagnostic::error(
-                    "bore_hole cannot determine the blank's +Z extent on the bore axis: the blank \
+        let (z0, z1) = crate::history::bore_span(self.design, blank_id).ok_or_else(|| {
+            Diagnostic::error(
+                "bore_hole cannot determine the blank's +Z extent on the bore axis: the blank \
                  is not a cylinder/box/gear-derived solid on the +Z axis at the origin. A +Z \
                  move is fine and a rotation about +Z is fine, but an XY move (off the bore \
                  axis), a rotation off +Z, a union, or an imported B-rep has no IR-knowable \
                  through-extent — bore a single heightable blank, or bore BEFORE you union/import.",
-                    span,
-                )
-                .with_code("E0465")
-            })?;
+                span,
+            )
+            .with_code("E0465")
+        })?;
         let span_z = z1 - z0;
         let margin = 1.0_f64.max(span_z * 0.1);
         let cutter_height = span_z + 2.0 * margin;

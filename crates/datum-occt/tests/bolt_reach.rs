@@ -197,6 +197,7 @@ fn turned(s: Solid) -> Solid {{ return rotate(s, 1, 2, 0, {turn}deg); }}
         );
         let path = dir.join("design.datum");
         std::fs::write(&path, &source).unwrap();
+        datum_occt::measure_stacks();
         let r = compile_path(&path);
         assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
         r.design.expect("an IR")
@@ -790,6 +791,7 @@ fn it() -> Part {{
         );
         let path = dir.join("design.datum");
         std::fs::write(&path, source).unwrap();
+        datum_occt::measure_stacks();
         let r = compile_path(&path);
         assert!(r.accepted(), "{:?}", r.diagnostics);
         let d = r.design.expect("an IR");
@@ -940,6 +942,7 @@ impl Deep {
         let source = import + &source(&body);
         let path = dir.join("design.datum");
         std::fs::write(&path, &source).unwrap();
+        datum_occt::measure_stacks();
         let r = compile_path(&path);
         assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
         r.design.expect("an IR")
@@ -1119,6 +1122,7 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
         );
         let path = dir.join("design.datum");
         std::fs::write(&path, base + &lid + &source(&body)).unwrap();
+        datum_occt::measure_stacks();
         let d = compile_path(&path).design.expect("an IR");
         let g = build_graph(&d);
         solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new())
