@@ -1042,9 +1042,9 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
   on the way. Give them play, or make the stop a real face.
 - ``… the finished geometry does not show the `rail`'s guide inside its carriage's bore nor its carriage's
-  tenon held in a groove of its guide …`` of a carriage that grips a bar from outside: name the sides of the
-  `rail` the other way round, `rail(sled, base, -65mm, 0mm)` for `rail(base, sled, 0mm, 65mm)`, or put the
-  groove into the guide and the foot on the carriage. Longer locators do not help there.
+  tenon held in a groove of its guide …``: name first the side of the `rail` that goes round the other (the
+  groove, the sleeve, the bore). For a sled that grips the bar of its base that is `rail(sled, base, -65mm, 0mm)`,
+  not `rail(base, sled, 0mm, 65mm)`. Longer locators do not help there.
 - ``part #… is in the way, but its own retention is not proven``: hold that part first.
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of

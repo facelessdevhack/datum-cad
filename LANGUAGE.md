@@ -2251,7 +2251,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
-| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: there `datum assembly` proves that nothing collides, and prints the smallest gap it saw of each pair (`gap:`, §9.5). Only inside `obligation(...)`, else `E0313` |
+| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: of that `datum assembly` proves that nothing collides, and the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³), what the solids of one part share counted once; an assembly sums its parts — same restriction as `clearance` (`E0313`) |
@@ -2545,7 +2545,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
-| `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
+| `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; pass the same variables that were `cut` and `fuse`d, a second call of their function makes other solids; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
 | `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub's part turns about the axle's `+Z`: `pivot(provide(base.pin, Fit { d: 8mm }, m), provide(arm.bore, Fit { d: 8.6mm }, m), -90deg, 90deg);` (§9.5) |
 | `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
 | `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
@@ -3833,10 +3833,10 @@ alone is loose: use a `rail`, or a second `slide` on a parallel rod.
 **`rail(guide, carriage, lo, hi [, at])`** — the same on a guide that lets nothing turn: a square
 bar, a groove with lips, a dovetail. **Held:** the guide's part, or one fixed to it, must stop the
 carriage at BOTH ends while it is still on the guide: an end wall, and a cap that goes on after the
-carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. That it cannot leave
-sideways is proven for a bar in a closed bore of the carriage and for a foot of the carriage in a groove
-with lips. One that grips a bar from outside stays `UNPROVEN`: name the sides the other way round,
-`rail(sled, base, -65mm, 0mm)` for `rail(base, sled, 0mm, 65mm)`.
+carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. Name first the side
+that goes ROUND the other, a groove with lips, a sleeve, a bore: else it is often `UNPROVEN` that the
+carriage cannot leave sideways. For a sled that grips the bar of its base that is
+`rail(sled, base, -65mm, 0mm)`, not `rail(base, sled, 0mm, 65mm)`; a square bar goes either way.
 
 **`rest(support, part)`** — the part is set down on the support: its frame's `+Z` points up out of
 the support (within 45° of the ground's `+Z`, else `E0775`). **Held** by its weight, which is

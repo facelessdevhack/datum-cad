@@ -48,7 +48,7 @@ fn lift(weight: Force = 0N, at: Length = 0mm) -> Part {
 fn main() {
     process fdm;
     emit lift();
-    emit lift(5N);                            // the same machine under load
+    emit lift(5N);                            // the same under load
 }
 ```
 
@@ -60,13 +60,13 @@ each other, origin and axes. A joint turns about, or travels along, the mark's `
 
 | Connector | Joins |
 | --- | --- |
-| `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One leaves the spin free: use two |
-| `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw: the very solids you cut out and fused in |
+| `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two |
+| `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw. Pass the same variables you `cut` and `fuse`d, not new calls |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns |
-| `rail(guide, part, lo, hi[, at])` | travels: `part` has a closed bore on a bar, or a foot in a groove. If it grips a bar from outside, name the two the other way round |
+| `rail(around, inside, lo, hi[, at])` | travels. Name first the side that goes ROUND the other (groove, sleeve, bore); a square bar goes either way |
 | `slide(rod, part, lo, hi[, at])` | travels on a round rod and can spin: use two |
 | `nest(pocket, part)` · `rest(support, part)` | lies in a pocket that something closes · set down |
-| `attach(part, reference)` | a keep-out, a workpiece, a bought part: on a moving part it is swept with it |
+| `attach(part, reference)` | a keep-out, a workpiece, a bought part: swept along with its part |
 
 - **Held:** a hub or carriage must be stopped on BOTH sides by the part with the pin or guide, or by one fixed to it (`base` and
   `cap` above), at every angle it can turn to. A linkage does not count as a stop.
@@ -84,7 +84,7 @@ each other, origin and axes. A joint turns about, or travels along, the mark's `
 | `point_distance(goal, tip, (guide, hub, 33mm))` | where the drive stands at 33 mm; without that: always |
 | `frame_angle(goal, tip)` · `backtrack(from, to, tip)` | always: how far it turns · goes back (`datum help 9.8`) |
 | `drive_force(guide, hub)` · `drive_torque(axle, hub)` | always: what holds the drive against the `load`s. Signed: write both limits |
-| `clearance(a, b)` | only where the machine is built |
+| `clearance(a, b)` | where the machine is built; the `gap:` line under it has the smallest on the way |
 
 For a gap to a keep-out all the way, draw the keep-out that much larger. With a `load` or a spring places are undecided: `emit`
 the machine without and with it, as above.
@@ -111,5 +111,5 @@ NOT checked: what play does to a place, friction, weight without a `load`, stren
 - Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts and the position.
 - Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not known.
 - `W0830` under a `load`, where the drive turns or moves a linkage: a right design ends in exit `3`, too. The force was measured at
-  hundreds of poses, not between them; a sweep of your own adds nothing.
+  hundreds of poses, not between them; your own sweep adds nothing.
 - Else: `datum help rail`, `datum help E0366`.
