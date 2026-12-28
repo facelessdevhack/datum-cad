@@ -705,14 +705,12 @@ fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
     assert!(r.detail.contains("mm³ at (60, 0, 3)"), "{}", r.detail);
 }
 
-// Value: protects=a part that is measured as it is lowered by itself is so measured only when the
-// deliverable that holds it is lowered alike; fails_when=the connectors of one deliverable set the
-// members of a union inside the part apart (its volume reads twice), which stand in one place in the
-// other one; why_new=above the union itself is asked about; seam=VolumeMemo::settled;
-// no_claim=measuring it as that deliverable holds it, a part with the two connected members themselves
-// (E0338, datum-core seating.rs)
+// Value: protects=a part is measured as it was built whatever another deliverable does with what is in
+// it; fails_when=the connectors of one deliverable set the members of a union inside the part apart (its
+// volume reads twice), which stand in one place; why_new=above the union itself is asked about;
+// seam=Layout; no_claim=a part with the two connected members themselves (datum-core seating.rs)
 #[test]
-fn a_part_that_a_deliverable_builds_differently_is_not_decided() {
+fn a_part_is_measured_as_it_was_built_beside_an_assembly_of_what_is_in_it() {
     // The part has g1 and a copy of g2 in one place: 17^2 pi * 6.5 = 5902 mm^3.
     let measured = |last: &str| {
         verdicts(&gears(&format!(
@@ -728,8 +726,8 @@ fn a_part_that_a_deliverable_builds_differently_is_not_decided() {
     };
     // `last` leaves g1 where it was built.
     assert_eq!(measured("g1, g2"), [Status::Fail]);
-    // `last` moves g1 by 60 mm, and so does the lowering of the part by itself: 10895 mm^3.
-    assert_eq!(measured("g2, g1"), [Status::Indeterminate]);
+    // `last` moves g1 by 60 mm, and not the one in the part.
+    assert_eq!(measured("g2, g1"), [Status::Fail]);
 }
 
 // Value: protects=how close the volume of many overlapping solids is told: a frame whose bars overlap

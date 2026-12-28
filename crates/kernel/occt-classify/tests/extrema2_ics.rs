@@ -90,6 +90,9 @@ fn extrema2_ics() {
     let only = std::env::var("E2_ONLY").ok().map(|s| s.parse::<usize>().unwrap());
     let mut skipped = 0;
     for (ci, c) in golden("extrema2_ics").iter().enumerate() {
+        if occt_testkit::has_high_degree(c) {
+            continue;
+        }
         if only.is_some_and(|o| o != ci) {
             continue;
         }

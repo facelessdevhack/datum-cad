@@ -11,14 +11,18 @@ use occt_gp::{Pnt, XYZ};
 use occt_gprop::brep_gprop::linear_properties;
 use occt_parallel::work;
 use occt_topo::brep::tool as bt;
-use occt_topo::top_exp::{map_shapes_and_ancestors, vertices};
-use occt_topo::{Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, Shape, ShapeEnum, Vertex};
+use occt_topo::top_exp::{map_shapes, map_shapes_and_ancestors, vertices};
+use occt_topo::{
+    Edge, Explorer, Face, IndexedDataMapOfShapeListOfShape, IndexedMapOfShape, Shape, ShapeEnum,
+    Vertex,
+};
 
 use crate::bounds::tight_box;
 use crate::brep::is_valid;
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{a_try, called, fail, Answer, Failure, Result};
-use crate::history::FaceHist;
+use crate::facets::seams_joined;
+use crate::history::{faces_of, FaceHist};
 use crate::integral::area_properties;
 use crate::meshes::triangles_within;
 use crate::overrun::runs_into;
@@ -26,6 +30,7 @@ use crate::regions::{curve_of, edges_of_region, length_of};
 use crate::viewer::display::normal_on_edge;
 use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
+use occt_shapeupgrade::UnifySameDomain;
 
 /// The tolerance of an offset.
 const OFFSET_TOLERANCE: f64 = 1.0e-3;
@@ -78,7 +83,7 @@ const GUIDE_SAG: f64 = 1.0e-3;
 /// How far apart (mm) the faces of a round may lie where they meet, for it to be taken without a look at the other ways:
 /// a hundred times what the kernel is asked for.
 const GAP: f64 = 1.0e-2;
-/// How far (mm) a free surface of a round, or the one that closes its end, may lie from the ball that rolls.
+/// How far (mm) a free surface of a round, or the one that closes its end or a corner, may lie from the ball that rolls.
 const PATCH: f64 = 1.0e-2;
 /// The deflection of the triangles that prove a round with a wider gap.
 const PROOF_DEFLECTION: f64 = 1.0e-2;
@@ -378,6 +383,67 @@ fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool
     Ok(Err((failure, blends.swap_remove(0))))
 }
 
+/// The edges of `s`, in the order of the kernel's map.
+fn edges_of(s: &Shape) -> IndexedMapOfShape {
+    let mut edges = IndexedMapOfShape::new();
+    map_shapes(s, ShapeEnum::Edge, &mut edges);
+    edges
+}
+
+/// A round of a body whose flush faces were joined first.
+struct OnJoined {
+    /// A copy of the body, and how its faces were joined.
+    before: Shape,
+    joined: UnifySameDomain,
+    result: Shape,
+    blend: Blend,
+}
+
+/// Rounds `edges` of `solid`, whose own round was refused, with its flush faces joined, as [`rounded`] does it. Two bodies
+/// that were fused on a common ground have three faces there. Where their walls meet, the lines of the rounds then lie on
+/// different faces and never cross, and the kernel has no ring for the corner.
+///
+/// Nothing where no faces lie flush, and where that round is refused as well.
+fn rounded_on_joined(solid: &Shape, edges: &[Edge], size: f64) -> Answer<Option<OnJoined>> {
+    let (before, Some(joined)) = seams_joined(solid)? else {
+        return Ok(None);
+    };
+    let after = joined.shape().clone();
+    if faces_of(&after).extent() == faces_of(&before).extent() {
+        return Ok(None);
+    }
+    // The edges that are left of the chosen ones, in their order. (Those of a copy are in the same order. A seam between flush
+    // faces is gone, and there is nothing to round. Edges that became one were one tangent chain before.)
+    let (was, now, is) = (edges_of(solid), edges_of(&before), edges_of(&after));
+    let mut left: Vec<usize> = Vec::new();
+    for edge in edges {
+        work::tick();
+        let edge = now.find_key(was.find_index(edge));
+        let became = joined.history().modified(edge);
+        left.push(is.find_index(became.first().unwrap_or(edge)));
+    }
+    left.sort_unstable();
+    left.dedup();
+    let edges: Vec<Edge> = (left.iter().filter(|&&k| k > 0))
+        .map(|&k| Edge::from_shape_unchecked(is.find_key(k).clone()))
+        .collect();
+    let Some(first) = prepared(&after, &edges, size, false, WAYS[0]) else {
+        return Ok(None);
+    };
+    let Ok((result, mut blend)) = rounded(&after, first, &edges, size, false)? else {
+        return Ok(None);
+    };
+    if runs_into(&after, &result, blend.op_mut())?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(OnJoined {
+        before,
+        joined,
+        result,
+        blend,
+    }))
+}
+
 /// The edge of `solid` whose middle is nearest to each key `[x, y, z, length]`.
 fn edges_by_keys(solid: &Shape, keys: &[f64]) -> Answer<Vec<Edge>> {
     if keys.is_empty() || !keys.len().is_multiple_of(4) {
@@ -444,9 +510,12 @@ impl OcctCtx {
             Some(first) => rounded(&solid, first, &edges, size, chamfer)?,
             None => fail!("the kernel does not take one of the edges"),
         };
-        let (result, mut blend) = match made {
+        let (result, blend) = match made {
             Ok(made) => made,
             Err((failure, blend)) => {
+                if let Some(made) = self.blend_on_joined(h, &solid, &edges, size, chamfer)? {
+                    return Ok(made);
+                }
                 let selected = if keys.is_some() { "selected " } else { "" };
                 let detail = fault_detail(&blend).unwrap_or_default();
                 fail!(
@@ -455,6 +524,19 @@ impl OcctCtx {
                 );
             }
         };
+        self.keep_blend(h, solid, result, blend, size, chamfer)
+    }
+
+    /// Keeps the round or bevel `result` of `solid`, a copy of solid `h`, unless it runs into a wall beside its edge.
+    fn keep_blend(
+        &mut self,
+        h: usize,
+        solid: Shape,
+        result: Shape,
+        mut blend: Blend,
+        size: f64,
+        chamfer: bool,
+    ) -> Answer<usize> {
         if !chamfer {
             if let Some([x, y, z]) = runs_into(&solid, &result, blend.op_mut())? {
                 fail!(
@@ -465,6 +547,31 @@ impl OcctCtx {
         }
         let hist = FaceHist::of_builder(&result, &[(h, solid)], |face| blend.op().modified(face));
         self.push(result, hist)
+    }
+
+    /// The round of `edges` of `solid`, a copy of solid `h`, with its flush faces joined first, where that gives one.
+    fn blend_on_joined(
+        &mut self,
+        h: usize,
+        solid: &Shape,
+        edges: &[Edge],
+        size: f64,
+        chamfer: bool,
+    ) -> Answer<Option<usize>> {
+        if chamfer {
+            return Ok(None);
+        }
+        let Some(on) = rounded_on_joined(solid, edges, size)? else {
+            return Ok(None);
+        };
+        // (Of flush faces that became one the first is named.)
+        let hist = FaceHist::of_builder(&on.result, &[(h, on.before)], |face| {
+            let now = on.joined.history().modified(face);
+            let mut all = on.blend.op().modified(now.first().unwrap_or(face));
+            all.extend(now.iter().cloned());
+            all
+        });
+        self.push(on.result, hist).map(Some)
     }
 
     /// Solid `h` with all its edges rounded.
@@ -555,27 +662,26 @@ impl OcctCtx {
         if !is_valid(&solid)? {
             fail!("the input solid is not a valid B-rep (BRepCheck), so it cannot be rounded reliably");
         }
-        let (result, mut blend) = build_round(&solid, &selected, size, chamfer)?;
-        if !chamfer {
-            if let Some([x, y, z]) = runs_into(&solid, &result, blend.op_mut())? {
-                fail!(
-                    "the round of {size} mm runs into a wall beside the edge, such as that of a hole, at \
-                     ({x:.3}, {y:.3}, {z:.3}): make it smaller, or cut the hole after the round"
-                );
+        let (result, blend) = match build_round(&solid, &selected, size, chamfer)? {
+            Ok(made) => made,
+            Err((failure, blend)) => {
+                if let Some(made) = self.blend_on_joined(h, &solid, &selected, size, chamfer)? {
+                    return Ok(made);
+                }
+                let mut detail = fault_detail(&blend).unwrap_or_default();
+                if detail.is_empty() {
+                    detail =
+                        alone_detail(&solid, &blend, &selected, size, chamfer).unwrap_or_default();
+                }
+                fail!("{failure}{detail}");
             }
-        }
-        let hist = FaceHist::of_builder(&result, &[(h, solid)], |face| blend.op().modified(face));
-        self.push(result, hist)
+        };
+        self.keep_blend(h, solid, result, blend, size, chamfer)
     }
 }
 
 /// Rounds the chains of exactly the `selected` edges, or says why it cannot.
-fn build_round(
-    solid: &Shape,
-    selected: &[Edge],
-    size: f64,
-    chamfer: bool,
-) -> Answer<(Shape, Blend)> {
+fn build_round(solid: &Shape, selected: &[Edge], size: f64, chamfer: bool) -> Answer<Made> {
     let mut blend = Blend::new(solid, chamfer, WAYS[0]);
     let mut failure = None;
     for edge in selected {
@@ -586,6 +692,7 @@ fn build_round(
                     format!("the kernel failed: {what}")
                 }
                 Failure::Coded(_, what) => what,
+                e @ Failure::Between(..) => e.told("fillet"),
             });
         }
     }
@@ -618,15 +725,7 @@ fn build_round(
         let first = diags(exits)?.swap_remove(0).1;
         fail!(whole "E0483: the round would propagate along a tangent chain to {} edge(s) outside the region — the chain leaves the region at the edge {first}; outside: {}; selected: {} — enlarge the region to cover the whole tangent chain (the kernel rounds a tangent chain as a whole; it cannot stop part-way along it)", escaped.len(), describe(&escaped)?, describe(selected)?);
     }
-    let (failure, blend) = match rounded(solid, blend, selected, size, chamfer)? {
-        Ok(done) => return Ok(done),
-        Err(refused) => refused,
-    };
-    let mut detail = fault_detail(&blend).unwrap_or_default();
-    if detail.is_empty() {
-        detail = alone_detail(solid, &blend, selected, size, chamfer).unwrap_or_default();
-    }
-    fail!("{failure}{detail}");
+    rounded(solid, blend, selected, size, chamfer)
 }
 
 /// What a fillet tells about why it failed.

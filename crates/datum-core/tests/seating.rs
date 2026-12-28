@@ -2,7 +2,9 @@
 //! rejected with an error that names it (`E0336`, `E0337`, `E0338`). Kernel-free: the solved
 //! poses are what every build, export and check places the parts by.
 
-use datum_core::assembly::{build_graph, solve, Transform};
+use datum_core::assembly::{build_graph, build_graph_for, solve, Transform};
+use datum_core::geom::member_transforms;
+use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::pipeline::{compile, CompileResult};
 
 const HEAD: &str = "struct S { d: Length }
@@ -263,33 +265,50 @@ const WRAPPED: [&str; 11] = [
     "assembly(post, move(union(base, lid), 50mm, 0mm, 0mm))",
 ];
 
-// Value: protects=a connector inside a group that no assembly solves is an error where it would move a part; fails_when=the connector is dropped and the part stays where it was built; why_new=new code; seam=none; no_claim=none
+// Value: protects=in a group inside a part the parts stand in the seats of their connectors, whatever is made of the group; fails_when=only the parts of an assembly are placed, or the group is moved with one of them; why_new=it was an error before, and torn or left as built without one before that; seam=none; no_claim=none
 #[test]
-fn a_connector_in_a_group_that_is_no_assembly_is_e0338() {
+fn a_connector_in_a_group_that_is_no_assembly_seats_its_part() {
     let post = "    let post = move(box(5mm, 5mm, 50mm), -20mm, 0mm, 0mm);\n";
+    let built = BASE_AND_LID.replace(
+        "let lid = box(30mm, 30mm, 4mm);",
+        "let lid = move(box(30mm, 30mm, 4mm), 0mm, 0mm, 10mm);",
+    );
     for emit in WRAPPED {
+        let member = emit.starts_with("assembly").then_some(1);
+        let mut at = vec![STAYS, lifted(10.0)];
+        if emit.contains("5mm, 5mm, 5mm") {
+            at.push(STAYS);
+        }
         let r = design(&format!("{BASE_AND_LID}{post}    emit {emit};\n"));
-        let (code, text) = error(&r);
-        assert_eq!(code, "E0338", "{emit}: {text}");
-        assert!(text.contains("10mm from its seat"), "{emit}: {text}");
-        assert!(text.contains("emit assembly("), "{emit}: {text}");
-        // Where every part stands in its seat already, the design is right as it is.
-        let built = BASE_AND_LID.replace(
-            "let lid = box(30mm, 30mm, 4mm);",
-            "let lid = move(box(30mm, 30mm, 4mm), 0mm, 0mm, 10mm);",
-        );
+        assert_eq!(inside(&r, 0, member), at, "{emit}");
+        // What was built in its seat stays exactly there.
         let r = design(&format!("{built}{post}    emit {emit};\n"));
-        assert!(r.accepted(), "{emit}: {:?}", r.diagnostics);
+        assert!(
+            inside(&r, 0, member).iter().all(|at| *at == STAYS),
+            "{emit}"
+        );
+        assert!(r.design.expect("an IR").seated.is_empty(), "{emit}");
+        // Nothing joins the two to the part that comes first in the group.
+        let other = emit.replace("base, lid", "post, base, lid");
+        let r = design(&format!("{BASE_AND_LID}{post}    emit {other};\n"));
+        let (code, text) = error(&r);
+        assert_eq!(code, "E0338", "{other}: {text}");
+        assert!(text.contains("10mm from its seat"), "{other}: {text}");
+        assert!(text.contains("nothing joins either of"), "{other}: {text}");
+        assert!(
+            text.contains("fused, moved or cut as one"),
+            "{other}: {text}"
+        );
     }
-    // Turned in place, it would be turned back.
+    // Turned in place, it is turned back.
     let turned = BASE_AND_LID.replace(
         "let lid = box(30mm, 30mm, 4mm);",
         "let lid = move(rotate(box(30mm, 30mm, 4mm), 0, 0, 1, 90deg), 0mm, 0mm, 10mm);",
     );
     let r = design(&format!("{turned}    emit fuse(base, lid);\n"));
-    let (code, text) = error(&r);
-    assert_eq!(code, "E0338", "{text}");
-    assert!(text.contains(", 90° from its seat"), "{text}");
+    let at = inside(&r, 0, None);
+    let back = Transform::rotation(0.0, 0.0, 1.0, -std::f64::consts::FRAC_PI_2).expect("an axis");
+    assert!(at[0] == STAYS && close(&at[1], &back), "{at:?}");
 }
 
 // Value: protects=the section view beside the assembly is checked too, and the assembly's own poses hold in both; fails_when=only connectors that join nothing in the assembly are looked at; why_new=new code; seam=none; no_claim=none
@@ -301,12 +320,14 @@ fn a_view_beside_the_assembly_shows_the_seated_parts() {
     emit assembly(base, lid, view);\n"
     ));
     assert_eq!(poses(&r), [HERE, up(10.0), None]);
-    // From other shapes of the parts nothing places them.
+    assert_eq!(inside(&r, 0, Some(2)), [STAYS, lifted(10.0)]);
+    // And from other shapes of the parts.
     let r = design(&format!(
         "{BASE_AND_LID}    let view = move(cut(union(base, fillet(lid, 1mm)), box(9mm, 9mm, 99mm)), 50mm, 0mm, 0mm);
     emit assembly(base, lid, view);\n"
     ));
-    assert_eq!(error(&r).0, "E0338");
+    assert_eq!(poses(&r), [HERE, up(10.0), None]);
+    assert_eq!(inside(&r, 0, Some(2)), [STAYS, lifted(10.0)]);
 }
 
 // Value: protects=parts joined to each other but not to the first part are an error where the connector would move one; fails_when=the solve starts at the first part only and leaves them where they were built; why_new=the loose report of `datum assembly` was the only word on it; seam=none; no_claim=they are not seated on each other
@@ -377,21 +398,30 @@ fn a_connector_that_the_assembly_follows_is_no_business_of_a_group_in_a_member()
         let r = design(&format!("{BASE_AND_LID}    emit {emit};\n"));
         assert_eq!(poses(&r), at, "{emit}");
     }
-    // Where nothing follows the connector, or a group shows the two parts themselves out of their
-    // seats, it is an error as before.
-    for emit in [
-        format!("fuse(lid, {copy})"),
-        format!("move(union(base, fuse(lid, {copy})), 50mm, 0mm, 0mm)"),
-        format!("fuse(base, move(lid, 0mm, 0mm, 5mm));\n    emit fuse(lid, {copy})"),
-        "assembly(base, move(union(base, lid), 50mm, 0mm, 0mm))".into(),
-        // An assembly emitted beside the group places nothing in it.
-        "fuse(base, lid);\n    emit assembly(base, lid)".into(),
-        "assembly(box(5mm, 5mm, 5mm), move(union(base, lid), 50mm, 0mm, 0mm));\n    emit assembly(base, lid)".into(),
-        // The assembly moves the lid in this body too, and leaves the copy behind.
-        format!("assembly(base, lid, fuse(lid, {copy}))"),
+    // The body stays as it was fused, also where the lid by itself is seated beside it.
+    for (emit, member) in [
+        (format!("assembly(base, fuse(lid, {copy}))"), 1),
+        (format!("assembly(base, lid, fuse(lid, {copy}))"), 2),
     ] {
         let r = design(&format!("{BASE_AND_LID}    emit {emit};\n"));
-        assert_eq!(error(&r).0, "E0338", "{emit}");
+        assert_eq!(inside(&r, 0, Some(member)), [STAYS, STAYS], "{emit}");
+    }
+    // Where nothing else follows the connector, or a group shows the two parts themselves, it holds in
+    // the group.
+    let under = Transform::translation(-28.0, 0.0, -10.0);
+    for (emits, at) in [
+        (format!("emit fuse(lid, {copy});"), vec![STAYS, under]),
+        (
+            format!("emit move(union(base, fuse(lid, {copy})), 50mm, 0mm, 0mm);"),
+            vec![STAYS, lifted(10.0)],
+        ),
+        (
+            "emit fuse(base, lid); emit assembly(base, lid);".into(),
+            vec![STAYS, lifted(10.0)],
+        ),
+    ] {
+        let r = design(&format!("{BASE_AND_LID}    {emits}\n"));
+        assert_eq!(inside(&r, 0, None), at, "{emits}");
     }
 }
 
@@ -428,13 +458,20 @@ fn a_moved_group_beside_its_own_parts_is_seated() {
         let r = design(&format!("{body}    emit {emit};\n"));
         assert_eq!(poses(&r), at, "{emit}");
     }
-    // The assembly moves `b`, in the copy of the group as well: nothing says where its interface is.
+    // The assembly moves `b`, and the copy of the group stays as it was built.
     let moved = "    glue(provide(base.y, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 3mm)), provide(b.v, S { d: 1mm }, box(1mm, 1mm, 1mm)));";
     let r = design(&format!(
         "{body}{moved}\n    emit assembly(base, kopie, a, b);\n"
     ));
+    assert_eq!(poses(&r), [HERE, back, None, up(3.0)]);
+    assert_eq!(inside(&r, 0, Some(1)), [STAYS, STAYS]);
+    // A connector moves `b` in the copy too: nothing says where the interface of the group is.
+    let in_there = moved.replace("base.y", "a.y");
+    let r = design(&format!(
+        "{body}{in_there}\n    emit assembly(base, kopie);\n"
+    ));
     let (code, text) = error(&r);
-    assert_eq!(code, "E0337", "{text}");
+    assert_eq!(code, "E0364", "{text}");
     assert!(
         text.contains("`fuss`") && text.contains("cannot be told"),
         "{text}"
@@ -820,8 +857,6 @@ fn random_machines_are_seated_right_in_every_order_or_rejected() {
             Some(i) => Some(i),
             None => Some(m).filter(|&m| m < n),
         };
-        // The part itself is no member.
-        let is_changed = |k: usize| is_fused[k] || half[k].is_some();
         for _ in 0..3 {
             let order = shuffled(&mut r, members.len());
             let mut list: Vec<String> = order.iter().map(|&m| members[m].clone()).collect();
@@ -840,43 +875,29 @@ fn random_machines_are_seated_right_in_every_order_or_rejected() {
             let full = format!("{src}    emit {emit};\n");
             let d = design(&full);
             let ground = part_of(order[0]);
-            let solved = !wrap && ground.is_some();
             // Nothing holds the halves of a part together: only one could go where the machine wants it.
             let unclear = equal || (!in_place && is_joined.contains(&false));
             let mut expected = Vec::new();
             if unclear {
                 expected.push("E0336");
             }
-            // The assembly moves a part of a group whose copy has the interface.
-            let moves = |&k: &usize| !is_changed(k) && order[0] != k;
-            let mut pairs = group_of.iter().flatten();
-            if solved && !in_place && pairs.any(|pair| pair.iter().any(moves)) {
-                expected.push("E0337");
+            // Two joined parts of the machine as a group that is moved into place: in there one of them is
+            // seated on the other, so the interface on the group has no place.
+            let joined = |&[a, b]: &[usize; 2]| joined_to[a] == Some(b) || joined_to[b] == Some(a);
+            if !in_place && group_of.iter().flatten().any(joined) {
+                expected.push("E0364");
                 torn += 1;
             }
-            // The copy of a group shows two joined parts of the machine. One that is a member fused
-            // with something, or split, is not the very part that the assembly seats: it is shown as it was
-            // built, and stands right to the other one only if the assembly leaves both as built, or
-            // is built up from it.
-            let unseated = |&[a, b]: &[usize; 2]| {
-                let joined = joined_to[a] == Some(b) || joined_to[b] == Some(a);
-                let off = match (is_changed(a), is_changed(b)) {
-                    (true, true) => true,
-                    (true, false) => ground != Some(a),
-                    (false, true) => ground != Some(b),
-                    (false, false) => false,
-                };
-                joined && off
-            };
-            if !in_place && (!solved || group_of.iter().flatten().any(unseated)) {
+            if !in_place && ground.is_none() {
                 expected.push("E0338");
             }
             let got = codes(&d);
             if !expected.is_empty() {
-                // Without the connector that could mean two parts, others hang in the air.
+                // Without a connector that could mean two parts, or has no place, others hang in the air.
                 let known = |c: &&str| {
                     expected.contains(c)
                         || (unclear && ["E0337", "E0338", "E0364", "E0365"].contains(c))
+                        || (expected[0] == "E0364" && *c == "E0338")
                 };
                 let all = unclear || expected.iter().all(|c| got.contains(c));
                 assert!(
@@ -887,10 +908,10 @@ fn random_machines_are_seated_right_in_every_order_or_rejected() {
                 continue;
             }
             assert!(d.accepted(), "case {case}: {:?}\n{full}", d.diagnostics);
-            if wrap {
-                continue;
-            }
-            let at = poses(&d);
+            let at = match wrap {
+                true => inside(&d, 0, None).into_iter().map(Some).collect(),
+                false => poses(&d),
+            };
             let mut machine: Option<Transform> = None;
             for (pose, &m) in at.iter().zip(&order) {
                 let pose = pose.unwrap_or(Transform::IDENTITY);
@@ -916,4 +937,702 @@ fn random_machines_are_seated_right_in_every_order_or_rejected() {
         seated > 100 && rejected > 50 && fused > 40 && groups > 40 && torn > 5 && split > 40,
         "{seated} seated, {rejected} rejected, {fused} fused, {groups} groups, {torn} torn, {split} split"
     );
+}
+
+/// Where the parts of the outermost group in the `emit`-th deliverable stand (in its member `member`, if it
+/// is an assembly), in the order they are written.
+fn inside(r: &CompileResult, emit: usize, member: Option<usize>) -> Vec<Transform> {
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let design = r.design.as_ref().expect("an IR");
+    let root = r.emits[emit].shape.expect("a solid");
+    let mut open = vec![match member {
+        Some(m) => design.shapes[root.0].inputs[m],
+        None => root,
+    }];
+    while let Some(shape) = open.pop() {
+        let shape = &design.shapes[shape.0];
+        if matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse) {
+            return parts_in(design, root, shape.id);
+        }
+        open.extend(shape.inputs.iter().rev());
+    }
+    panic!("no group");
+}
+
+fn parts_in(design: &Design, root: ShapeId, group: ShapeId) -> Vec<Transform> {
+    let inputs = &design.shapes[group.0].inputs;
+    let at = member_transforms(design, root, group);
+    let part = |(&input, at): (&ShapeId, Transform)| match design.shapes[input.0].kind {
+        ShapeKind::Union => parts_in(design, root, input),
+        _ => vec![at],
+    };
+    inputs.iter().zip(at).flat_map(part).collect()
+}
+
+const STAYS: Transform = Transform::IDENTITY;
+
+fn lifted(z: f64) -> Transform {
+    Transform::translation(0.0, 0.0, z)
+}
+
+const FOOT: &str = "    let foot = move(box(30mm, 30mm, 5mm), 0mm, 60mm, 0mm);
+    glue(provide(foot.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 60mm, 5mm)),
+         provide(base.u, S { d: 1mm }, box(1mm, 1mm, 1mm)));\n";
+
+// Value: protects=a body fused from a part and something else stays one body where it was built, whatever the assembly does with that part (#320); fails_when=the places of the assembly's members are taken for the same shapes inside a part; why_new=one body became two in the STEP, and datum said OK; seam=none; no_claim=the STEP itself, which cli_seating.rs measures
+#[test]
+fn a_fused_body_is_not_torn_by_the_assembly_that_moves_one_of_its_parts() {
+    let arm = "move(box(5mm, 5mm, 30mm), 28mm, 0mm, 0mm)";
+    for (member, at) in [
+        (format!("fuse(base, {arm})"), vec![STAYS, STAYS]),
+        (format!("fuse({arm}, base)"), vec![STAYS, STAYS]),
+        (
+            format!("move(fuse(base, {arm}), 90mm, 0mm, 0mm)"),
+            vec![STAYS, STAYS],
+        ),
+        // The lid goes on the base in there as well, and the arm is where it was built.
+        (
+            format!("fuse(base, lid, {arm})"),
+            vec![STAYS, lifted(10.0), STAYS],
+        ),
+        (
+            format!("cut(union(lid, base), {arm})"),
+            vec![STAYS, lifted(-10.0)],
+        ),
+        (format!("fuse(union({arm}, base), union(lid))"), vec![]),
+    ] {
+        let last = design(&format!(
+            "{BASE_AND_LID}{FOOT}    emit assembly(foot, base, lid, {member});\n"
+        ));
+        if at.is_empty() {
+            // Nothing joins the lid and the base to the arm, which comes first.
+            let (code, text) = error(&last);
+            assert_eq!(code, "E0338", "{member}");
+            assert!(text.contains("fused, moved or cut as one group"), "{text}");
+            continue;
+        }
+        assert_eq!(inside(&last, 0, Some(3)), at, "{member}");
+        let there = Transform::translation(0.0, 60.0, 5.0);
+        let lid = Transform::translation(0.0, 60.0, 15.0);
+        assert_eq!(
+            poses(&last),
+            [HERE, Some(there), Some(lid), None],
+            "{member}"
+        );
+        // Emitted by itself, before or after the assembly.
+        for emits in [
+            format!("emit {member}; emit assembly(foot, base, lid);"),
+            format!("emit assembly(foot, base, lid); emit {member};"),
+        ] {
+            let r = design(&format!("{BASE_AND_LID}{FOOT}    {emits}\n"));
+            let nth = usize::from(!emits.starts_with("emit assembly"));
+            assert_eq!(inside(&r, 1 - nth, None), at, "{emits}");
+        }
+    }
+}
+
+// Value: protects=a section view shows the parts in the seats of their connectors, beside the assembly in either order and without one (#323); fails_when=only the assembly emitted last places the parts of a group; why_new=the view was right or wrong by the order of the `emit` lines, then an error; seam=none; no_claim=none
+#[test]
+fn a_section_view_has_the_parts_in_their_seats_whatever_is_emitted_beside_it() {
+    let source = "    let a = box(10mm, 9mm, 4mm);
+    let b = box(6mm, 8mm, 4mm);
+    let marker = box(1mm, 1mm, 1mm);
+    glue(provide(a.head, S { d: 1mm }, move(marker, 8mm, 0mm, 0mm)), provide(b.tail, S { d: 1mm }, marker));
+    let cutter = move(cylinder(2mm, 4mm, datum_z()), 3mm, 3mm, 0mm);
+    let machine = union(a, b);\n";
+    let at = [STAYS, Transform::translation(8.0, 0.0, 0.0)];
+    for (emits, view, whole) in [
+        (
+            "emit cut(union(a, b), cutter); emit assembly(a, b);",
+            0,
+            Some(1),
+        ),
+        (
+            "emit assembly(a, b); emit cut(union(a, b), cutter);",
+            1,
+            Some(0),
+        ),
+        ("emit cut(union(a, b), cutter);", 0, None),
+        ("emit machine; emit cut(machine, cutter);", 1, Some(0)),
+        ("emit cut(machine, cutter); emit machine;", 0, Some(1)),
+    ] {
+        let r = design(&format!("{source}    {emits}\n"));
+        assert_eq!(inside(&r, view, None), at, "{emits}");
+        if let Some(whole) = whole {
+            assert_eq!(inside(&r, whole, None), at, "{emits}");
+        }
+    }
+}
+
+// Value: protects=a part on top of a part that a connector moves inside a fused body stands on it where it is now, over any depth of such bodies; fails_when=the interface is carried into the member as if nothing in there had moved; why_new=nothing in a member moved before, that was an error; seam=none; no_claim=none
+#[test]
+fn a_part_is_seated_on_what_a_connector_has_moved_inside_a_body() {
+    let cap = "    let cap = move(box(9mm, 9mm, 2mm), 0mm, 40mm, 0mm);
+    glue(provide(lid.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 4mm)),
+         provide(cap.b, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 40mm, 0mm)));\n";
+    let on_top = Transform::translation(0.0, -40.0, 14.0);
+    for (body, at) in [
+        ("fuse(base, lid)", on_top),
+        ("cut(union(base, lid), box(3mm, 3mm, 3mm))", on_top),
+        (
+            "move(union(base, lid), 5mm, 0mm, 0mm)",
+            Transform::translation(5.0, -40.0, 14.0),
+        ),
+    ] {
+        let r = design(&format!(
+            "{BASE_AND_LID}{cap}    emit assembly({body}, cap);\n"
+        ));
+        assert_eq!(poses(&r), [HERE, Some(at)], "{body}");
+        // The body with the cap on it, again inside another one.
+        let r = design(&format!(
+            "{BASE_AND_LID}{cap}    let body = {body};\n    emit fuse(body, cap);\n"
+        ));
+        assert_eq!(inside(&r, 0, None), [STAYS, at], "{body}");
+    }
+}
+
+// Value: protects=a part made from another one and a moved or mirrored copy of it is seated by the part itself (#321); fails_when=every way to the interface's shape counts alike, also the one that was moved, mirrored or only cut with; why_new=a right design was E0364; seam=none; no_claim=none
+#[test]
+fn the_part_itself_is_seated_and_not_a_copy_that_it_was_made_with() {
+    for lid in [
+        "cut(lid, move(lid, 0mm, 0mm, 1mm))",
+        "cut(lid, move(lid, 0mm, 0mm, 1mm));\n    let done = fillet(done, 1mm)",
+        "fuse(move(lid, 0mm, 20mm, 2mm), lid)",
+        "fuse(lid, mirror(lid, 1, 0, 0))",
+        "fuse(lid, move(cut(lid, box(5mm, 5mm, 5mm)), 20mm, 0mm, 0mm))",
+        "cut(lid, linear_pattern(lid, 2, 3mm, datum_z()))",
+    ] {
+        let r = design(&format!(
+            "{BASE_AND_LID}    let done = {lid};\n    emit assembly(base, done);\n"
+        ));
+        assert_eq!(poses(&r), [HERE, up(10.0)], "{lid}");
+    }
+    // What was moved as a whole goes along.
+    let r = design(&format!(
+        "{BASE_AND_LID}    emit assembly(base, move(cut(lid, move(lid, 0mm, 0mm, 1mm)), 0mm, 0mm, 3mm));\n"
+    ));
+    assert_eq!(poses(&r), [HERE, up(7.0)]);
+    // Neither of two moved copies is the part.
+    for lid in [
+        "fuse(move(lid, 0mm, 20mm, 0mm), move(lid, 0mm, 0mm, 1mm))",
+        "cut(move(union(lid, move(lid, 9mm, 0mm, 0mm)), 1mm, 0mm, 0mm), box(5mm, 5mm, 5mm));\n    let done = fuse(done, move(lid, 0mm, 0mm, 1mm))",
+        "linear_pattern(lid, 2, 30mm, datum_z())",
+        "mirror(lid, 1, 0, 0)",
+    ] {
+        let r = design(&format!(
+            "{BASE_AND_LID}    let done = {lid};\n    emit assembly(base, done);\n"
+        ));
+        let (code, text) = error(&r);
+        assert_eq!(code, "E0364", "{lid}: {text}");
+    }
+}
+
+// Value: protects=a connector whose two interfaces are on one part is an error that names the part (#311); fails_when=the connector is counted and does nothing; why_new=new code; seam=none; no_claim=none
+#[test]
+fn a_connector_that_joins_a_part_to_itself_is_e0339() {
+    let parts = "    let base = box(30mm, 30mm, 10mm);
+    let lid = move(box(30mm, 30mm, 4mm), 0mm, 0mm, 40mm);
+    glue(provide(base.oben, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)), provide(base.unten, S { d: 1mm }, box(1mm, 1mm, 1mm)));\n";
+    for (emit, part) in [
+        ("assembly(base, lid)", "`base`"),
+        ("assembly(lid, fillet(base, 1mm))", "`fillet`"),
+        ("assembly(lid, base); emit base", "`base`"),
+        ("fuse(base, lid)", "the one part"),
+        ("base", "the one part"),
+    ] {
+        let r = design(&format!("{parts}    emit {emit};\n"));
+        let (code, text) = error(&r);
+        assert_eq!(code, "E0339", "{emit}: {text}");
+        for word in [part, "`oben`", "`unten`", "the other part"] {
+            assert!(text.contains(word), "{emit}: {text}");
+        }
+    }
+    // Two parts that are one body somewhere are joined in there, or in the other deliverable.
+    let two = parts.replace("base.unten", "lid.unten").replace(
+        "move(box(30mm, 30mm, 4mm), 0mm, 0mm, 40mm)",
+        "box(30mm, 30mm, 4mm)",
+    );
+    for emit in [
+        "fuse(base, lid)",
+        "assembly(box(5mm, 5mm, 5mm), cut(fuse(base, lid), box(5mm, 5mm, 5mm)))",
+        "fuse(base, lid); emit assembly(base, lid)",
+    ] {
+        let r = design(&format!("{two}    emit {emit};\n"));
+        assert!(r.accepted(), "{emit}: {:?}", r.diagnostics);
+    }
+}
+
+/// Machines of boxes with a known right place, as an assembly, and beside it groups of some of the parts
+/// inside other parts (a fused body, a section view, a moved group), as members of the assembly or emitted
+/// by themselves, in any order. In each group the first part stays, those that are connected to it over
+/// parts of the group stand to it as in the finished machine, and all others stay as they were built.
+// Value: protects=a group inside a part is placed by its own connectors and by nothing else, in every order and wrapping; fails_when=the assembly, another group or the order of the `emit` lines reaches into it, or one part of it is forgotten; why_new=new rule; seam=none; no_claim=glue only, boxes only, no copies (the other random test has these)
+#[test]
+fn random_groups_inside_parts_stand_by_their_own_connectors() {
+    let mut r = Random(0x320_323);
+    let (mut seated, mut as_built, mut rejected, mut alone) = (0, 0, 0, 0);
+    for case in 0..250 {
+        let n = 2 + r.below(5);
+        let mut place = || Place {
+            quarters: r.below(4),
+            at: r.at(),
+        };
+        let finished: Vec<Place> = (0..n).map(|_| place()).collect();
+        let built: Vec<Place> = (0..n).map(|_| place()).collect();
+        let mut src = String::new();
+        for (i, at) in built.iter().enumerate() {
+            let there = at.source("box(9mm, 8mm, 7mm)");
+            let member = match r.below(3) {
+                0 => format!("teil{i}"),
+                1 => format!("cut(teil{i}, {})", at.source("box(2mm, 2mm, 2mm)")),
+                _ => format!("fuse({}, teil{i})", at.source("box(3mm, 3mm, 30mm)")),
+            };
+            src += &format!("    let teil{i} = {there};\n    let m{i} = {member};\n");
+        }
+        let mut joined_to = vec![None];
+        for i in 1..n {
+            let j = r.below(i);
+            joined_to.push(Some(j));
+            let world = Place {
+                quarters: r.below(4),
+                at: r.at(),
+            }
+            .transform();
+            let [a, b] = [j, i].map(|k| {
+                // The point of the finished machine on the part as it is built.
+                let on_part = finished[k].transform().inverse().compose(&world);
+                let marker = seen_from(
+                    &Transform::IDENTITY,
+                    &built[k].transform().compose(&on_part),
+                );
+                let marker = marker.source("box(1mm, 1mm, 1mm)");
+                format!("provide(m{k}.f{i}, S {{ d: 1mm }}, {marker})")
+            });
+            src += &format!("    glue({a}, {b});\n");
+        }
+        // The pose of each part of a group, or `None` where a connector would move one that nothing places.
+        let in_group = |order: &[usize]| -> Option<Vec<Transform>> {
+            let mut of: Vec<usize> = (0..n).collect();
+            for _ in 0..n {
+                for &i in order {
+                    if let Some(j) = joined_to[i].filter(|j| order.contains(j)) {
+                        let least = of[i].min(of[j]);
+                        (of[i], of[j]) = (least, least);
+                    }
+                }
+            }
+            let first = order[0];
+            let to = built[first]
+                .transform()
+                .compose(&finished[first].transform().inverse());
+            let of = &of;
+            let hangs =
+                |&i: &usize| of[i] != of[first] && order.iter().any(|&k| k != i && of[k] == of[i]);
+            let pose = |&i: &usize| match of[i] == of[first] {
+                true => to
+                    .compose(&finished[i].transform())
+                    .compose(&built[i].transform().inverse()),
+                false => STAYS,
+            };
+            (!order.iter().any(hangs)).then(|| order.iter().map(pose).collect())
+        };
+        let mut groups = Vec::new();
+        for g in 0..1 + r.below(3) {
+            let mut order = shuffled(&mut r, n);
+            order.truncate(2 + r.below(n - 1));
+            let mut names: Vec<String> = order.iter().map(|i| format!("m{i}")).collect();
+            if order.len() > 2 && r.chance(3) {
+                let pair = names.split_off(names.len() - 2);
+                names.push(format!("union({})", pair.join(", ")));
+            }
+            let names = names.join(", ");
+            let big = "move(box(300mm, 300mm, 300mm), -150mm, -150mm, 5mm)";
+            let part = match r.below(6) {
+                0 => format!("fuse({names})"),
+                1 => format!("cut(fuse({names}), {big})"),
+                2 => format!("cut(union({names}), {big})"),
+                3 => format!("cut({big}, union({names}))"),
+                4 => format!("fillet(move(fuse({names}), 7mm, 0mm, 0mm), 1mm)"),
+                _ => format!("move(rotate(union({names}), 1, 0, 0, 90deg), 7mm, 0mm, 0mm)"),
+            };
+            src += &format!("    let g{g} = {part};\n");
+            groups.push((order, r.chance(3)));
+        }
+        // The machine, with some of the groups as members, and the others before and after it.
+        let machine = shuffled(&mut r, n);
+        let mut members: Vec<(String, Option<usize>)> =
+            machine.iter().map(|i| (format!("m{i}"), None)).collect();
+        for (g, _) in groups.iter().enumerate().filter(|(_, (_, alone))| !alone) {
+            // (Never the first one: nothing joins the machine to it.)
+            let at = 1 + r.below(members.len());
+            members.insert(at, (format!("g{g}"), Some(g)));
+        }
+        let names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+        let mut emits = vec![(format!("emit assembly({});", names.join(", ")), None)];
+        for (g, _) in groups.iter().enumerate().filter(|(_, (_, alone))| *alone) {
+            let at = r.below(emits.len() + 1);
+            emits.insert(at, (format!("emit g{g};"), Some(g)));
+            alone += 1;
+        }
+        let lines: Vec<&str> = emits.iter().map(|(line, _)| line.as_str()).collect();
+        let full = format!("{src}    {}\n", lines.join("\n    "));
+        let d = design(&full);
+        let wanted: Option<Vec<_>> = groups.iter().map(|(order, _)| in_group(order)).collect();
+        let Some(wanted) = wanted else {
+            assert!(
+                !codes(&d).is_empty() && codes(&d).iter().all(|c| *c == "E0338"),
+                "case {case}: {:?}\n{full}",
+                d.diagnostics
+            );
+            rejected += 1;
+            continue;
+        };
+        assert!(d.accepted(), "case {case}: {:?}\n{full}", d.diagnostics);
+        let whole = emits
+            .iter()
+            .position(|(_, g)| g.is_none())
+            .expect("the machine");
+        for (g, wanted) in wanted.iter().enumerate() {
+            let got = match emits.iter().position(|(_, x)| *x == Some(g)) {
+                Some(emit) => inside(&d, emit, None),
+                None => inside(&d, whole, members.iter().position(|(_, x)| *x == Some(g))),
+            };
+            let same = got.iter().zip(wanted).all(|(a, b)| close(a, b));
+            assert!(
+                same && got.len() == wanted.len(),
+                "case {case}: g{g}: {got:?}, not {wanted:?}\n{full}"
+            );
+            match wanted.iter().all(|at| *at == STAYS) {
+                true => as_built += 1,
+                false => seated += 1,
+            }
+        }
+        // The machine itself is as if there were no groups.
+        let design = d.design.as_ref().expect("an IR");
+        let graph = build_graph_for(design, d.emits[whole].shape.expect("a solid"));
+        let solved = solve(design, &graph);
+        let machine_at = in_group(&machine).expect("every part is joined");
+        let mut machine_at = machine_at.iter();
+        for (m, (name, group)) in members.iter().enumerate() {
+            let at = solved.placement(m);
+            let right = match group {
+                Some(_) => at.is_none(),
+                None => close(&at.expect("placed"), machine_at.next().expect("a part")),
+            };
+            assert!(right, "case {case}: {name}: {at:?}\n{full}");
+        }
+    }
+    assert!(
+        seated > 200 && as_built > 4 && rejected > 15 && alone > 60,
+        "{seated} seated, {as_built} as built, {rejected} rejected, {alone} alone"
+    );
+}
+
+/// Where each box of the solid stands that a deliverable is, by its height: only what the design itself says
+/// (its moves), which is what the kernel builds.
+fn boxes_of(r: &CompileResult, emit: usize) -> Vec<(f64, Transform)> {
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let design = r.design.as_ref().expect("an IR");
+    let mut open = vec![(r.emits[emit].shape.expect("a solid"), STAYS)];
+    let mut boxes = Vec::new();
+    while let Some((shape, at)) = open.pop() {
+        let shape = &design.shapes[shape.0];
+        let moved = match &shape.kind {
+            ShapeKind::Box { dz, .. } => {
+                boxes.push((dz.value, at));
+                STAYS
+            }
+            ShapeKind::Translate { dx, dy, dz } => {
+                Transform::translation(dx.value, dy.value, dz.value)
+            }
+            ShapeKind::Rotate { ax, ay, az, angle } => {
+                Transform::rotation(ax.value, ay.value, az.value, angle.value).expect("an axis")
+            }
+            _ => STAYS,
+        };
+        let inputs = match shape.kind {
+            ShapeKind::Cut => &shape.inputs[..1],
+            _ => &shape.inputs,
+        };
+        open.extend(inputs.iter().map(|&input| (input, at.compose(&moved))));
+    }
+    boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    boxes
+}
+
+/// `n` groups inside one another, each with one more part on the one before it; the second part is glued 10 mm up.
+fn tower(n: usize) -> String {
+    let marker = "box(1mm, 1mm, 1mm)";
+    let mut src = "    let a0 = box(10mm, 10mm, 10mm);\n    let g0 = a0;\n".to_string();
+    for i in 1..=n {
+        let (below, seat) = (i - 1, if i == 1 { 10 } else { 0 });
+        src += &format!(
+            "    let a{i} = box(10mm, 10mm, {}mm);
+    glue(provide(a{below}.t{i}, S {{ d: 1mm }}, move({marker}, 0mm, 0mm, {seat}mm)), provide(a{i}.b, S {{ d: 1mm }}, {marker}));
+    let g{i} = fuse(g{below}, a{i});\n",
+            10 + i
+        );
+    }
+    src
+}
+
+// Value: protects=a part is seated in a group however deep that is inside others, and one that is too deep is an error of its own; fails_when=the number of evaluations has a bound that a design reaches in silence, or that is told as a connector nothing follows; why_new=the 17th group was E0338; seam=eval::settled; no_claim=none
+#[test]
+fn groups_inside_groups_are_seated_to_any_depth_that_is_built() {
+    for depth in [1, 16, 17, 60, 128] {
+        let r = design(&format!("{}    emit g{depth};\n", tower(depth)));
+        for (height, at) in boxes_of(&r, 0) {
+            let up = if height == 10.0 { 0.0 } else { 10.0 };
+            assert_eq!(at, lifted(up), "{depth}: the box of {height} mm");
+        }
+    }
+    let src = format!("{}    emit g129;\n", tower(129));
+    let r = design(&src);
+    let (code, text) = error(&r);
+    assert_eq!(code, "E0335", "{text}");
+    // It is told of the group in which a part is still off its seat.
+    let at = r.diagnostics.iter().find(|d| d.code.is_some());
+    let at = at.expect("the error").span;
+    let told = &format!("{HEAD}{src}}}\n")[at.start..at.end];
+    assert!(told.starts_with("fuse(g1"), "{told}");
+}
+
+// Value: protects=whoever evaluates a program without the pipeline gets the parts in their seats, too; fails_when=one of the ways into the evaluator runs it once; why_new=`evaluate` left the lid in the base and said nothing; seam=eval::evaluate_with; no_claim=none
+#[test]
+fn every_way_into_the_evaluator_seats_the_parts() {
+    let src = format!(
+        "{HEAD}{BASE_AND_LID}    emit stack(width: 5mm, body: move(union(base, lid), 50mm, 0mm, 0mm));\n}}
+fn stack(width: Length, body: Part) -> Part {{ return cut(body, box(width, 1mm, 1mm)); }}\n"
+    );
+    let program = compile(&src).program;
+    let overrides = [("width".to_string(), datum_core::units::Quantity::mm(7.0))];
+    for r in [
+        datum_core::eval::evaluate(&program),
+        datum_core::eval::evaluate_with_overrides(&program, &overrides.into()),
+    ] {
+        assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+        let design = &r.design;
+        let root = r.emits[0].shape.expect("a solid");
+        let cut = &design.shapes[root.0];
+        let group = design.shapes[cut.inputs[0].0].inputs[0];
+        assert_eq!(parts_in(design, root, group), [STAYS, lifted(10.0)]);
+    }
+}
+
+/// A part of the random designs with groups inside groups, or one of those groups.
+enum Node {
+    Part(usize),
+    Group { wrap: usize, of: Vec<Node> },
+}
+
+/// The ways to make one part of a group. The last one is none: a `union` in another group is a list of its parts.
+const WRAPS: [&str; 6] = [
+    "fuse(OF)",
+    "cut(union(OF), box(1mm, 1mm, 1mm))",
+    "cut(fuse(OF), box(1mm, 1mm, 1mm))",
+    "move(rotate(union(OF), 0, 0, 1, 90deg), 7mm, -3mm, 11mm)",
+    "move(rotate(fuse(OF), 0, 0, 1, 90deg), 7mm, -3mm, 11mm)",
+    "union(OF)",
+];
+
+impl Node {
+    /// What it is among the parts of another group: itself, or the parts of a `union`.
+    fn members(&self) -> Vec<&Node> {
+        match self {
+            Node::Group { wrap: 5, of } => of.iter().flat_map(Node::members).collect(),
+            _ => vec![self],
+        }
+    }
+
+    /// The parts in it with where each stands in it. `right` is where a part belongs, from where it was built, and
+    /// `None` for one that no connector joins to anything.
+    fn places(&self, right: &[Option<Transform>]) -> Vec<(usize, Transform)> {
+        let (wrap, of) = match self {
+            Node::Part(i) => return vec![(*i, STAYS)],
+            Node::Group { wrap, of } => (*wrap, of),
+        };
+        let members = of.iter().flat_map(Node::members);
+        let members: Vec<_> = members.map(|member| member.places(right)).collect();
+        // Where the finished machine stands, as a member has it that a connector joins to something.
+        let machine = |member: &[(usize, Transform)]| {
+            let mut joined = member.iter();
+            joined.find_map(|&(i, at)| Some(at.compose(&right[i]?.inverse())))
+        };
+        let first = machine(&members[0]);
+        let wrapped = Place {
+            quarters: usize::from(matches!(wrap, 3 | 4)),
+            at: match wrap {
+                3 | 4 => [7.0, -3.0, 11.0],
+                _ => [0.0; 3],
+            },
+        };
+        let mut all = Vec::new();
+        for member in members {
+            let seat = first.zip(machine(&member));
+            let seat = seat.map_or(STAYS, |(first, own)| first.compose(&own.inverse()));
+            let seat = wrapped.transform().compose(&seat);
+            all.extend(member.iter().map(|(i, at)| (*i, seat.compose(at))));
+        }
+        all
+    }
+}
+
+/// Machines of boxes with a known right place, built up over 3 to 6 groups inside one another, each with one or two
+/// more parts than the one in it, in any order and wrapping; some parts are joined to nothing. Every one of these
+/// groups is emitted. In each the first part stays, those that are joined to it stand to it as in the finished
+/// machine, and the others are where they were built.
+// Value: protects=the seats of the inner groups are what the outer ones are seated by, over several depths; fails_when=a run takes a seat from before an inner group was built, or forgets one that it had; why_new=the other random test has one depth; seam=none; no_claim=glue only, boxes only, no group with parts that nothing places (E0338, in the other test)
+#[test]
+fn random_groups_inside_groups_stand_by_their_own_connectors() {
+    let mut r = Random(0x0335);
+    let mut moved = 0;
+    for case in 0..150 {
+        let depth = 3 + r.below(4);
+        let mut src = String::new();
+        // For each part where it is built, and where it belongs from there.
+        let (mut built, mut right): (Vec<Transform>, Vec<Option<Transform>>) = Default::default();
+        let mut inner: Option<(String, Node)> = None;
+        let mut wanted = Vec::new();
+        for level in 0..depth {
+            let mut names = Vec::new();
+            let more = 1 + r.below(2) + usize::from(level == 0);
+            for i in built.len()..built.len() + more {
+                let place = Place {
+                    quarters: r.below(4),
+                    at: r.at(),
+                };
+                src += &format!(
+                    "    let m{i} = {};\n",
+                    place.source(&format!("box(9mm, 8mm, {}mm)", 10 + i))
+                );
+                built.push(place.transform());
+                let others: Vec<usize> = (0..i).filter(|&j| right[j].is_some()).collect();
+                let is_alone = i > 0 && r.chance(5);
+                let finished = Place {
+                    quarters: r.below(4),
+                    at: r.at(),
+                };
+                let there = finished.transform().compose(&built[i].inverse());
+                right.push((!is_alone).then_some(there));
+                if !is_alone && i > 0 {
+                    let j = others[r.below(others.len())];
+                    let world = Place {
+                        quarters: r.below(4),
+                        at: r.at(),
+                    };
+                    let [a, b] = [j, i].map(|k| {
+                        let back = right[k].expect("joined").inverse();
+                        let marker = seen_from(&STAYS, &back.compose(&world.transform()));
+                        let marker = marker.source("box(1mm, 1mm, 1mm)");
+                        format!("provide(m{k}.f{i}, S {{ d: 1mm }}, {marker})")
+                    });
+                    src += &format!("    glue({a}, {b});\n");
+                }
+                names.push((format!("m{i}"), Node::Part(i)));
+            }
+            names.extend(inner.take());
+            let order = shuffled(&mut r, names.len());
+            let mut names: Vec<Option<(String, Node)>> = names.into_iter().map(Some).collect();
+            let mut names: Vec<(String, Node)> =
+                order.iter().filter_map(|&k| names[k].take()).collect();
+            // (Nothing is joined to a part that is joined to nothing.)
+            let holds =
+                |(_, node): &(String, Node)| !matches!(node, Node::Part(i) if right[*i].is_none());
+            let first = names.iter().position(holds).expect("one is joined");
+            names.swap(0, first);
+            let wrap = r.below(WRAPS.len() - usize::from(level + 1 == depth));
+            let (names, of): (Vec<String>, Vec<Node>) = names.into_iter().unzip();
+            let made = WRAPS[wrap].replace("OF", &names.join(", "));
+            src += &format!("    let g{level} = {made};\n");
+            let node = Node::Group { wrap, of };
+            if wrap != 5 {
+                src += &format!("    emit g{level};\n");
+                wanted.push(node.places(&right));
+            }
+            inner = Some((format!("g{level}"), node));
+        }
+        let d = design(&src);
+        assert!(d.accepted(), "case {case}: {:?}\n{src}", d.diagnostics);
+        assert_eq!(d.emits.len(), wanted.len(), "case {case}");
+        for (emit, mut wanted) in wanted.into_iter().enumerate() {
+            wanted.sort_by_key(|(i, _)| *i);
+            let got = boxes_of(&d, emit);
+            assert_eq!(got.len(), wanted.len(), "case {case}: {emit}\n{src}");
+            for ((_, got), (i, seat)) in got.iter().zip(wanted) {
+                let at = seat.compose(&built[i]);
+                assert!(
+                    close(got, &at),
+                    "case {case}: m{i} in {emit}: {got:?}, not {at:?}\n{src}"
+                );
+                moved += usize::from(seat != STAYS);
+            }
+        }
+    }
+    assert!(moved > 1500, "{moved}");
+}
+
+// Value: protects=the evaluator works on any stack: what `let` puts one inside another is as deep as the design is long; fails_when=a walk through groups calls itself for each union in a union (the leaf members, or the parts that are put into their seats); why_new=the bound of 128 nested groups came after such a walk, which ran out of the 2 MiB of a worker thread; seam=assembly::taken_apart, Design::seat; no_claim=how long a check or a build of it takes
+#[test]
+fn a_hundred_thousand_unions_in_a_row_need_no_deep_stack() {
+    let mut src =
+        format!("{HEAD}{BASE_AND_LID}    let u0 = box(1mm, 1mm, 1mm);\n    let u1 = lid;\n");
+    // (Each is made of the last two, since a name that was bound long ago takes long to look up.)
+    for i in 2..100_002 {
+        src += &format!("    let u{i} = union(u{}, u{});\n", i - 2, i - 1);
+    }
+    src += "    emit fuse(base, u100001);\n}\n";
+    let parsed = datum_core::parser::parse(datum_core::lexer::lex(&src).tokens, src.len());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let small = std::thread::Builder::new().stack_size(2 << 20);
+    let evaluated = move || {
+        let r = datum_core::eval::evaluate_with_fuel(&parsed.program, 10_000_000);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        // The lid is moved onto the base in all of the unions, and the parts have stayed in their order.
+        let made = &r.design.shapes[r.emits[0].shape.expect("a part").0];
+        assert_eq!(made.kind, ShapeKind::Fuse);
+        let parts = datum_core::assembly::parts_of(&r.design, &made.inputs);
+        let kinds = parts.iter().map(|part| &r.design.shapes[part.0].kind);
+        let size = |kind: &ShapeKind| match kind {
+            ShapeKind::Box { dx, .. } => dx.value,
+            ShapeKind::Translate { dz, .. } => dz.value,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(kinds.map(size).collect::<Vec<_>>(), [30.0, 10.0, 1.0]);
+    };
+    let done = small.spawn(evaluated).expect("a thread").join();
+    done.expect("it was evaluated");
+}
+
+// Value: protects=the place the machine stands in (a group) stays that beside a glued group inside a part and a section view of both, which shows the group with its parts in their seats; fails_when=the seats make the field no member of the assembly or no place, or the view shows the body as built; why_new=`place` and the groups inside parts were built apart; seam=none; no_claim=no insertion order
+#[test]
+fn a_placed_field_a_group_in_a_body_and_a_section_view_of_both() {
+    let r = design(&format!(
+        "{BASE_AND_LID}    let body = fuse(union(base, lid), move(box(5mm, 5mm, 5mm), 28mm, 0mm, 0mm));
+    let near = reference(move(box(90mm, 5mm, 1mm), 0mm, -20mm, 0mm));
+    let field = union(near, reference(move(box(90mm, 5mm, 1mm), 0mm, -30mm, 0mm)));
+    let machine = union(body, field);
+    place(field);
+    emit machine;
+    emit cut(machine, move(box(9mm, 99mm, 99mm), 15mm, -40mm, -9mm));\n"
+    ));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let design = r.design.as_ref().expect("an IR");
+    let roots = [0, 1].map(|e| r.emits[e].shape.expect("a solid"));
+    let graph = build_graph_for(design, roots[0]);
+    let placed: Vec<bool> = graph
+        .parts
+        .iter()
+        .map(|p| design.is_place(p.shape))
+        .collect();
+    assert_eq!(placed, [false, true, true]);
+    for root in roots {
+        let machine = match design.shapes[root.0].kind {
+            ShapeKind::Cut => design.shapes[root.0].inputs[0],
+            _ => root,
+        };
+        let body = design.shapes[machine.0].inputs[0];
+        assert_eq!(design.shapes[body.0].kind, ShapeKind::Fuse);
+        let at = parts_in(design, root, body);
+        assert_eq!(at, [STAYS, lifted(10.0), STAYS]);
+    }
 }

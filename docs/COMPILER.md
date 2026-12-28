@@ -36,11 +36,12 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom/memo.rs             backend geometry memo (P2): structural key → one kernel build, private copies
     geom/display.rs          what a backend gives the viewer: PlacedMesh (a body's DisplayMesh — triangles by face, exact face / edge facts — in its own frame with a key, and where it stands), closest points, single closest points, single exact points (GeometryBackend::display_meshes, closest_points, point_on, …)
     geom/origin.rs           face origins: which construction node made each face of a lowered shape (GeometryBackend::face_history per kernel operation → OriginTable, relative, kept with memo slots / cache entries / worker bundles → face_origins)
+    geom/mate_seat.rs        where a bought part stands in the pocket or channel made for it: by its mate face, wherever its file has it
     geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     tree_walk.rs             the walk down the tree of a part that knows where each shape stands, through `move`, `rotate`, `mirror` and patterns (printed threads, texts)
     assembly.rs              connector-pair graph solver
-    seating.rs               which member a connector seats (the one rule every reader of the graph asks), and the connectors that would move a part or a group but place none (E0336–E0338)
+    seating.rs               which member a connector seats (the one rule every reader of the graph asks), where the parts of a group inside a part stand (`eval::settled` evaluates again and builds the group with them there, `Design::seated`; E0335), and the connectors that would move a part or a group but place none (E0336–E0339)
     assembly_collision.rs    collision detection
     retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays; retention/travel.rs: the run-off proof of a `rail_along` carriage, or of the track over a fixed one (a stop before either end of its path, its capture in the path's sections); retention/follow.rs: that capture between two sections, the guide's walls followed along the path by exact rays
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
@@ -48,7 +49,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion/dismantle.rs   the state of a located assembly taken apart: verdicts (`Judge`), what has left in which order (`Dismantling`), hardware moved to its earliest place
     insertion/reach.rs       whether a bolt gets as far as the part it is screwed into, from where its head sits (`Reach`): the one rule of all three searches, asked before any of them
     insertion/stack.rs       bolts without a position (tool on the `+Z` stack axis, head where it is drawn) brought into the order of an un-located assembly
-    insertion/aboard.rs      `reference(…)` geometry fixed to a part or nested with it goes along with it and is in the way wherever that is (`Aboard`; one rule for every search: ask `with_hardware` / `along` what moves, `present` what is in the way); set apart, with a step of its own, where nothing gets in otherwise. `LocatedGeom::reload` is the one place that changes what goes along: it brings ways, hardware and memos up to date
+    insertion/aboard.rs      `reference(…)` geometry fixed to a part or nested with it goes along with it and is in the way wherever that is (`Aboard`; one rule for every search: ask `with_hardware` / `along` what moves, `present` what is in the way); set apart, with a step of its own, where nothing fixes it or nothing gets in otherwise; only what a design names with `place(…)` is left out, and `in_a_place` names what a machine that does not go together may stand in. `LocatedGeom::reload` is the one place that changes what goes along: it brings ways, hardware and memos up to date
     insertion/bench.rs       a group put together on its own before it goes in as one unit: how each part and each bolt comes off it there, past what else is on it (bought parts included)
     insertion/between.rs     a straight way without gaps: where between two samples of a sweep the bodies may meet, and one more sample there (collide/swept.rs says where: the common volume of two meshes on every pose of a stretch, `Between`)
     insertion/leads.rs       where the faces round a part lead it (`Leads`): the ways of what a link carries, of every part nothing else gets out, and of the search for a path with turns
@@ -79,6 +80,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     discharge.rs             obligation discharge (Pass/Fail/Indeterminate; FEM obligations via fem_run.rs)
     discharge/held.rs        what an obligation is measured on, the one answer for pairs, single operands, volumes and masses: which pieces of an operand a deliverable holds, how much of them (`Kept`) and where each is measured (`At`), as a `Told`; a measurement takes its shapes from that and nowhere else
     discharge/held/fit.rs    … of a pocket and the part that it is made for: both as and where the deliverable has them, the part seated in the pocket only where it has it not
+    discharge/held/places.rs … where a shape stands that is there several times, or was made into something else elsewhere, and the shape put there to be measured (`With`, `moved_with`)
+    discharge/held/together.rs … where a deliverable has all members of a body together, every group by itself: what they share is measured in each
     discharge/references.rs  what is not made: `reference(…)` geometry, also moved, mirrored, copied or in a group with a part (`groups_as_made`); obligations, `optimize` and the print files ask it
     fem_run.rs               FEM load case (IR) → FemCase → GeometryBackend::structural (simulate + --fem)
     fem_run/springs.rs       the requested printed-spring FEM cross-check (`spring_fem`: deflection and root strain against the analytic law)

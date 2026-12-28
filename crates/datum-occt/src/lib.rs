@@ -297,6 +297,7 @@ mod ffi {
     struct MateResult {
         diameter: f64,
         depth: f64,
+        start: f64,
         axis_dir_x: f64,
         axis_dir_y: f64,
         axis_dir_z: f64,
@@ -2759,7 +2760,7 @@ fn message_err(msg: &str) -> GeometryError {
         let mut parts = rest.splitn(3, ':');
         let ends = [parts.next(), parts.next()].map(|x| x.and_then(|x| x.parse::<f64>().ok()));
         if let ([Some(low), Some(high)], Some(message)) = (ends, parts.next()) {
-            return GeometryError::new(message).with_between([low, high]);
+            return message_err(message).with_between([low, high]);
         }
     }
     // The Rust kernel has a limit of work (E0519), whatever the operation, and booleans of solids only (E0446).
@@ -4983,6 +4984,7 @@ impl GeometryBackend for OcctBackend {
         Ok(MateMeasurement {
             diameter: r.diameter,
             depth: r.depth,
+            start: r.start,
             axis_dir: [r.axis_dir_x, r.axis_dir_y, r.axis_dir_z],
             axis_loc: [r.axis_loc_x, r.axis_loc_y, r.axis_loc_z],
         })

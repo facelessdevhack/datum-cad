@@ -31,7 +31,9 @@ use crate::pairs::{seen_crossing, seen_shared};
 use crate::primitives::{finite, valid_positive_solid};
 use crate::second_look::{against, Ball};
 use crate::skins::remedy_for;
-use crate::volumes::{area_of, has_open_surface, measured_volume_of, signed_volume, volume_of};
+use crate::volumes::{
+    has_open_surface, known_area_of, measured_volume_of, signed_volume, volume_of,
+};
 
 /// The operation with this number at the bridge, and its name.
 fn operation(op: u8) -> Answer<(Operation, &'static str)> {
@@ -728,7 +730,7 @@ impl VolumeArea {
     ) -> VolumeArea {
         VolumeArea([
             message("volume", volume),
-            message("surface_area", || area_of(shape()?)),
+            message("surface_area", || known_area_of(shape()?)),
         ])
     }
 

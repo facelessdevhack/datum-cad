@@ -4,12 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::assembly::Transform;
-use crate::geom::MemberTransforms;
-use crate::geom_stub::{rotate_shape, translate_shape};
 use crate::ir::{Design, Shape, ShapeId, ShapeKind};
-use crate::span::Span;
-use crate::units::Quantity;
 
 /// The leaf members of the emitted `roots` that are `reference(…)` geometry (in a design with printed
 /// screws or mechanism joints imports too) in all of them: they are not made.
@@ -91,16 +86,13 @@ fn copy_operands(design: &Design, made: &mut Design, changes: impl Fn(ShapeId) -
     if needed.is_empty() {
         return;
     }
-    let connected = MemberTransforms::new(design, None, false);
     // (A copy that nobody uses is not the assembly.)
     made.scope_root = crate::history::assembly_root(design);
-    // Each copy, and as a member of a `union` or `fuse`, where a connector may put the group somewhere else.
-    let mut copies: BTreeMap<ShapeId, [ShapeId; 2]> = BTreeMap::new();
-    let copied = |shape: &mut Shape, copies: &BTreeMap<ShapeId, [ShapeId; 2]>| {
-        let member = matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse);
+    let mut copies: BTreeMap<ShapeId, ShapeId> = BTreeMap::new();
+    let copied = |shape: &mut Shape, copies: &BTreeMap<ShapeId, ShapeId>| {
         for input in &mut shape.inputs {
             if let Some(copy) = copies.get(input) {
-                *input = copy[usize::from(member)];
+                *input = *copy;
             }
         }
     };
@@ -111,26 +103,13 @@ fn copy_operands(design: &Design, made: &mut Design, changes: impl Fn(ShapeId) -
         copied(&mut copy, &copies);
         let span = copy.span;
         let copy = made.add_shape(copy.kind, span, copy.inputs);
-        copies.insert(id, [copy, placed(made, copy, connected.get(id), span)]);
+        copies.insert(id, copy);
     }
     for shape in made.shapes.iter_mut().take(design.shapes.len()) {
         if shape.grouped().is_empty() {
             copied(shape, &copies);
         }
     }
-}
-
-/// The `shape` at this place: turned about the origin, then moved.
-fn placed(design: &mut Design, shape: ShapeId, at: Transform, span: Span) -> ShapeId {
-    if at == Transform::IDENTITY {
-        return shape;
-    }
-    // (What is no rotation the lowering refuses.)
-    let ([x, y, z], angle) = at.axis_angle().unwrap_or(([0.0, 0.0, 1.0], f64::NAN));
-    let [x, y, z] = [x, y, z].map(Quantity::ratio);
-    let turned = rotate_shape(design, shape, x, y, z, Quantity::rad(angle), span);
-    let [dx, dy, dz] = at.trans.map(Quantity::mm);
-    translate_shape(design, turned, dx, dy, dz, span)
 }
 
 /// The names of those of the `references` that the part `root` holds, copies of one part under one

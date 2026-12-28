@@ -362,14 +362,15 @@ fn reference_geometry_that_is_moved_is_not_made() {
         );
         assert_eq!(code, Some(3), "{all}\n{said}");
     }
-    // A hole that is made with the field is there, also where a connector puts the group that cuts it.
+    // A hole that is made with the field is there, where the group that cuts it was built: the connector
+    // moves the group as a member of the assembly, not in the jig.
     let jig = "struct Seat { d: Length }
         fn rig(w: Length) -> Part {
             let base = box(10mm, 10mm, 10mm);
             let field = reference(move(box(10mm, 10mm, 10mm), 0mm, 20mm, 0mm));
             let m = move(union(box(10mm, 10mm, 10mm), field), 0mm, 0mm, 40mm);
             let z = move(box(2mm, 2mm, 2mm), 90mm, 0mm, 0mm);
-            let jig = cut(box(w, 40mm, 25mm), union(m, z));
+            let jig = cut(move(box(w, 40mm, 25mm), 0mm, 0mm, 30mm), union(m, z));
             glue(provide(base.top, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
                 provide(m.foot, Seat { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 40mm)));
             let all = assembly(base, m, z, jig);
@@ -1135,15 +1136,6 @@ fn assert_says(source: &str, claims: &[(&str, &str)]) {
     assert_said(source, &verify(source).1, claims);
 }
 
-/// Assert that `verify` measures nothing and has this `code` for the design.
-fn assert_refused(source: &str, code: &str) {
-    let (exit, said) = verify(source);
-    assert!(
-        exit == Some(1) && said.contains(code),
-        "{code}\n{source}\n{said}"
-    );
-}
-
 /// [`assert_says`] where it `said` that of the `source`.
 fn assert_said(source: &str, said: &str, claims: &[(&str, &str)]) {
     for (claim, verdict) in claims {
@@ -1251,12 +1243,15 @@ fn some_members_of_a_union_only_violate_what_is_asked_of_it() {
 // deliverable; seam=Poses::pose_by_pose; no_claim=-
 #[test]
 fn a_moved_group_is_measured_in_every_deliverable() {
-    // By itself the group is no assembly: the connector in it would do nothing, which is an error.
-    for (emit, verdict) in [
-        ("assembly(a, b, group)", "PASS"),
-        ("group", "[E0338]"),
-        ("assembly(a, b, group); emit group", "[E0338]"),
-        ("group; emit assembly(a, b, group)", "[E0338]"),
+    // By itself the group is no assembly: there its own connector seats `b`, 2 mm deep in the second case.
+    for (emit, seat, verdict) in [
+        ("assembly(a, b, group)", "10mm", "PASS"),
+        ("group", "10mm", "PASS"),
+        ("assembly(a, b, group); emit group", "10mm", "PASS"),
+        ("group; emit assembly(a, b, group)", "10mm", "PASS"),
+        ("assembly(a, b, group)", "8mm", "FAIL"),
+        ("group", "8mm", "FAIL"),
+        ("group; emit assembly(a, b, group)", "8mm", "FAIL"),
     ] {
         let claims = [("interference(group) <= 0", verdict)];
         let told = obligations(&claims);
@@ -1266,17 +1261,14 @@ fn a_moved_group_is_measured_in_every_deliverable() {
                 process fdm;
                 let a = box(10mm, 10mm, 10mm);
                 let b = box(10mm, 10mm, 10mm);
-                glue(provide(a.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+                glue(provide(a.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, {seat})),
                     provide(b.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 0mm)));
                 let group = move(union(a, b), 0mm, 0mm, 5mm);
                 {told}
                 emit {emit};
             }}"
         );
-        match verdict {
-            "PASS" => assert_says(&source, &claims),
-            _ => assert_refused(&source, verdict),
-        }
+        assert_says(&source, &claims);
     }
 }
 
@@ -1765,6 +1757,145 @@ fn a_part_is_measured_where_the_deliverable_puts_it_and_else_in_its_pocket() {
     assert_fit("g6", "", "assembly(tray)", &of_others[..2]);
 }
 
+// Value: protects=where a pattern or several `move`s copy a tray and its part as one group, every part is held against
+// every tray, for all that one more part can violate; fails_when=the part of one copy stands in the wall of the next
+// tray and the gate of the fit passes since it has looked at the first copy alone (issue #305), or trays that are far
+// enough from each other fail or are open; why_new=the copies above are 90 mm apart, or written out one by one;
+// seam=held::places::other_copies; no_claim=trays without their parts, which are only laid out like that
+#[test]
+fn a_part_is_held_against_every_copy_of_its_tray() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    // The tray stands on its side, 60 mm high, and its part lies in the middle of that.
+    let groups = "let turned = rotate(union(pocket, seated), 0, 1, 0, 90deg);
+        let high = move(turned, 0mm, 0mm, 35mm);
+        let round = move(union(pocket, seated), -40mm, -10mm, 0mm);
+        let bodies = rotate(union(ribs, fuse(seated, move(pin, 30mm, 20mm, 0mm))), 0, 1, 0, 90deg);
+        let two = move(linear_pattern(turned, 2, 70mm, datum_z()), 5mm, 0mm, 0mm);";
+    let glue = format!(
+        "{groups} glue(provide(base.top, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 10mm)),
+            provide(lid.foot, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 60mm)));"
+    );
+    let (apart, wall) = ([yes; 4], [no, no, yes, no]);
+    for (glue, emit, verdicts) in [
+        (groups, "linear_pattern(turned, 2, 25mm, datum_z())", wall),
+        (groups, "linear_pattern(turned, 5, 70mm, datum_z())", apart),
+        (groups, "union(turned, move(turned, 0mm, 0mm, 25mm))", wall),
+        (
+            groups,
+            "union(turned, move(turned, 0mm, 0mm, 70mm), lid)",
+            apart,
+        ),
+        // A pattern of a pattern: the second tray and the first one of the next two.
+        (groups, "linear_pattern(two, 2, 45mm, datum_z())", wall),
+        (groups, "linear_pattern(two, 2, 140mm, datum_z())", apart),
+        (groups, "circular_pattern(round, 4, 10mm, datum_z())", wall),
+        (
+            groups,
+            "circular_pattern(round, 4, 200mm, datum_z())",
+            apart,
+        ),
+        (groups, "union(high, mirror(high, 0, 0, 1))", wall),
+        (groups, "union(turned, mirror(turned, 0, 0, 1))", apart),
+        // Each of the two in one body with something else: the tray is measured as it was.
+        (
+            groups,
+            "linear_pattern(bodies, 2, 25mm, datum_z())",
+            [no, no, open, no],
+        ),
+        (
+            groups,
+            "linear_pattern(bodies, 2, 90mm, datum_z())",
+            [yes, yes, open, open],
+        ),
+        // Beside parts that a connector places.
+        (
+            &glue,
+            "assembly(base, lid, linear_pattern(turned, 2, 25mm, datum_z()))",
+            wall,
+        ),
+        (
+            &glue,
+            "assembly(base, lid, linear_pattern(turned, 2, 70mm, datum_z()))",
+            apart,
+        ),
+        // More than are looked at, and trays alone.
+        (
+            groups,
+            "linear_pattern(turned, 2100, 70mm, datum_z())",
+            [open, open, yes, open],
+        ),
+        (
+            groups,
+            "linear_pattern(rotate(tray, 0, 1, 0, 90deg), 2, 25mm, datum_z())",
+            apart,
+        ),
+    ] {
+        let claims = [
+            ("interference(pocket, plug) <= 0.5", verdicts[0]),
+            ("clearance(plug, pocket) >= 0.005mm", verdicts[1]),
+            ("clearance(pocket, plug) <= 5mm", verdicts[2]),
+            ("interference(pocket, plug) == 0", verdicts[3]),
+        ];
+        assert_fit("g6", glue, emit, &claims);
+    }
+}
+
+// Value: protects=what is left of a pocket in what is emitted is measured, wherever it was moved on the way there;
+// fails_when=a pocket that is too tight fails although the wall that the part would touch is cut away after a `move`
+// (issue #306), or passes where it is not; why_new=every pocket above is cut where it was built; seam=held::places::
+// way_home; no_claim=a pocket that a pattern copies before the cut, which is measured as it was
+#[test]
+fn a_pocket_that_is_moved_before_it_is_cut_is_measured_as_it_is_left() {
+    let (yes, no, open) = ("PASS", "FAIL", "INDETERMINATE");
+    let (tight, far) = ([no, yes], [yes, no]);
+    // (All but 10 mm of the tray at the side of the hole.)
+    let tools = "let most = move(box(60mm, 50mm, 35mm), 10mm, -5mm, -5mm);
+        let shifted = move(pocket, 100mm, 0mm, 0mm);
+        let turned = mirror(rotate(move(pocket, 5mm, 0mm, 0mm), 0, 0, 1, 90deg), 1, 0, 0);
+        let rest = cut(shifted, move(most, 100mm, 0mm, 0mm));";
+    for (fit, emit, verdicts) in [
+        ("p6", "rest", far),
+        ("p6", "union(move(rest, 0mm, 50mm, 0mm), lid)", far),
+        ("p6", "cut(shifted, move(hole, 100mm, 0mm, 0mm))", tight),
+        (
+            "p6",
+            "cut(turned, move(box(60mm, 60mm, 60mm), -5mm, 15mm, -5mm))",
+            far,
+        ),
+        (
+            "p6",
+            "cut(turned, move(box(60mm, 60mm, 60mm), -5mm, 50mm, -5mm))",
+            tight,
+        ),
+        (
+            "p6",
+            "cut(move(tray, 9mm, 0mm, 0mm), move(hole, 59mm, 0mm, 0mm))",
+            tight,
+        ),
+        (
+            "p6",
+            "cut(move(tray, 9mm, 0mm, 0mm), move(most, 9mm, 0mm, 0mm))",
+            far,
+        ),
+        (
+            "g6",
+            "cut(shifted, move(hole, 100mm, 0mm, 0mm))",
+            [yes, yes],
+        ),
+        (
+            "p6",
+            "cut(linear_pattern(pocket, 2, 50mm, datum_z()), hole)",
+            [no, open],
+        ),
+    ] {
+        let claims = [
+            ("interference(pocket, plug) <= 0.5", verdicts[0]),
+            ("clearance(pocket, plug) <= 5mm", verdicts[1]),
+        ];
+        assert_fit(fit, tools, emit, &claims);
+    }
+}
+
 // Value: protects=a piece that is cut out of an emitted part, or of several, to measure it is told where it was built if
 // the deliverable has the part there, whoever called the function that makes it, and its volume anywhere;
 // fails_when=the slice under a leg is INDETERMINATE since nobody emits it, or passes where it was built although the leg
@@ -2204,6 +2335,81 @@ fn a_measuring_shape_is_open_where_one_of_its_parts_is_not_as_built() {
     }
 }
 
+// Value: protects=a failure that one tray and its part prove by themselves stays one beside further copies, also beside
+// too many of them to measure; fails_when=the sum over all copies is divided by their number and the check is open;
+// seam=Answer::own; no_claim=-
+#[test]
+fn further_copies_do_not_lose_the_failure_of_one_pair() {
+    let (yes, no) = ("PASS", "FAIL");
+    let claims = [
+        ("interference(pocket, plug) <= 2", no),
+        ("interference(pocket, plug) <= 20", yes),
+    ];
+    let emit = "linear_pattern(union(pocket, seated), 2, 90mm, datum_z())";
+    assert_fit("p6", "", emit, &claims);
+    let emit = "circular_pattern(union(pocket, seated), 2050, 30000mm, datum_z())";
+    assert_fit("p6", "", emit, &claims[..1]);
+}
+
+// Value: protects=`==` is said of each part and its own tray, and no other tray fulfils it; fails_when=the nearest of
+// all copies is the answer, so 10 mm from the own tray passes as 5 mm; seam=Answer::own; no_claim=-
+#[test]
+fn another_tray_does_not_fulfil_an_equality() {
+    let (yes, no) = ("PASS", "FAIL");
+    let group = "let g = union(pocket, move(plug, 76mm, 20mm, 7mm));";
+    let near = "union(move(g, 0mm, 0mm, 0mm), move(g, 87mm, 0mm, 0mm))";
+    let claims = [
+        ("clearance(pocket, plug) == 5mm", no),
+        ("clearance(plug, pocket) == 5mm", no),
+        ("clearance(pocket, plug) == 10mm", no),
+    ];
+    assert_fit("g6", group, near, &claims);
+    let far = "union(move(g, 0mm, 0mm, 0mm), move(g, 0mm, 0mm, 70mm))";
+    let claims = [
+        ("clearance(pocket, plug) == 5mm", no),
+        ("clearance(pocket, plug) == 10mm", yes),
+    ];
+    assert_fit("g6", group, far, &claims);
+}
+
+// Value: protects=a group that is emitted bare beside a pattern of it is one more copy; fails_when=the union is opened
+// and the check is open since the pattern has several places; seam=fit::group_with; no_claim=-
+#[test]
+fn a_bare_group_beside_its_pattern_is_one_more_copy() {
+    let claims = [
+        ("clearance(pocket, plug) >= 0.005mm", "PASS"),
+        ("interference(pocket, plug) <= 0", "PASS"),
+    ];
+    let emit = "union(g, linear_pattern(move(g, 0mm, 0mm, 70mm), 2, 70mm, datum_z()))";
+    assert_fit("g6", "let g = union(pocket, seated);", emit, &claims);
+}
+
+// Value: protects=what is left of a moved pocket is measured in either order of an `intersect`; fails_when=only the
+// first operand is followed down to the pocket, and the wall that is cut away fails the fit; seam=fit::line;
+// no_claim=-
+#[test]
+fn a_moved_pocket_is_followed_through_either_operand_of_an_intersection() {
+    let mask = "let shifted = move(pocket, 100mm, 0mm, 0mm);
+        let mask = move(box(15mm, 50mm, 35mm), 95mm, -5mm, -5mm);";
+    let claims = [
+        ("interference(pocket, plug) <= 0.5", "PASS"),
+        ("clearance(pocket, plug) >= 0.005mm", "PASS"),
+    ];
+    assert_fit("p6", mask, "intersect(shifted, mask)", &claims);
+    assert_fit("p6", mask, "intersect(mask, shifted)", &claims);
+}
+
+// Value: protects=the 2048 places are those of the other copies, the tray itself is not one of them; fails_when=2049
+// trays round a circle are refused; seam=places::put_by; no_claim=the message (unchanged)
+#[test]
+fn a_tray_is_no_place_of_its_own_copies() {
+    for (count, verdict) in [(2049, "PASS"), (2050, "INDETERMINATE")] {
+        let emit = format!("circular_pattern(union(pocket, seated), {count}, 30000mm, datum_z())");
+        let claims = [("clearance(pocket, plug) >= 0.005mm", verdict)];
+        assert_fit("g6", "", &emit, &claims);
+    }
+}
+
 // Value: protects=the shape that says where a part is cut is no part itself, a deliverable without the part says nothing
 // of a slice of it, and a slice of a `reference` is not made; fails_when=what a pin has in a block is INDETERMINATE since
 // the blank of the block, a `reference` or a box like the lid says where that is, or since a section view is emitted, too;
@@ -2565,13 +2771,22 @@ fn a_member_that_a_connector_places_goes_before_its_pattern() {
         );
         assert_says(&source, &claims);
     }
-    // In a section view the connectors put nothing together, as they do with the union by itself: it is refused.
+    // In a section view the connectors put the same parts together. It has less of each, so what is so the
+    // more the less there is of them is proven, and the rest is open.
+    let claims = [
+        ("interference(machine) <= 0", "PASS"),
+        ("clearance(base, knob) >= 4mm", "PASS"),
+        ("clearance(knob, base) >= 6mm", "INDETERMINATE"),
+        ("clearance(machine, post) >= 9mm", "PASS"),
+        ("clearance(post, machine) >= 11mm", "INDETERMINATE"),
+    ];
+    let told = obligations(&claims);
     let source = format!(
         "struct Seat {{ d: Length }}
         fn main() {{ process fdm; {parts} {told}
             emit cut(union(machine, post), move(box(99mm, 99mm, 99mm), 20mm, -1mm, -1mm)); }}"
     );
-    assert_refused(&source, "[E0338]");
+    assert_says(&source, &claims);
 }
 
 // Value: protects=the first line says `best known` exactly where a better value is INDETERMINATE: also one
@@ -3196,36 +3411,41 @@ impl Boxes {
 
     /// What they say of the volume of an operand: it is the same wherever each part of it stands, and where two of
     /// them stand to each other as they were built. Where nobody emits any of them it is told of the operand itself.
-    fn told_of_volume(&self, (_, of, itself): Operand) -> Says {
+    /// And where they are apart in some deliverable, one that has them as they were built still violates what it does.
+    fn told_of_volume(&self, (_, of, itself): Operand) -> Vec<Says> {
         let emitted = of.iter().filter(|&&part| self.uses(part).next().is_some());
         let less = |a: Says, b: Says| if a > b { a } else { b };
         let all: Vec<_> = emitted.map(|&part| self.anywhere(part)).collect();
         let says = all.iter().map(|(says, _)| *says).fold(Says::All, less);
         if !all.is_empty() && !(itself && all.len() == of.len()) {
-            return Says::Nothing;
+            return vec![Says::Nothing];
         }
         if all.is_empty() || of.len() == 1 || says == Says::Nothing {
-            return says;
+            return vec![says];
         }
         let there: Option<Vec<Has>> = all.iter().map(|(_, at)| *at).collect();
         let mut apart = !there.is_some_and(|there| Boxes::is_one_body(there.iter()));
         // (Where one deliverable has both of them, that is what is asked for.)
         let mut at_once: Option<Says> = None;
+        let mut as_built = false;
         for d in &self.deliverables {
             let there = of.iter().filter_map(|&part| self.has(d, part));
             let tells = |has: &Has| has.how.says() != Says::Nothing;
             let there: Vec<Has> = there.filter(tells).collect();
-            apart |= !Boxes::is_one_body(there.iter());
+            let one = Boxes::is_one_body(there.iter());
+            apart |= !one;
             if there.len() == of.len() {
                 let says = there.iter().map(|has| has.how.says());
                 let says = says.fold(Says::All, less);
+                as_built |= one && says == Says::All;
                 at_once = Some(at_once.map_or(says, |best| if says < best { says } else { best }));
             }
         }
         // (Two that nothing says of what they share hold no more than both, and no less than one.)
         match at_once.unwrap_or(says) {
-            Says::All if apart => Says::Less,
-            says => says,
+            Says::All if apart && as_built => vec![Says::Less, Says::Some],
+            Says::All if apart => vec![Says::Less],
+            says => vec![says],
         }
     }
 }
@@ -3536,7 +3756,8 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
         // known between two bounds.)
         let into = seated.is_some_and(|(_, how, _, by)| how == How::Itself && by[1] == 7.0);
         if r.below(2) == 0 && a != both && !(into && a.1.len() > 1) {
-            let says = vec![(boxes.told_of_volume(a), volume(&built))];
+            let says = boxes.told_of_volume(a).into_iter();
+            let says = says.map(|says| (says, volume(&built))).collect();
             let name = format!("volume({})", a.0);
             claims.push((name, " * 1mm * 1mm * 1mm", 100.0, &volume, says, false));
         }

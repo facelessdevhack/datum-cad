@@ -801,6 +801,36 @@ fn an_export_of_an_older_datum_makes_no_part_anew() {
     assert_eq!(bench.fusion().named("plate").version, before);
 }
 
+// Value: protects=a push of some parts (`--only`) names those that the design does not have any more, and none
+// that it only leaves out; fails_when=what is left out, the assembly too, is "no longer part of the export …
+// delete it yourself if nothing uses it" (issue #336), or a part that is gone is not named; why_new=the pushes
+// with `--only` were asked what they do and not what they say; seam=incremental, Plan::removed;
+// no_claim=what the folder holds of other exports
+#[test]
+fn a_part_that_is_left_out_is_still_part_of_the_export() {
+    let bench = Bench::new("only");
+    let lid = "\
+    let lid = box(20mm, 20mm, 2mm);
+    glue(provide(block.top, Bond { w: 5mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)),
+        provide(lid.foot, Bond { w: 5mm }, box(1mm, 1mm, 1mm)));
+    return assembly(plate, block, lid);";
+    bench.export(&RIG.replace("    return assembly(plate, block);", lid));
+    bench.push(&[]);
+    bench.export(&RIG.replace("5mm), 1mm", "5mm), 2mm"));
+    let gone = |more: &[&str]| -> Vec<String> {
+        let (_, said) = bench.push(more);
+        let notes = said
+            .lines()
+            .filter(|l| l.contains("no longer part of the export"));
+        let names = notes.filter_map(|l| l.split('`').nth(1));
+        names.map(str::to_string).collect()
+    };
+    assert_eq!(gone(&["--only", "plate", "--dry-run"]), ["lid"]);
+    assert_eq!(gone(&["--only", "plate"]), ["lid"]);
+    assert_eq!(gone(&["--only", "block"]), ["lid"]);
+    assert_eq!(gone(&[]), ["lid"]);
+}
+
 // Value: protects=a part that is saved although its check failed (`--keep-going`) does not count as
 // compared, so that the next push holds it against a new build and mends it; fails_when=it is stamped
 // like one that was built well: every later push calls the wrong part `unchanged`; why_new=no build of the

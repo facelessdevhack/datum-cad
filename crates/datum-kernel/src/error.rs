@@ -2,7 +2,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Once, OnceLock};
 
@@ -36,6 +36,8 @@ pub(crate) enum Failure {
     Whole(String),
     /// In the kernel's words: an error it returned, or its panic.
     Kernel(String),
+    /// A volume (mm³) that nobody can tell, but that lies between these two for certain; and why it cannot be told.
+    Between(f64, f64, Box<Failure>),
 }
 
 /// Every error of the kernel. (`Failure` is no `std::error::Error` itself, or this would clash with
@@ -52,7 +54,23 @@ impl Failure {
     pub(crate) fn without_code(self) -> Failure {
         match self {
             Failure::Coded(_, what) => Failure::Said(what),
+            Failure::Between(low, high, why) => {
+                Failure::Between(low, high, Box::new(why.without_code()))
+            }
             other => other,
+        }
+    }
+
+    /// The same for a volume of which it is known that it lies between these two (mm³), whatever was known before of a
+    /// part of it. (Nothing is known where no number is the upper one.)
+    pub(crate) fn between(self, low: f64, high: f64) -> Failure {
+        let why = match self {
+            Failure::Between(_, _, why) => why,
+            why => Box::new(why),
+        };
+        match high.is_finite() {
+            true => Failure::Between(low, high, why),
+            false => *why,
         }
     }
 
@@ -67,6 +85,8 @@ impl Failure {
                 format!("{op}: the kernel lost a piece of this shape and has no result")
             }
             Failure::Kernel(what) => format!("the kernel, {op}: {what}"),
+            // (`message_err` of datum-occt reads it.)
+            Failure::Between(low, high, why) => format!("BETWEEN:{low}:{high}:{}", why.told(op)),
         }
     }
 }
@@ -101,17 +121,17 @@ pub(crate) fn message<T>(
     op: &str,
     work: impl FnOnce() -> Answer<T>,
 ) -> std::result::Result<T, String> {
-    let mut used = 0;
+    let (mut used, mut limit) = (0, 0);
     let limited = || {
         work::limited(LIMIT.load(Relaxed), || {
             let done = work();
-            used = work::used();
+            (used, limit) = (work::used(), work::used() + work::left());
             done
         })
     };
     let done = quietly(|| catch_unwind(AssertUnwindSafe(limited)));
     if is_logged() {
-        eprintln!("work {op} {used}");
+        eprintln!("work {op} {used} of {limit}");
     }
     match done {
         Ok(Ok(done)) => done,
@@ -121,11 +141,30 @@ pub(crate) fn message<T>(
     .map_err(|failure| failure.told(op))
 }
 
-/// The steps of work (`occt_parallel::work`) that every operation may do. A step takes 30 to 90 ns, so this is about a
-/// minute. The largest one of the examples and of the tests needs a twentieth of what it may do with [`allow_for`].
+/// Runs a part of an operation whose failure is one of the answers: in words, also where the kernel panics.
+pub(crate) fn in_words<T>(
+    op: &str,
+    part: impl FnOnce() -> Answer<T>,
+) -> std::result::Result<T, String> {
+    let done = catch_unwind(AssertUnwindSafe(part)).unwrap_or_else(|panic| {
+        if panic.is::<work::TooMuchWork>() {
+            // The end of the whole operation.
+            resume_unwind(panic);
+        }
+        Err(Failure::Kernel(said_by(panic.as_ref())))
+    });
+    done.map_err(|failure| failure.told(op))
+}
+
+/// The steps of work (`occt_parallel::work`) that every operation may do. A step takes 30 to 130 ns, so this is one to
+/// two minutes. The largest one of the examples and of the tests needs a twentieth of what it may do with [`allow_for`].
 const STEPS: u64 = 1_000_000_000;
 /// And what it may do more for each face and each edge of a shape it takes.
 const STEPS_PER_PIECE: u64 = 1_000_000;
+/// But no more than so many times what an operation on nothing may do, however large its shapes are: 3 to 10 minutes. (A STEP
+/// file of 160 MB is written with a tenth of it. A fuse of two bodies of 100,000 triangles takes a fourteenth where they
+/// cross and a fifth where they lie in nearly the same place.)
+const MOST_TIMES: u64 = 5;
 static LIMIT: AtomicU64 = AtomicU64::new(STEPS);
 static PER_PIECE: AtomicU64 = AtomicU64::new(STEPS_PER_PIECE);
 
@@ -135,23 +174,57 @@ pub(crate) fn set_limit(steps: u64, per_piece: u64) {
     PER_PIECE.store(per_piece, Relaxed);
 }
 
+/// The most that an operation may do.
+fn most() -> u64 {
+    LIMIT.load(Relaxed).saturating_mul(MOST_TIMES)
+}
+
+/// The operation may do so many steps more, as long as that is no more than [`most`].
+fn allow(more: u64) {
+    let limit = work::used().saturating_add(work::left());
+    work::allow(more.min(most().saturating_sub(limit)));
+}
+
 /// The operation takes a shape of so many faces and edges, so it may work longer.
 pub(crate) fn allow_for(pieces: usize) {
-    work::allow(pieces as u64 * PER_PIECE.load(Relaxed));
+    allow((pieces as u64).saturating_mul(PER_PIECE.load(Relaxed)));
+}
+
+/// The work that is kept for what an operation still tells when a part of it was stopped: 3 to 13 seconds. A volume and the
+/// points deep in a solid are made once for each solid, and a few rays and distances from there take some thousand steps.
+const RESERVE: u64 = 100_000_000;
+
+/// The operation has parts that [`at_most`] may stop. What it tells then has work of its own, whatever they used up.
+pub(crate) fn keep_a_reserve() {
+    work::allow(RESERVE);
+}
+
+/// Runs a part of an operation that may do no more than `steps` of work, nor than is left for the operation without its
+/// reserve ([`keep_a_reserve`]), and is refused beyond them as the operation is.
+pub(crate) fn at_most<T>(steps: u64, part: impl FnOnce() -> Answer<T>) -> Answer<T> {
+    let left = work::left().saturating_sub(RESERVE);
+    // (Where the operation ends it, all that this one may do is what it had not finished after.)
+    let limit = match steps < left {
+        true => steps,
+        false => (work::used() + work::left()).saturating_sub(RESERVE),
+    };
+    work::limited(steps.min(left), part)
+        .unwrap_or_else(|_| Err(too_much(work::TooMuchWork { limit })))
 }
 
 /// What one of several tries of an operation on so many pieces may do: a quarter of all.
 pub(crate) fn a_try(pieces: usize) -> u64 {
-    LIMIT.load(Relaxed) / 4 + pieces as u64 * (PER_PIECE.load(Relaxed) / 4)
+    let more = (pieces as u64).saturating_mul(PER_PIECE.load(Relaxed));
+    LIMIT.load(Relaxed).saturating_add(more).min(most()) / 4
 }
 
 /// The operation reads a file of so many bytes. (An edge takes some 500 bytes in a STEP file.)
 pub(crate) fn allow_for_bytes(bytes: usize) {
-    work::allow(bytes as u64 * (PER_PIECE.load(Relaxed) / 500));
+    allow((bytes as u64).saturating_mul(PER_PIECE.load(Relaxed) / 500));
 }
 
 fn too_much(stopped: work::TooMuchWork) -> Failure {
-    let steps = stopped.limit / 1_000_000;
+    let steps = (stopped.limit + 500_000) / 1_000_000;
     Failure::Coded(
         "E0519",
         format!(

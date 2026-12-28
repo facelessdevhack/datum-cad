@@ -5,11 +5,12 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::places::{other_copies, way_home, With};
 use super::{
-    copies, deliverable_frames, is_connected, leaf_members, made_from, moves, moves_of, ways_in,
-    At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Step, Sure, Told,
+    copies, deliverable_frames, has_loose_members, is_connected, leaf_members, made_from, moves,
+    ways_in, At, Frame, Frames, Held, Kept, NotHeld, Piece, Root, Stand, Sure, Told,
 };
-use crate::ir::{Design, Shape, ShapeId, ShapeKind};
+use crate::ir::{CompareOp, Design, Metric, ObligationPredicate, ShapeId, ShapeKind};
 
 /// Whether the shape is what became of its first input and of nothing else: that is cut, rounded or hollowed out,
 /// put somewhere else or copied.
@@ -36,14 +37,18 @@ fn alters(kind: &ShapeKind) -> bool {
 }
 
 /// From the `member` of a deliverable down to the shape `id`, where it is what became of that and of nothing else
-/// ([`alters`]).
-fn line(design: &Design, member: ShapeId, id: ShapeId) -> Option<Vec<ShapeId>> {
+/// ([`alters`]); of an `intersect` the input that has material of it, in either order.
+pub(super) fn line(design: &Design, member: ShapeId, id: ShapeId) -> Option<Vec<ShapeId>> {
     let mut line = vec![member];
     let mut at = member;
     while at != id {
         let shape = design.shapes.get(at.0)?;
         // (The inputs of a shape come before it, so this ends.)
-        let input = shape.inputs.first().filter(|input| **input < at);
+        let mut inputs = shape.inputs.iter().filter(|input| **input < at);
+        let input = match shape.kind {
+            ShapeKind::Intersect => inputs.find(|input| is_material_of(design, **input, id)),
+            _ => inputs.next(),
+        };
         at = *input.filter(|_| alters(&shape.kind))?;
         line.push(at);
     }
@@ -64,7 +69,7 @@ fn count_in(design: &Design, member: ShapeId, id: ShapeId) -> usize {
 }
 
 /// Whether the `member` has material of the shape `id`, or of what is made from it.
-pub(super) fn is_material_of(design: &Design, member: ShapeId, id: ShapeId) -> bool {
+pub(in crate::discharge) fn is_material_of(design: &Design, member: ShapeId, id: ShapeId) -> bool {
     let mut open = vec![member];
     let mut seen = BTreeSet::new();
     while let Some(at) = open.pop() {
@@ -88,78 +93,78 @@ fn members_with(design: &Design, group: ShapeId, of: &[ShapeId]) -> BTreeSet<Sha
 }
 
 /// The innermost group of the deliverable `root` that has all there is of these shapes: itself, or what it only puts
-/// somewhere else, or copies, as a whole. Inside of that they stand to each other as in the deliverable.
+/// somewhere else, or copies, as a whole. Inside of that they stand to each other as in the deliverable. A union whose
+/// members all come down to one group (that group bare beside a pattern of it) only copies it.
 fn group_with(design: &Design, root: ShapeId, of: &[ShapeId]) -> ShapeId {
-    let inside = |member: ShapeId| {
-        let mut at = member;
-        while let Some(&[input]) = design.shapes.get(at.0).map(Shape::grouped) {
-            at = input;
+    // Of each shape that has material of these what it comes down to.
+    let mut inside: BTreeMap<ShapeId, ShapeId> = BTreeMap::new();
+    // (The inputs of a shape come before it.)
+    for shape in design.shapes.get(..=root.0).unwrap_or_default() {
+        let grouped = shape.grouped();
+        let made = match grouped.is_empty() {
+            false => grouped,
+            true => made_from(shape),
+        };
+        let cut = matches!(shape.kind, ShapeKind::Cut | ShapeKind::CutOpt);
+        let made = made.iter().take(if cut { 1 } else { usize::MAX });
+        let below: BTreeSet<ShapeId> = made.filter_map(|x| inside.get(x).copied()).collect();
+        if below.is_empty() && !of.contains(&shape.id) {
+            continue;
         }
-        at
-    };
-    let mut group = root;
-    loop {
-        let members = members_with(design, group, of).into_iter();
-        let insides: BTreeSet<ShapeId> = members.map(inside).collect();
-        // (The inputs of a shape come before it, so this ends.)
-        match insides.first() {
-            Some(&one) if insides.len() == 1 && one < group => group = one,
-            _ => return group,
-        }
+        let one = below
+            .first()
+            .filter(|_| below.len() == 1 && !grouped.is_empty());
+        inside.insert(shape.id, one.copied().unwrap_or(shape.id));
     }
+    inside.get(&root).copied().unwrap_or(root)
 }
 
 /// How the `member` by itself holds what it is made from, where nothing is placed by a connector.
 pub(super) fn frames_in(design: &Design, member: ShapeId) -> Frames {
-    let root = Root {
-        shape: member,
-        connected: BTreeSet::new(),
-        screws: Vec::new(),
-    };
-    deliverable_frames(design, std::iter::once(&root), &[])
+    deliverable_frames(design, std::iter::once(&Root::alone(member)), &[])
 }
 
-/// The `design` with the shape `id` once more, moved as the `body` that is made with it has it, and that copy.
-pub(in crate::discharge) fn moved_with(
-    design: &Design,
-    body: ShapeId,
-    id: ShapeId,
-) -> Option<(Design, ShapeId)> {
-    let moves = moves_of(&frames_in(design, body).get(&id)?.place)?;
-    let mut moved = design.clone();
-    // (The copy is not the assembly.)
-    moved.scope_root = crate::history::assembly_root(design);
-    let mut copy = id;
-    for step in moves.iter().rev() {
-        let (Step::Move(by) | Step::Connector(by)) = step;
-        let by = design.shapes.get(by.0)?;
-        copy = moved.add_shape(by.kind.clone(), by.span, vec![copy]);
+/// Whether a further copy of the part can violate the claim: one that is too near, or has too much in common. (That a
+/// part is near enough is said of its own pocket.)
+fn is_of_all_copies(pred: &ObligationPredicate) -> bool {
+    match pred.metric {
+        Metric::Clearance => !matches!(pred.op, CompareOp::Le | CompareOp::Lt),
+        _ => !matches!(pred.op, CompareOp::Ge | CompareOp::Gt),
     }
-    Some((moved, copy))
 }
 
 impl Held {
-    /// What is measured of a pocket and its part in a deliverable that has the pocket (`None`: it does not).
+    /// What is measured of a pocket and its part in a deliverable that has the pocket (`None`: it does not). Where the
+    /// deliverable holds further copies, the second is what one of them has by itself: the claim has to hold of that,
+    /// too.
     pub(super) fn fit_in(
         &self,
         design: &Design,
         root: Option<ShapeId>,
         frames: &Frames,
         fit @ (pocket, part): (ShapeId, ShapeId),
-    ) -> Option<Result<Told, NotHeld>> {
+        pred: &ObligationPredicate,
+    ) -> Option<(Result<Told, NotHeld>, Option<Told>)> {
         self.frame(frames, pocket)?;
         let root = self.root(root).next()?;
         let there = self.frame(frames, part);
         if there.is_none_or(|x| x.seat.is_some() || !x.is_material()) {
-            return Some(Ok(self.seated(design, root.shape, fit)));
+            return Some((Ok(self.seated(design, root.shape, fit)), None));
         }
+        let group = group_with(design, root.shape, &[pocket, part]);
+        // (Connectors place nothing in a group inside a member.)
+        let is_assembly = crate::assembly::unions_of(design, root.shape).contains(&group);
         let group = Root {
-            shape: group_with(design, root.shape, &[pocket, part]),
-            connected: root.connected.clone(),
+            shape: group,
+            connected: match is_assembly {
+                true => root.connected.clone(),
+                false => BTreeSet::new(),
+            },
             screws: Vec::new(),
         };
         let frames = &deliverable_frames(design, std::iter::once(&group), &[]);
-        let told = || {
+        let mut own = None;
+        let mut told = || {
             let mut stand = Vec::new();
             let (mut sure, mut pairs) = (Sure::Exactly, 1);
             for of in [pocket, part] {
@@ -180,6 +185,13 @@ impl Held {
                     sure = Sure::ForAll(of, pairs);
                 }
             }
+            if is_of_all_copies(pred) {
+                let at = (root.shape, &group);
+                let others = self.further_copies(design, at, fit, &mut stand, (sure, &mut own))?;
+                if others > 0 && pred.op != CompareOp::Eq {
+                    sure = Sure::ForAll(part, pairs.saturating_mul(1 + others));
+                }
+            }
             let told = self.together(design, Some(root.shape), &stand)?;
             Ok(Told {
                 sure: match told.sure {
@@ -189,7 +201,70 @@ impl Held {
                 ..told
             })
         };
-        Some(told())
+        let told = told();
+        Some((told, own))
+    }
+
+    /// Add to how a pocket and its part `stand` in the `group` that has all there is of them what the further copies of
+    /// the group in the deliverable `root` have of the part: at so many places. (Any two copies stand to each other as
+    /// one of these does to the group.) Where there are some, `own` is told what the group holds by itself.
+    fn further_copies<'f>(
+        &self,
+        design: &Design,
+        (root, group): (ShapeId, &Root),
+        (pocket, part): (ShapeId, ShapeId),
+        stand: &mut Vec<Stand<'f>>,
+        (sure, own): (Sure, &mut Option<Told>),
+    ) -> Result<usize, NotHeld> {
+        // (`None`: too many of them.)
+        let others = other_copies(design, root, group.shape);
+        if others.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(0);
+        }
+        // They are all lowered by themselves, so nothing may be put somewhere else by a connector.
+        for there in stand.iter_mut().filter(|_| !self.built) {
+            let shape = there.piece.shape;
+            let is_set = group.connected.contains(&shape) || is_connected(&there.place);
+            if is_set || has_loose_members(design, shape) {
+                return Err(NotHeld::Piece(there.piece.of));
+            }
+            if there.piece.at == At::Placed {
+                there.piece.at = At::Built;
+            }
+        }
+        let alone = self.together(design, Some(root), stand)?;
+        *own = Some(Told {
+            sure: match alone.sure {
+                Sure::Exactly => sure,
+                less => less,
+            },
+            ..alone
+        });
+        let others = others.ok_or(NotHeld::Copies(pocket))?;
+        let further = stand.iter().filter(|there| there.piece.of == part);
+        let further: Vec<Stand<'_>> = further
+            .map(|there| {
+                let member = match there.piece.at {
+                    At::With(With::Member(member)) => member,
+                    _ => there.piece.shape,
+                };
+                let with = With::Copies {
+                    root,
+                    group: group.shape,
+                    member,
+                };
+                Stand {
+                    piece: Piece {
+                        at: At::With(with),
+                        ..there.piece
+                    },
+                    place: there.place.clone(),
+                    ..*there
+                }
+            })
+            .collect();
+        stand.extend(further);
+        Ok(others.len())
     }
 
     /// How the shape `of` a fit stands in this `member` (one of `several` that have material of it) of a `group` with
@@ -235,7 +310,7 @@ impl Held {
                 piece: Piece {
                     of,
                     shape: of,
-                    at: At::With(member),
+                    at: At::With(With::Member(member)),
                 },
                 kept: frame.kept,
                 place: Cow::Owned(Some(Vec::new())),
@@ -257,37 +332,40 @@ impl Held {
             let kind = design.shapes.get(id.0).map(|shape| &shape.kind);
             kind.is_some_and(|kind| moves(kind) || copies(kind))
         };
-        // What it is where the pocket was built, and whether that is all.
+        let seated = At::Seated(fit);
+        // What it is, where that is measured, and whether that is all.
         let as_built = |member: ShapeId| match line(design, member, fit) {
             Some(line) => {
-                let until = line.iter().rev().take_while(|id| !is_move(**id)).count();
-                let (after, before) = line.split_at(line.len() - until);
-                let pocket = before.first().copied().unwrap_or(fit);
-                (pocket, after.iter().all(|&id| is_move(id)))
+                let made = line.iter().copied().find(|id| !is_move(*id));
+                let made = made.unwrap_or(fit);
+                let at_home = line.iter().rev().take_while(|id| !is_move(**id));
+                let own = at_home.last().copied().unwrap_or(fit);
+                let at = if own == fit { seated } else { At::Built };
+                match way_home(design, made, fit) {
+                    Some(_) if own != made => (made, At::With(With::Pocket(fit)), true),
+                    _ => (own, at, own == made),
+                }
             }
             None => {
                 let frame = frames_in(design, member).get(&fit).map(|x| x.kept);
-                (fit, frame == Some(Kept::Whole))
+                (fit, seated, frame == Some(Kept::Whole))
             }
         };
         let group = group_with(design, root, &[fit]);
         let members = members_with(design, group, &[fit]).into_iter();
-        let mut pockets: BTreeSet<(ShapeId, bool)> = members.map(as_built).collect();
+        let mut pockets: BTreeSet<(ShapeId, At, bool)> = members.map(as_built).collect();
         if pockets.is_empty() {
-            pockets.insert((fit, true));
+            pockets.insert((fit, seated, true));
         }
         let sure = match pockets.first() {
             Some(_) if pockets.len() > 1 => Sure::ForAll(fit, pockets.len()),
-            Some((_, false)) => Sure::AsItWas(fit),
+            Some((.., false)) => Sure::AsItWas(fit),
             _ => Sure::Exactly,
         };
-        let seated = At::Seated(fit);
-        let shapes: BTreeSet<ShapeId> = pockets.into_iter().map(|(shape, _)| shape).collect();
-        let pockets = shapes.into_iter().map(|shape| Piece {
-            of: fit,
-            shape,
-            at: if shape == fit { seated } else { At::Built },
-        });
+        let pockets = pockets.into_iter().map(|(shape, at, _)| (shape, at));
+        let pockets: BTreeSet<(ShapeId, At)> = pockets.collect();
+        let pockets = pockets.into_iter();
+        let pockets = pockets.map(|(shape, at)| Piece { of: fit, shape, at });
         let part = Piece {
             of: part,
             shape: part,
@@ -299,6 +377,7 @@ impl Held {
             apart: false,
             infill: BTreeMap::new(),
             references: BTreeSet::new(),
+            only: None,
             pieces: pockets.chain([part]).collect(),
         }
     }

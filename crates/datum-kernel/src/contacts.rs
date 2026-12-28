@@ -21,7 +21,7 @@ use crate::history::FaceHist;
 use crate::primitives::{finite, positive};
 use crate::profiles::drawn;
 use crate::transforms::{placed, placement};
-use crate::volumes::{area_of, signed_area};
+use crate::volumes::{area_of, known_area_of, signed_area};
 
 /// How far (mm) a face may be off a plane, a wall off its radius, an axis off another.
 const NEAR: f64 = 1e-7;
@@ -159,10 +159,7 @@ fn bearing(coil: &Shape, seat: &Shape, plane: &[f64], tolerance: f64) -> Answer<
             let shared = boolean(Operation::Common, &[seat.face.clone(), probe.clone()])?;
             for patch in Explorer::find(shared.shape(), ShapeEnum::Face) {
                 work::tick();
-                let area = signed_area(&patch)?;
-                if !area.is_finite() {
-                    fail!("the spring bearing area could not be measured closely");
-                }
+                let area = known_area_of(&patch)?;
                 if area <= GROUND * GROUND {
                     continue;
                 }
