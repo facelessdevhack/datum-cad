@@ -1,6 +1,3 @@
-//! Geometry input, the gmsh meshing run, the `.msh` v4.1 parser, and the
-//! derived boundary-facet / connectivity data.
-//!
 //! The gmsh run is fully pinned (determinism invariant): one thread, fixed
 //! 2D/3D algorithms, fixed random seed, second-order tetrahedra with
 //! straight-sided (linear-placed) mid-edge nodes, ASCII msh 4.1, and only the
@@ -22,26 +19,15 @@
 //! seeds), which the convergence gate rightly refuses. The gmsh version is
 //! part of the result-cache key, and every analysis reports it.
 //!
-//! Why straight-sided `Mesh.SecondOrderLinear = 1`: curved mid-edge nodes on
-//! a coarse mesh of a curved surface can invert an element (non-positive
-//! Jacobian → CalculiX abort). Straight quadratic tetrahedra are always valid
-//! when the linear mesh is, keep Tet10 stress accuracy, and make the facet
-//! areas / consistent loads exact. The cost is the same faceting of curved
-//! surfaces a linear mesh has, which refinement removes.
 //!
 //! ## Curvature refinement (small fillets)
 //!
-//! A fillet, hole or round of radius `R` well below h is a stress
-//! concentration the base size cannot resolve (one or two elements across a
-//! 1.4 mm fillet at h = 2 mm), so the gate refuses it although it has a finite
-//! answer. Every run therefore sizes curved surfaces and curves from their
-//! curvature (gmsh `Mesh.MeshSizeFromCurvature`, [`CurvatureSizing`]): about
-//! `2πR / n` with `n` elements per full turn, never above h and never below
-//! a floor (`Mesh.MeshSizeMin`, a fixed fraction of h) that keeps the element
-//! count and the run time bounded. Plain gmsh curvature sizing does not scale
-//! with h, so the refined level (`h × r`) uses `n / r` elements per turn and a
-//! floor of `r` × the base floor ([`CurvatureRefinement::at`]). The minimum node
-//! counts on curves (`PINNED_MESH_OPTIONS`) are the same on both levels.
+//! Every run sizes curved surfaces and curves from their curvature (gmsh
+//! `Mesh.MeshSizeFromCurvature`, [`CurvatureSizing`]): about `2πR / n` with `n` elements per full
+//! turn, never above h and never below a floor (`Mesh.MeshSizeMin`, a fixed fraction of h). Plain
+//! gmsh curvature sizing does not scale with h, so the refined level (`h × r`) uses `n / r`
+//! elements per turn and a floor of `r` × the base floor ([`CurvatureRefinement::at`]). The minimum
+//! node counts on curves (`PINNED_MESH_OPTIONS`) are the same on both levels.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -103,10 +89,8 @@ impl Geometry {
     }
 }
 
-/// A local element size inside an axis-aligned box (a gmsh `Box` size field):
-/// elements inside `[min, max]` are at most `size`, with a transition of one
-/// base size outside. Used to resolve small load / fixture regions without
-/// refining the whole part.
+/// A local element size inside an axis-aligned box (a gmsh `Box` size field): elements inside
+/// `[min, max]` are at most `size`, with a transition of one base size outside.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LocalSize {
     /// Lower box corner, mm.
@@ -124,18 +108,15 @@ pub struct LocalSize {
 pub const DEFAULT_CURVATURE_ELEMENTS: u32 = 12;
 
 /// Default floor of the curvature sizing, as a fraction of the level's h
-/// ([`CurvatureRefinement::min_size_fraction`]): no curvature-sized element
-/// is smaller than h / 4, so the refinement adds at most `(h / floor)²` = 16×
-/// the surface elements on a curved face and the element cap / timeout keep
-/// their meaning. With 12 elements per turn, faces of radius `R ≥ 0.48 h`
-/// get the full `2πR / 12`; smaller ones are meshed at the floor.
+/// ([`CurvatureRefinement::min_size_fraction`]): no curvature-sized element is smaller than h / 4,
+/// so the refinement adds at most `(h / floor)²` = 16× the surface elements on a curved face. With
+/// 12 elements per turn, faces of radius `R ≥ 0.48 h` get the full `2πR / 12`; smaller ones are
+/// meshed at the floor.
 pub const DEFAULT_CURVATURE_MIN_FRACTION: f64 = 0.25;
 
-/// Curvature sizing of ONE gmsh run: gmsh `Mesh.MeshSizeFromCurvature` =
-/// `elements_per_turn` and `Mesh.MeshSizeMin` = `min_size` (or the smallest
-/// [`LocalSize::size`] when that is smaller, so the floor never coarsens a
-/// local box). A curved face of radius `R` gets elements of about
-/// `max(2πR / elements_per_turn, min_size)`, capped at h.
+/// Curvature sizing of ONE gmsh run: gmsh `Mesh.MeshSizeFromCurvature` = `elements_per_turn` and
+/// `Mesh.MeshSizeMin` = `min_size`. A curved face of radius `R` gets elements of about `max(2πR /
+/// elements_per_turn, min_size)`, capped at h.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CurvatureSizing {
     /// Target elements per full turn (2π) of curvature, ≥ 1.
@@ -153,10 +134,6 @@ pub struct CurvatureSizing {
 /// [`DEFAULT_CURVATURE_MIN_FRACTION`]) were chosen by measurement (gmsh 4.14,
 /// CalculiX 2.21, changes relative to the governing utilization):
 ///
-/// * Planes and straight edges have no curvature: the box / L-bracket
-///   benchmarks (analytic cantilever and tension bar, box beam, interlayer
-///   shear bar, fixture rim) mesh BYTE-IDENTICALLY, and the sharp L bracket is
-///   still NON-CONVERGED (a sharp edge has nothing to refine — fillet it).
 /// * The locked Ø18 socket link of `datum-cli`'s `cli_simulate` (its peak on a
 ///   1.4 mm foot fillet, h = 2 mm): without curvature sizing +10.7 %
 ///   (NON-CONVERGED, 48 405 + 129 702 tets); 6 per turn +13.1 %; 9, 12, 15 and
@@ -186,7 +163,6 @@ impl Default for CurvatureRefinement {
 }
 
 impl CurvatureRefinement {
-    /// No curvature sizing (sizes from h and the local boxes only).
     pub const OFF: CurvatureRefinement = CurvatureRefinement {
         elements_per_turn: 0,
         min_size_fraction: 1.0,
@@ -229,7 +205,7 @@ impl CurvatureRefinement {
 pub struct MeshOptions {
     /// Target (maximum) element edge length h, mm. Must be finite and > 0.
     pub size: f64,
-    /// Local refinement boxes (each `size` ≤ h is meaningful; larger is a no-op).
+    /// Local refinement boxes (each `size` ≤ h is meaningful).
     pub local: Vec<LocalSize>,
     /// Curvature sizing (`None`: sizes from h and `local` only).
     pub curvature: Option<CurvatureSizing>,
@@ -237,7 +213,6 @@ pub struct MeshOptions {
     /// from the solid volume ([`TETS_PER_CUBIC_SIZE`]), and exactly on the
     /// written mesh before it is parsed.
     pub element_cap: u64,
-    /// Wall-clock limit of the gmsh process (A4).
     pub timeout: Duration,
 }
 
@@ -304,8 +279,6 @@ impl TetMesh {
         c
     }
 
-    /// Faces that belong to exactly one element, in a deterministic order
-    /// (sorted by their sorted corner-node triple).
     pub fn boundary_facets(&self) -> Vec<BoundaryFacet> {
         let mut faces: Vec<([u32; 3], u32, u8)> = Vec::with_capacity(self.elements.len() * 4);
         for (e, el) in self.elements.iter().enumerate() {
@@ -386,11 +359,9 @@ impl TetMesh {
         }
     }
 
-    /// Connected components (pieces sharing at least one node). Returns, per
-    /// node, the component index; components are numbered in order of their
-    /// lowest node index. Only element-referenced nodes form components: a node
-    /// no element uses (never produced by [`parse_msh`], which compacts the
-    /// nodes) is labelled [`usize::MAX`] and counts as no piece.
+    /// Connected components (pieces sharing at least one node). Returns, per node, the component
+    /// index; components are numbered in order of their lowest node index. A node no element uses
+    /// is labelled [`usize::MAX`] and counts as no piece.
     pub fn node_components(&self) -> (Vec<usize>, usize) {
         let n = self.nodes.len();
         let mut parent: Vec<u32> = (0..n as u32).collect();
@@ -456,8 +427,6 @@ const PINNED_IMPORT_OPTIONS: &[(&str, &str)] = &[
     ("Mesh.MaxNumThreads3D", "1"),
     ("Geometry.OCCTargetUnit", "\"MM\""),
     ("Geometry.OCCScaling", "1"),
-    // datum's STEP is already a valid solid: no import-time healing (it would
-    // change the geometry the analysis sees, and differently per OCC version).
     ("Geometry.OCCFixDegenerated", "0"),
     ("Geometry.OCCFixSmallEdges", "0"),
     ("Geometry.OCCFixSmallFaces", "0"),
@@ -476,11 +445,6 @@ const PINNED_IMPORT_OPTIONS: &[(&str, &str)] = &[
 /// Mesh options the driver pins before `Mesh 3` (after the size options,
 /// which depend on h). Same policy as [`PINNED_IMPORT_OPTIONS`].
 ///
-/// * Sizes come only from `Mesh.MeshSizeMax` = h, the local-size fields and
-///   the curvature sizing (`Mesh.MeshSizeFromCurvature` / `Mesh.MeshSizeMin`,
-///   written per run from [`MeshOptions::curvature`] — scaled with h, see the
-///   module docs; `Mesh.MeshSizeFromCurvatureIsotropic` pinned to its default),
-///   no size factor, the default minimum node counts on curves.
 /// * 2D Frontal-Delaunay, 3D Delaunay, fixed seed, gmsh's own tet optimizer
 ///   (Netgen is not part of every gmsh build — Debian's 4.14 has none).
 /// * Complete second-order tetrahedra with straight (linear-placed) mid-edge
@@ -540,8 +504,7 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
         Geometry::GeoScript(_) => "Include \"model.geo\";".to_string(),
     };
     let h = opts.size;
-    // Curvature sizing (0 = off) and its floor; the floor never exceeds a
-    // local box's size, so it can only bound the curvature sizes.
+    // Curvature sizing (0 = off) and its floor.
     let (per_turn, floor) = match opts.curvature {
         Some(c) => (
             c.elements_per_turn,
@@ -549,8 +512,6 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
         ),
         None => (0, 0.0),
     };
-    // Local refinement: one Box field per box, combined with Min as the
-    // background size (the global MeshSizeMax still caps everything at h).
     let mut fields = String::new();
     if !opts.local.is_empty() {
         for (i, l) in opts.local.iter().enumerate() {
@@ -758,12 +719,8 @@ fn section<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 
 /// Parse an ASCII gmsh msh 4.1 file holding Tet10 elements (type 11).
 ///
-/// Node tags are kept explicitly (they may be sparse or unordered); nodes are
-/// compacted to those used by a tetrahedron, ordered by tag. Elements of
-/// dimension < 3 are ignored; any other 3D element type is an error. The tet
-/// count is checked against `element_cap` from the section header before any
-/// element is read. Inverted elements are re-oriented; degenerate ones are an
-/// error.
+/// Elements of dimension < 3 are ignored; any other 3D element type is an error. Inverted elements
+/// are re-oriented; degenerate ones are an error.
 pub fn parse_msh(text: &str, element_cap: u64) -> Result<TetMesh, FemError> {
     let fmt = section(text, "MeshFormat")
         .ok_or_else(|| FemError::parse("mesh.msh", "no $MeshFormat section"))?;
@@ -777,7 +734,6 @@ pub fn parse_msh(text: &str, element_cap: u64) -> Result<TetMesh, FemError> {
         ));
     }
 
-    // Elements first: the cap check must happen before the big allocations.
     let el_text = section(text, "Elements")
         .ok_or_else(|| FemError::parse("mesh.msh", "no $Elements section"))?;
     let mut et = Tokens {
@@ -909,7 +865,6 @@ pub fn parse_msh(text: &str, element_cap: u64) -> Result<TetMesh, FemError> {
         elements.push(c);
     }
     let mut mesh = TetMesh { nodes, elements };
-    // Orientation fix (gmsh already writes positive tets; this is a guard).
     for e in 0..mesh.elements.len() {
         let v = mesh.corner_volume(e);
         if v == 0.0 || !v.is_finite() {
@@ -1077,7 +1032,6 @@ mod tests {
         for (list, before) in [(PINNED_IMPORT_OPTIONS, load), (PINNED_MESH_OPTIONS, mesh)] {
             for (name, value) in list {
                 assert!(names.insert(*name), "{name} pinned twice");
-                // Every assignment of the option is this one line.
                 let set = script
                     .lines()
                     .filter(|l| l.trim_start().starts_with(&format!("{name} =")))

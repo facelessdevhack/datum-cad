@@ -1,6 +1,3 @@
-//! One solve at one mesh size: mesh → shell fractions → load resolution →
-//! FieldCraft equilibrium → stress recovery → extrema and safety factor.
-//!
 //! ## Stress recovery
 //!
 //! FieldCraft evaluates the stress tensor at the four integration points of each
@@ -30,10 +27,7 @@
 //!
 //! ## Edge zones (singular-edge candidates)
 //!
-//! Some edges can be stress singularities of the MODEL: the FE stress there
-//! may grow without bound as the mesh is refined, so its value at any mesh
-//! would be an artefact of the mesh size. Three kinds of candidate edge are
-//! recognised ([`SingularEdge`]):
+//! Three kinds of candidate edge are recognised ([`SingularEdge`]):
 //!
 //! * **fixture rims** — where an idealized all-DOF fixture ends on free surface;
 //! * **joint rims** (assemblies) — where a contact / tied interface face or a
@@ -86,7 +80,6 @@ use crate::tools::Toolchain;
 /// Default cap on tetrahedra per mesh (A4; the plan's estimated value).
 pub const DEFAULT_ELEMENT_CAP: u64 = 1_000_000;
 
-/// Default deadline for a mesh or structural solve.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Barycentric coordinates of the C3D10 4-point integration rule: point `i`
@@ -98,7 +91,6 @@ const IP_B: f64 = 0.138_196_601_125_010_5;
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub element_cap: u64,
-    /// Wall-clock limit per subprocess ([`DEFAULT_TIMEOUT`]).
     pub timeout: Duration,
 }
 
@@ -117,23 +109,16 @@ impl Default for Limits {
 /// the cache key.
 pub const REENTRANT_TURN_DEG: f64 = 60.0;
 
-/// The kind of candidate singular edge a node lies next to (see the module
-/// docs). A node near several kinds belongs to the first in this order.
+/// A node near several kinds belongs to the first in this order.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum SingularEdge {
-    /// Where a fixture ends: the edge of an idealized clamp.
     FixtureRim,
-    /// Where an assembly's interface face or a fastener's tied thread zone /
-    /// head bearing ends.
     JointRim,
-    /// A sharp re-entrant (concave) edge of the geometry.
     ReentrantCorner,
 }
 
-/// One edge group's zone on one level (see the module docs): where its edges lie,
-/// its maxima, its lowest safety factor and its hot-spot stress.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgeZone {
     pub edge: SingularEdge,
@@ -178,8 +163,6 @@ pub fn hot_spot(s1: f64, r1: f64, second: Option<(f64, f64)>, d: f64) -> f64 {
     }
 }
 
-/// Which nodes next to a candidate singular edge (a fixture / joint rim or a
-/// sharp re-entrant edge) form its edge zone (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FixtureExclusion {
     /// Nodes within one (base) mesh size of the edge. The default: the same
@@ -270,7 +253,6 @@ pub struct SafetyFactor {
     /// Zone label at that node (shell when the mean shell fraction of the
     /// elements sharing it is ≥ 1/2).
     pub zone: Zone,
-    /// The governing mode (xy / layer-normal / layer-shear).
     pub direction: StressDirection,
     /// The stress used (von Mises or interlayer equivalent), MPa.
     pub stress: f64,
@@ -279,17 +261,11 @@ pub struct SafetyFactor {
 }
 
 // gstack-shortcut(dec-1f1d6b27): no enforced budgets, upgrade when measured timings exceed the aims
-/// Wall-clock timings of one solve (measured and reported only; no budget
-/// is enforced besides the per-subprocess timeout).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Timings {
-    /// gmsh run + parse.
     pub mesh: Duration,
-    /// Zone assignment and load resolution.
     pub setup: Duration,
-    /// FieldCraft model construction, equilibrium and field extraction.
     pub solve: Duration,
-    /// Stress recovery and extrema.
     pub post: Duration,
 }
 
@@ -326,9 +302,8 @@ pub struct Field {
 }
 
 impl Field {
-    /// Evaluate CalculiX's quadratic displacement field at an interior point
-    /// in a straight-sided Tet10. A curved element needs an isoparametric
-    /// inverse map, so it supplies no evidence here.
+    /// Evaluate CalculiX's quadratic displacement field at an interior point in a straight-sided
+    /// Tet10. A curved element supplies no evidence here.
     pub fn displacement_in_straight_tet(&self, point: Vec3) -> Option<Vec3> {
         use crate::geom::{cross, dot, norm, sub};
 
@@ -466,8 +441,6 @@ impl Solution {
         }
     }
 
-    /// `true` when the nodal fields are present (a fresh solve, or a cache
-    /// entry stored with fields).
     pub fn has_field(&self) -> bool {
         !self.field.mesh.nodes.is_empty()
     }
@@ -549,9 +522,6 @@ pub(crate) fn shell_levels(mesh: &TetMesh, boundary: &TriangleIndex, shell_depth
         .collect()
 }
 
-/// Rim edges of the fixture region: corner edges of fixture facets that are
-/// not shared with another fixture facet (the boundary surface is closed, so
-/// their other neighbour is a free facet). Sorted, deterministic.
 pub(crate) fn fixture_rim_edges(
     facets: &[BoundaryFacet],
     fixture_facets: &[usize],
@@ -641,8 +611,6 @@ pub(crate) struct EdgeGroup {
     pub trace: Vec<Vec3>,
 }
 
-/// One body's edge zones: per node its zone / band ([`NodeEdge`]) and the edge
-/// groups they refer to.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct EdgeZoneMap {
     pub nodes: Vec<NodeEdge>,
@@ -673,7 +641,6 @@ fn edge_groups(segs: &[[Vec3; 2]], index: &SegmentIndex, link: f64) -> Vec<usize
             ];
             for j in index.ids_within(p, link) {
                 let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-                // The smaller index is the root: the numbering below is input-ordered.
                 parent[ri.max(rj)] = ri.min(rj);
             }
         }
@@ -855,8 +822,6 @@ impl Peaks {
     }
 }
 
-/// One mesh level of an analysis: its size `h`, refined to `local` in its boxes and on
-/// curved faces by `curvature`, meshed inside `work_dir`.
 pub(crate) struct Level {
     pub h: f64,
     pub local: Vec<LocalSize>,
@@ -864,7 +829,6 @@ pub(crate) struct Level {
     pub work_dir: PathBuf,
 }
 
-/// A level's mesh and how long Gmsh took for it.
 pub(crate) type Meshed = Result<(TetMesh, Duration), FemError>;
 
 impl Level {
@@ -1007,9 +971,6 @@ pub(crate) fn post_process(
     } = edges;
     let excluded: Vec<bool> = edges.iter().map(|e| e.zone.is_some()).collect();
 
-    // Element-extrapolated stress → nodal material stress: the
-    // stiffness-weighted mean of the elements' material stresses,
-    // Σ ratio_e·σ*_e / Σ ratio_e = Σ σ_e / Σ ratio_e (σ_e smeared stress).
     let n = mesh.nodes.len();
     let mut acc = vec![[0.0f64; 6]; n];
     let mut weight = vec![0.0f64; n];
@@ -1057,7 +1018,6 @@ pub(crate) fn post_process(
     let mut sf_field = vec![f64::INFINITY; n];
     let mut gated = Peaks::default();
     let mut best_sf: Option<SafetyFactor> = None;
-    // One accumulator per edge group (never per kind: each group is judged on its own).
     let mut zone_acc: Vec<ZoneAcc> = groups.iter().map(|_| ZoneAcc::default()).collect();
     for node in 0..n {
         let c = cnt[node].max(1) as f64;
@@ -1085,8 +1045,6 @@ pub(crate) fn post_process(
         sf_field[node] = sf_vm.min(sf_il);
         let loc = mesh.nodes[node];
         let at = edges.get(node).copied().unwrap_or_default();
-        // A band node (outside every zone): a reference point of its nearest edge
-        // group's hot spot.
         if let Some((slot, band, r, foot)) = at
             .band
             .and_then(|(g, band, r, foot)| Some((zone_acc.get_mut(g)?, band, r, foot)))
@@ -1186,7 +1144,6 @@ pub(crate) fn post_process(
             })
         })
         .collect();
-    // By kind, then by location (stable: equal keys keep the group order).
     edge_zones.sort_by(|a, b| {
         a.edge
             .cmp(&b.edge)

@@ -1,5 +1,3 @@
-//! The engine entry points and the mesh-convergence gate.
-//!
 //! [`Engine::analyze`] solves the problem at the mesh size `h` and again at
 //! `h × refinement` and compares the maximum von Mises stress, the maximum
 //! interlayer equivalent stress (`√(max(σn,0)² + 3τ²)` on the layer plane,
@@ -71,22 +69,16 @@
 //!   safety factor ([`Reported::governing_edge`] says when it governs).
 //!   Dropping it would under-report the root stress by the stress gradient
 //!   over the zone (9.41 MPa instead of 12, −22 %, on that beam).
-//! * `δ > t` (grows under refinement): a SINGULARITY of the model — an
-//!   idealized clamp or tie edge, an unfilleted re-entrant corner (FE peaks
-//!   there grow like `h^-0.46` at 270°, ~+26 % for the 0.6 step). Its peak is
-//!   a mesh artefact with no finite limit, so it never governs the safety
-//!   factor — the usual engineering practice of evaluating stresses away from
-//!   singularities. In its place the zone contributes its HOT-SPOT stress
-//!   ([`crate::solve::hot_spot`], as in the IIW structural hot-spot method):
-//!   the field one to three zone widths outside its own edges, linearly
-//!   extrapolated back to the edge. That keeps the nominal gradient toward the
-//!   edge — a clamped cantilever's root bending stress, which merely dropping
-//!   the zone would under-report by the gradient over one mesh size (−13 % on
-//!   the 20 mm benchmark beam at h = 2 mm) — and drops only the singular rise. The peak
-//!   never vanishes either: when the safety factor it implies (the lower of
-//!   both levels) is below the governing one it is listed in
-//!   [`Reported::edge_peaks`] with its location, stress and growth (a warning
-//!   upstream).
+//! * `δ > t` (grows under refinement): a SINGULARITY of the model — an idealized clamp or tie edge,
+//!   an unfilleted re-entrant corner (FE peaks there grow like `h^-0.46` at 270°, ~+26 % for the
+//!   0.6 step). In its place the zone contributes its HOT-SPOT stress ([`crate::solve::hot_spot`],
+//!   as in the IIW structural hot-spot method): the field one to three zone widths outside its own
+//!   edges, linearly extrapolated back to the edge. That keeps the nominal gradient toward the edge
+//!   — a clamped cantilever's root bending stress, which merely dropping the zone would
+//!   under-report by the gradient over one mesh size (−13 % on the 20 mm benchmark beam at h = 2
+//!   mm) — and drops only the singular rise. The peak never vanishes either: when the safety factor
+//!   it implies (the lower of both levels) is below the governing one it is listed in
+//!   [`Reported::edge_peaks`] with its location, stress and growth (a warning upstream).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -117,16 +109,13 @@ pub const DEFAULT_REFINEMENT: f64 = 0.6;
 /// a re-entrant-corner singularity grows by ~20–25 %.
 pub const DEFAULT_STRESS_TOLERANCE: f64 = 0.10;
 
-/// Default deflection tolerance: 5 % relative change of the maximum
-/// deflection (a global quantity that converges much faster than stress).
+/// Default deflection tolerance: 5 % relative change of the maximum deflection.
 pub const DEFAULT_DEFLECTION_TOLERANCE: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConvergencePolicy {
-    /// Refined size factor, `0 < refinement < 1` ([`DEFAULT_REFINEMENT`]).
+    /// `0 < refinement < 1` ([`DEFAULT_REFINEMENT`]).
     pub refinement: f64,
-    /// Stress tolerance `t` for von Mises and layer-normal stress
-    /// ([`DEFAULT_STRESS_TOLERANCE`]).
     pub stress_tolerance: f64,
     pub deflection_tolerance: f64,
 }
@@ -182,19 +171,13 @@ pub enum Quantity {
     MaxVonMises,
     MaxInterlayer,
     MaxDeflection,
-    /// An assembly's largest joint opening ([`crate::assembly`]).
     JointGap,
 }
 
-/// Why an analysis did not converge: a quantity GREW beyond its tolerance
-/// under refinement (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonConvergence {
-    /// Which quantity grew (checked in the order max von Mises, max
-    /// interlayer, max deflection; the first failure is reported). A
-    /// stress: a singularity or unresolved concentration — fillet the corner
-    /// or spread the load at `location`. Deflection: the mesh is too coarse
-    /// (or the load is point-like).
+    /// Which quantity grew (checked in the order max von Mises, max interlayer, max deflection; the
+    /// first failure is reported).
     pub quantity: Quantity,
     /// Its value at the base size (MPa or mm).
     pub coarse: f64,
@@ -224,11 +207,8 @@ pub enum Bound {
 /// module docs (positive = grew).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Changes {
-    /// Von Mises change (relative to the governing utilization).
     pub von_mises: f64,
-    /// Interlayer change (relative to the governing utilization).
     pub interlayer: f64,
-    /// Deflection change (relative to the larger deflection).
     pub deflection: f64,
 }
 
@@ -263,8 +243,7 @@ pub struct Reported {
     /// came from: outside the zones, settled zones' peaks, singular zones'
     /// hot-spot stresses — never a singular peak.
     pub max_von_mises: Extremum,
-    /// Max interlayer equivalent stress, with its layer-plane normal / shear
-    /// (the same sources).
+    /// Max interlayer equivalent stress (the same sources).
     pub max_interlayer: LayerPeak,
     /// Max layer-normal stress outside the edge zones, MPa (informational;
     /// `≤ 0`: no tension across the layers).
@@ -281,7 +260,6 @@ pub struct Reported {
     pub governing_edge: Option<GoverningEdge>,
     /// Max deflection, mm.
     pub max_deflection: Extremum,
-    /// Settled, or a mesh-limited upper bound (print it).
     pub bound: Bound,
     pub changes: Changes,
     /// The singular edge zones (one per singular edge) whose peak implies a LOWER
@@ -292,8 +270,7 @@ pub struct Reported {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Convergence {
-    /// The gate passed (settled or a mesh-limited upper bound): the reported
-    /// values are measurements.
+    /// The gate passed (settled or a mesh-limited upper bound).
     Converged(Box<Reported>),
     /// NON-CONVERGED: a quantity grew; no number is a measurement (INDETERMINATE).
     NonConverged(NonConvergence),
@@ -303,14 +280,11 @@ pub enum Convergence {
 pub struct Analysis {
     pub case: String,
     pub convergence: Convergence,
-    /// Solve at the base size h (fields for probing / VTU).
     pub coarse: Solution,
-    /// Solve at `h × refinement` (fields for probing / VTU).
     pub refined: Solution,
     pub gmsh_version: String,
     pub solver_version: String,
     pub solver_work: String,
-    /// Wall-clock time of the whole analysis (both levels) when it was computed.
     pub elapsed: Duration,
     /// `true` when this value was loaded from the result cache (then
     /// `elapsed` is the original computation's time). A cached analysis
@@ -318,14 +292,12 @@ pub struct Analysis {
     /// unless the engine caches fields ([`Engine::cache_fields`]; then the
     /// refined level's fields are kept).
     pub from_cache: bool,
-    /// Why this freshly computed analysis could NOT be stored in the result
-    /// cache (unwritable directory, over the size cap, …). Storing is best
-    /// effort: a failed write never discards a finished result.
+    /// Why this freshly computed analysis could NOT be stored in the result cache (unwritable
+    /// directory, over the size cap, …).
     pub cache_warning: Option<String>,
 }
 
 impl Analysis {
-    /// The measured (envelope) values, or why there are none.
     pub fn result(&self) -> Result<&Reported, &NonConvergence> {
         match &self.convergence {
             Convergence::Converged(r) => Ok(r.as_ref()),
@@ -333,7 +305,6 @@ impl Analysis {
         }
     }
 
-    /// `true` when the gate passed (settled or upper bound).
     pub fn is_converged(&self) -> bool {
         matches!(self.convergence, Convergence::Converged(_))
     }
@@ -374,11 +345,8 @@ struct ZoneVerdict<'a> {
     singular: bool,
 }
 
-/// How far apart the two levels' traces of one edge may lie and still vote for each
-/// other: twice the larger of the base mesh size and the zone width (a rim selected by
-/// facet centroids moves by up to a mesh size between the levels; a trace keeps one
-/// point per half zone width). A matched pair also needs most of each trace within
-/// half of it ([`match_zones`]).
+/// How far apart the two levels' traces of one edge may lie and still vote for each other: twice
+/// the larger of the base mesh size and the zone width.
 fn match_reach(coarse: &Solution, refined: &Solution) -> f64 {
     2.0 * coarse
         .mesh_size
@@ -391,11 +359,9 @@ fn match_reach(coarse: &Solution, refined: &Solution) -> f64 {
 /// edges they belong to, each as (coarse indices, refined indices) — one zone of each
 /// level, or one zone alone — ordered by the coarse index, then the refined one.
 ///
-/// Every zone votes for the zone on the other level that most of its trace points lie
-/// nearest to (within `reach`; ties: the lower index). Two zones are one edge only on a
-/// MUTUAL best match — each the other's most-voted zone — when, besides, most of each
-/// one's trace points lie within `reach / 2` (about the zone width) of the other's
-/// trace. Any other zone stays alone (unmatched: its own peak counts, the conservative
+/// Two zones are one edge only on a MUTUAL best match — each the other's most-voted zone — when,
+/// besides, most of each one's trace points lie within `reach / 2` (about the zone width) of the
+/// other's trace. Any other zone stays alone (unmatched: its own peak counts, the conservative
 /// side).
 fn match_zones(
     coarse: &[&EdgeZone],
@@ -427,10 +393,9 @@ fn match_zones(
     edges
 }
 
-/// For each zone of `from`: the zone of `to` that most of its trace points lie nearest
-/// to (within `reach`; the most votes, ties: the lower index), and whether most of its
-/// trace points lie within `reach / 2` of that zone's trace; `None` when no trace point
-/// has a `to` zone within `reach`.
+/// For each zone of `from`: the zone of `to` that most of its trace points lie nearest to, and
+/// whether most of its trace points lie within `reach / 2` of that zone's trace; `None` when no
+/// trace point has a `to` zone within `reach`.
 fn best_partners(from: &[&EdgeZone], to: &[&EdgeZone], reach: f64) -> Vec<Option<(usize, bool)>> {
     use rstar::primitives::GeomWithData;
     use rstar::RTree;
@@ -471,7 +436,6 @@ fn best_partners(from: &[&EdgeZone], to: &[&EdgeZone], reach: f64) -> Vec<Option
                     }
                 }
             }
-            // The most votes; ties: the lower index.
             let (k, _) = votes
                 .iter()
                 .enumerate()
@@ -543,8 +507,6 @@ fn zone_verdicts<'a>(
                 singular: growth.is_nan() || growth > tolerance,
             });
         }
-        // This kind's edges by location: the lowest first trace point of their zones
-        // (stable: equal keys keep the matching order).
         let key = |v: &ZoneVerdict<'a>| {
             v.levels
                 .iter()
@@ -556,9 +518,7 @@ fn zone_verdicts<'a>(
     verdicts
 }
 
-/// Apply the one-sided gate to two solves of the same problem
-/// (`material` supplies the strengths for utilization and the envelope
-/// safety factor).
+/// Apply the one-sided gate to two solves of the same problem.
 pub fn convergence(
     coarse: &Solution,
     refined: &Solution,
@@ -660,8 +620,6 @@ pub(crate) fn convergence_scaled(
     } else {
         Bound::Settled
     };
-    // The envelope outside every zone, then every NON-singular zone's (a settled
-    // stress next to an edge counts like any stress), remembering where it came from.
     let mut vm = (envelope(coarse.max_von_mises, refined.max_von_mises), None);
     let mut il = if coarse.max_interlayer.value > refined.max_interlayer.value {
         (coarse.max_interlayer, None)
@@ -812,8 +770,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// An engine using `tools`, scratch directories under the system temp
-    /// dir (removed afterwards), and no cache.
     pub fn new(tools: Toolchain) -> Engine {
         Engine {
             tools,
@@ -824,7 +780,6 @@ impl Engine {
         }
     }
 
-    /// Put scratch directories (one per analysis, `datum-fem-*`) under `dir`.
     pub fn with_work_root(mut self, dir: impl Into<PathBuf>) -> Engine {
         self.work_root = Some(dir.into());
         self
@@ -840,10 +795,8 @@ impl Engine {
         self
     }
 
-    /// Need the refined level's nodal fields (e.g. for a VTU export) even on a
-    /// cache hit: entries are then stored with them, and a compact entry
-    /// (numbers only — the default) counts as a miss. Off by default: compact
-    /// entries are small.
+    /// Need the refined level's nodal fields (e.g. for a VTU export) even on a cache hit. Off by
+    /// default.
     pub fn cache_fields(mut self, keep: bool) -> Engine {
         self.cache_fields = keep;
         self
@@ -867,10 +820,9 @@ impl Engine {
         })
     }
 
-    /// Solve once at mesh size `h` (no convergence gate; the default
-    /// [`CurvatureRefinement`] at `h`). The numbers of a single solve are NOT
-    /// a measurement on their own: use [`Engine::analyze`] for obligations.
-    /// Useful for diagnostics and VTU output at a chosen size.
+    /// Solve once at mesh size `h` (no convergence gate; the default [`CurvatureRefinement`] at
+    /// `h`). The numbers of a single solve are NOT a measurement on their own: use
+    /// [`Engine::analyze`] for obligations.
     pub fn solve(
         &self,
         problem: &Problem<'_>,
@@ -906,10 +858,7 @@ impl Engine {
         )
     }
 
-    /// Solve at `settings.mesh_size` and at the refined size and apply the
-    /// convergence gate. With a cache configured, an identical earlier
-    /// request returns the stored analysis (`from_cache = true`, identical
-    /// numbers).
+    /// Solve at `settings.mesh_size` and at the refined size and apply the convergence gate.
     ///
     /// Errors: every [`FemError`] variant; a non-converged analysis is NOT an
     /// error (it is `Ok` with [`Convergence::NonConverged`]). A case with a
@@ -924,9 +873,7 @@ impl Engine {
     }
 
     /// [`Engine::analyze`] with a [`FacetClassifier`] answering the case's
-    /// [`crate::FacetSelector::External`] selectors (called once per such
-    /// selector and mesh level; not called on a cache hit — the selector
-    /// keys are part of the cache key).
+    /// [`crate::FacetSelector::External`] selectors.
     pub fn analyze_with(
         &self,
         problem: &Problem<'_>,
@@ -969,7 +916,6 @@ impl Engine {
         };
         let r = settings.convergence.refinement;
         let (base, fine) = (level("h0", 1.0), level("h1", r));
-        // Gmsh uses one thread, so the refined mesh is made while the base level is solved.
         let (coarse, fine_mesh) = meanwhile(
             || fine.mesh(&self.tools, problem.geometry, limits),
             || {
@@ -1005,7 +951,6 @@ impl Engine {
             from_cache: false,
             cache_warning: None,
         };
-        // Best effort: a cache that cannot be written never costs the result.
         if work.fallbacks > 0 {
             analysis.solver_version.push_str(" (CPU fallback)");
             return Ok(analysis);
@@ -1019,8 +964,6 @@ impl Engine {
     }
 }
 
-/// Run `ahead` on a thread of its own during `first`: the result of `first` and whatever
-/// `ahead` came to. When `first` fails, `ahead` is cancelled and its error returned at once.
 fn meanwhile<A: Send, B>(
     ahead: impl FnOnce() -> A + Send,
     first: impl FnOnce() -> Result<B, FemError>,
@@ -1040,7 +983,6 @@ fn meanwhile<A: Send, B>(
     })
 }
 
-/// A scratch directory that is deleted on drop unless `keep`.
 pub(crate) struct Scratch {
     dir: Option<tempfile::TempDir>,
     keep: bool,
@@ -1092,7 +1034,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// An interlayer peak of pure layer-normal tension `value`.
     fn layer(value: f64, x: f64) -> LayerPeak {
         LayerPeak {
             value,

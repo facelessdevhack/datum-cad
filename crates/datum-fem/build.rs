@@ -25,8 +25,6 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-// Build the worker for the same target as the library, including Cargo's
-// configured linker. Its source is independent of the workspace dependencies.
 fn build_worker(source: &Path) {
     let filename = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         "datum-gmsh-worker.exe"

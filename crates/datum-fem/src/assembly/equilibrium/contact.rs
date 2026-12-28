@@ -1,6 +1,4 @@
-//! Small-sliding face contact. Integrate the normal penalty and Coulomb return map
-//! over each quadratic secondary face, projecting each quadrature point onto the
-//! opposing face. Each force has its virtual-work-consistent opposite on the master.
+//! Small-sliding face contact. Each force has its virtual-work-consistent opposite on the master.
 use super::*;
 use std::sync::Arc;
 
@@ -25,7 +23,6 @@ impl Map {
         }
     }
 
-    /// Reuse a face pair's CSR offsets at every quadrature point and Newton iteration.
     pub fn prepare(
         &mut self,
         k: &Csr,
@@ -166,9 +163,7 @@ impl ContactPoint {
     }
 }
 
-/// Integrate over the intersection of each facing pair. Both face interpolants are
-/// smooth inside each resulting polygon; a fixed rule on the slave alone can miss
-/// the edge of a partial overlap and can miss the largest pressure on a fine master.
+/// Integrate over the intersection of each facing pair.
 pub(super) fn points(
     model: &Model,
     problem: &AssemblyProblem<'_>,
@@ -248,8 +243,6 @@ pub(super) fn points(
                     });
                 };
                 if straight(&sx) && straight(mx) {
-                    // For affine triangles the corner overlap is exact and there is no
-                    // need to subdivide into the four patches of a curved Tri6.
                     mortar::integrate(&sx[..3], &mx[..3], |p| {
                         let sw = tri6_weights([p.secondary[0], p.secondary[1], p.secondary[2]]);
                         let mw = tri6_weights([p.main[0], p.main[1], p.main[2]]);

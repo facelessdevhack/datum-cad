@@ -13,10 +13,7 @@ use crate::error::{FemError, RegionKind};
 use crate::geom::{norm, Vec3};
 use crate::mesh::{BoundaryFacet, TetMesh};
 
-/// Largest fraction of a force region's load that may sit on fixed nodes
-/// (5 %). Above it the region overlaps a fixture so much that the load
-/// would largely flow straight into the support:
-/// [`FemError::LoadAbsorbedByFixture`].
+/// Largest fraction of a force region's load that may sit on fixed nodes (5 %).
 pub const MAX_FIXTURE_SHARE: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,18 +28,11 @@ pub struct FacetGeometry {
     pub area: f64,
 }
 
-/// A caller predicate over boundary facets (e.g. OCCT point-in-solid
-/// classification of the facet centroid against a region solid).
 pub type FacetPredicate = Arc<dyn Fn(&FacetGeometry) -> bool + Send + Sync>;
 
-/// Selects the facets of [`FacetSelector::External`] regions in one batch
-/// call per selector and mesh level.
+/// Selects the facets of [`FacetSelector::External`] regions.
 ///
-/// This is how an integrator plugs in a selection that cannot live in a
-/// `'static + Send + Sync` closure — e.g. the OCCT backend's point-in-solid
-/// classifier, which needs `&mut` access to the kernel context for the
-/// duration of an analysis. Pass it to [`crate::Engine::analyze_with`] /
-/// [`crate::Engine::solve_with`].
+/// Pass it to [`crate::Engine::analyze_with`] / [`crate::Engine::solve_with`].
 pub trait FacetClassifier {
     /// For every boundary facet in `facets` (in order), whether the region
     /// named by `key` selects it. Must return exactly `facets.len()` flags and
@@ -84,8 +74,7 @@ pub enum FacetSelector {
         key: String,
         test: FacetPredicate,
     },
-    /// Facets the analysis's [`FacetClassifier`] selects for `key` (one batch
-    /// call per selector and mesh level, all boundary facets at once).
+    /// Facets the analysis's [`FacetClassifier`] selects for `key`.
     External {
         /// Stable identity of the region AND of the classification rule, for
         /// the result cache (e.g. a hash of the region solid's STEP bytes plus
@@ -115,8 +104,7 @@ impl FacetSelector {
         FacetSelector::External { key: key.into() }
     }
 
-    /// Indices of the facets this selector picks (ascending). `name` / `kind`
-    /// label a classifier failure.
+    /// Indices of the facets this selector picks (ascending).
     fn select(
         &self,
         geo: &[FacetGeometry],
@@ -188,7 +176,6 @@ impl fmt::Debug for FacetSelector {
     }
 }
 
-/// Cache-key form of a selector (exact float bits).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum SelectorKey {
     Box { min: [u64; 3], max: [u64; 3] },
@@ -258,7 +245,6 @@ impl LoadCase {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FixtureReport {
     pub name: String,
-    /// Selected boundary facets.
     pub facets: usize,
     /// Fixed nodes (corner + mid-edge).
     pub nodes: usize,
@@ -269,7 +255,6 @@ pub struct FixtureReport {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ForceReport {
     pub name: String,
-    /// Selected boundary facets.
     pub facets: usize,
     /// Selected area, mm².
     pub area: f64,
@@ -293,8 +278,8 @@ pub(crate) struct ResolvedCase {
     pub nodal_forces: Vec<(u32, Vec3)>,
     pub fixtures: Vec<FixtureReport>,
     pub forces: Vec<ForceReport>,
-    /// Per region (the fixtures in case order, then the forces): its selected facets
-    /// (indices into the boundary-facet list) — an assembly's per-member coverage.
+    /// Per region (the fixtures in case order, then the forces): its selected facets (indices into
+    /// the boundary-facet list).
     pub selections: Vec<Vec<usize>>,
 }
 
@@ -409,8 +394,6 @@ pub(crate) fn resolve_with(
     fixture_facets.sort_unstable();
     fixture_facets.dedup();
 
-    // Every connected mesh piece needs a fixture (rigid-body modes). Nodes no
-    // element uses (label usize::MAX) are no piece.
     let (labels, n_comp) = if piece_fixtures {
         mesh.node_components()
     } else {

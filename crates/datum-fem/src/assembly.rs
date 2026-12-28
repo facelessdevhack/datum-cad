@@ -97,7 +97,6 @@ pub const PENALTY_FACTOR: f64 = 10.0;
 
 pub const STICK_SLOPE_FRACTION: f64 = 0.1;
 
-/// Most increments one contact step may take.
 pub const MAX_INCREMENTS: u32 = 200;
 
 /// A face point counts as TOUCHING in the design (its opening is a joint gap) when its
@@ -112,8 +111,7 @@ pub const CLOSED_GAP: f64 = 0.1;
 /// scale is the floor instead.
 pub const JOINT_GAP_FLOOR: f64 = 0.5 * CLOSED_GAP;
 
-/// The thermal expansion coefficient given to a printed screw's shank for its preload
-/// (any value works: only `α · ΔT` matters).
+/// The thermal expansion coefficient given to a printed screw's shank for its preload.
 const PRELOAD_ALPHA: f64 = 1e-5;
 
 /// One body of an assembly analysis: its geometry already placed in the ASSEMBLY frame
@@ -150,9 +148,7 @@ pub enum FastenerKind {
     /// A bought bolt (not meshed): its head bears on body `head` (the clamped part)
     /// at `head_offset` before the thread origin, its thread engages body `base`.
     Bolt {
-        /// The clamped body (under the head).
         head: usize,
-        /// The body the thread engages.
         base: usize,
         /// Axial stiffness of the bolt, N/mm.
         stiffness: f64,
@@ -209,9 +205,8 @@ pub struct InterfaceReport {
     pub area: f64,
     /// The part of it that touches in the design (modelled gap ≤ the closed gap), mm².
     pub closed_area: f64,
-    /// The paired slave points that touch in the design (modelled gap ≤ the closed gap):
-    /// where [`InterfaceReport::max_gap`] is measured. `0`: this interface measures no
-    /// gap at all (and a tied interface never opens).
+    /// The paired slave points that touch in the design (modelled gap ≤ the closed gap): where
+    /// [`InterfaceReport::max_gap`] is measured. `0`: this interface measures no gap at all.
     pub closed_points: usize,
     /// The largest OPENING of a point that touches in the design (preload + load), mm,
     /// and where (`0` when nothing opens; meaningless when
@@ -248,9 +243,7 @@ pub struct RegionAreas {
 pub struct AssemblySolution {
     /// The mesh size h, mm.
     pub mesh_size: f64,
-    /// Nodes over all bodies.
     pub nodes: usize,
-    /// Tetrahedra over all bodies.
     pub elements: usize,
     /// Per body: the single-part solution (deflection = the load's: step 2 − step 1).
     pub bodies: Vec<Solution>,
@@ -258,19 +251,14 @@ pub struct AssemblySolution {
     pub interfaces: Vec<InterfaceReport>,
     /// The fasteners, in problem order.
     pub fasteners: Vec<FastenerReport>,
-    /// How each fixture resolved (over all bodies).
     pub fixtures: Vec<FixtureReport>,
-    /// How each force resolved.
     pub forces: Vec<ForceReport>,
-    /// Per region (the fixtures in case order, then the forces): the selected area on
-    /// each body — a region's share of every member, not only its sum.
+    /// Per region (the fixtures in case order, then the forces): the selected area on each body.
     pub region_areas: Vec<RegionAreas>,
-    /// Stage timings (mesh = all gmsh runs).
     pub timings: Timings,
 }
 
 impl AssemblySolution {
-    /// Without the per-node fields (what the cache stores by default).
     pub fn without_field(&self) -> AssemblySolution {
         AssemblySolution {
             bodies: self.bodies.iter().map(Solution::without_field).collect(),
@@ -301,9 +289,8 @@ impl AssemblySolution {
         best
     }
 
-    /// All bodies' fields as ONE [`Solution`] (for the VTU export): the meshes
-    /// concatenated, every per-node / per-element field likewise; the headline numbers
-    /// are body 0's (the VTU writer reads only the fields).
+    /// All bodies' fields as ONE [`Solution`] (for the VTU export); the headline numbers are
+    /// body 0's.
     pub fn combined(&self) -> Option<Solution> {
         let first = self.bodies.first()?;
         let mut out = first.clone();
@@ -337,16 +324,12 @@ fn measures_gap(i: &InterfaceReport) -> bool {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AssemblyReported {
-    /// Per body, the single-part gate's reported values (envelope of both levels).
     pub bodies: Vec<Reported>,
     pub governing: usize,
     /// The largest load deflection (envelope) and its body.
     pub max_deflection: Extremum,
     pub deflection_body: usize,
-    /// The largest joint gap (envelope); `None` when it was not measured on both levels:
-    /// no contact interface has faces that touch in the design (every face pair has more
-    /// play than the closed gap, none lie within the contact distance, or every interface
-    /// is tied — a tied face never opens).
+    /// The largest joint gap (envelope); `None` when it was not measured on both levels.
     pub joint_gap: Option<Extremum>,
     /// Settled, or a mesh-limited upper bound (any body's flags).
     pub bound: Bound,
@@ -358,7 +341,6 @@ pub enum AssemblyConvergence {
     /// A quantity of body `body` (or the joint gap: `body` = `None`) grew under
     /// refinement.
     NonConverged {
-        /// The body, `None` for the joint gap.
         body: Option<usize>,
         detail: NonConvergence,
     },
@@ -375,7 +357,6 @@ pub struct AssemblyAnalysis {
     pub gmsh_version: String,
     pub solver_version: String,
     pub solver_work: String,
-    /// Wall-clock time of the analysis when computed.
     pub elapsed: Duration,
     pub from_cache: bool,
     pub cache_warning: Option<String>,
@@ -411,8 +392,6 @@ pub fn assembly_convergence(
     policy: &crate::analysis::ConvergencePolicy,
     materials: &[&Material],
 ) -> AssemblyConvergence {
-    // The assembly's governing utilization: every member's stress changes are relative
-    // to at least this (see `crate::analysis`).
     let floor = coarse
         .bodies
         .iter()
@@ -646,7 +625,6 @@ pub(crate) fn solve_assembly_level(
         axes.push(check_material(b.material, b.print)?);
     }
 
-    // Mesh every body on its own; the cap covers all of them together.
     let t0 = Instant::now();
     let mut bodies: Vec<BodyMesh> = Vec::with_capacity(problem.bodies.len());
     let (mut node_off, mut elem_off) = (0usize, 0usize);
@@ -790,11 +768,6 @@ pub(crate) fn solve_assembly_level(
         None => last.displacement.clone(),
     };
 
-    // Per body: the single-part recovery with its EDGE ZONES (see `crate::solve`): the
-    // RIMS where a fixture (fixture rim), an interface side or a fastener's thread zone /
-    // bearing (joint rim) ENDS — each group's own boundary (a tied thread zone that
-    // borders a contact face still has its start edge) — and the body's sharp
-    // re-entrant edges.
     let n_bodies = model.bodies.len();
     let mut fixture_groups: Vec<Vec<Vec<usize>>> = vec![Vec::new(); n_bodies];
     let mut joint_groups: Vec<Vec<Vec<usize>>> = vec![Vec::new(); n_bodies];
@@ -1006,8 +979,8 @@ fn check_problem(p: &AssemblyProblem<'_>) -> Result<(), FemError> {
     Ok(())
 }
 
-/// Resolve every fastener's surfaces; returns per facet whether it lies in a fastener's
-/// thread zone (never part of a contact interface).
+/// Resolve every fastener's surfaces; returns per facet whether it lies in a fastener's thread
+/// zone.
 fn place_fasteners(
     problem: &AssemblyProblem<'_>,
     model: &mut Model,
@@ -1151,7 +1124,6 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
             if slave.is_empty() || master.is_empty() {
                 continue;
             }
-            // Pair every slave node with the nearest master point (undeformed).
             let master_idx = NearestTriangles::new(
                 master
                     .iter()
@@ -1225,9 +1197,6 @@ fn measure_shanks(
         let FastenerKind::PrintedScrew { screw, .. } = f.kind else {
             continue;
         };
-        // What of the screw at or before the hole entry touches another member (its
-        // thread zone is never part of an interface), and of that its flat bearing face:
-        // facing along the axis (toward the thread), ahead of the hole entry.
         let mut touches = false;
         let mut head_s: Option<f64> = None;
         for i in &model.interfaces {
@@ -1238,7 +1207,6 @@ fn measure_shanks(
                 let fc = &model.facets[fk];
                 let (s, _, _) = axial(f, fc.centroid);
                 if s > f.tie_tolerance {
-                    // Beyond the hole entry: the shank inside the hole, not the head.
                     continue;
                 }
                 touches = true;
@@ -1681,7 +1649,6 @@ mod tests {
         interface_report(&problem, &model, &interface, &[opened], 1)
     }
 
-    /// One mesh level of an assembly of `bodies` joined by `interfaces`.
     fn level(bodies: Vec<Solution>, interfaces: Vec<InterfaceReport>) -> AssemblySolution {
         AssemblySolution {
             mesh_size: 1.0,

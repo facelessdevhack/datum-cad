@@ -1,7 +1,5 @@
-//! Typed errors for every failure path of the FEM pipeline.
-//!
 //! The integrating layer (datum-core / datum-cli) maps each variant of [`FemError`] to a localized
-//! E-code; this crate deliberately carries no E-codes itself.
+//! E-code.
 //!
 //! Mapping guidance for the integrator:
 //!
@@ -14,7 +12,6 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Optional meshing dependency used by the FEM engine.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -88,21 +85,14 @@ impl fmt::Display for RegionKind {
     }
 }
 
-/// Every failure of the FEM pipeline.
-///
-/// `Display` renders a one-line, user-facing message (it names the tool,
-/// region, limit or location involved); the fields carry the same data typed
-/// for the integrator.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FemError {
-    /// A meshing dependency could not be found. `searched` identifies the
-    /// shared-library search or explicit override. See [`INSTALL_HINT`].
+    /// `searched` identifies the shared-library search or explicit override. See [`INSTALL_HINT`].
     ToolNotFound {
         tool: ToolKind,
         searched: String,
         hint: &'static str,
     },
-    /// The meshing dependency could not be loaded or version-probed.
     ToolUnusable {
         tool: ToolKind,
         path: PathBuf,
@@ -124,7 +114,6 @@ pub enum FemError {
     },
     /// gmsh failed or produced no usable second-order tetrahedra.
     MeshFailed {
-        /// gmsh's error lines or what was missing.
         detail: String,
     },
     /// structural solver failed (input error, singular system, non-positive Jacobian…).
@@ -199,7 +188,6 @@ pub enum FemError {
     /// never closes, a load that slides a joint apart. Could not be measured
     /// (INDETERMINATE), never a number.
     ContactNotConverged {
-        /// solver's last messages.
         detail: String,
     },
     /// A fastener's preload (a contact case, a nonzero target) could not be applied or
@@ -210,7 +198,6 @@ pub enum FemError {
     /// (INDETERMINATE), never a number without the preload.
     PreloadNotApplied {
         name: String,
-        /// Why, and the fix.
         detail: String,
         /// The mesh size of the level that could not apply it, mm.
         mesh_size: f64,

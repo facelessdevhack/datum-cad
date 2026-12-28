@@ -1,4 +1,3 @@
-//! Locate and version-probe Gmsh, and identify the built-in structural solver.
 //! Gmsh library versions and solver identities participate in result-cache keys.
 
 use std::ffi::OsString;
@@ -10,7 +9,6 @@ use crate::error::{FemError, Stage, ToolKind, INSTALL_HINT};
 use crate::gmsh_worker::Worker;
 use crate::process::{run_bounded, RunOutput};
 
-/// Wall-clock limit for one version probe.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -22,7 +20,6 @@ pub struct Tool {
     pub shared_library: bool,
 }
 
-/// The mesher and the numerical backend used for cache identity.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Toolchain {
     pub gmsh: Tool,
@@ -31,16 +28,12 @@ pub struct Toolchain {
 }
 
 impl Toolchain {
-    /// Discover the Gmsh shared library and identify the numerical backend.
-    ///
     /// `DATUM_GMSH_LIBRARY` pins a library file. `DATUM_GMSH` selects a
     /// legacy executable in preference to the library when explicitly set.
     pub fn discover() -> Result<Toolchain, FemError> {
         Toolchain::discover_with(|name| std::env::var_os(name))
     }
 
-    /// Like [`Toolchain::discover`] but reading variables through `env` instead of the process
-    /// environment.
     pub fn discover_with(env: impl Fn(&str) -> Option<OsString>) -> Result<Toolchain, FemError> {
         let kind = ToolKind::Gmsh;
         let gmsh = if env(kind.env_var()).is_some_and(|v| !v.is_empty()) {

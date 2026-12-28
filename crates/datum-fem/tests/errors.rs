@@ -1,6 +1,3 @@
-//! Every typed failure path: missing tools, limits, and the no-false-PASS
-//! rules for load cases (A8).
-
 mod common;
 
 use std::ffi::OsString;
@@ -229,7 +226,6 @@ fn empty_predicate_selection() {
 
 #[test]
 fn predicate_selector_sees_facet_geometry() {
-    // Select the +X end face by its outward normal instead of a box.
     let case = LoadCase::new("t")
         .fix(
             "root",

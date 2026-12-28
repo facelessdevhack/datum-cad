@@ -1,7 +1,5 @@
-//! Project a slave node onto a quadratic master face. The four Tri6 subtriangles
-//! locate the face footprint; Gauss–Newton then finds the point on the curved
-//! surface used to interpolate all six nodal displacements. The lateral footprint
-//! test keeps nodes beyond a thread end free even if its rim is nearby.
+//! Project a slave node onto a quadratic master face. The lateral footprint test keeps nodes beyond
+//! a thread end free even if its rim is nearby.
 use super::*;
 
 struct Face {
@@ -101,9 +99,6 @@ impl Surface {
     }
 
     pub fn project(&self, x: Vec3) -> Option<([u32; 6], [f64; 6])> {
-        // Follow the connected master sheet. At a sharp thread crest several
-        // facets can have a valid orthogonal projection: a global minimum-distance
-        // selection can jump to an unrelated flank at the end of engagement.
         let mut current = self.centres.nearest_neighbor(x)?.data;
         let mut visited = Vec::new();
         loop {
@@ -124,8 +119,6 @@ impl Surface {
                     current = next;
                     continue;
                 }
-                // In the wedge between two noncoplanar facets both projections
-                // lead to their shared rim; interpolate on this side of that rim.
             }
             if dot(sub(x, corners[0]), patch.normal).abs() > self.tolerance {
                 return None;

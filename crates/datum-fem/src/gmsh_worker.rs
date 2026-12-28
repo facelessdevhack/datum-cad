@@ -1,5 +1,3 @@
-//! Run the embedded worker with no dependency on a second installed executable.
-
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +16,6 @@ static IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/datum-gmsh-worke
 pub(crate) enum Worker {
     #[cfg(target_os = "linux")]
     Memory {
-        // Keep the worker executable alive until its child has finished.
         _image: std::fs::File,
         executable: PathBuf,
     },
@@ -30,8 +27,6 @@ pub(crate) enum Worker {
 
 impl Worker {
     pub(crate) fn new() -> io::Result<Self> {
-        // Linux can execute a file descriptor even when the mesh scratch
-        // directory is mounted noexec.
         #[cfg(target_os = "linux")]
         if let Ok((_image, executable)) = memory_image() {
             return Ok(Self::Memory { _image, executable });
@@ -96,8 +91,6 @@ impl Worker {
         match self {
             #[cfg(target_os = "linux")]
             Self::Memory { executable, .. } => match run(executable) {
-                // Some sandboxes allow creating an executable memfd but block
-                // executing through procfs. Retry only when no child started.
                 Err(RunError::Spawn { source, .. })
                     if matches!(
                         source.kind(),
@@ -178,8 +171,6 @@ fn windows_local_app_data() -> io::Result<PathBuf> {
 fn memory_image() -> io::Result<(std::fs::File, std::path::PathBuf)> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
-    // MFD_EXEC is required on systems that opt in to default noexec memfds.
-    // Kernels predating this flag return EINVAL and support the original call.
     let flags = libc::MFD_CLOEXEC;
     let mut fd =
         unsafe { libc::memfd_create(c"datum-gmsh-worker".as_ptr(), flags | libc::MFD_EXEC) };

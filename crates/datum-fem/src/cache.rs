@@ -9,17 +9,7 @@
 //! the Gmsh version and numerical backend identity. Values are the [`Analysis`] encoded with postcard
 //! (floats stored bit-exact, so a cached rerun returns identical numbers).
 //!
-//! ## Compact entries, bounded size
 //!
-//! An entry stores every reported number but NOT the per-node fields (a full
-//! entry of both meshes is megabytes to hundreds of megabytes): the fields are
-//! dropped from both levels unless the caller asks for them
-//! ([`crate::Engine::cache_fields`], e.g. for a VTU export), and then only the
-//! refined level's are kept. The directory is capped at
-//! [`ResultCache::max_bytes`] ([`DEFAULT_CACHE_MAX_BYTES`]): after each store
-//! the least recently used entries (file modification time, refreshed on
-//! every hit; ties by file name — deterministic) are deleted until the total
-//! fits. An entry larger than the cap is not stored.
 //!
 //! ## Failure handling
 //!
@@ -212,8 +202,6 @@ struct Entry {
     analysis: Analysis,
 }
 
-/// `a` as stored: both levels without fields, unless `keep_refined_fields`
-/// (then the refined level keeps its fields).
 fn compact(a: &Analysis, keep_refined_fields: bool) -> Analysis {
     Analysis {
         case: a.case.clone(),
@@ -298,8 +286,6 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
 }
 
 impl ResultCache {
-    /// A cache rooted at `dir` (created on first store), capped at
-    /// [`DEFAULT_CACHE_MAX_BYTES`].
     pub fn new(dir: impl Into<PathBuf>) -> ResultCache {
         ResultCache {
             dir: dir.into(),
@@ -307,7 +293,6 @@ impl ResultCache {
         }
     }
 
-    /// Cap the directory's total entry size at `max_bytes` (LRU eviction).
     pub fn with_max_bytes(mut self, max_bytes: u64) -> ResultCache {
         self.max_bytes = max_bytes;
         self
@@ -337,10 +322,8 @@ impl ResultCache {
         self.dir.join(format!("{}.bin", key.hex))
     }
 
-    /// Load the analysis stored under `key` (with `from_cache = true`), or
-    /// `None` on a miss / unreadable / foreign entry. A hit refreshes the
-    /// entry's modification time (LRU order for eviction; best effort). The
-    /// fields are empty unless the entry was stored with them
+    /// Load the analysis stored under `key` (with `from_cache = true`), or `None` on a miss /
+    /// unreadable / foreign entry. The fields are empty unless the entry was stored with them
     /// ([`crate::Solution::has_field`]).
     pub fn load(&self, key: &CacheKey) -> Option<Analysis> {
         let path = self.path(key);
@@ -358,10 +341,6 @@ impl ResultCache {
         Some(analysis)
     }
 
-    /// Store `analysis` under `key` — compact (no fields) unless
-    /// `keep_refined_fields` — then evict least recently used entries down to
-    /// the cap. Atomic: a uniquely named temporary file in the cache directory,
-    /// persisted (renamed) into place; it is deleted on every error.
     pub fn store(
         &self,
         key: &CacheKey,
@@ -427,7 +406,6 @@ impl ResultCache {
         }
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| err(format!("create {}", self.dir.display()), &e))?;
-        // Dropped (= deleted) on every early return below.
         let mut tmp = tempfile::Builder::new()
             .prefix(".tmp-")
             .suffix(".part")
@@ -479,8 +457,6 @@ impl ResultCache {
         out
     }
 
-    /// Delete the least recently used entries (never `keep`) until the total
-    /// fits the cap.
     fn evict(&self, keep: &Path) -> std::io::Result<()> {
         let entries = self.entries();
         let mut total: u64 = entries.iter().map(|e| e.2).sum();

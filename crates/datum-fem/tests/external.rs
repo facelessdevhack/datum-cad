@@ -1,7 +1,3 @@
-//! `FacetSelector::External` + `FacetClassifier`: the batch selection path the OCCT backend uses
-//! for region solids. It must select exactly what an equivalent box selector selects, fail (never
-//! select nothing) without a classifier, and keep its key in the cache key.
-
 mod common;
 
 use common::*;

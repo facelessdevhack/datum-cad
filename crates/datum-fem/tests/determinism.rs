@@ -1,6 +1,3 @@
-//! Determinism (identical inputs ⇒ identical numbers), the result cache
-//! (P4: a cached rerun returns identical numbers) and VTU export.
-
 mod common;
 
 use common::*;
@@ -50,7 +47,6 @@ fn identical_inputs_give_identical_numbers() {
     let s = Settings::with_mesh_size(5.0);
     let a = without_timings(engine().analyze(&problem, &s).unwrap());
     let b = without_timings(engine().analyze(&problem, &s).unwrap());
-    // Bit-identical: meshes, every nodal field, every extremum.
     assert_eq!(a, b);
     assert_eq!(
         a.refined.max_von_mises.value.to_bits(),
@@ -188,7 +184,6 @@ fn vtu_export_round_trips() {
             "missing array {name}"
         );
     }
-    // Read it back with vtkio: same point and cell counts, quadratic tets.
     let vtk = vtkio::Vtk::import(&path).unwrap();
     let vtkio::model::DataSet::UnstructuredGrid { pieces, .. } = vtk.data else {
         panic!("not an unstructured grid");

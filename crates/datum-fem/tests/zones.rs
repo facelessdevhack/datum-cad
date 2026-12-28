@@ -1,5 +1,3 @@
-//! Direction and limit tests of the approximate two-zone print model.
-
 mod common;
 
 use common::*;
@@ -30,7 +28,6 @@ fn run(geometry: &Geometry, case: &LoadCase, print: &PrintModel, h: f64) -> Anal
 
 #[test]
 fn lower_infill_deflects_more() {
-    // Direction of the zone model at one fixed mesh (no gate needed).
     let g = box_geo(100.0, 10.0, 10.0);
     let case = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
         "tip",

@@ -1,12 +1,3 @@
-//! Assembly FEM (`datum_fem::assembly`): split cantilevers against beam theory and the
-//! one-piece part, contact vs tied ordering, a bolted lap joint opening under a pull,
-//! a printed screw's preload, and what is never reported as measured: a joint gap
-//! where nothing touches, a preload the mesh cannot apply, a gap that grows under
-//! refinement (also on a stiff assembly). Printed screws without a flat head on the
-//! clamped member (a shoulder seated at the hole entry, a countersunk head) run under
-//! `tied()` and are INDETERMINATE under a preloaded `contact()`; only a screw that
-//! touches nothing is rejected.
-
 mod common;
 
 use std::time::Duration;
@@ -37,8 +28,6 @@ fn plane_x(x0: f64) -> FacetSelector {
     FacetSelector::in_box([x0 - 1e-6, -1e9, -1e9], [x0 + 1e-6, 1e9, 1e9])
 }
 
-/// Settings at `h` without curvature refinement (the test geometry is all planar; keeps
-/// the contact solves small), and time enough for them on a machine shared with others.
 fn coarse(h: f64) -> Settings {
     Settings {
         curvature: CurvatureRefinement::OFF,

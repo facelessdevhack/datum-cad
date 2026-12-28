@@ -22,8 +22,6 @@ pub(crate) struct RunOutput {
     pub stderr: String,
 }
 
-/// Threading environment pinned on every tool run (determinism invariant:
-/// one thread, fixed options).
 pub(crate) const SINGLE_THREAD_ENV: [(&str, &str); 3] = [
     ("OMP_NUM_THREADS", "1"),
     ("OPENBLAS_NUM_THREADS", "1"),
@@ -58,12 +56,9 @@ impl From<RunError> for FemError {
     }
 }
 
-/// How often a run that may be cancelled is asked whether it was.
 const CANCEL_POLL: Duration = Duration::from_millis(20);
 
-/// Run `cmd` in `dir`, killing it after `limit`, or as soon as the [`progress`] token
-/// installed on this thread is cancelled. `log_stem` names the `<stem>.stdout` /
-/// `<stem>.stderr` capture files inside `dir`.
+/// `log_stem` names the `<stem>.stdout` / `<stem>.stderr` capture files inside `dir`.
 pub(crate) fn run_bounded(
     mut cmd: Command,
     dir: &Path,
@@ -112,7 +107,6 @@ pub(crate) fn run_bounded(
         } else {
             continue;
         };
-        // Kill and reap so no zombie / runaway remains.
         let _ = child.kill();
         let _ = child.wait();
         return Err(error.into());

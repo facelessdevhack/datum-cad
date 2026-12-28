@@ -1,6 +1,3 @@
-//! VTU (VTK XML unstructured grid) export of a [`Solution`] for ParaView,
-//! via the `vtkio` crate.
-//!
 //! Cells are `QUADRATIC_TETRA` (VTK type 24; same node order as CalculiX
 //! C3D10). Point arrays: `displacement` (mm, vector), `von_mises` (MPa),
 //! `layer_normal_stress`, `layer_shear_stress`, `interlayer_stress` (MPa),
@@ -18,8 +15,7 @@ use vtkio::model::{
 use crate::error::FemError;
 use crate::solve::Solution;
 
-/// Largest safety factor written (an unstressed node has an infinite one,
-/// which VTK readers do not display well).
+/// Largest safety factor written.
 pub const VTU_SAFETY_FACTOR_CAP: f64 = 1e9;
 
 /// Write `solution`'s mesh and fields to `path` (must end in `.vtu`).

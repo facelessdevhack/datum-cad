@@ -1,7 +1,3 @@
-//! Result-cache robustness: storing is best effort (a write failure never discards a finished
-//! result and leaves no temporary file), entries are compact unless fields are requested, and the
-//! directory is size-capped with deterministic LRU eviction.
-
 mod common;
 
 use std::time::{Duration, SystemTime};
@@ -53,7 +49,6 @@ fn fresh_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// Files in `dir` that are not finished entries (`*.bin`).
 fn leftovers(dir: &std::path::Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .map(|rd| {
@@ -127,7 +122,6 @@ fn the_cache_is_size_capped_with_lru_eviction() {
     let one = probe.total_bytes();
     std::fs::remove_dir_all(&dir).unwrap();
 
-    // Room for two entries.
     let cache = ResultCache::new(&dir).with_max_bytes(2 * one + one / 2);
     let (k1, k2, k3) = (key(-1.0, &tools), key(-2.0, &tools), key(-3.0, &tools));
     cache.store(&k1, &a, false).unwrap();
@@ -226,7 +220,6 @@ fn local_refinement_resolves_a_small_patch_the_base_mesh_misses() {
             s.mesh_size
         );
     }
-    // Local refinement only: far fewer elements than refining the whole cube.
     assert!(a.coarse.elements < 20_000, "{} tets", a.coarse.elements);
     let tools = tools();
     assert_ne!(

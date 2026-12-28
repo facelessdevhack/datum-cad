@@ -55,9 +55,7 @@ use crate::geom::{norm, Vec3};
 /// `2.0` is the conservative (more compliant) choice.
 pub const DEFAULT_INFILL_STIFFNESS_EXPONENT: f64 = 2.0;
 
-/// Smallest infill stiffness ratio used (stands in for an empty, 0 %
-/// infill interior so the stiffness matrix stays non-singular; the shell
-/// then carries the load).
+/// Smallest infill stiffness ratio used (stands in for an empty, 0 % infill interior).
 pub const MIN_INFILL_STIFFNESS_RATIO: f64 = 1e-6;
 
 /// Number of sub-tetrahedron samples per element for the shell volume
@@ -74,8 +72,7 @@ pub struct Material {
     pub poisson_ratio: f64,
     /// Tensile strength in the layer plane (XY), MPa.
     pub tensile_strength_xy: f64,
-    /// Tensile strength across layers (along build Z), MPa. Typically a
-    /// fraction of the XY strength for FDM parts.
+    /// Tensile strength across layers (along build Z), MPa.
     pub tensile_strength_z: f64,
 }
 
@@ -96,8 +93,7 @@ pub struct PrintModel {
 }
 
 impl PrintModel {
-    /// A fully solid part (100 % infill) printed along +Z: the zone model
-    /// reduces to one isotropic material (strength still directional).
+    /// A fully solid part (100 % infill) printed along +Z.
     pub fn solid() -> PrintModel {
         PrintModel {
             perimeters: 1,
@@ -122,14 +118,10 @@ impl PrintModel {
 
     /// Mesh-size guidance for parts with infill < 1: `1.2 × shell_depth`.
     ///
-    /// The volume-fraction model converges from above (coarse meshes smear
-    /// the shell inward: more deflection, more stress — the conservative
-    /// side). Measured with gmsh 4.12.1 / ccx 2.21: a 12 mm box beam with a
-    /// 1.5 mm shell changed 0.3 % in peak stress between h = 1.2·d and
-    /// 0.72·d; a 10 mm beam with a 0.9 mm shell still changed 23 % between
-    /// h = 1.67·d and 1.0·d. On coarser meshes the one-sided convergence
-    /// gate reports the larger (base-mesh) value as a
-    /// [`crate::Bound::MeshLimitedUpperBound`]; refining tightens it.
+    /// The volume-fraction model converges from above (coarse meshes smear the shell inward: more
+    /// deflection, more stress — the conservative side). Measured with gmsh 4.12.1 / ccx 2.21: a 12
+    /// mm box beam with a 1.5 mm shell changed 0.3 % in peak stress between h = 1.2·d and 0.72·d; a
+    /// 10 mm beam with a 0.9 mm shell still changed 23 % between h = 1.67·d and 1.0·d.
     pub fn resolving_mesh_size(&self) -> f64 {
         1.2 * self.shell_depth()
     }
@@ -141,8 +133,6 @@ impl PrintModel {
     }
 }
 
-/// The material zone label of an element (for reports and VTU): shell when
-/// at least half its volume is within the shell depth.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -176,8 +166,8 @@ pub fn level_fraction(k: u8) -> f64 {
     k as f64 / SHELL_SAMPLES as f64
 }
 
-/// Barycentric centroids of the 64 equal-volume sub-tetrahedra of two levels
-/// of red refinement of the reference tetrahedron (deterministic order).
+/// Barycentric centroids of the 64 equal-volume sub-tetrahedra of two levels of red refinement of
+/// the reference tetrahedron.
 pub(crate) fn sub_tet_centroids() -> Vec<[f64; 4]> {
     type Tet = [[f64; 4]; 4];
     fn mid(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
@@ -197,7 +187,6 @@ pub(crate) fn sub_tet_centroids() -> Vec<[f64; 4]> {
             [v1, m01, m12, m13],
             [v2, m02, m12, m23],
             [v3, m03, m13, m23],
-            // Inner octahedron split along the m02–m13 diagonal.
             [m02, m13, m01, m12],
             [m02, m13, m12, m23],
             [m02, m13, m23, m03],

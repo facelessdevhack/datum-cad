@@ -1,5 +1,4 @@
-//! The real process-environment override (the missing-tool path is tested by pointing DATUM_GMSH at
-//! a nonexistent path). One test per binary: it mutates the process environment.
+//! One test per binary: it mutates the process environment.
 
 use datum_fem::{FemError, ToolKind, Toolchain};
 

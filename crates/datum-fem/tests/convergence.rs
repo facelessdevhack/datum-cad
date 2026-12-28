@@ -1,9 +1,3 @@
-//! The mesh-convergence gate: a sharp re-entrant corner is a stress
-//! singularity. Judged everywhere it comes back NON-CONVERGED naming the
-//! corner, never a number; with the default edge zones its growing peak is a
-//! listed edge peak and the safety factor is evaluated away from it. A smooth
-//! case converges.
-
 mod common;
 
 use common::*;
@@ -28,7 +22,6 @@ fn reentrant_corner_is_non_converged_at_the_corner_when_judged_everywhere() {
         material: &m,
         print: &p,
     };
-    // No edge zones: every stress is judged, the corner's included.
     let settings = Settings {
         exclusion: FixtureExclusion::Off,
         ..Settings::with_mesh_size(4.0)
