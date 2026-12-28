@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.43.0] - 2026-12-28
+
+### Changed
+
+- **A carriage on a `rail` is held only by a stop that its play cannot carry it past.** datum asked the stop as the parts are drawn, and said RETAINED
+  although the carriage can move aside or turn a little in its groove and slip past it (#470). Now it reads how far the guide lets the carriage move
+  and turn, and the stop has to be in the way of all of that. What is not shown is INDETERMINATE.
+- **A `rail` whose guide stops the turn only far from where the carriage is drawn (past about 32 degrees) is INDETERMINATE.** That a `rail` does not
+  turn was taken at its word there. The word counts only where nothing of both parts is in the way of a full turn, up to the stop.
+
+### Fixed
+
+- Either side of a `rail` may be named first, and its marker may sit anywhere: the same machine was held or not proven depending on that (#489).
+- A keep-out beside the frame, or a carriage that is wide and thin, no longer costs the proof (#518, #519).
+
 ## [0.46.42.0] - 2026-12-28
 
 ### Fixed

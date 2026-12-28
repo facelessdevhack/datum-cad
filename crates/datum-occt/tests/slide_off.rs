@@ -6,6 +6,11 @@ use datum_core::discharge::Status::{self, Fail, Indeterminate, Pass};
 use datum_core::retention::prove_retention;
 use datum_occt::OcctBackend;
 
+#[path = "slide_off/play.rs"]
+mod play;
+#[path = "slide_off/way.rs"]
+mod way;
+
 /// The verdict on the part on the guide (part #1) sliding off, along `+` and against the axis `i`.
 fn slides_off(src: &str, i: usize) -> [(Status, String); 2] {
     slides_off_of(1, src, i)
@@ -40,6 +45,11 @@ fn alongx(d: Length, len: Length, x: Length, y: Length, z: Length) -> Solid {
     return move(rotate(cylinder(d, len, datum_z()), 0, 1, 0, 90deg), x, y, z);
 }
 fn mark(x: Length, y: Length, z: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), x, y, z); }
+fn wedge(x0: Length, x1: Length, r: Length, side: Length, at: Angle) -> Solid {
+    let flat = polygon_profile([(0mm, 0mm), (r + 1mm, -side), (r + 1mm, side)]);
+    let upright = move(rotate(extrude(flat, x1 - x0, datum_z()), 1, 1, 1, 120deg), x0, 0mm, 0mm);
+    return rotate(intersect(upright, alongx(2.0 * r, x1 - x0, x0, 0mm, 0mm)), 1, 0, 0, at);
+}
 "#;
 
 /// `glue` of two parts at one place.
