@@ -685,10 +685,13 @@ fn build_and_export_default_to_the_same_binary_stl() {
     assert_eq!(bytes.len(), 84 + 50 * 12);
     assert_eq!(bytes[80..84], 12_u32.to_le_bytes());
     assert_eq!(stl_bounds(&file), [(0., 20.), (0., 10.), (0., 4.)]);
-    for record in bytes[84..].chunks_exact(50) {
+    for record in bytes[84..].as_chunks::<50>().0 {
         let coords: Vec<_> = record[..48]
-            .chunks_exact(4)
-            .map(|x| f32::from_le_bytes(x.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect();
         assert_eq!(coords[..3].iter().map(|x| x * x).sum::<f32>(), 1.0);
         assert!(coords.iter().all(|x| x.is_finite()));
