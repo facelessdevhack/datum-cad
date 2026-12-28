@@ -521,6 +521,9 @@ fn csv(file: &Path, include_retired: bool, output: Option<&Path>) -> ExitCode {
         None => {
             use std::io::Write;
             if let Err(e) = std::io::stdout().write_all(text.as_bytes()) {
+                if e.kind() == std::io::ErrorKind::BrokenPipe {
+                    return ExitCode::from(141); // as `report::end_quietly_on_a_closed_pipe`
+                }
                 return refuse(format!("cannot write the part list: {e}"));
             }
         }

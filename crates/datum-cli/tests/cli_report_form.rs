@@ -311,3 +311,26 @@ fn help_answers_for_every_kind_of_name() {
         run.stderr
     );
 }
+
+// Value: protects=`datum … | head` ends quietly; fails_when=a closed pipe is a panic; why_new=it was one (#381); seam=none; no_claim=what of the answer arrives.
+#[test]
+fn a_reader_that_closes_the_pipe_ends_the_program_quietly() {
+    let source = design("fn main() { process fdm; emit box(1mm, 1mm, 1mm); }\n");
+    let path = source.path().to_str().unwrap();
+    for args in [
+        &["help", "export"][..],
+        &["check", path],
+        &["check", path, "--json"],
+    ] {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+            .args(args)
+            .stdout(writer)
+            .output()
+            .expect("run datum");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(141), "{args:?}: {said}");
+        assert!(!said.contains("panic"), "{args:?}: {said}");
+    }
+}

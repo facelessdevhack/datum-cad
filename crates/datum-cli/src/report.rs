@@ -40,6 +40,20 @@ pub(crate) struct Flags {
 
 static FLAGS: OnceLock<Flags> = OnceLock::new();
 
+/// A reader that closes the pipe (`datum help export | head`) ends the program without a word,
+/// with the status of a program that `SIGPIPE` ended. (Not the signal itself: a server must outlive
+/// a child that closes its input.) `println!` panics then; this is the one place that says otherwise.
+pub(crate) fn end_quietly_on_a_closed_pipe() {
+    let other = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let said = info.payload().downcast_ref::<String>();
+        if said.is_some_and(|s| s.starts_with("failed printing to ") && s.contains("Broken pipe")) {
+            std::process::exit(128 + 13);
+        }
+        other(info);
+    }));
+}
+
 /// Once, at the start of the command.
 pub(crate) fn set(flags: Flags) {
     let _ = FLAGS.set(flags);
