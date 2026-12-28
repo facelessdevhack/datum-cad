@@ -510,6 +510,56 @@ fn a_volume_that_takes_longer_is_left_open() {
     }
 }
 
+// Value: protects=no area is shown for a mesh, or a mesh beside a solid, where some of its faces may
+// lie inside (#98); fails_when=the faces are added up although two bodies touch in one, or a wall
+// stands inside a mesh that is not closed; why_new=only overlaps and whole open sheets were
+// covered; seam=the real build and query children; no_claim=that the area could not be told
+#[test]
+fn faces_that_may_lie_inside_give_no_area() {
+    let dir = Dir::new("inside");
+    let cube = cube_mesh(true);
+    let facet = |corners: [[f64; 3]; 3]| {
+        let at = corners.map(|[x, y, z]| format!("vertex {x} {y} {z}\n"));
+        let [a, b, c] = at;
+        format!("facet normal 0 0 0\nouter loop\n{a}{b}{c}endloop\nendfacet\n")
+    };
+    let with = |more: &[[[f64; 3]; 3]]| {
+        let more: String = more.iter().map(|t| facet(*t)).collect();
+        cube.replace("endsolid cube\n", &format!("{more}endsolid cube\n"))
+    };
+    // A wall across the cube on its diagonal, and a triangle that floats in it.
+    let wall = [
+        [[0.0, 0.0, 0.0], [10.0, 10.0, 0.0], [10.0, 10.0, 10.0]],
+        [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0], [0.0, 0.0, 10.0]],
+    ];
+    let floating = [[[2.0, 2.0, 5.0], [8.0, 2.0, 5.0], [2.0, 8.0, 5.0]]];
+    dir.write("cube.stl", &cube);
+    dir.write("wall.stl", &with(&wall));
+    dir.write("floating.stl", &with(&floating));
+    let area = |name: &str, body: &str| {
+        let source = format!("import_geometry c \"{name}.stl\";\nfn main() {{ {body} }}");
+        let path = dir.write("asked.datum", &source);
+        let s = show(&path.to_string_lossy(), &[]);
+        let a = Target::Node { node: 0 };
+        let queries = [Query::Measure { a, b: None }, Query::Volume { node: 0 }];
+        match s.ask(&queries).pop() {
+            Some(Ok(Answer::Measure(m))) => (m.area, m.area_unknown),
+            other => panic!("{other:?}"),
+        }
+    };
+    for name in ["wall", "floating"] {
+        let said = area(name, "emit c;");
+        assert!(said.0.is_none() && said.1.is_some(), "{name}: {said:?}");
+    }
+    let touching = "let u = union(c, move(box(10mm, 10mm, 10mm), 10mm, 0mm, 0mm)); emit u;";
+    let said = area("cube", touching);
+    assert!(said.0.is_none() && said.1.is_some(), "{said:?}");
+    // Apart, every face is outside.
+    let apart = "let u = union(c, move(box(10mm, 10mm, 10mm), 12mm, 0mm, 0mm)); emit u;";
+    let said = area("cube", apart);
+    assert!(said.0.is_some_and(|a| near(a, 1200.0)), "{said:?}");
+}
+
 /// A cube of 10 mm as the text of an STL file.
 fn cube_mesh(outwards: bool) -> String {
     let mut out = "solid cube\n".to_string();

@@ -984,12 +984,16 @@ pub enum InterfaceValue {
     Text(String),
     Bool(bool),
     Fit(FitSymbol),
-    /// A list or a tuple.
     List(Vec<InterfaceValue>),
-    /// A struct: its name and its fields.
+    Tuple(Vec<InterfaceValue>),
+    /// A material or a spring wire stock, by the ident that names it.
+    Material(&'static str),
+    /// A struct: its name and its fields. A process is one, named `process <ident>`, with its
+    /// settings.
     Struct(String, BTreeMap<String, InterfaceValue>),
-    /// A value of a kind that is not compared. It keeps its field, and the length of its list.
-    Other,
+    /// A value of a kind that cannot be compared, by the name of the kind: two of them are
+    /// never taken for equal.
+    Other(&'static str),
 }
 
 impl Signature {

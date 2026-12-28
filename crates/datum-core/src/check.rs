@@ -752,11 +752,15 @@ fn value_differences(
         (V::Text(a), V::Text(b)) => a == b,
         (V::Bool(a), V::Bool(b)) => a == b,
         (V::Fit(a), V::Fit(b)) => a == b,
-        (V::Other, V::Other) => true,
+        (V::Material(a), V::Material(b)) => a == b,
+        (V::Other(a), V::Other(b)) if a == b => {
+            let said = format!("cannot be compared: it is a {a} on both sides");
+            return out.push((path.to_string(), Some(said)));
+        }
         (V::Struct(an, a), V::Struct(bn, b)) if an == bn => {
             return field_differences(path, a, b, out);
         }
-        (V::List(a), V::List(b)) if a.len() != b.len() => {
+        (V::List(a), V::List(b)) | (V::Tuple(a), V::Tuple(b)) if a.len() != b.len() => {
             let elements = |n: usize| match n {
                 1 => "1 element".to_string(),
                 n => format!("{n} elements"),
@@ -764,7 +768,7 @@ fn value_differences(
             let said = format!("has {} ≠ {}", elements(a.len()), elements(b.len()));
             return out.push((path.to_string(), Some(said)));
         }
-        (V::List(a), V::List(b)) => {
+        (V::List(a), V::List(b)) | (V::Tuple(a), V::Tuple(b)) => {
             let before = out.len();
             for (i, (a, b)) in a.iter().zip(b).enumerate() {
                 value_differences(&format!("{path}[{i}]"), a, b, out);
@@ -783,8 +787,10 @@ fn value_differences(
             V::Bool(b) => b.to_string(),
             V::Fit(f) => f.as_str().to_string(),
             V::List(_) => "a list".to_string(),
+            V::Tuple(_) => "a tuple".to_string(),
+            V::Material(ident) => ident.to_string(),
             V::Struct(name, _) => name.clone(),
-            V::Other => "another value".to_string(),
+            V::Other(kind) => format!("a {kind}"),
         };
         let said = format!("is `{}` ≠ `{}`", show(a), show(b));
         out.push((path.to_string(), Some(said)));
@@ -975,6 +981,100 @@ mod tests {
         assert_eq!(
             said("[[Length]]", "[[1mm], [2mm]]", "[[1mm], [2mm, 3mm]]"),
             refused("`steps[1]` has 1 element ≠ 2 elements")
+        );
+    }
+
+    // Value: protects=a material, a process and a value that cannot be compared are never taken
+    // for equal, inside lists and structs, too, and a list is no tuple (#149);
+    // fails_when=two kinds of value come to the check as the same; why_new=they all were `Other`
+    // and a tuple was a list
+    #[test]
+    fn fields_of_other_kinds_are_compared_by_what_they_are() {
+        let said = |ty: &str, a: &str, b: &str| {
+            let r = check(&format!(
+                "struct Cfg {{ s: Material }}
+                 struct Pin {{ d: Length, v: {ty} }}
+                 fn main() {{
+                     process fdm;
+                     let (a, b) = (cylinder(9mm, 9mm, datum_z()), cylinder(9mm, 9mm, datum_z()));
+                     provide(a.axis, Pin {{ d: 8mm, v: {a} }});
+                     provide(b.axis, Pin {{ d: 8mm, v: {b} }});
+                     connect(a.axis, b.axis);
+                     emit assembly(a, b);
+                 }}"
+            ));
+            error_messages(&r)
+        };
+        let same = Vec::<String>::new();
+        let refused = |what: &str| vec![format!("`Pin` interfaces do not unify: field {what}")];
+        assert_eq!(said("Material", "pla", "pla"), same);
+        assert_eq!(
+            said("Material", "pla", "petg"),
+            refused("`v` is `pla` ≠ `petg`")
+        );
+        assert_eq!(
+            said("[Material]", "[pla]", "[petg]"),
+            refused("`v[0]` is `pla` ≠ `petg`")
+        );
+        assert_eq!(
+            said("Cfg", "Cfg { s: pla }", "Cfg { s: petg }"),
+            refused("`v.s` is `pla` ≠ `petg`")
+        );
+        assert_eq!(said("Process", "fdm", "fdm"), same);
+        assert_eq!(said("Process", "fdm", "cnc_mill").len(), 1);
+        assert_eq!(
+            said("Solid", "box(1mm, 1mm, 1mm)", "box(1mm, 1mm, 1mm)"),
+            refused("`v` cannot be compared: it is a solid on both sides")
+        );
+    }
+
+    // Value: protects=a list and a tuple in the same field of two interfaces are different kinds
+    // (#149); fails_when=both come to the check as a list; why_new=each module's literal is well
+    // typed; no_claim=how one module declares the field
+    #[test]
+    fn a_list_is_no_tuple() {
+        let dir = std::env::temp_dir().join(format!("datum_list_tuple_{}", std::process::id()));
+        // A directory each: the files of one directory are one module.
+        for name in ["x", "y"] {
+            std::fs::create_dir_all(dir.join(name)).expect("scratch dir");
+        }
+        let write = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).expect("write a module");
+        };
+        for (name, ty, v) in [
+            ("x", "[Length]", "[1mm, 2mm]"),
+            ("y", "(Length, Length)", "(1mm, 2mm)"),
+        ] {
+            write(
+                &format!("{name}/{name}.datum"),
+                &format!(
+                    "struct Pin {{ d: Length, v: {ty} }}
+                     pub fn part() -> Solid {{
+                         let s = cylinder(9mm, 9mm, datum_z());
+                         provide(s.axis, Pin {{ d: 8mm, v: {v} }});
+                         return s;
+                     }}"
+                ),
+            );
+        }
+        write(
+            "main.datum",
+            "import \"x/x.datum\";
+             import \"y/y.datum\";
+             fn main() {
+                 process fdm;
+                 let (a, b) = (x::part(), y::part());
+                 connect(a.axis, b.axis);
+                 emit assembly(a, b);
+             }",
+        );
+        let r = crate::pipeline::compile_path(&dir.join("main.datum"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let errors = r.diagnostics.iter();
+        let errors = errors.filter(|d| d.severity == crate::diag::Severity::Error);
+        assert_eq!(
+            errors.map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            ["`Pin` interfaces do not unify: field `v` is `a list` \u{2260} `a tuple`"]
         );
     }
 

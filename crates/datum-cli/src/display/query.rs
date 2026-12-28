@@ -420,12 +420,9 @@ impl Exact {
             if open.through_itself {
                 return Ok(Area::Unknown("its surface runs through itself".to_string()));
             }
+            // Some of its faces may bound a volume and others lie inside it.
             if !open.is_empty() {
-                // One sheet alone encloses nothing: no face of it is inside.
-                return Ok(match solids.len() {
-                    1 => Area::Of(faces),
-                    _ => Area::Unknown("it has an open surface among solids".to_string()),
-                });
+                return Ok(Area::Unknown("it has an open surface".to_string()));
             }
         }
         if !long {
@@ -439,10 +436,11 @@ impl Exact {
     }
 
     /// The outside area of `solids` that may share something: that of what they are fused to.
-    /// What is no single solid (a mesh) cannot be fused: its `faces` count where it is shown
-    /// that nothing in it overlaps, as `datum inspect` asks.
+    /// What is no single solid (a mesh) cannot be fused: its `faces` count where its solids
+    /// cannot touch, and it is shown that nothing in it overlaps, as `datum inspect` asks.
     fn outside(&mut self, solids: &[&Solid], faces: f64) -> Area {
         let handles: Vec<Handle> = solids.iter().map(|s| s.handle).collect();
+        let boxes_meet = self.boxes_meet(solids);
         let found = if solids.iter().all(|s| s.one) {
             self.backend
                 .fuse_many(&handles)
@@ -455,6 +453,10 @@ impl Exact {
             };
             all.and_then(|all| {
                 Ok(match self.backend.volume_overlaps(all)?.is_empty() {
+                    // Where two touch, faces of both lie inside.
+                    true if boxes_meet => {
+                        Area::Unknown("it has a mesh among solids that may touch".to_string())
+                    }
                     true => Area::Of(faces),
                     false => Area::Unknown("bodies in it overlap".to_string()),
                 })
@@ -551,6 +553,11 @@ impl Exact {
 
     /// Whether some of the `solids` may share something, by the boxes they lie in.
     fn may_share(&self, solids: &[&Solid]) -> bool {
+        solids.iter().any(|s| !s.one) || self.boxes_meet(solids)
+    }
+
+    /// Whether the boxes two of the `solids` lie in meet.
+    fn boxes_meet(&self, solids: &[&Solid]) -> bool {
         let boxes: Vec<Option<BBox>> = (solids.iter())
             .map(|s| self.faces_box(s.faces.clone()))
             .collect();
@@ -558,8 +565,7 @@ impl Exact {
             (Some(a), Some(b)) => gap(a, b) <= 2.0 * BOX_SLACK,
             _ => true,
         };
-        solids.iter().any(|s| !s.one)
-            || (boxes.iter().enumerate()).any(|(i, a)| boxes[..i].iter().any(|b| meet(a, b)))
+        (boxes.iter().enumerate()).any(|(i, a)| boxes[..i].iter().any(|b| meet(a, b)))
     }
 
     /// How far a cylinder face runs along its axis. Only where every border is a circle about
@@ -842,8 +848,11 @@ impl Exact {
     /// taken for one too.)
     fn may_be_mesh(&self, i: usize) -> bool {
         let Body { faces, edges, .. } = &self.bodies[i];
-        // Every edge lies on two faces, and no face has less than three.
-        2 * edges.len() <= 3 * faces.len()
+        // Every edge lies on two faces, and no face has less than three. A mesh that is not
+        // closed has an edge that does not.
+        let open = (self.scene.edges[edges.start as usize..edges.end as usize].iter())
+            .any(|e| e.count > 0 && e.faces.len() != 2);
+        (open || 2 * edges.len() <= 3 * faces.len())
             && (self.scene.faces[faces.start as usize..faces.end as usize].iter())
                 .all(|f| matches!(f.surface, Surface::Plane { .. }))
     }

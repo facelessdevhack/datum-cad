@@ -15779,14 +15779,24 @@ fn other_fields(fields: &BTreeMap<String, Value>) -> BTreeMap<String, crate::ir:
             Value::Text(t) => InterfaceValue::Text(t.content().to_string()),
             Value::Bool(b, _) => InterfaceValue::Bool(*b),
             Value::FitClass(f) => InterfaceValue::Fit(f.clone()),
-            Value::List(items) | Value::Tuple(items) => {
-                InterfaceValue::List(items.iter().map(kept).collect())
+            Value::List(items) => InterfaceValue::List(items.iter().map(kept).collect()),
+            Value::Tuple(items) => InterfaceValue::Tuple(items.iter().map(kept).collect()),
+            Value::Material(material) => InterfaceValue::Material(material.ident),
+            Value::WireMaterial(wire) => InterfaceValue::Material(wire.material().ident),
+            Value::Target(process) => {
+                InterfaceValue::Struct(format!("process {process}"), BTreeMap::new())
             }
+            Value::ProcessSettings { process, settings } => InterfaceValue::Struct(
+                format!("process {process}"),
+                (settings.iter())
+                    .map(|(name, q)| (name.clone(), InterfaceValue::Number(*q)))
+                    .collect(),
+            ),
             Value::Signature(sig, fields) => InterfaceValue::Struct(
                 sig.struct_name().to_string(),
                 fields.iter().map(|(k, v)| (k.clone(), kept(v))).collect(),
             ),
-            _ => InterfaceValue::Other,
+            other => InterfaceValue::Other(other.kind_name()),
         }
     }
     fields
