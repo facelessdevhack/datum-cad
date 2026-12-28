@@ -2686,7 +2686,7 @@ fn solve_spring_order(
         .parts
         .iter()
         .enumerate()
-        .map(|(m, _)| m == 0 || geom.aboard.stands(m) || geom.aboard.goes_along(m))
+        .map(|(m, _)| m == 0 || geom.moves_the_place([m]) || geom.aboard.goes_along(m))
         .collect();
     if let Some(d) = scene.fixed_seats(&fixed) {
         return failure(d);
@@ -2809,7 +2809,7 @@ fn solve_spring_order(
     let mut present: Vec<bool> = (0..bodies)
         .map(|x| x < n || geom.is_in(x) || geom.is_of_the_place(x))
         .collect();
-    search.stays_there = (0..n).any(|m| geom.aboard.stands(m) && search.scene.is_spring_seat(m));
+    search.stays_there = search.scene.bears_on_the_place();
     let covered = search.leave_the_place(backend, &mut present);
     crate::ride_assembly::note("  mounting search: the spring scene", t_scene);
     let t_holds = std::time::Instant::now();
@@ -3605,7 +3605,9 @@ impl SpringSearch<'_> {
         });
         // Where the machine stands in its place, what is in the way of the bolts into that first.
         let near = self.over_the_bolts(backend, &present);
-        members.sort_by_key(|m| near.iter().position(|x| x == m).unwrap_or(near.len()));
+        let mut rank = vec![usize::MAX; present.len()];
+        near.iter().enumerate().for_each(|(at, &m)| rank[m] = at);
+        members.sort_by_key(|&m| rank[m]);
         // A withdrawal that BEGINS a hold (in the mounting order: the part that releases a
         // held closing member) is tried after every other one, for the same reason.
         let begins: Vec<bool> = (0..present.len())
@@ -3644,7 +3646,7 @@ impl SpringSearch<'_> {
             trials.push(Trial::Carry);
         }
         for &m in &members {
-            priority[m] |= near.contains(&m);
+            priority[m] |= rank[m] != usize::MAX;
             priority[m] &= !carrier_member[m] && !begins[m];
             if priority[m] {
                 trials.extend([Trial::Single(m, false), Trial::Single(m, true)]);
@@ -9070,7 +9072,7 @@ fn find_maneuver(
     }
     // (The place the machine stands in goes nowhere.)
     moves.retain(|(members, ..)| {
-        !geom.tied_down(members, present) && !members.iter().any(|&m| geom.aboard.stands(m))
+        !geom.tied_down(members, present) && !geom.moves_the_place(members.iter().copied())
     });
     if moves.is_empty() {
         return Ok(None);

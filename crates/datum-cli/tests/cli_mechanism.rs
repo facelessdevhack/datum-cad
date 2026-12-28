@@ -360,9 +360,10 @@ fn a_lever_pinned_in_a_glued_bracket_must_be_stopped_both_ways() {
     let (code, out) = run(&["assembly", &capped]);
     assert!(!out.contains("NOT RETAINED"), "{out}");
     assert!(
-        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #0")
+        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #1")
             && out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #3"),
-        "the base holds the lever down, the glued cap holds it on its pin:\n{out}"
+        "the bracket is under the lever however it is turned (the base only as it is drawn), the glued \
+         cap holds it on its pin:\n{out}"
     );
     assert!(out.contains("no loose parts"), "{out}");
     // The lever carries the pin and turns in the bracket's bore: each side named by its role.
@@ -778,7 +779,13 @@ fn the_motion_sweep_finds_a_collision_inside_the_range() {
     let (code, out) = run(&["assembly", &post]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("FAIL: motion of pivot #0"), "{out}");
-    assert!(out.contains("collide at driver"), "{out}");
+    // The place in degrees, as the headline of the sweep counts it.
+    let at = out
+        .split("collide at driver ")
+        .nth(1)
+        .and_then(|t| t.split('°').next());
+    let at: f64 = at.and_then(|t| t.parse().ok()).expect("a place in degrees");
+    assert!((-30.0..=60.0).contains(&at) && at > 5.0, "{out}");
 }
 
 /// The four-bar with every hub held: a cap glued on each pin's top keeps the hub on it, so
@@ -847,12 +854,21 @@ fn a_coupled_joint_pushed_past_its_range_fails_the_motion() {
         "{out}"
     );
     assert!(out.contains("2 joint(s) moving with it"), "{out}");
-    // Ranged −10°..10°, the first crank's −30° takes it out of its range.
-    let narrow = write(
-        &dir,
-        "narrow.datum",
-        &capped_fourbar(", -10deg, 10deg", "40mm"),
+    // Ranged −10°..10° and nothing says which crank drives: the second does, as the first can
+    // follow it, and the report says how far the first one gets.
+    let narrow = capped_fourbar(", -10deg, 10deg", "40mm");
+    let unsaid = write(&dir, "unsaid.datum", &narrow);
+    let (code, out) = run(&["assembly", &unsaid]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("PASS: motion of pivot #1 from -10.00° to 10.00°")
+            && out.contains("pivot #0 moves from -10.00° to 10.00° of its -30.00° to 60.00°"),
+        "{out}"
     );
+    // With the first one the drive its −30° takes the second out of its range.
+    let driven = narrow.replace("-30deg, 60deg)", "-30deg, 60deg, 0deg)");
+    assert_ne!(driven, narrow);
+    let narrow = write(&dir, "narrow.datum", &driven);
     let (code, out) = run(&["assembly", &narrow]);
     assert_eq!(code, Some(1), "{out}");
     assert!(
@@ -1068,5 +1084,82 @@ fn a_panel_nut_goes_in_through_its_window() {
             .is_some_and(|s| s.contains("Turn the nut `socket nut` onto `socket`")
                 && s.contains("moving up (+Z)")),
         "{steps:#?}"
+    );
+}
+
+/// Pins 40 mm apart on the base, 45 mm apart on the coupler: the loop is drawn apart and can move.
+/// Built with `at` past the pose with all bars in one line, with 40 mm on the coupler: two ways.
+fn four_bars(coupler: &str, drawn: &str, at: &str) -> String {
+    format!(
+        r#"struct Pin {{ d: Length }}
+fn crank() -> (Solid, Solid, Solid) {{
+    let bore = move(cylinder(6.6mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let pin = move(rotate(cylinder(6mm, 4mm, datum_z()), 0, 0, 1, 0deg - {drawn}), 30mm, 0mm, 4mm);
+    let bar = cut(move(box(40mm, 10mm, 4mm), -5mm, -5mm, 0mm), bore);
+    return (fuse(bar, pin), bore, pin);
+}}
+fn main() {{
+    process fdm;
+    let pin1 = rotate(cylinder(6mm, 9mm, datum_z()), 0, 0, 1, {drawn});
+    let pin2 = move(pin1, 40mm, 0mm, 0mm);
+    let base = fuse(move(box(60mm, 20mm, 3mm), -10mm, -10mm, -3mm), pin1, pin2);
+    let (k1, b1, p1) = crank();
+    let (k2, b2, p2) = crank();
+    let c1 = move(cylinder(6.6mm, 5mm, datum_z()), 0mm, 0mm, -0.5mm);
+    let c2 = move(c1, {coupler}, 0mm, 0mm);
+    let koppel = cut(cut(move(box(50mm, 10mm, 4mm), -5mm, -5mm, 0mm), c1), c2);
+    pivot(provide(base.pin1, Pin {{ d: 6mm }}, pin1), provide(k1.bore, Pin {{ d: 6.6mm }}, b1){at});
+    pivot(provide(base.pin2, Pin {{ d: 6mm }}, pin2), provide(k2.bore, Pin {{ d: 6.6mm }}, b2));
+    pivot(provide(k1.pin, Pin {{ d: 6mm }}, p1), provide(koppel.b1, Pin {{ d: 6.6mm }}, c1));
+    pivot(provide(k2.pin, Pin {{ d: 6mm }}, p2), provide(koppel.b2, Pin {{ d: 6.6mm }}, c2));
+    let linkage = assembly(base, k1, k2, koppel);
+    emit linkage;
+}}
+"#
+    )
+}
+
+#[test]
+fn every_command_tells_once_that_the_source_leaves_a_pose_open() {
+    // Value: protects=whoever checks, builds, verifies or assembles a linkage whose pose the source
+    // does not say reads it there, once, and the exit code stays what it is; fails_when=a command
+    // drops the warnings of the check, or says one for each sample of a motion; why_new=issue 302;
+    // seam=pipeline::run_semantic_phases
+    let dir = scratch("unsaid");
+    let apart = four_bars("45mm", "90deg", "");
+    let flat = four_bars("40mm", "3deg", ", -6deg, -4deg, -5deg");
+    for (command, source, code) in [
+        ("check", &apart, "W0776"),
+        ("build", &apart, "W0776"),
+        ("verify", &flat, "W0773"),
+        ("assembly", &flat, "W0773"),
+    ] {
+        let f = write(&dir, &format!("{command}.datum"), source);
+        let step = dir.join("built.step").to_string_lossy().to_string();
+        let mut args = vec![command, &f];
+        if command == "build" {
+            args.extend(["-o", &step]);
+        }
+        let (exit, out) = run(&args);
+        let told = out.matches(&format!("[{code}]")).count();
+        assert_eq!(told, 1, "{args:?}: {out}");
+        // (Nothing holds these cranks on their pins.)
+        assert_eq!(exit == Some(0), command != "assembly", "{args:?}: {out}");
+    }
+    let right = four_bars("40mm", "3deg", ", -2deg, 2deg, -1deg");
+    let (exit, out) = run(&["check", &write(&dir, "right.datum", &right)]);
+    assert!(exit == Some(0) && !out.contains("[W"), "{out}");
+}
+
+// Value: protects=the gap line of a screwed part says that it was measured at every angle of the screw, not as drawn; fails_when=the line names the bare part; why_new=no test read what a gap line says beside the part's name; seam=PairGap::with; no_claim=the number
+#[test]
+fn a_gap_to_a_screwed_part_says_at_which_angle_it_was_measured() {
+    let dir = scratch("screw_gap");
+    let ranged = pivot_demo("5mm").replace("bore));\n", "bore), 0deg, 90deg);\n");
+    let f = write(&dir, "pivot.datum", &ranged);
+    let (_, out) = run(&["assembly", &f]);
+    assert!(
+        out.contains("gap: `bolt` at any angle of the screw / `link` — smallest gap seen "),
+        "{out}"
     );
 }

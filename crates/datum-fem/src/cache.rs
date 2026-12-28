@@ -13,7 +13,7 @@ use crate::solve::Problem;
 use crate::tools::Toolchain;
 
 /// Bump when the stored format changes.
-pub const CACHE_FORMAT_VERSION: u32 = 6;
+pub const CACHE_FORMAT_VERSION: u32 = 7;
 
 /// Default size cap of a cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -75,6 +75,7 @@ struct AssemblyKeyMaterial<'a> {
     forces: Vec<(&'a str, crate::case::SelectorKey, [u64; 3])>,
     interface: &'a crate::assembly::InterfaceModel,
     bonded: &'a [(usize, usize)],
+    joined: &'a [(usize, usize, String)],
     fasteners: &'a [crate::assembly::Fastener],
     contact_distance: u64,
     mesh_size: u64,
@@ -95,6 +96,17 @@ struct AssemblyEntry {
     analysis: crate::assembly::AssemblyAnalysis,
 }
 
+/// SHA-256 of a body's geometry and of the triangles of its surface.
+fn body_digest(body: &crate::assembly::Body<'_>) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(body.geometry.content_bytes());
+    hash.update((body.surface.len() as u64).to_le_bytes());
+    for x in body.surface.iter().flatten().flatten() {
+        hash.update(x.to_bits().to_le_bytes());
+    }
+    hash.finalize().into()
+}
+
 pub fn assembly_cache_key(
     problem: &crate::assembly::AssemblyProblem<'_>,
     settings: &Settings,
@@ -108,14 +120,7 @@ pub fn assembly_cache_key(
         bodies: problem
             .bodies
             .iter()
-            .map(|b| {
-                (
-                    b.name,
-                    Sha256::digest(b.geometry.content_bytes()).into(),
-                    b.material,
-                    b.print,
-                )
-            })
+            .map(|b| (b.name, body_digest(b), b.material, b.print))
             .collect(),
         case_name: &problem.case.name,
         fixtures: problem
@@ -138,6 +143,7 @@ pub fn assembly_cache_key(
             .collect(),
         interface: &problem.interface,
         bonded: &problem.bonded,
+        joined: &problem.joined,
         fasteners: &problem.fasteners,
         contact_distance: problem.contact_distance.to_bits(),
         mesh_size: settings.mesh_size.to_bits(),
@@ -491,12 +497,14 @@ mod tests {
             geometry: &geometry,
             material: &material,
             print: &print,
+            surface: &[],
         };
         let assembly = AssemblyProblem {
             bodies: vec![body, body],
             case: &case,
             interface: InterfaceModel::Tied,
             bonded: Vec::new(),
+            joined: Vec::new(),
             fasteners: Vec::new(),
             contact_distance: 0.3,
         };
@@ -596,6 +604,8 @@ mod tests {
         name: &'static str,
         interface: crate::assembly::InterfaceModel,
         bonded: Vec<(usize, usize)>,
+        surface: Vec<[crate::Vec3; 3]>,
+        joined: Vec<(usize, usize, String)>,
         fastener: crate::assembly::Fastener,
         contact_distance: f64,
     }
@@ -625,12 +635,14 @@ mod tests {
                 geometry: &r.geometry,
                 material: &r.material,
                 print: &r.print,
+                surface: &r.surface,
             });
             let problem = crate::assembly::AssemblyProblem {
                 bodies: bodies.to_vec(),
                 case: &self.case,
                 interface: self.interface,
                 bonded: self.bonded.clone(),
+                joined: self.joined.clone(),
                 fasteners: vec![self.fastener.clone()],
                 contact_distance: self.contact_distance,
             };
@@ -671,6 +683,8 @@ mod tests {
             name: "member",
             interface: InterfaceModel::Contact { friction: 0.3 },
             bonded: Vec::new(),
+            surface: vec![[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]],
+            joined: Vec::new(),
             fastener: Fastener {
                 name: "bolt".into(),
                 kind: FastenerKind::Bolt {
@@ -782,6 +796,8 @@ mod tests {
             r.interface = crate::assembly::InterfaceModel::Contact { friction: 0.2 };
         }),
         ("a glued pair", |r| r.bonded.push((0, 1))),
+        ("the surface", |r| r.surface[0][2][1] = 1.1),
+        ("a joined pair", |r| r.joined.push((0, 1, "rest".into()))),
         ("the contact distance", |r| r.contact_distance = 0.4),
         ("the fastener's name", |r| r.fastener.name.push('2')),
         ("a screw instead of a bolt", |r| {

@@ -4,7 +4,10 @@
 
 use std::path::PathBuf;
 
-use datum_fem::{Engine, FacetSelector, Geometry, Material, Toolchain};
+use datum_fem::{
+    mesh_geometry, CurvatureSizing, Engine, FacetSelector, Geometry, Material, MeshOptions,
+    Toolchain, Vec3,
+};
 
 pub fn tools() -> Toolchain {
     match Toolchain::discover() {
@@ -19,6 +22,27 @@ pub fn work_root() -> PathBuf {
 
 pub fn engine() -> Engine {
     Engine::new(tools()).with_work_root(work_root())
+}
+
+/// The surface of `geometry` as triangles, at most 0.01 mm off a face of radius 3 mm.
+pub fn surface(geometry: &Geometry) -> &'static [[Vec3; 3]] {
+    let options = MeshOptions {
+        size: 10.0,
+        local: Vec::new(),
+        curvature: Some(CurvatureSizing {
+            elements_per_turn: 40,
+            min_size: 0.1,
+        }),
+        element_cap: 1_000_000,
+        timeout: std::time::Duration::from_secs(600),
+    };
+    std::fs::create_dir_all(work_root()).expect("work root");
+    let dir = tempfile::tempdir_in(work_root()).expect("scratch");
+    let mesh = mesh_geometry(&tools(), geometry, &options, dir.path()).expect("a surface mesh");
+    let corner = |n: u32| mesh.nodes[n as usize];
+    let facets = mesh.boundary_facets();
+    let triangles = facets.iter().map(|f| [0, 1, 2].map(|k| corner(f.nodes[k])));
+    triangles.collect::<Vec<_>>().leak()
 }
 
 /// A box `[0,lx]×[0,ly]×[0,lz]` (mm) as a gmsh OpenCASCADE script.

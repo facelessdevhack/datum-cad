@@ -47,7 +47,8 @@ use super::follow::{
     directions, follow, read_fans, Fan, Fans, Lost, Stretch, Wanted, Way, Witness, MAX_RAYS,
 };
 use super::{
-    crossings, material_hits, scale2, Probe, GROOVE_CENTRE_DEPTH_MM, GROOVE_MARGIN_MM, GROOVE_RAYS,
+    crossings, material_hits, scale2, Probe, Slid, GROOVE_CENTRE_DEPTH_MM, GROOVE_MARGIN_MM,
+    GROOVE_RAYS,
 };
 use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim, SolveResult, Transform};
 use crate::discharge::Status;
@@ -178,6 +179,7 @@ pub(super) fn probe_travel(
         tainted: false,
         unproven: None,
         held: None,
+        slid: Slid::default(),
     };
     let taint = |p: &mut Probe, why: String| {
         p.tainted = true;
@@ -253,6 +255,8 @@ pub(super) fn probe_travel(
                 } else {
                     probe.symmetric = true;
                 }
+                let lap = Some(rail.length());
+                (probe.slid.held, probe.slid.tested) = (lap, lap);
                 let it = if on_track {
                     format!("its carriage, part #{}, is", edge.b)
                 } else {
@@ -386,6 +390,9 @@ pub(super) fn probe_travel(
                 _ => uncertain = true,
             }
         }
+        if hit.is_none() && !uncertain {
+            probe.slid.tested = Some((to - u_start).abs());
+        }
         if hit.is_some() || past_end {
             probe.tainted |= uncertain;
             break;
@@ -443,10 +450,12 @@ pub(super) fn probe_travel(
             );
         } else {
             probe.unproven = Some(why);
+            probe.slid.off = probe.slid.tested;
         }
         return probe;
     };
     let s_hit = rail.shown(u_hit);
+    probe.slid = Slid::into(stop, (u_hit - u_start).abs(), None);
     // (What stops a track, for its lines: the carriage itself or a part fixed to it.)
     let met = if stop == c {
         format!("its carriage, part #{c}, where that")
@@ -508,6 +517,7 @@ pub(super) fn probe_travel(
     ) {
         Ok(transfers) => {
             probe.hits = vec![stop];
+            probe.slid.held = probe.slid.tested;
             let what = if on_track {
                 format!(
                     "stopped by {met} is at s = {s_hit:.4}mm, before the carriage leaves the path \

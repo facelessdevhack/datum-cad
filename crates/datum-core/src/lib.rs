@@ -50,6 +50,7 @@ pub mod types;
 pub mod units;
 
 // IR.
+pub mod bodies;
 pub(crate) mod bought;
 pub mod build_chain;
 pub mod ir;
@@ -136,6 +137,7 @@ pub mod geom_stub;
 /// The per-part naming and distinct-print rules shared by `datum export` and the
 /// parametric export (file stems, print keys, print names).
 pub mod part_plan;
+mod places;
 /// What a STEP file holds, counted in its text (every STEP datum writes is checked by it).
 pub mod step_count;
 /// The named product tree of a union deliverable (its STEP, `interference(x)` reports).
@@ -205,9 +207,13 @@ pub mod collide;
 // part cannot lift out of — or spin in — its pocket, discharging the
 // `PendingRetention` claims the kernel-free DOF check leaves (E0366).
 pub mod retention;
+// The bodies, the joints and the freedom of an assembled machine, for its report.
+pub mod machine;
 // Mechanism joints (`pivot` / `slide` / `rail` / `rest`): joint coordinates, the loop
 // solver and the closure residuals.
 pub mod mechanism;
+// Where the members are between two solved positions of a drive: a proof.
+pub mod position;
 // Moving a mechanism by hand: from a pose and a pull on one part to the next pose.
 pub mod drag;
 pub mod spring;

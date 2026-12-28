@@ -68,13 +68,20 @@ use crate::span::Span;
 
 mod body;
 mod bore;
+mod everywhere;
 mod follow;
 mod groove;
+mod plan_view;
 mod sections;
+mod slid;
 mod slide_off;
 mod travel;
+mod turns;
+mod wall;
+mod way_round;
 
 use body::Body;
+pub use slid::{Passes, Slid};
 
 /// The lift-off before the first sample (mm): moves the part off its pocket floor so
 /// the seat contact itself is never read as a block.
@@ -105,6 +112,10 @@ pub struct ClaimResult {
     /// The members found in the way (lift) / form-locking it (spin), in member
     /// order — whether or not they qualified.
     pub blockers: Vec<usize>,
+    /// The blocker that holds it, where one does.
+    pub holder: Option<usize>,
+    /// What was measured on its way.
+    pub slid: Slid,
     /// A human detail line.
     pub detail: String,
 }
@@ -164,6 +175,8 @@ struct Probe {
     /// A run-off claim's own detail when it holds (the stop, where, the capture), or why it
     /// holds outright (a closed path; its track's side names the carriage as what holds it).
     held: Option<String>,
+    /// What was measured on the way.
+    slid: Slid,
 }
 
 /// PROVE (or disprove) every [`LooseReason::PendingRetention`] claim in `loose`
@@ -217,6 +230,8 @@ pub fn prove_retention(
                     claim: *c,
                     status: Status::Indeterminate,
                     blockers: Vec::new(),
+                    holder: None,
+                    slid: Slid::default(),
                     detail: why.to_string(),
                 })
             })
@@ -481,6 +496,8 @@ pub fn prove_retention(
                 claim: p.claim,
                 status,
                 blockers: p.hits.clone(),
+                holder: (holding.first().copied()).filter(|_| status == Status::Pass && !p.symmetric),
+                slid: p.slid.clone(),
                 detail,
             }
         })
@@ -1190,7 +1207,7 @@ pub(crate) fn bilateral_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<
     })
 }
 
-fn connector_clusters(
+pub(crate) fn connector_clusters(
     design: &Design,
     graph: &AssemblyGraph,
     includes: impl Fn(&crate::ir::Connector) -> bool,
@@ -1922,6 +1939,7 @@ fn probe_lift(
         tainted: false,
         unproven: None,
         held: None,
+        slid: Slid::default(),
     };
     let (Some(h), Some(bb)) = (
         handles.get(member).copied().flatten(),
@@ -1991,6 +2009,8 @@ fn probe_lift(
     probe.hits = swept.members();
     probe.tainted |= swept.tainted;
     probe.hits.sort_unstable();
+    probe.slid.tested = (!probe.tainted).then_some(travel);
+    probe.slid.met = swept.hits;
     probe
 }
 
@@ -2567,6 +2587,7 @@ fn probe_spin(
         tainted: false,
         unproven: None,
         held: None,
+        slid: Slid::default(),
     };
     let Some(h) = handles.get(member).copied().flatten() else {
         probe.tainted = true;
@@ -2588,6 +2609,7 @@ fn probe_spin(
         probe.tainted = true;
         return probe;
     }
+    probe.slid.turned = Some(SPIN_PROBE_RAD);
     // Axisymmetric: each turned copy still fills the part's own volume, but for what no proof sees. (A
     // millionth of a large part is a lug that one would.)
     let known = |own: f64| 1e-6 * own + 1e-6;
@@ -3022,6 +3044,7 @@ mod tests {
             tainted: false,
             unproven: None,
             held: None,
+            slid: Slid::default(),
         }];
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -3038,6 +3061,7 @@ mod tests {
             tainted: false,
             unproven: None,
             held: None,
+            slid: Slid::default(),
         });
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -3101,6 +3125,7 @@ mod tests {
                     tainted: lift && tainted,
                     unproven: None,
                     held: None,
+                    slid: Slid::default(),
                 }
             })
             .collect();
@@ -3182,6 +3207,8 @@ mod tests {
                 },
                 status: Status::Fail,
                 blockers: Vec::new(),
+                holder: None,
+                slid: Slid::default(),
                 detail: detail.into(),
             }],
             rests: Vec::new(),

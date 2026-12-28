@@ -598,3 +598,59 @@ fn a_slide_never_takes_its_guide_engagement_from_a_groove_capture() {
         "the slide's guide entry has no proven engagement:\n{out}"
     );
 }
+
+// Value: protects=in a group that is moved as a whole each body is asked for: an interface on the group is on the body
+// that it touches, the one beside it is `LOOSE` (exit 1) without a connector, held (exit 0) with a glue, and not decided
+// (exit 3) in a nest; fails_when=the report names the member only, or the body is guessed; why_new=#433; seam=-;
+// no_claim=-
+#[test]
+fn each_body_of_a_moved_group_is_asked_what_holds_it() {
+    let dir = scratch("bodies");
+    let report = |between: &str| {
+        let source = format!(
+            r#"
+struct S {{ d: Length }}
+fn side(x: Length) -> Solid {{
+    let at = move(rotate(cylinder(0.5mm, 0.2mm, datum_z()), 0, 1, 0, 90deg), x, 0mm, 7mm);
+    return at;
+}}
+fn main() {{
+    process fdm;
+    let plate = move(box(40mm, 20mm, 5mm), -10mm, -10mm, 0mm);
+    let motor = reference(move(cylinder(8mm, 4mm, datum_z()), 0mm, 0mm, 5mm));
+    let cap = cut(move(box(8mm, 8mm, 4mm), 0mm, -4mm, 5mm), motor);
+    let lever = move(box(8mm, 8mm, 4mm), 8mm, -4mm, 5mm);
+    let pair = move(union(lever, cap), 0mm, 0mm, 0mm);
+    let unit = move(union(motor, pair), 0mm, 0mm, 0mm);
+    let foot = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 5mm);
+    attach(provide(plate.motor, S {{ d: 1mm }}, foot), provide(motor.foot, S {{ d: 1mm }}, foot));
+    glue(provide(motor.side, S {{ d: 1mm }}, side(4mm)), provide(pair.side, S {{ d: 1mm }}, side(4mm)));
+    {between}
+    emit assembly(plate, unit);
+}}
+"#
+        );
+        run(&["assembly", &write(&dir, "group.datum", &source)])
+    };
+    let between = |kind: &str| {
+        format!("{kind}(provide(cap.end, S {{ d: 1mm }}, side(8mm)), provide(lever.end, S {{ d: 1mm }}, side(8mm)));")
+    };
+    let (code, out) = report("");
+    let loose: Vec<&str> = out.lines().filter(|l| l.starts_with("LOOSE")).collect();
+    assert_eq!((code, loose.len()), (Some(1), 1), "{out}");
+    assert!(loose[0].contains("part #1"), "{out}");
+    assert!(
+        loose[0].contains("no connector holds `lever` in the group `unit`"),
+        "{out}"
+    );
+    let (code, out) = report(&between("glue"));
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("no loose parts"), "{out}");
+    let (code, out) = report(&between("nest"));
+    assert_eq!(code, Some(3), "{out}");
+    assert!(
+        out.contains("UNPROVEN: part #1 (not proven to be held): `lever` in the group `unit`"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

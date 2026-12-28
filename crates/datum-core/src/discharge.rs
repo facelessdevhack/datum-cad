@@ -56,6 +56,7 @@ use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
 
+mod effort;
 mod held;
 mod references;
 use held::{
@@ -140,6 +141,8 @@ pub struct ObligationResult {
     /// case (a [`Status::Fail`]), `W08xx` for an unmeasurable / not-run FEM obligation
     /// (a [`Status::Indeterminate`]). `None` for every geometric obligation.
     pub code: Option<&'static str>,
+    /// Of a requirement about the place of a part: its numbers.
+    pub placed: Option<crate::position::Found>,
 }
 
 /// The full discharge report over a design's obligations, in IR (source) order.
@@ -306,7 +309,12 @@ pub fn discharge_with(
     let resolver = design.manufacturing_resolver();
     let mut volumes = VolumeMemo::new(design, &poses.built(&opts.roots));
     let mut results = Vec::with_capacity(design.obligations.len());
+    let mut placed = crate::position::judge(design, &opts.roots);
     for (i, obligation) in design.obligations.iter().enumerate() {
+        if let Some(result) = placed.remove(&i) {
+            results.push(result);
+            continue;
+        }
         if is_spring_metric(obligation) {
             results.push(spring_forces.discharge(i, obligation));
             continue;
@@ -371,7 +379,13 @@ pub fn discharge_with(
     warnings.extend(
         fem_runs
             .values()
-            .filter_map(|r| fem_edge_peak_warning(design, r)),
+            .flat_map(|r| {
+                [
+                    fem_edge_peak_warning(design, r),
+                    fem_unloaded_warning(design, r),
+                ]
+            })
+            .flatten(),
     );
     DischargeReport {
         results,
@@ -427,6 +441,9 @@ pub fn discharge_spring_forces(
         ..DischargeReport::default()
     }
 }
+
+/// Ends the detail of a limit on an effort that nothing is known of along the travel.
+const BUILT_ONLY: &str = "; in the built position only";
 
 struct SpringMetrics {
     forces: SpringForces,
@@ -498,40 +515,51 @@ impl SpringMetrics {
                 continue;
             }
 
+            let limits: Vec<_> = applicable
+                .iter()
+                .map(|&(_, obligation, pred, drive)| effort::Limit {
+                    obligation,
+                    pred,
+                    drive,
+                })
+                .collect();
             let mark = backend.arena_mark();
-            let proof = lower_with_placements(&scoped, backend)
-                .ok()
-                .map(|(_, placements)| {
-                    let base = crate::assembly::solve(&scoped, &graph);
-                    let members: Vec<_> = graph
-                        .parts
-                        .iter()
-                        .map(|p| placement_of(&placements, p.shape))
-                        .collect();
-                    FinishedStatics::measure(&scoped, &graph, &base, &members, backend).1
-                });
-            let arena_ok = backend.arena_truncate(mark).is_ok();
-            for (i, o, p, driver) in applicable {
+            // Each limit as built, and over the travel.
+            let mut told: Option<Vec<[Option<ObligationResult>; 2]>> =
+                lower_with_placements(&scoped, backend)
+                    .ok()
+                    .and_then(|(_, placements)| {
+                        let base = crate::assembly::solve(&scoped, &graph);
+                        let members: Vec<_> = graph
+                            .parts
+                            .iter()
+                            .map(|p| placement_of(&placements, p.shape))
+                            .collect();
+                        let (model, proof) =
+                            FinishedStatics::measure(&scoped, &graph, &base, &members, backend);
+                        let built = proof.equilibrium.as_ref();
+                        let machine = crate::motion_check::effort::Machine {
+                            design: &scoped,
+                            graph: &graph,
+                            model: &model?,
+                            base: &base,
+                            members: &members,
+                        };
+                        let sweeps = machine.sweeps(backend);
+                        let mut told = Vec::with_capacity(limits.len());
+                        for l in &limits {
+                            let travel = l.over_travel(built, &machine, &sweeps, backend);
+                            told.push([built.and_then(|b| l.as_built(b)), Some(travel)]);
+                        }
+                        Some(told)
+                    });
+            if backend.arena_truncate(mark).is_err() {
+                told = None;
+            }
+            for (k, (i, o, p, _)) in applicable.into_iter().enumerate() {
                 let mut result = None;
-                if let Some(eq) = proof
-                    .as_ref()
-                    .and_then(|p| p.equilibrium.as_ref())
-                    .filter(|_| arena_ok)
-                {
-                    result = match p.metric {
-                        Metric::StopReaction(id) => eq
-                            .stops
-                            .iter()
-                            .find(|s| s.site == id)
-                            .map(|s| bounded_reaction(o, p, s.bounds, s.reaction.value())),
-                        _ => eq
-                            .drivers
-                            .iter()
-                            .find(|d| Some(d.joint) == driver && d.component == 0)
-                            .and_then(|d| d.effort.value())
-                            .map(|value| measured_obligation(o, p, value)),
-                    };
-                    if result
+                if let Some([built, travel]) = told.as_mut().and_then(|t| t.get_mut(k)) {
+                    if built
                         .as_ref()
                         .is_none_or(|r| r.status == Status::Indeterminate && r.measured.is_none())
                     {
@@ -540,6 +568,7 @@ impl SpringMetrics {
                             p.span,
                         ).with_code("W0833"));
                     }
+                    result = travel.take();
                 }
                 let result = result.unwrap_or_else(|| {
                     indeterminate_obligation(
@@ -623,7 +652,16 @@ fn bounded_reaction(
 }
 
 #[derive(Default)]
-struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<(usize, Option<f64>)>>);
+struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<SpringForce>>);
+
+/// The effort of a spring in one emitted pose.
+struct SpringForce {
+    /// The number of the pose, from 1.
+    pose: usize,
+    value: Option<f64>,
+    /// The machine has a drive, and the effort is that of the built position.
+    driven: bool,
+}
 
 /// A leaf's point force needs its finished root and bearing pad. Lower those
 /// actual members at the assembly's solved poses, sharing a pad used by several
@@ -763,12 +801,13 @@ impl SpringForces {
             if backend.arena_truncate(mark).is_err() {
                 values.clear();
             }
+            let driven = crate::motion_check::drives::moves(&scoped, &graph);
             for id in sites {
-                forces
-                    .0
-                    .entry(id)
-                    .or_default()
-                    .push((i + 1, values.get(&id).copied()));
+                forces.0.entry(id).or_default().push(SpringForce {
+                    pose: i + 1,
+                    value: values.get(&id).copied(),
+                    driven,
+                });
             }
         }
         forces
@@ -789,9 +828,9 @@ impl SpringForces {
         };
         poses
             .iter()
-            .map(|(i, force)| {
-                let mut result = match force {
-                    Some(force) => measured_obligation(obligation, pred, *force),
+            .map(|force| {
+                let mut result = match force.value {
+                    Some(value) => measured_obligation(obligation, pred, value),
                     None => indeterminate_obligation(
                         obligation,
                         if matches!(pred.metric, Metric::SpringTorque(_)) {
@@ -801,10 +840,14 @@ impl SpringForces {
                         },
                     ),
                 };
+                if force.driven && force.value.is_some() && result.status != Status::Fail {
+                    result.detail.push_str(BUILT_ONLY);
+                }
                 if poses.len() > 1 {
-                    result
-                        .detail
-                        .push_str(&format!(" (spring #{} in emitted pose #{i})", id.0));
+                    result.detail.push_str(&format!(
+                        " (spring #{} in emitted pose #{})",
+                        id.0, force.pose
+                    ));
                 }
                 result
             })
@@ -1723,6 +1766,7 @@ impl Poses {
                     detail,
                     span: pred.span,
                     code: None,
+                    placed: None,
                 }
             }
             Err(e) => indeterminate_obligation(
@@ -2176,6 +2220,31 @@ pub fn fem_edge_peak_warning(design: &Design, run: &FemCaseRun) -> Option<crate:
     )
 }
 
+/// `W0817`: the members of a measured assembly case that the load does not reach. Their
+/// safety factor says nothing about them.
+pub fn fem_unloaded_warning(design: &Design, run: &FemCaseRun) -> Option<crate::diag::Diagnostic> {
+    let FemRunOutcome::Outcome(FemOutcome::Measured(r)) = &run.outcome else {
+        return None;
+    };
+    let members = r.assembly.as_ref()?.unloaded();
+    if members.is_empty() {
+        return None;
+    }
+    let span = design.fem_cases.get(run.id.0)?.span;
+    let one = members.len() == 1;
+    let message = format!(
+        "load case `{}` (part `{}`): the load does not reach member{} `{}`: {} no stress, and \
+         the safety factor says nothing about {}",
+        run.case,
+        run.part,
+        if one { "" } else { "s" },
+        members.join("`, `"),
+        if one { "it has" } else { "they have" },
+        if one { "it" } else { "them" },
+    );
+    Some(crate::diag::Diagnostic::warning(message, span).with_code("W0817"))
+}
+
 /// Discharge ONLY the FEM obligations of `design` against already-run load cases
 /// (`datum simulate`, which runs every case once for its table), in IR order. An
 /// obligation whose case has no run is INDETERMINATE (`W0804`), never a pass.
@@ -2240,11 +2309,12 @@ fn fem_indeterminate(
         detail,
         span: pred.span,
         code: Some(code),
+        placed: None,
     }
 }
 
 /// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`, `W0807`,
-/// `W0809`).
+/// `W0809`, `W0810`).
 pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
     match i {
         FemIndeterminate::NoKernel { .. }
@@ -2263,7 +2333,18 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         // A fastener the mesh could not preload: the mesh size, not the case, is at
         // fault — and a joint without its clamping is no measurement.
         FemIndeterminate::PreloadNotApplied { .. } => "W0809",
+        FemIndeterminate::JointMissed { .. } => "W0810",
     }
+}
+
+/// Which joints lack a gap that both mesh levels measured.
+pub fn fem_gaps_missed_text(asm: &crate::geom::FemAssemblyReport) -> String {
+    let joints: Vec<String> = asm.gaps_missed.iter().map(|&j| asm.joint_name(j)).collect();
+    format!(
+        "the gap of joint{} {} was not measured on both mesh levels",
+        if joints.len() == 1 { "" } else { "s" },
+        joints.join(", ")
+    )
 }
 
 /// The reason + fix of an INDETERMINATE FEM outcome in one line (the tool variants'
@@ -2358,7 +2439,10 @@ pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
         | Metric::SpringTorque(_)
         | Metric::StopReaction(_)
         | Metric::DriveForce(..)
-        | Metric::DriveTorque(..) => true,
+        | Metric::DriveTorque(..)
+        | Metric::PointDistance(_)
+        | Metric::FrameAngle(_)
+        | Metric::Backtrack(_) => true,
         // (Physical properties are judged per part at discharge: a sparse-infill FDM
         // part's solid mass is only an upper bound — see `discharge_physical`.)
         Metric::Volume | Metric::Mass | Metric::Weight => true,
@@ -2467,6 +2551,7 @@ fn fem_deflection_despite_stress(
         ),
         span: pred.span,
         code,
+        placed: None,
     }
 }
 
@@ -2631,6 +2716,7 @@ pub fn fem_obligation_result(
                 detail: format!("load case `{case}`: {e}"),
                 span: fem_invalid_span(design, run.id, e).unwrap_or(pred.span),
                 code: Some(fem_invalid_code(e)),
+                placed: None,
             }
         }
         FemOutcome::Measured(r) => r,
@@ -2675,6 +2761,8 @@ pub fn fem_obligation_result(
                                 .to_string()
                         } else if contact == 0 {
                             "every joint is tied (a tied face never opens)".to_string()
+                        } else if !asm.gaps_missed.is_empty() {
+                            fem_gaps_missed_text(asm)
                         } else {
                             format!(
                                 "no face of its {contact} contact joint{} touches in the \
@@ -2737,6 +2825,20 @@ pub fn fem_obligation_result(
     let mut status = evaluate_predicate(measured, pred);
     let mut code = None;
     let mut detail = verdict_detail(status, [measured; 2], pred);
+    let missed = report.assembly.as_ref();
+    let missed = missed.filter(|a| !a.gaps_missed.is_empty());
+    if let (Status::Pass, Metric::JointGap(_), Some(asm)) = (status, pred.metric, missed) {
+        status = Status::Indeterminate;
+        code = Some("W0808");
+        detail = format!(
+            "{}: the largest gap of the other joints, {}mm, is within the required {} {}mm, but \
+             this one may open further — give `load_case` a smaller mesh size",
+            fem_gaps_missed_text(asm),
+            trim(measured),
+            pred.op.symbol(),
+            trim(pred.threshold.value),
+        );
+    }
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");
@@ -2793,6 +2895,7 @@ pub fn fem_obligation_result(
         detail,
         span: pred.span,
         code,
+        placed: None,
     }
 }
 
@@ -2828,6 +2931,7 @@ fn discharge_one(
             ),
             span: obligation.span,
             code: None,
+            placed: None,
         };
     };
 
@@ -2847,6 +2951,7 @@ fn discharge_one(
                 .to_string(),
             span: pred.span,
             code: None,
+            placed: None,
         };
     };
 
@@ -2870,6 +2975,7 @@ fn discharge_one(
                 ),
                 span: pred.span,
                 code: None,
+                placed: None,
             };
         }
     };
@@ -2905,6 +3011,7 @@ fn decided_obligation(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -3008,6 +3115,7 @@ fn within_result(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -3164,6 +3272,10 @@ fn measure(
         }
         Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..) => {
             refuse("this metric requires a settled statics proof")
+        }
+        // (Judged before any part is built: `position::judge`.)
+        Metric::PointDistance(_) | Metric::FrameAngle(_) | Metric::Backtrack(_) => {
+            refuse("the place of a part is read from the joints")
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
         // member on its own (`discharge_physical`). Defensive, never a number.
@@ -4234,6 +4346,7 @@ fn physical_of(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     };
     let unmeasured = |message: String| {
         indeterminate(format!(
@@ -4407,6 +4520,7 @@ fn physical_of(
         detail: format!("{detail}{overlaps}"),
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -4548,7 +4662,7 @@ fn verdict_detail(status: Status, measured: [f64; 2], pred: &ObligationPredicate
 
 /// Build an indeterminate result for an obligation whose geometry could not be
 /// built at all (a lowering failure). Shared by [`discharge`].
-fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> ObligationResult {
+pub(crate) fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> ObligationResult {
     ObligationResult {
         status: Status::Indeterminate,
         description: obligation.description.clone(),
@@ -4563,6 +4677,7 @@ fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> Obligation
             .map(|p| p.span)
             .unwrap_or(obligation.span),
         code: None,
+        placed: None,
     }
 }
 
