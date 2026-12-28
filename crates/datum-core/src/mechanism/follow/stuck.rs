@@ -10,6 +10,9 @@ const PROBE_MM: f64 = 2e-2;
 const MOST_WEAK: usize = 4;
 /// Two poses closer than this (mm), [`PROBE_MM`] past the one it is stuck in, are one way.
 const ONE_WAY_MM: f64 = 0.1 * PROBE_MM;
+/// A joint stands differently on two ways if it does by this part of what the one that differs most
+/// does.
+const PARTING: f64 = 0.1;
 /// A joint is out of its range past this (rad or mm), as the motion check has it.
 const RANGE_SLACK: f64 = 1e-6;
 /// The most work it may take to find out why a linkage is stuck: every way on is walked to
@@ -78,6 +81,22 @@ impl Leg<'_> {
             }
         }
         ways
+    }
+
+    /// The joints that stand differently in `ways`.
+    pub(super) fn parting(&self, ways: &[Place]) -> Vec<usize> {
+        let apart = |&(j, c): &(usize, usize)| {
+            let at = ways.iter().map(|w| w.q[j][c]);
+            let (lo, hi) = at.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+            (hi - lo) * self.scale((j, c))
+        };
+        let most = self.unknowns.iter().map(apart).fold(0.0, f64::max);
+        let far = |u: &&(usize, usize)| most > 0.0 && apart(u) >= PARTING * most;
+        let mut found: Vec<usize> = self.unknowns.iter().filter(far).map(|&(j, _)| j).collect();
+        found.dedup();
+        found
     }
 
     /// The pose `here` with the unknowns moved `by` along `way`.

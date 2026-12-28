@@ -717,6 +717,15 @@ pub fn solve_with_parents(
     solve_walk(design, graph)
 }
 
+/// [`solve`], with what the solver found of the mechanism's pose.
+pub(crate) fn solve_with_pose(
+    design: &Design,
+    graph: &AssemblyGraph,
+) -> (SolveResult, crate::mechanism::PoseSolution) {
+    let (solved, _, pose) = solved_walk(design, graph);
+    (solved, pose)
+}
+
 /// [`solve`] plus each member's PARENT EDGE in the walk (index into `graph.edges`: the
 /// edge that placed it; `None` for the ground and unplaced members).
 ///
@@ -732,13 +741,26 @@ pub(crate) fn solve_walk(
     design: &Design,
     graph: &AssemblyGraph,
 ) -> (SolveResult, Vec<Option<usize>>) {
-    if design.mech_joints.is_empty() {
-        return walk_with(design, graph, &[]);
-    }
+    let (solved, parents, _) = solved_walk(design, graph);
+    (solved, parents)
+}
+
+fn solved_walk(
+    design: &Design,
+    graph: &AssemblyGraph,
+) -> (
+    SolveResult,
+    Vec<Option<usize>>,
+    crate::mechanism::PoseSolution,
+) {
     // A mechanism: its joint coordinates are solved first (drivers at their `at`, every
     // loop closed — `crate::mechanism::solve_pose`), then the walk places at them.
-    let coords = crate::mechanism::solve_pose(design, graph, &[]).coords;
-    walk_with(design, graph, &coords)
+    let pose = match design.mech_joints.is_empty() {
+        true => Default::default(),
+        false => crate::mechanism::solve_pose(design, graph, &[]),
+    };
+    let (solved, parents) = walk_with(design, graph, &pose.coords);
+    (solved, parents, pose)
 }
 
 /// [`solve_walk`] at the given mechanism joint coordinates (`coords[j]` for

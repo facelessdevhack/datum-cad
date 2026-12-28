@@ -274,14 +274,20 @@ fn run_semantic_phases(
     // do not coincide in the solved pose (E0365) is rejected by `check` itself.
     {
         let graph = crate::assembly::build_graph(&eval.design);
-        let solved = crate::assembly::solve(&eval.design, &graph);
-        result
-            .diagnostics
-            .extend(crate::assembly::connector_frame_diagnostics(
-                &eval.design,
-                &graph,
-                &solved,
-            ));
+        let (solved, pose) = crate::assembly::solve_with_pose(&eval.design, &graph);
+        let refused = crate::assembly::connector_frame_diagnostics(&eval.design, &graph, &solved);
+        // The poses of the machines with a loop that nothing here refuses.
+        let is_open = |solved: &crate::assembly::SolveResult, refused: &[Diagnostic]| {
+            !solved.redundant_connectors.is_empty()
+                && refused
+                    .iter()
+                    .all(|d| d.severity != crate::diag::Severity::Error)
+        };
+        let mut stand = Vec::new();
+        if is_open(&solved, &refused) {
+            stand.push((&graph, pose));
+        }
+        result.diagnostics.extend(refused);
         // B4: with several `emit`s, an EARLIER deliverable's located connectors are
         // checked in its own graph too (the root graph above is the last one's); a
         // diagnostic two deliverables share is reported once.
@@ -292,13 +298,32 @@ fn run_semantic_phases(
             if checked.iter().any(|(c, _)| *c == g) {
                 continue;
             }
-            let solved = crate::assembly::solve(&eval.design, g);
-            for d in crate::assembly::connector_frame_diagnostics(&eval.design, g, &solved) {
+            let (solved, pose) = crate::assembly::solve_with_pose(&eval.design, g);
+            let refused = crate::assembly::connector_frame_diagnostics(&eval.design, g, &solved);
+            if is_open(&solved, &refused) {
+                stand.push((g, pose));
+            }
+            for d in refused {
                 if !result.diagnostics.contains(&d) {
                     result.diagnostics.push(d);
                 }
             }
             checked.push((g, solved));
+        }
+        // A pose the source leaves open (W0773): once for a joint, whichever of the emitted
+        // machines hold it.
+        let mut told: Vec<(usize, Option<String>)> = Vec::new();
+        for (_, pose) in stand
+            .iter()
+            .filter(|(g, _)| roots.is_empty() || graphs.contains(g))
+        {
+            for (joint, d) in crate::mechanism::unsaid(&eval.design, pose) {
+                let of = (joint, d.code.clone());
+                if !told.contains(&of) {
+                    told.push(of);
+                    result.diagnostics.push(d);
+                }
+            }
         }
         // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
         let [not_followed, on_one_part] =

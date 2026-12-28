@@ -1864,6 +1864,14 @@ turning(hole))` when the hole's part turns, `turning(hole, thread)` when either 
 block), so the part that really turns is never swept. **Fix:** drop `turning(hole)`, or write
 `turning(hole, thread)` (which silences it).
 
+#### W0773 — a linkage is built past a pose it can leave in two ways (warning)
+On the way from the pose the parts are drawn in to the `at` values the linkage comes to a pose with
+two ways on: a parallelogram with all its bars in one line goes on parallel or folds over. The
+machine that is checked, built and exported is the one datum took; the source does not say that it is
+the one meant. The warning stands at the joint with the `at` and names its value in that pose.
+**Fix:** draw the parts past that pose already, the way they are to stand (move the locators, not only
+the `at`). Of several linkages built past such a pose only the first is named.
+
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
 or a gap was measured only on geometry the views thin and not confirmed on the real-or-larger

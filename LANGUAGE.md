@@ -3852,6 +3852,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   and never comes out crossed, however far the drivers move; bounded, deterministic. A loop that
   cannot close is `E0776` (naming the connector and its residual); a ranged joint the drivers push
   past its range is `E0777`.
+  A linkage built past a pose it can leave in two ways stands on one of them, and is told of
+  (`W0773`: draw it on the side it is to stand on).
 - **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
   cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
   below the process `running_clearance` is `W0770`.
