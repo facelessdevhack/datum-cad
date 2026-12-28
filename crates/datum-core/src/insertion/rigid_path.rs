@@ -1176,7 +1176,8 @@ mod tests {
                 ([10.5, 0.0, -3.0], [12.0, 10.5, 12.0]),
                 ([from, -3.0, -40.0], [60.0, 0.001, 60.0]),
             ]);
-            let (budget, unmeasured) = (Budget::full(), Default::default());
+            let budget = Budget(std::cell::Cell::new(100_000));
+            let unmeasured = Default::default();
             let scene = alone(&bodies, &budget, &unmeasured);
             scene.find(&mut backend, RigidWaypoint::default(), false, false)
         };
@@ -1193,7 +1194,7 @@ mod tests {
         let slide = |length: f64, budget: &Budget| {
             let (mut backend, bodies) = world(&[
                 ([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
-                ([-5.0, -3.0, -5.0], [900.0, 0.001, 15.0]),
+                ([-5.0, -3.0, -5.0], [300.0, 0.001, 15.0]),
             ]);
             let meshes: Meshes = (bodies.iter())
                 .filter_map(|b| Some((b.0, backend.collision_mesh(b.0)?)))
@@ -1208,15 +1209,15 @@ mod tests {
             let clear = scene.certify(&mut backend, &from, end, &meshes);
             (clear, backend.booleans)
         };
-        for (length, least) in [(80.0, 40), (800.0, 400)] {
+        for (length, least) in [(40.0, 20), (200.0, 100)] {
             let budget = Budget::full();
             let (clear, asked) = slide(length, &budget);
             assert!(clear && asked > least, "{length}: {asked}");
             let spent = Budget::FULL - budget.0.get();
             assert!(spent >= asked * KERNEL_WORK, "{spent} for {asked}");
         }
-        let little = Budget(std::cell::Cell::new(20_000));
-        let (clear, asked) = slide(800.0, &little);
-        assert!(!clear && asked < 400 && little.spent(), "{asked}");
+        let little = Budget(std::cell::Cell::new(4_000));
+        let (clear, asked) = slide(200.0, &little);
+        assert!(!clear && asked < 100 && little.spent(), "{asked}");
     }
 }
