@@ -549,7 +549,7 @@ impl Probe<'_> {
         let at = crate::mechanism::pose_value(self.design, h);
         let at = at.first().copied().unwrap_or(0.0);
         let little = if joint.kind.is_angular() { 0.01 } else { 0.05 };
-        let far = (0..=4).map(|k| lo + (hi - lo) * f64::from(k) / 4.0);
+        let far = (0..=4).map(|k| crate::range_sample::sample(lo, hi, k, 4));
         let near = [at - little, at + little].map(|v| v.clamp(lo, hi));
         near.into_iter().chain(far).collect()
     }
