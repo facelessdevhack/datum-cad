@@ -56,6 +56,7 @@ use crate::material::{
 use crate::mesh::{
     mesh_geometry, BoundaryFacet, CurvatureSizing, Geometry, LocalSize, MeshOptions, TetMesh,
 };
+use crate::settled::Estimate;
 use crate::tools::Toolchain;
 
 /// Default cap on tetrahedra per mesh (A4; the plan's estimated value).
@@ -377,6 +378,8 @@ pub struct Solution {
     /// [`EdgeZone::trace`] point): the zone's maxima, lowest safety factor and
     /// hot-spot stress (empty: no zone).
     pub edge_zones: Vec<EdgeZone>,
+    /// What the infill behind a wall carries at least, where the mesh does not resolve the wall.
+    pub infill_behind_wall: Option<Estimate>,
     /// Maximum displacement magnitude, mm (all nodes).
     pub max_deflection: Extremum,
     pub fixtures: Vec<FixtureReport>,
@@ -403,6 +406,7 @@ impl Solution {
             max_layer_shear: self.max_layer_shear,
             safety_factor: self.safety_factor,
             edge_zones: self.edge_zones.clone(),
+            infill_behind_wall: self.infill_behind_wall,
             max_deflection: self.max_deflection,
             fixtures: self.fixtures.clone(),
             forces: self.forces.clone(),
@@ -783,6 +787,8 @@ impl Peaks {
 
 pub(crate) struct Level {
     pub h: f64,
+    /// `h` over the base level's.
+    pub refinement: f64,
     pub local: Vec<LocalSize>,
     pub curvature: Option<CurvatureSizing>,
     pub work_dir: PathBuf,
@@ -797,6 +803,7 @@ impl Level {
             .map_err(|e| FemError::io(format!("create {}", self.work_dir.display()), e))?;
         let opts = MeshOptions {
             size: self.h,
+            refinement: self.refinement,
             local: self.local,
             curvature: self.curvature,
             element_cap: limits.element_cap,
@@ -1133,6 +1140,9 @@ pub(crate) fn post_process(
             };
         }
     }
+    let infill_behind_wall = crate::settled::infill_behind_wall(
+        &mesh, &levels, &ip_stress, &excluded, material, print, build_axis,
+    );
     let full = SHELL_SAMPLES as u8;
     let shell_elements = levels.iter().filter(|&&k| k == full).count();
     let infill_elements = levels.iter().filter(|&&k| k == 0).count();
@@ -1154,6 +1164,7 @@ pub(crate) fn post_process(
         max_layer_shear,
         safety_factor,
         edge_zones,
+        infill_behind_wall,
         max_deflection,
         fixtures,
         forces,

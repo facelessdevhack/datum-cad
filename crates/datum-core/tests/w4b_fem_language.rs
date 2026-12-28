@@ -649,6 +649,7 @@ fn report(sf: f64, defl: f64, bound: FemBound, rim: bool) -> FemOutcome {
         run: FemRun {
             coarse: level(),
             refined: level(),
+            finer_mesh_size: None,
             auto_mesh_size: true,
             exclusion_distance: 2.0,
             fixtures: Vec::new(),

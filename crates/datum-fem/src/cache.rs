@@ -186,6 +186,7 @@ fn compact(a: &Analysis, keep_refined_fields: bool) -> Analysis {
         } else {
             a.refined.without_field()
         },
+        finer: a.finer,
         gmsh_version: a.gmsh_version.clone(),
         solver_version: a.solver_version.clone(),
         solver_work: a.solver_work.clone(),
@@ -881,6 +882,7 @@ mod tests {
             convergence: convergence(&sol, &sol, &policy, &tests::material()),
             coarse: sol.clone(),
             refined: sol,
+            finer: None,
             gmsh_version: "4.14.0".into(),
             solver_version: "solver".into(),
             solver_work: String::new(),

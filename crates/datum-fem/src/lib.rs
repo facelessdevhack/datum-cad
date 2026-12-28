@@ -54,7 +54,7 @@
 //!         };
 //!         println!("SF {:.2} at {:?}{bound}", r.safety_factor.value, r.safety_factor.location)
 //!     }
-//!     Err(nc) => println!("INDETERMINATE: {:?} grows under refinement at {:?}", nc.quantity, nc.location),
+//!     Err(why) => println!("INDETERMINATE: {why:?}"),
 //! }
 //! write_vtu(&analysis.refined, std::path::Path::new("out/link.vtu"))?;
 //! # Ok(()) }
@@ -106,6 +106,7 @@ pub mod material;
 pub mod mesh;
 mod native;
 mod process;
+mod settled;
 pub mod solve;
 pub mod tools;
 pub mod vtu;
@@ -132,6 +133,7 @@ pub use mesh::{
     LocalSize, MeshOptions, TetMesh, DEFAULT_CURVATURE_ELEMENTS, DEFAULT_CURVATURE_MIN_FRACTION,
     TETS_PER_CUBIC_SIZE,
 };
+pub use settled::{CoarseCause, Estimate, TooCoarse};
 pub use solve::{
     EdgeZone, Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor,
     SingularEdge, Solution, StressDirection, Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,

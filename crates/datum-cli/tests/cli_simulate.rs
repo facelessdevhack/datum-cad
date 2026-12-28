@@ -752,3 +752,32 @@ fn a_tied_split_part_with_its_screw_is_as_stiff_as_one_piece() {
         assert!(stdout.contains(want), "missing `{want}`:\n{all}");
     }
 }
+
+/// `datum simulate` on `src`: the exit code and stdout.
+fn simulate(tag: &str, src: &str) -> (Option<i32>, String) {
+    let (dir, file) = source(tag, src);
+    let (code, stdout, stderr) = run(&["simulate", file.to_str().unwrap()], None, &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(code.is_some(), "{stdout}{stderr}");
+    (code, stdout)
+}
+
+#[test]
+fn a_pad_of_soft_infill_pressed_flat_is_no_pass_on_a_coarse_mesh() {
+    // The infill carries 2 MPa with 0.2² of the stiffness: a safety factor of 1.3.
+    let (code, out) = simulate(
+        "pad",
+        r#"
+fn main() {
+    process fdm { infill: 0.2 };
+    let pad = box(30mm, 30mm, 4mm);
+    pad.material = pla;
+    let press = load_case(pad, [fixture(move(box(30mm, 30mm, 1mm), 0mm, 0mm, -1mm))], [force(move(box(30mm, 30mm, 1mm), 0mm, 0mm, 4mm), (0N, 0N, -1800N))], 8mm);
+    obligation(safety_factor(pad, press) >= 4.0, fdm);
+    emit pad;
+}
+"#,
+    );
+    assert_ne!(code, Some(0), "{out}");
+    assert!(!out.contains("PASS:"), "{out}");
+}

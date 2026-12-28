@@ -56,6 +56,7 @@ use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
 use crate::mesh::{CurvatureRefinement, LocalSize};
+use crate::settled::{passes, too_coarse, TooCoarse};
 use crate::solve::{
     cmp_point, solve_level, EdgeZone, Extremum, FixtureExclusion, LayerPeak, Level, Limits,
     Problem, SafetyFactor, SingularEdge, Solution, StressDirection,
@@ -117,6 +118,26 @@ impl Settings {
             limits: Limits::default(),
             convergence: ConvergencePolicy::default(),
             exclusion: FixtureExclusion::MeshSize,
+        }
+    }
+
+    /// `finer` in boxes, at the base level's size, beside [`Settings::local_sizes`].
+    pub(crate) fn level(&self, refinement: f64, finer: &[LocalSize], work_dir: PathBuf) -> Level {
+        let h = self.mesh_size * refinement;
+        Level {
+            h,
+            refinement,
+            local: self
+                .local_sizes
+                .iter()
+                .chain(finer)
+                .map(|l| LocalSize {
+                    size: l.size * refinement,
+                    ..*l
+                })
+                .collect(),
+            curvature: self.curvature.at(h, refinement),
+            work_dir,
         }
     }
 }
@@ -222,6 +243,8 @@ pub enum Convergence {
     Converged(Box<Reported>),
     /// A quantity grew beyond its tolerance (INDETERMINATE).
     NonConverged(NonConvergence),
+    /// The meshes agree on a stress that is too low (INDETERMINATE).
+    TooCoarse(TooCoarse),
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -230,6 +253,8 @@ pub struct Analysis {
     pub convergence: Convergence,
     pub coarse: Solution,
     pub refined: Solution,
+    /// The base mesh size in the box the meshes had to be finer in, mm.
+    pub finer: Option<f64>,
     pub gmsh_version: String,
     pub solver_version: String,
     pub solver_work: String,
@@ -244,10 +269,10 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    pub fn result(&self) -> Result<&Reported, &NonConvergence> {
+    pub fn result(&self) -> Result<&Reported, &Convergence> {
         match &self.convergence {
             Convergence::Converged(r) => Ok(r.as_ref()),
-            Convergence::NonConverged(nc) => Err(nc),
+            other => Err(other),
         }
     }
 
@@ -258,7 +283,7 @@ impl Analysis {
     pub fn is_upper_bound(&self) -> bool {
         match &self.convergence {
             Convergence::Converged(r) => matches!(r.bound, Bound::MeshLimitedUpperBound { .. }),
-            Convergence::NonConverged(_) => false,
+            Convergence::NonConverged(_) | Convergence::TooCoarse(_) => false,
         }
     }
 }
@@ -464,7 +489,13 @@ pub fn convergence(
     policy: &ConvergencePolicy,
     material: &Material,
 ) -> Convergence {
-    convergence_scaled(coarse, refined, policy, material, 0.0)
+    match convergence_scaled(coarse, refined, policy, material, 0.0) {
+        Convergence::Converged(r) => match too_coarse(refined, 1.0 / r.safety_factor.value) {
+            Some(t) => Convergence::TooCoarse(t),
+            None => Convergence::Converged(r),
+        },
+        other => other,
+    }
 }
 
 /// The utilization the gate normalizes a part's stress changes by: the larger
@@ -662,6 +693,7 @@ pub(crate) fn check_settings(settings: &Settings) -> Result<(), FemError> {
     settings.curvature.check()?;
     crate::mesh::check_options(&crate::mesh::MeshOptions {
         size: settings.mesh_size,
+        refinement: 1.0,
         local: settings.local_sizes.clone(),
         curvature: settings.curvature.at(settings.mesh_size, 1.0),
         element_cap: settings.limits.element_cap,
@@ -781,6 +813,7 @@ impl Engine {
         let scratch = self.scratch()?;
         let level = Level {
             h,
+            refinement: 1.0,
             local: Vec::new(),
             curvature: CurvatureRefinement::default().at(h, 1.0),
             work_dir: scratch.path().join("solve"),
@@ -833,27 +866,58 @@ impl Engine {
         let before = datum_cudss::usage();
         let start = Instant::now();
         let scratch = self.scratch()?;
+        let ((coarse, refined, convergence), finer) = passes(
+            |finer| self.two_levels(problem, settings, finer, scratch.path(), classifier),
+            |(_, refined, convergence)| match convergence {
+                Convergence::TooCoarse(t) => t.within_cap(
+                    &[&refined.field.mesh],
+                    settings.convergence.refinement,
+                    settings.limits.element_cap,
+                ),
+                _ => None,
+            },
+        )?;
+        let work = datum_cudss::usage().since(before);
+        let mut analysis = Analysis {
+            case: problem.case.name.clone(),
+            convergence,
+            coarse,
+            refined,
+            finer,
+            gmsh_version: self.tools.gmsh.version.clone(),
+            solver_version: self.tools.solver_version.clone(),
+            solver_work: crate::tools::describe_work(work),
+            elapsed: start.elapsed(),
+            from_cache: false,
+            cache_warning: None,
+        };
+        if work.fallbacks > 0 {
+            analysis.solver_version.push_str(" (CPU fallback)");
+            return Ok(analysis);
+        }
+        if let (Some(cache), Some(key)) = (&self.cache, &key) {
+            if let Err(e) = cache.store(key, &analysis, self.cache_fields) {
+                analysis.cache_warning = Some(e.to_string());
+            }
+        }
+        Ok(analysis)
+    }
+
+    /// Both levels and their verdict, with the mesh as fine as `finer` in its boxes.
+    fn two_levels(
+        &self,
+        problem: &Problem<'_>,
+        settings: &Settings,
+        finer: &[LocalSize],
+        dir: &Path,
+        classifier: &mut dyn FacetClassifier,
+    ) -> Result<(Solution, Solution, Convergence), FemError> {
         let h = settings.mesh_size;
         let excl = settings.exclusion.distance(h);
         let limits = &settings.limits;
-        let level = |name: &str, factor: f64| {
-            let h = h * factor;
-            Level {
-                h,
-                local: settings
-                    .local_sizes
-                    .iter()
-                    .map(|l| LocalSize {
-                        size: l.size * factor,
-                        ..*l
-                    })
-                    .collect(),
-                curvature: settings.curvature.at(h, factor),
-                work_dir: scratch.path().join(name),
-            }
-        };
         let r = settings.convergence.refinement;
-        let (base, fine) = (level("h0", 1.0), level("h1", r));
+        let base = settings.level(1.0, finer, dir.join("h0"));
+        let fine = settings.level(r, finer, dir.join("h1"));
         let (coarse, fine_mesh) = meanwhile(
             || fine.mesh(&self.tools, problem.geometry, limits),
             || {
@@ -876,29 +940,7 @@ impl Engine {
             classifier,
         )?;
         let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
-        let work = datum_cudss::usage().since(before);
-        let mut analysis = Analysis {
-            case: problem.case.name.clone(),
-            convergence,
-            coarse,
-            refined,
-            gmsh_version: self.tools.gmsh.version.clone(),
-            solver_version: self.tools.solver_version.clone(),
-            solver_work: crate::tools::describe_work(work),
-            elapsed: start.elapsed(),
-            from_cache: false,
-            cache_warning: None,
-        };
-        if work.fallbacks > 0 {
-            analysis.solver_version.push_str(" (CPU fallback)");
-            return Ok(analysis);
-        }
-        if let (Some(cache), Some(key)) = (&self.cache, &key) {
-            if let Err(e) = cache.store(key, &analysis, self.cache_fields) {
-                analysis.cache_warning = Some(e.to_string());
-            }
-        }
-        Ok(analysis)
+        Ok((coarse, refined, convergence))
     }
 }
 
@@ -1000,6 +1042,7 @@ pub(crate) mod tests {
             max_layer_shear: ext(0.0, x),
             safety_factor: envelope_safety_factor(&ext(vm, x), &layer(il, x), S_XY, S_Z),
             edge_zones: Vec::new(),
+            infill_behind_wall: None,
             max_deflection: Extremum {
                 value: defl,
                 location: [x, 1.0, 0.0],
@@ -1807,6 +1850,7 @@ pub(crate) mod tests {
                  measured, safety factor {}",
                 rep.safety_factor.value
             ),
+            Convergence::TooCoarse(t) => panic!("{t:?}"),
         }
         assert!(
             matches!(gate_at(1.9), Convergence::Converged(_)),
@@ -1943,8 +1987,10 @@ pub(crate) mod tests {
                      mesh to mesh without end and is taken for the part's: the mesh decides the \
                      safety factor"
                 ),
-                Convergence::NonConverged(nc) => {
-                    panic!("a part with a sharp corner of {degrees}° gets no safety factor: {nc:?}")
+                other => {
+                    panic!(
+                        "a part with a sharp corner of {degrees}° gets no safety factor: {other:?}"
+                    )
                 }
             }
         }

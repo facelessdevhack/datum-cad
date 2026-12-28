@@ -60,12 +60,11 @@ use crate::case::{resolve_with, FacetClassifier, FixtureReport, ForceReport, Loa
 use crate::error::{FemError, RegionKind};
 use crate::geom::{add, dot, norm, scale, sub, NearestTriangles, Vec3};
 use crate::material::{check as check_material, level_fraction, Material, PrintModel};
-use crate::mesh::{
-    mesh_geometry, BoundaryFacet, CurvatureSizing, Geometry, LocalSize, MeshOptions, TetMesh,
-};
+use crate::mesh::{mesh_geometry, BoundaryFacet, Geometry, LocalSize, MeshOptions, TetMesh};
+use crate::settled::{passes, too_coarse, TooCoarse};
 use crate::solve::{
     classify_edge_zone, fixture_rim_edges, post_process, reentrant_edges, shell_levels, Extremum,
-    PostInput, SingularEdge, Solution, Timings,
+    Level, PostInput, SingularEdge, Solution, Timings,
 };
 use crate::tools::Toolchain;
 
@@ -322,6 +321,11 @@ pub enum AssemblyConvergence {
         body: Option<usize>,
         detail: NonConvergence,
     },
+    /// The meshes agree on a stress in body `body` that is too low.
+    TooCoarse {
+        body: usize,
+        detail: TooCoarse,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -332,6 +336,8 @@ pub struct AssemblyAnalysis {
     pub convergence: AssemblyConvergence,
     pub coarse: AssemblySolution,
     pub refined: AssemblySolution,
+    /// The base mesh size in the box the meshes had to be finer in, mm.
+    pub finer: Option<f64>,
     pub gmsh_version: String,
     pub solver_version: String,
     pub solver_work: String,
@@ -345,7 +351,9 @@ impl AssemblyAnalysis {
     pub fn result(&self) -> Option<&AssemblyReported> {
         match &self.convergence {
             AssemblyConvergence::Converged(r) => Some(r),
-            AssemblyConvergence::NonConverged { .. } => None,
+            AssemblyConvergence::NonConverged { .. } | AssemblyConvergence::TooCoarse { .. } => {
+                None
+            }
         }
     }
 
@@ -384,6 +392,9 @@ pub fn assembly_convergence(
         };
         match convergence_scaled(c, r, policy, m, floor) {
             Convergence::Converged(rep) => bodies.push(*rep),
+            Convergence::TooCoarse(detail) => {
+                return AssemblyConvergence::TooCoarse { body: b, detail }
+            }
             Convergence::NonConverged(nc) => {
                 return AssemblyConvergence::NonConverged {
                     body: Some(b),
@@ -434,6 +445,14 @@ pub fn assembly_convergence(
         }
         if r.max_deflection.value > bodies[deflection_body].max_deflection.value {
             deflection_body = b;
+        }
+    }
+    let weakest = bodies
+        .get(governing)
+        .map_or(0.0, |r| 1.0 / r.safety_factor.value);
+    for (b, refined) in refined.bodies.iter().enumerate() {
+        if let Some(detail) = too_coarse(refined, weakest) {
+            return AssemblyConvergence::TooCoarse { body: b, detail };
         }
     }
     let mut flags = (false, false, false);
@@ -580,18 +599,15 @@ struct Model {
     fasteners: Vec<PlacedFastener>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_assembly_level(
     tools: &Toolchain,
     problem: &AssemblyProblem<'_>,
-    h: f64,
-    local: &[LocalSize],
-    curvature: Option<CurvatureSizing>,
+    level: &Level,
     exclusion_distance: f64,
     limits: &crate::solve::Limits,
-    work_dir: &std::path::Path,
     classifier: &mut dyn FacetClassifier,
 ) -> Result<AssemblySolution, FemError> {
+    let h = level.h;
     check_problem(problem)?;
     crate::case::precheck(problem.case)?;
     let mut axes = Vec::with_capacity(problem.bodies.len());
@@ -606,12 +622,13 @@ pub(crate) fn solve_assembly_level(
         let left = limits.element_cap.saturating_sub(elem_off as u64).max(1);
         let opts = MeshOptions {
             size: h,
-            local: local.to_vec(),
-            curvature,
+            refinement: level.refinement,
+            local: level.local.clone(),
+            curvature: level.curvature,
             element_cap: left,
             timeout: limits.timeout,
         };
-        let dir = work_dir.join(format!("body-{i}"));
+        let dir = level.work_dir.join(format!("body-{i}"));
         std::fs::create_dir_all(&dir)
             .map_err(|e| FemError::io(format!("create {}", dir.display()), e))?;
         let mesh = mesh_geometry(tools, b.geometry, &opts, &dir).map_err(|e| match e {
@@ -1487,41 +1504,21 @@ impl Engine {
         let before = datum_cudss::usage();
         let start = Instant::now();
         let scratch = self.scratch()?;
-        let h = settings.mesh_size;
-        let excl = settings.exclusion.distance(h);
-        let r = settings.convergence.refinement;
-        let mut levels = Vec::with_capacity(2);
-        for (name, hh, factor) in [("h0", h, 1.0), ("h1", h * r, r)] {
-            let dir = scratch.path().join(name);
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| FemError::io(format!("create {}", dir.display()), e))?;
-            let local: Vec<LocalSize> = settings
-                .local_sizes
-                .iter()
-                .map(|l| LocalSize {
-                    size: l.size * factor,
-                    ..*l
-                })
-                .collect();
-            levels.push(solve_assembly_level(
-                &self.tools,
-                problem,
-                hh,
-                &local,
-                settings.curvature.at(hh, factor),
-                excl,
-                &settings.limits,
-                &dir,
-                classifier,
-            )?);
-        }
-        let mut levels = levels.into_iter();
-        let (Some(coarse), Some(refined)) = (levels.next(), levels.next()) else {
-            return Err(FemError::invalid("internal: an assembly level is missing"));
-        };
-        let materials: Vec<&Material> = problem.bodies.iter().map(|b| b.material).collect();
-        let convergence =
-            assembly_convergence(&coarse, &refined, &settings.convergence, &materials);
+        let ((coarse, refined, convergence), finer) = passes(
+            |finer| self.two_assembly_levels(problem, settings, finer, scratch.path(), classifier),
+            |(_, refined, convergence)| match convergence {
+                AssemblyConvergence::TooCoarse { detail, .. } => {
+                    let meshes: Vec<&TetMesh> =
+                        refined.bodies.iter().map(|b| &b.field.mesh).collect();
+                    detail.within_cap(
+                        &meshes,
+                        settings.convergence.refinement,
+                        settings.limits.element_cap,
+                    )
+                }
+                _ => None,
+            },
+        )?;
         let work = datum_cudss::usage().since(before);
         let mut analysis = AssemblyAnalysis {
             case: problem.case.name.clone(),
@@ -1529,6 +1526,7 @@ impl Engine {
             convergence,
             coarse,
             refined,
+            finer,
             gmsh_version: self.tools.gmsh.version.clone(),
             solver_version: self.tools.solver_version.clone(),
             solver_work: crate::tools::describe_work(work),
@@ -1544,6 +1542,34 @@ impl Engine {
             }
         }
         Ok(analysis)
+    }
+
+    /// Both levels and their verdict, with the mesh as fine as `finer` in its boxes.
+    fn two_assembly_levels(
+        &self,
+        problem: &AssemblyProblem<'_>,
+        settings: &Settings,
+        finer: &[LocalSize],
+        dir: &std::path::Path,
+        classifier: &mut dyn FacetClassifier,
+    ) -> Result<(AssemblySolution, AssemblySolution, AssemblyConvergence), FemError> {
+        let excl = settings.exclusion.distance(settings.mesh_size);
+        let mut level = |name: &str, refinement: f64| {
+            solve_assembly_level(
+                &self.tools,
+                problem,
+                &settings.level(refinement, finer, dir.join(name)),
+                excl,
+                &settings.limits,
+                classifier,
+            )
+        };
+        let coarse = level("h0", 1.0)?;
+        let refined = level("h1", settings.convergence.refinement)?;
+        let materials: Vec<&Material> = problem.bodies.iter().map(|b| b.material).collect();
+        let convergence =
+            assembly_convergence(&coarse, &refined, &settings.convergence, &materials);
+        Ok((coarse, refined, convergence))
     }
 }
 

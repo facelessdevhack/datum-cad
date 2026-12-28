@@ -62,24 +62,25 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use datum_core::geom::{
-    BBox, FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind,
-    FemEdgePeak, FemExtremum, FemFastenerKind, FemFastenerReport, FemFixtureReport, FemForceReport,
-    FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid, FemJointReport,
-    FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLeafRun, FemLevel, FemMemberReport, FemOutcome,
-    FemPeakSurface, FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage,
-    FemStressMode, FemTimings, FemTool, FemVtu, FemZone, GeometryBackend, GeometryError,
-    GeometryResult, Handle, PointClass,
+    BBox, FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemCoarseCause,
+    FemEdgeKind, FemEdgePeak, FemExtremum, FemFastenerKind, FemFastenerReport, FemFixtureReport,
+    FemForceReport, FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid,
+    FemJointReport, FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLeafRun, FemLevel,
+    FemMemberReport, FemOutcome, FemPeakSurface, FemQuantity, FemRegionKind, FemReport, FemRun,
+    FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
+    GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
 };
 use datum_fem::assembly::{
     AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, AssemblyReported, AssemblySolution,
     Body, Fastener, FastenerKind, InterfaceModel,
 };
 use datum_fem::{
-    Analysis, Bound, Convergence, ConvergencePolicy, CurvatureRefinement, Engine, Extremum,
-    FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry, LayerPeak,
-    Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind, Reported,
-    ResultCache, SafetyFactor, Settings, Solution, Stage, StressDirection, ToolKind, Toolchain,
-    Zone, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE, INSTALL_HINT,
+    Analysis, Bound, CoarseCause, Convergence, ConvergencePolicy, CurvatureRefinement, Engine,
+    Extremum, FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry,
+    LayerPeak, Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind,
+    Reported, ResultCache, SafetyFactor, Settings, Solution, Stage, StressDirection, TooCoarse,
+    ToolKind, Toolchain, Zone, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE,
+    INSTALL_HINT,
 };
 use sha2::{Digest, Sha256};
 
@@ -859,7 +860,23 @@ fn structural_with(
                 run: Box::new(run),
             }))
         }
+        Convergence::TooCoarse(t) => {
+            FemOutcome::Indeterminate(Box::new(too_coarse(t, None, Box::new(run))))
+        }
     })
+}
+
+fn too_coarse(t: &TooCoarse, member: Option<String>, run: Box<FemRun>) -> FemIndeterminate {
+    FemIndeterminate::TooCoarse {
+        cause: match t.cause {
+            CoarseCause::InfillBehindWall => FemCoarseCause::InfillBehindWall,
+        },
+        member,
+        safety_factor: t.safety_factor,
+        location: t.location,
+        mesh_size: t.needed.size,
+        run,
+    }
 }
 
 /// Measure the outer-fibre bending strain over a pair of finite gauge
@@ -1309,6 +1326,7 @@ pub(crate) fn structural_assembly(
         coarse: level_of(&analysis.coarse),
         refined: level_of(&analysis.refined),
         auto_mesh_size: auto,
+        finer_mesh_size: analysis.finer,
         exclusion_distance: analysis
             .refined
             .bodies
@@ -1387,6 +1405,14 @@ pub(crate) fn structural_assembly(
                     run: Box::new(run),
                 },
             )))
+        }
+        AssemblyConvergence::TooCoarse { body, detail } => {
+            let member = case.members.get(*body).map(|m| m.name.clone());
+            Ok(FemOutcome::Indeterminate(Box::new(too_coarse(
+                detail,
+                member,
+                Box::new(run),
+            ))))
         }
     }
 }
@@ -1712,6 +1738,7 @@ fn run_of(
         coarse: level(&a.coarse),
         refined: level(&a.refined),
         auto_mesh_size,
+        finer_mesh_size: a.finer,
         exclusion_distance: a.refined.exclusion_distance,
         fixtures: a
             .refined

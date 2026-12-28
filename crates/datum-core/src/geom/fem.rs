@@ -382,7 +382,8 @@ impl FemOutcome {
         match self {
             FemOutcome::Measured(r) => r.run.vtu.as_ref(),
             FemOutcome::Indeterminate(i) => match i.as_ref() {
-                FemIndeterminate::NonConverged { run, .. } => run.vtu.as_ref(),
+                FemIndeterminate::NonConverged { run, .. }
+                | FemIndeterminate::TooCoarse { run, .. } => run.vtu.as_ref(),
                 _ => None,
             },
             FemOutcome::Invalid(_) => None,
@@ -660,6 +661,8 @@ pub struct FemRun {
     /// `true` when the base size came from the automatic rule ([`FemMeshSpec::size`]
     /// was `None`).
     pub auto_mesh_size: bool,
+    /// The base mesh size in the place where both levels had to be finer than theirs, mm.
+    pub finer_mesh_size: Option<f64>,
     /// The fixture-rim exclusion distance, mm.
     pub exclusion_distance: f64,
     /// Fixture resolution on the refined mesh.
@@ -1028,6 +1031,30 @@ impl FemQuantity {
     }
 }
 
+/// What the meshes of a [`FemIndeterminate::TooCoarse`] case are too coarse for.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub enum FemCoarseCause {
+    /// Infill behind a wall, with the load going through both.
+    InfillBehindWall,
+}
+
+impl FemCoarseCause {
+    fn label(self) -> String {
+        match self {
+            FemCoarseCause::InfillBehindWall => {
+                "the infill behind a wall, through which the load goes".to_string()
+            }
+        }
+    }
+
+    /// Whether the two meshes' deflection can be told all the same.
+    pub fn leaves_deflection(self) -> bool {
+        match self {
+            FemCoarseCause::InfillBehindWall => false,
+        }
+    }
+}
+
 /// Why a case could not be measured (INDETERMINATE, exit 3 — never a number).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum FemIndeterminate {
@@ -1099,6 +1126,21 @@ pub enum FemIndeterminate {
         /// instead of "fillet the corner" ([`FemIndeterminate::hint`]).
         peak_surface: Option<FemPeakSurface>,
         /// The analysis that ran (mesh levels, timings, VTU for inspection).
+        run: Box<FemRun>,
+    },
+    /// The two meshes agree on a stress, but neither can show the one at `location`.
+    TooCoarse {
+        /// What the mesh is too coarse for.
+        cause: FemCoarseCause,
+        /// The assembly member (`None` for a single part).
+        member: Option<String>,
+        /// The safety factor the meshes agree on. The part's is lower.
+        safety_factor: f64,
+        /// Where, mm.
+        location: [f64; 3],
+        /// The base mesh size that can show it, mm.
+        mesh_size: f64,
+        /// The analysis that ran.
         run: Box<FemRun>,
     },
     /// An external-tool run exceeded its wall-clock limit and was killed (A4).
@@ -1248,6 +1290,10 @@ impl FemIndeterminate {
                         )
                     })
             }
+            FemIndeterminate::TooCoarse { mesh_size, .. } => format!(
+                "give the load case a mesh size of at most {mesh_size:.3} mm (the last argument of \
+                 `load_case` / `joint_tension`)"
+            ),
             FemIndeterminate::ContactNotConverged { .. } => {
                 "hold every member by a screw / bolt or a bond (a member held only by \
                  contact can slide or lift off), check the contact faces' fit play, or \
@@ -1430,6 +1476,25 @@ impl fmt::Display for FemIndeterminate {
                 run.refined.mesh_size,
                 relative_change * 100.0,
                 tolerance * 100.0,
+                fmt_point(location),
+                member
+                    .as_ref()
+                    .map_or(String::new(), |m| format!(" on member `{m}`"))
+            ),
+            FemIndeterminate::TooCoarse {
+                cause,
+                member,
+                safety_factor,
+                location,
+                run,
+                ..
+            } => write!(
+                f,
+                "NOT SETTLED: the meshes (h = {:.3} mm and {:.3} mm) are too coarse for {} at {}{}; \
+                 the safety factor is lower than the {safety_factor:.4} they agree on",
+                run.coarse.mesh_size,
+                run.refined.mesh_size,
+                cause.label(),
                 fmt_point(location),
                 member
                     .as_ref()

@@ -512,6 +512,7 @@ mod tests {
         let limits = Limits::default();
         let options = MeshOptions {
             size: 1.2,
+            refinement: 1.0,
             local: Vec::new(),
             curvature: None,
             element_cap: limits.element_cap,

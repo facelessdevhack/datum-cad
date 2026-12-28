@@ -2088,7 +2088,8 @@ fn fem_cache_note(run: &FemCaseRun) -> Option<&str> {
     match &run.outcome {
         FemRunOutcome::Outcome(FemOutcome::Measured(r)) => r.run.cache_warning.as_deref(),
         FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
-            FemIndeterminate::NonConverged { run, .. } => run.cache_warning.as_deref(),
+            FemIndeterminate::NonConverged { run, .. }
+            | FemIndeterminate::TooCoarse { run, .. } => run.cache_warning.as_deref(),
             _ => None,
         },
         _ => None,
@@ -2250,7 +2251,7 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         FemIndeterminate::NoKernel { .. }
         | FemIndeterminate::ToolMissing { .. }
         | FemIndeterminate::ToolUnusable { .. } => "W0801",
-        FemIndeterminate::NonConverged { .. } => "W0802",
+        FemIndeterminate::NonConverged { .. } | FemIndeterminate::TooCoarse { .. } => "W0802",
         FemIndeterminate::Timeout { .. } | FemIndeterminate::ElementCap { .. } => "W0803",
         FemIndeterminate::MeshFailed { .. }
         | FemIndeterminate::SolverFailed { .. }

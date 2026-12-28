@@ -2847,7 +2847,13 @@ fn main() {
   `E0803`). Every case is solved at `h` and `0.6 h`; a quantity that GROWS under refinement away
   from the edges below (a point load, an unresolved concentration) is NOT CONVERGED (INDETERMINATE
   `W0802`, the location named); one that shrinks is reported at its larger value, flagged as a
-  **mesh-limited upper bound**.
+  **mesh-limited upper bound**. (No mesh is coarser than a tenth of the part's diagonal, whatever
+  `h` says.)
+  **Two meshes that agree are not enough** where neither can show the stress: elements that hold
+  wall and infill at once are too stiff where the load goes through both, one after the other (a pad
+  that is pressed flat). There the case is solved once more with elements as small as the wall is
+  thick (`h … mm where that was too coarse` in the report). Where such a mesh does not fit under the
+  cap, or is not enough, the case is INDETERMINATE (`W0802`, `NOT SETTLED`), never a pass.
   **Small fillets are refined automatically:** a curved face of radius `R` (a fillet, a hole, a
   round) gets elements of about `2πR / 12` (12 per full turn — three across a quarter-round
   fillet), never larger than `h` and never smaller than `h / 4`; the refined solve uses 20 per

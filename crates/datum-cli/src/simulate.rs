@@ -242,7 +242,7 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         point(&r.max_interlayer.location)
     ));
     v.push(format!(
-        "{who}: {}; mesh h {} mm ({} tets) → {} mm ({} tets); gmsh {}, solver {}",
+        "{who}: {}; mesh h {} mm ({} tets) → {} mm ({} tets){}; gmsh {}, solver {}",
         match &r.assembly {
             Some(a) => format!(
                 "{} members, each its own material and print model",
@@ -254,6 +254,10 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
         r.run.coarse.elements,
         sig(r.run.refined.mesh_size),
         r.run.refined.elements,
+        r.run.finer_mesh_size.map_or(String::new(), |h| format!(
+            ", h {} mm where that was too coarse",
+            sig(h)
+        )),
         r.run.gmsh_version,
         r.run.solver_version
     ));
@@ -397,7 +401,8 @@ fn completed_analysis(o: &FemRunOutcome) -> Option<&datum_core::geom::FemRun> {
     match o {
         FemRunOutcome::Outcome(FemOutcome::Measured(r)) => Some(&r.run),
         FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
-            datum_core::geom::FemIndeterminate::NonConverged { run, .. } => Some(run),
+            datum_core::geom::FemIndeterminate::NonConverged { run, .. }
+            | datum_core::geom::FemIndeterminate::TooCoarse { run, .. } => Some(run),
             _ => None,
         },
         _ => None,

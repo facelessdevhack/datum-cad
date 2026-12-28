@@ -35,15 +35,13 @@ fn reentrant_corner_is_non_converged_at_the_corner_when_judged_everywhere() {
         a.convergence
     );
     assert!(!a.is_converged());
-    let nc = a.result().unwrap_err();
+    let Err(Convergence::NonConverged(nc)) = a.result() else {
+        panic!("{:?}", a.convergence);
+    };
     assert_eq!(nc.quantity, Quantity::MaxVonMises);
     assert!(
         nc.refined > nc.coarse,
         "a singular peak grows under refinement"
-    );
-    assert_eq!(
-        a.result().err().map(|n| n.quantity),
-        Some(Quantity::MaxVonMises)
     );
     assert!(nc.relative_change > DEFAULT_STRESS_TOLERANCE);
     // The location names the re-entrant edge (x = y = 10, any z).

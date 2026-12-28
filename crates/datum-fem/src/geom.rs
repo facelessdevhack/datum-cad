@@ -299,6 +299,18 @@ impl NearestTriangles {
         }
     }
 
+    /// The number of every triangle within `d` (inclusive) of `p`, in no order.
+    pub(crate) fn within(&self, p: Vec3, d: f64) -> impl Iterator<Item = usize> + '_ {
+        let env = AABB::from_corners(
+            [p[0] - d, p[1] - d, p[2] - d],
+            [p[0] + d, p[1] + d, p[2] + d],
+        );
+        self.tree
+            .locate_in_envelope_intersecting(env)
+            .filter(move |t| point_triangle_dist2(p, t.tri.a, t.tri.b, t.tri.c) <= d * d)
+            .map(|t| t.id)
+    }
+
     /// The triangle nearest to `p` within `d` (inclusive); ties go to the lower number.
     pub(crate) fn nearest(&self, p: Vec3, d: f64) -> Option<Nearest> {
         let env = AABB::from_corners(

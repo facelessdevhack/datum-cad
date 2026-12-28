@@ -2443,6 +2443,11 @@ geometry within one refined element of the peak:
   elements stop at 0.500 mm): give the load case a mesh size of at most 0.838 mm … ``), or enlarge
   the radius.
 
+The same code says that nothing grew, but both meshes are too coarse for a stress, also after the
+second try with a finer one (LANGUAGE.md §9.2): `` NOT SETTLED: the meshes (h = 8.000 mm and
+4.800 mm) are too coarse for the infill behind a wall, through which the load goes at … ; the safety
+factor is lower than the 8.4930 they agree on ``. **Fix:** the mesh size that the message names.
+
 Exit 3.
 
 #### W0803 — FEM resource limit (element cap / timeout)

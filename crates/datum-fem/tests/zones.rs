@@ -384,3 +384,25 @@ fn upright_bar_in_torsion_fails_in_layer_shear() {
     );
     assert!(r.max_layer_shear.value >= 0.97 * tau);
 }
+
+#[test]
+fn the_infill_of_a_pad_carries_the_load_that_is_pressed_through_it() {
+    // Wall, infill and wall one after the other carry the same 2 MPa. The infill has 0.2² of the
+    // stiffness; held sideways by the walls, its von Mises stress is σ (1 − 2ν) / (1 − ν) with
+    // σ = 2 / 0.04 MPa, and σ itself where it is free to move sideways.
+    let sigma = 1800.0 / (30.0 * 30.0) / (0.2 * 0.2);
+    let held = sigma * (1.0 - 2.0 * pla().poisson_ratio) / (1.0 - pla().poisson_ratio);
+    let plane_z = |z: f64| FacetSelector::in_box([-1e9, -1e9, z - 1e-6], [1e9, 1e9, z + 1e-6]);
+    let case = LoadCase::new("press").fix("below", plane_z(0.0)).force(
+        "above",
+        plane_z(4.0),
+        [0.0, 0.0, -1800.0],
+    );
+    let pad = box_geo(30.0, 30.0, 4.0);
+    let a = run(&pad, &case, &print(0.2, [0.0, 0.0, 1.0]), 8.0);
+    let stress = a.result().expect("the pad is refined").max_von_mises.value;
+    assert!(
+        held < stress && stress < sigma,
+        "{stress} MPa in the infill, not {held} to {sigma}"
+    );
+}

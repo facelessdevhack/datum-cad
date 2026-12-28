@@ -186,6 +186,8 @@ impl CurvatureRefinement {
 pub struct MeshOptions {
     /// Target (maximum) element edge length h, mm. Must be finite and > 0.
     pub size: f64,
+    /// `size` over the base level's, in `(0, 1]`; 1 for a base level.
+    pub refinement: f64,
     /// Local refinement boxes (each `size` ≤ h is meaningful).
     pub local: Vec<LocalSize>,
     /// Curvature sizing (`None`: sizes from h and `local` only).
@@ -468,6 +470,10 @@ fn option_lines(options: &[(&str, &str)]) -> String {
         .collect()
 }
 
+/// gmsh gives a point without a size of its own (every point of a STEP file) this part of the
+/// diagonal of the model's box, whatever `Mesh.MeshSizeMax` is.
+const GMSH_POINT_SIZE: f64 = 0.1;
+
 fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
     let load = match geometry {
         Geometry::Step(_) => "Merge \"model.step\";".to_string(),
@@ -482,6 +488,16 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
             opts.local.iter().map(|l| l.size).fold(c.min_size, f64::min),
         ),
         None => (0, 0.0),
+    };
+    let largest = if opts.refinement < 1.0 {
+        format!(
+            "datum_largest = {:e} * General.BoundingBoxSize;\n\
+             If (datum_largest > {h:e})\n  datum_largest = {h:e};\nEndIf\n\
+             Mesh.MeshSizeMax = datum_largest;",
+            opts.refinement * GMSH_POINT_SIZE
+        )
+    } else {
+        format!("Mesh.MeshSizeMax = {h:e};")
     };
     let mut fields = String::new();
     if !opts.local.is_empty() {
@@ -525,7 +541,7 @@ If (datum_estimate > {cap})
   Exit;
 EndIf
 Physical Volume(1) = {{datum_vols()}};
-Mesh.MeshSizeMax = {h:e};
+{largest}
 Mesh.MeshSizeMin = {floor:e};
 Mesh.MeshSizeFromCurvature = {per_turn};
 {fields}{mesh}Mesh 3;
@@ -544,6 +560,12 @@ pub(crate) fn check_options(opts: &MeshOptions) -> Result<(), FemError> {
         return Err(FemError::invalid(format!(
             "mesh size must be a finite length > 0 mm, got {}",
             opts.size
+        )));
+    }
+    if !(opts.refinement > 0.0 && opts.refinement <= 1.0) {
+        return Err(FemError::invalid(format!(
+            "a mesh level's refinement must be in (0, 1], got {}",
+            opts.refinement
         )));
     }
     if opts.element_cap == 0 {
@@ -973,6 +995,7 @@ mod tests {
     fn driver_pins_every_option_once_in_place() {
         let opts = MeshOptions {
             size: 2.0,
+            refinement: 1.0,
             local: vec![LocalSize {
                 min: [0.0; 3],
                 max: [1.0; 3],
@@ -1077,6 +1100,7 @@ mod tests {
         }
         let mut opts = MeshOptions {
             size: 1.0,
+            refinement: 1.0,
             local: Vec::new(),
             curvature: Some(CurvatureSizing {
                 elements_per_turn: 12,
