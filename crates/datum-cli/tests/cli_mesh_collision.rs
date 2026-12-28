@@ -36,7 +36,7 @@ struct Judged {
     meshes: u64,
     triangles: u64,
     apart: u64,
-    touch: u64,
+    collide: u64,
 }
 
 /// `datum assembly <path>` with `DATUM_ASSEMBLY_PROFILE=1`: the counts of the LAST
@@ -70,7 +70,7 @@ fn judge_counts(path: &Path, meshes: bool) -> (Judged, String) {
         meshes: count(" meshes"),
         triangles: count(" triangles"),
         apart: count(" apart"),
-        touch: count(" touch"),
+        collide: count(" collide"),
     };
     (counts, line)
 }
@@ -87,13 +87,13 @@ fn the_mesh_judge_really_runs_in_the_default_mode() {
     let (judged, line) = judge_counts(pivot, true);
     assert!(judged.meshes > 0, "no part was meshed: {line}");
     assert!(
-        judged.apart > 0 && judged.touch > 0,
+        judged.apart > 0 && judged.collide > 0,
         "no pose was decided on the meshes: {line}"
     );
     // Switched off, no pose is judged on a mesh (they only tell where between two samples the kernel has
     // to look): the parity test's two runs differ.
     let (judged, line) = judge_counts(pivot, false);
-    assert_eq!((judged.apart, judged.touch), (0, 0), "{line}");
+    assert_eq!((judged.apart, judged.collide), (0, 0), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

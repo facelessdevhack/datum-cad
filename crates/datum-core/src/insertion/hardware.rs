@@ -54,13 +54,14 @@ use super::reach::{self, Reach};
 use super::rigid_path::Solid;
 use super::{
     better, retraction_along, shifted_box, trusted_box, worst, Candidate, InsertionOrder,
-    LocatedGeom, RigidPath, SweepFrom, SweepSpec, DIAGONALS, WORLD,
+    LocatedGeom, RigidPath, Shares, SweepFrom, SweepSpec, DIAGONALS, WORLD,
 };
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{member_box, spring_hardware, PRESS_FIT_ALLOWANCE};
 use crate::discharge::Status;
-use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle, Placements};
+use crate::geom::{BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{Design, Envelope, Quantity, Signature};
+use crate::ride_assembly::Fitted;
 
 /// What a piece of hardware is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,32 +351,28 @@ pub(super) fn out_of_reach(
     (!stuck.is_empty()).then(|| reach::no_order(stuck))
 }
 
-/// `placements` with `hardware` on them, each piece (the members it is fixed to, its solid) one
-/// body with the first of its members, but with what a ride's link carries rather than the link:
-/// of a link's own body the checks of the chain leave out its snaps and its neighbours.
+/// The members at `placements` with `hardware` on them, each piece (the members it is fixed to, its solid)
+/// with the first of its members, but with what a ride's link carries rather than the link: of a link's own
+/// bodies the checks of the chain leave out its neighbours.
 pub(crate) fn on_members(
     design: &Design,
     graph: &AssemblyGraph,
-    mut placements: Placements,
+    placements: Placements,
     hardware: &[(Vec<usize>, Handle)],
-    backend: &mut impl GeometryBackend,
-) -> GeometryResult<Placements> {
+) -> Fitted {
     let links: Vec<usize> = crate::ride::setups(design, graph)
         .into_iter()
         .flatten()
         .flat_map(|s| s.links)
         .collect();
-    for (members, solid) in hardware {
+    let owned = hardware.iter().filter_map(|(members, solid)| {
         let carried = members.iter().find(|m| !links.contains(m));
-        let Some(owner) = carried.or(members.first()) else {
-            continue;
-        };
-        let shape = graph.parts[*owner].shape;
-        for (_, body) in placements.iter_mut().filter(|(s, _)| *s == shape) {
-            *body = backend.compound(&[*body, *solid])?;
-        }
+        Some((*carried.or(members.first())?, *solid))
+    });
+    Fitted {
+        members: placements,
+        hardware: owned.collect(),
     }
-    Ok(placements)
 }
 
 type Boxed = (Handle, Option<BBox>);
@@ -1037,7 +1034,11 @@ impl LocatedGeom<'_> {
         let i = self.item(x).filter(|_| judged)?;
         let [wide, own] = i.tool?;
         let near = self.item(o).is_some() || i.members.contains(&o);
-        Some(self.in_place(if near { own } else { wide }, o))
+        let room = self.in_place(if near { own } else { wide }, o);
+        Some(SweepSpec {
+            shares: Shares::AtMost(PRESS_FIT_ALLOWANCE),
+            ..room
+        })
     }
 
     /// The verdict of bolt `h`, which does not get in together with its washer, for the one after the other: the
@@ -1162,7 +1163,7 @@ impl LocatedGeom<'_> {
         )
     }
 
-    /// `body` where it is against `o`, as a sweep of no length.
+    /// `body` of a piece of hardware where it is against `o`, as a sweep of no length.
     fn in_place(&self, (body, bounds): Boxed, o: usize) -> SweepSpec {
         SweepSpec {
             from: SweepFrom::Seat(body),
@@ -1172,8 +1173,7 @@ impl LocatedGeom<'_> {
             samples: 1,
             stat: self.handles[o],
             sbox: self.sboxes[o],
-            excused: false,
-            allowance: PRESS_FIT_ALLOWANCE,
+            shares: Shares::HARDWARE,
         }
     }
 

@@ -350,15 +350,9 @@ fn same_machine(here: &Deliverable<'_>, there: &Deliverable<'_>) -> Option<Vec<u
         keys: PrintKeys::new(design),
         known: BTreeMap::new(),
     };
-    let marked = |id: ShapeId| {
-        design.references.contains(&id)
-            || design
-                .references
-                .contains(&crate::history::strip_rigid_transforms(design, id))
-    };
     let mut redrawn = Vec::new();
     for (m, (x, y)) in h.parts.iter().zip(&t.parts).enumerate() {
-        if marked(x.shape) && marked(y.shape) {
+        if design.is_marked(x.shape) && design.is_marked(y.shape) {
             if !solids.same_solid(x.shape, y.shape) {
                 redrawn.push(m);
             }
@@ -712,6 +706,36 @@ mod tests {
             assert_eq!(other, None, "{what}");
             assert_eq!(own, None, "{what}");
         }
+        // A tab that is made is no drawing either, although the stock that it is moved from is in a marked group
+        // elsewhere.
+        let stocked = |thick: &'static str| {
+            poses(&[
+                PINNED,
+                (
+                    "fn machine(at: Length)",
+                    "fn machine(at: Length, stock: Solid)",
+                ),
+                (
+                    "move(box(4mm, 4mm, 2mm), 28mm, 24mm,",
+                    "move(stock, 28mm, 24mm,",
+                ),
+                (
+                    "    let resting = machine(0mm);",
+                    "    let thin = box(4mm, 4mm, 2mm);\n    let resting = machine(0mm, thin);",
+                ),
+                ("    let pressed = machine(-1mm);", thick),
+                (
+                    "    emit pressed;",
+                    "    emit pressed;\n    emit reference(union(thin, thick));",
+                ),
+            ])
+        };
+        let (same, _) =
+            stocked("    let thick = box(4mm, 4mm, 2mm);\n    let pressed = machine(-1mm, thick);");
+        assert_eq!(same.map(|p| p.redrawn), Some(vec![4]));
+        let (other, _) =
+            stocked("    let thick = box(4mm, 4mm, 3mm);\n    let pressed = machine(-1mm, thick);");
+        assert_eq!(other, None, "a thicker tab");
         // An imported part is bought hardware, no drawing: it must stand where it stood.
         let import = (
             "// One machine",

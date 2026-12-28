@@ -211,8 +211,11 @@ pub fn export_parts(
         (datum_core::geom::Handle, Vec<datum_core::Diagnostic>),
     > = std::collections::BTreeMap::new();
     for part in &plan.parts {
-        // A group that is moved as a whole is printed without the reference geometry in it; its STEP holds all.
-        let made = datum_core::discharge::groups_as_made(design, &[part.shape]);
+        // A group that is moved as a whole is printed without what is bought in it; its STEP holds all.
+        let made = datum_core::discharge::groups_as_printed(design, &[part.shape]);
+        if part.printed {
+            warnings.extend(datum_core::discharge::fused_with_bought(design, part.shape));
+        }
         let made = made.filter(|_| part.coil.is_none() && part.hinge.is_none());
         let key = if part.coil.is_some() || part.hinge.is_some() || made.is_some() {
             None
@@ -292,7 +295,7 @@ pub fn export_parts(
                 }
             })
         } else {
-            let made = made.as_ref().map_or(design, |(made, _)| made);
+            let made = made.as_ref().unwrap_or(design);
             lower_shape_to_with_warnings(made, &mut backend, part.shape)
         };
         export_profile(&format!("lower part `{}`", part.name), t0);

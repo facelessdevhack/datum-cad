@@ -359,9 +359,13 @@ fn closest_members(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Ve
     is_least.map(|(_, m)| m).collect()
 }
 
-/// The connector graph over the parts of `graph`, which has these only: who owns the two sides of
-/// each connector, and so what it joins.
-pub(crate) fn connect(design: &Design, mut graph: AssemblyGraph) -> AssemblyGraph {
+/// The connector graph over the parts of `graph`, which has these only (all of the `roots`): who owns the
+/// two sides of each connector, and so what it joins.
+pub(crate) fn connect(
+    design: &Design,
+    roots: &[ShapeId],
+    mut graph: AssemblyGraph,
+) -> AssemblyGraph {
     let shapes = connector_shapes(design);
     let mut sides = connector_sides(design, &graph, &shapes);
     graph.settled = settle(design, &graph, &sides, &shapes);
@@ -369,6 +373,10 @@ pub(crate) fn connect(design: &Design, mut graph: AssemblyGraph) -> AssemblyGrap
         sides = connector_sides(design, &graph, &shapes);
     }
     for (connector, held) in sides.iter().enumerate() {
+        if let Some(edges) = attached_to_a_group(design, roots, &graph, connector, &shapes, held) {
+            graph.edges.extend(edges);
+            continue;
+        }
         match joins(held.map(|h| h.by), connector) {
             Some(edge) => graph.edges.push(edge),
             // A self-loop or an interface with no single owner positions nothing ([`diagnostics`]).
@@ -381,6 +389,38 @@ pub(crate) fn connect(design: &Design, mut graph: AssemblyGraph) -> AssemblyGrap
 fn joins(sides: [Owner; 2], connector: usize) -> Option<AssemblyEdge> {
     let [a, b] = [sides[0].member()?, sides[1].member()?];
     (a != b).then_some(AssemblyEdge { a, b, connector })
+}
+
+/// The edges of an `attach` to a marked group that the member list takes apart: it fixes every part of it
+/// to the part, but for one that the assembly (of these `roots`) also has by itself: that one is made.
+fn attached_to_a_group(
+    design: &Design,
+    roots: &[ShapeId],
+    graph: &AssemblyGraph,
+    connector: usize,
+    shapes: &[[ShapeId; 2]],
+    held: &[Held; 2],
+) -> Option<Vec<AssemblyEdge>> {
+    let kind = design.connectors.get(connector).map(|c| c.kind);
+    let group = shapes.get(connector)?[1];
+    if kind != Some(crate::ir::ConnectorKind::Attach) || !graph.groups.contains(&group) {
+        return None;
+    }
+    let a = held[0].by.member()?;
+    let as_built = |m: ShapeId| design.seated.get(&m).copied().unwrap_or(m);
+    let bought = |shape| design.is_reference(shape);
+    let bought = crate::part_plan::reference_only(design, roots.iter().copied(), bought);
+    let bought: BTreeSet<ShapeId> = bought.into_iter().map(as_built).collect();
+    let members = crate::assembly::leaf_members(design, group).into_iter();
+    let members = members.map(as_built).filter(|part| bought.contains(part));
+    let members: BTreeSet<ShapeId> = members.collect();
+    let parts = graph.parts.iter().enumerate();
+    let of_group = parts.filter(|(b, p)| *b != a && members.contains(&p.shape));
+    Some(
+        of_group
+            .map(|(b, _)| AssemblyEdge { a, b, connector })
+            .collect(),
+    )
 }
 
 /// Which of several equally close members is taken for an interface shape, for those shapes where the

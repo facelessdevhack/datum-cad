@@ -223,3 +223,38 @@ fn an_undecided_link_hides_no_impossible_one() {
     assert!(shut.detail.contains(why), "{}", shut.detail);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=the bolt a link carries is judged by itself where the chain is laid in: its tip in a ledge
+// of the track by 0.03 mm (0.2 mm³) is in the way, though that is no more than a contact of the plate it
+// holds may be, and as far over the ledge it is not; fails_when=what a bolt shares is excused with the part
+// it moves with; why_new=no chain had a bolt that touches the track; seam=none
+#[test]
+fn a_bolt_of_a_link_has_no_excuse_with_the_plate_it_holds() {
+    let lines = "    let on = move(cylinder(3mm, 1mm, datum_z()), 13mm, 0mm, top);
+    let b5 = cut(raw, move(cylinder(2.5mm, 4mm, datum_z()), 13mm, 0mm, top - 4mm));
+    let plate = move(box(10mm, 8mm, 3mm), 8mm, -4mm, top);
+    let tag = cut(plate, move(cylinder(3.4mm, 5mm, datum_z()), 13mm, 0mm, top - 1mm));
+    provide(b5.hole, Seat { d: 3mm }, on);
+    provide(tag.hole, Seat { d: 3mm }, on);
+    bolt(b5.hole, tag.hole, cap_screw(M3, 12));";
+    let bolted = chain("b5", lines, "tag");
+    // (The tip is 5 mm below the underside of the bar.)
+    let laid = |over: &str| {
+        let edits = [
+            ("fn base(l: Length, r: Length, floor: Length)", "fn base(l: Length, r: Length, floor: Length, ledge: Length)"),
+            ("let body = fuse(plate, post);", "let body = fuse(fuse(plate, post), move(box(5mm, 5mm, ledge - floor), -38.3mm, -4mm, floor));"),
+            ("j.receiver_bottom) - 4.5mm);", &format!("j.receiver_bottom) - 4.5mm, j.mover_top - 5mm - {over});")),
+        ];
+        let src = edits.into_iter().fold(bolted.clone(), |src, (from, to)| {
+            assert!(src.contains(from), "the example changed: {from}");
+            src.replacen(from, to, 1)
+        });
+        order(compile(&src))
+    };
+    let over = laid("0.03mm");
+    assert_eq!(over.outcome, OrderOutcome::Ordered, "{}", over.detail);
+    let into = laid("(-0.03mm)");
+    assert!(into.has_no_order(), "{}", into.detail);
+    let why = "lowered along its up it collides with the structure";
+    assert!(into.detail.contains(why), "{}", into.detail);
+}

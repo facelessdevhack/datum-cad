@@ -10,6 +10,7 @@
 //! These types are FROZEN; the evaluator constructs them, the checker reads
 //! them.
 
+use crate::bought::Way;
 pub use crate::shapes::{Shapes, ShapesId};
 use crate::span::Span;
 use crate::units::Dimension;
@@ -2915,6 +2916,10 @@ pub struct Design {
     /// Shapes marked `reference(…)`: ENVIRONMENT geometry (a field, a fixture), assembled
     /// and checked but never exported as a print part. Rendered only when non-empty.
     pub references: Vec<ShapeId>,
+    /// The parts that the design has only inside a group which is marked `reference(…)` as a whole
+    /// ([`crate::part_plan::bought_by_group`], filled when the deliverables are known). It holds of them
+    /// as members, not where they are in another part, so only [`Way`] asks it. Rendered only when non-empty.
+    pub bought_by_group: std::collections::BTreeSet<ShapeId>,
     /// Every `place(…)`: what the machine stands in. Rendered only when non-empty.
     pub places: Vec<Place>,
     /// The names of the elements an `assembly(...)` spread brings in (`brett 3`): a
@@ -3068,31 +3073,34 @@ impl Design {
         [(a, b), (b, a)].into_iter().find(is_pair)
     }
 
-    /// Whether the shape is marked `reference(…)`, also where it is moved, mirrored or copied after that, or is a
-    /// group of nothing else. With `imports` an imported solid counts as well, moved or turned (its mirror image
-    /// is another part).
+    /// Whether the member is marked `reference(…)`, also where it is moved, mirrored or copied after that, or is a
+    /// group of nothing else ([`crate::bought`]). With `imports` an imported solid counts as well, moved or
+    /// turned (its mirror image is another part).
     fn is_nothing_but_references(&self, id: ShapeId, imports: bool) -> bool {
         if self.references.is_empty() && self.imported_assets.is_empty() {
             return false;
         }
-        let mut open = vec![(id, imports)];
+        Way::to_a_member(imports).buys(self, id)
+    }
+
+    /// Whether member shape `id` is bought for a mark `reference(…)`, not only because it is an import.
+    pub(crate) fn is_marked(&self, id: ShapeId) -> bool {
+        self.is_nothing_but_references(id, false)
+    }
+
+    /// Whether `id` or some group that holds it is marked `reference(…)`. What the design has by itself too
+    /// is made all the same: that is known when the deliverables are ([`Self::bought_by_group`]).
+    pub(crate) fn is_in_a_marked_group(&self, id: ShapeId) -> bool {
+        let mut open = self.references.clone();
         let mut seen = std::collections::BTreeSet::new();
-        while let Some((id, imports)) = open.pop() {
-            if self.references.contains(&id) || !seen.insert((id, imports)) {
-                continue;
+        while let Some(of) = open.pop() {
+            if of == id {
+                return true;
             }
-            let Some(shape) = self.shapes.get(id.0) else {
-                return false;
-            };
-            let rigid = match shape.kind {
-                ShapeKind::ImportedSolid { .. } if imports => continue,
-                _ if shape.grouped().is_empty() => return false,
-                ShapeKind::Union | ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => true,
-                _ => false,
-            };
-            open.extend(shape.grouped().iter().map(|&of| (of, imports && rigid)));
+            let shape = self.shapes.get(of.0).filter(|_| seen.insert(of));
+            open.extend(shape.map_or(&[][..], |s| s.grouped()));
         }
-        true
+        false
     }
 
     /// Whether member shape `id` is ENVIRONMENT geometry — marked `reference(…)` or an
@@ -3172,6 +3180,7 @@ impl std::fmt::Debug for Design {
             check_view: _,
             view_subset: _,
             references,
+            bought_by_group,
             places,
             spread_names: _,
             param,
@@ -3267,6 +3276,9 @@ impl std::fmt::Debug for Design {
         }
         if !references.is_empty() {
             d.field("references", references);
+        }
+        if !bought_by_group.is_empty() {
+            d.field("bought_by_group", bought_by_group);
         }
         if !places.is_empty() {
             d.field("places", places);

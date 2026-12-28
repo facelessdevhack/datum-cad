@@ -1100,8 +1100,8 @@ fn roofed(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
         &[(
             "    let (b5, b5r, b5f) = ball_link(j, pitch);",
             "    let (raw5, b5r, b5f) = ball_link(j, pitch);
-    let wall = move(box(9mm, 1.5mm, 8mm), 2mm, -11.5mm, j.mover_top);
-    let b5 = fuse(fuse(raw5, move(box(3mm, 8mm, 4mm), 8mm, -11.5mm, j.mover_top)), wall);",
+    let wall = move(box(9mm, 1.5mm, 8mm), 2mm, -11.2mm, j.mover_top);
+    let b5 = fuse(fuse(raw5, move(box(3mm, 8mm, 4mm), 8mm, -11.2mm, j.mover_top)), wall);",
         )],
     );
     let solved = |src: &str| {
@@ -1308,4 +1308,164 @@ fn tag(inner: Length) -> Solid {
             });
         }
     });
+}
+
+/// `main` of a design of two parts, `block` and `part`, glued together at `seat`.
+fn glued(parts: &str, seat: &str) -> String {
+    format!(
+        "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let z: Axis = datum_z();
+{parts}
+    let at = {seat};
+    glue(provide(block.s, Seat {{ d: 1mm }}, at), provide(part.s, Seat {{ d: 1mm }}, at));
+    emit assembly(block, part);
+}}"
+    )
+}
+
+// Value: protects=a wall is in the way of a part however little the two share as it goes through, and so is a
+// lip right over a tight coaxial seat (issue #322); fails_when=what counts as nothing on a way is measured
+// for parts that touch, and a thin pin through a thin wall is less than that; why_new=up to 1 mm³ was
+// nothing; seam=none; no_claim=a wall thinner than 0.01 mm
+#[test]
+fn a_thin_wall_is_in_the_way_of_a_thin_part() {
+    let trapped = |what: &str, src: &str| {
+        let order = order_both_searches(src);
+        assert_eq!(
+            order.outcome,
+            OrderOutcome::Blocked,
+            "{what}: {}",
+            order.detail
+        );
+        assert_eq!(order.blocked, [1], "{what}");
+    };
+    for (d, wall) in [(1.0, 0.05), (1.6, 0.3)] {
+        let along = |d: f64, long: f64, x: f64| {
+            format!("move(rotate(cylinder({d}mm, {long}mm, z), 0, 1, 0, 90deg), {x}mm, 5mm, 5mm)")
+        };
+        let pin = format!(
+            "    let wall = move(box({wall}mm, 9mm, 9mm), 9.3mm, 0.5mm, 0.5mm);
+    let block = fuse(cut(box(20mm, 10mm, 10mm), {}), wall);
+    let part = {};",
+            along(d + 0.4, 20.0, 2.9),
+            along(d, 6.0, 3.0)
+        );
+        trapped(
+            &format!("a pin of {d}, a wall of {wall}"),
+            &glued(&pin, &along(0.5, 1.0, 3.0)),
+        );
+    }
+    // The seat itself shares 1.5 mm³, and the lip over it 2.2.
+    let seat = "struct Bore { d: Length, fit: FitClass }
+struct Shaft { d: Length, fit: FitClass }
+fn main() {
+    process fdm;
+    let seat = move(box(9mm, 9mm, 0.12mm), 5.5mm, 5.5mm, 1mm);
+    let room = move(box(12mm, 12mm, 20mm), 4mm, 4mm, 1.12mm);
+    let hole = move(box(2mm, 2mm, 5mm), 9mm, 9mm, 1mm);
+    let wide = move(box(8.5mm, 8.5mm, 5mm), 5.75mm, 5.75mm, 1mm);
+    let lip = cut(move(box(14mm, 14mm, 0.08mm), 3mm, 3mm, 1.12mm), wide);
+    let housing = fuse(cut(box(20mm, 20mm, 10mm), fuse(seat, room, hole)), lip);
+    let flange = move(box(10mm, 10mm, 0.08mm), 5mm, 5mm, 1mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 10mm, 10mm, 1mm);
+    connect(provide(housing.b, Bore { d: 10mm, fit: H7 }, at), provide(flange.s, Shaft { d: 10mm, fit: p6 }, at));
+    emit assembly(housing, flange);
+}";
+    trapped("a lip over a tight seat", seat);
+}
+
+// Value: protects=two parts that touch come apart, and slide on each other, with the film the kernel sees
+// between them, and one that sits deeper in the other than a contact does not; fails_when=what they share at
+// their place counts as something in the way; why_new=it was less than 1 mm³ like everything else; seam=none;
+// no_claim=how thick a film of real parts is
+#[test]
+fn parts_that_touch_come_apart() {
+    // Sunk into the block by so much, and in a groove it has to leave upwards or along.
+    let sunk = |by: f64, roof: &str| {
+        let parts = format!(
+            "    let slot = move(box(60mm, 10.4mm, 20mm), 10mm, 9.8mm, {}mm);
+    let block = fuse(cut(box(50mm, 30mm, 20mm), slot), {roof});
+    let part = move(box(12mm, 10mm, 6mm), 20mm, 10mm, 5mm);",
+            5.0 + by
+        );
+        order_both_searches(&glued(
+            &parts,
+            "move(cylinder(1mm, 1mm, z), 26mm, 15mm, 5mm)",
+        ))
+    };
+    let open = "move(box(50mm, 1mm, 20mm), 0mm, 0mm, 0mm)";
+    let roofed = "move(box(50mm, 30mm, 2mm), 0mm, 0mm, 19mm)";
+    // (In a hall behind the slot: up, and then along.)
+    let turns = |by: f64| {
+        let parts = format!(
+            "    let hall = move(box(40mm, 10.4mm, 10mm), 9.8mm, 9.8mm, 14mm);
+    let slot = move(box(12.4mm, 10.4mm, 19mm), 9.8mm, 9.8mm, {}mm);
+    let block = cut(box(40mm, 30mm, 30mm), fuse(slot, hall));
+    let part = move(box(12mm, 10mm, 6mm), 10mm, 10mm, 5mm);",
+            5.0 + by
+        );
+        order_both_searches(&glued(
+            &parts,
+            "move(cylinder(1mm, 1mm, z), 16mm, 15mm, 5mm)",
+        ))
+    };
+    let order = turns(0.0012);
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert!(order.rigid_paths.contains_key(&1), "{order:?}");
+    for (by, roof, comes_out) in [
+        (0.001, open, true),
+        (0.003, open, true),
+        (0.001, roofed, true),
+        (0.006, open, false),
+    ] {
+        let order = sunk(by, roof);
+        assert_eq!(order.is_ordered(), comes_out, "{by}: {}", order.detail);
+    }
+}
+
+// Value: protects=a bolt goes only as deep as its hole and through no skin, with a place of its own and
+// without one (issue #218); fails_when=up to 1 mm³ of its core may be in material; why_new=as for the parts;
+// seam=none; no_claim=a hole less than 0.002 mm too shallow
+#[test]
+fn a_bolt_does_not_go_into_material() {
+    let bolted = |deep: f64, skin: &str, locate: bool| {
+        let at = if locate {
+            ", cylinder(1mm, 1mm, z)"
+        } else {
+            ""
+        };
+        design_of(&format!(
+            "struct Hole {{ d: Length }}
+fn main() {{
+    process fdm;
+    let z: Axis = datum_z();
+    let base = cut(move(box(40mm, 40mm, 40mm), -20mm, -20mm, -40mm), move(cylinder(2.5mm, {deep}mm, z), 0mm, 0mm, -{deep}mm));
+    let bored = cut(move(box(40mm, 40mm, 20mm), -20mm, -20mm, 0mm), fuse(move(cylinder(3.4mm, 30mm, z), 0mm, 0mm, -5mm), move(cylinder(6.1mm, 30mm, z), 0mm, 0mm, 5mm)));
+    let plate = {skin};
+    bolt(provide(base.h, Hole {{ d: 3mm }}{at}), provide(plate.h, Hole {{ d: 3mm }}{at}), cap_screw(M3, 16));
+    emit assembly(base, plate);
+}}"
+        ))
+    };
+    let skin = "fuse(bored, move(cylinder(4mm, 0.05mm, z), 0mm, 0mm, 2mm))";
+    for (what, deep, plate, locate, goes_in) in [
+        ("deep enough", 11.0, "bored", true, true),
+        ("too shallow", 10.95, "bored", true, false),
+        ("a skin over the hole", 20.0, skin, true, false),
+        ("deep enough", 11.0, "bored", false, true),
+        ("too shallow", 10.95, "bored", false, false),
+    ] {
+        let d = bolted(deep, plate, locate);
+        let g = build_graph(&d);
+        let order = solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new());
+        assert_eq!(
+            order.is_ordered(),
+            goes_in,
+            "{what}, {locate}: {}",
+            order.detail
+        );
+        assert!(goes_in || order.outcome == OrderOutcome::Blocked, "{what}");
+    }
 }
