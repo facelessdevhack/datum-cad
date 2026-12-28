@@ -1446,6 +1446,18 @@ fn run_compile(file: &Path) -> ExitCode {
     report_compile(&result, &source, &filename)
 }
 
+/// The requirements about the place of a part that are decided without building anything.
+fn placed(result: &CompileResult) -> Vec<datum_core::discharge::ObligationResult> {
+    let Some(design) = &result.design else {
+        return Vec::new();
+    };
+    let roots: Vec<_> = result.emits.iter().filter_map(|e| e.shape).collect();
+    let judged = datum_core::position::judge(design, &roots).into_values();
+    judged
+        .filter(|r| r.status != datum_core::discharge::Status::Indeterminate)
+        .collect()
+}
+
 fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) -> ExitCode {
     if result.accepted() {
         // The deferral note (if any) is informational; the success line below is
@@ -1456,7 +1468,8 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
         // Report EVERY emitted deliverable with its name and EFFECTIVE process (the
         // per-part `process` if set, else `main`'s default), so the M6 per-part
         // process is observable, not just the first emit.
-        let n = result.deferred_obligations;
+        let placed = placed(result);
+        let n = result.deferred_obligations - placed.len();
         let plural = if n == 1 { "" } else { "s" };
         report::line(format_args!(
             "{}; {} obligation{} deferred to post-build{}",
@@ -1480,7 +1493,18 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
                 parts.join(", ")
             ));
         }
-        ExitCode::SUCCESS
+        if placed.is_empty() {
+            return ExitCode::SUCCESS;
+        }
+        let report = datum_core::discharge::DischargeReport {
+            results: placed,
+            ..Default::default()
+        };
+        print_obligation_results(&report, source);
+        match report.has_hard_failure() {
+            true => ExitCode::FAILURE,
+            false => ExitCode::SUCCESS,
+        }
     } else {
         // Render all diagnostics (errors + any notes) in deterministic source
         // order with ariadne carets, to stderr.

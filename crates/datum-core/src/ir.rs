@@ -2444,6 +2444,39 @@ pub enum Metric {
     DriveForce(usize, usize),
     /// Signed torque holding a pivot driver, identified by its two interface IDs.
     DriveTorque(usize, usize),
+    /// `point_distance(a, b, at...)`: the distance (mm) between the origins of two places.
+    PointDistance(PositionId),
+    /// `frame_angle(a, b, at...)`: the angle (rad, 0 to a half turn) between their frames.
+    FrameAngle(PositionId),
+    /// `backtrack(from, to, point)`: the farthest (mm) a place goes back on a line.
+    Backtrack(PositionId),
+}
+
+/// Index into [`Design::positions`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PositionId(pub usize);
+
+/// What a requirement about the place of a part names. The places are located interfaces
+/// (indices into [`Design::interfaces`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PositionSpec {
+    /// The two places compared; of a `backtrack` the ends of the line, `from` and `to`.
+    pub places: [usize; 2],
+    /// Of a `backtrack` the place that moves.
+    pub point: Option<usize>,
+    /// The drive positions. None: over the whole motion.
+    pub at: Vec<DriveAt>,
+    /// The places as the source writes them, `point` last.
+    pub names: Vec<String>,
+    pub span: Span,
+}
+
+/// `(side, side, value)`: the joint between two interfaces stands at `value`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriveAt {
+    pub sides: [usize; 2],
+    pub value: Quantity,
+    pub span: Span,
 }
 
 impl Metric {
@@ -2463,6 +2496,9 @@ impl Metric {
             Metric::StopReaction(_) => "stop reaction",
             Metric::DriveForce(..) => "drive force",
             Metric::DriveTorque(..) => "drive torque",
+            Metric::PointDistance(_) => "point distance",
+            Metric::FrameAngle(_) => "frame angle",
+            Metric::Backtrack(_) => "way back",
         }
     }
 
@@ -2472,11 +2508,24 @@ impl Metric {
         matches!(self, Metric::Volume | Metric::Mass | Metric::Weight)
     }
 
+    /// What a requirement about the place of a part names: decided on the joints alone.
+    pub fn position(self) -> Option<PositionId> {
+        match self {
+            Metric::PointDistance(p) | Metric::FrameAngle(p) | Metric::Backtrack(p) => Some(p),
+            _ => None,
+        }
+    }
+
     /// The canonical unit of this metric's measured value (mm for a distance,
     /// mm³ for a volume, nothing for a safety factor), for human-readable reports.
     pub fn unit(self) -> &'static str {
         match self {
-            Metric::Clearance | Metric::MaxDeflection(_) | Metric::JointGap(_) => "mm",
+            Metric::Clearance
+            | Metric::MaxDeflection(_)
+            | Metric::JointGap(_)
+            | Metric::PointDistance(_)
+            | Metric::Backtrack(_) => "mm",
+            Metric::FrameAngle(_) => "rad",
             Metric::Interference | Metric::InterferenceWithin | Metric::Volume => "mm³",
             Metric::SafetyFactor(_) => "",
             Metric::Mass => "t",
@@ -2504,7 +2553,10 @@ impl Metric {
             | Metric::SpringTorque(_)
             | Metric::StopReaction(_)
             | Metric::DriveForce(..)
-            | Metric::DriveTorque(..) => None,
+            | Metric::DriveTorque(..)
+            | Metric::PointDistance(_)
+            | Metric::FrameAngle(_)
+            | Metric::Backtrack(_) => None,
         }
     }
 }
@@ -2864,6 +2916,8 @@ pub struct Design {
     pub fem_springs: Vec<crate::spring::SpringSiteId>,
     /// Unilateral contacts with stable site IDs across scoped copies.
     pub spring_stops: Vec<crate::spring_statics::SpringStop>,
+    /// What the requirements about the place of a part name ([`Metric::position`]).
+    pub positions: Vec<PositionSpec>,
     /// Dead wrenches in each applicable deliverable's ground axes.
     pub applied_loads: Vec<crate::spring_statics::AppliedLoad>,
     /// The deliverable this design's single-root analyses are SCOPED to
@@ -3157,6 +3211,7 @@ impl std::fmt::Debug for Design {
             printed_leaves,
             fem_springs,
             spring_stops,
+            positions,
             applied_loads,
             scope_root,
             // Presentation metadata (STEP product names), never read by the lowering:
@@ -3241,6 +3296,9 @@ impl std::fmt::Debug for Design {
         }
         if !spring_stops.is_empty() {
             d.field("spring_stops", spring_stops);
+        }
+        if !positions.is_empty() {
+            d.field("positions", positions);
         }
         if !applied_loads.is_empty() {
             d.field("applied_loads", applied_loads);

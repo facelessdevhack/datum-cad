@@ -307,7 +307,12 @@ pub fn discharge_with(
     let resolver = design.manufacturing_resolver();
     let mut volumes = VolumeMemo::new(design, &poses.built(&opts.roots));
     let mut results = Vec::with_capacity(design.obligations.len());
+    let mut placed = crate::position::judge(design, &opts.roots);
     for (i, obligation) in design.obligations.iter().enumerate() {
+        if let Some(result) = placed.remove(&i) {
+            results.push(result);
+            continue;
+        }
         if is_spring_metric(obligation) {
             results.push(spring_forces.discharge(i, obligation));
             continue;
@@ -2388,7 +2393,10 @@ pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
         | Metric::SpringTorque(_)
         | Metric::StopReaction(_)
         | Metric::DriveForce(..)
-        | Metric::DriveTorque(..) => true,
+        | Metric::DriveTorque(..)
+        | Metric::PointDistance(_)
+        | Metric::FrameAngle(_)
+        | Metric::Backtrack(_) => true,
         // (Physical properties are judged per part at discharge: a sparse-infill FDM
         // part's solid mass is only an upper bound — see `discharge_physical`.)
         Metric::Volume | Metric::Mass | Metric::Weight => true,
@@ -3194,6 +3202,10 @@ fn measure(
         }
         Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..) => {
             refuse("this metric requires a settled statics proof")
+        }
+        // (Judged before any part is built: `position::judge`.)
+        Metric::PointDistance(_) | Metric::FrameAngle(_) | Metric::Backtrack(_) => {
+            refuse("the place of a part is read from the joints")
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
         // member on its own (`discharge_physical`). Defensive, never a number.
@@ -4578,7 +4590,7 @@ fn verdict_detail(status: Status, measured: [f64; 2], pred: &ObligationPredicate
 
 /// Build an indeterminate result for an obligation whose geometry could not be
 /// built at all (a lowering failure). Shared by [`discharge`].
-fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> ObligationResult {
+pub(crate) fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> ObligationResult {
     ObligationResult {
         status: Status::Indeterminate,
         description: obligation.description.clone(),

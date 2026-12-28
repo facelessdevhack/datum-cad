@@ -31,7 +31,8 @@
 //! is moved, the other drives held, all else follows. Numbers carry a radius that holds every
 //! rounding (`number`), so an inequality that is computed is one that holds.
 //!
-//! *Equations.* `z` are the coordinates of all joints in the machine's loops, `t` the way's own
+//! *Equations.* `z` are the coordinates of all joints in the loops that hang together with the
+//! drives by shared joints (what moves elsewhere binds none of them), `t` the way's own
 //! coordinate among them. A loop closes where six gaps are zero, three shifts and three turns
 //! (on 10 mm). `F(z) = 0` has more rows than unknowns; `S` are as many of them as there are
 //! unknowns besides one, `by`, that numbers the poses. `C` is a matrix near the inverse of `J_S`,
@@ -78,6 +79,7 @@
 //! works two ways may meet. There the proof ends undecided.
 
 mod chain;
+mod judge;
 mod measure;
 mod number;
 mod proof;
@@ -90,6 +92,7 @@ use chain::{Drive, Machine};
 use number::Num;
 use proof::{Fail, Piece, Station};
 
+pub use judge::{judge, wrong_drives};
 pub use measure::{Bound, Extent, Travel};
 
 /// The largest length, offset, range and travel (mm) and turn (rad, 100 full ones) spoken of.
@@ -178,8 +181,9 @@ enum Side {
 
 impl<'a> Way<'a> {
     /// Follow joint `drive` from the pose as drawn (its coordinate 0) to both ends of `range`, with
-    /// each of `held` standing at its value. Every loop of the machine has to close and every joint
-    /// that is not driven to be in its range all the way, from the drawing on. At most `work`
+    /// each of `held` standing at its value. Every loop that shares a joint
+    /// with a drive, or with such a loop, has to close and every joint in them that is not driven to be
+    /// in its range all the way, from the drawing on. At most `work`
     /// positions are solved, those the measuring adds included.
     ///
     /// `Err`: the pose the way starts from is not reached. Its places are parts of the way there;

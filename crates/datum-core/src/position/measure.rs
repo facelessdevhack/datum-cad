@@ -3,7 +3,7 @@
 //! the piece that leaves most open is cut in two, with a solved position between. Every bound is
 //! given out wider by [`BAND`], which holds the roundings of what is computed here in plain numbers.
 
-use super::chain::{Chain, Rate, Source};
+use super::chain::{Chain, Machine, Rate, Source};
 use super::number::{dot, up, Num, Rigid};
 use super::proof::{self, Piece, Station};
 use super::{Place, Way, Why, BAND};
@@ -211,6 +211,18 @@ fn travelled(ends: &[Span], rates: &[Step]) -> (Travel, (f64, Option<usize>)) {
         whole: (less(last.0 - first.1), -less(first.0 - last.1)),
     };
     (travel, open)
+}
+
+/// The distance (mm) and the angle (rad) of two places with no joint between them.
+pub(super) fn fixed(m: &Machine, a: &Place, b: &Place) -> Result<[Span; 2], Why> {
+    let chain = m.between(a, b)?;
+    let (end, _) = chain.end(|_| Num::ZERO);
+    let mid = [0, 1, 2].map(|i| end.0[i][3].c);
+    let off = up(length([0, 1, 2].map(|i| end.0[i][3].r)));
+    Ok([
+        on_line(mid, [0.0; 3], off + BAND.0),
+        on_turn(&end, [0.0; 3], around(&end) + BAND.1),
+    ])
 }
 
 impl Way<'_> {

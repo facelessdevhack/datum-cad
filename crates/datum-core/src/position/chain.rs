@@ -195,7 +195,10 @@ pub(super) struct Unknown {
     range: Option<(f64, f64)>,
 }
 
-/// All loops of a machine, and the coordinates in them.
+/// Loops by their cut, each with its joints.
+type Rings = Vec<(usize, BTreeSet<usize>)>;
+
+/// The loops of a machine that its drives have a part in, and the coordinates in them.
 pub(super) struct Machine<'a> {
     design: &'a Design,
     walk: FastWalk,
@@ -274,15 +277,9 @@ impl<'a> Machine<'a> {
         for k in 0..graph.len() {
             m.body[k] = root(&mut m.body, k);
         }
-        let mut cuts = Vec::new();
-        for (c, cut) in m.walk.cuts.iter().enumerate() {
-            let mut joints = m.joints_between(cut.member_a, cut.member_b)?;
-            joints.extend(cut.joint);
-            // One without joints cannot move.
-            if !joints.is_empty() {
-                cuts.push((c, joints));
-            }
-        }
+        // The others move on their own.
+        let near = m.drives.iter().map(|d| d.joint).collect();
+        let (cuts, _) = m.linked(near)?;
         m.give_away_spins(&cuts, &zero);
         for &(c, ref joints) in &cuts {
             for &j in joints {
@@ -325,6 +322,41 @@ impl<'a> Machine<'a> {
             m.loops.push((cut.connector, chain));
         }
         Ok(m)
+    }
+
+    /// The loops with joints that hang together with those of `near` by joints they share, by their
+    /// cut, and all joints in them, `near` included.
+    fn linked(&self, mut near: BTreeSet<usize>) -> Result<(Rings, BTreeSet<usize>), Why> {
+        let mut left = Vec::new();
+        for (c, cut) in self.walk.cuts.iter().enumerate() {
+            let mut joints = self.joints_between(cut.member_a, cut.member_b)?;
+            joints.extend(cut.joint);
+            left.push((c, joints));
+        }
+        let mut out: Rings = Vec::new();
+        loop {
+            for c in &self.walk.couplings {
+                if near.contains(&c.pivot) || near.contains(&c.rail) {
+                    near.extend([c.pivot, c.rail]);
+                }
+            }
+            let Some(i) = left.iter().position(|(_, of)| !of.is_disjoint(&near)) else {
+                break;
+            };
+            let ring = left.remove(i);
+            near.extend(&ring.1);
+            out.push(ring);
+        }
+        out.sort_by_key(|(c, _)| *c);
+        Ok((out, near))
+    }
+
+    /// The joints on the way from one member to another, and all that can have a say in where
+    /// those stand.
+    pub(super) fn reach(&self, a: usize, b: usize) -> Result<[BTreeSet<usize>; 2], Why> {
+        let on_the_way = self.joints_between(a, b)?;
+        let (_, all) = self.linked(on_the_way.clone())?;
+        Ok([on_the_way, all])
     }
 
     /// Whether a value of joint `j` is within [`SIZE`].
