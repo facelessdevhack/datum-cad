@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.20.0] - 2026-12-28
+
+### Changed
+
+- **`datum assembly` no longer lets a thin part through a thin wall.** Up to 1 mm³ of common volume on the way counted as nothing. Now two parts may
+  keep what they share at their place (a contact, a tight seat), and more than 0.01 mm³ beyond that is a collision, for parts, chain links, bolts
+  and washers (#322). Designs that were ORDERED only because of it are NO-ORDER now.
+- **A bolt that is too long for its hole is refused from about 0.05 mm on**, not only from 0.2 mm (#218).
+
+### Fixed
+
+- A part that shares a film with its seat and leaves on a path with turns finds its way out.
+- **A bolt on a chain link that stands in the track is refused.** It had the excuse of the plate it holds (#322).
+
 ## [0.46.19.0] - 2026-12-28
 
 ### Fixed

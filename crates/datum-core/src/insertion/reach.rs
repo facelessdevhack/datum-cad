@@ -1000,11 +1000,11 @@ fn in_its_way(
         let core = backend.cylinder(bolt.core(), bolt.length)?;
         let core = backend.translate(core, w.trans[0], w.trans[1], tip)?;
         let common = backend.common_volume(core, into)?;
-        if common <= crate::assembly_collision::PRESS_FIT_ALLOWANCE {
+        if common <= super::MOTION_CLEARANCE_ALLOWANCE {
             return Ok(None);
         }
         let top = top(backend, bolt.core())?.unwrap_or(line.under_head);
-        (top, common - crate::assembly_collision::PRESS_FIT_ALLOWANCE)
+        (top, common - super::MOTION_CLEARANCE_ALLOWANCE)
     };
     Ok(Some(Reach::Floor {
         length: bolt.length,

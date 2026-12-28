@@ -18,6 +18,8 @@ use std::path::Path;
 const HEAD: f64 = 5.5;
 const HEAD_HEIGHT: f64 = 3.0;
 const WASHER: f64 = 0.5;
+/// The core of its thread.
+const CORE: f64 = 2.375;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lid {
@@ -855,8 +857,8 @@ impl Deep {
             cut: r.of(&[[0.0; 2], [from, from + 1.5]]),
             turn: if located { r.of(&[0.0, 37.0]) } else { 0.0 },
         };
-        // (A thin one may reach a little into the way of its core: nothing for a bolt that gets on to
-        // its thread, but none itself.)
+        // (A thin one may reach a little into the way of its core: no thread of its own, and no way
+        // for the bolt.)
         if case.lip == 0.5 && case.bolt - case.over() <= recess {
             case.off = r.of(&[1.0, 1.35]);
         }
@@ -970,6 +972,10 @@ impl Deep {
             return "engaged";
         }
         if narrow && self.bolt > self.over() {
+            if self.located && self.lip > 0.0 && self.off < 0.5 * CORE {
+                told(OrderOutcome::Blocked, "has no hole for its shank there");
+                return "in its way";
+            }
             let before = format!("a hole wider than its thread, {} mm before", 0.0 - deep);
             told(OrderOutcome::Indeterminate, &before);
             return "undecided";
@@ -1003,7 +1009,7 @@ fn a_thread_is_as_deep_as_it_is_all_round_the_bolt() {
     let kinds: Vec<&str> = met.keys().copied().collect();
     assert_eq!(
         kinds,
-        ["engaged", "short", "too long", "undecided"],
+        ["engaged", "in its way", "short", "too long", "undecided"],
         "{met:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
