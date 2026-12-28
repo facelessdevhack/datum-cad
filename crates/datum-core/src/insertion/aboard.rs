@@ -14,8 +14,8 @@
 //! it is on none of them: it is a part like the others, with a step of its own. So is one that nothing
 //! fixes: a battery that rests in its tray, a horn on a shaft.
 //!
-//! Only the place the machine stands in is left out of the search: a design names it with a word of its
-//! own (`place(…)`, [`Design::is_place`]), and nothing else says so. What is fixed to the place and to no
+//! Only the place the machine stands in is no part of the machine ([`super::place`]): a design names it
+//! with a word of its own (`place(…)`, [`Design::is_place`]), and nothing else says so. What is fixed to the place and to no
 //! part is taken to be on the ground part, whose seat in the place is known. A machine that does not go
 //! together may stand in something the design does not name: what keeps it from that is then named, with
 //! the word ([`in_a_place`]).
@@ -53,7 +53,7 @@ pub(super) struct Aboard {
     of: Vec<Option<usize>>,
     /// The two members of every piece of hardware the search knows (`None`: not measured).
     hardware: Vec<Option<[usize; 2]>>,
-    /// Whether a member is left out of the search: the place the machine stands in.
+    /// Whether a member is of the place the machine stands in, which has no step ([`super::place`]).
     stands: Vec<bool>,
     /// The printed screws: `(the part that turns, the other one)`.
     turning: Vec<[usize; 2]>,
@@ -286,7 +286,7 @@ impl Aboard {
         parts
     }
 
-    /// Whether member `m` is environment geometry that is left out of the search.
+    /// Whether member `m` is of the place the machine stands in.
     pub(super) fn stands(&self, m: usize) -> bool {
         self.stands.get(m).copied().unwrap_or(false)
     }
@@ -294,6 +294,25 @@ impl Aboard {
     /// Whether `x` goes along with a part, and has no step of its own.
     pub(super) fn goes_along(&self, x: usize) -> bool {
         self.of.get(x).is_some_and(Option::is_some)
+    }
+
+    /// Whether `x` goes in by itself. (The ground part is one of these.)
+    pub(super) fn has_a_step(&self, x: usize) -> bool {
+        !self.goes_along(x) && !self.stands(x)
+    }
+
+    /// The parts, but for the ground, with a printed screw into the place the machine stands in, or a
+    /// nut on a thread of that.
+    pub(super) fn turned_into_the_place(&self) -> BTreeSet<usize> {
+        let ends = self.turning.iter().filter_map(|&[turns, mate]| {
+            let own = match (self.stands(turns), self.stands(mate)) {
+                (false, true) => turns,
+                (true, false) => mate,
+                _ => return None,
+            };
+            self.part(own).filter(|&m| m != 0)
+        });
+        ends.collect()
     }
 
     /// The bodies that go along with `x`, whether they are in or not.
@@ -516,7 +535,7 @@ pub(super) fn in_a_place(
 }
 
 impl InsertionOrder {
-    /// This order with a word on the place the machine stands in, which it leaves out.
+    /// This order with a word on the place the machine stands in: what goes in there.
     pub(super) fn outside_the_place(mut self, design: &Design, graph: &AssemblyGraph) -> Self {
         let members = 0..graph.parts.len();
         let place: Vec<usize> = members
@@ -530,6 +549,18 @@ impl InsertionOrder {
                  it gets in there is not searched",
                 crate::mounting::and_list(&place)
             ));
+            let there = self.in_place.map_or(&[][..], |p| &self.order[p.members..]);
+            let there: Vec<String> = there
+                .iter()
+                .map(|&m| crate::assembly::member_in_words(&names, m))
+                .collect();
+            if !there.is_empty() {
+                self.detail.push_str(&format!(
+                    "; it stands there when {} {} in, past all of that",
+                    crate::mounting::and_list(&there),
+                    if there.len() == 1 { "goes" } else { "go" }
+                ));
+            }
         }
         self
     }
@@ -572,12 +603,9 @@ impl LocatedGeom<'_> {
     /// members, or what those go along with.
     pub(super) fn fastened(&self, e: &AssemblyEdge, present: &[bool]) -> Option<[usize; 2]> {
         let kind = self.design.connectors.get(e.connector)?.kind;
-        // (`attach` only fastens what is bought and no part of the place.)
+        // (Nothing is one unit with the place the machine stands in.)
         let stands = self.aboard.stands(e.a) || self.aboard.stands(e.b);
-        let fastens = match kind {
-            ConnectorKind::Attach => !stands,
-            kind => super::binds(kind),
-        };
+        let fastens = !stands && (kind == ConnectorKind::Attach || super::binds(kind));
         let there = present[e.a] && present[e.b] && self.joined(e, present);
         let [a, b] = [e.a, e.b].map(|m| self.aboard.part(m).unwrap_or(m));
         (fastens && there && a != b).then_some([a, b])
@@ -620,10 +648,11 @@ impl LocatedGeom<'_> {
         members.iter().chain(load).copied().collect()
     }
 
-    /// The members in the state `present` that have a step of their own, the ground left out.
+    /// The members in the state `present` that have a step of their own: not the ground, nor the place
+    /// the machine stands in.
     pub(super) fn steps(&self, present: &[bool]) -> Vec<usize> {
         let members = 1..self.graph.parts.len();
-        let steps = members.filter(|&m| present[m] && !self.aboard.goes_along(m));
+        let steps = members.filter(|&m| present[m] && self.aboard.has_a_step(m));
         steps.collect()
     }
 

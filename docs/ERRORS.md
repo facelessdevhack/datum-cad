@@ -1828,8 +1828,8 @@ has to be bought: a part that the design also has by itself is made, and so is a
 assembly of more than 2000 bodies, an `attach` to a part that only its group marks is refused: it is not looked at.)
 
 #### E0783 — `place` names nothing the machine can stand in (eval, check)
-`place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and the
-insertion order leaves `x` out. So `x` is a bought member of the assembly (`reference(…)`, an import) or a
+`place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and only what
+goes in after the first bolt into `x` has to pass it. So `x` is a bought member of the assembly (`reference(…)`, an import) or a
 group of them. Refused are a part that the design makes (also where `x` is `reference(union(part, field))`
 and the assembly has `part` by itself, without a mark), a shape that is in no `assembly(…)` (also the
 original of a copy that `move` or `rotate` made), and the first part of the assembly: the others are put
@@ -3752,8 +3752,8 @@ at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
 (`reference(…)`, imports) that is fixed to one part or nested with it goes along with that part and is in
 the way like it; what is fixed to several parts or to none has a step of its own. Only the place the machine
-stands in (`place(…)`) is neither ordered nor avoided; but a spring that bears on it keeps it there, and a
-bolt or panel nut that goes into it has to pass it.
+stands in (`place(…)`) has none, and is in the way of nothing but what goes into it, and in after that; or of
+everything, where a spring bears on it.
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and
