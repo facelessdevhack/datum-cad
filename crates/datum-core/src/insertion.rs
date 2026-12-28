@@ -2787,7 +2787,7 @@ fn solve_spring_order(
         judged,
         sub_orders: BTreeMap::new(),
         carry_plans: BTreeMap::new(),
-        carry_pairs: BTreeMap::new(),
+        carry_pairs: StraightRows::default(),
         carry_refusals: BTreeMap::new(),
         carry_blockers: BTreeMap::new(),
         rigid_budget: rigid_path::Budget::full(),
@@ -3525,9 +3525,8 @@ struct SpringSearch<'a> {
     sub_orders: BTreeMap<Vec<bool>, Option<Withdrawn>>,
     /// The CARRIES open to closing members ([`Self::guide_conflicts`]), by closing member.
     carry_plans: BTreeMap<usize, crate::spring_mount::CarryPlan>,
-    /// The carries' sampled pair verdicts, by axis and travel bits
-    /// ([`Self::translation_clear`]).
-    carry_pairs: BTreeMap<([u64; 3], u64), PairMemo>,
+    /// The carries' sampled pair verdicts ([`Self::translation_clear`]).
+    carry_pairs: StraightRows,
     /// One reason per closing member when its carry is unproven. Prefer states with more
     /// of the guides' resting riders grouped with them, then deeper states.
     carry_refusals: BTreeMap<usize, ((usize, usize), crate::diag::Diagnostic)>,
@@ -5816,22 +5815,15 @@ impl SpringSearch<'_> {
     ) -> Result<(Status, Option<usize>), crate::diag::Diagnostic> {
         let geom = self.geom;
         let n = against.len();
-        let key = (axis.map(f64::to_bits), travel.to_bits());
-        let mut memo = self
-            .carry_pairs
-            .remove(&key)
-            .unwrap_or_else(|| PairMemo::new(n));
+        let memo = self.carry_pairs.of(m, (axis, travel), n);
         let mark = backend.arena_mark();
-        let row = geom.row_verdict(backend, &mut memo, m, against, Status::Pass, &|o| {
-            PairSpecs {
-                twist: None,
-                sweeps: geom.group_specs(m, o, axis, travel),
-            }
+        let row = geom.row_verdict(backend, memo, m, against, Status::Pass, &|o| PairSpecs {
+            twist: None,
+            sweeps: geom.group_specs(m, o, axis, travel),
         });
         let obstacle = (row != Status::Pass)
             .then(|| (0..n).find(|&o| o != m && against[o] && memo.get(m, o) == Some(row)))
             .flatten();
-        self.carry_pairs.insert(key, memo);
         let mut verdict = (row, obstacle);
         if row == Status::Pass {
             for o in (0..n).filter(|&o| o != m && against[o]) {
@@ -7984,6 +7976,8 @@ fn worst(a: Status, b: Status) -> Status {
 /// the module docs), so it is computed once and reused by every later pass.
 #[derive(Clone)]
 struct PairMemo {
+    /// The moving member of the first row.
+    first: usize,
     n: usize,
     cells: Vec<Option<Status>>,
 }
@@ -7991,25 +7985,54 @@ struct PairMemo {
 impl PairMemo {
     fn new(n: usize) -> Self {
         PairMemo {
+            first: 0,
             n,
             cells: vec![None; n.saturating_mul(n)],
         }
     }
 
+    /// The row of the moving member `m` alone.
+    fn row(m: usize, n: usize) -> Self {
+        PairMemo {
+            first: m,
+            n,
+            cells: vec![None; n],
+        }
+    }
+
+    fn at(&self, m: usize, o: usize) -> Option<usize> {
+        m.checked_sub(self.first)?
+            .checked_mul(self.n)?
+            .checked_add(o)
+    }
+
     fn get(&self, m: usize, o: usize) -> Option<Status> {
-        self.cells.get(m * self.n + o).copied().flatten()
+        self.cells.get(self.at(m, o)?).copied().flatten()
     }
 
     fn set(&mut self, m: usize, o: usize, s: Status) {
-        if let Some(c) = self.cells.get_mut(m * self.n + o) {
+        if let Some(c) = self.at(m, o).and_then(|i| self.cells.get_mut(i)) {
             *c = Some(s);
         }
     }
 
     fn clear(&mut self, m: usize, o: usize) {
-        if let Some(c) = self.cells.get_mut(m * self.n + o) {
+        if let Some(c) = self.at(m, o).and_then(|i| self.cells.get_mut(i)) {
             *c = None;
         }
+    }
+}
+
+/// The pair verdicts of straight ways: a row for each moving member, axis and distance that was asked
+/// about. (A table of all pairs for each of them is gigabytes on a machine with a thousand bodies.)
+#[derive(Default)]
+struct StraightRows(BTreeMap<(usize, [u64; 3], u64), PairMemo>);
+
+impl StraightRows {
+    /// The row of `m` among `n` bodies on the way `travel` mm along `axis`.
+    fn of(&mut self, m: usize, (axis, travel): between::Straight, n: usize) -> &mut PairMemo {
+        let asked = (m, axis.map(f64::to_bits), travel.to_bits());
+        self.0.entry(asked).or_insert_with(|| PairMemo::row(m, n))
     }
 }
 
@@ -14627,6 +14650,27 @@ mod tests {
             !ball_apart([5.0, 0.5, 0.5], 3.95, &unit),
             "gap inside the margin"
         );
+    }
+
+    // Value: protects=a machine with a thousand bodies says which parts are left and does not run out of
+    // memory: of the straight ways only the row that is asked about is kept, and it is there again when
+    // asked again; fails_when=a table of all pairs is kept for each axis and distance; why_new=it was so
+    // (#452); seam=none; no_claim=the other tables of the search.
+    #[test]
+    fn what_is_kept_of_straight_ways_grows_with_what_was_asked() {
+        let (bodies, members) = (1000, 40);
+        let mut rows = StraightRows::default();
+        let asked: Vec<(usize, between::Straight)> = (0..members)
+            .flat_map(|m| [10.0, 20.0, 30.0].map(|travel| (m, ([0.0, 0.0, 1.0], travel))))
+            .collect();
+        for &(m, way) in &asked {
+            rows.of(m, way, bodies).set(m, m + 1, Status::Fail);
+        }
+        for &(m, way) in &asked {
+            assert_eq!(rows.of(m, way, bodies).get(m, m + 1), Some(Status::Fail));
+        }
+        let kept: usize = rows.0.values().map(|memo| memo.cells.len()).sum();
+        assert_eq!(kept, members * 3 * bodies);
     }
 
     #[test]
