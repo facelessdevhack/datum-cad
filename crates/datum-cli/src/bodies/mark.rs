@@ -3,6 +3,7 @@
 //! rest of the file is. Without that very mark a file is somebody else's: it is neither replaced nor
 //! removed. (Two runs at the same time are not told apart.)
 
+#[cfg(feature = "occt")]
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 

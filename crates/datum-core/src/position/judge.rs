@@ -719,7 +719,7 @@ impl Assembly<'_> {
         Told {
             status,
             value: Some(told.value),
-            bound: Some(told.bound).filter(|_| whole),
+            bound: whole.then_some(told.bound),
             at: std::iter::once((j, if lo == hi { lo } else { told.at }))
                 .chain(held.iter().copied())
                 .collect(),
