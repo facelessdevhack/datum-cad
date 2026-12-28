@@ -941,8 +941,9 @@ seated as one, also when `foot_a` and `foot_b` are listed beside it, wherever th
 
 #### E0359 — too many copies to count (`bom`)
 `datum bom` counts a connector's hardware at every place of the machine where its two parts are
-joined. It follows at most 1,000,000 places of one part, and 4,000,000 shapes and copies in one
-deliverable. Past that it lists nothing.
+joined, and a spring at every place that has both of its bearings. In one deliverable it keeps at most
+2,000,000 places of parts, over all connectors and springs together, and follows at most 4,000,000
+shapes and copies. Past that it lists nothing.
 ```
 let p = linear_pattern(union(base, lid), 10000, 100mm, datum_z());
 let q = linear_pattern(p, 10000, 1000000mm, datum_z());      // [E0359] 100,000,000 screws

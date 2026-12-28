@@ -285,7 +285,118 @@ struct MachinePrints<'d> {
     /// Every glued joint the machine bonds (the BOM's adhesive consumables line), grouped by
     /// the prints it bonds ([`Bond`]), counted.
     glued: Vec<(Bond, usize)>,
+    /// Every member by what it is made of ([`Composition`]), where one of them is a group that is
+    /// copied as one, and all can be compared.
+    grouped: Option<Vec<(Composition, usize)>>,
 }
+
+/// One thing in a member that is a group.
+#[derive(Clone, PartialEq)]
+enum Piece {
+    /// A part, and whether it is mirrored.
+    Part(Box<PrintKey>, bool),
+    Installed(crate::places::Item),
+}
+
+/// Whether `at` turns a part into its mirror image.
+fn mirrored(at: &crate::assembly::Transform) -> bool {
+    let [a, b, c] = at.rot;
+    let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    det < 0.0
+}
+
+/// What one member is made of. The print of a group differs from pose to pose, its parts and
+/// what is installed between them do not.
+struct Composition(Vec<(Piece, usize)>);
+
+impl PartialEq for Composition {
+    fn eq(&self, other: &Self) -> bool {
+        same_counts(&self.0, &other.0)
+    }
+}
+
+/// The compositions of the members of `graph`, counted. `None` without a group, or where a part
+/// has no digest.
+fn compositions(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    keys: &PrintKeys<'_>,
+) -> Option<Vec<(Composition, usize)>> {
+    use crate::places::Counted;
+    // The group that `id` is, moved or copied or not.
+    let group = |mut id: ShapeId| loop {
+        let shape = design.shapes.get(id.0)?;
+        if matches!(shape.kind, crate::ir::ShapeKind::Union) {
+            return Some(id);
+        }
+        crate::tree_walk::copies(shape)?;
+        id = *shape.inputs.first()?;
+    };
+    if !graph.parts.iter().any(|p| group(p.shape).is_some()) {
+        return None;
+    }
+    let mut out: Vec<(Composition, usize)> = Vec::new();
+    let mut budget = MAX_GROUP_STEPS;
+    for part in &graph.parts {
+        let mut made: Vec<(Piece, usize)> = Vec::new();
+        let mut add = |thing: Piece, n: usize| match made.iter_mut().find(|(m, _)| *m == thing) {
+            Some((_, count)) => *count += n,
+            None => made.push((thing, n)),
+        };
+        let mut inside = BTreeSet::new();
+        let mut comparable = true;
+        let start = Some(crate::assembly::Transform::IDENTITY);
+        let whole = crate::tree_walk::walk(design, part.shape, start, &mut budget, |mut id, at| {
+            inside.insert(id);
+            if group(id).is_some() {
+                return true;
+            }
+            // A part in its seat inside the group is that part.
+            while let Some(&of) = design.seated.get(&id) {
+                id = of;
+                inside.insert(id);
+            }
+            match (keys.key(id), at) {
+                (Some(key), Some(at)) => {
+                    add(Piece::Part(Box::new(key), mirrored(at)), 1);
+                }
+                _ => comparable = false,
+            }
+            false
+        });
+        if !whole || !comparable {
+            return None;
+        }
+        let held = |interface: usize| {
+            let interface = design.interfaces.get(interface);
+            interface.is_some_and(|i| inside.contains(&i.face.shape))
+        };
+        let connectors = design.connectors.iter().enumerate();
+        let connectors = connectors.filter(|(_, c)| held(c.a) && held(c.b));
+        let sites = design.spring_sites.iter().enumerate().filter(|(_, s)| {
+            let crate::spring::SpringEnd::Located(a) = s.a;
+            held(a.interface) && held(s.b.interface)
+        });
+        let installed = connectors
+            .map(|(c, _)| Counted::Connector(c))
+            .chain(sites.map(|(s, _)| Counted::SpringSite(s)));
+        for of in installed {
+            for (item, n) in crate::places::installs(design, of) {
+                add(Piece::Installed(item), n);
+            }
+        }
+        let made = Composition(made);
+        match out.iter_mut().find(|(c, _)| *c == made) {
+            Some((_, n)) => *n += 1,
+            None => out.push((made, 1)),
+        }
+    }
+    Some(out)
+}
+
+/// The most shapes and copies that are followed to compare the groups of one deliverable.
+const MAX_GROUP_STEPS: usize = 1_000_000;
 
 /// One glued joint as the prints see it: the prints of the two parts it bonds (`None`: a part
 /// without a digest), either way round — the same bond in another pose of the machine, another
@@ -432,11 +543,14 @@ fn coil_inventory<'d>(sites: &[CoilSite<'d>]) -> Vec<(CoilKey<'d>, usize)> {
 /// prints, each as often, as many prints without a digest, the same living hinges, the same
 /// printed coils and the same purchased items (fasteners, washers, norm panel nuts, metal
 /// springs), each as often, and the same glued joints (by the prints they bond), each as
-/// often. Prints without a digest cannot be
+/// often. Where a group is copied as one, its
+/// print differs between the poses, and the members are compared by what they are made of instead
+/// ([`compositions`]). Prints without a digest cannot be
 /// compared, so a matching pose still plans them again (an extra file rather than a lost part).
 fn same_machine(keys: &PrintKeys<'_>, a: &MachinePrints<'_>, b: &MachinePrints<'_>) -> bool {
-    a.undigested == b.undigested
-        && same_counts(&a.digested, &b.digested)
+    let prints = a.undigested == b.undigested && same_counts(&a.digested, &b.digested);
+    let parts = a.grouped.as_ref().zip(b.grouped.as_ref());
+    (prints || parts.is_some_and(|(a, b)| same_counts(a, b)))
         && a.hinges.len() == b.hinges.len()
         && b.hinges.iter().all(|(hinge, n)| {
             a.hinges
@@ -636,6 +750,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
                 coils: coil_inventory(&emit_coils[e]),
                 purchased: purchased_inventory(design, &graph),
                 glued: glued_joints(design, &graph, keys),
+                grouped: compositions(design, &graph, keys),
             };
             let same_pose = machines.iter().any(|m| same_machine(keys, m, &prints));
             repeated_pose[e] = same_pose;
