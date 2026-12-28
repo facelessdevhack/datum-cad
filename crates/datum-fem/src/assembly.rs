@@ -5,8 +5,8 @@
 //! bodies (STEP, placed in ONE frame) ─ gmsh per body (same h / local sizes / curvature)
 //!   → combined mesh (node / element offsets per body) → load case resolved on all facets
 //!   → interfaces found GEOMETRICALLY: facets of two bodies that face each other (normals
-//!     opposed within ~45°), their CENTROIDS closer than the contact distance (the fit play)
-//!     to the other body: a face smaller than the other body's facets can be missed
+//!     opposed within ~45°) where they overlap closer than the contact distance (the fit
+//!     play); each is held against the bodies' exact surfaces (`joints`)
 //!       contact model: quadrature over the slave faces (normal penalty, Coulomb friction)
 //!       tied model / bonded pair: eliminate the slave interpolation equations
 //!   → fasteners
@@ -30,8 +30,8 @@
 //!
 //! * The JOINT GAP is measured only where a CONTACT interface has faces that touch in the
 //!   design (modelled gap ≤ [`CLOSED_GAP`], or a third of the contact distance when less).
-//!   [`AssemblyReported::joint_gap`] is `None` unless each mesh level has such an interface;
-//!   the two levels' interfaces are NOT matched and can be two different joints.
+//!   [`AssemblyReported::joint_gap`] is the largest over the interfaces measured on both mesh
+//!   levels, [`AssemblyReported::gaps_missed`] names the others that touch.
 //!
 //! ## Why geometric interfaces
 //!
@@ -335,7 +335,7 @@ pub struct AssemblyReported {
     /// The largest load deflection (envelope) and its body.
     pub max_deflection: Extremum,
     pub deflection_body: usize,
-    /// The largest joint gap over all interfaces and both levels; `None` when a level measured none.
+    /// The largest joint gap over the interfaces that both levels measured; `None` without one.
     pub joint_gap: Option<Extremum>,
     /// The contact interfaces (`a`, `b`) that touch in the design and whose gap was not measured
     /// on both levels.
