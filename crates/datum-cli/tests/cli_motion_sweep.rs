@@ -442,7 +442,7 @@ fn a_linkage_swept_through_its_flat_pose_is_not_decided() {
         "{out}"
     );
     assert!(
-        out.contains("close to -2.99° the linkage can go two ways"),
+        out.contains("close to -3.00° the linkage can go two ways"),
         "{out}"
     );
     assert!(!out.contains("FAIL"), "{out}");

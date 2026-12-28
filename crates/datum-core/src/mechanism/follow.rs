@@ -27,7 +27,7 @@ const MAX_ITERATIONS: usize = 60;
 const HALVED_ITERATIONS: usize = 20;
 /// The most work one motion of the drivers may take: solver iterations, a check counting as
 /// two. A crank turned half round to within [`STUCK_MM`] of a flat pose takes about 300.
-const WORK: usize = 4_000;
+const WORK: usize = 2_500;
 /// A loop is closed when no residual is above this (mm).
 const CLOSED_MM: f64 = CONVERGED_MM * 1e3;
 

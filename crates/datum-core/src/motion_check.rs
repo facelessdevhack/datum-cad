@@ -1363,10 +1363,13 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 }
                 None => Some(plan),
             };
+            // Where samples took all the work a pose may, no more are solved between them: the
+            // sweep does not pass any more, and an interval without a pose is never certified.
+            let spent = undecided::out_of_work(&sweep.undecided);
             let mut pose_at = |q: f64| {
                 solved_at
                     .entry(q.to_bits())
-                    .or_insert_with(|| at(q).0)
+                    .or_insert_with(|| if spent { None } else { at(q).0 })
                     .clone()
             };
             note_motion(&format!("joint {j}: midpoints"), t_sub);

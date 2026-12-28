@@ -80,5 +80,68 @@ pub(super) fn sorted_out(
     (failed, undecided)
 }
 
+/// Whether samples are undecided because their work was used up.
+pub(super) fn out_of_work(undecided: &[Undecided]) -> bool {
+    undecided.iter().any(|u| u.why == Halt::OutOfWork)
+}
+
 /// Two samples that stop this near to each other (mm or rad) stop at the same place.
 const SAME_PLACE: f64 = 1e-2;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discharge::Status;
+
+    #[test]
+    fn only_loops_shown_not_to_close_are_a_failure() {
+        // Value: protects=samples past a pose with two ways, or out of work, are never a failure and
+        // never a pass, and are told as one stretch; fails_when=they are counted with the loops that
+        // do not close, or dropped; why_new=every sample without a pose was a failure;
+        // seam=Sweep::status
+        let stop = |q: f64| {
+            let (why, at) = match q {
+                q if q < 1.0 => return None,
+                q if q < 2.0 => (Halt::Ends, 1.0),
+                q if q < 4.0 => (Halt::TwoWays, 2.0 + 1e-6 * q),
+                _ => (Halt::OutOfWork, 4.0 + 0.1 * q),
+            };
+            let at = vec![(7, 0, 0.0), (3, 0, at)];
+            Some(Stop { why, at })
+        };
+        let (failed, undecided) = sorted_out(3, &[0.5, 1.5, 2.5, 3.0, 3.5, 5.0, 6.0], stop);
+        assert_eq!(failed, [0.5, 1.5]);
+        let told: Vec<_> = undecided
+            .iter()
+            .map(|u| (u.from, u.to, u.samples))
+            .collect();
+        assert_eq!(told, [(2.5, 3.5, 3), (5.0, 6.0, 2)]);
+        assert!(out_of_work(&undecided) && !out_of_work(&undecided[..1]));
+        let text = undecided[0].text(|v| format!("{v:.2}mm"));
+        assert!(
+            text.contains("from driver 2.50mm to 3.50mm (3 samples)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("close to 2.00mm the linkage can go two ways"),
+            "{text}"
+        );
+        let mut sweep = crate::motion_check::Sweep {
+            joint: 3,
+            lo: 0.0,
+            hi: 6.0,
+            moved_with: vec![3],
+            samples: 7,
+            pairs: Vec::new(),
+            out_of_range: Vec::new(),
+            unsolved: Vec::new(),
+            undecided,
+            springs: Vec::new(),
+            statics: Vec::new(),
+            spring_diagnostics: Vec::new(),
+        };
+        assert_eq!(sweep.status(), Status::Indeterminate);
+        sweep.unsolved = failed;
+        assert_eq!(sweep.status(), Status::Fail);
+    }
+}
