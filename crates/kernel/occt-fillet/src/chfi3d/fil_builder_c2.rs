@@ -297,11 +297,14 @@ impl Builder {
         // It is checked if the fillets have a commonpoint on a common arc.
         // This edge is the pivot of the bevel or the knee.
         let (cp1, cp2) = (s1.cp(s1.i_fa_arc()), s2.cp(s2.i_fa_arc()));
-        // (Where the one with the other concavity ends at an arc, that is enough: `close_inverted_corner` asks for no more.
-        // OCCT asks the one that comes first, and which one does is chance.)
-        let inverted = (stat1, stat2) == (ChFiDSState::OnSame, ChFiDSState::OnDiff) && cp2.is_on_arc();
-        if !cp1.is_on_arc() && !(self.repaired && inverted) {
-            return self.more_three_corner_of_two(index);
+        if !cp1.is_on_arc() {
+            // (Where the one with the other concavity ends at an arc of the face beside the first one, that is enough:
+            // `close_inverted_corner` asks for no more. OCCT asks the one that comes first, and which one does is chance.)
+            let inverted = self.repaired && (stat1, stat2) == (ChFiDSState::OnSame, ChFiDSState::OnDiff) && cp2.is_on_arc();
+            let beside = face_in_ds(dstr, s1.sd.get().index(s1.i_fa_arc()))?;
+            if !inverted || beside.is_null() || edge_in_face(cp2.arc()?, &beside)?.is_none() {
+                return self.more_three_corner_of_two(index);
+            }
         }
         let mut pivot = None;
         if cp1.is_on_arc() && cp2.is_on_arc() && cp1.arc()?.is_same(cp2.arc()?) {
