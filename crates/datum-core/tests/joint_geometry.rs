@@ -1,8 +1,9 @@
 //! The closed formulas behind the joint proofs, against the same geometry sampled or integrated.
 
 use datum_core::joint::{
-    ball_pose, flatted_width, joint_sites, prove_analytic, receiver_clear_height, ring_segment,
-    size_tolerance, snap_numbers_with, AnalyticProof, JointKind, JointRange, JointSpec, JointStyle,
+    ball_pose, flatted_width, joint_sites, prove_analytic, receiver_clear_height, retention_margin,
+    ring_segment, size_tolerance, snap_numbers_with, AnalyticProof, JointKind, JointRange,
+    JointSpec, JointStyle,
 };
 use std::f64::consts::{FRAC_PI_2, TAU};
 
@@ -98,6 +99,7 @@ fn above_the_clear_height_nothing_meets_the_receiver() {
     let cases = [
         ball("10mm, 20deg, 30deg, keyed"),
         ball("10mm, 20deg, 360deg, snap, pla"),
+        ball("12mm, 15deg, 45deg, snap_locked, pla"),
         joint(
             "hinge_joint(8mm, 12mm, -30deg, 60deg, keyed)",
             ["barrel", "pin"],
@@ -110,6 +112,10 @@ fn above_the_clear_height_nothing_meets_the_receiver() {
     for (spec, _) in cases {
         let (dm, label) = (spec.dims, spec.label());
         let r = dm.receiver_width / 2.0;
+        let mut rims = vec![(1.0, dm.lip_top), (1.0, -dm.receiver_bottom)];
+        if let Some(lock) = spec.lock() {
+            rims.push((lock.dims.r_outer / r, lock.dims.z_collar[2]));
+        }
         let (up, rim): (Vec<[f64; 3]>, Vec<[f64; 2]>) = match spec.range {
             JointRange::Ball { tilt, .. } => (
                 steps(40)
@@ -128,7 +134,7 @@ fn above_the_clear_height_nothing_meets_the_receiver() {
         let highest = (up.iter())
             .flat_map(|n| rim.iter().map(move |p| (n, p)))
             .flat_map(|(n, p)| {
-                [dm.lip_top, -dm.receiver_bottom].map(|z| p[0] * n[0] + p[1] * n[1] + z * n[2])
+                (rims.iter()).map(move |(wide, z)| wide * (p[0] * n[0] + p[1] * n[1]) + z * n[2])
             })
             .fold(f64::NEG_INFINITY, f64::max);
         let clear = receiver_clear_height(&spec);
@@ -148,9 +154,11 @@ fn above_the_clear_height_nothing_meets_the_receiver() {
 #[test]
 fn retention_is_looked_at_as_far_as_the_neck_can_tilt_in_any_direction() {
     for args in [
+        "6mm, 0deg, 45deg, keyed",
         "6mm, 10deg, 30deg, keyed",
+        "10mm, 0deg, 60deg, keyed",
         "10mm, 20deg, 30deg, keyed",
-        "40mm, 0deg, 60deg, keyed",
+        "40mm, 0deg, 66deg, keyed",
         "10mm, 20deg, 360deg, snap, pla",
     ] {
         let (spec, proof) = ball(args);
@@ -170,7 +178,7 @@ fn retention_is_looked_at_as_far_as_the_neck_can_tilt_in_any_direction() {
                 }
             })
         };
-        let (farthest, toward) = steps(180)
+        let stops: Vec<(f64, f64)> = steps(180)
             .map(|t| t * FRAC_PI_2)
             .map(|psi| {
                 let (mut free, mut met) = (0.0, 1.55);
@@ -184,15 +192,39 @@ fn retention_is_looked_at_as_far_as_the_neck_can_tilt_in_any_direction() {
                 }
                 (free, psi)
             })
-            .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a });
-        let stop = proof.reach.expect("a ball has a stop").stop;
+            .collect();
+        let (farthest, toward) =
+            (stops.iter().copied()).fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a });
+        let reach = proof.reach.expect("a ball has a stop");
         assert!(
-            (stop - farthest).abs() < 5e-3,
-            "ball_joint({args}): the neck tilts by {:.1}° toward {:.0}°, retention is looked at up to {:.1}°: a \
-             pose between them that lets go is not reported",
+            (reach.stop - farthest).abs() < 5e-3,
+            "ball_joint({args}): the neck tilts by {:.1}° toward {:.0}°, retention is looked at up to {:.1}°",
             farthest.to_degrees(),
             toward.to_degrees(),
-            stop.to_degrees()
+            reach.stop.to_degrees()
+        );
+        let JointRange::Ball { twist, .. } = spec.range else {
+            unreachable!()
+        };
+        if spec.style != JointStyle::Keyed {
+            continue;
+        }
+        let least = (stops.iter())
+            .flat_map(|&(stop, psi)| steps(60).map(move |t| (t * stop, psi)))
+            .flat_map(|(phi, psi)| {
+                steps(20).map(move |t| ball_pose(phi, psi, twist * (2.0 * t - 1.0)))
+            })
+            .map(|turn| turn.map(|row| row[1]))
+            .map(|flats| flatted_width(dm.d - tol, dm.flats - tol, flats, [1.0, 0.0, 0.0]))
+            .fold(f64::INFINITY, f64::min);
+        let held = least >= dm.opening + tol + retention_margin(&spec.sizing) - 1e-6;
+        assert_eq!(
+            reach.escape.is_none(),
+            held,
+            "ball_joint({args}): the slot is {:.3} mm wide, the ball at least {least:.3} mm in every pose its neck \
+             can reach; datum says: {:?}",
+            dm.opening + tol,
+            reach.escape
         );
     }
 }
@@ -204,6 +236,7 @@ fn a_stiffer_filament_scales_the_force_and_not_the_strain() {
         [1000.0, 3000.0].map(|e| snap_numbers_with(&spec.dims, spec.kind, 0.2, 0.2, e));
     assert!(
         (stiff.insertion / soft.insertion - 3.0).abs() < 1e-9
+            && (stiff.pullout / soft.pullout - 3.0).abs() < 1e-9
             && (stiff.strain / soft.strain - 1.0).abs() < 1e-9,
         "{soft:?} at 1000 MPa, {stiff:?} at 3000 MPa: `size_fingers` scales the one by the modulus and leaves \
          the other"

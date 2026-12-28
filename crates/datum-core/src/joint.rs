@@ -287,6 +287,7 @@ impl JointSpec {
         }
     }
 
+    /// (mover, receiver)
     pub fn feature_names(&self) -> (&'static str, &'static str) {
         if self.ext.peg {
             ("peg", "socket")
@@ -1382,7 +1383,7 @@ pub fn placed_joint_frame(
     Ok(Transform::from_frame(&f_placed).compose(&Transform::from_frame(&f_base).inverse()))
 }
 
-/// Through `move` / `rotate` only.
+/// `(index into Design::joints, side)`; through `move` / `rotate` only.
 pub fn trace_feature(design: &Design, shape: ShapeId) -> Option<(usize, JointSide)> {
     let mut cur = shape;
     for _ in 0..=design.shapes.len() {
@@ -1719,7 +1720,8 @@ fn bearing(
     })
 }
 
-/// `a` is held, `b` is pulled away from it. `labels`: the arguments' names, for messages.
+/// `a` is held, `b` is pulled away from it with `tension` (N, > 0). Both are placed builder features, fused into
+/// `part` in its own frame. `labels`: the arguments' names, for messages.
 pub fn tension_bearings(
     design: &mut Design,
     part: ShapeId,
@@ -1901,7 +1903,7 @@ pub enum Certified {
 }
 
 /// Proves `f >= threshold` in a box. `lower(centre, ρ, f(centre))` must be a lower bound of `f` over a box whose
-/// points are all within `ρ = radius(half widths, centre)` of its centre.
+/// points are all within `ρ = radius(half widths, centre)` of its centre. Rounding of 1e-9 of the threshold is allowed.
 pub fn certify_min(
     lo: [f64; 3],
     hi: [f64; 3],
@@ -2010,7 +2012,7 @@ fn matmul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     m
 }
 
-/// `cos_a`: |n·u|.
+/// `cos_a`: |n·u| of unit vectors.
 pub fn flatted_width_at(d: f64, w: f64, cos_a: f64) -> f64 {
     let cos_a = cos_a.clamp(0.0, 1.0);
     let cos_b = (w / d).clamp(0.0, 1.0);
@@ -2020,7 +2022,7 @@ pub fn flatted_width_at(d: f64, w: f64, cos_a: f64) -> f64 {
     d * (cos_a.acos() - cos_b.acos()).cos()
 }
 
-/// Along `u`, of a ball with two flats `w` apart whose normal is `n`.
+/// Along `u`, of a ball with two flats `w` apart whose normal is `n` (both unit).
 pub fn flatted_width(d: f64, w: f64, n: [f64; 3], u: [f64; 3]) -> f64 {
     flatted_width_at(d, w, (n[0] * u[0] + n[1] * u[1] + n[2] * u[2]).abs())
 }
@@ -2307,7 +2309,7 @@ pub struct AnalyticProof {
 pub struct Reach {
     /// The largest tilt before the neck touches the rim, worst case.
     pub stop: f64,
-    /// A pose up to that tilt without retention.
+    /// A pose up to that tilt without retention, or that retention up to it could not be decided.
     pub escape: Option<String>,
 }
 
@@ -2682,11 +2684,12 @@ fn reach_of(spec: &JointSpec, t: &Tol) -> Option<Reach> {
             [stop, std::f64::consts::TAU, tw],
             threshold,
             |c: &[f64; 3], rho: f64, _v: f64| {
+                let r = ball_pose(c[0], c[1], c[2]);
                 if c[0] - rho > stop {
                     return UNREACHABLE;
                 }
-                let r = ball_pose(c[0], c[1], c[2]);
-                flatted_width_at(d_min, w_min, (r[0][1].abs() + rho).min(1.0))
+                let nearest = (r[0][1].abs().min(1.0).acos() - rho).max(0.0);
+                flatted_width_at(d_min, w_min, nearest.cos())
             },
             ball_pose_radius,
             |p: &[f64; 3]| {
@@ -7318,7 +7321,8 @@ pub struct JointScope {
     pub graph: crate::assembly::AssemblyGraph,
 }
 
-/// Where, in the world, the feature may pass through the receiver when it snaps in. `None`: a keyed joint.
+/// Where, in the world, the feature may pass through the receiver when it snaps in along the joint's axis.
+/// `deflection`: the proven worst case ([`snap_deflection`]). `None`: a keyed joint, or the kernel failed.
 pub fn certified_region(
     spec: &JointSpec,
     deflection: f64,

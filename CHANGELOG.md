@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed
 
 - **A keyed ball joint is checked as far as its neck can really tilt.** The stop was taken toward the two sides of the slot; toward the slot's corner the
-  neck tilts farther (46.5° and not 38.2° for a Ø40 mm ball), and nothing was checked there. W0720 names the right angle now.
+  neck tilts farther (46.6° and not 38.2° for `ball_joint(40mm, 0deg, 60deg, keyed)`), and nothing was checked there.
 
 ### Internal
 
