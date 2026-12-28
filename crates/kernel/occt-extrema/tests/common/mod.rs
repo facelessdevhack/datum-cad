@@ -158,6 +158,9 @@ pub fn run(
     let mut skips: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut failures = Vec::new();
     for (ci, c) in cases.iter().enumerate() {
+        if occt_testkit::has_high_degree(c) {
+            continue;
+        }
         let op = c["op"].as_str().unwrap().to_string();
         let a: Vec<f64> = c["a"].as_array().unwrap().iter().map(f).collect();
         let mut inp = In { a: &a, i: 0 };

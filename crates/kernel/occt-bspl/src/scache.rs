@@ -1,9 +1,11 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplSLib_Cache (ported from BSplSLib_Cache.cxx/.hxx): the Taylor polynomial of one patch of a B-spline
-//! surface around the patch centre, rebuilt only when (u, v) leaves the patch.
+//! surface around the patch centre, rebuilt only when (u, v) leaves the patch. Above [`MOST_FOR_POWERS`] in one direction
+//! the poles on that patch instead.
 
 use crate::bsplslib::{self as sl, rational_derivative};
 use crate::cache::CacheParams;
+use crate::high_degree::{self, MOST_FOR_POWERS};
 use crate::{plib, Coords, Error, MAX_DEGREE};
 
 /// Runs `$body` with a cleared stack buffer of at least `$n` doubles (OCCT's NCollection_LocalArray is not
@@ -113,10 +115,16 @@ impl SurfaceCache {
         let nu = self.params_u.periodic_normalization(u);
         let nv = self.params_v.periodic_normalization(v);
         let slu = 0.5 * self.params_u.span_length;
-        let ssu = self.params_u.span_start + slu;
         let slv = 0.5 * self.params_v.span_length;
-        let ssv = self.params_v.span_start + slv;
-        ((nu - ssu) / slu, (nv - ssv) / slv)
+        (self.from_middle(&self.params_u, nu) / slu, self.from_middle(&self.params_v, nv) / slv)
+    }
+
+    /// How far a parameter is from the middle of its span. (That may have no more digits than the parameter: with the poles of
+    /// the patch, whose ends are places of their own, it is counted from the start.)
+    #[inline(always)]
+    fn from_middle(&self, params: &CacheParams, x: f64) -> f64 {
+        let half = 0.5 * params.span_length;
+        if self.has_poles() { (x - params.span_start) - half } else { x - (params.span_start + half) }
     }
 
     /// toLocalParams: (local u, local v, 1/half span u, 1/half span v).
@@ -124,13 +132,15 @@ impl SurfaceCache {
     fn local(&self, u: f64, v: f64) -> (f64, f64, f64, f64) {
         let nu = self.params_u.periodic_normalization(u);
         let nv = self.params_v.periodic_normalization(v);
-        let slu = 0.5 * self.params_u.span_length;
-        let ssu = self.params_u.span_start + slu;
-        let slv = 0.5 * self.params_v.span_length;
-        let ssv = self.params_v.span_start + slv;
-        let iu = 1.0 / slu;
-        let iv = 1.0 / slv;
-        ((nu - ssu) * iu, (nv - ssv) * iv, iu, iv)
+        let iu = 1.0 / (0.5 * self.params_u.span_length);
+        let iv = 1.0 / (0.5 * self.params_v.span_length);
+        (self.from_middle(&self.params_u, nu) * iu, self.from_middle(&self.params_v, nv) * iv, iu, iv)
+    }
+
+    /// Whether it holds the poles of the patch, not the powers of the parameters.
+    #[inline(always)]
+    pub fn has_poles(&self) -> bool {
+        self.params_u.degree.max(self.params_v.degree) > MOST_FOR_POWERS
     }
 
     /// D0.
@@ -147,6 +157,11 @@ impl SurfaceCache {
         let is_max_u = du > dv;
         let (min_d, max_d) = (du.min(dv), du.max(dv));
         let (min_p, max_p) = if is_max_u { (lv, lu) } else { (lu, lv) };
+        if self.has_poles() {
+            let mut r = [0.0; 4];
+            self.evaluate(lu, lv, 0, 0, &mut r);
+            return [r[0], r[1], r[2]];
+        }
         if min_d == 1 {
             if !self.is_rational {
                 let mut tc = [0.0f64; 6];
@@ -225,6 +240,21 @@ impl SurfaceCache {
     ) {
         let dim = if self.is_rational { 4 } else { 3 };
         let cols = self.cols;
+        if self.has_poles() {
+            // (From -1 to 1 over the patch, so that a derivative is half as large as over 0 to 1.)
+            let along = |x: f64, last: i32, degree: i32, dim: usize, poles: &[f64], out: &mut [f64]| {
+                high_degree::evaluate(0.5 * (x + 1.0), last, degree, dim, poles, out);
+                for (k, row) in out.chunks_exact_mut(dim).enumerate().take(last as usize + 1) {
+                    let half = 0.5f64.powi(k as i32);
+                    row.iter_mut().for_each(|x| *x *= half);
+                }
+            };
+            along(max_p, max_deriv, max_deg, cols, &self.poles_weights, tc);
+            for (row, out) in tc.chunks_exact(cols).zip(result.chunks_exact_mut(row_stride)).take(max_deriv as usize + 1) {
+                along(min_p, min_deriv, min_deg, dim as usize, row, out);
+            }
+            return;
+        }
         plib::eval_polynomial(max_p, max_deriv, max_deg, cols as i32, &self.poles_weights, tc);
         plib::eval_polynomial(min_p, min_deriv, min_deg, dim, tc, result);
         if max_deriv > 0 {
@@ -247,7 +277,7 @@ impl SurfaceCache {
         let (du, dv) = (self.params_u.degree, self.params_v.degree);
         let is_max_u = du > dv;
         let (min_d, max_d) = (du.min(dv), du.max(dv));
-        if min_d == 1 && !self.is_rational {
+        if min_d == 1 && !self.is_rational && !self.has_poles() {
             let (min_p, max_p) = if is_max_u { (lv, lu) } else { (lu, lv) };
             let mut tc = [0.0f64; 12];
             plib::eval_poly1_n::<6>(&mut tc, &self.poles_weights, max_d as usize * 6, max_d, max_p);

@@ -12,6 +12,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   coordinates would lose detail, datum writes the affected file in ASCII and reports `W0517`.
   Use `--ascii-stl` to request text files explicitly.
 
+## [0.46.5.0] - 2026-12-28
+
+### Fixed
+
+- **Splines of a degree above 14 are where they should be.** Their points were off by up to 0.02 mm at degree 25, and a body of 12,000 mm³ was measured
+  0.19 mm³ wrong and stated as exact. Up to degree 14 nothing changes, not a bit (#162).
+- **The area that a part and a FEM region share is no longer 0 where the two cross in rings that are nearly parallel.** What cannot be told is an error
+  now; a part that only touches the region has the area 0 (#229).
+- **The centre of mass counts a place that several solids hold once**, in any order of the solids (#105).
+- **`surface_area` of a face without its seam is an error**; it said 100 mm² for 360.
+- **The viewer measures the length of an ellipse right**; it was off by up to 2 %.
+
 ## [0.46.4.0] - 2026-12-28
 
 ### Added

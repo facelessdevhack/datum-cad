@@ -2757,7 +2757,8 @@ pub trait GeometryBackend {
     }
 
     /// The total face area (mm²) of shape `h`, over the exact faces (as
-    /// [`GeometryBackend::volume`]), no meshing. The retained-joint ATTACHMENT proof reads the
+    /// [`GeometryBackend::volume`]), no meshing; an `Err` where it is not known to a part in a
+    /// million. The retained-joint ATTACHMENT proof reads the
     /// contact area of a feature with the rest of its part from it (`(A(f) + A(rest) −
     /// A(part)) / 2`). A backend that cannot measure returns an `Err` (the default; the
     /// [`StubBackend`] inherits it) — mapped to *indeterminate*, never a fabricated area.
@@ -2830,11 +2831,12 @@ pub trait GeometryBackend {
         self.measure_bbox(h)
     }
 
-    /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of solid `h`.
+    /// The world-space VOLUMETRIC centroid (mm) — the true center of mass — of `h`.
     /// The OCCT backend measures it over the same closed surface as [`GeometryBackend::volume`]
     /// (the shim's `measure.cpp`), so it is the geometry's real centroid, NOT the AABB midpoint.
-    /// A shape with an open surface ([`GeometryBackend::has_open_surface`]) has none, and one
-    /// that is not known to 1e-4 mm is none: an `Err`.
+    /// A place in several solids of `h` counts once. A shape with an open surface
+    /// ([`GeometryBackend::has_open_surface`]) has none, and one that is not known to 1e-4 mm is
+    /// none: an `Err`.
     ///
     /// This is the reference assembly-motion inference pins the mating-axis SIGN from (the
     /// moving centroid projected on the axis relative to the static one). The AABB midpoint is

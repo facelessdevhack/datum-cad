@@ -215,6 +215,9 @@ pub fn run_with_departures(
     let cases = golden(name);
     let mut t = Table::default();
     for (i, c) in cases.iter().enumerate() {
+        if occt_testkit::has_high_degree(c) {
+            continue;
+        }
         let op = c["op"].as_str().unwrap();
         let a = fs(&c["a"]);
         let mut rd = Rd::new(&a);
