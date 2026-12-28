@@ -828,11 +828,13 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103, #110, #138, #139, #142, #143, #148,
 #149, #151, #153 to #155, #157, #172, #178, #179, #184 to #186, #195 to #199, #203, #208, #217, #218, #220, #231, #232, #234, #239, #243, #244, #246,
-#258, #260, #264, #266, #271, #295, #304, #318, #319, #322, #324, #327, #328, #330, #331, #333, #337, #338, #340, #341, #343 to #347, #352 to #354,
-#356, #358, #359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402. Worst first:
-wrong geometry or results that pass ().
+#258, #260, #264, #266, #271, #295, #304, #318, #319, #322, #324, #327, #328, #333, #338, #340, #341, #343 to #347, #352 to #354, #356, #358, #359,
+#361, #363 to #365, #367, #368, #371, #372, #374 to #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402. Worst first: wrong geometry or
+results that pass ().
 
 ## Completed
+
+- **[P2] Fusion push: checks, deletions, rebuilds (#330, #331, #337, #370)** — **Completed:** v0.46.12.0 (2026-12-28). The assembly document keeps the checks that passed with the parts and the scripts they ran on, documents that cannot be told apart are named and not called removed, and held values are left out of `structure`.
 
 - **[P3] An unreliable test of the viewer's log (#401)** — **Completed:** v0.46.11.0 (2026-12-28). The lines are caught by one subscriber for the whole test program and kept for each thread, so a test beside it cannot switch them off.
 
