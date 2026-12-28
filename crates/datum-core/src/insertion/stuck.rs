@@ -144,7 +144,7 @@ impl SpringSearch<'_> {
         if threads.any(|s| gone(s.hole) && stays(s.thread)) {
             return true;
         }
-        let left_behind = |h: usize| geom.loose(h, after) && !geom.loose(h, present);
+        let left_behind = |h: usize| self.is_left_behind(h, after) && !geom.loose(h, present);
         if geom.hardware().any(|h| after[h] && left_behind(h)) {
             return true;
         }
@@ -184,14 +184,20 @@ impl SpringSearch<'_> {
     }
 
     /// Whether a screw is not tilted out of the state `present`, although it might be: some part gets
-    /// out in no order, so that changes nothing. (It takes minutes on a large machine.)
+    /// out in no order, so that changes nothing. (It takes minutes on a large machine; and so does the
+    /// question, which is only asked where a screw stayed in or a bought part is around.)
     pub(super) fn waits_for_the_verdict(
         &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> bool {
+        let geom = self.geom;
+        let bought = |m: usize| geom.bought(m) || geom.aboard.goes_along(m);
+        let doubt = !self.judged.tilts_blocked.borrow().is_empty()
+            || (1..geom.graph.parts.len()).any(|m| present[m] && bought(m));
         // (Where paths with turns are looked at some of what stays may yet leave.)
-        let waits = !self.tilt_always && !self.widen && self.some_stay(backend, present);
+        let asked = doubt && !self.tilt_always && !self.widen;
+        let waits = asked && self.some_stay(backend, present);
         self.tilt_left_out |= waits;
         waits
     }
@@ -204,8 +210,12 @@ impl SpringSearch<'_> {
         let left = known.unwrap_or_else(|| {
             let began = std::time::Instant::now();
             let left = self.left_in_every_order(backend, present);
-            let what = "  mounting search: what gets out in no order";
-            crate::ride_assembly::note(what, began);
+            if crate::ride_assembly::profiling() {
+                let stays = self.stays(&left).map(|x| self.in_words(x));
+                let stays = stays.collect::<Vec<_>>().join(", ");
+                let what = format!("  mounting search: what gets out in no order ({stays})");
+                crate::ride_assembly::note(&what, began);
+            }
             left
         });
         let some = self.stays(&left).next().is_some();
@@ -257,7 +267,7 @@ impl SpringSearch<'_> {
                 }
             }
             // (What costs more is only asked of what is still in then.)
-            for way in [Alone::Straight, Alone::RoundACorner, Alone::Tilted] {
+            for way in [Alone::Straight, Alone::Tilted, Alone::RoundACorner] {
                 if !out.is_empty() {
                     break;
                 }
@@ -280,6 +290,18 @@ impl SpringSearch<'_> {
         }
     }
 
+    /// Whether `h` is a nut that lies loose in the state `present`, for its part is out, and that might have
+    /// left with that and its panel as one.
+    fn is_left_behind(&self, h: usize, present: &[bool]) -> bool {
+        let geom = self.geom;
+        let panel = geom.item(h).and_then(|i| geom.aboard.part(i.members[0]));
+        let leaves_with_others = |m: usize| {
+            !self.fixed[m]
+                && (!self.carry_plans.is_empty() || self.plain(m) && !self.scene.is_spring_seat(m))
+        };
+        geom.loose(h, present) && panel.is_some_and(leaves_with_others)
+    }
+
     /// Whether the hardware `h` leaves the state `left`.
     fn hardware_gets_out(
         &mut self,
@@ -287,9 +309,8 @@ impl SpringSearch<'_> {
         h: usize,
         left: &[bool],
     ) -> bool {
-        // (A nut whose part is out may have left with that. A leaf that stands there relaxed is another
-        // body than with more parts in.)
-        self.geom.loose(h, left)
+        // (A leaf that stands there relaxed is another body than with more parts in.)
+        self.is_left_behind(h, left)
             || match self.hardware_way(backend, left, h) {
                 Ok(way) => way.is_some(),
                 Err(_) => self.scene.a_leaf_stands_relaxed(left),
@@ -336,10 +357,9 @@ impl SpringSearch<'_> {
             let hub =
                 !bent && self.attached[m].is_empty() && self.scene.torsion_hub(&everything, m);
             let way = self.rigid_way(backend, (m, k), &there);
-            if hub || way.is_ok_and(|[rigid, _]| rigid == Status::Pass) {
-                if self.clears_the_springs(backend, (m, k), left) {
-                    return true;
-                }
+            let clear = hub || way.is_ok_and(|[rigid, _]| rigid == Status::Pass);
+            if clear && self.clears_the_springs(backend, (m, k), left) {
+                return true;
             }
         }
         false
@@ -739,15 +759,16 @@ impl SpringSearch<'_> {
             let more = (more > 0).then(|| format!("{more} more"));
             and_list(&names.chain(more).collect::<Vec<_>>())
         };
-        if never_in.is_empty() {
-            let left: Vec<usize> = self.stays(self.stuck.left.as_deref()?).collect();
-            return (left.len() > 1 && !carried)
-                .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
-        }
         let of_a_carry = |m: usize| {
             let mut plans = self.carry_plans.values();
             plans.any(|p| p.closer == m || p.carriers.contains(&m))
         };
+        if never_in.is_empty() {
+            let left: Vec<usize> = self.stays(self.stuck.left.as_deref()?).collect();
+            let with_a_carry = carried && left.iter().any(|&m| of_a_carry(m));
+            return (left.len() > 1 && !with_a_carry)
+                .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
+        }
         let said = |n: &&NeverIn| !n.past.is_empty() && !(carried && of_a_carry(n.member));
         let kept: Vec<&NeverIn> = never_in.iter().filter(said).collect();
         let each = kept.iter().take(SAID).map(|n| {
