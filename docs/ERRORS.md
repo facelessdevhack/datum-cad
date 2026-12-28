@@ -3635,11 +3635,19 @@ The bounded mounting search could not establish clearance or a supported
 transition, prove that the closure can hold preload, or finish within its cap.
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
-Other mounting orders can remain open for verification. Environment geometry
-(`reference(…)`, imports) that is fixed to one part or nested with it goes along with that part and is in
-the way like it; what is fixed to several parts or to none has a step of its own. Only the place the machine
-stands in (`place(…)`) has none, and is in the way of nothing but what goes into it, and in after that; or of
-everything, where a spring bears on it.
+Other mounting orders can remain open for verification.
+
+Where a part goes in at no point of any order, the line `INDETERMINATE: …` of `datum assembly`
+and `datum verify` names it and what is always in its way: "`cap` (part #5) goes in neither
+straight nor round a corner in any order: `cord` (part #6) is always in its way". Move one of
+the two. Where one is a bought part that the machine stands in, write the `place(cord);` that
+the line ends with.
+
+Environment geometry (`reference(…)`, imports) that is fixed to one part or nested with it goes
+along with that part and is in the way like it; what is fixed to several parts or to none has a
+step of its own. Only the place the machine stands in (`place(…)`) has none, and is in the way
+of nothing but what goes into it, and in after that; or of everything, where a spring bears on
+it.
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and

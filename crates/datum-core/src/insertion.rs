@@ -1169,7 +1169,8 @@ fn solve_order_located(
         if springs && bought.any() {
             let several = bought.of_several_bodies(design, graph);
             for count in [Some(Count::Apart), several.then_some(Count::Each)] {
-                let Some(count) = count.filter(|_| !order.is_ordered()) else {
+                let asked = !order.is_ordered() && !judged.whatever_is_bought.get();
+                let Some(count) = count.filter(|_| asked) else {
                     break;
                 };
                 let with_steps = solve(count, Wanted::Order);
@@ -2793,7 +2794,6 @@ fn solve_spring_order(
         again_budget: rigid_path::Budget::full_ones(SpringSearch::TILTS * SpringSearch::TILT),
         tilted: BTreeSet::new(),
         tilt_limited: false,
-        tilts_blocked: BTreeMap::new(),
         tilt_always: false,
         tilt_left_out: false,
         stuck: Default::default(),
@@ -2874,9 +2874,12 @@ fn solve_spring_order(
         searched = search.withdraw(backend, present.clone());
     }
     // (A witnessed conflict has to stand where every path has been tried.)
-    let no_order = searched.is_err()
-        && !is_error(&searched)
-        && search.has_no_order(backend, &present);
+    let no_order =
+        searched.is_err() && !is_error(&searched) && search.has_no_order(backend, &present);
+    if wanted == Wanted::Verdict {
+        let for_all = no_order && search.has_no_order_without_the_bought(backend, &present);
+        judged.whatever_is_bought.set(for_all);
+    }
     if let (Err(standard), false) = (searched.clone(), no_order) {
         // Retry only after the existing path families have had their full search.
         // A failed state or bench order may now have additional legal moves.
@@ -3521,8 +3524,6 @@ struct SpringSearch<'a> {
     tilted: BTreeSet<usize>,
     /// Whether one of them reached a limit.
     tilt_limited: bool,
-    /// What kept a screw from being tilted out ([`stuck`]).
-    tilts_blocked: BTreeMap<usize, Vec<stuck::Blocked>>,
     /// Whether screws are tilted although some part gets out in no order, and whether one was not.
     tilt_always: bool,
     tilt_left_out: bool,
@@ -4387,37 +4388,7 @@ impl SpringSearch<'_> {
                 let Ok(releases) = self.scene.hold_transition(present, &after) else {
                     continue;
                 };
-                let mark = backend.arena_mark();
-                let planned = self.fastener_lead(backend, present, m).and_then(|lead| {
-                    let search = rigid_path::Search {
-                        moving: &[(lead.body, lead.bounds)],
-                        fixed: &lead.obstacles,
-                        shares: &|_, _| Shares::HARDWARE,
-                        envelopes: &lead.springs,
-                        joints: &[],
-                        pivot: lead.pivot,
-                        preferred: &[lead.outward],
-                        budget: &self.rigid_budget,
-                        turned: None,
-                        unmeasured: &Default::default(),
-                    };
-                    let start = RigidWaypoint {
-                        offset: lead.outward.map(|d| d * lead.lead),
-                        ..Default::default()
-                    };
-                    let path = search.find(backend, start, true, seed_only)?;
-                    Some((
-                        Candidate {
-                            axis: lead.outward,
-                            retraction: lead.lead,
-                            pre: None,
-                        },
-                        path,
-                    ))
-                });
-                if let Err(e) = backend.arena_truncate(mark) {
-                    return Err(self.warning(&e.message));
-                }
+                let planned = self.threaded_path_out(backend, present, m, seed_only)?;
                 let Some((candidate, path)) = planned else {
                     continue;
                 };
@@ -4447,6 +4418,47 @@ impl SpringSearch<'_> {
         Ok(false)
     }
 
+    /// Screw `m` out of its thread in the state `present`, and on a path with turns from there. `quick`: as
+    /// in [`Self::path_out`].
+    fn threaded_path_out(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        m: usize,
+        quick: bool,
+    ) -> Result<Option<(Candidate, RigidPath)>, crate::diag::Diagnostic> {
+        let mark = backend.arena_mark();
+        let planned = self.fastener_lead(backend, present, m).and_then(|lead| {
+            let search = rigid_path::Search {
+                moving: &[(lead.body, lead.bounds)],
+                fixed: &lead.obstacles,
+                shares: &|_, _| Shares::HARDWARE,
+                envelopes: &lead.springs,
+                joints: &[],
+                pivot: lead.pivot,
+                preferred: &[lead.outward],
+                budget: &self.rigid_budget,
+                turned: None,
+                unmeasured: &Default::default(),
+            };
+            let start = RigidWaypoint {
+                offset: lead.outward.map(|d| d * lead.lead),
+                ..Default::default()
+            };
+            let path = search.find(backend, start, true, quick)?;
+            let candidate = Candidate {
+                axis: lead.outward,
+                retraction: lead.lead,
+                pre: None,
+            };
+            Some((candidate, path))
+        });
+        match backend.arena_truncate(mark) {
+            Ok(()) => Ok(planned),
+            Err(e) => Err(self.warning(&e.message)),
+        }
+    }
+
     /// A path with turns of `group` with what goes along, out of the state `present`: of what is there
     /// and not `after` it. `quick`: only the poses that cost little.
     fn path_out(
@@ -4458,7 +4470,8 @@ impl SpringSearch<'_> {
     ) -> Result<Option<RigidPath>, crate::diag::Diagnostic> {
         let gone = present.iter().zip(after).map(|(p, a)| *p && !a);
         let gone: Vec<bool> = gone.collect();
-        let Some(mut moving) = advanced::solids(self.geom, self.geom.with_load(group)) else {
+        let load = self.geom.with_load(group).into_iter();
+        let Some(mut moving) = advanced::solids(self.geom, load.filter(|&x| present[x])) else {
             return Ok(None);
         };
         let Some(hardware) = self.scene.carried_hardware(&gone) else {
@@ -8113,6 +8126,10 @@ struct Judged {
     pieces: pieces::Pieces,
     /// The bodies for which no path with turns was found past those others ([`stuck`]).
     no_path: std::cell::RefCell<BTreeSet<[Vec<Handle>; 2]>>,
+    /// What kept a printed screw from being tilted out, by its member.
+    tilts_blocked: std::cell::RefCell<BTreeMap<usize, Vec<stuck::Blocked>>>,
+    /// Whether some part goes in in no order wherever the bought parts go in.
+    whatever_is_bought: std::cell::Cell<bool>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,
 }

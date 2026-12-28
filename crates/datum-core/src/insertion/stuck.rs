@@ -6,8 +6,7 @@
 //! in the way ([`SpringSearch::does_more`] is the one place that says so):
 //!
 //! - a spring asks for it ([`crate::spring_mount::Scene::asks_for`]): it bears on it, is guided or kept by
-//!   it, is let go against it, or opens to where it stands;
-//! - with it a closing member is let go that is held by hand, and only one is held at a time;
+//!   it, or is let go against it (its closing member is held by hand without it, and only one is at a time);
 //! - it holds others together that leave as one: a group, a unit of a carry;
 //! - a printed screw can be tilted out of it as long as it is there.
 //!
@@ -105,7 +104,6 @@ impl SpringSearch<'_> {
         let gone = |m: usize| m < members && present[m] && !after[m];
         let stays = |m: usize| m < members && after[m];
         if step.carry.is_some()
-            || !step.releases.is_empty()
             || (0..members).any(|m| gone(m) && self.scene.asks_for(m))
         {
             return true;
@@ -137,10 +135,8 @@ impl SpringSearch<'_> {
         // What hangs on one part alone holds nothing together, and leaves along no way that the part does
         // not have. But a group is put together on its largest part.
         let mate = mates.first().filter(|&&m| !self.fixed[m]);
-        mate.is_some_and(|&m| {
-            let size = |m: usize| super::pieces::volume(&geom.boxes[m]);
-            geom.with_load(&[own]).len() > 1 || size(own) >= size(m)
-        })
+        let size = |m: usize| super::pieces::volume(&geom.boxes[m]);
+        mate.is_some_and(|&m| size(own) >= size(m))
     }
 
     /// Nothing gets out of the state `present`: whether that is so in every order.
@@ -278,7 +274,7 @@ impl SpringSearch<'_> {
                 }
             }
         }
-        self.gets_out_of_its_thread(backend, m, left)
+        self.may_be_tilted_out(backend, m, left)
     }
 
     /// Whether `m`, with what goes along, clears the springs of the state `left` on its way `k`, as far as
@@ -332,6 +328,16 @@ impl SpringSearch<'_> {
             }
         }
         false
+    }
+
+    /// Whether screw `m` may be tilted out past what is `left`, as far as that is known.
+    fn may_be_tilted_out(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        left: &[bool],
+    ) -> bool {
+        !self.still_blocks_the_tilt(m, left) && self.gets_out_of_its_thread(backend, m, left)
     }
 
     /// The straight way of screw `m` out of its thread, and that thread.
@@ -515,17 +521,29 @@ impl SpringSearch<'_> {
     ) -> bool {
         let alone = self.stay_on_their_own(backend, whole);
         let geom = self.geom;
-        let on_a_path = |search: &Self, m: usize, there: &[bool]| {
-            !search.scene.is_spring_seat(m) && advanced::free_to_remove(geom, there, &[m])
-        };
-        if alone.iter().any(|(m, there)| !on_a_path(self, *m, there)) {
-            return true;
+        // Which kind of path may lead it out: from its place, or from the end of its thread. (Of a thread
+        // in another part that leaves nothing is asked here.)
+        let mut open = Vec::new();
+        for (m, there) in alone {
+            let from_its_place =
+                !self.scene.is_spring_seat(m) && advanced::free_to_remove(geom, &there, &[m]);
+            let turned_out = self.gets_out_of_its_thread(backend, m, &there);
+            let is_in = |s: &SpringScrew| there[s.hole] && there[s.thread];
+            if turned_out && !self.screws[m].iter().any(is_in) {
+                continue;
+            }
+            if !from_its_place && !turned_out {
+                return true;
+            }
+            open.push((m, there, from_its_place, turned_out));
         }
         // (A limit of its own: what is spent here is not missing where there is an order.)
         let limit = std::mem::replace(&mut self.rigid_budget, rigid_path::Budget::full());
-        let none = alone.into_iter().any(|(m, there)| {
+        let none = open.into_iter().any(|(m, there, from_its_place, turned_out)| {
             let mut stays = there.clone();
-            geom.with_load(&[m]).into_iter().for_each(|x| stays[x] = false);
+            geom.with_load(&[m])
+                .into_iter()
+                .for_each(|x| stays[x] = false);
             let of = |s: &[bool]| -> Vec<Handle> {
                 let there = (0..s.len()).filter(|&x| s[x]);
                 there.map(|x| geom.handles[x]).collect()
@@ -535,9 +553,18 @@ impl SpringSearch<'_> {
             if self.judged.no_path.borrow().contains(&key) {
                 return true;
             }
+            if self.rigid_budget.spent() {
+                return false;
+            }
             let found = [true, false].into_iter().any(|quick| {
-                let path = self.path_out(backend, &[m], (&there, &stays), quick);
-                !matches!(path, Ok(None))
+                let mut path = || self.path_out(backend, &[m], (&there, &stays), quick);
+                let found = from_its_place && !matches!(path(), Ok(None));
+                found
+                    || turned_out
+                        && !matches!(
+                            self.threaded_path_out(backend, &there, m, quick),
+                            Ok(None)
+                        )
             });
             if !found {
                 self.judged.no_path.borrow_mut().insert(key);
@@ -545,6 +572,38 @@ impl SpringSearch<'_> {
             !found
         });
         self.rigid_budget = limit;
+        none
+    }
+
+    /// [`Self::has_no_order`] of a machine without the bought parts that go along with another one: then
+    /// there is none either with a step for each of them.
+    pub(super) fn has_no_order_without_the_bought(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        whole: &[bool],
+    ) -> bool {
+        let geom = self.geom;
+        let bought = |x: usize| match geom.item(x) {
+            Some(item) => item.members.iter().any(|&m| geom.aboard.goes_along(m)),
+            None => geom.aboard.goes_along(x),
+        };
+        let without = |state: &[bool]| -> Vec<bool> {
+            let there = state.iter().enumerate();
+            there.map(|(x, s)| *s && !bought(x)).collect()
+        };
+        let whole = without(whole);
+        let known = self.stuck.left.take();
+        let Some(left) = known.as_deref().map(without) else {
+            return false;
+        };
+        let attached = vec![Vec::new(); self.attached.len()];
+        let attached = std::mem::replace(&mut self.attached, attached);
+        let left = self.left_in_every_order(backend, &left);
+        let some = self.stays(&left).next().is_some();
+        self.stuck.left = Some(left);
+        let none = some && self.has_no_order(backend, &whole);
+        self.attached = attached;
+        self.stuck.left = known;
         none
     }
 
@@ -600,7 +659,7 @@ impl SpringSearch<'_> {
             !bent && self.plain(m) && self.out_of_the_thread(there, (m, *k)).is_ok()
         };
         let ways: Vec<usize> = ways.filter(straight).collect();
-        let in_way = |k: usize| {
+        let mut in_way = |k: usize| {
             let blocks = |o: &usize| {
                 let mut alone = vec![false; there.len()];
                 (alone[m], alone[*o]) = (true, true);
@@ -609,7 +668,14 @@ impl SpringSearch<'_> {
             };
             others.iter().copied().filter(blocks).collect::<Vec<usize>>()
         };
-        ways.into_iter().map(in_way).min_by_key(Vec::len).unwrap_or_default()
+        let found: Vec<Vec<usize>> = ways.into_iter().map(&mut in_way).collect();
+        // (Into what it sits on is no way.)
+        let mates = |o: &usize| {
+            let mut edges = self.geom.graph.edges.iter();
+            edges.any(|e| (e.a, e.b) == (m, *o) || (e.a, e.b) == (*o, m))
+        };
+        let into = |past: &Vec<usize>| (past.iter().any(mates), past.len());
+        found.into_iter().min_by_key(into).unwrap_or_default()
     }
 
     /// That in words. Where no part stays by itself: which ones keep each other out.
@@ -645,7 +711,8 @@ impl SpringSearch<'_> {
     /// Whether what kept screw `m` from being tilted out in an earlier state still does in the state
     /// `present`.
     pub(super) fn still_blocks_the_tilt(&self, m: usize, present: &[bool]) -> bool {
-        let Some(known) = self.tilts_blocked.get(&m) else {
+        let known = self.judged.tilts_blocked.borrow();
+        let Some(known) = known.get(&m) else {
             return false;
         };
         let there = present.iter().zip(&self.geom.handles);
@@ -671,7 +738,9 @@ impl SpringSearch<'_> {
             false => met.obstacles,
         };
         let springs = (all || met.springs).then(|| springs.to_vec());
-        let known = self.tilts_blocked.entry(m).or_default();
-        known.push(Blocked { by, springs });
+        let mut known = self.judged.tilts_blocked.borrow_mut();
+        known.entry(m).or_default().push(Blocked { by, springs });
+        // (It was taken for one that may get out.)
+        self.stuck.left = None;
     }
 }

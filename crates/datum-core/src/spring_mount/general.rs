@@ -183,17 +183,6 @@ impl GeneralInstalled {
             if keepers.iter().flatten().any(|k| *k == Some(m)))
     }
 
-    /// How far (mm) a printed leaf opens when its closing member is let go onto a stop, at most, and
-    /// its bounds then. (No other of these springs opens.)
-    pub(super) fn opens_onto_a_stop(&self) -> Option<(f64, BBox)> {
-        match &self.mount {
-            Mount::Leaf(p, relaxed) => {
-                Some((p.leaf.free_height() - self.pose.length, relaxed.bounds))
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn is_torsion_hub(&self, present: &[bool], moving: usize) -> bool {
         matches!(self.mount, Mount::Torsion)
             && self.pose.members.b == moving

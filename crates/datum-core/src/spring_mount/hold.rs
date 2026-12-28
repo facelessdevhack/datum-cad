@@ -34,7 +34,7 @@
 use super::{Scene, SpringStep, AXIAL_EPS};
 use crate::assembly::world_interface_frame;
 use crate::diag::Diagnostic;
-use crate::geom::{BBox, GeometryBackend};
+use crate::geom::GeometryBackend;
 use crate::ir::ConnectorKind;
 use std::collections::BTreeMap;
 
@@ -427,44 +427,25 @@ impl Scene<'_> {
     }
 
     /// Whether the springs ask for member `m` as more than an obstacle, so that one may be installed with
-    /// `m` there and not without it: it bears on `m`, or is guided or hooked on with it; `m` is joined to
-    /// a closing member that is let go onto a stop ([`Self::released`], [`Self::rail_release`]); or `m`
-    /// stands where that opens to, which what goes in later must leave free.
+    /// `m` there and not without it: it bears on `m`, or is guided or hooked on with it, or `m` is joined to
+    /// a closing member that is let go onto a stop ([`Self::released`], [`Self::rail_release`]). (Where that
+    /// opens to is on the way it goes in: what stands there is in its way before and after.)
     pub(crate) fn asks_for(&self, m: usize) -> bool {
-        // Its members, its guide, and how far and from where it opens onto a stop.
-        let coils = self.springs.iter().map(|s| {
-            let open = s.pose.coil.free_length() - s.pose.length();
-            let guide = s.pose.guide.map(|g| g.member);
-            (s.pose.members, guide, Some((open, s.body.bounds)))
-        });
+        let coils = self.springs.iter();
+        let coils = coils.map(|s| (s.pose.members.b, s.pose.guide.map(|g| g.member)));
         let general = self.general.iter();
-        let general = general.map(|s| (s.pose.members, s.coil_guide(), s.opens_onto_a_stop()));
+        let general = general.map(|s| (s.pose.members.b, s.coil_guide()));
         let slides = |b: usize| {
             self.mates(b).any(|(_, kind)| {
-                matches!(kind, ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. })
-            })
-        };
-        let reaches = |of: &BBox, open: f64| {
-            // (A millimetre for what a release is measured with.)
-            let more = open.abs() + 1.0;
-            let wide = BBox {
-                min: of.min.map(|x| x - more),
-                max: of.max.map(|x| x + more),
-            };
-            self.members.get(m).is_some_and(|own| {
-                crate::assembly_collision::box_separation(&own.bounds, &wide).is_none()
+                matches!(
+                    kind,
+                    ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
+                )
             })
         };
         self.installs(m)
-            || coils.chain(general).any(|(members, guide, opens)| {
-                let b = members.b;
-                let in_the_way = |(open, body): (f64, BBox)| {
-                    let closer = self.members.get(b).is_some_and(|c| reaches(&c.bounds, open));
-                    closer || reaches(&body, open)
-                };
-                guide == Some(m)
-                    || slides(b)
-                        && (self.mates(b).any(|(o, _)| o == m) || opens.is_some_and(in_the_way))
+            || coils.chain(general).any(|(b, guide)| {
+                guide == Some(m) || slides(b) && self.mates(b).any(|(o, _)| o == m)
             })
     }
 

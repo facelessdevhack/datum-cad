@@ -541,6 +541,21 @@ impl RootReport<'_> {
         if let Some(order) = self.order.filter(|o| o.mounting_pose.is_some()) {
             crate::report::line(format_args!("mounting order: {}", order.detail));
         }
+        // (Its diagnostics are of one place in the search. The detail says what goes in in no order, and
+        // what to write where the machine only stands in that.)
+        let unordered = |o: &&InsertionOrder| !o.is_ordered() && !o.chain_diagnostics.is_empty();
+        if let Some(order) = self.order.filter(unordered) {
+            crate::report::finding(
+                "mounting order",
+                if order.has_no_order() {
+                    Status::Fail
+                } else {
+                    Status::Indeterminate
+                },
+                order.outcome.label(),
+                &order.detail,
+            );
+        }
         joint::worst(
             status,
             render(self.scoped, source, self.springs, self.motion, self.order),
