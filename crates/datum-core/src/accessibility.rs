@@ -93,6 +93,7 @@
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
+use crate::fitted::Piece;
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle, Placements,
 };
@@ -528,28 +529,17 @@ struct BoltedFastener {
 /// checked. A self-bolting screw is nonsensical (it clamps a part to itself), so this
 /// is benign; it is recorded here so the coverage gap is explicit.
 fn bolted_fasteners(design: &Design, graph: &AssemblyGraph) -> Vec<BoltedFastener> {
-    let n = graph.parts.len();
-    let mut out = Vec::new();
-    for e in &graph.edges {
-        if e.a >= n || e.b >= n {
-            continue;
-        }
-        let Some(conn) = design.connectors.get(e.connector) else {
-            continue;
-        };
-        if let Some(fastener) = conn.fastener() {
-            // Only check a fastener that resolves to a real standard part.
-            if design.standard_parts.get(fastener).is_some() {
-                out.push(BoltedFastener {
-                    a: e.a,
-                    b: e.b,
-                    connector: e.connector,
-                    fastener,
-                });
-            }
-        }
-    }
-    out
+    let all = crate::fitted::list(design, graph, &[]).into_iter();
+    let screws = all.filter_map(|f| match f.piece {
+        Piece::Screw(fastener) => Some(BoltedFastener {
+            a: f.joins[0],
+            b: f.joins[1],
+            connector: f.connector,
+            fastener,
+        }),
+        _ => None,
+    });
+    screws.collect()
 }
 
 /// Check ONE bolted fastener: build its tool-clearance cylinder and scan every other

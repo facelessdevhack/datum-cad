@@ -300,7 +300,7 @@ pub(super) fn no_order(stuck: Vec<StuckHardware>) -> InsertionOrder {
 }
 
 /// The [`Reach`] of the bolt of `conn`, which has a place of its own: it stands on the line of the mate
-/// frame `w` with its tip at `tip` ([`crate::assembly_export::fastener_pose`]), screwed into the placed
+/// frame `w` with its tip at `tip` ([`crate::fitted::Fitted::pose`]), screwed into the placed
 /// solid `into`, its head on `clamped`.
 pub(super) fn located(
     design: &Design,

@@ -1072,20 +1072,16 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             trouble: vec![None; n],
             carried: vec![false; n],
         };
-        for site in crate::assembly_export::panel_nut_sites(design, graph) {
-            let p = site.panel;
+        let fitted = crate::fitted::list(design, graph, &[]);
+        for nut in fitted.into_iter().filter(|f| f.piece.is_panel_nut()) {
+            let p = nut.goes_with.member();
             let Some(Some(panel)) = handles.get(p).copied() else {
                 continue; // the panel itself is unresolved: its pairs are unmeasured anyway
             };
-            match crate::assembly_export::place_panel_nut(
-                design,
-                graph,
-                base_solved,
-                &site,
-                backend,
-            )
-            .and_then(|nut| backend.compound(&[panel, nut]).map_err(|e| e.message))
-            {
+            let nut = nut.placed(design, (graph, base_solved), &handles, backend);
+            let with_it =
+                (nut.solid).and_then(|h| backend.compound(&[panel, h]).map_err(|e| e.message));
+            match with_it {
                 Ok(c) => {
                     handles[p] = Some(c);
                     nuts.carried[p] = true;

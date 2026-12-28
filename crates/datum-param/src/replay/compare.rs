@@ -390,10 +390,12 @@ fn compare_point<B: GeometryBackend>(
             let graph = datum_core::assembly::build_graph_for(design, r);
             let solved = datum_core::assembly::solve(design, &graph);
             let names = datum_core::assembly::member_display_names(design, &graph);
-            datum_core::assembly_export::place_hardware(design, &graph, &solved, &p, names, backend)
-                .map(|(f, n)| {
-                    f.into_iter()
-                        .chain(n)
+            let fitted = datum_core::fitted::bodies(design, &graph, &names);
+            let at = (&graph, &solved);
+            datum_core::assembly_export::place_hardware(design, at, &p, fitted, backend)
+                .map(|items| {
+                    items
+                        .into_iter()
                         .map(|i| (i.name, i.handle))
                         .collect::<Vec<_>>()
                 })

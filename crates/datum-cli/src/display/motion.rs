@@ -806,20 +806,15 @@ fn widen(drag: &mut Drag, made: &Made, assembled: &Assembled, report: &JointRepo
     });
 }
 
-/// By member, the nodes that stand where it does: bolts, washers and nuts go with the first part
-/// of their connector.
+/// By member, the nodes that stand where it does, with what is fitted into it.
 fn nodes(assembled: &Assembled, here: &Deliverable<'_>) -> Vec<Vec<u32>> {
     let placed = &assembled.placed;
     let mut nodes: Vec<Vec<u32>> = (placed.members.iter())
         .map(|node| node.iter().copied().collect())
         .collect();
-    let edges = &here.graph.edges;
-    let fasteners = (placed.fasteners.iter()).map(|f| (f.node, edges.get(f.edge)));
-    let nuts =
-        (placed.nuts.iter()).map(|n| (n.node, edges.iter().find(|e| e.connector == n.connector)));
-    for (node, edge) in fasteners.chain(nuts) {
-        if let Some(with) = edge.and_then(|e| nodes.get_mut(e.a)) {
-            with.push(node);
+    for piece in datum_core::fitted::bodies(&here.design, &here.graph, &[]) {
+        if let Some(with) = nodes.get_mut(piece.goes_with.member()) {
+            with.extend(placed.node_of(&piece));
         }
     }
     nodes
