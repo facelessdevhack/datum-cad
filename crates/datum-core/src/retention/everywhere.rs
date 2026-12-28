@@ -3,9 +3,9 @@
 //! does, an angle at which it comes off.
 
 use super::bore::{placed, Rod};
-use super::plan_view::{Arc, Solid};
+use super::plan_view::{Arc, Extent, Solid};
 use super::slide_off::Scene;
-use super::wall::{Pair, Place, MAX_WORK};
+use super::wall::{Pair, Place, Slid, MAX_WORK, PLACE_WORK};
 use super::{boxes_overlap, way_round};
 use crate::assembly::Transform;
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
@@ -19,6 +19,10 @@ use std::rc::Rc;
 const BEFORE_MM: f64 = 0.5;
 /// Of how many angles at which nothing is seen in the way the way off is certified.
 const TRIED: usize = 3;
+/// How many parts are asked by themselves, at how many places, and how long at each.
+const QUICK_STOPS: usize = 6;
+const QUICK_PLACES: usize = 4;
+const QUICK_WORK: usize = PLACE_WORK / 4;
 /// The largest step (rad) in which a part is turned to such an angle, the farthest (mm) any point of
 /// it moves in one, and the most steps.
 const TURN_STEP: f64 = 3.0 * PI / 180.0;
@@ -60,76 +64,190 @@ pub(super) enum Gap {
     Open,
 }
 
-/// The slide with both bodies read, and what is known of it.
+/// The slide, and what is known of it.
 pub(super) struct Everywhere<'a> {
     slide: Slide<'a>,
-    pair: Pair,
-    /// The angles it can turn to.
+    /// The angles it can turn to, and how far (mm) it slides at most.
     turns: Vec<Arc>,
+    to: f64,
+    /// Both bodies, once all of them were read.
+    pair: Option<Pair>,
     pub(super) work: usize,
 }
 
+/// Where the parts of a machine are read from.
+pub(super) struct Source<'a, 'b, B> {
+    pub scene: &'a Scene<'b>,
+    pub backend: &'a mut B,
+    pub seen: &'a mut Seen,
+}
+
 impl<'a> Everywhere<'a> {
-    /// `turns`: the angles the claimant's joint can take; `to`: how far (mm) it slides at most.
-    pub(super) fn read(
-        scene: &Scene,
-        backend: &mut impl GeometryBackend,
-        seen: &mut Seen,
-        slide: Slide<'a>,
-        (turns, to): (Vec<Arc>, f64),
-    ) -> Everywhere<'a> {
-        let frame = slide.rod.frame();
-        if seen.frame.as_ref() != Some(frame) {
-            *seen = Seen {
+    pub(super) fn new(slide: Slide<'a>, turns: Vec<Arc>, to: f64) -> Everywhere<'a> {
+        Everywhere {
+            slide,
+            turns,
+            to,
+            pair: None,
+            work: 0,
+        }
+    }
+
+    /// The claimant's body and the `stops`: the parts of both that may meet at all.
+    fn read(&self, from: &mut Source<impl GeometryBackend>, stops: &[usize]) -> Pair {
+        let frame = self.slide.rod.frame();
+        if from.seen.frame.as_ref() != Some(frame) {
+            *from.seen = Seen {
                 frame: Some(*frame),
                 parts: BTreeMap::new(),
             };
         }
         let home = frame.inverse();
+        let own = self.own_turns();
+        let slid = Slid {
+            up: self.slide.up(),
+            far: self.to,
+            play: self.slide.most_room(self.to),
+            turns: &own,
+        };
+        let extents = |of: &[usize]| -> Vec<(usize, Extent)> {
+            let extent = |&m: &usize| {
+                let b = from.scene.bboxes.get(m).copied().flatten()?;
+                Some((m, Extent::of(&b, &home)))
+            };
+            of.iter().filter_map(extent).collect()
+        };
+        let (moving, still) = (extents(self.slide.moving), extents(stops));
+        let meets = |a: &Extent, b: &Extent| slid.meet(a, b);
+        let own: Vec<usize> = (moving.iter())
+            .filter(|(_, a)| still.iter().any(|(_, b)| meets(a, b)))
+            .map(|p| p.0)
+            .collect();
+        let other: Vec<usize> = (still.iter())
+            .filter(|(_, b)| moving.iter().any(|(_, a)| meets(a, b)))
+            .map(|p| p.0)
+            .collect();
+        // (All at once is faster than one by one.)
+        let new = own.iter().chain(&other);
+        let new = new.filter(|m| !from.seen.parts.contains_key(m));
+        let handles: Vec<Handle> = new
+            .filter_map(|&m| from.scene.handles.get(m).copied().flatten())
+            .collect();
+        from.backend.collision_meshes(&handles);
         // (A part without a mesh proves nothing: it is left out.)
         let mut read = |of: &[usize]| -> Vec<Rc<Solid>> {
             let mut solid = |&m: &usize| {
-                let known = seen.parts.entry(m).or_insert_with(|| {
-                    let h = scene.handles.get(m).copied().flatten()?;
-                    Some(Rc::new(Solid::read(m, &mesh_of(backend, h)?, &home)))
+                let known = from.seen.parts.entry(m).or_insert_with(|| {
+                    let h = from.scene.handles.get(m).copied().flatten()?;
+                    Some(Rc::new(Solid::read(m, &mesh_of(from.backend, h)?, &home)))
                 });
                 known.clone()
             };
             of.iter().filter_map(&mut solid).collect()
         };
-        let (moving, still) = (read(slide.moving), read(slide.stops));
-        let play = slide.most_room(to);
-        Everywhere {
-            pair: Pair::new(moving, still, slide.up(), play),
-            slide,
-            turns,
-            work: 0,
-        }
+        let (a, b) = (read(&own), read(&other));
+        Pair::new(a, b, slid)
     }
 
-    /// The part that holds the claimant wherever it can be, somewhere on its slide between `from`
-    /// and `to` (mm); else what keeps it from being shown.
-    pub(super) fn wall(&mut self, (from, to): (f64, f64)) -> Result<Vec<usize>, Gap> {
+    /// The stops to ask by themselves: what it runs into first, then those whose boxes its own come to
+    /// first after `before` (mm), those beside it from the start on last.
+    fn first(&self, from: &Source<impl GeometryBackend>, before: f64) -> Vec<usize> {
+        let home = self.slide.rod.frame().inverse();
+        let extent = |m: usize| {
+            let b = from.scene.bboxes.get(m).copied().flatten()?;
+            Some(Extent::of(&b, &home))
+        };
+        let own = self.own_turns();
+        let slid = Slid {
+            up: self.slide.up(),
+            far: self.to,
+            play: self.slide.most_room(self.to),
+            turns: &own,
+        };
+        let moving: Vec<Extent> = self
+            .slide
+            .moving
+            .iter()
+            .filter_map(|&m| extent(m))
+            .collect();
+        let met = |&m: &usize| -> Option<(bool, f64, usize)> {
+            let stop = extent(m)?;
+            let ways = moving.iter().filter(|part| slid.meet(part, &stop));
+            let first = ways.map(|part| slid.first(part, &stop)).reduce(f64::min)?;
+            Some((first <= before, first, m))
+        };
+        let mut out: Vec<(bool, f64, usize)> = Vec::new();
+        out.extend(self.slide.stops.iter().skip(1).filter_map(met));
+        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let first = self.slide.stops.first().copied();
+        let next = out.into_iter().map(|o| o.2);
+        first.into_iter().chain(next).take(QUICK_STOPS).collect()
+    }
+
+    /// The part that holds the claimant wherever it can be, somewhere on its slide from `from` (mm)
+    /// on; else what keeps it from being shown.
+    pub(super) fn wall(
+        &mut self,
+        source: &mut Source<impl GeometryBackend>,
+        from: f64,
+    ) -> Result<Vec<usize>, Gap> {
         let before = (from - BEFORE_MM).max(0.0);
         // (No angle at all is nothing shown.)
-        if before >= to || self.turns.is_empty() {
+        if before >= self.to || self.turns.is_empty() {
             return Err(Gap::Open);
         }
+        // Mostly one part holds it, and is a wall by itself: that is found soon, and no other part has
+        // to be read for it.
+        for stop in self.first(source, before) {
+            if self.work > MAX_WORK / 4 {
+                break;
+            }
+            let alone = self.read(source, &[stop]);
+            let found = self.wall_of(&alone, (before, from), (QUICK_PLACES, QUICK_WORK));
+            if found.is_ok() {
+                return found;
+            }
+            if self.slide.stops.len() == 1 {
+                self.pair = Some(alone);
+            }
+        }
+        let pair = match self.pair.take() {
+            Some(pair) => pair,
+            None => self.read(source, self.slide.stops),
+        };
+        let found = self.wall_of(&pair, (before, from), (usize::MAX, PLACE_WORK));
+        self.pair = Some(pair);
+        found
+    }
+
+    /// [`Self::wall`] made of the parts of `pair`, at the first `places` places, each looked at no
+    /// longer than `most`.
+    fn wall_of(
+        &mut self,
+        pair: &Pair,
+        (before, from): (f64, f64),
+        (places, most): (usize, usize),
+    ) -> Result<Vec<usize>, Gap> {
         let hub = self.slide.hub;
         let turns = self.own_turns();
         let mut gap = None;
-        for s in self.pair.places((before, to), from) {
+        let start = self.work;
+        for s in pair
+            .places((before, self.to), from)
+            .into_iter()
+            .take(places)
+        {
             let Some(room) = self.slide.room(s) else {
                 continue;
             };
-            match self.pair.at(s, &turns, room, &mut self.work) {
+            match pair.at(s, (&turns, room), (&mut self.work, most)) {
                 Place::Shut(by) => {
                     // (Several may hold it here: the one it runs into first is the one to name.)
                     let first = self.slide.stops.first().copied();
                     let met = first.filter(|&m| {
                         by.as_slice() != [m]
                             && gap.is_none()
-                            && self.pair.alone(m, s, &turns, &mut self.work)
+                            && pair.alone(m, s, &turns, &mut self.work)
                     });
                     return Ok(met.map_or(by, |m| vec![m]));
                 }
@@ -140,7 +258,7 @@ impl<'a> Everywhere<'a> {
                 }
                 Place::Open => gap = Some(Gap::Open),
             }
-            if self.work > MAX_WORK {
+            if self.work - start > MAX_WORK {
                 break;
             }
         }
@@ -173,19 +291,32 @@ impl<'a> Everywhere<'a> {
     /// The angles (rad, of the hub against the pin, from where it is drawn) at which nothing is
     /// seen in the way of the claimant between `from` and `to` (mm), those with the most room to
     /// either side first; and the part that keeps it from turning to one, where it stands.
-    pub(super) fn free_turns(&self, slid: (f64, f64)) -> Vec<(f64, Option<usize>)> {
+    pub(super) fn free_turns(
+        &mut self,
+        source: &mut Source<impl GeometryBackend>,
+        slid: (f64, f64),
+    ) -> Vec<(f64, Option<usize>)> {
         let mut turns = self.own_turns();
-        if self.turns_freely() {
+        if turns.iter().all(|a| a.0 == a.1) {
+            return Vec::new();
+        }
+        let pair = match self.pair.take() {
+            Some(pair) => pair,
+            None => self.read(source, self.slide.stops),
+        };
+        let freely = self.turns_freely();
+        if freely {
             turns = vec![(-PI, PI)];
         }
-        let blocked = |slid| way_round::blocked(&self.pair, &self.pair.passing(slid));
+        let pair = &*self.pair.insert(pair);
+        let blocked = |slid| way_round::blocked(pair, &pair.passing(slid));
         let Some((there, here)) = blocked(slid).zip(blocked((0.0, 0.0))) else {
             return Vec::new();
         };
         let ((back, on), ends) = way_round::reach(&here);
         let mut free = way_round::free(&turns, &there);
         // (The two pieces beside the half turn are one.)
-        if let (true, [first, .., last]) = (self.turns_freely(), &free[..]) {
+        if let (true, [first, .., last]) = (freely, &free[..]) {
             if first.0 == -PI && last.1 == PI {
                 let whole = (last.0, first.1 + TAU);
                 free.pop();
@@ -200,7 +331,7 @@ impl<'a> Everywhere<'a> {
         free.truncate(TRIED);
         let middle = |&(a, b): &Arc| {
             let turn = 0.5 * (a + b);
-            let ways = if self.turns_freely() {
+            let ways = if freely {
                 vec![turn, turn - TAU, turn + TAU]
             } else {
                 vec![turn]
@@ -239,43 +370,26 @@ impl<'a> Everywhere<'a> {
 
     /// Whether the claimant can turn to `turn` where it stands without running into anything, looked
     /// at in small steps. The part in the way, if not; `None` for one where the steps are too many.
-    pub(super) fn turns_to(
-        &self,
-        scene: &Scene,
-        backend: &mut impl GeometryBackend,
-        turn: f64,
-    ) -> Result<(), Option<usize>> {
-        let far = (turn.abs() * self.pair.keep() / STEP_MM).max(turn.abs() / TURN_STEP);
+    pub(super) fn turns_to(&self, turn: f64) -> Result<(), Option<usize>> {
+        let pair = self.pair.as_ref().ok_or(None)?;
+        let far = (turn.abs() * pair.keep() / STEP_MM).max(turn.abs() / TURN_STEP);
         if far > STEPS as f64 {
             return Err(None);
         }
         let steps = far.ceil().max(1.0) as usize;
-        let mut read = |of: &[usize]| -> Vec<(usize, MeshInstance)> {
-            let mesh = |&m: &usize| {
-                let h = scene.handles.get(m).copied().flatten()?;
-                Some((m, mesh_of(backend, h)?))
-            };
-            of.iter().filter_map(mesh).collect()
-        };
-        let own = read(self.slide.moving);
-        let other: Vec<(usize, MeshInstance, BBox)> = (read(self.slide.stops).into_iter())
-            .map(|(m, stop)| {
-                let b = stop.world_box();
-                (m, stop, b)
-            })
+        let beside: Vec<_> = pair
+            .beside()
+            .map(|(part, stop)| (part, stop, stop.mesh.world_box()))
             .collect();
         let runs_into = |by: f64| -> Option<usize> {
             let to = self.slide.turn_by(by);
-            own.iter().find_map(|(_, part)| {
-                let part = part.moved(&to);
-                let b = part.world_box();
-                let hit = |stop: &&(usize, MeshInstance, BBox)| {
-                    boxes_overlap(&b, &stop.2)
-                        && judge_verdict(&part, &stop.1, PRESS_FIT_ALLOWANCE, 1.0)
-                            == Verdict::Collide
-                };
-                other.iter().find(hit).map(|stop| stop.0)
-            })
+            let hit = |(part, stop, b): &&(&Solid, &Solid, BBox)| {
+                let part = part.mesh.moved(&to);
+                boxes_overlap(&part.world_box(), b)
+                    && judge_verdict(&part, &stop.mesh, PRESS_FIT_ALLOWANCE, 1.0)
+                        == Verdict::Collide
+            };
+            beside.iter().find(hit).map(|(_, stop, _)| stop.member)
         };
         let hit = (1..=steps).find_map(|k| runs_into(turn * k as f64 / steps as f64));
         hit.map_or(Ok(()), |m| Err(Some(m)))

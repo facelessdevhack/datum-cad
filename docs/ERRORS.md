@@ -989,8 +989,8 @@ like a whole one.
 
 A stop must be in the way at EVERY angle the part can turn to, and wherever its play lets it be. A
 `pivot` without a range turns to any angle, one with a range over that range. A part whose turn the
-rest of the machine ties to its drives (a link of a four-bar, a carriage on two rods) turns only as
-far as they take it. So a round flange, collar or cap holds at every angle, a tab over a lever only if it
+rest of the machine ties to its drives (a link of a four-bar, a carriage on two rods, a pinion on its
+rack) turns only as far as they take it. So a round flange, collar or cap holds at every angle, a tab over a lever only if it
 covers the whole range. Where some angle is free, the message names it: ``with its `pivot` turned by
 -60.0deg from where it is drawn, part #1 (`lever`) is off part #0 (`base`) after 10.00mm, and nothing is
 in its way over those 10.00mm (as it is drawn, it runs into part #0 after 4.05mm)``. The check is about
@@ -1018,6 +1018,8 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
 - ``… it cannot turn that far without running into part #…``: another part stops the turn. Give the
   `pivot` that range: then the stop is asked for over the range only, and the turn is checked for
   collisions.
+- ``… it is not shown that it can turn that far``: the way round to that angle is too long to be looked at
+  finely enough. Give the `pivot` the range it has.
 - ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other

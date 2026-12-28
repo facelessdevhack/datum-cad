@@ -21,7 +21,7 @@
 
 use super::body::Body;
 use super::bore::Rod;
-use super::everywhere::{Everywhere, Gap, Seen, Slide};
+use super::everywhere::{Everywhere, Gap, Seen, Slide, Source};
 use super::plan_view::Arc;
 use super::{
     boxes_overlap, decide_block, groove_engagement, mesh_lift_sweep, project, rest_overlap,
@@ -573,17 +573,16 @@ fn held(
     let key = slide_key((asked.moving, &stops), claim.axis, *length);
     let same = |k: &&Judged| k.slide == key && k.from == from && k.rod == *rod && k.turns == turns;
     let known = shared.judged.iter().find(same).map(|k| k.found.clone());
-    // (What is known to be held needs no part read.)
-    let mut all = None;
-    let read = |shared: &mut AxialShared, backend: &mut _| {
-        let turns = (turns.clone(), *length);
-        Everywhere::read(scene, backend, &mut shared.seen, slide, turns)
-    };
+    let mut all = Everywhere::new(slide, turns.clone(), *length);
     let found = match known {
         Some(found) => found,
         None => {
-            let all = all.insert(read(shared, backend));
-            let found = all.wall((from, *length));
+            let mut source = Source {
+                scene,
+                backend,
+                seen: &mut shared.seen,
+            };
+            let found = all.wall(&mut source, from);
             shared.judged.push(Judged {
                 slide: key,
                 from,
@@ -617,14 +616,15 @@ fn held(
     let joint = joint.map_or("joint", |c| c.kind.name());
     let mut kept = None;
     if or_loose {
-        let all = all.unwrap_or_else(|| read(shared, backend));
-        let turns = all.free_turns((0.0, *length));
+        let mut source = Source {
+            scene,
+            backend,
+            seen: &mut shared.seen,
+        };
+        let turns = all.free_turns(&mut source, (0.0, *length));
         for (turn, way) in turns {
             let to = all.written(turn);
-            let way = way.map_or_else(
-                || all.turns_to(scene, backend, turn),
-                |stop| Err(Some(stop)),
-            );
+            let way = way.map_or_else(|| all.turns_to(turn), |stop| Err(Some(stop)));
             let by = format!("with its `{joint}` turned by {:.1}deg", to.to_degrees());
             if let Err(way) = way {
                 let way = match way {

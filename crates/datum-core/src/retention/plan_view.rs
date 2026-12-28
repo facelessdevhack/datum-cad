@@ -6,6 +6,7 @@
 
 use crate::assembly::Transform;
 use crate::collide::MeshInstance;
+use crate::geom::BBox;
 use std::cell::OnceCell;
 use std::f64::consts::TAU;
 
@@ -45,19 +46,47 @@ fn heights(at: &[[f64; 3]; 3]) -> (f64, f64) {
     (z[0].min(z[1]).min(z[2]), z[0].max(z[1]).max(z[2]))
 }
 
-/// A part in the frame of the axis.
-pub(super) struct Solid {
-    pub member: usize,
-    mesh: MeshInstance,
-    to: Transform,
+/// The room a part takes in the frame of the axis.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Extent {
     /// From where to where it reaches along the axis.
     pub span: (f64, f64),
-    /// The levels of its faces across the axis, sorted.
-    pub levels: Vec<f64>,
     /// How far (mm) from the axis it begins (at least) and ends.
     pub radii: (f64, f64),
     /// Its box across the axis.
     pub plan: Bounds,
+}
+
+impl Extent {
+    /// Of the world box `b`, in the frame `to` maps the world to: not less than what is in it takes.
+    pub(super) fn of(b: &BBox, to: &Transform) -> Extent {
+        let mut span = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut plan = Bounds::NONE;
+        for k in 0..8 {
+            let side = |i: usize| if k >> i & 1 == 0 { b.min[i] } else { b.max[i] };
+            let p = to.apply([side(0), side(1), side(2)]);
+            span = (span.0.min(p[2]), span.1.max(p[2]));
+            plan.add([p[0], p[1]]);
+        }
+        let (Bounds(lo, hi), i) = (plan, [0, 1]);
+        let near = i.map(|i| lo[i].max(-hi[i]).max(0.0));
+        let far = i.map(|i| hi[i].max(-lo[i]));
+        Extent {
+            span,
+            radii: (near[0].hypot(near[1]), far[0].hypot(far[1])),
+            plan,
+        }
+    }
+}
+
+/// A part in the frame of the axis.
+pub(super) struct Solid {
+    pub member: usize,
+    pub mesh: MeshInstance,
+    to: Transform,
+    pub extent: Extent,
+    /// The levels of its faces across the axis, sorted.
+    pub levels: Vec<f64>,
     /// The heights of its corners, sorted, and whether all its walls between two of them stand
     /// upright. Empty where they are too many.
     bends: Vec<f64>,
@@ -78,7 +107,7 @@ impl Solid {
             far = far.max(p[0].powi(2) + p[1].powi(2));
             plan.add([p[0], p[1]]);
         }
-        let near = mesh.from_axis(to, |at| {
+        let near = mesh.near_axis(to, |at| {
             let [p, q, r] = at.map(|p| [p[0], p[1]]);
             from_axis(p, q, r)
         });
@@ -97,10 +126,12 @@ impl Solid {
             member,
             mesh: mesh.clone(),
             to: *to,
-            span,
+            extent: Extent {
+                span,
+                radii: ((near - beyond).max(0.0), far.sqrt()),
+                plan,
+            },
             levels,
-            radii: ((near - beyond).max(0.0), far.sqrt()),
-            plan,
             bends,
             upright,
             beyond,
@@ -145,7 +176,7 @@ impl Solid {
 
     /// Its outline at the level `u`, read up to `keep` mm from the axis; `None` where it has none.
     pub(super) fn at(&self, u: f64, keep: f64) -> Option<Outline> {
-        if u < self.span.0 || u > self.span.1 {
+        if u < self.extent.span.0 || u > self.extent.span.1 {
             return None;
         }
         let mut walls = Vec::new();
@@ -419,7 +450,7 @@ impl Outline {
 
     /// About how many of them [`Self::depth`] looks at.
     pub(super) fn few(&self) -> usize {
-        8 + self.walls.len() / 16
+        8 + self.walls.len() / 32
     }
 
     fn row(&self, y: f64) -> usize {

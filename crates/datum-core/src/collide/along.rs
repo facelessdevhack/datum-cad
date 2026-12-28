@@ -47,7 +47,7 @@ impl MeshInstance {
 
     /// How far (mm) at least the mesh is from the `z` axis of the frame `to` maps the world to, where
     /// `from_axis` is how far a triangle is: at most 5 % less than it is.
-    pub(crate) fn from_axis(&self, to: &Transform, from_axis: impl Fn(&[V; 3]) -> f64) -> f64 {
+    pub(crate) fn near_axis(&self, to: &Transform, from_axis: impl Fn(&[V; 3]) -> f64) -> f64 {
         let at = to.compose(&self.pose);
         let bvh = &self.mesh.bvh;
         let far = |k: u32| {

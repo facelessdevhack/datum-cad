@@ -14,9 +14,9 @@
 //!
 //! Only what is shown counts: the outlines are under-read, and what takes too long stays open.
 
-use super::plan_view::{spread, Arc, Outline, Point, Solid};
+use super::plan_view::{spread, Arc, Extent, Outline, Point, Solid};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::TAU;
 use std::rc::Rc;
 
@@ -42,7 +42,10 @@ const APART_MM: f64 = 1.0;
 const KEPT: usize = 1000;
 /// The most pieces of outline looked at for one slide, and for one place of it.
 pub(super) const MAX_WORK: usize = 50_000_000;
-const PLACE_WORK: usize = MAX_WORK / 8;
+pub(super) const PLACE_WORK: usize = MAX_WORK / 8;
+
+/// A part of the still body (`true`) or of the moving one, and the level (its bits) it is cut at.
+type Cut = (bool, usize, u64);
 
 /// The two bodies in the frame of the axis: the part that slides, along `+z` (`up` = 1) or against
 /// it (-1), and what may stop it.
@@ -54,7 +57,7 @@ pub(super) struct Pair {
     keep: f64,
     /// Which part of the still and which of the moving body come as near to the axis as each other.
     near: Vec<(usize, usize)>,
-    cuts: RefCell<BTreeMap<(bool, usize, u64), Option<Rc<Outline>>>>,
+    cuts: RefCell<BTreeMap<Cut, Option<Rc<Outline>>>>,
 }
 
 /// What a place of the slide is.
@@ -114,15 +117,47 @@ pub(super) fn without(open: &[Arc], (from, to): Arc) -> Vec<Arc> {
     left
 }
 
+/// How a body slides: along `+z` (`up` = 1) or against it (-1), `far` mm, moved to the side by `play` at
+/// most, turned by any of `turns` (the moving body's own).
+#[derive(Clone, Copy)]
+pub(super) struct Slid<'a> {
+    pub up: f64,
+    pub far: f64,
+    pub play: f64,
+    pub turns: &'a [Arc],
+}
+
+impl Slid<'_> {
+    /// Whether the moving `part` may come to the `stop` at all.
+    pub(super) fn meet(&self, part: &Extent, stop: &Extent) -> bool {
+        let by = self.up * self.far;
+        let along =
+            part.span.0 + by.min(0.0) <= stop.span.1 && stop.span.0 <= part.span.1 + by.max(0.0);
+        let play = self.play;
+        let round = part.radii.0 <= stop.radii.1 + play && stop.radii.0 <= part.radii.1 + play;
+        let still = self.turns.iter().all(|a| *a == (0.0, 0.0));
+        along && round && (!still || part.plan.common(&stop.plan) > -play)
+    }
+
+    /// How far (mm) `part` slides until it is as high as the `stop`.
+    pub(super) fn first(&self, part: &Extent, stop: &Extent) -> f64 {
+        let way = if self.up > 0.0 {
+            stop.span.0 - part.span.1
+        } else {
+            part.span.0 - stop.span.1
+        };
+        way.max(0.0)
+    }
+}
+
 impl Pair {
-    /// `play`: how far (mm) at most the moving body is ever moved to the side.
-    pub(super) fn new(moving: Vec<Rc<Solid>>, still: Vec<Rc<Solid>>, up: f64, play: f64) -> Pair {
-        let reach = |side: &[Rc<Solid>]| side.iter().map(|s| s.radii.1).fold(0.0, f64::max);
-        let keep = reach(&moving).min(reach(&still)) + 4.0 * play + 1.0;
+    pub(super) fn new(moving: Vec<Rc<Solid>>, still: Vec<Rc<Solid>>, slid: Slid) -> Pair {
+        let reach = |side: &[Rc<Solid>]| side.iter().map(|s| s.extent.radii.1).fold(0.0, f64::max);
+        let keep = reach(&moving).min(reach(&still)) + 4.0 * slid.play + 1.0;
         let mut near = Vec::new();
         for (j, stop) in still.iter().enumerate() {
             for (i, part) in moving.iter().enumerate() {
-                if part.radii.0 <= stop.radii.1 + play && stop.radii.0 <= part.radii.1 + play {
+                if slid.meet(&part.extent, &stop.extent) {
                     near.push((j, i));
                 }
             }
@@ -130,11 +165,17 @@ impl Pair {
         Pair {
             moving,
             still,
-            up,
+            up: slid.up,
             keep,
             near,
             cuts: RefCell::default(),
         }
+    }
+
+    /// The moving parts that may meet the still ones they are listed with, and those.
+    pub(super) fn beside(&self) -> impl Iterator<Item = (&Solid, &Solid)> {
+        let pair = |&(j, i): &(usize, usize)| (&*self.moving[i], &*self.still[j]);
+        self.near.iter().map(pair)
     }
 
     /// Which part of the machine a part of the still body is.
@@ -230,14 +271,15 @@ impl Pair {
         out
     }
 
-    /// The parts beside each other once the part has slid `s`, with the levels there.
+    /// The parts beside each other once the part has slid `s`, with the levels there: each two at the
+    /// level that says most, then those that are left.
     fn meets(&self, s: f64) -> Vec<Meet> {
         let by = s * self.up;
-        let mut out = Vec::new();
+        let mut out: Vec<(usize, Meet)> = Vec::new();
         for &(j, i) in &self.near {
             let (stop, part) = (&self.still[j], &self.moving[i]);
-            let lo = stop.span.0.max(part.span.0 + by);
-            let hi = stop.span.1.min(part.span.1 + by);
+            let lo = stop.extent.span.0.max(part.extent.span.0 + by);
+            let hi = stop.extent.span.1.min(part.extent.span.1 + by);
             if hi - lo <= LEVEL_MM {
                 continue;
             }
@@ -250,22 +292,29 @@ impl Pair {
             for u in within(&at, LEVELS, None) {
                 let levels = (part.same_as(u - by), stop.same_as(u));
                 if !known.contains(&levels) {
-                    known.push(levels);
-                    out.push(Meet {
+                    let meet = Meet {
                         still: j,
                         moving: i,
                         levels,
-                    });
+                    };
+                    out.push((known.len(), meet));
+                    known.push(levels);
                 }
             }
         }
-        out
+        out.sort_by_key(|m| m.0);
+        out.into_iter().map(|m| m.1).collect()
     }
 
     /// Whether the slide is shut at `s` for a part turned by any of `turns` and moved to the side by
-    /// up to `play`. `work` counts what has been looked at.
-    pub(super) fn at(&self, s: f64, turns: &[Arc], play: f64, work: &mut usize) -> Place {
-        self.shut_by(self.meets(s), (turns, play), work)
+    /// up to `play`. `work` counts what has been looked at; it may grow by `most`.
+    pub(super) fn at(
+        &self,
+        s: f64,
+        (turns, play): (&[Arc], f64),
+        (work, most): (&mut usize, usize),
+    ) -> Place {
+        self.shut_by(self.meets(s), (turns, play), (work, most))
     }
 
     /// Whether the part `stop` alone is in the way at `s` at each of `turns` of a part that is not
@@ -273,17 +322,24 @@ impl Pair {
     pub(super) fn alone(&self, stop: usize, s: f64, turns: &[Arc], work: &mut usize) -> bool {
         let mut meets = self.meets(s);
         meets.retain(|m| self.member(m.still) == stop);
-        matches!(self.shut_by(meets, (turns, 0.0), work), Place::Shut(by) if !by.is_empty())
+        let shut = self.shut_by(meets, (turns, 0.0), (work, PLACE_WORK));
+        matches!(shut, Place::Shut(by) if !by.is_empty())
     }
 
-    fn shut_by(&self, meets: Vec<Meet>, (turns, play): (&[Arc], f64), work: &mut usize) -> Place {
+    fn shut_by(
+        &self,
+        meets: Vec<Meet>,
+        (turns, play): (&[Arc], f64),
+        (work, most): (&mut usize, usize),
+    ) -> Place {
         *work += self.near.len();
         let mut look = Look {
             pair: self,
             shapes: meets.iter().map(|_| OnceCell::new()).collect(),
             meets,
+            cut: BTreeSet::new(),
             known: Vec::new(),
-            most: MAX_WORK.min(*work + PLACE_WORK),
+            most: *work + most,
             work,
         };
         look.shut(turns, play)
@@ -292,7 +348,7 @@ impl Pair {
 
 /// The heights at which a part begins, ends or has a level face.
 fn heights(part: &Solid) -> impl Iterator<Item = f64> + '_ {
-    let ends = [part.span.0, part.span.1];
+    let ends = [part.extent.span.0, part.extent.span.1];
     let all = part.levels.iter().copied().chain(ends);
     all.filter(|u| u.is_finite())
 }
@@ -335,7 +391,10 @@ fn within(ends: &[f64], most: usize, from: Option<f64>) -> Vec<f64> {
     let spare = (most / gaps.len().max(1)).clamp(1, 5);
     let parts = |&(a, b): &(f64, f64)| {
         let n = (((b - a) / APART_MM).ceil() as usize).clamp(1, spare);
-        (0..n).map(move |k| a + (b - a) * (k as f64 + 0.5) / n as f64)
+        // (On round numbers, so that a part is cut at the same levels beside each of the others.)
+        let grid = ((b - a) / (2 * n) as f64).log2().floor().exp2();
+        let round = move |u: f64| (u / grid).round() * grid;
+        (0..n).map(move |k| round(a + (b - a) * (k as f64 + 0.5) / n as f64))
     };
     gaps.iter().flat_map(parts).collect()
 }
@@ -365,6 +424,8 @@ struct Look<'a> {
     pair: &'a Pair,
     meets: Vec<Meet>,
     shapes: Vec<OnceCell<Shapes>>,
+    /// The outlines in them, as [`Pair::cuts`] has them.
+    cut: BTreeSet<Cut>,
     /// Points that settled something, the last one first.
     known: Vec<Common>,
     work: &'a mut usize,
@@ -471,8 +532,16 @@ impl Look<'_> {
         let meet = self.meets[k];
         let shapes = self.pair.outlines(&meet);
         // (Counted as if it was cut here, so that the answer hangs on this place alone.)
-        let walls = shapes.as_ref().map_or(0, |(p, s)| p.size() + s.size());
-        *self.work += 16 + 8 * walls;
+        *self.work += 16;
+        if let Some((part, stop)) = &shapes {
+            let own = (false, meet.moving, meet.levels.0.to_bits());
+            let other = (true, meet.still, meet.levels.1.to_bits());
+            for (new, of) in [(own, part), (other, stop)] {
+                if self.cut.insert(new) {
+                    *self.work += 8 * of.size();
+                }
+            }
+        }
         self.shapes[k].get_or_init(|| shapes).clone()
     }
 
@@ -526,13 +595,14 @@ impl Look<'_> {
     fn common(&mut self, turn: f64, aside: Point, enough: f64) -> Seen {
         let mut best: Option<Common> = None;
         let back = |p: Point| turned([p[0] - aside[0], p[1] - aside[1]], -turn);
-        // What settled something before is often not far; what is too little here, but not by much,
-        // does for a smaller stretch, and that is found faster than something better.
+        // What is too little here, but not by much, does for a smaller stretch, and that is found faster
+        // than something better.
         let good = if enough > LEAST_MM {
             NEARLY * enough
         } else {
             enough
         };
+        // What settled something before is often not far.
         let mut near: Vec<(f64, Common)> = Vec::new();
         for known in self.known.clone() {
             if let Some((part, stop)) = self.shapes(known.meet) {
@@ -559,12 +629,11 @@ impl Look<'_> {
                 return Seen::Point(best);
             }
         }
-        // Those whose boxes have enough in common first, stop by stop: the first one is the one the
-        // part runs into first, and the one to name.
+        // Those whose boxes have enough in common first.
         let meets = self.meets.iter().enumerate();
         let boxes = meets.map(|(k, m)| {
-            let part = self.pair.moving[m.moving].plan.moved(turn, aside);
-            (part.common(&self.pair.still[m.still].plan), k)
+            let part = self.pair.moving[m.moving].extent.plan.moved(turn, aside);
+            (part.common(&self.pair.still[m.still].extent.plan), k)
         });
         let boxes: Vec<(f64, usize)> = boxes.filter(|b| b.0 > 0.0).collect();
         *self.work += self.meets.len();
@@ -583,11 +652,11 @@ impl Look<'_> {
             if part.plan.moved(turn, aside).common(&stop.plan) <= known {
                 continue;
             }
-            let (work, better) = scan((&part, &stop), (turn, aside), enough);
+            let (work, better) = scan((&part, &stop), (turn, aside), (enough, good));
             *self.work += work;
             if let Some((depth, at)) = better.filter(|b| b.0 > known) {
                 let found = Common { meet: k, at, depth };
-                if depth >= enough {
+                if depth >= good {
                     return Seen::Point(found);
                 }
                 best = Some(found);
@@ -597,13 +666,13 @@ impl Look<'_> {
     }
 }
 
-/// The point deepest in both outlines, the part turned and moved aside, or the first one found with
-/// `enough` round it; and how much was looked at for it. The outline of one lies in the other there,
+/// The point deepest in both outlines, the part turned and moved aside, or one of the first found with
+/// `enough` round it, or `good` in the middle of one of them; and how much was looked at for it. The outline of one lies in the other there,
 /// or the two are the same: then the middle of one lies in the other.
 fn scan(
     (part, stop): (&Outline, &Outline),
     (turn, aside): (f64, Point),
-    enough: f64,
+    (enough, good): (f64, f64),
 ) -> (usize, Option<(f64, Point)>) {
     let there = |p: Point| {
         let q = turned(p, turn);
@@ -633,6 +702,9 @@ fn scan(
         }
     }
     let mut best: Option<(f64, Point)> = starts.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0));
+    if best.is_some_and(|b| b.0 >= good) {
+        return (work, best);
+    }
     let mut try_from = |start: Point, deep: f64, work: &mut usize| {
         let (depth, at, looks) = climb(&both, start, deep, enough);
         *work += looks * few;
@@ -729,9 +801,15 @@ mod tests {
         Solid::read(1, &mesh, &Transform::IDENTITY)
     }
 
-    fn pair(moving: Solid, still: Vec<Solid>, play: f64) -> Pair {
-        let still = still.into_iter().map(Rc::new).collect();
-        Pair::new(vec![Rc::new(moving)], still, 1.0, play)
+    fn pair(moving: Vec<Solid>, still: Vec<Solid>, play: f64, turns: &[Arc]) -> Pair {
+        let [moving, still] = [moving, still].map(|all| all.into_iter().map(Rc::new).collect());
+        let slid = Slid {
+            up: 1.0,
+            far: 40.0,
+            play,
+            turns,
+        };
+        Pair::new(moving, still, slid)
     }
 
     fn ring(r: f64) -> Vec<Point> {
@@ -777,18 +855,23 @@ mod tests {
             let (wide, angle) = (random(&mut seed, 2.0, 9.0), random(&mut seed, 0.0, TAU));
             let bore = 4.0;
             let pair = pair(
-                tube(&ring(10.0), &ring(bore), (0.0, 5.0)),
+                vec![tube(&ring(10.0), &ring(bore), (0.0, 5.0))],
                 vec![
                     bar((10.0 - over, 20.0), wide, angle, (7.0, 9.0)),
                     tube(&ring(bore - play), &ring(1.0), (-1.0, 9.0)),
                 ],
                 room,
+                &[(0.0, TAU)],
             );
             let what = format!("over {over} play {play} room {room} wide {wide} at {angle}");
             let mut work = 0;
             let places = pair.places((1.0, 6.0), 2.0);
-            let shut =
-                |s: &f64| matches!(pair.at(*s, &[(0.0, TAU)], room, &mut work), Place::Shut(_));
+            let shut = |s: &f64| {
+                matches!(
+                    pair.at(*s, (&[(0.0, TAU)], room), (&mut work, MAX_WORK)),
+                    Place::Shut(_)
+                )
+            };
             let held = places.iter().any(shut);
             // (The flange has 96 sides: it is up to 0.006 mm less wide, and so is the pin.)
             assert!(!held || over > play - 0.02, "falsely held: {what}");
@@ -813,13 +896,15 @@ mod tests {
             // The tab's inner corner leaves the arm's side last.
             let reach = (0.5 * wide).atan2(inner) + (0.5 * arm / inner.hypot(0.5 * wide)).asin();
             let pair = pair(
-                bar((1.0, long), arm, at, (0.0, 5.0)),
+                vec![bar((1.0, long), arm, at, (0.0, 5.0))],
                 vec![bar((inner, 20.0), wide, at, (7.0, 9.0))],
                 0.0,
+                &[(0.0, TAU)],
             );
             let (mut work, hair) = (0, 0.1_f64.to_radians());
-            let mut held =
-                |turns: (f64, f64)| pair.at(3.0, &[turns], 0.0, &mut work) == Place::Shut(vec![1]);
+            let mut held = |turns: (f64, f64)| {
+                pair.at(3.0, (&[turns], 0.0), (&mut work, MAX_WORK)) == Place::Shut(vec![1])
+            };
             let near = 0.03 / inner;
             let what =
                 format!("at {at} long {long} inner {inner} wide {wide} arm {arm} reach {reach}");
@@ -828,5 +913,47 @@ mod tests {
             assert!(!held((-reach - hair, 0.0)), "{what}");
             assert!(!held((0.0, TAU)), "{what}");
         }
+    }
+
+    // Value: protects=the work of one question hangs on the parts that come near each other, not on all
+    // there are: a carriage on three rods with a hundred screws under a tab, beside thirty screws of
+    // the base; fails_when=every part is asked against every other one at every place (a large machine
+    // turns undecided); why_new=the budget was spent on parts far from each other; seam=none;
+    // no_claim=time
+    #[test]
+    fn many_parts_beside_the_stop_cost_little() {
+        let shifted = |ring: Vec<Point>, x: f64, y: f64| -> Vec<Point> {
+            ring.iter().map(|p| [p[0] + x, p[1] + y]).collect()
+        };
+        let at = |r: (f64, f64), (x, y): (f64, f64), span: (f64, f64)| {
+            tube(&shifted(ring(r.0), x, y), &shifted(ring(r.1), x, y), span)
+        };
+        let rods = [(0.0, 0.0), (60.0, 0.0), (30.0, 50.0)];
+        let screws = |n: usize, z: f64| -> Vec<Solid> {
+            let place = |k: usize| {
+                (
+                    -37.0 + 11.0 * (k % 12) as f64,
+                    -34.0 + 12.0 * (k / 12) as f64,
+                )
+            };
+            let free = |p: &(f64, f64)| rods.iter().all(|r| (r.0 - p.0).hypot(r.1 - p.1) > 12.0);
+            let places = (0..).map(place).filter(free).take(n);
+            places.map(|p| at((3.0, 1.0), p, (z, z + 10.0))).collect()
+        };
+        let mut moving: Vec<Solid> = rods.map(|r| at((8.0, 4.2), r, (2.0, 10.0))).into();
+        moving.extend(screws(100, 10.0));
+        let mut still: Vec<Solid> = rods.map(|r| at((4.0, 1.0), r, (-1.0, 40.0))).into();
+        still.extend(screws(30, -12.0));
+        still.push(bar((5.0, 40.0), 8.0, 1.0, (24.0, 30.0)));
+        let pair = pair(moving, still, 1.0, &[(0.0, 0.0)]);
+        let mut work = 0;
+        let mut held = |s: &f64| {
+            matches!(
+                pair.at(*s, (&[(0.0, 0.0)], 1.0), (&mut work, MAX_WORK)),
+                Place::Shut(_)
+            )
+        };
+        assert!(pair.places((3.5, 30.0), 4.0).iter().any(&mut held));
+        assert!(work < 1_000_000, "{work}");
     }
 }

@@ -8,16 +8,22 @@ use datum_occt::OcctBackend;
 
 /// The verdict on the part on the guide (part #1) sliding off, along `+` and against the axis `i`.
 fn slides_off(src: &str, i: usize) -> [(Status, String); 2] {
+    slides_off_of(1, src, i)
+}
+
+/// [`slides_off`] of part `member`, with no other part's claims measured.
+fn slides_off_of(member: usize, src: &str, i: usize) -> [(Status, String); 2] {
     let compiled = datum_core::pipeline::compile(src);
     assert!(compiled.accepted(), "{:?}\n{src}", compiled.diagnostics);
     let design = compiled.design.unwrap();
     let graph = build_graph(&design);
     let solved = solve(&design, &graph);
-    let loose = loose_parts(&design, &graph, &solved);
+    let mut loose = loose_parts(&design, &graph, &solved);
+    loose.loose.retain(|l| l.member == member);
     let report = prove_retention(&design, &graph, &solved, &loose, &mut OcctBackend::new());
     let of = |sign: f64| {
         let mut ways = report.results.iter().filter(|r| {
-            r.member == 1 && r.claim.kind == ClaimKind::Axial && r.claim.axis[i] * sign > 0.5
+            r.member == member && r.claim.kind == ClaimKind::Axial && r.claim.axis[i] * sign > 0.5
         });
         let r = ways.next().unwrap_or_else(|| panic!("no claim\n{src}"));
         (r.status, r.detail.clone())
@@ -477,9 +483,13 @@ const HALF_DEGREE: f64 = std::f64::consts::PI / 360.0;
 /// The play of the lever on its pin (mm, to one side).
 const PLAY_MM: f64 = 0.2;
 
+/// How far (mm) from the axis no part of the base may be beside a hub (bore Ø8.4) for it to be off the
+/// end of its pin: as far as its wall is read.
+const WALL_MM: f64 = 9.1;
+
 /// A lever (a boss with up to three arms) on a pin, under up to four bars that reach in from a wall
-/// all round, at different heights; some of them as far as the boss. With a range or without; either
-/// part on the ground.
+/// all round, at different heights; some of them as far as the boss. Beside its arms there may be thin
+/// posts. With a range or without; either part on the ground.
 struct Lever {
     src: String,
     arms: Vec<Slab>,
@@ -523,6 +533,20 @@ fn lever_under_bars(r: &mut Random) -> Lever {
             -wide / 2.0,
             wide / 2.0
         ));
+    }
+    for _ in 0..(r.next() % 6).saturating_sub(3) {
+        let (inner, wide, at) = (r.mm(boss + 1.0, 28.0), r.mm(0.6, 3.0), r.mm(0.0, 360.0));
+        let to = own.1 + r.mm(-1.0, 14.0);
+        let post = bar(inner, inner + wide, wide, at.to_radians(), (-1.0, to));
+        if arms.iter().all(|arm| arm.deep(0.0, &post) < -0.5) {
+            bars.push(post);
+            base.push(format!(
+                "rotate(slab({inner}mm, {}mm, {}mm, {}mm, -1mm, {to}mm), 0, 0, 1, {at}deg)",
+                inner + wide,
+                -wide / 2.0,
+                wide / 2.0
+            ));
+        }
     }
     let top = own.1 + r.mm(3.0, 16.0);
     base.push(format!(
@@ -631,17 +655,45 @@ impl Lever {
         here.contains(&true)
     }
 
-    /// How many steps next to each other the lever can be turned to and lifted straight off with
-    /// `by` mm to spare.
+    /// The angles the lever can be turned to where it stands with `by` mm to spare.
+    fn round(&self, by: f64) -> Vec<i64> {
+        let there = |t: &i64| self.deep(*t, 0.0) < -by;
+        let (first, last) = (*self.turns.start(), *self.turns.end());
+        let mut out: Vec<i64> = (0..=last).take_while(there).collect();
+        let back = if self.free { -last } else { first };
+        out.extend((back..0).rev().take_while(there));
+        out
+    }
+
+    /// Whether the angle `t` is one of `angles`, a full turn on or back for a lever that turns freely.
+    fn among(&self, angles: &[i64], t: i64) -> bool {
+        let same = |a: &i64| *a == t || (self.free && (*a - t) % 720 == 0);
+        angles.iter().any(same)
+    }
+
+    /// How many steps next to each other the lever can be turned to where it stands and lifted
+    /// straight off with `by` mm to spare.
     fn straight(&self, by: f64) -> usize {
-        let heights = self.heights();
+        let (heights, round) = (self.heights(), self.round(by));
         let (mut most, mut run) = (0, 0);
         for t in self.turns.clone() {
-            let clear = heights.iter().all(|&s| self.deep(t, s) < -by);
+            let clear = self.among(&round, t) && heights.iter().all(|&s| self.deep(t, s) < -by);
             run = if clear { run + 1 } else { 0 };
             most = most.max(run);
         }
         most
+    }
+
+    /// Whether a bar is beside the lever's bore where it leaves its pin: there it is not known to be
+    /// off it ([`WALL_MM`]).
+    fn beside_the_end(&self) -> bool {
+        let own = &self.arms[0];
+        let wall = disc(WALL_MM, (0.0, 0.0));
+        let there = |b: &&Slab| own.from + self.off < b.to && b.from < own.to + self.off + 1.5;
+        self.bars
+            .iter()
+            .filter(there)
+            .any(|b| wall.deep(0.0, b) > 0.0)
     }
 }
 
@@ -650,8 +702,9 @@ impl Lever {
 // levers under bars at different heights, free and ranged; one that is loose names an angle at which the drawing shows it clear; fails_when=the drawn angle alone is judged
 // (issue #374: held, a false pass), a bar that covers the whole range counts as none, or an angle is
 // named at which the lever hits a bar; why_new=nothing turned the part before; seam=none;
-// no_claim=a lever caught by less than its play and 0.3 mm, one that has to turn between two
-// heights to get off, and one that is free over less than two of 24 steps of its turn (undecided)
+// no_claim=undecided: a lever caught by less than its play and 0.3 mm, one that has to turn between two
+// heights to get off or cannot turn to where it would, one that is free over less than two degrees, and
+// one beside whose bore a bar is where it leaves its pin
 #[test]
 fn a_lever_is_held_exactly_when_it_is_at_every_angle() {
     let mut wrong = Vec::new();
@@ -660,7 +713,6 @@ fn a_lever_is_held_exactly_when_it_is_at_every_angle() {
         let lever = lever_under_bars(&mut Random(seed * 6151 + 11));
         let [on, back] = slides_off(&lever.src, 2);
         let (up, why) = if lever.turned { back } else { on };
-        let steps = lever.turns.clone().count();
         let named = why.split("turned by ").nth(1).and_then(|w| {
             let turn: f64 = w.split("deg").next()?.parse().ok()?;
             Some((turn * 2.0).round() as i64)
@@ -672,11 +724,13 @@ fn a_lever_is_held_exactly_when_it_is_at_every_angle() {
                 let drawn = lever.heights().iter().all(|&s| lever.deep(0, s) < 0.0);
                 let there = |t: i64| lever.heights().iter().all(|&s| lever.deep(t, s) < 0.15);
                 match named {
-                    Some(t) => there(t) && (lever.free || lever.turns.contains(&t)),
+                    Some(t) => there(t) && lever.among(&lever.round(-0.15), t),
                     None => drawn,
                 }
             }
-            Indeterminate => !lever.walled(PLAY_MM + 0.3) && lever.straight(0.3) <= steps / 12,
+            Indeterminate => {
+                !lever.walled(PLAY_MM + 0.3) && (lever.straight(0.3) <= 4 || lever.beside_the_end())
+            }
         };
         counts[up as usize] += 1;
         if up == Indeterminate {
@@ -1104,6 +1158,91 @@ fn a_tab_holds_a_lever_only_over_all_its_turn() {
     }
 }
 
+// Value: protects=a stop of the same outline as the hub under it, or of the same on one side, is one: a
+// washer as wide as the hub and its bore, with the outside or the bore alone, half of such a ring, a
+// square plate over a square hub; fails_when=a stop is only looked for where the edge of one body lies
+// in the other (undecided); why_new=no stop had the outline of its hub; seam=none; no_claim=none
+#[test]
+fn a_stop_of_the_same_outline_holds() {
+    let bored = |solid: &str, d: f64| format!("cut({solid}, up({d}mm, 1mm, 30mm))");
+    let ring = |d: f64, bore: f64| bored(&format!("up({d}mm, 10mm, 20mm)"), bore);
+    let square = |z0: f64, z1: f64| {
+        bored(
+            &format!("slab(-10mm, 10mm, -10mm, 10mm, {z0}mm, {z1}mm)"),
+            8.4,
+        )
+    };
+    let round = bored("up(20mm, 2mm, 8mm)", 8.4);
+    let half = format!(
+        "intersect({}, slab(-20mm, 20mm, -20mm, 0mm, 0mm, 30mm))",
+        ring(20.0, 8.4)
+    );
+    for (what, hub, stop, range) in [
+        ("the same ring", &round, ring(20.0, 8.4), ""),
+        ("the same outside", &round, ring(20.0, 12.0), ""),
+        ("the same bore", &round, ring(26.0, 8.4), ""),
+        ("half of the ring", &round, half, ""),
+        (
+            "a square on a square",
+            &square(2.0, 8.0),
+            square(10.0, 20.0),
+            "",
+        ),
+        (
+            "a square that turns a little",
+            &square(2.0, 8.0),
+            square(10.0, 20.0),
+            ", -30deg, 30deg",
+        ),
+    ] {
+        // (Off its pin after 11 mm; the bridge to the post is met after 11.5.)
+        let pin = format!("up(8mm, -1mm, 13mm), {stop}, slab(8mm, 31mm, -3mm, 0mm, 19.5mm, 23mm)");
+        let src = hub_on(&pin, hub, "", "").replace(
+            "up(8.4mm, 2mm, 8mm)));",
+            &format!("up(8.4mm, 2mm, 8mm)){range});"),
+        );
+        let [(up, why), (down, _)] = slides_off(&src, 2);
+        assert_eq!((up, down), (Pass, Pass), "{what}: {why}\n{src}");
+    }
+}
+
+// Value: protects=an angle at which a lever would come off is named only where the lever can be turned
+// to it: not behind two posts 1.5 mm thick that a long arm passes within one coarse step; and it lies in
+// the range of the `pivot`; fails_when=the way round is looked at in steps longer than a post (E0366 for
+// a lever that is held), or an angle is written the shorter way round out of its range; why_new=no
+// post was thinner than a step; seam=none; no_claim=none
+#[test]
+fn the_angle_a_lever_comes_off_at_is_one_it_can_turn_to() {
+    let tab = "slab(18mm, 31mm, -5mm, 5mm, 12mm, 15mm)";
+    let bridge =
+        "slab(18mm, 115mm, -3mm, 3mm, 14.5mm, 20mm), slab(-20mm, 120mm, -20mm, 20mm, -5mm, 0mm)";
+    let posts = [2.6177, -2.6177]
+        .map(|y| format!("move(cylinder(1.5mm, 25mm, datum_z()), 99.96573mm, {y}mm, -4mm)"))
+        .join(", ");
+    let long = |more: &str| {
+        let arm = "slab(0mm, 25mm, -4mm, 4mm, 2mm, 8mm)";
+        let post = "slab(30mm, 40mm, -20mm, 20mm, -1mm, 40mm)";
+        lever_on(&format!("{tab}, {bridge}{more}"), 0.0, "")
+            .replace(arm, "slab(0mm, 105mm, -1mm, 1mm, 2mm, 8mm)")
+            .replace(post, "slab(110mm, 120mm, -20mm, 20mm, -1mm, 20mm)")
+    };
+    let [(up, why), _] = slides_off(&long(&format!(", {posts}")), 2);
+    assert_eq!(up, Indeterminate, "{why}");
+    assert!(
+        why.contains("so give the `pivot` the range it has"),
+        "{why}"
+    );
+    let [(up, why), _] = slides_off(&long(""), 2);
+    assert_eq!(up, Fail, "{why}");
+    let [(up, why), _] = slides_off(&lever_on(tab, 0.0, ", 0deg, 330deg"), 2);
+    let turn = why
+        .split("turned by ")
+        .nth(1)
+        .and_then(|w| w.split("deg").next());
+    let turn: f64 = turn.and_then(|t| t.parse().ok()).expect(&why);
+    assert!(up == Fail && (20.0..=330.0).contains(&turn), "{why}");
+}
+
 // Value: protects=a stop that reaches less far over a hub than the play of an ordinary fit lets the
 // hub move holds nothing (0.16 mm over a Ø40 rim, 0.2 mm play), one that reaches farther does;
 // fails_when=play below 0.5 mm is not looked at (a false pass), or a stop needs more than the play;
@@ -1238,4 +1377,137 @@ fn a_rocker_is_held_over_the_angles_its_crank_gives_it() {
         .and_then(|w| w.split("deg").next());
     let turn: f64 = turn.and_then(|t| t.parse().ok()).expect(&why);
     assert!((5.0..=20.1).contains(&turn), "{why}");
+}
+
+/// A pinion (module 0.5, 12 teeth) on the post of a carriage that travels `turns` turns of it along a
+/// straight rack; an arm on top of the pinion lies under a tab of the carriage beside the post. With
+/// `cover` the arm swings a rocker by 20 degrees to and fro, through a link: on a second post, 30 mm
+/// beside, under a plate that reaches `cover` mm past the middle of the rocker's arm.
+fn pinion_under_a_tab(turns: f64, cover: Option<f64>) -> String {
+    let on = |solid: &str| format!("on_path({solid}, path, home)");
+    let up = |d: f64, x: f64, y0: f64, y1: f64| {
+        format!(
+            "move(rotate(cylinder({d}mm, {}mm, datum_z()), 1, 0, 0, -90deg), {x}mm, {y0}mm, 0mm)",
+            y1 - y0
+        )
+    };
+    let gear = "rotate(rotate(spur_gear(0.5mm, 12, 20deg, 4mm), 0, 0, 1, 15deg), 1, 0, 0, -90deg)";
+    let mut body = vec![
+        "let path = point_path([(0mm, 0mm, 0mm), (80mm, 0mm, 0mm), (160mm, 0mm, 0mm)], (0, 0, 1));
+    let home = 20.70796mm;".to_string(),
+        "let floor = sweep(polygon_profile([(-15mm, -8mm), (15mm, -8mm), (15mm, 0mm), (-15mm, 0mm)]), path);".to_string(),
+        "let rack = rack_along(path, 0.5mm, 20deg, 6mm, (6mm, 12mm), (-1, 0), 5mm, 155mm);".to_string(),
+        // (Walls near both ends of its way: the carriage's own claims are quick then.)
+        format!(
+            "let end = slab(-14mm, 5mm, -1mm, 6mm, -1mm, 1mm);
+    let track = fuse(floor, sweep(polygon_profile([(6.5mm, -1mm), (12mm, -1mm), (12mm, 15mm), (6.5mm, 15mm)]), path), rack, on_path(end, path, home - 10.5mm), on_path(end, path, home + {}mm));",
+            turns * 3.0 * std::f64::consts::TAU + 10.5
+        ),
+        format!(
+            "let post = fuse(slab(-8mm, 3mm, 1mm, 4mm, -8mm, 8mm), {});",
+            up(3.0, 2.75, 3.0, 24.0)
+        ),
+        "let tab = fuse(slab(-8mm, -5mm, 1mm, 22mm, -8mm, 8mm), slab(-6mm, 4mm, 19mm, 22mm, 4.5mm, 8mm));".to_string(),
+        match cover {
+            None => format!("let car = {};", on("fuse(post, tab)")),
+            Some(cover) => format!(
+                "let side = fuse(slab(-60mm, 0mm, 1mm, 4mm, -8mm, 8mm), {}, slab(-60mm, -55mm, 1mm, 18mm, -8mm, 9mm), slab(-60mm, {}mm, 15.5mm, 17mm, 6.5mm, 9mm));
+    let car = {};",
+                up(3.0, -30.0, 3.0, 24.0),
+                cover - 30.0,
+                on("fuse(post, side)")
+            ),
+        },
+        format!(
+            "let wheel = cut(fuse(move({gear}, 2.75mm, 10mm, 0mm), slab(1.75mm, 3.75mm, 15.5mm, 18mm, 0mm, 7mm), {}, move({}, 0mm, 0mm, 4.5mm)), {});
+    let pinion = {};",
+            up(5.0, 2.75, 13.5, 18.0),
+            up(2.0, 2.75, 17.0, if cover.is_some() { 22.0 } else { 18.0 }),
+            up(3.6, 2.75, 9.0, 19.0),
+            on("wheel")
+        ),
+        format!(
+            "let here = {};
+    rail_along(track, provide(car.rail, Fit {{ d: 4mm }}, here), path, home, home + {}mm);",
+            on("cylinder(0.1mm, 0.1mm, datum_z())"),
+            turns * 3.0 * std::f64::consts::TAU
+        ),
+        format!(
+            "pivot(provide(car.post, Fit {{ d: 3mm }}, {}), provide(pinion.bore, Fit {{ d: 3.6mm }}, {}));
+    rack_drive(rack, pinion);",
+            on(&up(3.0, 2.75, 10.0, 14.0)),
+            on(&up(3.6, 2.75, 10.0, 14.0))
+        ),
+    ];
+    if cover.is_some() {
+        let at = |d: f64, x: f64, y0: f64, y1: f64, z: f64| {
+            format!("move({}, 0mm, 0mm, {z}mm)", up(d, x, y0, y1))
+        };
+        let (across, along) = (32.75_f64, 7.5_f64);
+        body.push(format!(
+            "let rocker = {};
+    let link = {};",
+            on(&format!(
+                "cut(fuse({}, slab(-33mm, -27mm, 10mm, 14mm, 0mm, 14mm), {}), {})",
+                up(12.0, -30.0, 10.0, 14.0),
+                at(2.0, -30.0, 13.0, 22.0, 12.0),
+                up(3.6, -30.0, 9.0, 15.0)
+            )),
+            on(&format!(
+                "cut(move(rotate(slab(-2.5mm, {}mm, 18.5mm, 21mm, -2.5mm, 2.5mm), 0, 1, 0, {}rad), 2.75mm, 0mm, 4.5mm), fuse({}, {}))",
+                across.hypot(along) + 2.5,
+                std::f64::consts::PI + along.atan2(across),
+                at(2.4, 2.75, 18.0, 22.0, 4.5),
+                at(2.4, -30.0, 18.0, 22.0, 12.0)
+            ))
+        ));
+        let mut joint = |a: &str, b: &str, pin: (f64, f64, f64, f64, f64), wide: f64| {
+            let (d, x, y0, y1, z) = pin;
+            body.push(format!(
+                "pivot(provide({a}, Fit {{ d: {d}mm }}, {}), provide({b}, Fit {{ d: {wide}mm }}, {}));",
+                on(&at(d, x, y0, y1, z)),
+                on(&at(wide, x, y0, y1, z))
+            ));
+        };
+        joint(
+            "car.side",
+            "rocker.bore",
+            (3.0, -30.0, 10.0, 14.0, 0.0),
+            3.6,
+        );
+        joint("pinion.pin", "link.a", (2.0, 2.75, 18.5, 21.0, 4.5), 2.4);
+        joint("rocker.pin", "link.b", (2.0, -30.0, 18.5, 21.0, 12.0), 2.4);
+    }
+    let members = match cover {
+        None => "track, car, pinion",
+        Some(_) => "track, car, pinion, rocker, link",
+    };
+    machine(&format!("    {}\n", body.join("\n    ")), members)
+}
+
+// Value: protects=the turn of a pinion is all that its carriage rolls it: under a tab over a sixteenth
+// of a turn it is held where the carriage hardly moves, and loose where it travels six turns to the
+// place where the pinion stands as it is drawn; fails_when=a turn is read back modulo one turn (a false
+// pass), or a pinion on a rack is taken to turn to any angle; why_new=no pinion was asked before;
+// seam=none; no_claim=none
+#[test]
+fn a_pinion_turns_as_far_as_its_carriage_rolls_it() {
+    for (turns, right) in [(6.0, Fail), (0.02, Pass)] {
+        let [(up, why), (down, _)] = slides_off_of(2, &pinion_under_a_tab(turns, None), 2);
+        assert_eq!((up, down), (right, Pass), "{turns}: {why}");
+    }
+}
+
+// Value: protects=what a pinion drives through a loop turns as far as the carriage's whole way takes it,
+// over several turns: a rocker that swings 20 degrees is held by a plate over all its swing, and loose
+// at the end of one under a plate over the place where it is drawn; fails_when=the rack ties nothing
+// but its pinion (loose under the plate), or whole turns are taken for none (a false pass); why_new=a
+// rack was no drive of a loop; seam=none; no_claim=none
+#[test]
+fn a_rocker_that_a_pinion_drives_is_followed_over_all_its_turns() {
+    for (cover, right) in [(4.0, Pass), (-1.5, Fail)] {
+        let src = pinion_under_a_tab(1.5, Some(cover));
+        let [(up, why), (down, _)] = slides_off_of(3, &src, 2);
+        assert_eq!((up, down), (right, Pass), "{cover}: {why}");
+    }
 }
