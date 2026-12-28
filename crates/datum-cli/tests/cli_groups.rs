@@ -16,6 +16,8 @@ use groups::cubes::Machine;
 /// What `datum` says of a design.
 struct Said {
     exit: Option<i32>,
+    stdout: String,
+    /// With what is on stderr behind it.
     text: String,
 }
 
@@ -32,6 +34,7 @@ fn datum(command: &str, design: &Path, more: &[&Path]) -> Said {
     Said {
         exit: out.status.code(),
         text: format!("{stdout}{stderr}"),
+        stdout: stdout.into_owned(),
     }
 }
 
@@ -41,18 +44,57 @@ const STANDS: [(&str, &str, &str); 2] = [
     ("turned", "rotate(", ", 0, 0, 1, 90deg)"),
 ];
 
-/// The examples whose group is not told as their list is: the exit code of the group, moved or turned, and the
-/// issues. One that is told alike must not be here.
-const OPEN: &[(&str, i32, &[u32])] = &[];
+// What is not done in a group yet, or refused there.
+const COLLISION: &str = "#529: its parts are not held against each other";
+const ORDER: &str = "the order of its parts is not searched";
+const MOTION: &str = "its joints are not swept";
+const SCREWS: &str = "#436: its screws have no step and no tool room";
+const NEST: &str = "#449: a nest that a cover closes is not proven";
+const SPRINGS: &str = "#498: a spring is refused (E0831)";
+const DOVETAIL: &str = "a dovetail is refused (E0794)";
+const RIDE: &str = "a ride and its printed joints are refused (E0751, E0723)";
+const PLATES: &str = "its plates are refused as one part (E0512)";
+const MATERIAL: &str = "the material of the assembly does not reach its parts (E0804)";
 
-/// Examples that only a run with `DATUM_GROUPS=all` takes: their lists alone need minutes of CPU time.
-const SLOW: [&str; 6] = [
-    "blocked_screw.datum",
-    "path_rail_drive.datum",
-    "robot_arm.datum",
-    "stand_in_chain.datum",
-    "stand_in_gate.datum",
-    "stand_in_locked_chain.datum",
+/// The examples whose group is not told as their list is: the exit code of the group, moved or turned, and why.
+/// One that is told alike must not be here.
+const OPEN: &[(&str, i32, &[&str])] = &[
+    ("bayonet_mount.datum", 0, &[ORDER]),
+    ("blocked_screw.datum", 0, &[SCREWS]),
+    ("bolted_assembly", 0, &[SCREWS, COLLISION]),
+    ("colliding_gears.datum", 0, &[COLLISION]),
+    ("compression_spring.datum", 1, &[SPRINGS]),
+    ("compression_spring_travel.datum", 1, &[SPRINGS]),
+    ("disc_spring.datum", 1, &[SPRINGS]),
+    ("dovetail_split_block.datum", 1, &[DOVETAIL, SCREWS]),
+    ("extension_spring.datum", 1, &[SPRINGS]),
+    ("gear_chain.datum", 0, &[COLLISION, ORDER]),
+    ("gear_pair", 0, &[COLLISION, ORDER]),
+    ("gear_train.datum", 0, &[COLLISION, ORDER]),
+    ("glued_assembly.datum", 3, &[NEST]),
+    ("import_connect.datum", 1, &[COLLISION]),
+    ("indeterminate_obligation.datum", 3, &[COLLISION, ORDER]),
+    ("interference_demo.datum", 1, &[COLLISION, ORDER]),
+    ("lap_dovetail_block.datum", 1, &[DOVETAIL, SCREWS]),
+    ("laser_plate_stack.datum", 1, &[PLATES]),
+    ("laser_slot_stand.datum", 1, &[PLATES]),
+    ("loose_bracket.datum", 1, &[COLLISION, ORDER]),
+    ("optimize_clearance.datum", 0, &[COLLISION, ORDER]),
+    ("panel_mount_nut.datum", 0, &[COLLISION, ORDER]),
+    ("path_rail_drive.datum", 0, &[MOTION, COLLISION, ORDER]),
+    ("printed_coil_spring.datum", 1, &[SPRINGS]),
+    ("printed_leaf_spring.datum", 1, &[SPRINGS]),
+    ("printed_leaf_stem.datum", 1, &[SPRINGS]),
+    ("printed_living_hinge.datum", 1, &[SPRINGS]),
+    ("robot_arm.datum", 0, &[MOTION, COLLISION, ORDER]),
+    ("spaced_gears.datum", 0, &[COLLISION, ORDER]),
+    ("spring_o_ring.datum", 1, &[SPRINGS]),
+    ("spring_plunger.datum", 1, &[SPRINGS]),
+    ("stand_in_chain.datum", 1, &[RIDE]),
+    ("stand_in_gate.datum", 1, &[MATERIAL, RIDE]),
+    ("stand_in_locked_chain.datum", 1, &[RIDE]),
+    ("torsion_spring.datum", 1, &[SPRINGS]),
+    ("wave_spring.datum", 1, &[SPRINGS]),
 ];
 
 /// Examples whose last assembly is not all of the machine, or has parts that a `union` does not take.
@@ -139,6 +181,13 @@ fn verdict(said: &Said) -> Vec<String> {
     lines.map(without).collect()
 }
 
+/// What is bought and glued, without the list of the named parts: that counts the members of the assembly.
+fn bought(design: &Path) -> Option<String> {
+    let said = datum("bom", design, &[]);
+    let whole = said.stdout.split("named parts:").next().map(str::to_string);
+    whole.filter(|_| said.exit == Some(0))
+}
+
 /// The first line that only one of two reports has.
 fn first_difference(list: &[String], group: &[String]) -> String {
     let shown = |line: Option<&String>| line.map_or("the end".into(), |l| format!("`{l}`"));
@@ -149,22 +198,19 @@ fn first_difference(list: &[String], group: &[String]) -> String {
     format!("listed: {list}\n    group: {group}")
 }
 
-// Value: protects=what `datum assembly` says of an example does not change when all its parts are put into one
-// group that is moved or turned as a whole, and what is still told otherwise is written down with its issue;
+// Value: protects=what `datum assembly` and `datum bom` say of an example does not change when all its parts are put
+// into one group that is moved or turned as a whole, and what is still told otherwise is written down with its issue;
 // fails_when=an example gets another answer as a group than [`OPEN`] says, or an entry of it is told as its list
-// is; why_new=every check walked through groups by itself, and nothing held the two forms against each other;
+// is, or the group needs other screws; why_new=every check walked through groups by itself, and nothing held the two forms against each other;
 // seam=none; no_claim=the lines of the designs in [`OPEN`], groups beside other parts (the machines of cubes)
 check_in_parts!(an_example_as_one_group_is_told_as_its_list, as_one_group);
 
 fn as_one_group(part: usize, parts: usize) {
-    let all = std::env::var("DATUM_GROUPS").is_ok_and(|v| v == "all");
     let cases = assemblies();
     let known = |name: &str| cases.iter().any(|(c, _)| in_parts::example_name(c) == name);
     for (name, ..) in OPEN {
         assert!(known(name), "{name} is no example with an assembly");
     }
-    let taken = |c: &(PathBuf, PathBuf)| all || !SLOW.iter().any(|slow| c.0.ends_with(slow));
-    let cases: Vec<_> = cases.into_iter().filter(taken).collect();
     let dir = designs::scratch("as_one_group");
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     copy_all(&examples, &dir);
@@ -174,6 +220,7 @@ fn as_one_group(part: usize, parts: usize) {
         let below = |p: &Path| dir.join(in_parts::example_name(p));
         let (design, file) = (below(example), below(&cases[n].1));
         let list = datum("assembly", &design, &[]);
+        let list_bought = bought(&design);
         let source = read(&file);
         let at = last_assembly(&source).expect("an assembly");
         let mut out = Vec::new();
@@ -188,6 +235,13 @@ fn as_one_group(part: usize, parts: usize) {
             );
             std::fs::write(&file, group).expect("write the group");
             let group = datum("assembly", &design, &[]);
+            // (A group that is refused has none: its exit code is in OPEN.)
+            let group_bought = bought(&design);
+            if group.exit != Some(1) && group_bought != list_bought {
+                out.push(format!(
+                    "{how}: bought {group_bought:?}, listed {list_bought:?}"
+                ));
+            }
             let [is, want] = [&group, &list].map(verdict);
             let alike = group.exit == list.exit && is == want;
             match OPEN.iter().find(|(open, ..)| *open == name) {
@@ -197,9 +251,10 @@ fn as_one_group(part: usize, parts: usize) {
                     list.exit,
                     first_difference(&want, &is)
                 )),
-                Some(_) if alike => {
-                    out.push(format!("{how}: told as its list, take it out of OPEN"))
-                }
+                Some((.., why)) if alike => out.push(format!(
+                    "{how}: told as its list, take it out of OPEN ({})",
+                    why.join("; ")
+                )),
                 Some((_, exit, _)) if group.exit != Some(*exit) => {
                     out.push(format!("{how}: exit {:?}, OPEN has {exit}", group.exit))
                 }

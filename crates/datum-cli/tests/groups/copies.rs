@@ -241,14 +241,18 @@ pub fn copies(seed: usize) -> Copies {
                 }
             }
         }
-        // Where both parts have their side of the joint at the same place.
+        // Where both parts have their side of the joint at the same place. (Two copies that lie on each other, one
+        // of them turned about the axis there, need one screw.)
         let places = |mm: [f64; 3], turn_counts: bool| {
             let at = Motion::shift(mm[0], mm[1], mm[2]);
             let of = |all: &[Motion]| {
                 let places = all.iter().map(|m| m.after(&at).place(turn_counts));
                 places.collect::<BTreeSet<_>>()
             };
-            of(&bases).intersection(&of(&caps)).count()
+            let (bases, caps) = (of(&bases), of(&caps));
+            let both = bases.intersection(&caps);
+            let point_and_axis = both.map(|place| &place[..6]);
+            point_and_axis.collect::<BTreeSet<_>>().len()
         };
         if kind == Joined::Spring {
             pieces += places([12.0, 12.0, 4.0], false);
