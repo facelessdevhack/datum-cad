@@ -4010,8 +4010,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   together are put in after it, so they have to reach their thread.) Else the instructions name it in
   the step of its part, as the way in was checked with it in place (not what is only `attach`ed, which
   may be the room a plug needs). The step
-  that fastens or puts a part onto a bought one says that joint like one between two made parts (the place
-  the machine stands in aside). What nothing fixes (it only rests somewhere, turns or slides: a
+  that brings the later one of two joined parts says their joint, also where one of them is bought, or both
+  (but not of the place the machine stands in, and no bolts between two bought ones, which nobody puts in): a
+  bought one is brought by the part that it is on, by the base in the first step. What nothing fixes (it only rests somewhere, turns or slides: a
   battery in its tray, a workpiece) is a part like the others, with a step of its own. Reference geometry
   fixed to a part that is screwed in by turning is not followed round: the order is INDETERMINATE, unless
   it can go on later.

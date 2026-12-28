@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::super::moves::{Come, Item, Step};
 use super::threading::put_on_first;
 use super::Writer;
+use crate::assembly::AssemblyEdge;
 use crate::insertion::threading::carrier;
 use crate::ir::ConnectorKind;
 
@@ -60,23 +61,53 @@ impl Writer<'_> {
         joins && part.is_some_and(|p| !self.design.is_place(p.shape))
     }
 
-    /// The joints of what `m` brings with it to parts that were placed before place `at`, of the same
-    /// `group`: `(connector, part, what is brought)`. (A joint that holds the part to the bought one makes
-    /// that one come with the part or earlier; one like a `pivot` does not.)
+    /// [`Self::says_joint_to`] of both sides. (Bolts between two bought parts are put in by nobody.)
+    pub(super) fn says_joint(&self, e: &AssemblyEdge) -> bool {
+        let sides = [e.a, e.b];
+        let bought = |&k: &usize| self.is_reference(k);
+        let bolts = self.design.connectors.get(e.connector);
+        let bolts = bolts.is_some_and(|c| c.fastener().is_some());
+        let mut of = sides.iter().filter(|k| bought(k));
+        !(bolts && sides.iter().all(bought)) && of.all(|&k| self.says_joint_to(e.connector, k))
+    }
+
+    /// The joints of bought parts that are there once `m` is, at place `at`, with what it brings:
+    /// `(connector, part or bought part, bought part)`, the first one of the same group and in before, or brought
+    /// along too. `own`: those of `m` itself as well. (A joint that holds the part to the bought one makes that one
+    /// come with the part or earlier; one like a `pivot` does not.)
     pub(super) fn joins_brought(
         &self,
         at: usize,
         m: usize,
-        group: Option<usize>,
+        own: bool,
     ) -> Vec<(usize, usize, usize)> {
-        let brought = (0..self.graph.parts.len()).filter(|&r| r != m && self.brought_by(r) == m);
-        let joins = brought.flat_map(|r| self.joins(r).map(move |(c, x)| (c, x, r)));
-        let said = |&(c, x, r): &(usize, usize, usize)| {
-            let earlier = self.place(x).is_some_and(|p| p < at);
-            let here = group.is_none() || self.group(x) == group;
-            earlier && here && self.says_joint_to(c, r) && self.fastened(c).is_none()
+        let group = self.group(m);
+        let is_in = |by: usize| {
+            let before = self.place(by).is_some_and(|p| p < at);
+            by == m || before && (group.is_none() || self.group(by) == group)
         };
-        joins.filter(said).collect()
+        let joint = |e: &AssemblyEdge| {
+            let (x, bought) = match self.is_reference(e.b) {
+                true => (e.a, e.b),
+                false => (e.b, e.a),
+            };
+            if !self.is_reference(bought) || x == m && !own || !self.says_joint(e) {
+                return None;
+            }
+            let by = [x, bought].map(|k| self.brought_by(k));
+            let now = by.contains(&m) && by.into_iter().all(is_in);
+            (now && self.fastened(e.connector).is_none()).then_some((e.connector, x, bought))
+        };
+        self.graph.edges.iter().filter_map(joint).collect()
+    }
+
+    /// Say in the `step` that brings `m` all [`Self::joins_brought`], where nothing else says its own.
+    pub(super) fn with_all_joints_brought(&self, at: usize, m: usize, step: &mut Step) {
+        for (c, x, bought) in self.joins_brought(at, m, true) {
+            let line = self.action(c, bought, x);
+            step.text.push_str(&format!(" {line}."));
+            step.references.extend(self.not_mounted(&[x, bought]));
+        }
     }
 
     pub(super) fn is_reference(&self, m: usize) -> bool {

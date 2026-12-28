@@ -1170,3 +1170,77 @@ fn main() {
         assert!(has, "{said}\n{text}");
     }
 }
+
+// Value: protects=every joint to a bought part is said once, also that of the base to one and that between two
+// bought ones; fails_when=the step that has no joint of its own to say (the base) or no step at all (bought to
+// bought) leaves it out; why_new=only the joint of a mounted part to a bought one was asked for;
+// seam=Writer::joins_brought; no_claim=the order, and pre-assembled groups (mounting.rs)
+#[test]
+fn the_joints_of_the_base_and_between_bought_parts_are_said() {
+    let source = |servo: &str, members: &str| {
+        format!(
+            r#"
+struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let plate = move(box(30mm, 30mm, 5mm), 5mm, 5mm, 5mm);
+    let horn = move(box(30mm, 6mm, 3mm), 5mm, 17mm, 30mm);
+    let b = move(m, 20mm, 20mm, 10mm);
+    let u = move(m, 20mm, 20mm, 20mm);
+    let c = move(m, 20mm, 20mm, 30mm);
+    {servo}
+    emit assembly({members});
+}}
+"#
+        )
+    };
+    let one = "let servo = reference(move(box(10mm, 10mm, 20mm), 15mm, 15mm, 10mm));
+    glue(provide(plate.b, Seat { d: 1mm }, b), provide(servo.b, Seat { d: 1mm }, b));
+    glue(provide(servo.c, Seat { d: 1mm }, c), provide(horn.c, Seat { d: 1mm }, c));";
+    let two = "let lower = reference(move(box(10mm, 10mm, 10mm), 15mm, 15mm, 10mm));
+    let upper = reference(move(box(10mm, 10mm, 10mm), 15mm, 15mm, 20mm));
+    glue(provide(plate.b, Seat { d: 1mm }, b), provide(lower.b, Seat { d: 1mm }, b));
+    glue(provide(lower.u, Seat { d: 1mm }, u), provide(upper.u, Seat { d: 1mm }, u));
+    glue(provide(upper.c, Seat { d: 1mm }, c), provide(horn.c, Seat { d: 1mm }, c));";
+    let on_a_base = format!(
+        "{two}
+    let base = box(80mm, 40mm, 5mm);
+    let a = move(m, 20mm, 20mm, 5mm);
+    glue(provide(base.a, Seat {{ d: 1mm }}, a), provide(plate.a, Seat {{ d: 1mm }}, a));"
+    );
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            one,
+            "plate, horn, servo",
+            &[
+                "Place `plate` (the base). Bond `servo` to `plate` with adhesive.",
+                "Bond `horn` to `servo`",
+            ],
+        ),
+        (
+            two,
+            "plate, horn, lower, upper",
+            &[
+                "Bond `lower` to `plate` with adhesive. Bond `upper` to `lower` with adhesive.",
+                "Bond `horn` to `upper`",
+            ],
+        ),
+        (
+            &on_a_base,
+            "base, plate, horn, lower, upper",
+            &[
+                "`plate` is also joined to `lower`",
+                "`lower` is also joined to `upper`",
+                "Bond `horn` to `upper`",
+            ],
+        ),
+    ];
+    for (servo, members, said) in cases {
+        let (order, text) = mounted_by(&source(servo, members), OrderSearch::Pruned);
+        assert!(order.is_ordered(), "{}", order.detail);
+        for said in said {
+            assert_eq!(text.matches(said).count(), 1, "{said}\n{text}");
+        }
+    }
+}
