@@ -710,7 +710,8 @@ pub fn size_joint(
             let half_angle = std::f64::consts::PI / n as f64 - (slit / 2.0) / r_o;
             let cup_floor = -(rcav + sd);
             let root = (hook_z - len).min(cup_floor);
-            let z_cup = (hook_z + ro_hook - r_cup - std::f64::consts::SQRT_2 * gpi - 1e-3).min(0.0);
+            dims.hook_z = hook_z;
+            let z_cup = seat_top(r.style, &dims, s);
             if z_cup < -0.5 * rr {
                 return Err(infeasible(format!(
                     "the snap socket's seat cannot hold a Ø{}mm ball below its hooks with a \
@@ -721,7 +722,6 @@ pub fn size_joint(
             }
             dims.neck_d = neck;
             dims.lip_top = z_top;
-            dims.hook_z = hook_z;
             dims.fingers = n;
             dims.finger_t = t_f;
             dims.finger_len = hook_z - root;
@@ -785,8 +785,8 @@ pub fn size_joint(
             let (t_j, len, eps) = size_fingers(r, s, &probe, JointKind::Hinge, fuel)?;
             let cradle_floor = -(rcav + sd);
             let root = (hook_z - len).min(cradle_floor);
-            let z_cradle =
-                (hook_z + ro_hook - (rcav + t_s) - std::f64::consts::SQRT_2 * gpi - 1e-3).min(0.0);
+            dims.hook_z = hook_z;
+            let z_cradle = seat_top(r.style, &dims, s);
             if z_cradle < -0.5 * rr {
                 return Err(infeasible(format!(
                     "the snap clip's cradle cannot hold a Ø{}mm pin below its hooks with a {}mm \
@@ -797,7 +797,6 @@ pub fn size_joint(
             }
             dims.length = r.width;
             dims.lip_top = z_top;
-            dims.hook_z = hook_z;
             dims.fingers = 2;
             dims.finger_t = t_j;
             dims.finger_len = hook_z - root;
@@ -2023,15 +2022,7 @@ pub fn flatted_width_at(d: f64, w: f64, cos_a: f64) -> f64 {
 
 /// Along `u`, of a ball with two flats `w` apart whose normal is `n`.
 pub fn flatted_width(d: f64, w: f64, n: [f64; 3], u: [f64; 3]) -> f64 {
-    let r = d / 2.0;
-    let cos_a = (n[0] * u[0] + n[1] * u[1] + n[2] * u[2]).abs().min(1.0);
-    let cos_b = (w / d).clamp(0.0, 1.0);
-    if cos_a <= cos_b {
-        return d;
-    }
-    let a = cos_a.acos();
-    let b = cos_b.acos();
-    2.0 * r * (a - b).cos()
+    flatted_width_at(d, w, (n[0] * u[0] + n[1] * u[1] + n[2] * u[2]).abs())
 }
 
 /// `(tilt, its direction, twist)`: the inverse of [`ball_pose`].
@@ -2675,10 +2666,11 @@ fn reach_of(spec: &JointSpec, t: &Tol) -> Option<Reach> {
         }
         lo
     };
-    let stop = [0.0, std::f64::consts::FRAC_PI_2]
-        .iter()
-        .map(|&p| stop_toward(p))
-        .fold(0.0, f64::max);
+    let [x, y] = [0.0, std::f64::consts::FRAC_PI_2].map(stop_toward);
+    let stop = match spec.style {
+        JointStyle::Keyed => x.tan().hypot(y.tan()).atan(),
+        JointStyle::Snap { .. } => x,
+    };
     let mut escape = None;
     if spec.style == JointStyle::Keyed && stop > tilt {
         let tw = twist.min(std::f64::consts::FRAC_PI_2 - 1e-6);
