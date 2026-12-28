@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.30.0] - 2026-12-28
+
+### Fixed
+
+- **A command no longer refuses its own new file when a source was replaced while it ran.** An editor that saves by a rename frees the number of the
+  old file; on ext4 and xfs the next new file gets it, and datum said `E0510` ("is read by the design"). No file was lost (#471).
+
 ## [0.46.29.0] - 2026-12-28
 
 ### Changed
