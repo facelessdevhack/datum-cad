@@ -360,13 +360,11 @@ impl Way<'_> {
         }
     }
 
-    /// How far a travel between any two poses may be off the one of the poses with the picked
-    /// equations closed, and the piece that has most of it. That is [`BAND`] unless
-    /// more than half of it is needed. A pose
-    /// that shares the gaps is at most [`Step::share`] beside those, at both ends of the travel; so
-    /// are those of two pieces that meet beside each other, but for pieces with the same equations,
-    /// whose poses are the same. Free joints and spins that were given away add their part at both
-    /// ends.
+    /// How far the travel between any two poses may be off that of the poses with the picked
+    /// equations closed, and the piece that has most of it. A pose that shares the gaps stands at
+    /// most [`Step::share`] beside those, at both ends of the travel. Where two pieces meet that
+    /// solve other equations, theirs stand as far beside each other. Free joints and spins that were
+    /// given away add their part at both ends. [`BAND`] holds all of it that is below its half.
     fn beside(&self, chain: &Chain, parts: &[Piece], rates: &[Step]) -> (f64, Option<usize>) {
         let (mut most, mut free, mut worst) = (0.0_f64, 0.0_f64, None);
         for (k, r) in rates.iter().enumerate() {
@@ -433,6 +431,10 @@ impl Way<'_> {
             let line = p.a.z.iter().zip(&p.b.z);
             mid = line.map(|(a, b)| a + x * (b - a)).collect();
             mid[fixed] = t;
+        }
+        // Too short to be cut.
+        if [&p.a, &p.b].iter().any(|s| s.z[fixed] == mid[fixed]) {
+            return Err(Why::Close);
         }
         if !self.pay() {
             return Err(Why::OutOfWork);

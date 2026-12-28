@@ -70,7 +70,7 @@ const FAR: Option<(f64, f64)> = Some((-9999.0, 9999.0));
 /// A Scotch yoke: the yoke (1) on a rail along X, in it a shoe (2) on a rail along Y, held by the
 /// pin of a crank (3) of `r` mm drawn at the angle `a`. The yoke stands at `r·cos`, the shoe at
 /// `r·sin`.
-pub(super) fn yoke(r: f64, a: f64, shoe: Option<(f64, f64)>, crank: Option<(f64, f64)>) -> Design {
+fn yoke(r: f64, a: f64, shoe: Option<(f64, f64)>, crank: Option<(f64, f64)>) -> Design {
     let (x, y) = (r * a.cos(), r * a.sin());
     let joints = [
         Wire("rail", (0, 1), along(TO_X, x, 0.0), Some((-1e5, 1e5))),
@@ -272,10 +272,7 @@ fn a_gap_is_measured_by_its_length() {
     ];
     let crank = wired(3, &joints);
     let ends = [1e-3 / (2f64.sqrt() * s), 1e-3 / 2f64.sqrt()];
-    for ((d, to, b), end) in [(&rails, 10.0, 1), (&crank, 0.0008, 2)]
-        .into_iter()
-        .zip(ends)
-    {
+    for ((d, to), end) in [(&rails, 10.0), (&crank, 0.0008)].into_iter().zip(ends) {
         let way = way_of(d, (0, (0.0, to)), &[], 4000).expect("closed as drawn");
         let stop = way.high.expect("an end");
         assert!(matches!(stop.why, Why::Open(_)), "{stop:?}");
@@ -462,6 +459,19 @@ fn a_free_pin_adds_to_the_travel() {
         |_| true,
     );
     assert!(travel.expect("a travel").back.1 >= 1.9e-10);
+}
+
+// Value: protects=a knob that turns freely is not given a place, also not its distance from its own axis, which is always the same; fails_when=it is given one that is wrong; why_new=what may stay undecided is written down; seam=none; no_claim=that distance could be told
+#[test]
+fn a_free_knob_stays_undecided() {
+    let joints = [
+        Wire("rail", (0, 1), along(TO_X, 0.0, 0.0), FAR),
+        Wire("pivot", (0, 2), up_at(0.0, 0.0), None),
+    ];
+    let d = wired(3, &joints);
+    let mut way = way_of(&d, (0, (0.0, 1.0)), &[], 4000).expect("a way");
+    let told = way.distance(&at(0, 0.0, 0.0), &at(2, 10.0, 0.0), (0.0, 1.0), any);
+    assert_eq!(told, Err(Why::Loose(1)));
 }
 
 // Value: protects=no more positions are solved than allowed, the cuts of a window included, however often it is asked; fails_when=a solve is not counted or not asked for; why_new=four were solved where two were allowed; seam=none; no_claim=none

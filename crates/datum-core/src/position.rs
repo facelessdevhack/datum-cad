@@ -6,6 +6,24 @@
 //! but the one way the drawn machine takes is near, and how far the coordinates get from a straight
 //! line between its ends. Distances and angles follow from that, tighter the shorter the pieces.
 //!
+//! # What it speaks of
+//!
+//! *Size.* Lengths, offsets, ranges and travels up to 100,000 mm, turns up to 100 full ones
+//! ([`SIZE`]), directions that are unit vectors to 1e-9. Beyond that nothing is said.
+//!
+//! *Fineness.* What is smaller than [`BAND`] is not spoken of: every bound is given out wider by
+//! that. Below it stays, over the whole way, what is argued and not enclosed:
+//! - Plain numbers in `measure`. A hundred lengths one behind the other are 1e7 mm, and the dozen
+//!   roundings of a distance there are below 1e-7 mm. Those of a turn are below 1e-12 rad, the half
+//!   turn cut at the number next to π included. A travel is added up with its roundings.
+//! - A drive that starts at a place where it turns back may be drawn just short of it, and has to
+//!   give way first: once, by at most the band.
+//!
+//! What could be more is counted: a free pivot with next to no arm (up to 1e-9 mm per rad, over all
+//! it can turn), axes that nearly coincide (`chain::Machine::slip`), and in a travel, which follows
+//! the poses with `F_S = 0`, how far beside them a pose stands that shares the gaps
+//! (`Way::beside`).
+//!
 //! # The argument
 //!
 //! *Assumed.* The joints are ideal, their frames are the ones the source gives (made true turns:
@@ -13,7 +31,7 @@
 //! is moved, the other drives held, all else follows. Numbers carry a radius that holds every
 //! rounding (`number`), so an inequality that is computed is one that holds.
 //!
-//! *Equations.* `z` are the coordinates of all joints in the loops that matter, `t` the way's own
+//! *Equations.* `z` are the coordinates of all joints in the machine's loops, `t` the way's own
 //! coordinate among them. A loop closes where six gaps are zero, three shifts and three turns
 //! (on 10 mm). `F(z) = 0` has more rows than unknowns; `S` are as many of them as there are
 //! unknowns besides one, `by`, that numbers the poses. `C` is a matrix near the inverse of `J_S`,
@@ -31,9 +49,12 @@
 //!    strictly inside of `B`: a motion with such gaps that is in `B` at `a` cannot leave it before `b`.
 //!    Applied again from `room` downward, 1. gives the bound `off`.
 //! 3. Along that line `J_S·z' = 0`, so `z' = v + w`, `|w| ≤ |C·J·v| + |1−CJ|·|w|`: the bound `bend`.
-//! 4. The rows not in `S` are not assumed: each is bounded by its value at the ends and half its rate
-//!    `J·z'`, and has to stay within what datum calls closed (`E0776`). What they show is let into
-//!    `g`, so the poses that share the gaps among all rows, as the solver's do, are held too.
+//! 4. The rows not in `S` are not assumed: each is bounded by its value at the ends and half its
+//!    rate. That is `(J_i − λ·J_S)·z'` for any numbers `λ`, picked so that little is left. In each loop the length of the three shifts and that of the three turns have to
+//!    stay within what datum calls closed (`E0776`). What all of them show together is let into `g`,
+//!    so the poses that share the gaps among all rows, as the solver's do, are held too. A turn gap
+//!    is the sine of the turn, nothing at 180°: at the first position it is checked that no loop is
+//!    turned by a quarter turn, and none gets there without a gap.
 //! 5. At `b` the same with `p(1)` alone gives how near the solved position is to the true one. That
 //!    small box has to be inside `B` of the next piece. So the way is one from the drawing on, also
 //!    where the next piece uses other rows or another `by`: with another `by` the box is not on one
@@ -41,13 +62,20 @@
 //!
 //! *The first position* is the only one in a box that holds the pose as drawn (`proof::start`).
 //!
-//! *Ends.* Shown are: a row not in `S` is open at `b` for every pose in the box; a joint is past its
-//! range there; the drive turns back: numbered by another coordinate the way goes on, and `t` is
-//! behind again at the end of a piece it left forward, so pushing the drive on ends in between. If
-//! the way starts at such a place both sides count, and one that a range bars at once does not.
-//! Not proven there: that the drive does not fall back in the first piece away from it, by at most
-//! `HITCH`; every pose of the piece is held all the same.
-//! Where no `by` works two ways may meet, and the proof ends undecided.
+//! *Ranges* bind every undriven joint from the drawing on (`proof::in_range`), read in the turn the
+//! joint is in, as datum reads them; a pivot with room for a full turn has none. So a machine drawn
+//! with such a joint past its range goes nowhere.
+//!
+//! *Ends.* Shown are:
+//! - a loop is open at `b` for every pose near the way: with all gaps that count as closed let into
+//!   `g`, 2. still holds, and a gap is more than that over the whole box;
+//! - a joint is past its range there with the whole box;
+//! - the drive turns back: numbered by another coordinate the way goes on, and on both sides, or on
+//!   the only one a range or a loop does not bar at once, `t` is behind again at the end of a piece.
+//!   So pushing the drive on ends in between, no farther on than `t` gets on that piece.
+//!
+//! Where both sides lead on, the machine stands where the drive turns, or nearly so. Where no `by`
+//! works two ways may meet. There the proof ends undecided.
 
 mod chain;
 mod measure;

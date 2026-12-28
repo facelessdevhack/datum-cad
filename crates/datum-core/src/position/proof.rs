@@ -319,13 +319,15 @@ fn allowed(row: usize) -> f64 {
     }
 }
 
-/// The connector of a loop with gaps of `size`, by rows, that datum does not call closed: it
-/// measures the length of the shift and the turn, which is the length of the three turns.
-fn open(m: &Machine, size: &[f64]) -> Option<usize> {
+/// How the gaps of `size`, by rows, compare with what datum calls closed, in the loop that is worst,
+/// and its connector where that is more than 1. Datum measures the length of the shift and the turn,
+/// which is the length of the three turns.
+fn open(m: &Machine, size: &[f64]) -> (f64, Option<usize>) {
     let length = |r: &[f64]| r.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let open = |g: &[f64]| length(&g[..3]) > allowed(0) || length(&g[3..]) > allowed(3);
-    let l = size.chunks_exact(6).position(open)?;
-    m.connector(6 * l)
+    let part = |g: &[f64]| (length(&g[..3]) / allowed(0)).max(length(&g[3..]) / allowed(3));
+    let parts = size.chunks_exact(6).map(part).enumerate();
+    let (l, worst) = parts.fold((0, 0.0), |w, p| if p.1 > w.1 { p } else { w });
+    (worst, m.connector(6 * l).filter(|_| worst > 1.0))
 }
 
 /// The gaps with `f` at a pose of the area, `wide` around it: the most and the least they show.
@@ -389,10 +391,10 @@ pub(super) fn start(m: &Machine, z0: &[f64], by: Option<usize>) -> Result<Statio
             whole(area.solve(&add, &room)),
         );
         if wide {
-            let c = open(m, &gaps_near(&area, &f, &play).1);
+            let c = open(m, &gaps_near(&area, &f, &play).1).1;
             return Err(c.map_or(doubt, shown));
         }
-        match open(m, &gaps_near(&area, &f, &err).0) {
+        match open(m, &gaps_near(&area, &f, &err).0).1 {
             Some(c) => doubt = Fail::Unsure(Why::Open(c)),
             None => return Ok(Station { z, err, play }),
         }
@@ -496,13 +498,15 @@ pub(super) fn piece(m: &Machine, a: &Station, z: Vec<f64>, by: usize) -> Result<
         (p.a.err[by], p.a.play[by]) = (0.0, 0.0);
         p.load = 2.0 * part;
         if let Some(c) = wide {
-            let there = open(m, &gaps_near(&area, &f1, &p.b.play).1);
+            let there = open(m, &gaps_near(&area, &f1, &p.b.play).1).1;
             let shown = there.map(|c| Fail::Shown(Why::Open(c), p.gained()));
             return Err(shown.unwrap_or(fail(Some(c))));
         }
-        let gaps = left_over(&p, &basis, &area, [&f0, &f1]);
+        let (gaps, ways) = left_over(&p, &basis, &area, [&f0, &f1]);
         let all = up(gaps.iter().map(|g| g * g).sum::<f64>().sqrt());
-        wide = open(m, &gaps);
+        wide = open(m, &gaps).1;
+        // What comes from the length grows with its third power.
+        p.load = p.load.max(open(m, &ways).0.sqrt().sqrt());
         if wide.is_none() && all <= let_in {
             let shared = sizes(basis.solve(|_| Num::within(0.0, up(all + m.hidden))));
             for (&j, s) in basis.cols.iter().zip(area.solve(&shared, &room)) {
@@ -517,21 +521,47 @@ pub(super) fn piece(m: &Machine, a: &Station, z: Vec<f64>, by: usize) -> Result<
     Err(fail(wide))
 }
 
-/// The most the equations that were not solved for show along the piece, by rows, 0 for the others.
-fn left_over(p: &Piece, basis: &Basis, area: &Region, [f0, f1]: [&[Num]; 2]) -> Vec<f64> {
+/// The most the equations that were not solved for show along the piece, by rows, 0 for the others,
+/// and how much of it lies between the ends.
+/// The rate of one is that of itself less any mix of those solved for, whose rates are 0: with the
+/// mix that takes its rates away in the middle of the piece little is left.
+fn left_over(
+    p: &Piece,
+    basis: &Basis,
+    area: &Region,
+    [f0, f1]: [&[Num]; 2],
+) -> (Vec<f64>, Vec<f64>) {
     let rates: Vec<Num> = (0..area.n).map(|j| p.rate(j)).collect();
     let (start, _) = gaps_near(area, f0, &p.a.err);
     let (end, _) = gaps_near(area, f1, &p.b.err);
+    let jac = |i: usize, j: usize| area.jac[i * area.n + j];
     let row = |i: usize| {
-        let way = area.row(i, &rates).size() / 2.0;
-        up(start[i].max(end[i]) + way)
+        let part = |k: usize| {
+            let cols = basis.cols.iter().enumerate();
+            -cols
+                .map(|(r, &j)| jac(i, j).c * basis.inv[(r, k)])
+                .sum::<f64>()
+        };
+        let mix: Vec<Num> = (0..basis.rows.len()).map(|k| Num::exact(part(k))).collect();
+        let left = |j: usize| {
+            let solved = basis.rows.iter().zip(&mix).map(|(&s, m)| (jac(s, j), *m));
+            dot(solved.chain([(jac(i, j), Num::ONE)]))
+        };
+        let way = dot((0..area.n).map(|j| (left(j), rates[j]))).size() / 2.0;
+        (up(start[i].max(end[i]) + way), way)
     };
-    let left = |i: usize| if basis.rows.contains(&i) { 0.0 } else { row(i) };
-    (0..f0.len()).map(left).collect()
+    let left = |i: usize| {
+        if basis.rows.contains(&i) {
+            (0.0, 0.0)
+        } else {
+            row(i)
+        }
+    };
+    (0..f0.len()).map(left).unzip()
 }
 
-/// Whether the undriven joints stay in their ranges. A joint that only goes one way is farthest out
-/// at an end, any other at most half its rate farther than there.
+/// Whether the undriven joints stay in their ranges, also where the gaps are shared. A joint that
+/// only goes one way is farthest out at an end, any other at most half its rate farther than there.
 pub(super) fn in_range(m: &Machine, p: &Piece) -> Result<(), Fail> {
     if let Some(joint) = past(m, &p.b) {
         return Err(Fail::Shown(Why::PastRange(joint), p.gained()));
@@ -546,7 +576,7 @@ pub(super) fn in_range(m: &Machine, p: &Piece) -> Result<(), Fail> {
         );
         let rate = p.rate(i);
         let one_way = rate.low() >= 0.0 || rate.high() <= 0.0;
-        let more = if one_way { 0.0 } else { rate.size() / 2.0 };
+        let more = p.share[i] + if one_way { 0.0 } else { rate.size() / 2.0 };
         let (least, most) = (a.low().min(b.low()) - more, a.high().max(b.high()) + more);
         if most > hi + ON_RANGE || least < lo - ON_RANGE {
             return Err(Fail::Unsure(Why::PastRange(joint)));
