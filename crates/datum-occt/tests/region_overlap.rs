@@ -161,3 +161,105 @@ fn a_region_on_a_flat_face_with_a_spline_outline_has_its_area() {
         .expect("it stands on the slab");
     close(bearing, lenses(), 1e-7, "its bearing");
 }
+
+// Value: protects=a part that only touches a region has the area 0 there; fails_when=a corner on the region's face is taken for one inside of it, so that the 0 is an error (an edge of the part on the middle of a face: found by a reader, not by a design); why_new=every region above holds some of the part; seam=none; no_claim=a part that lies flat on the region's face (its area counts, as before).
+#[test]
+fn a_part_that_only_touches_a_region_has_no_area_there() {
+    let mut b = OcctBackend::new();
+    let region = block(&mut b, [-10.0, -5.0, -5.0], [0.0, 5.0, 5.0]);
+    let part = b.box3(1.0, 1.0, 1.0).expect("part");
+    // An edge on the region's face x = 0, its first corner in the middle of that; the same moved along it, and out over its
+    // border.
+    for up in [-1.0, 0.0, -0.5, 4.5] {
+        let part = b.translate(part, 0.0, 0.0, up).expect("place");
+        for angle in [-45.0, -30.0, -89.0, -1.0] {
+            let part = b
+                .rotate(part, 0.0, 0.0, 1.0, f64::to_radians(angle))
+                .expect("turn");
+            let (area, bbox) = b
+                .region_overlap(part, region)
+                .unwrap_or_else(|e| panic!("turned by {angle} deg, {up} mm up: {e:?}"));
+            assert!(area < 1e-9 && bbox.is_none(), "{area} mm^2, {bbox:?}");
+        }
+    }
+    // A corner alone: the diagonal of the part stands square on the face.
+    let part = b
+        .rotate(part, 0.0, 1.0, -1.0, f64::acos(1.0 / f64::sqrt(3.0)))
+        .expect("turn");
+    let (area, _) = b.region_overlap(part, region).expect("a corner touches");
+    assert!(area < 1e-9, "{area} mm^2");
+}
+
+/// A ring of section O6 about a radius of 8, lying flat around the origin.
+fn ring(b: &mut OcctBackend) -> Handle {
+    let section = b
+        .profile_outline(&circle_outline((8.0, 0.0), 3.0))
+        .expect("section");
+    b.revolve_profile(section, ProfileAxis::Y, 2.0 * PI)
+        .expect("ring")
+}
+
+/// The area of that ring inside of another one, which is turned by `turn` (rad) about X and moved up by `up`: rows once
+/// round the section, along which the places where the other ring begins and ends are found by halving.
+fn ring_in_ring(turn: f64, up: f64) -> f64 {
+    let (rows, steps) = (720, 720);
+    let (sin, cos) = turn.sin_cos();
+    let side = |around: f64, section: f64| {
+        let r = 8.0 + 3.0 * section.cos();
+        let (x, y, z) = (r * around.cos(), r * around.sin(), 3.0 * section.sin() - up);
+        let (y, z) = (y * cos + z * sin, z * cos - y * sin);
+        (x.hypot(y) - 8.0).hypot(z) - 3.0
+    };
+    let step = 2.0 * PI / f64::from(steps);
+    let mut area = 0.0;
+    for row in 0..rows {
+        let around = 2.0 * PI * (f64::from(row) + 0.5) / f64::from(rows);
+        for k in 0..steps {
+            let (mut from, mut to) = (f64::from(k) * step, f64::from(k + 1) * step);
+            let (first, last) = (side(around, from) < 0.0, side(around, to) < 0.0);
+            if !first && !last {
+                continue;
+            }
+            if first != last {
+                let (mut low, mut high) = (from, to);
+                for _ in 0..40 {
+                    let middle = 0.5 * (low + high);
+                    if (side(around, middle) < 0.0) == first {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                (from, to) = if first { (from, low) } else { (low, to) };
+            }
+            // The integral of 3 (8 + 3 cos) over the piece.
+            area += 24.0 * (to - from) + 9.0 * (to.sin() - from.sin());
+        }
+    }
+    area * 2.0 * PI / f64::from(rows)
+}
+
+// Value: protects=the area of a curved part inside a curved region that it crosses in rings is that of the formula, and one that the kernel loses is an error, never an empty region (#229); fails_when=the boolean drops the crossing without a word and nobody holds that against the faces themselves (0 mm^2 for 371.2 where the second ring is turned by 3e-6 to 7e-6 rad); why_new=every region above has flat walls or shares an axis with the part; seam=none; no_claim=that rings turned by so little are measured at all (some are an error).
+#[test]
+fn a_region_that_crosses_the_part_in_rings_has_its_area_or_is_an_error() {
+    let mut b = OcctBackend::new();
+    let part = ring(&mut b);
+    let mut measured = |turn: f64, up: f64| {
+        let region = b.rotate(part, 1.0, 0.0, 0.0, turn).expect("turn");
+        let region = b.translate(region, 0.0, 0.0, up).expect("place");
+        b.region_overlap(part, region).map(|(area, _)| area)
+    };
+    for (degrees, up) in [(0.0, 4.0), (1.0, 4.0), (1.0, 1.0), (5.0, 2.5), (45.0, 4.0)] {
+        let turn = f64::to_radians(degrees);
+        let area = measured(turn, up).expect("overlap");
+        let what = format!("turned by {degrees} deg, {up} mm up");
+        close(area, ring_in_ring(turn, up), 1e-4, &what);
+    }
+    // The arc of the section that lies in the other one, once round.
+    let area = 2.0 * PI * 8.0 * 6.0 * f64::acos(1.0 / 3.0);
+    for turn in [1e-7, 1e-6, 3e-6, 5e-6, 7e-6, 1e-5, 5e-5] {
+        if let Ok(got) = measured(turn, 2.0) {
+            close(got, area, 1e-4, &format!("turned by {turn} rad"));
+        }
+    }
+}

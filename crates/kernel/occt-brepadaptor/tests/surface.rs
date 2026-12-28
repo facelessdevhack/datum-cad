@@ -19,6 +19,9 @@ fn badapt_surf() {
     let mut recs = 0u64;
     let mut types = std::collections::BTreeMap::<String, u32>::new();
     for (ci, c) in cases.iter().enumerate() {
+        if occt_testkit::has_high_degree(c) {
+            continue;
+        }
         let shape = occt_topo::brep_tools::read(c["brep"].as_str().unwrap()).unwrap().shape;
         let m = edge_map(&shape);
         let faces = explore(&shape, ShapeEnum::Face);

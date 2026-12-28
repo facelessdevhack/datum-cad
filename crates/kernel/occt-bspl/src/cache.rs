@@ -1,8 +1,10 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! BSplCLib_Cache and BSplCLib_CacheParams (ported from BSplCLib_Cache.cxx/.hxx, BSplCLib_CacheParams.hxx):
-//! the Taylor polynomial of one span of a B-spline curve, rebuilt only when the parameter leaves the span.
+//! the Taylor polynomial of one span of a B-spline curve, rebuilt only when the parameter leaves the span. Above
+//! [`MOST_FOR_POWERS`] the poles on that span instead.
 
 use crate::bsplclib::{build_cache_array2, locate_parameter};
+use crate::high_degree::{self, MOST_FOR_POWERS};
 use crate::{epsilon, plib, Coords, Error};
 
 /// BSplCLib_CacheParams: the parametrisation of one direction and the cached span.
@@ -155,7 +157,11 @@ impl<const D: usize> CurveCache<D> {
                     *x = 0.0;
                 }
             }
-            plib::eval_polynomial(local, aderiv, degree, dim as i32, &self.buf, pd);
+            if degree > MOST_FOR_POWERS {
+                high_degree::evaluate(local, aderiv, degree, dim, &self.buf, pd);
+            } else {
+                plib::eval_polynomial(local, aderiv, degree, dim as i32, &self.buf, pd);
+            }
             let mut factor = 1.0;
             for dv in 1..=aderiv as usize {
                 factor /= self.params.span_length;
@@ -179,6 +185,11 @@ impl<const D: usize> CurveCache<D> {
     #[inline]
     pub fn d0_local(&self, local: f64) -> [f64; D] {
         let deg = self.params.degree;
+        if deg > MOST_FOR_POWERS {
+            let mut a = [0.0; 4];
+            self.derivative_local(local, 0, &mut a);
+            return arr(&a);
+        }
         if !self.is_rational {
             let mut r = [0.0; D];
             plib::eval_poly0_n::<D>(&mut r, &self.buf, deg as usize * D, deg, local);
