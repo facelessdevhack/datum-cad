@@ -3024,9 +3024,9 @@ pub struct Design {
     pub stack_offsets: crate::stack_height::StackOffsets,
 }
 
-/// One `place(x);`: the machine stands in `x`. It is put together outside and set into it at the end,
-/// so the insertion order leaves it out ([`Design::is_place`]); every check of the finished machine
-/// counts it.
+/// One `place(x);`: the machine stands in `x`. It is put together outside and set into it as a whole, so
+/// the insertion order leaves it out ([`Design::is_place`]) but for what goes in after the first bolt
+/// into it; every check of the finished machine counts it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     /// The bought part, or the group of them, as it was named.

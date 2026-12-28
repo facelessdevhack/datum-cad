@@ -3,8 +3,8 @@
 
 use super::hardware::{HardwareKind, HardwareStep, StuckHardware};
 use super::{
-    member_from_pairs, worst, Candidate, LocatedGeom, Mover, OrderSearch, PairMemo, PendingPairs,
-    RigidPath,
+    member_from_pairs, worst, Candidate, InPlace, LocatedGeom, Mover, OrderSearch, PairMemo,
+    PendingPairs, RigidPath,
 };
 use crate::discharge::Status;
 use crate::geom::GeometryBackend;
@@ -168,7 +168,7 @@ impl Judge {
         present: &[bool],
     ) -> Option<[String; 2]> {
         let names = crate::assembly::member_display_names(geom.design, geom.graph);
-        let members = (1..names.len()).filter(|&m| present[m]);
+        let members = (1..names.len()).filter(|&m| present[m] && !geom.aboard.stands(m));
         let mut ways = members.flat_map(|m| (0..geom.cands[m].len()).map(move |k| (m, k)));
         ways.find_map(|way| {
             if self.along(geom, backend, way, present) != Status::Indeterminate {
@@ -231,7 +231,7 @@ impl Judge {
             .filter(|&h| present[h])
             .filter(|&h| self.status(geom, backend, h, present) == Status::Pass)
             .collect();
-        let waits = |x: &usize| present[*x] && !geom.aboard.goes_along(*x);
+        let waits = |x: &usize| present[*x] && geom.aboard.has_a_step(*x);
         for x in (1..present.len()).filter(waits) {
             let own = geom.fittings(x, present);
             let others: Vec<usize> = free
@@ -289,6 +289,9 @@ pub(super) struct Dismantling {
     taken: Vec<Taken>,
     /// Where the pieces taken out since the last maneuver begin in `taken`.
     since: usize,
+    /// How many of `taken` were taken out of a machine that stood in its place ([`super::place`]), the
+    /// last one of them something that goes into that.
+    in_the_place: usize,
 }
 
 impl Dismantling {
@@ -298,7 +301,20 @@ impl Dismantling {
             removed: Vec::new(),
             taken: Vec::new(),
             since: 0,
+            in_the_place: 0,
         }
+    }
+
+    /// Take the machine out of its place, now that nothing holds to that. ([`Self::settle`] comes
+    /// before: what is taken out from here on is out of the place.)
+    pub(super) fn leave_the_place(&mut self, geom: &LocatedGeom<'_>) {
+        self.present = geom.outside(&self.present);
+        let all = geom.for_the_place(&vec![true; self.present.len()]);
+        let goes_in = |t: &Taken| match t {
+            Taken::Member(m, _) => all.contains(m),
+            Taken::Hardware(f) => all.contains(&f.h),
+        };
+        self.in_the_place = self.taken.iter().rposition(goes_in).map_or(0, |at| at + 1);
     }
 
     /// Take member `m` out with what is aboard it, along its candidate way `way` (else some other
@@ -453,11 +469,19 @@ impl Dismantling {
         self.since = self.taken.len();
     }
 
-    /// The mounting order of the members, the ground first, and the hardware's steps in it.
-    pub(super) fn mounted(&self) -> (Vec<usize>, Vec<HardwareStep>) {
+    /// The mounting order of the members, the ground first, the hardware's steps in it, and from where
+    /// on the machine stands in its place.
+    pub(super) fn mounted(&self) -> (Vec<usize>, Vec<HardwareStep>, Option<InPlace>) {
         let mut order = vec![0usize];
         let mut hardware = Vec::new();
-        for piece in self.taken.iter().rev() {
+        let mut in_place = None;
+        for (at, piece) in self.taken.iter().enumerate().rev() {
+            if at + 1 == self.in_the_place {
+                in_place = Some(InPlace {
+                    members: order.len(),
+                    hardware: hardware.len(),
+                });
+            }
             match piece {
                 Taken::Member(m, _) => order.push(*m),
                 Taken::Hardware(f) => hardware.push(HardwareStep {
@@ -466,7 +490,7 @@ impl Dismantling {
                 }),
             }
         }
-        (order, hardware)
+        (order, hardware, in_place)
     }
 }
 
@@ -516,15 +540,18 @@ pub(super) fn stuck_hardware(
             });
             continue;
         }
-        // The parts first: hardware in its way could often leave before it.
+        // The place the machine stands in first, which goes nowhere, and the parts: hardware in its
+        // way could often leave before it.
         let in_way = (0..present.len())
             .filter(|&o| o != h && present[o])
             .filter_map(|o| match judge.past(geom, backend, (h, 0), o) {
                 Status::Pass => None,
-                st => Some((st != Status::Fail, o)),
+                st => Some((st != Status::Fail, !geom.is_of_the_place(o), o)),
             })
             .min();
-        let Some((unsure, o)) = in_way else { continue };
+        let Some((unsure, _, o)) = in_way else {
+            continue;
+        };
         let tool = geom
             .tool_spec(h, o)
             .is_some_and(|spec| geom.swept(backend, &spec) != Status::Pass);

@@ -142,6 +142,8 @@ pub struct ObligationResult {
     /// case (a [`Status::Fail`]), `W08xx` for an unmeasurable / not-run FEM obligation
     /// (a [`Status::Indeterminate`]). `None` for every geometric obligation.
     pub code: Option<&'static str>,
+    /// Of a requirement about the place of a part: its numbers.
+    pub placed: Option<crate::position::Found>,
 }
 
 /// The full discharge report over a design's obligations, in IR (source) order.
@@ -1779,6 +1781,7 @@ impl Poses {
                     detail,
                     span: pred.span,
                     code: None,
+                    placed: None,
                 }
             }
             Err(e) => indeterminate_obligation(
@@ -2321,6 +2324,7 @@ fn fem_indeterminate(
         detail,
         span: pred.span,
         code: Some(code),
+        placed: None,
     }
 }
 
@@ -2562,6 +2566,7 @@ fn fem_deflection_despite_stress(
         ),
         span: pred.span,
         code,
+        placed: None,
     }
 }
 
@@ -2726,6 +2731,7 @@ pub fn fem_obligation_result(
                 detail: format!("load case `{case}`: {e}"),
                 span: fem_invalid_span(design, run.id, e).unwrap_or(pred.span),
                 code: Some(fem_invalid_code(e)),
+                placed: None,
             }
         }
         FemOutcome::Measured(r) => r,
@@ -2904,6 +2910,7 @@ pub fn fem_obligation_result(
         detail,
         span: pred.span,
         code,
+        placed: None,
     }
 }
 
@@ -2939,6 +2946,7 @@ fn discharge_one(
             ),
             span: obligation.span,
             code: None,
+            placed: None,
         };
     };
 
@@ -2958,6 +2966,7 @@ fn discharge_one(
                 .to_string(),
             span: pred.span,
             code: None,
+            placed: None,
         };
     };
 
@@ -2981,6 +2990,7 @@ fn discharge_one(
                 ),
                 span: pred.span,
                 code: None,
+                placed: None,
             };
         }
     };
@@ -3016,6 +3026,7 @@ fn decided_obligation(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -3119,6 +3130,7 @@ fn within_result(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -4349,6 +4361,7 @@ fn physical_of(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     };
     let unmeasured = |message: String| {
         indeterminate(format!(
@@ -4522,6 +4535,7 @@ fn physical_of(
         detail: format!("{detail}{overlaps}"),
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -4678,6 +4692,7 @@ pub(crate) fn indeterminate_obligation(obligation: &Obligation, detail: &str) ->
             .map(|p| p.span)
             .unwrap_or(obligation.span),
         code: None,
+        placed: None,
     }
 }
 
