@@ -106,6 +106,11 @@ fn flags() -> Flags {
     FLAGS.get().copied().unwrap_or_default()
 }
 
+/// Whether `--brief` asks for the short report.
+pub(crate) fn brief() -> bool {
+    flags().brief
+}
+
 /// How diagnostics look on this run's stderr.
 pub(crate) fn style() -> Style {
     static STYLE: OnceLock<Style> = OnceLock::new();
@@ -147,10 +152,6 @@ fn object(value: Value) {
 /// Whether this run prints records for a program (`--json`).
 pub(crate) fn json() -> bool {
     flags().json
-}
-
-pub(crate) fn brief() -> bool {
-    flags().brief
 }
 
 /// A record of numbers, for `--json` alone: `at` is its place in the source.

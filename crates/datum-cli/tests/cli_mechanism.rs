@@ -1085,3 +1085,16 @@ fn a_panel_nut_goes_in_through_its_window() {
         "{steps:#?}"
     );
 }
+
+// Value: protects=the gap line of a screwed part says that it was measured at every angle of the screw, not as drawn; fails_when=the line names the bare part; why_new=no test read what a gap line says beside the part's name; seam=PairGap::with; no_claim=the number
+#[test]
+fn a_gap_to_a_screwed_part_says_at_which_angle_it_was_measured() {
+    let dir = scratch("screw_gap");
+    let ranged = pivot_demo("5mm").replace("bore));\n", "bore), 0deg, 90deg);\n");
+    let f = write(&dir, "pivot.datum", &ranged);
+    let (_, out) = run(&["assembly", &f]);
+    assert!(
+        out.contains("gap: `bolt` at any angle of the screw / `link` — smallest gap seen "),
+        "{out}"
+    );
+}

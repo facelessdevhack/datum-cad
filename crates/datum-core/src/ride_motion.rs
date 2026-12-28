@@ -21,7 +21,7 @@
 //!    joint's whole operating range, `E0734`, and this check certifies the joint stays in it,
 //!    `E0757`), and two members joined directly by another connector, which touch by design). A
 //!    located bolt with its washer and a panel nut are part of the member they are on
-//!    ([`crate::insertion::hardware::on_members`]). The span is first
+//!    ([`crate::ride_assembly::Fitted`]). The span is first
 //!    PARTITIONED until every interval has certified motion bounds ([`Ride::motion_between`]:
 //!    closure solves only, no kernel); the bounds are prefix-summed (total variation adds),
 //!    so `D_ij` — how far the two bodies' points can move between partition samples `i` and
@@ -60,6 +60,7 @@ use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::Design;
 use crate::ride::{self, RideSetup};
+use crate::ride_assembly::Body;
 use crate::route::{
     self, LinkPattern, MotionReport, MotionSpan, MotionSpec, Ride, RideSample, RouteError, Verdict,
 };
@@ -415,7 +416,8 @@ fn with_hardware(
             bodies.push((h.members.to_vec(), solid));
         }
     }
-    on_members(design, graph, placements, &bodies, backend).map_err(|e| e.message)
+    let fitted = on_members(design, graph, placements, &bodies);
+    fitted.as_one(graph, backend).map_err(|e| e.message)
 }
 
 /// The RIGID GROUPS of a ride (W6b): what moves with what, from the connector graph alone
@@ -2793,7 +2795,7 @@ impl<'a> ThreadedChain<'a> {
 }
 
 /// Check the threading of ride `setup`'s open chain from `entry` (see [`ThreadCheck`]).
-/// `placements`: the members' placed handles at the build pose.
+/// `fitted`: the members at the build pose, with the hardware on them.
 #[allow(clippy::too_many_arguments)]
 pub fn check_threading<B: GeometryBackend>(
     design: &Design,
@@ -2801,7 +2803,7 @@ pub fn check_threading<B: GeometryBackend>(
     solved: &SolveResult,
     setup: &RideSetup,
     carriers: &[Carrier],
-    placements: &crate::geom::Placements,
+    fitted: &crate::ride_assembly::Fitted,
     entry: f64,
     direction: Option<[f64; 3]>,
     backend: &mut B,
@@ -2866,13 +2868,17 @@ pub fn check_threading<B: GeometryBackend>(
     let route_len = setup.route.length();
     let solve = |j: usize, target: f64, below: bool| phase_at(&ride_obj, pitch, j, target, below);
     let wheel_idler = wheel_with_idler(design, graph, setup);
+    let placements = match fitted.as_one(graph, backend) {
+        Ok(p) => p,
+        Err(e) => return unavailable(out, e.message),
+    };
     let (bodies, radius, obbs) = bodies_and_radii(
         graph,
         solved,
         setup,
         carriers,
         &wheel_idler,
-        placements,
+        &placements,
         &track_world,
         &build,
         backend,
@@ -3102,20 +3108,17 @@ pub fn check_threading<B: GeometryBackend>(
                     let ctx = &mut *ctx;
                     let mark = ctx.backend.arena_mark();
                     let st = (|| -> Option<(Status, Option<usize>)> {
-                        let mut body_at = |m: usize| -> Option<(Handle, Option<BBox>)> {
-                            let (h, _) = ctx.bodies[m]?;
-                            let d = ctx.delta_at(m, &placed, &thetas, &wheel_idler);
-                            let moved = crate::joint::apply_transform(ctx.backend, h, &d).ok()?;
-                            let b = ctx
-                                .backend
-                                .measure_bbox(moved)
-                                .ok()
-                                .and_then(|b| crate::assembly_collision::trusted_box(&b));
-                            Some((moved, b))
+                        // (A member with the hardware on it, or what stands in for one.)
+                        let mut bodies_at = |x: usize| -> Option<Vec<Body>> {
+                            let (h, _) = ctx.bodies[x]?;
+                            let d = ctx.delta_at(x, &placed, &thetas, &wheel_idler);
+                            let own = fitted.of(graph, x).unwrap_or(vec![(h, false)]);
+                            let moved = |b| Body::moved(ctx.backend, b, &d);
+                            own.into_iter().map(moved).collect()
                         };
                         let mut moving = Vec::new();
                         for &m in &group {
-                            moving.push(body_at(m)?);
+                            moving.extend(bodies_at(m)?);
                         }
                         let mut statics = Vec::new();
                         let mut who = Vec::new();
@@ -3129,9 +3132,14 @@ pub fn check_threading<B: GeometryBackend>(
                                 subst[m].clone()
                             };
                             for x in of {
-                                statics.push(body_at(x)?);
-                                who.push(m);
+                                statics.extend(bodies_at(x)?);
                             }
+                            // (What stands in for a part does not for the hardware on it.)
+                            if !subst[m].is_empty() {
+                                let there = bodies_at(m)?.into_iter();
+                                statics.extend(there.filter(|b| b.hardware));
+                            }
+                            who.resize(statics.len(), m);
                         }
                         let st =
                             crate::ride_assembly::sweep(ctx.backend, &moving, &statics, withdraw);

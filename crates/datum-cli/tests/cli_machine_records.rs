@@ -436,7 +436,8 @@ fn the_records_of_a_machine_are_the_stored_ones() {
                 number(&pair["smallest_gap_mm"]),
                 number(&pair["gap_at_least_mm"]),
             );
-            assert!(least <= gap && gap < least + 0.05, "{pair}");
+            // (Between two samples no part moves farther than 0.25 mm.)
+            assert!(least <= gap && gap < least + 0.25, "{pair}");
             pair["gap_at_least_mm"] = "a number".into();
         }
         if kinds.iter().any(|k| r["kind"] == *k) {

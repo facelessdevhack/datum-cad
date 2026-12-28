@@ -162,13 +162,15 @@ impl Machine<'_> {
             None => (Status::Indeterminate, false),
         };
         let asked = self.held_apart.contains(&(a, b));
-        // Smallest seen and where, and what no sample is below.
+        // Smallest seen and where, and what it is nowhere below.
         let (seen, at, least) = match gap.map(|g| g.nearest) {
             Some(Nearest::Seen { gap, at, least }) => (Some(gap), Some(at), Some(least)),
             Some(Nearest::Beyond) => (None, None, Some(GAP_MM)),
-            Some(Nearest::Unmeasured) | None => (None, None, None),
+            Some(Nearest::Unmeasured { least }) => (None, None, Some(least).filter(|l| *l > 0.0)),
+            None => (None, None, None),
         };
-        let told = asked || least.is_none() || seen.is_some_and(|g| g < NEAR_MM);
+        let near = seen.or(least).is_none_or(|g| g < NEAR_MM);
+        let told = asked || near;
         if report::brief() && verdict == Status::Pass && !told {
             return None;
         }
@@ -177,6 +179,12 @@ impl Machine<'_> {
             None => (!s.others_apart).then(|| "not judged over the whole travel".to_string()),
         };
         let collides = judged.filter(|p| p.status == Status::Fail);
+        // (What is said after the name of a part begins with a space.)
+        let measured_as: Vec<String> = (gap.into_iter())
+            .flat_map(|g| [(g.a, g.with[0]), (g.b, g.with[1])])
+            .filter(|(_, with)| !with.is_empty())
+            .map(|(m, with)| format!("`{}`{with}", self.name(m)))
+            .collect();
         Some(json!({
             "a": self.name(a),
             "b": self.name(b),
@@ -188,6 +196,7 @@ impl Machine<'_> {
             "smallest_gap_mm": seen.map(exact),
             "smallest_gap_at_drive": at.map(|at| scale.counted(at)),
             "gap_at_least_mm": least.map(exact),
+            "measured_as": measured_as,
         }))
     }
 

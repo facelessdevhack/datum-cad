@@ -2684,8 +2684,11 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
   mounting instructions list its poses. A part still in then is tried along the faces round it: a
   pocket is open along its own walls, however it is turned. A straight way is checked between its
-  samples too, also out of a coaxial seat, so a thin part does not pass a thin wall. (Unseen stays a
-  wall thinner than about 0.01 mm, or an overlap a few hundredths of a mm³ above the 1 mm³ of a fit.)
+  samples too, also out of a coaxial seat, so a thin part does not pass a thin wall: more than 0.01 mm³
+  in the way of a part or a bolt stops it. (Unseen stays a wall thinner than about 0.01 mm.) What two
+  parts share where they sit may stay shared until they are apart, but it does not grow: a film of up to
+  0.004 mm over the cross-section of the one that moves, never more than 1 mm³, or the press fit of a
+  coaxial seat. A bolt has no such film: a hole 0.05 mm too shallow for it is too shallow.
   Finding no way leaves the verdict as it was (trapped: exit `1`); where a measurement failed on the
   way, or a body the mesher cannot follow slides along another, it is not certified (exit `3`), and
   the message names the two.
@@ -3912,7 +3915,7 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   crank out of line), or give a joint the range that leaves one way. A linkage is followed with its
   bars exactly as drawn: what play in the joints would let a near-parallelogram do is not judged.
   Independent motions are each swept with the
-  others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
+  others at their pose. Only the joints of the assembly that is reported are swept. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
   contacts and samples are reported as `s`. The samples start at most 45° of the path's turning
@@ -3925,6 +3928,24 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   step with the samples hides nothing. A part that a loop ties to the carriage (a link it tows), or
   a spring, is only seen at the samples: where the path bends to and fro between two of them by
   more than a sample resolves (0.25 mm, or a quarter of what the two show) it is INDETERMINATE.
+- **Which joint drives.** Ranged joints that move together are one motion. A joint with an `at`
+  drives it. Without one, the joint drives whose whole range the others can follow; the order of
+  the source lines does not decide. Where no single joint can, every candidate is swept
+  (`note: driven by …` says which, and how far the others get). A joint that can also move with the
+  drive held is swept by itself. A joint that the others can follow only part of the way is swept
+  that far; where it would get farther if they made way (one that stands at its `at`, too), its pairs
+  are INDETERMINATE. Put `at` on each joint that drives the machine: the range of the others is then a
+  limit only, and the poses that two drives reach together are those of independent motions.
+- **Gaps.** Under each sweep a `gap:` line tells how near a moving pair comes: `smallest gap seen
+  0.300mm, with rail #0 at 5.156mm`, measured by the kernel at that pose (of poses that are as near,
+  at the first sample). `elsewhere it may be down
+  to …` is the bound for the poses that were not measured, between the samples too (left out by
+  `--brief` for a pair no `clearance` requirement names). A pair a requirement names, or nearer
+  than 1 mm, is always listed; the others are not listed with `--brief`. Beyond 2 mm no number is
+  given (`at no sample nearer than 2mm`). `gap not measured` is always listed; a pair that is known
+  to stay 1 mm apart says that instead (`gap not measured, but not smaller than …`). `at any angle of
+  the screw` and `with its panel nut` say what was measured beside the part as drawn. A pair that
+  collides has its FAIL line instead.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
   carriage with no connector left but its `rail_along` (a `rest` on the parts that stay holds
@@ -4356,6 +4377,15 @@ applicable pose controls D0001–D0003. An open-stop zero can be compared with `
 If the equilibrium only determines a reaction interval, a comparison has to hold
 across the interval to pass.
 
+**What a limit is judged over.** A limit on `drive_force`, `drive_torque` or `stop_reaction <= x`
+holds wherever any drive goes. A pose that breaks it, with the stops proven to bear there, FAILS
+and is named; one that is not proven, or a pose the balance does not decide, is INDETERMINATE.
+`; over rail #0 from … to …` means the effort is bounded over that whole motion; `; at N poses over
+…, not proven between them` means it was looked at there only (`N of M` where a pose has no
+determined effort). `stop_reaction` with `>=`, `>` or `==` is judged in the built position only,
+since a stop that the drive leaves pushes with nothing. Where the machine has a drive the line says
+`; in the built position only`, as a `spring_force` or `spring_torque` line does.
+
 `assembly` reports each spring, stop and drive in declaration order within its kind.
 A prescribed ranged driver is swept with the passive coordinates settled at each sample.
 Continuous clearance and effort ranges require a conservative bound between samples.
@@ -4676,6 +4706,11 @@ every part is held against every tray for what a part too near violates (`interf
 themselves FAILS whatever stands beside them, and `== x` has to hold of them, too. If one tray sees the others at
 more than 2048 places, the first three are INDETERMINATE unless one tray fails them. (Where a connector places something, nothing says how
 a seated part stands to another body.)
+In a machine that moves (§9.5) a `clearance` or `interference` between its parts is measured in
+the built position, and the line says which: `; as built, with rail #0 at 0.000mm`. `datum verify`
+ends with `NOT CHECKED: the motion of …` for every drive it did not take through its range; `datum
+assembly` does that.
+
 A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
 `weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the
 obligations on the others come to.

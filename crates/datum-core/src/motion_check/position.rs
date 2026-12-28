@@ -49,20 +49,17 @@ fn named(design: &Design, joints: &[usize], say: impl Fn(usize) -> String) -> St
 }
 
 /// Every `clearance` / `interference` result between parts of a machine that moves says where the
-/// machine stood: `as built, with rail #0 at 0.000mm`.
+/// machine stood: `as built, with rail #0 at 0.000mm`. `results`: one for each obligation of the
+/// design, in their order.
 pub fn say_where_measured(
     design: &Design,
     roots: &[ShapeId],
     results: &mut [crate::discharge::ObligationResult],
 ) {
     let gap = |m: Metric| matches!(m, Metric::Clearance | Metric::Interference);
-    let asked: Vec<_> = design
-        .obligations
-        .iter()
-        .filter_map(|o| o.predicate.as_ref())
-        .filter(|p| gap(p.metric))
-        .collect();
-    if asked.is_empty() || design.mech_joints.iter().all(|j| j.range.is_none()) {
+    let asked = |o: &crate::ir::Obligation| o.predicate.as_ref().is_some_and(|p| gap(p.metric));
+    if !design.obligations.iter().any(asked) || design.mech_joints.iter().all(|j| j.range.is_none())
+    {
         return;
     }
     let machines: Vec<_> = moving(design, roots)
@@ -73,18 +70,18 @@ pub fn say_where_measured(
             let at = crate::mechanism::joint_values(&scoped, &graph, &solved);
             let text = named(&scoped, &drives, |j| {
                 match at.get(j).and_then(|v| v.as_ref()?.first().copied()) {
-                    Some(v) => format!("at {}", Shown::of(&scoped, j).text(v)),
+                    Some(v) => format!(
+                        "at {}",
+                        Shown::of(&scoped, j).text(drives::counted(&scoped, j, v))
+                    ),
                     None => "at an unknown position".into(),
                 }
             });
             (leaf_members(design, root), text)
         })
         .collect();
-    for r in results {
-        let Some(p) = asked
-            .iter()
-            .find(|p| r.metric == Some(p.metric) && r.span == p.span)
-        else {
+    for (r, o) in results.iter_mut().zip(&design.obligations) {
+        let Some(p) = o.predicate.as_ref().filter(|p| gap(p.metric)) else {
             continue;
         };
         let mut places: Vec<&str> = machines
@@ -106,14 +103,19 @@ pub fn say_where_measured(
     }
 }
 
-/// The motions of the emitted assemblies: `rail #0 from 0.000mm to 5.000mm`. `None`: nothing
-/// moves.
-pub fn motions_text(design: &Design, roots: &[ShapeId]) -> Option<String> {
+/// The motions of those emitted assemblies that `unswept` holds for: `rail #0 from 0.000mm to
+/// 5.000mm`. `None`: there are none.
+pub fn motions_text(
+    design: &Design,
+    roots: &[ShapeId],
+    unswept: impl Fn(&Design, &AssemblyGraph) -> bool,
+) -> Option<String> {
     if design.mech_joints.iter().all(|j| j.range.is_none()) {
         return None;
     }
     let mut all: Vec<usize> = moving(design, roots)
         .into_iter()
+        .filter(|(_, scoped, graph, _)| unswept(scoped, graph))
         .flat_map(|(_, _, _, drives)| drives)
         .collect();
     all.sort_unstable();

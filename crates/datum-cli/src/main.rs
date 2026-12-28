@@ -2636,14 +2636,14 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
     };
     let roots = emit_roots(&result);
     let code = verify_design(design, &roots, &source, fem, motion);
-    // The checks of springs and settled forces sweep the motions themselves.
-    if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
-        if let Some(motions) = datum_core::motion_check::position::motions_text(design, &roots) {
-            report::line(format_args!(
-                "NOT CHECKED: the motion of {motions}. `datum verify` measures the machine as built; \
-                 `datum assembly` sweeps it."
-            ));
-        }
+    // The checks of springs and settled forces sweep the motions of their assembly themselves.
+    let unswept = |scoped: &_, graph: &_| !spring_report::measured_at_all(scoped, graph);
+    if let Some(motions) = datum_core::motion_check::position::motions_text(design, &roots, unswept)
+    {
+        report::line(format_args!(
+            "NOT CHECKED: the motion of {motions}. `datum verify` measures the machine as built; \
+             `datum assembly` sweeps it."
+        ));
     }
     code
 }

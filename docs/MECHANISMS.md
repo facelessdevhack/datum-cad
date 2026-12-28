@@ -102,6 +102,10 @@ obligation(stop_reaction(stop) >= 3N, fdm);
 `interference(a, b)`, `volume`, `mass`, `spring_force(site)`, `stop_reaction(stop)`, `drive_force(a, b)`. `datum assembly` checks
 those about springs, stops and drives, `datum verify` all of them: run both.
 
+A limit on `drive_force`, `drive_torque` or `stop_reaction <= x` holds over the travel of the drives;
+`stop_reaction >= x` (and `>`, `==`) and `clearance` are judged where the machine is built, and the
+line says so.
+
 ## Reading `datum assembly --brief`
 
 - `FAIL`, `LOOSE`, `NOT RETAINED`, `OBSTRUCTED`: exit `1`, change the design. A collision names both parts and, in a motion, the

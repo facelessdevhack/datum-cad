@@ -429,6 +429,9 @@ pub fn discharge_spring_forces(
     }
 }
 
+/// Ends the detail of a limit on an effort that nothing is known of along the travel.
+const BUILT_ONLY: &str = "; in the built position only";
+
 struct SpringMetrics {
     forces: SpringForces,
     statics: std::collections::BTreeMap<usize, Vec<(usize, ObligationResult)>>,
@@ -521,7 +524,7 @@ impl SpringMetrics {
                             .collect();
                         let (model, proof) =
                             FinishedStatics::measure(&scoped, &graph, &base, &members, backend);
-                        let built = proof.equilibrium?;
+                        let built = proof.equilibrium.as_ref();
                         let machine = crate::motion_check::effort::Machine {
                             design: &scoped,
                             graph: &graph,
@@ -529,11 +532,11 @@ impl SpringMetrics {
                             base: &base,
                             members: &members,
                         };
-                        let (sweeps, more) = machine.sweeps(backend);
+                        let sweeps = machine.sweeps(backend);
                         let mut told = Vec::with_capacity(limits.len());
                         for l in &limits {
-                            let travel = l.over_travel(&built, &machine, (&sweeps, more), backend);
-                            told.push([l.as_built(&built), travel]);
+                            let travel = l.over_travel(built, &machine, &sweeps, backend);
+                            told.push([built.and_then(|b| l.as_built(b)), Some(travel)]);
                         }
                         Some(told)
                     });
@@ -636,7 +639,16 @@ fn bounded_reaction(
 }
 
 #[derive(Default)]
-struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<(usize, Option<f64>)>>);
+struct SpringForces(std::collections::BTreeMap<SpringSiteId, Vec<SpringForce>>);
+
+/// The effort of a spring in one emitted pose.
+struct SpringForce {
+    /// The number of the pose, from 1.
+    pose: usize,
+    value: Option<f64>,
+    /// The machine has a drive, and the effort is that of the built position.
+    driven: bool,
+}
 
 /// A leaf's point force needs its finished root and bearing pad. Lower those
 /// actual members at the assembly's solved poses, sharing a pad used by several
@@ -776,12 +788,13 @@ impl SpringForces {
             if backend.arena_truncate(mark).is_err() {
                 values.clear();
             }
+            let driven = crate::motion_check::drives::moves(&scoped, &graph);
             for id in sites {
-                forces
-                    .0
-                    .entry(id)
-                    .or_default()
-                    .push((i + 1, values.get(&id).copied()));
+                forces.0.entry(id).or_default().push(SpringForce {
+                    pose: i + 1,
+                    value: values.get(&id).copied(),
+                    driven,
+                });
             }
         }
         forces
@@ -802,9 +815,9 @@ impl SpringForces {
         };
         poses
             .iter()
-            .map(|(i, force)| {
-                let mut result = match force {
-                    Some(force) => measured_obligation(obligation, pred, *force),
+            .map(|force| {
+                let mut result = match force.value {
+                    Some(value) => measured_obligation(obligation, pred, value),
                     None => indeterminate_obligation(
                         obligation,
                         if matches!(pred.metric, Metric::SpringTorque(_)) {
@@ -814,10 +827,14 @@ impl SpringForces {
                         },
                     ),
                 };
+                if force.driven && force.value.is_some() && result.status != Status::Fail {
+                    result.detail.push_str(BUILT_ONLY);
+                }
                 if poses.len() > 1 {
-                    result
-                        .detail
-                        .push_str(&format!(" (spring #{} in emitted pose #{i})", id.0));
+                    result.detail.push_str(&format!(
+                        " (spring #{} in emitted pose #{})",
+                        id.0, force.pose
+                    ));
                 }
                 result
             })
