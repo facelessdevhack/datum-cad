@@ -25,6 +25,14 @@ pub fn length(a: V) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// By how much an angle in the pole of a ball is off the way in which a line leaves it. `e` and `f`: the ways that this angle and
+/// a quarter turn more name. None at the tip of a cone, and where the angle is off by far more than rounding explains.
+pub fn off_the_way(way: V, [e, f]: [V; 2]) -> Option<f64> {
+    let is_ball = dot(e, f).abs().max((dot(e, e) - dot(f, f)).abs()) < 1e-9 * dot(e, e);
+    let off = dot(way, f).atan2(dot(way, e));
+    Some(off).filter(|off| is_ball && off.abs() < 0.01)
+}
+
 /// A turn and then a shift: from the frame of the one body into that of the other.
 #[derive(Clone, Copy, Debug)]
 pub struct Move {

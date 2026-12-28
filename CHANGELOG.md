@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.8.0] - 2026-12-28
+
+### Fixed
+
+- **Many right bodies that were refused with E0417 are built**: cylinders that touch along a line, balls that touch a wall or whose pole lies on an
+  edge, two bodies that hold the same sphere and cylinder, and a turned pocket with round ends and a slot (#329, #332). Of 1200 random bodies of
+  these kinds 1196 are built instead of 1040.
+- **A cylinder cut by one that nearly touches it has the right wall.** `cut(cylinder(12mm, 9mm, …), move(cylinder(7mm, 6mm, …), 2.50000025mm, 0mm, 0mm))`
+  came out with 622.82 instead of 697.43 mm² of surface, without an error.
+- **A cut or common that loses the whole overlap of two nearly flush bodies is an error** (E0417), no longer a wrong body (part of #295).
+
 ## [0.46.7.0] - 2026-12-28
 
 ### Added
