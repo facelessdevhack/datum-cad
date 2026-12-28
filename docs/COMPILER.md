@@ -683,6 +683,12 @@ checks those orders agree, and bounds a 64-link assembly at 60 s. The
 accessibility fastener scan has the same bounding-box prefilter
 (`check_accessibility_with(.., PairFilter::Exhaustive)` is its reference).
 
+A group that is moved as a whole says where its parts stand, not what they are.
+`datum-cli/tests/cli_groups.rs` holds every example as ONE moved group, and random machines
+(`tests/groups/`; `DATUM_GROUPS_RANDOM=<n>` makes `n` of each kind), against the same parts listed
+by themselves. What a check still says otherwise of a group is in its table `OPEN`; a repair takes
+the lines out, and the test fails while a line is there that no longer holds.
+
 ```sh
 cargo build --workspace
 cargo test --workspace               # needs Gmsh (FEM) + Vulkan (pictures)
