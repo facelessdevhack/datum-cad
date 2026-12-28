@@ -77,6 +77,7 @@ mod slide_off;
 mod travel;
 mod turns;
 mod wall;
+mod way_round;
 
 use body::Body;
 

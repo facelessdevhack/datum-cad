@@ -21,7 +21,8 @@
 
 use super::body::Body;
 use super::bore::Rod;
-use super::everywhere::{Everywhere, Gap, Slide};
+use super::everywhere::{Everywhere, Gap, Seen, Slide};
+use super::plan_view::Arc;
 use super::{
     boxes_overlap, decide_block, groove_engagement, mesh_lift_sweep, project, rest_overlap,
     ClearWindow, Probe, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
@@ -86,6 +87,10 @@ pub(super) struct AxialShared {
     /// What was found to hold a body wherever it can be: most joints are read the same on the
     /// connector's two parts and on the whole bodies.
     judged: Vec<Judged>,
+    /// The angles each mechanism connector can take, once they were asked for.
+    turns: BTreeMap<usize, Vec<Arc>>,
+    /// The parts read round the last pin / guide.
+    seen: Seen,
 }
 
 /// The answer of [`Everywhere::wall`]: on which slide, from where on, on which pin, for which turns.
@@ -93,7 +98,7 @@ struct Judged {
     slide: SlideKey,
     from: f64,
     rod: Rod,
-    turns: Vec<super::plan_view::Arc>,
+    turns: Vec<Arc>,
     found: Result<Vec<usize>, Gap>,
 }
 
@@ -555,7 +560,6 @@ fn held(
     stops.sort_by_key(|&m| asked.met.is_none_or(|met| met.0 != m));
     let slide = Slide {
         rod,
-        connector: claim.connector,
         hub,
         moving: asked.moving,
         stops: &stops,
@@ -563,37 +567,40 @@ fn held(
     };
     let t0 = std::time::Instant::now();
     let from = asked.met.map_or(0.0, |m| m.1);
+    let turns = shared.turns.entry(claim.connector);
+    let turns = turns.or_insert_with(|| super::turns::of(scene, claim.connector));
+    let turns = turns.clone();
     let key = slide_key((asked.moving, &stops), claim.axis, *length);
-    let known = shared
-        .judged
-        .iter()
-        .find(|k| k.slide == key && k.from == from && k.rod == *rod);
-    let known = known.map(|k| (k.turns.clone(), k.found.clone()));
-    let mut all = Everywhere::read(scene, backend, slide);
+    let same = |k: &&Judged| k.slide == key && k.from == from && k.rod == *rod && k.turns == turns;
+    let known = shared.judged.iter().find(same).map(|k| k.found.clone());
+    // (What is known to be held needs no part read.)
+    let mut all = None;
+    let read = |shared: &mut AxialShared, backend: &mut _| {
+        let turns = (turns.clone(), *length);
+        Everywhere::read(scene, backend, &mut shared.seen, slide, turns)
+    };
     let found = match known {
-        Some((turns, found)) => {
-            all.turns = turns;
-            found
-        }
+        Some(found) => found,
         None => {
-            let found = all.wall(scene, (from, *length));
+            let all = all.insert(read(shared, backend));
+            let found = all.wall((from, *length));
             shared.judged.push(Judged {
                 slide: key,
                 from,
                 rod: rod.clone(),
-                turns: all.turns.clone(),
+                turns: turns.clone(),
                 found: found.clone(),
             });
+            if crate::ride_assembly::profiling() {
+                eprintln!(
+                    "[assembly-profile]     at every angle and place: {found:?}, {} pieces of outline: {:.3} s",
+                    all.work,
+                    t0.elapsed().as_secs_f64()
+                );
+            }
             found
         }
     };
-    if crate::ride_assembly::profiling() {
-        eprintln!(
-            "[assembly-profile]     at every angle and place: {found:?}, {} pieces of outline: {:.3} s",
-            all.work,
-            t0.elapsed().as_secs_f64()
-        );
-    }
     let gap = match found {
         Ok(by) => {
             let first = asked.met.map(|m| m.0).filter(|m| by.contains(m));
@@ -608,21 +615,29 @@ fn held(
     };
     let joint = scene.design.connectors.get(claim.connector);
     let joint = joint.map_or("joint", |c| c.kind.name());
+    let mut kept = None;
     if or_loose {
+        let all = all.unwrap_or_else(|| read(shared, backend));
         let turns = all.free_turns((0.0, *length));
-        if crate::ride_assembly::profiling() {
-            eprintln!(
-                "[assembly-profile]     free at {turns:?}: {:.3} s",
-                t0.elapsed().as_secs_f64()
+        for (turn, way) in turns {
+            let to = all.written(turn);
+            let way = way.map_or_else(
+                || all.turns_to(scene, backend, turn),
+                |stop| Err(Some(stop)),
             );
-        }
-        for turn in turns {
-            let by = format!("with its `{joint}` turned by {:.1}deg", turn.to_degrees());
-            if let Err(way) = all.turns_to(scene, backend, turn) {
-                return Err(Past::Open(format!(
-                    "{runs}, but {by} nothing is seen in its way; it cannot turn that far without \
-                     running into part #{way}, so give the `{joint}` the range it has"
-                )));
+            let by = format!("with its `{joint}` turned by {:.1}deg", to.to_degrees());
+            if let Err(way) = way {
+                let way = match way {
+                    Some(way) => format!(
+                        "it cannot turn that far without running into part #{way}, so give the \
+                         `{joint}` the range it has"
+                    ),
+                    None => "it is not shown that it can turn that far".to_string(),
+                };
+                kept.get_or_insert(format!(
+                    "{runs}, but {by} nothing is seen in its way; {way}"
+                ));
+                continue;
             }
             if let Some(free) = comes_off(scene, backend, &all, asked, (limit, turn)) {
                 return Err(Past::Loose(format!(
@@ -630,6 +645,15 @@ fn held(
                 )));
             }
         }
+        if crate::ride_assembly::profiling() {
+            eprintln!(
+                "[assembly-profile]     no way off at a free angle: {:.3} s",
+                t0.elapsed().as_secs_f64()
+            );
+        }
+    }
+    if let Some(why) = kept {
+        return Err(Past::Open(why));
     }
     Err(Past::Open(match gap {
         Gap::Aside => format!(

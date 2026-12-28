@@ -1,31 +1,57 @@
-//! The angles a part can turn to on its pin / guide.
+//! The angles (rad) a part can turn to on its pin / guide, of the hub / carriage against the pin /
+//! guide from where they are drawn, about the pin frame's `+Z`.
 //!
 //! A `rail` holds the turn. A `pivot` with a range turns over it, one without a range and the
 //! carriage of a round `slide` to any angle. Where the rest of the machine ties the turn to its
-//! drives (a link of a four-bar, a carriage on two rods) it takes only the angles those give it:
-//! the drives are moved over their ranges and the angle is read.
+//! drives (a link of a four-bar, a carriage on two rods, a pinion on its rack) it takes only the
+//! angles those give it: the drives are moved over their ranges and the turn is followed.
 //!
 //! Tied is what every connector together leaves no freedom to: with the drives held still, a turn
 //! about the axis breaks one of them. A `rest` holds by weight only, so it ties nothing.
 
 use super::plan_view::Arc;
 use super::slide_off::Scene;
-use crate::assembly::{world_interface_frame, SolveResult, Transform};
+use crate::assembly::{world_interface_frame, AssemblyEdge, SolveResult, Transform};
 use crate::ir::{ConnectorKind, Dof, DofSet, MechKind};
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 /// The angles any part takes that turns freely.
 pub(super) const ANY: Arc = (0.0, TAU);
-/// The poses of the drives that are looked at: per drive, with one, two or three of them.
-const POSES: [usize; 3] = [33, 13, 7];
-/// How often the poses beside the outermost angle are looked at closer.
-const CLOSER: usize = 8;
+/// The most drives that are followed at once, in how many steps at least each of them is moved over
+/// its range, with one, two or three of them, and the most poses that are read.
+const STEPS: [f64; 3] = [32.0, 12.0, 6.0];
+const POSES: usize = 4000;
+/// The most (rad) the turn may change in one step, how far that may lie from what the rates at both
+/// ends of the step say, and how often a step is halved for it.
+const TURN: f64 = 0.5;
+const ASTRAY: f64 = 0.1;
+const HALVED: i32 = 20;
+/// The step (rad or mm) of a rate.
+const RATE_STEP: f64 = 1e-4;
+/// What is added to the outermost angles (rad).
+const MORE: f64 = 1e-3;
 /// The arm (mm) that makes a turn a length.
 const ARM_MM: f64 = 10.0;
 
-/// The angles (rad) of the connector `ci`'s hub / carriage against its pin / guide, from where they
-/// are drawn, about the pin frame's `+Z`: by the connector itself.
-pub(super) fn declared(scene: &Scene, ci: usize) -> Vec<Arc> {
+/// The angles of connector `ci`: what the machine leaves of those its own kind and range allow.
+pub(super) fn of(scene: &Scene, ci: usize) -> Vec<Arc> {
+    let declared = declared(scene, ci);
+    if declared.iter().all(|a| a.0 == a.1) {
+        return declared;
+    }
+    let Some((from, to)) = driven(scene, ci) else {
+        return declared;
+    };
+    if declared == [ANY] {
+        return vec![(from, to)];
+    }
+    let cut = declared.iter().map(|b| (from.max(b.0), to.min(b.1)));
+    cut.filter(|c| c.0 <= c.1).collect()
+}
+
+/// The angles connector `ci` allows by itself.
+fn declared(scene: &Scene, ci: usize) -> Vec<Arc> {
     let connector = scene.design.connectors.get(ci);
     let joint = connector.and_then(|c| Some((c.kind, c.kind.mech_joint()?)));
     let Some((ConnectorKind::Pivot { .. }, j)) = joint else {
@@ -42,14 +68,19 @@ pub(super) fn declared(scene: &Scene, ci: usize) -> Vec<Arc> {
     if hi - lo >= TAU {
         return vec![ANY];
     }
-    let values = crate::mechanism::joint_values(scene.design, scene.graph, scene.solved);
-    let at = values.get(j).cloned().flatten();
-    let at = at.and_then(|v| v.first().copied()).unwrap_or(0.0);
-    let at = crate::mechanism::near_range(spec, at);
+    let at = crate::mechanism::near_range(spec, stands_at(scene, j));
     vec![((lo - at).min(0.0), (hi - at).max(0.0))]
 }
 
-/// The turn of connector `ci`'s hub / carriage against its pin / guide in the machine `solved`.
+/// Where joint `j` stands as it is drawn.
+fn stands_at(scene: &Scene, j: usize) -> f64 {
+    let values = crate::mechanism::joint_values(scene.design, scene.graph, scene.solved);
+    let at = values.get(j).cloned().flatten();
+    at.and_then(|v| v.first().copied()).unwrap_or(0.0)
+}
+
+/// The turn of connector `ci`'s hub / carriage against its pin / guide in the machine `solved`, up to
+/// whole turns.
 fn turn(scene: &Scene, ci: usize, solved: &SolveResult) -> Option<f64> {
     let (design, graph) = (scene.design, scene.graph);
     let conn = design.connectors.get(ci)?;
@@ -60,133 +91,309 @@ fn turn(scene: &Scene, ci: usize, solved: &SolveResult) -> Option<f64> {
     Some(m.rot[1][0].atan2(m.rot[0][0]))
 }
 
-/// The angles the drives of the machine give connector `ci`, as [`declared`] counts them. `None`:
-/// nothing ties its turn to them, or it is not known how.
-pub(super) fn driven(scene: &Scene, ci: usize) -> Option<Vec<Arc>> {
+/// The angles the drives of the machine give connector `ci`. `None`: nothing ties its turn to them,
+/// or they cannot be followed.
+fn driven(scene: &Scene, ci: usize) -> Option<Arc> {
     let design = scene.design;
-    if !tied(scene, ci)? {
-        return None;
-    }
     let own = design.connectors.get(ci)?.kind.mech_joint()?;
-    let drawn = turn(scene, ci, scene.solved)?;
-    let near = |x: f64, by: f64| x - TAU * ((x - by) / TAU).round();
-    // (A pose at which a loop does not close is none: the motion check says so.)
-    let read = |pose: &[(usize, usize, f64)]| -> Option<f64> {
-        let found = crate::mechanism::solve_geometric_pose(design, scene.graph, pose);
-        if !found.converged {
-            return None;
-        }
-        let (solved, _) = crate::assembly::walk_with(design, scene.graph, &found.coords);
-        turn(scene, ci, &solved).map(|t| t - drawn)
-    };
-    let step =
-        |(lo, hi): (f64, f64), n: usize, k: usize| lo + (hi - lo) * k as f64 / (n - 1) as f64;
-    // The drives that turn it.
-    let mut drives: Vec<(usize, (f64, f64))> = Vec::new();
-    for (j, spec) in design.mech_joints.iter().enumerate() {
-        // (Its own turn is what is asked; its own travel may turn it.)
-        let asked = j == own && spec.kind != MechKind::Slide;
-        let Some(range) = spec.range.filter(|_| !asked) else {
-            continue;
-        };
-        let turns = (0..POSES[2]).any(|k| {
-            let at = read(&[(j, 0, step(range, POSES[2], k))]);
-            at.is_some_and(|t| near(t, 0.0).abs() > 1e-6)
-        });
-        if turns {
-            drives.push((j, range));
-        }
-    }
-    // Those with no value of their own follow the others; one of them is enough.
-    let (led, follow): (Vec<_>, Vec<_>) =
-        (drives.into_iter()).partition(|d| design.mech_joints[d.0].at.is_some());
-    let drives = if led.is_empty() {
-        follow.into_iter().take(1).collect()
-    } else {
-        led
-    };
-    let n = match drives.len() {
-        0 => return Some(vec![(0.0, 0.0)]),
-        k => *POSES.get(k - 1)?,
-    };
-    let count = n.pow(drives.len() as u32);
-    let pose = |k: usize| -> Vec<(usize, usize, f64)> {
-        let digits = (0..drives.len()).scan(k, |k, _| {
-            let digit = *k % n;
-            *k /= n;
-            Some(digit)
-        });
-        let at = drives.iter().zip(digits);
-        at.map(|(d, k)| (d.0, 0, step(d.1, n, k))).collect()
-    };
-    // Every angle a whole number of turns nearest the one before it.
-    let mut angles: Vec<Option<f64>> = Vec::new();
-    let mut most = 0.0_f64;
-    for k in 0..count {
-        // (The pose one step back along the first drive that has one.)
-        let before = (0..drives.len())
-            .map(|d| n.pow(d as u32))
-            .find(|place| (k / place) % n > 0)
-            .and_then(|place| angles[k - place]);
-        let angle = read(&pose(k)).map(|t| near(t, before.unwrap_or(0.0)));
-        if let (Some(a), Some(b)) = (angle, before) {
-            most = most.max((a - b).abs());
-        }
-        angles.push(angle);
-    }
-    if most > 0.25 * TAU {
+    let (loops, racked) = loops_of(scene, ci);
+    if loops.len() == 1 && !racked {
         return None;
     }
-    let known = || angles.iter().flatten().copied();
-    let mut ends = (known().reduce(f64::min)?, known().reduce(f64::max)?);
-    if let [(j, range)] = drives[..] {
-        // Closer round the outermost ones.
-        for (end, sign) in [(&mut ends.0, -1.0), (&mut ends.1, 1.0)] {
-            let mut at = angles.iter().position(|a| *a == Some(*end))? as f64;
-            let mut by = 0.5;
-            for _ in 0..CLOSER {
-                for side in [at - by, at + by] {
-                    let q = range.0 + (range.1 - range.0) * side / (n - 1) as f64;
-                    let inside = side >= 0.0 && side <= (n - 1) as f64;
-                    let there = inside.then(|| read(&[(j, 0, q)])).flatten();
-                    if let Some(t) = there.map(|t| near(t, *end)) {
-                        if (t - *end) * sign > 0.0 {
-                            (*end, at) = (t, side);
-                        }
-                    }
-                }
-                by *= 0.5;
-            }
+    let ties = Ties::read(scene, &loops, ci)?;
+    let mut held = ties.held;
+    // (A pinion does as its rack says: it is no drive.)
+    let geared = |j: usize| design.rack_drives.iter().any(|d| d.pivot_joint == j);
+    // The drives, those with a value of their own first: they lead, and what follows them is none.
+    let ranged = |j: &usize| {
+        design
+            .mech_joints
+            .get(*j)
+            .is_some_and(|s| s.range.is_some())
+    };
+    // (Its own turn is what is asked; its own travel may turn it.)
+    let asked = |j: usize| j == own && design.mech_joints[j].kind != MechKind::Slide;
+    let mut order: Vec<usize> = ties.joints.iter().map(|t| t.0).filter(ranged).collect();
+    order.retain(|&j| !asked(j) && !geared(j));
+    order.sort_by_key(|&j| (design.mech_joints[j].at.is_none(), j));
+    let mut drives: Vec<Drive> = Vec::new();
+    for j in order {
+        let row = ties.joints.iter().find(|t| t.0 == j)?.1.clone();
+        if !depends(held.clone(), row.clone()) {
+            held.push(row);
+            let range = design.mech_joints[j].range?;
+            let at = crate::mechanism::near_range(&design.mech_joints[j], stands_at(scene, j));
+            drives.push(Drive {
+                joint: j,
+                range,
+                at,
+            });
         }
-        most = 1e-3;
     }
-    let (from, to) = (ends.0 - most, ends.1 + most);
-    Some(vec![if to - from >= TAU {
-        ANY
-    } else {
-        (from.min(0.0), to.max(0.0))
-    }])
+    let pinions = ties.joints.iter().filter(|t| geared(t.0));
+    held.extend(pinions.map(|t| t.1.clone()));
+    if !racked && !depends(held, ties.asked?) {
+        return None;
+    }
+    if drives.is_empty() || ties.straight {
+        return Some((0.0, 0.0));
+    }
+    let mut way = Way {
+        scene,
+        ci,
+        drawn: turn(scene, ci, scene.solved)?,
+        steps: *STEPS.get(drives.len() - 1)?,
+        left: POSES,
+        ends: (0.0, 0.0),
+    };
+    let mut pose: Vec<(usize, usize, f64)> = drives.iter().map(|d| (d.joint, 0, d.at)).collect();
+    way.over(&drives, 0, &mut pose, 0.0)?;
+    let (from, to) = way.ends;
+    Some(match to - from >= TAU {
+        true => ANY,
+        false => (from - MORE, to + MORE),
+    })
 }
 
-/// Whether the rest of the machine leaves connector `ci` no turn about its axis while the drives
-/// stand still.
-fn tied(scene: &Scene, ci: usize) -> Option<bool> {
-    let (design, graph) = (scene.design, scene.graph);
-    // (A pinion turns as its rack travels.)
-    if design.rack_drives.iter().any(|d| d.pivot_connector == ci) {
-        return Some(true);
+/// A joint that moves the machine: its range, and where it stands.
+struct Drive {
+    joint: usize,
+    range: Arc,
+    at: f64,
+}
+
+/// The drives on their way, and the turn followed from pose to pose.
+struct Way<'a, 'b> {
+    scene: &'a Scene<'b>,
+    ci: usize,
+    drawn: f64,
+    steps: f64,
+    /// How many more poses may be read.
+    left: usize,
+    ends: Arc,
+}
+
+impl Way<'_, '_> {
+    /// Moves the drives from the `k`th one on over their ranges, from `pose`, where the turn is
+    /// `turn`. `None`: not every step could be followed.
+    fn over(
+        &mut self,
+        drives: &[Drive],
+        k: usize,
+        pose: &mut Vec<(usize, usize, f64)>,
+        turn: f64,
+    ) -> Option<()> {
+        self.ends = (self.ends.0.min(turn), self.ends.1.max(turn));
+        let Some(drive) = drives.get(k) else {
+            return Some(());
+        };
+        let home = drive.at;
+        self.over(drives, k + 1, pose, turn)?;
+        for end in [drive.range.0, drive.range.1] {
+            let least = (drive.range.1 - drive.range.0).abs() / self.steps;
+            let (mut at, mut turn) = (home, turn);
+            let mut rate = self.rate(pose, k, turn)?;
+            while at != end {
+                // (All angles: nothing more to know.)
+                if self.ends.1 - self.ends.0 >= TAU {
+                    break;
+                }
+                let most = least.min(0.8 * TURN / rate.abs().max(1e-9));
+                let step = (0..HALVED).find_map(|n| {
+                    let by = most * 0.5_f64.powi(n);
+                    let (to, by) = match (end - at).abs() <= by {
+                        true => (end, (end - at).abs()),
+                        false => (at + by * (end - at).signum(), by),
+                    };
+                    pose[k].2 = to;
+                    let next = self.read(pose, turn);
+                    let next = next.and_then(|next| Some((next, self.rate(pose, k, next)?)));
+                    // (Where a pose cannot be read, a nearer one is no help.)
+                    let Some((next, slope)) = next else {
+                        return Some(None);
+                    };
+                    let told = 0.5 * (rate + slope) * (to - at);
+                    let sure = (next - turn - told).abs() <= ASTRAY && slope.abs() * by <= TURN;
+                    sure.then_some(Some((to, next, slope, by)))
+                });
+                let (to, next, slope, by) = step??;
+                // The turn may go farther between the two than at either: where it turns back.
+                let over = if rate * slope < 0.0 {
+                    by * rate * rate / (rate.abs() + slope.abs())
+                } else {
+                    0.0
+                };
+                let back = if (rate > 0.0) == (to > at) {
+                    over
+                } else {
+                    -over
+                };
+                let farthest = turn + back;
+                self.ends = (self.ends.0.min(farthest), self.ends.1.max(farthest));
+                (at, turn, rate) = (to, next, slope);
+                self.over(drives, k + 1, pose, turn)?;
+            }
+            pose[k].2 = home;
+        }
+        Some(())
     }
-    let bodies = {
-        let mut ids = scene.cluster.to_vec();
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+
+    /// The turn at `pose`, counted on from `before`.
+    fn read(&mut self, pose: &[(usize, usize, f64)], before: f64) -> Option<f64> {
+        self.left = self.left.checked_sub(1)?;
+        let (design, graph) = (self.scene.design, self.scene.graph);
+        let found = crate::mechanism::solve_geometric_pose(design, graph, pose);
+        if !found.reached() {
+            return None;
+        }
+        let (solved, _) = crate::assembly::walk_with(design, graph, &found.coords);
+        let turn = turn(self.scene, self.ci, &solved)? - self.drawn;
+        Some(turn - TAU * ((turn - before) / TAU).round())
+    }
+
+    /// How fast it turns there as the `k`th drive moves.
+    fn rate(&mut self, pose: &mut [(usize, usize, f64)], k: usize, turn: f64) -> Option<f64> {
+        let at = pose[k].2;
+        let spec = self.scene.design.mech_joints.get(pose[k].0)?;
+        let step = match spec.range {
+            Some((_, hi)) if at + RATE_STEP > hi => -RATE_STEP,
+            _ => RATE_STEP,
+        };
+        pose[k].2 = at + step;
+        let next = self.read(pose, turn);
+        pose[k].2 = at;
+        Some((next? - turn) / step)
+    }
+}
+
+/// The connectors that lie in a loop with `ci`, itself among them, by edge of the assembly: only
+/// they can tie its turn. A pinion on its rack turns with its carriage, so the carriage's rail and
+/// its loops belong to them, too; the second says that `ci` is such a pinion's.
+fn loops_of(scene: &Scene, ci: usize) -> (Vec<usize>, bool) {
+    let (design, edges) = (scene.design, &scene.graph.edges);
+    let blocks = blocks(scene);
+    let edge = |connector: usize| edges.iter().position(|e| e.connector == connector);
+    let mut racked = false;
+    let mut out: BTreeSet<usize> = BTreeSet::new();
+    let mut next: Vec<usize> = edge(ci).into_iter().collect();
+    while let Some(e) = next.pop() {
+        if !out.insert(e) {
+            continue;
+        }
+        if let Some(block) = blocks[e] {
+            next.extend((0..edges.len()).filter(|&f| blocks[f] == Some(block)));
+        }
+        let connector = edges[e].connector;
+        for rack in design
+            .rack_drives
+            .iter()
+            .filter(|d| d.pivot_connector == connector)
+        {
+            racked |= connector == ci;
+            let rail = |f: &usize| {
+                let conn = design.connectors.get(edges[*f].connector);
+                conn.and_then(|c| c.kind.mech_joint()) == Some(rack.rail_joint)
+            };
+            next.extend((0..edges.len()).find(rail));
+        }
+    }
+    (out.into_iter().collect(), racked)
+}
+
+/// Of every edge between two rigid bodies the loops it lies in, as a number they share: two edges with
+/// the same one lie in a loop together. `None`: it holds by weight, or lies within a body.
+fn blocks(scene: &Scene) -> Vec<Option<usize>> {
+    let edges = &scene.graph.edges;
+    let between = |e: &AssemblyEdge| {
+        let (a, b) = (*scene.cluster.get(e.a)?, *scene.cluster.get(e.b)?);
+        let kind = scene.design.connectors.get(e.connector)?.kind;
+        (a != b && !matches!(kind, ConnectorKind::Rest { .. })).then_some((a, b))
     };
-    let width = 6 * bodies.len();
-    let body = |m: usize| bodies.binary_search(scene.cluster.get(m)?).ok();
-    // What the motion of `a` and `b` against each other is along (`turn`: about) the frame's axis.
-    let row =
-        |w: &Transform, axis: usize, turn: bool, (a, b): (usize, usize)| -> Option<Vec<f64>> {
+    let ends: Vec<Option<(usize, usize)>> = edges.iter().map(between).collect();
+    let n = 1 + scene.cluster.iter().copied().max().unwrap_or(0);
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (e, ends) in ends.iter().enumerate() {
+        if let Some((a, b)) = ends {
+            at[*a].push(e);
+            at[*b].push(e);
+        }
+    }
+    // Depth first; an edge that nothing below it leads back past begins a block of its own (Hopcroft
+    // and Tarjan).
+    let mut out = vec![None; edges.len()];
+    let (mut seen, mut low) = (vec![0usize; n], vec![0usize; n]);
+    let (mut count, mut block) = (0, 0);
+    let mut open: Vec<usize> = Vec::new();
+    for root in 0..n {
+        if seen[root] > 0 {
+            continue;
+        }
+        // (Body, the edge it was come by, how many of its edges have been followed.)
+        let mut way: Vec<(usize, Option<usize>, usize)> = vec![(root, None, 0)];
+        count += 1;
+        (seen[root], low[root]) = (count, count);
+        while let Some(&mut (body, by, ref mut done)) = way.last_mut() {
+            if let Some(&e) = at[body].get(*done) {
+                *done += 1;
+                let Some((a, b)) = ends[e].filter(|_| Some(e) != by) else {
+                    continue;
+                };
+                let other = if a == body { b } else { a };
+                if seen[other] == 0 {
+                    count += 1;
+                    (seen[other], low[other]) = (count, count);
+                    open.push(e);
+                    way.push((other, Some(e), 0));
+                } else if seen[other] < seen[body] {
+                    open.push(e);
+                    low[body] = low[body].min(seen[other]);
+                }
+                continue;
+            }
+            way.pop();
+            let (Some(by), Some(&(before, ..))) = (by, way.last()) else {
+                continue;
+            };
+            low[before] = low[before].min(low[body]);
+            if low[body] >= seen[before] {
+                while let Some(e) = open.pop() {
+                    out[e] = Some(block);
+                    if e == by {
+                        break;
+                    }
+                }
+                block += 1;
+            }
+        }
+    }
+    out
+}
+
+/// What the connectors of a machine leave to the motion of its bodies against each other: one row for
+/// each direction they hold, one for each joint's own.
+struct Ties {
+    held: Vec<Vec<f64>>,
+    joints: Vec<(usize, Vec<f64>)>,
+    /// The turn that is asked about.
+    asked: Option<Vec<f64>>,
+    /// Every one is a slide or a rail along one direction: nothing ever turns.
+    straight: bool,
+}
+
+impl Ties {
+    /// The connectors of the `edges` of the assembly; asked is the turn of connector `ci`.
+    fn read(scene: &Scene, edges: &[usize], ci: usize) -> Option<Ties> {
+        let (design, graph) = (scene.design, scene.graph);
+        let mut bodies: Vec<usize> = Vec::new();
+        for &e in edges {
+            let e = graph.edges.get(e)?;
+            bodies.extend([*scene.cluster.get(e.a)?, *scene.cluster.get(e.b)?]);
+        }
+        bodies.sort_unstable();
+        bodies.dedup();
+        let body = |m: usize| bodies.binary_search(scene.cluster.get(m)?).ok();
+        // What the motion of `a` and `b` against each other is along (`turn`: about) an axis of `w`.
+        let row = |w: &Transform, axis: usize, turn: bool, (a, b): (usize, usize)| {
             let d = [w.rot[0][axis], w.rot[1][axis], w.rot[2][axis]];
             let p = w.trans;
             let cross = [
@@ -194,7 +401,7 @@ fn tied(scene: &Scene, ci: usize) -> Option<bool> {
                 p[2] * d[0] - p[0] * d[2],
                 p[0] * d[1] - p[1] * d[0],
             ];
-            let mut out = vec![0.0; width];
+            let mut out = vec![0.0; 6 * bodies.len()];
             for (m, sign) in [(a, -1.0), (b, 1.0)] {
                 let at = 6 * body(m)?;
                 for i in 0..3 {
@@ -208,50 +415,65 @@ fn tied(scene: &Scene, ci: usize) -> Option<bool> {
             }
             Some(out)
         };
-    let mut held: Vec<Vec<f64>> = Vec::new();
-    let mut asked = None;
-    for e in &graph.edges {
-        let Some(conn) = design.connectors.get(e.connector) else {
-            continue;
+        let mut ties = Ties {
+            held: Vec::new(),
+            joints: Vec::new(),
+            asked: None,
+            straight: true,
         };
-        let parts = (e.a, e.b);
-        if body(e.a) == body(e.b) || matches!(conn.kind, ConnectorKind::Rest { .. }) {
-            continue;
-        }
-        let Some(w) = world_interface_frame(design, graph, scene.solved, conn.a, e.a) else {
-            continue;
-        };
-        if e.connector == ci {
-            asked = row(&w, 2, true, parts);
-        }
-        // (A nest's side walls hold; it may be lifted out and tilted.)
-        let removed = match conn.kind {
-            ConnectorKind::Nested => DofSet::from_slice(&[Dof::Tx, Dof::Ty]),
-            kind => kind.removed_dof(),
-        };
-        let joint = conn
-            .kind
-            .mech_joint()
-            .and_then(|j| design.mech_joints.get(j));
-        let drive = joint.filter(|s| s.range.is_some() && e.connector != ci);
-        let turns =
-            drive.is_some_and(|s| matches!(s.kind, MechKind::Pivot | MechKind::Flexure { .. }));
-        for (axis, dof, about) in [
-            (0, Dof::Tx, false),
-            (1, Dof::Ty, false),
-            (2, Dof::Tz, false),
-            (0, Dof::Rx, true),
-            (1, Dof::Ry, true),
-            (2, Dof::Rz, true),
-        ] {
-            let still = drive.is_some() && axis == 2 && about == turns;
-            if removed.contains(dof) || still {
-                held.push(row(&w, axis, about, parts)?);
+        let mut along: Option<[f64; 3]> = None;
+        for &e in edges {
+            let e = &graph.edges[e];
+            let conn = design.connectors.get(e.connector)?;
+            let kind = conn
+                .kind
+                .mech_joint()
+                .and_then(|j| design.mech_joints.get(j));
+            let kind = kind.map(|spec| spec.kind);
+            // (On a path the carriage's frame has the direction it travels in there.)
+            let (side, part) = match kind {
+                Some(MechKind::PathRail { .. }) => (conn.b, e.b),
+                _ => (conn.a, e.a),
+            };
+            let Some(w) = world_interface_frame(design, graph, scene.solved, side, part) else {
+                ties.straight = false;
+                continue;
+            };
+            if e.connector == ci {
+                ties.asked = row(&w, 2, true, (e.a, e.b));
+            }
+            let z = w.z_axis();
+            let first = *along.get_or_insert(z);
+            let slides = matches!(
+                conn.kind,
+                ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
+            );
+            let same = (0..3).map(|i| z[i] * first[i]).sum::<f64>().abs() > 1.0 - 1e-12;
+            ties.straight &= slides && same;
+            if let (Some(j), Some(kind)) = (conn.kind.mech_joint(), kind) {
+                let turns = matches!(kind, MechKind::Pivot | MechKind::Flexure { .. });
+                ties.joints.push((j, row(&w, 2, turns, (e.a, e.b))?));
+            }
+            // (A nest's side walls hold; it may be lifted out and tilted.)
+            let removed = match conn.kind {
+                ConnectorKind::Nested => DofSet::from_slice(&[Dof::Tx, Dof::Ty]),
+                kind => kind.removed_dof(),
+            };
+            for (axis, dof, about) in [
+                (0, Dof::Tx, false),
+                (1, Dof::Ty, false),
+                (2, Dof::Tz, false),
+                (0, Dof::Rx, true),
+                (1, Dof::Ry, true),
+                (2, Dof::Rz, true),
+            ] {
+                if removed.contains(dof) {
+                    ties.held.push(row(&w, axis, about, (e.a, e.b))?);
+                }
             }
         }
+        Some(ties)
     }
-    let asked = asked?;
-    Some(depends(held, asked))
 }
 
 /// Whether `row` is made up of `rows`.

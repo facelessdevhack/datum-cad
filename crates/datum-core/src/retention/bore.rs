@@ -405,6 +405,24 @@ impl Rod {
         least.reduce(f64::min)
     }
 
+    /// The most [`Self::room`] between the moves `from` and `to`.
+    pub(super) fn most_room(&self, (from, to): (f64, f64)) -> f64 {
+        let holds: Vec<(f64, f64, f64)> = (self.holds())
+            .filter(|h| h.0 <= to && from <= h.1)
+            .collect();
+        // (It changes only where a hold begins or ends.)
+        let mut at: Vec<f64> = holds.iter().flat_map(|h| [h.0, h.1]).collect();
+        at.extend([from, to]);
+        at.retain(|t| (from..=to).contains(t));
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        let least = |w: &[f64]| {
+            let there = holds.iter().filter(|h| h.0 <= w[0] && w[1] <= h.1);
+            there.map(|h| h.2).reduce(f64::min)
+        };
+        at.windows(2).filter_map(least).fold(0.0, f64::max)
+    }
+
     /// Whether the pin has no more play in the hub, where it stands, than a fit leaves it.
     pub(super) fn is_a_fit(&self) -> bool {
         self.room(0.0).is_some_and(|room| room <= self.fit())

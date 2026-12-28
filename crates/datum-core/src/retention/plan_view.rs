@@ -1,13 +1,12 @@
 //! A body seen along an axis: its material at one level across the axis, and where a circle round
-//! a point runs in it.
+//! a point runs in it. Lengths in mm, angles in rad.
 //!
-//! Read from the collision mesh of each part, whose distance from the real surface is known for
-//! every triangle: a point farther than that from every triangle lies in the real part where it
-//! lies in the mesh. So what is called material here is the real part's; a hair of it beside the
-//! surface is not seen.
+//! Material here is material of the real part: a point of the collision mesh that lies farther from
+//! every triangle than the real surface may. A hair beside the surface is not seen.
 
 use crate::assembly::Transform;
 use crate::collide::MeshInstance;
+use std::cell::OnceCell;
 use std::f64::consts::TAU;
 
 pub(super) type Point = [f64; 2];
@@ -22,6 +21,15 @@ const ROWS: usize = 64;
 const MARKS: usize = 160;
 const STRIDE: usize = 13;
 const MARK_MM: f64 = 0.4;
+/// From how many places of an outline its middle is looked for ([`Outline::cores`]), how often one
+/// is looked for, and how many are kept.
+const CORES_FROM: usize = 32;
+const CORE_LOOKS: usize = 12;
+const CORES: usize = 10;
+/// A solid with more heights than this is cut at each level by itself ([`Solid::same_as`]).
+const BENDS: usize = 256;
+/// A wall leaning by less than this (rad) stands upright.
+const UPRIGHT: f64 = 1e-7;
 
 /// One triangle of a mesh in the frame of the axis (`z` along it), how far (mm) the real surface
 /// may lie from it across the axis (`off`) and along it (`tall`).
@@ -29,68 +37,109 @@ struct Facet {
     at: [[f64; 3]; 3],
     off: f64,
     tall: f64,
-    span: (f64, f64),
+}
+
+/// From where to where a triangle reaches along the axis.
+fn heights(at: &[[f64; 3]; 3]) -> (f64, f64) {
+    let z = at.map(|p| p[2]);
+    (z[0].min(z[1]).min(z[2]), z[0].max(z[1]).max(z[2]))
 }
 
 /// A part in the frame of the axis.
 pub(super) struct Solid {
     pub member: usize,
-    facets: Vec<Facet>,
+    mesh: MeshInstance,
+    to: Transform,
     /// From where to where it reaches along the axis.
     pub span: (f64, f64),
     /// The levels of its faces across the axis, sorted.
     pub levels: Vec<f64>,
-    /// How far (mm) it reaches from the axis.
-    pub reach: f64,
+    /// How far (mm) from the axis it begins (at least) and ends.
+    pub radii: (f64, f64),
+    /// Its box across the axis.
+    pub plan: Bounds,
+    /// The heights of its corners, sorted, and whether all its walls between two of them stand
+    /// upright. Empty where they are too many.
+    bends: Vec<f64>,
+    upright: Vec<bool>,
+    /// The farthest (mm) a facet stands for beyond itself.
+    beyond: f64,
 }
 
 impl Solid {
     /// The part `member` with the mesh `mesh`, in the frame `to` maps the world to.
     pub(super) fn read(member: usize, mesh: &MeshInstance, to: &Transform) -> Solid {
-        let mut levels = Vec::new();
-        let facet = |(t, at): (usize, [[f64; 3]; 3])| {
-            let z = at.map(|p| p[2]);
-            let span = (z[0].min(z[1]).min(z[2]), z[0].max(z[1]).max(z[2]));
-            let t = t as u32;
-            let off = mesh.mesh.reach(t);
-            let level = span.1 - span.0 <= LEVEL_MM;
-            if level {
-                levels.push(0.5 * (span.0 + span.1));
-            }
+        let mut span = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut far = 0.0_f64;
+        let mut plan = Bounds::NONE;
+        let corners: Vec<[f64; 3]> = mesh.corners(to).collect();
+        for p in &corners {
+            span = (span.0.min(p[2]), span.1.max(p[2]));
+            far = far.max(p[0].powi(2) + p[1].powi(2));
+            plan.add([p[0], p[1]]);
+        }
+        let near = mesh.from_axis(to, |at| {
+            let [p, q, r] = at.map(|p| [p[0], p[1]]);
+            from_axis(p, q, r)
+        });
+        let faces = mesh.faces().iter();
+        let faces = faces.map(|t| t.map(|k| corners[k as usize]));
+        let level = |at: &[[f64; 3]; 3]| {
+            let (lo, hi) = heights(at);
+            (hi - lo <= LEVEL_MM).then_some(0.5 * (lo + hi))
+        };
+        let mut levels: Vec<f64> = faces.clone().filter_map(|at| level(&at)).collect();
+        levels.sort_by(f64::total_cmp);
+        levels.dedup_by(|b, a| *b - *a <= 1e-4);
+        let (bends, upright) = upright(faces);
+        let beyond = mesh.mesh.farthest_reach() + LEVEL_MM;
+        Solid {
+            member,
+            mesh: mesh.clone(),
+            to: *to,
+            span,
+            levels,
+            radii: ((near - beyond).max(0.0), far.sqrt()),
+            plan,
+            bends,
+            upright,
+            beyond,
+        }
+    }
+
+    /// Its triangles that stand for some surface at the level `u`.
+    fn facets(&self, u: f64) -> impl Iterator<Item = Facet> + '_ {
+        let there = (u - self.beyond, u + self.beyond);
+        let facet = move |(t, at): (u32, [[f64; 3]; 3])| {
+            let mesh = &self.mesh.mesh;
+            let (lo, hi) = heights(&at);
+            let off = mesh.reach(t);
             // (A level face ends a little beside its triangles, but at their height.)
-            let tall = if level {
-                mesh.mesh.off_the_plane(t) + LEVEL_MM
+            let tall = if hi - lo <= LEVEL_MM {
+                mesh.off_the_plane(t) + LEVEL_MM
             } else {
                 off
             };
-            Facet {
-                at,
-                off,
-                tall,
-                span,
-            }
+            (lo - tall <= u && u <= hi + tall).then_some(Facet { at, off, tall })
         };
-        let facets: Vec<Facet> = mesh
-            .triangles(to)
-            .into_iter()
-            .enumerate()
-            .map(facet)
-            .collect();
-        let span = facets
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |s, f| {
-                (s.0.min(f.span.0), s.1.max(f.span.1))
-            });
-        levels.sort_by(f64::total_cmp);
-        levels.dedup_by(|b, a| *b - *a <= 1e-4);
-        let corners = facets.iter().flat_map(|f| f.at);
-        let reach = corners.map(|p| p[0].hypot(p[1])).fold(0.0, f64::max);
-        Solid {
-            member,
-            facets,
-            span,
-            levels,
-            reach,
+        let all = self.mesh.between(&self.to, there);
+        all.into_iter().filter_map(facet)
+    }
+
+    /// A level with the same outline as the level `u`: the middle between two heights where all
+    /// walls stand upright.
+    pub(super) fn same_as(&self, u: f64) -> f64 {
+        let next = self.bends.partition_point(|b| *b <= u);
+        let ends = next
+            .checked_sub(1)
+            .and_then(|k| Some((*self.bends.get(k)?, *self.bends.get(next)?)));
+        match ends {
+            Some((lo, hi))
+                if self.upright[next - 1] && u - lo > self.beyond && hi - u > self.beyond =>
+            {
+                0.5 * (lo + hi)
+            }
+            _ => u,
         }
     }
 
@@ -99,11 +148,10 @@ impl Solid {
         if u < self.span.0 || u > self.span.1 {
             return None;
         }
-        let near = |f: &&Facet| f.span.0 - f.tall <= u && u <= f.span.1 + f.tall;
         let mut walls = Vec::new();
         let mut beyond: Vec<Cut> = Vec::new();
         let mut reach = 0.0_f64;
-        for w in self.facets.iter().filter(near).filter_map(|f| wall(f, u)) {
+        for w in self.facets(u).filter_map(|f| wall(&f, u)) {
             if from_stretch([0.0; 2], w.a, w.b) - w.off <= keep {
                 let far = w.a[0].hypot(w.a[1]).max(w.b[0].hypot(w.b[1]));
                 reach = reach.max(far.min(keep));
@@ -119,9 +167,16 @@ impl Solid {
         if !beyond.is_empty() {
             reach = keep;
         }
+        let mut plan = Bounds::NONE;
+        for (a, b) in walls.iter().filter_map(|w| w.cut).chain(beyond.clone()) {
+            plan.add(a);
+            plan.add(b);
+        }
         let mut out = Outline {
             rows: vec![Row::default(); ROWS],
             marks: marks(&walls),
+            cores: OnceCell::new(),
+            plan,
             walls,
             reach,
             keep,
@@ -142,6 +197,95 @@ impl Solid {
         }
         Some(out)
     }
+}
+
+/// A box across the axis: its lowest and its highest corner.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Bounds(Point, Point);
+
+impl Bounds {
+    const NONE: Bounds = Bounds([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+
+    fn add(&mut self, p: Point) {
+        self.0 = [self.0[0].min(p[0]), self.0[1].min(p[1])];
+        self.1 = [self.1[0].max(p[0]), self.1[1].max(p[1])];
+    }
+
+    /// The box round this one turned by `turn` and moved by `aside`.
+    pub(super) fn moved(&self, turn: f64, aside: Point) -> Bounds {
+        let (s, c) = turn.sin_cos();
+        let mut out = Bounds::NONE;
+        for (x, y) in [
+            (self.0[0], self.0[1]),
+            (self.1[0], self.0[1]),
+            (self.1[0], self.1[1]),
+            (self.0[0], self.1[1]),
+        ] {
+            out.add([x * c - y * s + aside[0], x * s + y * c + aside[1]]);
+        }
+        out
+    }
+
+    /// No point of both has more than this (mm) of both round it; 0 or less where they are apart.
+    pub(super) fn common(&self, other: &Bounds) -> f64 {
+        let wide = |i: usize| self.1[i].min(other.1[i]) - self.0[i].max(other.0[i]);
+        0.5 * wide(0).min(wide(1))
+    }
+
+    fn holds(&self, p: Point) -> bool {
+        (0..2).all(|i| self.0[i] <= p[i] && p[i] <= self.1[i])
+    }
+}
+
+/// How far (mm) from the axis the triangle `p`, `q`, `r` begins.
+fn from_axis(p: Point, q: Point, r: Point) -> f64 {
+    let left = |a: Point, b: Point| a[0] * b[1] - a[1] * b[0];
+    let sides = [left(p, q), left(q, r), left(r, p)];
+    if sides.iter().all(|s| *s > 0.0) || sides.iter().all(|s| *s < 0.0) {
+        return 0.0;
+    }
+    let near = [(p, q), (q, r), (r, p)].map(|(a, b)| from_stretch([0.0; 2], a, b));
+    near[0].min(near[1]).min(near[2])
+}
+
+/// The heights of the corners of `facets`, sorted, and whether every facet between two of them stands
+/// upright; empty where there are more than [`BENDS`].
+fn upright(facets: impl Iterator<Item = [[f64; 3]; 3]> + Clone) -> (Vec<f64>, Vec<bool>) {
+    let mut bends: Vec<f64> = Vec::new();
+    for p in facets.clone().flatten() {
+        let k = bends.partition_point(|b| *b < p[2] - LEVEL_MM);
+        if bends.get(k).is_none_or(|b| *b > p[2] + LEVEL_MM) {
+            if bends.len() == BENDS {
+                return (Vec::new(), Vec::new());
+            }
+            bends.insert(k, p[2]);
+        }
+    }
+    // (How many slanted facets begin and end at each height.)
+    let mut slanted = vec![0i64; bends.len()];
+    for at in facets {
+        let (lo, hi) = heights(&at);
+        let [p, q, r] = at;
+        let (e, g) = (minus(q, p), minus(r, p));
+        let n = [
+            e[1] * g[2] - e[2] * g[1],
+            e[2] * g[0] - e[0] * g[2],
+            e[0] * g[1] - e[1] * g[0],
+        ];
+        if hi - lo > LEVEL_MM && n[2].abs() > UPRIGHT * n[0].hypot(n[1]) {
+            let at = |z: f64| bends.partition_point(|b| *b < z - LEVEL_MM);
+            slanted[at(lo)] += 1;
+            slanted[at(hi)] -= 1;
+        }
+    }
+    let upright = slanted
+        .iter()
+        .scan(0, |open, n| {
+            *open += n;
+            Some(*open == 0)
+        })
+        .collect();
+    (bends, upright)
 }
 
 /// A piece of a part's surface at one level: within `off` (mm) of the stretch `a..b`. `cut`: where
@@ -259,6 +403,9 @@ pub(super) struct Outline {
     rows: Vec<Row>,
     /// Points on its surface, all round it.
     pub marks: Vec<Point>,
+    cores: OnceCell<Vec<(f64, Point)>>,
+    /// The box round it.
+    pub plan: Bounds,
     /// How far it reaches from the axis, and how far out it is read.
     pub reach: f64,
     keep: f64,
@@ -320,7 +467,60 @@ impl Outline {
         }
     }
 
-    fn holds(&self, p: Point) -> bool {
+    /// Points in the middle of it, the deepest first, each with how much (mm) there is round it and as
+    /// far from the others.
+    pub(super) fn cores(&self) -> &[(f64, Point)] {
+        self.cores.get_or_init(|| {
+            let cuts: Vec<Cut> = self.walls.iter().filter_map(|w| w.cut).collect();
+            let long = |&(a, b): &Cut| (a[0] - b[0]).hypot(a[1] - b[1]);
+            let step = cuts.iter().map(long).sum::<f64>() / CORES_FROM as f64;
+            let mut found = Vec::new();
+            let mut left = 0.5 * step;
+            for cut in cuts.iter().filter(|c| long(c) > 0.0) {
+                let (len, (a, b)) = (long(cut), *cut);
+                let along = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+                while left < len {
+                    let from = [a[0] + left * along[0], a[1] + left * along[1]];
+                    found.extend(self.inward(from, [-along[1], along[0]]));
+                    left += step;
+                }
+                left -= len;
+            }
+            found.sort_by(|p, q| q.0.total_cmp(&p.0));
+            spread(&found, CORES)
+        })
+    }
+
+    /// The farthest point from `from` along `way` that is as deep in the outline as it is far.
+    fn inward(&self, from: Point, way: Point) -> Option<(f64, Point)> {
+        let (mut good, mut bad) = (0.0, f64::INFINITY);
+        let mut best = None;
+        let mut far = 0.25;
+        for _ in 0..CORE_LOOKS {
+            let p = [from[0] + far * way[0], from[1] + far * way[1]];
+            let deep = self.depth(p);
+            if deep > best.map_or(0.0, |b: (f64, Point)| b.0) {
+                best = Some((deep, p));
+            }
+            if deep > 0.8 * far {
+                good = far;
+            } else {
+                bad = far;
+            }
+            far = if bad.is_finite() {
+                0.5 * (good + bad)
+            } else {
+                2.0 * far
+            };
+        }
+        best
+    }
+
+    /// Whether `p` lies in it, on the mesh.
+    pub(super) fn holds(&self, p: Point) -> bool {
+        if !self.plan.holds(p) {
+            return false;
+        }
         let cuts = self.rows[self.row(p[1])].cuts.iter();
         cuts.map(|c| times_round(*c, p)).sum::<i64>() > 0
     }
@@ -361,6 +561,21 @@ impl Outline {
         });
         open
     }
+}
+
+/// Up to `most` of the `points` (the deepest first), each as far from the others as it is deep.
+pub(super) fn spread(points: &[(f64, Point)], most: usize) -> Vec<(f64, Point)> {
+    let mut out: Vec<(f64, Point)> = Vec::new();
+    for &(deep, p) in points {
+        let apart = |q: &(f64, Point)| (q.1[0] - p[0]).hypot(q.1[1] - p[1]) > deep;
+        if out.iter().all(apart) {
+            out.push((deep, p));
+        }
+        if out.len() == most {
+            break;
+        }
+    }
+    out
 }
 
 /// Points all along the outline that `walls` are.
