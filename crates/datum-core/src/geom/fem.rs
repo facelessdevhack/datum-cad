@@ -1431,7 +1431,9 @@ impl FemIndeterminate {
             FemIndeterminate::Timeout { .. } => {
                 "use a larger mesh size or raise the FEM timeout".to_string()
             }
-            FemIndeterminate::ElementCap { .. } => "use a larger mesh size".to_string(),
+            FemIndeterminate::ElementCap { .. } => {
+                "use a larger mesh size: the element cap is about what the solver takes".to_string()
+            }
             FemIndeterminate::MeshFailed { .. } => {
                 "check that the part is one valid closed solid; try another mesh size".to_string()
             }

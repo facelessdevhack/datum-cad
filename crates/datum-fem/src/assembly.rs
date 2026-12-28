@@ -496,11 +496,15 @@ pub fn assembly_convergence(
             Convergence::NonConverged(nc) => grows.push((b, nc)),
         }
     }
-    // A stress before a deflection, then what grows most: whatever the order of the bodies.
+    // Whatever the order of the bodies: a stress before a deflection, of stresses the one that grows
+    // most, of deflections the largest.
+    let size = |d: &NonConvergence| match d.quantity {
+        Quantity::MaxDeflection => d.refined,
+        _ => d.relative_change,
+    };
     let before = |a: &NonConvergence, b: &NonConvergence| {
-        a.quantity
-            .cmp(&b.quantity)
-            .then(b.relative_change.total_cmp(&a.relative_change))
+        let of_one = size(b).total_cmp(&size(a));
+        a.quantity.cmp(&b.quantity).then(of_one)
     };
     if let Some((b, detail)) = grows.into_iter().min_by(|a, b| before(&a.1, &b.1)) {
         return AssemblyConvergence::NonConverged {
@@ -1849,6 +1853,17 @@ pub(crate) mod tests {
             };
             assert_eq!(detail.quantity, Quantity::MaxVonMises, "{order:?}");
             assert_eq!(body.map(|b| order[b]), Some(2), "{order:?}");
+        }
+        // Of two deflections that grow, the largest: 1 to 1.2 mm, not 0.1 to 0.2 mm.
+        let small = |defl: f64| sol(10.0, 1.0, defl, 0.0);
+        for order in [[0, 1], [1, 0]] {
+            let bodies = |of: [Solution; 2]| order.map(|i: usize| of[i].clone()).to_vec();
+            let coarse = level(bodies([small(1.0), small(0.1)]), vec![]);
+            let refined = level(bodies([small(1.2), small(0.2)]), vec![]);
+            let AssemblyConvergence::NonConverged { body, .. } = judge(&coarse, &refined) else {
+                panic!("a deflection that grows by a fifth has not settled");
+            };
+            assert_eq!(body.map(|b| order[b]), Some(0), "{order:?}");
         }
     }
 
