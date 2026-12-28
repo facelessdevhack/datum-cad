@@ -248,7 +248,7 @@ impl<'a> Machine<'a> {
             .partition(|j| balance.is_some_and(|b| !b.neutral_joints.contains(j)));
         if report::json() {
             let not_held: Vec<Value> = (loose.loose.iter())
-                .map(|l| json!({ "part": self.name(l.member), "status": status(l.reason.status()), "reason": l.reason.label() }))
+                .map(|l| json!({ "part": self.name(l.member), "status": status(l.reason.status()), "reason": l.reason.label(), "detail": l.detail }))
                 .collect();
             let ids = |all: &[usize]| all.iter().map(|&j| self.joint_name(j)).collect::<Vec<_>>();
             let value = json!({

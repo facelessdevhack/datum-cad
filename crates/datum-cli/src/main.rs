@@ -3736,19 +3736,13 @@ fn report_checks(
     let settled_motion = datum_core::spring_statics::requested(design)
         .then(|| motion_report(check, design, graph, side, steps));
     datum_core::ride_assembly::note("assembly: settled motion", t_phase);
-    let mut loose = if let Some(motion) = &settled_motion {
-        datum_core::assembly::loose_parts_with_preload(design, graph, solved, &motion.statics.stops)
-    } else {
-        datum_core::assembly::loose_parts(design, graph, solved)
-    };
+    let stops = settled_motion
+        .as_ref()
+        .map_or(&[][..], |m| &m.statics.stops);
     let t_phase = datum_core::profile::Stamp::now();
-    // The retention proofs run on the SUBSET view (threads thinner, holes wider, screwed
-    // parts their turn cores): a part stopped there is stopped by the real parts.
-    let retention_design = datum_core::mechanism::retention_view(design);
-    let retention = retention_report(&retention_design, graph, solved, &loose);
+    let (loose, retention) = loose_report(design, graph, solved, stops);
     datum_core::ride_assembly::note("assembly: retention", t_phase);
     machine.retention(&retention);
-    datum_core::retention::apply_retention(&mut loose, &retention);
     let mut retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
     if let Some(motion) = &settled_motion {
         retention_diags.extend(datum_core::retention::preload_diagnostics(
@@ -6245,6 +6239,50 @@ fn assembly_step(
          `assembly -o` needs the `occt` feature",
     );
     Err(vec![])
+}
+
+/// What nothing holds: the members after their retention proofs, then the bodies of them that a
+/// connector to another body of the same member does not hold.
+fn loose_report(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    solved: &datum_core::assembly::SolveResult,
+    stops: &[datum_core::spring_statics::VerifiedStop],
+) -> (
+    datum_core::assembly::LooseReport,
+    datum_core::retention::RetentionReport,
+) {
+    let mut loose = datum_core::assembly::loose_parts_with_preload(design, graph, solved, stops);
+    let bodies =
+        datum_core::bodies::loose_bodies(design, graph, solved, stops, &loose, &mut |bodies| {
+            nearest_body(design, bodies)
+        });
+    // The retention proofs run on the SUBSET view (threads thinner, holes wider, screwed
+    // parts their turn cores): a part stopped there is stopped by the real parts.
+    let view = datum_core::mechanism::retention_view(design);
+    let retention = retention_report(&view, graph, solved, &loose);
+    datum_core::retention::apply_retention(&mut loose, &retention);
+    loose.loose.extend(bodies);
+    loose.loose.sort_by_key(|l| l.member);
+    (loose, retention)
+}
+
+/// [`datum_core::bodies::nearest`] with the real kernel.
+#[cfg(feature = "occt")]
+fn nearest_body(
+    design: &datum_core::ir::Design,
+    bodies: &[(datum_core::ir::ShapeId, [f64; 3])],
+) -> Option<usize> {
+    with_check_backend(|backend| datum_core::bodies::nearest(design, bodies, backend))
+}
+
+/// Without a kernel nobody can tell.
+#[cfg(not(feature = "occt"))]
+fn nearest_body(
+    _: &datum_core::ir::Design,
+    _: &[(datum_core::ir::ShapeId, [f64; 3])],
+) -> Option<usize> {
+    None
 }
 
 /// PROVE every pending `nest` retention claim against the best available backend:
