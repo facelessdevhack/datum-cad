@@ -4,6 +4,7 @@
 use super::*;
 use crate::assembly::{build_graph, walk_with, AssemblyGraph};
 
+mod ranges;
 mod ways;
 
 type P = [f64; 2];

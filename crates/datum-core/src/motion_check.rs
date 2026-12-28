@@ -28,8 +28,9 @@
 //! an interval is COARSE for a pair one of whose members moves more than the step across it.
 //!
 //! A sample counts only when the linkage can be FOLLOWED to it from the built pose
-//! ([`crate::mechanism::Stop`]). Loops shown not to close there are a failure; a pose past a
-//! place where the linkage can go two ways (a parallelogram in its flat pose), or one that took
+//! ([`crate::mechanism::Stop`]). Where no closed pose is found, or none with every joint in its
+//! range, it is a failure; a pose past a place where the linkage can go two ways (a parallelogram
+//! in its flat pose), one that closes but is not shown to be the one it gets to, or one that took
 //! more work than one pose may, is [`Undecided`]: INDETERMINATE.
 //!
 //! ## Pairs
@@ -1296,7 +1297,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     None => crate::mechanism::solve_pose_on(design, graph, &route, q).stop,
                 };
                 (sweep.unsolved, sweep.undecided) =
-                    undecided::sorted_out(j, (&qs, &sweep.unsolved), stop);
+                    undecided::sorted_out(j, (&qs, &sweep.unsolved), &mut sweep.out_of_range, stop);
             }
             let mut plan = SweepPlan {
                 joint: j,

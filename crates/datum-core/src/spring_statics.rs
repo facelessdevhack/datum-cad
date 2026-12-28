@@ -1492,6 +1492,10 @@ impl Model<'_> {
         if let Some(stop) = pose.stop.as_ref().filter(|_| !overrides.is_empty()) {
             let (why, code) = match stop.why {
                 mechanism::Halt::Ends => ("the loops do not close there", "E0842"),
+                mechanism::Halt::OutOfRange => (
+                    "the loops close there only with a joint out of its range",
+                    "E0842",
+                ),
                 mechanism::Halt::TwoWays => ("the linkage can go two ways before it", "W0830"),
                 mechanism::Halt::NotShown | mechanism::Halt::OutOfWork => {
                     ("the linkage could not be followed to it", "W0830")

@@ -75,6 +75,9 @@ pub enum Halt {
     /// The loops do close at that driver value, but the linkage was not followed to that pose:
     /// its way ends before it, or runs through a place too narrow to tell.
     NotShown,
+    /// The loops close at that driver value only with a joint out of its range
+    /// ([`Stop::beyond`]): a failure of the design.
+    OutOfRange,
     /// The bound on the work was reached first.
     OutOfWork,
 }
@@ -85,6 +88,8 @@ pub struct Stop {
     pub why: Halt,
     /// The values of the overridden coordinates there (none: the way to the built pose).
     pub at: Vec<CoordOverride>,
+    /// The joints out of their range where the loops close, and what they reach.
+    pub beyond: Vec<(usize, f64)>,
 }
 
 /// The equations of one motion of the drivers from `from` to `to`; `s` in `0..=1` is how far.
@@ -784,26 +789,27 @@ impl<'a> Leg<'a> {
 
     /// Follow the linkage from the pose `start` until the drivers are at their full value.
     /// `even`: the pose equal jumps from the built pose end in. `Err`: how far the drivers got,
-    /// and why not further.
+    /// why not further, and the joints that are out of their range if that is why.
     pub(super) fn follow(
         &self,
         start: &[Vec<f64>],
         work: &mut Work,
         even: &dyn Fn() -> Vec<Vec<f64>>,
-    ) -> Result<Vec<Vec<f64>>, (f64, Halt)> {
+    ) -> Result<Vec<Vec<f64>>, NotFollowed> {
         let (loops, here) = match self.begin(start, work) {
             Begin::At(loops, here) => (loops, *here),
             Begin::Anywhere => return Ok(self.ramp(start.to_vec())),
         };
         let (end, unsteady) = match loops.run_on(here, work, &mut |_| {}) {
             Ok(done) => done,
-            Err(Ended::Spent(s)) => return Err((s, Halt::OutOfWork)),
+            Err(Ended::Spent(s)) => return Err((s, Halt::OutOfWork, Vec::new())),
             Err(Ended::Stuck(here, ways)) => {
-                let closes = |work: &mut Work| {
+                let even = |work: &mut Work| {
                     work.spend(RAMP_STEPS * MAX_ITERATIONS / 4);
-                    self.closes(&even())
+                    Some(even()).filter(|q| self.closes(q))
                 };
-                return Err((here.s, loops.why_stuck(&here, ways, closes)));
+                let (why, beyond) = loops.why_stuck(&here, ways, even);
+                return Err((here.s, why, beyond));
             }
         };
         // Coordinates the loops leave free, and a pose where two ways meet, come out a little
@@ -930,6 +936,9 @@ impl<'a> Leg<'a> {
         Ok((here, unsteady))
     }
 }
+
+/// Why a leg was not followed to its end ([`Leg::follow`]).
+type NotFollowed = (f64, Halt, Vec<(usize, f64)>);
 
 /// Where a way begins.
 enum Begin<'a> {

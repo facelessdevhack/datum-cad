@@ -8,7 +8,11 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use datum_core::assembly::build_graph_for;
-use datum_core::motion_check::{check_motion_in_view, check_motion_on_lanes, MotionReport};
+use datum_core::discharge::Status;
+use datum_core::mechanism::Halt;
+use datum_core::motion_check::{
+    check_motion_in_view, check_motion_on_lanes, MotionReport, Undecided,
+};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
@@ -53,6 +57,37 @@ fn main() {
     let b = provide(cap.spring_seat, Seat { d: 18mm }, move(marker, 40mm, 0mm, 25mm));
     let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
     spring(a, b, coil);
+    emit assembly(base, crank, rod, cap);
+}
+"#;
+
+/// A crank carried round and round a small circle by its path drives a rod and a sprung slider.
+/// The samples of its sweep and the middles between them are 5.6 degrees of its turning apart; a
+/// thin post stands in the way of its arm half way between two of them.
+const ROUND: &str = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let round = segment_path((2mm, 0mm, 0mm), 90deg, [path_turn(2mm, 360deg) for i in 0..22]);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let along = rotate(marker, 0, 1, 0, 90deg);
+    let plate = move(box(98mm, 24mm, 4mm), -40mm, -12mm, -20mm);
+    let post = rotate(move(box(1mm, 0.2mm, 40mm), 11mm, -0.1mm, -20mm), 0, 0, 1, 92.8125deg);
+    let wall = move(box(2mm, 24mm, 30mm), 56mm, -12mm, -20mm);
+    let base = fuse(fuse(plate, post), wall);
+    let crank = move(box(14mm, 0.2mm, 1mm), -1mm, -0.1mm, 0mm);
+    let rod = move(box(19mm, 1mm, 1mm), 1mm, -0.5mm, 6mm);
+    let cap = move(box(2mm, 20mm, 20mm), 22mm, -10mm, -10mm);
+    let frame = on_path(cylinder(0.5mm, 0.5mm, datum_z()), round, 0mm);
+    let pin = move(marker, 2mm, 0mm, 0mm);
+    let end = move(marker, 22mm, 0mm, 0mm);
+    rail_along(base, provide(crank.way, Seat { d: 4mm }, frame), round, 0mm, path_length(round), 0mm);
+    pivot(provide(crank.pin, Seat { d: 1mm }, pin), provide(rod.pin, Seat { d: 1.6mm }, pin));
+    pivot(provide(rod.end, Seat { d: 1mm }, end), provide(cap.end, Seat { d: 1.6mm }, end));
+    slide(provide(base.way, Seat { d: 1mm }, along), provide(cap.way, Seat { d: 1.6mm }, along), -5mm, 1mm);
+    let near = provide(cap.coil, Seat { d: 18mm }, move(along, 24mm, 0mm, 0mm));
+    let far = provide(base.coil, Seat { d: 18mm }, move(along, 56mm, 0mm, 0mm));
+    spring(near, far, compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh));
     emit assembly(base, crank, rod, cap);
 }
 "#;
@@ -165,4 +200,37 @@ fn a_late_side_lane_still_merges_every_sweep_in_order() {
             assert_eq!(made, 1, "{name}");
         }
     }
+}
+
+// Value: protects=samples that are not decided for want of work take nothing from the finer look
+// between the others: the collision of a crank with a thin post, met at no sample and no middle of
+// two, is found although the sweep's far end is out of work, on one backend and on two alike;
+// fails_when=the first sample out of work stops the poses between samples for the whole sweep, or
+// for one of the two halves only; why_new=the collision was left out and the sweep undecided;
+// seam=motion_check's subdivision
+#[test]
+fn a_thin_post_is_found_beside_samples_that_are_out_of_work() {
+    let reports = both_ways("round", ROUND, false);
+    let [(reference, laned, lanes)] = &reports[..] else {
+        panic!("one assembly: {}", reports.len());
+    };
+    assert_eq!(*lanes, 1);
+    for report in [reference, laned] {
+        let [sweep] = &report.sweeps[..] else {
+            panic!("one sweep: {report:#?}");
+        };
+        let out_of_work = |u: &&Undecided| u.why == Halt::OutOfWork;
+        let undecided = sweep.undecided.iter().filter(out_of_work);
+        assert!(undecided.map(|u| u.samples).sum::<usize>() > 0, "{sweep:?}");
+        assert!(sweep.unsolved.is_empty(), "{:?}", sweep.unsolved);
+        let hit = sweep.pairs.iter().find(|p| (p.a, p.b) == (0, 1));
+        let hit = hit.expect("base and crank");
+        assert_eq!(hit.status, Status::Fail, "{hit:?}");
+        let turns = hit.at.map(|s| s / (4.0 * std::f64::consts::PI));
+        assert!(
+            turns.is_some_and(|t| (t.fract() - 92.8125 / 360.0).abs() < 0.004),
+            "{turns:?}"
+        );
+    }
+    assert_eq!(laned, reference);
 }

@@ -40,7 +40,9 @@ impl Leg<'_> {
                 Err(Halted::Stuck(stuck)) => stuck,
             };
             let ways = self.ways_on(&stuck, work);
-            let open: Vec<&Place> = ways.iter().filter(|w| self.in_range(w)).collect();
+            let open: Vec<&Place> = (ways.iter())
+                .filter(|w| self.beyond(w).is_empty())
+                .collect();
             // (Two are all there are only where the linkage gives way in one direction.)
             here = match open[..] {
                 [way] if ways.len() == 2 && self.gives_way_once(&stuck, way) => way.clone(),
@@ -87,26 +89,30 @@ impl Leg<'_> {
         q
     }
 
-    /// Whether every joint the loops move is in its range.
-    fn in_range(&self, pose: &Place) -> bool {
-        let holds = |j: usize, x: f64| {
+    /// The joints the loops move that are out of their range in `pose`, and what they reach.
+    fn beyond(&self, pose: &Place) -> Vec<(usize, f64)> {
+        let mut found: Vec<(usize, f64)> = Vec::new();
+        let mut look = |j: usize, x: f64| {
             let spec = &self.design.mech_joints[j];
             let x = standing(spec, x);
-            spec.range
-                .is_none_or(|(lo, hi)| x >= lo - RANGE_SLACK && x <= hi + RANGE_SLACK)
-        };
-        let placed = self.walk.place(self.design, &pose.q);
-        let mut cuts = self.walk.cuts.iter().zip(&self.cuts);
-        let mut unknowns = self.unknowns.iter();
-        unknowns.all(|&(j, c)| {
-            self.design.mech_joints[j].kind == MechKind::Rest || holds(j, pose.q[j][c])
-        }) && cuts.all(|(cut, driver)| match cut.joint {
-            Some(j) if driver.is_none() && self.design.mech_joints[j].kind != MechKind::Rest => {
-                let read = cut.read(self.design, j, &placed, 0.0);
-                read.is_none_or(|x| holds(j, x))
+            let out = (spec.range)
+                .is_some_and(|(lo, hi)| !(x >= lo - RANGE_SLACK && x <= hi + RANGE_SLACK));
+            if out && spec.kind != MechKind::Rest {
+                found.push((j, x));
             }
-            _ => true,
-        })
+        };
+        for &(j, c) in &self.unknowns {
+            look(j, pose.q[j][c]);
+        }
+        let placed = self.walk.place(self.design, &pose.q);
+        for (cut, driver) in self.walk.cuts.iter().zip(&self.cuts) {
+            let passive = cut.joint.filter(|_| driver.is_none());
+            let Some(j) = passive else { continue };
+            if let Some(x) = cut.read(self.design, j, &placed, 0.0) {
+                look(j, x);
+            }
+        }
+        found
     }
 
     /// Whether the loops stopped to feel exactly one direction in `stuck` that they feel in the
@@ -128,21 +134,35 @@ impl Leg<'_> {
     }
 
     /// Why the linkage is not followed past `here`, from where `ways` lead on: whether there is
-    /// a closed pose at all where the drivers are to go. `even`: whether the equal jumps from
-    /// the start end in one.
+    /// a closed pose at all where the drivers are to go, one with every joint in its range, and
+    /// if there are none but others, the joints that are out of it. `even`: the pose the equal
+    /// jumps from the start end in, if the loops close there.
     pub(super) fn why_stuck(
         &self,
         here: &Place,
         mut ways: Vec<Place>,
-        even: impl FnOnce(&mut Work) -> bool,
-    ) -> Halt {
+        even: impl FnOnce(&mut Work) -> Option<Vec<Vec<f64>>>,
+    ) -> (Halt, Vec<(usize, f64)>) {
         let mut work = Work(SEARCH);
         let there = match ways.len() {
             0 | 1 => Halt::NotShown,
             _ => Halt::TwoWays,
         };
-        if even(&mut work) {
-            return there;
+        // Whether `end` is a pose the linkage may stand in; the first that is not is kept.
+        let mut beyond = Vec::new();
+        let mut may_stand = |end: &Place| {
+            let out = match end.closed() {
+                true => self.beyond(end),
+                false => return false,
+            };
+            if beyond.is_empty() {
+                beyond.clone_from(&out);
+            }
+            out.is_empty()
+        };
+        let even = even(&mut work).and_then(|q| self.place(1.0, q));
+        if even.is_some_and(|end| may_stand(&end)) {
+            return (there, Vec::new());
         }
         let mut starts: Vec<_> = ways.iter().map(|w| w.q.clone()).collect();
         starts.push(here.q.clone());
@@ -156,18 +176,22 @@ impl Leg<'_> {
         }
         for start in starts {
             let end = self.solved(start, 1.0, MAX_ITERATIONS, &mut work);
-            if end.is_some_and(|end| end.closed()) {
-                return there;
+            if end.is_some_and(|end| may_stand(&end)) {
+                return (there, Vec::new());
             }
         }
         // None is found at once: where the ways lead.
         while let Some(way) = ways.pop() {
             match self.run_on(way, &mut work, &mut |_| {}) {
-                Ok(_) => return there,
-                Err(Ended::Spent(_)) => return Halt::OutOfWork,
+                Ok((end, _)) if may_stand(&end) => return (there, Vec::new()),
+                Ok(_) => {}
+                Err(Ended::Spent(_)) => return (Halt::OutOfWork, Vec::new()),
                 Err(Ended::Stuck(_, more)) => ways.extend(more),
             }
         }
-        Halt::Ends
+        match beyond.is_empty() {
+            true => (Halt::Ends, beyond),
+            false => (Halt::OutOfRange, beyond),
+        }
     }
 }

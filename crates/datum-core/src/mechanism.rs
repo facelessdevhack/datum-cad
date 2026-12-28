@@ -1990,13 +1990,10 @@ fn geometric_pose(
     let even = || leg.ramp(drawn.clone());
     let (mut built, stop) = match leg.follow(&drawn, &mut work, &even) {
         Ok(q) => (q, None),
-        Err((_, why)) => (
-            even(),
-            Some(Stop {
-                why,
-                at: Vec::new(),
-            }),
-        ),
+        Err((_, why, beyond)) => {
+            let at = Vec::new();
+            (even(), Some(Stop { why, at, beyond }))
+        }
     };
     if overrides.is_empty() {
         return leg.solution(built, stop);
@@ -2053,11 +2050,11 @@ fn geometric_pose(
     };
     match rest.follow(start, &mut work, &even) {
         Ok(q) => rest.solution(q, None),
-        Err((s, why)) => {
+        Err((s, why, beyond)) => {
             let at = (overrides.iter())
                 .map(|&(j, c, _)| (j, c, rest.driver(j, c, s)))
                 .collect();
-            leg.solution(even(), Some(Stop { why, at }))
+            leg.solution(even(), Some(Stop { why, at, beyond }))
         }
     }
 }

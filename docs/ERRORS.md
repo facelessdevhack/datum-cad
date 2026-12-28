@@ -3455,9 +3455,10 @@ load path or model separating contact with a rail or pivot and a separate
 
 #### E0842 — no admissible spring equilibrium
 
-The geometric loop failed to close, the bounded statics solve failed its
-residual or workspace limits, or the equilibrium lies outside a coordinate
-range. Range endpoints supply no reactions.
+The geometric loop failed to close, or closes at that driver value only with a
+joint out of its range, the bounded statics solve failed its residual or
+workspace limits, or the equilibrium lies outside a coordinate range. Range
+endpoints supply no reactions.
 
 **Fix:** provide a physical stop or restoring load path, adjust the load or
 range, simplify the mechanism, or prescribe the driver.
@@ -3561,7 +3562,8 @@ interaction prevented a conservative bound between samples. A sampled failure
 still rejects the operating range. A successful force or torque calculation alone cannot
 certify hook or leg capture, wave sweep containment, or clearance over a changing gland.
 A linkage that can go two ways before a driver value (a parallelogram past its flat pose), or
-could not be followed to it within the work one pose may take, has no settled pose there either.
+could not be followed to it (its way ends before it, or takes more work than one pose may), has no
+settled pose there either.
 When the settled-spring check view cannot be built at all, W0830 carries the reason: on
 the first posed spring, else the first declared spring, else the first `spring_stop`, load or
 drive obligation.

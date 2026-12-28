@@ -3896,11 +3896,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
-  every ranged joint checked against its range. A sample at which the loops do not close, or that
-  lies past the end of the linkage's way, is a failure. Past a pose where the linkage can go two ways
+  every ranged joint checked against its range. A sample at which no closed pose is found, or only
+  poses with a joint out of its range, is a failure. Past a pose where the linkage can go two ways
   (a parallelogram with all its bars in one line can fold over) nothing is decided: those samples are
-  INDETERMINATE, with the driver value of that pose. End the range before it, or lead the linkage
-  through (a third crank out of line). Independent motions are each swept with the
+  INDETERMINATE, with the driver value of that pose, and so are samples at which the loops close but
+  the linkage is not shown to get there. End the range before it, lead the linkage through (a third
+  crank out of line), or give a joint the range that leaves one way. A linkage is followed with its
+  bars exactly as drawn: what play in the joints would let a near-parallelogram do is not judged.
+  Independent motions are each swept with the
   others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
