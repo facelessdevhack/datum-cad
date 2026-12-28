@@ -109,6 +109,7 @@ mod along;
 pub mod drives;
 pub(crate) mod effort;
 mod nearest;
+mod poses;
 pub mod position;
 mod shown;
 mod springs;
@@ -118,6 +119,7 @@ pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use nearest::{Nearest, PairGap, GAP_MM, NEAR_MM};
+pub use poses::SteppedPose;
 pub use shown::Shown;
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
@@ -157,6 +159,8 @@ pub struct Sweep {
     pub partly: Vec<(usize, f64, f64)>,
     /// The samples at which the loops did not close (driver values).
     pub unsolved: Vec<f64>,
+    /// As many even steps as were asked for ([`check_motion_with_poses`]).
+    pub poses: Vec<SteppedPose>,
     /// Bounds for each applicable spring, in stable site order.
     pub springs: Vec<SpringRange>,
     pub statics: Vec<StaticsRange>,
@@ -815,6 +819,19 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
     backend: &mut impl GeometryBackend,
     side: Option<&(dyn Fn() -> S + Sync)>,
 ) -> MotionReport {
+    check_motion_with_poses(design, actual, graph, backend, side, 0)
+}
+
+/// [`check_motion_on_lanes`], with the pose of the machine at `steps` even steps of every drive
+/// ([`Sweep::poses`]).
+pub fn check_motion_with_poses<S: GeometryBackend>(
+    design: &Design,
+    actual: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    side: Option<&(dyn Fn() -> S + Sync)>,
+    steps: usize,
+) -> MotionReport {
     let t_fn = crate::profile::Stamp::now();
     let mut report = MotionReport::default();
     let wants_statics = crate::spring_statics::requested(actual);
@@ -1179,6 +1196,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 out_of_range: Vec::new(),
                 partly: Vec::new(),
                 unsolved: Vec::new(),
+                poses: Vec::new(),
                 springs: Vec::new(),
                 statics: Vec::new(),
                 spring_diagnostics: Vec::new(),
@@ -1195,6 +1213,13 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             if design.mech_joints[j].at.is_none() {
                 sweep.partly = drives::partly(design, j, &moved_with, &running);
             }
+            sweep.poses = poses::even(
+                (design, graph),
+                (j, lo, hi, steps),
+                &at,
+                (&qs, &values),
+                &base_values,
+            );
             for (s, (q, v)) in qs.iter().zip(values).enumerate() {
                 let Some(v) = v else {
                     sweep.unsolved.push(*q);
@@ -4283,7 +4308,7 @@ fn mesh_samples(t: &PairTask, m: &PairMeshes) -> Vec<MeshSample> {
 pub const MOTION_DISTANCE_CAP_MM: f64 = 2.0;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::assembly::build_graph;
     use crate::geom::StubBackend;
@@ -4316,7 +4341,7 @@ fn main() {
 }
 "#;
 
-    pub(super) fn design_of(src: &str) -> Design {
+    pub(crate) fn design_of(src: &str) -> Design {
         let r = crate::pipeline::compile(src);
         let errors: Vec<String> = r
             .diagnostics

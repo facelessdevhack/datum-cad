@@ -1211,7 +1211,7 @@ pub(crate) fn bilateral_clusters(design: &Design, graph: &AssemblyGraph) -> Vec<
     })
 }
 
-fn connector_clusters(
+pub(crate) fn connector_clusters(
     design: &Design,
     graph: &AssemblyGraph,
     includes: impl Fn(&crate::ir::Connector) -> bool,

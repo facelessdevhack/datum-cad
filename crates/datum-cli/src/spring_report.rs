@@ -429,7 +429,7 @@ fn measure_root<'d>(
         let searched = lane_orders.map(|orders| lane.add(move || search(orders)));
         lane.start(scope, &format!("datum-springs-order-{}", i + 1));
         let t0 = Stamp::now();
-        let motion = crate::motion_report(&check, &scoped, &graph, lanes);
+        let motion = crate::motion_report(&check, &scoped, &graph, lanes, 0);
         step("motion", t0);
         if !has_report(&scoped, &springs, &motion) {
             return None;

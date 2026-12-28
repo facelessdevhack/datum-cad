@@ -431,6 +431,37 @@ impl Drag {
         }
     }
 
+    /// The joints that still move while those of `held` stand still, each of its own accord: one
+    /// that only follows another is not named. Beside the pose of the source, where nothing is
+    /// free by accident.
+    pub fn free_beside(&self, held: &[usize]) -> Vec<usize> {
+        let joints = self.joints_here();
+        let scope = self.scope(|_| true);
+        let home = self.linear(&self.home, &scope.unknowns, &joints);
+        let aside = self.aside(&scope, &self.freedom(&home));
+        let beside = self.linear(&aside, &scope.unknowns, &joints);
+        let free = self.freedom(&beside);
+        let mut chosen = Chosen::new(free.ncols());
+        let mut moves = |j: &usize| {
+            let Some(row) = beside.joints.get(j).map(|r| r * &free) else {
+                return false;
+            };
+            let adds = chosen.adds(&row);
+            if adds {
+                chosen.add(row);
+            }
+            adds
+        };
+        held.iter().for_each(|j| {
+            moves(j);
+        });
+        let follows = |j: usize| self.walk.couplings.iter().any(|c| c.pivot == j);
+        (joints.iter().copied())
+            .filter(|&j| !held.contains(&j) && !follows(j))
+            .filter(moves)
+            .collect()
+    }
+
     fn what_moves(
         &self,
         unknowns: &Unknowns,

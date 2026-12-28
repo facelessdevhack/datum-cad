@@ -53,6 +53,7 @@ use datum_core::pipeline::CompileResult;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod bodies;
 mod calibrate;
 mod configure;
 mod display;
@@ -64,6 +65,7 @@ mod help;
 mod imported_files;
 mod inspect;
 mod laser;
+mod machine;
 mod mcp;
 mod memory;
 mod motion;
@@ -615,9 +617,21 @@ enum Command {
         /// A failed check exits 1 before writing.
         #[arg(long)]
         allow_indeterminate: bool,
-        /// Run any requested printed spring FEM cross-checks.
+        /// Run the FEM obligations and any requested printed spring FEM cross-checks.
         #[arg(long)]
         fem: bool,
+
+        /// Where everything stands at N even steps of every drive, both ends of its range
+        /// included: the value of each joint, and the place of each body against the pose the
+        /// machine is emitted in. The other drives stay where they are built.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(2..=1000))]
+        poses: Option<u16>,
+
+        /// Write one binary STL for each body (the parts that move as one) into this folder, in
+        /// the machine's place as it is emitted. All files or none; a body with an open surface
+        /// is left out and named.
+        #[arg(long, value_name = "DIR")]
+        bodies: Option<PathBuf>,
 
         /// Write the PRINTED thread geometry (datum's pretuned thread with the printer
         /// calibration — exactly what the STL / 3MF print) into the assembled STEP (`-o`) instead of the default
@@ -1096,8 +1110,21 @@ fn run(command: Command) -> ExitCode {
             fem,
         ),
         Command::Assembly {
-            file, output, fem, ..
-        } => run_assembly(&file, output.as_deref(), fem),
+            file,
+            output,
+            fem,
+            poses,
+            bodies,
+            ..
+        } => run_assembly(
+            &file,
+            output.as_deref(),
+            fem,
+            machine::Asked {
+                poses: poses.map_or(0, usize::from),
+                bodies: bodies.as_deref(),
+            },
+        ),
         Command::FusionPush {
             script,
             local,
@@ -3026,7 +3053,12 @@ fn require_threading_circulation(status: datum_core::discharge::Status) -> Resul
 ///     result is not a pass, so it surfaces non-zero, mirroring `verify`/`build`
 ///     obligation discharge (which also exits `3` on indeterminate);
 ///   - `0` otherwise (genuinely all-clear: every result measured, none failing).
-fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
+fn run_assembly(
+    file: &Path,
+    output: Option<&Path>,
+    fem: bool,
+    asked: machine::Asked<'_>,
+) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -3061,7 +3093,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         return report::rejected(&result, &source, &filename);
     }
     report::diagnostics(&result.diagnostics, &source);
-    if output.is_some() {
+    if output.is_some() || asked.bodies.is_some() {
         if let Err(code) = names_gate(&result, &source) {
             return code;
         }
@@ -3082,8 +3114,12 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
     // WHICH assembly: the EMITTED deliverable(s), never a non-emitted last-built shape
     // (each analysed on the design scoped to it, `Design::scoped_to`).
     let targets = assembly_targets(&result, design);
-    if let Some(code) = output.and_then(|out| ambiguous_output(&targets, out, "assembled STEP")) {
-        return code;
+    let step = output.map(|out| ("-o", out, "assembled STEP"));
+    let folder = asked.bodies.map(|dir| ("--bodies", dir, "folder"));
+    for (flag, path, what) in step.into_iter().chain(folder) {
+        if let Some(code) = ambiguous_output(&targets, (flag, path), what) {
+            return code;
+        }
     }
     // The verdict cache: the laser plates, then each deliverable's report, are reused on an
     // unchanged design (and the spring checks a later `verify` / `export` runs are stored as
@@ -3140,9 +3176,9 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
                     .unwrap_or_else(|| t.name.clone())
             })
             .unwrap_or_else(|| fallback.clone());
-        // Everything the deliverable's report reads besides the design and the source (no
-        // `-o`: a STEP to write is never replayed).
-        let unit = output.is_none().then(|| {
+        // Everything the deliverable's report reads besides the design and the source (files
+        // to write are never replayed).
+        let unit = (output.is_none() && asked.bodies.is_none()).then(|| {
             let inputs = (
                 t.root,
                 &top,
@@ -3151,6 +3187,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
                 &all_orders,
                 i == 0,
                 support,
+                asked.poses,
             );
             verdict_cache::Unit::new(
                 "assembly",
@@ -3176,6 +3213,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
                 joints,
                 (&orders, orders.index(t.root).unwrap_or(usize::MAX)),
                 (i == 0, support),
+                asked,
             );
             // Part of what the cache records and shows again.
             report::omitted();
@@ -3183,8 +3221,41 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         });
         code = combine_exit(code, c);
     }
+    let checks = code;
+    code = combine_exit(
+        code,
+        requirements(design, &source, fem, &roots, digest.as_ref()),
+    );
+    if checks != ExitCode::SUCCESS {
+        // The last word is not that of the requirements alone.
+        report::error("the assembly itself did not pass its checks (above)");
+    }
     datum_core::ride_assembly::note("assembly: total", t_front);
     spring_report::written_exit(combine_exit(code, status_exit(support)))
+}
+
+/// The design's own requirements, measured as `datum verify` measures them. (Those on forces are
+/// judged with the springs: [`spring_report::force_obligations`].) Kept by the verdict cache
+/// unless a FEM run is part of it.
+fn requirements(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    fem: bool,
+    roots: &[datum_core::ir::ShapeId],
+    digest: Option<&verdict_cache::Digest>,
+) -> ExitCode {
+    let measured_here = |o| !datum_core::discharge::is_spring_metric(o);
+    if !design.obligations.iter().any(measured_here) {
+        return ExitCode::SUCCESS;
+    }
+    let what = "the requirements".to_string();
+    let unit = (!fem).then(|| verdict_cache::Unit::new("requirements", what, digest, &roots));
+    verdict_cache::run(unit.flatten().as_ref(), || {
+        let t_phase = datum_core::profile::Stamp::now();
+        let code = discharge_remaining_obligations(design, source, false, fem, roots);
+        datum_core::ride_assembly::note("assembly: the requirements", t_phase);
+        code
+    })
 }
 
 /// One assembly `datum assembly` analyses: an emitted deliverable's name and shape
@@ -3235,15 +3306,20 @@ fn assembly_targets(
     }
 }
 
-/// Exit 2 when `-o` holds one assembly (`what` it is written as) and there are several.
-fn ambiguous_output(targets: &[AssemblyTarget], out: &Path, what: &str) -> Option<ExitCode> {
+/// Exit 2 when the path of `flag` holds one assembly (`what` it is written as) and there are
+/// several.
+fn ambiguous_output(
+    targets: &[AssemblyTarget],
+    (flag, out): (&str, &Path),
+    what: &str,
+) -> Option<ExitCode> {
     if targets.len() <= 1 {
         return None;
     }
     let names: Vec<&str> = targets.iter().map(|t| t.name.as_str()).collect();
     report::error(format_args!(
-        "`-o {}` is ambiguous: the program emits {} assemblies ({}), and one {what} holds one of \
-         them. Emit one assembly per file (or run `datum assembly` without `-o` to check them all).",
+        "`{flag} {}` is ambiguous: the program emits {} assemblies ({}), and one {what} holds one of \
+         them. Emit one assembly per file (or run `datum assembly` without `{flag}` to check them all).",
         out.display(),
         names.len(),
         names.join(", ")
@@ -3264,6 +3340,7 @@ fn assemble_deliverable(
     joints: datum_core::joint::JointReport,
     (orders, index): (&mounting_pose::Orders<'_>, usize),
     (first, force): (bool, datum_core::discharge::Status),
+    asked: machine::Asked<'_>,
 ) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, solve};
 
@@ -3398,6 +3475,7 @@ fn assemble_deliverable(
                 graph,
                 solved,
                 check,
+                asked,
             },
             joints,
             gate_orders,
@@ -3443,6 +3521,7 @@ struct Deliverable<'a> {
     solved: &'a datum_core::assembly::SolveResult,
     /// The assembly check view ([`datum_core::mechanism::check_view`]).
     check: &'a datum_core::ir::Design,
+    asked: machine::Asked<'a>,
 }
 
 /// The checks of [`assemble_deliverable`] and their report, in report order: the settled
@@ -3463,13 +3542,16 @@ fn report_checks(
         graph,
         solved,
         check,
+        asked,
     } = deliverable;
+    let machine = machine::Machine::new((design, graph, solved), source, top, asked);
+    let steps = asked.poses;
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
     let t_phase = datum_core::profile::Stamp::now();
     let side = jobs.plan.springs;
     let settled_motion = datum_core::spring_statics::requested(design)
-        .then(|| motion_report(check, design, graph, side));
+        .then(|| motion_report(check, design, graph, side, steps));
     datum_core::ride_assembly::note("assembly: settled motion", t_phase);
     let mut loose = if let Some(motion) = &settled_motion {
         datum_core::assembly::loose_parts_with_preload(design, graph, solved, &motion.statics.stops)
@@ -3562,7 +3644,7 @@ fn report_checks(
     let has_motion = !(design.mech_joints.is_empty() && design.spring_sites.is_empty());
     let early = jobs.plan.checks_on_lanes();
     let unsettled_motion = (early && settled_motion.is_none() && has_motion)
-        .then(|| motion_check(check, design, graph, side));
+        .then(|| motion_check(check, design, graph, side, steps));
     let early_access = early.then(|| accessibility_check(check, graph, solved));
 
     // (3) Assembly collision in the solved positions.
@@ -3636,10 +3718,11 @@ fn report_checks(
     } else if !has_motion {
         None
     } else {
-        let r = unsettled_motion.unwrap_or_else(|| motion_check(check, design, graph, side));
+        let r = unsettled_motion.unwrap_or_else(|| motion_check(check, design, graph, side, steps));
         print_motion(design, graph, &r);
         Some(r)
     };
+    machine.report(motion.as_ref(), &loose);
 
     // (BUILD 1) Fastener / tool ACCESSIBILITY in the solved positions: per bolted
     // fastener, can a tool reach the head along the fastener axis from outside
@@ -3815,7 +3898,8 @@ fn report_checks(
         ));
     }
 
-    let joint_gate_result = if output.is_some() {
+    let writes = output.is_some() || asked.bodies.is_some();
+    let joint_gate_result = if writes {
         let result = joint_gate(&joints, &joint_orders, source, true);
         if result == Err(ExitCode::FAILURE) {
             return ExitCode::FAILURE;
@@ -3838,7 +3922,8 @@ fn report_checks(
     // (EXPORT) The assembled multi-body STEP, when asked for. Written even if a check
     // failed (it is a faithful picture of the solve); a refusal (unplaced member,
     // unplaceable fastener, writer failure) is its own hard error.
-    if let Some(out) = output {
+    let mut written = None;
+    if writes {
         // D13: the shared pre-write gate runs BEFORE the assembled STEP is written
         // (the joint proofs were just computed for the table — the same verdict).
         let circulation = require_threading_circulation(circulation_status);
@@ -3853,6 +3938,19 @@ fn report_checks(
         if code != ExitCode::SUCCESS {
             return code;
         }
+    }
+    if let Some(dir) = asked.bodies {
+        match bodies::write(&machine, dir, MESH_DEFLECTION_MM) {
+            Ok(files) => written = Some(files),
+            Err(e) => {
+                report::diagnostics(&e.diags, source);
+                report::failed(&e.message);
+                return e.code;
+            }
+        }
+    }
+    machine.list_bodies(written.as_deref());
+    if let Some(out) = output {
         match assembly_step(design, graph, solved, top, out) {
             Ok(summary) => report::line(&summary),
             Err(diags) => {
@@ -4399,7 +4497,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
         }
         // The EMITTED assembly, as `datum assembly` picks it: never what else the program built.
         let targets = assembly_targets(&result, design);
-        if let Some(code) = ambiguous_output(&targets, output, "robot plan") {
+        if let Some(code) = ambiguous_output(&targets, ("-o", output), "robot plan") {
             return code;
         }
         let target = targets.first();
@@ -5629,7 +5727,7 @@ fn lane_backend() -> datum_occt::OcctBackend {
 }
 
 /// The motion check (see `datum_core::motion_check`) with the real kernel, on this thread's
-/// check backend — with its spring half on a side lane of its own with `side`
+/// check backend, with the poses at `steps` even steps of every drive — and with its spring half on a side lane of its own with `side`
 /// ([`phases::Plan::springs`]; the report is the same either way).
 #[cfg(feature = "occt")]
 fn motion_report(
@@ -5637,10 +5735,13 @@ fn motion_report(
     actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     side: bool,
+    steps: usize,
 ) -> datum_core::motion_check::MotionReport {
     let side: Option<&(dyn Fn() -> datum_occt::OcctBackend + Sync)> = side.then_some(&lane_backend);
     with_check_backend(|backend| {
-        datum_core::motion_check::check_motion_on_lanes(design, actual, graph, backend, side)
+        datum_core::motion_check::check_motion_with_poses(
+            design, actual, graph, backend, side, steps,
+        )
     })
 }
 
@@ -5651,6 +5752,7 @@ fn motion_report(
     actual: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     _side: bool,
+    _steps: usize,
 ) -> datum_core::motion_check::MotionReport {
     let mut backend = datum_core::geom::StubBackend::new();
     datum_core::motion_check::check_motion_in_view(design, actual, graph, &mut backend)
@@ -5662,9 +5764,10 @@ fn motion_check(
     design: &datum_core::ir::Design,
     graph: &datum_core::assembly::AssemblyGraph,
     side: bool,
+    steps: usize,
 ) -> datum_core::motion_check::MotionReport {
     let t_phase = datum_core::profile::Stamp::now();
-    let r = motion_report(check, design, graph, side);
+    let r = motion_report(check, design, graph, side, steps);
     datum_core::ride_assembly::note("assembly: motion", t_phase);
     r
 }

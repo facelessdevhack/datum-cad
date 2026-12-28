@@ -63,6 +63,20 @@ pub fn write_print_stl(
     Ok(PrintStl { mesh, fallback })
 }
 
+/// The bytes [`write_print_stl`] would write for `mesh`, and why they are text where they are.
+pub fn stl_bytes(
+    mesh: &TriMesh,
+    deflection: f64,
+) -> GeometryResult<(Vec<u8>, Option<&'static str>)> {
+    let count = u32::try_from(mesh.tris.len())
+        .map_err(|_| GeometryError::new("too many triangles for binary STL"))?;
+    validate(mesh)?;
+    let fallback = precision_loss(mesh, deflection);
+    let mut out = Vec::new();
+    encode(mesh, count, fallback.is_some(), &mut out).map_err(write_error)?;
+    Ok((out, fallback))
+}
+
 fn write_error(e: io::Error) -> GeometryError {
     GeometryError::new(format!("STL write failed: {e}"))
 }
