@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.42.0] - 2026-12-28
+
+### Fixed
+
+- **A part that slides along its groove and is then lifted out finds its way**, also if something stands closer than the part is long. The way "out
+  along an axis, then aside" was tried with one length only, the size of the part + 2 mm. Now it is measured where the part comes free, also in
+  diagonal directions; the mounting steps say the real length (#501).
+- A lid that has to be shifted by a few millimetres and is then lifted out of an opening is found the same way (#461).
+- `place(…)` is no longer advised for a part that slides or turns on the machine: it would take the part out of the check.
+
 ## [0.46.41.0] - 2026-12-28
 
 ### Changed

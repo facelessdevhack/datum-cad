@@ -68,11 +68,11 @@ const SHORTCUTS: [Shortcut; 5] = [
             "under_the_board.datum",
         ],
     },
-    // A distance the kernel measures counts for more of the work the search for a path with turns
-    // may do than one between meshes: with those alone it ends before it is through `zigzag`.
+    // (The search for a path with turns judges on the meshes either way: its work limit counts their
+    // triangles.)
     Shortcut {
         off: ("DATUM_MESH_COLLISION", "off"),
-        kept_for: &["path_rail_drive.datum", "zigzag.datum"],
+        kept_for: &["path_rail_drive.datum"],
     },
 ];
 
