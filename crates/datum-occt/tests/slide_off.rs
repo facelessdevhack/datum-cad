@@ -6,6 +6,9 @@ use datum_core::discharge::Status::{self, Fail, Indeterminate, Pass};
 use datum_core::retention::prove_retention;
 use datum_occt::OcctBackend;
 
+#[path = "slide_off/pieces.rs"]
+mod pieces;
+
 /// The verdict on the part on the guide (part #1) sliding off, along `+` and against the axis `i`.
 fn slides_off(src: &str, i: usize) -> [(Status, String); 2] {
     slides_off_of(1, src, i)

@@ -66,6 +66,7 @@ use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::{Design, ShapeId, ShapeKind};
 use crate::span::Span;
 
+mod between;
 mod body;
 mod bore;
 mod everywhere;

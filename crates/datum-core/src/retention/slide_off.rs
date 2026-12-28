@@ -268,8 +268,11 @@ fn engagement(
     let carriage = Body::of(members(b), scene.handles, scene.bboxes)?;
     let (design, solved, boxes) = (scene.design, scene.solved, scene.bboxes);
     let bodies = (&guide, &carriage);
-    let rod = Rod::of_joint(design, graph, solved, backend, boxes, ci, bodies)
-        .filter(|rod| rod.reach().is_some());
+    let mut rod = Rod::of_joint(design, graph, solved, backend, boxes, ci, bodies);
+    if let Some(rod) = &mut rod {
+        rod.show_pieces(backend, bodies);
+    }
+    let rod = rod.filter(|rod| rod.reach().is_some());
     // (A rail's guide that only lies loosely in a wide opening: its groove may hold it closer.)
     let hold = match rod {
         Some(rod) if !matches!(kind, ConnectorKind::Rail { .. }) || rod.is_a_fit() => {

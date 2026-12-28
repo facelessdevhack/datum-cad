@@ -5,8 +5,11 @@
 //! material all round a place are a disc the pin fills there ([`discs`]). Rings of rays in the hub's
 //! wall show how far it is open at a level: the widest gap between two rays next to each other
 //! that are in material. The hub cannot leave the pin sideways where a disc is wider than the gap.
-//! A pin with a slit is as thick as it is as a whole: what is wider than the hub's opening does not
-//! leave through it, unless the wall beside that opening is so narrow that it fits into the slit.
+//!
+//! **Pieces round the axis.** Where rays show only pieces of a pin (a tube with a slit, prongs, ribs),
+//! these are as thick as the disc they stand round if they cannot hook into the hub: the hub's wall is
+//! closed all round between the rays too, or the pin is, or the wall beside its openings is thicker than
+//! the pieces are apart ([`super::between`]). Else they do not hold.
 //!
 //! **How loosely.** The same two numbers bound how far the pin can move sideways in the hub
 //! ([`Rod::room`]): never less than it really can. A stop must be in the way in all of it.
@@ -17,11 +20,13 @@
 //!
 //! Only sideways moves are judged, not a hub that tilts on its pin.
 
+use super::between::{Between, Round};
 use super::body::Body;
 use super::{boxes_overlap, intersect_spans, merge_spans, project};
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::Design;
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 /// The rings in the pin, as parts of its radius, and the rays of each.
@@ -74,25 +79,37 @@ const TRIES: usize = 48;
 
 type Spans = Vec<(f64, f64)>;
 
-/// What a ring of rays shows from `from` to `to`: half its widest opening (mm), and how wide the
-/// narrowest piece of material between two openings is.
+/// What a ring of rays shows from `from` to `to`: half its widest opening (mm).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ring {
     from: f64,
     to: f64,
     half: f64,
-    post: f64,
 }
 
-/// A disc the pin fills: how far from the axis, its radius, and at which levels. `slit`: how wide
-/// the widest slit in it may be (0: none a ray meets).
+/// A disc the pin fills: how far from the axis, its radius, and at which levels.
 #[derive(Clone, Debug, PartialEq)]
 struct Disc {
     off: f64,
     radius: f64,
-    slit: f64,
     levels: Spans,
+    /// `None`: rays all over it are in material.
+    pieces: Option<Pieces>,
 }
+
+/// A disc of which rays show only points on its edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pieces {
+    /// Where the pin is closed all round, if it is.
+    round: Round,
+    /// How far (mm) apart two neighbours of those points are at most, where they are on a ring about the axis.
+    gap: Option<f64>,
+    /// Whether a ray between them is not in material.
+    open: bool,
+}
+
+/// A move of the hub `from..to` along the pin over which it is held, and the play it has.
+type Held = (f64, f64, f64);
 
 /// A pin (or a guide) and the hub (or carriage) on it, as the rays show them. Levels are measured
 /// along the pin frame's `+Z` from its origin, at the solved pose.
@@ -106,12 +123,14 @@ pub(super) struct Rod {
     wall: Vec<(f64, Vec<Ring>)>,
     /// Every stretch of pin material any ray meets.
     met: Spans,
+    /// Over which moves the pin's [`Pieces`] are shown to hold.
+    shown: Vec<Held>,
 }
 
 /// How far a pin (a disc of radius `disc`) can move sideways inside points on a circle of radius
 /// `ring` whose widest opening is `2 * half`: until it is stuck in that opening. `None` where it
 /// passes through.
-fn play(ring: f64, half: f64, disc: f64) -> Option<f64> {
+pub(super) fn play(ring: f64, half: f64, disc: f64) -> Option<f64> {
     (half + OVERLAP_MM < disc && half < ring)
         .then(|| (ring * ring - half * half).sqrt() - (disc * disc - half * half).sqrt())
 }
@@ -121,27 +140,52 @@ fn half_opening(ring: f64, steps: usize, n: usize) -> f64 {
     ring * (PI * steps as f64 / n as f64).sin()
 }
 
+impl Disc {
+    /// The play of the disc inside `r` of the wall's ring of radius `ring`. `None`: it is not held.
+    fn play(&self, ring: f64, r: &Ring) -> Option<f64> {
+        Some(self.off + play(ring, r.half, self.radius)?)
+    }
+}
+
 /// The disc a full ring of rays in the pin shows: what lies inside the polygon of its rays.
 fn disc(ring: f64) -> f64 {
     ring * (PI / PIN_RAYS as f64).cos()
 }
 
 /// The discs a pin of radius `r` fills, and at which levels, from its rays' stretches in material
-/// (ring by ring).
+/// (ring by ring, and the one on the axis).
 fn discs(r: f64, rays: &[Spans]) -> Vec<Disc> {
     let all = |of: &mut dyn Iterator<Item = usize>| {
         let each = of.map(|k| rays[k].clone());
         each.reduce(|a, b| intersect_spans(&a, &b))
             .unwrap_or_default()
     };
-    let ring = |(n, f): (usize, &f64)| Disc {
-        off: 0.0,
-        radius: disc(f * r),
-        slit: 0.0,
-        levels: all(&mut (n * PIN_RAYS..(n + 1) * PIN_RAYS)),
-    };
-    let mut out: Vec<Disc> = PIN_RINGS.iter().enumerate().map(ring).collect();
-    out.retain(|d| !d.levels.is_empty());
+    let ring = |n: usize| all(&mut (n * PIN_RAYS..rays.len().min((n + 1) * PIN_RAYS)));
+    let mut out = Vec::new();
+    for (n, f) in PIN_RINGS.iter().enumerate() {
+        let (levels, radius) = (ring(n), disc(f * r));
+        // (Where the next ring in it is material too, it is no tube.)
+        let filled = intersect_spans(&levels, &ring(n + 1));
+        let mut add = |levels: Spans, pieces| {
+            if !levels.is_empty() {
+                out.push(Disc {
+                    off: 0.0,
+                    radius,
+                    levels,
+                    pieces,
+                });
+            }
+        };
+        if filled != levels {
+            let pieces = Pieces {
+                round: Round::outside(f * r),
+                gap: Some(2.0 * half_opening(f * r, 1, PIN_RAYS)),
+                open: false,
+            };
+            add(levels, Some(pieces));
+        }
+        add(filled, None);
+    }
     for (from_axis, radius, round) in BESIDE {
         for k in 0..PIN_RAYS as isize {
             let ray = |&(ring, on): &(usize, isize)| {
@@ -151,20 +195,31 @@ fn discs(r: f64, rays: &[Spans]) -> Vec<Disc> {
             // (A disc round the axis as large says more.)
             let known = out.iter().any(|d| {
                 d.off == 0.0
+                    && d.pieces.is_none()
                     && d.radius >= radius * r
                     && intersect_spans(&d.levels, &levels) == levels
             });
             if !levels.is_empty() && !known {
+                let (s, c) = (TAU * k as f64 / PIN_RAYS as f64).sin_cos();
+                let round = Round {
+                    at: [from_axis * r * c, from_axis * r * s],
+                    from: 0.0,
+                    to: radius * r,
+                };
                 out.push(Disc {
                     off: from_axis * r,
                     radius: radius * r,
-                    slit: 0.0,
                     levels,
+                    pieces: Some(Pieces {
+                        round,
+                        gap: None,
+                        open: false,
+                    }),
                 });
             }
         }
     }
-    // The rings that a slit opens: what is left of each lies round a smaller disc.
+    // The rings that are open somewhere: what is left of each lies round a smaller disc.
     for (n, f) in PIN_RINGS.iter().enumerate() {
         let shown = openings(f * r, &rays[n * PIN_RAYS..(n + 1) * PIN_RAYS]);
         let whole = half_opening(f * r, 1, PIN_RAYS);
@@ -177,11 +232,16 @@ fn discs(r: f64, rays: &[Spans]) -> Vec<Disc> {
         halves.dedup();
         for half in halves {
             let there = shown.iter().filter(|s| s.half <= half);
+            let radius = ((f * r).powi(2) - half * half).sqrt();
             out.push(Disc {
                 off: 0.0,
-                radius: ((f * r).powi(2) - half * half).sqrt(),
-                slit: 2.0 * half,
+                radius,
                 levels: merge_spans(there.map(|s| (s.from, s.to)).collect()),
+                pieces: Some(Pieces {
+                    round: Round::inside(radius),
+                    gap: Some(2.0 * half),
+                    open: true,
+                }),
             });
         }
     }
@@ -189,7 +249,7 @@ fn discs(r: f64, rays: &[Spans]) -> Vec<Disc> {
 }
 
 /// How far `(against, along)` the hub is held without a break, from every move over which it is.
-fn reach_of_holds(holds: impl Iterator<Item = (f64, f64, f64)>) -> Option<(f64, f64)> {
+fn reach_of_holds(holds: impl Iterator<Item = Held>) -> Option<(f64, f64)> {
     let held = merge_spans(holds.map(|h| (h.0, h.1)).collect());
     let &(a, b) = held.iter().find(|&&(a, b)| a < 0.0 && b > 0.0)?;
     Some((OVERLAP_MM - a, b + OVERLAP_MM))
@@ -216,39 +276,34 @@ fn openings(ring: f64, rays: &[Spans]) -> Vec<Ring> {
             continue;
         };
         let half = half_opening(ring, widest, rays.len());
-        let post = narrowest(ring, &steps, rays.len());
         match out.last_mut() {
-            Some(last) if last.to == w[0] && last.half == half && last.post == post => {
+            Some(last) if last.to == w[0] && last.half == half => {
                 last.to = w[1];
             }
             _ => out.push(Ring {
                 from: w[0],
                 to: w[1],
                 half,
-                post,
             }),
         }
     }
     out
 }
 
-/// How wide (mm) the narrowest piece between two openings of a ring is, from the `steps` from each
-/// ray in material to the next one; infinite where nothing opens it.
-fn narrowest(ring: f64, steps: &[usize], n: usize) -> f64 {
-    let Some(first) = steps.iter().position(|&s| s > 1) else {
-        return f64::INFINITY;
-    };
-    let (mut least, mut run) = (f64::INFINITY, 0);
-    // (Once round, from the ray behind an opening on.)
-    for &s in steps.iter().cycle().skip(first + 1).take(steps.len()) {
-        if s == 1 {
-            run += 1;
-        } else {
-            least = least.min(2.0 * half_opening(ring, run.min(n / 2), n));
-            run = 0;
-        }
-    }
-    least
+/// The moves over which a disc of the pin at the levels `pin` is held in one ring of the hub's wall:
+/// `walls` its stretches with the play there. They lie beside each other by more than [`OVERLAP_MM`].
+fn holds_of(pin: &Spans, walls: Vec<Held>) -> Vec<Held> {
+    // (Stretches next to each other that differ in their openings are one wall.)
+    let whole = merge_spans(walls.iter().map(|s| (s.0, s.1)).collect());
+    let most = walls.iter().map(|s| s.2).fold(0.0, f64::max);
+    let all = walls
+        .into_iter()
+        .chain(whole.into_iter().map(|(p, q)| (p, q, most)));
+    all.flat_map(|(p, q, play)| {
+        pin.iter()
+            .map(move |&(a, b)| (a - q + OVERLAP_MM, b - p - OVERLAP_MM, play))
+    })
+    .collect()
 }
 
 impl Rod {
@@ -332,6 +387,7 @@ impl Rod {
                 .map(|(&w, rays)| (w, openings(w, rays)))
                 .collect(),
             met: merge_spans(in_pin.iter().flatten().copied().collect()),
+            shown: Vec::new(),
         })
     }
 
@@ -343,33 +399,109 @@ impl Rod {
         play(wall, half, disc(PIN_RINGS[0] * r)).unwrap_or(0.0)
     }
 
-    /// The moves of the hub, relative to the pin, over which one disc of the pin is held in one ring
-    /// of the wall, with the play it has there: a hub stretch lies beside a pin
-    /// stretch by more than [`OVERLAP_MM`].
-    fn holds(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
-        let walls = move |disc: &Disc| {
-            let (off, radius, slit) = (disc.off, disc.radius, disc.slit);
+    /// The moves of the hub, relative to the pin, over which the discs `of` the pin are held in the
+    /// rings of the wall, taken as they are.
+    fn holds_by<'a>(&'a self, of: impl Fn(&Disc) -> bool + 'a) -> impl Iterator<Item = Held> + 'a {
+        let discs = self.pin.iter().filter(move |d| of(d));
+        discs.flat_map(move |disc| {
             self.wall.iter().flat_map(move |(ring, open)| {
-                // (Wall that is no wider than the slit may go into it.)
-                let held = |r: &Ring| {
-                    let play = play(*ring, r.half, radius).filter(|_| slit < r.post)?;
-                    Some((r.from, r.to, off + play))
-                };
-                let each: Vec<(f64, f64, f64)> = open.iter().filter_map(held).collect();
-                // (Stretches next to each other that differ in their openings are one wall.)
-                let whole = merge_spans(each.iter().map(|s| (s.0, s.1)).collect());
-                let most = each.iter().map(|s| s.2).fold(0.0, f64::max);
-                each.into_iter()
-                    .chain(whole.into_iter().map(move |(p, q)| (p, q, most)))
-            })
-        };
-        self.pin.iter().flat_map(move |disc| {
-            walls(disc).flat_map(move |(p, q, play)| {
-                disc.levels
-                    .iter()
-                    .map(move |&(a, b)| (a - q + OVERLAP_MM, b - p - OVERLAP_MM, play))
+                let held = |r: &Ring| Some((r.from, r.to, disc.play(*ring, r)?));
+                holds_of(&disc.levels, open.iter().filter_map(held).collect())
             })
         })
+    }
+
+    /// Every move of the hub over which it is held, with the play it has there.
+    fn holds(&self) -> impl Iterator<Item = Held> + '_ {
+        let filled = self.holds_by(|d| d.pieces.is_none());
+        filled.chain(self.shown.iter().copied())
+    }
+
+    /// Asks the geometry of `(pin, hub)` over which moves the pin's [`Pieces`] hold. Until then they
+    /// do not.
+    pub(super) fn show_pieces(&mut self, backend: &mut impl GeometryBackend, on: (&Body, &Body)) {
+        let mark = backend.arena_mark();
+        let mut ask = Between {
+            backend,
+            frame: self.frame,
+            end: OVERLAP_MM,
+            asked: 0,
+        };
+        let shown = self.pieces_shown(&mut ask, on);
+        let _ = backend.arena_truncate(mark);
+        self.shown = shown;
+    }
+
+    fn pieces_shown(
+        &self,
+        ask: &mut Between<impl GeometryBackend>,
+        (pin, hub): (&Body, &Body),
+    ) -> Vec<Held> {
+        let filled: Vec<Held> = self.holds().collect();
+        let mut shown: Vec<Held> = Vec::new();
+        // Per stretch of each ring of the wall: where it is closed, once that was asked.
+        let mut closed: BTreeMap<(usize, usize), Option<(f64, f64)>> = BTreeMap::new();
+        for disc in &self.pin {
+            let Some(pieces) = disc.pieces else {
+                continue;
+            };
+            // The disc at the levels at which the pin itself is closed round it.
+            let mut whole: Option<Disc> = None;
+            for (k, (ring, open)) in self.wall.iter().enumerate() {
+                let at_best = |r: &Ring| Some((r.from, r.to, disc.play(*ring, r)?));
+                let at_best = holds_of(&disc.levels, open.iter().filter_map(at_best).collect());
+                let known = |h: &Held| {
+                    let mut all = filled.iter().chain(&shown);
+                    all.any(|g| g.0 <= h.0 && h.1 <= g.1 && g.2 <= h.2)
+                };
+                if at_best.iter().all(known) {
+                    continue;
+                }
+                let mut walls = Vec::new();
+                for (n, r) in open.iter().enumerate() {
+                    let Some(play) = disc.play(*ring, r) else {
+                        continue;
+                    };
+                    let seen_open = r.half > half_opening(*ring, 1, WALL_RAYS);
+                    let round = *closed.entry((k, n)).or_insert_with(|| {
+                        let round = Round::outside(*ring);
+                        (!seen_open)
+                            .then(|| ask.filled(hub, round, (r.from, r.to)))
+                            .flatten()
+                    });
+                    if let Some((from, to)) = round {
+                        walls.push((from, to, play));
+                    }
+                }
+                shown.extend(holds_of(&disc.levels, walls.clone()));
+                if walls.len() == open.len() {
+                    continue;
+                }
+                let whole = whole.get_or_insert_with(|| {
+                    let levels = disc.levels.iter();
+                    let levels = levels.filter_map(|&s| ask.filled(pin, pieces.round, s));
+                    Disc {
+                        levels: levels.collect(),
+                        ..disc.clone()
+                    }
+                });
+                let held = |r: &Ring| Some((r.from, r.to, disc.play(*ring, r)?));
+                shown.extend(holds_of(
+                    &whole.levels,
+                    open.iter().filter_map(held).collect(),
+                ));
+                let Some(gap) = pieces.gap.filter(|_| whole.levels != disc.levels) else {
+                    continue;
+                };
+                for r in open.iter().filter(|r| disc.play(*ring, r).is_some()) {
+                    let levels = (r.from, r.to);
+                    let play = ask.play_past_openings(hub, *ring, levels, (disc.radius, gap));
+                    let play = play.map(|play| (r.from, r.to, play));
+                    shown.extend(holds_of(&disc.levels, play.into_iter().collect()));
+                }
+            }
+        }
+        shown
     }
 
     /// How far (mm) the hub may move `(against, along)` the pin frame's `+Z` and is held sideways
@@ -381,30 +513,29 @@ impl Rod {
     }
 
     /// [`Self::reach`] with a round bore alone: the wall next to it, whole but for a slit. A
-    /// counterbore does not hold here, nor a square hole, nor a pin only as thick as it is as a whole.
+    /// counterbore does not hold here, nor a square hole, nor a pin that is open somewhere.
     pub(super) fn reach_in_bore(&self) -> Option<(f64, f64)> {
         let mut bore = self.clone();
         bore.wall.truncate(1);
-        bore.pin.retain(|d| d.slit == 0.0);
         for (ring, open) in &mut bore.wall {
             let slit = half_opening(*ring, SLIT_STEPS, WALL_RAYS);
             open.retain(|w| w.half <= slit);
         }
-        reach_of_holds(bore.holds())
+        reach_of_holds(bore.holds_by(|d| d.pieces.is_none_or(|p| !p.open)))
     }
 
     /// How far (mm) at most the pin can move sideways in the hub once that has moved by `t` along
     /// `+Z`. `None`: not held there.
     pub(super) fn room(&self, t: f64) -> Option<f64> {
         // (The ends of a hold are a hair inside those of the stretches.)
-        let there = |h: &(f64, f64, f64)| h.0 - 2.0 * OVERLAP_MM < t && t < h.1 + 2.0 * OVERLAP_MM;
+        let there = |h: &Held| h.0 - 2.0 * OVERLAP_MM < t && t < h.1 + 2.0 * OVERLAP_MM;
         let least = self.holds().filter(there).map(|h| h.2);
         least.reduce(f64::min)
     }
 
     /// The most [`Self::room`] between the moves `from` and `to`.
     pub(super) fn most_room(&self, (from, to): (f64, f64)) -> f64 {
-        let holds: Vec<(f64, f64, f64)> = (self.holds())
+        let holds: Vec<Held> = (self.holds())
             .filter(|h| h.0 <= to && from <= h.1)
             .collect();
         // (It changes only where a hold begins or ends.)
