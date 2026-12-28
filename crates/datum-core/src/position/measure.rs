@@ -164,14 +164,14 @@ fn on_turn(mid: &Rigid, slope: [f64; 3], off: f64) -> Span {
 }
 
 /// How far a place goes back and on, from where it stands at the ends of the pieces and its rates
-/// over them, and the piece that leaves most open.
+/// over them, and how much the piece that leaves most open does.
 ///
 /// `deep` is how far it stands below its highest place so far. Over a piece it rises by `rise`, at
 /// rates from `r0` to `r1`. With `r0 ≥ 0` it never goes back in there, so `deep` gets less by `rise`
 /// and not below 0. Else it falls in there, from any place to any later one, by at most `fall`: for
 /// the part `s` of the piece it falls at up to `−r0`, for the rest it rises at up to `r1`, so `fall ≤
 /// min(−r0·s, r1·(1−s) − rise)`, which is greatest where the two are equal.
-fn travelled(ends: &[Span], rates: &[Step]) -> (Travel, Option<usize>) {
+fn travelled(ends: &[Span], rates: &[Step]) -> (Travel, (f64, Option<usize>)) {
     let more = |x: f64| if x > 0.0 { up(x) } else { 0.0 };
     let less = |x: f64| x - x.abs() * 4.0 * f64::EPSILON;
     let (mut deep, mut worst) = ([(0.0_f64, 0.0_f64); 2], [(0.0_f64, 0.0_f64); 2]);
@@ -210,7 +210,7 @@ fn travelled(ends: &[Span], rates: &[Step]) -> (Travel, Option<usize>) {
         on: worst[1],
         whole: (less(last.0 - first.1), -less(first.0 - last.1)),
     };
-    (travel, open.1)
+    (travel, open)
 }
 
 impl Way<'_> {
@@ -338,22 +338,30 @@ impl Way<'_> {
         for p in &parts {
             rates.push(self.along(&chain, line, p)?);
         }
+        let mut sharing = true;
         loop {
             let (now, open) = travelled(&ends, &rates);
-            let (off, worst) = self.beside(&chain, &parts, &rates);
+            let (off, shared) = self.beside(&chain, &parts, &rates);
             let now = now.wider(off);
             if enough(&now) || self.solved >= self.work {
                 return Ok(now);
             }
-            let Some(k) = open.or(worst) else {
+            // The piece that leaves most open, the way it does.
+            let by_share = shared.0 > open.0;
+            let Some(k) = (if by_share { shared.1 } else { open.1 }).filter(|_| sharing) else {
                 return Ok(now);
             };
             let Ok([p, q]) = self.halves(&parts[k], None) else {
                 return Ok(now);
             };
             ends.insert(k + 1, self.there(&chain, What::Along(line), &p.b)?);
+            let was = rates[k].share;
             rates[k] = self.along(&chain, line, &p)?;
             rates.insert(k + 1, self.along(&chain, line, &q)?);
+            if by_share {
+                // A gap that does not get less with the length is there.
+                sharing = rates[k].share.max(rates[k + 1].share) <= was / 2.0;
+            }
             parts[k] = p;
             parts.insert(k + 1, q);
         }
@@ -364,7 +372,12 @@ impl Way<'_> {
     /// most [`Step::share`] beside those, at both ends of the travel. Where two pieces meet that
     /// solve other equations, theirs stand as far beside each other. Free joints and spins that were
     /// given away add their part at both ends. [`BAND`] holds all of it that is below its half.
-    fn beside(&self, chain: &Chain, parts: &[Piece], rates: &[Step]) -> (f64, Option<usize>) {
+    fn beside(
+        &self,
+        chain: &Chain,
+        parts: &[Piece],
+        rates: &[Step],
+    ) -> (f64, (f64, Option<usize>)) {
         let (mut most, mut free, mut worst) = (0.0_f64, 0.0_f64, None);
         for (k, r) in rates.iter().enumerate() {
             free = free.max(r.free);
@@ -380,7 +393,8 @@ impl Way<'_> {
         let off = up(shared + 2.0 * (free + self.machine.slip(chain).0));
         // Half of the band is enough for the roundings.
         let off = (off + BAND.0 / 2.0).max(BAND.0);
-        (off, worst.filter(|_| off > BAND.0))
+        let most = if off > BAND.0 { 2.0 * most } else { 0.0 };
+        (off, (most, worst))
     }
 
     /// The solved positions and the pieces between them over `window`, which is cut to what is
