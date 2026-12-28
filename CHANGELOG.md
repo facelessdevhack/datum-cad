@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.16.0] - 2026-12-28
+
+### Fixed
+
+- **A keyed ball joint is checked as far as its neck can really tilt.** The stop was taken toward the two sides of the slot; toward the slot's corner the
+  neck tilts farther (46.6° and not 38.2° for `ball_joint(40mm, 0deg, 60deg, keyed)`), and nothing was checked there.
+
+### Internal
+
+- Comments in `joint.rs` and `datum-fem` say what a caller must know; claims that matter for safety became tests, or were corrected where they were false
+  (#402, #406, #407, #411 are the faults that this found; they are open). `AGENTS.md` has the rule.
+- Clippy refuses `HashMap` and `HashSet` in the datum crates, because their order changes from run to run.
+
 ## [0.46.15.0] - 2026-12-28
 
 ### Fixed

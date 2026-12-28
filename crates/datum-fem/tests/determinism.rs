@@ -1,6 +1,3 @@
-//! Determinism (identical inputs ⇒ identical numbers), the result cache
-//! (P4: a cached rerun returns identical numbers) and VTU export.
-
 mod common;
 
 use common::*;
@@ -24,7 +21,6 @@ fn print() -> PrintModel {
     }
 }
 
-/// Everything but wall-clock timings.
 fn without_timings(mut a: Analysis) -> Analysis {
     let zero = Timings {
         mesh: Default::default(),
@@ -51,7 +47,6 @@ fn identical_inputs_give_identical_numbers() {
     let s = Settings::with_mesh_size(5.0);
     let a = without_timings(engine().analyze(&problem, &s).unwrap());
     let b = without_timings(engine().analyze(&problem, &s).unwrap());
-    // Bit-identical: meshes, every nodal field, every extremum.
     assert_eq!(a, b);
     assert_eq!(
         a.refined.max_von_mises.value.to_bits(),
@@ -85,17 +80,18 @@ fn cached_rerun_returns_identical_numbers() {
     );
     assert!(second.from_cache);
     assert_eq!(first.cache_warning, None);
-    // Identical numbers, including the stored timings; a compact entry carries
-    // no per-node fields (review W4b #2).
+    // Identical numbers, including the stored timings; a compact entry carries no per-node fields.
     let mut second_cmp = second.clone();
     second_cmp.from_cache = false;
     assert!(!second.refined.has_field() && !second.coarse.has_field());
     let mut first_cmp = first.clone();
-    first_cmp.coarse = first.coarse.without_field();
-    first_cmp.refined = first.refined.without_field();
-    assert_eq!(first_cmp, second_cmp);
+    first_cmp.coarse.field = Field::default();
+    first_cmp.refined.field = Field::default();
+    assert_eq!(
+        first_cmp, second_cmp,
+        "the second run of a case reports other numbers than the first"
+    );
 
-    // Any change of the case is a miss.
     let other = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
         "tip",
         plane_x(100.0),
@@ -191,7 +187,6 @@ fn vtu_export_round_trips() {
             "missing array {name}"
         );
     }
-    // Read it back with vtkio: same point and cell counts, quadratic tets.
     let vtk = vtkio::Vtk::import(&path).unwrap();
     let vtkio::model::DataSet::UnstructuredGrid { pieces, .. } = vtk.data else {
         panic!("not an unstructured grid");
@@ -211,7 +206,6 @@ fn vtu_export_round_trips() {
         std::fs::read(&path).unwrap(),
         std::fs::read(&path2).unwrap()
     );
-    // Wrong extension is a typed error.
     assert!(matches!(
         write_vtu(&sol, &dir.join("x.vtk")),
         Err(FemError::Export { .. })

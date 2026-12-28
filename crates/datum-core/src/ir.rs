@@ -7,10 +7,6 @@
 //! perform signature unification, fit-class arithmetic, and obligation
 //! reporting.
 //!
-//! Determinism requirement: NO `HashMap` anywhere in the IR or in any output
-//! path. We use `Vec` (insertion-ordered) and `BTreeMap` (key-ordered)
-//! exclusively, so serialization and diagnostics are reproducible.
-//!
 //! These types are FROZEN; the evaluator constructs them, the checker reads
 //! them.
 
@@ -380,7 +376,7 @@ impl MateKind {
 
 /// A deterministic descriptor of an external B-rep asset referenced by
 /// `import_geometry` (Pillar 5). Lives in the [`Design::imported_assets`] `Vec`
-/// arena (insertion-ordered, never a `HashMap`), indexed by [`AssetId`] — exactly
+/// arena (insertion-ordered), indexed by [`AssetId`] — exactly
 /// like [`Design::profiles`] / [`Design::paths`].
 ///
 /// The evaluator records the (sandbox-validated) `path` and stops — it does NO I/O
@@ -1390,8 +1386,8 @@ impl Dof {
 }
 
 /// A set of rigid-body [`Dof`]s, stored as a 6-bit mask (one bit per DOF, in
-/// [`Dof::ALL`] order). Small, `Copy`, deterministic — a `Vec`/`HashSet` would be
-/// overkill and non-`Copy`. Used for the DOF a connector REMOVES, the DOF declared
+/// [`Dof::ALL`] order). Small, `Copy`, deterministic.
+/// Used for the DOF a connector REMOVES, the DOF declared
 /// INTENTIONALLY free, and (in the no-loose-parts check) the DOF still free on a
 /// part after aggregating its connectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -2787,17 +2783,17 @@ pub struct Design {
     /// All symbolic shapes, indexed by `ShapeId.0`.
     pub shapes: Shapes,
     /// All 2D profiles produced by profile-builder builtins (Pillar 2), indexed by
-    /// `ProfileId.0`. Insertion-ordered, deterministic (`Vec`, never a `HashMap`),
+    /// `ProfileId.0`. Insertion-ordered, deterministic,
     /// mirroring `shapes` / `connectors` / `standard_parts`. An `extrude`/`sweep`/
     /// `loft` node references a profile by its [`ProfileId`].
     pub profiles: Vec<Profile>,
     /// All sweep paths produced by path-builder builtins (Pillar 2 Phase 3),
-    /// indexed by `PathId.0`. Insertion-ordered, deterministic (`Vec`, never a
-    /// `HashMap`), mirroring `profiles`. A `sweep` node references a path by its
+    /// indexed by `PathId.0`. Insertion-ordered, deterministic,
+    /// mirroring `profiles`. A `sweep` node references a path by its
     /// [`PathId`].
     pub paths: Vec<Path>,
     /// All external B-rep assets referenced by `import_geometry` (Pillar 5), indexed
-    /// by `AssetId.0`. Insertion-ordered, deterministic (`Vec`, never a `HashMap`),
+    /// by `AssetId.0`. Insertion-ordered, deterministic,
     /// mirroring `profiles`/`paths`. An [`ShapeKind::ImportedSolid`] node references
     /// an asset by its [`AssetId`].
     pub imported_assets: Vec<ImportedAsset>,
@@ -2829,7 +2825,7 @@ pub struct Design {
     /// Declared process targets, by name (e.g. "fdm" -> its parameters).
     pub targets: BTreeMap<String, TargetInfo>,
     /// Arg -> dimension provenance for `datum configure --render`'s plans, pushed in
-    /// evaluation order (deterministic; never a `HashMap`). EMPTY on every
+    /// evaluation order. EMPTY on every
     /// ordinary compile; populated only when the evaluator runs in configure mode.
     /// No other pass reads this — adding it must not change any existing behavior.
     pub dim_provenance: Vec<DimProvenance>,
@@ -2837,7 +2833,7 @@ pub struct Design {
     /// `assembly(a, b, …)` argument was written as (`a`, a callee name for
     /// `assembly(plate(), …)`), prefixed by the outer binding for a nested
     /// sub-assembly (`br/a`). Keyed by the member's [`ShapeId`], in evaluation
-    /// order (a `Vec`, never a `HashMap`; a later assembly that re-names a shape
+    /// order (a later assembly that re-names a shape
     /// overwrites in place). Read by instructions + the assembled STEP export.
     pub member_names: Vec<(ShapeId, String)>,
     /// MANUFACTURING (W2): the build's default process + its declared settings block

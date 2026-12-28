@@ -1,7 +1,4 @@
-//! Two-level preconditioned CG for large quadratic-tetrahedron systems. The
-//! coarse space is the nested linear displacement field on the same mesh.
-//! A Galerkin coarse solve captures the low-energy (bending and rigid) modes;
-//! local block relaxation smooths the remaining quadratic displacement error.
+//! Two-level preconditioned CG for large quadratic-tetrahedron systems.
 
 use super::failure;
 use crate::{FemError, TetMesh};
@@ -42,10 +39,6 @@ impl Interpolation {
         }
         let mut ids = vec![missing; free.len()];
         let mut coarse_dofs = Vec::new();
-        // Keep a midpoint independent if a corner is eliminated by a fixture
-        // or multipoint tie, or its geometry curves away from the straight
-        // edge. Thus every piecewise rigid body motion remains representable
-        // on the coarse grid, including at a nonconforming assembly tie.
         for &dof in eq_dof {
             let node = dof / 3;
             let d = dof % 3;
@@ -98,9 +91,6 @@ impl Interpolation {
     }
 }
 
-/// Form Pᵀ K P row by row. One row accumulator per worker bounds temporary
-/// storage independently of the size of the fine matrix. Each row accumulates
-/// fine contributions in index order for deterministic arithmetic.
 fn galerkin(k: &Csr, interp: &Interpolation) -> Result<Csr, FemError> {
     let n = interp.coarse_dofs.len();
     let transpose = interp.transpose();
@@ -160,7 +150,6 @@ fn galerkin(k: &Csr, interp: &Interpolation) -> Result<Csr, FemError> {
     Ok(coarse)
 }
 
-/// The coarse system in the order of [`super::dissect`], its interpolation renumbered alike.
 fn order_coarse(k: Csr, interp: &mut Interpolation) -> Result<Csr, FemError> {
     let (order, ordered) = super::dissect(&k, &interp.coarse_dofs)?;
     let mut position = vec![0; k.n];
@@ -182,9 +171,6 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
         .sum()
 }
 
-/// Products K x, each row summed in column order whatever the storage. A solid's three
-/// translations of a node couple alike, so three rows share one index per node: they are
-/// summed together and read half the memory of the plain rows.
 struct Product<'a> {
     k: &'a Csr,
     /// The node of every 3 × 3 block; `None` when some rows do not come in threes (a tie
@@ -290,10 +276,7 @@ pub(super) fn solve(
     let factor = Factor::new(&upper, limit)
         .map_err(|e| failure(format!("linear coarse stiffness factorization: {e:?}")))?;
     drop(upper);
-    // Twelve nodes per block retain local coupling between translations and
-    // adjacent edge nodes. Restricting the global SPD matrix to disjoint
-    // principal blocks gives an SPD additive smoother. Normalize the small
-    // blocks by their diagonal to keep the pivot test independent of units.
+    // Twelve nodes per block.
     const BLOCK: usize = 36;
     let diagonal = k.diagonal();
     if diagonal.iter().any(|d| !d.is_finite() || *d <= 0.) {
@@ -337,8 +320,6 @@ pub(super) fn solve(
         c.par_iter_mut().zip(&transpose).for_each(|(v, terms)| {
             *v = 0.5 * terms.iter().map(|&i| r[i as usize]).sum::<f64>();
         });
-        // The two parts of the preconditioner are independent; the coarse solve runs on one
-        // thread, so the others solve the blocks meanwhile.
         let (coarse_solved, ()) = rayon::join(
             || factor.solve(&mut c),
             || {
@@ -393,8 +374,6 @@ pub(super) fn solve(
                 datum_cudss::record_cpu_iterations(iteration);
                 return Ok(());
             }
-            // Solve the recomputed residual as a correction to the retained
-            // iterate. Starting from zero keeps these small updates intact.
             delta.fill(0.);
             previous = 0.0;
         }
