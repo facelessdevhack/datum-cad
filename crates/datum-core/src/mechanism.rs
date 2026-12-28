@@ -1413,6 +1413,17 @@ fn constrained_components(kind: ConnectorKind, e: &Transform, at: Option<f64>, o
     }
 }
 
+/// Which rows of [`constrained_components`] are the components of one vector in the frame the
+/// error is read in: `(first row, how many)`.
+fn row_vectors(kind: ConnectorKind) -> [(usize, usize); 2] {
+    match kind {
+        ConnectorKind::Flexure { .. } | ConnectorKind::Pivot { .. } => [(0, 3), (3, 2)],
+        ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => [(0, 2), (2, 2)],
+        ConnectorKind::Rest { .. } => [(1, 2), (1, 0)],
+        _ => [(0, 3), (3, 3)],
+    }
+}
+
 /// An angle wrapped into `(−π, π]`.
 pub(crate) fn wrap_angle(a: f64) -> f64 {
     let t = std::f64::consts::TAU;

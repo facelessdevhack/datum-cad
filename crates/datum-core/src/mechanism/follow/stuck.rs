@@ -67,7 +67,7 @@ impl Leg<'_> {
         }
         let mut ways: Vec<Place> = Vec::new();
         for start in starts {
-            let Some(there) = self.solved(start, past, MAX_ITERATIONS, work) else {
+            let Some(there) = self.solved(start, past, HALVED_ITERATIONS, work) else {
                 continue;
             };
             let near = there.closed() && self.apart(here, &there) <= 4.0 * root(long);
@@ -112,7 +112,8 @@ impl Leg<'_> {
     /// Whether the loops stopped to feel exactly one direction in `stuck` that they feel in the
     /// pose `past` it: there two ways meet, and never more.
     fn gives_way_once(&self, stuck: &Place, past: &Place) -> bool {
-        let mut left = &past.inverse * &stuck.jacobian;
+        let now = (past.stand).sees(&stuck.stand, 0, stuck.jacobian.clone());
+        let mut left = &past.inverse * now;
         for (mut row, size) in left.row_iter_mut().zip(past.columns.iter()) {
             row *= *size;
         }

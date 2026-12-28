@@ -110,6 +110,7 @@ struct Place {
     s: f64,
     q: Vec<Vec<f64>>,
     residuals: Vec<f64>,
+    stand: Stand,
     /// The derivatives by the unknowns.
     jacobian: DMatrix<f64>,
     inverse: DMatrix<f64>,
@@ -119,6 +120,52 @@ struct Place {
     weak: Vec<DVector<f64>>,
     /// How many directions the loops do feel.
     rank: usize,
+}
+
+type Rot = [[f64; 3]; 3];
+
+/// How the parts stand in a pose, and the frames the rows of the cuts are read in: which rows a
+/// frame has, and from which one on.
+#[derive(Clone)]
+struct Stand {
+    parts: Vec<Option<Rot>>,
+    cuts: Vec<(Rot, ConnectorKind, usize)>,
+}
+
+impl Stand {
+    /// `rows` read in the pose `now` as part `on` sees them, as they read in this one. Where long
+    /// bars turn together all the rows turn with them, which says nothing about how the loop
+    /// closes: seen from one of these bars they stand still.
+    fn sees(&self, now: &Stand, on: usize, mut rows: DMatrix<f64>) -> DMatrix<f64> {
+        let part = |stand: &Stand| stand.parts.get(on).copied().flatten();
+        let (Some(was), Some(is)) = (part(self), part(now)) else {
+            return rows;
+        };
+        // The rows of `rot` in the frame of the part.
+        let seen = |part: &Rot, rot: &Rot, i: usize, k: usize| -> f64 {
+            (0..3).map(|x| part[x][i] * rot[x][k]).sum()
+        };
+        for ((then, ..), (cut, kind, first)) in self.cuts.iter().zip(&now.cuts) {
+            let turn = |i: usize, k: usize| -> f64 {
+                (0..3)
+                    .map(|x| seen(&was, then, x, i) * seen(&is, cut, x, k))
+                    .sum()
+            };
+            for (row, n) in row_vectors(*kind) {
+                let row = first + row;
+                if row + n > rows.nrows() {
+                    continue;
+                }
+                for mut column in rows.column_iter_mut() {
+                    let was = [0, 1, 2].map(|k| if k < n { column[row + k] } else { 0.0 });
+                    for i in 0..n {
+                        column[row + i] = (0..n).map(|k| turn(i, k) * was[k]).sum();
+                    }
+                }
+            }
+        }
+        rows
+    }
 }
 
 impl Place {
@@ -449,6 +496,24 @@ impl<'a> Leg<'a> {
         0.5 * (to(STEP) + to(-STEP))
     }
 
+    /// How the parts stand at `placed`.
+    fn stand(&self, walk: &FastWalk, placed: &[Option<Transform>]) -> Stand {
+        let mut rows = Vec::new();
+        let frame = |c: &CutEdge| {
+            let first = rows.len();
+            if !FastWalk::cut_residuals(c, placed, &mut rows) {
+                return None;
+            }
+            let a = placed.get(c.member_a).copied()??.compose(&c.f_a);
+            let b = placed.get(c.member_b).copied()??.compose(&c.f_b);
+            Some((b.compose(&c.error(&a, &b).inverse()).rot, c.kind, first))
+        };
+        Stand {
+            cuts: walk.cuts.iter().filter_map(frame).collect(),
+            parts: placed.iter().map(|p| p.map(|p| p.rot)).collect(),
+        }
+    }
+
     /// The pose `q` at `s` as it was solved. `None`: numbers no computer can use.
     fn place(&self, s: f64, mut q: Vec<Vec<f64>>) -> Option<Place> {
         let walk = self.at(s, &mut q);
@@ -460,6 +525,7 @@ impl<'a> Leg<'a> {
         // Rounding in the places of the parts, as the differences see it.
         let placed = walk.place(self.design, &q);
         let far = |t: &Transform| t.trans.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        let stand = self.stand(&walk, &placed);
         let size = placed.iter().flatten().map(far).fold(1.0, f64::max);
         let rounding = 16.0 * f64::EPSILON * size / STEP;
         let columns = DVector::from_iterator(
@@ -499,6 +565,7 @@ impl<'a> Leg<'a> {
             s,
             q,
             residuals,
+            stand,
             jacobian,
             inverse,
             weak: order.iter().map(weak).collect(),
@@ -619,9 +686,20 @@ impl<'a> Leg<'a> {
         if !(b.closed() && a.rank == b.rank && self.turns_little((&a.q, a.s), (&b.q, b.s))) {
             return false;
         }
-        let change = |base: &Place, to: &DMatrix<f64>| &base.inverse * (to - &base.jacobian);
-        let along = change(a, &b.jacobian);
-        if !(stretch(&along) <= SURE_CHANGE && stretch(&change(b, &a.jacobian)) <= SURE_CHANGE) {
+        // The part that sees the least change (all of them say the same about the loops).
+        let mut parts: Vec<usize> = vec![0];
+        parts.extend(self.walk.tree.iter().map(|e| e.child).take(MOST_PARTS));
+        parts.into_iter().any(|on| self.sure_seen_from(on, a, b))
+    }
+
+    fn sure_seen_from(&self, on: usize, a: &Place, b: &Place) -> bool {
+        let change = |base: &Place, stand: &Stand, to: &DMatrix<f64>| {
+            let to = base.stand.sees(stand, on, to.clone());
+            &base.inverse * (to - &base.jacobian)
+        };
+        let along = change(a, &b.stand, &b.jacobian);
+        let back = change(b, &a.stand, &a.jacobian);
+        if !(stretch(&along) <= SURE_CHANGE && stretch(&back) <= SURE_CHANGE) {
             return false;
         }
         let s = 0.5 * (a.s + b.s);
@@ -636,7 +714,9 @@ impl<'a> Leg<'a> {
             if r.len() != a.residuals.len() {
                 return None;
             }
-            let by = &a.inverse * DVector::from_column_slice(&r);
+            let stand = self.stand(&walk, &walk.place(self.design, q));
+            let rows = DMatrix::from_column_slice(r.len(), 1, &r);
+            let by = &a.inverse * a.stand.sees(&stand, on, rows);
             for (&(j, c), d) in self.unknowns.iter().zip(by.iter()) {
                 q[j][c] -= far * d;
             }
@@ -648,7 +728,8 @@ impl<'a> Leg<'a> {
         }
         let r = walk.residuals(self.design, &q);
         // One unit per coordinate has to do for the middle and the end.
-        let middle = change(a, &self.derivatives(&walk, &q, &r));
+        let stand = self.stand(&walk, &walk.place(self.design, &q));
+        let middle = change(a, &stand, &self.derivatives(&walk, &q, &r));
         if stretch(&middle.zip_map(&along, |m, e| m.abs().max(e.abs()))) > SURE_CHANGE {
             return false;
         }
@@ -821,7 +902,9 @@ impl<'a> Leg<'a> {
                 }
                 // (Two ways are one place within [`ONE_PLACE_MM`] of where they meet: what is
                 // asked for there is reached on either.)
-                if s <= here.s || self.apart(&here, &there) <= STUCK_MM {
+                // (A motion of the drivers below the gap that counts as closed shows nothing.)
+                let still = self.shift(s - here.s) <= CLOSED_MM || s <= here.s;
+                if still || self.apart(&here, &there) <= STUCK_MM {
                     let end = self.solved(here.q.clone(), 1.0, MAX_ITERATIONS, work);
                     return match end {
                         Some(end) if end.closed() && self.one_place(&here, &end) => Ok((end, true)),
@@ -846,6 +929,8 @@ enum Begin<'a> {
     Anywhere,
 }
 
+/// The most parts a jump is looked at from.
+const MOST_PARTS: usize = 12;
 /// The steps the middle of a jump has to close in.
 const MIDDLE_STEPS: usize = 40;
 /// The least a column of the derivatives counts for (mm): below it there is no arm.

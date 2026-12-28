@@ -26,7 +26,7 @@ fn a_pose_behind_a_gap_is_not_reached() {
     // the unknowns cannot change; why_new=both read as reached; seam=Leg::sure
     let (x, y) = (10.0, 300f64.sqrt());
     let guided = pivot("base", "crank", "o", "")
-        + &slide_x("rocker", [0.0, y], "")
+        + &slide_x("rocker", [0.0, y], ", -100mm, 100mm")
         + &pivot("rocker", "crank", "a", "");
     let source = machine(
         &[("o", [0.0; 2]), ("a", [x, y])],
@@ -46,7 +46,7 @@ fn a_pose_behind_a_gap_is_not_reached() {
             "    let way_path = segment_path((0mm, 0mm, 0mm), 0deg, [{arcs}, path_line(80mm)]);\n\
              \x20   let on = on_path(cylinder(0.5mm, 0.5mm, datum_z()), way_path, 0mm);\n\
              \x20   rail_along(base, provide(crank.on, Seat {{ d: 4mm }}, on), way_path, 0mm, 64mm);\n"
-        ) + &slide_x("rocker", [0.0; 2], "")
+        ) + &slide_x("rocker", [0.0; 2], ", -100mm, 100mm")
             + &pivot("rocker", "crank", "o", "");
         machine(&[("o", [0.0; 2])], &joints, "base, crank, rocker")
     };
