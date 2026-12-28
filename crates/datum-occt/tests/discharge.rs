@@ -608,11 +608,12 @@ fn a_part_with_moved_members_does_not_lend_its_volume_to_its_twin() {
 #[test]
 fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
     use Status::{Fail, Indeterminate, Pass};
-    let (one, two, open) = (
-        [Pass, Fail, Pass],
-        [Fail, Pass, Pass],
-        [Indeterminate, Indeterminate, Pass],
-    );
+    // One blank is pi * 17^2 * 6 = 5448 mm^3: in one place the two hold that, apart 10895 mm^3.
+    let (one, two) = ([Pass, Fail, Pass], [Fail, Pass, Pass]);
+    // `m` sets them apart (10895 mm^3 violates `<= 6000`). `s` has no g2, so no connector places its
+    // two, which stand as built, in one place (5448 mm^3 violates `>= 10000`). Both deliverables are
+    // emitted, so each violation is one; 5000 mm^3 holds in both.
+    let both = [Fail, Fail, Pass];
     let train = "let g1 = gear(17); let g2 = gear(31); let g3 = gear(17);
         connect(mesh(g1), mesh(g2), 60mm);
         connect(mesh(g2), mesh(g3), 60mm);
@@ -664,12 +665,12 @@ fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
         (
             train,
             format!("{machine} let s = assembly(g1, g3); emit m; emit s;"),
-            open,
+            both,
         ),
         (
             train,
             format!("{machine} let s = assembly(g1, g3); emit s; emit m;"),
-            open,
+            both,
         ),
     ] {
         let d = gears(&format!(
