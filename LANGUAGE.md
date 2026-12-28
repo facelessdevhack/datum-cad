@@ -1499,7 +1499,7 @@ All take **positional arguments only**.
 | `rotate(solid, ax, ay, az, angle)` | `(Solid, Number, Number, Number, Angle)` | `Solid` |
 | `mirror(solid, nx, ny, nz)` | `(Solid, Number, Number, Number)` | `Solid` |
 | `intersect(a, b)` | `(Solid, Solid)` | `Solid` |
-| `reference(solid)` | `(Solid)` | `Solid`, environment geometry: placed with the machine, never fabricated or mounted (§9.5) |
+| `reference(solid)` | `(Solid)` | `Solid`, geometry that is there and not made: a keep-out, a workpiece, a bought part (§9.5): `let room = reference(box(40mm, 30mm, 20mm));` |
 | `fillet_edges(edges, radius)` | `(EdgeSet, Length)` | `Solid` |
 | `chamfer_edges(edges, distance)` | `(EdgeSet, Length)` | `Solid` |
 | `fillet_in(solid, radius, region)` | `(Solid, Length, Solid)` | `Solid` |
@@ -1560,7 +1560,7 @@ All take **positional arguments only**.
 | `printed_thread_hole_iso(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
-| `assembly(a, …)` | variadic `Part`, **min 1** | `Part` |
+| `assembly(a, …)` | variadic `Part`, **min 1** | `Part`, the machine: the first member is the ground, every other one is placed and held by connectors, or it is loose: `emit assembly(base, table, cap);` (§9.5) |
 
 - `cylinder`'s first argument is a **diameter**, not a radius. Diameter and height must be
   **positive**, and so must the diameter of a `bore_hole` (else `E0422`).
@@ -2251,16 +2251,16 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
-| `clearance(a, b)` | `(Solid, Solid)` | `Length` | **only inside `obligation(...)`** — direct use is `E0313` |
+| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: there `datum assembly` proves that nothing collides, and prints the smallest gap it saw of each pair (`gap:`, §9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³), what the solids of one part share counted once; an assembly sums its parts — same restriction as `clearance` (`E0313`) |
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one), what the solids of one part share counted once (below) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
 | `spring_force(site)` | `(SpringSite)` | `Force` | axial force at the applicable emitted poses, inside `obligation` (§9.6) |
-| `point_distance(a, b, at...)` | `(Face, Face[, (Face, Face, Length or Angle)...])` | `Length` | how far place `b` is from place `a`, `obligation(point_distance(want, tip, (axle, hub, 90deg)) <= 0.05mm, fdm)`: `tip` is at the place `want` when the joint of `axle` and `hub` is at 90° (its own coordinate, 0 as drawn); without a drive position over the whole motion. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
-| `frame_angle(a, b, at...)` | `(Face, Face[, (Face, Face, Length or Angle)...])` | `Angle` | how far place `b` is turned against place `a`, about whatever axis, 0° to 180°, `obligation(frame_angle(start, tip) <= 0.05deg, fdm)`: `tip` never turns; with a drive position `(axle, hub, 90deg)` only there. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
-| `backtrack(from, to, point)` | `(Face, Face, Face)` | `Length` | how far `point` ever goes back on the line from `from` to `to` over the whole motion, `obligation(backtrack(left, right, tip) <= 0mm, fdm)`: it goes one way only. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
+| `point_distance(a, b, at...)` | `(Face, Face[, (Face, Face, Length or Angle)...])` | `Length` | how far place `b` is from place `a`, `obligation(point_distance(want, tip, (axle, hub, 90deg)) <= 0.05mm, fdm);`: `tip` is at the place `want` when the joint of `axle` and `hub` is at 90° (its own coordinate, 0 as drawn); without a drive position over the whole motion. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
+| `frame_angle(a, b, at...)` | `(Face, Face[, (Face, Face, Length or Angle)...])` | `Angle` | how far place `b` is turned against place `a`, about whatever axis, 0° to 180°, `obligation(frame_angle(start, tip) <= 0.05deg, fdm);`: `tip` never turns; with a drive position `(axle, hub, 90deg)` only there. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
+| `backtrack(from, to, point)` | `(Face, Face, Face)` | `Length` | how far `point` ever goes back on the line from `from` to `to` over the whole motion, `obligation(backtrack(left, right, tip) <= 0mm, fdm);`: it goes one way only. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
 | `wire_tensile_strength(wire, d)` | `(Material, Length)` | `Stress` | tabulated tensile minimum for round spring wire (§9.6) |
 | `standard_gravity()` | `()` | `mm/s²` | the constant g₀ = 9.80665 m/s² (exact) = 9806.65 mm/s²; usable anywhere (`mass × g₀` is a `Force`) |
 
@@ -2336,7 +2336,7 @@ hold and that. So an upper bound (`<=` / `<`) passes where the solid part meets 
 infill decide it alone. All else is INDETERMINATE (named in the report), never a pass on an overstated
 value. Masses report in grams, weights in N.
 
-`reference(…)` geometry (§9.5) in the measured part is not made, also where it is moved, mirrored or copied
+Geometry marked `reference(…)` (§9.5) in the measured part is not made, also where it is moved, mirrored or copied
 after it was marked, and in a design with printed screws or mechanism joints an import is not either. Whether the obligation means it (a carriage has to carry its
 workpiece) or not (the field a machine stands on), datum does not know. So `volume`, `mass` and `weight`
 are measured without it and with it, the report gives both and names it, and the obligation passes or
@@ -2537,23 +2537,24 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
 | `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`, or where a part is: `point_distance`, `frame_angle`, `backtrack`, §9.8) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
-| `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
-| `bolt(a, b, fastener[, washer][, nut])` | 3–5 | `Face`, `Face`, `StandardPart`[, `StandardPart`[, `StandardPart`]] | joins two provided interfaces. After a cap screw, in any order: a `plain_washer` under its head, and a `hex_nut` or a `thread_insert` that it is put into, of the same size. |
+| `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces: a gear mesh, a shaft in a bore (stays free to turn and to slide) or face on face (stays free to shift and to turn), so by itself it leaves the part loose; 3rd arg overrides the nominal gear-mesh center distance |
+| `bolt(a, b, fastener[, washer][, nut])` | 3–5 | `Face`, `Face`, `StandardPart`[, `StandardPart`[, `StandardPart`]] | joins two provided interfaces. After a cap screw, in any order: a `plain_washer` under its head, and a `hex_nut` or a `thread_insert` that it is put into, of the same size. One bolt leaves the spin about its axis free: a part is held by two. |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
 | `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third — or a `dovetail_joint`'s / `lap_dovetail`'s `socket` and `tail`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands); a DOVETAIL: a split part's tail slid into its socket onto a 45° stop, or a `lap_dovetail`'s tail onto its floor in the lap plane (§9.3, `E0794`) |
-| `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated |
+| `ride(track, path, links, phase [, tensioner])` | 4–5 | `Solid`, `Path` (a `closed_point_path`), `[Solid]`, `Length`, optional `Tensioner` | a CLOSED CHAIN of `links` riding the track path, its loop closed by the tensioner (§9.4) — the links' poses are SOLVED, never stated; the track holds the links, a `joint` holds each to the next |
 | `glue(a, b)` | 2 | `Face`, `Face` (both **located**) | an ADHESIVE BOND: the mating faces coincide and are bonded — removes all 6 DOF; adhesive is a BOM consumable |
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
 | `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
-| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub turns on the axle's `+Z` — a joint COORDINATE (§9.5) |
-| `slide(guide, carriage, lo, hi [, at])` / `rail(…)` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z`; a `slide` is round (spin free), a `rail` keyed (§9.5) |
-| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it (§9.5) |
-| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (holding one `rack_along` / one `spur_gear`) | the pinion's free `pivot` is turned by the `rail_along` on the rack's path so it ROLLS on the rack (§9.5) |
+| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub's part turns about the axle's `+Z`: `pivot(provide(base.pin, Fit { d: 8mm }, m), provide(arm.bore, Fit { d: 8.6mm }, m), -90deg, 90deg);` (§9.5) |
+| `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
+| `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
+| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
+| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (holding one `rack_along` / one `spur_gear`) | the pinion's free `pivot` is turned by the `rail_along` on the rack's path so it ROLLS on the rack; it holds nothing, those two do (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 | `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, and what goes in after the first bolt into `x` has to pass it (§9.5); joins nothing |
-| `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite` (§9.6) |
+| `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite`; it pushes and holds nothing: both parts need connectors of their own (§9.6) |
 
 Key semantics:
 
@@ -3819,15 +3820,28 @@ that each hold all six DOF (a panel mount, a bond, …; no screw) — while the 
 then never swept); `turning(hole, thread)` silences that one.
 
 **`pivot(axle, hub [, lo, hi [, at]])`** — the hub's part turns about the axle frame's `+Z`. At
-angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely; `lo, hi`
-limit it. **`slide(guide, carriage, lo, hi [, at])`** — the carriage travels `s ∈ [lo, hi]` along
-the guide's `+Z`; a ROUND guide in a bore (the spin stays free unless other connectors hold it —
-three legs do). **`rail(…)`** — the same, keyed (a dovetail, a groove: no spin). **`rest(support,
-part)`** — the part is set down on the support: its frame's `+Z` points up out of the support
-(within 45° of the ground's `+Z`, else `E0775`); no sinking, no tilting; sliding in the plane and
-turning about the normal stay free unless other connectors hold them (reported as set down, not
-loose). The weight is assumed to keep the contact closed (forces are not analysed). The frames
-coinciding is not enough: `datum assembly` measures that the solved part TOUCHES its support —
+angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely and follows
+what drives it; `lo, hi` limit it, and the whole range is swept. **Held:** the axle's part, or one
+fixed to it, must stop the hub on BOTH sides: a shoulder under it and a cap over it, screwed or
+glued on. Else it is loose (`E0366`), also where a linkage would keep it in place.
+
+**`slide(guide, carriage, lo, hi [, at])`** — the carriage travels `s ∈ [lo, hi]` along the guide's
+`+Z`; a ROUND guide in a bore. **Held:** the guide's part, or one fixed to it, must stop the
+carriage at BOTH ends while it is still on the guide (`E0366`). The spin stays free, so one `slide`
+alone is loose: use a `rail`, or a second `slide` on a parallel rod.
+
+**`rail(guide, carriage, lo, hi [, at])`** — the same on a guide that lets nothing turn: a square
+bar, a groove with lips, a dovetail. **Held:** the guide's part, or one fixed to it, must stop the
+carriage at BOTH ends while it is still on the guide: an end wall and a cap that goes on after the
+carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. An open groove
+needs lips over the carriage's foot.
+
+**`rest(support, part)`** — the part is set down on the support: its frame's `+Z` points up out of
+the support (within 45° of the ground's `+Z`, else `E0775`). **Held** by its weight, which is
+assumed to keep the contact closed (forces are not analysed): no sinking, no tilting; sliding in the
+plane and turning about the normal stay free unless other connectors hold them (reported as set
+down, not loose). The frames coinciding is not enough: `datum assembly` measures that the solved
+part TOUCHES its support —
 more than 0.025 mm apart it floats and is loose (`E0786`); a contact that cannot be measured is
 `W0786` (exit 3). A part whose contact is not proven holds nothing, nor does a part fixed to it
 (unless that body is fixed to ground): it is no stop
@@ -4070,11 +4084,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   written from the VERIFIED order: per step the motion, the action (screw in N turns until it
   seats, lay on its pin, slide onto its guide, set down), parts held by hand until a later step,
   parts that go in displaced and the step that moves them home.
-- **Reference geometry.** `reference(solid)` marks environment geometry (the field, workpieces,
-  a plug's room, a bought servo); in a design with printed screws or mechanism joints, imports are
+- **`reference(solid)`** is geometry that is there and not made: a room that has to stay free, a workpiece,
+  a bought servo. Fix it to a part and list it in `assembly(…)`, and every motion is checked against it:
+  on a moving part it is swept along with it, on the ground everything that moves must keep out of it.
+  Without a connector it is loose. `attach(provide(sled.load, Fit { d: 1mm }, m), provide(load.foot, Fit { d: 1mm }, m));`
+- **Reference geometry** is assembled and checked like every part, shown in the global STEP, never printed,
+  never mounted. In a design with printed screws or mechanism joints, imports are
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
-  References are assembled and checked like every part, shown in the global STEP, never printed,
-  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. The
+  So is a reference that is moved, mirrored or copied, and a `union` of nothing else. The
   mark counts where the marked solid stands, not for the shapes that it is put together from: the parts of a
   marked `union` are references in that group, wherever the group is moved, and `attach` on the group, or on
   one of them, fixes them; a part that the design also emits or assembles by itself is made, and so is a
@@ -4187,10 +4204,10 @@ force. It supplies no rigid constraint and leaves every declared driver pose `at
 | `wire_tensile_strength(wire, d)` | `Material`, `Length` | `Stress`, tabulated minimum tensile strength at the nominal diameter |
 | `spring_force(site)` | `SpringSite` | `Force`, axial load magnitude for use in an obligation |
 | `spring_stop(support, hit)` | two located `Face` values | `StopSite`, a unilateral frictionless contact |
-| `load(site, f [, m])` | located `Face`, `(Force, Force, Force)`, optional `(Torque, Torque, Torque)` | `Unit`, a dead force at the located origin and an optional couple about it, expressed in the ground axes |
+| `load(site, f [, m])` | located `Face`, `(Force, Force, Force)`, optional `(Torque, Torque, Torque)` | `Unit`, a dead force at the located origin and an optional couple about it, in the axes of the ground: `load(provide(sled.load, Fit { d: 1mm }, m), (0N, 0N, -5N));`. No weight is added by itself: write each one as a `load` |
 | `stop_reaction(site)` | `StopSite` | `Force`, compressive normal reaction for use in an obligation |
-| `drive_force(a, b)` | the two `Face` values of a rail or slide with an explicit `at` | `Force`, signed effort to hold the driver for use in an obligation |
-| `drive_torque(a, b)` | the two `Face` values of a pivot with an explicit `at` | `Torque`, signed effort to hold the driver for use in an obligation |
+| `drive_force(a, b)` | the two `Face` values of a rail or slide with a range and an explicit `at` | `Force` that holds the drive against the `load`s and springs, also in a machine without springs. **Signed**, `+` along the guide's `+Z`, so a limit takes two lines, `<= 6N` and `>= -6N`: `obligation(drive_force(guide, hub) <= 6N, fdm);`. Only inside `obligation` |
+| `drive_torque(a, b)` | the two `Face` values of a pivot with a range and an explicit `at` | `Torque` that holds the drive against the `load`s and springs, also in a machine without springs. **Signed**, `+` right-handed about the axle's `+Z`, so a limit takes two lines, `<= 6N * 50mm` and `>= -6N * 50mm`: `obligation(drive_torque(axle, hub) <= 6N * 50mm, fdm);`. Only inside `obligation` |
 
 `Spring` has read-only fields `free_length`, `solid_length`, `min_length`, `inner_d`, and
 `outer_d` (all `Length`), `rate` (`Stiffness`), and `active_coils` (`Count`). The two
@@ -4438,12 +4455,18 @@ applicable pose controls D0001–D0003. An open-stop zero can be compared with `
 If the equilibrium only determines a reaction interval, a comparison has to hold
 across the interval to pass.
 
+**`load` beside other requirements.** In an assembly with a `load`, a spring or a stop `point_distance`,
+`frame_angle` and `backtrack` are INDETERMINATE (§9.8). Give the machine function a parameter for the
+load, and `emit` it twice: once without the load for the places, once with it for the forces.
+
 **What a limit is judged over.** A limit on `drive_force`, `drive_torque` or `stop_reaction <= x`
 holds wherever any drive goes. A pose that breaks it, with the stops proven to bear there, FAILS
 and is named; one that is not proven, or a pose the balance does not decide, is INDETERMINATE.
 `; over rail #0 from … to …` means the effort is bounded over that whole motion; `; at N poses over
 …, not proven between them` means it was looked at there only (`N of M` where a pose has no
-determined effort). `stop_reaction` with `>=`, `>` or `==` is judged in the built position only,
+determined effort). It is bounded where every part moves straight. With a drive that turns or moves
+a linkage the motion under load ends INDETERMINATE (`W0830`, exit 3): that is a limit of the proof,
+not a fault of the design. `stop_reaction` with `>=`, `>` or `==` is judged in the built position only,
 since a stop that the drive leaves pushes with nothing. Where the machine has a drive the line says
 `; in the built position only`, as a `spring_force` or `spring_torque` line does.
 
@@ -4860,7 +4883,7 @@ what is not known. What to do:
 | what a `rail_along` or a living hinge does is not bounded | not decided yet: `clearance` with `at` on the drive, one `emit` for each position |
 | two ways of the linkage come together | the linkage passes a pose in which it lies flat and can go on in two ways: end the range before it |
 
-**`backtrack` with two drives.** Build the machine in a function that takes a number, and ask in the assembly in which only one
+**Two drives and a `backtrack`.** Build the machine in a function that takes a number, and ask in the assembly in which only one
 joint is left: `if fixed == 1 { glue(m, n); obligation(backtrack(left, right, tip) <= 0mm, fdm); } else { rail(m, n, 0mm, 10mm); }`
 in `fn table(fixed: Count) -> Part`, and in `main` `emit table(0); emit table(1);`. (`point_distance` with a position for each
 joint says where the point is there, not what it does in between.)
@@ -4884,7 +4907,7 @@ fractional/negative number is rejected (`E0344`/`E0345`). They return `StandardP
 
 Only the modeled subsets exist; outside them is `E0343` at eval/check.
 
-- **Cap screws (ISO 4762), M2–M12.** Each size has a stocked set of standard lengths; an
+- **`cap_screw`** (ISO 4762, M2–M12). Each size has a stocked set of standard lengths; an
   unlisted length is rejected (e.g. `M8x20` is valid, `M8x23` is not). `cap_screw` requires a
   length. **M2.5 is spelled `M2_5`** in source (`M2.5` is not a single token; the underscore is
   the decimal separator, like DIN's `M2,5`) — `cap_screw(M2_5, 6)` is designated `M2.5x6`.
@@ -4925,7 +4948,7 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
   mounting steps list both with their bolt. Neither is drawn, and no room for a spanner is checked.
   [Westfield Fasteners ISO 7089 dimension table](https://www.nutbolt.org/Datasheets/Washer_ISO7089_M.pdf)
 
-- **Hex nuts (ISO 4032), M2–M12.** A nut must **not** carry a length.
+- **`hex_nut`** (ISO 4032, M2–M12). A nut must **not** carry a length.
 
   | M | s (AF) | m (thickness) | pitch |
   |---|---|---|---|

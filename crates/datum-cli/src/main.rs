@@ -591,19 +591,15 @@ enum Command {
         printed_threads: bool,
     },
 
-    /// Solve the assembly and report its instructions, loose/collision verdicts,
-    /// fastener ACCESSIBILITY, and collision-free INSERTION ORDER.
+    /// Check a machine: every part held, nothing collides as built or on the way, it can be put
+    /// together, and its requirements hold.
     ///
-    /// Compiles the source (same checks as `check`), then derives every sub-part's
-    /// position from the connector graph (propagated from the ground part), runs the
-    /// no-loose-parts (DOF) check, the pairwise assembly-collision check, the
-    /// fastener/tool ACCESSIBILITY check (per bolted fastener: REACHABLE /
-    /// OBSTRUCTED-by-part), and the collision-free INSERTION-ORDER search (the
-    /// ordered part list, or the blocked parts), all in the solved positions, and
-    /// prints a deterministic, ordered assembly instruction sequence. A form-fit `nest`
-    /// is PROVEN retained (lift-out and spin) with real geometry. Every joint with a
-    /// range is swept over it, and the requirements (`obligation(…)`) are measured as
-    /// `datum verify` measures them.
+    /// Places every part by its connectors (the first one is the ground), takes every joint with
+    /// a range through it with the linkages solved, proves that no part comes loose or collides,
+    /// between the positions too, finds an order in which everything goes in, with room for the
+    /// tool at every bolt, and measures the requirements (`obligation(…)`) as `datum verify`
+    /// does. Prints that and the mounting instructions. How to write a machine and what the
+    /// answers mean: `datum help mechanisms`.
     ///
     /// Exits 1 if any part is LOOSE, any pair COLLIDES (as built or on the way), any
     /// fastener is OBSTRUCTED, no insertion order exists or a requirement FAILS; 3 if
@@ -612,7 +608,7 @@ enum Command {
     ///
     /// `--json` also hands out the machine as numbers: what can move, joints, bodies,
     /// motions with the gap of every pair, what holds each part, and with `--poses`
-    /// where everything stands (docs/CLI.md).
+    /// where everything stands: `datum help records`.
     ///
     /// With `-o out.step` it also writes ONE assembled STEP: every member at its
     /// solved pose as a separate named, coloured solid (names from the
