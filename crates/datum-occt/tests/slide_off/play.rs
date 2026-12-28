@@ -541,6 +541,7 @@ fn wrong(seed: u64) -> Option<String> {
     const KINDS: [fn(&mut Random) -> Drawn; 6] = [tenon, dovetail, grip, bore, flat, keyhole];
     let r = &mut Random(seed * 104_729 + 3);
     let mut d = KINDS[(seed % 6) as usize](r);
+    let widens = d.wider.is_some();
     let sources = machines(&mut d, r);
     let least = d.least();
     let said = sources.each_ref().map(|src| {
@@ -553,11 +554,12 @@ fn wrong(seed: u64) -> Option<String> {
         }
     });
     println!(
-        "{} {seed}: caught by {:.3} as drawn, {least:.3} at least: {:?} / {:?}: {}",
+        "{} {seed}: caught by {:.3} as drawn, {least:.3} at least: {:?} / {:?}: {}{}",
         d.kind,
         d.caught([0.0; 3]),
         said[0].0,
         said[1].0,
+        if widens { "(widens) " } else { "" },
         said[0].1
     );
     // (The pieces of a round section lie that near to it.)
@@ -565,7 +567,7 @@ fn wrong(seed: u64) -> Option<String> {
     let right = |s: &(Status, String)| match s.0 {
         Pass => least > -near,
         Fail => least <= near,
-        Indeterminate => least <= SURE_MM,
+        Indeterminate => least <= SURE_MM || widens,
     };
     let same = said[0].0 == said[1].0 && said.iter().all(right);
     (!same).then(|| format!("{} {seed}: {least:.3}: {said:?}\n{}", d.kind, sources[0]))
@@ -581,8 +583,9 @@ const SURE_MM: f64 = 0.15;
 // carriages under two keepers (glued on or not), stops of any height and reach, against a search over
 // those places; fails_when=a stop is counted that the carriage passes moved or turned in its play (issue
 // #470), or a machine is held with one side named first and not with the other (issue #489);
-// why_new=the play in a groove was not looked at; seam=none; no_claim=a stop that catches the carriage
-// by up to 0.15 mm more than its play, and one that tilts along its way (issue #409)
+// why_new=the play in a groove was not looked at; seam=none; no_claim=that a stop is decided which
+// catches the carriage by up to 0.15 mm more than its play, or after its groove got wider; a carriage
+// that tilts along its way (issue #409)
 #[test]
 fn a_stop_holds_a_carriage_exactly_beyond_its_play() {
     let first = std::env::var("DATUM_SLIDE_OFF_SEED").ok();

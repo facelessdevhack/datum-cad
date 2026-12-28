@@ -2,7 +2,7 @@
 //! move and turn across its way ([`super::kept`]), and what is in the way of all of that.
 
 use super::everywhere::{self, Everywhere, Gap, Slide, Source};
-use super::plan_view::Extent;
+use super::plan_view::{self, Extent};
 use crate::assembly::Transform;
 use crate::geom::GeometryBackend;
 use std::f64::consts::PI;
@@ -78,7 +78,7 @@ pub(super) fn held(
 }
 
 /// The unit direction `d` without what the round-off of its locator adds to it.
-pub(super) fn steady(d: [f64; 3]) -> [f64; 3] {
+pub(super) fn direction(d: [f64; 3]) -> [f64; 3] {
     let d = d.map(|v| (v * STEPS).round() / STEPS + 0.0);
     let long = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     d.map(|v| v / long)
@@ -115,8 +115,8 @@ fn across(
         Some(Extent::of(&b, &home).plan)
     };
     let [a, b] = plan(parts.0)?.middle(&plan(parts.1)?);
-    frame.trans = frame.apply([a, b, 0.0]);
+    frame.trans = frame.apply([a, b, 0.0]).map(plan_view::steady);
     let [a, b] = everywhere::close(source, &frame, guided)?;
-    frame.trans = frame.apply([a, b, 0.0]);
+    frame.trans = frame.apply([a, b, 0.0]).map(plan_view::steady);
     Some(frame)
 }

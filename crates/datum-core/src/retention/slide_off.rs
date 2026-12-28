@@ -24,7 +24,7 @@
 use super::body::Body;
 use super::bore::Rod;
 use super::everywhere::{Everywhere, Gap, Seen, Slide, Source};
-use super::plan_view::Arc;
+use super::plan_view::{steady, Arc};
 use super::rail::{self, Carriage, Held};
 use super::{
     boxes_overlap, decide_block, mesh_lift_sweep, project, rest_overlap, ClearWindow, Passes,
@@ -345,7 +345,7 @@ pub(super) fn probe_axial(
     let kind = scene.design.connectors.get(claim.connector).map(|c| c.kind);
     let on_a_rail = matches!(kind, Some(ConnectorKind::Rail { .. }));
     let d = if on_a_rail {
-        rail::steady(claim.axis)
+        rail::direction(claim.axis)
     } else {
         claim.axis
     };
@@ -359,7 +359,7 @@ pub(super) fn probe_axial(
     };
     let mut turn = false;
     if on_a_rail {
-        let to = clear_of(scene, (&own, &theirs), d);
+        let to = steady(clear_of(scene, (&own, &theirs), d));
         let sampled = axial_sweep(scene, backend, shared, (&traced, &theirs), d, to);
         let met = match way(scene, backend, shared, (&traced, &theirs), d, to) {
             Way::Stop(stop, at) => Some(Some((stop, at))),

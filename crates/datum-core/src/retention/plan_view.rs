@@ -12,12 +12,16 @@ use crate::assembly::Transform;
 use crate::collide::MeshInstance;
 use crate::geom::BBox;
 use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::f64::consts::TAU;
 
 pub(super) type Point = [f64; 2];
 /// Angles `from..to` (rad); `to` may lie past a full turn.
 pub(super) type Arc = (f64, f64);
 
+/// Steps of a millimetre in which the corners of a part are read: how a part came to where it stands
+/// leaves a smaller error.
+const STEPS: f64 = 1e9;
 /// Two levels nearer than this (mm) are one, and a triangle no taller is level.
 const LEVEL_MM: f64 = 1e-6;
 /// The rows an outline is sorted into: a point asks only those beside it.
@@ -44,6 +48,11 @@ struct Facet {
     at: [[f64; 3]; 3],
     off: f64,
     tall: f64,
+}
+
+/// `v` on whole [`STEPS`].
+pub(super) fn steady(v: f64) -> f64 {
+    (v * STEPS).round() / STEPS
 }
 
 /// From where to where a triangle reaches along the axis.
@@ -107,7 +116,7 @@ impl Solid {
         let mut span = (f64::INFINITY, f64::NEG_INFINITY);
         let mut far = 0.0_f64;
         let mut plan = Bounds::NONE;
-        let corners: Vec<[f64; 3]> = mesh.corners(to).collect();
+        let corners: Vec<[f64; 3]> = mesh.corners(to).map(|p| p.map(steady)).collect();
         for p in &corners {
             span = (span.0.min(p[2]), span.1.max(p[2]));
             far = far.max(p[0].powi(2) + p[1].powi(2));
@@ -148,7 +157,7 @@ impl Solid {
     fn facets(&self, (from, to): (f64, f64)) -> impl Iterator<Item = Facet> + '_ {
         let there = (from - self.beyond, to + self.beyond);
         let facet = move |(t, at): (u32, [[f64; 3]; 3])| {
-            let mesh = &self.mesh.mesh;
+            let (mesh, at) = (&self.mesh.mesh, at.map(|p| p.map(steady)));
             let (lo, hi) = heights(&at);
             let off = mesh.reach(t);
             // (A level face ends a little beside its triangles, but at their height.)
@@ -207,6 +216,12 @@ impl Solid {
                 roofs.extend(walls_over(&f, (from, u, to), &mut all));
             }
         }
+        // (In an order of their own: not that of the mesh, which hangs on how the part came here.)
+        all.sort_by(|p, q| {
+            let order = |w: &Wall| [w.a[0], w.a[1], w.b[0], w.b[1]];
+            let ways = order(p).into_iter().zip(order(q));
+            ways.fold(Ordering::Equal, |so, (x, y)| so.then(x.total_cmp(&y)))
+        });
         let mut walls = Vec::new();
         let mut beyond: Vec<Cut> = Vec::new();
         let mut reach = 0.0_f64;
