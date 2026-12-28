@@ -85,9 +85,9 @@ pub use fem::{
     FemFixtureReport, FemForce, FemForceReport, FemGoverningEdge, FemIndeterminate,
     FemInterfaceModel, FemInvalid, FemJointReport, FemLayerPeak, FemLeafGauge, FemLeafLevel,
     FemLeafRun, FemLevel, FemLimits, FemMaterial, FemMember, FemMemberReport, FemMeshSpec,
-    FemOutcome, FemPeakSurface, FemPrint, FemQuantity, FemRegionKind, FemReport, FemRun,
+    FemOutcome, FemPeakSurface, FemPrint, FemQuantity, FemRegionKind, FemRemedy, FemReport, FemRun,
     FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
-    FEM_DEFLECTION_TOLERANCE,
+    FEM_DEFLECTION_TOLERANCE, FEM_ELEMENTS_ENV,
 };
 pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
 

@@ -264,7 +264,7 @@ fn the_refined_level_is_finer_inside_a_local_size_box_too() {
 }
 
 /// A plate of 60 × 20 × 4 mm with a hole of 0.4 mm under 10 MPa, at a mesh size of 2 mm.
-fn plate_with_a_small_hole(element_cap: u64) -> Analysis {
+fn plate_with_a_small_hole(limits: Limits, local_sizes: Vec<LocalSize>) -> Analysis {
     let g = Geometry::GeoScript(
         "SetFactory(\"OpenCASCADE\");\n\
          Box(1) = {0, 0, 0, 60, 20, 4};\n\
@@ -278,9 +278,12 @@ fn plate_with_a_small_hole(element_cap: u64) -> Analysis {
         [10.0 * 20.0 * 4.0, 0.0, 0.0],
     );
     let mut settings = Settings::with_mesh_size(2.0);
-    settings.limits.element_cap = element_cap;
+    settings.limits = limits;
+    settings.local_sizes = local_sizes;
     settings.inner_rounds = vec![InnerRound {
+        body: 0,
         radius: 0.2,
+        length: 4.0,
         points: vec![[30.0, 10.2, 0.0], [30.0, 10.2, 4.0]],
     }];
     let problem = Problem {
@@ -292,27 +295,53 @@ fn plate_with_a_small_hole(element_cap: u64) -> Analysis {
     engine().analyze(&problem, &settings).unwrap()
 }
 
-#[test]
-fn a_hole_far_below_the_mesh_size_has_the_stress_of_a_hole() {
-    // Kirsch: three times the stress far away from it.
-    let a = plate_with_a_small_hole(1_000_000);
-    let stress = a
-        .result()
-        .expect("the hole is resolved")
-        .max_von_mises
-        .value;
+fn cap(element_cap: u64) -> Limits {
+    Limits {
+        element_cap,
+        ..Limits::default()
+    }
+}
+
+/// Kirsch: three times the stress far away from the hole.
+fn has_the_stress_of_a_hole(a: &Analysis) {
+    let r = a.result().expect("the hole is resolved");
+    let stress = r.max_von_mises.value;
     assert!((stress / 30.0 - 1.0).abs() < 0.1, "{stress} MPa");
 }
 
 #[test]
+fn a_hole_far_below_the_mesh_size_has_the_stress_of_a_hole() {
+    has_the_stress_of_a_hole(&plate_with_a_small_hole(Limits::default(), Vec::new()));
+}
+
+#[test]
+fn a_hole_in_a_box_of_small_elements_has_the_stress_of_a_hole() {
+    let there = LocalSize {
+        min: [29.7, 9.7, -0.1],
+        max: [30.3, 10.3, 4.1],
+        size: 0.1,
+    };
+    has_the_stress_of_a_hole(&plate_with_a_small_hole(cap(65_000), vec![there]));
+}
+
+#[test]
 fn a_hole_the_mesh_cannot_resolve_has_no_safety_factor() {
-    let a = plate_with_a_small_hole(30_000);
+    let a = plate_with_a_small_hole(cap(30_000), Vec::new());
     let Convergence::TooCoarse(t) = &a.convergence else {
         panic!("{:?}", a.convergence);
     };
     assert_eq!(t.cause, CoarseCause::InnerRound { radius: 0.2 });
     let from_axis = (t.location[0] - 30.0).hypot(t.location[1] - 10.0);
     assert!(from_axis < 1.0, "{:?}", t.location);
+    // With what it asks for, it has one.
+    let Remedy::Tetrahedra(n) = t.remedy else {
+        panic!("{:?}", t.remedy);
+    };
+    let limits = Limits {
+        spend_cap: true,
+        ..cap(n)
+    };
+    has_the_stress_of_a_hole(&plate_with_a_small_hole(limits, Vec::new()));
 }
 
 #[test]

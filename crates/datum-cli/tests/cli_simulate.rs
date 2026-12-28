@@ -783,6 +783,26 @@ fn main() {
 }
 
 #[test]
+fn a_block_that_hangs_on_a_narrow_strip_is_no_pass_on_the_stress_beside_it() {
+    // 480 N on a strip of 1 mm × 12 mm: 40 MPa across the layers, which hold 37.6 MPa.
+    let (code, out) = simulate(
+        "strip",
+        r#"
+fn main() {
+    process fdm { infill: 1.0 };
+    let block = box(40mm, 12mm, 6mm);
+    block.material = pla;
+    let lift = load_case(block, [fixture(move(box(1mm, 12mm, 1mm), 19.5mm, 0mm, -1mm))], [force(move(box(40mm, 12mm, 1mm), 0mm, 0mm, 6mm), (0N, 0N, 480N))], 3mm);
+    obligation(safety_factor(block, lift) >= 1.5, fdm);
+    emit block;
+}
+"#,
+    );
+    assert_ne!(code, Some(0), "{out}");
+    assert!(!out.contains("PASS:"), "{out}");
+}
+
+#[test]
 fn a_very_small_hole_is_no_pass_below_its_stress_peak() {
     // 800 N on 20 mm × 4 mm are 10 MPa, and three times that at a small round hole (Kirsch): a
     // safety factor of 50.8 / 30.

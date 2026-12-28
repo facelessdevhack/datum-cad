@@ -133,9 +133,9 @@ pub use mesh::{
     InnerRound, LocalSize, MeshOptions, TetMesh, DEFAULT_CURVATURE_ELEMENTS,
     DEFAULT_CURVATURE_MIN_FRACTION, GMSH_EDGES_PER_TURN, TETS_PER_CUBIC_SIZE,
 };
-pub use settled::{CoarseCause, Estimate, TooCoarse};
+pub use settled::{CoarseCause, Estimate, Remedy, TooCoarse};
 pub use solve::{
-    EdgeZone, Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor,
+    Between, EdgeZone, Extremum, Field, FixtureExclusion, LayerPeak, Limits, Problem, SafetyFactor,
     SingularEdge, Solution, StressDirection, Timings, DEFAULT_ELEMENT_CAP, DEFAULT_TIMEOUT,
     REENTRANT_TURN_DEG,
 };

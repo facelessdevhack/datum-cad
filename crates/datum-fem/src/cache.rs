@@ -52,6 +52,7 @@ struct KeyMaterial<'a> {
     curvature: (u32, u64),
     inner_rounds: &'a [crate::mesh::InnerRound],
     element_cap: u64,
+    spend_cap: bool,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
     reentrant_turn: u64,
@@ -84,6 +85,7 @@ struct AssemblyKeyMaterial<'a> {
     curvature: (u32, u64),
     inner_rounds: &'a [crate::mesh::InnerRound],
     element_cap: u64,
+    spend_cap: bool,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
     reentrant_turn: u64,
@@ -166,6 +168,7 @@ pub fn assembly_cache_key(
         ),
         inner_rounds: &settings.inner_rounds,
         element_cap: settings.limits.element_cap,
+        spend_cap: settings.limits.spend_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
         reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
@@ -196,6 +199,7 @@ fn compact(a: &Analysis, keep_refined_fields: bool) -> Analysis {
             a.refined.without_field()
         },
         finer: a.finer,
+        deflects_more: a.deflects_more,
         gmsh_version: a.gmsh_version.clone(),
         solver_version: a.solver_version.clone(),
         solver_work: a.solver_work.clone(),
@@ -256,6 +260,7 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
         ),
         inner_rounds: &settings.inner_rounds,
         element_cap: settings.limits.element_cap,
+        spend_cap: settings.limits.spend_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
         reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
@@ -675,7 +680,9 @@ mod tests {
                     size: 0.5,
                 }],
                 inner_rounds: vec![crate::InnerRound {
+                    body: 0,
                     radius: 0.2,
+                    length: 1.0,
                     points: vec![[0.0; 3]],
                 }],
                 ..Settings::with_mesh_size(1.0)
@@ -771,6 +778,9 @@ mod tests {
             r.settings.inner_rounds[0].points[0][0] = 0.1
         }),
         ("the element cap", |r| r.settings.limits.element_cap += 1),
+        ("the leave to spend it", |r| {
+            r.settings.limits.spend_cap = true
+        }),
         ("the refinement", |r| {
             r.settings.convergence.refinement = 0.5
         }),
@@ -852,6 +862,7 @@ mod tests {
             limits:
                 crate::Limits {
                     element_cap: _,
+                    spend_cap: _,
                     timeout: _,
                 },
             convergence: _,
@@ -914,6 +925,7 @@ mod tests {
             coarse: sol.clone(),
             refined: sol,
             finer: None,
+            deflects_more: false,
             gmsh_version: "4.14.0".into(),
             solver_version: "solver".into(),
             solver_work: String::new(),

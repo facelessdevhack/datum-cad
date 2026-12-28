@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use rstar::{RTree, RTreeObject, AABB};
 
 /// A point or vector in 3D, mm.
@@ -183,6 +185,17 @@ impl SegmentIndex {
     /// The distance from `p` to the nearest segment, the nearest point on it and the segment's
     /// position in the input, when it is at most `d` (inclusive; ties: the first in input order).
     pub(crate) fn nearest_within_id(&self, p: Vec3, d: f64) -> Option<(f64, Vec3, usize)> {
+        self.nearest_where(p, d, |_, _| true)
+    }
+
+    /// [`SegmentIndex::nearest_within_id`] of the segments that are `wanted`, by their nearest point
+    /// and position in the input.
+    fn nearest_where(
+        &self,
+        p: Vec3,
+        d: f64,
+        wanted: impl Fn(Vec3, usize) -> bool,
+    ) -> Option<(f64, Vec3, usize)> {
         let env = AABB::from_corners(
             [p[0] - d, p[1] - d, p[2] - d],
             [p[0] + d, p[1] + d, p[2] + d],
@@ -195,7 +208,7 @@ impl SegmentIndex {
                 let v = sub(p, q);
                 (dot(v, v), q, s.id)
             })
-            .filter(|&(q2, _, _)| q2 <= d2)
+            .filter(|&(q2, q, id)| q2 <= d2 && wanted(q, id))
             .reduce(|a, b| {
                 if b.0 < a.0 || (b.0 == a.0 && b.2 < a.2) {
                     b
@@ -217,6 +230,58 @@ impl SegmentIndex {
             .locate_in_envelope_intersecting(env)
             .filter(move |s| point_segment_dist2(p, s.a, s.b) <= d2)
             .map(|s| s.id)
+    }
+}
+
+/// Segments that form chains: two belong together where they share an end.
+pub(crate) struct Chains {
+    index: SegmentIndex,
+    next: Vec<Vec<usize>>,
+}
+
+/// Two segments that are so few steps along a chain apart are one stretch of it: round a corner, or
+/// round a tooth of an edge that runs across the elements of a mesh.
+const ONE_STRETCH: usize = 6;
+
+impl Chains {
+    pub(crate) fn new(segs: &[[Vec3; 2]]) -> Chains {
+        let mut at: BTreeMap<[u64; 3], Vec<usize>> = BTreeMap::new();
+        for (i, seg) in segs.iter().enumerate() {
+            for end in seg {
+                at.entry(end.map(f64::to_bits)).or_default().push(i);
+            }
+        }
+        let next = segs.iter().map(|seg| {
+            let with = seg.iter().filter_map(|end| at.get(&end.map(f64::to_bits)));
+            with.flatten().copied().collect()
+        });
+        Chains {
+            next: next.collect(),
+            index: SegmentIndex::new(segs.iter().copied()),
+        }
+    }
+
+    /// The nearest point of a segment to `p` within `d`, and the nearest one on the other side of `p`
+    /// that is at most `far` times as far away: seen from `p` more than 120° apart, on two stretches,
+    /// and with no other segment half-way between them.
+    pub(crate) fn on_both_sides(&self, p: Vec3, d: f64, far: f64) -> Option<[Vec3; 2]> {
+        let (r, a, first) = self.index.nearest_within_id(p, d)?;
+        let mut stretch = vec![first];
+        for _ in 0..ONE_STRETCH {
+            let more = stretch.iter().filter_map(|&s| self.next.get(s)).flatten();
+            stretch = sorted(stretch.iter().chain(more).copied());
+        }
+        let to = sub(a, p);
+        let opposite = |b: Vec3, id: usize| {
+            let v = sub(b, p);
+            let gap = norm(sub(b, a));
+            let middle = scale(add(a, b), 0.5);
+            dot(to, v) < -0.5 * r * norm(v)
+                && !stretch.contains(&id)
+                && self.index.nearest_within_id(middle, 0.4 * gap).is_none()
+        };
+        let (_, b, _) = self.index.nearest_where(p, d.min(far * r), opposite)?;
+        Some([a, b])
     }
 }
 
@@ -422,5 +487,47 @@ mod tests {
         let idx = TriangleIndex::new([[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]);
         assert!(idx.within([0.2, 0.2, 0.5], 0.5));
         assert!(!idx.within([0.2, 0.2, 0.51], 0.5));
+    }
+
+    #[test]
+    fn the_two_sides_of_a_closed_rim_are_two_edges() {
+        // Round 10 mm × 2 mm in steps of 1 mm.
+        let along = |x: i32| [f64::from(x), 0.0, 0.0];
+        let back = |x: i32| [f64::from(x), 2.0, 0.0];
+        let mut points: Vec<Vec3> = (0..=10).map(along).collect();
+        points.push([10.0, 1.0, 0.0]);
+        points.extend((0..=10).rev().map(back));
+        points.push([0.0, 1.0, 0.0]);
+        let n = points.len();
+        let segs: Vec<[Vec3; 2]> = (0..n).map(|i| [points[i], points[(i + 1) % n]]).collect();
+        let rim = Chains::new(&segs);
+        let sides = rim.on_both_sides([5.5, 0.7, 0.0], 5.0, 2.5);
+        assert_eq!(sides, Some([[5.5, 0.0, 0.0], [5.5, 2.0, 0.0]]));
+        assert_eq!(
+            rim.on_both_sides([5.5, 0.5, 0.0], 5.0, 2.5),
+            None,
+            "too near"
+        );
+        assert_eq!(
+            rim.on_both_sides([5.5, -1.0, 0.0], 5.0, 2.5),
+            None,
+            "outside"
+        );
+        assert_eq!(rim.on_both_sides([5.5, 0.0, 0.0], 5.0, 2.5), None, "on it");
+    }
+
+    #[test]
+    fn the_teeth_of_a_rim_that_cuts_through_elements_are_one_edge() {
+        let tip = |i: i32| [f64::from(i), if i % 2 == 0 { 0.0 } else { 0.8 }, 0.0];
+        let segs: Vec<[Vec3; 2]> = (0..20).map(|i| [tip(i), tip(i + 1)]).collect();
+        let rim = Chains::new(&segs);
+        for k in 0..200 {
+            let p = [
+                5.0 + 0.05 * f64::from(k % 20),
+                0.08 * f64::from(k / 20),
+                0.0,
+            ];
+            assert_eq!(rim.on_both_sides(p, 5.0, 2.5), None, "{p:?}");
+        }
     }
 }

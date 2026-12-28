@@ -70,6 +70,9 @@ pub const FEM_DEFLECTION_TOLERANCE: f64 = 0.05;
 /// Default cap on tetrahedra per mesh (A4; mirrors `datum_fem::DEFAULT_ELEMENT_CAP`).
 pub const FEM_DEFAULT_ELEMENT_CAP: u64 = 1_000_000;
 
+/// The environment variable that sets [`FemLimits::element_cap`] and [`FemLimits::spend_cap`].
+pub const FEM_ELEMENTS_ENV: &str = "DATUM_FEM_ELEMENTS";
+
 /// Default wall-clock limit per external-tool run (A4; mirrors
 /// `datum_fem::DEFAULT_TIMEOUT`).
 pub const FEM_DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -250,6 +253,9 @@ impl Default for FemMeshSpec {
 pub struct FemLimits {
     /// Maximum tetrahedra per mesh (> 0; [`FEM_DEFAULT_ELEMENT_CAP`]).
     pub element_cap: u64,
+    /// Whether a mesh that is made finer because the first one was too coarse may have as many. Else
+    /// twice as many as before, or as many as take seconds.
+    pub spend_cap: bool,
     /// Wall-clock limit per external-tool run (> 0; [`FEM_DEFAULT_TIMEOUT`]).
     pub timeout: Duration,
 }
@@ -258,6 +264,7 @@ impl Default for FemLimits {
     fn default() -> FemLimits {
         FemLimits {
             element_cap: FEM_DEFAULT_ELEMENT_CAP,
+            spend_cap: false,
             timeout: FEM_DEFAULT_TIMEOUT,
         }
     }
@@ -663,6 +670,9 @@ pub struct FemRun {
     pub auto_mesh_size: bool,
     /// The base mesh size in the place where both levels had to be finer than theirs, mm.
     pub finer_mesh_size: Option<f64>,
+    /// Whether the infill behind a wall is softer than the meshes show: the real deflections are
+    /// larger than the ones here.
+    pub deflects_more: bool,
     /// The fixture-rim exclusion distance, mm.
     pub exclusion_distance: f64,
     /// Fixture resolution on the refined mesh.
@@ -1092,6 +1102,56 @@ impl FemCoarseCause {
     }
 }
 
+/// What gives a [`FemIndeterminate::TooCoarse`] case its safety factor.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub enum FemRemedy {
+    /// A base mesh size of at most `size` mm. The refined mesh then has about `tetrahedra`.
+    MeshSize {
+        /// mm.
+        size: f64,
+        /// Of the refined mesh.
+        tetrahedra: u64,
+    },
+    /// Leave for a refined mesh of about so many tetrahedra.
+    Tetrahedra(u64),
+    /// More time.
+    Time,
+}
+
+impl FemRemedy {
+    fn hint(self, cause: FemCoarseCause) -> String {
+        match self {
+            // The solver takes no larger mesh, either.
+            FemRemedy::MeshSize { tetrahedra: n, .. } | FemRemedy::Tetrahedra(n)
+                if n > FEM_DEFAULT_ELEMENT_CAP =>
+            {
+                let change = match cause {
+                    FemCoarseCause::InfillBehindWall => "print the part with more infill or walls",
+                    FemCoarseCause::InnerRound { .. } => "enlarge the radius or fill the hole",
+                    FemCoarseCause::BetweenEdges { .. } => {
+                        "hold the part over a wider region, or round the sharp edges"
+                    }
+                };
+                format!(
+                    "{change}: a mesh that is fine enough there has about {n} tetrahedra, more than \
+                     can be solved"
+                )
+            }
+            FemRemedy::MeshSize { size, .. } => format!(
+                "give the load case a mesh size of at most {size} mm (the last argument of \
+                 `load_case` / `joint_tension`)"
+            ),
+            FemRemedy::Tetrahedra(n) => format!(
+                "run datum with {FEM_ELEMENTS_ENV}={FEM_DEFAULT_ELEMENT_CAP}: a mesh that is fine \
+                 enough there has about {n} tetrahedra, more than datum makes on its own"
+            ),
+            FemRemedy::Time => "run datum with a larger DATUM_FEM_TIMEOUT (seconds): the time was \
+                                too short for a mesh that is fine enough there"
+                .to_string(),
+        }
+    }
+}
+
 /// Why a case could not be measured (INDETERMINATE, exit 3 — never a number).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum FemIndeterminate {
@@ -1180,10 +1240,12 @@ pub enum FemIndeterminate {
         member: Option<String>,
         /// The safety factor the meshes agree on. The part's is lower.
         safety_factor: f64,
+        /// Whether it is no lower than what they show asks for.
+        settled: bool,
         /// Where, mm.
         location: [f64; 3],
-        /// The base mesh size that can show it, mm.
-        mesh_size: f64,
+        /// What can show it.
+        remedy: FemRemedy,
         /// The analysis that ran.
         run: Box<FemRun>,
     },
@@ -1303,7 +1365,8 @@ impl FemPeakSurface {
 }
 
 impl FemIndeterminate {
-    /// The analysis where only a stress could not be told: its deflection can.
+    /// The analysis where only a stress could not be told: its deflection can, but for
+    /// [`FemRun::deflects_more`].
     pub fn deflection(&self) -> Option<&FemRun> {
         match self {
             FemIndeterminate::NonConverged { quantity, run, .. }
@@ -1311,11 +1374,7 @@ impl FemIndeterminate {
             {
                 Some(run)
             }
-            FemIndeterminate::TooCoarse {
-                cause: FemCoarseCause::InnerRound { .. } | FemCoarseCause::BetweenEdges { .. },
-                run,
-                ..
-            } => Some(run),
+            FemIndeterminate::TooCoarse { run, .. } => Some(run),
             _ => None,
         }
     }
@@ -1351,10 +1410,7 @@ impl FemIndeterminate {
                         )
                     })
             }
-            FemIndeterminate::TooCoarse { mesh_size, .. } => format!(
-                "give the load case a mesh size of at most {mesh_size:.3} mm (the last argument of \
-                 `load_case` / `joint_tension`)"
-            ),
+            FemIndeterminate::TooCoarse { remedy, cause, .. } => remedy.hint(*cause),
             FemIndeterminate::ContactNotConverged { .. } => {
                 "hold every member by a screw / bolt or a bond (a member held only by \
                  contact can slide or lift off), check the contact faces' fit play, or \
@@ -1375,9 +1431,7 @@ impl FemIndeterminate {
             FemIndeterminate::Timeout { .. } => {
                 "use a larger mesh size or raise the FEM timeout".to_string()
             }
-            FemIndeterminate::ElementCap { .. } => {
-                "use a larger mesh size or raise the element cap".to_string()
-            }
+            FemIndeterminate::ElementCap { .. } => "use a larger mesh size".to_string(),
             FemIndeterminate::MeshFailed { .. } => {
                 "check that the part is one valid closed solid; try another mesh size".to_string()
             }

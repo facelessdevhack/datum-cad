@@ -38,7 +38,7 @@ use datum_core::discharge::{
     fem_null_response, fem_unloaded_warning, Status,
 };
 use datum_core::fem_run::{run_fem_cases, FemCaseRun, FemRunOptions, FemRunOutcome};
-use datum_core::geom::{FemBound, FemOutcome, FemReport, FemZone};
+use datum_core::geom::{FemBound, FemOutcome, FemReport, FemZone, FEM_ELEMENTS_ENV};
 use datum_core::ir::Design;
 use datum_core::Diagnostic;
 
@@ -399,13 +399,22 @@ fn newtons(x: f64) -> String {
 
 /// The FEM run options from the environment: `DATUM_FEM_TIMEOUT` (seconds, > 0) raises or
 /// lowers the wall-clock limit of each mesh or solve (default 600 s) — an assembly's
-/// contact solve on a big part can need more. An unparsable value keeps the default.
+/// contact solve on a big part can need more. [`FEM_ELEMENTS_ENV`] (> 0) is the most tetrahedra of
+/// a mesh, also of one that datum makes finer by itself. An unparsable value keeps the default.
 pub fn fem_run_options() -> FemRunOptions {
     let mut opts = FemRunOptions::default();
     if let Some(t) = fem_timeout(std::env::var("DATUM_FEM_TIMEOUT").ok().as_deref()) {
         opts.limits.timeout = t;
     }
+    if let Some(n) = fem_elements(std::env::var(FEM_ELEMENTS_ENV).ok().as_deref()) {
+        opts.limits.element_cap = n;
+        opts.limits.spend_cap = true;
+    }
     opts
+}
+
+fn fem_elements(v: Option<&str>) -> Option<u64> {
+    v?.trim().parse().ok().filter(|&n| n > 0)
 }
 
 /// A `DATUM_FEM_TIMEOUT` value as a duration: `None` (the default stays) for no value, one that
@@ -743,8 +752,17 @@ pub fn simulate(
 
 #[cfg(test)]
 mod tests {
-    use super::{fem_timeout, sig};
+    use super::{fem_elements, fem_timeout, sig};
     use std::time::Duration;
+
+    #[test]
+    fn a_number_of_elements_that_is_none_keeps_the_default() {
+        assert_eq!(fem_elements(Some(" 2000000 ")), Some(2_000_000));
+        for v in ["", "0", "-1", "1e6", "many"] {
+            assert_eq!(fem_elements(Some(v)), None, "{v}");
+        }
+        assert_eq!(fem_elements(None), None);
+    }
 
     #[test]
     fn a_fem_timeout_no_duration_holds_keeps_the_default() {

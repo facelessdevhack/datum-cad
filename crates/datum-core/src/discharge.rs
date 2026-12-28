@@ -2518,6 +2518,17 @@ fn fem_deflection_despite_stress(
     let mut status = evaluate_predicate(measured, pred);
     let mut code = None;
     let mut detail = verdict_detail(status, [measured; 2], pred);
+    if status == Status::Pass && levels.deflects_more {
+        status = Status::Indeterminate;
+        code = Some("W0802");
+        detail = format!(
+            "measured max deflection {}mm would satisfy the required {} {}mm, but the infill \
+             behind a wall is softer than the meshes show, and the part deflects more",
+            trim(measured),
+            pred.op.symbol(),
+            trim(pred.threshold.value)
+        );
+    }
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");
@@ -2583,8 +2594,8 @@ pub fn fem_obligation_result(
             let levels = match &ref_run.outcome {
                 FemRunOutcome::Outcome(FemOutcome::Measured(rep)) => &rep.run,
                 FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.deflection() {
-                    Some(run) => run,
-                    None => {
+                    Some(run) if !run.deflects_more => run,
+                    _ => {
                         return fem_indeterminate(
                             obligation,
                             pred,
@@ -2667,6 +2678,36 @@ pub fn fem_obligation_result(
     if let FemOutcome::Indeterminate(i) = outcome {
         if let (Metric::MaxDeflection(_), Some(levels)) = (pred.metric, i.deflection()) {
             return fem_deflection_despite_stress(obligation, pred, case, levels);
+        }
+    }
+    // The part's safety factor is lower than the one that the meshes agree on.
+    if let FemOutcome::Indeterminate(i) = outcome {
+        if let (
+            Metric::SafetyFactor(..),
+            FemIndeterminate::TooCoarse {
+                safety_factor,
+                settled: true,
+                ..
+            },
+        ) = (pred.metric, i.as_ref())
+        {
+            let status = evaluate_predicate(*safety_factor, pred);
+            if status == Status::Fail {
+                return ObligationResult {
+                    status,
+                    description: obligation.description.clone(),
+                    target: obligation.target.clone(),
+                    measured: Some(*safety_factor),
+                    threshold: Some(pred.threshold.value),
+                    metric: Some(pred.metric),
+                    detail: format!(
+                        "{} — load case `{case}`: {i}",
+                        verdict_detail(status, [*safety_factor; 2], pred)
+                    ),
+                    span: pred.span,
+                    code: None,
+                };
+            }
         }
     }
     let report = match outcome {

@@ -62,7 +62,7 @@ use crate::error::{FemError, RegionKind};
 use crate::geom::{add, dot, norm, scale, sub, Vec3};
 use crate::material::{check as check_material, level_fraction, Material, PrintModel};
 use crate::mesh::{mesh_geometry, BoundaryFacet, Geometry, LocalSize, MeshOptions, TetMesh};
-use crate::settled::{passes, Agreed, TooCoarse};
+use crate::settled::{passes, work_and_more, Agreed, CoarseCause, Found, Levels, TooCoarse};
 use crate::solve::{
     classify_edge_zone, fixture_rim_edges, post_process, reentrant_edges, shell_levels, Extremum,
     Level, PostInput, SingularEdge, Solution, Timings,
@@ -372,6 +372,8 @@ pub struct AssemblyAnalysis {
     pub refined: AssemblySolution,
     /// The base mesh size in the box the meshes had to be finer in, mm.
     pub finer: Option<f64>,
+    /// See [`crate::Analysis::deflects_more`]: of any body.
+    pub deflects_more: bool,
     pub gmsh_version: String,
     pub solver_version: String,
     pub solver_work: String,
@@ -461,20 +463,27 @@ fn gaps_missed(coarse: &AssemblySolution, refined: &AssemblySolution) -> Vec<(us
     out
 }
 
+/// See [`governing_utilization`]: of all bodies.
+fn governing(
+    coarse: &AssemblySolution,
+    refined: &AssemblySolution,
+    materials: &[&Material],
+) -> f64 {
+    let bodies = coarse.bodies.iter().zip(&refined.bodies).zip(materials);
+    bodies
+        .map(|((c, r), m)| governing_utilization(c, r, m))
+        .fold(0.0, f64::max)
+}
+
 pub fn assembly_convergence(
     coarse: &AssemblySolution,
     refined: &AssemblySolution,
     policy: &crate::analysis::ConvergencePolicy,
     materials: &[&Material],
 ) -> AssemblyConvergence {
-    let floor = coarse
-        .bodies
-        .iter()
-        .zip(&refined.bodies)
-        .zip(materials)
-        .map(|((c, r), m)| governing_utilization(c, r, m))
-        .fold(0.0, f64::max);
+    let floor = governing(coarse, refined, materials);
     let mut bodies = Vec::with_capacity(coarse.bodies.len());
+    let mut grows: Vec<(usize, NonConvergence)> = Vec::new();
     for (b, (c, r)) in coarse.bodies.iter().zip(&refined.bodies).enumerate() {
         let Some(m) = materials.get(b) else {
             continue;
@@ -484,13 +493,20 @@ pub fn assembly_convergence(
             Convergence::TooCoarse(detail) => {
                 return AssemblyConvergence::TooCoarse { body: b, detail }
             }
-            Convergence::NonConverged(nc) => {
-                return AssemblyConvergence::NonConverged {
-                    body: Some(b),
-                    detail: nc,
-                }
-            }
+            Convergence::NonConverged(nc) => grows.push((b, nc)),
         }
+    }
+    // A stress before a deflection, then what grows most: whatever the order of the bodies.
+    let before = |a: &NonConvergence, b: &NonConvergence| {
+        a.quantity
+            .cmp(&b.quantity)
+            .then(b.relative_change.total_cmp(&a.relative_change))
+    };
+    if let Some((b, detail)) = grows.into_iter().min_by(|a, b| before(&a.1, &b.1)) {
+        return AssemblyConvergence::NonConverged {
+            body: Some(b),
+            detail,
+        };
     }
     let gaps = joint_gaps(coarse, refined);
     let largest = gaps.iter().flat_map(|g| [g.coarse.value, g.refined.value]);
@@ -1601,35 +1617,30 @@ impl Engine {
         settings.local_sizes.extend(joints);
         let scratch = self.scratch()?;
         let geometries: Vec<&Geometry> = problem.bodies.iter().map(|b| b.geometry).collect();
-        let settings = self
-            .resolve_rounds(&geometries, &settings, scratch.path())
-            .unwrap_or(settings);
-        let ((coarse, refined, convergence), finer) = passes(
+        let rounds = self.resolve_rounds(&geometries, &settings, scratch.path())?;
+        let settings = rounds.resolved.as_ref().unwrap_or(&settings);
+        let passed = passes(
             |finer| {
                 let dir = scratch.path();
-                self.two_assembly_levels(problem, &places, &settings, finer, dir, classifier)
+                self.two_assembly_levels(problem, &places, settings, finer, dir, classifier)
             },
-            |(_, refined, convergence)| match convergence {
-                AssemblyConvergence::TooCoarse { detail, .. } => {
-                    let meshes: Vec<&TetMesh> =
-                        refined.bodies.iter().map(|b| &b.field.mesh).collect();
-                    detail.within_cap(
-                        &meshes,
-                        settings.convergence.refinement,
-                        settings.limits.element_cap,
-                    )
-                }
-                _ => None,
-            },
+            |levels| levels.found(settings).finer(),
         )?;
+        let worst = passed.answer.found(settings).worst(&rounds, &passed);
+        let out_of_time = passed.out_of_time(&rounds);
+        let levels = passed.answer;
         let work = datum_cudss::usage().since(before);
         let mut analysis = AssemblyAnalysis {
             case: problem.case.name.clone(),
             bodies: problem.bodies.iter().map(|b| b.name.to_string()).collect(),
-            convergence,
-            coarse,
-            refined,
-            finer,
+            convergence: match worst {
+                Some((body, detail)) => AssemblyConvergence::TooCoarse { body, detail },
+                None => levels.convergence,
+            },
+            deflects_more: levels.deflects_more,
+            coarse: levels.coarse,
+            refined: levels.refined,
+            finer: passed.finer,
             gmsh_version: self.tools.gmsh.version.clone(),
             solver_version: self.tools.solver_version.clone(),
             solver_work: crate::tools::describe_work(work),
@@ -1639,7 +1650,7 @@ impl Engine {
         };
         if work.fallbacks > 0 {
             analysis.solver_version.push_str(" (CPU fallback)");
-        } else if let (Some(cache), Some(key)) = (&self.cache, &key) {
+        } else if let (Some(cache), Some(key), false) = (&self.cache, &key, out_of_time) {
             if let Err(e) = cache.store_assembly(key, &analysis.compact(self.cache_fields)) {
                 analysis.cache_warning = Some(e.to_string());
             }
@@ -1657,7 +1668,7 @@ impl Engine {
         finer: &[LocalSize],
         dir: &std::path::Path,
         classifier: &mut dyn FacetClassifier,
-    ) -> Result<(AssemblySolution, AssemblySolution, AssemblyConvergence), FemError> {
+    ) -> Result<Levels<AssemblySolution, AssemblyConvergence>, FemError> {
         let mut level = |settings: &Settings, name: &str, refinement: f64| {
             let level = solve_assembly_level(
                 &self.tools,
@@ -1692,35 +1703,60 @@ impl Engine {
             }
         };
         let materials: Vec<&Material> = problem.bodies.iter().map(|b| b.material).collect();
-        let mut convergence =
+        let convergence =
             assembly_convergence(&coarse, &refined, &settings.convergence, &materials);
-        if let AssemblyConvergence::Converged(r) = &convergence {
-            let weakest = r
-                .bodies
-                .get(r.governing)
-                .map_or(0.0, |b| 1.0 / b.safety_factor.value);
-            let bodies = r
-                .bodies
-                .iter()
-                .zip(coarse.bodies.iter().zip(&refined.bodies));
-            let found = bodies
-                .enumerate()
-                .find_map(|(body, (told, (coarse, refined)))| {
-                    let agreed = Agreed {
-                        coarse,
-                        refined,
-                        told,
-                        reported: weakest,
-                        settings,
-                        finer,
-                    };
-                    Some((body, agreed.too_coarse()?))
+        let bodies = || coarse.bodies.iter().zip(&refined.bodies);
+        let places: Vec<(usize, TooCoarse)> = match &convergence {
+            AssemblyConvergence::Converged(r) => {
+                let weakest = r.bodies.get(r.governing);
+                let reported = weakest.map_or(0.0, |b| 1.0 / b.safety_factor.value);
+                let settled = weakest.is_some_and(|b| b.settled());
+                let agreed = bodies().zip(&r.bodies).enumerate();
+                let agreed = agreed.map(|(body, ((coarse, refined), told))| Agreed {
+                    body,
+                    coarse,
+                    refined,
+                    told,
+                    reported,
+                    settled,
+                    settings: &joined,
+                    finer,
                 });
-            if let Some((body, detail)) = found {
-                convergence = AssemblyConvergence::TooCoarse { body, detail };
+                let of = |a: Agreed<'_>| a.too_coarse().into_iter().map(move |t| (a.body, t));
+                agreed.flat_map(of).collect()
             }
+            _ => Vec::new(),
+        };
+        let stiff_infill = match &convergence {
+            AssemblyConvergence::Converged(_) => {
+                let infill = |(_, t): &(usize, TooCoarse)| t.cause == CoarseCause::InfillBehindWall;
+                places.iter().any(infill)
+            }
+            _ => {
+                let bodies = refined.bodies.iter().zip(&problem.bodies);
+                let [work, more] = bodies
+                    .map(|(s, b)| work_and_more(s, b.material, b.print))
+                    .fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+                more > settings.convergence.deflection_tolerance * work
+            }
+        };
+        Ok(Levels {
+            deflects_more: stiff_infill,
+            places,
+            coarse,
+            refined,
+            convergence,
+        })
+    }
+}
+
+impl Levels<AssemblySolution, AssemblyConvergence> {
+    fn found<'a>(&'a self, settings: &'a Settings) -> Found<'a> {
+        Found {
+            places: &self.places,
+            refined: self.refined.bodies.iter().map(|b| &b.field.mesh).collect(),
+            settings,
         }
-        Ok((coarse, refined, convergence))
     }
 }
 
@@ -1794,6 +1830,26 @@ pub(crate) mod tests {
         let m = material();
         let materials = vec![&m; coarse.bodies.len()];
         assembly_convergence(coarse, refined, &ConvergencePolicy::default(), &materials)
+    }
+
+    #[test]
+    fn the_quantity_that_grows_is_the_same_in_every_order_of_the_bodies() {
+        // One body's stress grows, another's deflection, a third's stress more than the first's.
+        let base = || sol(10.0, 1.0, 1.0, 0.0);
+        let grown = [
+            sol(12.0, 1.0, 1.0, 1.0),
+            sol(10.0, 1.0, 1.2, 2.0),
+            sol(14.0, 1.0, 1.0, 3.0),
+        ];
+        for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1], [1, 0, 2]] {
+            let refined = order.map(|i: usize| grown[i].clone()).to_vec();
+            let said = judge(&level(vec![base(); 3], vec![]), &level(refined, vec![]));
+            let AssemblyConvergence::NonConverged { body, detail } = said else {
+                panic!("{said:?}");
+            };
+            assert_eq!(detail.quantity, Quantity::MaxVonMises, "{order:?}");
+            assert_eq!(body.map(|b| order[b]), Some(2), "{order:?}");
+        }
     }
 
     #[test]

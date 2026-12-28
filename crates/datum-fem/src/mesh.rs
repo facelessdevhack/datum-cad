@@ -107,11 +107,16 @@ pub const DEFAULT_CURVATURE_ELEMENTS: u32 = 12;
 /// meshed at the floor.
 pub const DEFAULT_CURVATURE_MIN_FRACTION: f64 = 0.25;
 
-/// A hole or an inner rounding of the part.
+/// A hole or an inner rounding of a part.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InnerRound {
+    /// The body it is in: an index into [`crate::assembly::AssemblyProblem::bodies`], 0 for a single
+    /// part.
+    pub body: usize,
     /// The radius of the hole, or of the rounding, mm.
     pub radius: f64,
+    /// Its longest edge, mm.
+    pub length: f64,
     /// Points on its edges, mm.
     pub points: Vec<Vec3>,
 }
@@ -220,6 +225,16 @@ pub struct MeshOptions {
     pub timeout: Duration,
 }
 
+/// The size, mm, below which gmsh makes no element for a curvature: one for the whole model, so a
+/// [`LocalSize`] lowers it everywhere. `None` without curvature sizing.
+pub(crate) fn curvature_floor(
+    curvature: Option<CurvatureSizing>,
+    local: &[LocalSize],
+) -> Option<f64> {
+    let sizes = local.iter().map(|l| l.size);
+    curvature.map(|c| sizes.fold(c.min_size, f64::min))
+}
+
 /// A second-order tetrahedral mesh.
 ///
 /// Element node order is the CalculiX `C3D10` / VTK `QUADRATIC_TETRA` order:
@@ -268,6 +283,12 @@ impl TetMesh {
         let b = sub(p(2), p(0));
         let c = sub(p(3), p(0));
         dot(cross(a, b), c) / 6.0
+    }
+
+    /// mm³.
+    pub(crate) fn volume(&self) -> f64 {
+        let elements = 0..self.elements.len();
+        elements.map(|e| self.corner_volume(e).abs()).sum()
     }
 
     /// Centroid of element `e` (mean of its corners), mm.
@@ -497,7 +518,14 @@ fn option_lines(options: &[(&str, &str)]) -> String {
 /// diagonal of the model's box, whatever `Mesh.MeshSizeMax` is.
 const GMSH_POINT_SIZE: f64 = 0.1;
 
-fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
+#[derive(Clone, Copy, PartialEq)]
+enum Wanted {
+    Mesh,
+    /// The number of tetrahedra only. Nothing is written.
+    Count,
+}
+
+fn driver_script(geometry: &Geometry, opts: &MeshOptions, wanted: Wanted) -> String {
     let load = match geometry {
         Geometry::Step(_) => "Merge \"model.step\";".to_string(),
         #[cfg(feature = "geo-script")]
@@ -505,12 +533,30 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
     };
     let h = opts.size;
     // Curvature sizing (0 = off) and its floor.
-    let (per_turn, floor) = match opts.curvature {
-        Some(c) => (
-            c.elements_per_turn,
-            opts.local.iter().map(|l| l.size).fold(c.min_size, f64::min),
+    let per_turn = opts.curvature.map_or(0, |c| c.elements_per_turn);
+    let floor = curvature_floor(opts.curvature, &opts.local).unwrap_or(0.0);
+    let cap = opts.element_cap;
+    let make = match wanted {
+        Wanted::Mesh => format!(
+            "Mesh 3;\n\
+             Printf(\"DATUM_TETRAHEDRA %.17g\", Mesh.NbTetrahedra);\n\
+             If (Mesh.NbTetrahedra > {cap})\n  Exit;\nEndIf\n\
+             Save \"mesh.msh\";\nPrintf(\"DATUM_SAVED\");"
         ),
-        None => (0, 0.0),
+        Wanted::Count => {
+            let stop_above = |made: &str| {
+                format!(
+                    "If ({made} > {cap})\n  Printf(\"DATUM_CAP_EXCEEDED %.17g\", {made});\n  \
+                     Exit;\nEndIf\n"
+                )
+            };
+            format!(
+                "Mesh.ElementOrder = 1;\nMesh 1;\n{}Mesh 2;\n{}Mesh 3;\n\
+                 Printf(\"DATUM_TETRAHEDRA %.17g\", Mesh.NbTetrahedra);",
+                stop_above("Mesh.NbNodes"),
+                stop_above("Mesh.NbTriangles")
+            )
+        }
     };
     let largest = if opts.refinement < 1.0 {
         format!(
@@ -569,14 +615,11 @@ Physical Volume(1) = {{datum_vols()}};
 {largest}
 Mesh.MeshSizeMin = {floor:e};
 Mesh.MeshSizeFromCurvature = {per_turn};
-{fields}{mesh}Mesh 3;
-Save "mesh.msh";
-Printf("DATUM_SAVED");
+{fields}{mesh}{make}
 "#,
         import = option_lines(PINNED_IMPORT_OPTIONS),
         mesh = option_lines(PINNED_MESH_OPTIONS),
         k = TETS_PER_CUBIC_SIZE,
-        cap = opts.element_cap,
     )
 }
 
@@ -633,12 +676,38 @@ pub fn mesh_geometry(
     opts: &MeshOptions,
     work_dir: &Path,
 ) -> Result<TetMesh, FemError> {
+    run_driver(tools, geometry, opts, work_dir, Wanted::Mesh)?;
+    let msh = work_dir.join("mesh.msh");
+    let text = std::fs::read_to_string(&msh)
+        .map_err(|e| FemError::io(format!("read {}", msh.display()), e))?;
+    parse_msh(&text, opts.element_cap)
+}
+
+/// About how many tetrahedra [`mesh_geometry`] makes. [`FemError::ElementCapExceeded`] (`estimated`)
+/// where the edges alone have more nodes than the cap, or the surface more triangles.
+pub(crate) fn count_tetrahedra(
+    tools: &Toolchain,
+    geometry: &Geometry,
+    opts: &MeshOptions,
+    work_dir: &Path,
+) -> Result<u64, FemError> {
+    run_driver(tools, geometry, opts, work_dir, Wanted::Count)
+}
+
+/// The number of tetrahedra made.
+fn run_driver(
+    tools: &Toolchain,
+    geometry: &Geometry,
+    opts: &MeshOptions,
+    work_dir: &Path,
+    wanted: Wanted,
+) -> Result<u64, FemError> {
     check_options(opts)?;
     let model = work_dir.join(geometry.file_name());
     std::fs::write(&model, geometry.content_bytes())
         .map_err(|e| FemError::io(format!("write {}", model.display()), e))?;
     let driver = work_dir.join("driver.geo");
-    std::fs::write(&driver, driver_script(geometry, opts))
+    std::fs::write(&driver, driver_script(geometry, opts, wanted))
         .map_err(|e| FemError::io(format!("write {}", driver.display()), e))?;
     let msh = work_dir.join("mesh.msh");
     let _ = std::fs::remove_file(&msh);
@@ -662,7 +731,11 @@ pub fn mesh_geometry(
         .lines()
         .filter(|l| l.trim_start().starts_with("Error"))
         .collect();
-    if out.code != Some(0) || !log.contains("DATUM_SAVED") || !msh.exists() || !errors.is_empty() {
+    let made = marker_value(&log, "DATUM_TETRAHEDRA").map(|n| n as u64);
+    let over = made.filter(|&n| n > opts.element_cap);
+    let saved = log.contains("DATUM_SAVED") && msh.exists();
+    let done = made.filter(|_| over.is_some() || saved || wanted == Wanted::Count);
+    let (Some(made), Some(0), true) = (done, out.code, errors.is_empty()) else {
         let detail = if errors.is_empty() {
             format!(
                 "gmsh exited with {:?} without writing a mesh (see {})",
@@ -673,10 +746,15 @@ pub fn mesh_geometry(
             errors.join("; ")
         };
         return Err(FemError::MeshFailed { detail });
+    };
+    match over.filter(|_| wanted == Wanted::Mesh) {
+        Some(count) => Err(FemError::ElementCapExceeded {
+            count,
+            cap: opts.element_cap,
+            estimated: false,
+        }),
+        None => Ok(made),
     }
-    let text = std::fs::read_to_string(&msh)
-        .map_err(|e| FemError::io(format!("read {}", msh.display()), e))?;
-    parse_msh(&text, opts.element_cap)
 }
 
 fn marker_value(log: &str, marker: &str) -> Option<f64> {
@@ -1034,7 +1112,7 @@ mod tests {
             element_cap: 1000,
             timeout: Duration::from_secs(60),
         };
-        let script = driver_script(&Geometry::Step(Vec::new()), &opts);
+        let script = driver_script(&Geometry::Step(Vec::new()), &opts, Wanted::Mesh);
         let line_of = |needle: &str| {
             let hits: Vec<usize> = script
                 .lines()
@@ -1087,6 +1165,7 @@ mod tests {
                 curvature: None,
                 ..opts.clone()
             },
+            Wanted::Mesh,
         );
         assert!(off.contains("Mesh.MeshSizeMin = 0e0;\n"), "{off}");
         assert!(off.contains("Mesh.MeshSizeFromCurvature = 0;\n"), "{off}");
