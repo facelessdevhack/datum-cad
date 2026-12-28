@@ -54,8 +54,9 @@ impl Way {
 /// Nowhere on the way a pair is known to be nearer (mm).
 fn least(g: &PairGap) -> f64 {
     match g.nearest {
-        Nearest::Seen { least, .. } | Nearest::Unmeasured { least } => least.max(0.0),
-        Nearest::Beyond => GAP_MM,
+        Nearest::Seen { least, .. } | Nearest::Beyond { least } | Nearest::Unmeasured { least } => {
+            least.max(0.0)
+        }
     }
 }
 
@@ -107,7 +108,7 @@ impl<'s> Group<'s> {
             judged.remove(&m);
             let list = match g.nearest {
                 Nearest::Seen { .. } => &mut group.seen,
-                Nearest::Beyond => &mut group.beyond,
+                Nearest::Beyond { .. } => &mut group.beyond,
                 Nearest::Unmeasured { .. } => &mut group.unmeasured,
             };
             list.push(g.clone());
@@ -163,10 +164,10 @@ impl<'s> Group<'s> {
     /// The least that any pair may have. `None`: nothing is known of one of them, or it collides.
     fn least(&self) -> Option<f64> {
         let unknown = |g| least(g) <= 0.0;
-        if !self.collide.is_empty() || self.unmeasured.iter().any(unknown) {
+        let all = [&self.seen, &self.beyond, &self.unmeasured];
+        if !self.collide.is_empty() || all.iter().copied().flatten().any(unknown) {
             return None;
         }
-        let all = [&self.seen, &self.beyond, &self.unmeasured];
         all.into_iter().flatten().map(least).reduce(f64::min)
     }
 
@@ -207,7 +208,7 @@ impl<'s> Group<'s> {
                     all => format!("; {} of {all} pairs do", self.collide.len()),
                 };
                 format!(
-                    "`{}` / `{}` — they collide, {there}{count}",
+                    "`{}` / `{}` — they collide, {there}{count}{not_measured}",
                     name(p.a),
                     name(p.b)
                 )
@@ -361,7 +362,10 @@ fn main() {
     }
 
     fn told(gaps: &[Nearest]) -> (String, Value) {
-        let (design, sweep, pairs) = swept(gaps);
+        said(swept(gaps))
+    }
+
+    fn said((design, sweep, pairs): (Design, Sweep, BTreeSet<(usize, usize)>)) -> (String, Value) {
         let required = BTreeMap::from([((ShapeId(3), ShapeId(4)), pairs)]);
         let all = ways(&design, &sweep, &required, 1, |m| format!("p{m}"));
         let [way] = &all[..] else { panic!("{all:?}") };
@@ -383,6 +387,8 @@ fn main() {
         Nearest::Seen { gap, at, least }
     }
 
+    const BEYOND: Nearest = Nearest::Beyond { least: GAP_MM };
+
     fn unmeasured(least: f64) -> Nearest {
         Nearest::Unmeasured { least }
     }
@@ -396,7 +402,7 @@ fn main() {
             seen(0.9, 1.0, 0.8),
             unmeasured(1.5),
             seen(0.5, 4.0, 0.45),
-            Nearest::Beyond,
+            BEYOND,
             unmeasured(1.2),
         ]);
         assert_eq!(
@@ -406,7 +412,7 @@ fn main() {
         );
         assert_eq!(record, json!([5, 2, "p0", "p3", 0.5, 4.0, 0.45]));
         // Nothing is known of one: the least gap of them all is not known either.
-        let (text, record) = told(&[Nearest::Beyond, unmeasured(0.0), Nearest::Beyond]);
+        let (text, record) = told(&[BEYOND, unmeasured(0.0), BEYOND]);
         assert_eq!(
             text,
             "2 pairs — at no sample of rail #0 nearer than 2mm; 1 more pair not measured"
@@ -459,7 +465,7 @@ fn main() {
     // seam=Group::told; no_claim=none
     #[test]
     fn a_gap_beyond_the_limit_is_no_smallest_one() {
-        let (text, record) = told(&[Nearest::Beyond, seen(2.3, 4.0, 1.7)]);
+        let (text, record) = told(&[BEYOND, seen(2.3, 4.0, 1.7)]);
         assert_eq!(
             text,
             "2 pairs — at no measured sample of rail #0 nearer than 2mm, but it may be down to 1.700mm"
@@ -492,5 +498,22 @@ fn main() {
             <(Status, Vec<Way>)>::decode(&bytes[..bytes.len() - 1]),
             None
         );
+    }
+
+    // Value: protects=beside a pair that collides the pairs that were not measured are counted in the
+    // line as in the record; fails_when=the line has the collisions alone; why_new=no other test has
+    // both; seam=Group::text; no_claim=none
+    #[test]
+    fn what_was_not_measured_is_counted_beside_a_collision() {
+        let (design, mut sweep, mut pairs) = swept(&[unmeasured(0.0)]);
+        sweep.pairs.push(PairMotion::colliding(0, 2, 6.0));
+        pairs.insert((0, 2));
+        let (text, record) = said((design, sweep, pairs));
+        assert_eq!(
+            text,
+            "`p0` / `p2` — they collide, with rail #0 at 6.000mm; 1 of 2 pairs do; 1 more pair \
+             not measured"
+        );
+        assert_eq!(record[1], 1);
     }
 }

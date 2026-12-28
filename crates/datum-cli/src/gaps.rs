@@ -91,7 +91,7 @@ impl<'s> Others<'s> {
         let (mut near, mut wide, mut unmeasured, mut beyond) = (vec![], vec![], vec![], 0);
         for g in sweep.gaps.iter().filter(|g| !named.contains(&members(g))) {
             match g.nearest {
-                Nearest::Beyond => beyond += 1,
+                Nearest::Beyond { .. } => beyond += 1,
                 Nearest::Seen { gap, .. } if gap < NEAR_MM => near.push((nearness(gap, g), g)),
                 Nearest::Unmeasured { least } if least < NEAR_MM => unmeasured.push(g),
                 Nearest::Seen { gap: from, .. } | Nearest::Unmeasured { least: from } => {
@@ -141,7 +141,7 @@ impl<'s> Others<'s> {
                     };
                     format!("smallest gap seen {gap:.3}mm, with {drive} at {there}{bound}")
                 }
-                Nearest::Beyond => format!("at no sample nearer than {GAP_MM:.0}mm"),
+                Nearest::Beyond { .. } => format!("at no sample nearer than {GAP_MM:.0}mm"),
                 Nearest::Unmeasured { least } => format!("gap not measured{}", at_least(least)),
             };
             format!("{} — {said}", names(g, &name))

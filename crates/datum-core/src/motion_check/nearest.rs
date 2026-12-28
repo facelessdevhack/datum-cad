@@ -92,8 +92,9 @@ impl Looked {
 pub enum Nearest {
     /// No gap was measured; it is not smaller than `least` (as [`Nearest::Seen::least`]).
     Unmeasured { least: f64 },
-    /// At [`GAP_MM`] or more at every sample.
-    Beyond,
+    /// At [`GAP_MM`] or more at every sample; on the whole travel, between the samples too, not
+    /// smaller than `least` (as [`Nearest::Seen::least`], at most [`GAP_MM`]).
+    Beyond { least: f64 },
     /// The smallest gap measured. ([`GAP_MM`] or more where a sample that may be nearer was not
     /// measured.)
     Seen {
@@ -277,7 +278,7 @@ pub(super) fn gaps(
             }
         }
         if pair.lowest_between().is_none_or(|(_, low)| low >= GAP_MM) {
-            out[pair.at].nearest = Nearest::Beyond;
+            out[pair.at].nearest = Nearest::Beyond { least: GAP_MM };
         } else {
             open.push(pair);
         }
@@ -702,7 +703,9 @@ impl Pair {
             .lowest_between()
             .map_or(self.lowest(), |(_, low)| low.min(self.lowest()));
         match told {
-            _ if known && self.lowest() >= GAP_MM - SAME_MM => Nearest::Beyond,
+            _ if known && self.lowest() >= GAP_MM - SAME_MM => Nearest::Beyond {
+                least: least.min(GAP_MM),
+            },
             Some((gap, q)) => Nearest::Seen {
                 gap,
                 at: s.shown.value(q),

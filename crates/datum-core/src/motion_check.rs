@@ -156,6 +156,23 @@ pub struct PairMotion {
     pub detail: String,
 }
 
+impl PairMotion {
+    /// A pair that collides first at the driver value `at`, for the tests of what a report says.
+    #[doc(hidden)]
+    pub fn colliding(a: usize, b: usize, at: f64) -> PairMotion {
+        PairMotion {
+            a,
+            b,
+            status: Status::Fail,
+            certified: false,
+            min_separation: None,
+            at: Some(at),
+            looked: Vec::new(),
+            detail: String::new(),
+        }
+    }
+}
+
 /// One swept motion.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sweep {

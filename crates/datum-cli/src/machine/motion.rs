@@ -194,7 +194,7 @@ impl Machine<'_> {
         // Smallest seen and where, and what it is nowhere below.
         let (seen, at, least) = match gap.map(|g| g.nearest) {
             Some(Nearest::Seen { gap, at, least }) => (Some(gap), Some(at), Some(least)),
-            Some(Nearest::Beyond) => (None, None, Some(GAP_MM)),
+            Some(Nearest::Beyond { .. }) => (None, None, Some(GAP_MM)),
             Some(Nearest::Unmeasured { least }) => (None, None, Some(least).filter(|l| *l > 0.0)),
             None => (None, None, None),
         };

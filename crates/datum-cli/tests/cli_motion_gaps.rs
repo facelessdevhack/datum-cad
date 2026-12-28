@@ -232,6 +232,27 @@ fn a_sample_just_under_two_millimetres_is_not_denied() {
     }
 }
 
+// Value: protects=the record of a requirement never says more of the gap than is known between the samples: a shoe passes a rib at 1.999 mm between two samples that are 2.01 mm over the bed; fails_when="no sample nearer than 2mm" is written as a gap of 2 mm at least; why_new=as above; seam=Nearest::Beyond to Way::record; no_claim=none
+#[test]
+fn the_record_does_not_take_the_samples_for_the_way() {
+    let source = slide(
+        512.0,
+        "block(-0.01mm, -2mm, 2.01mm, 0.02mm, 4mm, 40mm)",
+        "let bed = fuse(block(-10mm, -5mm, -5mm, 542mm, 10mm, 5mm), block(12.115mm, -5mm, -1mm, 0.02mm, 10mm, 1.011mm));
+         obligation(clearance(car, bed) >= 0.1mm, fdm);",
+        "bed",
+    );
+    for meshes in [true, false] {
+        let text = assembly(&source, &["--json"], meshes);
+        let record = (text.lines())
+            .find(|l| l.contains("\"on_the_way\":"))
+            .unwrap_or_else(|| panic!("{text}"));
+        let record: serde_json::Value = serde_json::from_str(record).unwrap();
+        let bound = &record["on_the_way"][0]["gap_at_least_mm"];
+        assert!(bound.as_f64().is_none_or(|b| b <= 1.999 + 1e-6), "{record}");
+    }
+}
+
 // Value: protects=where the measurements run out the line says how near the pair may come elsewhere, and never that it stays beyond 2 mm; fails_when=the smallest of the gaps measured so far decides; why_new=as above; seam=ALONE measurements of a long flat pair without meshes; no_claim=none
 #[test]
 fn measurements_that_run_out_claim_nothing() {
