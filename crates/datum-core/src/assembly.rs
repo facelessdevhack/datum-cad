@@ -2029,7 +2029,7 @@ impl LooseReason {
         match self {
             LooseReason::NoGroundPath => "no path to ground",
             LooseReason::ResidualFreedom => "residual free motion",
-            LooseReason::PendingRetention => "nest retention not yet proven",
+            LooseReason::PendingRetention => "not proven to be held",
             LooseReason::Unretained => "not retained in its nest",
             LooseReason::SlidesOff => "free to slide off its pin / guide",
         }
