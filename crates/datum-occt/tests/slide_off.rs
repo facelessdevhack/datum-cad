@@ -186,10 +186,9 @@ fn hub_on_a_pin(r: &mut Random) -> Drawn {
         .map(|k| gap + 0.01 * f64::from(k))
         .take_while(|s| *s < off);
     let left = over.map(|over| over - closest.map(aside).fold(f64::INFINITY, f64::min));
-    // (The 0.2 mm its bore leaves it are a fit: they are not judged.)
-    let caught = left.is_none_or(|left| left > -0.2);
-    // (Moved aside it must share more than 3 mm³: a rim that deep in the tab, and some room.)
-    let sure = left.is_none_or(|left| left > 1.5 + (3.0 / (5.96 * thick)).powf(2.0 / 3.0));
+    let caught = left.is_none_or(|left| left > 0.0);
+    // (Drawn, it must share more than 1 mm³ to be stopped at all: a rim that deep in the tab.)
+    let sure = left.is_none_or(|left| left > 0.1 + (1.0 / (5.96 * thick)).powf(2.0 / 3.0));
     let mut body = String::new();
     let mut base = vec![
         "slab(-20mm, 40mm, -20mm, 20mm, -5mm, 0mm)".to_string(),
@@ -416,6 +415,279 @@ fn a_part_is_loose_exactly_when_it_leaves_its_guide_before_its_stop() {
             }
         }
     }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A convex shape in plan view, and from where to where it stands.
+#[derive(Clone)]
+struct Slab {
+    corners: Vec<[f64; 2]>,
+    from: f64,
+    to: f64,
+}
+
+/// A bar `wide` across from `a` to `b` mm along the direction `angle` (rad).
+fn bar(a: f64, b: f64, wide: f64, angle: f64, (from, to): (f64, f64)) -> Slab {
+    let (s, c) = angle.sin_cos();
+    let h = wide / 2.0;
+    let corner = |(x, y): (f64, f64)| [x * c - y * s, x * s + y * c];
+    let corners = [(a, -h), (b, -h), (b, h), (a, h)].map(corner).to_vec();
+    Slab { corners, from, to }
+}
+
+fn disc(r: f64, (from, to): (f64, f64)) -> Slab {
+    let corner = |k: i32| {
+        let (s, c) = (std::f64::consts::TAU * f64::from(k) / 64.0).sin_cos();
+        [r * c, r * s]
+    };
+    let corners = (0..64).map(corner).collect();
+    Slab { corners, from, to }
+}
+
+impl Slab {
+    /// How deep (mm) the two lie in each other in plan view, this one turned by `by`; negative: how
+    /// far they are apart at least.
+    fn deep(&self, by: f64, other: &Slab) -> f64 {
+        let (s, c) = by.sin_cos();
+        let own: Vec<[f64; 2]> = (self.corners.iter())
+            .map(|[x, y]| [x * c - y * s, x * s + y * c])
+            .collect();
+        let past = |a: &[[f64; 2]], b: &[[f64; 2]]| {
+            let mut least = f64::INFINITY;
+            for (k, p) in a.iter().enumerate() {
+                let q = a[(k + 1) % a.len()];
+                let len = (q[0] - p[0]).hypot(q[1] - p[1]);
+                let n = [(q[1] - p[1]) / len, (p[0] - q[0]) / len];
+                let far = |v: &[f64; 2]| -(n[0] * (v[0] - p[0]) + n[1] * (v[1] - p[1]));
+                least = least.min(b.iter().map(far).fold(f64::NEG_INFINITY, f64::max));
+            }
+            least
+        };
+        past(&own, &other.corners).min(past(&other.corners, &own))
+    }
+}
+
+/// The steps in which the drawing of a lever is turned (rad).
+const HALF_DEGREE: f64 = std::f64::consts::PI / 360.0;
+/// The play of the lever on its pin (mm, to one side).
+const PLAY_MM: f64 = 0.2;
+
+/// A lever (a boss with up to three arms) on a pin, under up to four bars that reach in from a wall
+/// all round, at different heights; some of them as far as the boss. With a range or without; either
+/// part on the ground.
+struct Lever {
+    src: String,
+    arms: Vec<Slab>,
+    bars: Vec<Slab>,
+    /// The turns it can make, in steps of [`HALF_DEGREE`].
+    turns: std::ops::RangeInclusive<i64>,
+    free: bool,
+    off: f64,
+    turned: bool,
+}
+
+fn lever_under_bars(r: &mut Random) -> Lever {
+    let (foot, thick) = (r.mm(2.0, 4.0), r.mm(3.0, 7.0));
+    let own = (foot, foot + thick);
+    let boss = r.mm(6.5, 11.0);
+    let mut arms = vec![disc(boss, own)];
+    let mut hub = vec![format!("cylinder({}mm, {thick}mm, datum_z())", 2.0 * boss)];
+    for _ in 0..r.next() % 4 {
+        let (long, wide, at) = (r.mm(14.0, 30.0), r.mm(3.0, 9.0), r.mm(0.0, 360.0));
+        arms.push(bar(0.0, long, wide, at.to_radians(), own));
+        hub.push(format!(
+            "rotate(slab(0mm, {long}mm, {}mm, {}mm, 0mm, {thick}mm), 0, 0, 1, {at}deg)",
+            -wide / 2.0,
+            wide / 2.0
+        ));
+    }
+    let mut bars = Vec::new();
+    let mut base = vec![
+        "slab(-46mm, 46mm, -46mm, 46mm, -5mm, 0mm)".to_string(),
+        "cut(move(cylinder(90mm, 41mm, datum_z()), 0mm, 0mm, -1mm), move(cylinder(70mm, 43mm, datum_z()), 0mm, 0mm, -2mm))".to_string(),
+    ];
+    let level = r.one_in(2).then(|| own.1 + r.mm(0.5, 6.0));
+    for _ in 0..1 + r.next() % 4 {
+        let from = level.unwrap_or(own.1 + r.mm(0.5, 8.0));
+        let (inner, wide, tall) = (r.mm(5.0, 28.0), r.mm(3.0, 30.0), r.mm(0.5, 5.0));
+        let at = r.mm(0.0, 360.0);
+        let to = from + tall;
+        bars.push(bar(inner, 36.0, wide, at.to_radians(), (from, to)));
+        base.push(format!(
+            "rotate(slab({inner}mm, 36mm, {}mm, {}mm, {from}mm, {to}mm), 0, 0, 1, {at}deg)",
+            -wide / 2.0,
+            wide / 2.0
+        ));
+    }
+    let top = own.1 + r.mm(3.0, 16.0);
+    base.push(format!(
+        "move(cylinder(8mm, {}mm, datum_z()), 0mm, 0mm, -1mm)",
+        top + 1.0
+    ));
+    // (The wall and the floor hold nothing: the floor is under it.)
+    let turned = r.one_in(3);
+    let free = r.one_in(2);
+    let (kind, turns) = if free {
+        ("pivot(p, h)".to_string(), 0..=719)
+    } else {
+        let (lo, hi) = (r.next() % 120, 1 + r.next() % 120);
+        let turns = -(lo as i64) * 2..=(hi as i64) * 2;
+        (format!("pivot(p, h, -{lo}deg, {hi}deg)"), turns)
+    };
+    let mut body = format!(
+        "    let base = {};
+",
+        one_part(&base, r)
+    );
+    body += &format!(
+        "    let hub = move(cut({}, move(cylinder(8.4mm, 30mm, datum_z()), 0mm, 0mm, -1mm)), 0mm, 0mm, {foot}mm);
+",
+        match &hub[..] {
+            [one] => one.clone(),
+            all => format!("fuse({})", all.join(", ")),
+        }
+    );
+    body += &format!(
+        "    let p = provide(base.pin, Fit {{ d: 8mm }}, move(cylinder(8mm, {thick}mm, datum_z()), 0mm, 0mm, {foot}mm));
+    let h = provide(hub.bore, Fit {{ d: 8.4mm }}, move(cylinder(8.4mm, {thick}mm, datum_z()), 0mm, 0mm, {foot}mm));
+    {kind};
+"
+    );
+    Lever {
+        src: machine(&body, ["base, hub", "hub, base"][usize::from(turned)]),
+        arms,
+        bars,
+        turns,
+        free,
+        off: top - foot,
+        turned,
+    }
+}
+
+impl Lever {
+    /// How deep (mm) the lever lies in a bar when it is turned so far and lifted by `s`.
+    fn deep(&self, turn: i64, s: f64) -> f64 {
+        let mut most = f64::NEG_INFINITY;
+        for arm in &self.arms {
+            for bar in &self.bars {
+                if arm.from + s < bar.to && bar.from < arm.to + s {
+                    most = most.max(arm.deep(turn as f64 * HALF_DEGREE, bar));
+                }
+            }
+        }
+        most
+    }
+
+    /// The heights at which something begins or ends, and one in every stretch between two of them.
+    fn heights(&self) -> Vec<f64> {
+        let own = &self.arms[0];
+        let mut at: Vec<f64> = (self.bars.iter())
+            .flat_map(|b| [b.from - own.to, b.to - own.from])
+            .filter(|s| (0.0..self.off).contains(s))
+            .chain([0.0, self.off])
+            .collect();
+        at.sort_by(f64::total_cmp);
+        at.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect()
+    }
+
+    /// Whether every angle is shut at one height by more than `by` mm.
+    fn walled(&self, by: f64) -> bool {
+        (self.heights().iter()).any(|&s| self.turns.clone().all(|t| self.deep(t, s) > by))
+    }
+
+    /// Whether the lever gets off its pin, turned and lifted in any order, where it may lie up to
+    /// `by` mm deep in a bar.
+    fn gets_off(&self, by: f64) -> bool {
+        let n = self.turns.clone().count();
+        let first = *self.turns.start();
+        let open = |k: usize, s: f64| self.deep(first + k as i64, s) < by;
+        let mut here: Vec<bool> = (0..n).map(|k| k as i64 + first == 0).collect();
+        for s in self.heights() {
+            let mut next: Vec<bool> = (0..n).map(|k| here[k] && open(k, s)).collect();
+            // It turns there as far as it can.
+            for _ in 0..2 {
+                for k in (0..2 * n).chain((0..2 * n).rev()) {
+                    let beside = |k: usize| self.free || k % n != 0;
+                    let k = k % n;
+                    if next[k] {
+                        let up = (k + 1) % n;
+                        if beside(k + 1) && open(up, s) {
+                            next[up] = true;
+                        }
+                        let down = (k + n - 1) % n;
+                        if beside(k) && open(down, s) {
+                            next[down] = true;
+                        }
+                    }
+                }
+            }
+            here = next;
+        }
+        here.contains(&true)
+    }
+
+    /// How many steps next to each other the lever can be turned to and lifted straight off with
+    /// `by` mm to spare.
+    fn straight(&self, by: f64) -> usize {
+        let heights = self.heights();
+        let (mut most, mut run) = (0, 0);
+        for t in self.turns.clone() {
+            let clear = heights.iter().all(|&s| self.deep(t, s) < -by);
+            run = if clear { run + 1 } else { 0 };
+            most = most.max(run);
+        }
+        most
+    }
+}
+
+// Value: protects=a stop holds a part that turns only where it is in the way at every angle the part
+// can turn to and wherever its play lets it be, judged against the drawing in plan view: random
+// levers under bars at different heights, free and ranged; one that is loose names an angle at which the drawing shows it clear; fails_when=the drawn angle alone is judged
+// (issue #374: held, a false pass), a bar that covers the whole range counts as none, or an angle is
+// named at which the lever hits a bar; why_new=nothing turned the part before; seam=none;
+// no_claim=a lever caught by less than its play and 0.3 mm, one that has to turn between two
+// heights to get off, and one that is free over less than two of 24 steps of its turn (undecided)
+#[test]
+fn a_lever_is_held_exactly_when_it_is_at_every_angle() {
+    let mut wrong = Vec::new();
+    let mut counts = [0usize; 4];
+    for seed in 0..cases() {
+        let lever = lever_under_bars(&mut Random(seed * 6151 + 11));
+        let [on, back] = slides_off(&lever.src, 2);
+        let (up, why) = if lever.turned { back } else { on };
+        let steps = lever.turns.clone().count();
+        let named = why.split("turned by ").nth(1).and_then(|w| {
+            let turn: f64 = w.split("deg").next()?.parse().ok()?;
+            Some((turn * 2.0).round() as i64)
+        });
+        let right = match up {
+            // (Half a step of the drawing's turn is 0.13 mm at the end of the longest arm.)
+            Pass => !lever.gets_off(-0.15),
+            Fail => {
+                let drawn = lever.heights().iter().all(|&s| lever.deep(0, s) < 0.0);
+                let there = |t: i64| lever.heights().iter().all(|&s| lever.deep(t, s) < 0.15);
+                match named {
+                    Some(t) => there(t) && (lever.free || lever.turns.contains(&t)),
+                    None => drawn,
+                }
+            }
+            Indeterminate => !lever.walled(PLAY_MM + 0.3) && lever.straight(0.3) <= steps / 12,
+        };
+        counts[up as usize] += 1;
+        if up == Indeterminate {
+            let near = lever.walled(0.0);
+            counts[3] += usize::from(near);
+        }
+        if !right {
+            wrong.push(format!("{seed}: {up:?}, {why}\n{}", lever.src));
+        }
+    }
+    println!("pass, fail, undecided (as listed in Status), of those shut at v=0: {counts:?}");
     assert!(
         wrong.is_empty(),
         "{} wrong\n{}",
