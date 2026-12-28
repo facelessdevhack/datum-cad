@@ -17,9 +17,9 @@
 
 use super::fastener_path::Met;
 use super::{
-    advanced, between, continuous_slide_status, group_axes, place, retraction_along, rigid_path,
+    between, continuous_slide_status, group_axes, place, retraction_along, rigid_path,
     spring_judge, GeometryBackend, Handle, ScrewCut, SpringScrew, SpringSearch, Status, StepRec,
-    FASTENER_EXIT_CLEARANCE_MM,
+    Wanted, FASTENER_EXIT_CLEARANCE_MM,
 };
 use crate::diag::{Diagnostic, Severity};
 use crate::geom::BBox;
@@ -54,6 +54,24 @@ impl Stuck {
     pub(super) fn look_again(&mut self) {
         self.certain = false;
     }
+}
+
+/// A way out of a part by itself.
+#[derive(Clone, Copy, PartialEq)]
+enum Alone {
+    Straight,
+    RoundACorner,
+    /// A screw whose thread gets free.
+    Tilted,
+}
+
+/// What became of the last search for paths with turns out of one state.
+#[derive(Default)]
+pub(super) struct Paths {
+    /// Whether it asked every part and every group that may have one.
+    pub asked: bool,
+    /// The first part or base of a group that it led out.
+    pub found: Option<usize>,
 }
 
 /// What kept a screw from being tilted out in one state.
@@ -161,8 +179,7 @@ impl SpringSearch<'_> {
     pub(super) fn at_a_dead_end(&mut self, backend: &mut impl GeometryBackend, present: &[bool]) {
         if !self.stuck.certain {
             let stuck = self.some_stay(backend, present);
-            self.stuck.certain =
-                stuck && (!self.widen || self.every_path_asked || self.rigid_budget.spent());
+            self.stuck.certain = stuck && (!self.widen || self.no_path_was_found());
         }
     }
 
@@ -228,12 +245,18 @@ impl SpringSearch<'_> {
                     geom.the_place().for_each(|p| left[p] = false);
                 }
             }
-            for m in 1..geom.graph.parts.len() {
-                if left[m] && !self.fixed[m] && self.gets_out_alone(backend, m, &left) {
-                    for x in geom.with_load(&[m]) {
-                        left[x] = false;
+            // (What costs more is only asked of what is still in then.)
+            for way in [Alone::Straight, Alone::RoundACorner, Alone::Tilted] {
+                if !out.is_empty() {
+                    break;
+                }
+                for m in 1..geom.graph.parts.len() {
+                    if left[m] && !self.fixed[m] && self.gets_out_alone(backend, m, &left, way) {
+                        geom.with_load(&[m])
+                            .into_iter()
+                            .for_each(|x| left[x] = false);
+                        out.push(m);
                     }
-                    out.push(m);
                 }
             }
             if out.is_empty() {
@@ -262,16 +285,19 @@ impl SpringSearch<'_> {
             }
     }
 
-    /// Whether `m` leaves the state `left` by itself, straight, round a corner or, where its thread gets
-    /// free, tilted.
+    /// Whether `m` leaves the state `left` by itself, that `way`.
     fn gets_out_alone(
         &mut self,
         backend: &mut impl GeometryBackend,
         m: usize,
         left: &[bool],
+        way: Alone,
     ) -> bool {
-        if !self.plain(m) || self.geom.held(m, left) {
+        if !self.plain(m) || self.geom.held(m, left) || self.scene.comes_after(left, m) {
             return false;
+        }
+        if way == Alone::Tilted {
+            return self.may_be_tilted_out(backend, m, left);
         }
         let mut there = left.to_vec();
         for &r in &self.attached[m] {
@@ -285,7 +311,8 @@ impl SpringSearch<'_> {
         let everything = vec![true; left.len()];
         for k in 0..self.geom.cands[m].len() {
             let bent = self.geom.cands[m][k].pre.is_some();
-            if bent && seat || self.out_of_the_thread(left, (m, k)).is_err() {
+            let asked = bent == (way == Alone::RoundACorner) && !(bent && seat);
+            if !asked || self.out_of_the_thread(left, (m, k)).is_err() {
                 continue;
             }
             let hub =
@@ -297,7 +324,7 @@ impl SpringSearch<'_> {
                 }
             }
         }
-        self.may_be_tilted_out(backend, m, left)
+        false
     }
 
     /// Whether `m`, with what goes along, clears the springs of the state `left` on its way `k`, as far as
@@ -550,110 +577,66 @@ impl SpringSearch<'_> {
         out
     }
 
-    /// Whether some part that gets out in no order otherwise does not on a path with turns either: not
-    /// past what is there in every order, so not past more. Then there is no order. `search`: also where
-    /// that takes a search for such a path. (It costs as much as the one in the last state does.)
+    /// Whether nothing of what is left in every order leaves on a path with turns either. It is asked where
+    /// everything else has left: with more in the way there is none all the less. Then there is no order.
+    /// (`false`: there may be one, or that is not known.) Also whether that is so wherever the bought parts
+    /// go in that go along with another one: without them there is no more room for a step of their own.
+    /// (Not asked where only an order is `wanted`.)
     pub(super) fn has_no_order(
         &mut self,
         backend: &mut impl GeometryBackend,
-        whole: &[bool],
-        search: bool,
-    ) -> bool {
-        let alone = self.stay_on_their_own(backend, whole);
-        let geom = self.geom;
-        // Which kind of path may lead it out: from its place, or from the end of its thread. (Of a thread
-        // in another part that leaves nothing is asked here.)
-        let mut open = Vec::new();
-        for (m, there) in alone {
-            let from_its_place =
-                !self.scene.is_spring_seat(m) && advanced::free_to_remove(geom, &there, &[m]);
-            let turned_out = self.gets_out_of_its_thread(backend, m, &there);
-            let is_in = |s: &SpringScrew| there[s.hole] && there[s.thread];
-            if turned_out && !self.screws[m].iter().any(is_in) {
-                continue;
-            }
-            if !from_its_place && !turned_out {
-                return true;
-            }
-            open.push((m, there, from_its_place, turned_out));
-        }
-        if !search {
-            return false;
-        }
-        // (A limit of its own: what is spent here is not missing where there is an order.)
-        let limit = std::mem::replace(&mut self.rigid_budget, rigid_path::Budget::full());
-        let none = open
-            .into_iter()
-            .any(|(m, there, from_its_place, turned_out)| {
-                let mut stays = there.clone();
-                geom.with_load(&[m])
-                    .into_iter()
-                    .for_each(|x| stays[x] = false);
-                let of = |s: &[bool]| -> Vec<Handle> {
-                    let there = (0..s.len()).filter(|&x| s[x]);
-                    there.map(|x| geom.handles[x]).collect()
-                };
-                let unit: Vec<bool> = there.iter().zip(&stays).map(|(a, b)| *a && !b).collect();
-                let bodies = [of(&unit), of(&stays)];
-                if self.judged.no_path.borrow().contains(&bodies) {
-                    return true;
-                }
-                if self.rigid_budget.spent() {
-                    return false;
-                }
-                let unmeasured = self.unmeasured_paths.len();
-                let found = [true, false].into_iter().any(|quick| {
-                    let mut path = || self.path_out(backend, &[m], (&there, &stays), quick);
-                    let found = from_its_place && !matches!(path(), Ok(None));
-                    found
-                        || turned_out
-                            && !matches!(
-                                self.threaded_path_out(backend, &there, m, quick),
-                                Ok(None)
-                            )
-                });
-                // (A path that could not be measured is not ruled out.)
-                let found = found || self.unmeasured_paths.len() > unmeasured;
-                self.unmeasured_paths.truncate(unmeasured);
-                if !found {
-                    self.judged.no_path.borrow_mut().insert(bodies);
-                }
-                !found
-            });
-        self.rigid_budget = limit;
-        none
-    }
-
-    /// [`Self::has_no_order`] of a machine without the bought parts that go along with another one: then
-    /// there is none either with a step for each of them.
-    pub(super) fn has_no_order_without_the_bought(
-        &mut self,
-        backend: &mut impl GeometryBackend,
-        whole: &[bool],
-    ) -> bool {
+        wanted: Wanted,
+    ) -> [bool; 2] {
+        let Some(left) = self.stuck.left.clone() else {
+            return [false; 2];
+        };
         let geom = self.geom;
         let bought = |x: usize| match geom.item(x) {
             Some(item) => item.members.iter().any(|&m| geom.aboard.goes_along(m)),
             None => geom.aboard.goes_along(x),
         };
-        let without = |state: &[bool]| -> Vec<bool> {
-            let there = state.iter().enumerate();
-            there.map(|(x, s)| *s && !bought(x)).collect()
-        };
-        let whole = without(whole);
-        let known = self.stuck.left.take();
-        let Some(left) = known.as_deref().map(without) else {
-            return false;
-        };
+        let mut without = left.clone();
+        (0..left.len())
+            .filter(|&x| bought(x))
+            .for_each(|x| without[x] = false);
+        if without == left || wanted == Wanted::Order {
+            return [self.leaves_on_no_path(backend, &left); 2];
+        }
         let attached = vec![Vec::new(); self.attached.len()];
         let attached = std::mem::replace(&mut self.attached, attached);
-        let left = self.left_in_every_order(backend, &left);
-        let some = self.stays(&left).next().is_some();
-        self.stuck.left = Some(left);
-        let none = some && self.has_no_order(backend, &whole, false);
+        let without = self.left_in_every_order(backend, &without);
+        let for_all = self.leaves_on_no_path(backend, &without);
         self.attached = attached;
-        self.stuck.left = known;
+        [for_all || self.leaves_on_no_path(backend, &left), for_all]
+    }
+
+    /// Whether something stays in the state `left`, and no path with turns leads any of it out.
+    fn leaves_on_no_path(&mut self, backend: &mut impl GeometryBackend, left: &[bool]) -> bool {
+        let stays: Vec<usize> = self.stays(left).collect();
+        let bodies = (0..left.len()).filter(|&x| left[x]);
+        let bodies: Vec<Handle> = bodies.map(|x| self.geom.handles[x]).collect();
+        if stays.is_empty() || self.judged.no_path.borrow().contains(&bodies) {
+            return !stays.is_empty();
+        }
+        let members = stays.into_iter().filter(|&x| self.geom.item(x).is_none());
+        let members: Vec<usize> = members.collect();
+        // (A limit of its own: what is spent here is not missing where there is an order.)
+        let limit = std::mem::replace(&mut self.rigid_budget, rigid_path::Budget::full());
+        let mut ends = Some(self.warning("no step is taken"));
+        let tried = (&vec![false; left.len()][..], &[][..]);
+        let found = self.withdraw_rigid_paths(backend, left, &members, tried, &mut ends);
+        let none = found.is_ok() && self.no_path_was_found();
+        self.rigid_budget = limit;
+        if none {
+            self.judged.no_path.borrow_mut().insert(bodies);
+        }
         none
+    }
+
+    /// Whether the last search for paths with turns asked for all there may be, or came to its limit, and
+    /// found none.
+    fn no_path_was_found(&self) -> bool {
+        self.paths.found.is_none() && (self.paths.asked || self.rigid_budget.spent())
     }
 
     /// Whether a bought part with a step of its own gets out in no order, as far as what is there in
@@ -670,11 +653,8 @@ impl SpringSearch<'_> {
                 there[x] = whole[x];
             }
         }
-        let stuck = self.some_stay(backend, &there) && self.has_no_order(backend, whole, true);
-        if !stuck {
-            self.stuck.left = None;
-        }
-        stuck
+        let left = self.left_in_every_order(backend, &there);
+        self.leaves_on_no_path(backend, &left)
     }
 
     /// The parts that go in in no order, and what is in their way.
@@ -731,8 +711,9 @@ impl SpringSearch<'_> {
         found.into_iter().min_by_key(into).unwrap_or_default()
     }
 
-    /// That in words. Where no part stays by itself: which ones keep each other out.
-    pub(super) fn why_never_in(&self, never_in: &[NeverIn]) -> Option<String> {
+    /// That in words. Where no part stays by itself: which ones keep each other out. `carried`: why the
+    /// parts of a carry do not go in is said already.
+    pub(super) fn why_never_in(&self, never_in: &[NeverIn], carried: bool) -> Option<String> {
         const HOW: &str = "neither straight nor round a corner in any order";
         let list = |all: &[usize]| -> String {
             let names = all.iter().take(SAID).map(|&x| self.in_words(x));
@@ -742,10 +723,15 @@ impl SpringSearch<'_> {
         };
         if never_in.is_empty() {
             let left: Vec<usize> = self.stays(self.stuck.left.as_deref()?).collect();
-            return (left.len() > 1)
+            return (left.len() > 1 && !carried)
                 .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
         }
-        let kept: Vec<&NeverIn> = never_in.iter().filter(|n| !n.past.is_empty()).collect();
+        let of_a_carry = |m: usize| {
+            let mut plans = self.carry_plans.values();
+            plans.any(|p| p.closer == m || p.carriers.contains(&m))
+        };
+        let said = |n: &&NeverIn| !n.past.is_empty() && !(carried && of_a_carry(n.member));
+        let kept: Vec<&NeverIn> = never_in.iter().filter(said).collect();
         let each = kept.iter().take(SAID).map(|n| {
             let is = if n.past.len() == 1 { "is" } else { "are" };
             let [own, past] = [&[n.member][..], &n.past].map(list);

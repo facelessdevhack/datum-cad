@@ -454,6 +454,16 @@ impl Scene<'_> {
         self.is_spring_seat(m) || self.general.iter().any(|s| s.hooks_on_with(m))
     }
 
+    /// Whether `m` comes out only after the closing member of a spring that is in, in the state `present`: it
+    /// is its first seat, onto which that closes, or guides its coil ([`Self::installed_coil_guided_by`]).
+    pub(crate) fn comes_after(&self, present: &[bool], m: usize) -> bool {
+        self.installed_coil_guided_by(present, m).is_some()
+            || self
+                .general
+                .iter()
+                .any(|s| s.closes_axially() && s.pose.members.a == m && s.installed(present))
+    }
+
     /// Whether a printed leaf stands relaxed on its host in the state `present`: its closing member is not in.
     pub(crate) fn a_leaf_stands_relaxed(&self, present: &[bool]) -> bool {
         self.general.iter().any(|s| s.relaxed_leaf(present))

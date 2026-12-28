@@ -2797,7 +2797,7 @@ fn solve_spring_order(
         tilt_always: false,
         tilt_left_out: false,
         stuck: Default::default(),
-        every_path_asked: false,
+        paths: Default::default(),
         leads: None,
         unmeasured_paths: Vec::new(),
         bench_budget: rigid_path::Budget::full(),
@@ -2875,11 +2875,13 @@ fn solve_spring_order(
         searched = search.withdraw(backend, present.clone());
     }
     // (A witnessed conflict has to stand where every path has been tried.)
-    let no_order =
-        searched.is_err() && !is_error(&searched) && search.has_no_order(backend, &present, false);
+    let asked = searched.is_err() && !is_error(&searched) && !search.exhausted;
+    let [no_order, whatever_is_bought] = match asked {
+        true => search.has_no_order(backend, wanted),
+        false => [false; 2],
+    };
     if wanted == Wanted::Verdict {
-        let for_all = no_order && search.has_no_order_without_the_bought(backend, &present);
-        judged.whatever_is_bought.set(for_all);
+        judged.whatever_is_bought.set(whatever_is_bought);
     }
     if let (Err(standard), false) = (searched.clone(), no_order) {
         // Retry only after the existing path families have had their full search.
@@ -2948,8 +2950,7 @@ fn solve_spring_order(
             }
             if wanted == Wanted::Verdict {
                 let never_in = search.never_in(backend, &present);
-                // (Of a closing member that only its guides can carry in the carry says more.)
-                if let Some(why) = search.why_never_in(&never_in).filter(|_| !carried) {
+                if let Some(why) = search.why_never_in(&never_in, carried) {
                     result.detail.push_str(&format!("; {why}"));
                 }
                 let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
@@ -3534,8 +3535,8 @@ struct SpringSearch<'a> {
     tilt_left_out: bool,
     /// Which parts get out in no order, once that is asked ([`stuck`]).
     stuck: stuck::Stuck,
-    /// Whether the last search for paths with turns asked every part that is still in.
-    every_path_asked: bool,
+    /// The last search for paths with turns.
+    paths: stuck::Paths,
     /// The faces of all the parts, for the paths with turns ([`leads`]).
     leads: Option<leads::Leads>,
     /// What could not be measured where a path with turns is neither found nor ruled out.
@@ -4289,10 +4290,13 @@ impl SpringSearch<'_> {
         (tried, tried_groups): (&[bool], &[Vec<usize>]),
         ends: &mut stuck::Ends,
     ) -> Result<bool, crate::diag::Diagnostic> {
+        self.paths = stuck::Paths {
+            asked: true,
+            found: None,
+        };
         if self.rigid_budget.spent() {
             return Ok(false);
         }
-        self.every_path_asked = true;
         let candidates: Vec<_> = members
             .iter()
             .copied()
@@ -4313,13 +4317,13 @@ impl SpringSearch<'_> {
         let mut groups = Vec::new();
         for group in candidates {
             if groups.len() == MAX_PATHS {
-                self.every_path_asked = false;
+                self.paths.asked = false;
                 break;
             }
             // (It may leave once that coil is gone.)
             let guides = |&m: &usize| self.scene.installed_coil_guided_by(present, m).is_some();
             if group.iter().any(guides) {
-                self.every_path_asked = false;
+                self.paths.asked = false;
                 continue;
             }
             let Some((first, fitted)) = self.loosen(backend, &group, present) else {
@@ -4333,7 +4337,7 @@ impl SpringSearch<'_> {
         let mut screws: Vec<_> = screws
             .filter(|&m| !tried[m] && !self.screws[m].is_empty())
             .collect();
-        self.every_path_asked &= screws.len() <= MAX_PATHS;
+        self.paths.asked &= screws.len() <= MAX_PATHS;
         screws.truncate(MAX_PATHS);
         // The quick poses of every part first, before the grid spends the work limit on one.
         for seed_only in [true, false] {
@@ -4347,7 +4351,7 @@ impl SpringSearch<'_> {
                 let releases = releases.ok();
                 let same = self.scene.springs_unchanged(present, &after);
                 let Some(releases) = releases.filter(|_| same) else {
-                    self.every_path_asked = false;
+                    self.paths.asked = false;
                     continue;
                 };
                 let states = (&fitted[..], &after[..]);
@@ -4357,7 +4361,7 @@ impl SpringSearch<'_> {
                 let base = group_base(self.geom, group);
                 let inner = if self.pre_assembled(group, fitted) {
                     let Some(inner) = self.subassembly(backend, group, fitted)? else {
-                        self.every_path_asked = false;
+                        self.paths.asked = false;
                         continue;
                     };
                     Some(inner)
@@ -4382,6 +4386,7 @@ impl SpringSearch<'_> {
                     carriers: Vec::new(),
                     carry: None,
                 };
+                self.paths.found = Some(step.member);
                 let result = self.go_on(backend, present, step, after, ends);
                 if result.is_ok() || self.exhausted {
                     return result.map(|()| true);
@@ -4397,7 +4402,7 @@ impl SpringSearch<'_> {
                 let releases = releases.ok();
                 let same = self.scene.springs_unchanged(present, &after);
                 let Some(releases) = releases.filter(|_| same) else {
-                    self.every_path_asked = false;
+                    self.paths.asked = false;
                     continue;
                 };
                 let planned = self.threaded_path_out(backend, present, m, seed_only)?;
@@ -4418,6 +4423,7 @@ impl SpringSearch<'_> {
                     carriers: Vec::new(),
                     carry: None,
                 };
+                self.paths.found = Some(step.member);
                 let result = self.go_on(backend, present, step, after, ends);
                 if result.is_ok() || self.exhausted {
                     return result.map(|()| true);
@@ -8138,8 +8144,8 @@ struct Judged {
     resolves: ResolveMemo,
     corner_meshes: CornerMeshes,
     pieces: pieces::Pieces,
-    /// The bodies for which no path with turns was found past those others ([`stuck`]).
-    no_path: std::cell::RefCell<BTreeSet<[Vec<Handle>; 2]>>,
+    /// The bodies none of which leaves on a path with turns when no others are there ([`stuck`]).
+    no_path: std::cell::RefCell<BTreeSet<Vec<Handle>>>,
     /// What kept a printed screw from being tilted out, by its member.
     tilts_blocked: std::cell::RefCell<BTreeMap<usize, Vec<stuck::Blocked>>>,
     /// Whether some part goes in in no order wherever the bought parts go in.
