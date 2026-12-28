@@ -1883,7 +1883,9 @@ it. The warning names the parts of the loop, the one that was moved most and by 
 **Fix:** draw the loop closed (a pin spacing that differs between two parts is the usual cause), or
 end the call as the warning gives it: with the position datum took the pose stays the same. A pivot
 without a range needs one for that; give the one it is to move in. A loop with several motions needs
-as many positions, each given at its joint.
+as many positions, each given at its joint. Where one call makes several joints (in a function or a
+loop) that need different positions, the warning gives no end to paste, as it would move the others
+too: pass the position in as a parameter.
 
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),

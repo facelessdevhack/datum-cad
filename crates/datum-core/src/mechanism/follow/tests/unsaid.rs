@@ -653,21 +653,22 @@ fn a_free_motion_that_closing_the_loop_does_not_use_is_not_told_of() {
         );
         assert_eq!(said, [], "{more}");
     }
-    // The base's two pins as guides the whole triangle slides along.
-    let lifted = frame
-        .replace(
-            "pivot(provide(base.o_a, Seat { d: 1mm }, o), provide(crank",
-            "slide(provide(base.o_a, Seat { d: 1mm }, o), provide(crank",
-        )
-        .replace(
-            "o), provide(crank.o_b, Seat { d: 1.2mm }, o))",
-            "o), provide(crank.o_b, Seat { d: 1.2mm }, o), -5mm, 5mm)",
-        );
-    assert_ne!(lifted, frame);
-    let sliding = machine(&pins, &lifted, "base, crank, rod, rocker, rod2");
-    if let Some(said) = compiled_or_open(&sliding) {
-        assert_eq!(said, []);
-    }
+    // The frame between two rails along its pins: it slides along them as a whole.
+    let lifted = rail(("base", "o"), ("third", "o"), "")
+        + &rail(("base", "q"), ("rocker2", "q"), "")
+        + &pivot("third", "crank", "o", "")
+        + &pivot("crank", "rod", "a", "")
+        + &pivot("rocker2", "rocker", "q", "")
+        + &pivot_of(("rod", "b"), ("rocker", "c"), false, "")
+        + &pivot("rocker2", "rod2", "s", "")
+        + &pivot_of(("rod2", "b"), ("rod", "b"), false, "").replace("rod.b", "rod.b2");
+    let parts = "base, crank, rod, rocker, rod2, rocker2, third";
+    let (d, said) = compiled(&machine(&pins, &lifted, parts));
+    assert!(
+        placed(&d)[1].rot[1][0].abs() > 1e-4,
+        "the frame is moved to close"
+    );
+    assert_eq!(said, []);
 }
 
 #[test]
@@ -957,4 +958,173 @@ fn a_force_beside_a_loop_does_not_place_it() {
     assert_eq!(said.len(), 1, "{said:#?}");
     assert_eq!(repair(&said[0].message), repair(&alone[0].message));
     assert!(between(&placed(&d), &placed(&loaded)[..3]) < 1e-6);
+}
+
+/// A round locator `name` at `[x, 0, z]`, its axis turned by `turn` from +Z.
+fn way(name: &str, turn: &str, x: f64, z: f64) -> String {
+    let pin = "cylinder(1mm, 1mm, datum_z())";
+    let pin = match turn {
+        "" => pin.to_string(),
+        turn => format!("rotate({pin}, {turn})"),
+    };
+    format!("    let {name} = move({pin}, {x}mm, 0mm, {z}mm);\n")
+}
+
+/// A keyed rail between two locators, with 9 mm either way unless `range` says other.
+fn rail((a, on_a): (&str, &str), (b, on_b): (&str, &str), range: &str) -> String {
+    let range = if range.is_empty() { "-9mm, 9mm" } else { range };
+    format!(
+        "    rail(provide({a}.{on_a}, Seat {{ d: 1mm }}, {on_a}), \
+         provide({b}.{on_b}, Seat {{ d: 1mm }}, {on_b}), {range});\n"
+    )
+}
+
+/// Guides along +Z from the base to `crank` and `rocker`, joined by one along +X whose seat on
+/// `rocker` is `apart` mm too high: `crank - rocker = apart` closes it.
+fn two_guides(apart: f64, crank: &str, rocker: &str) -> String {
+    let locators = way("left", "", 0.0, 0.0)
+        + &way("right", "", 20.0, 0.0)
+        + &way("east", "0, 1, 0, 90deg", 0.0, 0.0)
+        + &way("high", "0, 1, 0, 90deg", 0.0, apart);
+    locators
+        + &rail(("base", "left"), ("crank", "left"), crank)
+        + &rail(("base", "right"), ("rocker", "right"), rocker)
+        + &rail(("crank", "east"), ("rocker", "high"), "")
+}
+
+#[test]
+fn a_loop_whose_only_free_joints_stayed_where_they_are_drawn_is_told_of() {
+    // Value: protects=a loop that is drawn apart and can move is told of though closing it moved
+    // none of the joints that are free; fails_when=only joints that were moved can get the
+    // position; why_new=second model, point 1; seam=Leg::held_by
+    let locators = way("east", "0, 1, 0, 90deg", 0.0, 0.0)
+        + &way("up", "", 20.0, 0.0)
+        + &way("top", "", 0.0, 0.0)
+        + &way("aside", "", 0.3, 0.0);
+    let joints = locators
+        + &rail(("base", "east"), ("crank", "east"), "")
+        + &rail(("base", "up"), ("rocker", "up"), "")
+        + &rail(("crank", "top"), ("rocker", "aside"), "");
+    let source = machine(&[], &joints, "base, crank, rocker");
+    let (d, said) = compiled(&source);
+    let [one] = &said[..] else {
+        panic!("{said:#?}")
+    };
+    assert_eq!(repair(&one.message), ", 0mm)", "{}", one.message);
+    assert!(source[one.span.start..].starts_with("rail(provide(base.up"));
+    let (there, said) = compiled(&repaired(&source, one));
+    assert_eq!(said, []);
+    assert!(between(&placed(&d), &placed(&there)) < 1e-4);
+}
+
+#[test]
+fn a_loop_that_two_stops_lock_is_not_told_of() {
+    // Value: protects=a loop that no joint can move without one passing its stop has one pose and
+    // nothing to say; fails_when=the tried motion closes the loop with a joint outside its range;
+    // why_new=second model, point 2; seam=Leg::goes_on
+    let source = machine(
+        &[],
+        &two_guides(0.3, "-9mm, 0.15mm", "-0.15mm, 9mm"),
+        "base, crank, rocker",
+    );
+    assert_eq!(compiled(&source).1, []);
+    // With 1 mm of room it moves, and is told of.
+    let source = machine(
+        &[],
+        &two_guides(0.3, "-9mm, 1.15mm", "-0.15mm, 9mm"),
+        "base, crank, rocker",
+    );
+    assert_eq!(compiled(&source).1.len(), 1);
+}
+
+#[test]
+fn a_pasted_position_has_the_digits_that_keep_the_other_joints_in_their_ranges() {
+    // Value: protects=the position to paste gives the pose without an error where another joint
+    // stands at the very end of its range; fails_when=six decimals round it past the stop;
+    // why_new=second model, point 3; seam=Leg::drawn_apart
+    let source = machine(
+        &[],
+        &two_guides(0.3000008, "", "-0.1500005mm, 9mm"),
+        "base, crank, rocker",
+    );
+    let (d, said) = compiled(&source);
+    let [one] = &said[..] else {
+        panic!("{said:#?}")
+    };
+    assert_eq!(repair(&one.message), ", 0.1500004mm)");
+    let pasted = crate::pipeline::compile(&repaired(&source, one));
+    assert!(pasted.accepted(), "{:#?}", pasted.diagnostics);
+    let (there, said) = compiled(&repaired(&source, one));
+    assert_eq!(said, []);
+    assert!(between(&placed(&d), &placed(&there)) < 1e-4);
+}
+
+#[test]
+fn a_call_that_makes_joints_with_different_positions_is_not_given_one() {
+    // Value: protects=the text does not tell to edit a call in a function where the edit would move
+    // another joint the same call makes; fails_when=the end of the call is given to paste;
+    // why_new=second model, point 4; seam=Leg::drawn_apart
+    let source = |second: f64| {
+        let body = two_guides(0.0, "", "").replace(
+            "let high = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 0mm, 0mm, 0mm);",
+            "let high = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 0mm, 0mm, apart);",
+        );
+        let parts: String = ["base", "crank", "rocker"]
+            .iter()
+            .map(|n| format!("    let {n} = box(4mm, 4mm, 1mm);\n"))
+            .collect();
+        format!(
+            "struct Seat {{ d: Length }}\nfn guides(apart: Length) -> Part {{\n{parts}{body}    \
+             return assembly(base, crank, rocker);\n}}\nfn main() {{\n    process fdm;\n    \
+             emit guides(0.3mm);\n    emit guides({second}mm);\n}}\n"
+        )
+    };
+    let (_, said) = compiled(&source(0.0));
+    let [one] = &said[..] else {
+        panic!("{said:#?}")
+    };
+    let text = &one.message;
+    assert!(!text.contains("end this call with"), "{text}");
+    assert!(text.contains("which makes 2 joints"), "{text}");
+    assert!(text.contains("parameter of the function"), "{text}");
+    assert!(text.contains("0.15mm"), "{text}");
+    // Two that need the same position get it from the one edit.
+    let (_, said) = compiled(&source(0.3));
+    assert!(!said.is_empty());
+    assert!(said
+        .iter()
+        .all(|d| d.message.contains("end this call with")));
+}
+
+#[test]
+fn what_the_loops_feel_is_worked_out_once_for_all_of_them() {
+    // Value: protects=the work of looking at many independent loops grows with their number as the
+    // joints do, not as joints times loops; fails_when=each loop asks every joint again;
+    // why_new=second model, point 5; seam=Leg::linkage_of
+    let loops = 20;
+    let mut source = String::from("struct Seat { d: Length }\nfn main() {\n    process fdm;\n");
+    let mut parts = vec!["base".to_string()];
+    source += "    let base = box(4mm, 4mm, 1mm);\n";
+    for i in 0..loops {
+        let x = 20.0 * f64::from(i);
+        let [e, n, s, a, b] = ["e", "n", "s", "a", "b"].map(|name| format!("{name}{i}"));
+        source += &way(&e, "0, 1, 0, 90deg", x, 0.0);
+        source += &way(&n, "1, 0, 0, -90deg", x, 0.0);
+        source += &way(&s, "1, 1, 0, 90deg", x, 0.0);
+        source +=
+            &format!("    let {a} = box(4mm, 4mm, 1mm);\n    let {b} = box(4mm, 4mm, 1mm);\n");
+        source += &rail(("base", &e), (&a, &e), "");
+        source += &rail(("base", &n), (&b, &n), "");
+        source += &rail((&a, &s), (&b, &s), "");
+        parts.extend([a, b]);
+    }
+    source += &format!(
+        "    let m = assembly({});\n    emit m;\n}}\n",
+        parts.join(", ")
+    );
+    FELT_BY.with(|n| n.set(0));
+    assert_eq!(compiled(&source).1, []);
+    let asked = FELT_BY.with(std::cell::Cell::get);
+    // Two joints of each loop have a part that they move; a few askings each is what it takes.
+    assert!(asked <= 8 * 2 * loops as usize, "{asked}");
 }

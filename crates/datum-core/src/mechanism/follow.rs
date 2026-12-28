@@ -36,6 +36,11 @@ const RAMP_STEPS: usize = 8;
 const MAX_ITERATIONS: usize = 60;
 /// The same for a jump that was halved: from a pose close enough to be sure of, a few do.
 const HALVED_ITERATIONS: usize = 20;
+#[cfg(test)]
+thread_local! {
+    /// How often [`Leg::felt_by`] ran on this thread.
+    static FELT_BY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 /// The most work one motion of the drivers may take: solver iterations, a look at what they
 /// found counting as two. A crank turned half round to within [`STUCK_MM`] of a flat pose takes
 /// about 300.
@@ -376,6 +381,8 @@ impl<'a> Leg<'a> {
     /// The loops (cuts) that feel joint `joint` turn: one side of the cut is carried along and
     /// the other is not, or not by the same edge.
     fn felt_by(&self, joint: usize) -> Vec<usize> {
+        #[cfg(test)]
+        FELT_BY.with(|n| n.set(n.get() + 1));
         let driven = |j: usize| {
             let mut all = self.walk.couplings.iter();
             all.any(|c| c.rail == joint && c.pivot == j)
@@ -412,17 +419,23 @@ impl<'a> Leg<'a> {
         self.linkage(moved)
     }
 
+    /// The loops that feel each unknown.
+    fn felt(&self) -> Vec<Vec<usize>> {
+        let felt = |&(j, _): &(usize, usize)| self.felt_by(j);
+        self.unknowns.iter().map(felt).collect()
+    }
+
     /// The same motion with nothing but the loops `moved` and those that move with them. `None`:
     /// no unknown moves any of them.
-    fn linkage(&self, mut moved: Vec<bool>) -> Option<Leg<'a>> {
-        let felt: Vec<Vec<usize>> = self
-            .unknowns
-            .iter()
-            .map(|&(j, _)| self.felt_by(j))
-            .collect();
+    fn linkage(&self, moved: Vec<bool>) -> Option<Leg<'a>> {
+        self.linkage_of(moved, &self.felt())
+    }
+
+    /// [`Self::linkage`] with what [`Self::felt`] says, for one who asks for many.
+    fn linkage_of(&self, mut moved: Vec<bool>, felt: &[Vec<usize>]) -> Option<Leg<'a>> {
         loop {
             let before = moved.iter().filter(|m| **m).count();
-            for felt in &felt {
+            for felt in felt {
                 if felt.iter().any(|&c| moved[c]) {
                     felt.iter().for_each(|&c| moved[c] = true);
                 }

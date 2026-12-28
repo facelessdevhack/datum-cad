@@ -15,8 +15,11 @@ const TAKES_PART: f64 = 1e-3;
 const LEADS: f64 = 0.2;
 /// How far the parts are moved to see whether they can (mm).
 const TRIED_MM: [f64; 4] = [1.0, -1.0, 0.1, -0.1];
-/// The decimals of a position to paste (mm or degrees).
-const DECIMALS: i32 = 6;
+/// The decimals of a position to paste (mm or degrees): the fewest, and the most where the fewest
+/// would push another joint past its stop.
+const DECIMALS: (i32, i32) = (6, 12);
+/// Two joints of one call need different positions if they stand further apart (mm or degrees).
+const SAME: f64 = 1e-3;
 /// The most names, and the most positions, one warning lists.
 const LISTED: usize = 8;
 
@@ -28,6 +31,8 @@ struct Joint {
     joint: usize,
     /// Its coordinate as the machine is built.
     at: f64,
+    /// Closing the loops has not moved it.
+    still: bool,
     /// How far it moves (mm on its arm) along each free direction.
     along: DVector<f64>,
 }
@@ -37,10 +42,12 @@ struct Joint {
 type Moved = (usize, f64, f64);
 
 /// `W0776` and `W0773` for the machine of `graph` built in `pose`, each with the joint it stands at.
+/// `stands`: by joint the coordinate it has in the emitted machines, `None` if in none.
 pub(crate) fn unsaid(
     design: &Design,
     graph: &AssemblyGraph,
     pose: &PoseSolution,
+    stands: &[Option<f64>],
 ) -> Vec<(usize, Diagnostic)> {
     let mut found: Vec<(usize, Diagnostic)> = two_ways(design, pose).into_iter().collect();
     // Without the force balance it was to have, nobody knows whether forces decide a pose.
@@ -55,18 +62,19 @@ pub(crate) fn unsaid(
     let cuts = walk.cuts.iter().map(|c| c.at.map(|at| (at, at))).collect();
     let q = &pose.coords;
     let whole = Leg::new(design, &walk, fixed, q.clone(), q.clone(), cuts);
+    let felt = whole.felt();
     let mut done: Vec<usize> = Vec::new();
     for (k, cut) in walk.cuts.iter().enumerate() {
         if done.contains(&cut.connector) {
             continue;
         }
         let only = (0..walk.cuts.len()).map(|c| c == k).collect();
-        let Some(mut loops) = whole.linkage(only) else {
+        let Some(mut loops) = whole.linkage_of(only, &felt) else {
             continue;
         };
         done.extend(loops.walk.cuts.iter().map(|c| c.connector));
         loops.arms = loops.measure_arms(q);
-        found.extend(loops.drawn_apart(graph, pose));
+        found.extend(loops.drawn_apart(graph, pose, stands));
     }
     found
 }
@@ -131,27 +139,39 @@ fn in_unit(design: &Design, j: usize, v: f64) -> (f64, &'static str) {
     }
 }
 
-/// What ends the call of joint `j` so that it stands at `v`: its position, after a range if it has
-/// none.
-fn ending(design: &Design, j: usize, v: f64) -> String {
+/// The position of joint `j` at `v` as it is written with `decimals`, inside its range.
+fn rounded(design: &Design, j: usize, v: f64, decimals: i32) -> f64 {
     let spec = &design.mech_joints[j];
-    let grid = 10f64.powi(DECIMALS);
-    let (v, unit) = in_unit(design, j, standing(spec, v));
-    let near = (v * grid).round() / grid;
-    let write = |v: f64| {
-        let text = format!("{:.1$}", v, DECIMALS as usize);
-        format!("{}{unit}", text.trim_end_matches('0').trim_end_matches('.'))
-    };
+    let grid = 10f64.powi(decimals);
+    let near = (in_unit(design, j, standing(spec, v)).0 * grid).round() / grid;
     match spec.range {
         Some((lo, hi)) => {
             let (lo, hi) = (in_unit(design, j, lo).0, in_unit(design, j, hi).0);
-            let near = match near {
+            match near {
                 n if n < lo => (lo * grid).ceil() / grid,
                 n if n > hi => (hi * grid).floor() / grid,
                 n => n,
-            };
-            format!(", {})", write(near + 0.0))
+            }
         }
+        None => near,
+    }
+}
+
+/// A position in the unit of joint `j`, as the source writes it.
+fn written(design: &Design, j: usize, v: f64, decimals: i32) -> String {
+    let text = format!("{:.1$}", v + 0.0, decimals as usize);
+    let unit = in_unit(design, j, 0.0).1;
+    format!("{}{unit}", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// What ends the call of joint `j` so that it stands at `v`: its position, after a range if it has
+/// none.
+fn ending(design: &Design, j: usize, v: f64, decimals: i32) -> String {
+    let spec = &design.mech_joints[j];
+    let near = rounded(design, j, v, decimals);
+    let write = |v: f64| written(design, j, v, decimals);
+    match spec.range {
+        Some(_) => format!(", {})", write(near)),
         None => {
             let lo = if near.fract() == 0.0 {
                 near - 1.0
@@ -163,12 +183,7 @@ fn ending(design: &Design, j: usize, v: f64) -> String {
             } else {
                 near.ceil()
             };
-            format!(
-                ", {}, {}, {})",
-                write(lo + 0.0),
-                write(hi + 0.0),
-                write(near + 0.0)
-            )
+            format!(", {}, {}, {})", write(lo), write(hi), write(near))
         }
     }
 }
@@ -202,6 +217,7 @@ impl Leg<'_> {
         &self,
         graph: &AssemblyGraph,
         pose: &PoseSolution,
+        stands: &[Option<f64>],
     ) -> Option<(usize, Diagnostic)> {
         let (design, q) = (self.design, &pose.coords);
         let placed = |j: usize| {
@@ -226,7 +242,7 @@ impl Leg<'_> {
             return None;
         }
         let ways = self.free_ways(q)?;
-        let joints = self.moved_joints(&ways, q, (&was, &is), pose.neutral.as_deref());
+        let joints = self.loose_joints(&ways, q, (&was, &is), pose.neutral.as_deref());
         let (held, whole) = self.held_by(joints, &ways, q, &spots);
         let (&(first, at), more) = held.split_first()?;
         let spec = design.mech_joints.get(first)?;
@@ -241,36 +257,120 @@ impl Leg<'_> {
             t if t < 5e-4 => String::new(),
             t => format!(" (turned by {t:.3}°)"),
         };
-        let say = match more.len() {
-            _ if !whole => {
-                format!("give its joints positions (it moves in more than {LISTED} ways)")
-            }
-            0 => "give it a position".to_string(),
-            n => format!("give it {} positions", n + 1),
-        };
+        let digits = self.digits(q, &held);
+        let shared = held
+            .iter()
+            .find_map(|&(j, at)| shared(design, stands, j, at));
         let range = match spec.range {
             Some(_) => "",
             None => " (`lo, hi, at`: the range is to be the one the joint moves in)",
+        };
+        let stands_at =
+            |j: usize, at: f64| written(design, j, rounded(design, j, at, digits), digits);
+        let repair = match shared {
+            Some(times) => format!(
+                "pass the position in as a parameter of the function instead of editing this call, \
+                 which makes {times} joints that need different ones (this one stands at {})",
+                stands_at(first, at)
+            ),
+            None => {
+                let say = match more.len() {
+                    _ if !whole => {
+                        format!("give its joints positions (it moves in more than {LISTED} ways)")
+                    }
+                    0 => "give it a position".to_string(),
+                    n => format!("give it {} positions", n + 1),
+                };
+                format!(
+                    "{say}: end this call with `{}`{range}",
+                    ending(design, first, at, digits)
+                )
+            }
         };
         let mut said = Diagnostic::warning(
             format!(
                 "the loop of {} is not closed as it is drawn, and it can move: datum took a pose near \
                  the drawn one that closes it, `{}` moved by {:.3}mm{turned}. Nothing in the source \
-                 says that this pose is meant. Draw the loop closed, or {say}: end this call with \
-                 `{}`{range}",
+                 says that this pose is meant. Draw the loop closed, or {repair}",
                 listed(&parts),
                 name(most),
                 by,
-                ending(design, first, at),
             ),
             spec.span,
         )
         .with_code("W0776");
         for &(j, at) in more {
-            let text = format!("and this one with `{}`", ending(design, j, at));
+            let text = match shared {
+                Some(_) => format!("and this one stands at {}", stands_at(j, at)),
+                None => format!("and this one with `{}`", ending(design, j, at, digits)),
+            };
             said = said.with_label(Label::new(design.mech_joints.get(j)?.span, text));
         }
         Some((first, said))
+    }
+
+    /// The pose next to `q` with the joints of `held` at their positions; `None` if the loops do
+    /// not close there to what they do at `q`, or a joint is past a stop.
+    fn holding(
+        &self,
+        q: &[Vec<f64>],
+        mut there: Vec<Vec<f64>>,
+        held: &[(usize, f64)],
+    ) -> Option<Vec<Vec<f64>>> {
+        let gap = largest(&self.walk.residuals(self.design, q));
+        let mut fixed = self.fixed.clone();
+        for &(j, v) in held {
+            (fixed[j][0], there[j][0]) = (true, v);
+        }
+        let given = |c: &CutEdge| {
+            let given = held.iter().find(|(j, _)| c.joint == Some(*j));
+            given.map(|&(_, v)| (v, v))
+        };
+        let cuts = self.walk.cuts.iter().map(given).collect();
+        let to = there.clone();
+        let leg = Leg::new(self.design, &self.walk, fixed, to.clone(), to, cuts);
+        let walk = leg.at(1.0, &mut there);
+        leg.close(&walk, &mut there, HALVED_ITERATIONS);
+        let closes = largest(&walk.residuals(self.design, &there)) <= 1.01 * gap + CLOSED_MM;
+        (closes && !self.past_a_stop(&there)).then_some(there)
+    }
+
+    /// Whether a joint of these loops is outside its range in `q`, as `E0777` measures it.
+    fn past_a_stop(&self, q: &[Vec<f64>]) -> bool {
+        let mut q = q.to_vec();
+        self.walk.couple(self.design, &mut q);
+        let placed = self.walk.place(self.design, &q);
+        let past = |j: usize, x: f64| {
+            let spec = &self.design.mech_joints[j];
+            let x = near_range(spec, x);
+            (spec.range).is_some_and(|(lo, hi)| x < lo - 1e-7 || x > hi + 1e-7)
+        };
+        let tree = self.walk.tree.iter().any(|e| match e.motion {
+            EdgeMotion::Joint { joint, .. } => q[joint].first().is_some_and(|&x| past(joint, x)),
+            _ => false,
+        });
+        tree || self.walk.cuts.iter().any(|c| {
+            c.joint.is_some_and(|j| {
+                let near = q[j].first().copied().unwrap_or(0.0);
+                let read = c.read(self.design, j, &placed, near);
+                read.is_some_and(|x| past(j, x))
+            })
+        })
+    }
+
+    /// The fewest decimals with which the positions `held`, pasted, leave every joint in its range.
+    fn digits(&self, q: &[Vec<f64>], held: &[(usize, f64)]) -> i32 {
+        let pasted = |&decimals: &i32| {
+            let value = |&(j, at): &(usize, f64)| {
+                let unit = in_unit(self.design, j, 1.0).0 - in_unit(self.design, j, 0.0).0;
+                let by = rounded(self.design, j, at, decimals)
+                    - in_unit(self.design, j, standing(&self.design.mech_joints[j], at)).0;
+                (j, at + by / unit)
+            };
+            let held: Vec<(usize, f64)> = held.iter().map(value).collect();
+            self.holding(q, q.to_vec(), &held).is_some()
+        };
+        (DECIMALS.0..=DECIMALS.1).find(pasted).unwrap_or(DECIMALS.0)
     }
 
     /// By member the one its loop hangs on; `None` outside of the loops, and for that one itself.
@@ -365,9 +465,9 @@ impl Leg<'_> {
         (!free.is_empty()).then(|| DMatrix::from_columns(&free))
     }
 
-    /// The joints that can be given a position and that closing the loops has moved, and how each
-    /// goes along the `ways`. `neutral`: as in [`PoseSolution::neutral`].
-    fn moved_joints(
+    /// The joints that can be given a position, whether closing the loops has moved each, and how
+    /// it goes along the `ways`. `neutral`: as in [`PoseSolution::neutral`].
+    fn loose_joints(
         &self,
         ways: &DMatrix<f64>,
         q: &[Vec<f64>],
@@ -386,7 +486,16 @@ impl Leg<'_> {
                 let at = q[joint][c];
                 let along = ways.row(k).transpose();
                 let moved = at.abs() * self.scale((joint, c));
-                found.push((moved, Joint { joint, at, along }));
+                let still = false;
+                found.push((
+                    moved,
+                    Joint {
+                        joint,
+                        at,
+                        still,
+                        along,
+                    },
+                ));
             }
         }
         // (Which of the joints that close a loop forces decide, the force balance does not say.)
@@ -410,11 +519,23 @@ impl Leg<'_> {
             let unit = self.scale((joint, 0));
             let slopes = self.slopes(q, |p| vec![way(at, read(p, at).unwrap_or(at))]);
             let along = (slopes * ways).row(0).transpose() * unit;
-            found.push((way(drawn, at).abs() * unit, Joint { joint, at, along }));
+            let (moved, still) = (way(drawn, at).abs() * unit, false);
+            found.push((
+                moved,
+                Joint {
+                    joint,
+                    at,
+                    still,
+                    along,
+                },
+            ));
         }
         let most = found.iter().fold(0.0, |m: f64, (moved, _)| m.max(*moved));
-        found.retain(|(moved, _)| *moved > TAKES_PART * most);
-        found.into_iter().map(|(_, joint)| joint).collect()
+        let still = |(moved, mut joint): (f64, Joint)| {
+            joint.still = moved <= TAKES_PART * most;
+            joint
+        };
+        found.into_iter().map(still).collect()
     }
 
     /// The `joints` that keep the loops where they are in `q`, once each has its position: as few
@@ -441,6 +562,12 @@ impl Leg<'_> {
             sizes.iter().filter(|size| **size > TAKES_PART).count()
         };
         let whole = motions(&moves) <= LISTED;
+        // A joint that was not moved gets a position only where no moved one has a part in a free
+        // motion, and that motion is more than the loops sliding as a whole.
+        let takes_part = |j: &Joint| !j.still && j.along.norm() > TAKES_PART;
+        if joints.iter().any(takes_part) || slide_as_one(&moves) {
+            joints.retain(|j| !j.still);
+        }
         let without = |moves: &DMatrix<f64>, along: &DVector<f64>| {
             let part = moves * along;
             moves - part * along.transpose()
@@ -484,7 +611,6 @@ impl Leg<'_> {
         way: &DVector<f64>,
         places: &dyn Fn(&[Option<Transform>]) -> Vec<f64>,
     ) -> bool {
-        let gap = largest(&self.walk.residuals(self.design, q));
         let from = places(&self.walk.place(self.design, q));
         let apart = |q: &[Vec<f64>]| {
             let to = places(&self.walk.place(self.design, q));
@@ -497,25 +623,37 @@ impl Leg<'_> {
                 there[j][c] += by * d / self.scale((j, c));
             }
             let meant = apart(&there);
-            let mut fixed = self.fixed.clone();
             let mut all = held.to_vec();
             all.push((joint, at + by * speed / self.scale((joint, 0))));
-            for &(j, v) in &all {
-                (fixed[j][0], there[j][0]) = (true, v);
-            }
-            let given = |c: &CutEdge| {
-                let given = all.iter().find(|(j, _)| c.joint == Some(*j));
-                given.map(|&(_, v)| (v, v))
-            };
-            let cuts = self.walk.cuts.iter().map(given).collect();
-            let to = there.clone();
-            let leg = Leg::new(self.design, &self.walk, fixed, to.clone(), to, cuts);
-            let walk = leg.at(1.0, &mut there);
-            leg.close(&walk, &mut there, HALVED_ITERATIONS);
-            let closes = largest(&walk.residuals(self.design, &there)) <= 1.01 * gap + CLOSED_MM;
-            closes && apart(&there) > 0.5 * meant.max(TAKES_PART * mm.abs())
+            let there = self.holding(q, there, &all);
+            there.is_some_and(|there| apart(&there) > 0.5 * meant.max(TAKES_PART * mm.abs()))
         })
     }
+}
+
+/// Whether every motion (a column, three rows for each spot) takes all spots the same way.
+fn slide_as_one(moves: &DMatrix<f64>) -> bool {
+    let like_first = |(i, v): (usize, &f64), first: &[f64]| (v - first[i % 3]).abs() <= TAKES_PART;
+    moves.column_iter().all(|motion| {
+        let first: Vec<f64> = motion.iter().take(3).copied().collect();
+        motion.iter().enumerate().all(|v| like_first(v, &first))
+    })
+}
+
+/// How many joints of the emitted machines the call of joint `j` makes, if one of them stands
+/// elsewhere than at `at`, so that an edit of the call would move it.
+fn shared(design: &Design, stands: &[Option<f64>], j: usize, at: f64) -> Option<usize> {
+    let call = design.mech_joints[j].span;
+    let at = in_unit(design, j, standing(&design.mech_joints[j], at)).0;
+    let (mut times, mut differ) = (1, false);
+    for (other, (spec, stands)) in design.mech_joints.iter().zip(stands).enumerate() {
+        let Some(v) = stands.filter(|_| other != j && spec.span == call) else {
+            continue;
+        };
+        times += 1;
+        differ |= (in_unit(design, other, standing(spec, v)).0 - at).abs() > SAME;
+    }
+    differ.then_some(times)
 }
 
 /// A joint of a loop part, seen from the part the loop hangs on.
