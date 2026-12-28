@@ -1010,6 +1010,42 @@ fn a_held_lid_is_released_only_onto_engaged_spin_locked_guides() {
     );
 }
 
+// Value: protects=a held closing member is not let go onto a guide that is only half there: the
+// second keeper's arm bears on the lid, but its pin is a part of its own that goes in last, from
+// above; fails_when=`end_stops` reads the guide over everything fixed to the keeper, as the
+// finished machine's slide-off proof does (the lid is released once the arm is in, before its
+// pin); why_new=the two proofs read the same measurement for different moments; seam=none;
+// no_claim=an order for such a guide (it stays unproven)
+#[test]
+fn a_held_lid_is_not_released_onto_a_guide_whose_pin_goes_in_last() {
+    let split = HELD_LID
+        .replace(
+            "let base = fuse(box(34mm, 30mm, 3mm), rod);",
+            "let base = fuse(box(40mm, 30mm, 3mm), rod);",
+        )
+        .replace(
+            "let keeper2 = fuse(pin2, move(cylinder(8mm, 4mm, datum_z()), 29mm, 24mm, 18mm));",
+            "let keeper2 = cut(fuse(move(box(4mm, 4mm, 19mm), 35mm, 22mm, 3mm), move(box(14mm, 8mm, 4mm), 25mm, 20mm, 18mm)),
+                      move(cylinder(4.2mm, 30mm, datum_z()), 29mm, 24mm, 0mm));
+    let dowel = move(cylinder(4mm, 19mm, datum_z()), 29mm, 24mm, 3mm);
+    let rim = move(cylinder(1mm, 1mm, datum_z()), 29mm, 24mm, 22mm);
+    glue(provide(keeper2.rim, Seat { d: 1mm }, rim), provide(dowel.rim, Seat { d: 1mm }, rim));",
+        )
+        .replace(
+            "let foot2 = move(cylinder(1mm, 1mm, datum_z()), 29mm, 24mm, 3mm);",
+            "let foot2 = move(cylinder(1mm, 1mm, datum_z()), 37mm, 24mm, 3mm);",
+        )
+        .replace("keeper1, keeper2);", "keeper1, keeper2, dowel);");
+    assert!(split.contains("35mm, 22mm, 3mm") && split.contains("keeper2, dowel);"));
+    let (out, err) = assemble(&split, 3);
+    assert!(
+        !out.contains("ORDERED: a collision-free insertion order exists")
+            && out.contains("the closing member has no secured load path before release"),
+        "{out}"
+    );
+    assert!(err.contains("W0832"), "{err}");
+}
+
 // A plate under a roof with a socket panel-mounted through it; its nut hangs under the plate.
 // Only the two together leave the shelf, toward -Y.
 const NUT_SHELF: &str = r#"

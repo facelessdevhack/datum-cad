@@ -106,12 +106,14 @@ pub const MAX_SAMPLES: usize = 400;
 pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
 mod along;
+mod slide;
 mod springs;
 mod statics;
 #[cfg(test)]
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
+pub(crate) use slide::slide_pairs;
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
 
