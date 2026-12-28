@@ -217,6 +217,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod aboard;
 mod advanced;
+mod aside;
 mod bench;
 mod between;
 mod dismantle;
@@ -1157,7 +1158,7 @@ fn solve_order_located(
                 backend,
                 uncertified,
                 (search, seed_trials),
-                (count, false, wanted),
+                (count, false, false, wanted),
                 (&mut untraced, &judged),
             )
         };
@@ -1191,7 +1192,8 @@ fn solve_order_located(
 
 /// [`solve_order_located`] before its [`fold_untraced`]: its lowering records the screwed
 /// parts the view could not turn in `untraced`. `each`: whatever a link of a chain carries has a step
-/// of its own, also what only hangs on it. `as_written`: the design without the places that a search
+/// of its own, also what only hangs on it. `aside`: what is stuck is asked where it can turn aside
+/// ([`aside`]). `as_written`: the design without the places that a search
 /// tries; `judged`: what the searches before this one have judged.
 #[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
@@ -1201,7 +1203,7 @@ fn solve_order_located_on(
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
     (search, seed_trials): (OrderSearch, bool),
-    (count, each, wanted): (Count, bool, Wanted),
+    (count, each, aside, wanted): (Count, bool, bool, Wanted),
     (untraced, judged): (&mut Vec<crate::mechanism::UntracedTurn>, &Judged),
 ) -> InsertionOrder {
     let n = graph.parts.len();
@@ -1663,6 +1665,7 @@ fn solve_order_located_on(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
         t_order,
     );
+    let whole = geom.aboard.clone();
     let names = crate::assembly::member_display_names(design, graph);
     let mut judge = Judge::new(&geom, search);
     // What is in: every member, and the hardware that joins a mounted one. The place the machine
@@ -1885,7 +1888,7 @@ fn solve_order_located_on(
                         backend,
                         uncertified,
                         (search, seed_trials),
-                        (count, true, wanted),
+                        (count, true, aside, wanted),
                         (untraced, judged),
                     );
                 }
@@ -2038,6 +2041,12 @@ fn solve_order_located_on(
                 state.take_hardware(&geom, h, way, maneuvers.len());
                 continue;
             }
+        }
+        if aside
+            && removal.is_none()
+            && geom.turn_aside(solved, &mut judge, backend, &state.present)
+        {
+            continue;
         }
         // Stuck along every straight way: a `rail_along` carriage threaded out along its
         // path, from an open end (it goes in there when mounting), or a track off its carriage,
@@ -2284,6 +2293,22 @@ fn solve_order_located_on(
             if free || turned {
                 continue;
             }
+        }
+        // Where one of them gets out when it turns aside elsewhere, once more from the start with that.
+        if !aside
+            && judge.pruned.is_some()
+            && geom.may_turn_aside(solved, &whole, backend, &state.present)
+        {
+            return solve_order_located_on(
+                (design, as_written),
+                graph,
+                solved,
+                backend,
+                uncertified,
+                (search, seed_trials),
+                (count, each, true, wanted),
+                (untraced, judged),
+            );
         }
         any_indeterminate |= unsure_aboard || matches!(no_path, advanced::NoPath::NotMeasured(_));
         let stuck = stuck_hardware(&geom, &mut judge, backend, &state.present);
@@ -2612,7 +2637,6 @@ fn solve_spring_order(
     (wanted, judged): (Wanted, &Judged),
     backend: &mut impl GeometryBackend,
 ) -> InsertionOrder {
-    const BACKTRACK_STATES: usize = 256;
     let n = geom.graph.parts.len();
     // The members, then the hardware ([`hardware`]).
     let bodies = geom.handles.len();
@@ -2754,6 +2778,8 @@ fn solve_spring_order(
         fastener_exits(geom, &screws, &scene);
     }
     let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
+    // (Each time at least one more part has a way.)
+    let wider: Vec<std::cell::OnceCell<LocatedGeom<'_>>> = vec![Default::default(); n];
     let mut search = SpringSearch {
         geom,
         rigid_pairs: (0..slots).map(|_| PairMemo::new(bodies)).collect(),
@@ -2768,9 +2794,7 @@ fn solve_spring_order(
         span,
         fixed,
         parents: crate::assembly::parent_edges(geom.graph),
-        // The greedy path can visit one state per member. The extra states
-        // bound backtracking regardless of how many candidates each state tries.
-        states_left: n.saturating_add(BACKTRACK_STATES),
+        states_left: 0,
         exhausted: false,
         failed: BTreeMap::new(),
         deepest_stall: None,
@@ -2805,6 +2829,7 @@ fn solve_spring_order(
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
+    search.states_left = search.states();
     // The place the machine stands in is there as long as something goes into it, as in the rigid search
     // ([`place`]), and all the time where a spring bears on it, whose seat must stay where the spring is
     // installed. What is aboard a part is there with it ([`aboard`]).
@@ -2848,63 +2873,18 @@ fn solve_spring_order(
     let t_search = std::time::Instant::now();
     // (A machine with one of the bought parts on its part has no order. With a step for each there is none
     // either where one of them cannot get out at all.)
-    if wanted == Wanted::Order && search.a_bought_part_stays(backend, &present) {
+    let stays = wanted == Wanted::Order
+        && search.a_bought_part_stays(backend, &present)
+        && !(search.turn_aside(backend, solved, &present, &wider)
+            && !search.a_bought_part_stays(backend, &present));
+    if stays {
         crate::ride_assembly::note("  mounting search: a bought part stays", t_search);
         return failure(search.warning("a bought part gets out in no order"));
     }
-    let mut searched = search.withdraw(backend, present.clone());
-    if search.exhausted && !search.carry_blockers.is_empty() {
-        // Retry with obstructions learned late in the first traversal. Keep the
-        // geometry certificates and the fully explored dead ends.
-        search.steps.clear();
-        search.exhausted = false;
-        search.states_left = n.saturating_add(BACKTRACK_STATES);
-        searched = search.withdraw(backend, present.clone());
-    }
-    let is_error = |searched: &Result<(), crate::diag::Diagnostic>| {
-        let error = searched.as_ref().err();
-        error.is_some_and(|d| d.severity == crate::diag::Severity::Error)
-    };
-    if search.tilt_left_out && !search.exhausted && is_error(&searched) {
-        // What was witnessed there may be the screws' doing that were left in.
-        search.steps.clear();
-        search.failed.clear();
-        search.sub_orders.clear();
-        search.deepest_stall = None;
-        search.states_left = n.saturating_add(BACKTRACK_STATES);
-        search.tilted.clear();
-        search.tilt_always = true;
-        searched = search.withdraw(backend, present.clone());
-    }
-    // (A witnessed conflict has to stand where every path has been tried.)
-    let asked = searched.is_err() && !is_error(&searched) && !search.exhausted;
-    let [no_order, whatever_is_bought] = match asked {
-        true => search.has_no_order(backend, wanted),
-        false => [false; 2],
-    };
-    if wanted == Wanted::Verdict {
-        judged.whatever_is_bought.set(whatever_is_bought);
-    }
-    if let (Err(standard), false) = (searched.clone(), no_order) {
-        // Retry only after the existing path families have had their full search.
-        // A failed state or bench order may now have additional legal moves.
-        let standard_stall = search.deepest_stall.take();
-        let exhausted = search.exhausted;
-        search.steps.clear();
-        search.failed.clear();
-        search.sub_orders.clear();
-        search.exhausted = false;
-        search.states_left = n.saturating_add(BACKTRACK_STATES);
-        search.tilted.clear();
-        search.stuck.look_again();
-        search.widen = true;
-        searched = if search.withdraw(backend, present.clone()).is_ok() {
-            Ok(())
-        } else {
-            search.deepest_stall = standard_stall;
-            search.exhausted = exhausted;
-            Err(standard)
-        };
+    let mut searched = search.every_way(backend, &present, wanted);
+    if searched.is_err() && search.turn_aside(backend, solved, &present, &wider) {
+        search.look_again();
+        searched = search.every_way(backend, &present, wanted);
     }
     crate::ride_assembly::note("  mounting search: the withdrawals", t_search);
     match searched {
@@ -3566,6 +3546,92 @@ impl SpringSearch<'_> {
     /// How many screws may take all of that for nothing: that takes minutes each, and where a part that does
     /// not go is in the way of all screws, every state asks them all.
     const TILTS: usize = 4;
+
+    /// How many states one search may look at. The greedy path can visit one state per member. The extra
+    /// states bound backtracking regardless of how many candidates each state tries.
+    fn states(&self) -> usize {
+        const BACKTRACK_STATES: usize = 256;
+        self.geom.graph.parts.len().saturating_add(BACKTRACK_STATES)
+    }
+
+    /// Forget what the search has found: the parts have more ways now.
+    fn look_again(&mut self) {
+        self.steps.clear();
+        self.failed.clear();
+        self.sub_orders.clear();
+        self.tilted.clear();
+        self.deepest_stall = None;
+        self.exhausted = false;
+        self.states_left = self.states();
+        (self.tilt_always, self.tilt_left_out, self.tilt_limited) = (false, false, false);
+        self.rigid_budget = rigid_path::Budget::full();
+        self.widen = false;
+    }
+
+    /// Take the machine apart from the state `present`, first along the ways the parts have, then on
+    /// paths with turns.
+    fn every_way(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        wanted: Wanted,
+    ) -> Result<(), crate::diag::Diagnostic> {
+        let mut searched = self.withdraw(backend, present.to_vec());
+        if self.exhausted && !self.carry_blockers.is_empty() {
+            // Retry with obstructions learned late in the first traversal. Keep the
+            // geometry certificates and the fully explored dead ends.
+            self.steps.clear();
+            self.exhausted = false;
+            self.states_left = self.states();
+            searched = self.withdraw(backend, present.to_vec());
+        }
+        let is_error = |searched: &Result<(), crate::diag::Diagnostic>| {
+            let error = searched.as_ref().err();
+            error.is_some_and(|d| d.severity == crate::diag::Severity::Error)
+        };
+        if self.tilt_left_out && !self.exhausted && is_error(&searched) {
+            // What was witnessed there may be the screws' doing that were left in.
+            self.steps.clear();
+            self.failed.clear();
+            self.sub_orders.clear();
+            self.deepest_stall = None;
+            self.states_left = self.states();
+            self.tilted.clear();
+            self.tilt_always = true;
+            searched = self.withdraw(backend, present.to_vec());
+        }
+        // (A witnessed conflict has to stand where every path has been tried.)
+        let asked = searched.is_err() && !is_error(&searched) && !self.exhausted;
+        let [no_order, whatever_is_bought] = match asked {
+            true => self.has_no_order(backend, wanted),
+            false => [false; 2],
+        };
+        if wanted == Wanted::Verdict {
+            self.judged.whatever_is_bought.set(whatever_is_bought);
+        }
+        if let (Err(standard), false) = (searched.clone(), no_order) {
+            // Retry only after the existing path families have had their full self.
+            // A failed state or bench order may now have additional legal moves.
+            let standard_stall = self.deepest_stall.take();
+            let exhausted = self.exhausted;
+            self.steps.clear();
+            self.failed.clear();
+            self.sub_orders.clear();
+            self.exhausted = false;
+            self.states_left = self.states();
+            self.tilted.clear();
+            self.stuck.look_again();
+            self.widen = true;
+            searched = if self.withdraw(backend, present.to_vec()).is_ok() {
+                Ok(())
+            } else {
+                self.deepest_stall = standard_stall;
+                self.exhausted = exhausted;
+                Err(standard)
+            };
+        }
+        searched
+    }
 
     fn withdraw(
         &mut self,
@@ -8939,7 +9005,7 @@ fn apply_move(
     }
     let reach = geom.aboard.reach(&geom.boxes);
     for (m, reach) in reach.iter().enumerate() {
-        geom.lead_past_everything(m, reach, false);
+        geom.lead_past_everything(m, reach, None);
     }
     Ok(())
 }

@@ -442,7 +442,7 @@ fn placed<'g>(
     }
     let reach = there.aboard.reach(&there.boxes);
     for &x in own {
-        there.lead_past_everything(x, &reach[x], false);
+        there.lead_past_everything(x, &reach[x], None);
     }
     Some(there)
 }

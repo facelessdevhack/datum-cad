@@ -213,6 +213,17 @@ impl SpringSearch<'_> {
         some
     }
 
+    /// What gets out of the state `present` in no order, by all the ways the parts have now.
+    pub(super) fn what_stays(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> Vec<bool> {
+        self.stuck = Stuck::default();
+        self.some_stay(backend, present);
+        self.stuck.left.clone().unwrap_or_default()
+    }
+
     /// The parts and the hardware of the state `left` that would have to leave.
     fn stays<'s>(&'s self, left: &'s [bool]) -> impl Iterator<Item = usize> + 's {
         let hardware = self.geom.hardware();
@@ -285,6 +296,17 @@ impl SpringSearch<'_> {
             }
     }
 
+    /// Whether nothing but what is in its way keeps `m` in the state `left`.
+    pub(super) fn may_leave_alone(&self, m: usize, left: &[bool]) -> bool {
+        let own = &self.attached[m];
+        let there = |o: usize| o != m && left[o] && !own.contains(&o);
+        let mated = |&r: &usize| self.joint_neighbors[r].iter().any(|&o| there(o));
+        self.plain(m)
+            && !self.geom.held(m, left)
+            && !self.scene.comes_after(left, m)
+            && !own.iter().any(mated)
+    }
+
     /// Whether `m` leaves the state `left` by itself, that `way`.
     fn gets_out_alone(
         &mut self,
@@ -293,7 +315,7 @@ impl SpringSearch<'_> {
         left: &[bool],
         way: Alone,
     ) -> bool {
-        if !self.plain(m) || self.geom.held(m, left) || self.scene.comes_after(left, m) {
+        if !self.may_leave_alone(m, left) {
             return false;
         }
         if way == Alone::Tilted {
@@ -302,10 +324,6 @@ impl SpringSearch<'_> {
         let mut there = left.to_vec();
         for &r in &self.attached[m] {
             there[r] = false;
-        }
-        let mated = |&r: &usize| self.joint_neighbors[r].iter().any(|&o| o != m && there[o]);
-        if self.attached[m].iter().any(mated) {
-            return false;
         }
         let seat = self.scene.is_spring_seat(m);
         let everything = vec![true; left.len()];

@@ -45,7 +45,7 @@ use crate::ir::{ConnectorKind, Design};
 use std::collections::BTreeSet;
 
 /// Which environment geometry is aboard which part.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Aboard {
     /// What goes along with a member, by member.
     on: Vec<Vec<usize>>,
@@ -822,7 +822,7 @@ impl LocatedGeom<'_> {
         let now = self.aboard.reach(&self.boxes);
         let other: Vec<bool> = (0..now.len()).map(|m| now[m] != reach[m]).collect();
         for m in (0..now.len()).filter(|&m| other[m]) {
-            self.lead_past_everything(m, &now[m], true);
+            self.lead_past_everything(m, &now[m], Some(&reach[m]));
         }
         let stale = |&x: &usize| {
             let lead = self.aboard.part(x).unwrap_or(x);
@@ -832,15 +832,18 @@ impl LocatedGeom<'_> {
     }
 
     /// How far each way of `m`, which reaches as far as `reach` with what goes along, has to lead to
-    /// be past everything, as it all stands now; and, with `legs`, how far its first leg. (A lock
-    /// collar's slide is what it is.)
-    pub(super) fn lead_past_everything(&mut self, m: usize, reach: &BBox, legs: bool) {
+    /// be past everything, as it all stands now; and how far its first leg, where that went by how far
+    /// it `reached` before. (A lock collar's slide is what it is, and so is where a part was found to
+    /// turn aside, [`super::aside`].)
+    pub(super) fn lead_past_everything(&mut self, m: usize, reach: &BBox, reached: Option<&BBox>) {
         if self.slid.get(m).copied().unwrap_or(false) {
             return;
         }
         for c in &mut self.cands[m] {
-            if let Some((axis, length)) = c.pre.as_mut().filter(|_| legs) {
-                *length = super::first_leg_length(reach, *axis);
+            if let (Some((axis, length)), Some(reached)) = (c.pre.as_mut(), reached) {
+                if *length == super::first_leg_length(reached, *axis) {
+                    *length = super::first_leg_length(reach, *axis);
+                }
             }
             let from = match c.pre {
                 Some((axis, length)) => shifted_box(reach, axis, length),
