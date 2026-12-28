@@ -1,7 +1,10 @@
 //! Bounded search over rigid poses, optionally with independently moving joints.
 
-use super::{retraction_along, slide_status};
+use super::between::Straight;
+use super::{retraction_along, sample_count, slide_out_of_the_place, slide_status, Shares};
 use crate::assembly::Transform;
+use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
+use crate::collide::MeshInstance;
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use std::cmp::Reverse;
@@ -59,9 +62,9 @@ pub struct RigidPath {
 }
 
 pub(super) type Solid = (Handle, BBox);
-type Meshes = BTreeMap<Handle, crate::collide::MeshInstance>;
+type Meshes = BTreeMap<Handle, MeshInstance>;
 
-/// Work of one exact kernel distance, in judgements of the same two bodies' meshes.
+/// Work of one exact kernel distance or volume, in judgements of the same two bodies' meshes.
 pub(super) const KERNEL_WORK: usize = 30;
 /// Work of one continuous sweep along a contact: its kernel distances and cuts.
 pub(super) const SLIDE_WORK: usize = 500;
@@ -141,6 +144,8 @@ pub(super) struct JointTrial<'a> {
 pub(super) struct Search<'a> {
     pub moving: &'a [Solid],
     pub fixed: &'a [Solid],
+    /// What one of `moving` may share with one of `fixed` on its way out of its place.
+    pub shares: &'a dyn Fn(Handle, Handle) -> Shares,
     /// Spring envelopes whose box itself is treated as an obstacle.
     pub envelopes: &'a [BBox],
     pub joints: &'a [JointTrial<'a>],
@@ -150,6 +155,26 @@ pub(super) struct Search<'a> {
     /// The limit of the same search along the parts' own faces, where they stand askew.
     pub turned: Option<&'a Budget>,
     pub unmeasured: &'a Unmeasured,
+}
+
+/// The stretches that lead along `path` from the place of the parts to its last pose. `None` when it does
+/// not start there, or when it turns: a turn is only certified for bodies that are apart.
+fn straight_on(path: &[RigidWaypoint]) -> Option<Vec<Straight>> {
+    if path.first() != Some(&RigidWaypoint::default()) {
+        return None;
+    }
+    let mut came = Vec::new();
+    for ends in path.windows(2) {
+        if ends[0].rotation != ends[1].rotation {
+            return None;
+        }
+        let on = sub(ends[1].offset, ends[0].offset);
+        let length = norm(on);
+        if length > 0.0 {
+            came.push((scale(on, 1.0 / length), length));
+        }
+    }
+    Some(came)
 }
 
 /// What is known of two bodies on one leg.
@@ -450,11 +475,16 @@ impl Search<'_> {
         } else {
             Meshes::new()
         };
+        let held = match start == RigidWaypoint::default() {
+            true => self.held(&meshes),
+            false => Vec::new(),
+        };
         let world = [AXES[0], AXES[2], AXES[4]];
         let grid = |search, frame, resolution: f64| Grid {
             search,
             frame,
             meshes: &meshes,
+            held: &held,
             bounds,
             scene: &scene,
             axes: &axes,
@@ -492,10 +522,22 @@ impl Search<'_> {
             .map(certified)
     }
 
-    /// Whether the meshes show a pose reaching deeper into another body than a contact.
-    /// Legs to it are not tried. `false` proves nothing.
-    fn overlaps(&self, pose: RigidWaypoint, meshes: &Meshes) -> bool {
-        use crate::collide::{judge_quick, Quick, Verdict};
+    /// The pairs that share something at their place, on their meshes, and may do so on the way from there.
+    fn held(&self, meshes: &Meshes) -> Vec<(Handle, Handle)> {
+        let pairs = (self.moving.iter()).flat_map(|m| self.fixed.iter().map(move |f| (m, f)));
+        let held = pairs.filter(|((m, a), (f, b))| {
+            gap(*a, *b) < 0.0
+                && (self.shares)(*m, *f).excuses()
+                && (meshes.get(m).zip(meshes.get(f))).is_some_and(|(m, f)| overlap(m, f))
+        });
+        held.map(|(m, f)| (m.0, f.0)).collect()
+    }
+
+    /// Whether the meshes show a pose reaching deeper into another body than a contact. Legs to it are not
+    /// tried. `false` proves nothing. (With one that `held` it at its place it may share as much as two parts
+    /// ever may: the rest the way there tells.)
+    fn overlaps(&self, pose: RigidWaypoint, meshes: &Meshes, held: &[(Handle, Handle)]) -> bool {
+        use crate::collide::{judge, Verdict::Collide};
         let Some(at) = rotation(pose.rotation).map(|r| around(r, self.pivot, pose.offset)) else {
             return false;
         };
@@ -515,32 +557,29 @@ impl Search<'_> {
                 bodies.iter().any(|&(o, b)| {
                     gap(bounds, transformed(b, to)) < 0.0
                         && meshes.get(&o).is_some_and(|m| {
+                            let m = m.moved(&to);
                             self.budget.take(1, (h, o), meshes)
-                                && matches!(
-                                    judge_quick(
-                                        &mesh,
-                                        &m.moved(&to),
-                                        super::MOTION_CLEARANCE_ALLOWANCE,
-                                        0.0,
-                                    ),
-                                    Quick::Done(Verdict::Collide) | Quick::Deep(_)
-                                )
+                                && match held.contains(&(h, o)) {
+                                    true => judge(&mesh, &m, PRESS_FIT_ALLOWANCE, 0.0) == Collide,
+                                    false => overlap(&mesh, &m),
+                                }
                         })
                 })
             })
         })
     }
 
+    /// Whether the leg from the last pose of the certified `path` to `b` is clear.
     fn certify(
         &self,
         backend: &mut impl GeometryBackend,
-        a: RigidWaypoint,
+        path: &[RigidWaypoint],
         b: RigidWaypoint,
         meshes: &Meshes,
     ) -> bool {
-        if !self.budget.spend(1) {
+        let Some(&a) = path.last().filter(|_| self.budget.spend(1)) else {
             return false;
-        }
+        };
         let Some(leg) = Leg::rigid(self.pivot, a, b) else {
             return false;
         };
@@ -602,10 +641,24 @@ impl Search<'_> {
                     let way = (scale(leg.travel, 1.0 / length), length);
                     let still = (fixed.0, &fixed.1);
                     let limits = (super::MOTION_CLEARANCE_ALLOWANCE, false);
-                    match slide_status(backend, (h, &transformed(body.1, at)), still, way, limits) {
-                        (Status::Pass, _) => Past::Clear,
+                    let own = (h, &transformed(body.1, at));
+                    let found = match slide_status(backend, own, still, way, limits) {
+                        (Status::Pass, _) => return Past::Clear,
                         (Status::Indeterminate, true) => Past::Unknown,
                         _ => Past::Blocked,
+                    };
+                    let Some(came) = straight_on(path) else {
+                        return found;
+                    };
+                    // (The meshes at each of its samples, and whatever it asks the kernel.)
+                    if !self.budget.take(sample_count(length), pair, meshes) {
+                        return Past::Blocked;
+                    }
+                    let ask = |n: usize| self.budget.take(n * KERNEL_WORK, pair, meshes);
+                    let shares = ((self.shares)(body.0, fixed.0), Some(&ask as _));
+                    match slide_out_of_the_place(backend, own, still, (&came, way), shares) {
+                        Some(Status::Pass) => Past::Clear,
+                        _ => found,
                     }
                 })();
                 match past {
@@ -674,6 +727,13 @@ impl Search<'_> {
     }
 }
 
+/// Whether two meshes reach deeper into each other than a contact.
+fn overlap(a: &MeshInstance, b: &MeshInstance) -> bool {
+    use crate::collide::{judge_quick, Quick, Verdict};
+    let found = judge_quick(a, b, super::MOTION_CLEARANCE_ALLOWANCE, 0.0);
+    matches!(found, Quick::Done(Verdict::Collide) | Quick::Deep(_))
+}
+
 /// Three directions square to each other out of `axes`, the first of which is no axis of the world:
 /// how the parts stand that do not stand along those. `None` when all of them do.
 fn own_frame(axes: &[[f64; 3]]) -> Option<[[f64; 3]; 3]> {
@@ -693,6 +753,8 @@ struct Grid<'a> {
     /// The directions of its steps.
     frame: [[f64; 3]; 3],
     meshes: &'a Meshes,
+    /// [`Search::held`].
+    held: &'a [(Handle, Handle)],
     bounds: BBox,
     scene: &'a [BBox],
     axes: &'a [[f64; 3]],
@@ -727,11 +789,13 @@ impl Grid<'_> {
         }
     }
 
+    /// The legs that lead out from the last pose of the certified `path`.
     fn escape(
         &self,
         backend: &mut impl GeometryBackend,
-        at: RigidWaypoint,
+        path: &[RigidWaypoint],
     ) -> Option<Vec<RigidWaypoint>> {
+        let at = *path.last()?;
         let frame = around(rotation(at.rotation)?, self.search.pivot, at.offset);
         let bounds = transformed(self.bounds, frame);
         let mut rays: Vec<_> = self
@@ -752,7 +816,7 @@ impl Grid<'_> {
                 offset: add(at.offset, scale(axis, d)),
                 ..at
             };
-            if !self.search.certify(backend, at, end, self.meshes) {
+            if !self.search.certify(backend, path, end, self.meshes) {
                 continue;
             }
             if at.joints == [0.0; 2] {
@@ -762,7 +826,8 @@ impl Grid<'_> {
                 joints: [0.0; 2],
                 ..end
             };
-            if self.search.certify(backend, end, restored, self.meshes) {
+            let out: Vec<_> = path.iter().copied().chain([end]).collect();
+            if self.search.certify(backend, &out, restored, self.meshes) {
                 return Some(vec![end, restored]);
             }
         }
@@ -770,7 +835,7 @@ impl Grid<'_> {
     }
 
     fn seed(&self, backend: &mut impl GeometryBackend) -> Option<Vec<RigidWaypoint>> {
-        if let Some(exit) = self.escape(backend, self.start) {
+        if let Some(exit) = self.escape(backend, &[self.start]) {
             return Some(std::iter::once(self.start).chain(exit).collect());
         }
         let mut seeds = Vec::new();
@@ -807,9 +872,10 @@ impl Grid<'_> {
             }
         }
         for pose in seeds {
-            if self.search.certify(backend, self.start, pose, self.meshes) {
-                if let Some(exit) = self.escape(backend, pose) {
-                    return Some([self.start, pose].into_iter().chain(exit).collect());
+            let path = [self.start, pose];
+            if (self.search).certify(backend, &path[..1], pose, self.meshes) {
+                if let Some(exit) = self.escape(backend, &path) {
+                    return Some(path.into_iter().chain(exit).collect());
                 }
                 if pose.joints != [0.0; 2] {
                     for &axis in AXES.iter().chain(&own) {
@@ -818,14 +884,10 @@ impl Grid<'_> {
                                 offset: add(pose.offset, scale(axis, distance)),
                                 ..pose
                             };
-                            if self.search.certify(backend, pose, shifted, self.meshes) {
-                                if let Some(exit) = self.escape(backend, shifted) {
-                                    return Some(
-                                        [self.start, pose, shifted]
-                                            .into_iter()
-                                            .chain(exit)
-                                            .collect(),
-                                    );
+                            if self.search.certify(backend, &path, shifted, self.meshes) {
+                                let path = [self.start, pose, shifted];
+                                if let Some(exit) = self.escape(backend, &path) {
+                                    return Some(path.into_iter().chain(exit).collect());
                                 }
                             }
                         }
@@ -848,15 +910,14 @@ impl Grid<'_> {
                 return None;
             }
             let Reverse((_, depth, node)) = queue.pop()?;
-            let at = self.pose(node);
-            if let Some(exit) = self.escape(backend, at) {
-                let mut path = vec![at];
-                let mut parent = node;
-                while parent != root {
-                    parent = from[&parent];
-                    path.push(self.pose(parent));
-                }
-                path.reverse();
+            let mut path = vec![self.pose(node)];
+            let mut parent = node;
+            while parent != root {
+                parent = from[&parent];
+                path.push(self.pose(parent));
+            }
+            path.reverse();
+            if let Some(exit) = self.escape(backend, &path) {
                 path.extend(exit);
                 return Some(path);
             }
@@ -894,8 +955,8 @@ impl Grid<'_> {
                 if norm(pose.rotation) > std::f64::consts::PI
                     || *overlaps
                         .entry(next)
-                        .or_insert_with(|| self.search.overlaps(pose, self.meshes))
-                    || !self.search.certify(backend, at, pose, self.meshes)
+                        .or_insert_with(|| self.search.overlaps(pose, self.meshes, self.held))
+                    || !self.search.certify(backend, &path, pose, self.meshes)
                 {
                     continue;
                 }
@@ -988,6 +1049,7 @@ mod tests {
         let scene = Search {
             moving: &bodies[..1],
             fixed: &[],
+            shares: &|_, _| Shares::Contact,
             envelopes: &[],
             joints: &trials,
             pivot: [0.0; 3],
@@ -1000,7 +1062,8 @@ mod tests {
             joints: [3.0, -3.0],
             ..Default::default()
         };
-        assert!(!scene.certify(&mut backend, RigidWaypoint::default(), end, &Meshes::new()));
+        let from = [RigidWaypoint::default()];
+        assert!(!scene.certify(&mut backend, &from, end, &Meshes::new()));
     }
 
     #[test]
@@ -1046,6 +1109,7 @@ mod tests {
         let scene = Search {
             moving: &bodies[..1],
             fixed: &bodies[3..],
+            shares: &|_, _| Shares::Contact,
             envelopes: &[],
             joints: &trials,
             pivot: [0.5, 0.75, 0.75],
@@ -1067,5 +1131,93 @@ mod tests {
             .expect("both gates can open");
         assert!(path.poses.iter().any(|p| p.joints == [2.5; 2]));
         assert_eq!(path.poses.last().unwrap().joints, [0.0; 2]);
+    }
+
+    /// `boxes` with their handles in a world of their own.
+    fn world(boxes: &[([f64; 3], [f64; 3])]) -> (BoxWorld, Vec<Solid>) {
+        let (backend, handles) = BoxWorld::of(boxes);
+        let bodies = (boxes.iter().zip(handles)).map(|(&(min, max), h)| (h, BBox { min, max }));
+        let bodies = bodies.collect();
+        (backend, bodies)
+    }
+
+    /// The search for the first of `bodies` among the others.
+    fn alone<'a>(
+        bodies: &'a [Solid],
+        budget: &'a Budget,
+        unmeasured: &'a Unmeasured,
+    ) -> Search<'a> {
+        Search {
+            moving: &bodies[..1],
+            fixed: &bodies[1..],
+            shares: &|_, _| Shares::Contact,
+            envelopes: &[],
+            joints: &[],
+            pivot: [5.0; 3],
+            preferred: &[],
+            budget,
+            turned: None,
+            unmeasured,
+        }
+    }
+
+    // Value: protects=a cube that touches a wall comes out past a bend along that wall, but not where it
+    // is held on more of itself behind the bend; fails_when=a path with turns forgets behind its first leg
+    // what the two shared, or lets it grow there.
+    #[test]
+    fn a_contact_goes_along_round_a_bend() {
+        let found = |from: f64| {
+            let (mut backend, bodies) = world(&[
+                ([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+                ([-40.0, 10.5, -40.0], [60.0, 13.0, 60.0]),
+                ([-3.0, 0.0, -3.0], [-0.5, 10.5, 32.0]),
+                ([-3.0, 0.0, -3.0], [60.0, 10.5, -0.5]),
+                ([-3.0, 0.0, 30.0], [60.0, 10.5, 32.0]),
+                ([10.5, 0.0, -3.0], [12.0, 10.5, 12.0]),
+                ([from, -3.0, -40.0], [60.0, 0.001, 60.0]),
+            ]);
+            let budget = Budget(std::cell::Cell::new(100_000));
+            let unmeasured = Default::default();
+            let scene = alone(&bodies, &budget, &unmeasured);
+            scene.find(&mut backend, RigidWaypoint::default(), false, false)
+        };
+        let path = found(-40.0).expect("up and over the sill");
+        assert!(path.poses.len() > 2, "{:?}", path.poses);
+        assert_eq!(found(2.0), None);
+    }
+
+    // Value: protects=the search pays for each query of the kernel, however long the leg is it asks them
+    // for, and asks no more when it cannot pay; fails_when=a slide on a contact costs the same whatever its
+    // length.
+    #[test]
+    fn a_long_slide_costs_what_it_asks_the_kernel() {
+        let slide = |length: f64, budget: &Budget| {
+            let (mut backend, bodies) = world(&[
+                ([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+                ([-5.0, -3.0, -5.0], [300.0, 0.001, 15.0]),
+            ]);
+            let meshes: Meshes = (bodies.iter())
+                .filter_map(|b| Some((b.0, backend.collision_mesh(b.0)?)))
+                .collect();
+            let unmeasured = Default::default();
+            let end = RigidWaypoint {
+                offset: [length, 0.0, 0.0],
+                ..Default::default()
+            };
+            let from = [RigidWaypoint::default()];
+            let scene = alone(&bodies, budget, &unmeasured);
+            let clear = scene.certify(&mut backend, &from, end, &meshes);
+            (clear, backend.booleans)
+        };
+        for (length, least) in [(40.0, 20), (200.0, 100)] {
+            let budget = Budget::full();
+            let (clear, asked) = slide(length, &budget);
+            assert!(clear && asked > least, "{length}: {asked}");
+            let spent = Budget::FULL - budget.0.get();
+            assert!(spent >= asked * KERNEL_WORK, "{spent} for {asked}");
+        }
+        let little = Budget(std::cell::Cell::new(4_000));
+        let (clear, asked) = slide(200.0, &little);
+        assert!(!clear && asked < 100 && little.spent(), "{asked}");
     }
 }

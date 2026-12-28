@@ -1321,8 +1321,7 @@ impl Scene<'_> {
                 crate::insertion::sample_count(travel),
                 s.body.handle,
                 Some(&s.body.bounds),
-                false,
-                VOL_EPS,
+                crate::insertion::Shares::AtMost(VOL_EPS),
             );
             if status != crate::discharge::Status::Pass {
                 return Ok(true);
@@ -1858,8 +1857,7 @@ pub(super) mod tests {
             crate::insertion::sample_count(travel),
             wire,
             Some(&wbox),
-            false,
-            VOL_EPS,
+            crate::insertion::Shares::AtMost(VOL_EPS),
         );
         assert_eq!(
             sampled,
