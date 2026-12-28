@@ -12597,7 +12597,11 @@ impl<'a> Evaluator<'a> {
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind,
             range,
-            at,
+            // (What `E0773` let pass as rounding stands on the end.)
+            at: match range {
+                Some((lo, hi)) => at.map(|v| crate::range_sample::within(v, lo, hi)),
+                None => at,
+            },
             fit,
             span,
         });
@@ -12928,7 +12932,7 @@ impl<'a> Evaluator<'a> {
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind: crate::ir::MechKind::PathRail { rail: k },
             range: Some((lo - home, hi - home)),
-            at: at.map(|v| v - home),
+            at: at.map(|v| crate::range_sample::within(v, lo, hi) - home),
             fit: None,
             span,
         });
