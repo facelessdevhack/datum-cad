@@ -439,13 +439,22 @@ fn infill_too_coarse(refined: &Solution, reported: f64) -> Option<TooCoarse> {
 /// factor.
 const ROUND_PEAK: f64 = 2.0;
 
+/// By how much, at most, where the refined elements are `coarser` times as large as the round needs:
+/// no stress rises faster towards an edge than with one over the square root of the distance.
+fn missed_at_a_round(coarser: f64) -> f64 {
+    coarser.sqrt().clamp(1.0, ROUND_PEAK)
+}
+
 /// Whether a round that no size of `settings` reaches ([`Settings::pinned_rounds`]) lies in stressed
-/// material: its peak can be above what is `reported`.
+/// material: its peak, told by the nodes no further from its edges than its radius, can be above what
+/// is `reported`.
 fn round_too_coarse(refined: &Solution, settings: &Settings, reported: f64) -> Option<TooCoarse> {
     let near = 0.5 * settings.mesh_size;
-    let rounds: Vec<_> = settings.pinned_rounds().collect();
-    let points: Vec<GeomWithData<Vec3, f64>> = rounds
-        .iter()
+    let elements = f64::from(settings.curvature.elements_per_turn.max(1));
+    let floor = settings.curvature.min_size_fraction;
+    let needs = |radius: f64| TAU * radius / elements / floor;
+    let points: Vec<GeomWithData<Vec3, f64>> = settings
+        .pinned_rounds()
         .flat_map(|r| r.points.iter().map(|&p| GeomWithData::new(p, r.radius)))
         .collect();
     if points.is_empty() {
@@ -453,23 +462,26 @@ fn round_too_coarse(refined: &Solution, settings: &Settings, reported: f64) -> O
     }
     let tree = RTree::bulk_load(points);
     let (nodes, factors) = (&refined.field.mesh.nodes, &refined.field.safety_factor);
+    let limit = SLACK * reported;
     let mut worst: Option<(f64, Vec3, f64)> = None;
     for (&p, factor) in nodes.iter().zip(factors) {
-        let utilization = ROUND_PEAK / factor;
-        if utilization <= SLACK * reported || worst.is_some_and(|w| w.0 >= utilization) {
+        if ROUND_PEAK / factor <= limit {
             continue;
         }
         let radius = tree
             .locate_within_distance(p, near * near)
+            .filter(|q| norm(sub(*q.geom(), p)) <= q.data)
             .map(|q| q.data)
             .reduce(f64::min);
         if let Some(radius) = radius {
-            worst = Some((utilization, p, radius));
+            let coarser = refined.mesh_size / needs(radius);
+            let utilization = missed_at_a_round(coarser) / factor;
+            if utilization > limit && worst.is_none_or(|w| utilization > w.0) {
+                worst = Some((utilization, p, radius));
+            }
         }
     }
     let (_, location, radius) = worst?;
-    let elements = f64::from(settings.curvature.elements_per_turn.max(1));
-    let floor = settings.curvature.min_size_fraction;
     Some(TooCoarse {
         cause: CoarseCause::InnerRound { radius },
         safety_factor: 1.0 / reported,
@@ -477,7 +489,7 @@ fn round_too_coarse(refined: &Solution, settings: &Settings, reported: f64) -> O
         needed: vec![LocalSize {
             min: location,
             max: location,
-            size: TAU * radius / elements / floor,
+            size: needs(radius),
         }],
     })
 }
