@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.40.0] - 2026-12-28
+
+### Fixed
+
+- **A part that finds no way in no longer makes the search for the order grow.** The search tried the other parts in every other order, so the work
+  doubled with each further part; since v0.46.4.0 one drawn cord without `place(…)` was enough. A large machine took more than three times as long as
+  before. Such a part is known after one search now and named, with what is in its way and, for a bought part, with `place(…)` (#452).
+- `datum verify` prints that reason, too; only `datum assembly` did.
+
 ## [0.46.39.0] - 2026-12-28
 
 ### Changed
