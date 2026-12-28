@@ -2977,8 +2977,10 @@ fn main() {
   *Which faces are joints* is found geometrically, whatever connector placed the parts: every
   pair of member faces that face each other (normals opposed within ~45°) closer than the
   CONTACT DISTANCE — 1.5 × the members' largest `running_clearance` (0.45 mm with the FDM
-  defaults; 0.05 mm without an FDM member) — is an interface. A dovetail's flanks, a split
-  plane, a screw head on its plate, a part resting on another are all just that. The initial
+  defaults; 0.05 mm without an FDM member) — with nothing of the two members between them is an
+  interface, whichever member the design names first. A dovetail's flanks, a split
+  plane, a screw head on its plate, a part resting on another are all just that. Two members can
+  have several joints: each foot of a beam on a plate is one. The initial
   gap is the MODELLED gap (builders model the process's fit play in the geometry: a printed
   thread, a dovetail).
 
@@ -3036,8 +3038,8 @@ fn main() {
   squeezes the parts but is no deflection). `safety_factor(assembly, case)` is the minimum over
   the members, `max_deflection(assembly, case)` the whole's, `joint_gap(assembly, case)` the
   largest opening (mm) over every CONTACT interface of faces that TOUCH in the design (modelled
-  play of at most 0.1 mm, or a third of the contact distance when less; a larger play is no
-  opening) — `joint_gap` only on an assembly `contact()` case (`E0816` on a single part, and on
+  play of at most 0.1 mm, or a third of the contact distance when less, at any point of the joint;
+  a larger play is no opening) — `joint_gap` only on an assembly `contact()` case (`E0816` on a single part, and on
   a `tied()` case: a tied face never opens, so its gap is zero by the model, not a
   measurement), and only `<=` / `<` (an upper bound). When no contact joint has faces that touch
   in the design on both mesh levels (all play, nothing within the contact distance, every joint
@@ -3049,7 +3051,8 @@ fn main() {
   pair's boundary, a dovetail root, a screw head's edge) does not count in the member's safety
   factor and is a `W0816` naming the member.
   Both mesh levels are solved; each member is gated like a part, the joint gap on its OWN
-  scale: the change of the joint that opens furthest, between the levels, relative to the larger gap (at least 0.05 mm, half the
+  scale: each joint is compared with itself, and the largest change between the levels counts,
+  relative to the largest gap (at least 0.05 mm, half the
   touching play — or the assembly's own deflection when that is smaller) within the 5 %
   deflection tolerance, else `W0802` — a gap doubling from 0.02 to 0.04 mm is no settled value
   however compliant the assembly, and on a stiff one deflecting 0.02 mm a gap growing from
