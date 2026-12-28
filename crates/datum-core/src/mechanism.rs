@@ -308,6 +308,9 @@ pub struct PoseSolution {
     pub stop: Option<Stop>,
     /// A spring statics failure at this pose, when a force balance was requested.
     pub statics_diagnostic: Option<crate::diag::Diagnostic>,
+    /// Where a force balance settled the machine: the coordinates `(joint, component)` that no
+    /// spring, stop or load decides.
+    pub neutral: Option<Vec<(usize, usize)>>,
 }
 
 impl PoseSolution {

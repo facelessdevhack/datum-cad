@@ -1872,6 +1872,16 @@ the one meant. The warning stands at the joint with the `at` and names its value
 **Fix:** draw the parts past that pose already, the way they are to stand (move the locators, not only
 the `at`). Of several linkages built past such a pose only the first is named.
 
+#### W0776 — a loop that can move is not closed as it is drawn (warning)
+With every joint at its modeled pose the loop is apart, and datum moved a part of it by more than
+0.001 mm to close it. As the loop can still move, other poses would close it as well, and nothing
+says that this one is meant: no joint of the loop has an `at`, and no spring, stop or load settles
+it. The warning names the parts of the loop, the one that was moved most and by how much.
+**Fix:** draw the loop closed (a pin spacing that differs between two parts is the usual cause), or
+end the call as the warning gives it: with the position datum took the pose stays the same. A pivot
+without a range needs one for that; give the one it is to move in. A loop with several motions needs
+as many positions, each given at its joint.
+
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
 or a gap was measured only on geometry the views thin and not confirmed on the real-or-larger

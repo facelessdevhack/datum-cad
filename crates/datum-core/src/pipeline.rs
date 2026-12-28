@@ -310,14 +310,14 @@ fn run_semantic_phases(
             }
             checked.push((g, solved));
         }
-        // A pose the source leaves open (W0773): once for a joint, whichever of the emitted
+        // A pose the source leaves open (W0773, W0776): once for a joint, whichever of the emitted
         // machines hold it.
         let mut told: Vec<(usize, Option<String>)> = Vec::new();
-        for (_, pose) in stand
+        for (g, pose) in stand
             .iter()
             .filter(|(g, _)| roots.is_empty() || graphs.contains(g))
         {
-            for (joint, d) in crate::mechanism::unsaid(&eval.design, pose) {
+            for (joint, d) in crate::mechanism::unsaid(&eval.design, g, pose) {
                 let of = (joint, d.code.clone());
                 if !told.contains(&of) {
                     told.push(of);

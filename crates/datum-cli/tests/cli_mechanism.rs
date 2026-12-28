@@ -1107,13 +1107,14 @@ fn main() {{
 fn every_command_tells_once_that_the_source_leaves_a_pose_open() {
     // Value: protects=whoever checks, builds, verifies or assembles a linkage whose pose the source
     // does not say reads it there, once, and the exit code stays what it is; fails_when=a command
-    // drops the warnings of the check, or says one for each sample of a motion; why_new=issue 428;
+    // drops the warnings of the check, or says one for each sample of a motion; why_new=issue 302;
     // seam=pipeline::run_semantic_phases
     let dir = scratch("unsaid");
+    let apart = four_bars("45mm", "90deg", "");
     let flat = four_bars("40mm", "3deg", ", -6deg, -4deg, -5deg");
     for (command, source, code) in [
-        ("check", &flat, "W0773"),
-        ("build", &flat, "W0773"),
+        ("check", &apart, "W0776"),
+        ("build", &apart, "W0776"),
         ("verify", &flat, "W0773"),
         ("assembly", &flat, "W0773"),
     ] {

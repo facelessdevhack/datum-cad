@@ -369,6 +369,7 @@ impl<'a> Leg<'a> {
             converged: residual <= CLOSED_MM,
             stop,
             statics_diagnostic: None,
+            neutral: None,
         }
     }
 
