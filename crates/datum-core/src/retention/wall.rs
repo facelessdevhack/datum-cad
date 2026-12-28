@@ -198,8 +198,10 @@ impl Pair {
     /// up to `play`. `work` counts what has been looked at.
     pub(super) fn at(&self, s: f64, turns: &[Arc], play: f64, work: &mut usize) -> Place {
         let layers = self.layers(s, self.keep(play));
+        let stops: Vec<usize> = self.still.iter().map(|s| s.member).collect();
         let mut look = Look {
             layers: &layers,
+            stops: &stops,
             known: Vec::new(),
             work,
         };
@@ -284,6 +286,8 @@ fn within(ends: &[f64], most: usize) -> Vec<f64> {
 /// One place of the slide.
 struct Look<'a> {
     layers: &'a [Layer],
+    /// The parts of the still body, in the order they are asked.
+    stops: &'a [usize],
     /// Points that settled something, the last one first.
     known: Vec<Common>,
     work: &'a mut usize,
@@ -424,6 +428,11 @@ impl Look<'_> {
             let layer = &self.layers[known.layer];
             (&layer.moving[known.of.0], &layer.still[known.of.1].1)
         };
+        let good = if enough > LEAST_MM {
+            NEARLY * enough
+        } else {
+            enough
+        };
         let mut near: Vec<(f64, Common)> = Vec::new();
         for known in &self.known {
             let (part, stop) = pair(known);
@@ -443,18 +452,22 @@ impl Look<'_> {
                     ..*known
                 });
             }
-            if depth >= NEARLY * enough {
+            if depth >= good {
                 return best;
             }
         }
-        for (layer, both) in self.layers.iter().enumerate() {
-            for (i, part) in both.moving.iter().enumerate() {
-                for (k, (_, stop)) in both.still.iter().enumerate() {
+        // Stop by stop: the first one is the one the part runs into first, and the one to name.
+        for &member in self.stops {
+            for (layer, both) in self.layers.iter().enumerate() {
+                let of = both.still.iter().position(|(m, _)| *m == member);
+                let Some((k, stop)) = of.map(|k| (k, &both.still[k].1)) else {
+                    continue;
+                };
+                for (i, part) in both.moving.iter().enumerate() {
                     let (work, better) = scan((part, stop), (turn, aside), enough);
                     *self.work += work;
-                    if let Some((depth, at)) =
-                        better.filter(|b| b.0 > best.map_or(0.0, |b| b.depth))
-                    {
+                    let known = best.map_or(0.0, |b| b.depth);
+                    if let Some((depth, at)) = better.filter(|b| b.0 > known) {
                         let of = (i, k);
                         best = Some(Common {
                             layer,
