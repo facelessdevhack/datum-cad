@@ -218,6 +218,7 @@ pub struct Drag {
     open: Vec<f64>,
     home: Pose,
     rows: Vec<Row>,
+    resting: Vec<usize>,
     /// The joints of one parameter, where it sets more than one.
     shared: Vec<Vec<usize>>,
     mobility: Vec<Mobility>,
@@ -233,6 +234,11 @@ impl Drag {
     /// source.
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// The `rest` joints that still move while every other joint stands still, once for each way.
+    pub fn resting(&self) -> &[usize] {
+        &self.resting
     }
 
     /// What each member does, by member of the connector graph.

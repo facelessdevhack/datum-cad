@@ -141,6 +141,8 @@ pub struct ObligationResult {
     /// case (a [`Status::Fail`]), `W08xx` for an unmeasurable / not-run FEM obligation
     /// (a [`Status::Indeterminate`]). `None` for every geometric obligation.
     pub code: Option<&'static str>,
+    /// Of a requirement about the place of a part: its numbers.
+    pub placed: Option<crate::position::Found>,
 }
 
 /// The full discharge report over a design's obligations, in IR (source) order.
@@ -307,7 +309,12 @@ pub fn discharge_with(
     let resolver = design.manufacturing_resolver();
     let mut volumes = VolumeMemo::new(design, &poses.built(&opts.roots));
     let mut results = Vec::with_capacity(design.obligations.len());
+    let mut placed = crate::position::judge(design, &opts.roots);
     for (i, obligation) in design.obligations.iter().enumerate() {
+        if let Some(result) = placed.remove(&i) {
+            results.push(result);
+            continue;
+        }
         if is_spring_metric(obligation) {
             results.push(spring_forces.discharge(i, obligation));
             continue;
@@ -1759,6 +1766,7 @@ impl Poses {
                     detail,
                     span: pred.span,
                     code: None,
+                    placed: None,
                 }
             }
             Err(e) => indeterminate_obligation(
@@ -2301,6 +2309,7 @@ fn fem_indeterminate(
         detail,
         span: pred.span,
         code: Some(code),
+        placed: None,
     }
 }
 
@@ -2430,7 +2439,10 @@ pub fn fem_op_is_sound(metric: Metric, op: CompareOp) -> bool {
         | Metric::SpringTorque(_)
         | Metric::StopReaction(_)
         | Metric::DriveForce(..)
-        | Metric::DriveTorque(..) => true,
+        | Metric::DriveTorque(..)
+        | Metric::PointDistance(_)
+        | Metric::FrameAngle(_)
+        | Metric::Backtrack(_) => true,
         // (Physical properties are judged per part at discharge: a sparse-infill FDM
         // part's solid mass is only an upper bound — see `discharge_physical`.)
         Metric::Volume | Metric::Mass | Metric::Weight => true,
@@ -2539,6 +2551,7 @@ fn fem_deflection_despite_stress(
         ),
         span: pred.span,
         code,
+        placed: None,
     }
 }
 
@@ -2703,6 +2716,7 @@ pub fn fem_obligation_result(
                 detail: format!("load case `{case}`: {e}"),
                 span: fem_invalid_span(design, run.id, e).unwrap_or(pred.span),
                 code: Some(fem_invalid_code(e)),
+                placed: None,
             }
         }
         FemOutcome::Measured(r) => r,
@@ -2881,6 +2895,7 @@ pub fn fem_obligation_result(
         detail,
         span: pred.span,
         code,
+        placed: None,
     }
 }
 
@@ -2916,6 +2931,7 @@ fn discharge_one(
             ),
             span: obligation.span,
             code: None,
+            placed: None,
         };
     };
 
@@ -2935,6 +2951,7 @@ fn discharge_one(
                 .to_string(),
             span: pred.span,
             code: None,
+            placed: None,
         };
     };
 
@@ -2958,6 +2975,7 @@ fn discharge_one(
                 ),
                 span: pred.span,
                 code: None,
+                placed: None,
             };
         }
     };
@@ -2993,6 +3011,7 @@ fn decided_obligation(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -3096,6 +3115,7 @@ fn within_result(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -3252,6 +3272,10 @@ fn measure(
         }
         Metric::StopReaction(_) | Metric::DriveForce(..) | Metric::DriveTorque(..) => {
             refuse("this metric requires a settled statics proof")
+        }
+        // (Judged before any part is built: `position::judge`.)
+        Metric::PointDistance(_) | Metric::FrameAngle(_) | Metric::Backtrack(_) => {
+            refuse("the place of a part is read from the joints")
         }
         // Physical properties never reach here: `discharge_with` measures each leaf
         // member on its own (`discharge_physical`). Defensive, never a number.
@@ -4322,6 +4346,7 @@ fn physical_of(
         detail,
         span: pred.span,
         code: None,
+        placed: None,
     };
     let unmeasured = |message: String| {
         indeterminate(format!(
@@ -4495,6 +4520,7 @@ fn physical_of(
         detail: format!("{detail}{overlaps}"),
         span: pred.span,
         code: None,
+        placed: None,
     }
 }
 
@@ -4636,7 +4662,7 @@ fn verdict_detail(status: Status, measured: [f64; 2], pred: &ObligationPredicate
 
 /// Build an indeterminate result for an obligation whose geometry could not be
 /// built at all (a lowering failure). Shared by [`discharge`].
-fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> ObligationResult {
+pub(crate) fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> ObligationResult {
     ObligationResult {
         status: Status::Indeterminate,
         description: obligation.description.clone(),
@@ -4651,6 +4677,7 @@ fn indeterminate_obligation(obligation: &Obligation, detail: &str) -> Obligation
             .map(|p| p.span)
             .unwrap_or(obligation.span),
         code: None,
+        placed: None,
     }
 }
 
