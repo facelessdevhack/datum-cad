@@ -684,6 +684,54 @@ fn a_round_that_runs_out_at_a_square_corner_is_made() {
     }
 }
 
+/// The hollow edge between two walls under a dome, with the middle of the dome above the corner or straight above a wall. The
+/// round could not end at the pole of the ball, nor in the wall through it: both were refused, the first one after two
+/// minutes (#368).
+#[test]
+fn a_hollow_edge_below_the_pole_of_a_dome_is_rounded() {
+    const DOME: f64 = 70.0;
+    for (corner, r) in [
+        ([30.0, 30.0], 4.0),
+        ([30.0, 30.0], 2.0),
+        ([40.0, 30.0], 4.0),
+    ] {
+        let mut c = new_ctx(DIGESTS);
+        let block = c.pin_mut().box3(60.0, 60.0, 50.0).unwrap();
+        let notch = c.pin_mut().box3(60.0, 60.0, 60.0).unwrap();
+        let notch = (c.pin_mut().translate(notch, corner[0], corner[1], -5.0)).unwrap();
+        let body = c.pin_mut().cut(block, notch).unwrap();
+        let ball = c.pin_mut().sphere(2.0 * DOME).unwrap();
+        let ball = c.pin_mut().translate(ball, 30.0, 30.0, -40.0).unwrap();
+        let body = c.pin_mut().intersect(body, ball).unwrap();
+        let before = c.volume(body).unwrap();
+        let region = c.pin_mut().box3(2.0, 2.0, 60.0).unwrap();
+        let region = (c.pin_mut())
+            .translate(region, corner[0] - 1.0, corner[1] - 1.0, -5.0)
+            .unwrap();
+        let round = c.pin_mut().round_in(body, region, r, false).unwrap();
+        let more = c.volume(round).unwrap() - before;
+        // What lies between the walls and the round, up to the dome: the heights over a grid that is fine at the round.
+        const N: usize = 1000;
+        let mut exact = 0.0;
+        for i in 0..N {
+            let turn = (i as f64 + 0.5) / N as f64 * PI / 2.0;
+            let (x, wide) = (r * (1.0 - turn.cos()), r * turn.sin() * PI / 2.0 / N as f64);
+            let long = r * (1.0 - turn.sin());
+            for j in 0..N {
+                let y = (j as f64 + 0.5) / N as f64 * long;
+                let far = (corner[0] + x - 30.0).powi(2) + (corner[1] + y - 30.0).powi(2);
+                exact += ((DOME * DOME - far).sqrt() - 40.0) * wide * long / N as f64;
+            }
+        }
+        assert!((more - exact).abs() < 1.0e-3, "{more} is not {exact}");
+        // The faces of the body keep their names, that on the ball too.
+        let (mut operands, mut faces) = (vec![], vec![]);
+        c.face_history(round, &mut operands, &mut faces).unwrap();
+        let old = (faces.as_chunks::<2>().0.iter()).filter(|from| from[1] != u32::MAX);
+        assert_eq!(old.count(), c.face_total(body).unwrap());
+    }
+}
+
 /// What two crossing cylinders share, with a flat side (#283).
 #[test]
 fn the_round_of_crossed_cylinders_is_that_of_the_ball() {

@@ -27,10 +27,10 @@ use crate::integral::area_properties;
 use crate::meshes::triangles_within;
 use crate::overrun::runs_into;
 use crate::regions::{curve_of, edges_of_region, length_of};
+use crate::turned::with_turned_balls;
 use crate::viewer::display::normal_on_edge;
 use crate::volumes::{area_of, has_open_surface, signed_volume, volume_of};
 use occt_offset::{JoinType, MakeOffsetShape, MakeThickSolid, OffsetMode};
-use occt_shapeupgrade::UnifySameDomain;
 
 /// The tolerance of an offset.
 const OFFSET_TOLERANCE: f64 = 1.0e-3;
@@ -307,15 +307,43 @@ fn prepared(solid: &Shape, edges: &[Edge], size: f64, chamfer: bool, way: Way) -
     Some(blend)
 }
 
-/// A rounded or bevelled solid with its builder; or why there is none, with the builder of the first way.
-type Made = std::result::Result<(Shape, Blend), (String, Blend)>;
+/// A rounded or bevelled solid with its builder; or why there is none.
+type Made = std::result::Result<(Shape, Blend), Refused>;
+
+struct Refused {
+    why: String,
+    /// The builders of the ways that were tried.
+    blends: Vec<Blend>,
+    /// Those whose faces lie too far apart where they meet: the gap, the narrowest one first, and the place of the builder.
+    wide: Vec<(f64, Shape, usize)>,
+    /// The edges of the solid.
+    pieces: usize,
+}
+
+impl Refused {
+    /// The first of the `wide` ones that gets triangles: the check of the kernel holds every face for closed whose edges have
+    /// a tolerance as wide as the hole. That can take a minute, so it comes after everything else.
+    fn proven(mut self) -> Made {
+        let mut failed = None;
+        for (gap, result, at) in std::mem::take(&mut self.wide) {
+            // (Another way may have made the same hole.)
+            if failed.is_some_and(|other: f64| (gap - other).abs() < 1.0e-9 * gap) {
+                continue;
+            }
+            if has_mesh(&result, self.pieces) {
+                return Ok((result, self.blends.swap_remove(at)));
+            }
+            failed = Some(gap);
+        }
+        Err(self)
+    }
+}
 
 /// Builds `first`, which has `edges` of the copy `solid` and the first of the [`WAYS`].
 ///
 /// Where that does not give a round that fits, or one whose faces lie more than [`GAP`] apart where they meet, or a ball
 /// that rolls on an edge, or a surface beside the ball, the other ways are tried as well, and the one with the smallest gap
-/// is taken. With a gap that large the solid must also get triangles: the check of the kernel holds every face for closed
-/// whose edges have a tolerance as wide as the hole.
+/// is taken. One with a gap that large is refused here, and may be [`Refused::proven`].
 fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool) -> Answer<Made> {
     let build = |blend: &mut Blend| -> Answer<std::result::Result<Shape, String>> {
         let result = match blend.build() {
@@ -374,13 +402,20 @@ fn rounded(solid: &Shape, first: Blend, edges: &[Edge], size: f64, chamfer: bool
         }
     }
     made.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (gap, result, at) in made {
-        if gap <= enough || has_mesh(&result, pieces) {
+    if let Some(&(gap, _, at)) = made.first() {
+        if gap <= enough {
+            let (_, result, _) = made.swap_remove(0);
             return Ok(Ok((result, blends.swap_remove(at))));
         }
     }
-    let failure = failure.unwrap_or_else(|| "the operation produced an open solid".into());
-    Ok(Err((failure, blends.swap_remove(0))))
+    // Faces that lie further apart than the ball is large do not meet at all.
+    made.retain(|(gap, ..)| *gap <= size);
+    Ok(Err(Refused {
+        why: failure.unwrap_or_else(|| "the operation produced an open solid".into()),
+        blends,
+        wide: made,
+        pieces,
+    }))
 }
 
 /// The edges of `s`, in the order of the kernel's map.
@@ -390,13 +425,56 @@ fn edges_of(s: &Shape) -> IndexedMapOfShape {
     edges
 }
 
-/// A round of a body whose flush faces were joined first.
-struct OnJoined {
-    /// A copy of the body, and how its faces were joined.
+/// A round of the same body with other faces.
+struct OnOther {
+    /// A copy of the body, and which faces each of its own became.
     before: Shape,
-    joined: UnifySameDomain,
+    became: Box<dyn Fn(&Shape) -> Vec<Shape>>,
     result: Shape,
     blend: Blend,
+}
+
+/// Rounds `edges` of `body` as [`rounded`] does it. Nothing where that is refused.
+fn rounded_on(body: &Shape, edges: &[Edge], size: f64) -> Answer<Option<(Shape, Blend)>> {
+    let Some(first) = prepared(body, edges, size, false, WAYS[0]) else {
+        return Ok(None);
+    };
+    let made = rounded(body, first, edges, size, false)?;
+    let Ok((result, mut blend)) = made.or_else(Refused::proven) else {
+        return Ok(None);
+    };
+    let is_free = runs_into(body, &result, blend.op_mut())?.is_none();
+    Ok(is_free.then_some((result, blend)))
+}
+
+/// Rounds `edges` of `solid`, whose own round was refused, with the balls of the faces at their ends turned: at a pole of a
+/// ball, or in a wall through it, the kernel cannot end a round (#368). Nothing where no such face can be turned, and where
+/// that round is refused as well.
+fn rounded_on_turned(solid: &Shape, edges: &[Edge], size: f64) -> Answer<Option<OnOther>> {
+    let before = private_copy(solid)?;
+    let (was, now) = (edges_of(solid), edges_of(&before));
+    // (Those of a copy are in the same order.)
+    let edges: Vec<Edge> = (edges.iter())
+        .map(|e| Edge::from_shape_unchecked(now.find_key(was.find_index(e)).clone()))
+        .collect();
+    // (Where that fails, what is told is why the first body was refused.)
+    let Ok(Some(turned)) = with_turned_balls(&before, &edges) else {
+        return Ok(None);
+    };
+    let Some((result, blend)) = rounded_on(&turned.shape, &edges, size)? else {
+        return Ok(None);
+    };
+    let faces = turned.faces;
+    let new = move |face: &Shape| {
+        let new = faces.iter().filter(|(old, _)| old.is_same(face));
+        new.map(|(_, new)| new.clone()).collect()
+    };
+    Ok(Some(OnOther {
+        before,
+        became: Box::new(new),
+        result,
+        blend,
+    }))
 }
 
 /// Rounds `edges` of `solid`, whose own round was refused, with its flush faces joined, as [`rounded`] does it. Two bodies
@@ -404,7 +482,7 @@ struct OnJoined {
 /// different faces and never cross, and the kernel has no ring for the corner.
 ///
 /// Nothing where no faces lie flush, and where that round is refused as well.
-fn rounded_on_joined(solid: &Shape, edges: &[Edge], size: f64) -> Answer<Option<OnJoined>> {
+fn rounded_on_joined(solid: &Shape, edges: &[Edge], size: f64) -> Answer<Option<OnOther>> {
     let (before, Some(joined)) = seams_joined(solid)? else {
         return Ok(None);
     };
@@ -427,18 +505,12 @@ fn rounded_on_joined(solid: &Shape, edges: &[Edge], size: f64) -> Answer<Option<
     let edges: Vec<Edge> = (left.iter().filter(|&&k| k > 0))
         .map(|&k| Edge::from_shape_unchecked(is.find_key(k).clone()))
         .collect();
-    let Some(first) = prepared(&after, &edges, size, false, WAYS[0]) else {
+    let Some((result, blend)) = rounded_on(&after, &edges, size)? else {
         return Ok(None);
     };
-    let Ok((result, mut blend)) = rounded(&after, first, &edges, size, false)? else {
-        return Ok(None);
-    };
-    if runs_into(&after, &result, blend.op_mut())?.is_some() {
-        return Ok(None);
-    }
-    Ok(Some(OnJoined {
+    Ok(Some(OnOther {
         before,
-        joined,
+        became: Box::new(move |face| joined.history().modified(face).to_vec()),
         result,
         blend,
     }))
@@ -512,16 +584,18 @@ impl OcctCtx {
         };
         let (result, blend) = match made {
             Ok(made) => made,
-            Err((failure, blend)) => {
-                if let Some(made) = self.blend_on_joined(h, &solid, &edges, size, chamfer)? {
+            Err(refused) => {
+                if let Some(made) = self.blend_on_other(h, &solid, &edges, size, chamfer)? {
                     return Ok(made);
                 }
-                let selected = if keys.is_some() { "selected " } else { "" };
-                let detail = fault_detail(&blend).unwrap_or_default();
-                fail!(
-                    "the operation failed (the {what} is likely too large for the smallest {selected}edge): \
-                     {failure}{detail}"
-                );
+                refused.proven().or_else(|Refused { why, blends, .. }| {
+                    let selected = if keys.is_some() { "selected " } else { "" };
+                    let detail = fault_detail(&blends[0]).unwrap_or_default();
+                    fail!(
+                        "the operation failed (the {what} is likely too large for the smallest {selected}edge): \
+                         {why}{detail}"
+                    );
+                })?
             }
         };
         self.keep_blend(h, solid, result, blend, size, chamfer)
@@ -549,8 +623,9 @@ impl OcctCtx {
         self.push(result, hist)
     }
 
-    /// The round of `edges` of `solid`, a copy of solid `h`, with its flush faces joined first, where that gives one.
-    fn blend_on_joined(
+    /// The round of `edges` of `solid`, a copy of solid `h`, with its flush faces joined first or the balls at the ends of the
+    /// edges turned, where that gives one.
+    fn blend_on_other(
         &mut self,
         h: usize,
         solid: &Shape,
@@ -561,12 +636,16 @@ impl OcctCtx {
         if chamfer {
             return Ok(None);
         }
-        let Some(on) = rounded_on_joined(solid, edges, size)? else {
-            return Ok(None);
+        let on = match rounded_on_joined(solid, edges, size)? {
+            Some(on) => on,
+            None => match rounded_on_turned(solid, edges, size)? {
+                Some(on) => on,
+                None => return Ok(None),
+            },
         };
         // (Of flush faces that became one the first is named.)
         let hist = FaceHist::of_builder(&on.result, &[(h, on.before)], |face| {
-            let now = on.joined.history().modified(face);
+            let now = (on.became)(face);
             let mut all = on.blend.op().modified(now.first().unwrap_or(face));
             all.extend(now.iter().cloned());
             all
@@ -664,16 +743,18 @@ impl OcctCtx {
         }
         let (result, blend) = match build_round(&solid, &selected, size, chamfer)? {
             Ok(made) => made,
-            Err((failure, blend)) => {
-                if let Some(made) = self.blend_on_joined(h, &solid, &selected, size, chamfer)? {
+            Err(refused) => {
+                if let Some(made) = self.blend_on_other(h, &solid, &selected, size, chamfer)? {
                     return Ok(made);
                 }
-                let mut detail = fault_detail(&blend).unwrap_or_default();
-                if detail.is_empty() {
-                    detail =
-                        alone_detail(&solid, &blend, &selected, size, chamfer).unwrap_or_default();
-                }
-                fail!("{failure}{detail}");
+                refused.proven().or_else(|Refused { why, blends, .. }| {
+                    let mut detail = fault_detail(&blends[0]).unwrap_or_default();
+                    if detail.is_empty() {
+                        detail = alone_detail(&solid, &blends[0], &selected, size, chamfer)
+                            .unwrap_or_default();
+                    }
+                    fail!("{why}{detail}");
+                })?
             }
         };
         self.keep_blend(h, solid, result, blend, size, chamfer)
@@ -790,7 +871,10 @@ fn alone_detail(
             .cloned()
             .collect();
         let alone = match prepared(solid, &chain, size, chamfer, WAYS[0]) {
-            Some(first) => rounded(solid, first, &chain, size, chamfer)?.is_ok(),
+            Some(first) => {
+                let made = rounded(solid, first, &chain, size, chamfer)?;
+                made.or_else(Refused::proven).is_ok()
+            }
             None => false,
         };
         if !alone {
