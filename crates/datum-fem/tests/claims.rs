@@ -14,8 +14,19 @@ fn geo(script: &str) -> Geometry {
 }
 
 fn mesh_in(dir: &Path, geometry: &Geometry, size: f64) -> Result<TetMesh, FemError> {
+    level_in(dir, geometry, size, 1.0)
+}
+
+fn level_in(
+    dir: &Path,
+    geometry: &Geometry,
+    size: f64,
+    refinement: f64,
+) -> Result<TetMesh, FemError> {
     let options = MeshOptions {
-        size,
+        size: size * refinement,
+        refinement,
+        finer_from: refinement,
         local: Vec::new(),
         curvature: None,
         element_cap: 100_000,
@@ -328,6 +339,8 @@ fn a_part_is_refused_by_the_elements_it_has_not_by_their_estimate() {
         let mesh = |element_cap| {
             let options = MeshOptions {
                 size,
+                refinement: 1.0,
+                finer_from: 1.0,
                 local: Vec::new(),
                 curvature: None,
                 element_cap,
@@ -454,6 +467,25 @@ fn a_tied_joint_is_not_preloaded_and_says_so() {
                 f.preload.is_none() && note.contains("no preload"),
                 "`{}` is shown as preloaded, but nothing clamps the joint: {f:?}",
                 f.name
+            );
+        }
+    }
+}
+
+#[test]
+fn the_refined_mesh_is_finer_whatever_the_size_of_the_base_one() {
+    // Flat bodies have one layer of elements at a coarse size, so 1 / 0.6² as many are finer.
+    let dir = tempfile::tempdir().unwrap();
+    for (x, y, z) in [(30.0, 30.0, 4.0), (20.0, 10.0, 10.0), (40.0, 10.0, 10.0)] {
+        for size in [30.0, 8.0, 5.0, 4.0] {
+            let level = |refinement: f64| {
+                let mesh = level_in(dir.path(), &box_geo(x, y, z), size, refinement);
+                mesh.unwrap().elements.len() as f64
+            };
+            let (base, refined) = (level(1.0), level(0.6));
+            assert!(
+                refined > base / 0.6,
+                "{x} x {y} x {z} mm at {size} mm: {base} and {refined} tetrahedra"
             );
         }
     }

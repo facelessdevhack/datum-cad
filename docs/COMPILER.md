@@ -288,7 +288,9 @@ MiB (default 256, least recently used entries evicted). Entries hold the reporte
 numbers only (per-node fields only when a VTU is requested); a cache that cannot be
 written is a warning on the result, never a lost result. `DATUM_FEM_TIMEOUT` (seconds, read by the
 CLI) sets the deadline for each mesh or solve (default 600 s — an assembly's
-contact solve on a big part can need more). The Gmsh worker is killed at its deadline. The native solver cancels at computation checkpoints and waits for an active library call to return; `DATUM_FEM_KEEP=1` keeps the scratch
+contact solve on a big part can need more). `DATUM_FEM_ELEMENTS` (read by the CLI, too) sets the most
+tetrahedra of a mesh, and lets a mesh that datum makes finer by itself have as many; a case that ran out
+of time for that one is not cached. The Gmsh worker is killed at its deadline. The native solver cancels at computation checkpoints and waits for an active library call to return; `DATUM_FEM_KEEP=1` keeps the scratch
 directories (the Gmsh meshes and logs) for debugging.
 
 Gate-verdict cache (read by the CLI only): the D13 pre-write gate's verdict — every
