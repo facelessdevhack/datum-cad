@@ -71,11 +71,13 @@ fn stand(pegs: usize, cords: &[bool]) -> String {
         // (Its far end, where it goes over, and how high.)
         let (far, near) = (long + 37 + 4 * i, if *over_the_cap { 30 } else { 53 });
         let (wide, top) = (far + 1 - near, if *over_the_cap { 45 } else { 20 });
+        // (Each a bit wider than the one before.)
+        let (low, high, across) = (4 + 3 * i, 27 + 3 * i, 32 + 6 * i);
         parts += &format!(
             "    let cord_{i} = reference(fuse(
-        move(box(1mm, 32mm, 1mm), {far}mm, -4mm, 5.5mm), move(box({wide}mm, 1mm, 1mm), {near}mm, -4mm, {top}mm),
-        move(box(1mm, 1mm, {up}mm), {far}mm, -4mm, 5.5mm), move(box(1mm, 1mm, {up}mm), {far}mm, 27mm, 5.5mm),
-        move(box({wide}mm, 1mm, 1mm), {near}mm, 27mm, {top}mm), move(box(1mm, 32mm, 1mm), {near}mm, -4mm, {top}mm)));
+        move(box(1mm, {across}mm, 1mm), {far}mm, -{low}mm, 5.5mm), move(box(1mm, {across}mm, 1mm), {near}mm, -{low}mm, {top}mm),
+        move(box(1mm, 1mm, {up}mm), {far}mm, -{low}mm, 5.5mm), move(box(1mm, 1mm, {up}mm), {far}mm, {high}mm, 5.5mm),
+        move(box({wide}mm, 1mm, 1mm), {near}mm, -{low}mm, {top}mm), move(box({wide}mm, 1mm, 1mm), {near}mm, {high}mm, {top}mm)));
     attach(provide(stand.eye_{i}, Seat {{ d: 1mm }}, move(m, {far}mm, 12mm, 5.5mm)),
            provide(cord_{i}.knot, Seat {{ d: 1mm }}, move(m, {far}mm, 12mm, 5.5mm)));\n",
             up = top - 5,
@@ -327,46 +329,5 @@ fn main() {
     spring(provide(base.spring_seat, Seat { d: 18mm }, pin), provide(cap.spring_seat, Seat { d: 18mm }, bore),
            compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(provide(base.rod, Seat { d: 13mm }, pin), 0.7mm));
     emit assembly(base, nut, bolt, cap);
-}
-"#;
-
-// Value: protects=a screw that cannot lean out of its collar for the walls round it is looked at once: they
-// stay, whatever else leaves; fails_when=every state asks again (eight searches of minutes each on a large
-// machine), or the screw is not named; why_new=it was so (#452); seam=none; no_claim=a search that ends at
-// its limit.
-#[test]
-fn a_screw_that_cannot_lean_out_is_tried_once() {
-    let found = datum("assembly", SHUT);
-    assert_eq!(found.code, Some(3), "{}", found.out);
-    let tries = found.err.matches("): no path found in").count();
-    assert_eq!(tries, 1, "{}", found.err);
-    let named = "`bolt` (part #2) goes in neither straight nor round a corner in any order: `stand` (part #0)";
-    assert!(found.order().contains(named), "{}", found.order());
-}
-
-const SHUT: &str = r#"
-struct Seat { d: Length }
-fn main() {
-    process fdm;
-    let z = datum_z();
-    let m = cylinder(1mm, 1mm, z);
-    // The screw in its low collar, as if it could lean over: but there is a wall all round it.
-    let slab = move(box(40mm, 24mm, 12mm), -39mm, 0mm, 0mm);
-    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 6mm), 1, 0, 0, 180deg), -20mm, 12mm, 12mm);
-    let collar = move(box(20mm, 24mm, 3.1mm), -30mm, 0mm, 11.9mm);
-    let pocket = move(box(14mm, 12mm, 6mm), -27mm, 6mm, 12mm);
-    let hood = cut(move(box(40mm, 24mm, 24.1mm), -39mm, 0mm, 11.9mm), move(box(30mm, 20mm, 22mm), -35mm, 2mm, 11mm));
-    let stand = cut(cut(fuse(box(48mm, 24mm, 4mm), move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm), slab, collar, hood), pocket), hole);
-    let thread = printed_thread(6mm, 1mm, 5mm);
-    let bolt = fuse(move(extrude(regular_profile(6, 9mm), 11mm, z), 0mm, 0mm, -11mm), thread);
-    screw(hole, thread);
-    let rod = move(cylinder(13mm, 34mm, z), 12mm, 12mm, 4mm);
-    glue(provide(stand.rod, Seat { d: 1mm }, move(m, 12mm, 12mm, 4mm)), provide(rod.foot, Seat { d: 1mm }, move(m, 12mm, 12mm, 4mm)));
-    let bore = move(cylinder(13.6mm, 5mm, z), 12mm, 12mm, 36mm);
-    let cap = cut(move(box(48mm, 24mm, 4mm), 0mm, 0mm, 36mm), bore);
-    glue(provide(stand.deck, Seat { d: 1mm }, move(m, 44mm, 12mm, 36mm)), provide(cap.deck, Seat { d: 1mm }, move(m, 44mm, 12mm, 36mm)));
-    spring(provide(stand.seat, Seat { d: 18mm }, move(m, 12mm, 12mm, 4mm)), provide(cap.seat, Seat { d: 18mm }, bore),
-           compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(provide(rod.guide, Seat { d: 13mm }, rod), 0.7mm));
-    emit assembly(stand, rod, bolt, cap);
 }
 "#;

@@ -520,9 +520,9 @@ pub(super) fn in_a_place(
             let bought: Vec<usize> = bought.collect();
             if !bought.is_empty() {
                 let (all, calls) = named_places(design, graph, &bought);
-                order.detail.push_str(&format!(
-                    "; if the machine stands in {all}, write {calls}"
-                ));
+                order
+                    .detail
+                    .push_str(&format!("; if the machine stands in {all}, write {calls}"));
             }
             return order;
         }

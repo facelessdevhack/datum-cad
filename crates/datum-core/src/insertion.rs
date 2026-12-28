@@ -2870,12 +2870,13 @@ fn solve_spring_order(
         search.sub_orders.clear();
         search.deepest_stall = None;
         search.states_left = n.saturating_add(BACKTRACK_STATES);
+        search.tilted.clear();
         search.tilt_always = true;
         searched = search.withdraw(backend, present.clone());
     }
     // (A witnessed conflict has to stand where every path has been tried.)
     let no_order =
-        searched.is_err() && !is_error(&searched) && search.has_no_order(backend, &present);
+        searched.is_err() && !is_error(&searched) && search.has_no_order(backend, &present, false);
     if wanted == Wanted::Verdict {
         let for_all = no_order && search.has_no_order_without_the_bought(backend, &present);
         judged.whatever_is_bought.set(for_all);
@@ -2890,6 +2891,8 @@ fn solve_spring_order(
         search.sub_orders.clear();
         search.exhausted = false;
         search.states_left = n.saturating_add(BACKTRACK_STATES);
+        search.tilted.clear();
+        search.stuck.look_again();
         search.widen = true;
         searched = if search.withdraw(backend, present.clone()).is_ok() {
             Ok(())
@@ -2914,6 +2917,7 @@ fn solve_spring_order(
                 .map(|(_, (_, d))| d.clone());
             // (The stall is of the search without the paths with turns.)
             let unmeasured = search.unmeasured_on_paths();
+            let carried = carry.is_some();
             let diagnostic = if let Some(carry) = carry {
                 carry
             } else if let Some(why) = unmeasured {
@@ -2944,7 +2948,8 @@ fn solve_spring_order(
             }
             if wanted == Wanted::Verdict {
                 let never_in = search.never_in(backend, &present);
-                if let Some(why) = search.why_never_in(&never_in) {
+                // (Of a closing member that only its guides can carry in the carry says more.)
+                if let Some(why) = search.why_never_in(&never_in).filter(|_| !carried) {
                     result.detail.push_str(&format!("; {why}"));
                 }
                 let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
@@ -4123,7 +4128,8 @@ impl SpringSearch<'_> {
         let other = if m == thread { hole } else { thread };
         let [own, mate] = [m, other].map(|x| self.member(x));
         if !turns {
-            let why = format!("{own} cannot withdraw until its printed screw mate {mate} turns free");
+            let why =
+                format!("{own} cannot withdraw until its printed screw mate {mate} turns free");
             return Err((false, why));
         }
         let mut cuts = self.geom.screw_cuts.iter();
@@ -4140,7 +4146,8 @@ impl SpringSearch<'_> {
         let cut = cut.ok_or("has no measured thread-zone allowance");
         let cut = untraced.map_or(cut, Err).map_err(|reason| {
             let [hole, thread] = [hole, thread].map(|x| self.member(x));
-            let why = format!("printed screw connection between {hole} and {thread}: {own} {reason}");
+            let why =
+                format!("printed screw connection between {hole} and {thread}: {own} {reason}");
             (true, why)
         })?;
         let relative = axis.map(|d| if m == thread { d } else { -d });
@@ -4153,8 +4160,7 @@ impl SpringSearch<'_> {
             let why = format!("{own} must withdraw axially from its printed screw mate {mate}");
             return Err((false, why));
         };
-        if candidate.pre.is_some()
-            && !disengagement.is_some_and(|d| travel >= d[direction] + 1e-6)
+        if candidate.pre.is_some() && !disengagement.is_some_and(|d| travel >= d[direction] + 1e-6)
         {
             let why = format!("{own} cannot clear its printed thread in {mate} before the bend");
             return Err((false, why));
@@ -4281,10 +4287,10 @@ impl SpringSearch<'_> {
         (tried, tried_groups): (&[bool], &[Vec<usize>]),
         ends: &mut stuck::Ends,
     ) -> Result<bool, crate::diag::Diagnostic> {
-        self.every_path_asked = true;
         if self.rigid_budget.spent() {
             return Ok(false);
         }
+        self.every_path_asked = true;
         let candidates: Vec<_> = members
             .iter()
             .copied()
@@ -4300,18 +4306,19 @@ impl SpringSearch<'_> {
                             && !tried_groups.contains(g)
                     }),
             )
-            .filter(|g| {
-                g.iter().all(|&m| {
-                    !self.scene.is_spring_seat(m)
-                        && self.scene.installed_coil_guided_by(present, m).is_none()
-                })
-            })
+            .filter(|g| !g.iter().any(|&m| self.scene.is_spring_seat(m)))
             .collect();
         let mut groups = Vec::new();
         for group in candidates {
             if groups.len() == MAX_PATHS {
                 self.every_path_asked = false;
                 break;
+            }
+            // (It may leave once that coil is gone.)
+            let guides = |&m: &usize| self.scene.installed_coil_guided_by(present, m).is_some();
+            if group.iter().any(guides) {
+                self.every_path_asked = false;
+                continue;
             }
             let Some((first, fitted)) = self.loosen(backend, &group, present) else {
                 continue;
@@ -4334,10 +4341,11 @@ impl SpringSearch<'_> {
                 for m in (0..present.len()).filter(|&m| inside[m]) {
                     after[m] = false;
                 }
-                if !self.scene.springs_unchanged(present, &after) {
-                    continue;
-                }
-                let Ok(releases) = self.scene.hold_transition(present, &after) else {
+                let releases = self.scene.hold_transition(present, &after);
+                let releases = releases.ok();
+                let same = self.scene.springs_unchanged(present, &after);
+                let Some(releases) = releases.filter(|_| same) else {
+                    self.every_path_asked = false;
                     continue;
                 };
                 let states = (&fitted[..], &after[..]);
@@ -4347,6 +4355,7 @@ impl SpringSearch<'_> {
                 let base = group_base(self.geom, group);
                 let inner = if self.pre_assembled(group, fitted) {
                     let Some(inner) = self.subassembly(backend, group, fitted)? else {
+                        self.every_path_asked = false;
                         continue;
                     };
                     Some(inner)
@@ -4382,10 +4391,11 @@ impl SpringSearch<'_> {
             for &m in &screws {
                 let mut after = present.to_vec();
                 after[m] = false;
-                if !self.scene.springs_unchanged(present, &after) {
-                    continue;
-                }
-                let Ok(releases) = self.scene.hold_transition(present, &after) else {
+                let releases = self.scene.hold_transition(present, &after);
+                let releases = releases.ok();
+                let same = self.scene.springs_unchanged(present, &after);
+                let Some(releases) = releases.filter(|_| same) else {
+                    self.every_path_asked = false;
                     continue;
                 };
                 let planned = self.threaded_path_out(backend, present, m, seed_only)?;
@@ -5802,7 +5812,9 @@ impl SpringSearch<'_> {
         (axis, travel): between::Straight,
     ) -> Status {
         let geom = self.geom;
-        let known = self.group_slides.entry((m, o, axis.map(f64::to_bits), travel.to_bits()));
+        let known = self
+            .group_slides
+            .entry((m, o, axis.map(f64::to_bits), travel.to_bits()));
         *known.or_insert_with(|| match (geom.sboxes[m], geom.sboxes[o]) {
             (Some(mb), Some(sb)) => continuous_slide_status(
                 backend,
