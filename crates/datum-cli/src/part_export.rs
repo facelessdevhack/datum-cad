@@ -418,6 +418,24 @@ fn write_part_files(
     (dir, entry): (&Path, &Path),
     options: crate::StlOptions,
 ) -> Result<Written, ExportError> {
+    // Told before the work; the commit asks again.
+    let parts = lowered.iter().flat_map(|(part, _)| {
+        let (step, stl) = part_paths(dir, &part.stem);
+        let cut = (part.laser_kerf_mm.iter())
+            .flat_map(|_| ["svg", "dxf"].map(|ext| dir.join(format!("{}.{ext}", part.stem))));
+        [step, stl].into_iter().chain(cut)
+    });
+    let steps = (assemblies.iter()).map(|a| dir.join(format!("{}.step", a.stem)));
+    let prints = (print_sets.iter()).map(|p| dir.join(format!("{}.3mf", p.stem)));
+    let targets: Vec<PathBuf> = parts.chain(steps).chain(prints).collect();
+    crate::writes::keep_sources(entry, &targets, "folder").map_err(|why| ExportError {
+        diags: Vec::new(),
+        message: format!(
+            "[E0510] Error: {why} — nothing was written to `{}`",
+            dir.display()
+        ),
+        code: std::process::ExitCode::FAILURE,
+    })?;
     // D13 — nothing may be written before the gate admits the design.
     let t0 = std::time::Instant::now();
     let gate = crate::pre_write_gate(design, roots, source, checks.obligations, checks.fem, None);

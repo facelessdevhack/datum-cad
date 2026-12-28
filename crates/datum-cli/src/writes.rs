@@ -3,28 +3,49 @@
 
 use std::path::{Path, PathBuf};
 
-/// `Ok` when none of `targets` is a file that `design` is made from: its `.datum` files and those
-/// it imports, the STL, STEP and font files it names and what a STEP file loads, the project file,
-/// the name registry and the printer calibration. `Err` names every target that is one, as the
-/// caller spells it, and says to name another `instead` (`file`, `folder`).
+use datum_core::module::canonicalize_existing_prefix;
+
+/// Call before writing or removing `targets`, and as late as that can be done. `Ok` when none of
+/// them is a file that `design` is made from: its `.datum` files and those it imports, the STL,
+/// STEP and font files it names and what a STEP file loads, the project file, the name registry and
+/// the printer calibration. A target that is a pipe or a device is refused too; a folder in the way
+/// is left to the writer. `Err` names the targets as the caller spells them and says to name
+/// another `instead` (`file`, `folder`).
 pub(crate) fn keep_sources(
     design: &Path,
     targets: &[PathBuf],
     instead: &str,
 ) -> Result<(), String> {
-    // A target that is not there yet is nobody's source.
-    let there: Vec<(&PathBuf, Identity)> = (targets.iter())
-        .filter_map(|t| Some((t, Identity::of(t)?)))
+    // A target that is not there yet is nobody's source. `new/../out` is `out`, also while `new`
+    // is still to be made.
+    let there: Vec<(&PathBuf, PathBuf, std::fs::Metadata)> = (targets.iter())
+        .filter_map(|t| {
+            let at = canonicalize_existing_prefix(t);
+            let meta = std::fs::metadata(&at).ok()?;
+            (!meta.is_dir()).then_some((t, at, meta))
+        })
         .collect();
+    if let Some((path, ..)) = there.iter().find(|(.., meta)| !meta.is_file()) {
+        return Err(format!(
+            "`{}` is no regular file: name another {instead}",
+            path.display()
+        ));
+    }
     if there.is_empty() {
         return Ok(());
     }
-    let sources: Vec<Identity> = (sources(design).iter())
-        .filter_map(|s| Identity::of(s))
+    let sources: Vec<Identity> = (sources(design).into_iter())
+        .filter_map(|s| {
+            let meta = std::fs::metadata(&s).ok()?;
+            Some(Identity::of(std::fs::canonicalize(s).ok()?, &meta))
+        })
         .collect();
-    let hit: Vec<String> = (there.iter())
-        .filter(|(_, target)| sources.iter().any(|s| s.same_file(target)))
-        .map(|(path, _)| format!("`{}`", path.display()))
+    let hit: Vec<String> = (there.into_iter())
+        .filter(|(_, at, meta)| {
+            let target = Identity::of(at.clone(), meta);
+            sources.iter().any(|s| s.same_file(&target))
+        })
+        .map(|(path, ..)| format!("`{}`", path.display()))
         .collect();
     let (is, it) = match hit.len() {
         0 => return Ok(()),
@@ -72,17 +93,15 @@ struct Identity {
 }
 
 impl Identity {
-    fn of(path: &Path) -> Option<Self> {
-        let meta = std::fs::metadata(path).ok()?;
-        Some(Identity {
-            path: std::fs::canonicalize(path).ok()?,
+    fn of(path: PathBuf, _meta: &std::fs::Metadata) -> Self {
+        Identity {
+            path,
             #[cfg(unix)]
             disk: {
                 use std::os::unix::fs::MetadataExt as _;
-                (meta.dev(), meta.ino())
+                (_meta.dev(), _meta.ino())
             },
-        })
-        .filter(|_| meta.is_file())
+        }
     }
 
     fn same_file(&self, other: &Identity) -> bool {
@@ -91,5 +110,21 @@ impl Identity {
             return true;
         }
         self.path == other.path
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pipe_is_no_file_to_write_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe.stl");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let design = dir.path().join("d.datum");
+        let why = keep_sources(&design, std::slice::from_ref(&pipe), "file").unwrap_err();
+        assert!(why.ends_with("pipe.stl` is no regular file: name another file"));
     }
 }

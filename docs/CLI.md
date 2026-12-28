@@ -97,6 +97,8 @@ broken `import` / vanished member reached _from inside_ a loadable design. See
 
 ## STL files
 
+No command writes over or removes a file the design is made from, such as an imported STL or STEP: it says `E0510` and writes nothing.
+
 `datum build -o part.stl` and `datum export -o parts` write binary STL by default.
 Use `--ascii-stl` with either command for the original text format. The option leaves STEP and 3MF unchanged.
 

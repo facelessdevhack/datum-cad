@@ -195,6 +195,10 @@ fn a_link_is_the_file_it_leads_to() {
     let at = dir.path();
     std::os::unix::fs::symlink("in/blank.stl", at.join("soft.stl")).expect("symlink");
     std::fs::hard_link(at.join("in/blank.stl"), at.join("hard.stl")).expect("link");
+    // An export into a folder where a link of one of its names leads to the source.
+    std::fs::create_dir(at.join("out")).expect("mkdir");
+    std::os::unix::fs::symlink("../in/blank.stl", at.join("out/tray.stl")).expect("symlink");
+    refused(at, &["export", "d.datum", "-o", "out"], &["out/tray.stl"]);
     for name in ["soft.stl", "hard.stl", "in/../in/blank.stl"] {
         refused(at, &["build", "d.datum", "-o", name], &[name]);
     }
@@ -231,4 +235,21 @@ fn an_earlier_exports_file_that_the_design_imports_now_stays() {
     let import = format!("import_geometry was \"out/tray.stl\";\n{body}");
     write(at, "d.datum", &import);
     refused(at, &["export", "d.datum", "-o", "out"], &["out/tray.stl"]);
+}
+
+/// `new` is not there: once made, `new/..` is the folder of the design again.
+#[test]
+fn a_folder_that_is_still_to_be_made_hides_nothing() {
+    let dir = design("tray.stl", TRAY);
+    let at = dir.path();
+    refused(
+        at,
+        &["export", "d.datum", "-o", "new/.."],
+        &["new/../tray.stl"],
+    );
+    refused(
+        at,
+        &["build", "d.datum", "-o", "new/../tray.stl"],
+        &["new/../tray.stl"],
+    );
 }

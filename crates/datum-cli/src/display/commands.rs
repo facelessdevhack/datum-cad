@@ -400,7 +400,9 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     for part in &sheet.hidden {
         eprintln!("warning: part {part} is hidden on the sheet, the list says so");
     }
-    write(&a.output, &format.render(&sheet.layout))?;
+    let bytes = format.render(&sheet.layout);
+    keep_sources(&a.file, std::slice::from_ref(&a.output))?;
+    write(&a.output, &bytes)?;
     let done = format!(
         "OK: wrote {} ({}, {}, exploded: {} bodies, {} different parts)\n",
         a.output.display(),
@@ -479,6 +481,7 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
         hidden: Vec::new(),
     };
     let (png, legend) = draw(&mut exact, &spec)?;
+    keep_sources(&a.file, &targets)?;
     write(&a.output, &png)?;
     let mut text = format!(
         "OK: wrote {} (PNG, {}x{}, {} colours{})\n",

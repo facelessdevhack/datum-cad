@@ -1747,7 +1747,7 @@ fn run_build(
             return code;
         }
     }
-    let code = match export(design, emitted, output, options) {
+    let code = match export(design, emitted, (file, output), options) {
         Ok((message, warnings)) => {
             report::diagnostics(&warnings, &source);
             report::line(&message);
@@ -1796,6 +1796,15 @@ fn keep_sources(design: &Path, targets: &[PathBuf]) -> Result<(), ExitCode> {
     writes::keep_sources(design, targets, "file").map_err(|why| {
         report::refused("E0510", format_args!("{why} — nothing was written"));
         ExitCode::FAILURE
+    })
+}
+
+/// [`writes::keep_sources`] again, right before a file that took long to make is written.
+#[cfg(feature = "occt")]
+fn keep_at_write(design: &Path, output: &Path) -> Result<(), Vec<datum_core::Diagnostic>> {
+    writes::keep_sources(design, &[output.to_path_buf()], "file").map_err(|why| {
+        let why = format!("{why} — nothing was written");
+        vec![datum_core::Diagnostic::error(why, datum_core::Span::new(0, 0)).with_code("E0510")]
     })
 }
 
@@ -2742,7 +2751,8 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
     };
     // The load cases name the files: any `.vtu` there may be written.
     if let Some(dir) = output {
-        let mut there: Vec<PathBuf> = (std::fs::read_dir(dir).into_iter().flatten())
+        let at = datum_core::module::canonicalize_existing_prefix(dir);
+        let mut there: Vec<PathBuf> = (std::fs::read_dir(at).into_iter().flatten())
             .filter_map(|entry| Some(entry.ok()?.path()))
             .filter(|path| path.extension().is_some_and(|e| e == "vtu"))
             .collect();
@@ -3203,6 +3213,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         let c = verdict_cache::run(unit.flatten().as_ref(), || {
             let _prefill = verdict_cache::Prefill::install(prefill);
             let code = assemble_deliverable(
+                file,
                 &scoped,
                 &source,
                 output,
@@ -3291,6 +3302,7 @@ fn ambiguous_output(targets: &[AssemblyTarget], out: &Path, what: &str) -> Optio
 /// `index`-th emitted deliverable ([`mounting_pose`]). `first` runs the design-wide
 /// insertion-channel check (once per run).
 fn assemble_deliverable(
+    file: &Path,
     design: &datum_core::ir::Design,
     source: &SourceMap,
     output: Option<&Path>,
@@ -3427,6 +3439,7 @@ fn assemble_deliverable(
             Deliverable {
                 design,
                 source,
+                file,
                 output,
                 top,
                 graph,
@@ -3471,6 +3484,8 @@ struct CheckJobs<'scope> {
 struct Deliverable<'a> {
     design: &'a datum_core::ir::Design,
     source: &'a SourceMap,
+    /// Where `design` is from: nothing of it is written over.
+    file: &'a Path,
     output: Option<&'a Path>,
     top: &'a str,
     graph: &'a datum_core::assembly::AssemblyGraph,
@@ -3492,6 +3507,7 @@ fn report_checks(
     let Deliverable {
         design,
         source,
+        file,
         output,
         top,
         graph,
@@ -3887,7 +3903,7 @@ fn report_checks(
         if code != ExitCode::SUCCESS {
             return code;
         }
-        match assembly_step(design, graph, solved, top, out) {
+        match assembly_step(design, graph, solved, top, (file, out)) {
             Ok(summary) => report::line(&summary),
             Err(diags) => {
                 report::diagnostics(&diags, source);
@@ -4203,7 +4219,15 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
     );
 
     let output = (output, format);
-    match draw(design, emitted, output, &title, color, &sections, emit_span) {
+    match draw(
+        design,
+        emitted,
+        (file, output.0, output.1),
+        &title,
+        color,
+        &sections,
+        emit_span,
+    ) {
         Ok((message, warnings)) => {
             report::diagnostics(&warnings, &source);
             println!("{message}");
@@ -4230,7 +4254,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 fn draw(
     design: &datum_core::ir::Design,
     emitted: &datum_core::eval::EmittedDeliverable,
-    (output, format): (&Path, datum_core::draw::SheetFormat),
+    (file, output, format): (&Path, &Path, datum_core::draw::SheetFormat),
     title: &str,
     color: bool,
     sections: &[datum_core::draw::SectionSpec],
@@ -4308,7 +4332,9 @@ fn draw(
 
     // A `std::fs::write` failure is a plain error Diagnostic (no code), matching the
     // surrounding pattern.
-    std::fs::write(output, format.render(&drawing.layout())).map_err(|e| {
+    let sheet = format.render(&drawing.layout());
+    keep_at_write(file, output)?;
+    std::fs::write(output, sheet).map_err(|e| {
         vec![Diagnostic::error(
             format!("could not write {}: {e}", output.display()),
             Span::new(0, 0),
@@ -4347,7 +4373,7 @@ fn shaded_drawing(
 fn draw(
     _design: &datum_core::ir::Design,
     _emitted: &datum_core::eval::EmittedDeliverable,
-    _output: (&Path, datum_core::draw::SheetFormat),
+    _output: (&Path, &Path, datum_core::draw::SheetFormat),
     _title: &str,
     _color: bool,
     _sections: &[datum_core::draw::SectionSpec],
@@ -5905,7 +5931,7 @@ fn assembly_step(
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
     top: &str,
-    out: &Path,
+    (file, out): (&Path, &Path),
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
@@ -5919,14 +5945,10 @@ fn assembly_step(
         .unwrap_or_default();
     let iso = step_thread_view(design)?;
     let design = iso.as_ref().map_or(design, |v| &v.design);
-    let plan = datum_core::assembly_export::write_assembly_step(
-        design,
-        graph,
-        solved,
-        top,
-        out,
-        &mut backend,
-    )?;
+    use datum_core::assembly_export::{plan_assembly_export, write_assembly_plan};
+    let plan = plan_assembly_export(design, graph, solved, &mut backend)?;
+    keep_at_write(file, out)?;
+    write_assembly_plan(&plan, top, out, &mut backend)?;
     let nuts = if plan.nuts > 0 {
         format!(" + {} panel nut(s)", plan.nuts)
     } else {
@@ -5948,7 +5970,7 @@ fn assembly_step(
     _graph: &datum_core::assembly::AssemblyGraph,
     _solved: &datum_core::assembly::SolveResult,
     _top: &str,
-    _out: &Path,
+    _out: (&Path, &Path),
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     report::error(
         "this `datum` was built without a geometry kernel (--no-default-features); \
@@ -6097,7 +6119,7 @@ fn channel_report(design: &datum_core::ir::Design) -> datum_core::channel::Chann
 fn export(
     design: &datum_core::ir::Design,
     emitted: &datum_core::eval::EmittedDeliverable,
-    output: &Path,
+    (file, output): (&Path, &Path),
     options: StlOptions,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly_export::{plan_spring_assembly, write_named_plan};
@@ -6142,6 +6164,7 @@ fn export(
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("part");
+                    keep_at_write(file, output)?;
                     write_named_plan(&plan, stem, output, &mut backend)?;
                     return Ok((
                         format!(
@@ -6172,6 +6195,7 @@ fn export(
         }
     };
 
+    keep_at_write(file, output)?;
     match ext.as_str() {
         "svg" | "dxf" => {
             laser::write_single(design, emitted.shape, &mut backend, handle, output, &ext)
@@ -6253,7 +6277,7 @@ fn export(
 fn export(
     _design: &datum_core::ir::Design,
     _emitted: &datum_core::eval::EmittedDeliverable,
-    _output: &Path,
+    _output: (&Path, &Path),
     _options: StlOptions,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     report::error(
