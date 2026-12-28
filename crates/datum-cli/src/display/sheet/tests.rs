@@ -33,6 +33,8 @@ impl Fixture {
     }
 
     fn at(design: &std::path::Path) -> Fixture {
+        // What `main` does first: a stack is measured by the kernel.
+        datum_occt::measure_stacks();
         let args = BuildArgs::default();
         let compiled = compile(design, &args);
         let Outcome::Built(mut built) = construct(design, &args, &compiled, None) else {
