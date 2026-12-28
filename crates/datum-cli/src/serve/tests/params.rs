@@ -431,12 +431,17 @@ async fn while_the_compiler_reads_only_the_newest_values_wait() {
 /// The limit of a build is for all of it, the reading of its parameters too.
 #[tokio::test]
 async fn a_build_that_hangs_while_the_compiler_reads_is_given_up() {
-    let bench = Bench::with(|cfg| cfg.build_timeout = Duration::from_secs(2)).await;
+    let bench = Bench::new().await;
     bench.open_panel(BTreeMap::new()).await.unwrap();
     let reading = bench.pause_point("tuned.gen.datum");
-    let state = bench.state();
-    let (state, held) = tokio::join!(state, reading.reached());
-    assert_eq!(state, BuildState::TimedOut { seconds: 2.0 });
+    // (It is the server that waits at this gate.)
+    let limit = DEFAULT_BUILD_TIMEOUT;
+    let (shown, held) = over_the_limit(bench.session.show(), &reading, limit).await;
+    let seconds = limit.as_secs_f64();
+    assert_eq!(
+        shown.unwrap().status.state,
+        BuildState::TimedOut { seconds }
+    );
     held.release();
     std::fs::remove_file(bench.path("tuned.gen.datum")).unwrap();
     bench.show().await;

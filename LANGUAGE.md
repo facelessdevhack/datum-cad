@@ -3852,19 +3852,21 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **Held (no loose parts).** A pivot's hub and a slide's / rail's carriage must be STOPPED along
   ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
   (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
-  LENGTH is the extent of the two interfaces' locators along the axis — a pin's / guide's locator
-  spans the length a hub / carriage rides on (fuse the marker disc that carries the frame to a
-  cylinder of that length), bounded by the finished geometry: a pin inside the hub's bore, a rod
-  inside the carriage's bore, or the carriage's tenon held in a groove (a rail: measured in the
-  section across the axis wherever the frame sits, not from the interfaces' `d` — the tenon must
-  span the groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). On a pivot
-  the pin can include a separate shaft modelled as a reference and directly joined to the pin
-  member by `attach`. Its solid must reach into the bearing at the declared axis. A stop that lies
-  inside the locators' length where that guide cannot be measured is INDETERMINATE. A groove
-  capture is certified in measured sections only, so its length is a LOWER bound: a stop within it
-  holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
-  INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
-  is LOOSE (`E0366`). A `rail_along` carriage must be stopped before it RUNS OFF either end of
+  LENGTH is measured on the finished geometry: a pin inside the hub's bore, a rod inside the
+  carriage's bore, or the carriage's tenon held in a groove (a rail: measured in sections across
+  the axis wherever the frame sits, not from the interfaces' `d` — the tenon must span the
+  groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). Pin, guide, bore and
+  carriage are each read over everything rigidly fixed to them (`glue`, `attach`, `screw`,
+  `bolt`, …): a groove with glued-on lips, or a separate shaft that reaches into the bearing on
+  the declared axis, counts whole. What hangs on a moving joint does not count. The locators only
+  say where the joint is; how long they are decides nothing where the guide can be measured.
+  Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
+  opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
+  counterbore still does. Where only that guides the hub, the stop must be in the way wherever the
+  play lets it be. The measured length is a LOWER bound: a stop within it holds the part; a stop met
+  beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
+  stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
+  when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
   its path: driven on from the end of its range along the path (and past its end, straight on,
   until its box is clear of the track's rigid body), it — with what is rigidly fixed to it — must
   run into that body while its frame is still on the path (the run certified like the motion
