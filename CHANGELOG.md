@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.10.1] - 2026-12-28
+
+### Fixed
+
+- **`datum assembly` calls a hub or carriage loose only when it really comes off its pin or guide, and no longer misses a thin stop** (#363). It judges
+  the finished shape: a guide glued together from several parts counts whole, a hub with a counterbore is no longer called loose, and how long the
+  locators are no longer decides anything.
+- **A part is no longer called held** where only a thin end of the pin is left in a hub with a slot, or where the play lets it move past its stop. What
+  cannot be shown is `INDETERMINATE` (exit 3, the part's line starts with `UNPROVEN`) and says why.
+
 ## [0.46.10.0] - 2026-12-28
 
 ### Changed

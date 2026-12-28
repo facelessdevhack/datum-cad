@@ -625,23 +625,16 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   as trusted declarations._  
   _Source: issue #28 verdicts /ship review (2026-12-11)._
 
-- **[P2] The groove escape sweep is sampled and has no budget**  
+- **[P2] The groove escape sweep has no sample budget**  
   **Priority:** P2  
-  When a groove capture's proven length runs out with nothing in the way, `retention.rs`
-  (~1903) keeps sweeping until the carriage's box clears the guide's, in steps of up to
-  0.5 mm, with no sample budget. A stop thinner than a step can fall between samples and give a
-  false `E0366` (a false failure, never a false pass), and a very long guide costs one kernel
-  query per step.  
-  _Fix: bound the samples and require a continuous clearance (`continuous_slide_status`) before
-  reporting a slide-off; otherwise INDETERMINATE._  
-  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11);
-  found at the review cap, not fixed in this PR._
+  Past a groove capture's proven length, `retention/slide_off.rs` (`axial_sweep_once`) samples until
+  the carriage is clear of the guide, in steps of up to 0.5 mm, with no sample budget: a very long guide
+  costs one kernel query per step. A slide-off is only reported where the way is certified free.  
+  _Fix: bound the samples, and report INDETERMINATE beyond the bound._  
+  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11)._
 
 - **[P3] Smaller notes from the read-only final review**  
   **Priority:** P3  
-  - `retention.rs` ~1902: the lower-bound sweep includes untraced screwed riders, so a rider
-    that hits a stop within the proven length gets the "beyond the length its tenon is proven
-    held" reason instead of the rider explanation (W0771). The verdict is still INDETERMINATE.
   - `insertion.rs` `SLIDE_SLAB_MIN_MM` (1e-7 mm) equals OCCT's `Precision::Confusion`; a cut
     that snaps onto a coplanar face could leave up to about tolerance × area unaccounted
     (about 0.05 mm³ for a 700 mm plate).
