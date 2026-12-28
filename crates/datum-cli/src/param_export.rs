@@ -804,7 +804,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         }
         mine
     };
-    let (written, removed) = match crate::part_export::write_files(output, &bytes, &ours) {
+    let inputs = crate::writes::Inputs::of(file, &result);
+    let (written, removed) = match crate::part_export::write_files((output, &inputs), &bytes, &ours)
+    {
         Ok(w) => w,
         Err(err) => {
             crate::report::diagnostics(&err.diags, &source);

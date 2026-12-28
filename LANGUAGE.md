@@ -2629,7 +2629,12 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   beside `chamfer(lid, …)`, two moved copies) are `E0336`: provide the interface on the one that is
   meant. Not so where each of them holds both parts in a group of its own (two moved copies of
   `union(base, lid)`) in which the two parts stand to each other alike: the connector holds inside
-  each, and `datum bom` counts its screws and bonds once per copy. A connector on a `union` that is itself a member places nothing, because the assembly takes
+  each, and `datum bom` counts its hardware and bonds once per copy. In general `datum bom` counts a
+  connector's hardware (screw, washer, nut, insert, a panel mount's norm nut, adhesive) once for every
+  place where the finished machine has its two mate frames in each other, however the parts came
+  there (`move`, `rotate`, `mirror`, every pattern, groups, one by one). One place reached twice is
+  one. Too many copies to follow are `E0359`.
+  A connector on a `union` that is itself a member places nothing, because the assembly takes
   the group apart: where it would move or turn the group from where it was built it is `E0337`.
   Provide the interface on one of its parts and connect the others to that one, or make one body of
   them with `fuse`. A group that was built where its connector puts it is accepted as it is.
@@ -3872,6 +3877,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   and never comes out crossed, however far the drivers move; bounded, deterministic. A loop that
   cannot close is `E0776` (naming the connector and its residual); a ranged joint the drivers push
   past its range is `E0777`.
+  Two poses the source leaves open are warnings, once each, and stay as they are: a loop
+  that is drawn apart and can still move, with no `at` in it, is closed near the drawn pose (`W0776`,
+  with the position to paste), and a linkage built past a pose it can leave in two ways, or was not
+  followed through, stands on one of its ways (`W0773`: draw it on the side it is to stand on).
 - **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
   cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
   below the process `running_clearance` is `W0770`.

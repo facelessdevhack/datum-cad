@@ -51,7 +51,7 @@ fn volume(mesh: &TriMesh) -> f64 {
 #[cfg(feature = "occt")]
 pub(crate) fn write(
     m: &Machine<'_>,
-    (dir, own): (&Path, &Own),
+    (dir, own): (&Path, Own<'_>),
     beside: Option<&Path>,
     deflection: f64,
 ) -> Result<Vec<Written>, crate::part_export::ExportError> {
@@ -136,7 +136,8 @@ pub(crate) fn write(
             let files: Vec<(String, &[u8])> = (files.iter())
                 .map(|(name, bytes)| (name.clone(), bytes.as_slice()))
                 .collect();
-            crate::part_export::write_files(dir, &files, &|name| left.iter().any(|l| l == name))?;
+            let earlier = |name: &str| left.iter().any(|l| l == name);
+            crate::part_export::write_files((dir, own.inputs), &files, &earlier)?;
             Ok(())
         };
         if let Err(e) = place() {
@@ -215,7 +216,7 @@ fn mesh_of(
 #[cfg(not(feature = "occt"))]
 pub(crate) fn write(
     _m: &Machine<'_>,
-    (dir, _): (&Path, &Own),
+    (dir, _): (&Path, Own<'_>),
     _beside: Option<&Path>,
     _deflection: f64,
 ) -> Result<Vec<Written>, crate::part_export::ExportError> {

@@ -913,7 +913,7 @@ each other where they were built.
 
 No error: placed copies of a group whose two parts the connector joins (`move(pair, …)` twice, with
 `let pair = union(base, lid)`). It holds inside each copy and joins no copy to another; `datum bom`
-counts its screws and bonds once per copy. The error again: a copy of one of the two parts alone
+counts its hardware and bonds once per copy. The error again: a copy of one of the two parts alone
 beside them, or groups in which the two parts do not stand to each other alike (a second
 `union(base, move(lid, …))` with its lid elsewhere or turned).
 
@@ -931,6 +931,16 @@ emit assembly(base, feet);        // [E0337] `feet` is two parts
 **Fix:** provide the interface on one of the parts and connect the others to that one, or make one
 body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
 seated as one, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
+
+#### E0359 — too many copies to count (`bom`)
+`datum bom` counts a connector's hardware at every place of the machine where its two parts are
+joined. It follows at most 1,000,000 places of one part, and 4,000,000 shapes and copies in one
+deliverable. Past that it lists nothing.
+```
+let p = linear_pattern(union(base, lid), 10000, 100mm, datum_z());
+let q = linear_pattern(p, 10000, 1000000mm, datum_z());      // [E0359] 100,000,000 screws
+```
+**Fix:** emit fewer copies, and multiply the list of one of them.
 
 #### E0338 — a connector between parts that nothing places (genuinely fires, `check`)
 Connectors place the parts of an emitted `assembly(…)` or `union(…)` from its first member outward, and
@@ -1911,6 +1921,28 @@ turning(hole))` when the hole's part turns, `turning(hole, thread)` when either 
 `turning(hole)` on a hole part that is held while the thread's part is free (a bolt into a fixed
 block), so the part that really turns is never swept. **Fix:** drop `turning(hole)`, or write
 `turning(hole, thread)` (which silences it).
+
+#### W0773 — nothing says which way a linkage is built (warning)
+On the way from the pose the parts are drawn in to the `at` values the linkage comes to a pose with
+two ways on: a parallelogram with all its bars in one line goes on parallel or folds over. Or it
+could not be followed further than some pose: its loops open before the `at`, bars of one length come
+to lie on each other, or the way is too long. The machine that is checked, built and exported is the
+one datum took; the source does not say that it is the one meant. The warning stands at the joint with
+the `at` and names its value where that is.
+**Fix:** draw the parts past that pose already, the way they are to stand (turn the locators, not only
+the `at`). Of several linkages with such an `at` in one machine only the first is named.
+
+#### W0776 — a loop that can move is not closed as it is drawn (warning)
+With every joint at its modeled pose the loop is apart, and datum moved a part of it by more than
+0.001 mm to close it. As the loop can still move, other poses would close it as well, and nothing
+says that this one is meant: no joint of the loop has an `at`, and no spring, stop or load settles
+it. The warning names the parts of the loop, the one that was moved most and by how much.
+**Fix:** draw the loop closed (a pin spacing that differs between two parts is the usual cause), or
+end the call as the warning gives it: with the position datum took the pose stays the same. A pivot
+without a range needs one for that; give the one it is to move in. A loop with several motions needs
+as many positions, each given at its joint. Where one call makes several joints (in a function or a
+loop) that need different positions, the warning gives no end to paste, as it would move the others
+too: pass the position in as a parameter.
 
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
@@ -4974,7 +5006,7 @@ a partial directory.
 | E0518 | a STEP, an STL or the mesh of a 3MF (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, the triangles would not close (the message counts the sides that have none beside them), or the file system refused. No file is written, and one that was there before is unchanged | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created, also that of `datum assembly --bodies` (exit 1 there if the machine failed a check as well) | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
-| E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written; or, for `datum assembly --bodies`, an STL that is not known to be an unchanged earlier export of this design's bodies, or that the design reads; or, for `datum assembly -o`, a file the design is made from or a body's, also behind a link — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written; or, for `datum assembly --bodies`, an STL that is not known to be an unchanged earlier export of this design's bodies, or, for `-o` beside it, a body's file, also behind a link — refused before anything is written), or moving the staged files into place failed (rolled back). Every command that writes or removes a file says E0510, too, and writes nothing, when a target is a file the design is made from (its `.datum` files and imports, the project file, name registry or printer calibration, also through a link or `..`) or a link on the way to one (`… is read by the design`). `datum names register` / `retire` / `rebind`, `datum calibrate` and `datum configure -o` change sources on purpose, or only their own files. Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
 | W0517 | Binary STL would lose precision on this mesh. Datum wrote the named file in ASCII to preserve its vertices. Use `--ascii-stl` to request text explicitly. | 0 |
 | W0516 | a printed part's 3MF mesh is not ONE closed, consistently wound surface after its per-face kernel mesh is welded (vertices that round to the same 1e-6 mm grid point): the message counts the edges not shared by exactly two triangles, one each way (a hole, a non-manifold edge where two bodies of a union only touch, an inward face). The 3MF is still written, the mesh as it is; slicers usually repair it | 0 |
 | E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf loses a cut feature: an opening or slot narrower than the kerf (also a slot at the tip of a corner), or a corner sharper than 15° (a wider one is accepted and stays rounded by the beam, LANGUAGE.md “Laser-cut sheet parts”). The message names the place in the coordinates of the DXF file. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
@@ -5279,7 +5311,7 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 | `E0115` | gap in the `E011x` typeck band |
 | `E0333`, `E0334` | gap in the contract-forms band |
 | `E0348`, `E0349` | gap in the standard-part band |
-| `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
+| `E0355` | gap around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |
 | `E0379` | gap |
 | `E0415` | retired — was the old `project_faces()` painter's-fill stub |

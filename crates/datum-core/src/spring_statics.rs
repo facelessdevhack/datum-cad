@@ -1744,6 +1744,7 @@ impl Model<'_> {
         }
         pose.coords = coords;
         pose.residual = report.residuals.closure;
+        pose.neutral = Some(report.neutral.coordinates);
         Ok(Equilibrium {
             pose,
             solved,
@@ -1751,8 +1752,8 @@ impl Model<'_> {
             drivers: report.drivers,
             stability: report.stability,
             critical: report.critical,
-            neutral_members: report.neutral_members,
-            neutral_joints: report.neutral_joints,
+            neutral_members: report.neutral.members,
+            neutral_joints: report.neutral.joints,
             residuals: report.residuals,
             loaded_flexure_drives: report.loaded_flexure_drives,
         })
@@ -2085,6 +2086,8 @@ fn critical_tangent(diff: &Linearization, system: &System<'_>) -> Vec<Vec<f64>> 
 struct Undecided {
     members: Vec<usize>,
     joints: Vec<usize>,
+    /// Joint and component of each.
+    coordinates: Vec<(usize, usize)>,
 }
 
 struct Report {
@@ -2092,8 +2095,7 @@ struct Report {
     drivers: Vec<DriverEffort>,
     stability: Stability,
     critical: usize,
-    neutral_members: Vec<usize>,
-    neutral_joints: Vec<usize>,
+    neutral: Undecided,
     residuals: Residuals,
     loaded_flexure_drives: Vec<usize>,
 }
@@ -2291,8 +2293,7 @@ impl Model<'_> {
             drivers,
             stability,
             critical,
-            neutral_members: neutral.members,
-            neutral_joints: neutral.joints,
+            neutral,
             residuals,
             loaded_flexure_drives,
         })
@@ -2466,17 +2467,19 @@ impl Model<'_> {
                 Undecided::default(),
             ))
         } else {
-            let coordinates: BTreeSet<usize> = (modes.iter())
+            let moving: BTreeSet<usize> = (modes.iter())
                 .flat_map(|mode| mode.iter().enumerate())
                 .filter(|(_, v)| v.abs() > RANK_TOL)
                 .map(|(i, _)| i)
                 .collect();
-            let members: BTreeSet<usize> = (coordinates.iter())
+            let members: BTreeSet<usize> = (moving.iter())
                 .flat_map(|&i| self.walk.moved_by(i))
                 .collect();
+            let of = |&i: &usize| self.walk.coordinates.get(i).copied();
             let neutral = Undecided {
                 members: members.into_iter().collect(),
-                joints: self.walk.joints_moved_by(&coordinates),
+                joints: self.walk.joints_moved_by(&moving),
+                coordinates: moving.iter().filter_map(of).collect(),
             };
             Ok((
                 Stability::DecoupledNeutral { modes: modes.len() },

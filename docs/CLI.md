@@ -92,15 +92,16 @@ move as one, every motion with the gap of every pair, and what holds each part. 
   assemblies: exit `2`.
 
   The header of each file says which design wrote it, by the way from this folder to the design's file, which body it is and what is in
-  it. Only a file with such a header that is still true is
-  replaced or removed: another one of the same name, one that was changed, one of another design and one the design itself reads
-  stay, and if such a file is in the way, nothing is written and `E0510` names it. Two runs into one folder at the same moment are not
-  kept apart, nor are two bodies whose names differ only in upper and lower case on a disk that makes no difference between them.
+  it. Only a file with such a header that is still true is replaced or removed: another one of the same name, one that was changed,
+  one of another design and one the design is made from stay, and if such a file is in the way, nothing is written and `E0510` names
+  it. Two runs into one folder at the same moment are not kept apart, nor are two bodies whose names differ only in upper and lower
+  case on a disk that makes no difference between them.
 
 If a part is not where the design requires it to be (`point_distance`, `frame_angle`, `backtrack`), neither `-o` nor `--bodies` writes a
-file. With both options, `-o` writes only if the bodies were written, and it does not write over a file the design is made from or a
-body's, a link that leads to one included (`E0510`). If a file of `-o` or `--bodies` cannot be written, the report goes on and says so. The exit code is that of the failed write (`1`, or
-`2` for a folder that cannot be made), but `1` in any case if the machine failed a check.
+file. A file of `-o` that the design is made from ends the command before anything is checked (`E0510`, exit `1`). With both options,
+`-o` writes only if the bodies were written, and neither writes anything if the file of `-o` is one of a body, or a link that leads
+to one. If a file of `-o` or `--bodies` cannot be written, the report goes on and says so. The exit code is that of the failed write
+(`1`, or `2` for a folder that cannot be made), but `1` in any case if the machine failed a check.
 
 In text both print a line for each pose or body. With `--brief` the records `joint` and `body` come only together with one of
 these options, and of motions and retention only what did not pass, is nearer than 1 mm or is named by a requirement.
@@ -156,6 +157,8 @@ broken `import` / vanished member reached _from inside_ a loadable design. See
 `docs/ERRORS.md` §8 for the full per-command table.)
 
 ## STL files
+
+No command writes over or removes a file the design is made from, such as an imported STL or STEP: it says `E0510` and writes nothing.
 
 `datum build -o part.stl` and `datum export -o parts` write binary STL by default.
 Use `--ascii-stl` with either command for the original text format. The option leaves STEP and 3MF unchanged.

@@ -25,9 +25,9 @@ pub(crate) struct Asked<'a> {
     /// How many even steps of every drive; 0: none.
     pub(crate) poses: usize,
     /// The file for the assembled STEP, and what may be written over.
-    pub(crate) step: Option<(&'a Path, &'a Own)>,
+    pub(crate) step: Option<(&'a Path, Own<'a>)>,
     /// The folder for one STL per body, and what may be written over.
-    pub(crate) bodies: Option<(&'a Path, &'a Own)>,
+    pub(crate) bodies: Option<(&'a Path, Own<'a>)>,
     /// Which `emit` of the program it is, from 1.
     pub(crate) number: usize,
     /// A part is known not to be where it is required to be: no file is written.

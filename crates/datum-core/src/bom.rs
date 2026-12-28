@@ -78,6 +78,9 @@ pub struct Bom {
     /// trailing `consumables:` note — never a line item, never in the part total.
     /// `0` (the common case) renders nothing extra, so a glue-free BOM is unchanged.
     pub adhesive_joints: usize,
+    /// The connector whose places are too many to count. The quantities are then not to be used
+    /// ([`Bom::error`]).
+    uncounted: Option<crate::span::Span>,
 }
 
 impl Bom {
@@ -128,12 +131,20 @@ impl Bom {
         let mut installed = vec![0usize; design.standard_parts.len()];
         let mut referenced = vec![false; design.standard_parts.len()];
         let roots: Vec<_> = emits.iter().filter_map(|&(_, root)| root).collect();
-        // A connector inside placed copies of a group is made once in each.
-        let copies = crate::seating::copies_made(design, &roots);
-        let made = |c: usize| copies.get(&c).copied().unwrap_or(1);
+        // A connector is made once at every place of the machine that has its two parts joined.
+        let mut uncounted = None;
+        let places = crate::places::places_made(design, &roots).unwrap_or_else(|c| {
+            uncounted = design.connectors.get(c).map(|c| c.span);
+            BTreeMap::new()
+        });
+        let made = |c: usize| places.get(&c).copied().unwrap_or(1);
         for (c, connector) in design.connectors.iter().enumerate() {
             let counted = held.as_ref().is_none_or(|h| h.counts_connector(c));
-            for index in connector.bought() {
+            let panel_nut = connector.panel_nut.and_then(|n| match n.nut {
+                crate::ir::NutRef::Standard(index) => Some(index),
+                crate::ir::NutRef::Solid(_) => None,
+            });
+            for index in connector.bought().chain(panel_nut) {
                 if let Some(seen) = referenced.get_mut(index) {
                     *seen = true;
                 }
@@ -143,13 +154,9 @@ impl Bom {
             }
         }
         for (index, part) in design.standard_parts.iter().enumerate() {
-            // A part no bolt installs counts once (a loose part, or a `panel_mount`'s norm
-            // nut, as before) — unless the first emit whose panel nuts hold it is another pose
-            // of a machine: then it is that machine's nut, already counted.
+            // A part that no connector installs is a loose one.
             let qty = if referenced[index] {
                 installed[index]
-            } else if held.as_ref().is_some_and(|h| !h.counts_nut(index)) {
-                0
             } else {
                 1
             };
@@ -211,7 +218,17 @@ impl Bom {
         Bom {
             lines,
             adhesive_joints,
+            uncounted,
         }
+    }
+
+    /// `E0359` where a connector has more places than can be counted: then there is no list.
+    pub fn error(&self) -> Option<crate::diag::Diagnostic> {
+        let message = "the hardware of this connector cannot be counted: the copies of the parts \
+                       it joins are too many to follow (at most 1,000,000 places of one part, and \
+                       4,000,000 shapes and copies in a deliverable)";
+        let error = crate::diag::Diagnostic::error(message, self.uncounted?);
+        Some(error.with_code("E0359"))
     }
 
     /// The trailing consumables note (adhesive), or `""` when there is none.
@@ -316,14 +333,11 @@ impl Bom {
 /// are another pose of a machine planned before: an installation is counted unless the
 /// first emit holding it is such a pose — the rule the print plan counts printed coils by.
 /// A connector is held by an emit whose graph has it as an edge (the hardware its
-/// assembled STEP places); a site by an emit whose graph resolves both its seats; a standard
-/// part by an emit whose `panel_mount`s thread it on as their norm nut
-/// ([`crate::assembly_export::panel_nut_sites`]). One that no emit holds is counted, as before.
+/// assembled STEP places); a site by an emit whose graph resolves both its seats. One that no
+/// emit holds is counted, as before.
 struct FirstHolders {
     connectors: Vec<Option<usize>>,
     sites: Vec<Option<usize>>,
-    /// Per standard part, the first emit holding it as a panel nut.
-    nuts: Vec<Option<usize>>,
     repeated: std::collections::BTreeSet<usize>,
 }
 
@@ -336,7 +350,6 @@ impl FirstHolders {
         let mut held = FirstHolders {
             connectors: vec![None; design.connectors.len()],
             sites: vec![None; design.spring_sites.len()],
-            nuts: vec![None; design.standard_parts.len()],
             repeated: plan.repeated_poses.iter().map(|p| p.emit).collect(),
         };
         for (e, &(_, root)) in emits.iter().enumerate() {
@@ -347,13 +360,6 @@ impl FirstHolders {
             for edge in &graph.edges {
                 if let Some(first) = held.connectors.get_mut(edge.connector) {
                     first.get_or_insert(e);
-                }
-            }
-            for site in crate::assembly_export::panel_nut_sites(design, &graph) {
-                if let crate::ir::NutRef::Standard(i) = site.nut.nut {
-                    if let Some(first) = held.nuts.get_mut(i) {
-                        first.get_or_insert(e);
-                    }
                 }
             }
             if design.spring_sites.is_empty() {
@@ -384,11 +390,6 @@ impl FirstHolders {
     /// Whether spring site `i`'s spring is counted.
     fn counts_site(&self, i: usize) -> bool {
         self.counts(self.sites.get(i))
-    }
-
-    /// Whether standard part `i`, as a `panel_mount`'s norm nut, is counted.
-    fn counts_nut(&self, i: usize) -> bool {
-        self.counts(self.nuts.get(i))
     }
 }
 

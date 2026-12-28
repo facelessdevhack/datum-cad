@@ -7,9 +7,8 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use datum_core::pipeline::CompileResult;
-
 use crate::param_export::fnv;
+use crate::writes::{self, Inputs};
 
 /// The header of a binary STL.
 #[cfg(feature = "occt")]
@@ -18,35 +17,19 @@ const HEADER: usize = 80;
 const TEXT: &str = "solid datum";
 
 /// The design whose files are written.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Own {
-    design: PathBuf,
-    /// The files the design is made from, itself too.
-    reads: Vec<PathBuf>,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Own<'a> {
+    pub(crate) design: &'a Path,
+    pub(crate) inputs: &'a Inputs,
 }
 
 /// A folder with files of this design.
 pub(super) struct Folder<'a> {
-    own: &'a Own,
+    own: Own<'a>,
     dir: &'a Path,
     /// The way from the folder to the design's file: two designs of one name are two, and a project
     /// that is moved as a whole stays the same.
     way: PathBuf,
-}
-
-/// Whether both lead to one file: through links, or as two names of it on the disk.
-fn one_file(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let on_disk = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
-        on_disk(a).is_some_and(|a| on_disk(b) == Some(a))
-    }
-    #[cfg(not(unix))]
-    {
-        let real = |p: &Path| p.canonicalize().ok();
-        real(a).is_some_and(|a| real(b) == Some(a))
-    }
 }
 
 /// Opens `path` itself, not what a link leads to, and does not wait for whoever may write into it.
@@ -65,38 +48,24 @@ fn open(path: &Path) -> std::io::Result<std::fs::File> {
     how.open(path)
 }
 
-impl Own {
-    pub(crate) fn new(design: &Path, result: &CompileResult) -> Own {
-        let files = result.files.iter().map(|f| PathBuf::from(&f.path));
-        let assets = result.asset_paths.iter().map(|a| a.file.clone());
-        let itself = std::iter::once(design.to_path_buf());
-        Own {
-            design: design.to_path_buf(),
-            reads: itself.chain(files).chain(assets).collect(),
-        }
-    }
-
-    fn is_read(&self, path: &Path) -> bool {
-        self.reads.iter().any(|r| one_file(r, path))
-    }
-
+impl<'a> Own<'a> {
     /// Why `file` must not be written: it leads to one the design is made from, or to one of `bodies`.
     pub(crate) fn bars(&self, file: &Path, bodies: &[PathBuf]) -> Option<String> {
         let named = file.display();
-        if self.is_read(file) {
+        if self.inputs.hit(file) {
             return Some(format!("`{named}` is read by the design"));
         }
-        let body = bodies.iter().find(|b| one_file(b, file))?;
+        let body = bodies.iter().find(|b| writes::leads_to(file, b))?;
         Some(format!("`{named}` leads to `{}`", body.display()))
     }
 
     /// The files of this design in `dir`, a folder that exists. `Err`: it cannot be said where it is.
-    pub(super) fn at<'a>(&'a self, dir: &'a Path) -> Result<Folder<'a>, String> {
+    pub(super) fn at(self, dir: &'a Path) -> Result<Folder<'a>, String> {
         let real = |p: &Path| {
             let real = p.canonicalize();
             real.map_err(|e| format!("cannot tell where `{}` is: {e}", p.display()))
         };
-        let (design, folder) = (real(&self.design)?, real(dir)?);
+        let (design, folder) = (real(self.design)?, real(dir)?);
         let shared = (design.components().zip(folder.components()))
             .take_while(|(a, b)| a == b)
             .count();
@@ -155,7 +124,7 @@ impl Folder<'_> {
     pub(super) fn keeps(&self, name: &str) -> Option<String> {
         let path = self.dir.join(name);
         let kept = |why: &str| Some(format!("`{}` {why}", path.display()));
-        if self.own.is_read(&path) {
+        if self.own.inputs.hit(&path) {
             return kept("is read by the design");
         }
         let ours = match open(&path) {
@@ -179,11 +148,8 @@ impl Folder<'_> {
 mod tests {
     use super::*;
 
-    fn own(design: &Path) -> Own {
-        Own {
-            design: design.into(),
-            reads: vec![design.into()],
-        }
+    fn read(design: &Path) -> Inputs {
+        Inputs::new(design, [], &[])
     }
 
     // Value: protects=a user's STL is never taken for ours: only this design's own mark for that very
@@ -196,8 +162,13 @@ mod tests {
         for design in ["a.datum", "b.datum"] {
             std::fs::write(dir.path().join(design), "").expect("write");
         }
-        let [a, b] = ["a.datum", "b.datum"].map(|d| own(&dir.path().join(d)));
-        let [a, b] = [&a, &b].map(|own| own.at(dir.path()).expect("a folder"));
+        let designs = ["a.datum", "b.datum"].map(|d| dir.path().join(d));
+        let inputs = designs.each_ref().map(|d| read(d));
+        let [a, b] = [0, 1].map(|i| {
+            let (design, inputs) = (&designs[i], &inputs[i]);
+            let own = Own { design, inputs };
+            own.at(dir.path()).expect("a folder")
+        });
         let mesh = |far: f64| datum_core::geom::TriMesh {
             positions: vec![[far, 0.0, 0.0], [far + 1.0, 0.0, 0.0], [far, 1.0, 0.0]],
             tris: vec![[0, 1, 2]],
@@ -233,7 +204,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         let at = |p: &str| dir.path().join(p);
         std::fs::write(at("d.datum"), "").expect("write");
-        let own = own(&at("d.datum"));
+        let (design, inputs) = (&at("d.datum"), &read(&at("d.datum")));
+        let own = Own { design, inputs };
         let made = std::process::Command::new("mkfifo")
             .arg(at("pipe.stl"))
             .status();
@@ -263,7 +235,11 @@ mod tests {
         for p in ["one", "two"] {
             std::fs::write(at(p).join("d.datum"), "").expect("write");
         }
-        let way = |design: &str, out: &str| own(&at(design)).at(&at(out)).expect("a way").way;
+        let way = |design: &str, out: &str| {
+            let (design, inputs) = (&at(design), &Inputs::default());
+            let own = Own { design, inputs };
+            own.at(&at(out)).expect("a way").way
+        };
         let first = way("one/d.datum", "out/stl");
         assert_eq!(first, Path::new("../../one/d.datum"));
         assert_eq!(way("one/../one/./d.datum", "out/stl"), first);

@@ -451,6 +451,24 @@ fn a_file_that_is_not_this_exports_is_left_alone() {
     let import = "import_geometry was \"out/tray.stl\";\n";
     std::fs::write(at.join("d.datum"), turning("5mm", "was", import)).expect("write");
     refused(at, "out", "tray.stl", "a file the design reads");
+
+    // Such a one is not removed either when its body is left out.
+    let import = "import_geometry was \"out/tray.stl\";\nimport_geometry open \"open.stl\";\n";
+    std::fs::write(at.join("d.datum"), turning("5mm", "open", import)).expect("write");
+    open_box(at);
+    let earlier = std::fs::read(at.join("out/tray.stl")).expect("the earlier body");
+    let (_, said) = run(at, "out");
+    let bodies = records(&said, "body");
+    let tray = bodies.iter().find(|b| b["body"] == "tray").expect("tray");
+    let why = tray["reason"].as_str().expect("a reason");
+    assert!(
+        why.contains("open surface") && why.contains("read by the design"),
+        "{why}"
+    );
+    assert!(
+        std::fs::read(at.join("out/tray.stl")).ok() == Some(earlier),
+        "{said}"
+    );
 }
 
 // Value: protects=a write that fails does not hide what was measured: a machine that fails keeps exit
@@ -554,8 +572,11 @@ fn a_step_does_not_replace_what_is_protected() {
     let (code, said) = step(&bodies);
     assert_eq!(code, 1, "{said}");
     assert_eq!(block_of(&at.join("out")), b"mine", "{said}");
-    // The body's own file is no place for the STEP either.
+    // The body's own file is no place for the STEP either, also before it is there.
     std::fs::remove_file(at.join("out/block.stl")).expect("remove it");
+    let (code, said) = step(&bodies);
+    assert_eq!(code, 1, "{said}");
+    assert_eq!(names(&at.join("out")), [""; 0], "{said}");
     let (_, said) = datum(at, &["assembly", "d.datum", "--bodies", "out"]);
     let body = block_of(&at.join("out"));
     let (code, _) = step(&bodies);
@@ -578,6 +599,18 @@ fn a_step_does_not_replace_what_is_protected() {
             assert!(!at.join("fresh").exists(), "{said}");
         }
     }
+    // A link that leads to the design only once the folder of the bodies is there.
+    std::fs::remove_file(at.join("machine.step")).expect("remove it");
+    symlink("fresh/../d.datum", at.join("machine.step")).expect("a link");
+    let before = std::fs::read(at.join("d.datum")).expect("the design");
+    let (code, said) = step(&["--bodies", "fresh"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("E0510"), "{said}");
+    assert!(
+        std::fs::read(at.join("d.datum")).unwrap() == before,
+        "{said}"
+    );
+    assert!(!at.join("fresh").exists(), "{said}");
 }
 
 // Value: protects=where a joint fails its proof no body is written, and each says so; fails_when=the
