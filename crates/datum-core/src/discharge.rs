@@ -2711,6 +2711,7 @@ pub fn fem_obligation_result(
                     ),
                     span: pred.span,
                     code: None,
+                    placed: None,
                 };
             }
         }
