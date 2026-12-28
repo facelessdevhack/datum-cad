@@ -6,9 +6,11 @@ use rstar::RTree;
 
 use crate::analysis::{zone_verdicts, Reported, Settings, ZoneVerdict};
 use crate::error::FemError;
-use crate::geom::{cross, dot, norm, point_triangle_dist2, sub, Chains, NearestTriangles, Vec3};
-use crate::material::{level_fraction, Material, PrintModel};
-use crate::mesh::{BoundaryFacet, InnerRound, LocalSize, TetMesh};
+use crate::geom::{
+    cross, dot, norm, point_triangle_dist2, sub, Chains, Nearest, NearestTriangles, Vec3,
+};
+use crate::material::{level_fraction, Material, PrintModel, SHELL_SAMPLES};
+use crate::mesh::{InnerRound, LocalSize, TetMesh};
 use crate::solve::{
     interlayer_stress, plane_stress, traction, von_mises, Between, EdgeZone, Limits, SingularEdge,
     Solution,
@@ -134,10 +136,8 @@ pub(crate) fn infill_behind_wall(
     if ratio >= 1.0 {
         return None;
     }
-    let facets = mesh.boundary_facets();
-    let corners =
-        |f: &BoundaryFacet| [f.nodes[0], f.nodes[1], f.nodes[2]].map(|n| mesh.nodes[n as usize]);
-    let index = NearestTriangles::new(facets.iter().enumerate().map(|(i, f)| (i, corners(f))));
+    let surface = Surface::of_mesh(mesh);
+    let walls = walls_before_infill(mesh, levels, &surface, print.shell_depth());
     let around = mean_around_nodes(mesh, ip_stress);
     let depth = print.shell_depth();
     let mut beside_infill = vec![false; mesh.nodes.len()];
@@ -150,25 +150,18 @@ pub(crate) fn infill_behind_wall(
     let found: Vec<(f64, Vec3, f64)> = (0..mesh.elements.len())
         .into_par_iter()
         .filter_map(|e| {
-            let phi = level_fraction(levels[e]);
+            let wall = walls[e]?;
             let ids = &mesh.elements[e][..4];
-            if phi <= 0.0 || phi >= 1.0 || ids.iter().all(|&n| zoned(n)) {
+            if ids.iter().all(|&n| zoned(n)) {
                 return None;
             }
-            let p = [ids[0], ids[1], ids[2], ids[3]].map(|n| mesh.nodes[n as usize]);
             let c = mesh.centroid(e);
-            let reach = depth + p.iter().map(|q| norm(sub(*q, c))).fold(0.0, f64::max);
-            let wall = index.nearest(c, reach)?;
-            let n = facets[wall.id].normal;
+            let n = surface.facets[wall.id].1;
             // The edge of a regular tetrahedron of this volume.
             let edge = (6.0 * 2f64.sqrt() * mesh.corner_volume(e).abs()).cbrt();
             let shown = ids.iter().any(|&n| beside_infill[n as usize]);
-            if (shown && edge <= print.resolving_mesh_size())
-                || index
-                    .within(c, reach)
-                    .into_iter()
-                    .any(|i| dot(facets[i].normal, n).abs() < 0.9)
-            {
+            let shown = shown && edge <= print.resolving_mesh_size();
+            if shown || surface.has_two_walls(c, depth + mesh.reach(e), n) {
                 return None;
             }
             let mean: [f64; 6] = std::array::from_fn(|k| {
@@ -191,7 +184,8 @@ pub(crate) fn infill_behind_wall(
                 in_plane.max(interlayer_stress(sn, tau) / material.tensile_strength_z)
             };
             let pressed = utilization([0.0; 3]);
-            let opposite = index.nearest_of(c, 4.0 * depth, |i| dot(facets[i].normal, n) < -0.9);
+            let faces = |i: usize| dot(surface.facets[i].1, n) < -0.9;
+            let opposite = surface.index.nearest_of(c, 4.0 * depth, faces);
             let infill = opposite.map(|o| o.distance + wall.distance - 2.0 * depth);
             Some((
                 pressed.max(SHEAR_SHARE * utilization(shear)),
@@ -204,6 +198,41 @@ pub(crate) fn infill_behind_wall(
     let size = depth.min(infill).max(0.1 * depth);
     let found: Vec<(f64, Vec3)> = found.into_iter().map(|(u, c, _)| (u, c)).collect();
     Estimate::of(&found, size)
+}
+
+/// Of each element that holds wall and infill, the wall: where its middle lies in the infill, or no
+/// element beside it has its middle there. What the others say of the load is said nearer to the
+/// infill.
+fn walls_before_infill(
+    mesh: &TetMesh,
+    levels: &[u8],
+    surface: &Surface,
+    depth: f64,
+) -> Vec<Option<Nearest>> {
+    let nearest = |e: usize| {
+        surface
+            .index
+            .nearest(mesh.centroid(e), depth + mesh.reach(e))
+    };
+    let mixed = |e: usize| (1..SHELL_SAMPLES).contains(&usize::from(levels[e]));
+    let mut walls: Vec<Option<Nearest>> = (0..mesh.elements.len())
+        .into_par_iter()
+        .map(|e| mixed(e).then(|| nearest(e)).flatten())
+        .collect();
+    let in_infill = |w: &Option<Nearest>| w.is_some_and(|w| w.distance > depth);
+    let mut told = vec![false; mesh.nodes.len()];
+    for (e, w) in walls.iter().enumerate() {
+        if levels[e] == 0 || in_infill(w) {
+            let ids = &mesh.elements[e][..4];
+            ids.iter().for_each(|&n| told[n as usize] = true);
+        }
+    }
+    for (e, w) in walls.iter_mut().enumerate() {
+        if !in_infill(w) && mesh.elements[e][..4].iter().any(|&n| told[n as usize]) {
+            *w = None;
+        }
+    }
+    walls
 }
 
 /// The work that the load does on a body, and how much more it would do on it: infill behind a wall
@@ -251,30 +280,21 @@ pub(crate) fn work_and_more(told: &Solution, material: &Material, print: &PrintM
     let (ratio, depth) = (print.infill_ratio(), print.shell_depth());
     // Stress over strain of what is held sideways.
     let held = material.youngs_modulus * (2.0 * shear + bulk);
+    let walls = walls_before_infill(mesh, &field.shell_level, &surface, depth);
     let works: Vec<[f64; 2]> = (0..mesh.elements.len())
         .into_par_iter()
         .map(|e| {
             let volume = mesh.corner_volume(e).abs();
             let work = volume * each[e].1;
             let phi = share(e);
-            if phi <= 0.0 || phi >= 1.0 {
-                return [work, 0.0];
-            }
-            let ids = &mesh.elements[e][..4];
             let c = mesh.centroid(e);
-            let far = ids.iter().map(|&n| norm(sub(mesh.nodes[n as usize], c)));
-            let reach = depth + far.fold(0.0, f64::max);
-            // At two walls the load goes past the infill.
-            let normal = |i: usize| surface.facets[i].1;
-            let wall = surface.index.nearest(c, reach).filter(|w| {
-                let mut near = surface.index.within(c, reach).into_iter();
-                near.all(|i| dot(normal(i), normal(w.id)).abs() >= 0.9)
-            });
-            let pressed = wall.map_or(0.0, |w| {
-                let n = normal(w.id);
-                let across = |&id: &u32| dot(traction(&around[id as usize], n), n);
-                ids.iter().map(across).sum::<f64>() / 4.0
-            });
+            let wall = walls[e].map(|w| surface.facets[w.id].1);
+            let wall = wall.filter(|&n| !surface.has_two_walls(c, depth + mesh.reach(e), n));
+            let Some(n) = wall else {
+                return [work, 0.0];
+            };
+            let across = |&id: &u32| dot(traction(&around[id as usize], n), n);
+            let pressed = mesh.elements[e][..4].iter().map(across).sum::<f64>() / 4.0;
             let softer = (1.0 - phi) * (1.0 / ratio - 1.0 / print.stiffness_ratio(phi));
             [work, volume * pressed.powi(2) / held * softer]
         })
@@ -664,6 +684,13 @@ impl Surface {
             facets,
             index,
         }
+    }
+
+    /// Whether walls that do not run along the one with the normal `n` lie within `reach` of `p`: the
+    /// load goes past the infill there.
+    fn has_two_walls(&self, p: Vec3, reach: f64, n: Vec3) -> bool {
+        let mut near = self.index.within(p, reach).into_iter();
+        near.any(|i| dot(self.facets[i].1, n).abs() < 0.9)
     }
 
     /// The nearest point of the edge on the other side of `p`, seen from the nearest one, where both are

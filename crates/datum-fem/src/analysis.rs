@@ -2127,21 +2127,21 @@ pub(crate) mod tests {
 
     #[test]
     fn a_hole_too_small_for_the_mesh_is_refused_before_its_elements_are_made() {
-        // A hole of 0.05 mm radius through 20 mm: with 12 elements round it, 760 rows of them.
+        // A hole of 0.1 mm radius through 20 mm: with 12 elements round it, 380 rows of them.
         let tools = Toolchain::discover().expect("this test needs Gmsh");
         let work = tempfile::tempdir().unwrap();
         let block = Geometry::GeoScript(
             "SetFactory(\"OpenCASCADE\");\nBox(1) = {0, 0, 0, 60, 20, 20};\n\
-             Cylinder(2) = {30, 10, -1, 0, 0, 22, 0.05};\n\
+             Cylinder(2) = {30, 10, -1, 0, 0, 22, 0.1};\n\
              BooleanDifference{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n"
                 .to_string(),
         );
         let mut settings = Settings {
             inner_rounds: vec![InnerRound {
                 body: 0,
-                radius: 0.05,
+                radius: 0.1,
                 length: 20.0,
-                points: vec![[30.0, 10.05, 0.0], [30.0, 10.05, 20.0]],
+                points: vec![[30.0, 10.1, 0.0], [30.0, 10.1, 20.0]],
             }],
             ..Settings::with_mesh_size(4.0)
         };
@@ -2157,7 +2157,7 @@ pub(crate) mod tests {
             let made = ["Meshing 2D", "Meshing 3D"].map(|stage| log.contains(stage));
             (made, rounds.tetrahedra.unwrap())
         };
-        let [none, surface, all] = [30_000, 60_000, 150_000].map(&mut refused_at);
+        let [none, surface, all] = [15_000, 50_000, 150_000].map(&mut refused_at);
         assert_eq!(none.0, [false, false]);
         assert_eq!(surface.0, [true, false]);
         assert_eq!(all.0, [true, true]);

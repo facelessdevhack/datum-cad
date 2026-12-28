@@ -304,6 +304,14 @@ impl TetMesh {
         c
     }
 
+    /// How far the corners of element `e` are from its centroid at most, mm.
+    pub(crate) fn reach(&self, e: usize) -> f64 {
+        let c = self.centroid(e);
+        let corners = self.elements[e][..4].iter();
+        let far = corners.map(|&n| norm(sub(self.nodes[n as usize], c)));
+        far.fold(0.0, f64::max)
+    }
+
     pub fn boundary_facets(&self) -> Vec<BoundaryFacet> {
         let mut faces: Vec<([u32; 3], u32, u8)> = Vec::with_capacity(self.elements.len() * 4);
         for (e, el) in self.elements.iter().enumerate() {
