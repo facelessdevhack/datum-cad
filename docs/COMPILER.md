@@ -58,6 +58,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion/between.rs     a straight way without gaps: where between two samples of a sweep the bodies may meet, and one more sample there (collide/swept.rs says where: the common volume of two meshes on every pose of a stretch, `Between`)
     insertion/shares.rs      what counts as nothing on a way (`Shares`): 0.01 mm³ for everything that moves, beyond what two parts share where they sit; that may stay, and not grow, until they are apart
     insertion/leads.rs       where the faces round a part lead it (`Leads`): the ways of what a link carries, of every part nothing else gets out, and of the search for a path with turns
+    insertion/aside.rs       where a part that goes straight on turns aside (`Asked`): how far it can go, and from where on nothing is in its way aside, asked of what gets out on no other way (`LocatedGeom::turn_aside`, `SpringSearch::turn_aside`); looked for on single poses of the meshes, then judged like every other way
     insertion/links.rs       a link of a ride's chain put together with what it carries, on the bench, along its mates or where the faces round a part lead it, and whether that is before its link is snapped on or when the chain is together in its straight line (`Loads`)
     insertion/threading.rs   a `rail_along` carriage threaded out along its path to an open end, or the track off its carriage(s), alone or as one unit with what it still carries (put together on the bench first), the bolts between and the environment geometry on them included; only what leaves moves, posed without the solver (certified by motion_check::travel_clearance); `Replay`, the same run for the mounting steps
     insertion/pieces.rs      pieces of a body without a collision mesh (an import with a face the mesher cannot follow), cut out once for all sweeps in one place
@@ -668,8 +669,11 @@ straight way is blocked"; `datum-cli/tests/cli_rigid_paths.rs`): its limit count
 time, and finding none leaves the verdict as it was, or INDETERMINATE where a measurement failed on a leg
 nothing else blocks. Last of all the parts get the ways the faces round them lead
 (`insertion/leads.rs`), so an order found without those stays as it is; which ones (the largest twelve,
-with equal ones up to 24) does not depend on the member order, and a NO-ORDER counts those left out. `DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on`
-/ `yes`) runs the original exhaustive search instead (`OrderSearch::Exhaustive`). The
+with equal ones up to 24) does not depend on the member order, and a NO-ORDER counts those left out.
+And what is stuck even then is asked where it can turn aside (`insertion/aside.rs`): where that frees
+something, the search runs once more with those ways, tried before a maneuver or a path with turns.
+`DATUM_INSERTION_EXHAUSTIVE=1` (or `true` / `on` / `yes`) runs the original exhaustive search instead
+(`OrderSearch::Exhaustive`). The
 only allowed differences: an unmeasurable sample on provably separated geometry is a
 proven clear sample (the collision prefilter's rule), and the reference takes a part out along
 straight ways only, never round a corner. `datum-cli/tests/cli_every_design.rs`
