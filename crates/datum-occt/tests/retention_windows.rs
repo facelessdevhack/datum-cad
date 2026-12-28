@@ -140,6 +140,9 @@ impl GeometryBackend for Scripted {
         }
         self.inner.collision_mesh(h)
     }
+    fn coarse_mesh(&mut self, h: Handle) -> Option<datum_core::collide::MeshInstance> {
+        self.inner.coarse_mesh(h)
+    }
     fn arena_mark(&self) -> ArenaMark {
         self.inner.arena_mark()
     }

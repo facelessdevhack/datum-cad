@@ -991,7 +991,7 @@ pub(crate) fn fem_status(
     roots: &[ShapeId],
     source: &SourceMap,
     run: bool,
-    dir: Option<&std::path::Path>,
+    fields: Option<&crate::simulate::Fields>,
     spring_checks_run: bool,
 ) -> Status {
     if design.fem_springs.is_empty() {
@@ -1002,6 +1002,8 @@ pub(crate) fn fem_status(
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
     let mut status = Status::Pass;
+    let dir = fields.map(crate::simulate::Fields::staging);
+    let dir = dir.as_deref();
     for check in datum_core::fem_run::check_springs(design, roots, run, dir, &mut backend) {
         match check.result {
             Ok(r) => {
@@ -1031,9 +1033,21 @@ pub(crate) fn fem_status(
         }
         // The field export, as `datum simulate -o DIR` reports a load case's.
         match check.vtu {
-            Some(Ok(path)) => crate::report::line(format_args!("wrote {}", path.display())),
-            Some(Err(d)) => {
+            Some(Ok(path)) => match fields.map(|f| f.place_path(path)) {
+                Some(Ok(path)) => {
+                    crate::report::line(format_args!("wrote {}", path.display()));
+                }
+                Some(Err(e)) => {
+                    status = Status::Fail;
+                    e.print();
+                }
+                None => {}
+            },
+            Some(Err(mut d)) => {
                 status = Status::Fail;
+                if let Some(fields) = fields {
+                    d.message = fields.shown(&d.message);
+                }
                 crate::report::diagnostics(&[d], source);
             }
             None => {}

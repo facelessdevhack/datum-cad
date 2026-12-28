@@ -911,6 +911,12 @@ emit assembly(base, fillet(lid, 1mm), chamfer(lid, 1mm));   // [E0336] which of 
 (`let done = fillet(lid, 1mm); provide(done.bottom, …)`). For the halves of one body, connect them to
 each other where they were built.
 
+No error: placed copies of a group whose two parts the connector joins (`move(pair, …)` twice, with
+`let pair = union(base, lid)`). It holds inside each copy and joins no copy to another; `datum bom`
+counts its hardware and bonds once per copy. The error again: a copy of one of the two parts alone
+beside them, or groups in which the two parts do not stand to each other alike (a second
+`union(base, move(lid, …))` with its lid elsewhere or turned).
+
 #### E0337 — a connector would move a group, not a part (genuinely fires, `check`)
 The interface was provided on a `union` that is a member of the emitted assembly. The assembly takes
 the group apart into its parts, and a connector seats one part, so it has no effect. This is the error
@@ -925,6 +931,16 @@ emit assembly(base, feet);        // [E0337] `feet` is two parts
 **Fix:** provide the interface on one of the parts and connect the others to that one, or make one
 body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
 seated as one, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
+
+#### E0359 — too many copies to count (`bom`)
+`datum bom` counts a connector's hardware at every place of the machine where its two parts are
+joined. It follows at most 1,000,000 places of one part, and 4,000,000 shapes and copies in one
+deliverable. Past that it lists nothing.
+```
+let p = linear_pattern(union(base, lid), 10000, 100mm, datum_z());
+let q = linear_pattern(p, 10000, 1000000mm, datum_z());      // [E0359] 100,000,000 screws
+```
+**Fix:** emit fewer copies, and multiply the list of one of them.
 
 #### E0338 — a connector between parts that nothing places (genuinely fires, `check`)
 Connectors place the parts of an emitted `assembly(…)` or `union(…)` from its first member outward, and
@@ -984,9 +1000,18 @@ after 16.00mm, and nothing is in its way over those 16.00mm`` (the `LOOSE:` line
 off its pin / guide`). The pin, the guide and the bore are measured over everything rigidly fixed to
 them, and the way is certified between the samples, so this error means the part does come off.
 A pin holds its hub sideways where it is thicker than any opening in the hub's wall: a thin end of a
-stepped pin does not hold a hub with a slot, a counterbore does hold it. A stop must be in the way
-wherever the play lets the part be. The check is about sliding straight along the axis: a part that
-tilts on its pin / guide and gets past its stop that way is not judged.
+stepped pin does not hold a hub with a slot, a counterbore does hold it. A slotted spring pin holds
+like a whole one.
+
+A stop must be in the way at EVERY angle the part can turn to, and wherever its play lets it be. A
+`pivot` without a range turns to any angle, one with a range over that range. A part whose turn the
+rest of the machine ties to its drives (a link of a four-bar, a carriage on two rods, a pinion on its
+rack) turns only as far as they take it. So a round flange, collar or cap holds at every angle, a tab over a lever only if it
+covers the whole range. Where some angle is free, the message names it: ``with its `pivot` turned by
+-60.0deg from where it is drawn, part #1 (`lever`) is off part #0 (`base`) after 10.00mm, and nothing is
+in its way over those 10.00mm (as it is drawn, it runs into part #0 after 4.05mm)``. The check is about
+sliding straight along the axis: a part that tilts on its pin / guide and gets past its stop that way is
+not judged.
 
 What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts with `UNPROVEN:`, not
 `LOOSE:`), and its line says which case it is:
@@ -1000,9 +1025,19 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.
-- ``… its pin / guide leaves it room to move sideways …``: only a thin end of the pin or a counterbore
-  guides the part where it meets the stop, and moved to the side it may pass it. Make the stop reach
-  farther over the part, or all round it.
+- ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
+  the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
+  guides it). Make the stop reach farther over the part, or all round it.
+- ``… with its `pivot` turned by …deg from where it is drawn it may pass that stop``: at that angle nothing
+  was seen in its way, but the way off is not certified free. Make the stop round about the axis or wide
+  enough for every angle, or give the `pivot` the range it has.
+- ``… it cannot turn that far without running into part #…``: another part stops the turn. Give the
+  `pivot` that range: then the stop is asked for over the range only, and the turn is checked for
+  collisions.
+- ``… it is not shown that it can turn that far``: the way round to that angle is too long to be looked at
+  finely enough. Give the `pivot` the range it has.
+- ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
+  more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
   on the way. Give them play, or make the stop a real face.
 - ``part #… is in the way, but its own retention is not proven``: hold that part first.
@@ -1039,7 +1074,8 @@ pass), not this error. With nothing in the way at all, the carriage slides off (
 Exit `1`. (Without a kernel the proof is `INDETERMINATE` — exit `3`, never a pass.)
 **Fix:** a nest — close something constrained over it (a bolted cover), key a non-round part, or
 bond it with `glue(...)`. A pin / guide — stop it on the named side: a head, shoulder or collar on
-the pin / guide, or a member held independently of it (a cap fixed to the frame).
+the pin / guide, or a member held independently of it (a cap fixed to the frame). If the message names an
+angle, the stop there is too narrow: make it round, or give the `pivot` the range it really has.
 
 #### W0369 — a bolt is covered by a part that goes in later (warning; `datum assembly`)
 `datum assembly` puts every bolt (with its washer) and every panel nut into the mounting order: it
@@ -1809,6 +1845,27 @@ under a floating lid is `E0366`), even when its own slide-off claims hold. A hub
 floating part is still held on that pin. **Fix:** put the support's
 locator on the support's face (its `+Z` out of it) and the part's on the face it stands on.
 
+#### E0787 — a place of `point_distance`, `frame_angle` or `backtrack` is none (eval, check)
+A place is what `provide(face, signature, locator)` returns on a finished part (LANGUAGE.md §9.8). Refused are an
+interface without a `locator` or with one on no single part (``` `bare` has no place of its own```), a marker
+inside a `mirror` or a pattern of the emitted part (the message stands at the marker: a mirrored frame is none, a copy has several
+poses), and in `backtrack(from, to, point)` a line without a direction: `from` and `to` are not fixed to each
+other, not more than 0.001 mm apart, or more than 100 m from the origin. **Fix:** give the marker as the third argument
+of `provide`, on the part as it is emitted; put `from` and `to` on one part (or on parts that are glued or bolted together), apart
+from each other.
+
+#### E0788 — a drive position names no joint that drives (check)
+`(side, side, value)` in `point_distance` / `frame_angle` names a joint by its two sides, as they are given to
+`pivot`, `slide`, `rail` or `rail_along`, in the same order, and its own coordinate. The message says which it is: the
+sides stand the other way round, they are not the two sides of one joint, the joint has no range, it turns and
+the value is a length (or the other way round), it is given twice, or it only follows another joint, whose position is
+the one to state. **Fix:** as the message says; name what `provide(...)` returned:
+`let end = (axle, hub, 90deg);`.
+
+#### E0789 — a drive position outside of the joint's range (check)
+The joint never gets there: `the pivot never gets to 95.00°: its range is 0.00° to 90.00°`. The value is the joint's own coordinate,
+0 as drawn. **Fix:** state a position inside the range, or widen the range.
+
 #### E0792 — a requested `datum inspect` measurement failed (CLI)
 The kernel could not measure something `datum inspect` was asked for: a body's table (e.g. an
 STL sliver facet the kernel reads as flat, so it has no extent), a `--section`, a `--ray` (its crossings, or which
@@ -1864,6 +1921,28 @@ turning(hole))` when the hole's part turns, `turning(hole, thread)` when either 
 `turning(hole)` on a hole part that is held while the thread's part is free (a bolt into a fixed
 block), so the part that really turns is never swept. **Fix:** drop `turning(hole)`, or write
 `turning(hole, thread)` (which silences it).
+
+#### W0773 — nothing says which way a linkage is built (warning)
+On the way from the pose the parts are drawn in to the `at` values the linkage comes to a pose with
+two ways on: a parallelogram with all its bars in one line goes on parallel or folds over. Or it
+could not be followed further than some pose: its loops open before the `at`, bars of one length come
+to lie on each other, or the way is too long. The machine that is checked, built and exported is the
+one datum took; the source does not say that it is the one meant. The warning stands at the joint with
+the `at` and names its value where that is.
+**Fix:** draw the parts past that pose already, the way they are to stand (turn the locators, not only
+the `at`). Of several linkages with such an `at` in one machine only the first is named.
+
+#### W0776 — a loop that can move is not closed as it is drawn (warning)
+With every joint at its modeled pose the loop is apart, and datum moved a part of it by more than
+0.001 mm to close it. As the loop can still move, other poses would close it as well, and nothing
+says that this one is meant: no joint of the loop has an `at`, and no spring, stop or load settles
+it. The warning names the parts of the loop, the one that was moved most and by how much.
+**Fix:** draw the loop closed (a pin spacing that differs between two parts is the usual cause), or
+end the call as the warning gives it: with the position datum took the pose stays the same. A pivot
+without a range needs one for that; give the one it is to move in. A loop with several motions needs
+as many positions, each given at its joint. Where one call makes several joints (in a function or a
+loop) that need different positions, the warning gives no end to paste, as it would move the others
+too: pass the position in as a parameter.
 
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
@@ -4934,7 +5013,7 @@ a partial directory.
 | E0518 | a STEP, an STL or the mesh of a 3MF (`build -o`; under `export` below an E0510) could not be written whole: the part has no face or no triangle, the kernel left out a solid, a face or an outline of one (the message counts what the file would hold of what the part has), a curve has no spline within 1e-4 mm, a face could not be meshed, the triangles would not close (the message counts the sides that have none beside them), or the file system refused. No file is written, and one that was there before is unchanged | 1 |
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
-| E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Every command that writes or removes a file says E0510, too, and writes nothing, when a target is a file the design is made from (its `.datum` files and imports, the project file, name registry or printer calibration, also through a link or `..`) or a link on the way to one (`… is read by the design`). `datum names register` / `retire` / `rebind`, `datum calibrate` and `datum configure -o` change sources on purpose, or only their own files. Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
 | W0517 | Binary STL would lose precision on this mesh. Datum wrote the named file in ASCII to preserve its vertices. Use `--ascii-stl` to request text explicitly. | 0 |
 | W0516 | a printed part's 3MF mesh is not ONE closed, consistently wound surface after its per-face kernel mesh is welded (vertices that round to the same 1e-6 mm grid point): the message counts the edges not shared by exactly two triangles, one each way (a hole, a non-manifold edge where two bodies of a union only touch, an inward face). The 3MF is still written, the mesh as it is; slicers usually repair it | 0 |
 | E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf loses a cut feature: an opening or slot narrower than the kerf (also a slot at the tip of a corner), or a corner sharper than 15° (a wider one is accepted and stays rounded by the beam, LANGUAGE.md “Laser-cut sheet parts”). The message names the place in the coordinates of the DXF file. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
@@ -5072,6 +5151,12 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
   the message gives the `let` that makes it measured.
 - **D0003** (note) — the obligation **PASSED**.
 
+`point_distance`, `frame_angle` and `backtrack` (LANGUAGE.md §9.8) need no geometry: `datum check` attaches **D0001** and
+**D0003** to them, too, and exits **1** where one is broken; one that it cannot decide is deferred like the others. A
+**D0001** on them says how far off the place is, in which direction (along the axes of the first place's marker) and at
+which position of the drive, or that the machine does not get to that position. A **D0002** names the joint or the connector that
+leaves it open; what to do is in the table of §9.8.
+
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
 specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
 `W0800`–`W0810` for an INDETERMINATE one.
@@ -5105,8 +5190,8 @@ measured failure — not a false alarm.
   usage / I/O error ("you typed a bad path"), never conflated with a **rejection** (exit 1, "your
   design is broken"). `E0380` (exit 1) is reserved for a module reached _from inside_ a loadable
   design — a dangling `import`, a vanished directory member.
-- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected. The
-  `N0001` deferral note does not change a 0.
+- **`datum check FILE`** — compile + static checks, no output. **0** accepted, **1** rejected, or a requirement on
+  where a part is is broken (D0001; the only obligations it decides). The `N0001` deferral note does not change a 0.
 - **`datum lex FILE`** — token dump. **0** no lex errors, **1** lex errors present.
 - **`datum bom FILE`** — print a deterministic bill of materials of the design's purchasable standard
   parts (no file written). **0** on success — INCLUDING an empty BOM (a design with no standard parts
@@ -5115,6 +5200,9 @@ measured failure — not a false alarm.
   - With **no** `-o`: behaves exactly like `check` (0/1).
   - Rejected program → **1**. No-IR internal guard → **2**. Multiple `emit`s + one `-o` → **2**
     (ambiguous: "one output path cannot name which deliverable to write").
+  - A broken requirement on where a part is (`point_distance`, `frame_angle`, `backtrack`) → **1**, nothing written
+    (`export`, `assembly -o` too), unless `--no-check-obligations` is given (`build`, `export`); every other obligation is
+    measured after the file is written.
   - Export failure — including an **unsupported `-o` extension** (`.xyz`) — prints "geometry build
     failed" → exit **1** (verified; *not* 2).
   - After a successful export it discharges obligations (unless `--no-check-obligations`): **0** all
@@ -5230,7 +5318,7 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 | `E0115` | gap in the `E011x` typeck band |
 | `E0333`, `E0334` | gap in the contract-forms band |
 | `E0348`, `E0349` | gap in the standard-part band |
-| `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
+| `E0355` | gap around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |
 | `E0379` | gap |
 | `E0415` | retired — was the old `project_faces()` painter's-fill stub |

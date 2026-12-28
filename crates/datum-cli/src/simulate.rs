@@ -28,7 +28,7 @@
 //! `-o` naming an existing non-directory is `E0811` (exit `2`, before anything runs); a
 //! VTU that could not be written is `E0811` too (exit `1`, the analysis still stands).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use datum_core::diag::SourceMap;
@@ -496,11 +496,77 @@ fn run_diagnostic(design: &Design, run: &FemCaseRun) -> Option<Diagnostic> {
 }
 
 /// Run `datum simulate` on a compiled design (see the module docs).
+/// Where `-o` puts the fields. The solver writes each into a folder of its own; from there it is
+/// written like every other file of a command ([`crate::writes::write`]).
+pub(crate) struct Fields {
+    out: PathBuf,
+    staging: tempfile::TempDir,
+    inputs: crate::writes::Inputs,
+}
+
+/// Why a field is not in the folder of `-o`.
+pub(crate) enum NotPlaced {
+    /// The E0510 message.
+    Source(String),
+    /// The file and why.
+    Failed(PathBuf, String),
+}
+
+impl Fields {
+    pub(crate) fn new(out: &Path, inputs: crate::writes::Inputs) -> std::io::Result<Self> {
+        Ok(Fields {
+            out: out.to_path_buf(),
+            staging: tempfile::tempdir()?,
+            inputs,
+        })
+    }
+
+    pub(crate) fn staging(&self) -> PathBuf {
+        self.staging.path().to_path_buf()
+    }
+
+    /// `message` of the solver, with `-o`'s folder for the one it wrote into.
+    pub(crate) fn shown(&self, message: &str) -> String {
+        let staging = self.staging.path().display().to_string();
+        message.replace(&staging, &self.out.display().to_string())
+    }
+
+    /// The field that the solver has written at `staged`: in `-o`'s folder, under its name.
+    pub(crate) fn place_path(&self, staged: PathBuf) -> Result<PathBuf, NotPlaced> {
+        let path = self.out.join(staged.file_name().unwrap_or_default());
+        let failed = |why: String| NotPlaced::Failed(path.clone(), why);
+        std::fs::create_dir_all(&self.out)
+            .map_err(|e| failed(format!("cannot create {}: {e}", self.out.display())))?;
+        let bytes = std::fs::read(&staged).map_err(|e| failed(e.to_string()))?;
+        crate::writes::write(&self.inputs, &[(path.clone(), &bytes)], "folder").map_err(
+            |e| match e {
+                crate::writes::NotWritten::Source(why) => {
+                    NotPlaced::Source(format!("{why} — it was not written"))
+                }
+                crate::writes::NotWritten::Failed(_, e) => failed(e.to_string()),
+            },
+        )?;
+        Ok(path)
+    }
+}
+
+impl NotPlaced {
+    pub(crate) fn print(&self) {
+        match self {
+            NotPlaced::Source(why) => crate::report::refused("E0510", why),
+            NotPlaced::Failed(path, why) => crate::report::refused(
+                "E0811",
+                format_args!("VTU not written to {}: {why}", path.display()),
+            ),
+        }
+    }
+}
+
 pub fn simulate(
     design: &Design,
     emits: &[datum_core::eval::EmittedDeliverable],
     source: &SourceMap,
-    output: Option<&Path>,
+    output: Option<&Fields>,
     backend: &mut impl datum_core::geom::GeometryBackend,
 ) -> ExitCode {
     if design.fem_cases.is_empty() {
@@ -510,7 +576,7 @@ pub fn simulate(
         return ExitCode::SUCCESS;
     }
     let opts = FemRunOptions {
-        vtu_dir: output.map(Path::to_path_buf),
+        vtu_dir: output.map(Fields::staging),
         ..fem_run_options()
     };
     let runs = run_fem_cases(design, backend, emits, &opts);
@@ -557,23 +623,34 @@ pub fn simulate(
 
     // VTU files.
     let mut vtu_failed = false;
-    if output.is_some() {
+    if let Some(fields) = output {
         for run in &runs {
             if let FemRunOutcome::Outcome(FemOutcome::Measured(r)) = &run.outcome {
-                match &r.run.vtu {
-                    Some(v) if v.error.is_none() => println!("wrote {}", v.path.display()),
-                    Some(v) => {
-                        vtu_failed = true;
-                        eprintln!(
-                            "[E0811] Error: VTU for {} / {} not written to {}: {} (the \
-                             analysis above still stands)",
-                            run.part,
-                            run.case,
-                            v.path.display(),
-                            v.error.as_deref().unwrap_or("unknown error")
-                        );
+                if let Some(v) = &r.run.vtu {
+                    let placed = match &v.error {
+                        Some(why) => Err(NotPlaced::Failed(
+                            fields.shown(&v.path.display().to_string()).into(),
+                            fields.shown(why),
+                        )),
+                        None => fields.place_path(v.path.clone()),
+                    };
+                    match placed {
+                        Ok(path) => println!("wrote {}", path.display()),
+                        Err(NotPlaced::Source(why)) => {
+                            vtu_failed = true;
+                            crate::report::refused("E0510", why);
+                        }
+                        Err(NotPlaced::Failed(path, why)) => {
+                            vtu_failed = true;
+                            eprintln!(
+                                "[E0811] Error: VTU for {} / {} not written to {}: {why} \
+                                     (the analysis above still stands)",
+                                run.part,
+                                run.case,
+                                path.display(),
+                            );
+                        }
                     }
-                    None => {}
                 }
             }
         }

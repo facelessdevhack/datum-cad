@@ -957,3 +957,36 @@ fn a_pin_that_touches_nothing_in_the_design_has_no_part_in_the_joint_gap() {
     let pin = stdout.lines().find(|l| l.contains(pin)).unwrap_or_default();
     assert!(pin.contains("(nothing touches in the design)"), "{all}");
 }
+
+/// `-o` writes `<part>-<case>.vtu`, and only that name is asked about: another `.vtu` there may be
+/// the design under another name, and the folder need not be readable.
+#[cfg(unix)]
+#[test]
+fn simulate_keeps_the_design_and_leaves_other_fields_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let text = beam("1.1", "20mm", true, "60mm");
+    let (dir, file) = source("kept", &text);
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::hard_link(&file, out.join("old.vtu")).unwrap();
+    let args = [
+        "simulate",
+        file.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ];
+    let (code, said, err) = run(&args, None, &[]);
+    assert_eq!(code, Some(0), "{TOOLS}\n{said}\n{err}");
+    assert!(out.join("b-bend.vtu").is_file(), "{said}");
+
+    std::fs::remove_file(out.join("b-bend.vtu")).unwrap();
+    std::os::unix::fs::symlink("../main.datum", out.join("b-bend.vtu")).unwrap();
+    for mode in [0o755, 0o333] {
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (code, said, err) = run(&args, None, &[]);
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(code, Some(1), "{said}\n{err}");
+        assert!(format!("{said}{err}").contains("[E0510]"), "{said}\n{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+}

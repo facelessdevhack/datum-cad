@@ -1636,3 +1636,342 @@ fn a_placed_field_a_group_in_a_body_and_a_section_view_of_both() {
         assert_eq!(at, [STAYS, lifted(10.0), STAYS]);
     }
 }
+
+/// A pair of a base and a lid, the lid built away from its seat (`P`), bolted together (`Q`).
+const GLUED: &str = "    let pair = union(base, lid);\n";
+const BOLTED: &str = "    let base = box(30mm, 30mm, 12mm);
+    let lid = box(30mm, 30mm, 5mm);
+    bolt(provide(base.thread, S { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 15mm, 15mm, 12mm)),
+         provide(lid.hole, S { d: 3mm }, move(cylinder(3mm, 1mm, datum_z()), 15mm, 15mm, 0mm)),
+         cap_screw(M3, 10));
+    let pair = union(base, lid);\n";
+
+// Value: protects=placed copies of a pair that a connector joins are accepted and are not held to each other; fails_when=the copies make the connector ambiguous, or it joins one copy to another; why_new=no test listed two copies of a group with a connector; seam=none; no_claim=does not build the solids
+#[test]
+fn a_connector_holds_inside_each_placed_copy_of_its_pair() {
+    let turned =
+        "move(rotate(pair, 0, 0, 1, 90deg), 100mm, 0mm, 0mm), rotate(pair, 1, 0, 0, 90deg)";
+    let two = "    let two = union(move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm));\n";
+    for (start, members, count) in [
+        (
+            format!("{BASE_AND_LID}{GLUED}"),
+            "move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm)",
+            2,
+        ),
+        (
+            format!("{BASE_AND_LID}{GLUED}"),
+            "move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm), move(pair, 130mm, 0mm, 0mm)",
+            3,
+        ),
+        (format!("{BASE_AND_LID}{GLUED}"), turned, 2),
+        (BOLTED.to_string(), turned, 2),
+        (
+            format!("{BASE_AND_LID}{GLUED}{two}"),
+            "move(two, 0mm, 50mm, 0mm), move(two, 0mm, 100mm, 0mm)",
+            2,
+        ),
+        (format!("{BASE_AND_LID}{GLUED}{two}"), "two", 2),
+    ] {
+        let r = design(&format!("{start}    emit assembly({members});\n"));
+        let at = poses(&r);
+        assert_eq!(at.len(), count, "{members}");
+        assert!(at[1..].iter().all(Option::is_none), "{members}: {at:?}");
+    }
+    // A connector between the copies holds them.
+    let r = design(&format!(
+        "{BASE_AND_LID}{GLUED}    let a = move(pair, 50mm, 0mm, 0mm);
+    let b = move(pair, 90mm, 0mm, 0mm);
+    glue(provide(a.r, S {{ d: 1mm }}, move(box(1mm, 1mm, 1mm), 80mm, 0mm, 0mm)),
+         provide(b.l, S {{ d: 1mm }}, move(box(1mm, 1mm, 1mm), 80mm, 0mm, 0mm)));
+    emit assembly(a, b);\n"
+    ));
+    assert_eq!(poses(&r), [HERE, HERE]);
+}
+
+// Value: protects=E0336 stays where one of two members would have to be chosen; fails_when=equal sets of members are enough without a group in each that joins the two parts, or a jig counts as holding them; why_new=pins the limits of the rule above; seam=none; no_claim=none
+#[test]
+fn copies_without_both_parts_still_do_not_say_which_one_is_seated() {
+    let block = "move(box(60mm, 60mm, 30mm), -10mm, -10mm, -3mm)";
+    for members in [
+        "move(pair, 50mm, 0mm, 0mm), move(lid, 90mm, 0mm, 0mm)".to_string(),
+        "move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm), move(lid, 0mm, 90mm, 0mm)"
+            .to_string(),
+        "move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm), move(base, 0mm, 90mm, 0mm)"
+            .to_string(),
+        "move(pair, 50mm, 0mm, 0mm), move(intersect(base, lid), 90mm, 0mm, 0mm)".to_string(),
+        format!(
+            "move(cut({block}, pair), 100mm, 0mm, 0mm), move(cut({block}, pair), 200mm, 0mm, 0mm)"
+        ),
+    ] {
+        let r = design(&format!(
+            "{BASE_AND_LID}{GLUED}    emit assembly({members});\n"
+        ));
+        assert!(
+            codes(&r).contains(&"E0336"),
+            "{members}: {:?}",
+            r.diagnostics
+        );
+    }
+}
+
+// Value: protects=the bill of materials has the screw of every placed copy; fails_when=a connector is counted once although each copy of its pair has it; why_new=no test counted hardware of copies; seam=none; no_claim=does not count copies that a pattern makes
+#[test]
+fn every_placed_copy_of_a_bolted_pair_has_its_screw_in_the_bill_of_materials() {
+    let copies = "move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm)";
+    let two = format!("    let two = union({copies});\n");
+    for (more, emits, screws) in [
+        ("", format!("emit assembly({copies});"), 2),
+        (
+            "",
+            format!("emit assembly({copies}, move(pair, 0mm, 50mm, 0mm));"),
+            3,
+        ),
+        (
+            "",
+            format!("emit assembly(base, lid); emit assembly({copies});"),
+            2,
+        ),
+        (
+            two.as_str(),
+            "emit assembly(move(two, 0mm, 50mm, 0mm), move(two, 0mm, 100mm, 0mm));".to_string(),
+            4,
+        ),
+    ] {
+        let r = design(&format!("{BOLTED}{more}    {emits}\n"));
+        assert!(r.accepted(), "{emits}: {:?}", r.diagnostics);
+        let design = r.design.as_ref().expect("an IR");
+        let bom = datum_core::bom::Bom::of_emits(design, &r.emits);
+        assert_eq!(bom.total_qty(), screws, "{emits}");
+    }
+}
+
+// Value: protects=copies whose parts stand differently to each other stay E0336; fails_when=equal member sets and a joining group in each are enough, so that the lid of one copy stays off its seat unsaid; why_new=every accepted case had one group, copied; seam=none; no_claim=none
+#[test]
+fn copies_whose_parts_stand_differently_do_not_hold_inside_each() {
+    for lid in [
+        "move(lid, 40mm, 0mm, 0mm)",
+        "move(rotate(move(lid, -15mm, -15mm, 0mm), 0, 0, 1, 90deg), 15mm, 15mm, 0mm)",
+    ] {
+        for members in [
+            "move(first, 50mm, 0mm, 0mm), move(second, 150mm, 0mm, 0mm)",
+            "move(second, 50mm, 0mm, 0mm), move(first, 150mm, 0mm, 0mm)",
+        ] {
+            let r = design(&format!(
+                "{BASE_AND_LID}    let first = union(base, lid);
+    let second = union(base, {lid});
+    emit assembly({members});\n"
+            ));
+            assert_eq!(
+                codes(&r),
+                ["E0336"],
+                "{lid}: {members}: {:?}",
+                r.diagnostics
+            );
+        }
+    }
+    // Two groups that are written apart and stand alike: the same parts, or copies of parts that
+    // were built in their seat.
+    let seated = "    let base = box(30mm, 30mm, 10mm);
+    let lid = move(box(30mm, 30mm, 4mm), 0mm, 0mm, 10mm);
+    glue(provide(base.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)),
+         provide(lid.b, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)));\n";
+    for (start, second) in [
+        (BASE_AND_LID, "union(base, lid)"),
+        (
+            seated,
+            "union(move(base, 0mm, 70mm, 0mm), move(lid, 0mm, 70mm, 0mm))",
+        ),
+        (
+            seated,
+            "union(rotate(base, 0, 0, 1, 90deg), rotate(lid, 0, 0, 1, 90deg))",
+        ),
+    ] {
+        let r = design(&format!(
+            "{start}    let first = union(base, lid);
+    let second = {second};
+    emit assembly(move(first, 50mm, 0mm, 0mm), move(second, 150mm, 0mm, 0mm));\n"
+        ));
+        assert!(r.accepted(), "{second}: {:?}", r.diagnostics);
+    }
+}
+
+// Value: protects=hardware and bonds of placed copies are as many as the assembly has members with them; fails_when=a bound group reached through two unions is counted once per path, or the path count overflows or walks every path; why_new=every counted copy was reached one way; seam=none; no_claim=does not time `datum assembly` on such unions
+#[test]
+fn a_copy_reached_along_two_unions_is_counted_once() {
+    let copies = "    let a = move(pair, 50mm, 0mm, 0mm);
+    let b = move(pair, 90mm, 0mm, 0mm);
+    let c = move(pair, 130mm, 0mm, 0mm);\n";
+    let stack = "    let p = box(30mm, 30mm, 10mm);
+    let q = box(30mm, 30mm, 4mm);
+    let r = box(30mm, 30mm, 4mm);
+    glue(provide(p.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)), provide(q.b, S { d: 1mm }, q));
+    glue(provide(q.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 4mm)), provide(r.b, S { d: 1mm }, r));
+    let pair = union(p, q, r);\n";
+    let mut deep = String::from("    let u0 = union(a, b);\n    let u1 = union(u0, a);\n");
+    for i in 2..93 {
+        deep += &format!("    let u{i} = union(u{}, u{});\n", i - 1, i - 2);
+    }
+    let glued = format!("{BASE_AND_LID}{GLUED}{copies}");
+    let shared = "emit assembly(union(a, b), union(a, c));";
+    for (start, emit, screws, bonds) in [
+        (glued, shared.to_string(), 0, 3),
+        (format!("{BOLTED}{copies}"), shared.to_string(), 3, 0),
+        (
+            format!("{stack}{copies}{deep}"),
+            "emit assembly(u92);".to_string(),
+            0,
+            4,
+        ),
+        (
+            format!("{stack}{copies}{deep}"),
+            "emit assembly(move(u92, 0mm, 50mm, 0mm), move(u92, 0mm, 100mm, 0mm));".to_string(),
+            0,
+            8,
+        ),
+    ] {
+        let r = design(&format!("{start}    {emit}\n"));
+        assert!(r.accepted(), "{emit}: {:?}", r.diagnostics);
+        let design = r.design.as_ref().expect("an IR");
+        let bom = datum_core::bom::Bom::of_emits(design, &r.emits);
+        assert_eq!(
+            (bom.total_qty(), bom.adhesive_joints),
+            (screws, bonds),
+            "{emit}"
+        );
+    }
+}
+
+/// (screws and other bought parts, bonds) that the bill of materials has for the accepted design.
+fn billed(body: &str) -> (usize, usize) {
+    let r = design(body);
+    assert!(r.accepted(), "{body}: {:?}", r.diagnostics);
+    let design = r.design.as_ref().expect("an IR");
+    let bom = datum_core::bom::Bom::of_emits(design, &r.emits);
+    (bom.total_qty(), bom.adhesive_joints)
+}
+
+// Value: protects=each place with both parts joined has its hardware in the bill once, for patterns, mirrors and the pair beside its copies; fails_when=a connector is counted once, a pattern does not multiply, or the pair and its copy share one count; why_new=#435 and #440, earlier copy tests had no pattern and no pair beside its copy; seam=none; no_claim=none
+#[test]
+fn patterns_mirrors_and_a_pair_beside_its_copy_have_their_hardware() {
+    let row = "linear_pattern(pair, 2, 100mm, datum_z())";
+    let ring = "circular_pattern(pair, 6, 90mm, datum_z())";
+    let both = "pair, move(pair, 50mm, 0mm, 0mm)";
+    for (members, places) in [
+        (both.to_string(), 2),
+        (row.to_string(), 2),
+        (ring.to_string(), 6),
+        (format!("circular_pattern({row}, 3, 300mm, datum_z())"), 6),
+        (format!("{row}, move({ring}, 0mm, 500mm, 0mm)"), 8),
+        (
+            "pair, mirror(move(pair, 50mm, 0mm, 0mm), 1, 0, 0)".to_string(),
+            2,
+        ),
+        (format!("{both}, move(union({both}), 0mm, 90mm, 0mm)"), 4),
+        ("union(pair), pair".to_string(), 1),
+        (
+            "base, lid, union(move(base, 50mm, 0mm, 0mm), move(lid, 50mm, 0mm, 12mm))".to_string(),
+            2,
+        ),
+    ] {
+        let emit = format!("    emit assembly({members});\n");
+        assert_eq!(billed(&format!("{BOLTED}{emit}")), (places, 0), "{members}");
+    }
+}
+
+// Value: protects=washer, nut, adhesive and a panel mount's nut are counted at every place, as the screw is; fails_when=only the screw is multiplied; why_new=no copy test had other hardware than a screw or a bond; seam=none; no_claim=none
+#[test]
+fn every_piece_of_hardware_is_counted_at_every_place() {
+    let stack = BOLTED.replace(
+        "cap_screw(M3, 10)",
+        "cap_screw(M3, 25), plain_washer(M3), hex_nut(M3)",
+    );
+    let emit = "    emit assembly(pair, linear_pattern(move(pair, 50mm, 0mm, 0mm), 3, 100mm, datum_z()));\n";
+    assert_eq!(billed(&format!("{stack}{emit}")), (12, 0));
+    assert_eq!(billed(&format!("{BASE_AND_LID}{GLUED}{emit}")), (0, 4));
+}
+
+// Value: protects=a copy with only one of the parts, or with loose parts, adds no hardware; fails_when=any copy of a side counts; why_new=pins the limit of the count; seam=none; no_claim=none
+#[test]
+fn a_copy_without_the_joint_adds_no_hardware() {
+    for members in [
+        "pair, move(lid, 50mm, 0mm, 0mm)",
+        "pair, linear_pattern(base, 4, 100mm, datum_z())",
+        "base, lid, union(move(base, 50mm, 0mm, 0mm), move(lid, 90mm, 0mm, 0mm))",
+    ] {
+        let r = design(&format!("{BOLTED}    emit assembly({members});\n"));
+        let design = r.design.as_ref().expect("an IR");
+        let bom = datum_core::bom::Bom::of_emits(design, &r.emits);
+        assert_eq!(bom.total_qty(), 1, "{members}");
+    }
+}
+
+// Value: protects=a panel mount's norm nut is counted once per mount and per copy; fails_when=it stays a loose part that counts once however often it is installed; why_new=no test had a copied or shared panel nut; seam=none; no_claim=does not check that the nut fits
+#[test]
+fn a_panel_nut_is_counted_at_every_mount() {
+    let start = "struct P { d: Length, t: Length }
+fn main() {
+    process fdm;
+    let n = hex_nut(M8);
+    let p = box(60mm, 30mm, 4mm);
+    let q = box(10mm, 10mm, 10mm);
+    let r = box(10mm, 10mm, 12mm);
+    panel_mount(provide(p.one, P { d: 8mm, t: 2mm }, move(box(1mm, 1mm, 1mm), 15mm, 15mm, 4mm)),
+                provide(q.flange, P { d: 8mm, t: 2mm }, q), n);
+    panel_mount(provide(p.two, P { d: 8mm, t: 2mm }, move(box(1mm, 1mm, 1mm), 45mm, 15mm, 4mm)),
+                provide(r.flange, P { d: 8mm, t: 2mm }, r), n);\n";
+    for (members, nuts) in [
+        ("p, q, r", 2),
+        ("p, q, r, move(union(p, q, r), 0mm, 50mm, 0mm)", 4),
+    ] {
+        let r = compile(&format!("{start}    emit assembly({members});\n}}\n"));
+        assert!(r.accepted(), "{members}: {:?}", r.diagnostics);
+        let bom = datum_core::bom::Bom::of_emits(r.design.as_ref().expect("an IR"), &r.emits);
+        assert_eq!(bom.total_qty(), nuts, "{members}");
+    }
+}
+
+// Value: protects=a place is counted once however it is reached and also when its two parts were moved there one by one; a mirrored part far from its mate adds none; fails_when=only the joints of groups are counted, or one place is counted for each path; why_new=five designs of a second reader that #435's tests had not; seam=none; no_claim=none
+#[test]
+fn places_are_counted_in_the_finished_machine() {
+    let chain = "intersect(intersect(pair, union(pair)), union(intersect(pair, union(pair))))";
+    for (members, places) in [
+        (
+            "base, lid, move(base, 50mm, 0mm, 0mm), move(lid, 50mm, 0mm, 12mm)",
+            2,
+        ),
+        (
+            "base, lid, union(mirror(base, 1, 0, 0), move(lid, 90mm, 0mm, 12mm))",
+            1,
+        ),
+        ("pair, linear_pattern(pair, 2, 100mm, datum_z())", 2),
+        ("pair, move(pair, 0mm, 0mm, 0mm)", 1),
+        (
+            "base, lid, mirror(base, 1, 0, 0), mirror(move(lid, 0mm, 0mm, 12mm), 1, 0, 0)",
+            2,
+        ),
+        ("intersect(pair, union(pair))", 1),
+        (chain, 1),
+    ] {
+        let emit = format!("    emit assembly({members});\n");
+        assert_eq!(billed(&format!("{BOLTED}{emit}")), (places, 0), "{members}");
+    }
+}
+
+// Value: protects=more places than can be followed are an error, not a number; fails_when=a count saturates or is printed; why_new=nested patterns gave 18446744073709551615 screws; seam=none; no_claim=the number up to which a list is still made
+#[test]
+fn too_many_places_are_an_error_not_a_number() {
+    let mut body = String::from(BOLTED);
+    let mut last = "pair".to_string();
+    for (i, spacing) in [100, 1_000_000, 10_000_000].into_iter().enumerate() {
+        body += &format!("    let p{i} = linear_pattern({last}, 10000, {spacing}mm, datum_z());\n");
+        last = format!("p{i}");
+    }
+    let r = design(&format!("{body}    emit assembly({last});\n"));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let bom = datum_core::bom::Bom::of_emits(r.design.as_ref().expect("an IR"), &r.emits);
+    assert_eq!(bom.error().and_then(|e| e.code).as_deref(), Some("E0359"));
+
+    let many = "    let row = linear_pattern(pair, 100, 100mm, datum_z());
+    emit assembly(linear_pattern(row, 1000, 100000mm, datum_z()));\n";
+    assert_eq!(billed(&format!("{BOLTED}{many}")), (100_000, 0));
+}
