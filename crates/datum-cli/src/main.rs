@@ -3213,10 +3213,9 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         let c = verdict_cache::run(unit.flatten().as_ref(), || {
             let _prefill = verdict_cache::Prefill::install(prefill);
             let code = assemble_deliverable(
-                file,
                 &scoped,
                 &source,
-                output,
+                (file, output),
                 &top,
                 joints,
                 (&orders, orders.index(t.root).unwrap_or(usize::MAX)),
@@ -3302,10 +3301,9 @@ fn ambiguous_output(targets: &[AssemblyTarget], out: &Path, what: &str) -> Optio
 /// `index`-th emitted deliverable ([`mounting_pose`]). `first` runs the design-wide
 /// insertion-channel check (once per run).
 fn assemble_deliverable(
-    file: &Path,
     design: &datum_core::ir::Design,
     source: &SourceMap,
-    output: Option<&Path>,
+    (file, output): (&Path, Option<&Path>),
     top: &str,
     joints: datum_core::joint::JointReport,
     (orders, index): (&mounting_pose::Orders<'_>, usize),
