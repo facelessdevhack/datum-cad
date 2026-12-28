@@ -103,7 +103,7 @@ impl Machine<'_> {
             None if s.others_apart => (Status::Pass, true),
             None => (Status::Indeterminate, false),
         };
-        let asked = gap.is_some_and(|g| g.asked);
+        let asked = self.held_apart.contains(&(a, b));
         // Smallest seen and where, and what no sample is below.
         let (seen, at, least) = match gap.map(|g| g.nearest) {
             Some(Nearest::Seen { gap, at, least }) => (Some(gap), Some(at), Some(least)),
@@ -170,17 +170,25 @@ impl Machine<'_> {
                     .map(|v| (k, scale, scale.value(v)))
             })
             .collect();
-        let outside: Vec<String> = (pose.values.iter().enumerate())
-            .filter(|&(k, v)| {
-                let range = self.design.mech_joints[k].range;
-                matches!((v, range), (Some(v), Some((lo, hi))) if *v < lo - 1e-6 || *v > hi + 1e-6)
-            })
+        let outside: Vec<String> = (pose.out_of_range(self.design).into_iter())
             .map(|(k, _)| format!("{} is out of its range", self.joint_name(k)))
+            .collect();
+        let placed = |m: usize| match &pose.placements {
+            Ok(at) => at.get(m).copied().flatten().is_some(),
+            Err(_) => true,
+        };
+        let unplaced: Vec<String> = (0..self.graph.parts.len())
+            .filter(|&m| !placed(m))
+            .map(|m| format!("`{}`", self.name(m)))
             .collect();
         let (verdict, reason) = match &pose.placements {
             Err(no) if no.shown => (Status::Fail, Some(no.why.clone())),
             Err(no) => (Status::Indeterminate, Some(no.why.clone())),
             Ok(_) if !outside.is_empty() => (Status::Fail, Some(outside.join(", "))),
+            Ok(_) if !unplaced.is_empty() => {
+                let why = format!("nothing places {}", unplaced.join(", "));
+                (Status::Indeterminate, Some(why))
+            }
             Ok(_) => (Status::Pass, None),
         };
         let moved: Vec<(&Body, Option<Displacement>)> = match &pose.placements {

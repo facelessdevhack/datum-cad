@@ -119,7 +119,7 @@ mod statics;
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
-pub use nearest::{Nearest, PairGap, GAP_MM, NEAR_MM};
+pub use nearest::{held_apart, Nearest, PairGap, GAP_MM, NEAR_MM};
 pub(crate) use poses::standing;
 pub use poses::{NoPose, SteppedPose};
 pub use shown::Shown;
@@ -227,6 +227,11 @@ impl MotionReport {
         }
         st
     }
+}
+
+/// Whether a joint's value is past an end of its range (mm or rad), the solver's rounding aside.
+fn outside(v: f64, (lo, hi): (f64, f64)) -> bool {
+    v < lo - 1e-6 || v > hi + 1e-6
 }
 
 /// The placements of every member at the driver overrides (`None` when a loop does not
@@ -1112,7 +1117,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             );
         }
         note_motion("the drives", t_sub);
-        let asked = nearest::asked(actual, graph);
+        let asked = nearest::held_apart(actual, graph);
         for drive in motions.into_iter().flat_map(|(_, drives)| drives) {
             let j = drive.joint;
             let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
@@ -1248,7 +1253,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                         .get(s)
                         .and_then(|t| t.get(k).copied().flatten())
                         .unwrap_or(v[0]);
-                    if (x < lo_k - 1e-6 || x > hi_k + 1e-6)
+                    if outside(x, (lo_k, hi_k))
                         && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
                     {
                         sweep.out_of_range.push((k, *q, x));

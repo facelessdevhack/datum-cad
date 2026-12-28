@@ -23,6 +23,21 @@ impl Drag {
     /// `sources` says what sets the joints ([`crate::joints::JointReport::sources`]). `None` when
     /// no joint can move.
     pub fn new(design: &Design, graph: &AssemblyGraph, sources: &[JointSource]) -> Option<Drag> {
+        Drag::build(design, graph, sources, false)
+    }
+
+    /// The same with the freedom of every part that is only set down on another ([`Self::resting`]).
+    /// A drag has no handle for a part no other joint moves.
+    pub fn with_every_rest(design: &Design, graph: &AssemblyGraph) -> Option<Drag> {
+        Drag::build(design, graph, &[], true)
+    }
+
+    fn build(
+        design: &Design,
+        graph: &AssemblyGraph,
+        sources: &[JointSource],
+        every_rest: bool,
+    ) -> Option<Drag> {
         let parameters: Vec<Option<&str>> = (sources.iter())
             .map(|source| match &source.set_by {
                 SetBy::Parameter { key, .. } => Some(key.as_str()),
@@ -63,6 +78,7 @@ impl Drag {
                 members: Vec::new(),
             },
             rows: Vec::new(),
+            resting: Vec::new(),
             shared: Vec::new(),
             mobility: Vec::new(),
             design: free,
@@ -90,7 +106,7 @@ impl Drag {
             let kind = drag.design.mech_joints[joint].kind;
             let rest = kind == MechKind::Rest;
             let driven = drag.walk.couplings.iter().any(|c| c.pivot == joint);
-            if driven || (rest && !sliding.contains(&joint)) {
+            if driven || (rest && !every_rest && !sliding.contains(&joint)) {
                 continue;
             }
             for component in 0..coordinate_count(kind) {
@@ -403,6 +419,7 @@ impl Drag {
             if self.design.mech_joints[j].kind == MechKind::Rest && chosen.adds(&along) {
                 chosen.add(along);
                 locked.insert(k);
+                self.resting.push(j);
             }
         }
         rows.sort_by_key(|&j| order().position(|o| o == j));

@@ -332,3 +332,176 @@ fn foot() -> Solid {{ return cylinder(2mm, 1mm, datum_z()); }}
     assert!(said.contains("`--bodies out` is ambiguous"), "{said}");
     assert!(!dir.path().join("out").exists());
 }
+
+/// A box that turns on a base; `TRAY` is glued on top of it.
+const TURNING: &str = "MORE struct Pin { d: Length }
+fn pin(d: Length) -> Solid { return cylinder(d, 6mm, datum_z()); }
+fn m() -> Part {
+    let base = box(40mm, 20mm, 10mm);
+    let block = box(5mm, 5mm, SIZE);
+    let tray = TRAY;
+    pivot(provide(base.a, Pin { d: 2mm }, move(pin(2mm), 0mm, 0mm, 20mm)), provide(block.foot, Pin { d: 2.2mm }, pin(2.2mm)), 0deg, 5deg);
+    pivot(provide(base.b, Pin { d: 2mm }, move(pin(2mm), 30mm, 0mm, 20mm)), provide(tray.foot, Pin { d: 2.2mm }, pin(2.2mm)), 0deg, 5deg);
+    return assembly(base, block, tray);
+}
+fn main() { process fdm; emit m(); }
+";
+
+fn turning(size: &str, tray: &str, more: &str) -> String {
+    let source = TURNING.replace("SIZE", size).replace("TRAY", tray);
+    source.replace("MORE", more)
+}
+
+/// The block's file, written over by none but the design that wrote it.
+fn block_of(dir: &Path) -> Vec<u8> {
+    std::fs::read(dir.join("block.stl")).expect("the block's file")
+}
+
+// Value: protects=a user's file: `--bodies` replaces and removes only what an earlier export of this
+// design wrote and nobody changed since, never a file the design reads, and says which file is in the
+// way before it writes any; fails_when=a mesh the design imports, a hand-made or changed STL or another
+// design's body is gone after a run; why_new=every file of a body's name was taken for our own;
+// seam=none.
+#[test]
+fn a_file_that_is_not_this_exports_is_left_alone() {
+    let boxed = "box(10mm, 10mm, 10mm)";
+    let run =
+        |dir: &Path, out: &str| datum(dir, &["assembly", "d.datum", "--json", "--bodies", out]);
+    let refused = |dir: &Path, out: &str, file: &str, why: &str| {
+        let before = std::fs::read(dir.join(out).join(file)).expect("a file");
+        let others = names(&dir.join(out));
+        let (code, said) = run(dir, out);
+        assert_eq!(code, 1, "{why}: {said}");
+        let named = (said.lines()).any(|l| l.contains("E0510") && l.contains(file));
+        assert!(named, "{why}: {said}");
+        let after = std::fs::read(dir.join(out).join(file)).expect("the file is still there");
+        assert!(before == after, "{why}: {file} was changed");
+        assert_eq!(names(&dir.join(out)), others, "{why}");
+    };
+
+    // The mesh of an open body has the name its STL would have.
+    let import = "import_geometry open \"tray.stl\";\n";
+    let dir = design(&turning("5mm", "open", import));
+    let at = dir.path();
+    open_box(at);
+    std::fs::rename(at.join("open.stl"), at.join("tray.stl")).expect("rename");
+    let mesh = std::fs::read(at.join("tray.stl")).expect("the mesh");
+    for _ in 0..2 {
+        let (_, said) = run(at, ".");
+        assert!(at.join("tray.stl").exists(), "{said}");
+        assert!(
+            std::fs::read(at.join("tray.stl")).unwrap() == mesh,
+            "{said}"
+        );
+        let bodies = records(&said, "body");
+        let tray = bodies.iter().find(|b| b["body"] == "tray").expect("tray");
+        assert!(tray["stl"].is_null(), "{tray}");
+        assert!(at.join("block.stl").exists(), "{said}");
+    }
+
+    // Somebody's own file, then a second design's, then one of ours that was changed.
+    let dir = design(&turning("5mm", boxed, ""));
+    let at = dir.path();
+    std::fs::create_dir(at.join("out")).expect("a folder");
+    std::fs::write(at.join("out/block.stl"), "mine").expect("write");
+    refused(at, "out", "block.stl", "a hand-made file");
+    std::fs::remove_file(at.join("out/block.stl")).expect("remove it");
+    run(at, "out");
+    let first = block_of(&at.join("out"));
+    std::fs::write(at.join("e.datum"), turning("6mm", boxed, "")).expect("write");
+    let (code, said) = datum(at, &["assembly", "e.datum", "--bodies", "out"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(block_of(&at.join("out")) == first, "{said}");
+    // (Its own files a design writes over.)
+    std::fs::write(at.join("d.datum"), turning("7mm", boxed, "")).expect("write");
+    let (_, said) = run(at, "out");
+    let second = block_of(&at.join("out"));
+    assert!(second != first, "{said}");
+    let mut changed = second.clone();
+    let last = changed.len() - 10;
+    changed[last] ^= 1;
+    std::fs::write(at.join("out/block.stl"), &changed).expect("write");
+    refused(at, "out", "block.stl", "a changed export");
+    std::fs::write(at.join("out/block.stl"), &second).expect("write");
+
+    // A body of an earlier export that the design imports now.
+    let import = "import_geometry was \"out/tray.stl\";\n";
+    std::fs::write(at.join("d.datum"), turning("5mm", "was", import)).expect("write");
+    refused(at, "out", "tray.stl", "a file the design reads");
+}
+
+// Value: protects=a write that fails does not hide what was measured: a machine that fails keeps exit
+// 1 and says both; fails_when=a script that reads the exit code takes a collision for a wrong folder
+// (exit 2), or the failure is not told; why_new=the failed write ended the command; seam=none.
+#[test]
+fn a_failed_write_is_told_beside_the_verdict() {
+    let source = |post: &str, least: &str| {
+        format!(
+            "struct Pin {{ d: Length }}
+fn pin(d: Length, z: Length, h: Length) -> Solid {{ return move(cylinder(d, h, datum_z()), 0mm, 0mm, z); }}
+fn m() -> Part {{
+    let base = fuse(move(box(60mm, 30mm, 5mm), -15mm, -15mm, 0mm), pin(4mm, 0mm, 11mm), {post});
+    let lever = cut(move(box(30mm, 8mm, 5mm), -4mm, -4mm, 5.5mm), pin(4.6mm, 0mm, 20mm));
+    let head = pin(9mm, 11mm, 2mm);
+    pivot(provide(base.axle, Pin {{ d: 4mm }}, pin(4mm, 5mm, 6mm)), provide(lever.bore, Pin {{ d: 4.6mm }}, pin(4.6mm, 5mm, 6mm)), 0deg, 60deg);
+    glue(provide(base.top, Pin {{ d: 4mm }}, pin(4mm, 11mm, 1mm)), provide(head.under, Pin {{ d: 4mm }}, pin(4mm, 11mm, 1mm)));
+    obligation(clearance(lever, base) >= {least}mm, fdm);
+    return assembly(base, lever, head);
+}}
+fn main() {{ process fdm; emit m(); }}
+"
+        )
+    };
+    let far = "move(box(3mm, 3mm, 20mm), 40mm, -14mm, 0mm)";
+    let near = "move(box(3mm, 3mm, 20mm), 12mm, 11mm, 0mm)";
+    for (post, least, exit, last) in [
+        (near, "0.1", 1, "motion fails"),
+        (far, "5", 1, "clearance(lever, base) >= 5mm"),
+        (far, "0.1", 2, ""),
+    ] {
+        let dir = design(&source(post, least));
+        std::fs::write(dir.path().join("taken"), "a file").expect("write");
+        std::fs::create_dir(dir.path().join("taken.step")).expect("a folder");
+        for more in [["--bodies", "taken"], ["-o", "taken.step"]] {
+            let args = [&["assembly", "d.datum"][..], &more].concat();
+            let (code, said) = datum(dir.path(), &args);
+            // (An STL that cannot be written and a STEP that cannot have codes of their own.)
+            let exit = if more[0] == "-o" { 1 } else { exit };
+            assert_eq!(code, exit, "{more:?}: {said}");
+            assert!(said.contains(last), "{more:?}: {said}");
+            let failed = if more[0] == "-o" { "E0502" } else { "E0508" };
+            assert!(said.contains(failed), "{more:?}: {said}");
+            assert!(!said.contains("OK: assembly"), "{more:?}: {said}");
+        }
+    }
+}
+
+// Value: protects=the STL of a body with a printed leaf is what stands there: the leaf bent as it is
+// at that place, not as it is printed; fails_when=a program that checks the machine by its STLs finds
+// the relaxed leaf in the way; why_new=the mesh was taken before the leaf was bent; seam=none.
+#[test]
+fn a_bent_leaf_is_written_bent() {
+    let leaf = include_str!("../../../examples/printed_leaf_spring.datum");
+    let dir = design(&leaf.replace("4mm, 4.5mm, 4.5mm", "4mm, 4.5mm, 4mm"));
+    let (code, said) = datum(dir.path(), &["assembly", "d.datum", "--bodies", "out"]);
+    assert_eq!(code, 0, "{said}");
+    // Where the vertical line at (38, 16) meets the host, as the assembled STEP has it.
+    let mut hits: Vec<f64> = triangles(&dir.path().join("out/base.stl"))
+        .into_iter()
+        .filter_map(|[a, b, c]| {
+            let side =
+                |p: Point, q: Point| (q[0] - p[0]) * (16.01 - p[1]) - (q[1] - p[1]) * (38.0 - p[0]);
+            let of = [side(b, c), side(c, a), side(a, b)];
+            let all: f64 = of.iter().sum();
+            let inside = of.iter().all(|x| x * all > 0.0);
+            inside.then(|| (of[0] * a[2] + of[1] * b[2] + of[2] * c[2]) / all)
+        })
+        .collect();
+    hits.sort_by(f64::total_cmp);
+    assert!(
+        [1.0007, 3.9993]
+            .iter()
+            .all(|z| hits.iter().any(|h| (h - z).abs() < 0.02)),
+        "{hits:?}"
+    );
+}

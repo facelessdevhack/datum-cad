@@ -19,6 +19,8 @@
 //! Everything here is kernel-free, deterministic (fixed operation order, `Vec`s only)
 //! and total (every loop is bounded).
 
+use std::collections::BTreeSet;
+
 use crate::assembly::Transform;
 use crate::diag::{Diagnostic, Label};
 use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
@@ -1241,6 +1243,23 @@ impl StaticsWalk {
             .get(index)
             .into_iter()
             .flat_map(|r| r.edges.iter().map(|&e| self.walk.tree[e].child))
+    }
+
+    /// The joints whose own coordinate changes when `coordinates` do, ascending: those they are of,
+    /// and one that closes a loop when one of them moves only one of its sides.
+    pub fn joints_moved_by(&self, coordinates: &BTreeSet<usize>) -> Vec<usize> {
+        let own = coordinates.iter().filter_map(|&i| self.coordinates.get(i));
+        let parted = |a: usize, b: usize| {
+            coordinates.iter().any(|&i| {
+                let [a, b] = [a, b].map(|m| self.moved_by(i).any(|moved| moved == m));
+                a != b
+            })
+        };
+        let closing = (self.walk.cuts.iter())
+            .filter(|c| parted(c.member_a, c.member_b))
+            .filter_map(|c| c.joint);
+        let all: BTreeSet<usize> = own.map(|&(joint, _)| joint).chain(closing).collect();
+        all.into_iter().collect()
     }
 
     /// Whether the rows of [`Self::constraints`] can depend on coordinate `index` (a joint

@@ -18,7 +18,7 @@ use datum_core::step_count::{contents, Contents};
 use crate::{err, ffi, write_atomically, OcctBackend};
 
 mod stl;
-pub use stl::{stl_bytes, write_print_stl, PrintStl};
+pub use stl::{stl_bytes, write_print_stl, PrintStl, STL_HEADER};
 
 /// `e`, which kept a file from being written: with the code of that, unless what went wrong has one
 /// of its own.

@@ -98,9 +98,15 @@ pub struct Freedom {
 /// What `drives` leave free. By the joints alone: a part that nothing keeps in its guide is a
 /// question of its own ([`crate::retention`]), and what springs hold in place counts as free.
 pub fn freedom(design: &Design, graph: &AssemblyGraph, drives: &[usize]) -> Freedom {
-    Drag::new(design, graph, &[]).map_or_else(Freedom::default, |drag| Freedom {
-        degrees: drag.rows().len(),
-        free: drag.free_beside(drives),
+    Drag::with_every_rest(design, graph).map_or_else(Freedom::default, |drag| {
+        let mut free = drag.free_beside(drives);
+        free.extend(drag.resting());
+        free.sort_unstable();
+        free.dedup();
+        Freedom {
+            degrees: drag.rows().len() + drag.resting().len(),
+            free,
+        }
     })
 }
 

@@ -4,6 +4,7 @@ expression: told
 ---
 {
   "assembly": "m",
+  "assembly_number": 1,
   "column": 5,
   "connector": "pivot",
   "direction": [
@@ -37,6 +38,7 @@ expression: told
 }
 {
   "assembly": "m",
+  "assembly_number": 1,
   "column": 5,
   "connector": "pivot",
   "direction": [
@@ -70,6 +72,7 @@ expression: told
 }
 {
   "assembly": "m",
+  "assembly_number": 1,
   "column": 16,
   "degrees_of_freedom": 1,
   "drives": [
@@ -79,7 +82,7 @@ expression: told
   "end_line": 4,
   "file": "d.datum",
   "free_joints": [],
-  "free_joints_settled_by_springs": false,
+  "free_joints_settled_by_springs": [],
   "kind": "freedom",
   "line": 4,
   "not_held": [],
@@ -92,6 +95,7 @@ expression: told
     "part": "base"
   },
   "assembly": "m",
+  "assembly_number": 1,
   "axis": [
     0.0,
     0.0,
@@ -126,6 +130,7 @@ expression: told
 }
 {
   "assembly": "m",
+  "assembly_number": 1,
   "column": 5,
   "drive": "pivot #0",
   "end_column": 140,
@@ -179,6 +184,7 @@ expression: told
 }
 {
   "assembly": "m",
+  "assembly_number": 1,
   "bodies": [
     {
       "body": "base",
@@ -233,6 +239,7 @@ expression: told
 }
 {
   "assembly": "m",
+  "assembly_number": 1,
   "bodies": [
     {
       "body": "base",
@@ -287,6 +294,7 @@ expression: told
 }
 {
   "assembly": "m",
+  "assembly_number": 1,
   "body": "base",
   "column": 16,
   "end_column": 133,
@@ -311,6 +319,7 @@ expression: told
 }
 {
   "assembly": "m",
+  "assembly_number": 1,
   "body": "lever",
   "column": 17,
   "end_column": 89,

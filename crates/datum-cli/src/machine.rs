@@ -13,7 +13,7 @@ use datum_core::motion_check::{MotionReport, Shown};
 use datum_core::Span;
 use serde_json::{json, Value};
 
-use crate::bodies::Written;
+use crate::bodies::{Own, Written};
 use crate::report;
 
 mod motion;
@@ -26,8 +26,10 @@ pub(crate) struct Asked<'a> {
     pub(crate) poses: usize,
     /// The file for the assembled STEP.
     pub(crate) step: Option<&'a Path>,
-    /// The folder for one STL per body.
-    pub(crate) bodies: Option<&'a Path>,
+    /// The folder for one STL per body, and whose files may be written over there.
+    pub(crate) bodies: Option<(&'a Path, &'a Own)>,
+    /// Which of the emitted assemblies it is, from 1.
+    pub(crate) number: usize,
 }
 
 impl Asked<'_> {
@@ -56,6 +58,8 @@ pub(crate) struct Machine<'a> {
     asked: Asked<'a>,
     /// By member.
     names: Vec<String>,
+    /// The pairs that a `clearance` requirement names, the smaller index first.
+    held_apart: Vec<(usize, usize)>,
     pub(crate) bodies: Vec<Body>,
 }
 
@@ -139,6 +143,7 @@ impl<'a> Machine<'a> {
             assembly,
             asked,
             names,
+            held_apart: datum_core::motion_check::held_apart(design, graph),
             bodies,
         }
     }
@@ -162,6 +167,7 @@ impl<'a> Machine<'a> {
 
     fn record(&self, kind: &str, span: Span, mut value: Value) {
         value["assembly"] = self.assembly.into();
+        value["assembly_number"] = self.asked.number.into();
         report::record(kind, Some((self.source, span)), value);
     }
 
@@ -175,9 +181,7 @@ impl<'a> Machine<'a> {
         let none = Vec::new();
         let sweeps = motion.map_or(&none, |m| &m.sweeps);
         let drives: Vec<usize> = sweeps.iter().map(|s| s.joint).collect();
-        let settled = |m: &MotionReport| m.statics.applies() && m.statics.status() == Status::Pass;
-        let settled = motion.is_some_and(settled);
-        self.freedom(&drives, settled, loose);
+        self.freedom(&drives, motion, loose);
         if self.asked.parts_list() {
             for joint in machine::joints(self.design, self.graph, self.solved) {
                 self.joint(&joint, &drives);
@@ -218,8 +222,14 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn freedom(&self, drives: &[usize], settled: bool, loose: &LooseReport) {
+    fn freedom(&self, drives: &[usize], motion: Option<&MotionReport>, loose: &LooseReport) {
         let found = machine::freedom(self.design, self.graph, drives);
+        let statics = motion.map(|m| &m.statics);
+        let balance =
+            (statics.filter(|s| s.status() == Status::Pass)).and_then(|s| s.equilibrium.as_ref());
+        // Those a spring or a stop holds where they are, and those that nothing does.
+        let (settled, loosely): (Vec<usize>, Vec<usize>) = (found.free.iter())
+            .partition(|j| balance.is_some_and(|b| !b.neutral_joints.contains(j)));
         if report::json() {
             let not_held: Vec<Value> = (loose.loose.iter())
                 .map(|l| json!({ "part": self.name(l.member), "status": status(l.reason.status()), "reason": l.reason.label() }))
@@ -229,7 +239,7 @@ impl<'a> Machine<'a> {
                 "degrees_of_freedom": found.degrees,
                 "drives": ids(drives),
                 "free_joints": ids(&found.free),
-                "free_joints_settled_by_springs": settled && !found.free.is_empty(),
+                "free_joints_settled_by_springs": ids(&settled),
                 "not_held": not_held,
             });
             self.record("freedom", self.span(0), value);
@@ -250,10 +260,13 @@ impl<'a> Machine<'a> {
             [] => "nothing drives it".to_string(),
             _ => format!("driven by {}", list(drives)),
         };
-        let free = match (found.free.as_slice(), settled) {
-            ([], _) => "nothing else is free".to_string(),
-            (free, false) => format!("still free: {}", list(free)),
-            (free, true) => format!("where springs and stops settle it: {}", list(free)),
+        let still = format!("still free: {}", list(&loosely));
+        let settles = format!("where springs and stops settle it: {}", list(&settled));
+        let free = match (settled.as_slice(), loosely.as_slice()) {
+            ([], []) => "nothing else is free".to_string(),
+            ([], _) => still,
+            (_, []) => settles,
+            _ => format!("{settles}; {still}"),
         };
         report::line(format_args!("can move: {ways}, {driven}; {free}"));
     }
@@ -313,8 +326,8 @@ impl<'a> Machine<'a> {
         ));
     }
 
-    /// The bodies, with what became of their files.
-    pub(crate) fn list_bodies(&self, written: Option<&[Written]>) {
+    /// The bodies, with what became of their files (`Err`: why there is none).
+    pub(crate) fn list_bodies(&self, written: Option<Result<&[Written], &str>>) {
         if !self.asked.parts_list() {
             return;
         }
@@ -325,7 +338,14 @@ impl<'a> Machine<'a> {
             .iter()
             .any(|j| j.kind != MechKind::Rest);
         for (i, b) in self.bodies.iter().enumerate() {
-            let file = written.and_then(|w| w.get(i));
+            let none = |why: &str| Written::Left {
+                why: format!("no file was written: {why}"),
+            };
+            let file = match written {
+                Some(Ok(all)) => all.get(i).cloned(),
+                Some(Err(why)) => Some(none(why)),
+                None => None,
+            };
             let parts: Vec<String> = b.members.iter().map(|&m| self.name(m)).collect();
             // `parts[0]` of the graph is the ground.
             let ground = b.members.contains(&0);
@@ -348,10 +368,10 @@ impl<'a> Machine<'a> {
                         ..
                     }) => {
                         value["stl"] = path.display().to_string().into();
-                        value["volume_mm3"] = exact(*volume).into();
-                        value["triangles"] = (*triangles).into();
+                        value["volume_mm3"] = exact(volume).into();
+                        value["triangles"] = triangles.into();
                     }
-                    Some(Written::Left { why }) => value["reason"] = why.clone().into(),
+                    Some(Written::Left { why }) => value["reason"] = why.into(),
                     None => {}
                 }
                 self.record("body", self.span(b.members[0]), value);

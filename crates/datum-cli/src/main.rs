@@ -1131,11 +1131,8 @@ fn run(command: Command) -> ExitCode {
         } => run_assembly(
             &file,
             fem,
-            machine::Asked {
-                step: output.as_deref(),
-                poses: poses.map_or(0, usize::from),
-                bodies: bodies.as_deref(),
-            },
+            poses.map_or(0, usize::from),
+            (output.as_deref(), bodies.as_deref()),
         ),
         Command::FusionPush {
             script,
@@ -2837,6 +2834,16 @@ fn combine_exit(a: ExitCode, b: ExitCode) -> ExitCode {
     }
 }
 
+/// The exit code of what was measured, with that of the files to write: a failed write does not hide
+/// a proven failure.
+fn beside_a_write(measured: ExitCode, written: ExitCode) -> ExitCode {
+    if measured == ExitCode::FAILURE {
+        measured
+    } else {
+        combine_exit(measured, written)
+    }
+}
+
 /// A circulation proof scoped to a deliverable. Only threaded rides use its margin.
 struct Circulation {
     outcome: motion::MotionOutcome,
@@ -3065,8 +3072,14 @@ fn require_threading_circulation(status: datum_core::discharge::Status) -> Resul
 ///     result is not a pass, so it surfaces non-zero, mirroring `verify`/`build`
 ///     obligation discharge (which also exits `3` on indeterminate);
 ///   - `0` otherwise (genuinely all-clear: every result measured, none failing).
-fn run_assembly(file: &Path, fem: bool, asked: machine::Asked<'_>) -> ExitCode {
-    let output = asked.step;
+///
+/// `output`: the file of the assembled STEP; `bodies`: the folder for one STL per body.
+fn run_assembly(
+    file: &Path,
+    fem: bool,
+    poses: usize,
+    (output, bodies): (Option<&Path>, Option<&Path>),
+) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -3101,7 +3114,8 @@ fn run_assembly(file: &Path, fem: bool, asked: machine::Asked<'_>) -> ExitCode {
         return report::rejected(&result, &source, &filename);
     }
     report::diagnostics(&result.diagnostics, &source);
-    if output.is_some() || asked.bodies.is_some() {
+    let writes = output.is_some() || bodies.is_some();
+    if writes {
         if let Err(code) = names_gate(&result, &source) {
             return code;
         }
@@ -3123,7 +3137,7 @@ fn run_assembly(file: &Path, fem: bool, asked: machine::Asked<'_>) -> ExitCode {
     // (each analysed on the design scoped to it, `Design::scoped_to`).
     let targets = assembly_targets(&result, design);
     let step = output.map(|out| ("-o", out, "assembled STEP"));
-    let folder = asked.bodies.map(|dir| ("--bodies", dir, "folder"));
+    let folder = bodies.map(|dir| ("--bodies", dir, "folder"));
     for (flag, path, what) in step.into_iter().chain(folder) {
         if let Some(code) = ambiguous_output(&targets, (flag, path), what) {
             return code;
@@ -3164,8 +3178,18 @@ fn run_assembly(file: &Path, fem: bool, asked: machine::Asked<'_>) -> ExitCode {
         spring_report::fem_status(design, &roots, &source, fem, None, true),
     );
     datum_core::ride_assembly::note("assembly: force obligations + FEM status", t_phase);
+    let own = bodies::Own {
+        design: (file.file_name()).map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        reads: result.asset_paths.iter().map(|a| a.file.clone()).collect(),
+    };
     let mut code = ExitCode::SUCCESS;
     for (i, t) in targets.iter().enumerate() {
+        let asked = machine::Asked {
+            poses,
+            step: output,
+            bodies: bodies.map(|dir| (dir, &own)),
+            number: i + 1,
+        };
         if several {
             report::line(format_args!("== assembly `{}` ==", t.name));
         }
@@ -3186,16 +3210,16 @@ fn run_assembly(file: &Path, fem: bool, asked: machine::Asked<'_>) -> ExitCode {
             .unwrap_or_else(|| fallback.clone());
         // Everything the deliverable's report reads besides the design and the source (files
         // to write are never replayed).
-        let unit = (output.is_none() && asked.bodies.is_none()).then(|| {
+        let unit = (!writes).then(|| {
             let inputs = (
                 t.root,
                 &top,
                 &joints,
                 &all_joints.scopes,
                 &all_orders,
-                i == 0,
+                i,
                 support,
-                asked.poses,
+                poses,
             );
             verdict_cache::Unit::new(
                 "assembly",
@@ -3233,10 +3257,10 @@ fn run_assembly(file: &Path, fem: bool, asked: machine::Asked<'_>) -> ExitCode {
             // The last word is not that of the requirements alone.
             report::error("the assembly itself did not pass its checks (above)");
         }
-        code = combine_exit(code, measured);
+        code = beside_a_write(measured, code);
     }
     datum_core::ride_assembly::note("assembly: total", t_front);
-    spring_report::written_exit(combine_exit(code, status_exit(support)))
+    spring_report::written_exit(beside_a_write(status_exit(support), code))
 }
 
 /// The design's own requirements, measured as `datum verify` measures them. (Those on forces are
@@ -3899,46 +3923,46 @@ fn report_checks(
 
     // (EXPORT) The assembled multi-body STEP, when asked for. Written even if a check
     // failed (it is a faithful picture of the solve); a refusal (unplaced member,
-    // unplaceable fastener, writer failure) is its own hard error.
-    let mut written = None;
+    // unplaceable fastener, writer failure) is told beside the verdict.
+    let mut unwritten = ExitCode::SUCCESS;
     if writes {
         // D13: the shared pre-write gate runs BEFORE the assembled STEP is written
         // (the joint proofs were just computed for the table — the same verdict).
         let circulation = require_threading_circulation(circulation_status);
         let springs = spring_report::allow_write(datum_core::joint::worst(springs, force));
-        let code = combine_exit(
+        unwritten = combine_exit(
             combine_exit(
                 joint_gate_result.err().unwrap_or(ExitCode::SUCCESS),
                 circulation.err().unwrap_or(ExitCode::SUCCESS),
             ),
             springs.err().unwrap_or(ExitCode::SUCCESS),
         );
-        if code != ExitCode::SUCCESS {
-            return code;
-        }
     }
-    if let Some(dir) = asked.bodies {
-        match bodies::write(&machine, dir, MESH_DEFLECTION_MM) {
-            Ok(files) => written = Some(files),
-            Err(e) => {
-                report::diagnostics(&e.diags, source);
-                report::failed(&e.message);
-                return e.code;
-            }
+    let refused = unwritten != ExitCode::SUCCESS;
+    let written = asked.bodies.map(|into| {
+        if refused {
+            return Err("a check that files have to pass did not pass".to_string());
         }
-    }
-    machine.list_bodies(written.as_deref());
-    if let Some(out) = output {
+        bodies::write(&machine, into, MESH_DEFLECTION_MM).map_err(|e| {
+            report::diagnostics(&e.diags, source);
+            report::failed(&e.message);
+            unwritten = combine_exit(unwritten, e.code);
+            e.message
+        })
+    });
+    machine.list_bodies(
+        written
+            .as_ref()
+            .map(|w| w.as_deref().map_err(String::as_str)),
+    );
+    if let Some(out) = output.filter(|_| !refused) {
         match assembly_step(design, graph, solved, top, out) {
             Ok(summary) => report::line(&summary),
             Err(diags) => {
                 report::diagnostics(&diags, source);
                 report::error("the assembled STEP was not written");
-                return if diags.is_empty() {
-                    ExitCode::from(2)
-                } else {
-                    ExitCode::FAILURE
-                };
+                let code = if diags.is_empty() { 2 } else { 1 };
+                unwritten = combine_exit(unwritten, ExitCode::from(code));
             }
         }
     }
@@ -3955,7 +3979,7 @@ fn report_checks(
         let diags = joints.kernel_diagnostics();
         report::diagnostics(&diags, source);
     }
-    if loose.has_definite_loose() {
+    let measured = if loose.has_definite_loose() {
         report::error("the assembly has loose (under-constrained) part(s)");
         ExitCode::FAILURE
     } else if joints.status() == datum_core::discharge::Status::Fail {
@@ -4069,13 +4093,17 @@ fn report_checks(
             ));
             ExitCode::from(EXIT_INDETERMINATE)
         } else {
-            report::line(
-                "OK: assembly is fully constrained, with no collisions, all fasteners reachable, \
-                 a collision-free insertion order, and every insertion channel clears its insert",
-            );
+            if unwritten == ExitCode::SUCCESS {
+                report::line(
+                    "OK: assembly is fully constrained, with no collisions, all fasteners \
+                     reachable, a collision-free insertion order, and every insertion channel \
+                     clears its insert",
+                );
+            }
             ExitCode::SUCCESS
         }
-    }
+    };
+    beside_a_write(measured, unwritten)
 }
 
 /// Emit a deterministic BILL OF MATERIALS of the design's purchasable standard parts.

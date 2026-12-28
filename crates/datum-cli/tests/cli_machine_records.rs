@@ -288,7 +288,7 @@ fn m() -> Part {{
     let crank = bar(0mm, 0mm, 30mm, {start}deg, 0mm);
     let carriage = move(box(10mm, 10mm, 2mm), 60mm, 60mm, 0mm);
     let platform = move(box(10mm, 10mm, 2mm), {px}mm, {py}mm, 10mm);
-    pivot(provide(ground.a, Pin {{ d: 3mm }}, pin(3mm, 0mm, 0mm)), provide(crank.a, Pin {{ d: 3.2mm }}, pin(3.2mm, 0mm, 0mm)), -90deg, 0deg);
+    pivot(provide(ground.a, Pin {{ d: 3mm }}, pin(3mm, 0mm, 0mm)), provide(crank.a, Pin {{ d: 3.2mm }}, pin(3.2mm, 0mm, 0mm)), -90deg, 0deg, 0deg);
     pivot(provide(crank.b, Pin {{ d: 3mm }}, pin(3mm, {px}mm, {py}mm)), provide(platform.a, Pin {{ d: 3.2mm }}, pin(3.2mm, {px}mm, {py}mm)));
     rail(provide(ground.x, Pin {{ d: 3mm }}, way(3mm, 0mm, 50mm, 1, 0)), provide(carriage.x, Pin {{ d: 3.2mm }}, way(3.2mm, 0mm, 50mm, 1, 0)), -60mm, 60mm);
     rail(provide(carriage.y, Pin {{ d: 3mm }}, way(3mm, 50mm, 0mm, 0, 1)), provide(platform.y, Pin {{ d: 3.2mm }}, way(3.2mm, 50mm, 0mm, 0, 1)), -60mm, 60mm);
@@ -318,6 +318,30 @@ fn main() {{ process fdm; emit m(); }}"
         assert!((joint_value(pose, "rail #2") - x).abs() < NEAR, "{pose}");
         assert!((joint_value(pose, "rail #3") - y).abs() < NEAR, "{pose}");
     }
+
+    // The crank points up a third of its way: no halving of the travel meets that, a step does.
+    let top = 30.0 * (1.0 - start.to_radians().sin());
+    let short = carrier.replace(
+        "way(3.2mm, 50mm, 0mm, 0, 1)), -60mm, 60mm)",
+        &format!("way(3.2mm, 50mm, 0mm, 0, 1)), -60mm, {}mm)", top - 2e-5),
+    );
+    let all = assembly(&short, &["--poses", "4"]);
+    let poses = of_kind(&all, "pose");
+    let found: Vec<&Value> = poses.iter().map(|p| &p["status"]).collect();
+    assert_eq!(found, ["pass", "pass", "fail", "pass"], "{poses:?}");
+    let motion = of_kind(&all, "motion")[0];
+    assert_eq!(motion["status"], "fail", "{motion}");
+    let left = &motion["out_of_range"][0];
+    assert_eq!(left["joint"], "rail #3", "{motion}");
+    assert!((number(&left["at_drive"]) + 30.0).abs() < 1e-9, "{motion}");
+    assert!((number(&left["value"]) - top).abs() < NEAR, "{motion}");
+    let last = of_kind(&all, "result");
+    let said = |r: &&Value| {
+        r["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("motion fails"))
+    };
+    assert!(all.iter().any(|r| said(&r)), "{last:?}");
 
     // The driver goes up, and its slots at 3 : 4 push the jaws out.
     let slot = |jaw: &str, x: i32, u: &str| {
@@ -497,6 +521,7 @@ fn what_fails_is_told_with_its_reason() {
         hit["smallest_gap_mm"].is_null() && hit["smallest_gap_at_drive"].is_null(),
         "{hit}"
     );
+    assert_eq!(hit["clearance_required"], true, "{hit}");
     // The poses are told all the same.
     assert_eq!(of_kind(&all, "pose").len(), 2);
 
@@ -601,4 +626,204 @@ fn main() { process fdm; emit m(); }";
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     assert_eq!(bodies[0]["parts"], serde_json::json!(["a", "b"]));
     assert_eq!(all.last().unwrap()["exit"], 0);
+}
+
+// Value: protects=no pose passes and no file is written for a part that nothing places: it is told as
+// such; fails_when=a loose part is written where it was drawn, as if it stood there; why_new=it was;
+// seam=none.
+#[test]
+fn a_body_without_a_place_is_told() {
+    let source = lever(FAR, "0.1", "let spare = box(3mm, 3mm, 3mm);").replace(
+        "assembly(base, lever, head)",
+        "assembly(base, lever, head, spare)",
+    );
+    let dir = design(&source);
+    let args = [
+        "assembly", "d.datum", "--json", "--poses", "2", "--bodies", "out",
+    ];
+    let run = datum(dir.path(), &args, None);
+    assert_eq!(run.exit, 1, "{}", run.stderr);
+    let all = records(&run);
+    for pose in of_kind(&all, "pose") {
+        assert_eq!(pose["status"], "indeterminate", "{pose}");
+        let why = pose["reason"].as_str().expect("a reason");
+        assert!(why.contains("nothing places `spare`"), "{why}");
+        // The others are told.
+        assert_eq!(flat(pose, "base"), ([0.0, 0.0], 0.0), "{pose}");
+    }
+    let bodies = of_kind(&all, "body");
+    let spare = bodies.iter().find(|b| b["body"] == "spare").expect("spare");
+    assert!(spare["stl"].is_null(), "{spare}");
+    let why = spare["reason"].as_str().expect("a reason");
+    assert!(why.contains("nothing places `spare`"), "{why}");
+    assert!(!dir.path().join("out/spare.stl").exists());
+    assert!(dir.path().join("out/lever.stl").exists());
+}
+
+// Value: protects=the records of two machines can be told apart, also when both are made by one
+// function, printed anew and from the store; fails_when=a reader that joins a pose to a body finds
+// two; why_new=the name of the function was all they carried; seam=none.
+#[test]
+fn records_say_which_emitted_assembly_they_are_of() {
+    let source = lever(FAR, "0.1", "")
+        .replace("fn m()", "fn m(len: Length)")
+        .replace("box(30mm, 8mm, 5mm)", "box(len, 8mm, 5mm)")
+        .replace("emit m();", "emit m(30mm); emit m(28mm);");
+    let store = tempfile::tempdir().expect("a directory");
+    let dir = design(&source);
+    let mut before: Option<Vec<Value>> = None;
+    for _ in 0..2 {
+        let args = ["assembly", "d.datum", "--json", "--poses", "2"];
+        let run = datum(dir.path(), &args, Some(store.path()));
+        let all = records(&run);
+        let mut seen = std::collections::BTreeMap::new();
+        for r in &all {
+            let named = match r["kind"].as_str().expect("a kind") {
+                "body" => &r["body"],
+                "joint" => &r["joint"],
+                "motion" => &r["drive"],
+                "pose" => &r["step"],
+                "freedom" => &Value::Null,
+                "retention" => {
+                    assert!(r["assembly_number"].is_u64(), "{r}");
+                    continue;
+                }
+                _ => continue,
+            };
+            let of = (r["kind"].to_string(), named.to_string());
+            let number = r["assembly_number"].as_u64().expect("a number");
+            assert_eq!(r["assembly"], "m", "{r}");
+            seen.entry(of).or_insert_with(Vec::new).push(number);
+        }
+        assert!(seen.len() >= 7, "{seen:?}");
+        // (The two machines have joints of their own.)
+        for ((kind, name), numbers) in &seen {
+            let own = kind.contains("joint") || kind.contains("motion");
+            let want: &[u64] = match own {
+                true if name.contains("#0") => &[1],
+                true => &[2],
+                false => &[1, 2],
+            };
+            assert_eq!(numbers, want, "{kind} {name}");
+        }
+        if let Some(before) = before.replace(all.clone()) {
+            assert_eq!(before, all);
+        }
+    }
+}
+
+// Value: protects=what is free is told whether or not a drag has a handle for it: a part that is only
+// set down slides two ways and spins; fails_when=a block on a plate reads as fixed; why_new=it did;
+// seam=none; no_claim=whether it can be lifted off (retention).
+#[test]
+fn a_part_that_only_rests_is_free() {
+    let source = "struct Pin { d: Length }
+fn pin(d: Length) -> Solid { return cylinder(d, 6mm, datum_z()); }
+fn m() -> Part {
+    let plate = box(40mm, 40mm, 5mm);
+    let block = box(10mm, 10mm, 10mm);
+    let under = move(box(10mm, 10mm, 1mm), 10mm, 10mm, 5mm);
+    rest(provide(plate.top, Pin { d: 1mm }, under), provide(block.under, Pin { d: 1mm }, box(10mm, 10mm, 1mm)));
+    MORE
+    return assembly(plate, blockLEVER);
+}
+fn main() { process fdm; emit m(); }";
+    let alone = source.replace("MORE", "").replace("LEVER", "");
+    let all = assembly(&alone, &[]);
+    let freedom = of_kind(&all, "freedom")[0];
+    assert_eq!(freedom["degrees_of_freedom"], 3, "{freedom}");
+    assert_eq!(freedom["free_joints"], serde_json::json!(["rest #0"]));
+    // On a slope as well it only slides along the edge between them; glued it stands still.
+    let slope = "let side = move(rotate(box(10mm, 10mm, 1mm), 0, 1, 0, 40deg), 10mm, 10mm, 15mm);
+    rest(provide(plate.fence, Pin { d: 1mm }, side), provide(block.side, Pin { d: 1mm }, move(side, -10mm, -10mm, -5mm)));";
+    let glued = "glue(provide(plate.spot, Pin { d: 1mm }, move(pin(1mm), 12mm, 12mm, 5mm)), provide(block.spot, Pin { d: 1mm }, move(pin(1mm), 2mm, 2mm, 0mm)));";
+    for (more, degrees) in [(slope, 1), (glued, 0)] {
+        let held = source.replace("MORE", more).replace("LEVER", "");
+        let all = assembly(&held, &[]);
+        let freedom = of_kind(&all, "freedom")[0];
+        assert_eq!(freedom["degrees_of_freedom"], degrees, "{freedom}");
+        let free = freedom["free_joints"].as_array().map(Vec::is_empty);
+        assert_eq!(free, Some(degrees == 0), "{freedom}");
+    }
+    // Beside a drive.
+    let turned = "let lever = box(5mm, 5mm, 5mm);
+    pivot(provide(plate.axle, Pin { d: 2mm }, move(pin(2mm), 35mm, 35mm, 5mm)), provide(lever.bore, Pin { d: 2.2mm }, pin(2.2mm)), 0deg, 5deg);";
+    let both = source.replace("MORE", turned).replace("LEVER", ", lever");
+    let all = assembly(&both, &[]);
+    let freedom = of_kind(&all, "freedom")[0];
+    assert_eq!(freedom["degrees_of_freedom"], 4, "{freedom}");
+    assert_eq!(freedom["drives"], serde_json::json!(["pivot #1"]));
+    assert_eq!(freedom["free_joints"], serde_json::json!(["rest #0"]));
+}
+
+// Value: protects=a joint counts as settled only where a spring or a stop decides where it is: a flap
+// no spring acts on stays free, a plunger on its spring does not; fails_when=a machine whose flap
+// swings freely reads as held; why_new=one answer was given for all joints; seam=none.
+#[test]
+fn a_joint_no_spring_acts_on_is_not_settled() {
+    let flap = include_str!("../../../examples/compression_spring_travel.datum")
+        .replace(
+            "    let base = fuse(floor, pin, key);",
+            "    let post = move(box(2mm, 2mm, 18mm), -11.5mm, -11.5mm, 4mm);\n    let base = fuse(floor, pin, key, post);",
+        )
+        .replace(
+            "    return assembly(base, plunger, keeper);",
+            r#"    let flap = move(box(2mm, 2mm, 18mm), -11.5mm, -11.5mm, 22mm);
+    let hinge = move(cylinder(2mm, 1mm, datum_z()), -10.5mm, -10.5mm, 22mm);
+    pivot(provide(base.hinge, Seat { d: 2mm }, hinge), provide(flap.hinge, Seat { d: 2.6mm }, hinge));
+    return assembly(base, plunger, keeper, flap);"#,
+        )
+        .replace(
+            "    let extended = plunger_fixture(32mm);\n    let pressed = plunger_fixture(28mm);\n    emit extended;\n    emit pressed;",
+            "    emit plunger_fixture(32mm);",
+        );
+    let all = assembly(&flap, &[]);
+    let freedom = of_kind(&all, "freedom")[0];
+    assert_eq!(freedom["free_joints"], serde_json::json!(["pivot #1"]));
+    let settled = &freedom["free_joints_settled_by_springs"];
+    assert_eq!(*settled, serde_json::json!([]), "{freedom}");
+
+    let plunger = include_str!("../../../examples/spring_plunger.datum");
+    let all = assembly(plunger, &[]);
+    let freedom = of_kind(&all, "freedom")[0];
+    let free = &freedom["free_joints"];
+    assert_eq!(free.as_array().map(Vec::len), Some(1), "{freedom}");
+    assert_eq!(&freedom["free_joints_settled_by_springs"], free);
+}
+
+// Value: protects=where the springs find no place to rest, the drive is still named and its motion and
+// poses say why there is no answer; fails_when=the drive is gone from the records and a reader takes
+// the machine for one without; why_new=it was; seam=none.
+#[test]
+fn a_drive_is_named_when_the_springs_do_not_settle() {
+    // The cap has a hole where the plunger is to stop: only the finished parts show it.
+    let source = include_str!("../../../examples/spring_plunger.datum")
+        .replace(
+            "    let cap = move(box(12mm, 12mm, 4mm), 34mm, 6mm, 0mm);",
+            "    let cap = cut(move(box(12mm, 12mm, 4mm), 34mm, 6mm, 0mm), move(cylinder(5mm, 9mm, datum_z()), 35mm, 12mm, -1mm));",
+        )
+        .replace(
+            "    return assembly(base, moving, cap);",
+            "    let slide = box(5mm, 5mm, 5mm);
+    let side = move(cylinder(1mm, 1mm, datum_z()), 90mm, 0mm, 0mm);
+    rail(provide(base.side, Seat { d: 1mm }, side), provide(slide.side, Seat { d: 1.6mm }, cylinder(1mm, 1mm, datum_z())), 0mm, 5mm, 1mm);
+    return assembly(base, moving, cap, slide);",
+        );
+    let all = assembly(&source, &["--poses", "2"]);
+    let freedom = of_kind(&all, "freedom")[0];
+    assert_eq!(freedom["drives"], serde_json::json!(["rail #1"]));
+    let joints = of_kind(&all, "joint");
+    let drives: Vec<&Value> = joints.iter().map(|j| &j["is_drive"]).collect();
+    assert_eq!(drives, [false, true], "{joints:?}");
+    for kind in ["motion", "pose"] {
+        let told = of_kind(&all, kind);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["drive"], "rail #1", "{told:?}");
+        assert_eq!(told[0]["unit"], "mm", "{told:?}");
+        let why = told[0]["reason"].as_str().expect("a reason");
+        assert!(why.contains("E0838"), "{kind}: {why}");
+    }
+    let motion = of_kind(&all, "motion")[0];
+    assert_eq!((number(&motion["from"]), number(&motion["to"])), (0.0, 5.0));
+    assert_ne!(motion["status"], "pass");
 }

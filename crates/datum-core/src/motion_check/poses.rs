@@ -17,6 +17,18 @@ pub struct SteppedPose {
     pub values: Vec<Option<f64>>,
 }
 
+impl SteppedPose {
+    /// The joints that are out of their range there, with their values.
+    pub fn out_of_range(&self, design: &Design) -> Vec<(usize, f64)> {
+        (self.values.iter().zip(&design.mech_joints).enumerate())
+            .filter_map(|(k, (v, joint))| {
+                let v = (*v)?;
+                super::outside(v, joint.range?).then_some((k, v))
+            })
+            .collect()
+    }
+}
+
 /// Why a machine has no pose at a value of its drive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoPose {
