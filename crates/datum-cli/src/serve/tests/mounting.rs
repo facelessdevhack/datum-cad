@@ -192,13 +192,15 @@ async fn a_search_nobody_waits_for_is_stopped() {
 
 #[tokio::test]
 async fn a_search_over_the_limit_says_so_and_can_be_asked_again() {
-    let bench = tower(|cfg| cfg.build_timeout = Duration::from_secs(2)).await;
-    let _gate = bench.pause_point("gate");
-    bench.search("meet gate");
-    let asked = soon(bench.ask(Query::Mounting)).await.unwrap();
+    let bench = tower(|_| {}).await;
+    let gate = bench.pause_point("gate");
+    bench.search("read -r _; meet gate");
     // It has more time than a build.
-    let limit = QueryError::TimeLimit { seconds: 12.0 };
-    assert_eq!(asked.unwrap_err(), limit);
+    let limit = 6 * DEFAULT_BUILD_TIMEOUT;
+    let asked = bench.ask(Query::Mounting);
+    let asked = over_the_limit(asked, &gate, limit).await.0.unwrap();
+    let seconds = limit.as_secs_f64();
+    assert_eq!(asked.unwrap_err(), QueryError::TimeLimit { seconds });
     assert!(!alive(bench.searches()[0]));
     bench.search("mounted found");
     assert_eq!(answered(bench.ask(Query::Mounting)).await, "found");

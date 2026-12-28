@@ -409,6 +409,10 @@ pub(crate) enum NotOurs<'a> {
     /// Nobody can set a text from outside, so it was written into the file, or the source has
     /// another one since.
     OtherText(&'a Path, String),
+    /// A number, `w: 7mm` in this line, that this run would replace and no `--set` names.
+    OtherNumber(&'a Path, usize, String, String),
+    /// A number in it has changed since this run checked it.
+    Changed(&'a Path),
 }
 
 impl NotOurs<'_> {
@@ -430,6 +434,16 @@ impl NotOurs<'_> {
                 "[E0479] `{}` holds a text that `datum configure` would not write there, `{text}` — refusing \
                  to overwrite it; write the text in the source and take it out of this file, or \
                  choose a different `-o`",
+                file.display()
+            ),
+            NotOurs::OtherNumber(file, line, name, value) => format!(
+                "[E0479] `{}` line {line} holds `{name}: {value}`, which this run would replace — \
+                 name it with `--set {name}=<value>`, take it out of this file, or choose a \
+                 different `-o`",
+                file.display()
+            ),
+            NotOurs::Changed(file) => format!(
+                "[E0479] a number in `{}` was changed while this run checked it — run it again",
                 file.display()
             ),
         })
@@ -454,6 +468,11 @@ impl std::fmt::Display for NotOurs<'_> {
                     "that file holds a text that `datum configure` would not write there, `{text}`"
                 ),
             ),
+            NotOurs::OtherNumber(file, line, name, value) => (
+                file,
+                format!("its line {line} holds `{name}: {value}`, which would be replaced"),
+            ),
+            NotOurs::Changed(file) => (file, "a number in it was changed".to_string()),
         };
         let file = file.display();
         write!(
@@ -488,6 +507,33 @@ pub(crate) fn replaceable<'a>(
             )))
         }
     }
+}
+
+/// `--headless` writes the defaults and `sets`. A number in the file that this would change, and
+/// that no `--set` names, may be somebody's edit (the file keeps no record of what datum wrote), so
+/// it stays. `Ok`: the numbers the file holds, for [`write_wrapper`] to find unchanged.
+pub(crate) fn numbers_kept<'a>(
+    output: &'a Path,
+    target: &Target,
+    sets: &BTreeMap<String, Quantity>,
+) -> Result<BTreeMap<String, Quantity>, NotOurs<'a>> {
+    let model = &target.model;
+    let held = earlier(output, model)?.pins;
+    let mut pinned = default_pins(model);
+    pinned.extend(sets.iter().map(|(name, q)| (name.clone(), *q)));
+    let new = parse_generated_wrapper(&render_wrapper(model, &pinned), model).unwrap_or_default();
+    let mut lost = held
+        .iter()
+        .filter(|(name, q)| !sets.contains_key(*name) && new.get(*name) != Some(*q));
+    let Some((name, _)) = lost.next() else {
+        drop(lost);
+        return Ok(held);
+    };
+    let text = std::fs::read_to_string(output).unwrap_or_default();
+    let values = generated_call(&text).map(|(_, values)| values);
+    let given = (values.into_iter().flatten()).find(|g| g.name == *name);
+    let (line, value) = given.map(|g| (g.line, g.value)).unwrap_or_default();
+    Err(NotOurs::OtherNumber(output, line, name.clone(), value))
 }
 
 /// Read the wrapper at `output`, the only record of an earlier session. The source may have
@@ -544,6 +590,8 @@ struct Given {
     value: String,
     /// What it says, if it is a text.
     text: Option<String>,
+    /// The line it stands in.
+    line: usize,
     source: String,
 }
 
@@ -592,6 +640,7 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
         return None;
     }
     let written = |e: &Expr| text.get(e.span().start..e.span().end).map(str::to_string);
+    let line_of = |e: &Expr| 1 + text[..e.span().start].matches('\n').count();
     // The two lines at its top are the only comments.
     let comments = datum_core::lexer::lex(text).comments;
     let comments = comments
@@ -618,6 +667,7 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
                     }
                     let (of, value) = (&field.name.as_ref()?.node, written(&field.value)?);
                     values.push(Given {
+                        line: line_of(&field.value),
                         name: format!("{name}.{of}"),
                         text,
                         source: format!("{name}: {constructor}({of}: {value})"),
@@ -630,8 +680,10 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
                 if text.is_none() && !constant(value) {
                     return None;
                 }
+                let line = line_of(value);
                 let value = written(value)?;
                 values.push(Given {
+                    line,
                     name: name.clone(),
                     source: format!("{name}: {value}"),
                     text,
@@ -680,6 +732,7 @@ pub(crate) fn write_wrapper(
     output: &Path,
     target: &Target,
     sets: &BTreeMap<String, Quantity>,
+    checked: Option<&BTreeMap<String, Quantity>>,
 ) -> Result<Written, Fail> {
     let Target {
         program,
@@ -776,6 +829,14 @@ pub(crate) fn write_wrapper(
         ));
     }
 
+    // The checks above take a while: the viewer may have saved a number meanwhile.
+    if let Some(checked) = checked {
+        let held = earlier(output, model).map_err(|e| e.fail())?.pins;
+        if held != *checked {
+            return Err(NotOurs::Changed(output).fail());
+        }
+    }
+
     std::fs::write(output, &text)
         .map_err(|e| Fail::usage(format!("cannot write `{}`: {e}", output.display())))?;
 
@@ -816,7 +877,7 @@ pub(crate) fn render(
 ) -> Result<Vec<PathBuf>, Fail> {
     use datum_core::dimension::{driven_dimensions, project_dims};
     use datum_core::draw::ViewDir;
-    use datum_core::geom::{lower_shape_to, GeometryBackend, GeometryError};
+    use datum_core::geom::{lower_shape_to_with_warnings, GeometryBackend, GeometryError};
     use datum_core::Severity;
     use datum_render::pictures::{Painter, RenderView};
 
@@ -852,8 +913,10 @@ pub(crate) fn render(
     let root = (eval.root).ok_or_else(|| failed("nothing to draw", &"the part is empty"))?;
 
     let mut backend = datum_occt::OcctBackend::new();
-    let (part, _) = lower_shape_to(&eval.design, &mut backend, root)
+    let lowered = lower_shape_to_with_warnings(&eval.design, &mut backend, root)
         .map_err(|e| target.rejected(&e, "the part does not build with these values"))?;
+    report::diagnostics(&lowered.warnings, &target.sources);
+    let part = lowered.handle;
     let no_picture = |e: GeometryError| match e.code {
         Some(code) => failed(&format!("[{code}] no picture"), &e.message),
         None => failed("no picture", &e.message),
@@ -926,5 +989,37 @@ fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=a number saved while `--headless` checks its values is not replaced; fails_when=the file is written without being read once more; why_new=it was; seam=none; no_claim=an edit between that reading and the write.
+    #[test]
+    fn a_number_saved_during_the_run_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("part.datum");
+        let output = dir.path().join("out.gen.datum");
+        let part = "fn main() { process fdm; emit tiny(); }\n\
+                    fn tiny(w: Length = 5mm, h: Length = 2mm) -> Solid { return box(w, w, h); }\n";
+        std::fs::write(&file, part).unwrap();
+        let target = load(&file, None, &output).map_err(|f| f.why).unwrap();
+        let mm = |v| Quantity::new(v, datum_core::units::Dimension::Length);
+        let write = |name: &str, v: f64, checked: Option<&BTreeMap<String, Quantity>>| {
+            let sets = BTreeMap::from([(name.to_string(), mm(v))]);
+            write_wrapper(&file, &output, &target, &sets, checked).map_err(|f| f.why)
+        };
+        write("w", 5.0, None).unwrap();
+        let sets = BTreeMap::from([("h".to_string(), mm(3.0))]);
+        let checked = numbers_kept(&output, &target, &sets).ok().unwrap();
+        let saved = std::fs::read_to_string(&output)
+            .unwrap()
+            .replace("w: 5mm", "w: 7mm");
+        std::fs::write(&output, &saved).unwrap();
+        let why = write("h", 3.0, Some(&checked));
+        assert!(why.is_err_and(|why| why.contains("[E0479]")));
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), saved);
     }
 }

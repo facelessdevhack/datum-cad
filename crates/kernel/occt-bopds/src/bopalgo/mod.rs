@@ -28,4 +28,5 @@ pub use algo::{Algo, PISteps};
 pub use alerts::{Alert, AlertKind, Report};
 pub use options::Options;
 pub use pave_filler::{EdgeRangeDistance, GlueEnum, PaveFiller, SectionAttribute};
+pub use pave_filler_8::SAME_WAY;
 pub use tools::{AlgoToolsBOP, OrderedPbMap};

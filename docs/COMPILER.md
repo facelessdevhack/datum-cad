@@ -43,7 +43,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     assembly.rs              connector-pair graph solver
     seating.rs               which member a connector seats (the one rule every reader of the graph asks), where the parts of a group inside a part stand (`eval::settled` evaluates again and builds the group with them there, `Design::seated`; E0335), and the connectors that would move a part or a group but place none (E0336–E0339)
     assembly_collision.rs    collision detection
-    retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays; retention/travel.rs: the run-off proof of a `rail_along` carriage, or of the track over a fixed one (a stop before either end of its path, its capture in the path's sections); retention/follow.rs: that capture between two sections, the guide's walls followed along the path by exact rays
+    retention.rs             nest retention + pin / guide slide-off proofs on the solved geometry (E0366); retention/slide_off.rs: what stops a part before it is off its pin / guide; retention/bore.rs: how far a pin holds a hub sideways, with how much play, and where it is off; retention/body.rs: the material of a whole rigid body along rays; retention/groove.rs: a rail tenon's capture in its groove, a plane certificate on exact rays; retention/sections.rs: how far that capture reaches, over many sections of the carriage; retention/travel.rs: the run-off proof of a `rail_along` carriage, or of the track over a fixed one (a stop before either end of its path, its capture in the path's sections); retention/follow.rs: that capture between two sections, the guide's walls followed along the path by exact rays
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
     insertion/hardware.rs    bolts (with washer) and panel nuts as items of the order: their places (`Hardware`, shared with the spring search), ways, tool room, threads; `HardwareStep`, `StuckHardware`
     insertion/dismantle.rs   the state of a located assembly taken apart: verdicts (`Judge`), what has left in which order (`Dismantling`), hardware moved to its earliest place
@@ -105,7 +105,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     mechanism.rs             pivot / slide / rail / `rail_along` / rest joint coordinates, the loop solver (LM), closure residuals, the check / retention views, turn envelopes / cores, thread zones; a `rack_drive`'s checks on each deliverable's pose (E0526, E0527)
     drag.rs                  moving a mechanism by hand, for the viewer: from a pose and a pull on one part (`Drag::pull`) or a value for one joint (`Drag::set`) to the next pose; which joints get a row, which member moves with which, the numbers for letting go (`let_go`), wider ranges from the drawn pose (`widen`). The only file that uses clarabel and nalgebra; no verdict of `datum check` depends on it
     motion_check.rs          the motion sweep: every ranged coordinate swept, moving pairs certified; `travel_clearance`: a `rail_along` carriage's run along its path, certified the same way (the run-off stop, threading)
-    motion_check/            along.rs: what a `rail_along`'s path bounds between two samples, and where the samples leave it open; springs.rs: spring certificates on the sweep's samples and subdivision frontier; statics.rs: where the settled statics is certified continuously
+    motion_check/            along.rs: what a `rail_along`'s path bounds between two samples, and where the samples leave it open; slide.rs: a body slid straight past others, certified the same way (the slide-off proof); springs.rs: spring certificates on the sweep's samples and subdivision frontier; statics.rs: where the settled statics is certified continuously
     spring.rs                kernel-free spring specifications and applications (`SpringSite`: a force element between located interfaces, no connector edge of its own; a flexure shares its site with one mechanism joint) + the round-wire compression law
     spring/                  the other kinds: wire_ends.rs (EN 13906-2 / -3 extension and torsion springs and their end forms), strip.rs (disc and wave springs), seal.rs (O-ring face glands, geometry only), printed.rs (printed leaf and rectangular-wire coil), elastica.rs (the leaf's large-deflection solve with an optional rigid stem), flexure.rs + flexure/ (the integral living hinge: its one-print mounting, its continuous clearance)
     spring_pose.rs           per-deliverable spring poses on the finished seats, one shape recipe for the proofs and the exports (spring_pose/: general.rs the other kinds, printed.rs printed springs' bearings and roots)
@@ -158,6 +158,7 @@ crates/datum-occt/    the geometry backend: over the kernel in Rust, or (feature
   src/carriers.cpp           how far apart the whole surfaces are that two faces or edges lie on, by formula, where they run about one axis or along one direction: a disc in its ring has the same gap everywhere, and the search of crossings.cpp could leave no pair of pieces out
   src/chords.cpp             a curve as Bezier spans (an offset curve by the spline of step_file.cpp), and how far it lies beside its chords at most, by the hull of its poles and never by a few places on it: where a face ends in the parameters of its surface (sheet.cpp), and whether an edge leaves a region (tests/chords.rs)
   src/lost_lines.cpp         the lines a boolean lost: places where faces cross and no line cuts both of them, or the pieces on both sides of it go the same way, and pieces missing from a face; and the edges drawn there (or the poles of a ball turned away) before the boolean is made again
+  src/written/stl.rs         binary print STL for both kernels, rounding checks and full-precision ASCII fallback (W0517)
   src/written.rs             the one way a STEP or STL is written: staged, counted against the shape (`step_count`; triangles), then named (E0518)
   src/step_file.cpp          splines in the place of what the kernel's STEP writer has no word for (offset curves and what is swept from them), measured within 1e-4 mm
   src/meshed.cpp             the triangles of an STL or 3MF: a face without any is an error, not a hole, unless its edges fall together
@@ -800,9 +801,10 @@ native build with "permission denied".
   rewrite — it must stay byte-identical except a reviewed intended-change list.
 - **Export bytes golden** — `crates/datum-cli/tests/cli_export_bytes_golden.rs` pins the
   SHA-256 of every file `datum export` writes for every example, with the geometry cache
-  empty and filled. The bytes depend on the kernel, so there is one snapshot per
-  version of the kernel (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2 of
-  OpenCASCADE and `8.0.2-rust` of the kernel in Rust). With a version that has none the test
+  empty and filled. The snapshots under `golden/snapshots/` depend on the kernel and mode.
+  `export_bytes_occt_<version>.snap` pins the original `--ascii-stl` output for OpenCASCADE 7.9.2 and
+  `8.0.2-rust`. `export_bytes_auto_occt_<version>.snap` pins the default for `8.0.2-rust`.
+  With no recording for a mode and kernel the test
   only compares the two runs, passes, and prints `NOT CHECKED` with the command that records a
   snapshot. After an
   INTENDED change:

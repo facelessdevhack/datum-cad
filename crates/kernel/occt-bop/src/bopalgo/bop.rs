@@ -576,6 +576,15 @@ impl Bop {
             }
         }
 
+        if self.operation != Operation::Fuse && self.dims == [3, 3] {
+            let solids = |given: &[Shape]| given.iter().flat_map(|s| explored(s, ShapeEnum::Solid)).collect::<Vec<_>>();
+            let sides = [solids(&self.tp.builder.arguments), solids(&self.tp.tools)];
+            let wall = proof::wall_without_common([&sides[0], &sides[1]], &self.tp.builder.images, &self.tp.builder.in_parts);
+            if self.tp.builder.is_wrong("two solids that lie in each other were cut into no common piece", wall) {
+                return;
+            }
+        }
+
         self.build_rc();
         if self.operation == Operation::Fuse && self.dims[0] == 3 {
             self.build_solid();
