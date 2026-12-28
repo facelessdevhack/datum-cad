@@ -1397,6 +1397,23 @@ fn parts_that_touch_come_apart() {
     };
     let open = "move(box(50mm, 1mm, 20mm), 0mm, 0mm, 0mm)";
     let roofed = "move(box(50mm, 30mm, 2mm), 0mm, 0mm, 19mm)";
+    // (In a hall behind the slot: up, and then along.)
+    let turns = |by: f64| {
+        let parts = format!(
+            "    let hall = move(box(40mm, 10.4mm, 10mm), 9.8mm, 9.8mm, 14mm);
+    let slot = move(box(12.4mm, 10.4mm, 19mm), 9.8mm, 9.8mm, {}mm);
+    let block = cut(box(40mm, 30mm, 30mm), fuse(slot, hall));
+    let part = move(box(12mm, 10mm, 6mm), 10mm, 10mm, 5mm);",
+            5.0 + by
+        );
+        order_both_searches(&glued(
+            &parts,
+            "move(cylinder(1mm, 1mm, z), 16mm, 15mm, 5mm)",
+        ))
+    };
+    let order = turns(0.0012);
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert!(order.rigid_paths.contains_key(&1), "{order:?}");
     for (by, roof, comes_out) in [
         (0.001, open, true),
         (0.003, open, true),

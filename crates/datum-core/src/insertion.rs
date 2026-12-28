@@ -4086,6 +4086,7 @@ impl SpringSearch<'_> {
                 let path = rigid_path::Search {
                     moving: &moving,
                     fixed: &fixed,
+                    shares: &|m, o| self.geom.shares_of(m, o),
                     envelopes: &envelopes,
                     joints: &[],
                     pivot,
@@ -4158,6 +4159,7 @@ impl SpringSearch<'_> {
                     let search = rigid_path::Search {
                         moving: &[(lead.body, lead.bounds)],
                         fixed: &lead.obstacles,
+                        shares: &|_, _| Shares::HARDWARE,
                         envelopes: &lead.springs,
                         joints: &[],
                         pivot: lead.pivot,
@@ -6736,9 +6738,8 @@ enum Slide {
 /// every pose the common volume is at most the slabs charged. A measured pose
 /// overlapping above the allowance fails it; anything not certified — a contact in no plane
 /// along the axis, a pose the kernel cannot measure, the pose budget spent — is
-/// `Indeterminate`, never a pass. What the two share at the start may stay shared on the way, as
-/// the sampled sweeps have it ([`Shares`]): then these judge how that goes on, and the certificate
-/// holds every pose to that and what counts as nothing. A coaxial seat's own overlap is not
+/// `Indeterminate`, never a pass. Two bodies that share something at the start already
+/// ([`Shares`]) are judged by [`slide_out_of_the_place`]. A coaxial seat's own overlap is not
 /// measured against the allowance (a contact there is still split). Deterministic.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn continuous_slide_status(
@@ -6751,31 +6752,34 @@ pub(crate) fn continuous_slide_status(
     travel: f64,
     shares: Shares,
 ) -> Status {
-    let (own, its) = ((moving, mbox), (stat, sbox));
-    let excused = shares == Shares::Seat;
-    let certified = |allowance: f64, backend: &mut _| {
-        slide_status(backend, own, its, (axis, travel), (allowance, excused)).0
-    };
-    let strictly = certified(shares.nothing(), backend);
-    if strictly == Status::Pass || !shares.excuses() {
-        return strictly;
+    let (own, its, way) = ((moving, mbox), (stat, sbox), (axis, travel));
+    let limits = (shares.nothing(), shares == Shares::Seat);
+    match slide_status(backend, own, its, way, limits).0 {
+        Status::Pass => Status::Pass,
+        found => slide_out_of_the_place(backend, own, its, way, shares).unwrap_or(found),
+    }
+}
+
+/// [`continuous_slide_status`] of two bodies that share something where the way starts: no plane splits
+/// a film, so the sweep that looks between its samples has the word. `None`: they do not, or it is not
+/// excused.
+fn slide_out_of_the_place(
+    backend: &mut impl GeometryBackend,
+    (moving, mbox): (Handle, &BBox),
+    (stat, sbox): (Handle, &BBox),
+    (axis, travel): ([f64; 3], f64),
+    shares: Shares,
+) -> Option<Status> {
+    if !shares.excuses() {
+        return None;
     }
     let start = between::shared(backend, (moving, stat), axis, 0.0);
-    let Some(start) = start.filter(|v| *v > MOTION_CLEARANCE_ALLOWANCE) else {
-        return strictly;
-    };
+    start.filter(|v| *v > MOTION_CLEARANCE_ALLOWANCE)?;
     let samples = sample_count(travel);
     let (mbox, sbox) = (Some(mbox), Some(sbox));
-    let sampled = sweep_pair(
+    Some(sweep_pair(
         backend, moving, mbox, axis, travel, samples, stat, sbox, shares,
-    );
-    match sampled {
-        Status::Pass => {
-            let most = (start + MOTION_CLEARANCE_ALLOWANCE).min(PRESS_FIT_ALLOWANCE);
-            certified(most, backend)
-        }
-        found => found,
-    }
+    ))
 }
 
 /// [`continuous_slide_status`], and whether a measurement failed on the way to it.

@@ -1,6 +1,6 @@
 //! Bounded search over rigid poses, optionally with independently moving joints.
 
-use super::{retraction_along, slide_status};
+use super::{retraction_along, slide_out_of_the_place, slide_status, Shares};
 use crate::assembly::Transform;
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
@@ -141,6 +141,8 @@ pub(super) struct JointTrial<'a> {
 pub(super) struct Search<'a> {
     pub moving: &'a [Solid],
     pub fixed: &'a [Solid],
+    /// What one of `moving` may share with one of `fixed` on its first leg out of its place.
+    pub shares: &'a dyn Fn(Handle, Handle) -> Shares,
     /// Spring envelopes whose box itself is treated as an obstacle.
     pub envelopes: &'a [BBox],
     pub joints: &'a [JointTrial<'a>],
@@ -602,10 +604,19 @@ impl Search<'_> {
                     let way = (scale(leg.travel, 1.0 / length), length);
                     let still = (fixed.0, &fixed.1);
                     let limits = (super::MOTION_CLEARANCE_ALLOWANCE, false);
-                    match slide_status(backend, (h, &transformed(body.1, at)), still, way, limits) {
-                        (Status::Pass, _) => Past::Clear,
+                    let own = (h, &transformed(body.1, at));
+                    let found = match slide_status(backend, own, still, way, limits) {
+                        (Status::Pass, _) => return Past::Clear,
                         (Status::Indeterminate, true) => Past::Unknown,
                         _ => Past::Blocked,
+                    };
+                    if a != RigidWaypoint::default() {
+                        return found;
+                    }
+                    let shares = (self.shares)(body.0, fixed.0);
+                    match slide_out_of_the_place(backend, own, still, way, shares) {
+                        Some(Status::Pass) => Past::Clear,
+                        _ => found,
                     }
                 })();
                 match past {
@@ -988,6 +999,7 @@ mod tests {
         let scene = Search {
             moving: &bodies[..1],
             fixed: &[],
+            shares: &|_, _| Shares::Contact,
             envelopes: &[],
             joints: &trials,
             pivot: [0.0; 3],
@@ -1046,6 +1058,7 @@ mod tests {
         let scene = Search {
             moving: &bodies[..1],
             fixed: &bodies[3..],
+            shares: &|_, _| Shares::Contact,
             envelopes: &[],
             joints: &trials,
             pivot: [0.5, 0.75, 0.75],

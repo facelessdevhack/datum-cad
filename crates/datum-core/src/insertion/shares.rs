@@ -103,6 +103,19 @@ impl LocatedGeom<'_> {
         }
     }
 
+    /// [`Self::shares`] of the bodies themselves.
+    pub(super) fn shares_of(&self, moving: Handle, still: Handle) -> Shares {
+        match (self.whose(moving), self.whose(still)) {
+            (Some(m), Some(o)) => self.shares(m, o),
+            _ => Shares::HARDWARE,
+        }
+    }
+
+    /// Whose body this is.
+    pub(super) fn whose(&self, body: Handle) -> Option<usize> {
+        self.handles.iter().position(|&h| h == body)
+    }
+
     /// [`Self::shares`] on the second leg of a way: a coaxial seat ends where that starts.
     pub(super) fn round_the_corner(&self, m: usize, o: usize) -> Shares {
         match self.is_hardware(m, o) {
