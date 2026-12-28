@@ -207,7 +207,7 @@ pub fn evaluate_entry_calibrated(
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
 ) -> EvalResult {
-    evaluate_entry_positions(program, overrides, calibration, false).0
+    evaluate_entry_with_joints(program, overrides, calibration, None).0
 }
 
 /// The position argument a mechanism joint was given.
@@ -219,22 +219,29 @@ pub(crate) struct Position {
     pub written: Written,
 }
 
-/// [`evaluate_entry_calibrated`], with `joint_sources` also telling each mechanism joint's
-/// position argument, beside [`Design::mech_joints`] (else an empty list).
-pub(crate) fn evaluate_entry_positions(
+/// [`evaluate_entry_calibrated`] that also tells the mechanism joints of the design and puts the values into it that
+/// they are given (`joints`: the request and the source), if it has no error. That is a part of the evaluation, since
+/// the groups inside parts are built with their parts where the joints put them ([`settled`]).
+pub(crate) fn evaluate_entry_with_joints(
     program: &Program,
     overrides: &BTreeMap<String, Quantity>,
     calibration: &crate::calibration::Calibration,
-    joint_sources: bool,
-) -> (EvalResult, Vec<Option<Position>>) {
-    let ev = settled(|hints| {
+    joints: Option<(&crate::joints::JointRequest, &str)>,
+) -> (EvalResult, Option<crate::joints::Applied>) {
+    let mut applied = None;
+    let ev = settled(|again| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.overrides = overrides.clone();
         ev.require_entry_main = true;
         ev.calibration = calibration.clone();
-        ev.thread_hints = hints;
-        ev.joint_sources = joint_sources;
+        ev.built_with(again);
+        ev.joint_sources = joints.is_some();
         ev.run();
+        applied = joints
+            .filter(|_| !ev.has_errors())
+            .map(|(request, source)| {
+                crate::joints::apply(request, &mut ev.design, &ev.emits, source, &ev.positions)
+            });
         ev
     });
     let result = EvalResult {
@@ -243,7 +250,7 @@ pub(crate) fn evaluate_entry_positions(
         emits: ev.emits,
         default_process: ev.default_process,
     };
-    (result, ev.positions)
+    (result, applied)
 }
 
 /// Why `at` is no pose of a `kind` joint with the range `lo .. hi` (`E0773`).
@@ -384,13 +391,13 @@ pub(crate) fn evaluate_call_overrides(
     call: Span,
     calibration: &crate::calibration::Calibration,
 ) -> EvalResult {
-    let ev = settled(|hints| {
+    let ev = settled(|again| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.overrides = overrides.clone();
         ev.override_call = Some(call);
         ev.require_entry_main = true;
         ev.calibration = calibration.clone();
-        ev.thread_hints = hints;
+        ev.built_with(again);
         ev.run();
         ev
     });
@@ -440,9 +447,13 @@ pub fn evaluate_with(
     fuel: u64,
     overrides: &BTreeMap<String, Quantity>,
 ) -> EvalResult {
-    let mut ev = Evaluator::new(program, fuel);
-    ev.overrides = overrides.clone();
-    ev.run();
+    let ev = settled(|again| {
+        let mut ev = Evaluator::new(program, fuel);
+        ev.overrides = overrides.clone();
+        ev.built_with(again);
+        ev.run();
+        ev
+    });
     EvalResult {
         design: ev.design,
         diagnostics: ev.diagnostics,
@@ -527,11 +538,11 @@ fn configure_eval(
     calibration: &crate::calibration::Calibration,
 ) -> ConfigureEval {
     let mut root = None;
-    let ev = settled(|hints| {
+    let ev = settled(|again| {
         let mut ev = Evaluator::new(program, DEFAULT_FUEL);
         ev.prov_active = true;
         ev.calibration = calibration.clone();
-        ev.thread_hints = hints;
+        ev.built_with(again);
         if let Some((process, settings, printers)) = build_process.clone() {
             ev.default_process = Some(process.clone());
             ev.design.manufacturing.default_process = Some(process);
@@ -558,20 +569,72 @@ fn configure_eval(
     }
 }
 
-/// Run an evaluation (`run`, from the printers and print orientations its printed threads
-/// are built for) and, when its calibrated threads are printed by another printer or in
-/// another orientation than they were built for ([`Evaluator::settle_thread_orientations`]),
-/// run it AGAIN with what it found — the evaluator is deterministic, so the second run builds
-/// the same threads in the same order. A second run that still finds another one (a clearance
-/// that changed what the design builds) is `E0712`. Without a calibration (or without such a
-/// thread) this is exactly one run.
-fn settled<'a>(mut run: impl FnMut(Vec<ThreadHint>) -> Evaluator<'a>) -> Evaluator<'a> {
-    let first = run(Vec::new());
+/// What a run found that the next one builds the design with ([`settled`]).
+#[derive(Clone, Debug, Default)]
+struct Again {
+    /// The printer and print orientation of each printed thread.
+    threads: Vec<ThreadHint>,
+    /// Where the connectors of the groups inside parts put their parts.
+    seats: crate::seating::Seats,
+}
+
+/// So often is a design built anew for the groups inside its parts. Each run settles at least the innermost ones that
+/// are open, whose places the outer ones may depend on. So that many groups with connectors of their own can be inside
+/// one another; more of them are `E0335`.
+const MAX_SEATINGS: usize = 128;
+
+/// Run an evaluation and run it AGAIN with what it found where that differs from what it was run with,
+/// so that the design is built with it: the evaluator is deterministic, and another run makes the same
+/// shapes in the same order. That is the printers and print orientations of its printed threads
+/// ([`threads_settled`]), and where the connectors of a group inside a part put its parts
+/// ([`crate::seating::seats`]). Without either this is exactly one run. Whoever evaluates a design that
+/// is built or measured goes through here.
+fn settled<'a>(mut run: impl FnMut(&Again) -> Evaluator<'a>) -> Evaluator<'a> {
+    let mut again = Again::default();
+    let mut ev = threads_settled(&mut run, &mut again);
+    let mut runs = 0;
+    while let Some((seats, open)) = ev.open_seats() {
+        // (Another run would build the same: that part has no seat, `E0338`.)
+        if seats == again.seats {
+            break;
+        }
+        if runs == MAX_SEATINGS {
+            ev.fatal(
+                format!(
+                    "more than {MAX_SEATINGS} groups with connectors of their own are inside one another \
+                     here, and a part of this one is not in its seat yet. Connect the parts in fewer \
+                     groups: one `fuse` or `union` of many parts, not one inside the other"
+                ),
+                open,
+                "E0335",
+            );
+            break;
+        }
+        runs += 1;
+        again.seats = seats;
+        drop(ev);
+        ev = threads_settled(&mut run, &mut again);
+    }
+    ev.design.seats = Default::default();
+    ev.bind_seats();
+    ev
+}
+
+/// [`settled`] for the printed threads: when the calibrated ones are printed by another printer or in
+/// another orientation than they were built for ([`Evaluator::settle_thread_orientations`]), a second
+/// run builds them for these. One that still finds another one (a clearance that changed what the
+/// design builds) is `E0712`.
+fn threads_settled<'a>(
+    run: &mut impl FnMut(&Again) -> Evaluator<'a>,
+    again: &mut Again,
+) -> Evaluator<'a> {
+    let first = run(again);
     let Some((hints, _)) = first.thread_rerun.clone() else {
         return first;
     };
     drop(first);
-    let mut second = run(hints);
+    again.threads = hints;
+    let mut second = run(again);
     if let Some((_, span)) = second.thread_rerun.take() {
         second.fatal(
             "the printer or print orientation of this printed thread did not settle: built for \
@@ -721,13 +784,13 @@ pub(crate) fn evaluate_entry_point(
         DEFAULT_FUEL
     };
     let mut out: (Option<Value>, Option<ShapeId>) = (None, None);
-    let mut ev = settled(|hints| {
+    let mut ev = settled(|again| {
         let mut ev = Evaluator::new(program, fuel);
         if track {
             ev.param = Some(ParamState::new(&spec.symbol).with_moved_widths(&spec.moved_widths));
         }
         ev.calibration = spec.calibration.clone();
-        ev.thread_hints = hints;
+        ev.built_with(again);
         out = if let Some(call) = spec.call {
             ev.entry = Some(spec.clone());
             ev.require_entry_main = true;
@@ -1825,6 +1888,45 @@ impl<'a> Evaluator<'a> {
             );
         }
         self.report_unmatched_overrides();
+    }
+
+    fn has_errors(&self) -> bool {
+        let is_error = |d: &Diagnostic| d.severity == crate::diag::Severity::Error;
+        self.diagnostics.iter().any(is_error)
+    }
+
+    /// Build the design with what an earlier run found ([`settled`]).
+    fn built_with(&mut self, again: &Again) {
+        self.thread_hints.clone_from(&again.threads);
+        self.design.seats.clone_from(&again.seats);
+    }
+
+    /// The seats of the parts in groups inside parts, where this run has not built one there, and the outermost
+    /// group of which that is so.
+    fn open_seats(&self) -> Option<(crate::seating::Seats, Span)> {
+        if self.aborted || self.has_errors() {
+            return None;
+        }
+        let mut roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
+        if roots.is_empty() {
+            roots.extend(crate::history::assembly_root(&self.design));
+        }
+        crate::seating::seats(&self.design, &roots)
+    }
+
+    /// The moves into those seats follow no parameter: a connector derives them.
+    fn bind_seats(&mut self) {
+        let Some(st) = self.param.as_mut() else {
+            return;
+        };
+        for &shape in self.design.seated.keys() {
+            let numbers = crate::param::slots::object_numbers(&self.design, IrObject::Shape(shape));
+            for (slot, _) in numbers {
+                if !st.is_bound(&slot) {
+                    st.bind(slot, Sym::Untracked, self.design.shapes[shape.0].span);
+                }
+            }
+        }
     }
 
     /// Report any OVERRIDE whose name matched no argument in `main`'s emitted
@@ -9807,9 +9909,15 @@ impl<'a> Evaluator<'a> {
             }
         }
         let idx = self.design.interfaces.len();
-        let texts = text::text_fields(sig_fields);
-        if matches!(signature, Signature::Generic { .. }) && !texts.is_empty() {
-            self.design.interface_texts.insert(idx, texts);
+        if matches!(signature, Signature::Generic { .. }) {
+            let values = other_fields(&sig_fields);
+            if !values.is_empty() {
+                self.design.interface_values.insert(idx, values);
+            }
+            let texts = text::text_fields(sig_fields);
+            if !texts.is_empty() {
+                self.design.interface_texts.insert(idx, texts);
+            }
         }
         self.design.interfaces.push(Interface {
             face,
@@ -15659,6 +15767,43 @@ fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s
         }
     }
     Some(v)
+}
+
+/// The fields among the `fields` of a struct value that are no number and no text, by name:
+/// what an interface keeps beside those for `connect` to compare.
+fn other_fields(fields: &BTreeMap<String, Value>) -> BTreeMap<String, crate::ir::InterfaceValue> {
+    use crate::ir::InterfaceValue;
+    fn kept(value: &Value) -> InterfaceValue {
+        match value {
+            Value::Number(q, _) => InterfaceValue::Number(*q),
+            Value::Text(t) => InterfaceValue::Text(t.content().to_string()),
+            Value::Bool(b, _) => InterfaceValue::Bool(*b),
+            Value::FitClass(f) => InterfaceValue::Fit(f.clone()),
+            Value::List(items) => InterfaceValue::List(items.iter().map(kept).collect()),
+            Value::Tuple(items) => InterfaceValue::Tuple(items.iter().map(kept).collect()),
+            Value::Material(material) => InterfaceValue::Material(material.ident),
+            Value::WireMaterial(wire) => InterfaceValue::Material(wire.material().ident),
+            Value::Target(process) => {
+                InterfaceValue::Struct(format!("process {process}"), BTreeMap::new())
+            }
+            Value::ProcessSettings { process, settings } => InterfaceValue::Struct(
+                format!("process {process}"),
+                (settings.iter())
+                    .map(|(name, q)| (name.clone(), InterfaceValue::Number(*q)))
+                    .collect(),
+            ),
+            Value::Signature(sig, fields) => InterfaceValue::Struct(
+                sig.struct_name().to_string(),
+                fields.iter().map(|(k, v)| (k.clone(), kept(v))).collect(),
+            ),
+            other => InterfaceValue::Other(other.kind_name()),
+        }
+    }
+    fields
+        .iter()
+        .filter(|(_, value)| !matches!(value, Value::Number(..) | Value::Text(_)))
+        .map(|(name, value)| (name.clone(), kept(value)))
+        .collect()
 }
 
 /// The sources of an interface signature's numbers, in the slot order

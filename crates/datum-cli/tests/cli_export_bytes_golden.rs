@@ -4,11 +4,12 @@
 //! names the example and the file that moved. An example that writes nothing has one line
 //! with its exit code.
 //!
-//! Each example runs twice with its own geometry cache, first empty and then filled, and both
-//! runs must write the same bytes.
+//! In each mode (default and explicit ASCII), every example runs twice with its own
+//! geometry cache, first empty and then filled. Both runs must write the same bytes.
 //!
 //! The bytes depend on the version of the kernel, so each version has its own snapshot,
-//! `export_bytes_occt_<version>.snap`. With a kernel nobody recorded one for, only the two
+//! `export_bytes_occt_<version>.snap` for the original ASCII files and
+//! `export_bytes_auto_occt_<version>.snap` for the default. Without a recording, only the two
 //! runs are compared, and the test says so.
 //!
 //! After an INTENDED change, or to record a new kernel, bless and then review the diff. A
@@ -52,9 +53,13 @@ fn examples(root: &Path) -> Vec<String> {
 }
 
 /// `datum export examples/<name>` into a fresh directory, with the geometry cache in `cache`.
-fn export(root: &Path, name: &str, cache: &Path) -> Export {
+fn export(root: &Path, name: &str, cache: &Path, ascii: bool) -> Export {
     let out = tempfile::tempdir().expect("create the output directory");
     let mut datum = Command::new(env!("CARGO_BIN_EXE_datum"));
+    datum.arg("export");
+    if ascii {
+        datum.arg("--ascii-stl");
+    }
     // No switch of the developer's shell may change what runs.
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("DATUM_") {
@@ -65,7 +70,6 @@ fn export(root: &Path, name: &str, cache: &Path) -> Export {
     // what is in them, and the proofs take minutes on the chain examples. Without its kernel
     // a proof is undecided, hence `--allow-indeterminate`.
     let run = datum
-        .arg("export")
         .arg(format!("examples/{name}"))
         .arg("-o")
         .arg(out.path())
@@ -103,7 +107,7 @@ fn export(root: &Path, name: &str, cache: &Path) -> Export {
 
 /// Every example's export with an empty geometry cache and again with the filled one, in
 /// `names` order.
-fn export_all(root: &Path, names: &[String]) -> Vec<(Export, Export)> {
+fn export_all(root: &Path, names: &[String], ascii: bool) -> Vec<(Export, Export)> {
     // Taken from the end: the two slowest examples (`torsion_spring`, `printed_coil_spring`)
     // are late in the alphabet and would otherwise start when the rest is done.
     let queue = Mutex::new(names.iter().enumerate().collect::<Vec<_>>());
@@ -117,11 +121,11 @@ fn export_all(root: &Path, names: &[String]) -> Vec<(Export, Export)> {
                     return;
                 };
                 let cache = tempfile::tempdir().expect("create the cache directory");
-                let cold = export(root, name, cache.path());
+                let cold = export(root, name, cache.path(), ascii);
                 if cache.path().read_dir().expect("read the cache").count() > 0 {
                     stored.store(true, Ordering::Relaxed);
                 }
-                let warm = export(root, name, cache.path());
+                let warm = export(root, name, cache.path(), ascii);
                 done.lock().unwrap().insert(i, (cold, warm));
             });
         }
@@ -135,9 +139,18 @@ fn export_all(root: &Path, names: &[String]) -> Vec<(Export, Export)> {
 
 #[test]
 fn every_example_exports_the_pinned_bytes_cold_and_warm() {
+    check_exports(false);
+}
+
+#[test]
+fn every_example_still_exports_the_original_ascii_bytes_cold_and_warm() {
+    check_exports(true);
+}
+
+fn check_exports(ascii: bool) {
     let root = workspace_root();
     let names = examples(&root);
-    let runs = export_all(&root, &names);
+    let runs = export_all(&root, &names, ascii);
 
     // The kernel in Rust adds a hash of its sources to its version: that is not part of the name.
     let version = datum_occt::occt_version();
@@ -166,7 +179,11 @@ fn every_example_exports_the_pinned_bytes_cold_and_warm() {
     );
 
     let snapshots = root.join("crates/datum-cli/tests/golden/snapshots");
-    let name = format!("export_bytes_occt_{occt}");
+    let name = if ascii {
+        format!("export_bytes_occt_{occt}")
+    } else {
+        format!("export_bytes_auto_occt_{occt}")
+    };
     let recording = std::env::var("INSTA_UPDATE").is_ok_and(|v| v == "always" || v == "new");
     if !recording && !snapshots.join(format!("{name}.snap")).exists() {
         // Past the test harness, which shows what a passing test prints to nobody.

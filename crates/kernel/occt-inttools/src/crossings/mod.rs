@@ -33,7 +33,7 @@ use crate::error::Result;
 use contact::{branches, parting, sides, sides_within};
 pub use contact::cross_at;
 pub(crate) use edge::places;
-pub(crate) use fit::{anew, curve_through, is_exact, laid_anew, off, passes_a_pole, ASTRAY};
+pub(crate) use fit::{anew, comes_askew, curve_through, is_exact, laid_anew, off, passes_a_pole, ASTRAY};
 pub(crate) use nodes::to_nodes;
 use pair::{apart, judge, Verdict};
 pub(crate) use same::in_one_place;

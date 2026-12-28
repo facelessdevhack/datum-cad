@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
+use occt_bopds::bopalgo::SAME_WAY;
 use occt_bopds::boptools::{AlgoTools2D, ConnexityBlock};
 use occt_brepadaptor::BRepAdaptorSurface;
 use occt_geom::adaptor2d::Geom2dAdaptorCurve;
@@ -681,12 +682,14 @@ fn is_on_both_sides(v: &occt_topo::Vertex, lei: &[EdgeInfo], face: &Face, around
 
 /// Whether two parameters of a vertex are the same place of the surface. Not in OCCT, whose tolerance in `u` is that of the
 /// equator of a ball: a line that ends on the seam beside a pole is off by more. Near the pole itself all angles are one
-/// point, and nothing is said.
+/// point, and nothing is said but of angles that are the same up to [`SAME_WAY`].
 fn is_one_place(v: &occt_topo::Vertex, bas: &BRepAdaptorSurface, p: &Pnt2d, q: &Pnt2d) -> Result<bool> {
     let g = bas.d1(p.x(), p.y())?;
     let [u0, u1, v0, v1] = [bas.first_u_parameter(), bas.last_u_parameter(), bas.first_v_parameter(), bas.last_v_parameter()];
     let tol = 2.0 * brep_tool::tolerance_vertex(v);
-    let within = |off: f64, slope: f64, range: f64| tol < 1e-3 * range * slope && off.abs() * slope <= tol;
+    let within = |off: f64, slope: f64, range: f64| {
+        if slope < tol { off.abs() <= SAME_WAY } else { tol < 1e-3 * range * slope && off.abs() * slope <= tol }
+    };
     Ok(within(p.x() - q.x(), g.d1u.magnitude(), u1 - u0) && within(p.y() - q.y(), g.d1v.magnitude(), v1 - v0))
 }
 

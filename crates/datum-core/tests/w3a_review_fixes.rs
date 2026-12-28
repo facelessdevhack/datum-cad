@@ -1,17 +1,35 @@
 //! Regression tests for the independent review of W3a (+ the W2 fix pass): each test
 //! reproduces one review probe through the public `compile` pipeline.
 //!
-//! The timing bounds are generous for a DEBUG build on a loaded CI box; the probes they
-//! guard took minutes (or exhausted memory) before the fixes.
+//! The timing bounds are on the CPU time of the compiling thread, which a loaded machine does
+//! not stretch as it does the clock, and are generous for a DEBUG build; the probes they guard
+//! took minutes (or exhausted memory) before the fixes.
 
 use datum_core::{compile, CompileResult};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+/// The CPU time of this thread so far. Compiling is all on the thread that asks for it.
+#[cfg(unix)]
+fn cpu_time() -> Duration {
+    // SAFETY: `clock_gettime` only writes the struct it is given.
+    let mut at: libc::timespec = unsafe { std::mem::zeroed() };
+    let got = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
+    assert_eq!(got, 0, "no CPU time of the thread");
+    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
+}
+
+/// Without that clock: the time since the first call.
+#[cfg(not(unix))]
+fn cpu_time() -> Duration {
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    FIRST.get_or_init(std::time::Instant::now).elapsed()
+}
 
 /// Compile `src`, returning the result and how long it took.
 fn timed(src: &str) -> (CompileResult, Duration) {
-    let t = Instant::now();
+    let t = cpu_time();
     let r = compile(src);
-    (r, t.elapsed())
+    (r, cpu_time() - t)
 }
 
 /// The diagnostic codes of `r`, in production order.
@@ -114,11 +132,11 @@ fn a_part_in_many_assemblies_resolves_in_linear_time() {
     let (r, took) = timed(&src);
     assert!(r.accepted(), "{:#?}", r.diagnostics);
     let d = r.design.as_ref().expect("design");
-    // (The best of three: on a loaded machine one of them alone can wait for a second.)
+    // (The best of three.)
     let resolve_took = (0..3).map(|_| {
-        let t = Instant::now();
+        let t = cpu_time();
         std::hint::black_box(d.manufacturing_resolver());
-        t.elapsed()
+        cpu_time() - t
     });
     let resolve_took = resolve_took.min().expect("three runs");
     let resolver = d.manufacturing_resolver();

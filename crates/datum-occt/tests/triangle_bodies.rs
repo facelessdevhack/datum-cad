@@ -75,7 +75,15 @@ fn by_commons(
         ),
         (
             "a group",
-            within.map(|pairs| pairs.iter().map(|p| p.volume).sum()),
+            within.and_then(|pairs| {
+                let volume: f64 = pairs.iter().map(|p| p.volume).sum();
+                let error: f64 = pairs.iter().map(|p| p.error).sum();
+                if error > 0.0 {
+                    let between = [volume - error, volume + error];
+                    return Err(GeometryError::new("made of triangles").with_between(between));
+                }
+                Ok(volume)
+            }),
         ),
     ]
 }
@@ -121,10 +129,22 @@ fn what_two_balls_of_triangles_share_is_never_lost() {
                 Err(GeometryError {
                     between: Some([low, high]),
                     ..
-                }) => assert!(
-                    least <= low && low <= high && high <= most,
-                    "{who}: {low} to {high}, not within {least} to {most}"
-                ),
+                }) => {
+                    // (OpenCASCADE's shim measures them on the triangles. The Rust kernel knows a ball in both and the smaller
+                    // body: the truth lies between, and the least is not far from it.)
+                    let (lowest, highest) = match cfg!(feature = "opencascade") {
+                        true => (least, most),
+                        false => (0.95 * least, mesh.volume()),
+                    };
+                    assert!(
+                        lowest <= low
+                            && low <= highest
+                            && low <= high
+                            && least <= high
+                            && high <= most,
+                        "{who}: {low} to {high}, and it is {least} to {most}"
+                    );
+                }
                 Err(e) => {
                     let boolean = ["cut", "fuse", "intersect"].contains(&who);
                     assert_eq!(e.code.as_deref() == Some("E0417"), boolean, "{who}: {e:?}");
@@ -437,6 +457,32 @@ fn an_stl_joined_with_a_solid_says_that_it_holds_none() {
                 e.message.contains("STL") && !e.message.contains("BOPAlgo"),
                 "{e:?}"
             );
+        }
+    }
+}
+
+// Value: protects=where no boolean tells what two bodies share, whoever asks still hears between which volumes it lies, so `interference(a, b) <= 1` of two balls in one place fails and is not left open (#238); fails_when=the kernel gives up on such a pair and says only why; why_new=the bounds came with OpenCASCADE's shim alone; seam=GeometryError::between; no_claim=that the kernel does not find the volume (then it has to be the right one)
+#[test]
+#[cfg(not(feature = "opencascade"))] // (OpenCASCADE takes minutes for this pair.)
+fn a_pair_that_no_boolean_tells_has_bounds() {
+    let mut b = OcctBackend::new();
+    let one = body(&mut b, &ball(22, 12.0), false);
+    let whole = b.volume(one).expect("volume");
+    let other = (b.locate(one, [0.0, 0.0, 1.0], 5e-5, [0.0; 3])).expect("placed");
+    for (who, told) in by_commons(&mut b, one, other) {
+        match told {
+            Ok(shared) => assert!(
+                (shared / whole - 1.0).abs() < 1e-3,
+                "{who}: {shared} of {whole}"
+            ),
+            Err(e) => {
+                let [low, high] = e.between.unwrap_or_else(|| panic!("{who}: {e:?}"));
+                assert!(
+                    low > 0.95 * whole && low <= high && high < whole * (1.0 + 1e-6),
+                    "{who}: {e:?}"
+                );
+                assert!(high >= whole * (1.0 - 1e-6), "{who}: {e:?}");
+            }
         }
     }
 }

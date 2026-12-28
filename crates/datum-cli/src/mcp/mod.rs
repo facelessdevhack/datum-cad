@@ -22,6 +22,7 @@ mod text;
 mod tools;
 mod user_view;
 
+use crate::report;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -42,11 +43,12 @@ type Input = Box<dyn AsyncRead + Send + Unpin>;
 type Output = Box<dyn AsyncWrite + Send + Unpin>;
 
 pub fn run(mut setup: Setup) -> ExitCode {
+    report::serves();
     // Asked now and not at the first build: once `datum` is installed anew, the system names
     // the file of this process "datum (deleted)".
     setup.datum_exe = setup.datum_exe.or_else(|| std::env::current_exe().ok());
     let fail = |why: String| {
-        eprintln!("error: {why}");
+        report::error(why);
         ExitCode::from(2)
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -67,8 +69,10 @@ pub fn run(mut setup: Setup) -> ExitCode {
             Err(e) => return fail(format!("cannot take over stdin and stdout: {e}")),
         };
         match serve::log_to_file("mcp") {
-            Ok(path) => eprintln!("datum mcp: the log is {}", path.display()),
-            Err(e) => eprintln!("datum mcp: no log file: {e}"),
+            Ok(path) => {
+                report::to_stderr(format_args!("datum mcp: the log is {}\n", path.display()))
+            }
+            Err(e) => report::to_stderr(format_args!("datum mcp: no log file: {e}\n")),
         }
         let tools = Arc::new(Tools::new(setup));
         let server = Server {

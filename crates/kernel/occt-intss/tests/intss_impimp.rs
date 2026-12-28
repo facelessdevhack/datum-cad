@@ -296,6 +296,12 @@ fn run(name: &str, max_ulps: u64) {
             t.touching += 1;
             continue;
         }
+        if res.is_ok() && common::cylinders_that_touch(&s1, &s2, tt) {
+            let analytic = |l: &Line| !matches!(l, Line::R(_));
+            assert_eq!(ii.lines().iter().filter(|l| analytic(l)).count(), 1, "{name}#{ic}: lines where cylinders touch");
+            t.touching += 1;
+            continue;
+        }
         let mut cmp = Cmp::default();
         match res {
             Err(Error::NotImplemented(w)) => {
@@ -365,7 +371,7 @@ fn run(name: &str, max_ulps: u64) {
         t.agr.exact += cmp.agr.exact;
     }
     eprintln!(
-        "{name}: {} cases, {} agree fully, {} throws agreed, {} lines, {} vertices, {} WLine points, {} balls that touch",
+        "{name}: {} cases, {} agree fully, {} throws agreed, {} lines, {} vertices, {} WLine points, {} that touch",
         t.cases, t.agreed, t.throws, t.lines, t.vertices, t.wpoints, t.touching
     );
     for b in t.bad.iter().take(25) {

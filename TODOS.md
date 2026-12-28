@@ -625,23 +625,16 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   as trusted declarations._  
   _Source: issue #28 verdicts /ship review (2026-12-11)._
 
-- **[P2] The groove escape sweep is sampled and has no budget**  
+- **[P2] The groove escape sweep has no sample budget**  
   **Priority:** P2  
-  When a groove capture's proven length runs out with nothing in the way, `retention.rs`
-  (~1903) keeps sweeping until the carriage's box clears the guide's, in steps of up to
-  0.5 mm, with no sample budget. A stop thinner than a step can fall between samples and give a
-  false `E0366` (a false failure, never a false pass), and a very long guide costs one kernel
-  query per step.  
-  _Fix: bound the samples and require a continuous clearance (`continuous_slide_status`) before
-  reporting a slide-off; otherwise INDETERMINATE._  
-  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11);
-  found at the review cap, not fixed in this PR._
+  Past a groove capture's proven length, `retention/slide_off.rs` (`axial_sweep_once`) samples until
+  the carriage is clear of the guide, in steps of up to 0.5 mm, with no sample budget: a very long guide
+  costs one kernel query per step. A slide-off is only reported where the way is certified free.  
+  _Fix: bound the samples, and report INDETERMINATE beyond the bound._  
+  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11)._
 
 - **[P3] Smaller notes from the read-only final review**  
   **Priority:** P3  
-  - `retention.rs` ~1902: the lower-bound sweep includes untraced screwed riders, so a rider
-    that hits a stop within the proven length gets the "beyond the length its tenon is proven
-    held" reason instead of the rider explanation (W0771). The verdict is still INDETERMINATE.
   - `insertion.rs` `SLIDE_SLAB_MIN_MM` (1e-7 mm) equals OCCT's `Precision::Confusion`; a cut
     that snaps onto a coplanar face could leave up to about tolerance × area unaccounted
     (about 0.05 mm³ for a 700 mm plate).
@@ -826,13 +819,31 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #138 to #140,
-#142, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #195 to #199, #203, #206 to #208, #217, #218, #220,
-#229, #231, #232, #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304, #310, #311, #313, #318 to #324, #327 to #333, #337,
-#338, #340, #341, #343 to #347, #352 to #354, #356, #358, #359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #378. Worst first: wrong
-geometry or results that pass (#310).
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #148, #151,
+#153 to #155, #157, #172, #178, #179, #184 to #186, #195 to #199, #203, #208, #217, #218, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260,
+#264, #266, #271, #295, #304, #318, #319, #322, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361,
+#364, #365, #367, #368, #371, #372, #374 to #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402, #406 to #409, #411, #412, #414 to #418.
+Worst first: wrong geometry or results that pass ().
 
 ## Completed
+
+- **[P2] Fields in `connect`, lugs on wheels, areas in the viewer (#98, #149, #344)** — **Completed:** v0.46.15.0 (2026-12-28). Interfaces are compared field by field with lists and structs, a turned wheel may miss 0.01 mm³ at most, and the area of overlapping solids is that of their outside.
+
+- **[P3] Tests that failed on a loaded machine** — **Completed:** v0.46.14.0 (2026-12-28). Time limits in the viewer's tests use a clock that the test moves, those of `w3a_review_fixes.rs` the processor time, and the question limit test asks two different questions.
+
+- **[P2] Fusion push: checks, deletions, rebuilds (#330, #331, #337, #370)** — **Completed:** v0.46.12.0 (2026-12-28). The assembly document keeps the checks that passed with the parts and the scripts they ran on, documents that cannot be told apart are named and not called removed, and held values are left out of `structure`.
+
+- **[P3] An unreliable test of the viewer's log (#401)** — **Completed:** v0.46.11.0 (2026-12-28). The lines are caught by one subscriber for the whole test program and kept for each thread, so a test beside it cannot switch them off.
+
+- **[P2] Things that were left out or replaced without a word (#150, #182, #183, #207, #381)** — **Completed:** v0.46.10.0 (2026-12-28). `assembly` prints the warnings of the build, `inspect` and `optimize` name surfaces beside solids, `configure --headless` keeps numbers that nobody named, and a closed pipe ends a command quietly.
+
+- **[P2] Booleans of bodies that touch or share a surface (#169, #329, #332, part of #295)** — **Completed:** v0.46.8.0 (2026-12-28). A line that ends in the pole of a ball gets the angle it arrives with, two cylinders that touch share one line in either order, and a lost overlap is an error.
+
+- **[P1] Groups inside parts, bought parts in pockets (#310, #311, #313, #320, #321, #323)** — **Completed:** v0.46.7.0 (2026-12-28). The evaluator places the parts of a group by the group's own connectors (`Design::seated`), a bought part is seated by the face the kernel measured, and a connector within one part is E0339.
+
+- **[P2] Kernel: same bytes with any number of threads, ranges, limits of work (#129, #133, #181, #206, #238)** — **Completed:** v0.46.6.0 (2026-12-28). Instances of equal parts are read from the exact bytes, a common volume that cannot be told exactly is a certain range, and the limit of work of one operation stops at 5 billion steps.
+
+- **[P1] Measures that were wrong and stated as facts (#105, #162, #229)** — **Completed:** v0.46.5.0 (2026-12-28). Splines above degree 14 are evaluated in another way, the shared area of a region that comes out empty is held against the crossings, and the centre of mass counts shared places once.
 
 - **[P1] Bought parts as obstacles, `place(…)` (#189, #190, #201, #202, #233)** — **Completed:** v0.46.4.0 (2026-12-28). `insertion/aboard.rs` counts every bought part but the ones that `place` names, also beside springs; bolts into the place are checked against all of it.
 

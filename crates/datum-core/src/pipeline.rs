@@ -239,11 +239,11 @@ fn run_semantic_phases(
     // ENTRY compilation (the CLI / pipeline always build a deliverable), so a
     // missing `fn main` — or a `main` that emits nothing — is a HARD ERROR here, not
     // a silent "OK; 0 obligations".
-    let (mut eval, positions) = crate::eval::evaluate_entry_positions(
+    let (eval, applied) = crate::eval::evaluate_entry_with_joints(
         &result.program,
         overrides,
         &result.calibration,
-        joints.is_some(),
+        joints.map(|request| (request, result.source.as_str())),
     );
     result.diagnostics.extend(eval.diagnostics);
     result.emits = eval.emits;
@@ -253,14 +253,7 @@ fn run_semantic_phases(
         return;
     }
     // Before anything solves the machine.
-    if let Some(request) = joints {
-        let applied = crate::joints::apply(
-            request,
-            &mut eval.design,
-            &result.emits,
-            &result.source,
-            &positions,
-        );
+    if let Some(applied) = applied {
         result.joints = Some(applied.report);
         result.diagnostics.extend(applied.diagnostics);
         if result.has_errors() {
@@ -308,7 +301,9 @@ fn run_semantic_phases(
             checked.push((g, solved));
         }
         // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
-        for d in crate::seating::diagnostics(&eval.design, &roots, &checked) {
+        let [not_followed, on_one_part] =
+            crate::seating::diagnostics(&eval.design, &roots, &checked);
+        for d in not_followed {
             if !result.diagnostics.contains(&d) {
                 result.diagnostics.push(d);
             }
@@ -369,9 +364,11 @@ fn run_semantic_phases(
         // (a second builder call, fused into nothing) is dropped by every graph — reject
         // it instead of solving the assembly without it (E0368). A connector whose own
         // proof already rejected it at the same call (a joint's E0723, a dovetail's
-        // E0794) keeps that more specific error alone.
-        for d in crate::assembly::orphan_connector_diagnostics(&eval.design, &roots, emitted_graphs)
-        {
+        // E0794) keeps that more specific error alone. The same for a connector with both sides on
+        // one part (E0339).
+        let orphans =
+            crate::assembly::orphan_connector_diagnostics(&eval.design, &roots, emitted_graphs);
+        for d in orphans.into_iter().chain(on_one_part) {
             let reported = result
                 .diagnostics
                 .iter()

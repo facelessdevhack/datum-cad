@@ -12,12 +12,13 @@ use occt_topo::top_exp::map_shapes;
 use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum};
 
 use crate::booleans::compound_of;
-use crate::bounds::tight_box;
+use crate::bounds::{tight_box, wide_box};
 use crate::context::OcctCtx;
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::{
-    area_integral, area_properties, volume_integral, volume_properties, Integral,
+    area_integral, area_properties, volume_integral, volume_properties, Integral, MassProperties,
 };
+use crate::pairs::{counted_too_often, Correction};
 use crate::skins::runs_through_itself;
 use crate::types::{CentroidResult, MateResult};
 
@@ -52,6 +53,18 @@ fn measured_area_of(s: &Shape) -> Answer<Integral> {
 
 pub(crate) fn area_of(s: &Shape) -> Answer<f64> {
     Ok(measured_area_of(s)?.value)
+}
+
+/// The same for who states it, or holds it against another one: an error where it may be off by more than a part in a
+/// million, and by more than 1e-9 mm².
+pub(crate) fn known_area_of(s: &Shape) -> Answer<f64> {
+    let Integral { value, error } = measured_area_of(s)?;
+    // (So that an error that is no number is one too.)
+    let close = error <= f64::max(1e-6 * value, 1e-9);
+    if !close {
+        fail!("an area could not be measured closely enough ({value} mm^2, off by up to {error} mm^2)");
+    }
+    Ok(value)
 }
 
 fn counted(measured: Integral) -> Answer<Integral> {
@@ -150,9 +163,9 @@ impl OcctCtx {
         })
     }
 
-    /// The area (mm²) of all faces of `h`.
+    /// The area (mm²) of all faces of `h`. An error where it is not known closely.
     pub fn surface_area(&mut self, h: usize) -> Result<f64> {
-        called("surface_area", || area_of(self.at(h)?))
+        called("surface_area", || known_area_of(self.at(h)?))
     }
 
     /// Whether `h` has a surface outside its solids that is open, and so bounds no volume.
@@ -327,31 +340,61 @@ fn survey_of(s: &Shape) -> Answer<Vec<f64>> {
 /// A centre that may be off by more than this (mm) is none.
 const CENTRE_ERROR: f64 = 1e-4;
 
-/// The centre of mass of shape `h`. An error where it is not known to [`CENTRE_ERROR`], or `h` bounds no volume.
+/// The centre of mass of what the bodies of shape `h` hold together: a place in two of them counts once. An error where
+/// it is not known to [`CENTRE_ERROR`], or `h` bounds no volume.
 pub fn centroid(ctx: Pin<&mut OcctCtx>, h: usize) -> Result<CentroidResult> {
     called("centroid", || {
         let s = ctx.shape(h)?;
-        let measured = volume_properties(s)?;
-        if measured.mass.value <= 0.0 {
+        let whole = volume_properties(s)?;
+        if whole.mass.value <= 0.0 {
             fail!("the shape has no measurable volume");
         }
         if has_open_surface(s) {
             fail!("an open surface encloses nothing that has a middle");
         }
+        let others = counted_too_often(&ctx.operands, s)?;
+        let (centre, error) = if others.is_empty() {
+            (whole.centre, whole.centre_error)
+        } else {
+            middle_of(&whole, &others, wide_box(s)?.square_extent().sqrt())?
+        };
         // (So that an error that is no number is one too.)
-        let close = measured.centre_error <= CENTRE_ERROR;
+        let close = error <= CENTRE_ERROR;
         if !close {
             fail!("it could not be measured closely enough");
         }
-        let (x, y, z) = measured.centre.coord();
+        let (x, y, z) = centre.coord();
         Ok(CentroidResult { x, y, z })
     })
+}
+
+/// The middle of `whole` with the `others`, and how far it may be off. No point of them is farther than `reach` (mm) from
+/// another one.
+fn middle_of(whole: &MassProperties, others: &[Correction], reach: f64) -> Answer<(XYZ, f64)> {
+    let (mut mass, mut unsure) = (whole.mass.value, whole.mass.error);
+    let (mut moment, mut off) = (XYZ::default(), mass * whole.centre_error);
+    for other in others {
+        work::tick();
+        let volume = other.volume.value;
+        mass += other.sign * volume;
+        unsure += other.volume.error;
+        moment += (other.centre - whole.centre) * (other.sign * volume);
+        off += volume * other.centre_error + other.volume.error * reach;
+    }
+    if mass <= unsure {
+        fail!("what its bodies share is not known closely enough");
+    }
+    let moved = moment * (1.0 / mass);
+    off += whole.mass.error * moved.modulus();
+    Ok((whole.centre + moved, off / (mass - unsure)))
 }
 
 /// A face that a part can be mated by.
 struct Mate {
     diameter: f64,
     depth: f64,
+    /// Where it begins along the axis, from the location of that.
+    start: f64,
     area: f64,
     centre: [f64; 3],
     axis: Ax1,
@@ -390,17 +433,20 @@ pub fn measure_mate(ctx: Pin<&mut OcctCtx>, h: usize, mate_code: u8) -> Result<M
             }
             let along_u = (surface.last_u_parameter() - surface.first_u_parameter()).abs();
             let along_v = (surface.last_v_parameter() - surface.first_v_parameter()).abs();
-            let (diameter, depth, axis) = match kind {
-                SurfaceType::Plane => (along_u.min(along_v), 0.0, *surface.plane()?.axis()),
+            let (diameter, depth, start, axis) = match kind {
+                SurfaceType::Plane => (along_u.min(along_v), 0.0, 0.0, *surface.plane()?.axis()),
                 _ => {
                     let cylinder = surface.cylinder()?;
-                    (2.0 * cylinder.radius(), along_v, *cylinder.axis())
+                    // (`v` is the length along the axis.)
+                    let start = surface.first_v_parameter();
+                    (2.0 * cylinder.radius(), along_v, start, *cylinder.axis())
                 }
             };
             let measured = area_properties(&face)?;
             found.push(Mate {
                 diameter,
                 depth,
+                start,
                 area: measured.mass.value,
                 centre: measured.centre.to_array(),
                 axis,
@@ -432,6 +478,7 @@ pub fn measure_mate(ctx: Pin<&mut OcctCtx>, h: usize, mate_code: u8) -> Result<M
         Ok(MateResult {
             diameter: best.diameter,
             depth: best.depth,
+            start: best.start,
             axis_dir_x: direction.x(),
             axis_dir_y: direction.y(),
             axis_dir_z: direction.z(),

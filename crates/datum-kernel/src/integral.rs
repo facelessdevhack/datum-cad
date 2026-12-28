@@ -912,6 +912,9 @@ pub(crate) fn area_properties(s: &Shape) -> Answer<MassProperties> {
 }
 
 #[cfg(test)]
+mod splines;
+
+#[cfg(test)]
 mod tests {
     use std::f64::consts::PI;
     use std::sync::Arc;

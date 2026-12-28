@@ -8,11 +8,13 @@ pub struct ImportResult {
 }
 
 /// The feature that an imported part is mated by: its size (mm), and its axis as a direction of
-/// length 1 and a point (mm). Either sense of the axis may come out.
+/// length 1 and a point (mm). Either sense of the axis may come out. Along it the feature goes from
+/// `start` (mm from that point) to `start + depth`.
 #[derive(Clone, Copy, Debug)]
 pub struct MateResult {
     pub diameter: f64,
     pub depth: f64,
+    pub start: f64,
     pub axis_dir_x: f64,
     pub axis_dir_y: f64,
     pub axis_dir_z: f64,

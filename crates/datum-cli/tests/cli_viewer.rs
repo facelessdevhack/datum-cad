@@ -416,6 +416,47 @@ async fn a_drag_ends_at_the_last_value() {
     }
 }
 
+// Value: protects=the viewer serves on when nobody reads what it says first; fails_when=a line on a closed pipe ends it; why_new=it did (status 141, no cleanup); seam=none; no_claim=how one then learns the address.
+#[tokio::test]
+async fn closed_pipes_do_not_end_the_viewer() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("tmp")).unwrap();
+    let design = dir.path().join("plate.datum");
+    std::fs::write(&design, DESIGN).unwrap();
+    // A free port: the address is not told.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let closed = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        writer
+    };
+    let mut child = datum(dir.path())
+        .args(["configure", "--bind", &address, "-o"])
+        .args([&dir.path().join("tuned.gen.datum"), &design])
+        .stdout(closed())
+        .stderr(closed())
+        .spawn()
+        .unwrap();
+    let listens = async {
+        while tokio::net::TcpStream::connect(&address).await.is_err() {
+            assert_eq!(child.try_wait().unwrap(), None, "the viewer ended");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), listens)
+        .await
+        .expect("it never listened");
+    let mut tab = Tab::connect(&format!("http://{address}/")).await;
+    // The first build ends after the address is printed.
+    tab.scene().await;
+    assert_eq!(child.try_wait().unwrap(), None, "the viewer ended");
+    // SAFETY: a plain system call on a child this test started and has not reaped.
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    assert!(child.wait().unwrap().success());
+}
+
 /// `--bind` on a port that something else has.
 #[test]
 fn a_taken_address_ends_configure_with_exit_2() {
