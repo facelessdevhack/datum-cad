@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.14.0] - 2026-12-28
+
+### Fixed
+
+- **Tests of the viewer and of the evaluator no longer fail on a loaded machine**: time limits are reached by a clock that the test moves, or count the
+  processor time of the test itself, and one test no longer waits for ever when two tabs ask the same question.
+
 ## [0.46.13.0] - 2026-12-28
 
 ### Fixed

@@ -81,5 +81,7 @@ datum-render = { path = "../datum-render" }
 sha2 = "0.10"
 # The browser's end of the viewer socket, in the server's tests.
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+# The clock that a test puts forward.
+tokio = { version = "1.44", features = ["test-util"] }
 # The agent's end of `datum mcp`, in its tests.
 rmcp = { version = "3.13", default-features = false, features = ["client", "transport-async-rw"] }
