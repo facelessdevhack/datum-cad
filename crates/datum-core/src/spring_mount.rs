@@ -443,8 +443,15 @@ impl<'a> Scene<'a> {
             .all(|m| Self::present(present, m))
     }
 
+    /// Whether `m` is of the place the machine stands in (`place(…)`) and no spring bears on it.
+    fn only_stands_there(&self, m: usize) -> bool {
+        let part = self.graph.parts.get(m);
+        part.is_some_and(|p| self.design.is_place(p.shape)) && !self.is_spring_seat(m)
+    }
+
     // Only completed bonds and installed fasteners can secure the hold in
-    // this protocol. The path must exist in the assembly at this step.
+    // this protocol. The path must exist in the assembly at this step. (What the machine
+    // is set into later holds nothing.)
     fn secured(&self, present: &[bool], from: usize, to: usize) -> bool {
         let mut reached = vec![false; present.len()];
         reached[from] = true;
@@ -454,6 +461,7 @@ impl<'a> Scene<'a> {
                 if present[e.a]
                     && present[e.b]
                     && reached[e.a] != reached[e.b]
+                    && ![e.a, e.b].iter().any(|&m| self.only_stands_there(m))
                     && self.fastened(e.connector, present)
                     && self.design.connectors.get(e.connector).is_some_and(|c| {
                         matches!(

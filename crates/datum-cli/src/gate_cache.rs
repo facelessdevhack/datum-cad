@@ -74,7 +74,7 @@ use crate::imported_files::{changed_asset, fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 10;
+pub const CACHE_FORMAT_VERSION: u32 = 11;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -289,6 +289,10 @@ struct OrderRec {
     /// What the retained joints add to the withdrawals ([`datum_core::insertion::JointWay`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     joint_ways: Vec<(usize, JointWayRec)>,
+    /// From where on the machine stands in its place ([`datum_core::insertion::InPlace`]): the members
+    /// in by then, and the steps of the hardware.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_place: Option<[usize; 2]>,
 }
 
 /// Straight legs: axis and length, `f64::to_bits`.
@@ -917,6 +921,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     .iter()
                     .map(|(&m, way)| (m, joint_way_rec(way)))
                     .collect(),
+                in_place: o.in_place.map(|p| [p.members, p.hardware]),
             })
             .collect(),
         motion: None,
@@ -1158,6 +1163,10 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                     .into_iter()
                     .map(|(m, way)| (m, joint_way_of(way)))
                     .collect(),
+                in_place: (o.in_place).map(|[members, hardware]| datum_core::insertion::InPlace {
+                    members,
+                    hardware,
+                }),
             },
         ));
     }
@@ -1688,6 +1697,10 @@ mod tests {
                         ),
                         (3, datum_core::insertion::JointWay::Parked { travel: tight }),
                     ]),
+                    in_place: Some(datum_core::insertion::InPlace {
+                        members: 2,
+                        hardware: 1,
+                    }),
                     chain_ways: vec![
                         datum_core::ride_assembly::ChainWay {
                             ride: 0,

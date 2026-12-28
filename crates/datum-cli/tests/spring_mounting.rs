@@ -238,6 +238,136 @@ fn the_place_over_the_closing_member_is_no_obstacle_to_mounting() {
     assert!(!mounting.contains("`string`"), "{mounting}");
 }
 
+/// [`CAPTURED`] with a bolt through the base into a table, right under the cap. `cap`: more cut out of that;
+/// `table`: more of the table.
+fn on_a_table(cap: &str, table: &str) -> String {
+    let edits = [
+        (
+            "let base = fuse(box(48mm, 24mm, 4mm), post, pin);",
+            "let through = cylinder(3.4mm, 6mm, datum_z());
+    let base = cut(fuse(box(48mm, 24mm, 4mm), post, pin), move(through, 31mm, 12mm, -1mm));"
+                .to_string(),
+        ),
+        (
+            "let cap = cut(box(48mm, 24mm, 4mm), hole);",
+            format!("let cap = cut(box(48mm, 24mm, 4mm), fuse(hole, {cap}));"),
+        ),
+        (
+            "    emit assembly(base, cap);",
+            format!(
+                "    let slab = fuse(move(box(80mm, 60mm, 12mm), -16mm, -18mm, -12mm), {table});
+    let table = reference(cut(slab, move(cylinder(2.5mm, 11mm, datum_z()), 31mm, 12mm, -10.5mm)));
+    let foot = move(marker, 31mm, 12mm, 0mm);
+    bolt(provide(table.foot, Seat {{ d: 1mm }}, foot), provide(base.foot, Seat {{ d: 1mm }}, foot), cap_screw(M3, 12));
+    let fix = move(marker, 2mm, 2mm, 0mm);
+    attach(provide(base.fix, Seat {{ d: 1mm }}, fix), provide(table.fix, Seat {{ d: 1mm }}, fix));
+    place(table);
+    emit assembly(base, cap, table);"
+            ),
+        ),
+    ];
+    edits
+        .into_iter()
+        .fold(CAPTURED.to_string(), |src, (from, to)| {
+            assert_eq!(src.matches(from).count(), 1, "{from}");
+            src.replace(from, &to)
+        })
+}
+
+// Value: protects=the rule of #375 in the search with springs: a cap that covers the bolt into the table closes its
+// spring after the bolt, past the table, and not under a roof of that; with a hole for the key in it the machine is
+// put together outside, the preload released, and the bolt goes in last; fails_when=the place is out of the way
+// of what goes in after the bolt (ORDERED through the roof), or the bolt goes in first; why_new=this search left the
+// place out; seam=none
+#[test]
+fn a_closing_member_over_a_bolt_into_the_place_goes_in_past_that() {
+    let in_order = |out: &str, steps: [&str; 4]| {
+        let at = steps.map(|s| out.find(s).unwrap_or_else(|| panic!("no {s}: {out}")));
+        assert!(at.is_sorted(), "{out}");
+    };
+    let [set, bolt] = [
+        "Set the machine, as it is now, into its place in `table`",
+        "Put in 1 x ISO 4762 M3x12",
+    ];
+    let [close, release] = [
+        "Bring `cap` in down",
+        "Release the preload hold on spring #0",
+    ];
+    let none = "move(cylinder(2mm, 6mm, datum_z()), 4mm, 4mm, -1mm)";
+    let side = "move(box(4mm, 60mm, 20mm), -16mm, -18mm, 0mm)";
+    let (out, _) = assemble(&on_a_table(none, side), 0);
+    in_order(&out, [set, bolt, close, release]);
+    let opening = "move(cylinder(9mm, 6mm, datum_z()), 31mm, 12mm, -1mm)";
+    let (out, _) = assemble(&on_a_table(opening, side), 0);
+    in_order(&out, [close, release, set, bolt]);
+    let roof = "move(box(6mm, 60mm, 90mm), -16mm, -18mm, 0mm), move(box(80mm, 60mm, 6mm), -16mm, -18mm, 84mm)";
+    let (out, _) = assemble(&on_a_table(none, roof), 1);
+    assert!(!verdict(&out).starts_with("ORDERED:"), "{out}");
+    let why = "`cap` (part #1), in the way of `ISO 4762 M3x12`, would have to go in after that, when the machine \
+               stands in its place (`place`): `table` (part #2) is in its way then";
+    assert!(verdict(&out).contains(why), "{out}");
+}
+
+// Value: protects=a machine with a spring that bears on the place is put together there from the start: all of the
+// place is in the way, and the instructions say so; fails_when=only the body with the seat is there (ORDERED
+// through the roof); why_new=the seat alone was kept; seam=none
+#[test]
+fn a_spring_that_bears_on_the_place_is_closed_in_there() {
+    let machine = |more: &str, members: &str| {
+        let edits = [
+            (
+                "let base = fuse(box(48mm, 24mm, 4mm), post, pin);",
+                "let round = cylinder(22mm, 6mm, datum_z());
+    let base = cut(fuse(box(48mm, 24mm, 4mm), post), move(round, 12mm, 12mm, -1mm));
+    let boss = move(cylinder(19mm, 5mm, datum_z()), 12mm, 12mm, -1mm);
+    let table = reference(fuse(move(box(80mm, 60mm, 8mm), -16mm, -18mm, -8mm), boss, pin));"
+                    .to_string(),
+            ),
+            (
+                "provide(base.spring_seat,",
+                "provide(table.spring_seat,".into(),
+            ),
+            (
+                "provide(base.spring_guide,",
+                "provide(table.spring_guide,".into(),
+            ),
+            (
+                "    emit assembly(base, cap);",
+                format!(
+                    "    let fix = move(marker, 46mm, 2mm, 0mm);
+    glue(provide(base.fix, Seat {{ d: 1mm }}, fix), provide(table.fix, Seat {{ d: 1mm }}, fix));
+    place(table);
+{more}    emit assembly(base, cap, table{members});"
+                ),
+            ),
+        ];
+        edits
+            .into_iter()
+            .fold(CAPTURED.to_string(), |src, (from, to)| {
+                assert_eq!(src.matches(from).count(), 1, "{from}");
+                src.replace(from, &to)
+            })
+    };
+    let (out, _) = assemble(&machine("", ""), 0);
+    assert!(
+        verdict(&out).ends_with("it stands there when `cap` (part #1) goes in, past all of that"),
+        "{out}"
+    );
+    let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("no {s}: {out}"));
+    assert!(
+        at("Set the machine, as it is now, into its place in `table`")
+            < at("Seat the relaxed spring #0"),
+        "{out}"
+    );
+    let roof = "    let roof = reference(move(box(80mm, 60mm, 6mm), -16mm, -18mm, 60mm));
+    let hung = move(marker, 0mm, 0mm, 60mm);
+    attach(provide(base.roof, Seat { d: 1mm }, hung), provide(roof.base, Seat { d: 1mm }, hung));
+    place(roof);
+";
+    let (out, _) = assemble(&machine(roof, ", roof"), 3);
+    assert!(!verdict(&out).starts_with("ORDERED:"), "{out}");
+}
+
 // Value: protects=a member inserted after a compression spring, straight down through the coil
 // (its round shank clears the coil, its box's corners do not), is no obstacle: the order is found
 // with the plug last; fails_when=the general-spring approach check keeps the swept box's verdict
@@ -1190,7 +1320,8 @@ fn the_bolts_that_tie_a_group_to_a_reference_go_in_after_it() {
         "2. Pre-assemble `plate`, `socket` on their own",
         "3. Mount `socket` through `plate`",
         "5. Insert the pre-assembled group (`plate` with 1 more part(s)) as one unit",
-        "6. Put in 2 x ISO 4762 M3x8 and tighten: they hold `plate` to `field`",
+        "9. Set the machine, as it is now, into its place in `field`",
+        "10. Put in 2 x ISO 4762 M3x8 and tighten: they hold `plate` to `field`",
     ];
     for step in steps {
         assert!(out.contains(step), "no {step:?}: {out}");
