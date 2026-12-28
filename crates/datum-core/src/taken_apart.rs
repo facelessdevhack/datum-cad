@@ -159,7 +159,7 @@ fn as_built(design: &Design, shape: ShapeId) -> ShapeId {
 /// What is still to be listed.
 enum Next {
     /// A body or a group, the way to it, and which parts of its group (or which member) it is.
-    One(Body, Way, Vec<usize>),
+    One(Box<Body>, Way, Vec<usize>),
     /// The end of a group.
     End(usize),
 }
@@ -194,7 +194,7 @@ impl Machine {
             too_many: false,
         };
         // The next one is the last.
-        let one = |(i, member): (usize, &Body)| Next::One(member.clone(), way, vec![i]);
+        let one = |(i, member): (usize, &Body)| Next::One(Box::new(member.clone()), way, vec![i]);
         let mut open: Vec<Next> = members.iter().enumerate().rev().map(one).collect();
         // The bodies, and what is still to be listed: a body, or more than one.
         let mut total = members.len();
@@ -229,18 +229,20 @@ impl Machine {
                 mut shapes,
             }) = moved
             else {
-                machine.bodies.push(whole);
+                machine.bodies.push(*whole);
                 continue;
             };
             let here = whole.at.compose(&moved);
-            let part = |shape, copy, local: Transform, way: Way| Body {
-                shape,
-                member: whole.member,
-                group: Some(group),
-                copy,
-                local,
-                at: here.compose(&local),
-                bought: way.buys(design, shape),
+            let part = |shape, copy, local: Transform, way: Way| {
+                Box::new(Body {
+                    shape,
+                    member: whole.member,
+                    group: Some(group),
+                    copy,
+                    local,
+                    at: here.compose(&local),
+                    bought: way.buys(design, shape),
+                })
             };
             let mut parts = Vec::new();
             let mut count = 0;
@@ -284,7 +286,7 @@ impl Machine {
             }
             let start = machine.bodies.len();
             machine.groups.push(Group {
-                whole,
+                whole: *whole,
                 of,
                 moved,
                 shapes,
