@@ -87,9 +87,7 @@ fn the_ok_of_an_assembly_with_connectors_not_checked_says_of_what_it_speaks() {
         assert!(ok && !text.contains("note:"), "{text}");
     }
     let emit = "emit assembly(base, lid); emit mark(0mm);";
-    let other = "bolt(provide(box(9mm, 9mm, 9mm).wall, Hole { d: 2.5mm }, mark(-10mm)),
-         provide(box(8mm, 8mm, 8mm).wall, Hole { d: 3.4mm }, mark(-10mm)), cap_screw(M3, 30));
-    let a = box(7mm, 7mm, 7mm); let b = box(6mm, 6mm, 6mm);
+    let other = "let a = box(7mm, 7mm, 7mm); let b = box(6mm, 6mm, 6mm);
     glue(provide(a.side, Hole { d: 2mm }, mark(3mm)), provide(b.side, Hole { d: 2mm }, mark(3mm)));";
     for command in [&["assembly"][..], &["assembly", "--json"]] {
         let (ok, text) = run(command, &format!("of-{}", command.len()), other, emit);

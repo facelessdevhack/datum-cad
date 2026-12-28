@@ -4381,7 +4381,7 @@ mod tests {
         let d = errors[0];
         assert_eq!(d.code.as_deref(), Some("E0368"));
         assert_eq!(&src[d.span.start..d.span.end], "screw(hole, th())");
-        assert!(d.message.contains("printed screw"), "{}", d.message);
+        assert!(d.message.contains("this `screw`"), "{}", d.message);
         assert!(
             d.message.contains("fused into / cut from nothing"),
             "{}",

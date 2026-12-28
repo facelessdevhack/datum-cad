@@ -4,10 +4,10 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/connector__e0368_both_sides_built_a_second_time.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1526 bytes, sha256 7637a7151e2e4a522833e329404b08aed24358acab4b30ac048c2b81c716a033
+stderr: 1526 bytes, sha256 4d73f3fc1caca1d071850e1ea209c83d0e42254e0b087b1ab2944216f764ed98
 ----- stdout -----
 ----- stderr -----
-[E0368] Error: this bolted joins two shapes that are in no emitted part: built a second time, like what `base` (part #0) and `lid` (part #1) have — each call of a builder function makes a NEW shape, so the connector holds nothing and nothing of it is checked. Bind each shape once with `let`, and use that name both where it is cut / fused into the part and in the connector
+[E0368] Error: this `bolt` joins two shapes that are in no emitted part: built a second time, like what `base` (part #0) and `lid` (part #1) have — each call of a builder function makes a NEW shape, so the connector holds nothing and nothing of it is checked. Bind each shape once with `let`, and use that name both where it is cut / fused into the part and in the connector
   at crates/datum-cli/tests/golden/negative/connector__e0368_both_sides_built_a_second_time.datum:11:5-12:97
     11 |     bolt(provide(hole(2.5mm, 2mm, 3mm).wall, Hole { d: 2.5mm }, mark(-10mm)),
     12 |          provide(hole(3.4mm, 5mm, 5mm).wall, Hole { d: 3.4mm }, mark(-10mm)), cap_screw(M3, 30));
