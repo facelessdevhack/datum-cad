@@ -54,7 +54,7 @@ pub(super) const PLACE_WORK: usize = MAX_WORK / 8;
 type Cut = (bool, usize, [u64; 2]);
 
 /// The levels of a part that are looked at at once, from the first to the last: one, or all between.
-type Band = (f64, f64);
+pub(super) type Band = (f64, f64);
 
 /// The two bodies in the frame of the axis: the part that slides, along `+z` (`up` = 1) or against
 /// it (-1), and what may stop it.
@@ -67,6 +67,16 @@ pub(super) struct Pair {
     /// Which part of the still and which of the moving body come as near to the axis as each other.
     near: Vec<(usize, usize)>,
     cuts: RefCell<BTreeMap<Cut, Option<Rc<Outline>>>>,
+    /// What the last answer rests on.
+    proofs: RefCell<Vec<Proof>>,
+}
+
+/// A point of the still and the one of the moving part that lies on it at some place and turn, each
+/// with the levels at which it is material.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Proof {
+    pub still: (Point, Band),
+    pub moving: (Point, Band),
 }
 
 /// What a place of the slide is.
@@ -87,6 +97,8 @@ pub(super) struct Meet {
     pub still: usize,
     pub moving: usize,
     pub levels: (Band, Band),
+    /// The levels that these stand for ([`Solid::same_over`]).
+    pub all: (Band, Band),
 }
 
 pub(super) fn turned([x, y]: Point, by: f64) -> Point {
@@ -180,6 +192,7 @@ impl Pair {
             keep,
             near,
             cuts: RefCell::default(),
+            proofs: RefCell::default(),
         }
     }
 
@@ -192,6 +205,11 @@ impl Pair {
     /// Which part of the machine a part of the still body is.
     pub(super) fn member(&self, still: usize) -> usize {
         self.still[still].member
+    }
+
+    /// Points in both bodies that the last answer rests on, where that was [`Place::Shut`].
+    pub(super) fn proofs(&self) -> Vec<Proof> {
+        self.proofs.take()
     }
 
     /// How far out (mm) from the axis the two bodies can meet.
@@ -247,6 +265,7 @@ impl Pair {
                             still: j,
                             moving: i,
                             levels: (one(part.same_as(u - by)), one(stop.same_as(u))),
+                            all: (one(u - by), one(u)),
                         });
                     }
                 }
@@ -341,6 +360,7 @@ impl Pair {
                         still: j,
                         moving: i,
                         levels,
+                        all: (one(u - by), one(u)),
                     };
                     out.push((known.len(), meet));
                     known.push(levels);
@@ -393,12 +413,14 @@ impl Pair {
                     at.extend([lo, hi]);
                     at.sort_by(f64::total_cmp);
                     for u in within(&at, LEVELS / 2, None) {
-                        let levels = levels(u);
+                        let all = levels(u);
+                        let levels = (part.same_over(all.0), stop.same_over(all.1));
                         if !known.contains(&levels) {
                             let meet = Meet {
                                 still: j,
                                 moving: i,
                                 levels,
+                                all,
                             };
                             out.push((known.len(), meet));
                             known.push(levels);
@@ -409,12 +431,12 @@ impl Pair {
             add(
                 (own.0.max(other.0 - by.0), own.1.min(other.1 - by.1)),
                 [faces(part, 0.0), faces(stop, -by.0), faces(stop, -by.1)].concat(),
-                &|u| (part.same_over(one(u)), stop.same_over((u + by.0, u + by.1))),
+                &|u| (one(u), (u + by.0, u + by.1)),
             );
             add(
                 (other.0.max(own.0 + by.1), other.1.min(own.1 + by.0)),
                 [faces(stop, 0.0), faces(part, by.0), faces(part, by.1)].concat(),
-                &|u| (part.same_over((u - by.1, u - by.0)), stop.same_over(one(u))),
+                &|u| ((u - by.1, u - by.0), one(u)),
             );
         }
         out.sort_by_key(|m| m.0);
@@ -488,6 +510,7 @@ impl Pair {
 
     fn look<'a>(&'a self, meets: Vec<Meet>, (work, most): (&'a mut usize, usize)) -> Look<'a> {
         *work += self.near.len();
+        self.proofs.take();
         Look {
             pair: self,
             shapes: meets.iter().map(|_| OnceCell::new()).collect(),
@@ -757,7 +780,14 @@ impl Look<'_> {
             // (One angle needs no circle.)
             *self.work += part.few() + stop.few();
             if stop.depth(common.at) >= margin {
-                open.retain(|a| part.depth(turned(from, -a.0)) < margin);
+                open.retain(|a| {
+                    let own = turned(from, -a.0);
+                    let free = part.depth(own) < margin;
+                    if !free {
+                        self.rests_on(common.meet, common.at, own);
+                    }
+                    free
+                });
             }
         } else {
             *self.work += part.size() + stop.size();
@@ -771,7 +801,23 @@ impl Look<'_> {
                     // (All of a circle meets any point of it.)
                     let all = a1 - a0 >= TAU || b1 - b0 >= TAU;
                     let turns = if all { (0.0, TAU) } else { (b0 - a1, b1 - a0) };
-                    *open = without(open, turns);
+                    let left = without(open, turns);
+                    if left != *open {
+                        // (At both ends of those turns and between them, where on the circle they meet.)
+                        for turn in [turns.0, 0.5 * (turns.0 + turns.1), turns.1] {
+                            let own = (a0 + turn, a1 + turn);
+                            let at = match (a1 - a0 >= TAU, b1 - b0 >= TAU) {
+                                (true, _) => 0.5 * (b0 + b1),
+                                (_, true) => 0.5 * (own.0 + own.1),
+                                _ => 0.5 * (b0.max(own.0) + b1.min(own.1)),
+                            };
+                            let on = |angle: f64| turned([r, 0.0], angle);
+                            let still = on(at);
+                            let still = [still[0] + aside[0], still[1] + aside[1]];
+                            self.rests_on(common.meet, still, on(at - turn));
+                        }
+                    }
+                    *open = left;
                 }
             }
         }
@@ -780,6 +826,19 @@ impl Look<'_> {
             by.push(self.pair.member(self.meets[common.meet].still));
         }
         took
+    }
+
+    /// Notes the point `still` of meet `k` and the one `own` of the moving part that came on it.
+    fn rests_on(&self, k: usize, still: Point, own: Point) {
+        let (own_at, still_at) = self.meets[k].all;
+        let proof = Proof {
+            still: (still, still_at),
+            moving: (own, own_at),
+        };
+        let mut proofs = self.pair.proofs.borrow_mut();
+        if proofs.last() != Some(&proof) {
+            proofs.push(proof);
+        }
     }
 
     /// The point deepest in both bodies, the part turned by `turn` and moved by `aside`, or the

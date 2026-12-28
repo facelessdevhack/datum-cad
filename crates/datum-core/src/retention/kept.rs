@@ -13,7 +13,7 @@
 //! A carriage that tilts along its way is not judged.
 
 use super::plan_view::Arc;
-use super::wall::{Pair, Place, MAX_WORK};
+use super::wall::{Pair, Place, Proof, MAX_WORK};
 use std::f64::consts::PI;
 
 /// The smallest play (mm) tried, and how much larger the next one is.
@@ -74,6 +74,9 @@ impl Size {
     }
 }
 
+/// Pieces of a way (mm), and what each rests on.
+pub(super) type Proofs = Vec<((f64, f64), Vec<Proof>)>;
+
 /// A box that the moving body of `pair` does not leave over the first [`Self::over`] mm of its way.
 pub(super) struct Kept {
     pair: Pair,
@@ -85,6 +88,7 @@ pub(super) struct Kept {
     ends: f64,
     work: usize,
     patience: Patience,
+    proofs: Proofs,
 }
 
 impl Kept {
@@ -99,22 +103,25 @@ impl Kept {
             ends: f64::INFINITY,
             work: 0,
             patience: QUICK,
+            proofs: Vec::new(),
         };
         if kept.look(to, size).is_none() {
             kept.patience = PATIENT;
-            [kept.play, kept.turn, kept.over, kept.ends] = kept.look(to, size)?;
+            let (best, proofs) = kept.look(to, size)?;
+            [kept.play, kept.turn, kept.over, kept.ends] = best;
+            kept.proofs = proofs;
         }
         kept.patience = PATIENT;
         Some(kept)
     }
 
-    /// Tries one box after the other. Those numbers of the one that lasts longest; with the first one
-    /// that lasts over `to` it stops. Without patience: that one or none.
-    fn look(&mut self, to: f64, size: Size) -> Option<[f64; 4]> {
+    /// Tries one box after the other. Those numbers of the one that lasts longest, and what it rests
+    /// on; with the first one that lasts over `to` it stops. Without patience: that one or none.
+    fn look(&mut self, to: f64, size: Size) -> Option<([f64; 4], Proofs)> {
         let mut turns: Vec<f64> = TURNS[..size.turns].iter().map(|t| t.to_radians()).collect();
         turns.extend(Some(size.most().1).filter(|turn| *turn >= PI));
         let here = (0.0, 0.0);
-        let mut best: Option<[f64; 4]> = None;
+        let mut best: Option<([f64; 4], Proofs)> = None;
         let mut least = 0;
         self.work = 0;
         for n in 0..size.plays {
@@ -132,6 +139,7 @@ impl Kept {
                     return best;
                 }
                 (self.turn, self.over, self.ends) = (turn, 0.0, f64::INFINITY);
+                self.proofs.clear();
                 if !self.side(here, &[(-turn, turn)], true) {
                     break;
                 }
@@ -141,10 +149,10 @@ impl Kept {
                 let lasts = self.reaches(to);
                 let this = [self.play, self.turn, self.over, self.ends];
                 if lasts {
-                    return Some(this);
+                    return Some((this, self.proofs.clone()));
                 }
-                if self.patience.pieces > 1 && best.is_none_or(|b| self.over > b[2]) {
-                    best = Some(this);
+                if self.patience.pieces > 1 && best.as_ref().is_none_or(|b| self.over > b.0[2]) {
+                    best = Some((this, self.proofs.clone()));
                 }
             }
         }
@@ -154,6 +162,11 @@ impl Kept {
     /// Over how much of its way (mm) it is shown to stay in the box, so far.
     pub(super) fn over(&self) -> f64 {
         self.over
+    }
+
+    /// The pieces of its way (mm) it is shown for, each with what that rests on.
+    pub(super) fn proofs(&self) -> &Proofs {
+        &self.proofs
     }
 
     /// Whether it stays in the box over the first `s` mm of its way.
@@ -186,7 +199,20 @@ impl Kept {
     /// Whether the edge of the box is shut all along `way`.
     fn shut(&mut self, way: (f64, f64)) -> bool {
         let turn = self.turn;
-        self.ends_at(way, turn) && self.side(way, &[(-turn, turn)], true)
+        if !self.ends_at(way, turn) {
+            return false;
+        }
+        let mut proofs = if turn >= PI {
+            Vec::new()
+        } else {
+            self.pair.proofs()
+        };
+        let shut = self.side(way, &[(-turn, turn)], true);
+        if shut {
+            proofs.extend(self.pair.proofs());
+            self.proofs.push((way, proofs));
+        }
+        shut
     }
 
     /// Whether it cannot turn farther than by `turn` either way, all along `way`.

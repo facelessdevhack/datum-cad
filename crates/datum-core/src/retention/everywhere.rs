@@ -3,10 +3,10 @@
 //! does, an angle at which it comes off.
 
 use super::bore::{placed, Rod};
-use super::kept::{Kept, SIZES};
+use super::kept::{Kept, Proofs, SIZES};
 use super::plan_view::{Arc, Extent, Solid};
 use super::slide_off::Scene;
-use super::wall::{Pair, Place, Slid, MAX_WORK, PLACE_WORK};
+use super::wall::{Pair, Place, Proof, Slid, MAX_WORK, PLACE_WORK};
 use super::{boxes_overlap, way_round};
 use crate::assembly::Transform;
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
@@ -75,6 +75,8 @@ pub(super) struct Everywhere<'a> {
     to: f64,
     /// The play of a `rail`'s carriage, where that was looked for ([`Self::keep`]).
     kept: Option<Kept>,
+    /// What the last wall that was found rests on.
+    rests: Vec<Proof>,
     /// Both bodies, once all of them were read.
     pair: Option<Pair>,
     pub(super) work: usize,
@@ -94,6 +96,7 @@ impl<'a> Everywhere<'a> {
             turns,
             to,
             kept: None,
+            rests: Vec::new(),
             pair: None,
             work: 0,
         }
@@ -129,6 +132,13 @@ impl<'a> Everywhere<'a> {
         }
         let kept = self.kept.as_ref()?;
         Some((kept.turn, kept.over()))
+    }
+
+    /// What the wall found after `at` mm rests on, piece by piece of the way: the box, then the wall.
+    pub(super) fn rests_on(&self, at: f64) -> Proofs {
+        let kept = self.kept.iter().flat_map(|kept| kept.proofs());
+        let wall = ((at, at), self.rests.clone());
+        kept.cloned().chain([wall]).collect()
     }
 
     /// The claimant's body and the `stops`: the parts of both that may meet at all.
@@ -250,6 +260,7 @@ impl<'a> Everywhere<'a> {
             };
             match pair.at(s, (&turns, room), (&mut self.work, most)) {
                 Place::Shut(by) => {
+                    self.rests = pair.proofs();
                     // (Several may hold it here: the one it runs into first is the one to name.)
                     let first = self.slide.stops.first().copied();
                     let met = first.filter(|&m| {
@@ -483,7 +494,7 @@ fn mesh_of(backend: &mut impl GeometryBackend, h: Handle) -> Option<MeshInstance
 
 impl Slide<'_> {
     /// Along the pin frame's `+Z` (1) or against it (-1).
-    fn up(&self) -> f64 {
+    pub(super) fn up(&self) -> f64 {
         let z = self.frame.z_axis();
         let along: f64 = (0..3).map(|i| z[i] * self.d[i]).sum();
         if along > 0.0 {

@@ -1,14 +1,22 @@
 //! What holds the carriage of a `rail`, read on the finished bodies alone: how far its play lets it
 //! move and turn across its way ([`super::kept`]), and what is in the way of all of that.
 
+use super::body::Body;
 use super::everywhere::{self, Everywhere, Gap, Slide, Source};
+use super::kept::Proofs;
 use super::plan_view::{self, Extent};
+use super::{merge_spans, project, spans_of};
 use crate::assembly::Transform;
 use crate::geom::GeometryBackend;
+use std::cmp::Ordering;
 use std::f64::consts::PI;
 
 /// How many steps a unit of a direction has: what is less comes from the way a locator is turned.
 const STEPS: f64 = 1e12;
+/// How near (mm) to a level the end of a stretch of material is on it.
+const NEAR_MM: f64 = 0.02;
+/// Where (mm) beside a point it is asked for with a ray.
+const BESIDE_MM: [[f64; 2]; 2] = [[0.0, 0.0], [3e-3, 2e-3]];
 
 /// The slide of a `rail`'s claimant.
 pub(super) struct Carriage<'a> {
@@ -73,11 +81,89 @@ pub(super) fn held(
         return Held::Unknown;
     };
     match all.wall(source, carriage.from) {
-        Ok((by, at)) => Held::By(by, at),
+        Ok((by, at)) => {
+            let bodies = (own, [guided.1, carriage.stops].concat());
+            match exact(
+                source,
+                &frame,
+                (bodies.0, &bodies.1),
+                slide.up(),
+                &all.rests_on(at),
+            ) {
+                Some(over) if over >= at => Held::By(by, at),
+                Some(over) if over < carriage.from => Held::Ends(over),
+                _ => Held::Unknown,
+            }
+        }
         Err(_) if turn >= PI => Held::Turns,
         Err(Gap::Open) if over < carriage.from => Held::Ends(over),
         Err(gap) => Held::Passes(gap),
     }
+}
+
+/// Over how much of its way (mm) the material that `proofs` rest on is there: they are read from
+/// meshes, which may miss a short opening in a long face, and held against exact rays along the way.
+/// `None` where that cannot be read.
+fn exact(
+    source: &mut Source<impl GeometryBackend>,
+    frame: &Transform,
+    (moving, still): (&[usize], &[usize]),
+    up: f64,
+    proofs: &Proofs,
+) -> Option<f64> {
+    let (handles, boxes) = (source.scene.handles, source.scene.bboxes);
+    let z = frame.z_axis();
+    let below = boxes.iter().flatten().map(|b| project(b, z).0);
+    let below = below.fold(f64::INFINITY, f64::min) - 1.0;
+    let from = below - (0..3).map(|i| frame.trans[i] * z[i]).sum::<f64>();
+    let mut over = f64::INFINITY;
+    let mut spent = 0;
+    for (of, slides) in [(still, false), (moving, true)] {
+        let mut members = of.to_vec();
+        members.sort_unstable();
+        members.dedup();
+        let body = Body::of(members, handles, boxes)?;
+        // Each point with its levels in the order the way comes to them, and where that begins.
+        let mut asked: Vec<([f64; 2], (f64, f64), f64)> = Vec::new();
+        for ((start, _), rests) in proofs {
+            for proof in rests {
+                let (p, (lo, hi)) = if slides { proof.moving } else { proof.still };
+                let on = (up > 0.0) != slides;
+                asked.push((p, if on { (lo, hi) } else { (hi, lo) }, *start));
+            }
+        }
+        let key = |a: &([f64; 2], (f64, f64), f64)| [a.0[0], a.0[1], a.1 .0, a.1 .1, a.2];
+        asked.sort_by(|a, b| {
+            let both = key(a).into_iter().zip(key(b));
+            both.fold(Ordering::Equal, |so, (x, y)| so.then(x.total_cmp(&y)))
+        });
+        asked.dedup();
+        // Two rays each: one that only touches an edge tells nothing.
+        let ray = |a: &([f64; 2], (f64, f64), f64)| {
+            BESIDE_MM.map(|by| {
+                let p = frame.apply([a.0[0] + by[0], a.0[1] + by[1], from]);
+                [p[0], p[1], p[2], z[0], z[1], z[2]]
+            })
+        };
+        let rays: Vec<[f64; 6]> = asked.iter().flat_map(ray).collect();
+        let hits = body.hits(source.backend, &rays, &mut spent)?;
+        // How far on from the level `a` towards `b` there is material without a break.
+        let runs = |hit: &Option<Vec<f64>>, (a, b): (f64, f64)| -> Option<f64> {
+            let hit = hit.as_ref().filter(|hit| hit.len() % 2 == 0)?;
+            let spans = merge_spans(spans_of(hit)).into_iter();
+            let mut spans = spans.map(|s| (from + s.0 - NEAR_MM, from + s.1 + NEAR_MM));
+            let (lo, hi) = spans.find(|s| s.0 <= a && a <= s.1)?;
+            let all = lo <= b && b <= hi;
+            let end = if a <= b { hi } else { lo };
+            Some(if all { f64::INFINITY } else { (end - a).abs() })
+        };
+        for ((_, levels, start), hits) in asked.iter().zip(hits.chunks(BESIDE_MM.len())) {
+            let far = hits.iter().filter_map(|hit| runs(hit, *levels));
+            let far = far.reduce(f64::max).unwrap_or(-2.0 * NEAR_MM);
+            over = over.min(start + far);
+        }
+    }
+    Some(over)
 }
 
 /// The unit direction `d` without what the round-off of its locator adds to it.
