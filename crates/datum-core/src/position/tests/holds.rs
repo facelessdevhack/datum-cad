@@ -182,3 +182,25 @@ fn a_loop_through_one_bolt_is_not_known() {
         assert_eq!(got, [want], "{says}");
     }
 }
+
+// Value: protects=a plunger that a spring holds up is not said to stand where a joint could put it;
+// fails_when=a stated position is taken for the settled one, and the wrong one passes.
+#[test]
+fn what_a_spring_holds_is_not_judged_on_the_joints() {
+    let src = include_str!("../../../../../examples/spring_plunger.datum");
+    let end = "    return assembly(base, moving, cap);";
+    assert!(src.contains(end));
+    for (z, drive) in [(0, ", (g, c, 0mm)"), (3, ", (g, c, 3mm)"), (3, "")] {
+        let at = |z| format!("move(cylinder(1mm, 1mm, datum_z()), 40mm, 12mm, {z}mm)");
+        let more = format!(
+            "    let want = provide(base.want, Seat {{ d: 1mm }}, {});\n    \
+             let on = provide(moving.on, Seat {{ d: 1mm }}, {});\n",
+            at(32 + z),
+            at(0)
+        ) + &ask(&format!("point_distance(want, on{drive}) <= 0.05mm"));
+        let all = verdicts(&src.replace(end, &(more + end)));
+        let v = all.last().expect("a verdict");
+        assert_eq!(v.status, Indeterminate, "{v:?}");
+        assert!(v.detail.contains("springs, stops or loads"), "{v:?}");
+    }
+}

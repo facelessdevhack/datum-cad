@@ -345,9 +345,12 @@ impl Assembly<'_> {
             // (An error of the source: `wrong_drives`.)
             Err(((_, says), _)) => return Ok(Told::open(says)),
         };
-        if crate::spring_statics::requested(&self.design) {
-            let says = "springs, stops or loads decide where the parts stand: this is not judged \
-                        on the joints alone";
+        let forces = crate::spring_statics::requested(&self.design)
+            && crate::spring_statics::has_forces(&self.design, &self.graph);
+        if forces {
+            let says = "springs, stops or loads decide where the parts stand, and this word follows \
+                        the joints alone. In the settled pose `clearance(a, b)` measures between two \
+                        parts";
             return Ok(Told::open(says));
         }
         let ask = Ask { a, b, line, pred };
