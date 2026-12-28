@@ -2920,11 +2920,12 @@ fn answer_probe(a: &crate::geom::PairAnswer) -> Probe {
     }
 }
 
-/// The common volume `v` of two bodies whose separation `d` does not show them apart
-/// ([`volume_probe`]). A separation that could not be measured is no nearest one.
+/// The common volume `v` (mm³) of two bodies whose separation `d` (mm) does not show them apart
+/// ([`volume_probe`]). Where neither tells that they meet, no gap was seen.
 fn touching(d: Option<f64>, v: f64) -> Probe {
+    let meet = d.is_some_and(f64::is_finite) || v > crate::discharge::NEAR_BOUNDARY_EPSILON;
     match volume_probe(v) {
-        Probe::Clear { bound, overlap, .. } if !d.is_some_and(f64::is_finite) => Probe::Clear {
+        Probe::Clear { bound, overlap, .. } if !meet => Probe::Clear {
             bound,
             seen: None,
             overlap,
@@ -5820,13 +5821,15 @@ fn main() {
     // seen; why_new=no kernel here fails on a distance; seam=touching; no_claim=what OCCT returns
     #[test]
     fn a_contact_without_a_distance_is_no_measured_gap() {
-        let told = |d| match touching(d, 0.0) {
+        let told = |d, v| match touching(d, v) {
             Probe::Clear { bound, seen, .. } => (bound, seen),
             p => panic!("{p:?}"),
         };
-        assert_eq!(told(Some(0.0)), (0.0, Some(0.0)));
-        assert_eq!(told(None), (0.0, None));
-        assert_eq!(told(Some(f64::NAN)), (0.0, None));
+        assert_eq!(told(Some(0.0), 0.0), (0.0, Some(0.0)));
+        assert_eq!(told(None, 0.0), (0.0, None));
+        assert_eq!(told(Some(f64::NAN), 0.0), (0.0, None));
+        // They overlap: that tells it as well.
+        assert_eq!(told(None, 0.004), (0.0, Some(0.0)));
         assert_eq!(touching(None, 1.0), Probe::Collide(1.0));
     }
 
