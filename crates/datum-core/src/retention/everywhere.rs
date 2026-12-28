@@ -127,7 +127,6 @@ impl<'a> Everywhere<'a> {
             .filter(|(_, b)| moving.iter().any(|(_, a)| meets(a, b)))
             .map(|p| p.0)
             .collect();
-        // (All at once is faster than one by one.)
         let new = own.iter().chain(&other);
         let new = new.filter(|m| !from.seen.parts.contains_key(m));
         let handles: Vec<Handle> = new
@@ -196,8 +195,7 @@ impl<'a> Everywhere<'a> {
         if before >= self.to || self.turns.is_empty() {
             return Err(Gap::Open);
         }
-        // Mostly one part holds it, and is a wall by itself: that is found soon, and no other part has
-        // to be read for it.
+        // Each stop by itself first: a wall found so needs no other part read.
         for stop in self.first(source, before) {
             if self.work > MAX_WORK / 4 {
                 break;

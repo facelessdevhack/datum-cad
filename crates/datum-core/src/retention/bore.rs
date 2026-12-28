@@ -5,11 +5,8 @@
 //! material all round a place are a disc the pin fills there ([`discs`]). Rings of rays in the hub's
 //! wall show how far it is open at a level: the widest gap between two rays next to each other
 //! that are in material. The hub cannot leave the pin sideways where a disc is wider than the gap.
-//! So a thin end of a pin counts for as much as it is thick, a slot in a hub no ray meets is never
-//! wider than two rays are apart, and one that rays do meet still holds a thicker pin. One part or
-//! several, a step or a glued-on piece: it is one rule. A pin with a slit is as thick as it is as a
-//! whole: what is wider than the hub's opening does not leave through it, unless the wall beside
-//! that opening is so narrow that it fits into the slit.
+//! A pin with a slit is as thick as it is as a whole: what is wider than the hub's opening does not
+//! leave through it, unless the wall beside that opening is so narrow that it fits into the slit.
 //!
 //! **How loosely.** The same two numbers bound how far the pin can move sideways in the hub
 //! ([`Rod::room`]): never less than it really can. A stop must be in the way in all of it.

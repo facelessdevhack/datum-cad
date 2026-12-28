@@ -595,8 +595,7 @@ impl Look<'_> {
     fn common(&mut self, turn: f64, aside: Point, enough: f64) -> Seen {
         let mut best: Option<Common> = None;
         let back = |p: Point| turned([p[0] - aside[0], p[1] - aside[1]], -turn);
-        // What is too little here, but not by much, does for a smaller stretch, and that is found faster
-        // than something better.
+        // What is too little here, but not by much, does for a smaller stretch.
         let good = if enough > LEAST_MM {
             NEARLY * enough
         } else {
@@ -726,7 +725,6 @@ fn scan(
         if deep > 0.0 {
             starts.push((deep, p));
         }
-        // (One this deep has mostly enough of both beside it.)
         if deep > 1.5 * enough && try_from(p, deep, &mut work) {
             return (work, best);
         }
