@@ -18,7 +18,10 @@
 //! The closest member is the owner. Where two are equally close, the connector could mean either:
 //! if they stand to each other as they were built (the halves of a body that was split after its
 //! holes were cut), each puts the other part in the same place, and one is taken ([`settle`]); else
-//! that is an error (`E0336`), never a choice. A `union` that the assembly takes apart is no
+//! that is an error (`E0336`), never a choice. There is nothing to choose where both sides are in
+//! the same members and each of these joins the two parts in a group inside it, in which they stand to
+//! each other alike (placed copies of a glued pair): the connector holds inside each
+//! ([`holds_inside_each`]). A `union` that the assembly takes apart is no
 //! member, but a group of them, and no copy of it takes its connector.
 //!
 //! A group INSIDE a part (a `fuse`, or a `union` that is moved, cut, … as one) is placed by its own
@@ -652,6 +655,149 @@ fn connector_shapes(design: &Design) -> Vec<[ShapeId; 2]> {
         .collect()
 }
 
+/// Whether the two sides of connector `ci` are two parts of the group `id`.
+fn joins_parts(groups: &BTreeMap<ShapeId, Group>, id: ShapeId, ci: usize) -> bool {
+    let sides = groups.get(&id).and_then(|g| g.sides.get(ci));
+    sides.is_some_and(
+        |s| matches!([s[0].by, s[1].by], [Owner::Member(a), Owner::Member(b)] if a != b),
+    )
+}
+
+/// Per shape in the material of `from` (they included) how often connector `ci` is made in it:
+/// once in each group that joins its two sides. A group has each thing in it once, however it is
+/// bound (as an assembly has each member once, [`crate::assembly::parts_of`]).
+fn made_in(
+    design: &Design,
+    groups: &BTreeMap<ShapeId, Group>,
+    ci: usize,
+    from: &[ShapeId],
+) -> BTreeMap<ShapeId, usize> {
+    let mut within: BTreeMap<ShapeId, BTreeSet<ShapeId>> = BTreeMap::new();
+    let mut open = from.to_vec();
+    while let Some(id) = open.pop() {
+        let Some(shape) = design.shapes.get(id.0) else {
+            continue;
+        };
+        if within.contains_key(&id) {
+            continue;
+        }
+        // (Not the group that a seated one stands for: it is the same one.)
+        let mut inner: Vec<ShapeId> = match is_group(shape) {
+            true => shape.inputs.clone(),
+            false => operands(design, shape)
+                .filter(|(step, _)| *step != Step::Tool)
+                .map(|(_, input)| input)
+                .collect(),
+        };
+        let mut parts = BTreeSet::new();
+        let mut taken_apart = BTreeSet::new();
+        while let Some(part) = inner.pop() {
+            let apart = design
+                .shapes
+                .get(part.0)
+                .filter(|p| is_group(shape) && is_group(p) && !joins_parts(groups, part, ci));
+            match apart {
+                Some(group) if taken_apart.insert(part) => inner.extend(&group.inputs),
+                Some(_) => {}
+                None => drop(parts.insert(part)),
+            }
+        }
+        open.extend(&parts);
+        within.insert(id, parts);
+    }
+    // (A shape's operands have smaller ids.)
+    let mut made = BTreeMap::new();
+    for (id, parts) in within {
+        let in_parts = parts.iter().filter_map(|p| made.get(p).copied());
+        let here = usize::from(joins_parts(groups, id, ci));
+        made.insert(id, in_parts.fold(here, usize::saturating_add));
+    }
+    made
+}
+
+/// How often each connector that holds inside placed copies ([`holds_inside_each`]) is made: as
+/// many times as that deliverable of `roots` with the most of them has it.
+pub(crate) fn copies_made(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, usize> {
+    let mut made = BTreeMap::new();
+    if design.connectors.is_empty() {
+        return made;
+    }
+    let joined = Joined::new(design, roots);
+    let connectors: BTreeSet<usize> = joined.inside.iter().map(|&(_, ci)| ci).collect();
+    for ci in connectors {
+        let in_root = |root: &ShapeId| {
+            let found = made_in(design, &joined.groups, ci, &[*root]);
+            found.get(root).copied()
+        };
+        let most = roots.iter().filter_map(in_root).max();
+        made.insert(ci, most.unwrap_or(0).max(1));
+    }
+    made
+}
+
+/// Whether connector `ci` of `graph` joins no two of its members, but two parts inside each of those
+/// it could mean: both sides (`sides`, on the shapes `on`) are material of the same members, the
+/// material of each of these has one of the `groups` in which the two sides are two parts, and the
+/// two stand to each other the same way in all of these groups.
+fn holds_inside_each(
+    design: &Design,
+    groups: &BTreeMap<ShapeId, Group>,
+    graph: &AssemblyGraph,
+    ci: usize,
+    sides: &[Held; 2],
+    on: &[ShapeId; 2],
+) -> bool {
+    // (A kinship of `KINDS` or more goes through a tool.)
+    let is_material = |h: &Held| matches!(h.by, Owner::Several(..)) && h.kinship < KINDS;
+    if !sides.iter().all(is_material) {
+        return false;
+    }
+    let [members, others] = on.map(|shape| closest_members(design, graph, shape));
+    if members != others {
+        return false;
+    }
+    let members = members.iter().filter_map(|&m| graph.parts.get(m));
+    let members: Vec<ShapeId> = members.map(|p| p.shape).collect();
+    let made = made_in(design, groups, ci, &members);
+    let has_it = |m: &ShapeId| made.get(m).is_some_and(|&n| n > 0);
+    members.iter().all(has_it) && stands_alike(design, groups, ci, made.keys().copied())
+}
+
+/// Whether the two sides of connector `ci` stand to each other the same way in all of those shapes
+/// of `among` that are groups joining them. (No, where that cannot be told of two different ones.)
+fn stands_alike(
+    design: &Design,
+    groups: &BTreeMap<ShapeId, Group>,
+    ci: usize,
+    among: impl Iterator<Item = ShapeId>,
+) -> bool {
+    let joining: Vec<ShapeId> = among.filter(|&id| joins_parts(groups, id, ci)).collect();
+    let [first, rest @ ..] = &joining[..] else {
+        return true;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(conn) = design.connectors.get(ci) else {
+        return false;
+    };
+    // The second side's frame as the first side's has it.
+    let between = |group: ShapeId| {
+        let frame = |i| {
+            let found = crate::assembly::interface_member_frame(design, i, group);
+            found.ok().flatten()
+        };
+        Some(frame(conn.a)?.inverse().compose(&frame(conn.b)?))
+    };
+    let Some(wanted) = between(*first) else {
+        return false;
+    };
+    let alike = |&group: &ShapeId| {
+        between(group).is_some_and(|here| apart(&wanted, &here, [0.0; 3]).is_none())
+    };
+    rest.iter().all(alike)
+}
+
 /// The errors of the connectors that do not do what they say in one of the deliverables `roots`:
 /// see the module docs. Each connector is named once for each code. `solved` has the pose of each
 /// deliverable's graph, so that none is solved twice. The second list is for the connectors that join
@@ -948,10 +1094,12 @@ fn of_deliverable(
             at.unwrap_or(Transform::IDENTITY)
         };
         let unsolved = (!is_assembly).then_some(id);
-        let elsewhere = match is_assembly {
+        let mut elsewhere = match is_assembly {
             true => BTreeSet::new(),
             false => joined.followed_elsewhere(design, id, group),
         };
+        let inside = joined.inside.range((id, 0)..=(id, usize::MAX));
+        elsewhere.extend(inside.map(|&(_, connector)| connector));
         diags.extend(unclear_owners(design, group, unsolved, &elsewhere, &pose));
         for (members, joined) in group.joined(&elsewhere) {
             // (Those that are joined to the first part.)
@@ -1369,6 +1517,9 @@ struct Joined {
     /// For each connector the groups of the deliverables in which it joins two parts, and these; or all that
     /// it could join, where that is not clear (`E0336`).
     by: BTreeMap<usize, BTreeMap<ShapeId, Vec<ShapeId>>>,
+    /// The groups of the deliverables and the connectors that hold inside each of their parts
+    /// ([`holds_inside_each`]); such a connector joins nothing in the group itself.
+    inside: BTreeSet<(ShapeId, usize)>,
     /// The connectors whose sides some group of the deliverables has, but not both in one part.
     between: BTreeSet<usize>,
 }
@@ -1379,6 +1530,7 @@ impl Joined {
         let groups = joined_groups(design, &shapes);
         let mut by: BTreeMap<usize, BTreeMap<ShapeId, Vec<ShapeId>>> = BTreeMap::new();
         let mut between = BTreeSet::new();
+        let mut inside = BTreeSet::new();
         let mut seen = BTreeSet::new();
         for &root in roots.iter().filter(|r| seen.insert(**r)) {
             for id in groups_in(design, root) {
@@ -1390,6 +1542,10 @@ impl Joined {
                     let is_one = this == other && this.member().is_some();
                     if !is_one && ![this, other].contains(&Owner::Missing) {
                         between.insert(connector);
+                    }
+                    if holds_inside_each(design, &groups, graph, connector, held, on) {
+                        inside.insert((id, connector));
+                        continue;
                     }
                     let holders = |side: usize| match held[side].by {
                         Owner::Member(m) => vec![m],
@@ -1410,6 +1566,7 @@ impl Joined {
             shapes,
             groups,
             by,
+            inside,
             between,
         }
     }

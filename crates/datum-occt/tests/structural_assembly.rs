@@ -91,6 +91,7 @@ fn a_member_s_share_of_a_region_the_mesh_misses_is_under_resolved() {
         }],
         interface: FemInterfaceModel::Tied,
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: Vec::new(),
         contact_distance: 0.3,
         mesh: FemMeshSpec {

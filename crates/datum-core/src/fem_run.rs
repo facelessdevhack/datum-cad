@@ -669,6 +669,7 @@ fn assemble_assembly_case(
     }
     let mut fasteners: Vec<FemFastener> = Vec::new();
     let mut bonded: Vec<(usize, usize)> = Vec::new();
+    let mut joined: Vec<(usize, usize, String)> = Vec::new();
     let (mut n_screw, mut n_bolt) = (0usize, 0usize);
     for e in &graph.edges {
         let Some(conn) = design.connectors.get(e.connector) else {
@@ -677,6 +678,7 @@ fn assemble_assembly_case(
         let (Some(a), Some(b)) = (index_of[e.a], index_of[e.b]) else {
             continue; // a reference member: environment, not structure
         };
+        joined.push((a.min(b), a.max(b), conn.kind.name().to_string()));
         match conn.kind {
             ConnectorKind::Glued | ConnectorKind::PanelMount => bonded.push((a.min(b), a.max(b))),
             ConnectorKind::Screw { screw } => {
@@ -870,6 +872,7 @@ fn assemble_assembly_case(
         forces,
         interface,
         bonded,
+        joined,
         fasteners,
         contact_distance: (CONTACT_DISTANCE_FACTOR * clearance).max(CONTACT_DISTANCE_FLOOR),
         mesh: FemMeshSpec {

@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.24.0] - 2026-12-28
+
+### Added
+
+- **A design can require where a part is**, in an `obligation`: `point_distance` (a place on a part, at one drive position or over the whole motion),
+  `frame_angle` (a part never turns) and `backtrack` (a part only ever goes one way). It is proven over the whole motion, not sampled, and assumes joints
+  without play. A failure says how far off the place is, in which direction and where the drive stands. What cannot be shown is undecided, never a pass
+  (`LANGUAGE.md` §9.8).
+- `datum check` decides them without geometry; `verify` and `assembly` say the same line. A broken one also stops `build -o`, `export` and
+  `assembly -o` before anything is written, unless `--no-check-obligations` is given (`build`, `export`).
+- New errors E0787 (no place or no direction), E0788 (no joint that drives) and E0789 (drive position outside its range).
+
+## [0.46.23.0] - 2026-12-28
+
+### Fixed
+
+- **Two placed copies of a glued or bolted pair are accepted** (`assembly(move(pair, …), move(pair, …))`). They were refused with E0336, although
+  the connector joins the two parts inside each copy. E0336 stays where one of several parts has to be chosen (#372).
+- `datum bom` lists the screws, nuts and adhesive of such a pair once for each copy.
+
+## [0.46.22.0] - 2026-12-28
+
+### Changed
+
+- **`datum simulate` finds every joint of an assembly, also one that is smaller than an element.** Such a joint was missed without a word: the part
+  under it had 0 MPa, and the assembly passed. Now every overlap counts, a narrow joint gets a finer mesh, and a joint that is still not found is
+  undecided (`W0810`). Joints have their whole area, so safety factors and contact pressures of joined parts can change (#411).
+- A part of an assembly that the load does not reach is named (`W0817`).
+
+### Fixed
+
+- **`joint_gap` compares each place of a joint with itself.** It compared the largest gap of each mesh, whichever joint it came from. A place that
+  touches and was not measured on both meshes can no longer pass (`W0808`) (#416).
+- The result of an assembly no longer depends on which part is named first. Pins of 12 mm bent 10 to 15 % differently.
+
 ## [0.46.21.0] - 2026-12-28
 
 ### Changed
