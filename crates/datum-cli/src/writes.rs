@@ -9,7 +9,6 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use datum_core::module::{canonicalize_existing_prefix, AssetPath};
 use datum_core::pipeline::CompileResult;
@@ -27,21 +26,36 @@ struct Input {
     /// Canonical.
     path: PathBuf,
     disk: Option<(u64, u64)>,
-    kept: Kept,
+    /// Open, so that the disk cannot give the number to a later file. `None` past
+    /// [`held_at_most`], or where it cannot be opened: then the number alone tells.
+    _held: Option<Arc<File>>,
 }
 
-/// What keeps [`Input::disk`] from being taken for a later file that the disk gives the freed number.
-#[derive(Clone, Debug)]
-enum Kept {
-    /// The file is open, so its number is not free.
-    Open { _file: Arc<File> },
-    /// When the file was made, where the disk says. Not when it was changed: a rename or a hard
-    /// link sets that.
-    Born(Option<SystemTime>),
-}
-
-/// So many sources are held open. A process may have 1024 files open, on macOS 256.
+/// So many sources are held open at most.
 const HELD: usize = 128;
+
+/// A quarter of `open_files`, the files a process may have open at once: the rest is for the
+/// command itself.
+#[cfg(unix)]
+fn share(open_files: libc::rlim_t) -> usize {
+    usize::try_from(open_files / 4).map_or(HELD, |quarter| quarter.min(HELD))
+}
+
+#[cfg(unix)]
+fn held_at_most() -> usize {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the call writes into `limit` only.
+    let told = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0;
+    share(if told { limit.rlim_cur } else { 0 })
+}
+
+#[cfg(not(unix))]
+fn held_at_most() -> usize {
+    0
+}
 
 /// `path` held open, without waiting for the writer of a pipe and without the right to read.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -147,26 +161,22 @@ impl Inputs {
         all.extend(assets);
 
         let mut inputs = Inputs::default();
+        let most = held_at_most();
         for file in all {
             for on_the_way in file.ancestors().filter(|p| !p.as_os_str().is_empty()) {
                 if std::fs::symlink_metadata(on_the_way).is_ok_and(|m| m.is_symlink()) {
                     inputs.links.insert(entry(on_the_way));
                 }
             }
-            let held = (inputs.files.len() < HELD).then(|| hold(&file)).flatten();
+            let held = (inputs.files.len() < most).then(|| hold(&file)).flatten();
             let meta = match &held {
                 Some(held) => held.metadata(),
                 None => std::fs::metadata(&file),
             };
             if let (Ok(path), Ok(meta)) = (std::fs::canonicalize(&file), meta) {
-                let kept = match held {
-                    Some(held) => Kept::Open {
-                        _file: Arc::new(held),
-                    },
-                    None => Kept::Born(meta.created().ok()),
-                };
                 let disk = disk(&meta);
-                inputs.files.push(Input { path, disk, kept });
+                let _held = held.map(Arc::new);
+                inputs.files.push(Input { path, disk, _held });
             }
         }
         inputs
@@ -178,12 +188,8 @@ impl Inputs {
             return false;
         };
         (self.files.iter()).any(|input| {
-            let as_read = input.disk == Some(it)
-                && match input.kept {
-                    Kept::Open { .. } | Kept::Born(None) => true,
-                    Kept::Born(born) => born == meta.created().ok(),
-                };
-            as_read || std::fs::metadata(&input.path).is_ok_and(|now| disk(&now) == Some(it))
+            input.disk == Some(it)
+                || std::fs::metadata(&input.path).is_ok_and(|now| disk(&now) == Some(it))
         })
     }
 
@@ -355,15 +361,18 @@ mod tests {
     }
 
     #[test]
-    fn a_number_given_to_a_later_file_does_not_make_it_a_source() {
-        let (dir, design, mut inputs) = design();
-        let later = dir.path().join("bodies.json");
-        std::fs::write(&later, "of this run").unwrap();
+    fn a_removed_source_keeps_its_number_to_itself() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (_dir, design, inputs) = design();
         std::fs::remove_file(design).unwrap();
-        // Not held, as past [`HELD`] or where it cannot be opened, and born before `later`.
-        inputs.files[0].disk = disk(&std::fs::metadata(&later).unwrap());
-        inputs.files[0].kept = Kept::Born(Some(SystemTime::UNIX_EPOCH));
-        assert!(!inputs.hit(&later));
+        let held = inputs.files[0]._held.as_ref().unwrap().metadata().unwrap();
+        assert_eq!((held.nlink(), disk(&held)), (0, inputs.files[0].disk));
+    }
+
+    #[test]
+    fn a_quarter_of_the_open_files_are_held_at_most() {
+        let limits = [0, 64, 256, 1024, libc::RLIM_INFINITY];
+        assert_eq!(limits.map(share), [0, 16, 64, 128, 128]);
     }
 
     #[test]
