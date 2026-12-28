@@ -53,7 +53,7 @@ pub trait FacetClassifier {
 
 /// The classifier used when none is supplied ([`crate::Engine::analyze`]):
 /// every [`FacetSelector::External`] selector fails with
-/// [`FemError::SelectorFailed`] — never an empty (false-PASS) selection.
+/// [`FemError::SelectorFailed`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoClassifier;
 
@@ -457,10 +457,7 @@ pub(crate) fn resolve_with(
         }
         // Uniform traction over the region. For a straight-sided quadratic
         // triangle the consistent nodal loads of a uniform traction are 0 at
-        // the corners and t·a/3 at each mid-edge node (∫N_i dA). Shares that
-        // would land on fixed nodes never load the structure: if they exceed
-        // MAX_FIXTURE_SHARE of the region it is an error; otherwise the full
-        // requested force is spread over the free mid-edge nodes.
+        // the corners and t·a/3 at each mid-edge node (∫N_i dA).
         let free_weight: f64 = sel
             .iter()
             .map(|&i| {

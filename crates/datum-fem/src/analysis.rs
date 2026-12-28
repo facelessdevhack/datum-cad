@@ -39,23 +39,16 @@
 //!
 //! Stress changes are measured as changes of *utilization* (stress /
 //! strength: von Mises / XY strength, interlayer equivalent / Z strength),
-//! relative to the larger governing utilization of the two meshes. When a
-//! stress governs this is its own relative change; a stress far below its
-//! share of the strength (e.g. interlayer noise of 1 MPa next to a clamp in
-//! a part loaded in-plane at 10 MPa) cannot trip the gate on noise. In an
-//! assembly the same holds across members: each member's changes are relative
-//! to at least the assembly's governing utilization (over all members), so a
-//! lightly loaded member cannot make the case NOT CONVERGED on a stress far
-//! below the one that decides `safety_factor(assembly, case)`. The
+//! relative to the larger governing utilization of the two meshes (in an
+//! assembly: at least the governing utilization over all members). The
 //! deflection change is relative to the larger of the two deflections.
 //!
 //! ## Singular edges: peaks that keep rising never govern
 //!
-//! The gate judges the stresses OUTSIDE the edge zones (fixture / joint rims
-//! and sharp re-entrant edges within one base mesh size, see
-//! [`crate::solve`]). Each EDGE's zone is then judged on its own — per edge
-//! group (a fixture's rim, one side of a joint face, one corner), never per
-//! kind: a singular clamp edge decides nothing about a stress next to another
+//! The gate judges the stresses OUTSIDE the edge zones (at fixture / joint rims
+//! and sharp re-entrant edges; their width: see the crate docs). Each EDGE's zone
+//! is then judged on its own — per edge group (a fixture's rim, one side of a
+//! joint face, one corner), never per kind: a singular clamp edge decides nothing about a stress next to another
 //! fixture or corner — with the same signed utilization change `δ` of its peak
 //! (relative to the larger of its two levels) and the same stress tolerance
 //! `t`. The two meshes' groups of one edge are matched by where their edges lie
@@ -94,10 +87,6 @@
 //!   both levels) is below the governing one it is listed in
 //!   [`Reported::edge_peaks`] with its location, stress and growth (a warning
 //!   upstream).
-//!
-//! The stresses just outside a singular zone are still judged by the gate, so
-//! a singularity whose influence reaches past one base mesh size still makes
-//! the case NON-CONVERGED — never a number.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -357,8 +346,8 @@ impl Analysis {
     }
 }
 
-/// Signed change `(refined − coarse) / scale`; non-finite inputs or a NaN
-/// give `+∞` (refused).
+/// Signed change `(refined − coarse) / scale`: `0` for two equal values, two equal
+/// infinities included; `+∞` (refused) for any other non-finite input.
 fn signed_change(coarse: f64, refined: f64, scale: f64) -> f64 {
     if coarse == refined {
         return 0.0;
@@ -407,11 +396,7 @@ fn match_reach(coarse: &Solution, refined: &Solution) -> f64 {
 /// MUTUAL best match — each the other's most-voted zone — when, besides, most of each
 /// one's trace points lie within `reach / 2` (about the zone width) of the other's
 /// trace. Any other zone stays alone (unmatched: its own peak counts, the conservative
-/// side): a zone found on one level only (a rim island, another edge one to two mesh
-/// sizes away) or a parallel rim whose votes cross over to its neighbour's partner is
-/// never judged with another edge's zones, so its peak can never make a settled real
-/// stress there look singular. A zone with no trace point within `reach` of the other
-/// level's stays alone too.
+/// side).
 fn match_zones(
     coarse: &[&EdgeZone],
     refined: &[&EdgeZone],
@@ -599,9 +584,7 @@ pub(crate) fn governing_utilization(
 }
 
 /// [`convergence`] with the stress changes normalized by at least `floor` (an
-/// assembly's governing utilization over all its members, see
-/// [`crate::assembly`]: a member stressed far below the governing one cannot
-/// trip the gate on noise, as within one part).
+/// assembly's governing utilization over all its members).
 pub(crate) fn convergence_scaled(
     coarse: &Solution,
     refined: &Solution,
@@ -1083,7 +1066,7 @@ impl Drop for Scratch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::mesh::TetMesh;
     use crate::solve::{Field, Timings};
@@ -1091,7 +1074,7 @@ mod tests {
     const S_XY: f64 = 50.0;
     const S_Z: f64 = 30.0;
 
-    fn material() -> Material {
+    pub(crate) fn material() -> Material {
         Material {
             name: "test".into(),
             youngs_modulus: 3500.0,
@@ -1121,7 +1104,7 @@ mod tests {
     }
 
     /// A solution with only the headline values set; `x` tags locations.
-    fn sol(vm: f64, il: f64, defl: f64, x: f64) -> Solution {
+    pub(crate) fn sol(vm: f64, il: f64, defl: f64, x: f64) -> Solution {
         let zero = Duration::ZERO;
         Solution {
             mesh_size: 1.0,
@@ -1239,7 +1222,6 @@ mod tests {
         );
         assert_eq!(rep.max_von_mises.value, 10.0);
         assert_eq!(rep.max_von_mises.location[0], 0.0);
-        // The safety factor comes from the envelope (unsafe side never reported).
         assert_eq!(rep.safety_factor.value, S_XY / 10.0);
         assert_eq!(rep.safety_factor.direction, StressDirection::InPlane);
     }
@@ -1934,6 +1916,42 @@ mod tests {
     }
 
     #[test]
+    fn a_stress_that_grows_just_outside_a_singular_zone_is_refused() {
+        // A corner edge along z, its zone 2 mm wide, singular (40 → 70 MPa at 1 mm). A second
+        // stress at distance y grows 20 → 30 MPa.
+        let edges = [(
+            SingularEdge::ReentrantCorner,
+            vec![[[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]],
+        )];
+        let gate_at = |y: f64| {
+            let body = |h: f64, zone: f64, near: f64| {
+                let probes = [
+                    ([25.0, 20.0, 5.0], 10.0),
+                    ([0.0, 1.0, 5.0], zone),
+                    ([0.0, y, 5.0], near),
+                ];
+                probe_body(h, 2.0, &edges, &probes)
+            };
+            gate(&body(2.0, 40.0, 20.0), &body(1.2, 70.0, 30.0))
+        };
+        match gate_at(2.1) {
+            Convergence::NonConverged(nc) => {
+                assert_eq!(nc.quantity, Quantity::MaxVonMises);
+                assert_eq!(nc.location, [0.0, 2.1, 5.0]);
+            }
+            Convergence::Converged(rep) => panic!(
+                "a stress that still grows by a third 2.1 mm from the edge is reported as \
+                 measured, safety factor {}",
+                rep.safety_factor.value
+            ),
+        }
+        assert!(
+            matches!(gate_at(1.9), Convergence::Converged(_)),
+            "the singular edge's own zone refuses the whole part"
+        );
+    }
+
+    #[test]
     fn deflection_rules() {
         // Grows 1.0 → 1.1 (9.1 % > 5 %): mesh too coarse, refused.
         let Convergence::NonConverged(nc) =
@@ -1972,6 +1990,17 @@ mod tests {
             ),
             Convergence::NonConverged(_)
         ));
+        for (coarse, refined, scale) in [
+            (1.0, f64::NAN, 1.0),
+            (f64::NAN, f64::NAN, 1.0),
+            (1.0, f64::NEG_INFINITY, 1.0),
+            (1.0, 2.0, f64::INFINITY),
+        ] {
+            assert!(
+                signed_change(coarse, refined, scale) > DEFAULT_STRESS_TOLERANCE,
+                "{coarse} → {refined} (scale {scale}) passes as settled or as an upper bound"
+            );
+        }
         assert_eq!(signed_change(1.0, 1.0, 0.0), 0.0);
         assert!((signed_change(1.0, 1.25, 1.25) - 0.2).abs() < 1e-12);
         assert!((signed_change(1.25, 1.0, 1.25) + 0.2).abs() < 1e-12);

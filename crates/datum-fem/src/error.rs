@@ -1,9 +1,7 @@
 //! Typed errors for every failure path of the FEM pipeline.
 //!
-//! The crate never panics on a production path and never returns a number it did not measure: every
-//! way the pipeline can fail is one variant of [`FemError`]. The integrating layer (datum-core /
-//! datum-cli) maps each variant to a localized E-code; this crate deliberately carries no E-codes
-//! itself.
+//! The integrating layer (datum-core / datum-cli) maps each variant of [`FemError`] to a localized
+//! E-code; this crate deliberately carries no E-codes itself.
 //!
 //! Mapping guidance for the integrator:
 //!
@@ -148,15 +146,13 @@ pub enum FemError {
     },
     /// A [`crate::FacetSelector::External`] selector could not be answered:
     /// the [`crate::FacetClassifier`] failed (or none was supplied, or it
-    /// returned the wrong number of flags). The selection is unknown, so the
-    /// analysis could not be measured (never an empty selection).
+    /// returned the wrong number of flags).
     SelectorFailed {
         kind: RegionKind,
         name: String,
         detail: String,
     },
-    /// A fixture or force selector selected zero boundary facets (A8: never a
-    /// ~0 MPa false PASS).
+    /// A fixture or force selector selected zero boundary facets.
     EmptySelection {
         kind: RegionKind,
         name: String,

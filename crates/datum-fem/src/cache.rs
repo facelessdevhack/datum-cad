@@ -43,8 +43,7 @@ use crate::error::FemError;
 use crate::solve::Problem;
 use crate::tools::Toolchain;
 
-/// Bump when the stored format changes (the source hash below already
-/// covers every code change).
+/// Bump when the stored format changes.
 pub const CACHE_FORMAT_VERSION: u32 = 6;
 
 /// Default size cap of a cache directory: 256 MiB.
@@ -511,45 +510,123 @@ mod tests {
 
     #[test]
     fn source_hash_is_a_sha256_and_part_of_every_key() {
+        use crate::assembly::{AssemblyProblem, Body, InterfaceModel};
+        use crate::tools::Tool;
         assert_eq!(SOURCE_HASH.len(), 64);
         assert!(SOURCE_HASH.chars().all(|c| c.is_ascii_hexdigit()));
-        let km = KeyMaterial {
-            format: CACHE_FORMAT_VERSION,
-            crate_version: env!("CARGO_PKG_VERSION"),
-            source_hash: SOURCE_HASH,
-            geometry_kind: 0,
-            geometry_sha256: [0; 32],
-            case_name: "c",
-            fixtures: Vec::new(),
-            forces: Vec::new(),
-            material: &crate::material::Material {
-                name: "m".into(),
-                youngs_modulus: 1.0,
-                poisson_ratio: 0.3,
-                tensile_strength_xy: 1.0,
-                tensile_strength_z: 1.0,
-            },
-            print: &crate::material::PrintModel::solid(),
-            mesh_size: 1,
-            local_sizes: Vec::new(),
-            curvature: (12, 0.25f64.to_bits()),
-            element_cap: 1,
-            convergence: &crate::analysis::ConvergencePolicy::default(),
-            exclusion: &crate::solve::FixtureExclusion::MeshSize,
-            reentrant_turn: crate::solve::REENTRANT_TURN_DEG.to_bits(),
-            gmsh_version: "g",
-            solver_version: "c",
-        };
-        let bytes = postcard::to_stdvec(&km).unwrap();
-        let needle = SOURCE_HASH.as_bytes();
-        assert!(
-            bytes.windows(needle.len()).any(|w| w == needle),
-            "the encoded key material must contain the source hash"
+        let geometry = crate::Geometry::Step(Vec::new());
+        let case = crate::LoadCase::new("c");
+        let (material, print) = (
+            crate::analysis::tests::material(),
+            crate::PrintModel::solid(),
         );
-        let other = KeyMaterial {
-            source_hash: "0000000000000000000000000000000000000000000000000000000000000000",
-            ..km
+        let tools = Toolchain {
+            gmsh: Tool {
+                kind: crate::ToolKind::Gmsh,
+                path: PathBuf::new(),
+                version: "g".into(),
+                shared_library: true,
+            },
+            solver_version: "s".into(),
         };
-        assert_ne!(bytes, postcard::to_stdvec(&other).unwrap());
+        let settings = Settings::with_mesh_size(1.0);
+        let part = Problem {
+            geometry: &geometry,
+            case: &case,
+            material: &material,
+            print: &print,
+        };
+        let body = Body {
+            name: "b",
+            geometry: &geometry,
+            material: &material,
+            print: &print,
+        };
+        let assembly = AssemblyProblem {
+            bodies: vec![body, body],
+            case: &case,
+            interface: InterfaceModel::Tied,
+            bonded: Vec::new(),
+            fasteners: Vec::new(),
+            contact_distance: 0.3,
+        };
+        for (what, key) in [
+            ("a part", cache_key(&part, &settings, &tools)),
+            (
+                "an assembly",
+                assembly_cache_key(&assembly, &settings, &tools),
+            ),
+        ] {
+            assert!(
+                key.material
+                    .windows(SOURCE_HASH.len())
+                    .any(|w| w == SOURCE_HASH.as_bytes()),
+                "after a change of the solver, {what} would get the strength the old code computed"
+            );
+        }
+    }
+
+    /// The build script's digest over the files found from the manifests.
+    #[test]
+    fn source_hash_covers_every_workspace_crate_the_solver_uses() {
+        let own = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .unwrap();
+        let root = own.ancestors().nth(2).unwrap().to_path_buf();
+        let mut crates = vec![own];
+        let mut files = vec![root.join("Cargo.lock")];
+        let mut next = 0;
+        while let Some(dir) = crates.get(next).cloned() {
+            next += 1;
+            let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+            let used = manifest.split("[dev-dependencies]").next().unwrap();
+            for path in used.split("path = \"").skip(1) {
+                let linked = dir.join(path.split('"').next().unwrap());
+                let linked = linked.canonicalize().unwrap();
+                if !crates.contains(&linked) {
+                    crates.push(linked);
+                }
+            }
+            let mut folders = vec![dir.clone()];
+            while let Some(folder) = folders.pop() {
+                for entry in std::fs::read_dir(folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    if !path.is_dir() {
+                        files.push(path);
+                    } else if !["tests", "benches", "examples"]
+                        .map(|d| dir.join(d))
+                        .contains(&path)
+                    {
+                        folders.push(path);
+                    }
+                }
+            }
+        }
+        let mut named: Vec<(String, PathBuf)> = files
+            .into_iter()
+            .map(|f| {
+                let name = f.strip_prefix(&root).unwrap().to_str().unwrap();
+                (name.replace('\\', "/"), f)
+            })
+            .collect();
+        named.sort();
+        let mut hasher = Sha256::new();
+        for (name, path) in &named {
+            let bytes = std::fs::read(path).unwrap();
+            for part in [name.as_bytes(), &bytes] {
+                hasher.update((part.len() as u64).to_le_bytes());
+                hasher.update(part);
+            }
+        }
+        let hex: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let names: Vec<&String> = named.iter().map(|(name, _)| name).collect();
+        assert_eq!(
+            hex, SOURCE_HASH,
+            "a change in one of these files would leave old strength results in the cache: {names:?}"
+        );
     }
 }

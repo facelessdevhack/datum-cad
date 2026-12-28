@@ -39,11 +39,9 @@
 //! `2πR / n` with `n` elements per full turn, never above h and never below
 //! a floor (`Mesh.MeshSizeMin`, a fixed fraction of h) that keeps the element
 //! count and the run time bounded. Plain gmsh curvature sizing does not scale
-//! with h, so the convergence gate's `h → h × r` step would leave exactly
-//! those faces unrefined and could pass a peak it never tested; the levels of
-//! an analysis therefore use `n / r` elements per turn and a floor of `r` × the
-//! base floor ([`CurvatureRefinement::at`]): EVERY size in the mesh — h, the
-//! local boxes, the curvature sizes, the floor — shrinks by the same `r`.
+//! with h, so the refined level (`h × r`) uses `n / r` elements per turn and a
+//! floor of `r` × the base floor ([`CurvatureRefinement::at`]). The minimum node
+//! counts on curves (`PINNED_MESH_OPTIONS`) are the same on both levels.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -71,8 +69,7 @@ pub enum Geometry {
     Step(Vec<u8>),
     /// A gmsh `.geo` script that builds the solid(s) with the OpenCASCADE
     /// kernel (`SetFactory("OpenCASCADE"); Box(1) = {...};`). Test-only
-    /// (feature `geo-script`, off by default): the `.geo` language can run
-    /// shell commands (`System`), so untrusted text must never reach it.
+    /// (feature `geo-script`, off by default): a script can run shell commands.
     /// The script must only build geometry: no `Mesh`, `Save`, or physical
     /// groups (the driver adds those). Units are millimetres.
     #[cfg(feature = "geo-script")]

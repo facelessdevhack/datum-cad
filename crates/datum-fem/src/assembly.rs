@@ -28,9 +28,8 @@
 //! ## What is never reported as measured
 //!
 //! * The JOINT GAP is measured only where a CONTACT interface has faces that touch in the
-//!   design (modelled gap ≤ [`CLOSED_GAP`]) on BOTH mesh levels; otherwise (every face
-//!   pair has more play, no faces within the contact distance, every interface tied — a
-//!   tied face never opens) [`AssemblyReported::joint_gap`] is `None`, never `0`. Its
+//!   design (modelled gap ≤ [`CLOSED_GAP`], or a third of the contact distance when less)
+//!   on BOTH mesh levels; otherwise [`AssemblyReported::joint_gap`] is `None`. Its
 //!   convergence is judged on the gap itself: the change between the levels relative to
 //!   the larger gap, at least [`JOINT_GAP_FLOOR`] — or the assembly's own displacement
 //!   scale (the larger deflection or gap) when that is smaller, so the floor never
@@ -110,7 +109,7 @@ pub const CLOSED_GAP: f64 = 0.1;
 /// (penalty-contact noise at a joint's edge) is no signal, while a gap that doubles from
 /// 0.02 to 0.04 mm is not converged whatever the assembly's deflection. On a stiff
 /// assembly whose displacement scale (the larger deflection or gap) is below this, that
-/// scale is the floor instead: never looser than the deflection.
+/// scale is the floor instead.
 pub const JOINT_GAP_FLOOR: f64 = 0.5 * CLOSED_GAP;
 
 /// The thermal expansion coefficient given to a printed screw's shank for its preload
@@ -439,10 +438,7 @@ pub fn assembly_convergence(
     // The joint gap (measured on both levels, else none): a growth beyond the
     // deflection tolerance of the larger gap, at least `JOINT_GAP_FLOOR` — the gap's own
     // scale, never a compliant assembly's large deflection (a gap doubling on a compliant
-    // part is no settled value; a tiny opening's relative noise is no signal). The floor
-    // is never looser than the assembly's own displacement scale (the larger deflection
-    // or gap): on a stiff assembly deflecting 0.02 mm a gap growing 0.010 → 0.012 mm is a
-    // 10 % change, not 4 % of the floor.
+    // part is no settled value; a tiny opening's relative noise is no signal).
     let joint_gap = match (coarse.max_joint_gap(), refined.max_joint_gap()) {
         (Some(gc), Some(gr)) => {
             let deflection =
@@ -1638,6 +1634,152 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::tests::{material, sol};
+    use crate::analysis::ConvergencePolicy;
+
+    /// The interface of two faces `play` mm apart in the design that the load opens by
+    /// 0.02 mm, as the solver reports it.
+    fn joint(play: f64, contact_distance: f64, tied: bool) -> InterfaceReport {
+        let case = LoadCase::default();
+        let problem = AssemblyProblem {
+            bodies: Vec::new(),
+            case: &case,
+            interface: InterfaceModel::Contact { friction: 0.3 },
+            bonded: Vec::new(),
+            fasteners: Vec::new(),
+            contact_distance,
+        };
+        let model = Model {
+            bodies: Vec::new(),
+            mesh: TetMesh::default(),
+            facets: Vec::new(),
+            facet_body: Vec::new(),
+            interfaces: Vec::new(),
+            fasteners: Vec::new(),
+        };
+        let interface = Interface {
+            a: 0,
+            b: 1,
+            tied,
+            master: Vec::new(),
+            slave: Vec::new(),
+            pairs: vec![NodePair {
+                slave: 1,
+                master: [0; 6],
+                weights: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                g0: play,
+                location: [0.0; 3],
+            }],
+        };
+        let opened = StepResults {
+            displacement: vec![[0.0; 3], [0.0, 0.0, 0.02]],
+            ip_stress: Vec::new(),
+            contact: Vec::new(),
+            bolt_force: Vec::new(),
+        };
+        interface_report(&problem, &model, &interface, &[opened], 1)
+    }
+
+    /// One mesh level of an assembly of `bodies` joined by `interfaces`.
+    fn level(bodies: Vec<Solution>, interfaces: Vec<InterfaceReport>) -> AssemblySolution {
+        AssemblySolution {
+            mesh_size: 1.0,
+            nodes: 0,
+            elements: 0,
+            timings: bodies[0].timings,
+            bodies,
+            interfaces,
+            fasteners: Vec::new(),
+            fixtures: Vec::new(),
+            forces: Vec::new(),
+            region_areas: Vec::new(),
+        }
+    }
+
+    fn judge(coarse: &AssemblySolution, refined: &AssemblySolution) -> AssemblyConvergence {
+        let m = material();
+        let materials = vec![&m; coarse.bodies.len()];
+        assembly_convergence(coarse, refined, &ConvergencePolicy::default(), &materials)
+    }
+
+    #[test]
+    fn a_joint_gap_is_reported_only_where_touching_faces_were_measured_on_both_levels() {
+        let gap = |coarse: Vec<InterfaceReport>, refined: Vec<InterfaceReport>| {
+            let bodies = || vec![sol(10.0, 1.0, 1.0, 0.0); 2];
+            match judge(&level(bodies(), coarse), &level(bodies(), refined)) {
+                AssemblyConvergence::Converged(rep) => rep.joint_gap.map(|g| g.value),
+                other => panic!("expected converged: {other:?}"),
+            }
+        };
+        let touching = || joint(0.08, 0.3, false);
+        assert_eq!(gap(vec![touching()], vec![touching()]), Some(0.02));
+        for (what, coarse, refined) in [
+            ("tied", joint(0.0, 0.3, true), joint(0.0, 0.3, true)),
+            (
+                "0.12 mm apart in the design",
+                joint(0.12, 0.3, false),
+                joint(0.12, 0.3, false),
+            ),
+            // LANGUAGE.md: a play of at most 0.1 mm, or a third of the contact distance
+            // when less.
+            (
+                "0.08 mm apart, contact distance 0.15 mm",
+                joint(0.08, 0.15, false),
+                joint(0.08, 0.15, false),
+            ),
+            (
+                "touching on the base mesh only",
+                touching(),
+                joint(0.12, 0.3, false),
+            ),
+            (
+                "touching on the refined mesh only",
+                joint(0.12, 0.3, false),
+                touching(),
+            ),
+        ] {
+            assert_eq!(
+                gap(vec![coarse], vec![refined]),
+                None,
+                "faces {what}: a required `joint_gap <= x` would pass on a joint nobody measured"
+            );
+        }
+        assert_eq!(gap(Vec::new(), Vec::new()), None, "no joint at all");
+    }
+
+    #[test]
+    fn a_member_far_below_the_governing_one_does_not_refuse_the_assembly() {
+        // XY strength 50 MPa. The arm carries 20 MPa (utilization 0.4) on both meshes; the
+        // cover's stress grows from `c` to `r` MPa.
+        let arm = || sol(20.0, 0.2, 1.0, 0.0);
+        let cover = |vm: f64| sol(vm, 0.0, 0.1, 5.0);
+        let two = |c: f64, r: f64| {
+            judge(
+                &level(vec![arm(), cover(c)], Vec::new()),
+                &level(vec![arm(), cover(r)], Vec::new()),
+            )
+        };
+        // 0.5 → 0.9 MPa: 44 % of its own stress, (0.9 − 0.5) / 20 = 2 % of the arm's.
+        match two(0.5, 0.9) {
+            AssemblyConvergence::Converged(rep) => {
+                assert_eq!(rep.governing, 0);
+                assert_eq!(rep.bodies[0].safety_factor.value, 50.0 / 20.0);
+            }
+            other => panic!(
+                "a cover at 0.9 MPa leaves an assembly whose arm carries 20 MPa without a \
+                 safety factor: {other:?}"
+            ),
+        }
+        // 5 → 10 MPa: (10 − 5) / 20 = 25 % of the arm's.
+        assert!(
+            matches!(
+                two(5.0, 10.0),
+                AssemblyConvergence::NonConverged { body: Some(1), .. }
+            ),
+            "a cover stress that doubles to half the governing one is reported as measured"
+        );
+    }
 
     #[test]
     fn quadratic_triangle_weights_partition_unity() {

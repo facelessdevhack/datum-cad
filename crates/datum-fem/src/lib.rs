@@ -88,11 +88,8 @@
 //! * **Print strength in three modes**: in-plane von Mises vs XY strength,
 //!   and the interlayer traction (tension across and shear along the layer
 //!   plane) vs Z strength ([`StressDirection`]).
-//! * **Sandboxed input**: production accepts STEP bytes only; gmsh `.geo`
-//!   scripts (which can run shell commands) need the test-only `geo-script`
-//!   feature.
-//! * **Cache keyed on the code**: [`SOURCE_HASH`] (a build-time hash of this
-//!   crate's source) is part of every cache key.
+//! * **Input**: STEP bytes; gmsh `.geo` scripts only with the test-only
+//!   `geo-script` feature.
 //!
 //! ## Print-aware material model
 //!

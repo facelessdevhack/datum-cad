@@ -156,3 +156,78 @@ fn filleted_corner_converges() {
     let s = a.result().expect("a filleted corner converges");
     assert!(s.max_von_mises.value > 0.0);
 }
+
+#[test]
+fn the_refined_level_is_finer_inside_a_local_size_box_too() {
+    use datum_fem::assembly::{AssemblyProblem, Body, InterfaceModel};
+    let case = LoadCase::new("bar").fix("root", plane_x(0.0)).force(
+        "end",
+        plane_x(10.0),
+        [100.0, 0.0, 0.0],
+    );
+    let half = |x: f64| {
+        Geometry::GeoScript(format!(
+            "SetFactory(\"OpenCASCADE\");\nBox(1) = {{{x}, 0, 0, 5, 10, 10}};\n"
+        ))
+    };
+    let (whole, left, right) = (box_geo(10.0, 10.0, 10.0), half(0.0), half(5.0));
+    let (material, print) = (pla(), PrintModel::solid());
+    // The box covers the whole part, so its size sets every element.
+    let settings = Settings {
+        local_sizes: vec![LocalSize {
+            min: [-1.0; 3],
+            max: [11.0; 3],
+            size: 2.0,
+        }],
+        exclusion: FixtureExclusion::Off,
+        ..Settings::with_mesh_size(5.0)
+    };
+    let part = Problem {
+        geometry: &whole,
+        case: &case,
+        material: &material,
+        print: &print,
+    };
+    let body = |geometry| Body {
+        name: "half",
+        geometry,
+        material: &material,
+        print: &print,
+    };
+    let halves = AssemblyProblem {
+        bodies: vec![body(&left), body(&right)],
+        case: &case,
+        interface: InterfaceModel::Tied,
+        bonded: Vec::new(),
+        fasteners: Vec::new(),
+        contact_distance: 0.3,
+    };
+    let engine = engine();
+    let a = engine.analyze(&part, &settings).unwrap();
+    let b = engine
+        .analyze_assembly_with(&halves, &settings, &mut NoClassifier)
+        .unwrap();
+    // The longest element edge (its mid-edge node halves it) along the part's edge x = z = 0.
+    let longest = |s: &Solution| {
+        let on_edge = |p: &&Vec3| p[0].abs() < 1e-9 && p[2].abs() < 1e-9;
+        let nodes = &s.field.mesh.nodes;
+        let mut y: Vec<f64> = nodes.iter().filter(on_edge).map(|p| p[1]).collect();
+        y.sort_by(f64::total_cmp);
+        2.0 * y.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max)
+    };
+    for (what, base, refined) in [
+        ("part", &a.coarse, &a.refined),
+        ("assembly", &b.coarse.bodies[0], &b.refined.bodies[0]),
+    ] {
+        let (base, refined) = (longest(base), longest(refined));
+        assert!(
+            base > 1.4 && base <= 2.0 + 1e-9,
+            "{what}: {base} mm elements in a 2 mm local size box"
+        );
+        assert!(
+            refined <= 2.0 * DEFAULT_REFINEMENT + 1e-9,
+            "{what}: {base} mm elements in a local size box stay {refined} mm on the refined \
+             mesh, so a peak there is compared with itself and passes as converged"
+        );
+    }
+}

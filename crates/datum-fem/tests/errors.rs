@@ -383,6 +383,34 @@ fn geometry_without_a_volume() {
 }
 
 #[test]
+fn a_script_handed_in_as_step_never_runs() {
+    let script = "SystemCall \"touch ran\";\nSetFactory(\"OpenCASCADE\");\n\
+                  Box(1) = {0, 0, 0, 10, 10, 10};\n";
+    let options = MeshOptions {
+        size: 5.0,
+        local: Vec::new(),
+        curvature: None,
+        element_cap: 1_000_000,
+        timeout: Duration::from_secs(120),
+    };
+    let ran = |geometry: Geometry| {
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = mesh_geometry(&tools(), &geometry, &options, dir.path());
+        (dir.path().join("ran").exists(), mesh.is_ok())
+    };
+    assert_eq!(
+        ran(Geometry::GeoScript(script.into())),
+        (true, true),
+        "the script does run a command where scripts are allowed"
+    );
+    assert_eq!(
+        ran(Geometry::Step(script.into())),
+        (false, false),
+        "a downloaded .step file can run shell commands on the user's machine"
+    );
+}
+
+#[test]
 fn garbage_step_is_a_mesh_failure() {
     let g = Geometry::Step(b"this is not a STEP file".to_vec());
     let err = analyze(&g, &good_case(), &Settings::with_mesh_size(5.0)).unwrap_err();
