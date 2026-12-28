@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.22.0] - 2026-12-28
+
+### Changed
+
+- **`datum simulate` finds every joint of an assembly, also one that is smaller than an element.** Such a joint was missed without a word: the part
+  under it had 0 MPa, and the assembly passed. Now every overlap counts, a narrow joint gets a finer mesh, and a joint that is still not found is
+  undecided (`W0810`). Joints have their whole area, so safety factors and contact pressures of joined parts can change (#411).
+- A part of an assembly that the load does not reach is named (`W0817`).
+
+### Fixed
+
+- **`joint_gap` compares each place of a joint with itself.** It compared the largest gap of each mesh, whichever joint it came from. A place that
+  touches and was not measured on both meshes can no longer pass (`W0808`) (#416).
+- The result of an assembly no longer depends on which part is named first. Pins of 12 mm bent 10 to 15 % differently.
+
 ## [0.46.21.0] - 2026-12-28
 
 ### Changed
