@@ -108,6 +108,7 @@ pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 mod along;
 pub mod drives;
 pub(crate) mod effort;
+mod nearest;
 pub mod position;
 mod shown;
 mod springs;
@@ -116,6 +117,7 @@ mod statics;
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
+pub use nearest::{Nearest, PairGap, GAP_MM, NEAR_MM};
 pub use shown::Shown;
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
@@ -146,6 +148,8 @@ pub struct Sweep {
     pub moved_with: Vec<usize>,
     pub samples: usize,
     pub pairs: Vec<PairMotion>,
+    /// How near each moving pair comes, those that collide left out.
+    pub gaps: Vec<PairGap>,
     /// `(joint, driver value, its coordinate)` for a ranged joint pushed out of range.
     pub out_of_range: Vec<(usize, f64, f64)>,
     /// `(joint, from, to)` for a joint that moves with a drive no `at` names and gets through
@@ -737,6 +741,7 @@ pub(crate) fn travel_clearance(
         &path,
         Shown::of(design, j),
         &include,
+        &mut nearest::SampleLows::new(),
     );
     let status = pairs
         .iter()
@@ -1083,6 +1088,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             );
         }
         note_motion("the drives", t_sub);
+        let asked = nearest::asked(actual, graph);
         for drive in motions.into_iter().flat_map(|(_, drives)| drives) {
             let j = drive.joint;
             let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
@@ -1169,6 +1175,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 moved_with: moved_with.clone(),
                 samples: qs.len(),
                 pairs: Vec::new(),
+                gaps: Vec::new(),
                 out_of_range: Vec::new(),
                 partly: Vec::new(),
                 unsolved: Vec::new(),
@@ -1288,6 +1295,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             };
             note_motion(&format!("joint {j}: midpoints"), t_sub);
             let t_sub = crate::profile::Stamp::now();
+            let mut lows = nearest::SampleLows::new();
             if pls.len() >= 2 {
                 sweep.pairs = check_pairs(
                     backend,
@@ -1304,6 +1312,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     &path,
                     Shown::of(design, j),
                     &|_, _| true,
+                    &mut lows,
                 );
             }
             // Samples too far apart along a path to resolve its turns: no pair passes on them,
@@ -1316,6 +1325,21 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 undersampled_sweep(design, graph, &mut sweep, why, &open);
             }
             note_motion(&format!("joint {j}: pairs"), t_sub);
+            let t_sub = crate::profile::Stamp::now();
+            if !pls.is_empty() {
+                let swept = nearest::Swept {
+                    handles: &handles,
+                    boxes: &world_boxes,
+                    base: &base_pl,
+                    poses: &pls,
+                    qs: &qv,
+                    shown: Shown::of(design, j),
+                    asked: &asked,
+                    lows: &lows,
+                };
+                sweep.gaps = nearest::gaps(backend, &swept, &sweep.pairs, &mut pose_at);
+            }
+            note_motion(&format!("joint {j}: gaps"), t_sub);
             let springs = inline_plan.map(|mut plan| {
                 plan.poses = poses;
                 inline_side.sweep(&plan, &mut pose_at, backend)
@@ -1495,6 +1519,14 @@ impl SpringSweep {
     fn merge_into(self, sweep: &mut Sweep, kind: MechKind) {
         sweep.samples += self.probes;
         if let Some(pairs) = self.pairs {
+            // (The parts bend: no gap was measured.)
+            let unmeasured = |p: &PairMotion| PairGap {
+                a: p.a,
+                b: p.b,
+                asked: false,
+                nearest: Nearest::Unmeasured,
+            };
+            sweep.gaps = pairs.iter().map(unmeasured).collect();
             sweep.pairs = pairs;
         }
         if self.unbounded {
@@ -1993,6 +2025,7 @@ fn check_pairs(
     path: &PathSweep,
     shown: Shown,
     include: &dyn Fn(usize, usize) -> bool,
+    lows: &mut nearest::SampleLows,
 ) -> Vec<PairMotion> {
     let n = handles.len();
     let mut out = Vec::new();
@@ -2211,6 +2244,12 @@ fn check_pairs(
             .map(|(t, m)| m.as_ref().map(|m| mesh_samples(t, m)))
             .collect()
     };
+    for (t, judged) in tasks.iter().zip(&judged) {
+        if let Some(judged) = judged {
+            let low = judged.iter().map(MeshSample::at_least).collect();
+            lows.insert((t.i, t.j), low);
+        }
+    }
     let ctx = PairContext {
         qs,
         poses,
@@ -4186,6 +4225,16 @@ enum MeshSample {
     Touch(f64),
     /// A proven collision or an undecided sample: the kernel measures it.
     Kernel,
+}
+
+impl MeshSample {
+    /// The gap (mm) is not smaller.
+    fn at_least(&self) -> f64 {
+        match *self {
+            MeshSample::BoxApart(d) | MeshSample::Apart(d) | MeshSample::Capped(d) => d,
+            MeshSample::Missing | MeshSample::Touch(_) | MeshSample::Kernel => 0.0,
+        }
+    }
 }
 
 /// The mesh verdict of every sample of `t` (pure: runs in parallel over the pairs).

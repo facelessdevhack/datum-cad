@@ -58,6 +58,7 @@ mod configure;
 mod display;
 mod fusion_push;
 mod fusion_sync;
+mod gaps;
 mod gate_cache;
 mod help;
 mod imported_files;
@@ -5759,6 +5760,7 @@ fn print_motion(
                 format_args!("the loops do not close at driver {}", unit(*q)),
             );
         }
+        gaps::print(design, s, nm);
         // No `at` names the drive: say how far the one taken for it takes the others.
         if !s.partly.is_empty() {
             let part = |&(k, from, to): &(usize, f64, f64)| {
