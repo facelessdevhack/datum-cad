@@ -71,18 +71,36 @@ pub(crate) fn unsaid(
     found
 }
 
-/// `W0773` at the first joint whose `at` leads the linkage past a pose with two ways.
+/// `W0773` at the first joint whose `at` leads the linkage past a pose with two ways, or one it
+/// was not followed through.
 fn two_ways(design: &Design, pose: &PoseSolution) -> Option<(usize, Diagnostic)> {
-    let stop = pose.stop.as_ref().filter(|s| s.why == Halt::TwoWays)?;
+    let stop = pose.stop.as_ref()?;
     let (&(joint, _, at), more) = stop.at.split_first()?;
     let spec = design.mech_joints.get(joint)?;
+    let there = reported(design, joint, at);
+    let way = match stop.why {
+        Halt::TwoWays => format!(
+            "on the way from the drawn pose to this `at` the linkage comes to a pose it can leave in \
+             two ways, with this joint close to {there}"
+        ),
+        // (`Ends`: closed only within the 1 um that `E0776` allows.)
+        Halt::NotShown | Halt::Ends => format!(
+            "from the drawn pose the linkage could be followed towards this `at` only until this \
+             joint is close to {there}: its way ends there, or runs through a place too narrow to \
+             tell, where it may fold over"
+        ),
+        Halt::OutOfWork => format!(
+            "the way from the drawn pose to this `at` is too long to follow: it was followed until \
+             this joint is close to {there}"
+        ),
+        // (Refused with `E0777`.)
+        Halt::OutOfRange => return None,
+    };
     let mut said = Diagnostic::warning(
         format!(
-            "on the way from the drawn pose to this `at` the linkage comes to a pose it can leave in \
-             two ways, with this joint close to {}, and nothing in the source says which one is \
-             meant. datum took the one it stands in now. To say it, draw the parts past that pose \
-             already, the way they are to stand",
-            reported(design, joint, at)
+            "{way}. Nothing in the source says which way the linkage is to stand; datum took the one \
+             it stands in now. To say it, draw the parts past that pose already, the way they are to \
+             stand"
         ),
         spec.span,
     )
@@ -156,24 +174,27 @@ fn ending(design: &Design, j: usize, v: f64) -> String {
 }
 
 impl Leg<'_> {
-    /// The joints with a position that lead the loops `joints` are in from one pose to another.
+    /// The joints with a position that lead the loops `joints` are in from one pose to another; all
+    /// that lead any if none does.
     pub(in crate::mechanism) fn drivers_of(&self, joints: &[usize]) -> Vec<usize> {
         let mut of = vec![false; self.walk.cuts.len()];
         for c in joints.iter().flat_map(|&j| self.felt_by(j)) {
             of[c] = true;
         }
-        let Some(loops) = self.linkage(of) else {
-            return Vec::new();
-        };
-        let leads = |j: usize| {
-            let cut = |(cut, way): (&CutEdge, &Option<(f64, f64)>)| {
-                cut.joint == Some(j) && way.is_some_and(|(from, to)| from != to)
+        let leading = |loops: &Leg<'_>| -> Vec<usize> {
+            let leads = |&j: &usize| {
+                let cut = |(cut, way): (&CutEdge, &Option<(f64, f64)>)| {
+                    cut.joint == Some(j) && way.is_some_and(|(from, to)| from != to)
+                };
+                let tree = self.fixed[j].iter().any(|f| *f) && self.from[j] != self.to[j];
+                (tree && !loops.felt_by(j).is_empty())
+                    || loops.walk.cuts.iter().zip(&loops.cuts).any(cut)
             };
-            let tree = self.fixed[j].iter().any(|f| *f) && self.from[j] != self.to[j];
-            (tree && !loops.felt_by(j).is_empty())
-                || loops.walk.cuts.iter().zip(&loops.cuts).any(cut)
+            (0..self.fixed.len()).filter(leads).collect()
         };
-        (0..self.fixed.len()).filter(|&j| leads(j)).collect()
+        let of = self.linkage(of).map(|loops| leading(&loops));
+        of.filter(|of| !of.is_empty())
+            .unwrap_or_else(|| leading(self))
     }
 
     /// `W0776` for these loops, which move with each other, as they stand in `pose`.

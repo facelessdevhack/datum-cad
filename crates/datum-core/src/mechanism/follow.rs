@@ -824,7 +824,7 @@ impl<'a> Leg<'a> {
                     work.spend(RAMP_STEPS * MAX_ITERATIONS / 4);
                     Some(even()).filter(|q| self.closes(q))
                 };
-                let parting = loops.parting(&ways);
+                let parting = loops.parting(&here, &ways);
                 let (why, beyond) = loops.why_stuck(&here, ways, even);
                 return Err(NotFollowed {
                     s: here.s,
@@ -966,7 +966,7 @@ pub(super) struct NotFollowed {
     pub(super) why: Halt,
     /// The joints that are out of their range if that is why.
     pub(super) beyond: Vec<(usize, f64)>,
-    /// The joints that stand differently on the ways that lead on from there.
+    /// The joints that stand differently on the ways that lead on from there ([`Leg::parting`]).
     pub(super) parting: Vec<usize>,
 }
 

@@ -83,18 +83,28 @@ impl Leg<'_> {
         ways
     }
 
-    /// The joints that stand differently in `ways`.
-    pub(super) fn parting(&self, ways: &[Place]) -> Vec<usize> {
-        let apart = |&(j, c): &(usize, usize)| {
-            let at = ways.iter().map(|w| w.q[j][c]);
-            let (lo, hi) = at.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                (lo.min(v), hi.max(v))
-            });
-            (hi - lo) * self.scale((j, c))
-        };
-        let most = self.unknowns.iter().map(apart).fold(0.0, f64::max);
-        let far = |u: &&(usize, usize)| most > 0.0 && apart(u) >= PARTING * most;
-        let mut found: Vec<usize> = self.unknowns.iter().filter(far).map(|&(j, _)| j).collect();
+    /// The joints that stand differently in `ways`; with less than two of them, those that go
+    /// where the loops of `here` hold least.
+    pub(super) fn parting(&self, here: &Place, ways: &[Place]) -> Vec<usize> {
+        let apart: Vec<f64> = (self.unknowns.iter().enumerate())
+            .map(|(k, &(j, c))| {
+                let at = ways.iter().map(|w| w.q[j][c]);
+                let (lo, hi) = at.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+                let by = match (ways.len(), here.weak.first()) {
+                    (0 | 1, weak) => weak.map_or(0.0, |weak| weak[k].abs()),
+                    _ => hi - lo,
+                };
+                by * self.scale((j, c))
+            })
+            .collect();
+        let most = apart.iter().copied().fold(0.0, f64::max);
+        let far = |k: &usize| most > 0.0 && apart[*k] >= PARTING * most;
+        let mut found: Vec<usize> = (0..apart.len())
+            .filter(far)
+            .map(|k| self.unknowns[k].0)
+            .collect();
         found.dedup();
         found
     }

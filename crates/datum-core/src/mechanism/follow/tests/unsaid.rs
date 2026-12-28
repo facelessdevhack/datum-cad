@@ -367,16 +367,29 @@ fn compiled_or_open(source: &str) -> Option<Vec<Diagnostic>> {
         .then(|| compiled(source).1)
 }
 
-/// A linkage whose bars all come to lie in one line at the crank angle `flat` (0 or a half turn).
-fn with_a_flat_pose(random: &mut Random, parallel: bool) -> (FourBar, f64) {
+/// Linkages whose bars all come to lie in one line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Flat {
+    Parallel,
+    /// A parallelogram with four bars of one length, or by up to 1 mm: on each other in that pose.
+    Alike,
+    Unlike,
+}
+
+/// Such a linkage, and the crank angle it is flat at (0 or a half turn).
+fn with_a_flat_pose(random: &mut Random, kind: Flat) -> (FourBar, f64) {
     loop {
-        let (ground, crank) = (random.between(20.0, 100.0), random.between(10.0, 80.0));
-        let rod = if parallel {
-            ground
-        } else {
-            random.between(20.0, 120.0)
+        let ground = random.between(20.0, 100.0);
+        let crank = match kind {
+            Flat::Alike if random.sign() > 0.0 => ground,
+            Flat::Alike => ground + 10f64.powf(random.between(-9.0, 0.0)) * random.sign(),
+            _ => random.between(10.0, 80.0),
         };
-        let (rocker, flat) = match parallel || random.sign() > 0.0 {
+        let rod = match kind {
+            Flat::Unlike => random.between(20.0, 120.0),
+            _ => ground,
+        };
+        let (rocker, flat) = match kind != Flat::Unlike || random.sign() > 0.0 {
             true => (crank + rod - ground, 0.0),
             false => (ground + crank - rod, std::f64::consts::PI),
         };
@@ -389,21 +402,17 @@ fn with_a_flat_pose(random: &mut Random, parallel: bool) -> (FourBar, f64) {
             drawn,
             side: random.sign(),
         };
-        let unlike = !parallel && ((ground - rod).abs() < 5.0 || (ground - crank).abs() < 5.0);
-        if rocker < 10.0 || unlike || l.margin(drawn, drawn) < 0.02 {
+        if rocker < 10.0 || l.margin(drawn, drawn) < 0.02 {
             continue;
         }
         // Drawn as a parallelogram: the rod lies along the ground.
         let line = (-crank * drawn.sin()).atan2(ground - crank * drawn.cos());
-        return match parallel {
-            true => (
-                FourBar {
-                    side: -line.signum(),
-                    ..l
-                },
-                flat,
-            ),
-            false => (l, flat),
+        return match kind {
+            Flat::Unlike => (l, flat),
+            _ => {
+                let side = -line.signum();
+                (FourBar { side, ..l }, flat)
+            }
         };
     }
 }
@@ -426,14 +435,15 @@ fn with_at(l: &FourBar, at: f64) -> String {
 #[test]
 fn a_linkage_built_past_its_flat_pose_is_told_and_one_built_before_it_is_not() {
     // Value: protects=built past the pose with all bars in one line a linkage can stand one of two
-    // ways, which is said at the joint with the position, with the value there; built before it, or
-    // drawn past it, nothing is said; fails_when=the built pose is one the solver happened to land
+    // ways, which is said at the joint with the position, with the value there, also where bars of
+    // one length come to lie on each other; built before it, or drawn past it, nothing is said; fails_when=the built pose is one the solver happened to land
     // on and nobody reads that; why_new=the sibling of issue 302; seam=PoseSolution::stop
     let mut random = Random(0x5eed_0773);
     let mut wrong = Vec::new();
     let mut tried = 0;
     for round in 0..rounds(12) {
-        let (l, flat) = with_a_flat_pose(&mut random, round % 2 == 0);
+        let kind = [Flat::Parallel, Flat::Alike, Flat::Unlike][round % 3];
+        let (l, flat) = with_a_flat_pose(&mut random, kind);
         let side = (l.drawn - flat).signum();
         // Both ends close, and nothing but the flat pose lies between them.
         let to = |side: f64, random: &mut Random| flat + side * random.between(0.1, 2.6);
@@ -450,7 +460,7 @@ fn a_linkage_built_past_its_flat_pose_is_told_and_one_built_before_it_is_not() {
         let (d, said) = compiled(&source);
         match &said[..] {
             [one] if one.code.as_deref() == Some(TWO_WAYS) => {
-                let parts = number(&one.message, "with this joint close to ");
+                let parts = number(&one.message, "close to ");
                 let call = &source[one.span.start..one.span.end];
                 if (parts - (flat - l.drawn).to_degrees()).abs() > 0.02 || !call.contains("base.o")
                 {
@@ -498,6 +508,45 @@ fn a_linkage_built_past_its_flat_pose_is_told_and_one_built_before_it_is_not() {
         &wrong[..wrong.len().min(6)]
     );
     assert!(tried > rounds(12) / 3);
+}
+
+#[test]
+fn a_linkage_is_told_of_only_where_its_way_to_the_position_is_not_one() {
+    // Value: protects=a linkage with a position anywhere its bars reach without a doubt has nothing
+    // to say, and one whose bars would have to come apart on the way is told of; fails_when=a long
+    // way counts as a doubtful one, or a pose behind a gap as reached; why_new=the pose behind a gap
+    // was taken in silence; seam=Leg::parting
+    let mut random = Random(0x5eed_0428);
+    let (mut free, mut behind, mut wrong) = (0, 0, Vec::new());
+    for _ in 0..rounds(40) {
+        let l = random_four_bar(&mut random);
+        let by = random.between(*l.turning().start(), *l.turning().end());
+        let (way, end) = (
+            l.margin(l.drawn, l.drawn + by),
+            l.margin(l.drawn + by, l.drawn + by),
+        );
+        let Some(said) = compiled_or_open(&with_at(&l, by)) else {
+            assert!(way < 1e-6, "refused: {l:?} by {by}");
+            continue;
+        };
+        match (way, &said[..]) {
+            (0.01.., []) => free += 1,
+            (..-0.01, [one]) if one.code.as_deref() == Some(TWO_WAYS) => behind += 1,
+            (-0.01..0.01, _) => {}
+            _ => wrong.push(format!("way {way} end {end} {said:?} {l:?} by {by}")),
+        }
+    }
+    eprintln!(
+        "a position: {free} reached, {behind} behind a gap, {} wrong",
+        wrong.len()
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(6)]
+    );
+    assert!(free > rounds(40) / 8 && behind > 0);
 }
 
 /// A crank `o`-`a` whose pin carries two bars to `p` on the base, drawn apart by 0.3 mm at their

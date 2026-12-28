@@ -3854,8 +3854,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   past its range is `E0777`.
   Two poses the source leaves open are warnings, once each, and stay as they are: a loop
   that is drawn apart and can still move, with no `at` in it, is closed near the drawn pose (`W0776`,
-  with the position to paste), and a linkage built past a pose it can leave in two ways stands on one
-  of them (`W0773`: draw it on the side it is to stand on).
+  with the position to paste), and a linkage built past a pose it can leave in two ways, or was not
+  followed through, stands on one of its ways (`W0773`: draw it on the side it is to stand on).
 - **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
   cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
   below the process `running_clearance` is `W0770`.
