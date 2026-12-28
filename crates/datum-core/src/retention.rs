@@ -68,15 +68,20 @@ use crate::span::Span;
 
 mod body;
 mod bore;
+mod everywhere;
 mod follow;
 mod groove;
+mod plan_view;
 mod sections;
 mod slid;
 mod slide_off;
 mod travel;
+mod turns;
+mod wall;
+mod way_round;
 
 use body::Body;
-pub use slid::Slid;
+pub use slid::{Passes, Slid};
 
 /// The lift-off before the first sample (mm): moves the part off its pocket floor so
 /// the seat contact itself is never read as a block.
