@@ -2258,6 +2258,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | `mass(part)` | `(Part)` | `Mass` | Σ density × volume over the leaf members, each with its RESOLVED material (none → `E0709`; datum never assumes one), what the solids of one part share counted once (below) — `E0313` outside an obligation |
 | `weight(part)` | `(Part)` | `Force` | `mass(part) × standard_gravity()`, in N — `E0313` outside an obligation |
 | `spring_force(site)` | `(SpringSite)` | `Force` | axial force at the applicable emitted poses, inside `obligation` (§9.6) |
+| `point_distance(a, b, at...)` | `(Face, Face[, (Face, Face, Length or Angle)...])` | `Length` | how far place `b` is from place `a`, `obligation(point_distance(want, tip, (axle, hub, 90deg)) <= 0.05mm, fdm)`: `tip` is at the place `want` when the joint of `axle` and `hub` is at 90° (its own coordinate, 0 as drawn); without a drive position over the whole motion. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
+| `frame_angle(a, b, at...)` | `(Face, Face[, (Face, Face, Length or Angle)...])` | `Angle` | how far place `b` is turned against place `a`, about whatever axis, 0° to 180°, `obligation(frame_angle(start, tip) <= 0.05deg, fdm)`: `tip` never turns; with a drive position `(axle, hub, 90deg)` only there. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
+| `backtrack(from, to, point)` | `(Face, Face, Face)` | `Length` | how far `point` ever goes back on the line from `from` to `to` over the whole motion, `obligation(backtrack(left, right, tip) <= 0mm, fdm)`: it goes one way only. A place is what `provide(face, signature, marker)` returns — only inside `obligation` (§9.8: `datum help 9.8`) |
 | `wire_tensile_strength(wire, d)` | `(Material, Length)` | `Stress` | tabulated tensile minimum for round spring wire (§9.6) |
 | `standard_gravity()` | `()` | `mm/s²` | the constant g₀ = 9.80665 m/s² (exact) = 9806.65 mm/s²; usable anywhere (`mass × g₀` is a `Force`) |
 
@@ -2532,7 +2535,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`, or where a part is: `point_distance`, `frame_angle`, `backtrack`, §9.8) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener[, washer][, nut])` | 3–5 | `Face`, `Face`, `StandardPart`[, `StandardPart`[, `StandardPart`]] | joins two provided interfaces. After a cap screw, in any order: a `plain_washer` under its head, and a `hex_nut` or a `thread_insert` that it is put into, of the same size. |
@@ -3874,6 +3877,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   and never comes out crossed, however far the drivers move; bounded, deterministic. A loop that
   cannot close is `E0776` (naming the connector and its residual); a ranged joint the drivers push
   past its range is `E0777`.
+  Two poses the source leaves open are warnings, once each, and stay as they are: a loop
+  that is drawn apart and can still move, with no `at` in it, is closed near the drawn pose (`W0776`,
+  with the position to paste), and a linkage built past a pose it can leave in two ways, or was not
+  followed through, stands on one of its ways (`W0773`: draw it on the side it is to stand on).
 - **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
   cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
   below the process `running_clearance` is `W0770`.
@@ -3890,8 +3897,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   say where the joint is; how long they are decides nothing where the guide can be measured.
   Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
   opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
-  counterbore still does. Where only that guides the hub, the stop must be in the way wherever the
-  play lets it be. The measured length is a LOWER bound: a stop within it holds the part; a stop met
+  counterbore still does. The stop must be in the way at every angle the part can turn to (any for a
+  `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
+  turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
+  Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
   beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
   when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
@@ -4109,6 +4118,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   solved geometry); a shape that belongs to no assembly stands where it was built, in every pose. The
   obligation is measured in each pose that holds its operands and the worst verdict is
   reported; two operands that only different poses hold are INDETERMINATE.
+- **Where a part is, and how it is turned**, at a position of the drive or over the whole motion, is asked
+  with `point_distance`, `frame_angle` and `backtrack` (§9.8).
 
 ```datum
 struct Axle { d: Length }
@@ -4729,10 +4740,102 @@ In a machine that moves (§9.5) a `clearance` or `interference` between its part
 the built position, and the line says which: `; as built, with rail #0 at 0.000mm`. `datum verify`
 ends with `NOT CHECKED: the motion of …` for every drive it did not take through its range; `datum
 assembly` does that.
+`point_distance`, `frame_angle` and `backtrack` are no measurements on built parts: they are decided from the joints,
+at the drive positions they name, in every emitted assembly that holds their places (§9.8).
 
 A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
 `weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the
 obligations on the others come to.
+
+### 9.8 Where a part is: `point_distance`, `frame_angle`, `backtrack`
+
+`clearance` says how much room is between two parts. These three say whether a part is where it has to be, whether it
+is turned, and whether it goes one way only. They are written inside `obligation(...)`, one word compared with a constant:
+
+| Word | Says | Compared with |
+|---|---|---|
+| `point_distance(a, b, at...)` | the distance between the places `a` and `b`, in all three directions | a `Length`, `<= < >= >` |
+| `frame_angle(a, b, at...)` | the angle between their two frames, about whatever axis, 0° to 180° | an `Angle`, `<= < >= >` |
+| `backtrack(from, to, point)` | the farthest `point` ever goes back on the line from `from` to `to`; 0 = it goes one way only | a `Length`, `<= <` |
+
+```datum
+struct Pin { d: Length }
+
+fn mark(x: Length, y: Length) -> Solid { return move(cylinder(1mm, 1mm, datum_z()), x, y, 4mm); }
+
+// An arm of 40mm turns a quarter on its pin and carries its tip from `right` to `top`.
+fn main() {
+    process fdm;
+    let shaft = move(cylinder(6mm, 5mm, datum_z()), 0mm, 0mm, 4mm);
+    let base = fuse(move(box(100mm, 60mm, 4mm), -50mm, -10mm, 0mm), shaft);
+    let bore = move(cylinder(6.6mm, 4mm, datum_z()), 0mm, 0mm, 4mm);
+    let arm = cut(move(box(50mm, 12mm, 4mm), -6mm, -6mm, 4mm), bore);
+    let axle = provide(base.axle, Pin { d: 6mm }, shaft);
+    let hub = provide(arm.hub, Pin { d: 6.6mm }, bore);
+    pivot(axle, hub, 0deg, 90deg);        // (what keeps it on the pin is left out here)
+
+    let tip = provide(arm.tip, Pin { d: 1mm }, mark(40mm, 0mm));      // a place on the arm
+    let right = provide(base.right, Pin { d: 1mm }, mark(40mm, 0mm)); // and where it has to be
+    let top = provide(base.top, Pin { d: 1mm }, mark(0mm, 40mm));
+    obligation(point_distance(right, tip, (axle, hub, 0deg)) <= 0.05mm, fdm);  // at the start
+    obligation(point_distance(top, tip, (axle, hub, 90deg)) <= 0.05mm, fdm);   // at the end
+    obligation(frame_angle(right, tip) <= 90.01deg, fdm);                      // all the way
+    obligation(backtrack(right, top, tip) <= 0mm, fdm);                        // it never goes back
+    emit assembly(base, arm);
+}
+```
+
+- **A place** is what `provide(face, signature, locator)` returns: the origin and the axes of the locator, fixed to
+  its part. It needs no connector and no hole; a small `cylinder` at the point will do. Two places are at distance 0 and
+  angle 0 where a connector would seat one on the other. `frame_angle` counts a turn about the marker's own axis, too,
+  so make both markers in the same way.
+- **A drive position** `(side, side, value)` says where a joint stands: the two sides as they are given to the
+  `pivot`, `slide` or `rail`, in the same order, and the joint's own coordinate, as in its `lo, hi, at`: **0 is as
+  drawn**, and it grows as the second side moves along (a pivot: turns about) the `+Z` of the first. Of a `rail_along` it
+  is the track, the carriage and the arc length. Name the joint that drives; one that follows it, one without a range and
+  a value outside of the range are `E0788` / `E0789`. Several drives: several of them. The tuple can have a name,
+  `let end = (axle, hub, 90deg);`.
+- **Without a drive position it holds always**: over the whole range of the drive. `<=` binds the largest value on the
+  way, `>=` the smallest. An `at` on the joint does not limit that. The report says over what range.
+  It is proven between the positions, not sampled.
+- **`backtrack`** accepts either sense of the drive and takes the better one. `from` and `to` have to be fixed to each other,
+  more than 0.001 mm apart (`E0787`). A point that stands still for a while does not go back; one that never moves
+  along the line is INDETERMINATE.
+- **Without play**: the joints are taken as exact, and what holds a part on its pin or guide as holding (`datum
+  assembly` proves that).
+- **At the limit**: `<=` and `>=` count as kept up to 0.00001 mm or 0.00006° beyond it. With `<` and `>` the value has to be
+  that much inside of the limit; closer to it is INDETERMINATE.
+- Of several emitted assemblies each one that has the places is judged, and the worst counts. The report says which `emit` it
+  is, counted from 1 in the order they run, bought parts included.
+- They need no geometry, so `datum check` decides them, and exits `1` where one is broken. What it cannot decide it counts as
+  deferred; `datum verify` and `datum assembly` say it as INDETERMINATE. Where one is broken `build -o`, `export` and `assembly
+  -o` write nothing; `--no-check-obligations` on `build` and `export` turns that off.
+
+FAIL says how far off, in which direction and at which position. It is also a FAIL that the machine does not get to the
+position, or through the range: a loop opens, a joint is past its range, a linkage is stretched out. **INDETERMINATE** says
+what is not known. What to do:
+
+| It says | Do |
+|---|---|
+| several joints move the two places against each other | state the position of all but one |
+| several joints move the point, and `backtrack` takes no drive position | fix the others in an assembly of its own, see below |
+| it is not clear which joint drives the machine | put `at` on the one that does |
+| nothing decides where a joint stands | give the joint that drives a range, or hold the free part. A free pivot whose axis goes through the place does no harm to `point_distance`; it does turn the frame of `frame_angle` |
+| a joint has no range | `pivot(a, b, 0deg, 360deg)` for a full turn |
+| a single bolt leaves its parts free to turn | put in a second one |
+| how far a printed screw is turned is not known | put the place on a part that it holds, not on the screw |
+| a nest or a dovetail does not hold its part by itself | hold the part with `glue` or bolts, or put the place on one that is held |
+| springs, stops or loads decide where the parts stand | not decided yet: measure in the settled pose, `clearance(a, b)` |
+| what a `rail_along` or a living hinge does is not bounded | not decided yet: `clearance` with `at` on the drive, one `emit` for each position |
+| two ways of the linkage come together | the linkage passes a pose in which it lies flat and can go on in two ways: end the range before it |
+
+**`backtrack` with two drives.** Build the machine in a function that takes a number, and ask in the assembly in which only one
+joint is left: `if fixed == 1 { glue(m, n); obligation(backtrack(left, right, tip) <= 0mm, fdm); } else { rail(m, n, 0mm, 10mm); }`
+in `fn table(fixed: Count) -> Part`, and in `main` `emit table(0); emit table(1);`. (`point_distance` with a position for each
+joint says where the point is there, not what it does in between.)
+
+A crank that is screwed onto a pin which itself turns (a printed screw as a shaft) counts from the drawing: 0 is where it is
+drawn, however far the thread is really turned in the end. That is a convention, not something datum has measured.
 
 ## 10. Standard (norm) parts
 
@@ -5294,6 +5397,10 @@ do not carry the features (tail not fused whole, a tail not attached to its half
 in the socket). `W0787` proven
 on the default hold, `W0788` never joined, `W0789` a measured proof not decided.
 
+**Where a part is (`E0787`–`E0789`, §9.8)** — `E0787` a place without a frame of its own, or a line that has no
+direction, `E0788` a drive position that names no joint that drives, or in the wrong order or unit, `E0789` one
+outside of the joint's range.
+
 **Rides (`E0750`–`E0767`, `W0750`, §9.4)** — `E0750` a bad `ride` / `tensioner` / `wheel` argument (eval /
 typeck); at check: `E0751` a ride's members (track, links, idler) are not usable, `E0752`
 consecutive links not joined by exactly one retained joint, `E0753` a link's joint centres (pitch
@@ -5353,7 +5460,9 @@ Subcommands (each accepts a `.datum` file or a module directory):
   datum.toml. Every compiling command builds with the nearest `datum-printer.toml` walking up from
   the design; one that does not hold `<id>` (or none found) is exit `2`.
 
-- `datum check FILE` — compile + static checks (runs typeck and eval; no output written).
+- `datum check FILE` — compile + static checks (runs typeck and eval; no output written). It decides the requirements on
+  where a part is (`point_distance`, `frame_angle`, `backtrack`, §9.8) and exits `1` where one is broken; all other
+  obligations wait for `verify` / `build`.
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
   (An `.stl` of a single part is written in its print orientation, §7.4.) A STEP or STL that would not
   hold the whole part is not written: `E0518` (`export`: below an `E0510`; `assembly -o`: `E0502`).

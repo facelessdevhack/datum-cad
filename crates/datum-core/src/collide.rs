@@ -63,6 +63,7 @@
 //! Pure `f64` arithmetic in fixed orders; `Vec`s and `BTreeSet`s, never a hash map. The
 //! same meshes and poses give the same verdict.
 
+mod along;
 mod swept;
 pub(crate) use swept::Between;
 
@@ -887,6 +888,11 @@ impl CollisionMesh {
             Some(b) => b.normal + b.inplane + b.tol,
             None => self.deviation,
         }
+    }
+
+    /// The largest [`Self::reach`] of any triangle.
+    pub(crate) fn farthest_reach(&self) -> f64 {
+        self.max_reach
     }
 
     /// As much of [`Self::reach`] as is no way along a plane face (that ends a little beside its triangles at a round

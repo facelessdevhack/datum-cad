@@ -25,8 +25,9 @@ use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 use crate::path_rail::ON_RACK_MM;
 
 mod follow;
+pub(crate) use follow::unsaid;
 pub use follow::{Halt, Route, Stop};
-use follow::{Leg, Work};
+use follow::{Leg, NotFollowed, Work};
 
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
@@ -85,6 +86,15 @@ pub fn shown_value(design: &Design, j: usize, v: f64) -> f64 {
     match design.mech_joints.get(j).map(|m| m.kind) {
         Some(MechKind::PathRail { rail }) => design.path_rails.get(rail).map_or(v, |r| r.shown(v)),
         _ => v,
+    }
+}
+
+/// The value `v` of joint `j`'s first coordinate in the words of a report.
+fn reported(design: &Design, j: usize, v: f64) -> String {
+    match design.mech_joints.get(j).map(|m| m.kind) {
+        Some(kind) if kind.is_angular() => format!("{:.3}°", v.to_degrees()),
+        Some(MechKind::PathRail { .. }) => format!("s = {:.4}mm", shown_value(design, j, v)),
+        _ => format!("{v:.4}mm"),
     }
 }
 
@@ -298,6 +308,9 @@ pub struct PoseSolution {
     pub stop: Option<Stop>,
     /// A spring statics failure at this pose, when a force balance was requested.
     pub statics_diagnostic: Option<crate::diag::Diagnostic>,
+    /// Where a force balance settled the machine: the coordinates `(joint, component)` that no
+    /// spring, stop or load decides.
+    pub neutral: Option<Vec<(usize, usize)>>,
 }
 
 impl PoseSolution {
@@ -1550,15 +1563,7 @@ pub fn range_diagnostics(
         };
         let x = near_range(spec, v[0]);
         if x < lo - 1e-7 || x > hi + 1e-7 {
-            let show = |v: f64| {
-                if spec.kind.is_angular() {
-                    format!("{:.3}°", v.to_degrees())
-                } else if matches!(spec.kind, MechKind::PathRail { .. }) {
-                    format!("s = {:.4}mm", shown_value(design, j, v))
-                } else {
-                    format!("{v:.4}mm")
-                }
-            };
+            let show = |v: f64| reported(design, j, v);
             out.push(
                 crate::diag::Diagnostic::error(
                     format!(
@@ -1990,8 +1995,10 @@ fn geometric_pose(
     let even = || leg.ramp(drawn.clone());
     let (mut built, stop) = match leg.follow(&drawn, &mut work, &even) {
         Ok(q) => (q, None),
-        Err((_, why, beyond)) => {
-            let at = Vec::new();
+        Err(end) => {
+            let NotFollowed { s, why, beyond, .. } = end;
+            let drivers = leg.drivers_of(&end.parting).into_iter();
+            let at = drivers.map(|j| (j, 0, leg.driver(j, 0, s))).collect();
             (even(), Some(Stop { why, at, beyond }))
         }
     };
@@ -2050,7 +2057,7 @@ fn geometric_pose(
     };
     match rest.follow(start, &mut work, &even) {
         Ok(q) => rest.solution(q, None),
-        Err((s, why, beyond)) => {
+        Err(NotFollowed { s, why, beyond, .. }) => {
             let at = (overrides.iter())
                 .map(|&(j, c, _)| (j, c, rest.driver(j, c, s)))
                 .collect();
