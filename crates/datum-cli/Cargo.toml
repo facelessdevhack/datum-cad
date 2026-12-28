@@ -20,7 +20,8 @@ datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }
 datum-occt = { path = "../datum-occt", optional = true }
 # The pictures: shaded drawings, and those whose colours a legend names.
 datum-render = { path = "../datum-render", features = ["pictures"], optional = true }
-serde_json.workspace = true
+# (A number comes back from the verdict cache as it was stored.)
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde.workspace = true
 # Each lane of `datum assembly` runs its parallel batches on a pool of its own (src/phases.rs).
 rayon.workspace = true

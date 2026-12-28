@@ -3980,16 +3980,23 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   that far; where it would get farther if they made way (one that stands at its `at`, too), its pairs
   are INDETERMINATE. Put `at` on each joint that drives the machine: the range of the others is then a
   limit only, and the poses that two drives reach together are those of independent motions.
-- **Gaps.** Under each sweep a `gap:` line tells how near a moving pair comes: `smallest gap seen
-  0.300mm, with rail #0 at 5.156mm`, measured by the kernel at that pose (of poses that are as near,
+- **Gaps.** A `gap:` line tells how near moving parts come: `` `car` / `post` — smallest gap seen
+  0.300mm, with rail #0 at 5.156mm``, measured by the kernel at that pose (of poses that are as near,
   at the first sample). `elsewhere it may be down
-  to …` is the bound for the poses that were not measured, between the samples too (left out by
-  `--brief` for a pair no `clearance` requirement names). A pair a requirement names, or nearer
-  than 1 mm, is always listed; the others are not listed with `--brief`. Beyond 2 mm no number is
-  given (`at no sample nearer than 2mm`). `gap not measured` is always listed; a pair that is known
-  to stay 1 mm apart says that instead (`gap not measured, but not smaller than …`). `at any angle of
-  the screw` and `with its panel nut` say what was measured beside the part as drawn. A pair that
-  collides has its FAIL line instead.
+  to …` is the bound for the poses that were not measured, between the samples too. Beyond 2 mm no
+  number is given. `at any angle of
+  the screw` and `with its panel nut` say what was measured beside the part as drawn.
+  - **Under a `clearance` requirement** stands one such line for each motion that moves its parts,
+    however many pairs they make: the nearest pair (`the nearest of 3600 pairs`), and as the bound the
+    smallest one of all the pairs. The value of the requirement above it, and its verdict, are those
+    of the machine as built. If none comes nearer than 2 mm: `3600 pairs — at no sample of rail #0
+    nearer than 2mm`. If one collides, that (`they collide`). Pairs that could not be measured are
+    counted (`3 more pairs not measured, but not smaller than …`).
+  - **Under the sweep** stand the pairs that no requirement names, the nearest first: every one below
+    2 mm, and how many are beyond. With `--brief` only the nearest ten below 1 mm, without the bound, and
+    `… and 17 more below 1mm`. `gap not measured` is always listed; a pair that is known to stay 1 mm
+    apart says that instead (`gap not measured, but not smaller than …`). A pair that collides has its
+    FAIL line instead.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
   carriage with no connector left but its `rail_along` (a `rest` on the parts that stay holds
