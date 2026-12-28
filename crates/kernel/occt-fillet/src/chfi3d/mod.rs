@@ -62,6 +62,7 @@ mod fil_builder_c2;
 mod fil_builder_c3;
 pub mod fillet_shape;
 mod patch_check;
+mod run_out;
 pub mod search_sing;
 mod touching;
 pub(crate) mod unchecked;
