@@ -22,6 +22,9 @@ use crate::tree_walk::step;
 
 /// The most bodies of one assembly that are told apart.
 pub(crate) const MAX_BODIES: usize = 2_000;
+/// The most bodies, groups and parts of groups together that are listed for one assembly: groups in groups
+/// that are copied are more than their bodies.
+const MAX_STEPS: usize = 200_000;
 
 /// One body where it stands, or a group as if it were one.
 #[derive(Clone)]
@@ -43,17 +46,42 @@ pub(crate) struct Body {
 /// Several bodies that are moved as one.
 pub(crate) struct Group {
     pub whole: Body,
-    /// Its `union`, or its pattern.
-    of: ShapeId,
-    /// From the coordinates of [`Group::of`] to those of the whole.
-    moved: Transform,
-    /// The shapes that are all of the group, or a `union` in it that was taken apart with it, each with the way
-    /// from its coordinates to those of the member.
-    pub shapes: Vec<(ShapeId, Transform)>,
+    /// Its number in [`Machine::layouts`].
+    pub layout: usize,
     /// By the parts of the `union`'s own graph (one that is bought as a whole is several of these), or by the
     /// copies of the pattern.
     parts: Vec<Part>,
     bodies: Range<usize>,
+}
+
+/// What a shape that moves a group is made of. It is the same for every copy, and there once. Places are in the
+/// coordinates of that shape.
+pub(crate) struct Layout {
+    /// Its `union`, or its pattern.
+    of: ShapeId,
+    /// From the coordinates of [`Layout::of`] to those of the shape.
+    moved: Transform,
+    /// The shapes that are all of the group, or a `union` in it that was taken apart with it, each with the way
+    /// from its coordinates to those of the shape.
+    pub shapes: Vec<(ShapeId, Transform)>,
+    /// The parts of the `union` that are no body of their own, because others are all that they are made of.
+    /// Each with the way from its coordinates to those of the shape.
+    pub unlisted: Vec<(ShapeId, Transform)>,
+    parts: Vec<PartOf>,
+    /// How many parts the `union`'s own graph has, or how many copies the pattern.
+    count: usize,
+}
+
+/// A part of a group, or a copy.
+struct PartOf {
+    shape: ShapeId,
+    copy: Option<usize>,
+    /// From its coordinates to those of [`Layout::of`].
+    local: Transform,
+    way: Way,
+    bought: bool,
+    /// Which parts of the graph, or which copy, it is.
+    slots: Vec<usize>,
 }
 
 /// What a member, or a part of a group, is on the list.
@@ -69,8 +97,9 @@ pub(crate) struct Machine {
     pub bodies: Vec<Body>,
     /// Each before the groups in it.
     pub groups: Vec<Group>,
+    pub layouts: Vec<Layout>,
     members: Vec<Part>,
-    /// There are more bodies than [`MAX_BODIES`]: listed are the members, and what one is made of is not known.
+    /// There are more bodies than [`MAX_BODIES`], or more to list than [`MAX_STEPS`]: listed are the members, and what one is made of is not known.
     pub too_many: bool,
 }
 
@@ -156,6 +185,78 @@ fn as_built(design: &Design, shape: ShapeId) -> ShapeId {
     design.seated.get(&shape).copied().unwrap_or(shape)
 }
 
+impl Layout {
+    /// `None`: a pattern of more than [`MAX_BODIES`] copies.
+    fn new(design: &Design, group: Moved) -> Option<Self> {
+        let Moved {
+            of,
+            moved,
+            way,
+            copies,
+            mut shapes,
+        } = group;
+        let (mut parts, mut unlisted) = (Vec::new(), Vec::new());
+        let mut count = 0;
+        if let Some(copies) = copies {
+            if copies > MAX_BODIES as f64 {
+                return None;
+            }
+            let pattern = design.shapes.get(of.0)?;
+            let shape = *pattern.inputs.first()?;
+            let bought = way.buys(design, shape);
+            count = copies as usize;
+            for k in 0..count {
+                parts.push(PartOf {
+                    shape,
+                    copy: Some(k + 1),
+                    local: step(pattern, k)?,
+                    way,
+                    bought,
+                    slots: vec![k],
+                });
+            }
+        } else {
+            // The parts of its graph that are not listed yet.
+            let mut left: BTreeMap<ShapeId, Vec<usize>> = BTreeMap::new();
+            for leaf in leaf_members(design, of) {
+                let slots = left.entry(as_built(design, leaf)).or_default();
+                slots.push(count);
+                count += 1;
+            }
+            let (listed, unions) = parts_of(design, of, way);
+            let inner = unions.into_iter().filter(|&union| union != of);
+            shapes.extend(inner.map(|union| (union, moved)));
+            for (shape, way) in listed {
+                let leaves = leaf_members(design, shape).into_iter();
+                let slots = leaves.filter_map(|leaf| left.remove(&as_built(design, leaf)));
+                let slots: Vec<usize> = slots.flatten().collect();
+                if slots.is_empty() {
+                    unlisted.push((shape, moved));
+                    continue;
+                }
+                let built = as_built(design, shape);
+                let seat = path_transform(design, shape, built);
+                parts.push(PartOf {
+                    shape: built,
+                    copy: None,
+                    local: seat.unwrap_or(Transform::IDENTITY),
+                    way,
+                    bought: way.buys(design, built),
+                    slots,
+                });
+            }
+        }
+        Some(Layout {
+            of,
+            moved,
+            shapes,
+            unlisted,
+            parts,
+            count,
+        })
+    }
+}
+
 /// What is still to be listed.
 enum Next {
     /// A body or a group, the way to it, and which parts of its group (or which member) it is.
@@ -181,25 +282,31 @@ impl Machine {
             members: (0..members.len()).map(Part::Body).collect(),
             bodies: members,
             groups: Vec::new(),
+            layouts: Vec::new(),
             too_many: true,
         })
     }
 
-    /// `None`: more than [`MAX_BODIES`].
+    /// `None`: more than [`MAX_BODIES`] or [`MAX_STEPS`].
     fn list(design: &Design, members: &[Body], way: Way) -> Option<Self> {
         let mut machine = Machine {
             bodies: Vec::new(),
             groups: Vec::new(),
+            layouts: Vec::new(),
             members: vec![Part::Body(usize::MAX); members.len()],
             too_many: false,
         };
         // The next one is the last.
         let one = |(i, member): (usize, &Body)| Next::One(Box::new(member.clone()), way, vec![i]);
         let mut open: Vec<Next> = members.iter().enumerate().rev().map(one).collect();
-        // The bodies, and what is still to be listed: a body, or more than one.
+        // The bodies, and what is still to be listed: a body, or more than one. A group without a part counts as
+        // one, so that copies in copies of it come to an end.
         let mut total = members.len();
+        let mut steps = 0;
+        // The number of the layout of each shape that was looked at, `None` for a body.
+        let mut known: BTreeMap<(ShapeId, Way), Option<usize>> = BTreeMap::new();
         while let Some(next) = open.pop() {
-            if total > MAX_BODIES {
+            if total > MAX_BODIES || steps > MAX_STEPS {
                 return None;
             }
             let (whole, way, slots) = match next {
@@ -209,94 +316,63 @@ impl Machine {
                     continue;
                 }
             };
+            steps += 1;
+            let layout = match known.get(&(whole.shape, way)) {
+                Some(&layout) => layout,
+                None => {
+                    let layout = match moved_group(design, whole.shape, way) {
+                        Some(moved) => {
+                            machine.layouts.push(Layout::new(design, moved)?);
+                            Some(machine.layouts.len() - 1)
+                        }
+                        None => None,
+                    };
+                    known.insert((whole.shape, way), layout);
+                    layout
+                }
+            };
             let group = machine.groups.len();
-            let moved = moved_group(design, whole.shape, way);
             let of_it = match whole.group {
                 Some(group) => &mut machine.groups[group].parts,
                 None => &mut machine.members,
             };
             for slot in slots {
-                of_it[slot] = match moved {
+                of_it[slot] = match layout {
                     Some(_) => Part::Group(group),
                     None => Part::Body(machine.bodies.len()),
                 };
             }
-            let Some(Moved {
-                of,
-                moved,
-                way,
-                copies,
-                mut shapes,
-            }) = moved
-            else {
+            let Some(id) = layout else {
                 machine.bodies.push(*whole);
                 continue;
             };
-            let here = whole.at.compose(&moved);
-            let part = |shape, copy, local: Transform, way: Way| {
-                Box::new(Body {
-                    shape,
+            let layout = &machine.layouts[id];
+            steps += layout.count;
+            total += layout.parts.len().max(1) - 1;
+            let here = whole.at.compose(&layout.moved);
+            let parts = layout.parts.iter().map(|part| {
+                let body = Body {
+                    shape: part.shape,
                     member: whole.member,
                     group: Some(group),
-                    copy,
-                    local,
-                    at: here.compose(&local),
-                    bought: way.buys(design, shape),
-                })
-            };
-            let mut parts = Vec::new();
-            let mut count = 0;
-            if let Some(copies) = copies {
-                if copies > MAX_BODIES as f64 {
-                    return None;
-                }
-                let pattern = design.shapes.get(of.0)?;
-                let of_it = *pattern.inputs.first()?;
-                count = copies as usize;
-                for k in 0..count {
-                    let copy = part(of_it, Some(k + 1), step(pattern, k)?, way);
-                    parts.push(Next::One(copy, way, vec![k]));
-                }
-            } else {
-                // The parts of its graph that are not listed yet.
-                let mut left: BTreeMap<ShapeId, Vec<usize>> = BTreeMap::new();
-                for leaf in leaf_members(design, of) {
-                    let slots = left.entry(as_built(design, leaf)).or_default();
-                    slots.push(count);
-                    count += 1;
-                }
-                let (listed, unions) = parts_of(design, of, way);
-                let inner = unions.into_iter().filter(|&union| union != of);
-                shapes.extend(inner.map(|union| (union, moved)));
-                for (shape, way) in listed {
-                    let leaves = leaf_members(design, shape).into_iter();
-                    let slots = leaves.filter_map(|leaf| left.remove(&as_built(design, leaf)));
-                    let slots: Vec<usize> = slots.flatten().collect();
-                    if !slots.is_empty() {
-                        let built = as_built(design, shape);
-                        let seat = path_transform(design, shape, built);
-                        let seat = seat.unwrap_or(Transform::IDENTITY);
-                        parts.push(Next::One(part(built, None, seat, way), way, slots));
-                    }
-                }
-            }
-            total = total + parts.len() - 1;
-            for (_, at) in &mut shapes {
-                *at = whole.at.compose(at);
-            }
+                    copy: part.copy,
+                    local: part.local,
+                    at: here.compose(&part.local),
+                    bought: part.bought,
+                };
+                Next::One(Box::new(body), part.way, part.slots.clone())
+            });
             let start = machine.bodies.len();
+            open.push(Next::End(group));
+            open.extend(parts.rev());
             machine.groups.push(Group {
                 whole: *whole,
-                of,
-                moved,
-                shapes,
-                parts: vec![Part::Body(usize::MAX); count],
+                layout: id,
+                parts: vec![Part::Body(usize::MAX); layout.count],
                 bodies: start..start,
             });
-            open.push(Next::End(group));
-            open.extend(parts.into_iter().rev());
         }
-        (total <= MAX_BODIES).then_some(machine)
+        (total <= MAX_BODIES && steps <= MAX_STEPS).then_some(machine)
     }
 
     fn bodies_in(&self, part: Part) -> Range<usize> {
@@ -345,10 +421,11 @@ impl Machine {
             }
             let group = self.groups.get(one.group?)?;
             to = one.local.compose(&to);
-            if let Some(frame) = found(group.of, &to) {
+            let layout = &self.layouts[group.layout];
+            if let Some(frame) = found(layout.of, &to) {
                 return frame;
             }
-            to = group.moved.compose(&to);
+            to = layout.moved.compose(&to);
             one = &group.whole;
         }
     }
@@ -368,12 +445,14 @@ impl Machine {
         };
         let assembly = inside(graph.clone());
         let mut unions = BTreeMap::new();
-        for group in self.groups.iter().filter(|g| !g.is_pattern(design)) {
-            let union = unions.entry(group.of);
-            union.or_insert_with(|| inside(joined.holding_in(design, group.of)));
+        for layout in &self.layouts {
+            if crate::seating::is_union(design, layout.of) {
+                let union = unions.entry(layout.of);
+                union.or_insert_with(|| inside(joined.holding_in(design, layout.of)));
+            }
         }
         let of_groups = self.groups.iter().filter_map(|group| {
-            let inside = unions.get(&group.of)?;
+            let inside = unions.get(&self.layouts[group.layout].of)?;
             Some((inside, &group.parts))
         });
         let mut joints = Vec::new();
@@ -419,7 +498,10 @@ impl Machine {
                         Part::Group(group) => self.groups.get(group),
                     };
                     // (The copies of a pattern have no graph: any of them may have it.)
-                    let next = group.and_then(|g| Some((unions.get(&g.of)?, &g.parts)));
+                    let next = group.and_then(|g| {
+                        let of = self.layouts[g.layout].of;
+                        Some((unions.get(&of)?, &g.parts))
+                    });
                     let Some(next) = next else {
                         found.extend(self.bodies_in(part));
                         break;
@@ -471,12 +553,6 @@ impl Machine {
     }
 }
 
-impl Group {
-    fn is_pattern(&self, design: &Design) -> bool {
-        !crate::seating::is_union(design, self.of)
-    }
-}
-
 impl Joint {
     pub(crate) fn is_attach(&self, design: &Design) -> bool {
         design.connectors[self.connector].kind == ConnectorKind::Attach
@@ -493,4 +569,58 @@ impl Joint {
 struct Inside {
     graph: AssemblyGraph,
     owners: Vec<Owner>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The assembly of the one `emit` of `body`, taken apart.
+    fn machine(body: &str) -> Machine {
+        let source = format!("fn main() {{\n    process fdm;\n{body}}}\n");
+        let result = crate::pipeline::compile(&source);
+        assert!(result.accepted(), "{:?}", result.diagnostics);
+        let design = result.design.expect("a design");
+        let root = crate::history::assembly_root(&design).expect("an assembly");
+        let graph = crate::assembly::build_graph_for(&design, root);
+        Machine::new(&design, &graph)
+    }
+
+    /// `box` in `deep` groups inside one another, copied `copies` times.
+    fn groups_in_groups(deep: usize, copies: usize) -> Machine {
+        let mut body = "    let u0 = box(1mm, 1mm, 1mm);\n".to_string();
+        for i in 1..=deep {
+            body += &format!("    let u{i} = move(union(u{}), 1mm, 0mm, 0mm);\n", i - 1);
+        }
+        machine(&format!(
+            "{body}    emit assembly(linear_pattern(u{deep}, {copies}, 5mm, datum_z()));\n"
+        ))
+    }
+
+    // Value: protects=the list comes to an end where groups in groups are many more than their bodies;
+    // fails_when=the walk is bounded by the bodies alone; why_new=`MAX_BODIES` does not count groups;
+    // seam=none; no_claim=where exactly the bound is
+    #[test]
+    fn many_groups_round_few_bodies_end_as_too_many() {
+        let listed = groups_in_groups(10, MAX_BODIES);
+        assert_eq!((listed.too_many, listed.bodies.len()), (false, MAX_BODIES));
+        assert!(groups_in_groups(120, MAX_BODIES).too_many);
+    }
+
+    // Value: protects=memory for copies of a group does not grow with the `union`s in it; fails_when=each copy
+    // lists the shapes of its group for itself; why_new=a pattern of 2,000 took 2 GB; seam=none;
+    // no_claim=the bytes
+    #[test]
+    fn copies_share_what_their_group_is_made_of() {
+        let mut body = "    let u0 = box(1mm, 1mm, 1mm);\n".to_string();
+        for i in 1..=100 {
+            body += &format!("    let u{i} = union(u{});\n", i - 1);
+        }
+        let listed = machine(&format!(
+            "{body}    emit assembly(linear_pattern(u100, 50, 5mm, datum_z()));\n"
+        ));
+        assert_eq!((listed.bodies.len(), listed.groups.len()), (50, 51));
+        let held: usize = listed.layouts.iter().map(|l| l.shapes.len()).sum();
+        assert!((99..=110).contains(&held), "{held} shapes are held");
+    }
 }

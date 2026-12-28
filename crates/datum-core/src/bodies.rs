@@ -379,6 +379,10 @@ pub fn loose_bodies(
         let ground = graph.parts[0].shape;
         return vec![told(0, ground, LooseReason::PendingRetention, many)];
     }
+    // (Groups without a part are no bodies.)
+    if machine.bodies.is_empty() {
+        return Vec::new();
+    }
     let mut joints = machine.joints(design, root.as_slice(), graph);
     machine.settle(design, &mut joints, nearest);
     let held = Held {
