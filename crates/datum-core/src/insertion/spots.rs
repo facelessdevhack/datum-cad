@@ -39,6 +39,8 @@ pub(crate) struct Loose {
     pub rods: Vec<Rod>,
     /// Why it may be somewhere else, too, where that matters: another part comes near.
     pub open: Option<String>,
+    /// Whether these are shown to be all there are, whether that matters or not.
+    pub complete: bool,
     /// Whether no other part is over or under any point it may be at.
     pub clear: bool,
     /// Why it is left out of a search.
@@ -309,6 +311,7 @@ pub(crate) fn settle(
             spots: Vec::new(),
             rods: Vec::new(),
             open: None,
+            complete: false,
             clear,
             left_out: None,
         });
@@ -420,6 +423,7 @@ impl Loose {
                 ..rod(sizes, *spot, true)
             });
         }
+        self.complete = matches!(places.all, Some(Ok(())));
         self.open = match &places.all {
             Some(Ok(())) => None,
             Some(Err(why)) => Some(why.clone()),
@@ -575,6 +579,8 @@ pub(super) fn wherever(
         .collect();
     let searches: usize = each.iter().map(|&i| bolts[i].spots.len()).sum();
     let mut known: Vec<(usize, [Vec<[f64; 2]>; 2])> = Vec::new();
+    let mut why: Vec<(usize, String)> = Vec::new();
+    let mut usable = bolts.to_vec();
     for &i in each.iter().filter(|_| searches <= MAX_SEARCHES) {
         let (mut goes_in, mut does_not) = (Vec::new(), Vec::new());
         let mut last = None;
@@ -587,30 +593,53 @@ pub(super) fn wherever(
                 goes_in.push(spot.at);
             }
         }
-        let count = bolts.iter().filter(|o| o.like == bolts[i].like).count();
-        match last {
-            Some(found) if goes_in.is_empty() => return found,
-            // (Each of them needs one, whether they fit beside each other or not.)
-            Some(found) if goes_in.len() < count => {
-                let of: Vec<usize> = (0..bolts.len())
-                    .filter(|&k| bolts[k].like == bolts[i].like)
-                    .collect();
-                let names: Vec<String> = of.iter().map(|&k| bolts[k].name.clone()).collect();
-                let why = format!(
-                    "{}; at {}: {}",
-                    too_few(&names, &goes_in, false),
-                    told(&does_not),
-                    found.detail
-                );
-                let wrong = Wrong {
-                    status: Status::Fail,
-                    bolts: of,
-                    why,
-                };
-                return wrong.order(bolts);
+        if let Some(found) = last {
+            if goes_in.is_empty() {
+                return found;
             }
-            _ => known.push((bolts[i].like, [goes_in, does_not])),
+            why.push((
+                bolts[i].like,
+                format!("at {}: {}", told(&does_not), found.detail),
+            ));
         }
+        for bolt in usable.iter_mut().filter(|o| o.like == bolts[i].like) {
+            bolt.rods.retain(|rod| goes_in.contains(&rod.at));
+        }
+        known.push((bolts[i].like, [goes_in, does_not]));
+    }
+    // (Bolts of several kinds may need the same places.)
+    usable
+        .iter_mut()
+        .filter(|b| !b.complete)
+        .for_each(|b| b.rods.clear());
+    let (groups, of_group) = groups(&usable, &[]);
+    if let Seats::TooFew {
+        groups: few,
+        places,
+        beside,
+    } = seats(&groups)
+    {
+        let of: Vec<usize> = few
+            .iter()
+            .flat_map(|&g| of_group[g].iter().copied())
+            .collect();
+        let names: Vec<String> = of.iter().map(|&k| bolts[k].name.clone()).collect();
+        let places: Vec<[f64; 2]> = places.iter().map(|&(g, k)| groups[g].rods[k].at).collect();
+        let own = |like: &usize| of.iter().any(|&k| bolts[k].like == *like);
+        let others = why
+            .iter()
+            .filter(|(like, _)| own(like))
+            .map(|(_, why)| why.clone());
+        let why: Vec<String> = [too_few(&names, &places, beside)]
+            .into_iter()
+            .chain(others)
+            .collect();
+        let wrong = Wrong {
+            status: Status::Fail,
+            bolts: of,
+            why: why.join("; "),
+        };
+        return wrong.order(bolts);
     }
     let mut order = left_out;
     for stuck in &mut order.stuck_hardware {

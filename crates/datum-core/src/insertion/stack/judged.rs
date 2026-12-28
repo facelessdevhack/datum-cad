@@ -20,6 +20,8 @@ pub(super) struct Judged {
     pub at: Vec<Vec<Verdicts>>,
     /// None: its places are not known.
     pub rods: Vec<Rod>,
+    /// Whether these are shown to be all.
+    pub complete: bool,
 }
 
 pub(super) struct Table {
@@ -119,7 +121,8 @@ impl Table {
     /// The bolts that are more than there are `usable` places for them, and one of those places for each that there is.
     pub fn too_few(&self, usable: &[Vec<bool>]) -> Option<(Vec<usize>, Vec<[f64; 2]>, bool)> {
         let mut of_group: Vec<Vec<usize>> = Vec::new();
-        for i in (0..self.of.len()).filter(|&i| !self.of[i].rods.is_empty()) {
+        let known = |i: &usize| self.of[*i].complete && !self.of[*i].rods.is_empty();
+        for i in (0..self.of.len()).filter(known) {
             match of_group
                 .iter_mut()
                 .find(|g| self.of[g[0]].like == self.of[i].like)

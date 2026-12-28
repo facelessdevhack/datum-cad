@@ -41,6 +41,8 @@ struct Machine {
     others: Vec<(&'static str, String)>,
     /// Each with a locator there, or with none.
     bolts: Vec<Option<Point>>,
+    /// So many of them, the first ones, are M3x10.
+    short: usize,
     /// Whether another part is glued on with locators: then the order is searched along the mates.
     along_the_mates: bool,
 }
@@ -61,6 +63,7 @@ fn machine(holes: &[Point], bolts: usize) -> Machine {
         lid: plate([0.0, 5.0], &lid),
         others: Vec::new(),
         bolts: vec![None; bolts],
+        short: 0,
         along_the_mates: false,
     }
 }
@@ -91,8 +94,9 @@ impl Machine {
         for (k, bolt) in self.bolts.iter().enumerate() {
             let by = bolt.map(|at| format!(", {}", round(at, [3.0, 0.0, 1.0])));
             let by = by.unwrap_or_default();
+            let long = if k < self.short { 10 } else { 12 };
             body += &format!(
-                "bolt(provide(base.h{k}, Hole {{ d: 3mm }}{by}), provide(lid.h{k}, Hole {{ d: 3mm }}{by}), cap_screw(M3, 12));\n"
+                "bolt(provide(base.h{k}, Hole {{ d: 3mm }}{by}), provide(lid.h{k}, Hole {{ d: 3mm }}{by}), cap_screw(M3, {long}));\n"
             );
         }
         if self.along_the_mates {
@@ -459,7 +463,8 @@ fn many_bolts_in_many_holes_are_as_all_ways_to_put_them_in() {
                 cut.push(([0.0; 2], 9.0));
             }
             let bolts = 1 + random.below(4) as usize;
-            let made = machine(&holes, bolts).with("cover", cover(&cut));
+            let mut made = machine(&holes, bolts).with("cover", cover(&cut));
+            made.short = random.below(1 + bolts as u64) as usize;
             let mut found = Vec::new();
             ways(&open, bolts, &mut Vec::new(), &mut found);
             let right = match (found.contains(&true), found.contains(&false)) {

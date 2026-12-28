@@ -379,6 +379,7 @@ impl Stack<'_> {
                 .is_ok_and(|all| all.len() == b.its.rods.len());
             of.push(Judged {
                 like: b.its.like,
+                complete: b.its.complete,
                 at,
                 rods: if known {
                     b.its.rods.clone()
