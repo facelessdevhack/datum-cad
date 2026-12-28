@@ -26,7 +26,7 @@ env:
   # only them is proven by the run before it.
   UNREAD: >-
     AGENTS.md CHANGELOG.md CLAUDE.md NIGHT_LOG.md README.md TODOS.md VISION.md
-    docs/CLI.md docs/COMPILER.md docs/FILING_ISSUES.md docs/VIEWER_AGENT.md
+    docs/COMPILER.md docs/FILING_ISSUES.md docs/VIEWER_AGENT.md
 
 jobs:
   # A push to main whose files a green run has tested already (a merged pull request that was up

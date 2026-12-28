@@ -408,7 +408,7 @@ fn with_hardware(
         .map(|p| crate::geom::placement_of(&placements, p.shape))
         .collect();
     let mut bodies = Vec::new();
-    for h in hardware(design, graph, solved, &handles, backend) {
+    for h in hardware(design, graph, solved, (&handles, &[]), backend) {
         for piece in h.pieces.iter().filter(|_| h.located) {
             let (solid, _) = piece
                 .solid
@@ -638,6 +638,7 @@ fn group_relatives(
     let n = graph.parts.len();
     let root = setup.links[k];
     let chain_joints: Vec<usize> = setup.joints.iter().map(|j| j.connector).collect();
+    let stacked = crate::stack_height::Heights::of(design, graph);
     let mut rel: Vec<Option<Transform>> = vec![None; n];
     rel[root] = Some(Transform::IDENTITY);
     let mut queue = std::collections::VecDeque::from([root]);
@@ -669,6 +670,7 @@ fn group_relatives(
                 cur,
                 other,
                 &[],
+                &stacked,
             )));
             queue.push_back(other);
         }
@@ -1058,11 +1060,7 @@ impl Partition {
                 complete = false;
                 break;
             }
-            let phase = if i == steps {
-                end
-            } else {
-                s0 + (end - s0) * i as f64 / steps as f64
-            };
+            let phase = crate::range_sample::sample(s0, end, i, steps);
             let prev = samples.last().cloned().ok_or(RouteError::InvalidMotion {
                 reason: "empty partition".into(),
             })?;

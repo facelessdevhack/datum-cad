@@ -1,0 +1,8 @@
+// Two plates stacked along +Z by bolts without a locator: where `b` goes is read off the height
+// of `a` alone. For the parametric export only: both screws are in the one bore, so
+// `datum assembly` refuses it (`examples/bolted_assembly` has a hole for each).
+
+fn main() {
+    process cnc_mill;
+    emit bolted_assembly(plate_d: 40.0mm, plate_height: 6.0mm);
+}

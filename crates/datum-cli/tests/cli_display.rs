@@ -608,29 +608,36 @@ fn cube_mesh(outwards: bool) -> String {
 fn an_assembly_is_shown_assembled_with_its_screws() {
     let s = show(&example("bolted_assembly"), &[]);
     s.check();
-    let nodes: Vec<(&str, NodeRole, &str)> = (s.scene.nodes.iter())
+    use NodeRole::{Feature, Group, Part};
+    let nodes = (s.scene.nodes.iter()).filter(|n| n.role != Feature);
+    let nodes: Vec<(&str, NodeRole, &str)> = nodes
         .map(|n| (n.name.as_str(), n.role, n.kind.as_str()))
         .collect();
-    use NodeRole::{Feature, Group, Part};
     assert_eq!(
         nodes,
         [
             ("bolted_assembly", Group, "assembly"),
-            ("a", Part, "bore_hole"),
-            ("blank", Feature, "cylinder"),
-            ("b", Part, "bore_hole"),
-            ("blank", Feature, "cylinder"),
+            ("a", Part, "cut"),
+            ("b", Part, "cut"),
             ("ISO 4762 M8x40", Part, "M8x40"),
             ("ISO 4762 M8x40-2", Part, "M8x40"),
         ]
     );
-    // `b` lies on `a`, where the bolts put it; nothing in the source says 6 mm.
-    let b = s.scene.nodes[3].bbox.expect("b's box");
-    assert!(near(b.min[2], 6.0) && near(b.max[2], 12.0), "{b:?}");
+    let [a, b, screw] = ["a", "b", "ISO 4762 M8x40"].map(|name| {
+        let at = s.scene.nodes.iter().position(|n| n.name == name);
+        at.expect(name)
+    });
+    // `b` lies on `a`, where the bolts put it; nothing in the source says so.
+    let on = s.scene.nodes[b].bbox.expect("b's box");
+    assert!(near(on.min[2], 6.0) && near(on.max[2], 12.0), "{on:?}");
     // Both plates are the same call of the same function; the bindings tell them apart.
-    let m = s.measure(Target::Node { node: 1 }, Some(Target::Node { node: 3 }));
+    let [a, b] = [a, b].map(|node| Target::Node { node: node as u32 });
+    let m = s.measure(a, Some(b));
     assert!(m.distance.is_some_and(|d| near(d, 0.0)), "{m:?}");
-    let screw = s.scene.nodes[5].source.as_ref().expect("the screw's line");
+    let screw = s.scene.nodes[screw]
+        .source
+        .as_ref()
+        .expect("the screw's line");
     assert_eq!(screw.excerpt, "cap_screw(M8, 40)");
 }
 

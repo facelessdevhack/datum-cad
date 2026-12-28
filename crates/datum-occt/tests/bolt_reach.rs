@@ -197,6 +197,7 @@ fn turned(s: Solid) -> Solid {{ return rotate(s, 1, 2, 0, {turn}deg); }}
         );
         let path = dir.join("design.datum");
         std::fs::write(&path, &source).unwrap();
+        datum_occt::measure_stacks();
         let r = compile_path(&path);
         assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
         r.design.expect("an IR")
@@ -604,15 +605,17 @@ fn a_bolt_without_a_place_is_measured_in_the_holes_of_its_width() {
         let at = |x: &str| format!("move(bar({d}mm, {from}mm, {to}mm), {x}mm, {x}mm, 0mm)");
         format!("{}, {}", at("20"), at("-20"))
     };
-    let two = |base: &str, lid: &str, length: u32| {
-        let bolts = ["a", "b"].map(|i| {
+    let bolted = |names: &[&str], base: &str, lid: &str, length: u32| {
+        let bolt = |i: &&str| {
             format!("    bolt(provide(base.{i}, Hole {{ d: 3mm }}), provide(lid.{i}, Hole {{ d: 3mm }}), cap_screw(M3, {length}));\n")
-        });
+        };
+        let bolts: String = names.iter().map(bolt).collect();
         format!(
-            "    let base = {base};\n    let lid = {lid};\n{}    return assembly(base, lid);",
-            bolts.concat()
+            "    let base = {base};\n    let lid = {lid};\n{bolts}    return assembly(base, lid);"
         )
     };
+    let two = |base: &str, lid: &str, length: u32| bolted(&["a", "b"], base, lid, length);
+    let one = |base: &str, lid: &str, length: u32| bolted(&["a"], base, lid, length);
     let base = |bore: f64| {
         format!(
             "cut(plate(60mm, -20mm, 0mm), fuse(bar({bore}mm, -30mm, 1mm), {}))",
@@ -659,7 +662,7 @@ fn a_bolt_without_a_place_is_measured_in_the_holes_of_its_width() {
     return assembly(base, lid);")
     };
     for made in [
-        &two as &dyn Fn(&str, &str, u32) -> String,
+        &one as &dyn Fn(&str, &str, u32) -> String,
         &|base, _, length| located(base, length),
     ] {
         let short = "on `lid` (part #1) 14 mm from where `base` (part #0) begins";
@@ -790,6 +793,7 @@ fn it() -> Part {{
         );
         let path = dir.join("design.datum");
         std::fs::write(&path, source).unwrap();
+        datum_occt::measure_stacks();
         let r = compile_path(&path);
         assert!(r.accepted(), "{:?}", r.diagnostics);
         let d = r.design.expect("an IR");
@@ -940,6 +944,7 @@ impl Deep {
         let source = import + &source(&body);
         let path = dir.join("design.datum");
         std::fs::write(&path, &source).unwrap();
+        datum_occt::measure_stacks();
         let r = compile_path(&path);
         assert!(r.accepted(), "{:?}\n{source}", r.diagnostics);
         r.design.expect("an IR")
@@ -1119,6 +1124,7 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
         );
         let path = dir.join("design.datum");
         std::fs::write(&path, base + &lid + &source(&body)).unwrap();
+        datum_occt::measure_stacks();
         let d = compile_path(&path).design.expect("an IR");
         let g = build_graph(&d);
         solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new())

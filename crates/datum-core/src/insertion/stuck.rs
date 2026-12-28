@@ -90,11 +90,13 @@ impl Blocked {
     }
 }
 
-/// A part that goes in in no order.
+/// A part that finds no way out even past nothing but what is there in every order.
 pub(super) struct NeverIn {
     member: usize,
-    /// The members in its way that are there in every order.
+    /// The members in the straight way of its that has the fewest of them.
     past: Vec<usize>,
+    /// Whether paths with turns were searched for it there and none was found.
+    no_turns: bool,
 }
 
 impl NeverIn {
@@ -694,18 +696,33 @@ impl SpringSearch<'_> {
         self.leaves_on_no_path(backend, &left)
     }
 
-    /// The parts that go in in no order, and what is in their way.
+    /// The parts that find no way out, and what is in their way. Paths with turns are searched for the
+    /// first [`SAID`] of those a message would name, and one that leaves on such a path is not among them.
     pub(super) fn never_in(
         &mut self,
         backend: &mut impl GeometryBackend,
         whole: &[bool],
     ) -> Vec<NeverIn> {
-        let alone = self.stay_on_their_own(backend, whole);
-        let past = |(member, there): (usize, Vec<bool>)| NeverIn {
-            member,
-            past: self.least_in_the_way(backend, member, &there),
-        };
-        alone.into_iter().map(past).collect()
+        let mut out = Vec::new();
+        let mut asked = 0;
+        for (member, there) in self.stay_on_their_own(backend, whole) {
+            let past = self.least_in_the_way(backend, member, &there);
+            let mut no_turns = false;
+            // (The search has no such paths for a part that takes a spring.)
+            if !past.is_empty() && asked < SAID && !self.scene.is_spring_seat(member) {
+                asked += 1;
+                no_turns = self.leaves_on_no_path(backend, &there);
+                if !no_turns && self.paths.found.is_some() {
+                    continue;
+                }
+            }
+            out.push(NeverIn {
+                member,
+                past,
+                no_turns,
+            });
+        }
+        out
     }
 
     /// The members of the state `there` in the way of `m`, on the straight way of its where that is
@@ -752,6 +769,7 @@ impl SpringSearch<'_> {
     /// parts of a carry do not go in is said already.
     pub(super) fn why_never_in(&self, never_in: &[NeverIn], carried: bool) -> Option<String> {
         const HOW: &str = "neither straight nor round a corner in any order";
+        const PAST: &str = "the straight way out with the fewest parts in it does not get past";
         let list = |all: &[usize]| -> String {
             let names = all.iter().take(SAID).map(|&x| self.in_words(x));
             let more = all.len().saturating_sub(SAID);
@@ -771,12 +789,15 @@ impl SpringSearch<'_> {
         let said = |n: &&NeverIn| !n.past.is_empty() && !(carried && of_a_carry(n.member));
         let kept: Vec<&NeverIn> = never_in.iter().filter(said).collect();
         let each = kept.iter().take(SAID).map(|n| {
-            let is = if n.past.len() == 1 { "is" } else { "are" };
             let [own, past] = [&[n.member][..], &n.past].map(list);
-            format!("{own} goes in {HOW}: {past} {is} always in its way")
+            let turns = match n.no_turns {
+                true => "ways with turns were tried without finding one",
+                false => "ways with turns were not looked for",
+            };
+            format!("{own} finds no way in: {PAST} {past}, and {turns}")
         });
         let more = kept.len().saturating_sub(SAID);
-        let more = (more > 0).then(|| format!("nor do {more} more parts"));
+        let more = (more > 0).then(|| format!("{more} more parts find no straight way in either"));
         let all: Vec<String> = each.chain(more).collect();
         (!all.is_empty()).then(|| all.join("; "))
     }

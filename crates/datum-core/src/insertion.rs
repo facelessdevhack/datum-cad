@@ -234,6 +234,7 @@ mod place;
 mod reach;
 mod rigid_path;
 mod shares;
+pub(crate) mod spots;
 mod stack;
 mod stuck;
 pub mod threading;
@@ -1161,7 +1162,7 @@ fn solve_order_located(
                 backend,
                 uncertified,
                 (search, seed_trials),
-                (count, false, false, wanted),
+                (count, false, None, false, wanted),
                 (&mut untraced, &judged),
             )
         };
@@ -1195,9 +1196,10 @@ fn solve_order_located(
 
 /// [`solve_order_located`] before its [`fold_untraced`]: its lowering records the screwed
 /// parts the view could not turn in `untraced`. `each`: whatever a link of a chain carries has a step
-/// of its own, also what only hangs on it. `aside`: what is stuck is asked where it can turn aside
-/// ([`aside`]). `as_written`: the design without the places that a search
-/// tries; `judged`: what the searches before this one have judged.
+/// of its own, also what only hangs on it. `loose`: where the bolts without a locator are taken to be
+/// (`None`: that is asked here). `aside`: what is stuck is asked where it can turn aside ([`aside`]).
+/// `as_written`: the design without the places that a search tries; `judged`: what the searches before this
+/// one have judged.
 #[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
     (design, as_written): (&Design, &Design),
@@ -1206,7 +1208,7 @@ fn solve_order_located_on(
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
     (search, seed_trials): (OrderSearch, bool),
-    (count, each, aside, wanted): (Count, bool, bool, Wanted),
+    (count, each, loose, aside, wanted): (Count, bool, Option<&[spots::Loose]>, bool, Wanted),
     (untraced, judged): (&mut Vec<crate::mechanism::UntracedTurn>, &Judged),
 ) -> InsertionOrder {
     let n = graph.parts.len();
@@ -1307,9 +1309,51 @@ fn solve_order_located_on(
     // What is bought and fixed to a part goes along with it ([`aboard`]).
     let aboard = Aboard::counted(design, graph, count);
     let of_members: Vec<Option<Handle>> = handles.iter().copied().map(Some).collect();
-    let hardware = hardware::hardware(design, graph, solved, &of_members, backend);
+    // The bolts without a locator: where each may be, with the others in places of their own.
+    let settled = match loose {
+        Some(_) => spots::Settled::default(),
+        None => spots::settle(design, graph, solved, &of_members, backend),
+    };
+    let loose_ones = loose.unwrap_or(&settled.bolts);
+    let known = (&of_members[..], loose_ones);
+    let hardware = hardware::hardware(design, graph, solved, known, backend);
     if let Some(none) = hardware::out_of_reach(design, graph, &hardware, &aboard) {
         return none;
+    }
+    if loose.is_none() {
+        let joins = |i: &usize| !aboard.joins(settled.bolts[*i].members).is_empty();
+        if let Some(wrong) = (settled.wrong.as_ref()).filter(|w| w.bolts.iter().any(joins)) {
+            return wrong.order(&settled.bolts);
+        }
+        if settled.bolts.iter().any(spots::Loose::is_in_several) {
+            // (A sweep names its bodies by their handles, and a bolt is another body at each of its places: every
+            // search here judges for itself. Whether more searches would help is not taken from any of them.)
+            let mut in_the_ways = Vec::new();
+            let order = spots::wherever(&settled.bolts, |bolts| {
+                let own = Judged::default();
+                let order = solve_order_located_on(
+                    (design, as_written),
+                    graph,
+                    solved,
+                    backend,
+                    uncertified,
+                    (search, seed_trials),
+                    (count, each, Some(bolts), aside, wanted),
+                    (untraced, &own),
+                );
+                in_the_ways.push((order.detail.clone(), own.in_the_way.take()));
+                order
+            });
+            // (What is in the way is told by the search whose answer this is.)
+            let its = in_the_ways
+                .into_iter()
+                .find(|(said, _)| *said == order.detail);
+            judged
+                .in_the_way
+                .borrow_mut()
+                .extend(its.into_iter().flat_map(|(_, m)| m));
+            return order;
+        }
     }
     if with_springs {
         if let Err(e) = aboard.bolt_together(&hardware, (&mut handles, &mut boxes), backend) {
@@ -1891,7 +1935,7 @@ fn solve_order_located_on(
                         backend,
                         uncertified,
                         (search, seed_trials),
-                        (count, true, aside, wanted),
+                        (count, true, Some(loose_ones), aside, wanted),
                         (untraced, judged),
                     );
                 }
@@ -2309,7 +2353,7 @@ fn solve_order_located_on(
                 backend,
                 uncertified,
                 (search, seed_trials),
-                (count, each, true, wanted),
+                (count, each, Some(loose_ones), true, wanted),
                 (untraced, judged),
             );
         }
@@ -2814,7 +2858,7 @@ fn solve_spring_order(
         judged,
         sub_orders: BTreeMap::new(),
         carry_plans: BTreeMap::new(),
-        carry_pairs: BTreeMap::new(),
+        carry_pairs: StraightRows::default(),
         carry_refusals: BTreeMap::new(),
         carry_blockers: BTreeMap::new(),
         rigid_budget: rigid_path::Budget::full(),
@@ -2902,6 +2946,9 @@ fn solve_spring_order(
                 .iter()
                 .find(|(b, _)| stall.remaining.contains(b))
                 .map(|(_, (_, d))| d.clone());
+            // (The stall is of the search without the paths with turns. What is asked from here on is of
+            // single parts, and is not why it stalled.)
+            let unmeasured = search.unmeasured_on_paths();
             let never_in = match wanted {
                 Wanted::Verdict => search.never_in(backend, &present),
                 Wanted::Order => Vec::new(),
@@ -2909,8 +2956,6 @@ fn solve_spring_order(
             let mut why_never = search.why_never_in(&never_in, carry.is_some());
             let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
             judged.in_the_way.borrow_mut().extend(in_the_way);
-            // (The stall is of the search without the paths with turns.)
-            let unmeasured = search.unmeasured_on_paths();
             let diagnostic = if let Some(carry) = carry {
                 // (Parts that stay whatever is carried say more than what was in the way of the carry.)
                 why_never.take().map_or(carry, |why| search.warning(&why))
@@ -3508,9 +3553,8 @@ struct SpringSearch<'a> {
     sub_orders: BTreeMap<Vec<bool>, Option<Withdrawn>>,
     /// The CARRIES open to closing members ([`Self::guide_conflicts`]), by closing member.
     carry_plans: BTreeMap<usize, crate::spring_mount::CarryPlan>,
-    /// The carries' sampled pair verdicts, by axis and travel bits
-    /// ([`Self::translation_clear`]).
-    carry_pairs: BTreeMap<([u64; 3], u64), PairMemo>,
+    /// The carries' sampled pair verdicts ([`Self::translation_clear`]).
+    carry_pairs: StraightRows,
     /// One reason per closing member when its carry is unproven. Prefer states with more
     /// of the guides' resting riders grouped with them, then deeper states.
     carry_refusals: BTreeMap<usize, ((usize, usize), crate::diag::Diagnostic)>,
@@ -5885,22 +5929,15 @@ impl SpringSearch<'_> {
     ) -> Result<(Status, Option<usize>), crate::diag::Diagnostic> {
         let geom = self.geom;
         let n = against.len();
-        let key = (axis.map(f64::to_bits), travel.to_bits());
-        let mut memo = self
-            .carry_pairs
-            .remove(&key)
-            .unwrap_or_else(|| PairMemo::new(n));
+        let memo = self.carry_pairs.of(m, (axis, travel), n);
         let mark = backend.arena_mark();
-        let row = geom.row_verdict(backend, &mut memo, m, against, Status::Pass, &|o| {
-            PairSpecs {
-                twist: None,
-                sweeps: geom.group_specs(m, o, axis, travel),
-            }
+        let row = geom.row_verdict(backend, memo, m, against, Status::Pass, &|o| PairSpecs {
+            twist: None,
+            sweeps: geom.group_specs(m, o, axis, travel),
         });
         let obstacle = (row != Status::Pass)
             .then(|| (0..n).find(|&o| o != m && against[o] && memo.get(m, o) == Some(row)))
             .flatten();
-        self.carry_pairs.insert(key, memo);
         let mut verdict = (row, obstacle);
         if row == Status::Pass {
             for o in (0..n).filter(|&o| o != m && against[o]) {
@@ -8053,6 +8090,8 @@ fn worst(a: Status, b: Status) -> Status {
 /// the module docs), so it is computed once and reused by every later pass.
 #[derive(Clone)]
 struct PairMemo {
+    /// The moving member of the first row.
+    first: usize,
     n: usize,
     cells: Vec<Option<Status>>,
 }
@@ -8060,25 +8099,54 @@ struct PairMemo {
 impl PairMemo {
     fn new(n: usize) -> Self {
         PairMemo {
+            first: 0,
             n,
             cells: vec![None; n.saturating_mul(n)],
         }
     }
 
+    /// The row of the moving member `m` alone.
+    fn row(m: usize, n: usize) -> Self {
+        PairMemo {
+            first: m,
+            n,
+            cells: vec![None; n],
+        }
+    }
+
+    fn at(&self, m: usize, o: usize) -> Option<usize> {
+        m.checked_sub(self.first)?
+            .checked_mul(self.n)?
+            .checked_add(o)
+    }
+
     fn get(&self, m: usize, o: usize) -> Option<Status> {
-        self.cells.get(m * self.n + o).copied().flatten()
+        self.cells.get(self.at(m, o)?).copied().flatten()
     }
 
     fn set(&mut self, m: usize, o: usize, s: Status) {
-        if let Some(c) = self.cells.get_mut(m * self.n + o) {
+        if let Some(c) = self.at(m, o).and_then(|i| self.cells.get_mut(i)) {
             *c = Some(s);
         }
     }
 
     fn clear(&mut self, m: usize, o: usize) {
-        if let Some(c) = self.cells.get_mut(m * self.n + o) {
+        if let Some(c) = self.at(m, o).and_then(|i| self.cells.get_mut(i)) {
             *c = None;
         }
+    }
+}
+
+/// The pair verdicts of straight ways: a row for each moving member, axis and distance that was asked
+/// about. (A table of all pairs for each of them is gigabytes on a machine with a thousand bodies.)
+#[derive(Default)]
+struct StraightRows(BTreeMap<(usize, [u64; 3], u64), PairMemo>);
+
+impl StraightRows {
+    /// The row of `m` among `n` bodies on the way `travel` mm along `axis`.
+    fn of(&mut self, m: usize, (axis, travel): between::Straight, n: usize) -> &mut PairMemo {
+        let asked = (m, axis.map(f64::to_bits), travel.to_bits());
+        self.0.entry(asked).or_insert_with(|| PairMemo::row(m, n))
     }
 }
 
@@ -10051,6 +10119,17 @@ impl LocatedGeom<'_> {
         let mut sweeps = Vec::with_capacity(4);
         sweeps.extend(self.tool_spec(m, o));
         if self.by_tool_alone(m) {
+            sweeps.push(self.in_place((self.handles[m], self.sboxes[m]), o));
+            if self.is_of_the_place(o) {
+                // (Past the place it comes with its tool from outside of everything: [`stack`].)
+                let from_outside = |sweep: &SweepSpec| SweepSpec {
+                    axis,
+                    travel: r,
+                    samples: sample_count(r),
+                    ..*sweep
+                };
+                sweeps = sweeps.iter().map(from_outside).collect();
+            }
             return PairSpecs { twist, sweeps };
         }
         match pre {
@@ -12579,28 +12658,24 @@ mod tests {
     /// A three-plate stack: `a` (ground), `b` on top of `a`, `c` on top of `b`. A
     /// valid order exists (a, then b, then c). Exercises a multi-step greedy order.
     const STACK_3: &str = r#"
-        struct Bore { d: Length, fit: FitClass }
+        struct Seat { d: Length }
         fn main() { emit stack(); }
         fn plate() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(40.0mm, 6.0mm, axis);
             let body  = bore_hole(blank, 8.0mm, axis);
-            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
-            provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+            provide(body.inner, Seat { d: 8.0mm });
+            provide(body.left,  Seat { d: 8.0mm });
             return body;
         }
         fn stack() -> Solid {
             let a = plate();
             let b = plate();
             let c = plate();
-            let s1 = cap_screw(M8, 40);
-            let s2 = cap_screw(M8, 40);
-            let s3 = cap_screw(M8, 40);
-            let s4 = cap_screw(M8, 40);
-            bolt(a.inner, b.inner, s1);
-            bolt(a.left,  b.left,  s2);
-            bolt(b.inner, c.inner, s3);
-            bolt(b.left,  c.left,  s4);
+            connect(a.inner, b.inner);
+            connect(a.left,  b.left);
+            connect(b.inner, c.inner);
+            connect(b.left,  c.left);
             return union(a, b, c);
         }
     "#;
@@ -14696,6 +14771,27 @@ mod tests {
             !ball_apart([5.0, 0.5, 0.5], 3.95, &unit),
             "gap inside the margin"
         );
+    }
+
+    // Value: protects=a machine with a thousand bodies says which parts are left and does not run out of
+    // memory: of the straight ways only the row that is asked about is kept, and it is there again when
+    // asked again; fails_when=a table of all pairs is kept for each axis and distance; why_new=it was so
+    // (#452); seam=none; no_claim=the other tables of the search.
+    #[test]
+    fn what_is_kept_of_straight_ways_grows_with_what_was_asked() {
+        let (bodies, members) = (1000, 40);
+        let mut rows = StraightRows::default();
+        let asked: Vec<(usize, between::Straight)> = (0..members)
+            .flat_map(|m| [10.0, 20.0, 30.0].map(|travel| (m, ([0.0, 0.0, 1.0], travel))))
+            .collect();
+        for &(m, way) in &asked {
+            rows.of(m, way, bodies).set(m, m + 1, Status::Fail);
+        }
+        for &(m, way) in &asked {
+            assert_eq!(rows.of(m, way, bodies).get(m, m + 1), Some(Status::Fail));
+        }
+        let kept: usize = rows.0.values().map(|memo| memo.cells.len()).sum();
+        assert_eq!(kept, members * 3 * bodies);
     }
 
     #[test]

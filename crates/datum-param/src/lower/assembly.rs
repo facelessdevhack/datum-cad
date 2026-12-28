@@ -1090,11 +1090,9 @@ mod tests {
     use crate::export::{lower, prepare, LowerOptions};
     use crate::model::{walk_occurrences, ComponentRole, Rotation, MAX_OCCURRENCES};
 
-    /// `examples/<name>` of the repository.
-    fn example(name: &str) -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples")
-            .join(name)
+    /// An assembly in an assembly, stacked along +Z.
+    fn nested_stack() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/acceptance/nested_stack.datum")
     }
 
     fn paths(plan: &AssemblyPlan) -> Vec<String> {
@@ -1134,7 +1132,7 @@ mod tests {
     // why_new=part names (LANGUAGE.md §7.5); seam=the stub backend; no_claim=Fusion itself
     #[test]
     fn a_named_part_names_its_component_and_a_named_root_the_model() {
-        let src = std::fs::read_to_string(example("sub_assembly.datum"))
+        let src = std::fs::read_to_string(nested_stack())
             .expect("read the example")
             .replacen(
                 "    return body;\n}\n\nfn bracket",
@@ -1165,7 +1163,7 @@ mod tests {
 
     #[test]
     fn a_nested_assembly_with_copies_and_fasteners() {
-        let file = example("sub_assembly.datum");
+        let file = nested_stack();
         let input = CompileInput::Path(&file);
         let prepared = prepare(input, None, &BTreeMap::new()).expect("prepared");
         let design = prepared.design();

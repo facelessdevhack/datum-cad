@@ -56,6 +56,7 @@ pub mod build_chain;
 pub mod ir;
 pub mod seating;
 pub mod shapes;
+pub mod unjoined;
 
 // Construction-history READERS: pure, backend-independent functions over a
 // `Design` that descend a shape's `inputs[0]` history to read a fact about the
@@ -176,6 +177,7 @@ pub mod fem_run;
 // positions, so it too builds and tests with no OCCT (the stub yields Indeterminate).
 pub mod assembly;
 pub mod assembly_collision;
+pub mod stack_height;
 // The ASSEMBLED STEP export: every member at its solved pose + every bolted
 // fastener envelope as named, coloured solids in one STEP (E0502–E0504).
 pub mod assembly_export;
@@ -354,6 +356,7 @@ pub mod draw_png;
 
 // Orchestration.
 pub mod pipeline;
+mod range_sample;
 
 // ---- convenient top-level re-exports ----
 pub use diag::{Diagnostic, Severity};

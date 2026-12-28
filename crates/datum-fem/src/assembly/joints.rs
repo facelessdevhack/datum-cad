@@ -1105,6 +1105,7 @@ mod tests {
             super::super::AssemblyConvergence::NonConverged { detail, .. } => {
                 Err((detail.relative_change * 1e6).round() / 1e6)
             }
+            other => panic!("{other:?}"),
         }
     }
 

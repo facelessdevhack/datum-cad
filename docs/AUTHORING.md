@@ -878,22 +878,28 @@ pub fn bolted(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Part {
 
     let screw1 = cap_screw(M8, 40);
     let screw2 = cap_screw(M8, 40);
-    bolt(a.inner, b.inner, screw1);         // two separated bolts fully locate plate b
-    bolt(a.left,  b.left,  screw2);
+    bolt(a.left,  b.under_left,  screw1);   // two separated bolts fully locate plate b
+    bolt(a.right, b.under_right, screw2);
     return assembly(a, b);
 }
 
+// Two holes, each with a locator (§6.4a) on the top face, for what comes on it, and on the bottom face.
 fn plate(plate_d: Length, plate_height: Length) -> Solid {
-    let axis: Axis = datum_z();
-    let body = bore_hole(cylinder(plate_d, plate_height, axis), 8.0mm, axis);
-    provide(body.inner, Bore { d: 8.0mm, fit: H12 });
-    provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+    let drill = move(cylinder(8.0mm, plate_height + 2.0mm, datum_z()), 0.0mm, 0.0mm, -1.0mm);
+    let body = cut(cylinder(plate_d, plate_height, datum_z()),
+                   union(move(drill, -12.0mm, 0.0mm, 0.0mm), move(drill, 12.0mm, 0.0mm, 0.0mm)));
+    let foot = cylinder(8.0mm, 1.0mm, datum_z());
+    let head = move(foot, 0.0mm, 0.0mm, plate_height);
+    provide(body.left,        Bore { d: 8.0mm, fit: H12 }, move(head, -12.0mm, 0.0mm, 0.0mm));
+    provide(body.right,       Bore { d: 8.0mm, fit: H12 }, move(head,  12.0mm, 0.0mm, 0.0mm));
+    provide(body.under_left,  Bore { d: 8.0mm, fit: H12 }, move(foot, -12.0mm, 0.0mm, 0.0mm));
+    provide(body.under_right, Bore { d: 8.0mm, fit: H12 }, move(foot,  12.0mm, 0.0mm, 0.0mm));
     return body;
 }
 ```
 
 `datum assembly bolted_dir` reports "no loose parts" and a collision-free insertion
-order (exit 0).
+order (exit 0). Two bolts into one bore in the middle are refused: each needs a hole of its own.
 
 ### 6.4a Located connectors: nest + bolted cover + glue, and the assembled STEP
 
@@ -1979,7 +1985,7 @@ Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/p
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
 not carried into its member, `E0365` a redundant located connector that does not line up (a
 mis-drilled hole pattern), `E0368` a connector to a shape in no emitted deliverable (a second
-builder call fused into nothing, or a whole part left out of the `emit`), `E0336` a connector that
+call of a builder function, or a whole part left out of the `emit`; `W0368` where it joins nothing), `E0336` a connector that
 could mean two members, `E0335` more than 128 groups inside one another, `E0337` one that would move a whole group, `E0338` one between parts that nothing places,
 `E0339` one with both interfaces on one part, `E0366` (`datum assembly`) a nested part not retained,
 `W0369` (`datum assembly`, a warning) a bolt that a later part covers, `E0367`

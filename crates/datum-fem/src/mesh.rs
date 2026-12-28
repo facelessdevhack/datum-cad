@@ -88,6 +88,12 @@ pub struct LocalSize {
     pub size: f64,
 }
 
+impl LocalSize {
+    pub(crate) fn holds(&self, p: Vec3) -> bool {
+        (0..3).all(|k| self.min[k] <= p[k] && p[k] <= self.max[k])
+    }
+}
+
 /// Default elements per full turn (2π) of a curved surface or curve at the
 /// base mesh level ([`CurvatureRefinement::elements_per_turn`]): 12 = three
 /// quadratic elements across a quarter-round fillet, element size ≈ `0.52 R`.
@@ -100,6 +106,24 @@ pub const DEFAULT_CURVATURE_ELEMENTS: u32 = 12;
 /// 12 elements per turn, faces of radius `R ≥ 0.48 h` get the full `2πR / 12`; smaller ones are
 /// meshed at the floor.
 pub const DEFAULT_CURVATURE_MIN_FRACTION: f64 = 0.25;
+
+/// A hole or an inner rounding of a part.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InnerRound {
+    /// The body it is in: an index into [`crate::assembly::AssemblyProblem::bodies`], 0 for a single
+    /// part.
+    pub body: usize,
+    /// The radius of the hole, or of the rounding, mm.
+    pub radius: f64,
+    /// Its longest edge, mm.
+    pub length: f64,
+    /// Points on its edges, mm.
+    pub points: Vec<Vec3>,
+}
+
+/// gmsh gives a quarter of a circle at least two edges, whatever size is asked for
+/// (`Mesh.MinimumCurveNodes`), and a whole one six (`Mesh.MinimumCircleNodes`).
+pub const GMSH_EDGES_PER_TURN: f64 = 8.0;
 
 /// Curvature sizing of ONE gmsh run: gmsh `Mesh.MeshSizeFromCurvature` = `elements_per_turn` and
 /// `Mesh.MeshSizeMin` = `min_size`. A curved face of radius `R` gets elements of about `max(2πR /
@@ -186,6 +210,12 @@ impl CurvatureRefinement {
 pub struct MeshOptions {
     /// Target (maximum) element edge length h, mm. Must be finite and > 0.
     pub size: f64,
+    /// `size` over the base level's, in `(0, 1]`; 1 for a base level.
+    pub refinement: f64,
+    /// gmsh makes no element larger than a tenth of the model's diagonal, whatever `size` is. A
+    /// refined level whose `size` is above this part of that tenth takes [`Self::refinement`] of the
+    /// tenth instead.
+    pub finer_from: f64,
     /// Local refinement boxes (each `size` ≤ h is meaningful).
     pub local: Vec<LocalSize>,
     /// Curvature sizing (`None`: sizes from h and `local` only).
@@ -193,6 +223,16 @@ pub struct MeshOptions {
     /// Maximum number of tetrahedra (A4).
     pub element_cap: u64,
     pub timeout: Duration,
+}
+
+/// The size, mm, below which gmsh makes no element for a curvature: one for the whole model, so a
+/// [`LocalSize`] lowers it everywhere. `None` without curvature sizing.
+pub(crate) fn curvature_floor(
+    curvature: Option<CurvatureSizing>,
+    local: &[LocalSize],
+) -> Option<f64> {
+    let sizes = local.iter().map(|l| l.size);
+    curvature.map(|c| sizes.fold(c.min_size, f64::min))
 }
 
 /// A second-order tetrahedral mesh.
@@ -245,6 +285,12 @@ impl TetMesh {
         dot(cross(a, b), c) / 6.0
     }
 
+    /// mm³.
+    pub(crate) fn volume(&self) -> f64 {
+        let elements = 0..self.elements.len();
+        elements.map(|e| self.corner_volume(e).abs()).sum()
+    }
+
     /// Centroid of element `e` (mean of its corners), mm.
     pub fn centroid(&self, e: usize) -> Vec3 {
         let n = &self.elements[e];
@@ -256,6 +302,14 @@ impl TetMesh {
             }
         }
         c
+    }
+
+    /// How far the corners of element `e` are from its centroid at most, mm.
+    pub(crate) fn reach(&self, e: usize) -> f64 {
+        let c = self.centroid(e);
+        let corners = self.elements[e][..4].iter();
+        let far = corners.map(|&n| norm(sub(self.nodes[n as usize], c)));
+        far.fold(0.0, f64::max)
     }
 
     pub fn boundary_facets(&self) -> Vec<BoundaryFacet> {
@@ -468,7 +522,18 @@ fn option_lines(options: &[(&str, &str)]) -> String {
         .collect()
 }
 
-fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
+/// gmsh gives a point without a size of its own (every point of a STEP file) this part of the
+/// diagonal of the model's box, whatever `Mesh.MeshSizeMax` is.
+const GMSH_POINT_SIZE: f64 = 0.1;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Wanted {
+    Mesh,
+    /// The number of tetrahedra only. Nothing is written.
+    Count,
+}
+
+fn driver_script(geometry: &Geometry, opts: &MeshOptions, wanted: Wanted) -> String {
     let load = match geometry {
         Geometry::Step(_) => "Merge \"model.step\";".to_string(),
         #[cfg(feature = "geo-script")]
@@ -476,12 +541,42 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
     };
     let h = opts.size;
     // Curvature sizing (0 = off) and its floor.
-    let (per_turn, floor) = match opts.curvature {
-        Some(c) => (
-            c.elements_per_turn,
-            opts.local.iter().map(|l| l.size).fold(c.min_size, f64::min),
+    let per_turn = opts.curvature.map_or(0, |c| c.elements_per_turn);
+    let floor = curvature_floor(opts.curvature, &opts.local).unwrap_or(0.0);
+    let cap = opts.element_cap;
+    let make = match wanted {
+        Wanted::Mesh => format!(
+            "Mesh 3;\n\
+             Printf(\"DATUM_TETRAHEDRA %.17g\", Mesh.NbTetrahedra);\n\
+             If (Mesh.NbTetrahedra > {cap})\n  Exit;\nEndIf\n\
+             Save \"mesh.msh\";\nPrintf(\"DATUM_SAVED\");"
         ),
-        None => (0, 0.0),
+        Wanted::Count => {
+            let stop_above = |made: &str| {
+                format!(
+                    "If ({made} > {cap})\n  Printf(\"DATUM_CAP_EXCEEDED %.17g\", {made});\n  \
+                     Exit;\nEndIf\n"
+                )
+            };
+            format!(
+                "Mesh.ElementOrder = 1;\nMesh 1;\n{}Mesh 2;\n{}Mesh 3;\n\
+                 Printf(\"DATUM_TETRAHEDRA %.17g\", Mesh.NbTetrahedra);",
+                stop_above("Mesh.NbNodes"),
+                stop_above("Mesh.NbTriangles")
+            )
+        }
+    };
+    let largest = if opts.refinement < 1.0 {
+        format!(
+            "datum_largest = {h:e};\n\
+             If ({:e} * General.BoundingBoxSize < {h:e})\n  \
+             datum_largest = {:e} * General.BoundingBoxSize;\nEndIf\n\
+             Mesh.MeshSizeMax = datum_largest;",
+            opts.finer_from * GMSH_POINT_SIZE,
+            opts.refinement * GMSH_POINT_SIZE
+        )
+    } else {
+        format!("Mesh.MeshSizeMax = {h:e};")
     };
     let mut fields = String::new();
     if !opts.local.is_empty() {
@@ -525,17 +620,14 @@ If (datum_estimate > {cap})
   Exit;
 EndIf
 Physical Volume(1) = {{datum_vols()}};
-Mesh.MeshSizeMax = {h:e};
+{largest}
 Mesh.MeshSizeMin = {floor:e};
 Mesh.MeshSizeFromCurvature = {per_turn};
-{fields}{mesh}Mesh 3;
-Save "mesh.msh";
-Printf("DATUM_SAVED");
+{fields}{mesh}{make}
 "#,
         import = option_lines(PINNED_IMPORT_OPTIONS),
         mesh = option_lines(PINNED_MESH_OPTIONS),
         k = TETS_PER_CUBIC_SIZE,
-        cap = opts.element_cap,
     )
 }
 
@@ -544,6 +636,12 @@ pub(crate) fn check_options(opts: &MeshOptions) -> Result<(), FemError> {
         return Err(FemError::invalid(format!(
             "mesh size must be a finite length > 0 mm, got {}",
             opts.size
+        )));
+    }
+    if !(opts.refinement > 0.0 && opts.refinement <= 1.0) {
+        return Err(FemError::invalid(format!(
+            "a mesh level's refinement must be in (0, 1], got {}",
+            opts.refinement
         )));
     }
     if opts.element_cap == 0 {
@@ -586,12 +684,38 @@ pub fn mesh_geometry(
     opts: &MeshOptions,
     work_dir: &Path,
 ) -> Result<TetMesh, FemError> {
+    run_driver(tools, geometry, opts, work_dir, Wanted::Mesh)?;
+    let msh = work_dir.join("mesh.msh");
+    let text = std::fs::read_to_string(&msh)
+        .map_err(|e| FemError::io(format!("read {}", msh.display()), e))?;
+    parse_msh(&text, opts.element_cap)
+}
+
+/// About how many tetrahedra [`mesh_geometry`] makes. [`FemError::ElementCapExceeded`] (`estimated`)
+/// where the edges alone have more nodes than the cap, or the surface more triangles.
+pub(crate) fn count_tetrahedra(
+    tools: &Toolchain,
+    geometry: &Geometry,
+    opts: &MeshOptions,
+    work_dir: &Path,
+) -> Result<u64, FemError> {
+    run_driver(tools, geometry, opts, work_dir, Wanted::Count)
+}
+
+/// The number of tetrahedra made.
+fn run_driver(
+    tools: &Toolchain,
+    geometry: &Geometry,
+    opts: &MeshOptions,
+    work_dir: &Path,
+    wanted: Wanted,
+) -> Result<u64, FemError> {
     check_options(opts)?;
     let model = work_dir.join(geometry.file_name());
     std::fs::write(&model, geometry.content_bytes())
         .map_err(|e| FemError::io(format!("write {}", model.display()), e))?;
     let driver = work_dir.join("driver.geo");
-    std::fs::write(&driver, driver_script(geometry, opts))
+    std::fs::write(&driver, driver_script(geometry, opts, wanted))
         .map_err(|e| FemError::io(format!("write {}", driver.display()), e))?;
     let msh = work_dir.join("mesh.msh");
     let _ = std::fs::remove_file(&msh);
@@ -615,7 +739,11 @@ pub fn mesh_geometry(
         .lines()
         .filter(|l| l.trim_start().starts_with("Error"))
         .collect();
-    if out.code != Some(0) || !log.contains("DATUM_SAVED") || !msh.exists() || !errors.is_empty() {
+    let made = marker_value(&log, "DATUM_TETRAHEDRA").map(|n| n as u64);
+    let over = made.filter(|&n| n > opts.element_cap);
+    let saved = log.contains("DATUM_SAVED") && msh.exists();
+    let done = made.filter(|_| over.is_some() || saved || wanted == Wanted::Count);
+    let (Some(made), Some(0), true) = (done, out.code, errors.is_empty()) else {
         let detail = if errors.is_empty() {
             format!(
                 "gmsh exited with {:?} without writing a mesh (see {})",
@@ -626,10 +754,15 @@ pub fn mesh_geometry(
             errors.join("; ")
         };
         return Err(FemError::MeshFailed { detail });
+    };
+    match over.filter(|_| wanted == Wanted::Mesh) {
+        Some(count) => Err(FemError::ElementCapExceeded {
+            count,
+            cap: opts.element_cap,
+            estimated: false,
+        }),
+        None => Ok(made),
     }
-    let text = std::fs::read_to_string(&msh)
-        .map_err(|e| FemError::io(format!("read {}", msh.display()), e))?;
-    parse_msh(&text, opts.element_cap)
 }
 
 fn marker_value(log: &str, marker: &str) -> Option<f64> {
@@ -973,6 +1106,8 @@ mod tests {
     fn driver_pins_every_option_once_in_place() {
         let opts = MeshOptions {
             size: 2.0,
+            refinement: 1.0,
+            finer_from: 1.0,
             local: vec![LocalSize {
                 min: [0.0; 3],
                 max: [1.0; 3],
@@ -985,7 +1120,7 @@ mod tests {
             element_cap: 1000,
             timeout: Duration::from_secs(60),
         };
-        let script = driver_script(&Geometry::Step(Vec::new()), &opts);
+        let script = driver_script(&Geometry::Step(Vec::new()), &opts, Wanted::Mesh);
         let line_of = |needle: &str| {
             let hits: Vec<usize> = script
                 .lines()
@@ -1038,6 +1173,7 @@ mod tests {
                 curvature: None,
                 ..opts.clone()
             },
+            Wanted::Mesh,
         );
         assert!(off.contains("Mesh.MeshSizeMin = 0e0;\n"), "{off}");
         assert!(off.contains("Mesh.MeshSizeFromCurvature = 0;\n"), "{off}");
@@ -1077,6 +1213,8 @@ mod tests {
         }
         let mut opts = MeshOptions {
             size: 1.0,
+            refinement: 1.0,
+            finer_from: 1.0,
             local: Vec::new(),
             curvature: Some(CurvatureSizing {
                 elements_per_turn: 12,

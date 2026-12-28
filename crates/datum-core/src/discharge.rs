@@ -894,6 +894,8 @@ struct Pose {
     /// The screwed parts that the pose's view could not turn (W0771): they stand at their modeled
     /// angle only.
     untraced: Vec<crate::mechanism::UntracedTurn>,
+    /// The parts that have no place there ([`crate::stack_height`]): it was built without them.
+    left_out: std::collections::BTreeSet<ShapeId>,
     /// The assembly graph and its solution, built on first use (the thread exemptions).
     solved: Option<(crate::assembly::AssemblyGraph, crate::assembly::SolveResult)>,
     /// `(hole member, screwed member, connector)` of every `screw` of the pose.
@@ -936,6 +938,7 @@ impl Pose {
             frames,
             error,
             untraced,
+            left_out: Default::default(),
             solved: None,
             screws,
             exemptions: std::collections::BTreeMap::new(),
@@ -952,6 +955,19 @@ impl Pose {
             |id: ShapeId, s| id == s || crate::assembly::leaf_members(design, id).contains(&s);
         let mut untraced = self.untraced.iter();
         untraced.find(|u| reads(pred.a, u.shape) || reads(pred.b, u.shape))
+    }
+
+    /// Whether one of the two operands is, holds or is in a part that this pose was built without.
+    fn lacks(&self, design: &Design, pred: &ObligationPredicate) -> bool {
+        let lacks = |id: ShapeId| {
+            let parts = crate::seating::construction_of(design, &[id]);
+            let is_in = |part: &ShapeId| {
+                let made_of = crate::seating::construction_of(design, &[*part]);
+                parts[part.0] || made_of[id.0]
+            };
+            self.left_out.iter().any(is_in)
+        };
+        !self.left_out.is_empty() && (lacks(pred.a) || lacks(pred.b))
     }
 
     /// The thread exemption of `screw` connector `ci` in this pose (built once).
@@ -1115,14 +1131,27 @@ impl Poses {
             if crate::history::assembly_root(&scoped) != root {
                 scoped.to_mut().scope_root = root;
             }
-            let lowered = match lower_with_placements_with_warnings(&scoped, backend) {
+            let placed = root.and_then(|r| crate::stack_height::placed_only(&scoped, r));
+            if placed.is_some() {
+                let graph = crate::assembly::build_graph(&scoped);
+                for why in crate::stack_height::diagnostics(&scoped, &graph) {
+                    if !unbuilt.contains(&why) {
+                        unbuilt.push(why);
+                    }
+                }
+            }
+            let (view, left_out) = match &placed {
+                Some((placed, left_out)) => (placed, left_out.clone()),
+                None => (&*scoped, Default::default()),
+            };
+            let lowered = match lower_with_placements_with_warnings(view, backend) {
                 Ok(l) => {
                     for w in l.warnings {
                         if !warnings.contains(&w) {
                             warnings.push(w);
                         }
                     }
-                    working_placements(&scoped, l.placements, backend).map(|p| (p, l.untraced))
+                    working_placements(view, l.placements, backend).map(|p| (p, l.untraced))
                 }
                 Err(diags) => {
                     let why = diags.first().map(|d| d.message.clone());
@@ -1135,7 +1164,10 @@ impl Poses {
                 }
             };
             if asked {
-                poses.push(Pose::new(&scoped, root, frames, lowered));
+                poses.push(Pose {
+                    left_out,
+                    ..Pose::new(view, root, frames, lowered)
+                });
             }
         }
         Poses {
@@ -1255,6 +1287,9 @@ impl Poses {
             for told in self.held.told_of_all(design, pred) {
                 results.push(match told {
                     Err(why) => self.not_held(design, obligation, pred, why),
+                    Ok(_) if self.poses.iter().any(|pose| pose.lacks(design, pred)) => {
+                        indeterminate_obligation(obligation, crate::stack_height::NO_PLACE)
+                    }
                     Ok(told) => match self.broken(design, pred) {
                         (Some(why), _) => unbuilt_obligation(obligation, why),
                         _ => {
@@ -1292,8 +1327,10 @@ impl Poses {
         let mut last: Option<(Told, ObligationResult)> = None;
         for (i, Answer { some, told, own }) in each {
             // (What one tray and its part prove by themselves stays proven, whatever stands beside them.)
-            let built =
-                self.poses[i].error.is_none() && self.poses[i].untraced(design, pred).is_none();
+            let lacks = self.poses[i].lacks(design, pred);
+            let built = self.poses[i].error.is_none()
+                && self.poses[i].untraced(design, pred).is_none()
+                && !lacks;
             let own = own.filter(|_| built).map(|own| {
                 let measured = self.measure(design, obligation, pred, &own, backend);
                 self.as_sure(design, obligation, pred, own.sure, measured)
@@ -1301,6 +1338,7 @@ impl Poses {
             let pose = &self.poses[i];
             let mut result = match (&pose.error, pose.untraced(design, pred), told) {
                 (Some(e), ..) => unbuilt_obligation(obligation, e),
+                _ if lacks => indeterminate_obligation(obligation, crate::stack_height::NO_PLACE),
                 (_, _, Err(why)) => self.not_held(design, obligation, pred, why),
                 (_, Some(u), _) => {
                     let detail = format!(
@@ -2132,7 +2170,8 @@ fn fem_cache_note(run: &FemCaseRun) -> Option<&str> {
     match &run.outcome {
         FemRunOutcome::Outcome(FemOutcome::Measured(r)) => r.run.cache_warning.as_deref(),
         FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
-            FemIndeterminate::NonConverged { run, .. } => run.cache_warning.as_deref(),
+            FemIndeterminate::NonConverged { run, .. }
+            | FemIndeterminate::TooCoarse { run, .. } => run.cache_warning.as_deref(),
             _ => None,
         },
         _ => None,
@@ -2320,7 +2359,7 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         FemIndeterminate::NoKernel { .. }
         | FemIndeterminate::ToolMissing { .. }
         | FemIndeterminate::ToolUnusable { .. } => "W0801",
-        FemIndeterminate::NonConverged { .. } => "W0802",
+        FemIndeterminate::NonConverged { .. } | FemIndeterminate::TooCoarse { .. } => "W0802",
         FemIndeterminate::Timeout { .. } | FemIndeterminate::ElementCap { .. } => "W0803",
         FemIndeterminate::MeshFailed { .. }
         | FemIndeterminate::SolverFailed { .. }
@@ -2521,6 +2560,17 @@ fn fem_deflection_despite_stress(
     let mut status = evaluate_predicate(measured, pred);
     let mut code = None;
     let mut detail = verdict_detail(status, [measured; 2], pred);
+    if status == Status::Pass && levels.deflects_more {
+        status = Status::Indeterminate;
+        code = Some("W0802");
+        detail = format!(
+            "measured max deflection {}mm would satisfy the required {} {}mm, but the infill \
+             behind a wall is softer than the meshes show, and the part deflects more",
+            trim(measured),
+            pred.op.symbol(),
+            trim(pred.threshold.value)
+        );
+    }
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");
@@ -2542,7 +2592,7 @@ fn fem_deflection_despite_stress(
         metric: Some(pred.metric),
         detail: format!(
             "{detail} — load case `{case}` (the envelope of {} mm at h = {} mm and {} mm at h = \
-             {} mm; its STRESS did not converge — a sharp corner — so no safety factor is \
+             {} mm; its STRESS did not settle — a sharp corner, a very small hole — so no safety factor is \
              claimed)",
             trim(c),
             trim(levels.coarse.mesh_size),
@@ -2586,21 +2636,17 @@ pub fn fem_obligation_result(
             // (a sharp corner of the one-piece part) does not stop a stiffness comparison.
             let levels = match &ref_run.outcome {
                 FemRunOutcome::Outcome(FemOutcome::Measured(rep)) => &rep.run,
-                FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
-                    FemIndeterminate::NonConverged { quantity, run, .. }
-                        if *quantity != crate::geom::FemQuantity::MaxDeflection =>
-                    {
-                        run.as_ref()
-                    }
-                    other => {
+                FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.deflection() {
+                    Some(run) if !run.deflects_more => run,
+                    _ => {
                         return fem_indeterminate(
                             obligation,
                             pred,
-                            fem_indeterminate_code(other),
+                            fem_indeterminate_code(i),
                             format!(
                                 "the reference load case `{}`: {}; left indeterminate",
                                 ref_run.case,
-                                fem_indeterminate_detail(other)
+                                fem_indeterminate_detail(i)
                             ),
                         );
                     }
@@ -2673,16 +2719,38 @@ pub fn fem_obligation_result(
     // obligation, as it does not stop the reference of a comparison. Its value is the
     // envelope of both mesh levels and must itself have converged (it grows ≤ 5 %).
     if let FemOutcome::Indeterminate(i) = outcome {
-        if let FemIndeterminate::NonConverged {
-            quantity,
-            run: levels,
-            ..
-        } = i.as_ref()
+        if let (Metric::MaxDeflection(_), Some(levels)) = (pred.metric, i.deflection()) {
+            return fem_deflection_despite_stress(obligation, pred, case, levels);
+        }
+    }
+    // The part's safety factor is lower than the one that the meshes agree on.
+    if let FemOutcome::Indeterminate(i) = outcome {
+        if let (
+            Metric::SafetyFactor(..),
+            FemIndeterminate::TooCoarse {
+                safety_factor,
+                settled: true,
+                ..
+            },
+        ) = (pred.metric, i.as_ref())
         {
-            if matches!(pred.metric, Metric::MaxDeflection(_))
-                && *quantity != crate::geom::FemQuantity::MaxDeflection
-            {
-                return fem_deflection_despite_stress(obligation, pred, case, levels);
+            let status = evaluate_predicate(*safety_factor, pred);
+            if status == Status::Fail {
+                return ObligationResult {
+                    status,
+                    description: obligation.description.clone(),
+                    target: obligation.target.clone(),
+                    measured: Some(*safety_factor),
+                    threshold: Some(pred.threshold.value),
+                    metric: Some(pred.metric),
+                    detail: format!(
+                        "{} — load case `{case}`: {i}",
+                        verdict_detail(status, [*safety_factor; 2], pred)
+                    ),
+                    span: pred.span,
+                    code: None,
+                    placed: None,
+                };
             }
         }
     }

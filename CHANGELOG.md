@@ -4,6 +4,113 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.41.0] - 2026-12-28
+
+### Changed
+
+- **A bolt without a locator is checked at every hole it may be in.** datum looked at the axis between the holes, where no hole is, and could say
+  ORDERED although a cover stands over every hole (#327). Free at every place: the order holds. Free at none: it is refused, with the part named. Free
+  at some: undecided, with the places; give the bolt a locator.
+- **Two bolts never share a hole.** Two or more bolts without a locator could all be put into the same one (#333). Now each needs a place of its own.
+- The examples `bolted_assembly`, `blocked_screw` and `sub_assembly` had several bolts in one bore. Each bolt has its own hole and a locator now.
+
+### Fixed
+
+- The shank of such a bolt that meets a third part is seen, and the viewer turns it about its own axis.
+
+## [0.46.40.0] - 2026-12-28
+
+### Fixed
+
+- **A part that finds no way in no longer makes the search for the order grow.** The search tried the other parts in every other order, so the work
+  doubled with each further part; since v0.46.4.0 one drawn cord without `place(…)` was enough. A large machine took more than three times as long as
+  before. Such a part is known after one search now and named, with what is in its way and, for a bought part, with `place(…)` (#452).
+- `datum verify` prints that reason, too; only `datum assembly` did.
+
+## [0.46.39.0] - 2026-12-28
+
+### Changed
+
+- **A connector that joins nothing in the machine is told, not dropped.** Every call of a builder function makes a new shape. A design that calls
+  `hole()` once in the `cut` and again in the `bolt(…)` line has a bolt between two shapes that are in no part; `datum assembly` left it out and said
+  "all fasteners reachable". It is `E0368` now, with the part that has the equal shape and the repair: bind the shape once with `let` (#490).
+- A connector on a shape that no part has and that equals none is the warning `W0368`, and `datum bom` lists nothing for it.
+- `datum assembly` and `datum verify` say how many connectors join parts that the file does not emit; these are not checked.
+
+## [0.46.38.0] - 2026-12-28
+
+### Fixed
+
+- **Bolted plates with a label, a notch, a pocket or a boss stand on each other, not in each other.** The height of a plate was read from its
+  construction, which knows no `cut`; such a plate counted as 0 mm high. Now it is measured: the next part comes to lie where flat faces meet over at
+  least 1 mm² (#148).
+- **A plate that is drawn off Z = 0 no longer floats above the one below it**, with an assembly that says OK (#496).
+- Groups that are moved as a whole, stacks of three and more, and `optimize` get the same heights.
+
+### Added
+
+- `E0369`: the height of a plate cannot be told (a slope, an edge). `datum assembly` and `datum verify` end undecided and name the parts, `build` and
+  `export` write nothing; `datum check` warns with `W0370`. Give the bolt a locator then.
+
+## [0.46.37.0] - 2026-12-28
+
+### Changed
+
+- **`datum simulate` calls a result settled only where the second mesh was really finer at the place that governs.** Three kinds of parts passed that
+  break: a plate with a very small hole (2.30, by hand 1.69, now 1.78, #402), a thin web beside a clamp (2.46, by hand 0.41, now 0.39, #406), and a pad
+  of infill under a wall (8.49, by hand 1.3, now 1.25 and undecided, #407). Small holes and inner roundings get a finer mesh, webs and infill behind a
+  wall are solved once more. What does not settle within the limits is `W0802`, with the place and the mesh size that is needed.
+- Such parts take longer, up to about 20 s more, and up to 1.6 GB of memory. Other parts take the same time.
+- Some parts that passed are undecided or fail now. An inner rounding of 0.5 mm on a long part, for example, needs a smaller mesh size.
+- `DATUM_FEM_ELEMENTS` raises the number of elements a case may have; the hint of `W0802` names it where it helps.
+
+### Fixed
+
+- A proven failure of `datum simulate` is no longer lost where another value still grows, and the order of the parts does not change the answer.
+- An answer that came about by the time limit is not stored any more.
+
+## [0.46.36.0] - 2026-12-28
+
+### Changed
+
+- **The guide for machines (`datum help mechanisms`) starts with a whole machine.** It shows the requirements, the one command that checks all of it,
+  and the command that hands its poses and STL files to another program. It also says what datum does not check, for example two drives moved together.
+- `datum help` for a connector, a load or a requirement answers with the signature, what holds the part, the mistake made most often and an example.
+  `--all` still prints everything.
+- `datum help records` is new: the fields of `datum assembly --json`.
+
+### Fixed
+
+- With `--json`, a moving pair that no sample shows nearer than 2 mm no longer says `gap_at_least_mm: 2` where it may come nearer between two
+  samples (#507).
+
+## [0.46.35.0] - 2026-12-28
+
+### Fixed
+
+- **A machine with a load, a spring or a stop is swept to the exact end of each joint's range.** For some ranges, for example -30° to 60°, the last
+  sample could land one rounding step above the upper limit, and the machine failed with `E0842` (#487).
+- An `at` that is computed and meets the end of the range apart from rounding (`0.1deg * 3` with a limit of `0.3deg`) is put on that end.
+
+## [0.46.34.0] - 2026-12-28
+
+### Changed
+
+- **A `clearance` requirement tells the smallest gap on the way in one line.** Under it stands how near its parts come while the machine moves: the
+  nearest pair, the place in the travel, and of how many pairs. Before, every pair had a line of its own, and a requirement between two groups names
+  thousands of them. Verdicts and measurements are the same. In a report, the pairs that no requirement names still stand under their motion.
+- With `--json`, the `check` of such a requirement has `on_the_way` with the same facts (`docs/CLI.md`). Stored reports of an older version are not
+  read, the next run measures them again.
+
+## [0.46.33.0] - 2026-12-28
+
+### Fixed
+
+- **`datum bom` counts a spring in a copied pair once for each copy**, like the screws since v0.46.27.0 (#451).
+- **Two poses of one machine are bought once, also with a copied pair in it.** Since v0.46.27.0 its screws and adhesive were listed twice (#483).
+- A joint or a spring that is written again on a copy counts once (#484), and two springs at one site count as two at every copy.
+- `E0359` (too many copies to count) now looks at a whole deliverable: more than two million places in all.
+
 ## [0.46.32.0] - 2026-12-28
 
 ### Changed
