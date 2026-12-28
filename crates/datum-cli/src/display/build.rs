@@ -157,6 +157,10 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                     .collect(),
                 no_registry: (project.filter(|p| !p.registry_exists))
                     .map(|p| p.registry_path.clone()),
+                module_paths: (project.iter())
+                    .flat_map(|p| [p.path.clone(), p.registry_path.clone()])
+                    .chain(r.module_paths.iter().cloned())
+                    .collect(),
                 program: r.program,
                 asset_paths: r.asset_paths,
                 diagnostics: r.diagnostics,
@@ -314,6 +318,8 @@ pub(crate) struct Compiled {
     source: SourceMap,
     program: ast::Program,
     asset_paths: Vec<AssetPath>,
+    /// The `.datum` files and the project's.
+    module_paths: Vec<PathBuf>,
     diagnostics: Vec<datum_core::Diagnostic>,
     design: Option<Design>,
     emits: Vec<Emit>,
@@ -326,6 +332,12 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
+    /// What no command that shows this compile of `design` writes over.
+    pub(crate) fn inputs(&self, design: &Path) -> crate::writes::Inputs {
+        let files = self.module_paths.iter().cloned();
+        crate::writes::Inputs::new(design, files, &self.asset_paths)
+    }
+
     /// The design and the shapes it emits. `None` for one with errors.
     pub(crate) fn emitted(&self) -> Option<(&Design, Vec<ShapeId>)> {
         let is_error = |d: &datum_core::Diagnostic| d.severity == Severity::Error;
@@ -579,6 +591,7 @@ fn compile_function(
         diagnostics: loaded.diagnostics.clone(),
         program: loaded.program.clone(),
         asset_paths: loaded.asset_paths.clone(),
+        module_paths: loaded.module_paths.clone(),
         design: None,
         emits: Vec::new(),
         sought: Vec::new(),

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.28.0] - 2026-12-28
+
+### Fixed
+
+- **No command writes over a file that the design is made from.** `datum export -o .` and `datum build -o tray.stl` replaced an imported `tray.stl` or
+  `tray.step` of the same name, with OK and exit 0; the original was lost. Now `export`, `build`, `assembly`, `draw`, `simulate`, `names`, `configure`
+  and the viewer refuse with `E0510`, name the file and write nothing. This holds for the `.datum` files, imports, fonts, `datum.toml` and the
+  printer calibration, also through links and folders that do not exist yet (#445).
+
 ## [0.46.27.0] - 2026-12-28
 
 ### Fixed
