@@ -9,7 +9,8 @@ use crate::ir::{Connector, ConnectorKind, Design, Shape, ShapeId};
 use crate::seating::Step;
 use crate::span::Span;
 use crate::spring::{SpringBindings, SpringEnd};
-use crate::tree_walk::{walk, Frame};
+use crate::taken_apart::{Layout, Machine};
+use crate::tree_walk::{walk_more, Frame};
 
 /// The most places of the parts of all connectors and springs together that are kept of one
 /// deliverable.
@@ -483,12 +484,23 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
         };
         let mut budget = MAX_STEPS;
         let mut whole = true;
-        for (part, &pose) in graph.parts.iter().zip(&poses) {
+        let machine = Machine::new(design, &graph);
+        // What the list has is walked, and what is bought beside its own parts. A shape that a member
+        // has at one place many times is walked there once.
+        let mut seen = vec![BTreeSet::new(); graph.parts.len()];
+        let listed = machine.bodies.iter().map(|b| (b.member, b.shape, b.at));
+        let beside = machine.groups.iter().flat_map(|group| {
+            let layout = &machine.layouts[group.layout];
+            let unlisted = layout.unlisted.iter();
+            unlisted.map(|(shape, at)| (group.whole.member, *shape, group.whole.at.compose(at)))
+        });
+        for (member, shape, at) in listed.chain(beside) {
             let start = Material {
                 design,
-                at: Some(pose),
+                at: Some(poses[member].compose(&at)),
             };
-            whole &= walk(design, part.shape, start, &mut budget, |id, m| {
+            let seen = &mut seen[member];
+            whole &= walk_more(design, shape, start, &mut budget, seen, |id, m| {
                 let Some(at) = m.at else {
                     return false;
                 };
@@ -502,6 +514,19 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
         // A group that was taken apart can have an interface as a whole.
         for &group in &graph.groups {
             whole &= record(&mut found, group, &Transform::IDENTITY);
+        }
+        // (Of all shapes of a group, only these can have one.)
+        let with_one = |layout: &Layout| {
+            let shapes = layout.shapes.iter();
+            let with_one = shapes.filter(|(shape, _)| provides.contains_key(shape));
+            with_one.copied().collect::<Vec<_>>()
+        };
+        let layouts: Vec<_> = machine.layouts.iter().map(with_one).collect();
+        for group in &machine.groups {
+            for (shape, at) in &layouts[group.layout] {
+                let at = poses[group.whole.member].compose(&group.whole.at.compose(at));
+                whole &= record(&mut found, *shape, &at);
+            }
         }
         if !whole {
             let most = |c: &usize| found[*c][0].len.max(found[*c][1].len);

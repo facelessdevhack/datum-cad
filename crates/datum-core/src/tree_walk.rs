@@ -60,9 +60,20 @@ pub fn walk<F: Frame>(
     root: ShapeId,
     start: F,
     budget: &mut usize,
+    visit: impl FnMut(ShapeId, &F) -> bool,
+) -> bool {
+    walk_more(design, root, start, budget, &mut BTreeSet::new(), visit)
+}
+
+/// [`walk`], after others that have `seen` their shapes and places: these are not walked again.
+pub(crate) fn walk_more<F: Frame>(
+    design: &Design,
+    root: ShapeId,
+    start: F,
+    budget: &mut usize,
+    seen: &mut BTreeSet<(ShapeId, F::Key)>,
     mut visit: impl FnMut(ShapeId, &F) -> bool,
 ) -> bool {
-    let mut seen: BTreeSet<(ShapeId, F::Key)> = BTreeSet::new();
     let mut stack = vec![Next::Shape(root, start)];
     while let Some(next) = stack.pop() {
         let (id, at) = match next {
