@@ -826,13 +826,16 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #138 to #140,
-#142, #142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #195 to #199, #203, #206 to #208, #217, #218, #220,
-#229, #231, #232, #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304, #310, #311, #313, #318 to #324, #327 to #333, #337,
-#338, #340, #341, #343 to #347, #352 to #354, #356, #358, #359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #378. Worst first: wrong
-geometry or results that pass (#310).
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103, #110, #138, #139, #142, #143, #148 to
+#151, #153 to #155, #157, #169, #172, #178, #179, #182 to #186, #195 to #199, #203, #207, #208, #217, #218, #220, #231, #232, #234, #239, #243, #244,
+#246, #258, #260, #264, #266, #271, #295, #304, #310, #311, #313, #318 to #324, #327 to #333, #337, #338, #340, #341, #343 to #347, #352 to #354,
+#356, #358, #359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #379, #381 to #385. Worst first: wrong geometry or results that pass (#310).
 
 ## Completed
+
+- **[P2] Kernel: same bytes with any number of threads, ranges, limits of work (#129, #133, #181, #206, #238)** — **Completed:** v0.46.6.0 (2026-12-28). Instances of equal parts are read from the exact bytes, a common volume that cannot be told exactly is a certain range, and the limit of work of one operation stops at 5 billion steps.
+
+- **[P1] Measures that were wrong and stated as facts (#105, #162, #229)** — **Completed:** v0.46.5.0 (2026-12-28). Splines above degree 14 are evaluated in another way, the shared area of a region that comes out empty is held against the crossings, and the centre of mass counts shared places once.
 
 - **[P1] Bought parts as obstacles, `place(…)` (#189, #190, #201, #202, #233)** — **Completed:** v0.46.4.0 (2026-12-28). `insertion/aboard.rs` counts every bought part but the ones that `place` names, also beside springs; bolts into the place are checked against all of it.
 

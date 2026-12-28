@@ -42,6 +42,7 @@ pub fn build_curve(i: &mut In) -> Result<Curve> {
         }
         7 => {
             let (deg, per, rat, nk) = (i.int(), i.bool(), i.bool(), i.int() as usize);
+            i.degree(deg);
             let knots: Vec<f64> = (0..nk).map(|_| i.f()).collect();
             let mults = i.ints(nk);
             let np = i.int() as usize;
@@ -55,6 +56,7 @@ pub fn build_curve(i: &mut In) -> Result<Curve> {
         }
         8 => {
             let (np, rat) = (i.int() as usize, i.bool());
+            i.degree(np as i32 - 1);
             let poles = i.pnts(np);
             if rat {
                 let w: Vec<f64> = (0..np).map(|_| i.f()).collect();

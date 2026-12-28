@@ -296,6 +296,6 @@ fn dump_case() {
     let cases = occt_testkit::golden("adaptor2d");
     let c = &cases[ci.parse::<usize>().unwrap()];
     let a: Vec<f64> = c["a"].as_array().unwrap().iter().map(occt_testkit::f).collect();
-    let r = seq(c["op"].as_str().unwrap(), &mut In { a: &a, i: 0 });
+    let r = seq(c["op"].as_str().unwrap(), &mut In::new(&a));
     println!("RUST {:?}", r.map(|v| v.iter().map(|x| format!("{x:e}")).collect::<Vec<_>>().join(" ")));
 }

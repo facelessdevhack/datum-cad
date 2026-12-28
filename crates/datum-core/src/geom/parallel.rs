@@ -37,16 +37,16 @@
 //!   does not move) is simply lowered by the walk itself — so an error is reported by the
 //!   serial path, in its place.
 //!
-//! What differs is what already differs between two serial lowerings of one design on
-//! backends with different histories: the arena layout (which slots hold which shapes), and
-//! which shapes are a fresh build and which a geometry-memo copy (a worker starts with an
-//! empty memo, so it may build a structure the walk would have copied, or copy one the walk
-//! would have built) — the B-rep data structure of a copy and a build differ, their geometry
-//! does not, so every measurement, verdict and export is the same (the memo's and the
-//! cache's gates, `datum-occt/tests/geom_memo.rs` / `geom_cache.rs`, compare exactly that
-//! with the memo on and off, the cache cold and warm; `tests/parallel_lowering.rs` the same
-//! for parallel and serial). The jobs are planned from the IR alone and adopted in walk
-//! order, so the result does not depend on the number of threads or their timing.
+//! What differs is the arena layout (which slots hold which shapes), and which shapes are a
+//! fresh build and which a geometry-memo instance: a worker starts with an empty memo, and how
+//! many workers are free decides how the instances of one part are divided. An instance has
+//! the exact bytes of the shape that was built, so no measurement, verdict, file or cache key
+//! shows it (`datum-occt/tests/exact_bytes.rs`; with OpenCASCADE, whose copy has another data
+//! structure, only the geometry is the same). The memo's and the cache's gates
+//! (`datum-occt/tests/geom_memo.rs` / `geom_cache.rs`) compare the results with the memo on and
+//! off, the cache cold and warm, `tests/parallel_lowering.rs` those of parallel and serial. The
+//! jobs are planned from the IR alone and adopted in walk order, so the result does not depend
+//! on the number of threads or their timing.
 //!
 //! ## Groups, threads, the switch
 //!

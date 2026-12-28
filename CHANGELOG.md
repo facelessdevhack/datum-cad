@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.6.0] - 2026-12-28
+
+### Fixed
+
+- **The bytes of a shape no longer depend on how many threads were free.** Eight equal parts gave another file with one worker than with two, so
+  the geometry cache could hold two results for one design (#133).
+- **A volume that two bodies share and that cannot be told exactly is told as a range that certainly holds it**, so an obligation can pass or fail
+  on it instead of staying open. Two balls of triangles in nearly one place: "between 7057.27 and 7176.94 mm³" (#181, #238).
+- **Two nearly equal meshes are compared in 34 s instead of more than 15 minutes** (#181), and a ring of 30,000 triangles in its exact ring in 160 s
+  of CPU instead of 735 s (#238).
+- **Every kernel operation ends.** The limit of work grew with the number of faces, up to an hour for bodies of thousands of faces; it stops at 3 to 10
+  minutes now, about five times what the largest body tried so far needs (#129). One pair that is stopped no longer ends the check of all others.
+
+## [0.46.5.0] - 2026-12-28
+
+### Fixed
+
+- **Splines of a degree above 14 are where they should be.** Their points were off by up to 0.02 mm at degree 25, and a body of 12,000 mm³ was measured
+  0.19 mm³ wrong and stated as exact. Up to degree 14 nothing changes, not a bit (#162).
+- **The area that a part and a FEM region share is no longer 0 where the two cross in rings that are nearly parallel.** What cannot be told is an error
+  now; a part that only touches the region has the area 0 (#229).
+- **The centre of mass counts a place that several solids hold once**, in any order of the solids (#105).
+- **`surface_area` of a face without its seam is an error**; it said 100 mm² for 360.
+- **The viewer measures the length of an ellipse right**; it was off by up to 2 %.
+
 ## [0.46.4.0] - 2026-12-28
 
 ### Added
