@@ -161,7 +161,10 @@ pub(crate) fn record(kind: &str, at: Option<(&SourceMap, Span)>, mut value: Valu
     value["kind"] = kind.into();
     if let (Some((source, span)), Some(fields)) = (at, value.as_object_mut()) {
         if let Value::Object(place) = place(source, span) {
-            fields.extend(place);
+            for (field, of) in place {
+                debug_assert!(!fields.contains_key(&field), "`{field}` is the place's");
+                fields.insert(field, of);
+            }
         }
     }
     object(value);

@@ -526,12 +526,12 @@ impl<'a> Machine<'a> {
                         triangles,
                         ..
                     }) => {
-                        value["file"] = path.display().to_string().into();
+                        value["stl"] = path.display().to_string().into();
                         value["volume_mm3"] = (*volume).into();
                         value["triangles"] = (*triangles).into();
                     }
                     Some(Written::Left { why }) => {
-                        value["file"] = Value::Null;
+                        value["stl"] = Value::Null;
                         value["reason"] = why.clone().into();
                     }
                     None => {}
