@@ -52,7 +52,9 @@ fn judge_counts(path: &Path, meshes: bool) -> (Judged, String) {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     let line = stderr
         .lines()
-        .rfind(|l| l.contains("mesh judge:"))
+        // (The line with the counts: the collision check also times "the mesh judge:", on a
+        // thread of its own.)
+        .rfind(|l| l.contains("mesh judge:") && l.contains(" apart,"))
         .unwrap_or_else(|| panic!("no `mesh judge:` line with DATUM_ASSEMBLY_PROFILE=1:\n{stderr}"))
         .to_string();
     // "mesh judge: A apart, T touch, … ; K kernel sweeps; M meshes, …"
@@ -103,7 +105,7 @@ fn collision_of(report: &str, part: &str) -> Option<(f64, f64)> {
         .lines()
         .find(|l| l.contains(&format!("and `{part}` collide at driver ")))?;
     let mut words = line.split("collide at driver ").nth(1)?.split_whitespace();
-    let s = words.next()?.parse().ok()?;
+    let s = words.next()?.strip_suffix("mm")?.parse().ok()?;
     let overlap = words.next()?.trim_start_matches('(').strip_suffix("mm³")?;
     Some((s, overlap.parse().ok()?))
 }

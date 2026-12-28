@@ -2,7 +2,7 @@
 //! samples as a motion sweep is ([`super::check_pairs`]): a thin flange that crosses a thin cap
 //! within one step is found, and a pair is clear only where it is shown to be.
 
-use super::{check_pairs, PairMotion, PanelNuts, PathSweep, MAX_SAMPLES, MOTION_STEP_MM};
+use super::{check_pairs, PairMotion, PanelNuts, PathSweep, Shown, MAX_SAMPLES, MOTION_STEP_MM};
 use crate::assembly::Transform;
 use crate::geom::{BBox, GeometryBackend, Handle};
 
@@ -55,10 +55,13 @@ pub(crate) fn slide_pairs(
         &[],
         &mut |s| Some(at(s)),
         &PathSweep::default(),
-        0.0,
+        // (How far it has slid, in mm.)
+        Shown::default(),
         &|a, b| {
             let (a, b) = if moves[a] { (a, b) } else { (b, a) };
             moves[a] && still.contains(&b)
         },
+        // (No gaps are told of a slide.)
+        &mut Default::default(),
     )
 }
