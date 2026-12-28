@@ -594,8 +594,8 @@ impl SpringSearch<'_> {
                     there.map(|x| geom.handles[x]).collect()
                 };
                 let unit: Vec<bool> = there.iter().zip(&stays).map(|(a, b)| *a && !b).collect();
-                let key = [of(&unit), of(&stays)];
-                if self.judged.no_path.borrow().contains(&key) {
+                let bodies = [of(&unit), of(&stays)];
+                if self.judged.no_path.borrow().contains(&bodies) {
                     return true;
                 }
                 if self.rigid_budget.spent() {
@@ -616,7 +616,7 @@ impl SpringSearch<'_> {
                 let found = found || self.unmeasured_paths.len() > unmeasured;
                 self.unmeasured_paths.truncate(unmeasured);
                 if !found {
-                    self.judged.no_path.borrow_mut().insert(key);
+                    self.judged.no_path.borrow_mut().insert(bodies);
                 }
                 !found
             });
