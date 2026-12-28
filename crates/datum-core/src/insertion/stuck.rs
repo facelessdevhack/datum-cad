@@ -204,8 +204,12 @@ impl SpringSearch<'_> {
         let left = known.unwrap_or_else(|| {
             let began = std::time::Instant::now();
             let left = self.left_in_every_order(backend, present);
-            let what = "  mounting search: what gets out in no order";
-            crate::ride_assembly::note(what, began);
+            if crate::ride_assembly::profiling() {
+                let stays = self.stays(&left).map(|x| self.in_words(x));
+                let stays = stays.collect::<Vec<_>>().join(", ");
+                let what = format!("  mounting search: what gets out in no order ({stays})");
+                crate::ride_assembly::note(&what, began);
+            }
             left
         });
         let some = self.stays(&left).next().is_some();
@@ -318,10 +322,9 @@ impl SpringSearch<'_> {
             let hub =
                 !bent && self.attached[m].is_empty() && self.scene.torsion_hub(&everything, m);
             let way = self.rigid_way(backend, (m, k), &there);
-            if hub || way.is_ok_and(|[rigid, _]| rigid == Status::Pass) {
-                if self.clears_the_springs(backend, (m, k), left) {
-                    return true;
-                }
+            let clear = hub || way.is_ok_and(|[rigid, _]| rigid == Status::Pass);
+            if clear && self.clears_the_springs(backend, (m, k), left) {
+                return true;
             }
         }
         false
@@ -721,15 +724,16 @@ impl SpringSearch<'_> {
             let more = (more > 0).then(|| format!("{more} more"));
             and_list(&names.chain(more).collect::<Vec<_>>())
         };
-        if never_in.is_empty() {
-            let left: Vec<usize> = self.stays(self.stuck.left.as_deref()?).collect();
-            return (left.len() > 1 && !carried)
-                .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
-        }
         let of_a_carry = |m: usize| {
             let mut plans = self.carry_plans.values();
             plans.any(|p| p.closer == m || p.carriers.contains(&m))
         };
+        if never_in.is_empty() {
+            let left: Vec<usize> = self.stays(self.stuck.left.as_deref()?).collect();
+            let with_a_carry = carried && left.iter().any(|&m| of_a_carry(m));
+            return (left.len() > 1 && !with_a_carry)
+                .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
+        }
         let said = |n: &&NeverIn| !n.past.is_empty() && !(carried && of_a_carry(n.member));
         let kept: Vec<&NeverIn> = never_in.iter().filter(said).collect();
         let each = kept.iter().take(SAID).map(|n| {
