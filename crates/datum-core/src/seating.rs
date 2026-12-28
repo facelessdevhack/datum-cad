@@ -85,7 +85,7 @@ pub(crate) enum Step {
 
 /// Every kind is named here, so that nobody adds one without a word on its operands. A part in its seat
 /// inside a group is that part, although it was moved there.
-fn step(design: &Design, shape: &Shape, operand: usize) -> Step {
+pub(crate) fn step(design: &Design, shape: &Shape, operand: usize) -> Step {
     match &shape.kind {
         _ if design.seated.contains_key(&shape.id) => Step::Made,
         ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => Step::Moved,
@@ -319,7 +319,7 @@ pub(crate) fn parts_of_group(design: &Design, shape: &Shape) -> Vec<ShapeId> {
     }
 }
 
-fn is_union(design: &Design, shape: ShapeId) -> bool {
+pub(crate) fn is_union(design: &Design, shape: ShapeId) -> bool {
     let shape = design.shapes.get(shape.0);
     shape.is_some_and(|s| matches!(s.kind, ShapeKind::Union))
 }
@@ -663,39 +663,24 @@ fn joins_parts(groups: &BTreeMap<ShapeId, Group>, id: ShapeId, ci: usize) -> boo
     )
 }
 
-/// The two members that connector `ci` joins in the group `id`, each by its own material.
-fn joint_of(groups: &BTreeMap<ShapeId, Group>, id: ShapeId, ci: usize) -> Option<[ShapeId; 2]> {
-    let group = groups.get(&id)?;
-    let member = |h: &Held| {
-        // (A kinship of `KINDS` or more goes through a tool.)
-        let part = group.graph.parts.get(h.by.member()?)?;
-        (h.kinship < KINDS).then_some(part.shape)
-    };
-    let [a, b] = group.sides.get(ci)?;
-    Some([member(a)?, member(b)?]).filter(|[a, b]| a != b)
-}
-
-/// Where connector `ci` is made in the material of some shapes.
+/// Which shapes in the material of some shapes join the two sides of a connector.
 struct Made {
-    /// Per shape at how many places in it.
-    places: BTreeMap<ShapeId, usize>,
+    /// The shapes that are such a group, or are made from one.
+    has: BTreeSet<ShapeId>,
     /// The groups whose parts it joins.
     joining: Vec<ShapeId>,
 }
 
-/// The places of connector `ci` in the material of `from` (they included). A group, with the
-/// `union`s that it is taken apart by, has one for each pair of its parts that one of them joins,
-/// besides those inside its parts. A part has those of what it is made from, a pattern once for each
-/// copy. `is_there` says whether a `union` shows the joint.
+/// Where connector `ci` is made in the material of `from` (they included). A group is taken apart
+/// with the `union`s in it, one of which may be what joins the two sides.
 fn made_in(
     design: &Design,
     groups: &BTreeMap<ShapeId, Group>,
     ci: usize,
     from: &[ShapeId],
-    is_there: &dyn Fn(ShapeId) -> bool,
 ) -> Made {
-    // Per shape the places of its own, the shapes it holds, and how many of each.
-    let mut within: BTreeMap<ShapeId, (usize, BTreeSet<ShapeId>, usize)> = BTreeMap::new();
+    // Per shape whether it joins them itself, and the shapes it holds.
+    let mut within: BTreeMap<ShapeId, (bool, BTreeSet<ShapeId>)> = BTreeMap::new();
     let mut joining = Vec::new();
     let mut open = from.to_vec();
     while let Some(id) = open.pop() {
@@ -705,7 +690,7 @@ fn made_in(
         if within.contains_key(&id) {
             continue;
         }
-        let mut joints = BTreeSet::new();
+        let mut here = false;
         let mut parts = BTreeSet::new();
         if is_group(shape) {
             let mut unions = vec![id];
@@ -726,7 +711,7 @@ fn made_in(
             for union in unions {
                 if joins_parts(groups, union, ci) {
                     joining.push(union);
-                    joints.extend(joint_of(groups, union, ci).filter(|_| is_there(union)));
+                    here = true;
                 }
             }
         } else {
@@ -734,57 +719,16 @@ fn made_in(
             parts.extend(material.map(|(_, input)| input));
         }
         open.extend(&parts);
-        within.insert(id, (joints.len(), parts, copies_in(shape)));
+        within.insert(id, (here, parts));
     }
     // (A shape's operands have smaller ids.)
-    let mut places: BTreeMap<ShapeId, usize> = BTreeMap::new();
-    for (id, (here, parts, copies)) in within {
-        let in_parts = parts.iter().filter_map(|p| places.get(p).copied());
-        let each = in_parts.fold(here, usize::saturating_add);
-        places.insert(id, each.saturating_mul(copies));
-    }
-    Made { places, joining }
-}
-
-/// How many times a shape has what it is made from.
-fn copies_in(shape: &Shape) -> usize {
-    match shape.kind {
-        // (Lowering refuses a count that this changes.)
-        ShapeKind::LinearPattern { count, .. } | ShapeKind::CircularPattern { count, .. } => {
-            (count.value.round() as usize).clamp(1, crate::geom::MAX_PATTERN_COPIES as usize)
-        }
-        _ => 1,
-    }
-}
-
-/// At how many places each connector that needs hardware or adhesive is made in the deliverable of
-/// `roots` that has the most: two parts of its assembly that it joins are one place, and so are two
-/// parts that it joins in each copy of them (`move`, `rotate`, `mirror`, a pattern, a group). A copy
-/// whose two mate frames do not meet is none. A connector that is made nowhere is not listed.
-pub(crate) fn places_made(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, usize> {
-    let mut made = BTreeMap::new();
-    let needs = |c: &Connector| {
-        c.kind == ConnectorKind::Glued || c.bought().next().is_some() || c.panel_nut.is_some()
-    };
-    if !design.connectors.iter().any(needs) {
-        return made;
-    }
-    let groups = joined_groups(design, &connector_shapes(design));
-    for (ci, conn) in design.connectors.iter().enumerate() {
-        if !needs(conn) {
-            continue;
-        }
-        let in_root = |&root: &ShapeId| {
-            // The deliverable itself is solved: its parts stand where the connector puts them.
-            let is_there = |u| u == root || mated(design, u, conn) != Some(false);
-            let found = made_in(design, &groups, ci, &[root], &is_there);
-            found.places.get(&root).copied()
-        };
-        if let Some(most) = roots.iter().filter_map(in_root).max().filter(|n| *n > 0) {
-            made.insert(ci, most);
+    let mut has = BTreeSet::new();
+    for (id, (here, parts)) in within {
+        if here || parts.iter().any(|p| has.contains(p)) {
+            has.insert(id);
         }
     }
-    made
+    Made { has, joining }
 }
 
 /// Whether connector `ci` of `graph` joins no two of its members, but two parts inside each of those
@@ -810,8 +754,8 @@ fn holds_inside_each(
     }
     let members = members.iter().filter_map(|&m| graph.parts.get(m));
     let members: Vec<ShapeId> = members.map(|p| p.shape).collect();
-    let made = made_in(design, groups, ci, &members, &|_| true);
-    let has_it = |m: &ShapeId| made.places.get(m).is_some_and(|&n| n > 0);
+    let made = made_in(design, groups, ci, &members);
+    let has_it = |m: &ShapeId| made.has.contains(m);
     members.iter().all(has_it) && stands_alike(design, ci, &made.joining)
 }
 
@@ -1093,19 +1037,15 @@ fn group_off_seat(
 
 /// Whether the two mate frames of `conn` lie in each other where `group` has them, nothing placed.
 fn meet_as_built(design: &Design, group: ShapeId, conn: &Connector) -> bool {
-    mated(design, group, conn) == Some(true)
-}
-
-/// [`meet_as_built`]; `None` where the connector or the group has no two frames to tell it by.
-fn mated(design: &Design, group: ShapeId, conn: &Connector) -> Option<bool> {
     let frame = |i: usize| {
         let found = crate::assembly::interface_member_frame(design, i, group);
         found.ok().flatten()
     };
-    let (a, b) = (frame(conn.a)?, frame(conn.b)?);
+    let (Some(a), Some(b)) = (frame(conn.a), frame(conn.b)) else {
+        return false;
+    };
     let wanted = a.compose(&crate::assembly::located_twist(design, conn, &[]));
-    crate::assembly::connector_is_located(design, conn)
-        .then(|| apart(&wanted, &b, [0.0; 3]).is_none())
+    crate::assembly::connector_is_located(design, conn) && apart(&wanted, &b, [0.0; 3]).is_none()
 }
 
 /// The errors of one deliverable.

@@ -1929,3 +1929,49 @@ fn main() {
         assert_eq!(bom.total_qty(), nuts, "{members}");
     }
 }
+
+// Value: protects=a place is counted once however it is reached and also when its two parts were moved there one by one; a mirrored part far from its mate adds none; fails_when=only the joints of groups are counted, or one place is counted for each path; why_new=five designs of a second reader that #435's tests had not; seam=none; no_claim=none
+#[test]
+fn places_are_counted_in_the_finished_machine() {
+    let chain = "intersect(intersect(pair, union(pair)), union(intersect(pair, union(pair))))";
+    for (members, places) in [
+        (
+            "base, lid, move(base, 50mm, 0mm, 0mm), move(lid, 50mm, 0mm, 12mm)",
+            2,
+        ),
+        (
+            "base, lid, union(mirror(base, 1, 0, 0), move(lid, 90mm, 0mm, 12mm))",
+            1,
+        ),
+        ("pair, linear_pattern(pair, 2, 100mm, datum_z())", 2),
+        ("pair, move(pair, 0mm, 0mm, 0mm)", 1),
+        (
+            "base, lid, mirror(base, 1, 0, 0), mirror(move(lid, 0mm, 0mm, 12mm), 1, 0, 0)",
+            2,
+        ),
+        ("intersect(pair, union(pair))", 1),
+        (chain, 1),
+    ] {
+        let emit = format!("    emit assembly({members});\n");
+        assert_eq!(billed(&format!("{BOLTED}{emit}")), (places, 0), "{members}");
+    }
+}
+
+// Value: protects=more places than can be followed are an error, not a number; fails_when=a count saturates or is printed; why_new=nested patterns gave 18446744073709551615 screws; seam=none; no_claim=the number up to which a list is still made
+#[test]
+fn too_many_places_are_an_error_not_a_number() {
+    let mut body = String::from(BOLTED);
+    let mut last = "pair".to_string();
+    for (i, spacing) in [100, 1_000_000, 10_000_000].into_iter().enumerate() {
+        body += &format!("    let p{i} = linear_pattern({last}, 10000, {spacing}mm, datum_z());\n");
+        last = format!("p{i}");
+    }
+    let r = design(&format!("{body}    emit assembly({last});\n"));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let bom = datum_core::bom::Bom::of_emits(r.design.as_ref().expect("an IR"), &r.emits);
+    assert_eq!(bom.error().and_then(|e| e.code).as_deref(), Some("E0359"));
+
+    let many = "    let row = linear_pattern(pair, 100, 100mm, datum_z());
+    emit assembly(linear_pattern(row, 1000, 100000mm, datum_z()));\n";
+    assert_eq!(billed(&format!("{BOLTED}{many}")), (100_000, 0));
+}

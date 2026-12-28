@@ -932,6 +932,16 @@ emit assembly(base, feet);        // [E0337] `feet` is two parts
 body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
 seated as one, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
 
+#### E0359 — too many copies to count (`bom`)
+`datum bom` counts a connector's hardware at every place of the machine where its two parts are
+joined. It follows at most 1,000,000 places of one part, and 4,000,000 shapes and copies in one
+deliverable. Past that it lists nothing.
+```
+let p = linear_pattern(union(base, lid), 10000, 100mm, datum_z());
+let q = linear_pattern(p, 10000, 1000000mm, datum_z());      // [E0359] 100,000,000 screws
+```
+**Fix:** emit fewer copies, and multiply the list of one of them.
+
 #### E0338 — a connector between parts that nothing places (genuinely fires, `check`)
 Connectors place the parts of an emitted `assembly(…)` or `union(…)` from its first member outward, and
 in the same way those of a group that is fused, cut, moved, turned, mirrored or repeated as a whole
@@ -5229,7 +5239,7 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 | `E0115` | gap in the `E011x` typeck band |
 | `E0333`, `E0334` | gap in the contract-forms band |
 | `E0348`, `E0349` | gap in the standard-part band |
-| `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
+| `E0355` | gap around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |
 | `E0379` | gap |
 | `E0415` | retired — was the old `project_faces()` painter's-fill stub |

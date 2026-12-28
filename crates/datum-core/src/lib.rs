@@ -136,6 +136,7 @@ pub mod geom_stub;
 /// The per-part naming and distinct-print rules shared by `datum export` and the
 /// parametric export (file stems, print keys, print names).
 pub mod part_plan;
+mod places;
 /// What a STEP file holds, counted in its text (every STEP datum writes is checked by it).
 pub mod step_count;
 /// The named product tree of a union deliverable (its STEP, `interference(x)` reports).

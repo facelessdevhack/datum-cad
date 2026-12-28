@@ -4038,6 +4038,10 @@ fn run_bom(file: &Path) -> ExitCode {
     // Pure datum-core: group → sort → render. Deterministic by construction (a
     // BTreeMap-keyed grouping), so two runs print a byte-identical table.
     let bom = Bom::of_emits(design, &result.emits);
+    if let Some(too_many) = bom.error() {
+        report::diagnostics(&[too_many], &source);
+        return ExitCode::from(1);
+    }
     print!("{}", bom.render());
     // The NAMED parts the deliverables hold (LANGUAGE.md §7.5), when the design names any.
     let parts = datum_core::naming::parts_list(design, &emit_roots(&result));

@@ -78,6 +78,9 @@ pub struct Bom {
     /// trailing `consumables:` note — never a line item, never in the part total.
     /// `0` (the common case) renders nothing extra, so a glue-free BOM is unchanged.
     pub adhesive_joints: usize,
+    /// The connector whose places are too many to count. The quantities are then not to be used
+    /// ([`Bom::error`]).
+    uncounted: Option<crate::span::Span>,
 }
 
 impl Bom {
@@ -129,7 +132,11 @@ impl Bom {
         let mut referenced = vec![false; design.standard_parts.len()];
         let roots: Vec<_> = emits.iter().filter_map(|&(_, root)| root).collect();
         // A connector is made once at every place of the machine that has its two parts joined.
-        let places = crate::seating::places_made(design, &roots);
+        let mut uncounted = None;
+        let places = crate::places::places_made(design, &roots).unwrap_or_else(|c| {
+            uncounted = design.connectors.get(c).map(|c| c.span);
+            BTreeMap::new()
+        });
         let made = |c: usize| places.get(&c).copied().unwrap_or(1);
         for (c, connector) in design.connectors.iter().enumerate() {
             let counted = held.as_ref().is_none_or(|h| h.counts_connector(c));
@@ -211,7 +218,17 @@ impl Bom {
         Bom {
             lines,
             adhesive_joints,
+            uncounted,
         }
+    }
+
+    /// `E0359` where a connector has more places than can be counted: then there is no list.
+    pub fn error(&self) -> Option<crate::diag::Diagnostic> {
+        let message = "the hardware of this connector cannot be counted: the copies of the parts \
+                       it joins are too many to follow (at most 1,000,000 places of one part, and \
+                       4,000,000 shapes and copies in a deliverable)";
+        let error = crate::diag::Diagnostic::error(message, self.uncounted?);
+        Some(error.with_code("E0359"))
     }
 
     /// The trailing consumables note (adhesive), or `""` when there is none.
