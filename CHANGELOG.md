@@ -4,6 +4,87 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.22.0] - 2026-12-28
+
+### Changed
+
+- **`datum simulate` finds every joint of an assembly, also one that is smaller than an element.** Such a joint was missed without a word: the part
+  under it had 0 MPa, and the assembly passed. Now every overlap counts, a narrow joint gets a finer mesh, and a joint that is still not found is
+  undecided (`W0810`). Joints have their whole area, so safety factors and contact pressures of joined parts can change (#411).
+- A part of an assembly that the load does not reach is named (`W0817`).
+
+### Fixed
+
+- **`joint_gap` compares each place of a joint with itself.** It compared the largest gap of each mesh, whichever joint it came from. A place that
+  touches and was not measured on both meshes can no longer pass (`W0808`) (#416).
+- The result of an assembly no longer depends on which part is named first. Pins of 12 mm bent 10 to 15 % differently.
+
+## [0.46.21.0] - 2026-12-28
+
+### Changed
+
+- **A limit on `drive_force`, `drive_torque` or `stop_reaction <= x` is judged over the travel of every drive**, not only where the machine is built. So a
+  design that passed before may now fail or be undecided. A pose that breaks the limit is named.
+- **A machine in which one joint gets farther only if another makes way for it** (two carriages with a shorter rail between them) is `INDETERMINATE` until
+  each joint that drives it has an `at`; the line says so. Before, the order of the source lines decided.
+- A turning joint is told in degrees, with the unit, in collisions and gaps (#304).
+
+### Added
+
+- **`datum assembly` tells the smallest gap it has seen for moving pairs, and where.** What it has not measured says `gap not measured`.
+- **A `clearance` result on a machine with joints says in which position it was measured**, and `datum verify` names the motions it did not check and the
+  command that checks them.
+
+### Fixed
+
+- A sweep lists only the joints of the assembly it reports.
+- A rigid machine beside one with forces is named as not checked.
+
+## [0.46.20.0] - 2026-12-28
+
+### Changed
+
+- **`datum assembly` no longer lets a thin part through a thin wall.** Up to 1 mm³ of common volume on the way counted as nothing. Now two parts may
+  keep what they share at their place (a contact, a tight seat), and more than 0.01 mm³ beyond that is a collision, for parts, chain links, bolts
+  and washers (#322). Designs that were ORDERED only because of it are NO-ORDER now.
+- **A bolt that is too long for its hole is refused from about 0.05 mm on**, not only from 0.2 mm (#218).
+
+### Fixed
+
+- A part that shares a film with its seat and leaves on a path with turns finds its way out.
+- **A bolt on a chain link that stands in the track is refused.** It had the excuse of the plate it holds (#322).
+
+## [0.46.19.0] - 2026-12-28
+
+### Fixed
+
+- **A round that ends where another edge stays sharp follows the ball, or is an error.** The inner edge of a corner and one of the two edges on top of it:
+  a third of 400 random corners were off by more than 0.01 mm, up to 2.2 mm, without a word. They are measured now, and nearly all are built right, whichever
+  round comes first (#367). OpenCASCADE has the same fault.
+- **An edge that ends at the pole or the seam of a ball can be rounded**; one took 116 s to be refused and is built in 0.2 s now (#368).
+
+**Whoever exported a body with such a corner should look at the file again.** Some that were right change by up to 0.02 mm.
+
+## [0.46.18.0] - 2026-12-28
+
+### Fixed
+
+- **`datum export` prints no bought part any more** when it is moved together with a printed one (#264). A part that is fused from a printed and a bought one
+  is one body and is printed whole; the new warning W0492 says so.
+- **The parts of `reference(union(a, b))` are bought parts**: an `attach` on the group fixes each of them, and they are no longer LOOSE (#378).
+- **The mounting steps say how a part is fastened to a bought one**, for example "Bond `horn` to `servo` with adhesive" instead of "Put `horn` in place" (#199).
+
+## [0.46.17.0] - 2026-12-28
+
+### Fixed
+
+- **A machine with closed loops gets the same motion check wherever in its range it is drawn** (a parallelogram, a slider-crank, a carrier on cranks). datum
+  follows the linkage from the drawn pose in steps that it checks, and no longer takes eight equal jumps. Some sweeps that did not end are checked in seconds.
+- **A linkage no longer passes on the wrong branch.** Where it can go two ways, or datum cannot show that it gets to a position, the sweep is `INDETERMINATE`
+  and says at which driver value. A position where no closed pose is found, or only one with a joint out of its range, is still a failure. A range on a passive
+  joint now decides which way a linkage goes out of a dead centre. Known exceptions that start exactly in a dead centre are left to a later change.
+- **A force balance says why a pose was not reached** (W0830 or E0842) before it says that there is none.
+
 ## [0.46.16.0] - 2026-12-28
 
 ### Fixed

@@ -52,8 +52,9 @@
 //!
 //! Like the M2 discharge engine, the assembly-collision check, and the
 //! accessibility check, the overlap at each sample is decided on the [`Status`]
-//! lattice against the [`crate::assembly_collision::PRESS_FIT_ALLOWANCE`] (with the
-//! [`crate::discharge::NEAR_BOUNDARY_EPSILON`] band). A part's insertion is:
+//! lattice against [`MOTION_CLEARANCE_ALLOWANCE`] (with the
+//! [`crate::discharge::NEAR_BOUNDARY_EPSILON`] band), beyond what two parts that touch share
+//! where they sit ([`shares`]). A part's insertion is:
 //!
 //!  - CLEAR — every sample against every placed part is a confident `Pass` (no
 //!    meaningful overlap), so the part can be inserted;
@@ -227,6 +228,7 @@ mod links;
 mod pieces;
 mod reach;
 mod rigid_path;
+mod shares;
 mod stack;
 pub mod threading;
 use aboard::{Aboard, Count};
@@ -240,6 +242,7 @@ pub(crate) use grip::short_insert;
 pub use grip::{Hold, HoldBy};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
+pub(crate) use shares::Shares;
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
@@ -326,8 +329,9 @@ pub const INSERTION_SAMPLES: usize = 8;
 /// this. What lies between them is looked at by [`between`].
 pub const MAX_SAMPLE_STEP_MM: f64 = 2.0;
 
-/// The overlap allowance (mm³) for a SWEPT-MOTION clearance sample — the assembly-motion
-/// inference straight-pull ([`conservative_separation_status`]) and intermediate-twist
+/// The overlap allowance (mm³) for a SWEPT-MOTION clearance sample: of every way a part or a
+/// bolt goes ([`shares`]), and of the assembly-motion inference's straight-pull
+/// ([`conservative_separation_status`]) and intermediate-twist
 /// ([`conservative_twist_clearance`]) sweeps. It is MUCH stricter than the seated
 /// [`PRESS_FIT_ALLOWANCE`] (1.0 mm³): a press fit is an INTENDED static interference held at
 /// the seat, but a body moving THROUGH another is driving through material — a lug that
@@ -1580,7 +1584,6 @@ fn solve_order_located_on(
         sboxes: boxes.iter().map(trusted_box).collect(),
         handles,
         boxes,
-        by_faces: vec![usize::MAX; cands.len()],
         left_out,
         cands,
         minor,
@@ -2405,10 +2408,9 @@ fn chain_assemblies(
             geom.graph,
             placements.clone(),
             &geom.standing_fittings(&early),
-            backend,
-        )?;
+        );
         let mut checked =
-            crate::ride_assembly::check(geom.design, geom.graph, solved, &fitted, backend);
+            crate::ride_assembly::check_fitted(geom.design, geom.graph, solved, fitted, backend);
         for ca in &mut checked {
             if let Some(on) = loads.get(&ca.ride) {
                 on.snap_as_mounted(geom, solved, (placements, &early), ca, backend)?;
@@ -3087,7 +3089,7 @@ struct CarrySweep {
 
 /// The union of the boxes of `members` — the extent of a unit that moves as one (a carrier
 /// group), for its retraction ([`retraction_along`]). Empty members: an empty box.
-fn box_union(boxes: &[BBox], members: &[usize]) -> BBox {
+pub(crate) fn box_union(boxes: &[BBox], members: &[usize]) -> BBox {
     let mut union = BBox {
         min: [f64::INFINITY; 3],
         max: [f64::NEG_INFINITY; 3],
@@ -3977,8 +3979,7 @@ impl SpringSearch<'_> {
                     other_bounds,
                     axis,
                     travel,
-                    PRESS_FIT_ALLOWANCE,
-                    false,
+                    Shares::HARDWARE,
                 ) == Status::Pass
             }) {
                 return false;
@@ -4084,6 +4085,7 @@ impl SpringSearch<'_> {
                 let path = rigid_path::Search {
                     moving: &moving,
                     fixed: &fixed,
+                    shares: &|m, o| self.geom.shares_of(m, o),
                     envelopes: &envelopes,
                     joints: &[],
                     pivot,
@@ -4156,6 +4158,7 @@ impl SpringSearch<'_> {
                     let search = rigid_path::Search {
                         moving: &[(lead.body, lead.bounds)],
                         fixed: &lead.obstacles,
+                        shares: &|_, _| Shares::HARDWARE,
                         envelopes: &lead.springs,
                         joints: &[],
                         pivot: lead.pivot,
@@ -4268,8 +4271,7 @@ impl SpringSearch<'_> {
                 &b,
                 outward,
                 lead,
-                PRESS_FIT_ALLOWANCE,
-                self.geom.coax.contains(m, o),
+                self.geom.shares(m, o),
             );
             if checked != Status::Pass {
                 if crate::ride_assembly::profiling() {
@@ -4693,8 +4695,7 @@ impl SpringSearch<'_> {
                                             &sb,
                                             axis,
                                             r,
-                                            PRESS_FIT_ALLOWANCE,
-                                            geom.coax.contains(i, o),
+                                            geom.shares(i, o),
                                         ),
                                         _ => Status::Indeterminate,
                                     };
@@ -5508,8 +5509,7 @@ impl SpringSearch<'_> {
                                 &sb,
                                 axis,
                                 travel,
-                                PRESS_FIT_ALLOWANCE,
-                                geom.coax.contains(m, o),
+                                geom.shares(m, o),
                             ),
                             _ => Status::Indeterminate,
                         };
@@ -6317,7 +6317,7 @@ fn insertion_status(
     // lower to a measurable handle cannot be RULED OUT as a blocker, so it taints the
     // candidate as indeterminate (never a silent pass).
     let mut handles: Vec<Handle> = Vec::new();
-    let mut seat_excused: Vec<bool> = Vec::new();
+    let mut shares: Vec<Shares> = Vec::new();
     let mut saw_indeterminate = false;
     for (other, &is_placed) in placed.iter().enumerate() {
         if !is_placed || other == candidate {
@@ -6328,7 +6328,7 @@ fn insertion_status(
         match placement_of(placements, other_shape) {
             Some(h) => {
                 handles.push(h);
-                seat_excused.push(is_seat);
+                shares.push(Shares::of_parts(is_seat));
             }
             // Cannot resolve this placed part's geometry: we cannot prove the
             // candidate clear of it, so the insertion is at best indeterminate.
@@ -6351,19 +6351,16 @@ fn insertion_status(
     // Sweep the candidate's seated handle along the assembly insertion axis (+Z — the
     // only axis the connector solver emits today, so the current path is numerically
     // unchanged) from the retracted start down to the seat, measuring against every
-    // placed target. The shared core handles the per-sample lattice; the seat sample
-    // (offset == 0) excuses a coaxial mate's intended shaft-in-bore overlap.
+    // placed target. The shared core handles the per-sample lattice, and what the two may
+    // share where the way starts (a coaxial mate's intended shaft-in-bore overlap).
     sweep_overlap_status(
         backend,
         cand_handle,
         [0.0, 0.0, 1.0],
         sweep.retraction,
         sweep.samples,
-        &handles,
-        &seat_excused,
+        &handles.into_iter().zip(shares).collect::<Vec<_>>(),
         saw_indeterminate,
-        // The declared insertion-order path tolerates an intended press-fit seat.
-        PRESS_FIT_ALLOWANCE,
     )
 }
 
@@ -6381,87 +6378,74 @@ fn insertion_status(
 ///    no-kernel stub yields `Indeterminate`, never a silent `Pass`);
 ///  - only a sweep with EVERY sample against EVERY static a confident `Pass` is `Pass`.
 ///
-/// `seat_excused[i]` excuses static `i` AT THE SEAT sample (`offset == 0`) only — the
-/// intended coaxial shaft-in-bore overlap the assembly-graph path must not count as a
-/// collision. Pass an all-`false` slice (or an empty one) for a path-clearance sweep
-/// where the moving body must clear every static at EVERY sample including the seat.
-/// `statics` and `seat_excused` are indexed in lock-step; a shorter `seat_excused`
-/// treats the missing tail as not excused. `seed_indeterminate` carries in a taint
-/// already observed by the caller (e.g. an unresolved placed handle).
+/// Each static comes with what it and the moving body may share ([`Shares`]).
+/// `seed_indeterminate` carries in a taint already observed by the caller (e.g. an
+/// unresolved placed handle).
 ///
 /// Deterministic: a fixed retracted-to-seat sample order, every iteration a `Vec`.
-#[allow(clippy::too_many_arguments)]
 fn sweep_overlap_status(
     backend: &mut impl GeometryBackend,
     moving: Handle,
     axis: [f64; 3],
     retraction: f64,
     samples: usize,
-    statics: &[Handle],
-    seat_excused: &[bool],
+    statics: &[(Handle, Shares)],
     seed_indeterminate: bool,
-    allowance: f64,
 ) -> Status {
-    let mut saw_indeterminate = seed_indeterminate;
-    for s in 0..samples {
-        let offset = sample_offset(retraction, samples, s);
-        if !offset.is_finite() {
-            // Defense in depth: a non-finite offset must never reach the kernel.
-            saw_indeterminate = true;
-            continue;
-        }
-        // The moving body retracted to this sample: its seated handle translated along
-        // `axis` by `offset` (for the +Z path this is exactly `(0, 0, offset)`).
-        let moved = match translate_sample(backend, moving, axis, offset) {
-            Ok(h) => h,
-            Err(_) => {
-                // Could not build the retracted geometry: this sample is unmeasured.
-                saw_indeterminate = true;
-                continue;
-            }
-        };
-        // The SEATED sample is the last one (offset == 0): there a coaxial mate's
-        // overlap is the intended seat, not a collision, so it is excused. At every
-        // RETRACTED sample (offset > 0) even a coaxial mate must be clear — a part too
-        // wide to enter the bore fouls the mate on the way in and is BLOCKED.
-        let at_seat = offset == 0.0;
-        for (i, &other_handle) in statics.iter().enumerate() {
-            if at_seat && seat_excused.get(i).copied().unwrap_or(false) {
-                // The intended shaft-in-bore overlap at the seat: not a collision.
-                continue;
-            }
-            match backend.common_volume(moved, other_handle) {
-                Ok(v) => match decide_overlap(v, allowance) {
-                    Status::Fail => return Status::Fail, // a confident collision: BLOCKED
-                    Status::Indeterminate => saw_indeterminate = true,
-                    Status::Pass => { /* clear at this sample */ }
-                },
-                Err(_) => saw_indeterminate = true,
-            }
-        }
-    }
-
-    if saw_indeterminate {
-        return Status::Indeterminate;
-    }
-    let mut status = Status::Pass;
-    for (i, &other) in statics.iter().enumerate() {
+    let mut status = match seed_indeterminate {
+        true => Status::Indeterminate,
+        false => Status::Pass,
+    };
+    for &(other, shares) in statics {
         let swept = between::Swept {
             moving: (moving, None),
             still: (other, None),
             axis,
             travel: retraction,
             samples,
-            apart: Vec::new(),
-            excused: seat_excused.get(i).copied().unwrap_or(false),
-            allowance,
+            shares,
+            from: shares.from(),
+            came: &[],
+            ask: None,
         };
-        status = worst(status, swept.between(backend));
+        let found = every_sample(backend, &swept);
+        let found = shares::out_of_the_place(backend, &swept, found, every_sample);
+        status = worst(status, found);
         if status == Status::Fail {
             break;
         }
     }
     status
+}
+
+/// The reference of one sweep that finds nothing shared at its start: every sample measured by the
+/// kernel, then what lies between them.
+fn every_sample(backend: &mut impl GeometryBackend, swept: &between::Swept) -> Status {
+    let mut saw_indeterminate = false;
+    for s in 0..swept.samples {
+        let offset = sample_offset(swept.travel, swept.samples, s);
+        if !offset.is_finite() {
+            // Defense in depth: a non-finite offset must never reach the kernel.
+            saw_indeterminate = true;
+            continue;
+        }
+        if swept.from.is_some_and(|from| offset <= from) {
+            continue;
+        }
+        // (An unmeasured sample is NEVER treated as clear.)
+        let shared = between::shared(backend, (swept.moving.0, swept.still.0), swept.axis, offset);
+        match shared.map_or(Status::Indeterminate, |v| {
+            decide_overlap(v, swept.shares.nothing())
+        }) {
+            Status::Fail => return Status::Fail,
+            Status::Indeterminate => saw_indeterminate = true,
+            Status::Pass => {}
+        }
+    }
+    match saw_indeterminate {
+        true => Status::Indeterminate,
+        false => swept.between(backend, Vec::new()),
+    }
 }
 
 /// SWEEP a moving solid along a straight axis and report whether it stays CLEAR of a
@@ -6506,18 +6490,16 @@ pub fn straight_path_is_clear(
     }
     let samples = sample_count(retraction);
     // No coaxial-seat exclusion for a channel: the carved body must clear EVERY static
-    // at EVERY sample including the seat, so every static is non-excused. The declared
-    // insertion-channel path keeps the press-fit allowance (unchanged behavior).
+    // at EVERY sample including the seat, but for what the two share as they touch there.
+    let statics: Vec<_> = statics.iter().map(|&h| (h, Shares::Contact)).collect();
     sweep_overlap_status(
         backend,
         moving_seated,
         axis,
         retraction,
         samples,
-        statics,
-        &[],
+        &statics,
         false,
-        PRESS_FIT_ALLOWANCE,
     )
 }
 
@@ -6605,16 +6587,16 @@ pub fn conservative_separation_status(
     // at EVERY sample including the seat. A SWEPT motion drives the body THROUGH the gap, so
     // it uses the STRICT motion allowance — never the seated press-fit tolerance (a 0.5 mm³
     // gouge mid-pull is a real foul, not a fit).
+    let strict = Shares::AtMost(MOTION_CLEARANCE_ALLOWANCE);
+    let statics: Vec<_> = statics.iter().map(|&h| (h, strict)).collect();
     sweep_overlap_status(
         backend,
         moving_seated,
         axis,
         retraction,
         samples,
-        statics,
-        &[],
+        &statics,
         false,
-        MOTION_CLEARANCE_ALLOWANCE,
     )
 }
 
@@ -6710,6 +6692,11 @@ const SLIDE_POSES: usize = MAX_SAMPLES;
 /// the bodies at: the kernel's confusion tolerance (a cut closer to a face is not a cut).
 const SLIDE_SLAB_MIN_MM: f64 = 1e-7;
 
+/// The most (mm³) all the slabs together may hold that one certificate of [`continuous_slide_status`]
+/// leaves out: more than counts as nothing only for a plate too large for thicker ones than the
+/// thinnest.
+const SLIDE_SLABS_MM3: f64 = PRESS_FIT_ALLOWANCE;
+
 /// A gap (mm) at or below which two bodies TOUCH ([`continuous_slide_status`]).
 const SLIDE_TOUCH_MM: f64 = 1e-6;
 
@@ -6729,7 +6716,7 @@ enum Slide {
 
 /// CONTINUOUS clearance of `moving` (box `mbox`) translated `0..=travel` mm along the unit
 /// `axis` past the still `stat` (box `sbox`), a SLIDING CONTACT allowed: no pose of the whole
-/// travel — not just sampled ones — shares more than `allowance` mm³ with it. The sampled
+/// travel — not just sampled ones — shares more with it than it may (`shares`). The sampled
 /// sweeps of a member that moves together with others (a pre-assembled group,
 /// [`SpringSearch::withdraw_groups`]) refine only their first step near the seat, so a thin
 /// rib between two later samples passes them; this is its certificate.
@@ -6743,18 +6730,18 @@ enum Slide {
 /// every common point then lies in `stat`'s part beyond `c + ε` (`S⁺`), in `moving`'s part
 /// before `c − ε` (`M⁻`, carried along), or in the slab between — which holds at most
 /// `(2ε + δ) · A` mm³ of `moving` (`A` its box's shadow on the plane, `δ ≤ ε`; a body leaving
-/// the plane only narrows its slab). Every slab of the split tree is charged to ONE budget,
-/// the allowance: `ε` is an eighth of it spread over `3·A` (so up to seven splits fit), but
-/// never thinner than [`SLIDE_SLAB_MIN_MM`] — a body too large for that (a 700 mm plate)
-/// takes the thinnest slab and is split while its slab still fits what is left. So the pair
+/// the plane only narrows its slab). `ε` is an eighth of the allowance spread over `3·A` (so
+/// up to seven splits fit into it), but never thinner than [`SLIDE_SLAB_MIN_MM`]: a body too
+/// large for that (a 700 mm plate) takes the thinnest slab, and is split while all slabs of the
+/// split tree together hold no more than [`SLIDE_SLABS_MM3`]. So the pair
 /// is clear when `moving` is clear of `S⁺` and `M⁻` of `stat`, each certified the same way (a
 /// contact there is split again at a new plane, at most [`SLIDE_SPLIT_DEPTH`] deep), and at
 /// every pose the common volume is at most the slabs charged. A measured pose
 /// overlapping above the allowance fails it; anything not certified — a contact in no plane
 /// along the axis, a pose the kernel cannot measure, the pose budget spent — is
-/// `Indeterminate`, never a pass. An `excused` pair (a coaxial seat) is excused at the seat
-/// pose alone, as the sampled sweeps excuse it: an overlap there is not measured against the
-/// allowance (a contact there is still split), every other pose is certified. Deterministic.
+/// `Indeterminate`, never a pass. Two bodies that share something at the start already
+/// ([`Shares`]) are judged by [`slide_out_of_the_place`]. A coaxial seat's own overlap is not
+/// measured against the allowance (a contact there is still split). Deterministic.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn continuous_slide_status(
     backend: &mut impl GeometryBackend,
@@ -6764,18 +6751,56 @@ pub(crate) fn continuous_slide_status(
     sbox: &BBox,
     axis: [f64; 3],
     travel: f64,
-    allowance: f64,
-    excused: bool,
+    shares: Shares,
 ) -> Status {
-    let way = (axis, travel);
-    slide_status(
-        backend,
-        (moving, mbox),
-        (stat, sbox),
-        way,
-        (allowance, excused),
-    )
-    .0
+    let (own, its, way) = ((moving, mbox), (stat, sbox), (axis, travel));
+    slide_on(backend, own, its, (&[], way), shares)
+}
+
+/// [`continuous_slide_status`] of a body that `came` to where it is from its place.
+fn slide_on(
+    backend: &mut impl GeometryBackend,
+    own: (Handle, &BBox),
+    its: (Handle, &BBox),
+    (came, way): (&[between::Straight], between::Straight),
+    shares: Shares,
+) -> Status {
+    let limits = (shares.nothing(), shares == Shares::Seat);
+    match slide_status(backend, own, its, way, limits).0 {
+        Status::Pass => Status::Pass,
+        found => {
+            slide_out_of_the_place(backend, own, its, (came, way), (shares, None)).unwrap_or(found)
+        }
+    }
+}
+
+/// [`continuous_slide_status`] of two bodies that share something where the way starts: no plane splits
+/// a film, so the sweep that looks between its samples has the word. `None`: they do not, or it is not
+/// excused. `came`, `ask`: as in [`between::Swept`].
+fn slide_out_of_the_place(
+    backend: &mut impl GeometryBackend,
+    (moving, mbox): (Handle, &BBox),
+    (stat, sbox): (Handle, &BBox),
+    (came, (axis, travel)): (&[between::Straight], between::Straight),
+    (shares, ask): (Shares, Option<&dyn Fn(usize) -> bool>),
+) -> Option<Status> {
+    if !shares.excuses() {
+        return None;
+    }
+    let swept = between::Swept {
+        moving: (moving, Some(*mbox)),
+        still: (stat, Some(*sbox)),
+        axis,
+        travel,
+        samples: sample_count(travel),
+        shares,
+        from: shares.from(),
+        came,
+        ask,
+    };
+    let start = swept.shared_at(backend, (moving, stat), 0.0);
+    start.filter(|v| *v > MOTION_CLEARANCE_ALLOWANCE)?;
+    Some(sweep_pair_from(backend, &swept, None))
 }
 
 /// [`continuous_slide_status`], and whether a measurement failed on the way to it.
@@ -6786,7 +6811,7 @@ fn slide_status(
     (axis, travel): ([f64; 3], f64),
     (allowance, excused): (f64, bool),
 ) -> (Status, bool) {
-    let (mut budget, mut failed) = (allowance, false);
+    let (mut budget, mut failed) = (SLIDE_SLABS_MM3, false);
     let status = slide_split(
         backend,
         (moving, *mbox),
@@ -6800,8 +6825,7 @@ fn slide_status(
 
 /// One node of [`continuous_slide_status`]'s split tree (`limits`: its travel, allowance and
 /// seat excuse; a part of an excused pair keeps the excuse): `planes` are the planes split at
-/// on the way here (never split at again), `budget` what is left of the allowance for the
-/// slabs of the whole tree (mm³).
+/// on the way here (never split at again), `budget` what is left of [`SLIDE_SLABS_MM3`].
 fn slide_split(
     backend: &mut impl GeometryBackend,
     (moving, mbox): (Handle, BBox),
@@ -7464,10 +7488,9 @@ fn coaxially_mated(design: &Design, graph: &AssemblyGraph, i: usize, j: usize) -
 /// Decide a [`Status`] for a measured common volume against a caller-supplied `allowance`
 /// (mm³), with the near-boundary determinism band — the SAME discipline the
 /// assembly-collision and accessibility checks use, so a tangent touch / boolean fuzz is not
-/// a false collision and a knife-edge value is not confidently called. The SEATED /
-/// insertion-order path passes the [`PRESS_FIT_ALLOWANCE`] (an intended static fit is
-/// tolerated); the SWEPT-MOTION inference path passes the far stricter
-/// [`MOTION_CLEARANCE_ALLOWANCE`] (a body must not drive through material).
+/// a false collision and a knife-edge value is not confidently called. A way passes
+/// [`MOTION_CLEARANCE_ALLOWANCE`] (a body must not drive through material), the room of a tool
+/// the [`PRESS_FIT_ALLOWANCE`].
 ///
 ///  - `<= allowance − eps`          => PASS (clear at this sample);
 ///  - within `eps` of the allowance => INDETERMINATE (knife-edge);
@@ -7677,8 +7700,7 @@ impl PlusZTables {
                     sweep.samples,
                     h,
                     boxes[o].as_ref(),
-                    coax.contains(candidate, o),
-                    PRESS_FIT_ALLOWANCE,
+                    Shares::of_parts(coax.contains(candidate, o)),
                 ),
             }
         })
@@ -7711,8 +7733,6 @@ struct LocatedGeom<'a> {
     /// Which of each member's candidates lead along minor faces round it on its link only
     /// ([`leads`]).
     minor: Vec<std::ops::Range<usize>>,
-    /// Where the ways start that [`Self::follow_the_faces`] gave each member ([`Self::allowance`]).
-    by_faces: Vec<usize>,
     /// How many directions of the faces round each member were left out ([`leads::Ways`]).
     left_out: Vec<usize>,
     /// Whether the member's retraction is a lock collar's slide travel (constant).
@@ -7759,6 +7779,14 @@ impl SweepFrom {
         SweepFrom::Corner(h, axis.map(f64::to_bits), dist.to_bits())
     }
 
+    /// The leg it came on to a corner ([`between::Swept::came`]).
+    fn came(self) -> Option<between::Straight> {
+        match self {
+            SweepFrom::Seat(_) => None,
+            SweepFrom::Corner(_, a, d) => Some((a.map(f64::from_bits), f64::from_bits(d))),
+        }
+    }
+
     /// The moving body itself: the shape, or a new corner (`Err` when the backend cannot
     /// build it).
     fn build(self, backend: &mut impl GeometryBackend) -> Result<Handle, ()> {
@@ -7772,7 +7800,7 @@ impl SweepFrom {
 }
 
 /// Every input of one [`sweep_pair`] of a pair verdict ([`LocatedGeom::swept`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct SweepSpec {
     from: SweepFrom,
     mbox: Option<BBox>,
@@ -7781,11 +7809,26 @@ struct SweepSpec {
     samples: usize,
     stat: Handle,
     sbox: Option<BBox>,
-    excused: bool,
-    allowance: f64,
+    shares: Shares,
 }
 
 impl SweepSpec {
+    /// The sweep with its moving body built ([`SweepFrom::build`]), and the leg that `came` before it
+    /// ([`SweepFrom::came`]).
+    fn swept<'a>(&self, moving: Handle, came: &'a Option<between::Straight>) -> between::Swept<'a> {
+        between::Swept {
+            moving: (moving, self.mbox),
+            still: (self.stat, self.sbox),
+            axis: self.axis,
+            travel: self.travel,
+            samples: self.samples,
+            shares: self.shares,
+            from: self.shares.from(),
+            came: came.as_slice(),
+            ask: None,
+        }
+    }
+
     fn key(&self) -> SweepKey {
         SweepKey {
             from: self.from,
@@ -7795,8 +7838,7 @@ impl SweepSpec {
             samples: self.samples,
             stat: self.stat,
             sbox: self.sbox.as_ref().map(box_bits),
-            excused: self.excused,
-            allowance: self.allowance.to_bits(),
+            shares: self.shares.key(),
         }
     }
 }
@@ -7833,7 +7875,7 @@ struct PairSpecs {
 }
 
 /// Every input of one [`sweep_pair`] ([`LocatedGeom::swept`]): the moving body, the static
-/// handle, the boxes, the axis, travel and sample count, the seat excuse and the allowance —
+/// handle, the boxes, the axis, travel and sample count, and what the two may share —
 /// floats by their bits. A handle names one immutable shape for the backend's lifetime (a
 /// released slot comes back under a new generation), so equal keys are the same sweep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -7845,8 +7887,7 @@ struct SweepKey {
     samples: usize,
     stat: Handle,
     sbox: Option<[u64; 6]>,
-    excused: bool,
-    allowance: u64,
+    shares: (u8, u64),
 }
 
 fn box_bits(b: &BBox) -> [u64; 6] {
@@ -7929,7 +7970,13 @@ impl ResolveKey {
 /// The [`ResolveKey`] of `spec`'s kernel half at `offsets` (what [`LocatedGeom::swept_at`]
 /// hands [`settle`]).
 fn resolve_key(spec: &SweepSpec, offsets: &[f64]) -> ResolveKey {
-    ResolveKey::of(spec.from, spec.stat, spec.axis, offsets, spec.allowance)
+    ResolveKey::of(
+        spec.from,
+        spec.stat,
+        spec.axis,
+        offsets,
+        spec.shares.nothing(),
+    )
 }
 
 /// The collision meshes of the corners the sweeps start from ([`SweepFrom::Corner`]) by
@@ -8303,8 +8350,7 @@ fn move_is_clear(
                 sample_count(d),
                 geom.handles[o],
                 geom.sboxes[o].as_ref(),
-                false,
-                PRESS_FIT_ALLOWANCE,
+                geom.shares(c, o),
             );
             if st != Status::Pass {
                 return false;
@@ -9010,10 +9056,9 @@ impl LocatedGeom<'_> {
             return Status::Fail;
         }
         let mut statics = Vec::new();
-        let mut excused = Vec::new();
         // A hole part withdrawn from its own (seated) screw carries its thread zone along:
         // those pairs are swept with the cut hole part as the mover ([`Self::moving_of`]).
-        let mut own_screws: Vec<(Handle, Handle, bool)> = Vec::new();
+        let mut own_screws: Vec<(Handle, (Handle, Shares))> = Vec::new();
         let mut moving = self.handles[m];
         for (o, &here) in present.iter().enumerate() {
             if o != m && here {
@@ -9032,13 +9077,12 @@ impl LocatedGeom<'_> {
                         .map(|(c, _)| c)
                         .unwrap_or(self.handles[o]),
                 };
-                let ex = coaxially_mated(self.design, self.graph, m, o);
+                let shares = self.shares(m, o);
                 if let Some((c, _)) = self.hole_cut(m, o, [-d[0], -d[1], -d[2]]) {
-                    own_screws.push((c, h, ex));
+                    own_screws.push((c, (h, shares)));
                     continue;
                 }
-                statics.push(h);
-                excused.push(ex);
+                statics.push((h, shares));
             }
         }
         let mut pre = Status::Pass;
@@ -9065,10 +9109,11 @@ impl LocatedGeom<'_> {
             } => pre = Status::Indeterminate,
             JointMotion::Keyed { axis, loc, angle } => {
                 let r = crate::joint::reach_from(*loc, &self.boxes[m]).max(1.0);
+                let bodies: Vec<Handle> = statics.iter().map(|s| s.0).collect();
                 pre = conservative_twist_clearance(
                     backend,
                     moving,
-                    &statics,
+                    &bodies,
                     *axis,
                     *loc,
                     *angle,
@@ -9084,61 +9129,22 @@ impl LocatedGeom<'_> {
         if pre == Status::Fail {
             return Status::Fail;
         }
-        let allowance = self.allowance((m, k));
-        let mut swept = sweep_overlap_status(
-            backend,
-            moving,
-            d,
-            retraction,
-            sample_count(retraction),
-            &statics,
-            &excused,
-            false,
-            allowance,
-        );
-        if self.both_ways[m] && swept != Status::Fail {
-            let (travel, samples) = near_seat(retraction);
-            swept = worst(
-                swept,
-                sweep_overlap_status(
-                    backend, moving, d, travel, samples, &statics, &excused, false, allowance,
-                ),
-            );
-        }
-        for &(cut, h, ex) in &own_screws {
-            if swept == Status::Fail {
-                break;
-            }
-            swept = worst(
-                swept,
-                sweep_overlap_status(
-                    backend,
-                    cut,
-                    d,
-                    retraction,
-                    sample_count(retraction),
-                    &[h],
-                    &[ex],
-                    false,
-                    allowance,
-                ),
-            );
-            if self.both_ways[m] && swept != Status::Fail {
-                let (travel, samples) = near_seat(retraction);
-                swept = worst(
-                    swept,
-                    sweep_overlap_status(
-                        backend,
-                        cut,
-                        d,
-                        travel,
-                        samples,
-                        &[h],
-                        &[ex],
-                        false,
-                        allowance,
-                    ),
-                );
+        let (near, samples) = near_seat(retraction);
+        let near = self.both_ways[m].then_some((near, samples));
+        let all = std::iter::once((retraction, sample_count(retraction)));
+        let ways: Vec<(f64, usize)> = all.chain(near).collect();
+        let bodies = std::iter::once((moving, &statics[..]));
+        let screws = own_screws
+            .iter()
+            .map(|(cut, hole)| (*cut, std::slice::from_ref(hole)));
+        let mut swept = Status::Pass;
+        for (body, statics) in bodies.chain(screws) {
+            for &(travel, samples) in &ways {
+                if swept != Status::Fail {
+                    let found =
+                        sweep_overlap_status(backend, body, d, travel, samples, statics, false);
+                    swept = worst(swept, found);
+                }
             }
         }
         match (pre, swept) {
@@ -9406,8 +9412,7 @@ impl LocatedGeom<'_> {
             samples: sample_count(candidate.retraction),
             stat: self.handles[other],
             sbox: self.sboxes[other],
-            excused: false,
-            allowance: PRESS_FIT_ALLOWANCE,
+            shares: self.round_the_corner(moving, other),
         }
     }
 
@@ -9424,8 +9429,7 @@ impl LocatedGeom<'_> {
             samples,
             stat: self.handles[o],
             sbox: self.sboxes[o],
-            excused: self.coax.contains(i, o),
-            allowance: PRESS_FIT_ALLOWANCE,
+            shares: self.shares(i, o),
         };
         let (near, samples) = near_seat(travel);
         vec![spec(travel, sample_count(travel)), spec(near, samples)]
@@ -9525,9 +9529,8 @@ impl LocatedGeom<'_> {
             retraction: r,
             pre,
         } = self.cands[way.0][way.1];
-        let excused = self.coax.contains(m, o);
-        let allowance = self.allowance(way);
-        let spec = |from, mbox, axis, travel, samples, excused| SweepSpec {
+        let shares = self.shares(m, o);
+        let spec = |from, mbox, axis, travel, samples| SweepSpec {
             from,
             mbox,
             axis,
@@ -9535,8 +9538,7 @@ impl LocatedGeom<'_> {
             samples,
             stat,
             sbox,
-            excused,
-            allowance,
+            shares,
         };
         let mut sweeps = Vec::with_capacity(4);
         sweeps.extend(self.tool_spec(m, o));
@@ -9546,22 +9548,8 @@ impl LocatedGeom<'_> {
         match pre {
             Some((a, l)) => {
                 let (near, samples) = near_seat(l);
-                sweeps.push(spec(
-                    SweepFrom::Seat(moving),
-                    mbox,
-                    a,
-                    l,
-                    sample_count(l),
-                    excused,
-                ));
-                sweeps.push(spec(
-                    SweepFrom::Seat(moving),
-                    mbox,
-                    a,
-                    near,
-                    samples,
-                    excused,
-                ));
+                sweeps.push(spec(SweepFrom::Seat(moving), mbox, a, l, sample_count(l)));
+                sweeps.push(spec(SweepFrom::Seat(moving), mbox, a, near, samples));
                 let [(body, bbox), (whole, wbox)] = self.corner_bodies(mv, m, o);
                 sweeps.push(SweepSpec {
                     from: SweepFrom::corner(body, a, l),
@@ -9571,8 +9559,7 @@ impl LocatedGeom<'_> {
                     samples: sample_count(r),
                     stat: whole,
                     sbox: wbox,
-                    excused: false,
-                    allowance,
+                    shares: self.round_the_corner(m, o),
                 });
             }
             None => {
@@ -9582,18 +9569,10 @@ impl LocatedGeom<'_> {
                     axis,
                     r,
                     sample_count(r),
-                    excused,
                 ));
                 if self.both_ways[way.0] {
                     let (near, samples) = near_seat(r);
-                    sweeps.push(spec(
-                        SweepFrom::Seat(moving),
-                        mbox,
-                        axis,
-                        near,
-                        samples,
-                        excused,
-                    ));
+                    sweeps.push(spec(SweepFrom::Seat(moving), mbox, axis, near, samples));
                 }
             }
         }
@@ -9630,34 +9609,24 @@ impl LocatedGeom<'_> {
         key: &SweepKey,
         moving: Handle,
     ) -> Status {
+        let came = spec.from.came();
+        let swept = spec.swept(moving, &came);
         match self.plans.get(key) {
-            Some(plan) => settle(
-                backend,
-                plan,
-                moving,
-                spec.axis,
-                spec.stat,
-                spec.allowance,
-                Some((spec.from, &self.resolves)),
-            ),
+            Some(plan) => {
+                let resolves = Some((spec.from, &self.resolves));
+                settle(backend, plan, &swept, resolves)
+            }
             None => {
                 // (Nothing of it where the moving body goes: clear.)
                 let Some(stat) = self.piece_of(backend, spec).unwrap_or(Some(spec.stat)) else {
                     return Status::Pass;
                 };
-                sweep_pair_from(
-                    backend,
-                    moving,
-                    (stat == spec.stat).then_some((spec.from, &self.resolves)),
-                    spec.mbox.as_ref(),
-                    spec.axis,
-                    spec.travel,
-                    spec.samples,
-                    stat,
-                    spec.sbox.as_ref(),
-                    spec.excused,
-                    spec.allowance,
-                )
+                let swept = between::Swept {
+                    still: (stat, spec.sbox),
+                    ..swept
+                };
+                let resolves = (stat == spec.stat).then_some((spec.from, &self.resolves));
+                sweep_pair_from(backend, &swept, resolves)
             }
         }
     }
@@ -9753,24 +9722,18 @@ impl LocatedGeom<'_> {
         }
         let mut pending: Vec<PendingSweep> = Vec::new();
         for spec in &specs.sweeps {
-            let (base, start) = match spec.from {
-                SweepFrom::Seat(h) => (h, SweepStart::Seat(h)),
-                SweepFrom::Corner(base, a, d) => {
-                    let (axis, dist) = (a.map(f64::from_bits), f64::from_bits(d));
-                    (base, SweepStart::Corner { base, axis, dist })
-                }
-            };
+            let (SweepFrom::Seat(base) | SweepFrom::Corner(base, ..)) = spec.from;
             let (Some(body), Some(stat)) = (table.get(&base.0), table.get(&spec.stat.0)) else {
                 return PairEval::Exact;
             };
-            let corner = match start {
-                SweepStart::Seat(_) => None,
-                SweepStart::Corner { axis, dist, .. } => {
-                    let [x, y, z] = axis.map(|a| a * dist);
+            let corner = match spec.from {
+                SweepFrom::Seat(_) => None,
+                SweepFrom::Corner(_, axis, dist) => {
+                    let [x, y, z] = axis.map(|a| f64::from_bits(a) * f64::from_bits(dist));
                     Some(body.moved(&crate::assembly::Transform::translation(x, y, z)))
                 }
             };
-            match mesh_sweep_plan(
+            let plan = mesh_sweep_plan(
                 corner.as_ref().unwrap_or(body),
                 stat,
                 spec.mbox.as_ref(),
@@ -9778,28 +9741,13 @@ impl LocatedGeom<'_> {
                 spec.axis,
                 spec.travel,
                 spec.samples,
-                spec.excused,
-                spec.allowance,
+                spec.shares,
                 1,
-            ) {
-                MeshSweep::Fail => return PairEval::Blocked(spec.key()),
-                MeshSweep::Pending {
-                    offsets,
-                    seat,
-                    indeterminate,
-                } => {
-                    if !offsets.is_empty() || !seat.is_empty() || indeterminate {
-                        pending.push(PendingSweep {
-                            start,
-                            axis: spec.axis,
-                            stat: spec.stat,
-                            offsets,
-                            seat,
-                            allowance: spec.allowance,
-                            indeterminate,
-                        });
-                    }
-                }
+            );
+            match plan {
+                MeshSweep::Fail(_) => return PairEval::Blocked(spec.key()),
+                plan if plan.is_clear() => {}
+                plan => pending.push(PendingSweep { spec: *spec, plan }),
             }
         }
         if pending.is_empty() {
@@ -10059,12 +10007,20 @@ pub(crate) fn sweep_pair(
     samples: usize,
     stat: Handle,
     sbox: Option<&BBox>,
-    excused: bool,
-    allowance: f64,
+    shares: Shares,
 ) -> Status {
-    sweep_pair_from(
-        backend, moving, None, mbox, axis, retraction, samples, stat, sbox, excused, allowance,
-    )
+    let swept = between::Swept {
+        moving: (moving, mbox.copied()),
+        still: (stat, sbox.copied()),
+        axis,
+        travel: retraction,
+        samples,
+        shares,
+        from: shares.from(),
+        came: &[],
+        ask: None,
+    };
+    sweep_pair_from(backend, &swept, None)
 }
 
 impl LocatedGeom<'_> {
@@ -10331,11 +10287,10 @@ impl LocatedGeom<'_> {
                     continue;
                 }
                 match self.plans.get(&key) {
-                    Some(MeshSweep::Pending { offsets, seat, .. })
+                    Some(MeshSweep::Pending { offsets, .. })
                         if !offsets.is_empty()
-                            && seat.is_empty()
-                            && *allowance.get_or_insert(spec.allowance.to_bits())
-                                == spec.allowance.to_bits() =>
+                            && *allowance.get_or_insert(spec.shares.nothing().to_bits())
+                                == spec.shares.nothing().to_bits() =>
                     {
                         open.push((spec, offsets));
                     }
@@ -10474,9 +10429,8 @@ impl LocatedGeom<'_> {
         let (offsets, indeterminate) = match self.plans.get(key) {
             Some(MeshSweep::Pending {
                 offsets,
-                seat,
                 indeterminate,
-            }) if seat.is_empty() => (offsets, indeterminate),
+            }) => (offsets, indeterminate),
             _ => return self.swept_at(backend, spec, key, moving),
         };
         let half = if offsets.is_empty() {
@@ -10489,7 +10443,7 @@ impl LocatedGeom<'_> {
                     let st = halves
                         .get(&rkey)
                         .and_then(|r| answers.get(r.clone()))
-                        .and_then(|a| offsets_verdict(a, spec.allowance))
+                        .and_then(|a| offsets_verdict(a, spec.shares.nothing()))
                         .unwrap_or_else(|| {
                             resolve_offsets(
                                 backend,
@@ -10497,7 +10451,7 @@ impl LocatedGeom<'_> {
                                 spec.axis,
                                 &offsets,
                                 spec.stat,
-                                spec.allowance,
+                                spec.shares.nothing(),
                             )
                         });
                     self.resolves.set(rkey, st);
@@ -10505,14 +10459,16 @@ impl LocatedGeom<'_> {
                 }
             }
         };
-        worst(
+        let found = worst(
             half,
             if indeterminate {
                 Status::Indeterminate
             } else {
                 Status::Pass
             },
-        )
+        );
+        let came = spec.from.came();
+        shares::out_of_the_place(backend, &spec.swept(moving, &came), found, strict_sweep)
     }
 
     /// [`Self::plan_sweeps`] of the pairs `pairs`, a pair's sweeps in its order: each
@@ -10683,20 +10639,18 @@ impl LocatedGeom<'_> {
                     s.axis,
                     s.travel,
                     s.samples,
-                    s.excused,
-                    s.allowance,
+                    s.shares,
                     ahead,
                 )
             })
             .collect();
         for ((_, key, _, _), plan) in tasks.into_iter().zip(plans) {
             match plan {
-                MeshSweep::Fail => self.sweeps.set(key, Status::Fail),
+                MeshSweep::Fail(_) => self.sweeps.set(key, Status::Fail),
                 MeshSweep::Pending {
                     offsets,
-                    seat,
                     indeterminate,
-                } if offsets.is_empty() && seat.is_empty() => self.sweeps.set(
+                } if offsets.is_empty() => self.sweeps.set(
                     key,
                     if indeterminate {
                         Status::Indeterminate
@@ -10773,47 +10727,60 @@ struct RowHistory {
 /// left undecided) is memoized under `from`, the description `moving` was built from
 /// ([`ResolveMemo`]): two sweeps of one pair along one axis often leave the kernel the
 /// same samples (the seat, which every sweep of the pair ends at).
-#[allow(clippy::too_many_arguments)]
 fn sweep_pair_from(
     backend: &mut impl GeometryBackend,
-    moving: Handle,
+    swept: &between::Swept,
     resolves: Option<(SweepFrom, &ResolveMemo)>,
-    mbox: Option<&BBox>,
-    axis: [f64; 3],
-    retraction: f64,
-    samples: usize,
-    stat: Handle,
-    sbox: Option<&BBox>,
-    excused: bool,
-    allowance: f64,
 ) -> Status {
-    let gate = match (mbox, sbox) {
-        (Some(a), Some(b)) if retraction.is_finite() && axis.iter().all(|x| x.is_finite()) => {
-            Some((a, b))
+    let ((moving, mbox), (stat, sbox)) = (swept.moving, swept.still);
+    if crate::collide::enabled() {
+        if let Some(mi) = backend.collision_mesh(moving) {
+            if let Some(si) = backend.collision_mesh(stat) {
+                let plan = mesh_sweep_plan(
+                    &mi,
+                    &si,
+                    mbox.as_ref(),
+                    sbox.as_ref(),
+                    swept.axis,
+                    swept.travel,
+                    swept.samples,
+                    swept.shares,
+                    1,
+                );
+                return settle(backend, plan, swept, resolves);
+            }
         }
-        _ => None,
+    }
+    let found = strict_sweep(backend, swept);
+    shares::out_of_the_place(backend, swept, found, strict_sweep)
+}
+
+/// The sweep `swept` as if its bodies shared nothing where it starts.
+fn strict_sweep(backend: &mut impl GeometryBackend, swept: &between::Swept) -> Status {
+    let (moving, stat) = (swept.moving.0, swept.still.0);
+    let (mbox, sbox) = (swept.moving.1.as_ref(), swept.still.1.as_ref());
+    let (axis, retraction, samples) = (swept.axis, swept.travel, swept.samples);
+    let nothing = swept.shares.nothing();
+    let Some((gate, window)) = gate_window(mbox, sbox, axis, retraction, samples) else {
+        // Provably apart at every sample: no boolean can measure an overlap.
+        return Status::Pass;
     };
-    let window = match gate {
-        None => 0..samples,
-        Some((a, b)) => match sweep_window(a, b, axis, retraction, samples) {
-            // Provably apart at every sample: no boolean can measure an overlap.
-            None => return Status::Pass,
-            Some(w) => w,
-        },
+    let strict_plan = |mi: &_, si: &_| {
+        let from = swept.from;
+        strict_sweep_plan(
+            mi, si, mbox, sbox, axis, retraction, samples, from, nothing, 1,
+        )
     };
     // MESH path ([`crate::collide`]): both bodies meshed, each sample judged on the meshes
     // (the same grid, the same gates); only an undecided sample goes to the kernel.
     if crate::collide::enabled() {
         if let Some(mi) = backend.collision_mesh(moving) {
             if let Some(si) = backend.collision_mesh(stat) {
-                let plan = mesh_sweep_plan(
-                    &mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance, 1,
-                );
-                return settle(backend, plan, moving, axis, stat, allowance, resolves);
+                let plan = strict_plan(&mi, &si);
+                return resolve_plan(backend, plan, (moving, stat), swept, None);
             }
         }
     }
-    let mut saw_indeterminate = false;
     // The STATIC body CLIPPED to the moving body's swept column (its boxes over the window,
     // + `SWEEP_CLIP_MARGIN_MM`): every sampled pose lies inside the column, so its common
     // volume with the clipped body is exactly its common volume with the whole one, and its
@@ -10922,10 +10889,8 @@ fn sweep_pair_from(
     {
         let meshes = (backend.collision_mesh(moving), backend.collision_mesh(stat));
         if let (Some(mi), Some(si)) = meshes {
-            let plan = mesh_sweep_plan(
-                &mi, &si, mbox, sbox, axis, retraction, samples, excused, allowance, 1,
-            );
-            let st = settle(backend, plan, moving, axis, stat, allowance, None);
+            let plan = strict_plan(&mi, &si);
+            let st = resolve_plan(backend, plan, (moving, stat), swept, None);
             if let Some(mk) = mark {
                 let _ = backend.arena_truncate(mk);
             }
@@ -10937,17 +10902,18 @@ fn sweep_pair_from(
     // offset within `d` of it disjoint (no common volume at all) — those samples need no
     // boolean. (The kernel's SEPARATION is 0 for touching, overlapping or nested solids —
     // not its boundary distance, which reads a body wholly inside a compound as apart.)
-    let mut clear: Option<(f64, f64)> = None;
-    let mut apart: Vec<(f64, f64)> = Vec::new();
     let st = (|| {
+        let mut saw_indeterminate = false;
+        let mut clear: Option<(f64, f64)> = None;
+        let mut apart: Vec<(f64, f64)> = Vec::new();
         for s in window {
             let offset = sample_offset(retraction, samples, s);
             if !offset.is_finite() {
                 saw_indeterminate = true;
                 continue;
             }
-            if offset == 0.0 && excused {
-                // The intended coaxial shaft-in-bore overlap at the seat: not a collision.
+            if swept.from.is_some_and(|from| offset <= from) {
+                // (An intended coaxial shaft-in-bore overlap at the seat: not a collision.)
                 continue;
             }
             if let Some((a, b)) = gate {
@@ -10957,6 +10923,10 @@ fn sweep_pair_from(
             }
             if clear.is_some_and(|(lo, hi)| offset > lo && offset < hi) {
                 continue;
+            }
+            // (The distance and the volume.)
+            if !swept.may_ask(2) {
+                return Status::Indeterminate;
             }
             let moved = match translate_sample(backend, moving, axis, offset) {
                 Ok(h) => h,
@@ -10974,7 +10944,7 @@ fn sweep_pair_from(
                 }
             }
             match backend.common_volume(moved, stat) {
-                Ok(v) => match decide_overlap(v, allowance) {
+                Ok(v) => match decide_overlap(v, nothing) {
                     Status::Fail => return Status::Fail,
                     Status::Indeterminate => saw_indeterminate = true,
                     Status::Pass => {}
@@ -10982,20 +10952,10 @@ fn sweep_pair_from(
                 Err(_) => saw_indeterminate = true,
             }
         }
-        if saw_indeterminate {
-            return Status::Indeterminate;
+        match saw_indeterminate {
+            true => Status::Indeterminate,
+            false => swept.between(backend, apart),
         }
-        between::Swept {
-            moving: (whole[0], mbox.copied()),
-            still: (whole[1], sbox.copied()),
-            axis,
-            travel: retraction,
-            samples,
-            apart,
-            excused,
-            allowance,
-        }
-        .between(backend)
     })();
     if let Some(mk) = mark {
         let _ = backend.arena_truncate(mk);
@@ -11010,17 +10970,25 @@ const MESH_DISTANCE_CAP_MM: f64 = 16.0;
 /// The mesh half of one straight sweep ([`mesh_sweep_plan`]).
 #[derive(Clone, Debug, PartialEq)]
 enum MeshSweep {
-    /// A sample is a proven collision: the sweep fails.
-    Fail,
+    /// A sample is a proven collision, so far (mm) on its way: the sweep fails.
+    Fail(f64),
+    /// A sample is one, too, but maybe no more than what the two share where the way starts: that is for
+    /// the kernel ([`shares::out_of_the_place`]).
+    Place,
     /// No proven collision: the offsets the meshes left undecided, for the kernel (the
     /// deepest first, then the rest in sweep order; none = clear), and whether some sample
     /// was not even posable (non-finite).
     Pending {
         offsets: Vec<f64>,
-        /// The offsets on the way out of an excused seat, for [`between::grows`].
-        seat: Vec<f64>,
         indeterminate: bool,
     },
+}
+
+impl MeshSweep {
+    /// Whether it leaves nothing open.
+    fn is_clear(&self) -> bool {
+        matches!(self, MeshSweep::Pending { offsets, indeterminate: false } if offsets.is_empty())
+    }
 }
 
 /// The box gate and the sample window of a sweep (see [`sweep_pair`]); `None` when the
@@ -11046,9 +11014,8 @@ fn gate_window<'a>(
     Some((gate, window))
 }
 
-/// [`mesh_scan_plan`], then what lies between its samples ([`between`]): one more sample wherever the
-/// two bodies may meet there, judged like the others, or, on the way out of an excused seat, left to
-/// the kernel ([`between::grows`]).
+/// [`strict_sweep_plan`], and whether what that finds may be no more than what the two share where the way
+/// starts ([`shares::may_leave`]).
 #[allow(clippy::too_many_arguments)]
 fn mesh_sweep_plan(
     mi: &crate::collide::MeshInstance,
@@ -11058,13 +11025,40 @@ fn mesh_sweep_plan(
     axis: [f64; 3],
     retraction: f64,
     samples: usize,
-    excused: bool,
+    shares: Shares,
+    ahead: usize,
+) -> MeshSweep {
+    let (from, nothing) = (shares.from(), shares.nothing());
+    let plan = strict_sweep_plan(
+        mi, si, mbox, sbox, axis, retraction, samples, from, nothing, ahead,
+    );
+    let sampled = |hit| (0..samples).any(|s| sample_offset(retraction, samples, s) == hit);
+    match plan {
+        MeshSweep::Fail(hit) if shares::may_leave((mi, si), axis, (hit, sampled(hit)), shares) => {
+            MeshSweep::Place
+        }
+        plan => plan,
+    }
+}
+
+/// [`mesh_scan_plan`], then what lies between its samples ([`between`]): one more sample wherever the
+/// two bodies may meet there, judged like the others.
+#[allow(clippy::too_many_arguments)]
+fn strict_sweep_plan(
+    mi: &crate::collide::MeshInstance,
+    si: &crate::collide::MeshInstance,
+    mbox: Option<&BBox>,
+    sbox: Option<&BBox>,
+    axis: [f64; 3],
+    retraction: f64,
+    samples: usize,
+    from: Option<f64>,
     allowance: f64,
     ahead: usize,
 ) -> MeshSweep {
     use crate::collide::{Quick, Verdict};
     let (plan, open) = mesh_scan_plan(
-        mi, si, mbox, sbox, axis, retraction, samples, excused, allowance, ahead,
+        mi, si, mbox, sbox, axis, retraction, samples, from, allowance, ahead,
     );
     let MeshSweep::Pending {
         offsets,
@@ -11077,13 +11071,13 @@ fn mesh_sweep_plan(
     // (The kernel's: these first. One it finds nothing at is clear.)
     let mut left: Vec<f64> = Vec::new();
     let mut proofs = MESH_PROOF_ATTEMPTS;
-    let limits = (allowance, excused);
-    let look = |offset: f64, from_the_seat: bool| {
+    let mut last = 0.0;
+    let look = |offset: f64| {
+        last = offset;
         let [x, y, z] = axis.map(|a| a * offset);
         let posed = mi.moved(&Transform::translation(x, y, z));
         match crate::collide::judge_quick(&posed, si, allowance, MESH_DISTANCE_CAP_MM) {
             Quick::Done(Verdict::Apart(_) | Verdict::Touch) => return Status::Pass,
-            _ if from_the_seat => return Status::Indeterminate,
             Quick::Done(Verdict::Collide) => return Status::Fail,
             Quick::Deep(_) if proofs > 0 => {
                 proofs -= 1;
@@ -11097,14 +11091,13 @@ fn mesh_sweep_plan(
         left.push(offset);
         Status::Pass
     };
-    let (found, seat) = between::look_between((mi, si), axis, &open, limits, look);
+    let found = between::look_between((mi, si), axis, &open, (allowance, from), look);
     if found == Status::Fail {
-        return MeshSweep::Fail;
+        return MeshSweep::Fail(last);
     }
     left.extend(offsets);
     MeshSweep::Pending {
         offsets: left,
-        seat,
         indeterminate: indeterminate || found == Status::Indeterminate,
     }
 }
@@ -11122,6 +11115,9 @@ fn mesh_sweep_plan(
 /// sample judged ahead reads exactly as one judged when the scan reaches it; one the scan
 /// then skips (a sample read before it proved it clear) or never reaches (the sweep failed
 /// first) is dropped. `ahead = 1` judges each sample when the scan reaches it.
+///
+/// Only the way from `from` on is judged, and not that pose itself: an excused seat, or where the two
+/// have come apart.
 #[allow(clippy::too_many_arguments)]
 fn mesh_scan_plan(
     mi: &crate::collide::MeshInstance,
@@ -11131,7 +11127,7 @@ fn mesh_scan_plan(
     axis: [f64; 3],
     retraction: f64,
     samples: usize,
-    excused: bool,
+    from: Option<f64>,
     allowance: f64,
     ahead: usize,
 ) -> (MeshSweep, Vec<(f64, f64)>) {
@@ -11139,7 +11135,6 @@ fn mesh_scan_plan(
     let Some((gate, window)) = gate_window(mbox, sbox, axis, retraction, samples) else {
         let clear = MeshSweep::Pending {
             offsets: Vec::new(),
-            seat: Vec::new(),
             indeterminate: false,
         };
         return (clear, Vec::new());
@@ -11156,8 +11151,11 @@ fn mesh_scan_plan(
             indeterminate = true;
             continue;
         }
+        if from.is_some_and(|from| offset < from) {
+            continue;
+        }
         known.push(offset);
-        if offset == 0.0 && excused {
+        if from == Some(offset) {
             continue;
         }
         if let Some((a, b)) = gate {
@@ -11245,7 +11243,7 @@ fn mesh_scan_plan(
                     }
                 }
                 Quick::Done(Verdict::Touch) => {}
-                Quick::Done(Verdict::Collide) => return (MeshSweep::Fail, Vec::new()),
+                Quick::Done(Verdict::Collide) => return (MeshSweep::Fail(offset), Vec::new()),
                 Quick::Done(Verdict::Unsure) => offsets.push(offset),
                 Quick::Deep(depth) => {
                     // A deep pose is proven at once (a part driven into another); a
@@ -11253,7 +11251,7 @@ fn mesh_scan_plan(
                     if depth > MESH_PROVE_AT_ONCE_MM && attempts < MESH_PROOF_ATTEMPTS {
                         attempts += 1;
                         if proof(offset) {
-                            return (MeshSweep::Fail, Vec::new());
+                            return (MeshSweep::Fail(offset), Vec::new());
                         }
                         tried.push(s);
                     }
@@ -11277,12 +11275,12 @@ fn mesh_scan_plan(
         .map(|&(_, _, o)| o)
         .collect();
     let proven = if ahead > 1 {
-        judged_ahead(&proofs, proof).contains(&true)
+        judged_ahead(&proofs, proof).iter().position(|&p| p)
     } else {
-        proofs.iter().any(|&o| proof(o))
+        proofs.iter().position(|&o| proof(o))
     };
-    if proven {
-        return (MeshSweep::Fail, Vec::new());
+    if let Some(i) = proven {
+        return (MeshSweep::Fail(proofs[i]), Vec::new());
     }
     known.reverse();
     let open = between::open_stretches(&known, apart);
@@ -11292,7 +11290,6 @@ fn mesh_scan_plan(
     out.extend(offsets);
     let plan = MeshSweep::Pending {
         offsets: out,
-        seat: Vec::new(),
         indeterminate,
     };
     (plan, open)
@@ -11526,21 +11523,37 @@ fn clip_bodies(backend: &mut impl GeometryBackend, clips: &[(Handle, BBox)]) -> 
 }
 
 /// A mesh sweep's plan settled: a proven collision fails, else the undecided samples go
-/// to the kernel.
+/// to the kernel, and with a collision the way out of the bodies' place.
 fn settle(
     backend: &mut impl GeometryBackend,
     plan: MeshSweep,
-    moving: Handle,
-    axis: [f64; 3],
-    stat: Handle,
-    allowance: f64,
+    swept: &between::Swept,
     resolves: Option<(SweepFrom, &ResolveMemo)>,
 ) -> Status {
+    if let MeshSweep::Fail(_) = plan {
+        return Status::Fail;
+    }
+    let bodies = (swept.moving.0, swept.still.0);
+    let found = resolve_plan(backend, plan, bodies, swept, resolves);
+    shares::out_of_the_place(backend, swept, found, strict_sweep)
+}
+
+/// The undecided samples of the plan for `swept`, measured by the kernel on the bodies `moving` and `stat`.
+fn resolve_plan(
+    backend: &mut impl GeometryBackend,
+    plan: MeshSweep,
+    (moving, stat): (Handle, Handle),
+    swept: &between::Swept,
+    resolves: Option<(SweepFrom, &ResolveMemo)>,
+) -> Status {
+    let (axis, allowance) = (swept.axis, swept.shares.nothing());
     match plan {
-        MeshSweep::Fail => Status::Fail,
+        MeshSweep::Fail(_) | MeshSweep::Place => Status::Fail,
+        MeshSweep::Pending { offsets, .. } if !swept.may_ask(offsets.len()) => {
+            Status::Indeterminate
+        }
         MeshSweep::Pending {
             offsets,
-            seat,
             indeterminate,
         } => worst(
             match resolves {
@@ -11558,42 +11571,21 @@ fn settle(
                 }
                 _ => resolve_offsets(backend, moving, axis, &offsets, stat, allowance),
             },
-            worst(
-                between::grows(backend, (moving, stat), axis, &seat, allowance),
-                if indeterminate {
-                    Status::Indeterminate
-                } else {
-                    Status::Pass
-                },
-            ),
+            if indeterminate {
+                Status::Indeterminate
+            } else {
+                Status::Pass
+            },
         ),
     }
 }
 
-/// Where the moving body of a pending sweep starts: its own seated handle, or (the second
-/// leg of an L-shaped withdrawal) that handle moved `dist` along `axis` first.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SweepStart {
-    Seat(Handle),
-    Corner {
-        base: Handle,
-        axis: [f64; 3],
-        dist: f64,
-    },
-}
-
-/// One sweep of a pair with samples left to the kernel.
+/// One sweep of a pair left to the kernel, with its plan ([`MeshSweep::Pending`] or
+/// [`MeshSweep::Place`]).
 #[derive(Clone, Debug, PartialEq)]
 struct PendingSweep {
-    start: SweepStart,
-    axis: [f64; 3],
-    stat: Handle,
-    offsets: Vec<f64>,
-    /// [`MeshSweep::Pending`]'s.
-    seat: Vec<f64>,
-    /// What the two may share on this way ([`LocatedGeom::allowance`]).
-    allowance: f64,
-    indeterminate: bool,
+    spec: SweepSpec,
+    plan: MeshSweep,
 }
 
 /// The mesh half of one `(moving, candidate, other)` pair verdict ([`LocatedGeom::pair_mesh`]).
@@ -11613,29 +11605,13 @@ enum PairEval {
 /// in sweep order (the worst verdict; a failing sample stops).
 fn resolve_pending(backend: &mut impl GeometryBackend, sweeps: &[PendingSweep]) -> Status {
     let mut acc = Status::Pass;
-    for p in sweeps {
-        if p.indeterminate {
-            acc = worst(acc, Status::Indeterminate);
-        }
-        if p.offsets.is_empty() && p.seat.is_empty() {
-            continue;
-        }
+    for PendingSweep { spec, plan } in sweeps {
         let mark = backend.arena_mark();
-        let moving = match p.start {
-            SweepStart::Seat(h) => Ok(h),
-            SweepStart::Corner { base, axis, dist } => translate_sample(backend, base, axis, dist),
-        };
-        let st = match moving {
-            Ok(h) => match resolve_offsets(backend, h, p.axis, &p.offsets, p.stat, p.allowance) {
-                Status::Fail => Status::Fail,
-                st => {
-                    let bodies = (h, p.stat);
-                    worst(
-                        st,
-                        between::grows(backend, bodies, p.axis, &p.seat, p.allowance),
-                    )
-                }
-            },
+        let st = match spec.from.build(backend) {
+            Ok(moving) => {
+                let came = spec.from.came();
+                settle(backend, plan.clone(), &spec.swept(moving, &came), None)
+            }
             Err(()) => Status::Indeterminate,
         };
         let _ = backend.arena_truncate(mark);
@@ -13071,10 +13047,10 @@ mod tests {
 
     #[test]
     fn a_clear_approach_with_a_seated_overlap_below_allowance_still_orders() {
-        // A part whose ONLY near-seat overlap is BELOW the press-fit allowance (a
+        // A part whose ONLY near-seat overlap is what counts as nothing on a way (a
         // tangent touch / boolean fuzz, not a real collision) is still insertable:
         // the seated sample reads clear, so an order exists. (Seated at +6 mm.)
-        let mut b = DepthBackend::new(6.0, PRESS_FIT_ALLOWANCE - 0.5);
+        let mut b = DepthBackend::new(6.0, 0.5 * MOTION_CLEARANCE_ALLOWANCE);
         let report = order(BOLTED, &mut b);
         assert_eq!(report.outcome, OrderOutcome::Ordered, "{}", report.detail);
         assert_eq!(report.order, vec![0, 1]);
@@ -13162,7 +13138,7 @@ mod tests {
         // A sample overlap exactly at the allowance is within the determinism band:
         // the second part cannot be confidently cleared => Indeterminate, never a
         // confident order or a confident block.
-        let mut b = FakeBackend::with_common_volume(PRESS_FIT_ALLOWANCE);
+        let mut b = FakeBackend::with_common_volume(MOTION_CLEARANCE_ALLOWANCE);
         let report = order(BOLTED, &mut b);
         assert_eq!(
             report.outcome,
@@ -13544,21 +13520,19 @@ mod tests {
     }
 
     #[test]
-    fn motion_clearance_is_strict_where_the_press_fit_path_is_lenient() {
-        // FIX 3: a ~0.5 mm³ overlap is a tolerable INTENDED press-fit at a seat, but a real FOUL
-        // for a SWEPT motion (a body driving through material). The legacy and inference paths
-        // must decide it OPPOSITELY — the motion path must NOT inherit the press-fit tolerance.
-        let overlap = 0.5; // above MOTION_CLEARANCE_ALLOWANCE (0.01), below PRESS_FIT_ALLOWANCE (1.0)
+    fn neither_a_channel_nor_a_pull_drives_through_half_a_cubic_millimetre() {
+        // A ~0.5 mm³ overlap passes for a fit between two parts at rest ([`PRESS_FIT_ALLOWANCE`]), and is
+        // a real FOUL for a SWEPT motion (a body driving through material), whoever asks.
+        let overlap = 0.5;
         assert!(overlap > MOTION_CLEARANCE_ALLOWANCE && overlap < PRESS_FIT_ALLOWANCE);
 
-        // Legacy insertion-CHANNEL path: 0.5 mm³ is within the press-fit allowance ⇒ still clear.
+        // The insertion-CHANNEL path.
         let mut legacy = DepthBackend::new(0.0, overlap);
         let moving = legacy.cylinder(8.0, 12.0).expect("cylinder");
         let stat = legacy.cylinder(20.0, 6.0).expect("cylinder");
         assert_eq!(
             straight_path_is_clear(&mut legacy, moving, &[stat], [0.0, 0.0, 1.0], 30.0),
-            Status::Pass,
-            "the legacy press-fit channel path tolerates a 0.5 mm³ seat overlap"
+            Status::Fail
         );
 
         // Inference STRAIGHT-PULL path: the SAME 0.5 mm³ is a confident FOUL ⇒ NOT Pass.
@@ -13899,8 +13873,8 @@ mod tests {
                     (p, e, "all colliding")
                 },
                 {
-                    let (p, e) =
-                        both_searches(src, || FakeBackend::with_common_volume(PRESS_FIT_ALLOWANCE));
+                    let edge = MOTION_CLEARANCE_ALLOWANCE;
+                    let (p, e) = both_searches(src, || FakeBackend::with_common_volume(edge));
                     (p, e, "knife-edge")
                 },
                 {
@@ -14019,8 +13993,7 @@ mod tests {
             n,
             stat,
             Some(&side),
-            false,
-            PRESS_FIT_ALLOWANCE,
+            Shares::Contact,
         );
         assert_eq!(
             (st, b.booleans),
@@ -14040,8 +14013,7 @@ mod tests {
             n,
             stat,
             Some(&side),
-            false,
-            PRESS_FIT_ALLOWANCE,
+            Shares::Contact,
         );
         assert!(
             st == Status::Pass && c.booleans >= n,
@@ -14070,8 +14042,7 @@ mod tests {
                 sample_count(r),
                 stat,
                 Some(&above),
-                false,
-                PRESS_FIT_ALLOWANCE,
+                Shares::Contact,
             );
             assert_eq!(st, Status::Pass);
             b.booleans
@@ -14345,7 +14316,6 @@ mod tests {
                 n
             ],
             minor: vec![0..0; n],
-            by_faces: vec![usize::MAX; n],
             left_out: vec![0; n],
             slid: vec![false; n],
             diag_from: vec![1; n],
@@ -14664,7 +14634,7 @@ fn main() {
         inner: StubBackend,
         boxes: BTreeMap<Handle, BBox>,
         unmeshed: Vec<Handle>,
-        booleans: usize,
+        pub(super) booleans: usize,
         /// Whether `intersect` cuts a box down to a box (else it errors, like the default).
         pub(super) clips: bool,
         /// Every handle `collision_mesh` was asked to mesh, in order.
@@ -14889,17 +14859,7 @@ fn main() {
         let (mut w, h) = BoxWorld::of(world);
         w.clips = clips;
         let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
-        continuous_slide_status(
-            &mut w,
-            h[1],
-            &mb,
-            h[0],
-            &sb,
-            axis,
-            travel,
-            PRESS_FIT_ALLOWANCE,
-            false,
-        )
+        continuous_slide_status(&mut w, h[1], &mb, h[0], &sb, axis, travel, Shares::Contact)
     }
 
     /// A plate (#1) lying on a long ledge (#0), sliding along it in `+X`.
@@ -14922,54 +14882,187 @@ fn main() {
         );
     }
 
-    /// [`sweep_pair`] of box #1 out of box #0 along `+Z`, near its seat and all the way: the worst.
-    fn out_of(world: &[([f64; 3], [f64; 3])], meshed: bool, excused: bool) -> Status {
+    /// [`sweep_pair`] of box #1 out of box #0 along `axis`, near its seat and all the way: the worst.
+    fn out_along(
+        world: &[([f64; 3], [f64; 3])],
+        meshed: bool,
+        shares: Shares,
+        axis: [f64; 3],
+    ) -> Status {
         let (mut w, h) = BoxWorld::of(world);
         if !meshed {
-            w.unmeshed = h.clone();
+            // (With a volume, which tells its cross-section.)
+            (w.unmeshed, w.clips) = (h.clone(), true);
         }
         let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
         let (near, samples) = near_seat(100.0);
-        [(100.0, sample_count(100.0)), (near, samples)]
-            .into_iter()
-            .map(|(travel, samples)| {
-                let up = [0.0, 0.0, 1.0];
-                let (mbox, sbox) = (Some(&mb), Some(&sb));
-                sweep_pair(
-                    &mut w,
-                    h[1],
-                    mbox,
-                    up,
-                    travel,
-                    samples,
-                    h[0],
-                    sbox,
-                    excused,
-                    PRESS_FIT_ALLOWANCE,
-                )
-            })
-            .fold(Status::Pass, worst)
+        let ways = [(100.0, sample_count(100.0)), (near, samples)];
+        let found = ways.map(|(travel, samples)| {
+            let (mbox, sbox) = (Some(&mb), Some(&sb));
+            let pruned = sweep_pair(
+                &mut w, h[1], mbox, axis, travel, samples, h[0], sbox, shares,
+            );
+            let statics = [(h[0], shares)];
+            let reference =
+                sweep_overlap_status(&mut w, h[1], axis, travel, samples, &statics, false);
+            assert_eq!(
+                pruned, reference,
+                "{world:?} {shares:?}, {meshed}, {axis:?}"
+            );
+            pruned
+        });
+        found.into_iter().fold(Status::Pass, worst)
+    }
+
+    fn out_of(world: &[([f64; 3], [f64; 3])], meshed: bool, shares: Shares) -> Status {
+        out_along(world, meshed, shares, [0.0, 0.0, 1.0])
     }
 
     // Value: protects=a coaxial seat is excused where it is, not on the first stretch out of it: a thin
-    // flange does not pass the lip that keeps it, a press fit does come out, and without a mesh neither
-    // is taken for clear; fails_when=the poses between the seat and the first sample are looked at by
-    // nobody, or an overlap that only shrinks counts as a collision.
+    // flange does not pass the lip that keeps it, however much the seat itself shares, a press fit does
+    // come out, and without a mesh neither is taken for clear; fails_when=the poses between the seat and
+    // the first sample are looked at by nobody, or an overlap that only shrinks counts as a collision.
     #[test]
     fn a_seat_is_excused_where_it_is_and_not_on_the_way_out() {
         let sheet = ([0.0, 0.0, 0.0], [10.0, 10.0, 0.08]);
         let lip = ([0.0, 0.0, 0.12], [10.0, 10.0, 0.2]);
         for meshed in [true, false] {
-            for excused in [true, false] {
-                assert_eq!(out_of(&[lip, sheet], meshed, excused), Status::Fail);
+            for shares in [Shares::Seat, Shares::Contact] {
+                assert_eq!(out_of(&[lip, sheet], meshed, shares), Status::Fail);
             }
         }
         // Pressed in by 0.05 mm of its height: 5 mm³.
         let floor = ([-5.0, -5.0, -3.0], [15.0, 15.0, 0.05]);
         let part = ([0.0, 0.0, 0.0], [10.0, 10.0, 4.0]);
-        assert_eq!(out_of(&[floor, part], true, true), Status::Pass);
-        assert_eq!(out_of(&[floor, part], false, true), Status::Indeterminate);
-        assert_eq!(out_of(&[floor, part], true, false), Status::Fail);
+        assert_eq!(out_of(&[floor, part], true, Shares::Seat), Status::Pass);
+        let unmeshed = out_of(&[floor, part], false, Shares::Seat);
+        assert_eq!(unmeshed, Status::Indeterminate);
+        assert_eq!(out_of(&[floor, part], true, Shares::Contact), Status::Fail);
+        // By 1.5 mm³ first, and 2.2 mm³ of a lip after it.
+        let sheet = ([0.0, 0.0, 0.0], [10.0, 10.0, 0.022]);
+        let into = ([0.0, 0.0, 0.007], [10.0, 10.0, 0.1]);
+        assert_eq!(out_of(&[into, sheet], true, Shares::Seat), Status::Fail);
+    }
+
+    // Value: protects=a thin wall is in the way of a thin part, whatever the two share, and a hole that is
+    // a little too shallow in that of a bolt (issues #322, #218); fails_when=what counts as nothing on a
+    // way is more than the kernel's own noise.
+    #[test]
+    fn a_thin_wall_is_in_the_way_of_a_thin_pin() {
+        let pin = ([0.0, 0.0, 0.0], [1.0, 1.0, 6.0]);
+        for thick in [0.05, 0.3, 0.9] {
+            let wall = ([-5.0, -5.0, 9.3], [5.0, 5.0, 9.3 + thick]);
+            for meshed in [true, false] {
+                for shares in [Shares::HARDWARE, Shares::Contact, Shares::Seat] {
+                    assert_eq!(out_of(&[wall, pin], meshed, shares), Status::Fail);
+                }
+                // (The room of a tool may be cut by that much.)
+                let tool = Shares::AtMost(PRESS_FIT_ALLOWANCE);
+                assert_ne!(out_of(&[wall, pin], meshed, tool), Status::Fail);
+            }
+        }
+        // 0.05 mm too deep.
+        let floor = ([-5.0, -5.0, -5.0], [5.0, 5.0, 0.05]);
+        assert_eq!(out_of(&[floor, pin], true, Shares::HARDWARE), Status::Fail);
+        assert_eq!(out_of(&[floor, pin], true, Shares::Contact), Status::Fail);
+    }
+
+    // Value: protects=two parts that touch come apart and slide on each other, with the film the kernel
+    // sees between them, but no more comes to that film, and nothing is excused once they were apart;
+    // fails_when=a contact counts as a collision, or what is shared at the start may be shared again.
+    #[test]
+    fn what_two_parts_share_as_they_touch_stays_and_does_not_grow() {
+        let (up, on) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let part = ([0.0, 0.0, 0.0], [10.0, 10.0, 4.0]);
+        let sunk = |by: f64| ([-5.0, -5.0, -3.0], [200.0, 15.0, by]);
+        // A film of 0.15 mm³ under 100 mm² (and, along the floor, behind 40 mm²).
+        let film = [sunk(0.0015), part];
+        assert_eq!(out_along(&film, true, Shares::Contact, up), Status::Pass);
+        assert_eq!(out_along(&film, true, Shares::Contact, on), Status::Pass);
+        assert_eq!(out_along(&film, true, Shares::HARDWARE, up), Status::Fail);
+        // More than a contact.
+        let deep = [sunk(0.0045), part];
+        assert_eq!(out_along(&deep, true, Shares::Contact, up), Status::Fail);
+        // It slides off the one half of it, and onto as much again.
+        let short = ([-5.0, 5.0, -3.0], [10.0, 15.0, 0.003]);
+        assert_eq!(
+            out_along(&[short, part], true, Shares::Contact, on),
+            Status::Pass
+        );
+        let ahead = ([9.0, -5.0, -3.0], [200.0, 15.0, 0.0015]);
+        assert_eq!(
+            out_along(&[ahead, part], true, Shares::Contact, on),
+            Status::Fail
+        );
+    }
+
+    // Value: protects=a way with a bend is one way: what two parts share as they touch may go on round it,
+    // but not grow there (up, a rib of the pocket holds the block on 24 mm² and then on 32, and on 40 along
+    // it); fails_when=the second leg starts anew with the least, or refuses what was there all the way.
+    #[test]
+    fn what_two_parts_share_does_not_grow_round_a_bend() {
+        let d = design_of(BOLTED);
+        let g = build_graph(&d);
+        let (up, on) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let block = ([0.0, 0.0, 0.0], [10.0, 10.0, 4.0]);
+        let rib = ([2.0, -3.0, 1.0], [30.0, 0.001, 10.0]);
+        let wall = ([-5.0, -3.0, -5.0], [30.0, 0.001, 20.0]);
+        for (still, expected) in [(rib, Status::Fail), (wall, Status::Pass)] {
+            let world = [still, block];
+            let boxes: Vec<BBox> = world.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
+            let way = Candidate {
+                axis: on,
+                retraction: 45.0,
+                pre: Some((up, 6.0)),
+            };
+            for meshed in [true, false] {
+                let (mut w, h) = BoxWorld::of(&world);
+                if !meshed {
+                    (w.unmeshed, w.clips) = (h.clone(), true);
+                }
+                let mut geom = bare_geom(&d, &g, h.clone(), boxes.clone());
+                geom.cands[1] = vec![way];
+                let mover = geom.mover(&mut w, 1);
+                let found = geom.pair_pruned(&mut w, &mover, 1, 0, 0);
+                // (Without a mesh nobody knows what is between two samples.)
+                match meshed || expected == Status::Fail {
+                    true => assert_eq!(found, expected, "{still:?}, {meshed}"),
+                    false => assert_eq!(found, Status::Indeterminate),
+                }
+                if meshed {
+                    let table = (h.iter().zip(&boxes)).map(|(h, b)| (h.0, box_mesh(b)));
+                    let left = geom.pair_mesh(&table.collect(), &geom.pair_specs(&mover, 1, 0, 0));
+                    let PairEval::Pending(left) = left else {
+                        panic!("the kernel has to look: {left:?}");
+                    };
+                    assert_eq!(resolve_pending(&mut w, &left), expected);
+                    let corner = w.translate(h[1], 0.0, 0.0, 6.0).expect("the corner");
+                    let (own, its) = (shifted_box(&boxes[1], up, 6.0), &boxes[0]);
+                    let legs = (&[(up, 6.0)][..], (on, 45.0));
+                    let (own, its) = ((corner, &own), (h[0], its));
+                    let slid = slide_on(&mut w, own, its, legs, Shares::Contact);
+                    assert_eq!(slid, expected);
+                }
+            }
+        }
+    }
+
+    // Value: protects=a collision the kernel measures between two samples is the answer for a body without a
+    // mesh, too, though the two share something where the way starts; fails_when=the way out of a place says
+    // that nobody knows, whatever was measured on it.
+    #[test]
+    fn what_is_measured_between_two_samples_counts_without_a_mesh() {
+        let sheet = ([0.0, 0.0, 0.0], [10.0, 10.0, 0.08]);
+        // 0.05 mm³ at the place, then 8 (or 0.3), and nothing at the first sample.
+        for to in [0.16, 0.0825] {
+            let lip = ([0.0, 0.0, 0.0795], [10.0, 10.0, to]);
+            for shares in [Shares::Seat, Shares::Contact] {
+                assert_eq!(out_of(&[lip, sheet], false, shares), Status::Fail, "{to}");
+            }
+        }
+        let floor = ([-5.0, -5.0, -3.0], [15.0, 15.0, 0.0005]);
+        let unknown = out_of(&[floor, sheet], false, Shares::Contact);
+        assert_eq!(unknown, Status::Indeterminate);
     }
 
     // Value: protects=without a mesh a way is clear only where the measured distance or the boxes of the
@@ -14980,37 +15073,46 @@ fn main() {
         let sheet = ([0.0, 0.0, 0.0], [10.0, 10.0, 0.08]);
         for at in [0.3, 0.46, 0.84, 0.86, 0.96, 1.3, 7.1] {
             let wall = ([0.0, 0.0, at], [10.0, 10.0, at + 0.08]);
-            assert_eq!(out_of(&[wall, sheet], false, false), Status::Fail, "{at}");
+            assert_eq!(
+                out_of(&[wall, sheet], false, Shares::Contact),
+                Status::Fail,
+                "{at}"
+            );
         }
         let part = ([0.0, 0.0, 0.0], [10.0, 10.0, 4.0]);
         let floor = ([-5.0, -5.0, -3.0], [15.0, 15.0, 0.0]);
-        assert_eq!(out_of(&[floor, part], false, false), Status::Pass);
+        assert_eq!(out_of(&[floor, part], false, Shares::Contact), Status::Pass);
         let beside = ([10.1, 0.0, -3.0], [12.0, 10.0, 8.0]);
-        assert_eq!(out_of(&[beside, part], false, false), Status::Pass);
+        assert_eq!(
+            out_of(&[beside, part], false, Shares::Contact),
+            Status::Pass
+        );
         let touching = ([10.0, 0.0, -3.0], [12.0, 10.0, 8.0]);
-        assert_eq!(out_of(&[touching, part], false, false), Status::Pass);
+        assert_eq!(
+            out_of(&[touching, part], false, Shares::Contact),
+            Status::Pass
+        );
     }
 
     // Value: protects=what two bodies may share on a way is judged alike by the pair on its own and by the
-    // samples the meshes left to the kernel for later; fails_when=a pending sweep forgets that its way is
-    // one the faces show, and takes the larger allowance of a mate.
+    // samples the meshes left to the kernel for later; fails_when=a pending sweep forgets what the two
+    // share at their place, or takes that for what counts as nothing on the way.
     #[test]
-    fn a_way_keeps_its_allowance_when_the_kernel_finishes_it() {
+    fn a_way_keeps_what_it_may_share_when_the_kernel_finishes_it() {
         let d = design_of(BOLTED);
         let g = build_graph(&d);
-        // 0.015 mm³: too little for a proof on the meshes, less than a press fit, more than a free way.
-        let world = [
-            ([0.0, 0.0, -5.0], [10.0, 10.0, 0.03]),
-            ([4.0, 4.0, 0.0], [5.0, 4.5, 5.0]),
-        ];
-        let (mut w, h) = BoxWorld::of(&world);
-        let boxes: Vec<BBox> = world.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
-        let table = (h.iter().zip(&boxes)).map(|(h, b)| (h.0, box_mesh(b)));
-        let table: std::collections::BTreeMap<_, _> = table.collect();
-        let mut geom = bare_geom(&d, &g, h, boxes);
-        let mover = geom.mover(&mut w, 1);
-        for (from, expected) in [(usize::MAX, Status::Pass), (0, Status::Fail)] {
-            geom.by_faces[1] = from;
+        // 0.015 mm³, too little for a proof on the meshes: at its place, and further on.
+        let film = ([0.0, 0.0, -5.0], [10.0, 10.0, 0.0015]);
+        let post = ([2.0, 2.0, 0.0], [7.0, 4.0, 5.0]);
+        let wall = ([0.0, 0.0, 7.0], [10.0, 10.0, 7.0015]);
+        for (still, expected) in [(film, Status::Pass), (wall, Status::Fail)] {
+            let world = [still, post];
+            let (mut w, h) = BoxWorld::of(&world);
+            let boxes: Vec<BBox> = world.iter().map(|&(lo, hi)| bx(lo, hi)).collect();
+            let table = (h.iter().zip(&boxes)).map(|(h, b)| (h.0, box_mesh(b)));
+            let table: std::collections::BTreeMap<_, _> = table.collect();
+            let geom = bare_geom(&d, &g, h, boxes);
+            let mover = geom.mover(&mut w, 1);
             let left = geom.pair_mesh(&table, &geom.pair_specs(&mover, 1, 0, 0));
             let PairEval::Pending(left) = left else {
                 panic!("the kernel has to look: {left:?}");
@@ -15041,8 +15143,7 @@ fn main() {
                 samples,
                 h[0],
                 Some(&sb),
-                false,
-                PRESS_FIT_ALLOWANCE
+                Shares::Contact,
             ),
             Status::Fail
         );
@@ -15070,7 +15171,7 @@ fn main() {
             let (mut w, h) = BoxWorld::of(&LEDGE_WORLD);
             w.clips = true;
             let (mb, sb) = (w.boxes[&h[1]], w.boxes[&h[0]]);
-            let mut budget = PRESS_FIT_ALLOWANCE;
+            let mut budget = SLIDE_SLABS_MM3;
             slide_split(
                 &mut w,
                 (h[1], mb),
@@ -15112,21 +15213,21 @@ fn main() {
         assert_eq!(slide_of(&apart, true, [0.0, 0.0, 1.0], 10.0), Status::Pass);
     }
 
-    // Value: protects=a member too large for an eighth-of-the-allowance slab at the kernel's tolerance (a 700 mm plate on its ledge) is still split, its thinnest slab charged to the allowance, while a slab that cannot fit the allowance is refused; fails_when=the slab thickness floor rejects every large flush slide (the 700 mm plate Indeterminate), or the floor is taken without charging its volume (the 3 m plate passes); why_new=pass-2 review P2-6 / red team; seam=SLIDE_SLAB_MIN_MM; no_claim=the kernel's accuracy at that slab
+    // Value: protects=a member too large for an eighth-of-the-allowance slab at the kernel's tolerance (a 700 mm plate on its ledge) is still split, its thinnest slab charged to SLIDE_SLABS_MM3, while a slab that cannot fit that is refused; fails_when=the slab thickness floor rejects every large flush slide (the 700 mm plate Indeterminate), or the floor is taken without charging its volume (the 3 m plate passes); why_new=pass-2 review P2-6 / red team; seam=SLIDE_SLAB_MIN_MM; no_claim=the kernel's accuracy at that slab
     #[test]
-    fn a_large_flush_plate_takes_the_thinnest_slab_within_the_allowance() {
+    fn a_large_flush_plate_takes_the_thinnest_slab_within_the_bound() {
         let plate = |side: f64| {
             [
                 ([0.0, 0.0, -10.0], [3.0 * side, side, 0.0]),
                 ([0.0, 0.0, 0.0], [side, side, 5.0]),
             ]
         };
-        // 700 × 700 mm: ε = 1/(24·490000) < 1e-7; the 1e-7 slab holds ≤ 0.098 mm³.
+        // 700 × 700 mm: ε = 0.01/(24·490000) < 1e-7; the 1e-7 slab holds ≤ 0.098 mm³.
         assert_eq!(
             slide_of(&plate(700.0), true, [1.0, 0.0, 0.0], 1000.0),
             Status::Pass
         );
-        // 3 m × 3 m: even the thinnest slab could hold 1.8 mm³, over the allowance.
+        // 3 m × 3 m: even the thinnest slab could hold 1.8 mm³, over [`SLIDE_SLABS_MM3`].
         assert_eq!(
             slide_of(&plate(3000.0), true, [1.0, 0.0, 0.0], 1000.0),
             Status::Indeterminate
@@ -15757,7 +15858,6 @@ fn main() {
                             spec.key(),
                             MeshSweep::Pending {
                                 offsets,
-                                seat: Vec::new(),
                                 indeterminate,
                             },
                         );
@@ -15810,7 +15910,6 @@ fn main() {
         let Some((gate, window)) = gate_window(mbox, sbox, axis, retraction, samples) else {
             return MeshSweep::Pending {
                 offsets: Vec::new(),
-                seat: Vec::new(),
                 indeterminate: false,
             };
         };
@@ -15852,7 +15951,7 @@ fn main() {
                     }
                 }
                 Quick::Done(Verdict::Touch) => {}
-                Quick::Done(Verdict::Collide) => return MeshSweep::Fail,
+                Quick::Done(Verdict::Collide) => return MeshSweep::Fail(offset),
                 Quick::Done(Verdict::Unsure) => offsets.push(offset),
                 Quick::Deep(depth) => {
                     // A deep pose is proven at once (a part driven into another); a shallower one
@@ -15862,7 +15961,7 @@ fn main() {
                         if crate::collide::judge(&moved, si, allowance, MESH_DISTANCE_CAP_MM)
                             == Verdict::Collide
                         {
-                            return MeshSweep::Fail;
+                            return MeshSweep::Fail(offset);
                         }
                         tried.push(s);
                     }
@@ -15890,7 +15989,7 @@ fn main() {
             if crate::collide::judge(&moved, si, allowance, MESH_DISTANCE_CAP_MM)
                 == Verdict::Collide
             {
-                return MeshSweep::Fail;
+                return MeshSweep::Fail(offset);
             }
         }
         // The kernel's samples, the deepest first (any failing one fails the sweep, so the
@@ -15899,7 +15998,6 @@ fn main() {
         out.extend(offsets);
         MeshSweep::Pending {
             offsets: out,
-            seat: Vec::new(),
             indeterminate,
         }
     }
@@ -15930,8 +16028,16 @@ fn main() {
                                     );
                                     for ahead in [1, 2, 3, 16] {
                                         let (plan, _) = mesh_scan_plan(
-                                            &mi, &si, a, b, axis, retraction, samples, excused,
-                                            allowance, ahead,
+                                            &mi,
+                                            &si,
+                                            a,
+                                            b,
+                                            axis,
+                                            retraction,
+                                            samples,
+                                            excused.then_some(0.0),
+                                            allowance,
+                                            ahead,
                                         );
                                         assert_eq!(
                                             format!("{plan:?}"),
@@ -15942,7 +16048,7 @@ fn main() {
                                         );
                                     }
                                     kinds[match &reference {
-                                        MeshSweep::Fail => 0,
+                                        MeshSweep::Fail(_) | MeshSweep::Place => 0,
                                         MeshSweep::Pending { offsets, .. }
                                             if !offsets.is_empty() =>
                                         {

@@ -4,7 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::bought::{makes_another, occurrences, Way};
+use crate::diag::{Diagnostic, Label};
 use crate::ir::{Design, Shape, ShapeId, ShapeKind};
+use crate::seating::Step;
 
 /// The leaf members of the emitted `roots` that are `reference(…)` geometry (in a design with printed
 /// screws or mechanism joints imports too) in all of them: they are not made.
@@ -20,45 +23,73 @@ pub(crate) fn not_made(design: &Design, roots: impl Iterator<Item = ShapeId>) ->
 /// so `not_made` cannot name what is in it.) A body that something is made with stays what it was, also where it
 /// is such a group: a hole for a field is made. `None` where there is none.
 pub fn groups_as_made(design: &Design, parts: &[ShapeId]) -> Option<(Design, BTreeSet<String>)> {
+    groups_without(design, parts, crate::mounting::applies(design))
+}
+
+/// [`groups_as_made`] for what is printed: what is bought ([`Design::is_reference`]) is in no print file, an
+/// import in any design.
+pub fn groups_as_printed(design: &Design, parts: &[ShapeId]) -> Option<Design> {
+    groups_without(design, parts, true).map(|(made, _)| made)
+}
+
+fn groups_without(
+    design: &Design,
+    parts: &[ShapeId],
+    imports: bool,
+) -> Option<(Design, BTreeSet<String>)> {
     if design.references.is_empty() && design.imported_assets.is_empty() {
         return None;
     }
-    // The unions that hold geometry that is not made, and what they hold else.
-    let mut without: BTreeMap<ShapeId, Vec<ShapeId>> = BTreeMap::new();
+    // What the `union`s inside of the parts hold that is made: there, and under a mirror, where an import is, too.
+    let mut held: [BTreeMap<ShapeId, Vec<ShapeId>>; 2] = Default::default();
     let mut names = BTreeSet::new();
-    let mut open: Vec<(ShapeId, bool)> = parts.iter().map(|&part| (part, false)).collect();
+    let to = Way::to_a_member(imports);
+    let mut open: Vec<(ShapeId, Way)> = parts.iter().map(|&part| (part, to)).collect();
     let mut seen = BTreeSet::new();
-    while let Some((id, below)) = open.pop() {
+    while let Some((id, to)) = open.pop() {
         let Some(shape) = design.shapes.get(id.0) else {
             continue;
         };
-        if !seen.insert((id, below)) || design.is_environment(id) {
+        if !seen.insert((id, to)) || to.buys(design, id) {
             continue;
         }
-        let is_union = matches!(shape.kind, ShapeKind::Union);
-        if is_union && below {
+        let way = to.through(design, shape);
+        if matches!(shape.kind, ShapeKind::Union) && !way.outside {
             let told = design.union_member_names(id).unwrap_or_default();
             let mut made = Vec::new();
             for (i, &input) in shape.inputs.iter().enumerate() {
-                if design.is_environment(input) {
+                if way.buys(design, input) {
                     let name = told.get(i).cloned().flatten();
                     names.insert(name.unwrap_or_else(|| "reference".to_string()));
                 } else {
                     made.push(input);
                 }
             }
-            if made.len() < shape.inputs.len() {
-                without.insert(id, made);
-            }
+            held[usize::from(way.imports != imports)].insert(id, made);
         }
-        let inputs = shape.grouped().iter();
-        open.extend(inputs.map(|&input| (input, below || !is_union)));
+        open.extend(shape.grouped().iter().map(|&input| (input, way)));
     }
+    let [mut without, mirrored] = held;
+    // The `union`s that stand on both ways and are not the same there.
+    let differ =
+        |(id, made): &(&ShapeId, &Vec<ShapeId>)| without.get(id).is_some_and(|x| x != *made);
+    let differ: BTreeSet<ShapeId> = mirrored.iter().filter(differ).map(|(&id, _)| id).collect();
+    for (&id, made) in &mirrored {
+        without.entry(id).or_insert_with(|| made.clone());
+    }
+    without.retain(|id, made| made.len() < design.shapes[id.0].inputs.len());
     if without.is_empty() {
         return None;
     }
     let mut made = design.clone();
-    copy_operands(design, &mut made, |id| without.contains_key(&id));
+    let as_built = |id: ShapeId| design.shapes[id.0].inputs.clone();
+    let is_body = |shape: &Shape| shape.grouped().is_empty();
+    let changes = |id| without.contains_key(&id);
+    copy_operands(design, &mut made, changes, is_body, as_built);
+    let as_mirrored = |id| mirrored.get(&id).cloned().unwrap_or_else(|| as_built(id));
+    let is_mirror = |shape: &Shape| makes_another(&shape.kind);
+    let changes = |id| differ.contains(&id);
+    copy_operands(design, &mut made, changes, is_mirror, as_mirrored);
     for (id, inputs) in without {
         if let Some(group) = made.shapes.get_mut(id.0) {
             group.inputs = inputs;
@@ -67,9 +98,15 @@ pub fn groups_as_made(design: &Design, parts: &[ShapeId]) -> Option<(Design, BTr
     Some((made, names))
 }
 
-/// Give every body of `made` that is made from a group which holds one that `changes` a copy of that group, as
-/// the `design` has it.
-fn copy_operands(design: &Design, made: &mut Design, changes: impl Fn(ShapeId) -> bool) {
+/// Give every shape of `made` that `gets_one` and is made from a group which holds one that `changes` a copy of
+/// that group, with these `inputs`.
+fn copy_operands(
+    design: &Design,
+    made: &mut Design,
+    changes: impl Fn(ShapeId) -> bool,
+    gets_one: impl Fn(&Shape) -> bool,
+    inputs: impl Fn(ShapeId) -> Vec<ShapeId>,
+) {
     // (The inputs of a shape come before it.)
     let mut holds: BTreeSet<ShapeId> = BTreeSet::new();
     for shape in &design.shapes {
@@ -79,7 +116,7 @@ fn copy_operands(design: &Design, made: &mut Design, changes: impl Fn(ShapeId) -
     }
     let mut needed: BTreeSet<ShapeId> = BTreeSet::new();
     for shape in design.shapes.iter().rev() {
-        if shape.grouped().is_empty() || needed.contains(&shape.id) {
+        if gets_one(shape) || needed.contains(&shape.id) {
             needed.extend(shape.inputs.iter().filter(|input| holds.contains(input)));
         }
     }
@@ -100,16 +137,57 @@ fn copy_operands(design: &Design, made: &mut Design, changes: impl Fn(ShapeId) -
         let Some(mut copy) = design.shapes.get(id.0).cloned() else {
             continue;
         };
+        copy.inputs = inputs(id);
         copied(&mut copy, &copies);
         let span = copy.span;
         let copy = made.add_shape(copy.kind, span, copy.inputs);
         copies.insert(id, copy);
     }
     for shape in made.shapes.iter_mut().take(design.shapes.len()) {
-        if shape.grouped().is_empty() {
+        if gets_one(shape) {
             copied(shape, &copies);
         }
     }
+}
+
+/// That `part` has a printed and a bought body welded into one (a `fuse` of both, as one of the bodies that it is
+/// made of): it is printed as a whole, and that is said (`W0492`).
+pub fn fused_with_bought(design: &Design, part: ShapeId) -> Option<Diagnostic> {
+    if design.references.is_empty() && design.imported_assets.is_empty() {
+        return None;
+    }
+    let mut open = vec![(part, Way::to_a_member(true))];
+    let mut seen = BTreeSet::new();
+    while let Some((id, to)) = open.pop() {
+        let shape = design.shapes.get(id.0);
+        let Some(shape) = shape.filter(|_| seen.insert((id, to))) else {
+            continue;
+        };
+        let way = to.through(design, shape);
+        if way.bought {
+            continue;
+        }
+        if matches!(shape.kind, ShapeKind::Fuse) {
+            let of = occurrences(design, &shape.inputs, way);
+            let (bought, made): (Vec<_>, Vec<_>) = of.partition(|body| body.bought);
+            if let Some(bought) = bought.first().filter(|_| !made.is_empty()) {
+                let why = "a `fuse` makes one body of a printed part and a bought one (`reference(…)`, \
+                           an import): it is printed as a whole, the bought one too. Join them with a \
+                           connector (`glue`, `screw`, …) in place of `fuse` to leave it out";
+                let warning = Diagnostic::warning(why, shape.span).with_code("W0492");
+                let of = design.shapes.get(bought.shape.0);
+                let label = of.map(|of| Label::new(of.span, "this one is bought"));
+                return Some(label.into_iter().fold(warning, Diagnostic::with_label));
+            }
+        }
+        // (What it is made of, not what it is cut with.)
+        let made = crate::seating::operands(design, shape);
+        open.extend(
+            made.filter(|(step, _)| *step != Step::Tool)
+                .map(|(_, input)| (input, way)),
+        );
+    }
+    None
 }
 
 /// The names of those of the `references` that the part `root` holds, copies of one part under one

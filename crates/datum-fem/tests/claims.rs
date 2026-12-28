@@ -176,6 +176,7 @@ fn body<'a>(geometry: &'a Geometry, material: &'a Material, print: &'a PrintMode
         geometry,
         material,
         print,
+        surface: common::surface(geometry),
     }
 }
 
@@ -202,6 +203,7 @@ fn every_members_share_of_a_region_is_reported() {
         case: &case,
         interface: InterfaceModel::Tied,
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: Vec::new(),
         contact_distance: 0.3,
     };
@@ -251,6 +253,7 @@ fn every_result_names_the_gmsh_it_came_from() {
         case: &case,
         interface: InterfaceModel::Tied,
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: Vec::new(),
         contact_distance: 0.3,
     };
@@ -289,6 +292,7 @@ fn bolted(clamped: bool) -> Result<AssemblyAnalysis, FemError> {
         case: &case,
         interface: InterfaceModel::Contact { friction: 0.3 },
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: vec![Fastener {
             name: "bolt".into(),
             kind: FastenerKind::Bolt {
@@ -403,6 +407,7 @@ fn screwed_and_bolted(preload: f64) -> AssemblyAnalysis {
         case: &case,
         interface: InterfaceModel::Tied,
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: vec![
             fastener(
                 "screw",

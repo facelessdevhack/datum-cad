@@ -134,6 +134,7 @@ pub(crate) fn infill_behind_wall(
             if edge <= print.resolving_mesh_size()
                 || index
                     .within(c, reach)
+                    .into_iter()
                     .any(|i| dot(facets[i].normal, n).abs() < 0.9)
             {
                 return None;

@@ -210,6 +210,28 @@ pub fn requested(design: &Design) -> bool {
         })
 }
 
+/// Whether a stop, a load, a spring or the effort of a drive that is asked for belongs to the assembly
+/// `graph`: a design keeps those of all its assemblies.
+pub fn has_forces(design: &Design, graph: &AssemblyGraph) -> bool {
+    let bindings = SpringBindings::new(design, graph);
+    let here = |f: PartFrame| bindings.owner(f) != Owner::Missing;
+    let drives = design.obligations.iter().filter_map(|o| {
+        let p = o.predicate.as_ref()?;
+        let (a, b, _) = drive_metric(p.metric)?;
+        Some([a, b].map(|interface| PartFrame {
+            interface,
+            span: p.span,
+        }))
+    });
+    let stops = design.spring_stops.iter().map(|s| [s.support, s.hit]);
+    stops.chain(drives).any(|ends| ends.into_iter().all(here))
+        || design.applied_loads.iter().any(|l| here(l.site))
+        || design
+            .spring_sites
+            .iter()
+            .any(|s| !matches!(bindings.resolve(s), Ok(None)))
+}
+
 fn drive_metric(metric: Metric) -> Option<(usize, usize, bool)> {
     match metric {
         Metric::DriveForce(a, b) => Some((a, b, false)),
@@ -1486,6 +1508,23 @@ impl Model<'_> {
             return Err(fail("statics exceeds the bounded dense constraint budget"));
         }
         let mut pose = mechanism::solve_geometric_pose(self.design, self.graph, overrides);
+        // The built pose is what it is; one with moved drivers must be one it gets to. Asked
+        // before whether the loops close: what the solver ends in where it does not get there
+        // says nothing.
+        if let Some(stop) = pose.stop.as_ref().filter(|_| !overrides.is_empty()) {
+            let (why, code) = match stop.why {
+                mechanism::Halt::Ends => ("the loops do not close there", "E0842"),
+                mechanism::Halt::OutOfRange => (
+                    "the loops close there only with a joint out of its range",
+                    "E0842",
+                ),
+                mechanism::Halt::TwoWays => ("the linkage can go two ways before it", "W0830"),
+                mechanism::Halt::NotShown | mechanism::Halt::OutOfWork => {
+                    ("the linkage could not be followed to it", "W0830")
+                }
+            };
+            return Err(proof_location(self.design, self.graph, why, code));
+        }
         if !pose.converged {
             return Err(self.error(
                 format!(

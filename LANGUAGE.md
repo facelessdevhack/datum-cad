@@ -2684,8 +2684,11 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   pivots, slides or rails opened meanwhile and closed again (none in a design with springs). The
   mounting instructions list its poses. A part still in then is tried along the faces round it: a
   pocket is open along its own walls, however it is turned. A straight way is checked between its
-  samples too, also out of a coaxial seat, so a thin part does not pass a thin wall. (Unseen stays a
-  wall thinner than about 0.01 mm, or an overlap a few hundredths of a mm³ above the 1 mm³ of a fit.)
+  samples too, also out of a coaxial seat, so a thin part does not pass a thin wall: more than 0.01 mm³
+  in the way of a part or a bolt stops it. (Unseen stays a wall thinner than about 0.01 mm.) What two
+  parts share where they sit may stay shared until they are apart, but it does not grow: a film of up to
+  0.004 mm over the cross-section of the one that moves, never more than 1 mm³, or the press fit of a
+  coaxial seat. A bolt has no such film: a hole 0.05 mm too shallow for it is too shallow.
   Finding no way leaves the verdict as it was (trapped: exit `1`); where a measurement failed on the
   way, or a body the mesher cannot follow slides along another, it is not certified (exit `3`), and
   the message names the two.
@@ -2994,10 +2997,19 @@ fn main() {
   *Which faces are joints* is found geometrically, whatever connector placed the parts: every
   pair of member faces that face each other (normals opposed within ~45°) closer than the
   CONTACT DISTANCE — 1.5 × the members' largest `running_clearance` (0.45 mm with the FDM
-  defaults; 0.05 mm without an FDM member) — is an interface. A dovetail's flanks, a split
-  plane, a screw head on its plate, a part resting on another are all just that. The initial
+  defaults; 0.05 mm without an FDM member) — with nothing of the two members between them is an
+  interface, whichever member the design names first. A dovetail's flanks, a split
+  plane, a screw head on its plate, a part resting on another are all just that. Two members can
+  have several joints: each foot of a beam on a plate is one. The initial
   gap is the MODELLED gap (builders model the process's fit play in the geometry: a printed
   thread, a dovetail).
+
+  Both meshes must have every joint of the geometry: its area on each is compared with the exact
+  one. A joint narrower than an element, or one that a mesh lacks, is meshed finer by itself (three
+  elements across it; not a joint more than ten times as long as wide). A joint that a mesh still
+  lacks is `W0810` (INDETERMINATE) with the mesh size it needs, and so is
+  a connector whose members face each other nowhere within the contact distance. A member that the
+  load does not reach is named (`W0817`).
 
   *The joint model* (the last argument):
   - `contact()` (the default) / `contact(friction)`: surface contact —
@@ -3039,25 +3051,28 @@ fn main() {
     analysed tied, its force unmeasured (a note).
 
   *Results* (the `datum simulate` notes, the obligations): per member the safety factor,
-  max von Mises and deflection; per joint its area (and the part touching in the design), the
-  largest GAP opening, slip and contact pressure; per fastener the preload reached and the force
+  max von Mises and deflection; per joint its area on the refined mesh, the exact one and the part
+  of it that touches in the design, the largest GAP opening, slip and contact pressure; per fastener the preload reached and the force
   under load. The headline row is the assembly's: the GOVERNING member's safety factor, the
   whole's max deflection — the deflection the LOAD causes (after the preload step: preloading
   squeezes the parts but is no deflection). `safety_factor(assembly, case)` is the minimum over
   the members, `max_deflection(assembly, case)` the whole's, `joint_gap(assembly, case)` the
   largest opening (mm) over every CONTACT interface of faces that TOUCH in the design (modelled
-  play of at most 0.1 mm, or a third of the contact distance when less; a larger play is no
-  opening) — `joint_gap` only on an assembly `contact()` case (`E0816` on a single part, and on
+  play of at most 0.1 mm, or a third of the contact distance when less, at any point of the joint;
+  a larger play is no opening) — `joint_gap` only on an assembly `contact()` case (`E0816` on a single part, and on
   a `tied()` case: a tied face never opens, so its gap is zero by the model, not a
   measurement), and only `<=` / `<` (an upper bound). When no contact joint has faces that touch
   in the design on both mesh levels (all play, nothing within the contact distance, every joint
-  glued) the gap measured nothing: `W0808` (INDETERMINATE), never `0 mm`. The joint rims (where an interface, a tied
+  glued) the gap measured nothing: `W0808` (INDETERMINATE), never `0 mm`. When one joint that
+  touches was not measured on both, the largest gap of the others can still fail the limit, but not
+  pass it (`W0808`). The joint rims (where an interface, a tied
   thread zone or a head's bearing ends) and each member's sharp re-entrant edges are edge zones
   like a fixture's rim (above): a singular peak there (the start of a thread's tie, a contact
   pair's boundary, a dovetail root, a screw head's edge) does not count in the member's safety
   factor and is a `W0816` naming the member.
   Both mesh levels are solved; each member is gated like a part, the joint gap on its OWN
-  scale: its change between the levels relative to the larger gap (at least 0.05 mm, half the
+  scale: each joint is compared with itself, and the largest change between the levels counts,
+  relative to the largest gap (at least 0.05 mm, half the
   touching play — or the assembly's own deflection when that is smaller) within the 5 %
   deflection tolerance, else `W0802` — a gap doubling from 0.02 to 0.04 mm is no settled value
   however compliant the assembly, and on a stiff one deflecting 0.02 mm a gap growing from
@@ -3864,9 +3879,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   hold the pose: `lo < hi`, `at` inside, the modeled pose inside when there is no `at`; a pivot
   range is at most one turn (`E0773`).
 - **Loops are solved.** Joint coordinates inside a closed loop (a parallelogram linkage) are
-  solved so every loop-closing connector closes: damped Gauss-Newton from the modeled pose, the
-  drivers ramped in steps, bounded, deterministic. A loop that cannot close is `E0776` (naming the
-  connector and its residual); a ranged joint the drivers push past its range is `E0777`.
+  solved so every loop-closing connector closes. The linkage is FOLLOWED from the modeled pose to
+  the `at` values, and in a motion from there to every sample: it stays on the branch it is drawn on
+  and never comes out crossed, however far the drivers move; bounded, deterministic. A loop that
+  cannot close is `E0776` (naming the connector and its residual); a ranged joint the drivers push
+  past its range is `E0777`.
 - **Fits.** Interface diameters come from the signature's `d: Length` field (else the locator
   cylinders): a hub / carriage bore not larger than its pin / guide is `E0774`; a radial play
   below the process `running_clearance` is `W0770`.
@@ -3919,8 +3936,15 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **Motion.** Every ranged coordinate is swept over its range, the loops solved at every sample
   (refined until no part moves more than 0.25 mm between samples); every pair whose relative pose
   changes is measured (certified clear when the separation covers the travel between samples),
-  every ranged joint checked against its range. Independent motions are each swept with the
-  others at their pose. A `rail_along` is swept over its arc lengths (the carriage at the path
+  every ranged joint checked against its range. A sample at which no closed pose is found, or only
+  poses with a joint out of its range, is a failure. Past a pose where the linkage can go two ways
+  (a parallelogram with all its bars in one line can fold over) nothing is decided: those samples are
+  INDETERMINATE, with the driver value of that pose, and so are samples at which the loops close but
+  the linkage is not shown to get there. End the range before it, lead the linkage through (a third
+  crank out of line), or give a joint the range that leaves one way. A linkage is followed with its
+  bars exactly as drawn: what play in the joints would let a near-parallelogram do is not judged.
+  Independent motions are each swept with the
+  others at their pose. Only the joints of the assembly that is reported are swept. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
   rack's real teeth at every sample: a phase error is a collision at the `s` it happens); its
   contacts and samples are reported as `s`. The samples start at most 45° of the path's turning
@@ -3933,6 +3957,24 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   step with the samples hides nothing. A part that a loop ties to the carriage (a link it tows), or
   a spring, is only seen at the samples: where the path bends to and fro between two of them by
   more than a sample resolves (0.25 mm, or a quarter of what the two show) it is INDETERMINATE.
+- **Which joint drives.** Ranged joints that move together are one motion. A joint with an `at`
+  drives it. Without one, the joint drives whose whole range the others can follow; the order of
+  the source lines does not decide. Where no single joint can, every candidate is swept
+  (`note: driven by …` says which, and how far the others get). A joint that can also move with the
+  drive held is swept by itself. A joint that the others can follow only part of the way is swept
+  that far; where it would get farther if they made way (one that stands at its `at`, too), its pairs
+  are INDETERMINATE. Put `at` on each joint that drives the machine: the range of the others is then a
+  limit only, and the poses that two drives reach together are those of independent motions.
+- **Gaps.** Under each sweep a `gap:` line tells how near a moving pair comes: `smallest gap seen
+  0.300mm, with rail #0 at 5.156mm`, measured by the kernel at that pose (of poses that are as near,
+  at the first sample). `elsewhere it may be down
+  to …` is the bound for the poses that were not measured, between the samples too (left out by
+  `--brief` for a pair no `clearance` requirement names). A pair a requirement names, or nearer
+  than 1 mm, is always listed; the others are not listed with `--brief`. Beyond 2 mm no number is
+  given (`at no sample nearer than 2mm`). `gap not measured` is always listed; a pair that is known
+  to stay 1 mm apart says that instead (`gap not measured, but not smaller than …`). `at any angle of
+  the screw` and `with its panel nut` say what was measured beside the part as drawn. A pair that
+  collides has its FAIL line instead.
 - **Mounting.** A `rail_along` carriage captured in its guide (a round tenon in a keyhole
   groove) cannot come out along any straight axis: when the straight search is stuck, a
   carriage with no connector left but its `rail_along` (a `rest` on the parts that stay holds
@@ -4010,10 +4052,15 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   a plug's room, a bought servo); in a design with printed screws or mechanism joints, imports are
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
   References are assembled and checked like every part, shown in the global STEP, never printed,
-  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. A
-  `union(part, field)` that is moved as a whole is printed without the field; a hole that is cut with a
-  reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
-  not a reference).
+  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. The
+  mark counts where the marked solid stands, not for the shapes that it is put together from: the parts of a
+  marked `union` are references in that group, wherever the group is moved, and `attach` on the group, or on
+  one of them, fixes them; a part that the design also emits or assembles by itself is made, and so is a
+  moved copy of it outside of the group. An import is a reference wherever it is moved, its mirror image is a
+  part. A `union(part, field)` that is moved as a whole is printed without the field, and without an import in
+  it in any design (what is bought is in no print file); a `fuse` of both is one body, printed whole
+  (`W0492`); a hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part
+  (`E0782` when the second operand is not a reference).
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
   directly or through other reference geometry) is on that part from the start: it goes where the part
@@ -4027,7 +4074,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   body by itself: a part between two bought ones goes in between, and the bolts that hold the two
   together are put in after it, so they have to reach their thread.) Else the instructions name it in
   the step of its part, as the way in was checked with it in place (not what is only `attach`ed, which
-  may be the room a plug needs). What nothing fixes (it only rests somewhere, turns or slides: a
+  may be the room a plug needs). The step
+  that brings the later one of two joined parts says their joint, also where one of them is bought, or both
+  (but not of the place the machine stands in, and no bolts between two bought ones, which nobody puts in): a
+  bought one is brought by the part that it is on, by the base in the first step. What nothing fixes (it only rests somewhere, turns or slides: a
   battery in its tray, a workpiece) is a part like the others, with a step of its own. Reference geometry
   fixed to a part that is screwed in by turning is not followed round: the order is INDETERMINATE, unless
   it can go on later.
@@ -4356,6 +4406,15 @@ applicable pose controls D0001–D0003. An open-stop zero can be compared with `
 If the equilibrium only determines a reaction interval, a comparison has to hold
 across the interval to pass.
 
+**What a limit is judged over.** A limit on `drive_force`, `drive_torque` or `stop_reaction <= x`
+holds wherever any drive goes. A pose that breaks it, with the stops proven to bear there, FAILS
+and is named; one that is not proven, or a pose the balance does not decide, is INDETERMINATE.
+`; over rail #0 from … to …` means the effort is bounded over that whole motion; `; at N poses over
+…, not proven between them` means it was looked at there only (`N of M` where a pose has no
+determined effort). `stop_reaction` with `>=`, `>` or `==` is judged in the built position only,
+since a stop that the drive leaves pushes with nothing. Where the machine has a drive the line says
+`; in the built position only`, as a `spring_force` or `spring_torque` line does.
+
 `assembly` reports each spring, stop and drive in declaration order within its kind.
 A prescribed ranged driver is swept with the passive coordinates settled at each sample.
 Continuous clearance and effort ranges require a conservative bound between samples.
@@ -4676,6 +4735,11 @@ every part is held against every tray for what a part too near violates (`interf
 themselves FAILS whatever stands beside them, and `== x` has to hold of them, too. If one tray sees the others at
 more than 2048 places, the first three are INDETERMINATE unless one tray fails them. (Where a connector places something, nothing says how
 a seated part stands to another body.)
+In a machine that moves (§9.5) a `clearance` or `interference` between its parts is measured in
+the built position, and the line says which: `; as built, with rail #0 at 0.000mm`. `datum verify`
+ends with `NOT CHECKED: the motion of …` for every drive it did not take through its range; `datum
+assembly` does that.
+
 A deliverable that cannot be built leaves the obligations on it INDETERMINATE, on a `volume`, `mass` or
 `weight` as well, unless another one violates them, and the design not verified (exit `3`), whatever the
 obligations on the others come to.
@@ -5266,8 +5330,9 @@ tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W
 failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region (or an assembly member's
 share of it) the mesh cannot resolve, `W0807` an assembly's contact solve not converged,
 `W0808` a `joint_gap` that measured nothing (no faces touching in the design), `W0809` a
-fastener the mesh could not preload; a warning that changes no verdict and no exit code: `W0816`
-singular edge peaks not counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
+fastener the mesh could not preload, `W0810` a joint that the mesh or the geometry lacks; warnings
+that change no verdict and no exit code: `W0816` singular edge peaks not counted in the safety
+factor, `W0817` a member that the load does not reach. Full entries: `docs/ERRORS.md` §4c.
 
 **Springs (E0830–E0851, W0830–W0834, §9.6)** — `E0830` stock or dimensions,
 `E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working

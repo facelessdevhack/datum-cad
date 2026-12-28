@@ -1210,6 +1210,110 @@ fn main() {
         }
     }
 
+    // Value: protects=a joint between a bought part and one that is put in before what carries it is said
+    // when that one brings it; fails_when=only the joints of the step's own part are said, so the lid's is in
+    // no step; why_new=its own step comes before the bought part is there; seam=a hand-made order
+    // (kernel-free); no_claim=that a search finds that order
+    #[test]
+    fn the_step_that_brings_a_bought_part_says_its_joint_to_an_earlier_one() {
+        let d = design_of(
+            r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let base = box(80mm, 40mm, 5mm);
+    let lid = move(box(10mm, 10mm, 3mm), 60mm, 5mm, 30mm);
+    let plate = move(box(30mm, 30mm, 5mm), 5mm, 5mm, 5mm);
+    let servo = reference(move(box(10mm, 10mm, 20mm), 15mm, 15mm, 10mm));
+    let a = move(m, 20mm, 20mm, 5mm);
+    glue(provide(base.a, Seat { d: 1mm }, a), provide(plate.a, Seat { d: 1mm }, a));
+    let e = move(m, 65mm, 10mm, 5mm);
+    glue(provide(base.e, Seat { d: 1mm }, e), provide(lid.e, Seat { d: 1mm }, e));
+    let b = move(m, 20mm, 20mm, 10mm);
+    glue(provide(plate.b, Seat { d: 1mm }, b), provide(servo.b, Seat { d: 1mm }, b));
+    let c = move(m, 65mm, 10mm, 30mm);
+    rest(provide(servo.c, Seat { d: 1mm }, c), provide(lid.c, Seat { d: 1mm }, c));
+    emit assembly(base, lid, plate, servo);
+}
+"#,
+        );
+        let g = build_graph(&d);
+        let up = Some([0.0, 0.0, 1.0]);
+        let order = InsertionOrder {
+            order: vec![0, 1, 2],
+            withdrawals: vec![None, up, up, None],
+            withdrawal_pre: vec![None; 4],
+            ..Default::default()
+        };
+        let solved = crate::assembly::solve(&d, &g);
+        let steps = instructions(&d, &g, &solved, &order).steps;
+        let said: Vec<&str> = steps.iter().map(|s| s.text.as_str()).collect();
+        let plate = said
+            .iter()
+            .find(|t| t.contains("`plate`"))
+            .expect("its step");
+        assert!(
+            plate.contains("`lid` now also rests on `servo`"),
+            "{said:?}"
+        );
+    }
+
+    // Value: protects=a joint that a pre-assembled group closes with a bought part that it brings is said when
+    // the group goes in, once, and the group's base says what is bonded to it; fails_when=only the group's own
+    // members are asked for their joints; why_new=the bought part was on a part of its own step; seam=a hand-made
+    // order (kernel-free); no_claim=that a search finds that order
+    #[test]
+    fn a_unit_says_the_joint_of_a_bought_part_that_it_brings() {
+        let d = design_of(
+            r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let base = box(80mm, 40mm, 5mm);
+    let lid = move(box(10mm, 10mm, 3mm), 15mm, 15mm, 30mm);
+    let plate = move(box(30mm, 30mm, 5mm), 5mm, 5mm, 5mm);
+    let cap = move(box(5mm, 5mm, 5mm), 30mm, 5mm, 10mm);
+    let servo = reference(move(box(10mm, 10mm, 20mm), 15mm, 15mm, 10mm));
+    let a = move(m, 20mm, 20mm, 5mm);
+    glue(provide(base.a, Seat { d: 1mm }, a), provide(plate.a, Seat { d: 1mm }, a));
+    let e = move(m, 32mm, 7mm, 10mm);
+    glue(provide(plate.e, Seat { d: 1mm }, e), provide(cap.e, Seat { d: 1mm }, e));
+    let b = move(m, 20mm, 20mm, 10mm);
+    glue(provide(plate.b, Seat { d: 1mm }, b), provide(servo.b, Seat { d: 1mm }, b));
+    let c = move(m, 20mm, 20mm, 30mm);
+    rest(provide(servo.c, Seat { d: 1mm }, c), provide(lid.c, Seat { d: 1mm }, c));
+    emit assembly(base, lid, plate, cap, servo);
+}
+"#,
+        );
+        let g = build_graph(&d);
+        let up = [0.0, 0.0, 1.0];
+        let order = InsertionOrder {
+            order: vec![0, 1, 2, 3],
+            withdrawals: vec![None, Some(up), Some(up), Some(up), None],
+            withdrawal_pre: vec![None; 5],
+            subassemblies: vec![crate::insertion::Subassembly {
+                members: vec![2, 3],
+                axis: up,
+            }],
+            ..Default::default()
+        };
+        let solved = crate::assembly::solve(&d, &g);
+        let steps = instructions(&d, &g, &solved, &order).steps;
+        let says = |what: &str| -> Vec<usize> {
+            let said = steps.iter().enumerate();
+            said.filter(|(_, s)| s.text.contains(what))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let (start, unit) = (says("start with `plate`"), says("as one unit"));
+        assert_eq!(says("Bond `servo` to `plate`"), start, "{steps:#?}");
+        assert_eq!(says("`lid` now also rests on `servo`"), unit, "{steps:#?}");
+        assert_eq!((start.len(), unit.len()), (1, 1), "{steps:#?}");
+    }
+
     // Value: protects=a bought part comes with the first step that names it, not before what it is on,
     // once, and goes along with that; fails_when=the servo of a unit is in the air until the plate it
     // is on comes, is brought twice, or stays behind when the unit goes to the machine; why_new=it

@@ -33,8 +33,9 @@ use std::process::ExitCode;
 
 use datum_core::diag::SourceMap;
 use datum_core::discharge::{
-    discharge_fem, fem_edge_peak_warning, fem_indeterminate_code, fem_indeterminate_detail,
-    fem_indeterminate_span, fem_invalid_code, fem_invalid_span, fem_null_response, Status,
+    discharge_fem, fem_edge_peak_warning, fem_gaps_missed_text, fem_indeterminate_code,
+    fem_indeterminate_detail, fem_indeterminate_span, fem_invalid_code, fem_invalid_span,
+    fem_null_response, fem_unloaded_warning, Status,
 };
 use datum_core::fem_run::{run_fem_cases, FemCaseRun, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{FemBound, FemOutcome, FemReport, FemZone};
@@ -302,7 +303,15 @@ fn notes(run: &FemCaseRun, r: &FemReport) -> Vec<String> {
 fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<String> {
     let mut v = Vec::new();
     let name = |i: usize| a.members.get(i).map_or("?", |m| m.name.as_str());
+    let unloaded = a.unloaded();
     for (i, m) in a.members.iter().enumerate() {
+        if unloaded.contains(&m.name.as_str()) {
+            v.push(format!(
+                "{who}: member `{}`: the load does not reach it (W0817), no stress to measure",
+                m.name
+            ));
+            continue;
+        }
         v.push(format!(
             "{who}: member `{}`: safety factor {} {}{}, max von Mises {} MPa, max deflection {} mm{}",
             m.name,
@@ -318,22 +327,31 @@ fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<Str
     for j in &a.joints {
         if j.tied {
             v.push(format!(
-                "{who}: joint `{}`–`{}`: tied, {} mm² ({} mm² touching)",
+                "{who}: joint `{}`–`{}`: tied, {} mm² of an exact {} mm² ({} mm² touching)",
                 name(j.a),
                 name(j.b),
                 sig(j.area),
+                sig(j.exact_area),
                 sig(j.closed_area)
             ));
         } else {
             v.push(format!(
-                "{who}: joint `{}`–`{}`: contact, {} mm² ({} mm² touching), gap {}, \
+                "{who}: joint `{}`–`{}`: contact, {} mm² of an exact {} mm² ({} mm² touching), gap {}, \
                  slip {} mm, pressure {} MPa",
                 name(j.a),
                 name(j.b),
                 sig(j.area),
+                sig(j.exact_area),
                 sig(j.closed_area),
                 j.max_gap.as_ref().map_or_else(
-                    || "not measured (nothing touches in the design)".to_string(),
+                    || {
+                        let why = if a.gaps_missed.contains(&(j.a, j.b)) {
+                            "on both mesh levels"
+                        } else {
+                            "(nothing touches in the design)"
+                        };
+                        format!("not measured {why}")
+                    },
                     |g| format!("{} mm at {}", sig(g.value), point(&g.location))
                 ),
                 sig(j.max_slip),
@@ -353,6 +371,9 @@ fn assembly_notes(who: &str, a: &datum_core::geom::FemAssemblyReport) -> Vec<Str
              the design on both mesh levels"
         ),
     });
+    if !a.gaps_missed.is_empty() {
+        v.push(format!("{who}: {} (W0808)", fem_gaps_missed_text(a)));
+    }
     for f in &a.fasteners {
         let n = |x: Option<f64>| x.map_or("-".to_string(), |x| format!("{} N", sig(x)));
         v.push(format!(
@@ -518,6 +539,7 @@ pub fn simulate(
         .iter()
         .filter_map(|r| run_diagnostic(design, r))
         .chain(runs.iter().filter_map(|r| fem_edge_peak_warning(design, r)))
+        .chain(runs.iter().filter_map(|r| fem_unloaded_warning(design, r)))
         .collect();
     crate::report::diagnostics(&case_diags, source);
     let invalid = runs

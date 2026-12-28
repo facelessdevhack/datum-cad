@@ -71,8 +71,8 @@ use datum_core::geom::{
     FemTool, FemVtu, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
 };
 use datum_fem::assembly::{
-    AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, AssemblyReported, AssemblySolution,
-    Body, Fastener, FastenerKind, InterfaceModel,
+    closed_gap, joint_gaps, AssemblyAnalysis, AssemblyConvergence, AssemblyProblem,
+    AssemblyReported, AssemblySolution, Body, Fastener, FastenerKind, InterfaceModel,
 };
 use datum_fem::{
     Analysis, Bound, CoarseCause, Convergence, ConvergencePolicy, CurvatureRefinement, Engine,
@@ -1154,6 +1154,18 @@ pub(crate) fn structural_assembly(
             f.force,
         );
     }
+    let deflection = 0.1 * closed_gap(case.contact_distance);
+    let mut surfaces: Vec<Vec<[[f64; 3]; 3]>> = Vec::with_capacity(case.members.len());
+    for m in &case.members {
+        let mesh = backend.triangulate(m.part, deflection).map_err(|e| {
+            GeometryError::new(format!(
+                "structural: the surface of member `{}`: {}",
+                m.name, e.message
+            ))
+        })?;
+        let corner = |i: u32| mesh.positions[i as usize];
+        surfaces.push(mesh.tris.iter().map(|t| t.map(corner)).collect());
+    }
     let materials: Vec<Material> = case
         .members
         .iter()
@@ -1233,6 +1245,7 @@ pub(crate) fn structural_assembly(
             geometry: &geometries[i],
             material: &materials[i],
             print: &prints[i],
+            surface: &surfaces[i],
         })
         .collect();
     let fasteners: Vec<Fastener> = case
@@ -1276,6 +1289,7 @@ pub(crate) fn structural_assembly(
             FemInterfaceModel::Tied => InterfaceModel::Tied,
         },
         bonded: case.bonded.clone(),
+        joined: case.joined.clone(),
         fasteners,
         contact_distance: case.contact_distance,
     };
@@ -1617,42 +1631,6 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             g.max_interlayer,
             |m, e| if e.value > m.value { e } else { m },
         );
-    let joints = a
-        .refined
-        .interfaces
-        .iter()
-        .map(|i| {
-            let other = a
-                .coarse
-                .interfaces
-                .iter()
-                .find(|c| (c.a, c.b) == (i.a, i.b));
-            // A gap only where this joint measured one on BOTH levels (contact, faces that
-            // touch in the design): never a `0` for a tied joint or one with only play.
-            let measures =
-                |r: &datum_fem::assembly::InterfaceReport| !r.tied && r.closed_points > 0;
-            let gap = match other {
-                Some(c) if measures(i) && measures(c) => {
-                    Some(if c.max_gap.value > i.max_gap.value {
-                        c.max_gap
-                    } else {
-                        i.max_gap
-                    })
-                }
-                _ => None,
-            };
-            FemJointReport {
-                a: i.a,
-                b: i.b,
-                tied: i.tied,
-                area: i.area,
-                closed_area: i.closed_area,
-                max_gap: gap.as_ref().map(extremum),
-                max_slip: other.map_or(i.max_slip, |c| c.max_slip.max(i.max_slip)),
-                max_pressure: other.map_or(i.max_pressure, |c| c.max_pressure.max(i.max_pressure)),
-            }
-        })
-        .collect();
     let fasteners = a
         .refined
         .fasteners
@@ -1701,10 +1679,55 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
             governing: rep.governing,
             deflection_member: rep.deflection_body,
             joint_gap: rep.joint_gap.as_ref().map(extremum),
-            joints,
+            gaps_missed: rep.gaps_missed.clone(),
+            joints: joint_reports(a),
             fasteners,
         })),
     }
+}
+
+/// The joints of the refined level, one for each two members: the sum of the areas of their places
+/// and the largest gap, slip and pressure of any, on either level.
+fn joint_reports(a: &AssemblyAnalysis) -> Vec<FemJointReport> {
+    let mut joints: Vec<FemJointReport> = Vec::new();
+    for i in &a.refined.interfaces {
+        let same = |j: &FemJointReport| (j.a, j.b) == (i.a, i.b);
+        match joints.iter_mut().find(|j| same(j)) {
+            Some(j) => {
+                j.area += i.area;
+                j.exact_area += i.exact_area;
+                j.closed_area += i.closed_area;
+            }
+            None => joints.push(FemJointReport {
+                a: i.a,
+                b: i.b,
+                tied: i.tied,
+                area: i.area,
+                exact_area: i.exact_area,
+                closed_area: i.closed_area,
+                max_gap: None,
+                max_slip: 0.0,
+                max_pressure: 0.0,
+            }),
+        }
+    }
+    for j in &mut joints {
+        for i in a.coarse.interfaces.iter().chain(&a.refined.interfaces) {
+            if (j.a, j.b) == (i.a, i.b) {
+                j.max_slip = j.max_slip.max(i.max_slip);
+                j.max_pressure = j.max_pressure.max(i.max_pressure);
+            }
+        }
+    }
+    for g in joint_gaps(&a.coarse, &a.refined) {
+        let gap = extremum(&g.envelope());
+        for j in joints.iter_mut().filter(|j| (j.a, j.b) == g.bodies) {
+            if j.max_gap.as_ref().is_none_or(|m| gap.value > m.value) {
+                j.max_gap = Some(gap);
+            }
+        }
+    }
+    joints
 }
 
 /// Write the refined level's fields to `path` (parent directories created).
@@ -1976,6 +1999,16 @@ pub(crate) fn map_error(e: FemError) -> FemOutcome {
             fastener: name,
             detail,
             mesh_size,
+        }),
+        FemError::JointUnderResolved { needed, .. } => {
+            indeterminate(FemIndeterminate::JointMissed {
+                detail: message,
+                needed: Some(needed),
+            })
+        }
+        FemError::JointOutOfReach { .. } => indeterminate(FemIndeterminate::JointMissed {
+            detail: message,
+            needed: None,
         }),
     }
 }

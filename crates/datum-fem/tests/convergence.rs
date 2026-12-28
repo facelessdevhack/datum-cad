@@ -215,12 +215,14 @@ fn the_refined_level_is_finer_inside_a_local_size_box_too() {
         geometry,
         material: &material,
         print: &print,
+        surface: common::surface(geometry),
     };
     let halves = AssemblyProblem {
         bodies: vec![body(&left), body(&right)],
         case: &case,
         interface: InterfaceModel::Tied,
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: Vec::new(),
         contact_distance: 0.3,
     };
