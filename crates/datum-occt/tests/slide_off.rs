@@ -702,3 +702,38 @@ fn a_thin_cap_is_found_at_the_start_and_before_the_first_touch() {
         assert_eq!(up, Fail, "{flange} {cap} {gap}: {why}");
     }
 }
+
+// Value: protects=a carriage on two round rods (`slide`) whose bores are wider at the foot is on them
+// until its foot leaves them: held under a roof met after 16 mm, loose under one after 19;
+// fails_when=a `slide` is read by another rule than a `pivot` (loose after 14 mm); why_new=the
+// measured length was taken for the whole one; seam=none; no_claim=none
+#[test]
+fn a_carriage_on_two_rods_is_read_like_a_hub() {
+    let at = |d: f64, x: f64, z0: f64, z1: f64| {
+        format!(
+            "move(cylinder({d}mm, {}mm, datum_z()), {x}mm, 0mm, {z0}mm)",
+            z1 - z0
+        )
+    };
+    for (roof, right) in [(26.0, Pass), (29.0, Fail)] {
+        let both = |d: f64, z0: f64, z1: f64| [0.0, 40.0].map(|x| at(d, x, z0, z1)).join(", ");
+        let mut body = format!(
+            "    let base = fuse(slab(-20mm, 80mm, -20mm, 20mm, -5mm, 0mm), slab(70mm, 80mm, -20mm, 20mm, -1mm, 50mm), {});
+    let car = cut(slab(-12mm, 52mm, -12mm, 12mm, 2mm, 10mm), fuse({}, {}));
+    let roof = slab(-12mm, 72mm, -12mm, 12mm, {roof}mm, 32mm);\n",
+            both(8.0, -1.0, 20.0),
+            both(8.4, 1.0, 11.0),
+            both(11.0, 1.0, 6.0)
+        );
+        for (name, x) in [("a", 0.0), ("b", 40.0)] {
+            body += &format!(
+                "    slide(provide(base.{name}, Fit {{ d: 8mm }}, {}), provide(car.{name}, Fit {{ d: 8.4mm }}, {}), 0mm, 1mm);\n",
+                at(8.0, x, 2.0, 10.0),
+                at(8.4, x, 2.0, 10.0)
+            );
+        }
+        body += &glued("base", "roof", 1, &format!("71mm, 0mm, {roof}mm"));
+        let [(up, why), (down, _)] = slides_off(&machine(&body, "base, car, roof"), 2);
+        assert_eq!((up, down), (right, Pass), "a roof at {roof}: {why}");
+    }
+}
