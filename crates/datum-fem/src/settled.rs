@@ -102,13 +102,15 @@ pub(crate) fn infill_behind_wall(
     let index = NearestTriangles::new(facets.iter().enumerate().map(|(i, f)| (i, corners(f))));
     let around = mean_around_nodes(mesh, ip_stress);
     let depth = print.shell_depth();
+    // A body without edge zones has no entry at all.
+    let zoned = |n: u32| in_zone.get(n as usize).copied().unwrap_or(false);
     let sideways = material.poisson_ratio / (1.0 - material.poisson_ratio);
     let found: Vec<(f64, Vec3)> = (0..mesh.elements.len())
         .into_par_iter()
         .filter_map(|e| {
             let phi = level_fraction(levels[e]);
             let ids = &mesh.elements[e][..4];
-            if phi <= 0.0 || phi >= 1.0 || ids.iter().all(|&n| in_zone[n as usize]) {
+            if phi <= 0.0 || phi >= 1.0 || ids.iter().all(|&n| zoned(n)) {
                 return None;
             }
             let p = [ids[0], ids[1], ids[2], ids[3]].map(|n| mesh.nodes[n as usize]);
