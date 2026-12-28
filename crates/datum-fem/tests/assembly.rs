@@ -2,7 +2,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{box_geo, engine, pla};
+use common::{box_geo, engine, pla, surface};
 use datum_fem::assembly::{
     assembly_convergence, AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, Body, Fastener,
     FastenerKind, InterfaceModel, JOINT_GAP_FLOOR,
@@ -103,12 +103,14 @@ fn tied_split_cantilever(h: f64, load: f64) -> AssemblyAnalysis {
             geometry: &left,
             material: &m,
             print: &print,
+            surface: surface(&left),
         },
         Body {
             name: "right",
             geometry: &right,
             material: &m,
             print: &print,
+            surface: surface(&right),
         },
     ];
     let problem = AssemblyProblem {
@@ -116,6 +118,7 @@ fn tied_split_cantilever(h: f64, load: f64) -> AssemblyAnalysis {
         case: &case,
         interface: InterfaceModel::Tied,
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: Vec::new(),
         contact_distance: 0.3,
     };
@@ -216,11 +219,13 @@ fn tied_interface_transmits_a_fixture_in_either_member_order() {
                     geometry,
                     material: &m,
                     print: &print,
+                    surface: surface(geometry),
                 })
                 .collect(),
             case,
             interface: InterfaceModel::Tied,
             bonded: Vec::new(),
+            joined: Vec::new(),
             fasteners: Vec::new(),
             contact_distance: 0.3,
         };
@@ -284,17 +289,20 @@ fn lap(interface: InterfaceModel, force: [f64; 3], preload: f64, h: f64) -> Asse
                 geometry: &a,
                 material: &m,
                 print: &print,
+                surface: surface(&a),
             },
             Body {
                 name: "b",
                 geometry: &b,
                 material: &m,
                 print: &print,
+                surface: surface(&b),
             },
         ],
         case: &case,
         interface,
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: vec![Fastener {
             name: "bolt".into(),
             kind: FastenerKind::Bolt {
@@ -433,17 +441,20 @@ fn side_by_side(play: f64, contact_distance: f64) -> AssemblyAnalysis {
                 geometry: &a,
                 material: &m,
                 print: &print,
+                surface: surface(&a),
             },
             Body {
                 name: "b",
                 geometry: &b,
                 material: &m,
                 print: &print,
+                surface: surface(&b),
             },
         ],
         case: &case,
         interface: InterfaceModel::Contact { friction: 0.3 },
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: Vec::new(),
         contact_distance,
     };
@@ -512,23 +523,27 @@ fn screwed_plate(plate: f64, h: f64) -> Result<AssemblyAnalysis, FemError> {
                 geometry: &base,
                 material: &m,
                 print: &print,
+                surface: surface(&base),
             },
             Body {
                 name: "plate",
                 geometry: &lid,
                 material: &m,
                 print: &print,
+                surface: surface(&lid),
             },
             Body {
                 name: "screw",
                 geometry: &screw,
                 material: &m,
                 print: &print,
+                surface: surface(&screw),
             },
         ],
         case: &case,
         interface: InterfaceModel::Contact { friction: 0.3 },
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: vec![Fastener {
             name: "screw-1".into(),
             kind: FastenerKind::PrintedScrew {
@@ -748,12 +763,14 @@ fn seated_screw(
             geometry: &base,
             material: &m,
             print: &print,
+            surface: surface(&base),
         },
         Body {
             name: "screw",
             geometry: &screw,
             material: &m,
             print: &print,
+            surface: surface(&screw),
         },
     ];
     if seat == Seat::Countersunk {
@@ -762,6 +779,7 @@ fn seated_screw(
             geometry: &plate,
             material: &m,
             print: &print,
+            surface: surface(&plate),
         });
     }
     let problem = AssemblyProblem {
@@ -769,6 +787,7 @@ fn seated_screw(
         case: &case,
         interface,
         bonded: Vec::new(),
+        joined: Vec::new(),
         fasteners: vec![Fastener {
             name: "screw-1".into(),
             kind: FastenerKind::PrintedScrew {

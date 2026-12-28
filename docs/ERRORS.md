@@ -911,6 +911,12 @@ emit assembly(base, fillet(lid, 1mm), chamfer(lid, 1mm));   // [E0336] which of 
 (`let done = fillet(lid, 1mm); provide(done.bottom, …)`). For the halves of one body, connect them to
 each other where they were built.
 
+No error: placed copies of a group whose two parts the connector joins (`move(pair, …)` twice, with
+`let pair = union(base, lid)`). It holds inside each copy and joins no copy to another; `datum bom`
+counts its screws and bonds once per copy. The error again: a copy of one of the two parts alone
+beside them, or groups in which the two parts do not stand to each other alike (a second
+`union(base, move(lid, …))` with its lid elsewhere or turned).
+
 #### E0337 — a connector would move a group, not a part (genuinely fires, `check`)
 The interface was provided on a `union` that is a member of the emitted assembly. The assembly takes
 the group apart into its parts, and a connector seats one part, so it has no effect. This is the error
@@ -2168,15 +2174,15 @@ names what was not measured.
 - **`datum simulate` / `--fem`**: a defective case is `E0806`–`E0810`, `E0817` (exit 1, at the
   region or `load_case` to fix — never a ~0 MPa pass); `E0806` / `E0807` are decided on the exact
   geometry before any tool runs, the others on the mesh. A case that cannot be measured is
-  `W0801`–`W0807` or `W0809`, a `joint_gap` obligation that measured nothing `W0808` (exit 3,
+  `W0801`–`W0807`, `W0809` or `W0810`, a `joint_gap` obligation that measured nothing `W0808` (exit 3,
   INDETERMINATE). A MEASURED case can also carry `W0816` (singular edge peaks not counted in the
-  safety factor) — a warning only, no exit-code change.
+  safety factor) or `W0817` (a member without load) — warnings only, no exit-code change.
 - **plain `build` / `verify` / `export`**: every FEM obligation is `W0800` (exit 3) — FEM runs
   only in `datum simulate` and with `--fem` (decision D5).
 
-`W0800`–`W0809` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
-`W0816` is the exception: the case IS measured, the warning only shows what was left out.
-Only `W0802` / `W0803` / `W0805` / `W0806` / `W0808` / `W0809` suggest a source change (a fillet,
+`W0800`–`W0810` are INDETERMINATE results, not defects of the design: exit 3 means "not measured".
+`W0816` and `W0817` are the exceptions: the case IS measured, the warning only shows what was left out.
+Only `W0802` / `W0803` / `W0805` / `W0806` / `W0808` / `W0809` / `W0810` suggest a source change (a fillet,
 a coarser or finer mesh, a larger region, joint faces that touch).
 
 #### E0800 — bad `fixture` / `force` / `load_case` argument (eval)
@@ -2397,7 +2403,9 @@ any threshold on nothing. The obligation is INDETERMINATE (exit 3); the case's o
 are unaffected. `datum simulate` notes `joint gap not measured (W0808)` and, per contact joint
 with only play, `gap not measured (nothing touches in the design)`. Message: `` load case `bend`:
 no joint gap was measured — no face of its 1 contact joint touches in the design on both mesh
-levels (every face pair has more play) … ``. **Fix:** model the joint's faces touching (a seat,
+levels (every face pair has more play) … ``. The same code when one touching joint was not measured
+on both mesh levels and the largest gap of the others is within the limit: `` the gap of joint
+`low`–`up` was not measured on both mesh levels: … `` (a gap that is too large already still fails). **Fix:** model the joint's faces touching (a seat,
 a rest, a dovetail flank modelled without play), or drop the `joint_gap` obligation if the parts
 are not meant to touch.
 
@@ -2428,6 +2436,23 @@ affected: such a screw is analysed with its force unmeasured.)
 written (exit 1; the analysis and the obligations still stand). A printed spring's FEM
 cross-check (`spring_fem`) writes its field the same way and fails the same way, at the spring.
 **Fix:** pass a writable directory.
+
+#### W0810 — a joint that the mesh or the geometry lacks (`simulate` / `--fem`)
+Every joint of an assembly load case must be on both meshes with the area it has in the geometry
+(LANGUAGE.md §9.2, *Which faces are joints*), and a connector must join members that face each other
+within the contact distance. Otherwise the force would not go through the joint: the part behind it
+would show no stress, and the case is INDETERMINATE (exit 3, at the `load_case(...)`). Message:
+
+```text
+[W0810] Warning: load case `press` (part `pair`) is INDETERMINATE: the design joins `plate` and
+`beam` (rest), but no faces of them face each other within 0.450 mm: the force would not go through
+this joint; fix: model the faces of the joint on each other (LANGUAGE.md §9.2, which faces are
+joints), or take the connector out
+```
+
+For a joint or a fastener's face that a mesh lacks the message has its place, its area on the mesh and
+in the geometry, and the mesh size it needs. **Fix:** give `load_case` that mesh size, or model the
+faces on each other.
 
 #### W0800 — FEM obligations not run (plain `build` / `verify` / `export`)
 The design has FEM obligations and the command ran without `--fem`. Each is INDETERMINATE with
@@ -2531,6 +2556,19 @@ ends `; 1 singular edge peak not counted (W0816), the lowest implying 0.56`. **F
 for an idealized support or joint edge (check the real support / joint there). A sharp corner that
 carries load: fillet it — the fillet's finite peak then counts (a sharp corner's real peak
 depends on its actual radius, which the model does not know).
+
+#### W0817 — a member that the load does not reach (`simulate` / `--fem`)
+The case is measured, but a member of the assembly carries no stress at all: no joint passes a force
+to it. The safety factor says nothing about this member. A warning only: verdicts and exit code are
+unchanged. Message:
+
+```text
+[W0817] Warning: load case `press` (part `pair`): the load does not reach member `plate`: it has no
+stress, and the safety factor says nothing about it
+```
+
+**Fix:** none if the member is meant to stay unloaded. Otherwise close the play between the faces that
+should carry, or load the member.
 
 ---
 
@@ -5062,7 +5100,7 @@ leaves it open; what to do is in the table of §9.8.
 
 A FEM obligation (`safety_factor` / `max_deflection`) that is defective or unmeasured carries its
 specific code instead (§4c): `E0801`–`E0810` for a FAIL caused by a defective load case,
-`W0800`–`W0809` for an INDETERMINATE one.
+`W0800`–`W0810` for an INDETERMINATE one.
 
 A `spring_force(site)`, `stop_reaction(site)`, `drive_force(a,b)`, or
 `drive_torque(a,b)` obligation uses the verified effort at the applicable emitted poses.
@@ -5150,7 +5188,7 @@ measured failure — not a false alarm.
 - **`datum simulate FILE [-o DIR]`** — compile, run every FEM load case (Gmsh + FieldCraft), print
   the table, discharge the FEM obligations, write one VTU per case into `DIR`. **1** rejected, a
   defective load case (`E0806`–`E0810`, a fastener that cannot be modelled `E0817`) or a FAILED FEM obligation (or a VTU write failure,
-  `E0811`); **3** a case / obligation not measured (`W0801`–`W0809`); **0** otherwise (also with
+  `E0811`); **3** a case / obligation not measured (`W0801`–`W0810`); **0** otherwise (also with
   no load case). `-o` an existing non-directory → **2** (`E0811`). A result that could not be
   stored in the result cache is a `note:` on stderr, never a failure.
 - **`datum export … --fem` / `build -o … --fem`** write their files FIRST and then run the FEM

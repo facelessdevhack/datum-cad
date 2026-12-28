@@ -127,6 +127,10 @@ impl Bom {
         // An installation first held by another pose of a machine is that machine's.
         let mut installed = vec![0usize; design.standard_parts.len()];
         let mut referenced = vec![false; design.standard_parts.len()];
+        let roots: Vec<_> = emits.iter().filter_map(|&(_, root)| root).collect();
+        // A connector inside placed copies of a group is made once in each.
+        let copies = crate::seating::copies_made(design, &roots);
+        let made = |c: usize| copies.get(&c).copied().unwrap_or(1);
         for (c, connector) in design.connectors.iter().enumerate() {
             let counted = held.as_ref().is_none_or(|h| h.counts_connector(c));
             for index in connector.bought() {
@@ -134,7 +138,7 @@ impl Bom {
                     *seen = true;
                 }
                 if let Some(qty) = installed.get_mut(index).filter(|_| counted) {
-                    *qty += 1;
+                    *qty = qty.saturating_add(made(c));
                 }
             }
         }
@@ -150,7 +154,8 @@ impl Bom {
                 1
             };
             if qty > 0 {
-                *groups.entry(line_key(part)).or_insert(0) += qty;
+                let sum = groups.entry(line_key(part)).or_insert(0);
+                *sum = sum.saturating_add(qty);
             }
         }
         // Each site in a checked design belongs to at least one emitted assembly.
@@ -201,7 +206,8 @@ impl Bom {
                 connector.kind == crate::ir::ConnectorKind::Glued
                     && held.as_ref().is_none_or(|h| h.counts_connector(c))
             })
-            .count();
+            .map(|(c, _)| made(c))
+            .fold(0, usize::saturating_add);
         Bom {
             lines,
             adhesive_joints,
@@ -226,7 +232,9 @@ impl Bom {
 
     /// The total quantity across every line item (the part count).
     pub fn total_qty(&self) -> usize {
-        self.lines.iter().map(|l| l.qty).sum()
+        self.lines
+            .iter()
+            .fold(0, |sum, l| sum.saturating_add(l.qty))
     }
 
     /// Whether the design has no purchasable standard parts (an empty BOM).
