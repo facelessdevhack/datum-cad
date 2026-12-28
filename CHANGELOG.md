@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.9.0] - 2026-12-28
+
+### Changed
+
+- `datum build` and `datum export` write smaller binary STL files by default. When rounding to 32-bit
+  coordinates would lose detail, datum writes the affected file in ASCII and reports `W0517`.
+  Use `--ascii-stl` to request text files explicitly.
+
 ## [0.46.8.0] - 2026-12-28
 
 ### Fixed

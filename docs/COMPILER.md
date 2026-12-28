@@ -158,6 +158,7 @@ crates/datum-occt/    the geometry backend: over the kernel in Rust, or (feature
   src/carriers.cpp           how far apart the whole surfaces are that two faces or edges lie on, by formula, where they run about one axis or along one direction: a disc in its ring has the same gap everywhere, and the search of crossings.cpp could leave no pair of pieces out
   src/chords.cpp             a curve as Bezier spans (an offset curve by the spline of step_file.cpp), and how far it lies beside its chords at most, by the hull of its poles and never by a few places on it: where a face ends in the parameters of its surface (sheet.cpp), and whether an edge leaves a region (tests/chords.rs)
   src/lost_lines.cpp         the lines a boolean lost: places where faces cross and no line cuts both of them, or the pieces on both sides of it go the same way, and pieces missing from a face; and the edges drawn there (or the poles of a ball turned away) before the boolean is made again
+  src/written/stl.rs         binary print STL for both kernels, rounding checks and full-precision ASCII fallback (W0517)
   src/written.rs             the one way a STEP or STL is written: staged, counted against the shape (`step_count`; triangles), then named (E0518)
   src/step_file.cpp          splines in the place of what the kernel's STEP writer has no word for (offset curves and what is swept from them), measured within 1e-4 mm
   src/meshed.cpp             the triangles of an STL or 3MF: a face without any is an error, not a hole, unless its edges fall together
@@ -800,9 +801,10 @@ native build with "permission denied".
   rewrite — it must stay byte-identical except a reviewed intended-change list.
 - **Export bytes golden** — `crates/datum-cli/tests/cli_export_bytes_golden.rs` pins the
   SHA-256 of every file `datum export` writes for every example, with the geometry cache
-  empty and filled. The bytes depend on the kernel, so there is one snapshot per
-  version of the kernel (`golden/snapshots/export_bytes_occt_<version>.snap`; recorded: 7.9.2 of
-  OpenCASCADE and `8.0.2-rust` of the kernel in Rust). With a version that has none the test
+  empty and filled. The snapshots under `golden/snapshots/` depend on the kernel and mode.
+  `export_bytes_occt_<version>.snap` pins the original `--ascii-stl` output for OpenCASCADE 7.9.2 and
+  `8.0.2-rust`. `export_bytes_auto_occt_<version>.snap` pins the default for `8.0.2-rust`.
+  With no recording for a mode and kernel the test
   only compares the two runs, passes, and prints `NOT CHECKED` with the command that records a
   snapshot. After an
   INTENDED change:
