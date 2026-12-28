@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.24.0] - 2026-12-28
+
+### Added
+
+- **A design can require where a part is**, in an `obligation`: `point_distance` (a place on a part, at one drive position or over the whole motion),
+  `frame_angle` (a part never turns) and `backtrack` (a part only ever goes one way). It is proven over the whole motion, not sampled, and assumes joints
+  without play. A failure says how far off the place is, in which direction and where the drive stands. What cannot be shown is undecided, never a pass
+  (`LANGUAGE.md` §9.8).
+- `datum check` decides them without geometry; `verify` and `assembly` say the same line. A broken one also stops `build -o`, `export` and
+  `assembly -o` before anything is written, unless `--no-check-obligations` is given (`build`, `export`).
+- New errors E0787 (no place or no direction), E0788 (no joint that drives) and E0789 (drive position outside its range).
+
 ## [0.46.23.0] - 2026-12-28
 
 ### Fixed
