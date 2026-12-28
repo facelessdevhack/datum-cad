@@ -142,10 +142,10 @@ pub struct Found {
     /// what is known of its faces, its `fp` ([`Found::is_compared`]) or [`failed_check`] of it. It
     /// stands here because a datum that knows nothing of it takes `parts` off every part it saves.
     pub parts: Option<String>,
-    /// `datum` / `checks` of an assembly: the parameter checks (`<param>=<value>`) that have not passed
-    /// since a part or the parameters document changed. The first push of an export with one of them
-    /// that finds every part right runs them.
-    pub checks_owed: BTreeSet<String>,
+    /// `datum` / `passed` of an assembly: the parameter checks (`<param>=<value>`) that have passed
+    /// for the parts and values it was saved with (`parts`). Every other check of an export is
+    /// owed: the first push that finds every part right runs them.
+    pub passed: BTreeSet<String>,
     /// `datum` / `export` (an older export's identity) and `datum` / `parameters`.
     pub export: Option<String>,
     pub parameters: Option<String>,
@@ -177,6 +177,16 @@ impl Found {
     /// part as current, marks included, so nothing else tells.
     pub fn is_compared(&self) -> bool {
         self.fp.is_some() && self.parts == self.fp
+    }
+
+    /// Whether a push of `wanted` does no more to this part than hold it against its new build
+    /// ([`Found::is_compared`]): nothing that a parameter check reads changes by that.
+    pub fn only_compared(&self, wanted: &Wanted) -> bool {
+        wanted.kind == "part"
+            && !self.is_compared()
+            && self.fp.as_deref() == Some(wanted.fp.as_str())
+            && !self.hand_edited()
+            && !self.lost
     }
 
     /// Whether a part is datum's whole build of its `fp`, saved although its check failed
