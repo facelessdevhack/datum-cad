@@ -195,7 +195,7 @@ impl<'a> Machine<'a> {
                 "pairs_left_out": 0,
                 "pairs": [],
                 "out_of_range": [],
-                "not_closed_at": [],
+                "not_closed_at_drive": [],
             });
             self.record("motion", self.span(0), value);
         }
@@ -226,8 +226,8 @@ impl<'a> Machine<'a> {
             let value = json!({
                 "degrees_of_freedom": found.degrees,
                 "drives": ids(drives),
-                "free": ids(&found.free),
-                "free_settled_by_springs": settled && !found.free.is_empty(),
+                "free_joints": ids(&found.free),
+                "free_joints_settled_by_springs": settled && !found.free.is_empty(),
                 "not_held": not_held,
             });
             self.record("freedom", self.span(0), value);

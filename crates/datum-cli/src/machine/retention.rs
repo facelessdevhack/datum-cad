@@ -47,21 +47,21 @@ impl Machine<'_> {
         in_the_way.sort_unstable();
         in_the_way.dedup();
         let in_the_way: Vec<Value> = (in_the_way.into_iter())
-            .map(|m| json!({ "part": self.name(m), "within_mm": mm(r.slid.meets(m)) }))
+            .map(|m| json!({ "part": self.name(m), "met_within_mm": mm(r.slid.meets(m)) }))
             .collect();
         let value = json!({
             "part": self.name(r.member),
             "partner": self.name(r.claim.partner),
             "connector": connector.map(|c| c.kind.name()),
             "joint": connector.and_then(|c| c.kind.mech_joint()).map(|j| self.joint_name(j)),
-            "held_against": way,
+            "way_out": way,
             "direction": exact_all(r.claim.axis),
             "status": status(r.status),
             "reason": r.detail,
             "held_by": r.holder.map(|m| self.name(m)),
             "in_the_way": in_the_way,
-            "guide_holds_over_mm": mm(r.slid.held),
-            "off_after_mm": mm(r.slid.off),
+            "on_guide_for_mm": mm(r.slid.held),
+            "off_after_mm": mm(r.slid.off.filter(|_| r.status == Status::Fail)),
             "tested_mm": mm(r.slid.tested),
             "tested_deg": mm(r.slid.turned.map(f64::to_degrees)),
         });

@@ -46,7 +46,7 @@ pub struct Joint {
     /// or travels along: `None` for a path, which has none.
     pub point: Option<[f64; 3]>,
     pub axis: Option<[f64; 3]>,
-    /// Its coordinate there (mm or radians), a turn as its range counts it.
+    /// Its coordinate there (mm or radians), a turn as its range counts it. A `rest` has none.
     pub value: Option<f64>,
     pub span: Span,
 }
@@ -76,7 +76,8 @@ pub fn joints(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> V
                 axis: frame
                     .filter(|_| !matches!(spec.kind, MechKind::PathRail { .. }))
                     .map(|f| std::array::from_fn(|i| f.rot[i][2])),
-                value: values.get(joint).copied().flatten(),
+                value: (values.get(joint).copied().flatten())
+                    .filter(|_| spec.kind != MechKind::Rest),
                 span: spec.span,
             })
         })

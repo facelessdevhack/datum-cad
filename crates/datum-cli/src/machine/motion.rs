@@ -32,7 +32,7 @@ impl Machine<'_> {
                 let other = Scale::of(self.design, k);
                 json!({
                     "joint": self.joint_name(k),
-                    "at": scale.value(q),
+                    "at_drive": scale.value(q),
                     "value": other.value(v),
                     "unit": other.unit(),
                 })
@@ -61,7 +61,7 @@ impl Machine<'_> {
             "pairs_left_out": all - listed.len(),
             "pairs": listed,
             "out_of_range": out_of_range,
-            "not_closed_at": s.unsolved.iter().map(|&q| scale.value(q)).collect::<Vec<_>>(),
+            "not_closed_at_drive": s.unsolved.iter().map(|&q| scale.value(q)).collect::<Vec<_>>(),
         });
         self.record("motion", self.design.mech_joints[s.joint].span, value);
     }
@@ -124,11 +124,11 @@ impl Machine<'_> {
             "b": self.name(b),
             "status": status(verdict),
             "reason": reason,
-            "collides_at": collides.and_then(|p| p.at).map(|q| scale.value(q)),
+            "collides_at_drive": collides.and_then(|p| p.at).map(|q| scale.value(q)),
             "clear_between_samples": certified,
             "clearance_required": asked,
-            "gap_mm": seen.map(exact),
-            "gap_at": at.map(|at| scale.counted(at)),
+            "smallest_gap_mm": seen.map(exact),
+            "smallest_gap_at_drive": at.map(|at| scale.counted(at)),
             "gap_at_least_mm": least.map(exact),
         }))
     }
@@ -148,7 +148,7 @@ impl Machine<'_> {
                 "drive": Value::Null,
                 "step": Value::Null,
                 "steps": Value::Null,
-                "at": Value::Null,
+                "drive_value": Value::Null,
                 "unit": Value::Null,
                 "status": status(Status::Indeterminate),
                 "reason": why,
@@ -215,7 +215,7 @@ impl Machine<'_> {
                 "drive": self.joint_name(s.joint),
                 "step": step,
                 "steps": steps,
-                "at": scale.value(pose.q),
+                "drive_value": scale.value(pose.q),
                 "unit": scale.unit(),
                 "status": status(verdict),
                 "reason": reason,

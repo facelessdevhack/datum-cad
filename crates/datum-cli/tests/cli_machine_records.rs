@@ -162,7 +162,7 @@ fn main() {{ process fdm; emit m(); }}",
                 ),
                 (i + 1, steps)
             );
-            assert!((number(&pose["at"]) - q).abs() < NEAR, "{pose}");
+            assert!((number(&pose["drive_value"]) - q).abs() < NEAR, "{pose}");
             let (a, b) = four_bar(built + q);
             assert_eq!(flat(pose, "ground"), ([0.0, 0.0], 0.0));
             assert!(
@@ -259,7 +259,7 @@ fn main() {{ process fdm; emit m(); }}",
     }
     let motion = of_kind(&all, "motion")[0];
     assert_eq!(motion["status"], "fail", "{motion}");
-    let open = motion["not_closed_at"].as_array().expect("values");
+    let open = motion["not_closed_at_drive"].as_array().expect("values");
     // (The travel is counted from where the crank is drawn.)
     assert!(open.iter().all(|q| number(q) > 10.7), "{open:?}");
     let pairs = motion["pairs"].as_array().expect("pairs");
@@ -418,7 +418,10 @@ fn the_records_of_a_machine_are_the_stored_ones() {
             }
         }
         for pair in r["pairs"].as_array_mut().into_iter().flatten() {
-            let (gap, least) = (number(&pair["gap_mm"]), number(&pair["gap_at_least_mm"]));
+            let (gap, least) = (
+                number(&pair["smallest_gap_mm"]),
+                number(&pair["gap_at_least_mm"]),
+            );
             assert!(least <= gap && gap < least + 0.05, "{pair}");
             pair["gap_at_least_mm"] = "a number".into();
         }
@@ -484,13 +487,16 @@ fn what_fails_is_told_with_its_reason() {
         "{motion}"
     );
     // (The lever's edge is 4 mm off its middle line; it meets the post's far lower corner first.)
-    let at = number(&hit["collides_at"]);
+    let at = number(&hit["collides_at_drive"]);
     let touches = 11_f64.atan2(15.0).to_degrees() - (4.0 / 15_f64.hypot(11.0)).asin().to_degrees();
     assert!(
         (touches..touches + 1.0).contains(&at),
         "{at}, not from {touches} on"
     );
-    assert!(hit["gap_mm"].is_null() && hit["gap_at"].is_null(), "{hit}");
+    assert!(
+        hit["smallest_gap_mm"].is_null() && hit["smallest_gap_at_drive"].is_null(),
+        "{hit}"
+    );
     // The poses are told all the same.
     assert_eq!(of_kind(&all, "pose").len(), 2);
 
@@ -503,7 +509,7 @@ fn what_fails_is_told_with_its_reason() {
         *r.unwrap_or_else(|| panic!("{s}: {claims:?}"))
     });
     assert_eq!(
-        (&up["part"], &up["held_against"]),
+        (&up["part"], &up["way_out"]),
         (&"lever".into(), &"slide-off".into())
     );
     assert_eq!(up["direction"], serde_json::json!([0.0, 0.0, 1.0]));
@@ -512,7 +518,7 @@ fn what_fails_is_told_with_its_reason() {
     assert!(up["held_by"].is_null() && up["reason"].is_string(), "{up}");
     assert_eq!(down["held_by"], "base", "{down}");
     // Down it is 0.5 mm to the base.
-    let within = number(&down["in_the_way"][0]["within_mm"]);
+    let within = number(&down["in_the_way"][0]["met_within_mm"]);
     assert!((0.5..1.1).contains(&within), "{down}");
     let freedom = of_kind(&all, "freedom")[0];
     assert_eq!(freedom["not_held"][0]["part"], "lever", "{freedom}");

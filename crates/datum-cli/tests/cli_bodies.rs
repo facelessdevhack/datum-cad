@@ -167,7 +167,9 @@ fn a_body_moved_by_its_pose_is_the_body_built_there() {
         let pose = (poses.iter())
             .find(|p| {
                 p["drive"] == "pivot #0"
-                    && p["at"].as_f64().is_some_and(|q| (q - value).abs() < 1e-9)
+                    && p["drive_value"]
+                        .as_f64()
+                        .is_some_and(|q| (q - value).abs() < 1e-9)
             })
             .unwrap_or_else(|| panic!("{poses:?}"));
         let (there, said) = built(at);
