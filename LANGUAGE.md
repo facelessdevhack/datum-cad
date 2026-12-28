@@ -2629,7 +2629,12 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   beside `chamfer(lid, …)`, two moved copies) are `E0336`: provide the interface on the one that is
   meant. Not so where each of them holds both parts in a group of its own (two moved copies of
   `union(base, lid)`) in which the two parts stand to each other alike: the connector holds inside
-  each, and `datum bom` counts its screws and bonds once per copy. A connector on a `union` that is itself a member places nothing, because the assembly takes
+  each, and `datum bom` counts its hardware and bonds once per copy. In general `datum bom` counts a
+  connector's hardware (screw, washer, nut, insert, a panel mount's norm nut, adhesive) once for every
+  place where the finished machine has its two mate frames in each other, however the parts came
+  there (`move`, `rotate`, `mirror`, every pattern, groups, one by one). One place reached twice is
+  one. Too many copies to follow are `E0359`.
+  A connector on a `union` that is itself a member places nothing, because the assembly takes
   the group apart: where it would move or turn the group from where it was built it is `E0337`.
   Provide the interface on one of its parts and connect the others to that one, or make one body of
   them with `fuse`. A group that was built where its connector puts it is accepted as it is.

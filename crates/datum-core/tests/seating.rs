@@ -1840,3 +1840,138 @@ fn a_copy_reached_along_two_unions_is_counted_once() {
         );
     }
 }
+
+/// (screws and other bought parts, bonds) that the bill of materials has for the accepted design.
+fn billed(body: &str) -> (usize, usize) {
+    let r = design(body);
+    assert!(r.accepted(), "{body}: {:?}", r.diagnostics);
+    let design = r.design.as_ref().expect("an IR");
+    let bom = datum_core::bom::Bom::of_emits(design, &r.emits);
+    (bom.total_qty(), bom.adhesive_joints)
+}
+
+// Value: protects=each place with both parts joined has its hardware in the bill once, for patterns, mirrors and the pair beside its copies; fails_when=a connector is counted once, a pattern does not multiply, or the pair and its copy share one count; why_new=#435 and #440, earlier copy tests had no pattern and no pair beside its copy; seam=none; no_claim=none
+#[test]
+fn patterns_mirrors_and_a_pair_beside_its_copy_have_their_hardware() {
+    let row = "linear_pattern(pair, 2, 100mm, datum_z())";
+    let ring = "circular_pattern(pair, 6, 90mm, datum_z())";
+    let both = "pair, move(pair, 50mm, 0mm, 0mm)";
+    for (members, places) in [
+        (both.to_string(), 2),
+        (row.to_string(), 2),
+        (ring.to_string(), 6),
+        (format!("circular_pattern({row}, 3, 300mm, datum_z())"), 6),
+        (format!("{row}, move({ring}, 0mm, 500mm, 0mm)"), 8),
+        (
+            "pair, mirror(move(pair, 50mm, 0mm, 0mm), 1, 0, 0)".to_string(),
+            2,
+        ),
+        (format!("{both}, move(union({both}), 0mm, 90mm, 0mm)"), 4),
+        ("union(pair), pair".to_string(), 1),
+        (
+            "base, lid, union(move(base, 50mm, 0mm, 0mm), move(lid, 50mm, 0mm, 12mm))".to_string(),
+            2,
+        ),
+    ] {
+        let emit = format!("    emit assembly({members});\n");
+        assert_eq!(billed(&format!("{BOLTED}{emit}")), (places, 0), "{members}");
+    }
+}
+
+// Value: protects=washer, nut, adhesive and a panel mount's nut are counted at every place, as the screw is; fails_when=only the screw is multiplied; why_new=no copy test had other hardware than a screw or a bond; seam=none; no_claim=none
+#[test]
+fn every_piece_of_hardware_is_counted_at_every_place() {
+    let stack = BOLTED.replace(
+        "cap_screw(M3, 10)",
+        "cap_screw(M3, 25), plain_washer(M3), hex_nut(M3)",
+    );
+    let emit = "    emit assembly(pair, linear_pattern(move(pair, 50mm, 0mm, 0mm), 3, 100mm, datum_z()));\n";
+    assert_eq!(billed(&format!("{stack}{emit}")), (12, 0));
+    assert_eq!(billed(&format!("{BASE_AND_LID}{GLUED}{emit}")), (0, 4));
+}
+
+// Value: protects=a copy with only one of the parts, or with loose parts, adds no hardware; fails_when=any copy of a side counts; why_new=pins the limit of the count; seam=none; no_claim=none
+#[test]
+fn a_copy_without_the_joint_adds_no_hardware() {
+    for members in [
+        "pair, move(lid, 50mm, 0mm, 0mm)",
+        "pair, linear_pattern(base, 4, 100mm, datum_z())",
+        "base, lid, union(move(base, 50mm, 0mm, 0mm), move(lid, 90mm, 0mm, 0mm))",
+    ] {
+        let r = design(&format!("{BOLTED}    emit assembly({members});\n"));
+        let design = r.design.as_ref().expect("an IR");
+        let bom = datum_core::bom::Bom::of_emits(design, &r.emits);
+        assert_eq!(bom.total_qty(), 1, "{members}");
+    }
+}
+
+// Value: protects=a panel mount's norm nut is counted once per mount and per copy; fails_when=it stays a loose part that counts once however often it is installed; why_new=no test had a copied or shared panel nut; seam=none; no_claim=does not check that the nut fits
+#[test]
+fn a_panel_nut_is_counted_at_every_mount() {
+    let start = "struct P { d: Length, t: Length }
+fn main() {
+    process fdm;
+    let n = hex_nut(M8);
+    let p = box(60mm, 30mm, 4mm);
+    let q = box(10mm, 10mm, 10mm);
+    let r = box(10mm, 10mm, 12mm);
+    panel_mount(provide(p.one, P { d: 8mm, t: 2mm }, move(box(1mm, 1mm, 1mm), 15mm, 15mm, 4mm)),
+                provide(q.flange, P { d: 8mm, t: 2mm }, q), n);
+    panel_mount(provide(p.two, P { d: 8mm, t: 2mm }, move(box(1mm, 1mm, 1mm), 45mm, 15mm, 4mm)),
+                provide(r.flange, P { d: 8mm, t: 2mm }, r), n);\n";
+    for (members, nuts) in [
+        ("p, q, r", 2),
+        ("p, q, r, move(union(p, q, r), 0mm, 50mm, 0mm)", 4),
+    ] {
+        let r = compile(&format!("{start}    emit assembly({members});\n}}\n"));
+        assert!(r.accepted(), "{members}: {:?}", r.diagnostics);
+        let bom = datum_core::bom::Bom::of_emits(r.design.as_ref().expect("an IR"), &r.emits);
+        assert_eq!(bom.total_qty(), nuts, "{members}");
+    }
+}
+
+// Value: protects=a place is counted once however it is reached and also when its two parts were moved there one by one; a mirrored part far from its mate adds none; fails_when=only the joints of groups are counted, or one place is counted for each path; why_new=five designs of a second reader that #435's tests had not; seam=none; no_claim=none
+#[test]
+fn places_are_counted_in_the_finished_machine() {
+    let chain = "intersect(intersect(pair, union(pair)), union(intersect(pair, union(pair))))";
+    for (members, places) in [
+        (
+            "base, lid, move(base, 50mm, 0mm, 0mm), move(lid, 50mm, 0mm, 12mm)",
+            2,
+        ),
+        (
+            "base, lid, union(mirror(base, 1, 0, 0), move(lid, 90mm, 0mm, 12mm))",
+            1,
+        ),
+        ("pair, linear_pattern(pair, 2, 100mm, datum_z())", 2),
+        ("pair, move(pair, 0mm, 0mm, 0mm)", 1),
+        (
+            "base, lid, mirror(base, 1, 0, 0), mirror(move(lid, 0mm, 0mm, 12mm), 1, 0, 0)",
+            2,
+        ),
+        ("intersect(pair, union(pair))", 1),
+        (chain, 1),
+    ] {
+        let emit = format!("    emit assembly({members});\n");
+        assert_eq!(billed(&format!("{BOLTED}{emit}")), (places, 0), "{members}");
+    }
+}
+
+// Value: protects=more places than can be followed are an error, not a number; fails_when=a count saturates or is printed; why_new=nested patterns gave 18446744073709551615 screws; seam=none; no_claim=the number up to which a list is still made
+#[test]
+fn too_many_places_are_an_error_not_a_number() {
+    let mut body = String::from(BOLTED);
+    let mut last = "pair".to_string();
+    for (i, spacing) in [100, 1_000_000, 10_000_000].into_iter().enumerate() {
+        body += &format!("    let p{i} = linear_pattern({last}, 10000, {spacing}mm, datum_z());\n");
+        last = format!("p{i}");
+    }
+    let r = design(&format!("{body}    emit assembly({last});\n"));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let bom = datum_core::bom::Bom::of_emits(r.design.as_ref().expect("an IR"), &r.emits);
+    assert_eq!(bom.error().and_then(|e| e.code).as_deref(), Some("E0359"));
+
+    let many = "    let row = linear_pattern(pair, 100, 100mm, datum_z());
+    emit assembly(linear_pattern(row, 1000, 100000mm, datum_z()));\n";
+    assert_eq!(billed(&format!("{BOLTED}{many}")), (100_000, 0));
+}
