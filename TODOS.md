@@ -625,23 +625,16 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
   as trusted declarations._  
   _Source: issue #28 verdicts /ship review (2026-12-11)._
 
-- **[P2] The groove escape sweep is sampled and has no budget**  
+- **[P2] The groove escape sweep has no sample budget**  
   **Priority:** P2  
-  When a groove capture's proven length runs out with nothing in the way, `retention.rs`
-  (~1903) keeps sweeping until the carriage's box clears the guide's, in steps of up to
-  0.5 mm, with no sample budget. A stop thinner than a step can fall between samples and give a
-  false `E0366` (a false failure, never a false pass), and a very long guide costs one kernel
-  query per step.  
-  _Fix: bound the samples and require a continuous clearance (`continuous_slide_status`) before
-  reporting a slide-off; otherwise INDETERMINATE._  
-  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11);
-  found at the review cap, not fixed in this PR._
+  Past a groove capture's proven length, `retention/slide_off.rs` (`axial_sweep_once`) samples until
+  the carriage is clear of the guide, in steps of up to 0.5 mm, with no sample budget: a very long guide
+  costs one kernel query per step. A slide-off is only reported where the way is certified free.  
+  _Fix: bound the samples, and report INDETERMINATE beyond the bound._  
+  _Source: issue #28 verdicts /ship review, Codex read-only final review (2026-12-11)._
 
 - **[P3] Smaller notes from the read-only final review**  
   **Priority:** P3  
-  - `retention.rs` ~1902: the lower-bound sweep includes untraced screwed riders, so a rider
-    that hits a stop within the proven length gets the "beyond the length its tenon is proven
-    held" reason instead of the rider explanation (W0771). The verdict is still INDETERMINATE.
   - `insertion.rs` `SLIDE_SLAB_MIN_MM` (1e-7 mm) equals OCCT's `Precision::Confusion`; a cut
     that snaps onto a coplanar face could leave up to about tolerance × area unaccounted
     (about 0.05 mm³ for a 700 mm plate).
@@ -828,11 +821,13 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103, #110, #138, #139, #142, #143, #148,
 #149, #151, #153 to #155, #157, #172, #178, #179, #184 to #186, #195 to #199, #203, #208, #217, #218, #220, #231, #232, #234, #239, #243, #244, #246,
-#258, #260, #264, #266, #271, #295, #304, #318, #319, #322, #324, #327, #328, #330, #331, #333, #337, #338, #340, #341, #343 to #347, #352 to #354,
-#356, #358, #359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402. Worst first:
-wrong geometry or results that pass ().
+#258, #260, #264, #266, #271, #295, #304, #318, #319, #322, #324, #327, #328, #333, #338, #340, #341, #343 to #347, #352 to #354, #356, #358, #359,
+#361, #363 to #365, #367, #368, #371, #372, #374 to #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402. Worst first: wrong geometry or
+results that pass ().
 
 ## Completed
+
+- **[P2] Fusion push: checks, deletions, rebuilds (#330, #331, #337, #370)** — **Completed:** v0.46.12.0 (2026-12-28). The assembly document keeps the checks that passed with the parts and the scripts they ran on, documents that cannot be told apart are named and not called removed, and held values are left out of `structure`.
 
 - **[P3] An unreliable test of the viewer's log (#401)** — **Completed:** v0.46.11.0 (2026-12-28). The lines are caught by one subscriber for the whole test program and kept for each thread, so a test beside it cannot switch them off.
 

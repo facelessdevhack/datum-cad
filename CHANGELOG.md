@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.13.0] - 2026-12-28
+
+### Fixed
+
+- **`datum assembly` calls a hub or carriage loose only when it really comes off its pin or guide, and no longer misses a thin stop** (#363). It judges
+  the finished shape: a guide glued together from several parts counts whole, a hub with a counterbore is no longer called loose, and how long the
+  locators are no longer decides anything.
+- **A part is no longer called held** where only a thin end of the pin is left in a hub with a slot, or where the play lets it move past its stop. What
+  cannot be shown is `INDETERMINATE` (exit 3, the part's line starts with `UNPROVEN`) and says why.
+
+## [0.46.12.0] - 2026-12-28
+
+### Changed
+
+- **The assembly document in Fusion says which parameter checks have passed**, instead of which are owed. A check counts only for the state of the parts it
+  ran on and for the values it asked for; everything else is owed, also a check that was added to a design that is already pushed (#331, #337). **Every
+  pushed design with `--param-check` runs its checks once more with the first push after this update.**
+
+### Fixed
+
+- **`datum fusion-push` never tells to delete a document that may be in use.** Where two documents could be the same part it names both and says that it
+  cannot tell them apart (#370).
+- **A part whose held value changed is updated, not rebuilt** (#330).
+
 ## [0.46.11.0] - 2026-12-28
 
 ### Fixed
