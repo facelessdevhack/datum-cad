@@ -6,7 +6,7 @@
 //! contact is provisional until the kernel checks its bearing and interference.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::{self, AssemblyGraph, SolveResult, Transform};
 use crate::diag::{Diagnostic, Label};
@@ -171,6 +171,8 @@ pub struct Equilibrium {
     /// The members a neutral mode moves (ascending): where they stand is the modeled
     /// coordinate kept, not a consequence of the loops, drivers or springs.
     pub neutral_members: Vec<usize>,
+    /// The joints that move with a neutral mode (ascending): nothing decides their coordinate.
+    pub neutral_joints: Vec<usize>,
     pub residuals: Residuals,
     loaded_flexure_drives: Vec<usize>,
 }
@@ -1742,7 +1744,7 @@ impl Model<'_> {
         }
         pose.coords = coords;
         pose.residual = report.residuals.closure;
-        pose.neutral = Some(report.neutral);
+        pose.neutral = Some(report.neutral.coordinates);
         Ok(Equilibrium {
             pose,
             solved,
@@ -1750,7 +1752,8 @@ impl Model<'_> {
             drivers: report.drivers,
             stability: report.stability,
             critical: report.critical,
-            neutral_members: report.neutral_members,
+            neutral_members: report.neutral.members,
+            neutral_joints: report.neutral.joints,
             residuals: report.residuals,
             loaded_flexure_drives: report.loaded_flexure_drives,
         })
@@ -2078,16 +2081,21 @@ fn critical_tangent(diff: &Linearization, system: &System<'_>) -> Vec<Vec<f64>> 
         .null(diff.gradient.len())
 }
 
-/// The members and the joint coordinates the neutral modes move.
-type Neutrals = (Vec<usize>, Vec<(usize, usize)>);
+/// What the neutral modes move, ascending.
+#[derive(Default)]
+struct Undecided {
+    members: Vec<usize>,
+    joints: Vec<usize>,
+    /// Joint and component of each.
+    coordinates: Vec<(usize, usize)>,
+}
 
 struct Report {
     stops: Vec<StopState>,
     drivers: Vec<DriverEffort>,
     stability: Stability,
     critical: usize,
-    neutral_members: Vec<usize>,
-    neutral: Vec<(usize, usize)>,
+    neutral: Undecided,
     residuals: Residuals,
     loaded_flexure_drives: Vec<usize>,
 }
@@ -2187,8 +2195,7 @@ impl Model<'_> {
 
         self.check_seated_reactions(sample, diff, &working, &system)?;
 
-        let (stability, critical, (neutral_members, neutral)) =
-            self.stability(ramp, x, sample, diff, &system)?;
+        let (stability, critical, neutral) = self.stability(ramp, x, sample, diff, &system)?;
         let mut stops = Vec::new();
         for (i, (((s, &frames), &gap), &active)) in self
             .stops
@@ -2286,7 +2293,6 @@ impl Model<'_> {
             drivers,
             stability,
             critical,
-            neutral_members,
             neutral,
             residuals,
             loaded_flexure_drives,
@@ -2379,14 +2385,14 @@ impl Model<'_> {
         base_sample: &Sample,
         diff: &Linearization,
         system: &System<'_>,
-    ) -> Result<(Stability, usize, Neutrals), Diagnostic> {
+    ) -> Result<(Stability, usize, Undecided), Diagnostic> {
         let ambiguous = |why| self.error(why, "E0843");
         // Positive reaction gives positive first variation for a separating
         // direction. The remaining critical space needs positive curvature.
         // Include weak contacts only for the unilateral feasibility tests.
         let tangent = critical_tangent(diff, system);
         if tangent.is_empty() {
-            return Ok((Stability::StrictMinimum, 0, Neutrals::default()));
+            return Ok((Stability::StrictMinimum, 0, Undecided::default()));
         }
         self.check_branch_rank(ramp, (x, base_sample, diff), &tangent, system)?;
         let reduced = self
@@ -2455,21 +2461,30 @@ impl Model<'_> {
             return Err(self.error("a neutral direction changes a spring, stop, load, or closure; prescribe the driver or add a restoring load path", "E0843"));
         }
         if modes.is_empty() {
-            Ok((Stability::StrictMinimum, tangent.len(), Neutrals::default()))
+            Ok((
+                Stability::StrictMinimum,
+                tangent.len(),
+                Undecided::default(),
+            ))
         } else {
-            let along = |i: usize| modes.iter().any(|mode| mode[i].abs() > RANK_TOL);
-            let moving: Vec<usize> = (0..x.len()).filter(|&i| along(i)).collect();
-            let mut moved: Vec<usize> = (moving.iter())
+            let moving: BTreeSet<usize> = (modes.iter())
+                .flat_map(|mode| mode.iter().enumerate())
+                .filter(|(_, v)| v.abs() > RANK_TOL)
+                .map(|(i, _)| i)
+                .collect();
+            let members: BTreeSet<usize> = (moving.iter())
                 .flat_map(|&i| self.walk.moved_by(i))
                 .collect();
-            moved.sort_unstable();
-            moved.dedup();
-            let joints = (moving.iter()).filter_map(|&i| self.walk.coordinates.get(i).copied());
-            let joints = joints.collect();
+            let of = |&i: &usize| self.walk.coordinates.get(i).copied();
+            let neutral = Undecided {
+                members: members.into_iter().collect(),
+                joints: self.walk.joints_moved_by(&moving),
+                coordinates: moving.iter().filter_map(of).collect(),
+            };
             Ok((
                 Stability::DecoupledNeutral { modes: modes.len() },
                 tangent.len(),
-                (moved, joints),
+                neutral,
             ))
         }
     }

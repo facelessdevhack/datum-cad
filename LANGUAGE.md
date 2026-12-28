@@ -2657,6 +2657,16 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
   do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only
   to a nested disc rides out with it).
+- **Loose parts in a group.** A connector holds the body that its interface is on, not all of the member that
+  this body is in. In a `union` that is moved as a whole, and in a pattern (each copy is a body), each part that
+  is made needs connectors that hold it, as if `assembly(…)` listed it by itself; else `datum assembly` names it
+  as LOOSE. `attach` holds only from a made body to a bought one, other connectors both ways; the assembly is held where
+  all bodies are reached from one of them, whichever is listed first. Where there is none, the ground is the body
+  listed first (a bought one that only an `attach` is on is passed over, and so is one of a group that no
+  connector is on), and what it does not reach is named. A `fuse` is one body, and
+  so is a group that is bought as a whole. What only sits in a `nest` or a dovetail in such a group is
+  `UNPROVEN` (exit 3), and whether a hub or a carriage slides off its pin or guide there is not measured: list
+  the parts one by one.
 - **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
   direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
   part swept out along the nest axis must hit a member anchored to ground without it (never the
@@ -4059,7 +4069,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   part. A `union(part, field)` that is moved as a whole is printed without the field, and without an import in
   it in any design (what is bought is in no print file); a `fuse` of both is one body, printed whole
   (`W0492`); a hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part
-  (`E0782` when the second operand is not a reference).
+  (`E0782` when the second operand is not a reference), and holds nothing that is made: not a part that is moved
+  as one group with the reference, nor two parts to each other that both have it.
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
   directly or through other reference geometry) is on that part from the start: it goes where the part
@@ -4815,8 +4826,8 @@ fn main() {
 - Of several emitted assemblies each one that has the places is judged, and the worst counts. The report says which `emit` it
   is, counted from 1 in the order they run, bought parts included.
 - They need no geometry, so `datum check` decides them, and exits `1` where one is broken. What it cannot decide it counts as
-  deferred; `datum verify` and `datum assembly` say it as INDETERMINATE. Where one is broken `build -o`, `export` and `assembly
-  -o` write nothing; `--no-check-obligations` on `build` and `export` turns that off.
+  deferred; `datum verify` and `datum assembly` say it as INDETERMINATE. Where one is broken `build -o`, `export`, `assembly
+  -o` and `assembly --bodies` write nothing; `--no-check-obligations` on `build` and `export` turns that off.
 
 FAIL says how far off, in which direction and at which position. It is also a FAIL that the machine does not get to the
 position, or through the range: a loop opens, a joint is past its range, a linkage is stretched out. **INDETERMINATE** says
@@ -5538,11 +5549,15 @@ Subcommands (each accepts a `.datum` file or a module directory):
   obligations' PASS / FAIL / INDETERMINATE, one `<part>-<case>.vtu` per case into `DIR` (ParaView),
   and LAST a `timings` block with wall-clock times, cache status, and solver work. Exit `1` on a
   defective case / failed FEM obligation, `3` when something could not be measured, else `0`.
-- `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
+- `datum assembly FILE [-o out.step] [--poses N] [--bodies DIR] [--fem]` — solve the EMITTED assembly (with several `emit`s: each
   emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
   built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +
   the `nest` retention proof), collision, insertion order with every bolt and panel nut in it (a tool
-  has to reach a bolt when it goes in). With `-o` it also writes
+  has to reach a bolt when it goes in), the motion of every joint with a range (§9.5) and the requirements
+  (`obligation(…)`, §9), measured as `datum verify` does. Exit `1` when any of them fails, `3` when one is not
+  decided or not measured (`safety_factor` / `max_deflection` without `--fem` too), else `0`.
+  `--json` hands out joints, bodies, motions and gaps as records, `--poses N` where every body is at N steps of
+  each drive, `--bodies DIR` one STL per body that moves as one (docs/CLI.md). With `-o` it also writes
   ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
   separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as
   `br/a`; fallback `part-<i>`) plus every bolted fastener's norm envelope (`ISO 4762 M2x6`, `-2`, …)

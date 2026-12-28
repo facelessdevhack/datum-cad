@@ -377,7 +377,13 @@ fn a_screwed_part_the_views_cannot_turn_leaves_its_verdicts_indeterminate() {
         &KNURLED_SCREW.replace("HEAD", "cut(fuse(head, shoulder, thread), knurl)"),
     );
     let (code, out) = run(&["assembly", &grooves]);
-    assert_eq!(code, Some(3), "{out}");
+    // (1, not 3: its requirement is measured, and the bolt touches the link.)
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("treat as NOT verified — exit 3"), "{out}");
+    assert!(
+        out.contains("FAIL: clearance(bolt, link) >= 0.1mm"),
+        "{out}"
+    );
     assert!(
         out.contains("[W0771]") && out.contains("the turn core of screwed part #1 `bolt` cannot be built (nothing of it is kept at every angle)"),
         "W0771 is printed:\n{out}"

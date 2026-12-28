@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.31.0] - 2026-12-28
+
+### Changed
+
+- **Every part of a group that is moved as a whole has to be held.** `datum assembly` knew only the whole group, so one connector on any part of it
+  held all of them, and a printed part that nothing fastens passed as "no loose parts". Now moved, turned, mirrored and patterned groups are taken
+  apart, and each part gets the answer that it gets when it is listed by itself (#433). `attach` holds only what is bought, never a printed part that
+  is moved together with it (#424).
+- **A part that only lies in a `nest` inside of a moved group is told as not proven** (exit 3). It passed without a check (#439). List the parts one by
+  one in `assembly(…)` to have it proven.
+- Whether an assembly is held no longer depends on the order in which its parts are listed.
+
+## [0.46.30.0] - 2026-12-28
+
+### Fixed
+
+- **A command no longer refuses its own new file when a source was replaced while it ran.** An editor that saves by a rename frees the number of the
+  old file; on ext4 and xfs the next new file gets it, and datum said `E0510` ("is read by the design"). No file was lost (#471).
+
+## [0.46.29.0] - 2026-12-28
+
+### Changed
+
+- **`datum assembly` measures the requirements (`obligation(…)`) of the design too, as `datum verify` does.** Its exit code can change by it: `1` if one
+  fails, `3` if one is not measured, which includes simulation requirements without `--fem`.
+- A file of `-o` that cannot be written no longer ends the report. It is told beside the verdict, and a machine that failed a check keeps exit `1`.
+
+### Added
+
+- **`datum assembly --json` hands out the machine as records:** what can move and what drives it, every joint, the parts that move as one, every motion
+  with the smallest gap of each pair, what holds each part, and the value and limit of each requirement about a place. `docs/CLI.md` lists the fields.
+- **`--poses N`** says where every body stands at N evenly spaced values of each drive. Such a pose counts for the verdict of its motion.
+- **`--bodies DIR`** writes one STL for each body, where it stands in the machine: all files or none. It replaces and removes only files that it
+  wrote for this design and that nobody changed. Any other file in the way is the error `E0510`. With `-o` as well, both are written or neither.
+- The text has a line on what can move, for example `can move: 1 degree of freedom, driven by pivot #0; nothing else is free`.
+
 ## [0.46.28.0] - 2026-12-28
 
 ### Fixed
