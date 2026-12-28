@@ -40,6 +40,8 @@ pub(crate) struct Exact {
     solids: Vec<Option<Vec<Solid>>>,
     /// What the solids of one body hold together, once it was measured.
     volumes: BTreeMap<Vec<Handle>, Volume>,
+    /// Their outside area, likewise.
+    areas: BTreeMap<Vec<Handle>, Area>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +63,16 @@ enum Volume {
     None,
     /// Its solids may share something, and measuring how much would take long.
     Open,
+}
+
+/// What is known of the area of the outside of something (mm²).
+#[derive(Clone, Debug)]
+enum Area {
+    Of(f64),
+    /// Its solids may share something, and finding the faces inside would take long.
+    Open,
+    /// Why it cannot be told.
+    Unknown(String),
 }
 
 /// Something to measure from: a kernel shape and the box it lies in.
@@ -103,6 +115,7 @@ impl Exact {
             missing,
             backend,
             volumes: BTreeMap::new(),
+            areas: BTreeMap::new(),
         }
     }
 
@@ -335,15 +348,15 @@ impl Exact {
         }
         let below = |f: &&Face| self.scene.is_below(f.node, node);
         // The faces are measured already, one by one and exactly.
-        let area: f64 = self.scene.faces.iter().filter(below).map(|f| f.area).sum();
+        let faces: f64 = self.scene.faces.iter().filter(below).map(|f| f.area).sum();
         let bbox = self.scene.nodes[node as usize].bbox;
         let mut size = Measurement {
-            area: bbox.is_some().then_some(area),
             bbox,
             ..Measurement::default()
         };
-        let volume = match self.solids_below(node)? {
-            Some(solids) => self.volume(&solids, long)?,
+        let solids = self.solids_below(node)?;
+        let volume = match &solids {
+            Some(solids) => self.volume(solids, long)?,
             None => Volume::None,
         };
         match volume {
@@ -354,7 +367,118 @@ impl Exact {
             Volume::Open => size.volume_open = true,
             Volume::None => {}
         }
+        if size.bbox.is_some() {
+            let area = match &solids {
+                Some(solids) => self.area(solids, long)?,
+                None => self.area_of_a_step(node, faces)?,
+            };
+            match area {
+                Area::Of(area) => size.area = Some(area),
+                // It is asked for with the volume.
+                Area::Open => size.volume_open = true,
+                Area::Unknown(why) => size.area_unknown = Some(why),
+            }
+        }
         Ok(size)
+    }
+
+    /// The outside area of `solids`: that of each body, added up.
+    fn area(&mut self, solids: &[Solid], long: bool) -> GeometryResult<Area> {
+        let mut bodies: BTreeMap<u32, Vec<&Solid>> = BTreeMap::new();
+        for s in solids {
+            bodies.entry(s.piece_of).or_default().push(s);
+        }
+        let (mut total, mut open) = (0.0, false);
+        for solids in bodies.values() {
+            match self.body_area(solids, long)? {
+                Area::Of(area) => total += area,
+                Area::Open => open = true,
+                unknown => return Ok(unknown),
+            }
+        }
+        Ok(if open { Area::Open } else { Area::Of(total) })
+    }
+
+    /// Of the `solids` of one body. Where they can share nothing, its faces are its outside.
+    fn body_area(&mut self, solids: &[&Solid], long: bool) -> GeometryResult<Area> {
+        let faces: f64 = (solids.iter())
+            .flat_map(|s| &self.scene.faces[s.faces.start as usize..s.faces.end as usize])
+            .map(|f| f.area)
+            .sum();
+        if !self.may_share(solids) {
+            return Ok(Area::Of(faces));
+        }
+        let handles: Vec<Handle> = solids.iter().map(|s| s.handle).collect();
+        if let Some(known) = self.areas.get(&handles) {
+            return Ok(known.clone());
+        }
+        for s in solids {
+            if s.one {
+                continue;
+            }
+            let open = self.backend.survey(s.handle)?.open;
+            if open.through_itself {
+                return Ok(Area::Unknown("its surface runs through itself".to_string()));
+            }
+            if !open.is_empty() {
+                // One sheet alone encloses nothing: no face of it is inside.
+                return Ok(match solids.len() {
+                    1 => Area::Of(faces),
+                    _ => Area::Unknown("it has an open surface among solids".to_string()),
+                });
+            }
+        }
+        if !long {
+            return Ok(Area::Open);
+        }
+        let mark = self.backend.arena_mark();
+        let area = self.outside(solids, faces);
+        let _ = self.backend.arena_truncate(mark);
+        self.areas.insert(handles, area.clone());
+        Ok(area)
+    }
+
+    /// The outside area of `solids` that may share something: that of what they are fused to.
+    /// What is no single solid (a mesh) cannot be fused: its `faces` count where it is shown
+    /// that nothing in it overlaps, as `datum inspect` asks.
+    fn outside(&mut self, solids: &[&Solid], faces: f64) -> Area {
+        let handles: Vec<Handle> = solids.iter().map(|s| s.handle).collect();
+        let found = if solids.iter().all(|s| s.one) {
+            self.backend
+                .fuse_many(&handles)
+                .and_then(|one| self.backend.surface_area(one))
+                .map(Area::Of)
+        } else {
+            let all = match handles[..] {
+                [one] => Ok(one),
+                _ => self.backend.compound(&handles),
+            };
+            all.and_then(|all| {
+                Ok(match self.backend.volume_overlaps(all)?.is_empty() {
+                    true => Area::Of(faces),
+                    false => Area::Unknown("bodies in it overlap".to_string()),
+                })
+            })
+        };
+        found.unwrap_or_else(|e| Area::Unknown(e.message))
+    }
+
+    /// Of a node that is no solid by itself: its `faces` are its outside only where the solids
+    /// they belong to can share nothing.
+    fn area_of_a_step(&mut self, node: u32, faces: f64) -> GeometryResult<Area> {
+        for i in 0..self.bodies.len() {
+            let body = self.bodies[i].clone();
+            if !body.faces.clone().any(|f| self.is_face_below(f, node)) {
+                continue;
+            }
+            let solids = self.solids_of(i)?;
+            let solids: Vec<&Solid> = solids.iter().collect();
+            if solids.len() > 1 && self.may_share(&solids) {
+                let why = "it is a part of solids that may overlap";
+                return Ok(Area::Unknown(why.to_string()));
+            }
+        }
+        Ok(Area::Of(faces))
     }
 
     /// The volume of `solids` together. What the solids of one body share counts once; it is
