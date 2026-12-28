@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.46.14.0] - 2026-12-28
+## [0.46.15.0] - 2026-12-28
 
 ### Fixed
 
@@ -16,6 +16,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Comments in `joint.rs` and `datum-fem` say what a caller must know; claims that matter for safety became tests, or were corrected where they were false
   (#402, #406, #407, #411 are the faults that this found; they are open). `AGENTS.md` has the rule.
 - Clippy refuses `HashMap` and `HashSet` in the datum crates, because their order changes from run to run.
+
+## [0.46.14.0] - 2026-12-28
+
+### Fixed
+
+- **Tests of the viewer and of the evaluator no longer fail on a loaded machine**: time limits are reached by a clock that the test moves, or count the
+  processor time of the test itself, and one test no longer waits for ever when two tabs ask the same question.
 
 ## [0.46.13.0] - 2026-12-28
 

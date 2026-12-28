@@ -1,6 +1,7 @@
 //! The server against a child that does what each test tells it
 //! (`tests/fixtures/fake_datum.sh`). Tests meet the child at pause points (named pipes) and
-//! wait for events, never for time.
+//! wait for events, never for time. A limit that is to be broken is broken by putting the clock
+//! forward ([`over_the_limit`]), so that what has to succeed keeps a long one on a loaded machine.
 
 mod builds;
 mod messages;
@@ -35,6 +36,27 @@ async fn soon<T>(what: impl Future<Output = T>) -> T {
         .expect("it never came")
 }
 
+/// The answer to `asked`, whose `limit` is over once the child is at `gate`. The clock is put
+/// forward only then: whatever was started before had all the time. The child must have got there
+/// by something that the server does under the limit (it has read the question, or it is the
+/// server that waits at the gate).
+async fn over_the_limit<T>(
+    asked: impl Future<Output = T>,
+    gate: &PausePoint,
+    limit: Duration,
+) -> (T, Held) {
+    let mut asked = std::pin::pin!(asked);
+    let held = tokio::select! {
+        biased;
+        held = gate.reached() => held,
+        _ = &mut asked => panic!("it ended before the child was at the pause point"),
+    };
+    tokio::time::pause();
+    tokio::time::advance(limit).await;
+    tokio::time::resume();
+    (soon(asked).await, held)
+}
+
 /// A design folder, its fake child and a session that has it open.
 struct Bench {
     dir: tempfile::TempDir,
@@ -53,6 +75,8 @@ impl Bench {
         std::fs::write(dir.path().join("design.datum"), DESIGN).unwrap();
         let mut cfg = SessionConfig::new().unwrap();
         cfg.datum_exe = fake_datum();
+        // A step of the fake child starts programs, which can take seconds on a loaded machine.
+        cfg.step_timeout = cfg.build_timeout;
         change(&mut cfg);
         let bench = Bench {
             session: start(cfg).await.unwrap(),
