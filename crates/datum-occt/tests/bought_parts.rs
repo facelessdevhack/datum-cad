@@ -1573,6 +1573,50 @@ fn main() {{
     assert!(order.detail.contains(why), "{}", order.detail);
 }
 
+// Value: protects=while a bolt into the place is in, a rail moves no body of the place: not one that rides on it, not
+// one it runs over, not one glued to what rides on it; fails_when=the roof is threaded off before the lid and so
+// goes on after it (ORDERED); why_new=only straight ways left the place standing; seam=none
+#[test]
+fn a_rail_moves_nothing_of_the_place() {
+    let top = "move(box(62mm, 42mm, 90mm), -1mm, -1mm, 0mm)";
+    let roofed = |rail: &str, members: &str, through: bool| {
+        let more = format!(
+            "    let roof = reference(cut(move(box(74mm, 54mm, 3mm), -7mm, -7mm, 34mm), move(cylinder(20mm, 9mm, z), 30mm, 20mm, 31mm)));
+{rail}    place(roof);
+"
+        );
+        let src = in_a_case(false, top, &more, members);
+        if !through {
+            return src;
+        }
+        // A hole through the lid for the key.
+        let pocket = "move(cylinder(12mm, 14mm, z), 30mm, 20mm, 4mm)";
+        assert!(src.contains(pocket));
+        src.replace(pocket, "move(cylinder(12mm, 24mm, z), 30mm, 20mm, 4mm)")
+    };
+    let along = "    let path = point_path([(0mm, 20mm, 40mm), (100mm, 20mm, 40mm), (200mm, 20mm, 40mm)], (0, 0, 1));\n";
+    let rides = format!("{along}    rail_along(base, provide(roof.rail, Seat {{ d: 4mm }}, on_path(m, path, 30mm)), path, 20mm, 40mm);\n");
+    let runs_over = format!("{along}    rail_along(roof, provide(base.rail, Seat {{ d: 4mm }}, on_path(m, path, 30mm)), path, 20mm, 40mm);\n");
+    // A sled between the lid and the roof, glued under that, on a path straight up.
+    let sled = "    let sled = move(box(60mm, 40mm, 4mm), 0mm, 0mm, 30mm);
+    let path = point_path([(30mm, 20mm, 0mm), (30mm, 20mm, 100mm), (30mm, 20mm, 200mm)], (0, 1, 0));
+    rail_along(base, provide(sled.rail, Seat { d: 4mm }, on_path(m, path, 30mm)), path, 20mm, 40mm);
+    let onroof = move(m, 5mm, 5mm, 34mm);
+    glue(provide(sled.roof, Seat { d: 1mm }, onroof), provide(roof.sled, Seat { d: 1mm }, onroof));
+";
+    let cases = [
+        (roofed(&rides, ", roof", false), "`lid` (part #1), in the way"),
+        (roofed(&runs_over, ", roof", false), "`lid` (part #1), in the way"),
+        (roofed(sled, ", sled, roof", true), "`sled` (part #2), in the way"),
+    ];
+    for (src, who) in cases {
+        let (order, _) = mounted_by(&src, OrderSearch::Pruned);
+        assert!(order.has_no_order(), "{}\n{src}", order.detail);
+        assert!(order.detail.contains(who), "{}", order.detail);
+        assert!(order.detail.contains("`roof` (part #"), "{}", order.detail);
+    }
+}
+
 // Value: protects=the same where nothing has a position and the parts are lowered one by one: a cap over the bolt into
 // the table comes down after it past a hood of the place, however high that hangs, and where a key reaches
 // through the cap the bolt goes in last; fails_when=that search leaves the place out, or lowers the cap from under

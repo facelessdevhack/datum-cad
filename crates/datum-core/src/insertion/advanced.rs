@@ -52,7 +52,8 @@ pub(super) fn free_to_remove(geom: &LocatedGeom<'_>, present: &[bool], group: &[
     let moving: Vec<usize> = group.iter().copied().chain(load).collect();
     group
         .iter()
-        .all(|&m| plain(geom, m) && !geom.aboard.stands(m) && !geom.aboard.turns(m, present))
+        .all(|&m| plain(geom, m) && !geom.aboard.turns(m, present))
+        && !geom.moves_the_place(moving.iter().copied())
         && geom
             .graph
             .edges
@@ -396,7 +397,7 @@ impl RigidAssembly<'_, '_> {
                     || !plain(geom, i)
                     || has_missing_attachment(geom, self.present, i)
                     || geom.tied_down(&[i], self.present)
-                    || geom.aboard.stands(i)
+                    || geom.moves_the_place([i])
                     || geom.aboard.turns(i, self.present)
             }) {
                 continue;

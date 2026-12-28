@@ -407,7 +407,8 @@ impl State<'_, '_> {
                 continue;
             };
             let (m, other) = if takes_track { (e.a, e.b) } else { (e.b, e.a) };
-            if m == self.fixed || !self.on(m) || !self.on(other) {
+            let stays = m == self.fixed || self.geom.moves_the_place([m]);
+            if stays || !self.on(m) || !self.on(other) {
                 continue;
             }
             let env = |k: usize| self.environment(k);
@@ -423,6 +424,9 @@ impl State<'_, '_> {
                 }
                 continue;
             };
+            if self.geom.moves_the_place((0..group.len()).filter(|&k| group[k])) {
+                continue;
+            }
             match self.run_out(backend, off, (e, joint), m, &group) {
                 Thread::Unsure(why) => unsure = unsure.or(Some(why)),
                 Thread::No => {}

@@ -33,6 +33,11 @@ impl LocatedGeom<'_> {
         }
     }
 
+    /// Whether one of the `movers` is of the place. No way, of whatever kind, moves one.
+    pub(super) fn moves_the_place(&self, movers: impl IntoIterator<Item = usize>) -> bool {
+        movers.into_iter().any(|m| self.aboard.stands(m))
+    }
+
     /// The bodies of the place.
     pub(super) fn the_place(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.handles.len()).filter(|&x| self.is_of_the_place(x))

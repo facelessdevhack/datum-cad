@@ -443,25 +443,39 @@ impl<'a> Scene<'a> {
             .all(|m| Self::present(present, m))
     }
 
-    /// Whether `m` is of the place the machine stands in (`place(…)`) and no spring bears on it.
-    fn only_stands_there(&self, m: usize) -> bool {
+    /// Whether `m` is of the place the machine stands in (`place(…)`).
+    fn of_the_place(&self, m: usize) -> bool {
         let part = self.graph.parts.get(m);
-        part.is_some_and(|p| self.design.is_place(p.shape)) && !self.is_spring_seat(m)
+        part.is_some_and(|p| self.design.is_place(p.shape))
+    }
+
+    /// Whether a spring bears on the place: then all of that is there from the start.
+    pub(crate) fn bears_on_the_place(&self) -> bool {
+        (0..self.graph.parts.len()).any(|m| self.of_the_place(m) && self.is_spring_seat(m))
     }
 
     // Only completed bonds and installed fasteners can secure the hold in
     // this protocol. The path must exist in the assembly at this step. (What the machine
-    // is set into later holds nothing.)
+    // is set into later holds nothing. Where the place is there from the start, all of it
+    // is one body.)
     fn secured(&self, present: &[bool], from: usize, to: usize) -> bool {
+        let place_stands = self.bears_on_the_place();
         let mut reached = vec![false; present.len()];
         reached[from] = true;
         loop {
             let mut changed = false;
+            let in_place = |m: usize| present[m] && self.of_the_place(m);
+            if place_stands && (0..present.len()).any(|m| reached[m] && in_place(m)) {
+                for m in (0..present.len()).filter(|&m| in_place(m)) {
+                    changed |= !reached[m];
+                    reached[m] = true;
+                }
+            }
             for e in &self.graph.edges {
                 if present[e.a]
                     && present[e.b]
                     && reached[e.a] != reached[e.b]
-                    && ![e.a, e.b].iter().any(|&m| self.only_stands_there(m))
+                    && (place_stands || ![e.a, e.b].iter().any(|&m| self.of_the_place(m)))
                     && self.fastened(e.connector, present)
                     && self.design.connectors.get(e.connector).is_some_and(|c| {
                         matches!(

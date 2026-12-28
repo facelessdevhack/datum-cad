@@ -2676,7 +2676,7 @@ fn solve_spring_order(
         .parts
         .iter()
         .enumerate()
-        .map(|(m, _)| m == 0 || geom.aboard.stands(m) || geom.aboard.goes_along(m))
+        .map(|(m, _)| m == 0 || geom.moves_the_place([m]) || geom.aboard.goes_along(m))
         .collect();
     if let Some(d) = scene.fixed_seats(&fixed) {
         return failure(d);
@@ -2791,7 +2791,7 @@ fn solve_spring_order(
     let mut present: Vec<bool> = (0..bodies)
         .map(|x| x < n || geom.is_in(x) || geom.is_of_the_place(x))
         .collect();
-    search.stays_there = (0..n).any(|m| geom.aboard.stands(m) && search.scene.is_spring_seat(m));
+    search.stays_there = search.scene.bears_on_the_place();
     let covered = search.leave_the_place(backend, &mut present);
     crate::ride_assembly::note("  mounting search: the spring scene", t_scene);
     let t_holds = std::time::Instant::now();
@@ -8964,7 +8964,7 @@ fn find_maneuver(
     }
     // (The place the machine stands in goes nowhere.)
     moves.retain(|(members, ..)| {
-        !geom.tied_down(members, present) && !members.iter().any(|&m| geom.aboard.stands(m))
+        !geom.tied_down(members, present) && !geom.moves_the_place(members.iter().copied())
     });
     if moves.is_empty() {
         return Ok(None);

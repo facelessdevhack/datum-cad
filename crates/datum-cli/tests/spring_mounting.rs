@@ -368,6 +368,63 @@ fn a_spring_that_bears_on_the_place_is_closed_in_there() {
     assert!(!verdict(&out).starts_with("ORDERED:"), "{out}");
 }
 
+// Value: protects=the bodies of a place with a spring on it stand as one: a cap glued to a post of the place holds
+// the spring that bears on the table of the place; fails_when=the joint to the post holds nothing, for no spring
+// bears on that (W0832, no order); why_new=the place was one body in this test; seam=none
+#[test]
+fn what_is_glued_to_one_body_of_a_place_holds_a_spring_on_another() {
+    let edits = [
+        (
+            "    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);\n",
+            String::new(),
+        ),
+        (
+            "let base = fuse(box(48mm, 24mm, 4mm), post, pin);",
+            "let round = cylinder(22mm, 6mm, datum_z());
+    let slot = move(box(8mm, 24mm, 6mm), 40mm, 0mm, -1mm);
+    let base = cut(box(48mm, 24mm, 4mm), fuse(move(round, 12mm, 12mm, -1mm), slot));
+    let post = reference(move(box(8mm, 24mm, 36mm), 40mm, 0mm, 0mm));
+    let boss = move(cylinder(19mm, 5mm, datum_z()), 12mm, 12mm, -1mm);
+    let table = reference(fuse(move(box(80mm, 60mm, 8mm), -16mm, -18mm, -8mm), boss, pin));"
+                .to_string(),
+        ),
+        (
+            "provide(base.spring_seat,",
+            "provide(table.spring_seat,".into(),
+        ),
+        (
+            "provide(base.spring_guide,",
+            "provide(table.spring_guide,".into(),
+        ),
+        (
+            "glue(provide(base.deck,",
+            "glue(provide(post.deck,".into(),
+        ),
+        (
+            "    emit assembly(base, cap);",
+            "    let fix = move(marker, 30mm, 2mm, 0mm);
+    glue(provide(base.fix, Seat { d: 1mm }, fix), provide(table.fix, Seat { d: 1mm }, fix));
+    let foot = move(marker, 44mm, 2mm, 0mm);
+    glue(provide(post.foot, Seat { d: 1mm }, foot), provide(table.foot, Seat { d: 1mm }, foot));
+    place(table);
+    place(post);
+    emit assembly(base, cap, table, post);"
+                .to_string(),
+        ),
+    ];
+    let src = edits
+        .into_iter()
+        .fold(CAPTURED.to_string(), |src, (from, to)| {
+            assert_eq!(src.matches(from).count(), 1, "{from}");
+            src.replace(from, &to)
+        });
+    let (out, _) = assemble(&src, 0);
+    assert!(
+        verdict(&out).ends_with("it stands there when `cap` (part #1) goes in, past all of that"),
+        "{out}"
+    );
+}
+
 // Value: protects=a member inserted after a compression spring, straight down through the coil
 // (its round shank clears the coil, its box's corners do not), is no obstacle: the order is found
 // with the plug last; fails_when=the general-spring approach check keeps the swept box's verdict
