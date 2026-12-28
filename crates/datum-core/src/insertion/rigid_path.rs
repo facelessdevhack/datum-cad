@@ -465,16 +465,15 @@ impl Search<'_> {
                 }
                 a
             });
-        let meshes = if crate::collide::enabled() {
-            self.moving
-                .iter()
-                .chain(self.fixed)
-                .chain(self.joints.iter().flat_map(|j| j.bodies))
-                .filter_map(|&(h, _)| backend.collision_mesh(h).map(|m| (h, m)))
-                .collect()
-        } else {
-            Meshes::new()
-        };
+        // (Also with the mesh collision off: what a judgement costs of the work limit is its mesh, so a run that
+        // judged without them would be through where this one is not.)
+        let meshes: Meshes = self
+            .moving
+            .iter()
+            .chain(self.fixed)
+            .chain(self.joints.iter().flat_map(|j| j.bodies))
+            .filter_map(|&(h, _)| backend.collision_mesh(h).map(|m| (h, m)))
+            .collect();
         let held = match start == RigidWaypoint::default() {
             true => self.held(&meshes),
             false => Vec::new(),
