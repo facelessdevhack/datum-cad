@@ -155,6 +155,7 @@ fn wrong_uses_are_told() {
         ("obligation(distance(start, c_on) <= 1mm, fdm);", "E0100", "`point_distance(a, b)`"),
         ("obligation(angle(start, c_on) <= 1deg, fdm);", "E0100", "`frame_angle(a, b)`"),
         ("obligation(offset(start, c_on) <= 1mm, fdm);", "E0100", "`point_distance(a, b)`"),
+        ("obligation(turn(start, c_on) <= 1deg, fdm);", "E0100", "`frame_angle(a, b)`"),
         ("obligation(monotonic(start, c_on), fdm);", "E0100", "backtrack(from, to, point)"),
         (
             "let bare = provide(base.bare, Seat { d: 1mm }); \

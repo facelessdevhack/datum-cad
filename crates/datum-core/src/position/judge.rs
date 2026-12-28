@@ -837,10 +837,15 @@ impl Ask<'_> {
             least: bound(hi, lo.max(0.0)),
             greatest: bound(lo, hi),
         };
+        let status = self.status(&e);
+        let near = match status {
+            Status::Indeterminate => ", which is too near the limit to tell",
+            _ => "",
+        };
         Told {
-            status: self.status(&e),
+            status,
             value: Some(at.value),
-            detail: format!("{}, always: {why}", self.text(at.value)),
+            detail: format!("{}, always{near}: {why}", self.text(at.value)),
         }
     }
 }

@@ -58,6 +58,10 @@ fn nothing_is_not_more_than_zero() {
         Pass,
     ];
     assert_eq!(got, want, "{says}");
+    assert!(
+        says.starts_with("0.0000mm, always, which is too near the limit to tell"),
+        "{says}"
+    );
 }
 
 // Value: protects=a stated position that the machine does not get to breaks the requirement, also

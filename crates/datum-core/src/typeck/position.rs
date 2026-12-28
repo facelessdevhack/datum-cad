@@ -19,7 +19,9 @@ pub(super) fn meant(name: &str) -> Option<&'static str> {
             ": between two places of a machine it is `point_distance(a, b)`, between the surfaces \
              of two parts `clearance(a, b)`"
         }
-        "angle" | "rotation" => ": between two places of a machine it is `frame_angle(a, b)`",
+        "angle" | "rotation" | "turn" => {
+            ": between two places of a machine it is `frame_angle(a, b)`"
+        }
         "monotonic" => ": that a place never goes back is `backtrack(from, to, point) <= 0mm`",
         _ => return None,
     })
