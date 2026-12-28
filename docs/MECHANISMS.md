@@ -105,7 +105,7 @@ those about springs, stops and drives, `datum verify` all of them: run both.
 ## Reading `datum assembly --brief`
 
 - `FAIL`, `LOOSE`, `NOT RETAINED`, `OBSTRUCTED`: exit `1`, change the design. A collision names both parts and, in a motion, the
-  position (`at driver 5.2315`: mm of travel, radians for a pivot). `part #1` is the second one in `assembly(…)`.
+  position (`at driver 5.232mm`, a pivot's in degrees). `part #1` is the second one in `assembly(…)`.
 - `INDETERMINATE`: exit `3`, not a pass. Mostly a locator that is not on its face, or a proof the shape does not allow.
 - `W0369` a screw is covered by a later part, `W0770` little play: allowed, but read them.
 - `OK: assembly is fully constrained, …` ends the report of a machine that passed. `passed, not listed: …` counts datum's own checks;

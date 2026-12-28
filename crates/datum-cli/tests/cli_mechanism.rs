@@ -662,7 +662,13 @@ fn the_motion_sweep_finds_a_collision_inside_the_range() {
     let (code, out) = run(&["assembly", &post]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("FAIL: motion of pivot #0"), "{out}");
-    assert!(out.contains("collide at driver"), "{out}");
+    // The place in degrees, as the headline of the sweep counts it.
+    let at = out
+        .split("collide at driver ")
+        .nth(1)
+        .and_then(|t| t.split('°').next());
+    let at: f64 = at.and_then(|t| t.parse().ok()).expect("a place in degrees");
+    assert!((-30.0..=60.0).contains(&at) && at > 5.0, "{out}");
 }
 
 /// The four-bar with every hub held: a cap glued on each pin's top keeps the hub on it, so

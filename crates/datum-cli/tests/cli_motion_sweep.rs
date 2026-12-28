@@ -380,3 +380,62 @@ fn a_carriage_running_into_a_panel_nut_fails_the_motion() {
     );
     assert_eq!(code, Some(1), "{out}");
 }
+
+/// A wedge: `drive` slides in +X on the base, `lift` in +Y, and the slanted rail between them ties
+/// the two. `first`: whether the drive's rail (with its `at`) is written above the lift's.
+fn wedge(first: bool, at: &str) -> String {
+    let drive = format!("rail(provide(base.x, Way {{ d: 2.4mm }}, line(1, 0)), provide(drive.x, Way {{ d: 2mm }}, line(1, 0)), 0mm, 10mm{at});");
+    let lift = "rail(provide(base.y, Way { d: 2.4mm }, line(0, 1)), provide(lift.y, Way { d: 2mm }, line(0, 1)), 0mm, 14mm);";
+    let (a, b) = if first {
+        (drive.as_str(), lift)
+    } else {
+        (lift, drive.as_str())
+    };
+    format!(
+        "struct Way {{ d: Length }}
+fn line(x: Count, y: Count) -> Solid {{ return rotate(cylinder(2mm, 10mm, datum_z()), 0 - y, x, 0, 90deg); }}
+fn wedge() -> Part {{
+    let base = move(box(60mm, 60mm, 2mm), -30mm, -30mm, -10mm);
+    let drive = move(box(4mm, 4mm, 4mm), -2mm, -2mm, -6mm);
+    let lift = move(box(4mm, 4mm, 4mm), -2mm, -2mm, 4mm);
+    {a}
+    {b}
+    rail(provide(drive.s, Way {{ d: 2.4mm }}, line(-1, 1)), provide(lift.s, Way {{ d: 2mm }}, line(-1, 1)), 0mm, 15mm);
+    return assembly(base, drive, lift);
+}}
+fn main() {{ process fdm; emit wedge(); emit wedge(); }}"
+    )
+}
+
+// Value: protects=a right machine passes its motion whatever the order of its joints in the source, and only the joints of the assembly that is reported are listed; fails_when=the first ranged joint is driven against the one with the `at`, or a second emitted assembly's joint shows up; why_new=both were wrong; seam=none; no_claim=the choice itself (motion_check/drives/tests.rs)
+#[test]
+fn the_drive_is_swept_whatever_the_order_of_the_source() {
+    let dir = scratch("cli_motion_sweep_drive");
+    for at in [", 0mm", ""] {
+        for first in [true, false] {
+            let p = write(&dir, "wedge.datum", &wedge(first, at));
+            let (_, out) = run(&["assembly", &p]);
+            let swept: Vec<&str> = out.lines().filter(|l| l.contains("motion of")).collect();
+            assert_eq!(swept.len(), 2, "one motion an assembly: {out}");
+            for (i, line) in swept.iter().enumerate() {
+                let j = 3 * i + usize::from(!first);
+                assert!(
+                    line.starts_with(&format!(
+                        "PASS: motion of rail #{j} from 0.000mm to 10.000mm"
+                    )),
+                    "{out}"
+                );
+            }
+            // How far the others get is said where no `at` names the drive.
+            assert_eq!(
+                out.contains(&format!(
+                    "note: driven by rail #{} (no `at` names the drive): rail #{} moves from 0.000mm to 10.000mm of its 0.000mm to 14.000mm",
+                    usize::from(!first),
+                    usize::from(first)
+                )),
+                at.is_empty(),
+                "{out}"
+            );
+        }
+    }
+}

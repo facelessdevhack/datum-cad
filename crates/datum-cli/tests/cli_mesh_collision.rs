@@ -103,7 +103,7 @@ fn collision_of(report: &str, part: &str) -> Option<(f64, f64)> {
         .lines()
         .find(|l| l.contains(&format!("and `{part}` collide at driver ")))?;
     let mut words = line.split("collide at driver ").nth(1)?.split_whitespace();
-    let s = words.next()?.parse().ok()?;
+    let s = words.next()?.strip_suffix("mm")?.parse().ok()?;
     let overlap = words.next()?.trim_start_matches('(').strip_suffix("mm³")?;
     Some((s, overlap.parse().ok()?))
 }
