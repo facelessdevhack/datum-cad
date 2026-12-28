@@ -144,7 +144,7 @@ impl SpringSearch<'_> {
         if threads.any(|s| gone(s.hole) && stays(s.thread)) {
             return true;
         }
-        let left_behind = |h: usize| geom.loose(h, after) && !geom.loose(h, present);
+        let left_behind = |h: usize| self.is_left_behind(h, after) && !geom.loose(h, present);
         if geom.hardware().any(|h| after[h] && left_behind(h)) {
             return true;
         }
@@ -279,6 +279,18 @@ impl SpringSearch<'_> {
         }
     }
 
+    /// Whether `h` is a nut that lies loose in the state `present`, for its part is out, and that might have
+    /// left with that and its panel as one.
+    fn is_left_behind(&self, h: usize, present: &[bool]) -> bool {
+        let geom = self.geom;
+        let panel = geom.item(h).and_then(|i| geom.aboard.part(i.members[0]));
+        let leaves_with_others = |m: usize| {
+            !self.fixed[m]
+                && (!self.carry_plans.is_empty() || self.plain(m) && !self.scene.is_spring_seat(m))
+        };
+        geom.loose(h, present) && panel.is_some_and(leaves_with_others)
+    }
+
     /// Whether the hardware `h` leaves the state `left`.
     fn hardware_gets_out(
         &mut self,
@@ -286,9 +298,8 @@ impl SpringSearch<'_> {
         h: usize,
         left: &[bool],
     ) -> bool {
-        // (A nut whose part is out may have left with that. A leaf that stands there relaxed is another
-        // body than with more parts in.)
-        self.geom.loose(h, left)
+        // (A leaf that stands there relaxed is another body than with more parts in.)
+        self.is_left_behind(h, left)
             || match self.hardware_way(backend, left, h) {
                 Ok(way) => way.is_some(),
                 Err(_) => self.scene.a_leaf_stands_relaxed(left),
