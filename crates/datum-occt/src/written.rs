@@ -17,6 +17,9 @@ use datum_core::step_count::{contents, Contents};
 
 use crate::{err, ffi, write_atomically, OcctBackend};
 
+mod stl;
+pub use stl::{write_print_stl, PrintStl};
+
 /// `e`, which kept a file from being written: with the code of that, unless what went wrong has one
 /// of its own.
 pub fn not_written(mut e: GeometryError) -> GeometryError {

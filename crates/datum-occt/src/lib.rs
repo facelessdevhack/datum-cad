@@ -36,7 +36,7 @@ mod written;
 
 pub use display_meshes::DisplayMeshStats;
 pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
-pub use written::not_written;
+pub use written::{not_written, write_print_stl, PrintStl};
 
 /// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
 /// `#product` import and named / assembly STEP write opens one and closes it again, also

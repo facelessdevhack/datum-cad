@@ -94,7 +94,26 @@ fn quad_quad_geo_matches_occt() {
         };
         tiny || op == "sph_sph" && is(&r, occt_intana::ResultType::Point) && r[3..6] != ours[3..6] && off(&ours) < 1e-9 && off(&r) > 1e-9
     };
+    // Two cylinders that cross by no more than the tolerance have one line, half way between their walls. OCCT gives two lines beside
+    // each other, or one where they are less than the tolerance apart (DEPARTURES.md, `perform_cylinder_cylinder`).
+    let touch_along = |c: &serde_json::Value| {
+        if c["op"] != "cyl_cyl" {
+            return false;
+        }
+        let a: Vec<f64> = c["a"].as_array().unwrap().iter().map(occt_testkit::f).collect();
+        let mut i = In { a: &a, i: 0 };
+        let (one, other, tol) = (i.cyl(), i.cyl(), i.f());
+        let far = occt_gp::Lin::new(*one.axis()).distance(other.location());
+        let deep = (one.radius() + other.radius() - far).min(far - (one.radius() - other.radius()).abs());
+        let g = QuadQuadGeo::cylinder_cylinder(&one, &other, tol);
+        let is_line = g.type_inter().is_ok_and(|t| t == occt_intana::ResultType::Line) && g.nb_solutions().unwrap() == 1;
+        if !is_line || deep <= 0.0 || deep > 1.001 * tol {
+            return false;
+        }
+        let p = *g.line(1).unwrap().location();
+        [&one, &other].iter().all(|c| (occt_gp::Lin::new(*c.axis()).distance(&p) - c.radius()).abs() <= tol)
+    };
     let cases = occt_testkit::golden("intana_qqg");
-    let departures: Vec<usize> = (0..cases.len()).filter(|&i| touch(&cases[i])).collect();
+    let departures: Vec<usize> = (0..cases.len()).filter(|&i| touch(&cases[i]) || touch_along(&cases[i])).collect();
     run_except("intana_qqg", eval, |_| 0, &departures);
 }

@@ -692,6 +692,36 @@ async fn the_whole_loop_from_open_to_the_answer_under_the_message() {
     agent.close().await;
 }
 
+// Value: protects=the server outlives whoever read its log; fails_when=a line on a closed stderr ends it; why_new=it did (status 141); seam=none; no_claim=what becomes of the line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_log_pipe_does_not_end_the_server() {
+    let dir = folder();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut server = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .arg("mcp")
+        .current_dir(dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(writer)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let (events, _received) = mpsc::unbounded_channel();
+    let client = Client {
+        info: ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("test-agent", "1"),
+        ),
+        events,
+    };
+    let io = (server.stdout.take().unwrap(), server.stdin.take().unwrap());
+    let service = soon(client.serve(io)).await.expect("the handshake");
+    drop(service);
+    assert!(soon(server.wait()).await.unwrap().success());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_design_every_tool_says_to_open_one() {
     let agent = Agent::new().await;

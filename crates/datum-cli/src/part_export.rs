@@ -178,7 +178,7 @@ pub fn export_parts(
     source: &datum_core::diag::SourceMap,
     plan: &PartPlan,
     dir: &Path,
-    deflection: f64,
+    options: crate::StlOptions,
     checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
     use datum_core::geom::lower_shape_to_with_warnings;
@@ -324,7 +324,7 @@ pub fn export_parts(
         source,
         (&lowered, &plan.assemblies, &plan.print_sets, checks),
         dir,
-        deflection,
+        options,
     )?;
     warnings.extend(written.warnings);
     Ok(Exported {
@@ -354,7 +354,7 @@ pub fn export_parts(
     _source: &datum_core::diag::SourceMap,
     _plan: &PartPlan,
     _dir: &Path,
-    _deflection: f64,
+    _options: crate::StlOptions,
     _checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
     Err(ExportError {
@@ -413,7 +413,7 @@ fn write_part_files(
         ExportChecks,
     ),
     dir: &Path,
-    deflection: f64,
+    options: crate::StlOptions,
 ) -> Result<Written, ExportError> {
     // D13 — nothing may be written before the gate admits the design.
     let t0 = std::time::Instant::now();
@@ -450,7 +450,7 @@ fn write_part_files(
         (design, step_design, step_handles),
         (lowered, assemblies, print_sets),
         dir,
-        deflection,
+        options,
     )
     .map_err(stage_error);
     if result.is_err() && created {
@@ -521,7 +521,7 @@ fn stage_and_commit(
     (design, step_design, step_handles): StepSource<'_>,
     (lowered, assemblies, print_sets): (&[LoweredPart<'_>], &[PlannedAssembly], &[PlannedPrintSet]),
     dir: &Path,
-    deflection: f64,
+    options: crate::StlOptions,
 ) -> Result<Written, StageError> {
     // A 3MF in the way that datum did not write — a slicer saves its project (supports,
     // modifiers, plates) into the 3MF it opened — is never replaced: refused before anything
@@ -531,6 +531,7 @@ fn stage_and_commit(
     let staging = Staging::new(dir)?;
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
+    let mut warnings = Vec::new();
     let (parts, print_meshes, written_assemblies) = std::thread::scope(|scope| {
         // Each assembly's global STEP is PLANNED (the design scoped to the deliverable, every
         // member lowered at its solved pose on a fresh backend) on a worker thread while the
@@ -542,7 +543,8 @@ fn stage_and_commit(
             lowered,
             &staging,
             dir,
-            deflection,
+            options,
+            &mut warnings,
         ) {
             Ok(staged) => staged,
             Err(e) => {
@@ -570,8 +572,9 @@ fn stage_and_commit(
         }
         Ok((parts, print_meshes, written_assemblies))
     })?;
-    let (prints, warnings) =
+    let (prints, print_warnings) =
         stage_print_sets(design, (lowered, print_sets), &print_meshes, &new_dir, dir)?;
+    warnings.extend(print_warnings);
     let targets: Vec<PathBuf> = parts
         .iter()
         .flat_map(|p| [p.step.clone(), p.stl.clone()])
@@ -604,7 +607,8 @@ fn stage_parts(
     lowered: &[LoweredPart<'_>],
     staging: &Staging,
     dir: &Path,
-    deflection: f64,
+    options: crate::StlOptions,
+    warnings: &mut Vec<datum_core::Diagnostic>,
 ) -> Result<(Vec<WrittenPart>, Vec<Option<crate::threemf::PrintMesh>>), StageError> {
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
@@ -676,23 +680,31 @@ fn stage_parts(
             None
         };
         let t0 = std::time::Instant::now();
-        let triangles = backend.write_stl(mesh, &stl, deflection);
+        let written =
+            datum_occt::write_print_stl(backend, mesh, &stl, options.deflection, options.ascii_stl);
         export_profile(&format!("STL `{}`", part.name), t0);
-        let triangles = triangles.map_err(|e| failed("write the STL of", part, e))?;
+        let written = written.map_err(|e| failed("write the STL of", part, e))?;
+        let triangles = written.mesh.tris.len();
+        let (step, stl) = part_paths(dir, &part.stem);
+        if let Some(reason) = written.fallback {
+            warnings.push(crate::stl_warning(
+                &stl,
+                reason,
+                design.shapes[part.shape.0].span,
+            ));
+        }
         // The 3MF mesh: the STL's own triangulation (the same deflection, the shape is
         // already meshed), welded.
         print_meshes.push(if part.printed {
             let t0 = std::time::Instant::now();
-            let mesh = backend
-                .triangulate(mesh, deflection)
-                .and_then(|m| crate::threemf::PrintMesh::new(&m).map_err(GeometryError::new))
+            let mesh = crate::threemf::PrintMesh::new(&written.mesh)
+                .map_err(GeometryError::new)
                 .map_err(|e| failed("write the 3MF of", part, e))?;
             export_profile(&format!("3MF mesh `{}`", part.name), t0);
             Some(mesh)
         } else {
             None
         });
-        let (step, stl) = part_paths(dir, &part.stem);
         parts.push(WrittenPart {
             name: part.name.clone(),
             deliverable: part.deliverable.clone(),

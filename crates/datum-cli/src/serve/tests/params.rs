@@ -91,7 +91,7 @@ fn headless(bench: &Bench, sets: &[(&str, &str)]) -> String {
         .iter()
         .map(|(name, value)| crate::parse_set(&format!("{name}={value}"), &target.model).unwrap())
         .collect();
-    crate::configure::write_wrapper(&file, &output, &target, &sets)
+    crate::configure::write_wrapper(&file, &output, &target, &sets, None)
         .unwrap_or_else(|fail| panic!("{}", fail.drawn()));
     bench.read("tuned.gen.datum")
 }
