@@ -135,7 +135,7 @@ impl SpringSearch<'_> {
     /// Whether what leaves the state `present` with `step` does more there than being in the way of what
     /// stays (`after`): then what stays may get out in another order although it does not in this one.
     fn does_more(&self, step: &StepRec, present: &[bool], after: &[bool]) -> bool {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let members = geom.graph.parts.len();
         let gone = |m: usize| m < members && present[m] && !after[m];
         let stays = |m: usize| m < members && after[m];
@@ -193,7 +193,7 @@ impl SpringSearch<'_> {
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> bool {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let bought = |m: usize| geom.bought(m) || geom.aboard.goes_along(m);
         let doubt = !self.judged.tilts_blocked.borrow().is_empty()
             || (1..geom.graph.parts.len()).any(|m| present[m] && bought(m));
@@ -250,7 +250,7 @@ impl SpringSearch<'_> {
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> Vec<bool> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let mut left = present.to_vec();
         loop {
             let mut out: Vec<usize> = Vec::new();
@@ -294,7 +294,7 @@ impl SpringSearch<'_> {
     /// Whether `h` is a nut that lies loose in the state `present`, for its part is out, and that might have
     /// left with that and its panel as one.
     fn is_left_behind(&self, h: usize, present: &[bool]) -> bool {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let panel = geom.item(h).and_then(|i| geom.aboard.part(i.members[0]));
         let leaves_with_others = |m: usize| {
             !self.fixed[m]
@@ -458,7 +458,7 @@ impl SpringSearch<'_> {
         if o != cut.hole {
             return self.slides_past(backend, m, o, way);
         }
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let known = self.own_leads.entry(cut.connector);
         *known.or_insert_with(|| match (geom.sboxes[m], cut.out.1) {
             (Some(own), Some(its)) => {
@@ -477,7 +477,7 @@ impl SpringSearch<'_> {
         if self.sub_base.is_some() {
             return Vec::new();
         }
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let free = |search: &Self, m: usize| {
             !search.fixed[m] && search.plain(m) && !search.scene.is_spring_seat(m)
         };
@@ -512,7 +512,7 @@ impl SpringSearch<'_> {
     /// The members that `may` leave together, by what fastens them to each other in the finished machine:
     /// what is fastened together in any state is part of one of these.
     fn fastened_together(&self, may: &dyn Fn(usize) -> bool) -> Vec<Vec<usize>> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let n = geom.graph.parts.len();
         let all: Vec<bool> = (0..geom.handles.len())
             .map(|x| x < n || geom.is_in(x))
@@ -546,7 +546,7 @@ impl SpringSearch<'_> {
         (axis, travel): ([f64; 3], &dyn Fn(usize) -> f64),
         loose: bool,
     ) -> Vec<usize> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let mut unit: Vec<usize> = unit.iter().copied().filter(|&m| left[m]).collect();
         while !unit.is_empty() {
             let inside = self.unit(&unit, left);
@@ -578,7 +578,7 @@ impl SpringSearch<'_> {
     /// The state in which there is nothing but what is there in every order, of the finished machine
     /// `whole`.
     fn what_is_always_there(&self, whole: &[bool]) -> Vec<bool> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let comes_later = |x: usize| geom.is_of_the_place(x) && !self.stays_there;
         let members = geom.graph.parts.len();
         (0..whole.len())
@@ -629,7 +629,7 @@ impl SpringSearch<'_> {
         let Some(left) = self.stuck.left.clone() else {
             return [false; 2];
         };
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let bought = |x: usize| match geom.item(x) {
             Some(item) => item.members.iter().any(|&m| geom.aboard.goes_along(m)),
             None => geom.aboard.goes_along(x),
@@ -685,7 +685,7 @@ impl SpringSearch<'_> {
         backend: &mut impl GeometryBackend,
         whole: &[bool],
     ) -> bool {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let mut there = self.what_is_always_there(whole);
         for m in (1..geom.graph.parts.len()).filter(|&m| geom.bought(m)) {
             for x in geom.with_load(&[m]) {
@@ -803,7 +803,7 @@ impl SpringSearch<'_> {
     }
 
     fn in_words(&self, x: usize) -> String {
-        super::dismantle::called(self.geom, &self.names, x).1
+        super::dismantle::called(&self.geom, &self.names, x).1
     }
 
     /// Whether what kept screw `m` from being tilted out in an earlier state still does in the state

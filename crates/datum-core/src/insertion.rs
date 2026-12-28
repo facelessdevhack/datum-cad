@@ -2825,10 +2825,8 @@ fn solve_spring_order(
         fastener_exits(geom, &screws, &scene);
     }
     let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
-    // (Each time at least one more part has a way.)
-    let wider: Vec<std::cell::OnceCell<LocatedGeom<'_>>> = vec![Default::default(); n];
     let mut search = SpringSearch {
-        geom,
+        geom: Table::First(geom),
         rigid_pairs: (0..slots).map(|_| PairMemo::new(bodies)).collect(),
         rows: BTreeMap::new(),
         started: std::time::Instant::now(),
@@ -2922,14 +2920,14 @@ fn solve_spring_order(
     // either where one of them cannot get out at all.)
     let stays = wanted == Wanted::Order
         && search.a_bought_part_stays(backend, &present)
-        && !(search.turn_aside(backend, solved, &present, &wider)
+        && !(search.turn_aside(backend, solved, &present)
             && !search.a_bought_part_stays(backend, &present));
     if stays {
         crate::ride_assembly::note("  mounting search: a bought part stays", t_search);
         return failure(search.warning("a bought part gets out in no order"));
     }
     let mut searched = search.every_way(backend, &present, wanted);
-    if searched.is_err() && search.turn_aside(backend, solved, &present, &wider) {
+    if searched.is_err() && search.turn_aside(backend, solved, &present) {
         search.look_again();
         searched = search.every_way(backend, &present, wanted);
     }
@@ -3004,7 +3002,7 @@ fn solve_spring_order(
             }
             result.blocked = stall.remaining;
             // (What this search does not find proves nothing, but for a bolt no order helps.)
-            let stuck = hopeless_bolts(search.geom, backend, &present);
+            let stuck = hopeless_bolts(&search.geom, backend, &present);
             if !stuck.is_empty() {
                 let why: Vec<&str> = stuck.iter().map(|s| s.why.as_str()).collect();
                 result.detail = format!("no insertion order: {}", why.join("; "));
@@ -3502,8 +3500,28 @@ struct SpringStall {
 /// [`SpringSearch::asked_paths`]: the lead first, where there is one.
 type AskedPaths = BTreeMap<([Vec<Handle>; 2], [bool; 2]), Option<(Candidate, RigidPath)>>;
 
+/// The table a search with springs is on: the one it began with, or the newest it made for itself
+/// ([`SpringSearch::turn_aside`]).
+#[derive(Clone)]
+enum Table<'a> {
+    First(&'a LocatedGeom<'a>),
+    Wider(std::rc::Rc<LocatedGeom<'a>>),
+}
+
+impl<'a> std::ops::Deref for Table<'a> {
+    type Target = LocatedGeom<'a>;
+
+    fn deref(&self) -> &LocatedGeom<'a> {
+        match self {
+            Table::First(geom) => geom,
+            Table::Wider(geom) => geom,
+        }
+    }
+}
+
 struct SpringSearch<'a> {
-    geom: &'a LocatedGeom<'a>,
+    /// The table that is searched: the newest one ([`Self::turn_aside`]).
+    geom: Table<'a>,
     /// Per candidate slot, every `(member, other)` pair verdict judged so far.
     rigid_pairs: Vec<PairMemo>,
     /// Per `(candidate slot, member)`, the row's failing judgements ([`Self::obstacle`]).
@@ -3956,7 +3974,8 @@ impl SpringSearch<'_> {
                 });
                 continue;
             }
-            let Some(candidates) = self.geom.cands.get(m) else {
+            let table = self.geom.clone();
+            let Some(candidates) = table.cands.get(m) else {
                 continue;
             };
             // The hardware that holds it to what stays comes out first.
@@ -4310,7 +4329,7 @@ impl SpringSearch<'_> {
         (m, k): (usize, usize),
         statics: &[bool],
     ) -> Result<[Status; 2], crate::diag::Diagnostic> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let mv = *self.movers[m].get_or_insert_with(|| geom.mover(backend, m));
         let seed = if mv.taint {
             Status::Indeterminate
@@ -4430,7 +4449,7 @@ impl SpringSearch<'_> {
             .filter(|&m| !tried[m])
             .map(|m| vec![m])
             .chain(
-                advanced::components(self.geom, present, 0)
+                advanced::components(&self.geom, present, 0)
                     .into_iter()
                     .filter(|g| {
                         self.sub_base.is_none()
@@ -4456,7 +4475,7 @@ impl SpringSearch<'_> {
             let Some((first, fitted)) = self.loosen(backend, &group, present) else {
                 continue;
             };
-            if advanced::free_to_remove(self.geom, &fitted, &group) {
+            if advanced::free_to_remove(&self.geom, &fitted, &group) {
                 groups.push((group, first, fitted));
             }
         }
@@ -4485,7 +4504,7 @@ impl SpringSearch<'_> {
                 let Some(path) = self.path_out(backend, group, states, seed_only)? else {
                     continue;
                 };
-                let base = group_base(self.geom, group);
+                let base = group_base(&self.geom, group);
                 let inner = if self.pre_assembled(group, fitted) {
                     let Some(inner) = self.subassembly(backend, group, fitted)? else {
                         self.paths.asked = false;
@@ -4625,14 +4644,14 @@ impl SpringSearch<'_> {
         let gone = present.iter().zip(after).map(|(p, a)| *p && !a);
         let gone: Vec<bool> = gone.collect();
         let load = self.geom.with_load(group).into_iter();
-        let Some(mut moving) = advanced::solids(self.geom, load.filter(|&x| present[x])) else {
+        let Some(mut moving) = advanced::solids(&self.geom, load.filter(|&x| present[x])) else {
             return Ok(None);
         };
         let Some(hardware) = self.scene.carried_hardware(&gone) else {
             return Ok(None);
         };
         moving.extend(hardware);
-        let Some(fixed) = advanced::solids(self.geom, advanced::remaining(after, &[])) else {
+        let Some(fixed) = advanced::solids(&self.geom, advanced::remaining(after, &[])) else {
             return Ok(None);
         };
         let Some(pivot) = rigid_path::center(&moving) else {
@@ -4643,7 +4662,7 @@ impl SpringSearch<'_> {
         if let Some(known) = self.asked_paths.get(&asked) {
             return Ok(known.clone().map(|(_, path)| path));
         }
-        let mut axes = group_axes(self.geom, group);
+        let mut axes = group_axes(&self.geom, group);
         let leads = self.leads.get_or_insert_with(|| {
             let members = 0..self.geom.graph.parts.len();
             let bodies: Vec<_> = members.map(|m| (m, self.geom.handles[m])).collect();
@@ -4671,7 +4690,7 @@ impl SpringSearch<'_> {
             return Err(self.warning(&e.message));
         }
         if path.is_none() {
-            if let Some(what) = advanced::unmeasured(self.geom, &unmeasured) {
+            if let Some(what) = advanced::unmeasured(&self.geom, &unmeasured) {
                 if !self.unmeasured_paths.contains(&what) {
                     self.unmeasured_paths.push(what);
                 }
@@ -4844,7 +4863,7 @@ impl SpringSearch<'_> {
     /// the parent edge where the search does not look. Anything else: the guide-conflict
     /// proof stands down and the search decides.
     fn plain_closer(&self, b: usize) -> bool {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let plain = matches!(geom.motions.get(b), Some(JointMotion::Straight))
             && geom.extra.get(b).is_some_and(|extra| {
                 !(extra.unbuilt
@@ -4957,7 +4976,7 @@ impl SpringSearch<'_> {
             if mv.taint {
                 continue;
             }
-            let geom = self.geom;
+            let geom = &*self.geom.clone();
             let mark = backend.arena_mark();
             // Per straight candidate: the first staying part it is proven to collide with.
             let mut obstacles = Vec::with_capacity(straight.len());
@@ -5088,7 +5107,7 @@ impl SpringSearch<'_> {
         if self.sub_base.is_some() {
             return Ok(false);
         }
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let n = present.len();
         for group in self.groups(present) {
             if tried.contains(&group) || stuck::is_said(ends) {
@@ -5295,7 +5314,7 @@ impl SpringSearch<'_> {
         if self.sub_base.is_some() {
             return Ok(false);
         }
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let n = present.len();
         let plans: Vec<crate::spring_mount::CarryPlan> =
             self.carry_plans.values().cloned().collect();
@@ -5927,7 +5946,7 @@ impl SpringSearch<'_> {
         travel: f64,
         against: &[bool],
     ) -> Result<(Status, Option<usize>), crate::diag::Diagnostic> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let n = against.len();
         let memo = self.carry_pairs.of(m, (axis, travel), n);
         let mark = backend.arena_mark();
@@ -5962,7 +5981,7 @@ impl SpringSearch<'_> {
         o: usize,
         (axis, travel): between::Straight,
     ) -> Status {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let known = self
             .group_slides
             .entry((m, o, axis.map(f64::to_bits), travel.to_bits()));
@@ -6055,7 +6074,7 @@ impl SpringSearch<'_> {
         if let Some(known) = self.sub_orders.get(&alone) {
             return Ok(known.clone());
         }
-        let base = group_base(self.geom, group);
+        let base = group_base(&self.geom, group);
         let was_fixed = std::mem::replace(&mut self.fixed[base], true);
         let stall = self.deepest_stall.take();
         let of_the_machine = std::mem::take(&mut self.stuck);
@@ -6106,7 +6125,7 @@ impl SpringSearch<'_> {
         if rigid != Status::Fail || row != Status::Fail {
             return Ok(None);
         }
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let mv = *self.movers[m].get_or_insert_with(|| geom.mover(backend, m));
         let mark = backend.arena_mark();
         let screws = &self.screws[m];
@@ -6150,7 +6169,7 @@ impl SpringSearch<'_> {
         present: &[bool],
         h: usize,
     ) -> Result<Option<usize>, crate::diag::Diagnostic> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let springs = self.scene.standing_springs(present);
         let there = &geom.with_own_reference(h, present);
         let mv = *self.movers[h].get_or_insert_with(|| geom.mover(backend, h));
@@ -6216,7 +6235,7 @@ impl SpringSearch<'_> {
         present: &[bool],
         m: usize,
     ) -> Result<hardware::Unfastened, (crate::diag::Diagnostic, bool)> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let mut ways = BTreeMap::new();
         let mut spring = None;
         let out = geom.unfasten(m, present, &mut |h, state| match self
@@ -6262,7 +6281,7 @@ impl SpringSearch<'_> {
         m: usize,
         k: usize,
     ) -> Result<Option<Vec<(usize, usize)>>, crate::diag::Diagnostic> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let mv = *self.movers[m].get_or_insert_with(|| geom.mover(backend, m));
         let mut left = present.to_vec();
         let mut waiting = Vec::new();
@@ -6315,7 +6334,7 @@ impl SpringSearch<'_> {
         present: &mut [bool],
     ) -> Result<Vec<(usize, usize)>, crate::diag::Diagnostic> {
         let mut out = Vec::new();
-        for h in self.geom.hardware() {
+        for h in self.geom.clone().hardware() {
             if present[h] && self.geom.loose(h, present) {
                 if let Ok(Some(way)) = self.hardware_way(backend, present, h) {
                     present[h] = false;
@@ -6334,7 +6353,7 @@ impl SpringSearch<'_> {
         backend: &mut impl GeometryBackend,
         present: &mut [bool],
     ) -> bool {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let there = geom.the_place().any(|p| present[p]);
         if !there || self.stays_there || self.sub_base.is_some() {
             return false;
@@ -6372,7 +6391,7 @@ impl SpringSearch<'_> {
         backend: &mut impl GeometryBackend,
         present: &[bool],
     ) -> Vec<usize> {
-        let geom = self.geom;
+        let geom = &*self.geom.clone();
         let there = geom.the_place().any(|p| present[p]);
         if !there || self.stays_there || self.sub_base.is_some() {
             return Vec::new();

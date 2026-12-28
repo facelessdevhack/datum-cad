@@ -117,6 +117,8 @@ struct Walled {
     gap: f64,
     turned: &'static str,
     pump: &'static str,
+    /// How high the flange of the tenon goes.
+    flange: &'static str,
     more: String,
     parts: &'static str,
 }
@@ -127,6 +129,7 @@ impl Walled {
             gap,
             turned: "s",
             pump: "body",
+            flange: "19.8mm",
             more: String::new(),
             parts: "",
         }
@@ -137,6 +140,7 @@ impl Walled {
             gap,
             turned,
             pump,
+            flange,
             more,
             parts,
         } = self;
@@ -156,7 +160,7 @@ fn main() {{
     let bed = fuse(cut(blk(-24mm, front + 4mm, 20mm, 0mm, 60mm), hollow), blk(-21mm, 40mm, 17mm, 3mm, 25mm));
     let base = turned(cut(bed, fuse(blk(9mm, 41mm, 2mm, 20mm, 26mm), blk(9mm, 41mm, 4mm, 17mm, 21mm))));
     let body = turned(fuse(blk(0mm, 39.8mm, 10mm, 25mm, 45mm), blk(9mm, 20mm, 1.8mm, 20mm, 26mm),
-                           blk(9mm, 20mm, 3.8mm, 17.2mm, 19.8mm)));
+                           blk(9mm, 20mm, 3.8mm, 17.2mm, {flange})));
     let pump = {pump};
     rail(provide(base.groove, Seat {{ d: 1mm }}, turned(along_x(31mm, 9mm))),
          provide(pump.tenon, Seat {{ d: 1mm }}, turned(along_x(11mm, 9mm))), 0mm, 0.2mm);
@@ -243,7 +247,7 @@ fn it_turns_aside_beside_a_spring() {
             "{turn}: {order}"
         );
         assert!(
-            order.contains("`pump` (part #1) goes in neither straight nor round a corner"),
+            order.contains("`pump` (part #1) finds no way in"),
             "{order}"
         );
         assert!(!order.contains("place("), "{order}");
@@ -305,4 +309,70 @@ fn main() {{
         code == Some(1) && order.starts_with("NO-ORDER: "),
         "{order}"
     );
+}
+
+/// A lid of 40 x 36 x 15 mm glued on the floor of a pocket that is 0.1 mm wider at the back and the sides and
+/// `front` mm at the front, with a lip that reaches `over` mm over its rear edge, 0.1 mm above it.
+fn lipped(front: f64, over: f64) -> String {
+    format!(
+        "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let shell = move(box(46mm, 42mm, 27mm), -3mm, -3mm, 0mm);
+    let hollow = move(box(40.2mm, 36.1mm + {front}mm, 23mm), -0.1mm, -0.1mm, 5mm);
+    let lip = move(box(40.2mm, 0.1mm + {over}mm, 2mm), -0.1mm, -0.1mm, 20.1mm);
+    let base = fuse(cut(shell, hollow), lip);
+    let lid = move(box(40mm, 36mm, 15mm), 0mm, 0mm, 5mm);
+    let on = move(m, 3mm, 3mm, 5mm);
+    glue(provide(base.lid, Seat {{ d: 1mm }}, on), provide(lid.base, Seat {{ d: 1mm }}, on));
+    emit assembly(base, lid);
+}}
+"
+    )
+}
+
+// Value: protects=a lid that has to be shifted by less than 1 mm to come past a lip is shifted and lifted
+// out, down to a shift of a tenth of a mm, and with a lip that reaches farther than the lid can be shifted
+// there is no way; fails_when=a way shorter than 1 mm is taken for play (NO-ORDER); why_new=#461; seam=none.
+#[test]
+fn a_shift_of_less_than_a_millimetre_is_a_way() {
+    for (front, over) in [(0.8, 0.4), (0.8, 0.6), (0.15, 0.05)] {
+        let (code, order, step) = assembly(&lipped(front, over), "lid");
+        assert!(code == Some(0), "{front} {over}: {order}");
+        // (The step tells a tenth, or two places of it.)
+        let shift = last_leg(&step);
+        assert!(
+            over - 0.01 <= shift && shift <= front + 0.01,
+            "{front} {over}: {step}"
+        );
+        assert!(step.contains("toward −Y into place"), "{step}");
+    }
+    let (code, order, _) = assembly(&lipped(0.8, 0.9), "lid");
+    assert!(
+        code == Some(1) && order.starts_with("NO-ORDER: "),
+        "{order}"
+    );
+}
+
+// Value: protects=a way that is a little tilted is not told as one along an axis: followed for the 31 mm
+// that the tenon is in the groove, what the step says stays within 0.01 mm of the groove; fails_when=a
+// direction within 0.08 degrees of an axis is named after it ("toward −X": 0.04 mm off, twice the play over
+// the tenon), or told with too few digits; why_new=#501; seam=none.
+#[test]
+fn a_tilted_way_is_not_named_after_an_axis() {
+    let mut machine = Walled::new(32.0);
+    machine.turned = "rotate(s, 0, 1, 0, 0.075deg)";
+    machine.flange = "20.98mm";
+    let (_, order, step) = assembly(&machine.source(), "pump");
+    assert!(order.starts_with("ORDERED: "), "{order}");
+    let (_, last) = step
+        .rsplit_once(" mm along (")
+        .unwrap_or_else(|| panic!("{step}"));
+    let (vector, _) = last.split_once(')').unwrap_or_else(|| panic!("{step}"));
+    let said: Vec<f64> = vector.split(", ").map(|v| v.parse().unwrap()).collect();
+    let tilt = 0.075f64.to_radians();
+    let groove = [-tilt.cos(), 0.0, tilt.sin()];
+    let off = (0..3).map(|k| (said[k] - groove[k]).powi(2)).sum::<f64>();
+    assert!(off.sqrt() * 31.0 <= 0.01, "{step}");
 }

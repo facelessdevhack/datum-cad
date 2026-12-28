@@ -13,7 +13,7 @@ use super::aboard::Aboard;
 use super::fastener_path::dot;
 use super::{
     advanced, box_union, retraction_along, shifted_box, sweep_window, Candidate, GeometryBackend,
-    Judge, LocatedGeom, Mover, OrderSearch, PairMemo, SpringSearch, SweepFrom, SweepSpec,
+    Judge, LocatedGeom, Mover, OrderSearch, PairMemo, SpringSearch, SweepFrom, SweepSpec, Table,
     DIAGONALS, MESH_DISTANCE_CAP_MM, MOTION_CLEARANCE_ALLOWANCE, WORLD,
 };
 use crate::assembly::{SolveResult, Transform};
@@ -21,13 +21,12 @@ use crate::assembly_collision::box_separation;
 use crate::collide::{judge_quick, MeshInstance, Quick, Verdict, CONTACT_TOLERANCE_MM};
 use crate::discharge::Status;
 use crate::geom::{BBox, Handle};
-use std::cell::OnceCell;
 
-/// How exactly (mm) it is measured where a part may turn.
+/// How exactly (mm) it is measured where a part may turn; a way of no more is only play.
 const NEAR_MM: f64 = 0.05;
 
-/// A way of less than this (mm) is only play.
-const LEAST_MM: f64 = 1.0;
+/// The ways that go at least this far (mm) straight on are asked before the shorter ones.
+const LONG_MM: f64 = 1.0;
 
 /// How much farther (mm) than it has to a part goes before it turns, where there is room for that and as
 /// much again.
@@ -46,6 +45,9 @@ const NARROW_MM: f64 = 0.25;
 
 /// How many poses are looked at at most to get out from under something.
 const MAX_POSES: f64 = 400.0;
+
+/// How often a stretch is halved at most: enough to know it to [`NEAR_MM`] up to 2^59 mm.
+const HALVINGS: usize = 64;
 
 /// At most so many ways of one part are given to the search with springs, which asks more of them than
 /// that they are free.
@@ -156,6 +158,9 @@ impl<'a> Asked<'a> {
     /// How far (mm) it goes straight on along `axis` past everything. `None`: no way worth the name.
     fn room(&mut self, backend: &mut impl GeometryBackend, axis: [f64; 3]) -> Option<f64> {
         let mut far = retraction_along(&self.geom.boxes, &self.reach, axis);
+        if !far.is_finite() {
+            return None;
+        }
         for at in 0..self.pairs.len() {
             let pair = self.pairs[at];
             let Some(whole) = self.straight(pair, (axis, far)) else {
@@ -183,12 +188,29 @@ impl<'a> Asked<'a> {
                     }
                 }
             };
-            if far < LEAST_MM {
+            if far <= NEAR_MM {
                 self.pairs[..=at].rotate_right(1);
                 return None;
             }
         }
         Some(far)
+    }
+
+    /// Add to `found` the ways that turn off the straight leg `(axis, room)`. Whether there are `most`.
+    fn turns(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        (axis, room): ([f64; 3], f64),
+        asides: &[[f64; 3]],
+        (found, most): (&mut Vec<Candidate>, usize),
+    ) -> bool {
+        for &aside in asides.iter().filter(|w| dot(**w, axis).abs() <= 0.99) {
+            if found.len() == most {
+                break;
+            }
+            found.extend(self.turn(backend, (axis, room), aside));
+        }
+        found.len() == most
     }
 
     /// The way that turns to `aside` somewhere on the `room` (mm) there is along `axis`.
@@ -213,7 +235,7 @@ impl<'a> Asked<'a> {
             };
             last = back.min(last - least);
             least *= 2.0;
-            if last <= LEAST_MM {
+            if last <= NEAR_MM {
                 return None;
             }
         }
@@ -364,7 +386,7 @@ impl Pair {
                 _ => break,
             };
             at -= on;
-            if at <= LEAST_MM {
+            if at <= NEAR_MM {
                 return None;
             }
         }
@@ -376,8 +398,12 @@ impl Pair {
 /// Where on the way from one end to the other `holds` ends, between two places [`NEAR_MM`] apart: it holds
 /// at the first end, and not at the second one.
 fn nearest([mut yes, mut no]: [f64; 2], mut holds: impl FnMut(f64) -> bool) -> [f64; 2] {
-    while (no - yes).abs() > NEAR_MM {
+    for _ in 0..HALVINGS {
         let middle = 0.5 * (yes + no);
+        // (Two numbers next to each other have no middle.)
+        if (no - yes).abs() <= NEAR_MM || middle == yes || middle == no {
+            break;
+        }
         match holds(middle) {
             true => yes = middle,
             false => no = middle,
@@ -432,18 +458,26 @@ impl<'a> LocatedGeom<'a> {
         let minor = &self.minor[m];
         let straight = self.cands[m].iter().enumerate();
         let straight = straight.filter(|(k, c)| c.pre.is_none() && !minor.contains(k));
-        let straight = each_once(straight.map(|(_, c)| c.axis).chain(DIAGONALS));
+        // (And the world and the diagonals: the table may have no way along them yet.)
+        let straight = straight.map(|(_, c)| c.axis);
+        let straight = each_once(straight.chain(WORLD).chain(DIAGONALS));
         let asides = self.asides(solved, m);
         let mut asked = Asked::new(self, backend, m, present);
+        // Every straight leg that leads somewhere: the long ones first.
+        let mut short = Vec::new();
         for axis in straight {
             let Some(room) = asked.room(backend, axis) else {
                 continue;
             };
-            for &aside in asides.iter().filter(|w| dot(**w, axis).abs() <= 0.99) {
-                if found.len() == most {
-                    return found;
-                }
-                found.extend(asked.turn(backend, (axis, room), aside));
+            if room < LONG_MM {
+                short.push((axis, room));
+            } else if asked.turns(backend, (axis, room), &asides, (&mut found, most)) {
+                return found;
+            }
+        }
+        for leg in short {
+            if asked.turns(backend, leg, &asides, (&mut found, most)) {
+                break;
             }
         }
         found
@@ -528,19 +562,19 @@ impl<'a> LocatedGeom<'a> {
 
 impl<'a> SpringSearch<'a> {
     /// Give what gets out of the machine `whole` in no order ([`super::stuck`]) ways that turn aside where
-    /// they are free, past what is left there with it. Whether more gets out with those. `wider`: room for
-    /// the machine with them, for as often as that opens the way of something else.
+    /// they are free, past what is left there with it, and again for as long as that opens the way of
+    /// something else. Whether more gets out with those.
     pub(super) fn turn_aside(
         &mut self,
         backend: &mut impl GeometryBackend,
         solved: &SolveResult,
         whole: &[bool],
-        wider: &'a [OnceCell<LocatedGeom<'a>>],
     ) -> bool {
         let mut more = false;
         let mut left = self.what_stays(backend, whole);
-        for wider in wider.iter().filter(|w| w.get().is_none()) {
-            let geom = self.geom;
+        // (Each time at least one more part has a way.)
+        for _ in 1..self.geom.graph.parts.len() {
+            let geom = self.geom.clone();
             let mut added: Vec<(usize, Vec<Candidate>)> = Vec::new();
             for m in (1..geom.graph.parts.len()).filter(|&m| left[m]) {
                 let stays = self.fixed[m] || self.scene.is_spring_seat(m);
@@ -560,17 +594,17 @@ impl<'a> SpringSearch<'a> {
             if added.is_empty() {
                 break;
             }
-            let mut geom = geom.clone();
+            let mut wider = LocatedGeom::clone(&geom);
             for (m, ways) in added {
-                geom.cands[m].extend(ways);
+                wider.cands[m].extend(ways);
             }
-            self.geom = wider.get_or_init(|| geom);
+            self.geom = Table::Wider(std::rc::Rc::new(wider));
             let slots = self.geom.cands.iter().map(Vec::len).max().unwrap_or(0);
             while self.rigid_pairs.len() < slots {
                 self.rigid_pairs.push(PairMemo::new(whole.len()));
             }
             if let Some(judge) = &mut self.judge {
-                judge.grow(self.geom);
+                judge.grow(&self.geom);
             }
             self.stuck = Default::default();
             let now = self.what_stays(backend, whole);
@@ -581,5 +615,22 @@ impl<'a> SpringSearch<'a> {
             left = now;
         }
         more
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=the search for the place where something is met ends also where two numbers that are
+    // next to each other are farther apart than it wants to know it (562949953421312 and 0.125 more);
+    // fails_when=it halves a gap that cannot be halved, for ever; why_new=#501; seam=none.
+    #[test]
+    fn halving_ends_where_the_numbers_are_coarse() {
+        let far = 2f64.powi(49);
+        let next = far + 0.125;
+        assert_eq!(next - far, 0.125);
+        assert_eq!(nearest([far, next], |x| x <= far), [far, next]);
+        assert_eq!(nearest([next, far], |x| x > far), [next, far]);
     }
 }
