@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.18.0] - 2026-12-28
+
+### Fixed
+
+- **`datum export` prints no bought part any more** when it is moved together with a printed one (#264). A part that is fused from a printed and a bought one
+  is one body and is printed whole; the new warning W0492 says so.
+- **The parts of `reference(union(a, b))` are bought parts**: an `attach` on the group fixes each of them, and they are no longer LOOSE (#378).
+- **The mounting steps say how a part is fastened to a bought one**, for example "Bond `horn` to `servo` with adhesive" instead of "Put `horn` in place" (#199).
+
 ## [0.46.17.0] - 2026-12-28
 
 ### Fixed
