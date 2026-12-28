@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use oxc_allocator::Allocator;
+use oxc_ast::ast::ArrayExpressionElement;
 use oxc_ast::ast::{
     Argument, ArrayExpression, ArrowFunctionExpression, BinaryExpression, BinaryOperator,
     BindingPattern, CallExpression, Expression, ExpressionStatement, FunctionBody, NewExpression,
@@ -108,6 +109,9 @@ pub struct DocManifest {
     pub fp: String,
     /// [`structure`] of its scripts.
     pub structure: String,
+    /// [`structure_held`] of its scripts where that is another one: what datum v0.46.4.0 and older
+    /// stamped, so a document of theirs is still compared.
+    pub structure_held: Option<String>,
     /// The assembly: how many of its scripts insert, joint and check (in that order).
     pub counts: Option<[usize; 3]>,
     /// Its folder in a folder TREE (`[tree]` of the project file, FUSION.md §15): the path
@@ -157,6 +161,9 @@ pub fn manifest_line(m: &DocManifest) -> String {
     f.push(format!("\"identity\":{}", json(&m.identity)));
     f.push(format!("\"fp\":{}", json(&m.fp)));
     f.push(format!("\"structure\":{}", json(&m.structure)));
+    if let Some(s) = m.structure_held.as_ref().filter(|s| **s != m.structure) {
+        f.push(format!("\"structure_held\":{}", json(s)));
+    }
     if let Some([a, b, c]) = m.counts {
         f.push(format!("\"counts\":[{a},{b},{c}]"));
     }
@@ -260,7 +267,8 @@ pub fn structure(texts: &[&str], volatile: &[&str]) -> String {
 ///
 /// - datum's HELPERS (a top-level declaration of a name the prelude or the frozen-body runtime
 ///   declares) are no structure: a datum upgrade that changes one is an update, checked;
-///   everything else is — the build (`function run()`), a frozen body and its data key, every
+///   nor is the value a condition holds a parameter at (`GUARDS`, `['{p}', '===', '3 mm', …]`):
+///   the build follows the parameter or has other numbers of its own; everything else is — the build (`function run()`), a frozen body and its data key, every
 ///   data TABLE (a top-level array: the assembly's rows, the joints, the member table);
 /// - a number is masked only where the allow-list says it is a parameter's VALUE or a check
 ///   ([`call_mask`], [`table_mask`]): a key point beside its expressions and a joint origin's
@@ -275,6 +283,15 @@ pub fn structure(texts: &[&str], volatile: &[&str]) -> String {
 ///
 /// A script that does not parse is structure as a whole (its every byte).
 pub fn structure_masking(texts: &[&str], volatile: &[&str], masked: &[String]) -> String {
+    let texts: Vec<String> = texts.iter().map(|t| mask_held(t)).collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    structure_held(&texts, volatile, masked)
+}
+
+/// [`structure_masking`] with the values that conditions hold parameters at left in: the recipe of
+/// datum v0.46.4.0 and older, under the same tag. A stored structure that is this one or that one
+/// is the same ([`DocManifest::structure_held`]).
+pub fn structure_held(texts: &[&str], volatile: &[&str], masked: &[String]) -> String {
     let mut h = FNV0;
     let mut tables: BTreeMap<String, u64> = BTreeMap::new();
     for t in texts {
@@ -303,6 +320,53 @@ pub fn structure_text(code: &str) -> String {
         out.push_str(&format!("\n{name} = [{}];", rows.join(", ")));
     }
     out
+}
+
+/// `code` with the value of every condition that holds a parameter (the third entry of a `===` row
+/// of `GUARDS`, where it reads no parameter itself) left empty.
+fn mask_held(code: &str) -> String {
+    struct Held(Vec<Span>);
+    impl<'a> Visit<'a> for Held {
+        fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+            let rows = match (&it.id, &it.init) {
+                (BindingPattern::BindingIdentifier(id), Some(Expression::ArrayExpression(a)))
+                    if id.name.as_str() == "GUARDS" =>
+                {
+                    a
+                }
+                _ => return walk::walk_variable_declarator(self, it),
+            };
+            for row in &rows.elements {
+                let ArrayExpressionElement::ArrayExpression(row) = row else {
+                    continue;
+                };
+                // (the minified scripts write their strings as templates)
+                let text = |i: usize| match row.elements.get(i) {
+                    Some(ArrayExpressionElement::StringLiteral(s)) => s.value.as_str(),
+                    Some(ArrayExpressionElement::TemplateLiteral(t)) => {
+                        t.single_quasi().and_then(|q| q.as_str())
+                    }
+                    _ => None,
+                };
+                if text(1) == Some("===") && text(2).is_some_and(|v| !v.contains('{')) {
+                    self.0.push(row.elements[2].span());
+                }
+            }
+        }
+    }
+    let alloc = Allocator::default();
+    let Some(program) = parse(&alloc, code) else {
+        return code.to_string();
+    };
+    let mut held = Held(Vec::new());
+    held.visit_program(&program);
+    // (an empty string, not `#`: the script is still read as a syntax tree after this)
+    let cuts = held
+        .0
+        .iter()
+        .map(|s| (s.start as usize, s.end as usize, "''"))
+        .collect();
+    replaced(code, (0, code.len()), cuts)
 }
 
 /// [`content`] for the structure: a `volatile` text in quotes (a part's own name) leaves an
@@ -1768,6 +1832,7 @@ mod tests {
             identity: "m.kopf.fusion (component #0 3-BS-A-2001_Kopf) 00".into(),
             fp: "0123456789abcdef".into(),
             structure: "fedcba9876543210".into(),
+            structure_held: None,
             counts: None,
             folder: Some("Komponenten/Verschalung".into()),
             folder_error: None,
@@ -1795,6 +1860,7 @@ mod tests {
             identity: "x".into(),
             fp: "0".into(),
             structure: "1".into(),
+            structure_held: None,
             counts: None,
             folder: Some("Komponenten\u{2028}Verschalung".into()),
             folder_error: None,

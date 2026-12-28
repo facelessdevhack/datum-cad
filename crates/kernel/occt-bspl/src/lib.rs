@@ -24,6 +24,7 @@ pub mod bsplclib;
 pub mod function_product;
 pub mod bsplslib;
 pub mod cache;
+pub mod high_degree;
 pub mod plib;
 pub mod scache;
 

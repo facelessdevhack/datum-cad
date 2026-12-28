@@ -638,8 +638,8 @@ a `Part` (many bodies), it **never casts back to a single `Solid`**.
 - **A surface is no member.** Files of other programs often hold surfaces left over from the
   construction. Such a surface beside the solids is left out, and no check sees it as an obstacle: the
   warning `W0448` names its product. `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`,
-  `robot-plan`, `verify` when it has something to measure, and the viewer show it. `optimize` and the
-  pictures of `configure` leave the surface out without saying so, and `check` reads no file.
+  `robot-plan`, `optimize`, `configure --render`, `verify` when it has something to measure, and the
+  viewer show it. `check` reads no file.
 - **STEP-only in practice.** An STL mesh (no separable analytic solids) or a STEP with no solid is
   `E0448`; a missing/unreadable asset is `E0445`, a malformed read `E0446`, an un-hashable asset
   `E0457`, a build-time path escape `E0458`.
@@ -2106,7 +2106,11 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   wherever the base stands and whatever shape it has. A pocket past the base wall, or one where the
   base has no material in its middle, is `E0456`. `pocket_to_fit` **auto-emits** an `interference(pocket,
   part) <= 0` gate + a `clearance(pocket, part) >= 0` companion, so the fit is *measured* against
-  the real B-rep at `verify`/`build`, never hoped.
+  the real B-rep at `verify`/`build`, never hoped. The part is measured in the pocket, wherever it
+  stands in its file: the axis of the mate face on the axis of the pocket, the upper end of that face
+  level with the mouth. An upright part keeps its way up; one that lies in its file is stood up with
+  the end down that has less of the part beyond it. Where the mate face tells no axis (`.mate_face` is
+  flat), the gate is INDETERMINATE and says so, also where another pocket seats the same part.
 - `insertion_bevel(pocket, mouth, mate, clearance, lead_in, fit)` adds a **lead-in chamfer** on
   the pocket `mouth` edge (pass `pocket.edge_top`; the circular rim is synthesized from the pocket
   geometry, §8.3) so the part self-guides on insertion. The chamfer
@@ -2143,7 +2147,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   - **The fit form is round-only.** `insertion_channel_fit(base, insert, entry_face, depth, fit)` reads the
     radial clearance from an ISO **`fit` class** (against the insert's measured `Outer` mate Ø) instead of a
     raw length — for a **round-dominant** insert. An interference/transition fit (no positive clearance) is
-    `E0463`; name a clearance shaft class (`g6`/`f7`).
+    `E0463`; name a clearance shaft class (`g6`/`f7`). It is also seated by that mate face, wherever the
+    insert stands in its file (the lower end of the face lies `depth` below the entry face; `E0459` where the
+    face tells no axis or end); the other forms take the file's origin and `+Z`.
   - **The through variant** `insertion_channel_through(…)` is identical but allows the channel to **breach the
     far wall** (an intentional open-bottom channel); the plain form rejects a seat deeper than the body along
     the entry normal as `E0462`.
@@ -2273,13 +2279,14 @@ obligation(weight(link) <= 0.2N, fdm);              // a link of at most ≈ 20 
 
 A sum of separate parts is one `assembly(...)` of them: each keeps its whole volume. A solid the
 assembly names twice is one part and counts once. To these metrics a `union(...)` is ONE part, and so is an import or a pattern: where
-its solids overlap, what they share counts once, and the report names the pairs. Members that
-connectors place stand as in the emitted deliverables that hold ALL of them in one union, or, if none
-does, as the measured part itself places them; where two deliverables place them differently, both
-count. The part, or each member of a `union(...)` that nobody emits, has to be emitted, as for a
-`clearance` (§9.7): of a blank an upper bound can only pass and a lower one only fail, and the `mass` or
-`weight` of a part that nobody emits is INDETERMINATE. Where a deliverable sets the members of such a union apart, only what is
-so whatever they share is told.
+its solids overlap, what they share counts once, and the report names the pairs. Its members stand as
+in the emitted deliverables that hold ALL of them, or, if none does, as the measured part itself places
+them. Every deliverable that has them all counts, and every group in one: a bound passes only where it
+holds in each, and what one violates FAILS. Where one has them moved differently, or in groups inside
+one another that connectors move, only what is so whatever they share passes. The part, or each member
+of a `union(...)` that nobody emits, has to be emitted, as for a `clearance` (§9.7): of a blank an upper
+bound can only pass and a lower one only fail, and the `mass` or `weight` of a part that nobody emits is
+INDETERMINATE.
 
 Whatever the solids share, they hold together no more than all of them added up, and no less than
 the largest one. An obligation that both of these decide alike needs no more, and the report gives the
@@ -2594,7 +2601,9 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   and `panel_mount` require both. A gear mesh is never located. A part may not mix located and
   un-located connectors.
 - **Consistency (`E0364`, `E0365`, checked by `datum check`).** A frame must be carried into its
-  assembly member (provide on the member's final solid); a REDUNDANT located connector — the 2nd and
+  assembly member (provide on the member's final solid). Where the member has the shape in several ways
+  it is the closest one that counts, as for the owner below: `cut(lid, move(lid, …))` is seated by the
+  lid itself, and two moved copies that stand differently are `E0364`. A REDUNDANT located connector — the 2nd and
   3rd bolt of a lid — must line up with the pose the first one derived (a mis-drilled hole pattern is
   `E0365`, with the offset).
 - **Operands in the deliverable (`E0368`, checked by `datum check`, every connector kind).** A
@@ -2614,13 +2623,20 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   the group apart: where it would move or turn the group from where it was built it is `E0337`.
   Provide the interface on one of its parts and connect the others to that one, or make one body of
   them with `fuse`. A group that was built where its connector puts it is accepted as it is.
-- **Only an assembly places parts (`E0338`, checked by `datum check`, every connector kind).** The
-  parts of an emitted `assembly(…)` or `union(…)` are placed by their connectors, from the first
-  member outward. The parts of a group that is moved, turned, mirrored, repeated, cut or fused as a
-  whole (`emit move(union(base, lid), …)`, a section view `cut(union(base, lid), …)`) stay where
-  they were built, and so do parts that nothing connects to the first member. A connector that would
-  move or turn such a part is `E0338`; where every part was built in its seat already, the design is
-  accepted as it is.
+- **A group inside a part is placed by its own connectors (`E0338`, checked by `datum check`, every
+  connector kind).** The parts of an emitted `assembly(…)` or `union(…)` are placed by their
+  connectors, from the first member outward. The same holds in a group that is moved, turned, mirrored,
+  repeated, cut or fused as a whole (`fuse(base, lid)`, `move(union(base, lid), …)`, a section view
+  `cut(union(base, lid), …)`): its first part stays where it was built, those that connectors join to
+  it, over any number of parts of the group, stand in their seats. Nothing else places a part of the
+  group: what an assembly does with `base` as a member of its own does not reach in there, and the
+  order of the `emit` lines says nothing. The group as a whole moves as the member it is in. A copy
+  that you fused to a part (`assembly(base, fuse(lid, move(base, 28mm, 0mm, 0mm)))`) stays where you put
+  it if the assembly follows the connector. A part that nothing joins to the first one stays where it
+  was built; a connector that would move or turn it is `E0338`. Groups can be inside groups, up to 128 with
+  connectors of their own (`E0335`).
+- **A connector joins two parts (`E0339`, checked by `datum check`, every connector kind).** One with
+  both interfaces on one part, in every deliverable and every group, holds nothing in place.
 - **DOF (no-loose-parts).** A part held by located connectors is analysed in WORLD coordinates (the
   removed DOF of every connector become constraints on the 6D rigid motion at its frame; the part is
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
@@ -3837,19 +3853,21 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **Held (no loose parts).** A pivot's hub and a slide's / rail's carriage must be STOPPED along
   ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
   (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
-  LENGTH is the extent of the two interfaces' locators along the axis — a pin's / guide's locator
-  spans the length a hub / carriage rides on (fuse the marker disc that carries the frame to a
-  cylinder of that length), bounded by the finished geometry: a pin inside the hub's bore, a rod
-  inside the carriage's bore, or the carriage's tenon held in a groove (a rail: measured in the
-  section across the axis wherever the frame sits, not from the interfaces' `d` — the tenon must
-  span the groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). On a pivot
-  the pin can include a separate shaft modelled as a reference and directly joined to the pin
-  member by `attach`. Its solid must reach into the bearing at the declared axis. A stop that lies
-  inside the locators' length where that guide cannot be measured is INDETERMINATE. A groove
-  capture is certified in measured sections only, so its length is a LOWER bound: a stop within it
-  holds the carriage; a stop met beyond it, before the carriage is clear of its guide, is
-  INDETERMINATE; nothing in the way at all is still a slide-off. A part that can slide off
-  is LOOSE (`E0366`). A `rail_along` carriage must be stopped before it RUNS OFF either end of
+  LENGTH is measured on the finished geometry: a pin inside the hub's bore, a rod inside the
+  carriage's bore, or the carriage's tenon held in a groove (a rail: measured in sections across
+  the axis wherever the frame sits, not from the interfaces' `d` — the tenon must span the
+  groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). Pin, guide, bore and
+  carriage are each read over everything rigidly fixed to them (`glue`, `attach`, `screw`,
+  `bolt`, …): a groove with glued-on lips, or a separate shaft that reaches into the bearing on
+  the declared axis, counts whole. What hangs on a moving joint does not count. The locators only
+  say where the joint is; how long they are decides nothing where the guide can be measured.
+  Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
+  opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
+  counterbore still does. Where only that guides the hub, the stop must be in the way wherever the
+  play lets it be. The measured length is a LOWER bound: a stop within it holds the part; a stop met
+  beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
+  stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
+  when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
   its path: driven on from the end of its range along the path (and past its end, straight on,
   until its box is clear of the track's rigid body), it — with what is rigidly fixed to it — must
   run into that body while its frame is still on the path (the run certified like the motion
@@ -5116,8 +5134,9 @@ unknown size/designation), `E0350`/`E0351` `bolt`, `E0352`–`E0354` `bayonet`, 
 frame not derivable, `E0357` `glue`/`nest`/`panel_mount` arity, `E0358` located/un-located mix,
 `E0505`/`E0506` a `panel_mount` nut that is not a nut / has no panel thickness,
 `E0364` frame not carried into its member, `E0365` redundant located connector misaligned, `E0368` connector to a shape in no emitted
-deliverable, `E0336`/`E0337` connector that means two parts / would move a whole group, `E0338` connector
-between parts that nothing places, `E0366`
+deliverable, `E0335` more than 128 groups with connectors inside one another, `E0336`/`E0337` connector that
+means two parts / would move a whole group, `E0338` connector
+between parts that nothing places, `E0339` connector with both interfaces on one part, `E0366`
 nested part not retained (`datum assembly`), `W0369` a bolt that a later part covers
 (`datum assembly`, a warning), `E0367` robot-plan on located connectors,
 `E0372`–`E0378` assignment / named-arg,

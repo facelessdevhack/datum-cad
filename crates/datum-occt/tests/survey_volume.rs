@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use datum_core::geom::GeometryBackend;
+use datum_core::geom::{GeometryBackend, Handle};
 use datum_occt::OcctBackend;
 
 fn scratch(tag: &str) -> PathBuf {
@@ -251,7 +251,7 @@ fn a_body_has_the_centroid_and_the_inertia_of_its_closed_form() {
 /// A pyramid 12 high on a square of side 10, its four slopes ONE degree-1 spline face of four spans
 /// round and one up, whose upper side is the tip. `tip`: whether the face has the edge without length
 /// that lies there; `seam`: whether it has the edge it is closed along.
-fn pyramid(b: &mut OcctBackend, tip: bool, seam: bool) -> datum_core::geom::Handle {
+fn pyramid(b: &mut OcctBackend, tip: bool, seam: bool) -> Handle {
     use datum_core::geom::{
         BSplineSurface, BrepCoedge, BrepCurve, BrepCurve2d, BrepDesc, BrepEdge, BrepFace,
         BrepFrame, BrepLoop, BrepPcurve, BrepShell, BrepSolid, BrepSurface, BrepVertex,
@@ -379,6 +379,10 @@ fn a_boundary_without_an_edge_is_measured_right_or_not_known() {
         let s = b.survey(h).expect("survey");
         if seam {
             assert!(s.area_error < 1e-9 && volume_error < 1e-9, "{what}: {s:?}");
+        }
+        match b.surface_area(h) {
+            Ok(got) => assert!((got - area).abs() < 1e-9, "{what}: {got} mm^2"),
+            Err(e) => assert!(!seam, "{what}: {e:?}"),
         }
         assert!(
             (s.area - area).abs() <= s.area_error + 1e-9,
@@ -622,4 +626,81 @@ fn an_open_body_names_what_bounds_no_volume() {
         "{s:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=a place in several solids of a shape counts once in its centroid; fails_when=the solids are added up (11.67 mm for two boxes that hold 0 to 25 together: the middle is pulled to what they share, and can point a mating axis the wrong way), or what three share is taken off three times; why_new=no test asked for the centroid of a shape of several solids; seam=none; no_claim=which commands put such shapes together (none today: `robot-plan --infer` asks solid by solid).
+#[test]
+fn a_place_in_several_solids_counts_once_in_the_centroid() {
+    let mut b = OcctBackend::new();
+    let mut block = |from: f64, to: f64, size: f64| {
+        let block = b.box3(to - from, size, size).expect("block");
+        b.translate(block, from, 0.0, 0.0).expect("place")
+    };
+    let first = block(0.0, 10.0, 10.0);
+    let second = block(5.0, 25.0, 10.0);
+    let (within, beside, far) = (
+        block(1.0, 3.0, 2.0),
+        block(25.0, 45.0, 10.0),
+        block(24.0, 44.0, 10.0),
+    );
+    let (across, wide) = (block(4.0, 8.0, 10.0), block(-1.0, 7.0, 10.0));
+    for (what, solids, middle) in [
+        ("two that overlap", vec![first, second], 12.5),
+        ("one in the other", vec![first, within], 5.0),
+        ("one twice", vec![second, second], 15.0),
+        ("two side by side", vec![second, beside], 25.0),
+        ("three in a row", vec![first, second, far], 22.0),
+        ("three in one place", vec![first, second, across], 12.5),
+        ("four in one place", vec![first, second, across, wide], 12.0),
+    ] {
+        let all = b.compound(&solids).expect("compound");
+        let got = b.centroid(all).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!((got[0] - middle).abs() < 1e-9, "{what}: {got:?}");
+    }
+
+    // A drum O20 on a plate, let 4 mm into it: 2 mm of the plate are below it.
+    let plate = b.box3(40.0, 40.0, 6.0).expect("plate");
+    let plate = b.translate(plate, -20.0, -20.0, 0.0).expect("place");
+    let drum = b.cylinder(20.0, 30.0).expect("drum");
+    let drum = b.translate(drum, 0.0, 0.0, 2.0).expect("place");
+    let all = b.compound(&[plate, drum]).expect("compound");
+    let (flat, above) = (9600.0, std::f64::consts::PI * 100.0 * 26.0);
+    let middle = (flat * 3.0 + above * 19.0) / (flat + above);
+    near(b.centroid(all).expect("centroid"), [0.0, 0.0, middle], 1e-7);
+}
+
+// Value: protects=the centroid of bodies one in the other needs no look at all that several of them share, and does not hang on their order; fails_when=every choice of the bodies is measured (ten cubes: 1013 places, an error), or what two share in small pieces is dropped without a word (50.00038 mm for 50 in three of four orders of four bodies); why_new=the test above has four bodies at most; seam=none; no_claim=many bodies that cross in one place without one lying in another.
+#[test]
+fn bodies_within_bodies_have_one_centroid_in_every_order() {
+    let mut b = OcctBackend::new();
+    let mut cube = |x: f64, size: [f64; 3], z: f64| {
+        let block = b.box3(size[0], size[1], size[2]).expect("block");
+        b.translate(block, x - 0.5 * size[0], -0.5 * size[1], z - 0.5 * size[2])
+            .expect("place")
+    };
+    let mut cubes: Vec<Handle> = (1..=10)
+        .map(|k| cube(3.0, [2.0 * f64::from(k); 3], 0.0))
+        .collect();
+    let (c, d) = (cube(0.0, [0.5; 3], 0.0), cube(100.0, [0.5; 3], 0.0));
+    // In `c` a U with two thin legs, and a bar through both.
+    let (thin, far) = (1.0 / 128.0, 1.0 / 32.0);
+    let legs = [-far, far].map(|x| cube(x, [thin, thin, 2.0 * far], 0.0));
+    let foot = cube(0.0, [2.0 * far + thin, thin, thin], -far);
+    let bar = cube(0.0, [3.0 * far, 2.0 * thin, 2.0 * thin], 0.0);
+    let two = b.fuse(legs[0], foot).expect("legs");
+    let u = b.fuse(two, legs[1]).expect("legs");
+    for _ in 0..2 {
+        let all = b.compound(&cubes).expect("compound");
+        near(b.centroid(all).expect("cubes"), [3.0, 0.0, 0.0], 1e-9);
+        cubes.reverse();
+    }
+    for order in [
+        [u, bar, c, d],
+        [u, c, bar, d],
+        [c, u, d, bar],
+        [d, bar, c, u],
+    ] {
+        let all = b.compound(&order).expect("compound");
+        near(b.centroid(all).expect("in a cube"), [50.0, 0.0, 0.0], 1e-7);
+    }
 }

@@ -246,6 +246,10 @@ enum Command {
         #[arg(long, default_value_t = MESH_DEFLECTION_MM)]
         deflection: f64,
 
+        /// Write text STL files. By default use binary and warn if precision requires ASCII.
+        #[arg(long)]
+        ascii_stl: bool,
+
         /// Process target to compile against (e.g. `fdm`).
         #[arg(long)]
         target: Option<String>,
@@ -319,6 +323,10 @@ enum Command {
         #[arg(long, default_value_t = MESH_DEFLECTION_MM, value_parser = parse_deflection,
               allow_hyphen_values = true)]
         deflection: f64,
+
+        /// Write text STL files. By default use binary and warn if precision requires ASCII.
+        #[arg(long)]
+        ascii_stl: bool,
 
         /// Skip post-export obligation discharge (export only), as for `build`.
         #[arg(long)]
@@ -942,6 +950,7 @@ enum Command {
 
 fn main() -> ExitCode {
     memory::share_arenas();
+    report::end_quietly_on_a_closed_pipe();
     // Mesa's graphics drivers name every card that is not theirs on stderr, whenever one of them
     // is looked for. (Set while there is just this one thread.)
     if std::env::var_os("MESA_LOG").is_none() {
@@ -1004,6 +1013,7 @@ fn run(command: Command) -> ExitCode {
             file,
             output,
             deflection,
+            ascii_stl,
             target: _,
             no_check_obligations,
             fem,
@@ -1013,7 +1023,10 @@ fn run(command: Command) -> ExitCode {
         } => run_build(
             &file,
             output.as_deref(),
-            deflection,
+            StlOptions {
+                deflection,
+                ascii_stl,
+            },
             !no_check_obligations,
             fem,
             motion,
@@ -1067,10 +1080,20 @@ fn run(command: Command) -> ExitCode {
             file,
             output,
             deflection,
+            ascii_stl,
             no_check_obligations,
             fem,
             ..
-        } => run_export(&file, &output, deflection, !no_check_obligations, fem),
+        } => run_export(
+            &file,
+            &output,
+            StlOptions {
+                deflection,
+                ascii_stl,
+            },
+            !no_check_obligations,
+            fem,
+        ),
         Command::Assembly {
             file, output, fem, ..
         } => run_assembly(&file, output.as_deref(), fem),
@@ -1483,6 +1506,9 @@ fn run_configure(
     render: Option<&Path>,
     bind: std::net::SocketAddr,
 ) -> ExitCode {
+    if !headless && render.is_none() {
+        report::serves(); // the viewer
+    }
     if let Some(code) = missing_file_guard(file) {
         return code;
     }
@@ -1523,7 +1549,12 @@ fn run_configure(
         return open_configure_viewer(file, panel, bind);
     }
 
-    match configure::write_wrapper(file, output, &target, &set_pins) {
+    let checked = match configure::numbers_kept(output, &target, &set_pins) {
+        Ok(held) => held,
+        Err(theirs) => return theirs.fail().print(),
+    };
+
+    match configure::write_wrapper(file, output, &target, &set_pins, Some(&checked)) {
         Ok(written) => {
             println!("{}", written.line);
             for note in written.notes {
@@ -1610,7 +1641,7 @@ pub(crate) fn split_set(spec: &str) -> Result<(&str, &str), String> {
 fn run_build(
     file: &Path,
     output: Option<&Path>,
-    deflection: f64,
+    options: StlOptions,
     check_obligations: bool,
     fem: bool,
     motion: bool,
@@ -1704,7 +1735,7 @@ fn run_build(
             return code;
         }
     }
-    let code = match export(design, emitted, output, deflection) {
+    let code = match export(design, emitted, output, options) {
         Ok((message, warnings)) => {
             report::diagnostics(&warnings, &source);
             report::line(&message);
@@ -2238,6 +2269,22 @@ fn joint_gate(
     }
 }
 
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "occt"), allow(dead_code))]
+struct StlOptions {
+    deflection: f64,
+    ascii_stl: bool,
+}
+
+#[cfg(feature = "occt")]
+fn stl_warning(path: &Path, reason: &str, span: datum_core::Span) -> datum_core::Diagnostic {
+    datum_core::Diagnostic::warning(
+        format!("wrote `{}` as ASCII STL because {reason}", path.display()),
+        span,
+    )
+    .with_code("W0517")
+}
+
 /// The default `--deflection` of the exported meshes (STL, 3MF), mm: the largest distance
 /// between a mesh and the exact surface — the usual CAD export tolerance (Rhino's "maximum
 /// distance, edge to surface" 0.01 mm), fine enough that a print shows no facets.
@@ -2266,7 +2313,7 @@ fn parse_deflection(s: &str) -> Result<f64, String> {
 fn run_export(
     file: &Path,
     output: &Path,
-    deflection: f64,
+    options: StlOptions,
     check_obligations: bool,
     fem: bool,
 ) -> ExitCode {
@@ -2359,7 +2406,7 @@ fn run_export(
         &source,
         &plan,
         output,
-        deflection,
+        options,
         part_export::ExportChecks {
             obligations: check_obligations,
             fem,
@@ -3567,7 +3614,7 @@ fn report_checks(
         .map(|u| u.warning(design))
         .collect();
     report::diagnostics(&turn_warnings, source);
-    report::diagnostics(&collision.left_out, source);
+    report::diagnostics_once(&collision.warnings, source);
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
@@ -3896,10 +3943,7 @@ fn report_checks(
                 report::warning("a dovetail's proof could not be decided (indeterminate)");
             }
             if loose.has_pending() {
-                report::warning(
-                    "a nested part's retention could not be confidently proven \
-                     (indeterminate)",
-                );
+                report::warning("a part is not proven to be held, nor to be loose (indeterminate)");
             }
             if collision.indeterminate() > 0 {
                 report::warning(format_args!(
@@ -5097,6 +5141,7 @@ fn run_optimize(
 
     // MATERIAL SELECTION mode: `--material <budget grams>`.
     if let Some(budget) = material_budget {
+        report_left_out(&input.compile_with_overrides(&Default::default()), file);
         return run_material_selection(input, budget);
     }
 
@@ -5208,7 +5253,45 @@ fn run_optimize(
         _ => Status::Fail,
     };
     let outcome = run_param_search(&config, &verdict);
+    let answered = match outcome.point() {
+        Some(p) => config.compile_at(p.value),
+        None => input.compile_with_overrides(&Default::default()),
+    };
+    report_left_out(&answered, file);
     report_optimize_outcome(&config, &outcome, &filename)
+}
+
+/// Say once (`W0448`) which surfaces of an imported assembly the measured volume is without. The
+/// probes build without warnings, so only such a design is built once more: `result`, at the values
+/// of the answer, or at its defaults where there is none.
+fn report_left_out(result: &CompileResult, file: &Path) {
+    #[cfg(feature = "occt")]
+    {
+        let Some(design) = result.design.as_ref().filter(|_| result.accepted()) else {
+            return;
+        };
+        let imports = |s: &datum_core::ir::Shape| {
+            matches!(s.kind, datum_core::ir::ShapeKind::ImportedAssembly { .. })
+        };
+        if !design.shapes.iter().any(imports) {
+            return;
+        }
+        let mut backend = datum_occt::OcctBackend::new();
+        let mut left_out: Vec<datum_core::Diagnostic> = Vec::new();
+        for root in emit_roots(result) {
+            let Ok(lowered) =
+                datum_core::geom::lower_shape_to_with_warnings(design, &mut backend, root)
+            else {
+                continue; // the outcome says what does not build
+            };
+            for warning in lowered.warnings {
+                if warning.code.as_deref() == Some("W0448") && !left_out.contains(&warning) {
+                    left_out.push(warning);
+                }
+            }
+        }
+        report::diagnostics(&left_out, &result.source_map(&file.display().to_string()));
+    }
 }
 
 /// Parse a `<lo>..<hi>` range string into `(lo, hi)`. A missing `..`, an
@@ -5923,7 +6006,7 @@ fn export(
     design: &datum_core::ir::Design,
     emitted: &datum_core::eval::EmittedDeliverable,
     output: &Path,
-    deflection: f64,
+    options: StlOptions,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly_export::{plan_spring_assembly, write_named_plan};
     use datum_core::geom::{
@@ -5959,7 +6042,7 @@ fn export(
     // Export EXACTLY the emitted deliverable. A made-solid emit lowers its recorded
     // shape; a pure purchased part (no made solid) exports its
     // envelope. We never fall back to the design's last unconsumed shape.
-    let (handle, warnings) = match emitted.shape {
+    let (handle, mut warnings) = match emitted.shape {
         Some(root) => {
             if let Some((plan, warnings)) = plan_spring_assembly(design, root, &mut backend)? {
                 if matches!(ext.as_str(), "step" | "stp") {
@@ -6015,9 +6098,18 @@ fn export(
                     .map_err(to_diag)?,
                 None => handle,
             };
-            let tris = backend
-                .write_stl(mesh, output, deflection)
-                .map_err(to_diag)?;
+            let written = datum_occt::write_print_stl(
+                &mut backend,
+                mesh,
+                output,
+                options.deflection,
+                options.ascii_stl,
+            )
+            .map_err(to_diag)?;
+            if let Some(reason) = written.fallback {
+                warnings.push(stl_warning(output, reason, made_at));
+            }
+            let tris = written.mesh.tris.len();
             let oriented = match (rotation, up) {
                 (Some(_), Some(up)) => format!(
                     ", in print orientation: part {} up",
@@ -6070,7 +6162,7 @@ fn export(
     _design: &datum_core::ir::Design,
     _emitted: &datum_core::eval::EmittedDeliverable,
     _output: &Path,
-    _deflection: f64,
+    _options: StlOptions,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     report::error(
         "this `datum` was built without a geometry kernel (--no-default-features); \

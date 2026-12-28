@@ -36,6 +36,41 @@ pub fn golden(name: &str) -> Vec<Value> {
     }
 }
 
+/// The highest degree at which splines are evaluated as OCCT does it (`occt_bspl::high_degree`).
+const AS_OCCT: i64 = 14;
+
+/// Whether a case of a golden has a spline of a higher degree: as text of `BRepTools::Write`, or as numbers (7, the degree,
+/// two flags, the count of the knots; 8, the count of the poles, a flag). OCCT's answers are off there, and the port's are
+/// held against formulas instead (`occt-geom/tests/high_degree.rs`).
+pub fn has_high_degree(case: &Value) -> bool {
+    match case {
+        Value::Object(parts) => parts.values().any(has_high_degree),
+        Value::String(text) => text.lines().any(|line| {
+            let mut numbers = line.split_ascii_whitespace().map_while(|n| n.parse::<i64>().ok());
+            let (at, count) = match numbers.next() {
+                Some(6) => (1, 1),
+                Some(7) => (2, 1),
+                Some(8) => (2, 2),
+                Some(9) => (4, 2),
+                _ => return false,
+            };
+            let flags = numbers.by_ref().take(at).filter(|n| matches!(n, 0 | 1)).count();
+            flags == at && numbers.take(count).any(|degree| degree > AS_OCCT)
+        }),
+        Value::Array(parts) if parts.iter().any(|x| !x.is_number()) => parts.iter().any(has_high_degree),
+        Value::Array(numbers) => {
+            let whole = |x: &Value| x.as_f64().filter(|x| x.fract() == 0.0).map(|x| x as i64);
+            let flag = |x: &Value| matches!(whole(x), Some(0 | 1));
+            numbers.windows(5).any(|w| match whole(&w[0]) {
+                Some(7) => whole(&w[1]).is_some_and(|n| n > AS_OCCT && n <= 25) && flag(&w[2]) && flag(&w[3]) && whole(&w[4]) > Some(1),
+                Some(8) => whole(&w[1]).is_some_and(|n| n > AS_OCCT + 1 && n <= 26) && flag(&w[2]) && whole(&w[3]).is_none(),
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
 /// A double from a golden value.
 pub fn f(v: &Value) -> f64 {
     match v {
@@ -141,6 +176,24 @@ impl Agreement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    #[test]
+    fn a_case_tells_the_degree_of_its_splines() {
+        for (case, high) in [
+            (json!({"in": "Curves 1\n7 0 0  25 26 2  9.6 -7.5\n"}), true),
+            (json!({"in": "Curves 1\n7 0 0  14 26 2  9.6 -7.5\n"}), false),
+            (json!({"brep": "Surfaces 1\n6 0.5 0.3 0.7 \n6 1 20 -6.18 4.1 6.0\n"}), true),
+            (json!({"brep": "Surfaces 1\n9 0 0 1 0 3 3 6 4 7 2 2.3\n"}), false),
+            (json!({"brep": "Surfaces 1\n9 0 0 1 0 3 17 6 4 7 2 2.3\n"}), true),
+            (json!({"recs": [{"a": [0.5, 7, 25, 0, 1, 7, 0.0, 1.65]}]}), true),
+            (json!({"recs": [{"a": [0.5, 7, 9, 0, 1, 7, 0.0, 1.65]}]}), false),
+            (json!({"c": [8, 25, 0, -7.5, 9.6]}), true),
+            (json!({"c": [8, 15, 0, -7.5, 9.6]}), false),
+            (json!({"i": [7, 25, 0, 1]}), false),
+        ] {
+            assert_eq!(has_high_degree(&case), high, "{case}");
+        }
+    }
     #[test]
     fn ulps_counts_representable_steps() {
         assert_eq!(ulps(1.0, 1.0), 0);

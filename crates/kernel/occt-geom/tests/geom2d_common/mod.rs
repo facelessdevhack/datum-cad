@@ -82,6 +82,7 @@ impl In2d for In<'_> {
             }
             5 => {
                 let n = self.int() as usize;
+                self.degree(n as i32 - 1);
                 let p = self.pnts2d(n);
                 let w = if self.bool() { Some(self.fs(n)) } else { None };
                 Curve2d::Bezier(match w {
@@ -97,6 +98,7 @@ impl In2d for In<'_> {
                 let k = self.fs(nk);
                 let m = self.ints(nk);
                 let (deg, per) = (self.int(), self.bool());
+                self.degree(deg);
                 Curve2d::BSpline(match w {
                     Some(w) => BSplineCurve2d::new_rational(p, w, k, m, deg, per)?,
                     None => BSplineCurve2d::new(p, k, m, deg, per)?,

@@ -96,6 +96,105 @@ fn a_thread_running_past_its_blind_hole_collides() {
     assert!(out.contains("OUTSIDE the thread zone"), "{out}");
 }
 
+/// A 16 mm pin in a 16 mm plate. A fixed cap has a 12 mm hole, so the 7 mm
+/// shaft clears it and the 20 mm flange cannot pass it at any pivot angle.
+/// The flange is 0.20 mm thick and the cap 0.15 mm. Their axial overlap
+/// lasts 0.35 mm and reaches 0.15 × π × (10² − 6²) mm³, well above 1 mm³.
+fn check_flanged_pin(gap: &str, retained: bool) {
+    let dir = scratch(&format!("flanged_pin_{gap}"));
+    let src = r#"
+struct Seat { d: Length }
+fn main() {
+    process cnc_mill;
+    let gap = GAP;
+    let z = datum_z();
+    let height = 16.2mm + gap;
+    let bore = move(cylinder(7.8mm, 16mm, z), 10mm, 15mm, 0mm);
+    let post = move(box(6mm, 30mm, height), 34mm, 0mm, 0mm);
+    let base = cut(fuse(box(40mm, 30mm, 16mm), post), bore);
+    let pin = cylinder(7mm, 16mm, z);
+    let rotor = fuse(pin, move(cylinder(20mm, 0.2mm, z), 0mm, 0mm, 16mm));
+    pivot(provide(rotor.pin, Seat { d: 7mm }, pin),
+          provide(base.bore, Seat { d: 7.8mm }, bore));
+    let cap = cut(box(40mm, 30mm, 0.15mm), move(cylinder(12mm, 1mm, z), 10mm, 15mm, 0mm));
+    let mark = move(box(1mm, 1mm, 1mm), 34mm, 0mm, 0mm);
+    glue(provide(base.top, Seat { d: 1mm }, move(mark, 0mm, 0mm, height)),
+         provide(cap.seat, Seat { d: 1mm }, mark));
+    emit assembly(base, rotor, cap);
+}
+"#
+    .replace("GAP", gap);
+    let file = write(&dir, "stop.datum", &src);
+    let (code, out) = run(&["assembly", &file]);
+    if retained {
+        assert_eq!(code, Some(0), "gap {gap}\n{out}");
+        for stop in [0, 2] {
+            let msg =
+                format!("RETAINED: part #1 on its pin / guide slide-off — stopped by part #{stop}");
+            assert!(
+                out.lines().any(|line| line.starts_with(&msg)),
+                "gap {gap}\n{out}"
+            );
+        }
+    } else {
+        assert_eq!(code, Some(1), "gap {gap}\n{out}");
+        assert!(
+            out.contains("[E0366]")
+                && out.contains("part #1 can slide off its pin / guide")
+                && out.contains("along (0.000, 0.000, 1.000)"),
+            "gap {gap}\n{out}"
+        );
+    }
+}
+
+// Value: protects=the flange overlaps the cap at the regular sample at 15.55 mm;
+// fails_when=the axial retention verdict changes for this gap; why_new=a thin
+// flange can cross the cap within one step; seam=none; no_claim=rail motion
+#[test]
+fn slide_off_stop_on_a_regular_sample() {
+    check_flanged_pin("15.5mm", true);
+}
+
+// Value: protects=the cap blocks travel between 15.60 and 15.95 mm only;
+// fails_when=the axial retention verdict changes for this gap; why_new=a thin
+// flange can cross the cap within one step; seam=none; no_claim=rail motion
+#[test]
+fn slide_off_stop_inside_the_last_step() {
+    check_flanged_pin("15.6mm", true);
+}
+
+// Value: protects=the cap is first met before the pin leaves and still overlaps at 16 mm;
+// fails_when=the axial retention verdict changes for this gap; why_new=a thin
+// flange can cross the cap within one step; seam=none; no_claim=rail motion
+#[test]
+fn slide_off_stop_still_overlapping_at_disengagement() {
+    check_flanged_pin("15.8mm", true);
+}
+
+// Value: protects=the cap blocks travel between 12.10 and 12.45 mm only;
+// fails_when=the axial retention verdict changes for this gap; why_new=a thin
+// flange can cross the cap within one step; seam=none; no_claim=rail motion
+#[test]
+fn slide_off_stop_between_two_interior_samples() {
+    check_flanged_pin("12.1mm", true);
+}
+
+// Value: protects=the cap first touches the flange when the pin has already left the bore;
+// fails_when=the axial retention verdict changes for this gap; why_new=a thin
+// flange can cross the cap within one step; seam=none; no_claim=rail motion
+#[test]
+fn slide_off_stop_at_disengagement_is_too_late() {
+    check_flanged_pin("16mm", false);
+}
+
+// Value: protects=the cap is reached only after the pin leaves the bore;
+// fails_when=the axial retention verdict changes for this gap; why_new=a thin
+// flange can cross the cap within one step; seam=none; no_claim=rail motion
+#[test]
+fn slide_off_stop_past_disengagement_is_too_late() {
+    check_flanged_pin("16.2mm", false);
+}
+
 /// A lever whose pin (16 mm, 6 mm of it below the plate) turns in a bore of the BASE plate —
 /// the pin is on the moving part. `CAP` / `CAP_MEMBER` add a cap glued to a post of the base,
 /// 12 mm above the lever: within the 16 mm the pin can rise before it leaves its bore.
@@ -150,19 +249,7 @@ fn a_lever_pinned_in_a_base_bore_must_be_stopped_both_ways() {
         out.contains("[E0366]") && !out.contains("in its nest"),
         "{out}"
     );
-    let capped = write(
-        &dir,
-        "capped.datum",
-        &LEVER_ON_BASE
-            .replace(
-                "    CAP\n",
-                "    provide(base.cap_seat, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 34mm, 0mm, 26mm));
-    let cap = box(36mm, 30mm, 4mm);
-    glue(base.cap_seat, provide(cap.seat, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 30mm, 0mm, 0mm)));
-",
-            )
-            .replace(" CAP_MEMBER", ", cap"),
-    );
+    let capped = write(&dir, "capped.datum", &capped_lever("26mm"));
     let (code, out) = run(&["assembly", &capped]);
     assert!(!out.contains("NOT RETAINED"), "{out}");
     assert!(
@@ -171,6 +258,35 @@ fn a_lever_pinned_in_a_base_bore_must_be_stopped_both_ways() {
         "the plate holds the lever down, the glued cap holds it on its pin:\n{out}"
     );
     assert_eq!(code, Some(0), "{out}");
+}
+
+fn capped_lever(cap_z: &str) -> String {
+    let cap = r#"    provide(base.cap_seat, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 34mm, 0mm, CAP_Z));
+    let cap = box(36mm, 30mm, 4mm);
+    glue(base.cap_seat, provide(cap.seat, Seat { d: 1mm }, move(box(1mm, 1mm, 1mm), 30mm, 0mm, 0mm)));
+"#;
+    LEVER_ON_BASE
+        .replace("box(6mm, 30mm, 16mm)", "box(6mm, 30mm, CAP_Z - 10mm)")
+        .replace("    CAP\n", cap)
+        .replace(" CAP_MEMBER", ", cap")
+        .replace("CAP_Z", cap_z)
+}
+
+// Value: protects=the last fraction of travel in a slide-off proof; fails_when=a
+// stop reached at 15.8 mm is missed after the last regular sample at 15.55 mm,
+// or a cap first touched at or after disengagement counts; why_new=the previous
+// lever meets its cap well before the last step; seam=none; no_claim=thin
+// obstacles entirely between two samples
+#[test]
+fn the_last_fraction_of_pin_engagement_counts() {
+    let dir = scratch("last_fraction");
+    // The top of the lever is at Z=14. The pin leaves the bore after 16 mm.
+    for (z, expected) in [("29.8mm", 0), ("30mm", 1), ("30.2mm", 1)] {
+        let file = write(&dir, "lever.datum", &capped_lever(z));
+        let (code, out) = run(&["assembly", &file]);
+        assert_eq!(code, Some(expected), "cap at {z}\n{out}");
+        assert_eq!(out.contains("[E0366]"), expected == 1, "{out}");
+    }
 }
 
 /// The lever of `LEVER_ON_BASE` with its bore in a BRACKET glued to the base (the left half

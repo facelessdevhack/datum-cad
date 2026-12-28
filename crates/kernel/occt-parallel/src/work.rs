@@ -147,6 +147,11 @@ pub fn used() -> u64 {
     (LIMIT.get() - LATER.get() - SOON.get()) as u64
 }
 
+/// What the thread's operation may still do.
+pub fn left() -> u64 {
+    LATER.get().saturating_add(SOON.get()).max(0) as u64
+}
+
 /// The operation may do so much more: for one that learns the size of its operands on the way.
 pub fn allow(more: u64) {
     let more = i64::try_from(more).unwrap_or(NONE).min(NONE - LIMIT.get());
@@ -240,6 +245,13 @@ pub fn limited<R>(limit: u64, work: impl FnOnce() -> R) -> Result<R, TooMuchWork
 pub fn aside<R>(work: impl FnOnce() -> R) -> R {
     let _before = Before::start(LIMIT.get(), 0);
     work()
+}
+
+/// Runs an item of a batch, an operation with a limit of its own ([`limited`]): it counts for nobody else. Else a batch would
+/// be stopped where its items are not, and only if the thread that waits for it has done many of them itself.
+pub fn on_its_own<R>(item: impl FnOnce() -> R) -> R {
+    let _before = Before::start(NONE, 0);
+    item()
 }
 
 /// What [`aside`] does, for work that is not in one function.
@@ -505,6 +517,17 @@ mod tests {
         assert!(limited(1 << 30, || room::<f64>(1u64 << 40)).is_err());
         assert!(limited(1 << 30, || room::<f64>(u64::MAX)).is_err());
         assert!(limited(100, || room::<f64>(100_000)).is_err());
+    }
+
+    /// An item of a batch has its own limit and counts for nobody else, also where it was stopped.
+    #[test]
+    fn an_item_on_its_own_is_not_counted() {
+        let done = limited(100, || {
+            ticks(10);
+            let items = [50, 5000, 70].map(|n| on_its_own(|| limited(1000, || ticks(n)).is_ok()));
+            (items, used(), left())
+        });
+        assert_eq!(done, Ok(([true, false, true], 10, 90)));
     }
 
     #[test]
