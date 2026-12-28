@@ -34,8 +34,8 @@ use super::ways::Placed;
 use crate::mounting_pose::Orders;
 use crate::sources::Sources;
 
-/// In [`Mounting::not_checked`] of an order with such bolts: each is shown on the axis of its
-/// stack, wherever its hole is.
+/// In [`Mounting::not_checked`] of an order with such bolts: the order holds wherever each is, and
+/// it is shown in one hole it may be in.
 pub(super) const UNPLACED: &str = "the holes of bolts without a position";
 
 /// What the scene was built from.

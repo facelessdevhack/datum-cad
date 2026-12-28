@@ -1,0 +1,17 @@
+// Two plates with two holes, and two bolts that do not say which hole is theirs.
+struct Hole { d: Length }
+
+fn drilled(d: Length, from: Length, to: Length) -> Solid {
+    let drill = move(cylinder(d, 40mm, datum_z()), 0mm, 0mm, -20mm);
+    let plate = move(box(40mm, 20mm, to - from), -20mm, -10mm, from);
+    return cut(plate, union(move(drill, -10mm, 0mm, 0mm), move(drill, 10mm, 0mm, 0mm)));
+}
+
+fn main() {
+    process fdm;
+    let base = drilled(2.5mm, 0mm, 10mm);
+    let lid = drilled(3.4mm, 10mm, 14mm);
+    bolt(provide(base.a, Hole { d: 3mm }), provide(lid.a, Hole { d: 3mm }), cap_screw(M3, 10));
+    bolt(provide(base.b, Hole { d: 3mm }), provide(lid.b, Hole { d: 3mm }), cap_screw(M3, 10));
+    emit assembly(base, lid);
+}

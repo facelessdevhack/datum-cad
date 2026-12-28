@@ -2,7 +2,7 @@
 
 Phase 6 of the parametric export (`datum-param`, [`MODEL.md`](MODEL.md) §3). Until now every
 occurrence carried datum's SOLVED pose as a fixed transform; a parameter that moves a part
-(`bolted_assembly`: `plate_height` 6 → 8 lifts plate `b` from z 6 to 8 and the screws from −28
+(`bolted_stack`: `plate_height` 6 → 8 lifts plate `b` from z 6 to 8 and the screws from −28
 to −24) left the target's part where it was (`W0920`). This note fixes the neutral
 representation, the mapping of datum's connectors onto it, and where the frames' expressions
 come from.

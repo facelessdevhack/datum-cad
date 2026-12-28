@@ -56,7 +56,7 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 
 | Connector | Joins |
 | --- | --- |
-| `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two |
+| `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two, each with a hole and locator of its own |
 | `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw. Pass the same variables you `cut` and `fuse`d, not new calls |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns, counted right-handed from `axle` to `hub` |
 | `rail(guide, carriage, lo, hi[, at])` | travels and cannot turn: a square bar, a groove with lips, a sleeve; either side may be named first |

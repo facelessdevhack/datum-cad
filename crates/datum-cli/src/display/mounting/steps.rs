@@ -48,8 +48,8 @@ const LEAST: f64 = 0.4;
 const WHOLE: f64 = 1.6;
 
 pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
-    let told = &settled.instructions.steps;
     let bodies = Bodies::of(settled);
+    let told = &on_their_own_lines(settled, &bodies);
     let mut stage = Stage {
         told,
         size: bodies.size(),
@@ -84,6 +84,54 @@ pub(super) fn steps(settled: &Settled<'_>) -> Result<Mounting, QueryError> {
         checked,
         not_checked,
     })
+}
+
+/// The steps with each bolt that has no locator on the line it is drawn on. (They are told on the stack's axis.)
+fn on_their_own_lines(settled: &Settled<'_>, bodies: &Bodies) -> Vec<Told> {
+    let design = &settled.mounted.unwrap_or(settled.emitted).design;
+    let line = |item: &Item| -> Option<Vec3> {
+        let Item::Hardware(connector) = item else {
+            return None;
+        };
+        let conn = design.connectors.get(*connector)?;
+        if conn.fastener().is_none() || connector_is_located(design, conn) {
+            return None;
+        }
+        let whole = bodies.boxed(item, Pose::STILL).reduce(BBox::joined)?;
+        let [x, y] = [0, 1].map(|k| 0.5 * (whole.min[k] + whole.max[k]));
+        Some([x, y, 0.0])
+    };
+    let on = |m: &Move, item: &Item, at: Vec3| {
+        let (there, back) = (shift(at), shift(at.map(|x| -x)));
+        let mut own = m.clone();
+        own.items = vec![*item];
+        own.pivot = std::array::from_fn(|k| m.pivot[k] + at[k]);
+        for moment in &mut own.way {
+            moment.pose = there.compose(&moment.pose).compose(&back);
+        }
+        own
+    };
+    let mut told = settled.instructions.steps.clone();
+    for moves in told.iter_mut().flat_map(|step| &mut step.stages) {
+        let each = std::mem::take(moves).into_iter().flat_map(|m| {
+            let lines: Option<Vec<Vec3>> = m.items.iter().map(line).collect();
+            match lines.filter(|lines| !lines.is_empty()) {
+                Some(lines) => m
+                    .items
+                    .iter()
+                    .zip(lines)
+                    .map(|(item, at)| on(&m, item, at))
+                    .collect(),
+                None => vec![m],
+            }
+        });
+        *moves = each.collect();
+    }
+    told
+}
+
+fn shift(by: Vec3) -> Transform {
+    Transform::translation(by[0], by[1], by[2])
 }
 
 /// The environment geometry, and the hardware that joins nothing else.

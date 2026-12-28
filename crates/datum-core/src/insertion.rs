@@ -230,6 +230,7 @@ mod place;
 mod reach;
 mod rigid_path;
 mod shares;
+pub(crate) mod spots;
 mod stack;
 mod stuck;
 pub mod threading;
@@ -1157,7 +1158,7 @@ fn solve_order_located(
                 backend,
                 uncertified,
                 (search, seed_trials),
-                (count, false, wanted),
+                (count, false, None, wanted),
                 (&mut untraced, &judged),
             )
         };
@@ -1191,8 +1192,9 @@ fn solve_order_located(
 
 /// [`solve_order_located`] before its [`fold_untraced`]: its lowering records the screwed
 /// parts the view could not turn in `untraced`. `each`: whatever a link of a chain carries has a step
-/// of its own, also what only hangs on it. `as_written`: the design without the places that a search
-/// tries; `judged`: what the searches before this one have judged.
+/// of its own, also what only hangs on it. `loose`: where the bolts without a locator are taken to be (`None`: that is asked
+/// here). `as_written`: the design without the places that a search tries; `judged`: what the searches before this one have
+/// judged.
 #[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
     (design, as_written): (&Design, &Design),
@@ -1201,7 +1203,7 @@ fn solve_order_located_on(
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
     (search, seed_trials): (OrderSearch, bool),
-    (count, each, wanted): (Count, bool, Wanted),
+    (count, each, loose, wanted): (Count, bool, Option<&[spots::Loose]>, Wanted),
     (untraced, judged): (&mut Vec<crate::mechanism::UntracedTurn>, &Judged),
 ) -> InsertionOrder {
     let n = graph.parts.len();
@@ -1302,9 +1304,51 @@ fn solve_order_located_on(
     // What is bought and fixed to a part goes along with it ([`aboard`]).
     let aboard = Aboard::counted(design, graph, count);
     let of_members: Vec<Option<Handle>> = handles.iter().copied().map(Some).collect();
-    let hardware = hardware::hardware(design, graph, solved, &of_members, backend);
+    // The bolts without a locator: where each may be, with the others in places of their own.
+    let settled = match loose {
+        Some(_) => spots::Settled::default(),
+        None => spots::settle(design, graph, solved, &of_members, backend),
+    };
+    let loose_ones = loose.unwrap_or(&settled.bolts);
+    let known = (&of_members[..], loose_ones);
+    let hardware = hardware::hardware(design, graph, solved, known, backend);
     if let Some(none) = hardware::out_of_reach(design, graph, &hardware, &aboard) {
         return none;
+    }
+    if loose.is_none() {
+        let joins = |i: &usize| !aboard.joins(settled.bolts[*i].members).is_empty();
+        if let Some(wrong) = (settled.wrong.as_ref()).filter(|w| w.bolts.iter().any(joins)) {
+            return wrong.order(&settled.bolts);
+        }
+        if settled.bolts.iter().any(spots::Loose::is_in_several) {
+            // (A sweep names its bodies by their handles, and a bolt is another body at each of its places: every
+            // search here judges for itself. Whether more searches would help is not taken from any of them.)
+            let mut in_the_ways = Vec::new();
+            let order = spots::wherever(&settled.bolts, |bolts| {
+                let own = Judged::default();
+                let order = solve_order_located_on(
+                    (design, as_written),
+                    graph,
+                    solved,
+                    backend,
+                    uncertified,
+                    (search, seed_trials),
+                    (count, each, Some(bolts), wanted),
+                    (untraced, &own),
+                );
+                in_the_ways.push((order.detail.clone(), own.in_the_way.take()));
+                order
+            });
+            // (What is in the way is told by the search whose answer this is.)
+            let its = in_the_ways
+                .into_iter()
+                .find(|(said, _)| *said == order.detail);
+            judged
+                .in_the_way
+                .borrow_mut()
+                .extend(its.into_iter().flat_map(|(_, m)| m));
+            return order;
+        }
     }
     if with_springs {
         if let Err(e) = aboard.bolt_together(&hardware, (&mut handles, &mut boxes), backend) {
@@ -1885,7 +1929,7 @@ fn solve_order_located_on(
                         backend,
                         uncertified,
                         (search, seed_trials),
-                        (count, true, wanted),
+                        (count, true, Some(loose_ones), wanted),
                         (untraced, judged),
                     );
                 }
@@ -10006,6 +10050,17 @@ impl LocatedGeom<'_> {
         let mut sweeps = Vec::with_capacity(4);
         sweeps.extend(self.tool_spec(m, o));
         if self.by_tool_alone(m) {
+            sweeps.push(self.in_place((self.handles[m], self.sboxes[m]), o));
+            if self.is_of_the_place(o) {
+                // (Past the place it comes with its tool from outside of everything: [`stack`].)
+                let from_outside = |sweep: &SweepSpec| SweepSpec {
+                    axis,
+                    travel: r,
+                    samples: sample_count(r),
+                    ..*sweep
+                };
+                sweeps = sweeps.iter().map(from_outside).collect();
+            }
             return PairSpecs { twist, sweeps };
         }
         match pre {
@@ -12534,28 +12589,24 @@ mod tests {
     /// A three-plate stack: `a` (ground), `b` on top of `a`, `c` on top of `b`. A
     /// valid order exists (a, then b, then c). Exercises a multi-step greedy order.
     const STACK_3: &str = r#"
-        struct Bore { d: Length, fit: FitClass }
+        struct Seat { d: Length }
         fn main() { emit stack(); }
         fn plate() -> Solid {
             let axis: Axis = datum_z();
             let blank = cylinder(40.0mm, 6.0mm, axis);
             let body  = bore_hole(blank, 8.0mm, axis);
-            provide(body.inner, Bore { d: 8.0mm, fit: H12 });
-            provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+            provide(body.inner, Seat { d: 8.0mm });
+            provide(body.left,  Seat { d: 8.0mm });
             return body;
         }
         fn stack() -> Solid {
             let a = plate();
             let b = plate();
             let c = plate();
-            let s1 = cap_screw(M8, 40);
-            let s2 = cap_screw(M8, 40);
-            let s3 = cap_screw(M8, 40);
-            let s4 = cap_screw(M8, 40);
-            bolt(a.inner, b.inner, s1);
-            bolt(a.left,  b.left,  s2);
-            bolt(b.inner, c.inner, s3);
-            bolt(b.left,  c.left,  s4);
+            connect(a.inner, b.inner);
+            connect(a.left,  b.left);
+            connect(b.inner, c.inner);
+            connect(b.left,  c.left);
             return union(a, b, c);
         }
     "#;
