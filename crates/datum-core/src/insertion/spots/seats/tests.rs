@@ -2,7 +2,12 @@ use super::*;
 
 /// An M3x12 with its head on z = 5 (radius 2.75, 3 mm high).
 fn bolt(at: [f64; 2]) -> Rod {
-    let pieces = [[1.5, -7.0, 5.0], [2.75, 5.0, 5.0], [2.75, 5.0, 8.0]];
+    let pieces = [
+        [1.5, -7.0, 5.0],
+        [2.75, 5.0, 5.0],
+        [2.75, 5.0, 8.0],
+        [0.0; 3],
+    ];
     let play = 0.0;
     Rod { at, play, pieces }
 }
@@ -82,7 +87,7 @@ fn bolts_find_places_as_trying_all_ways_says() {
                 assert!(none, "{right:?}");
                 do_not += 1;
             }
-            Seats::Unknown => panic!("a few places are no work"),
+            Seats::Unknown(_) => panic!("a few places are no work"),
         }
     }
     assert!(fit > 50 && do_not > 50, "{fit}, {do_not}");
@@ -126,7 +131,7 @@ fn bolts_with_play_may_fit() {
         seats(&[both])
     };
     assert!(matches!(two(5.6, 0.2), Seats::Each(_)));
-    assert_eq!(two(5.2, 0.2), Seats::Unknown);
+    assert!(matches!(two(5.2, 0.2), Seats::Unknown(_)));
     assert!(matches!(two(5.0, 0.2), Seats::TooFew { .. }));
     assert!(matches!(two(5.2, 0.0), Seats::TooFew { .. }));
 }
@@ -167,4 +172,19 @@ fn a_bolt_over_another_one_is_in_its_way() {
     assert!(raised(14.0, [0.0; 2]).meets(&low));
     let beside = raised(16.0, [5.6, 0.0]);
     assert!(!beside.is_over(&low));
+}
+
+// Value: protects=no loop of the search goes on once the work is used up; fails_when=the places are sorted or compared
+// without looking at the limit; why_new=second reader; seam=the limit itself; no_claim=how long that takes
+#[test]
+fn the_work_has_an_end_in_every_loop() {
+    let far: Vec<[f64; 2]> = (0..2500).map(|k| [10.0 * f64::from(k), 0.0]).collect();
+    let groups = [group(2, &far)];
+    let mut search = Search {
+        groups: &groups,
+        work: 0,
+        for_sure: false,
+    };
+    let _ = search.one_for_all(&[0]);
+    assert!(search.work <= MAX_WORK + 1, "{}", search.work);
 }

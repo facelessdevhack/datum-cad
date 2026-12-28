@@ -51,6 +51,7 @@ struct Bodies {
     way: Boxed,
     /// Its shank and its washer.
     rest: Vec<Boxed>,
+    nut: Option<Boxed>,
 }
 
 /// How the bolts fit into an order of the members.
@@ -135,15 +136,23 @@ impl Stack<'_> {
         };
         let way = room.build(backend, diameter)?;
         let mut rest = Vec::new();
-        for [r, low, high] in rod.iter().flat_map(|rod| &rod.pieces[..2]) {
-            if high - low > 0.0 {
+        let mut nut = None;
+        if let Some(rod) = rod {
+            let [shank, washer, _, under] = rod.pieces;
+            let mut built = |[r, low, high]: [f64; 3]| {
                 let piece = ToolRoom {
-                    origin: [spot.at[0], spot.at[1], *low],
+                    origin: [spot.at[0], spot.at[1], low],
                     length: high - low,
                     ..room
                 };
-                rest.push(piece.build(backend, 2.0 * r)?);
+                (high > low)
+                    .then(|| piece.build(backend, 2.0 * r))
+                    .transpose()
+            };
+            for piece in [shank, washer] {
+                rest.extend(built(piece)?);
             }
+            nut = built(under)?;
         }
         let head = head.build(backend, diameter)?;
         let tool = room.build(backend, room.diameter)?;
@@ -152,7 +161,8 @@ impl Stack<'_> {
             tool: boxed(tool),
             head: boxed(head),
             way: boxed(way),
-            rest: rest.into_iter().map(boxed).collect(),
+            rest: rest.into_iter().map(&mut boxed).collect(),
+            nut: nut.map(boxed),
         })
     }
 
@@ -352,10 +362,10 @@ impl Stack<'_> {
         for (i, b) in bolts.iter().enumerate() {
             let own = |m: &usize| b.members.contains(m);
             let alike = bolts[..i].iter().position(|o| o.its.like == b.its.like);
-            let nothing = vec![[Status::Pass; 4]; n];
+            let nothing = vec![[Status::Pass; 5]; n];
             let at = match (&b.bodies, alike) {
                 (_, Some(k)) => of[k].at.clone(),
-                (Err(_), _) => vec![vec![[Status::Indeterminate; 4]; n]],
+                (Err(_), _) => vec![vec![[Status::Indeterminate; 5]; n]],
                 // (One of which the places are not known, and other parts are near.)
                 (Ok(all), _) if all.is_empty() => {
                     vec![(0..n).map(|m| self.anywhere(b, m, backend)).collect()]
@@ -364,9 +374,9 @@ impl Stack<'_> {
                 (Ok(all), _) => {
                     let mut past = |its: &Bodies| -> Vec<Verdicts> {
                         let others = (0..n).map(|m| match members[m] {
-                            _ if own(&m) => [Status::Pass; 4],
+                            _ if own(&m) => [Status::Pass; 5],
                             Some(body) => self.judge_at(its, (body, self.is_place(m)), backend),
-                            None => [Status::Indeterminate; 4],
+                            None => [Status::Indeterminate; 5],
                         });
                         others.collect()
                     };
@@ -401,7 +411,10 @@ impl Stack<'_> {
     ) -> Verdicts {
         let (room, head) = (Shares::AtMost(PRESS_FIT_ALLOWANCE), Shares::HARDWARE);
         let tool = self.past(backend, its.tool, body, stands, room);
-        let past_its_head = self.past(backend, body, its.head, true, head);
+        let mut past_it = self.past(backend, body, its.head, true, head);
+        for piece in its.rest.iter().chain(&its.nut) {
+            past_it = worst(past_it, self.past(backend, body, *piece, true, head));
+        }
         let way = self.past(backend, its.way, body, stands, head);
         let way = match stands {
             true => worst(way, self.past(backend, its.head, body, true, head)),
@@ -411,35 +424,46 @@ impl Stack<'_> {
         for piece in &its.rest {
             rest = worst(rest, self.past(backend, *piece, body, stands, head));
         }
-        [tool, past_its_head, way, rest]
+        let nut = its.nut.map_or(Status::Pass, |nut| {
+            self.past(backend, nut, body, stands, head)
+        });
+        [tool, past_it, way, rest, nut]
     }
 
     /// A bolt whose places are not known past one member: nothing is known of that, unless it is all below the bolt.
     fn anywhere(&self, b: &Bolt, m: usize, backend: &mut impl GeometryBackend) -> Verdicts {
         if b.members.contains(&m) {
-            return [Status::Pass; 4];
+            return [Status::Pass; 5];
         }
         let mut ends = |m: usize| {
             let solid = self.handles.get(m).copied().flatten()?;
             member_box(backend, solid).map(|b| [b.min[2], b.max[2]])
         };
         let HardwareKind::Bolt { screw, .. } = b.kind else {
-            return [Status::Indeterminate; 4];
+            return [Status::Indeterminate; 5];
         };
         let length = self.design.standard_parts[screw].dimensions.get("length");
+        // (A nut ends lower than the thread may.)
+        let nut = match b.kind {
+            HardwareKind::Bolt { nut: Some(nut), .. } => self.design.standard_parts[nut]
+                .dimensions
+                .get("thickness")
+                .map_or(0.0, |q| q.value),
+            _ => 0.0,
+        };
         let below = match (ends(b.members[0]), ends(b.members[1]), ends(m), length) {
             (Some(a), Some(b), Some(of_m), Some(length)) => {
-                of_m[1] <= a[0].min(b[0]) - length.value
+                of_m[1] <= a[0].min(b[0]) - length.value - nut
             }
             _ => false,
         };
         match below {
             true => {
-                let mut found = [Status::Pass; 4];
+                let mut found = [Status::Pass; 5];
                 found[1] = Status::Indeterminate;
                 found
             }
-            false => [Status::Indeterminate; 4],
+            false => [Status::Indeterminate; 5],
         }
     }
 
@@ -662,7 +686,7 @@ impl Stack<'_> {
                     "`{}` cannot be put in: `{}` (part #{m}) is in the way of its {what}",
                     b.name, names[m]
                 );
-                if what != "shank" && view.past(i, m)[1] == Status::Fail {
+                if matches!(what, "tool" | "head") && view.past(i, m)[1] == Status::Fail {
                     why.push_str(", and does not pass its head either when the bolt goes in first");
                 } else if self.goes_into_the_place(b) && !self.is_place(m) && m != 0 {
                     let word = |m: usize| crate::assembly::member_in_words(&names, m);
@@ -683,8 +707,12 @@ impl Stack<'_> {
                     b.name
                 );
                 (None, why)
+            } else if let Some(why) = b.its.unknown() {
+                verdict = Status::Indeterminate;
+                out.push(b.stuck(None, why));
+                continue;
             } else {
-                let (free, shut) = self.by_place(b, i, view, (&there, fitted));
+                let (free, shut) = self.by_place(i, view, (&there, fitted));
                 let at_each = |(m, what, at): &Shut| {
                     let at = told(at);
                     format!(
@@ -695,11 +723,6 @@ impl Stack<'_> {
                 let shut_at: Vec<String> = shut.iter().map(at_each).collect();
                 let shut_at = shut_at.join(", ");
                 let all_shut = view.leaves(i, there.iter().copied(), fitted) == Status::Fail;
-                if let Some(why) = b.its.unknown() {
-                    verdict = Status::Indeterminate;
-                    out.push(b.stuck(None, why));
-                    continue;
-                }
                 let why = match &b.bodies {
                     Err(why) => why.clone(),
                     _ if all_shut && !shut.is_empty() => {
@@ -730,17 +753,16 @@ impl Stack<'_> {
         of(true).chain(of(false)).filter(|&m| present[m]).collect()
     }
 
-    /// The places at which the bolt `b` leaves, and the others: which member is in the way of what of it at which of them.
+    /// The places at which the bolt `i` leaves, and the others: which member is in the way of what of it at which of them.
     fn by_place(
         &self,
-        b: &Bolt,
         i: usize,
         view: View<'_>,
         (there, fitted): (&[usize], &[bool]),
     ) -> (Vec<[f64; 2]>, Vec<Shut>) {
         let there = there.iter().copied();
         let (mut free, mut shut) = (Vec::new(), Vec::<Shut>::new());
-        for (place, rod) in b.its.rods.iter().enumerate() {
+        for (place, rod) in view.table.rods(i).iter().enumerate() {
             if view.leaves_from((i, place), there.clone(), fitted) == Status::Pass {
                 free.push(rod.at);
                 continue;

@@ -1985,7 +1985,7 @@ Located connectors: `E0356` a locator whose frame cannot be derived (a `union`/p
 `E0358` located/un-located mix (or `glue`/`nest`/`panel_mount` without locators), `E0364` a frame
 not carried into its member, `E0365` a redundant located connector that does not line up (a
 mis-drilled hole pattern), `E0368` a connector to a shape in no emitted deliverable (a second
-builder call fused into nothing, or a whole part left out of the `emit`), `E0336` a connector that
+call of a builder function, or a whole part left out of the `emit`; `W0368` where it joins nothing), `E0336` a connector that
 could mean two members, `E0335` more than 128 groups inside one another, `E0337` one that would move a whole group, `E0338` one between parts that nothing places,
 `E0339` one with both interfaces on one part, `E0366` (`datum assembly`) a nested part not retained,
 `W0369` (`datum assembly`, a warning) a bolt that a later part covers, `E0367`

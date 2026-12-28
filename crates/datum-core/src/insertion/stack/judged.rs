@@ -5,12 +5,12 @@ use super::super::spots::seats::{seats, Group, Rod, Seats};
 use super::super::{better, worst};
 use crate::discharge::Status;
 
-/// What is known of a bolt and another part: whether that leaves its tool room free, whether that is past the bolt's head,
-/// and whether that is not in the way of its head, nor of its shank and washer where they are.
-pub(super) type Verdicts = [Status; 4];
+/// What is known of a bolt and another part: whether that leaves its tool room free, whether that goes on past the bolt,
+/// and whether that is not in the way of its head, of its shank and washer, nor of its nut where they are.
+pub(super) type Verdicts = [Status; 5];
 
 /// What a part may be in the way of when a bolt goes in, and its [`Verdicts`].
-const IN_THE_WAY_OF: [(usize, &str); 3] = [(0, "tool"), (2, "head"), (3, "shank")];
+const IN_THE_WAY_OF: [(usize, &str); 4] = [(0, "tool"), (2, "head"), (3, "shank"), (4, "nut")];
 
 /// A bolt in each of its places.
 pub(super) struct Judged {
@@ -155,6 +155,11 @@ impl Table {
         Some((bolts.collect(), places.collect(), beside))
     }
 
+    /// The places of a bolt that there are verdicts for, where those are known.
+    pub fn rods(&self, bolt: usize) -> &[Rod] {
+        self.of.get(bolt).map_or(&[], |b| &b.rods)
+    }
+
     /// The first member that is in the way of this bolt there, and of what of it, of those that are asked for.
     pub fn blocker(
         &self,
@@ -197,7 +202,7 @@ impl View<'_> {
     /// The verdicts of a bolt and one member.
     pub fn past(&self, bolt: usize, member: usize) -> Verdicts {
         let at = &self.table.of[bolt].at;
-        [0, 1, 2, 3].map(|what| self.all(self.places(bolt).map(|p| at[p][member][what])))
+        [0, 1, 2, 3, 4].map(|what| self.all(self.places(bolt).map(|p| at[p][member][what])))
     }
 
     /// Whether a bolt leaves with these members and these bolts in.

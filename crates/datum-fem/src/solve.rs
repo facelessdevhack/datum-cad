@@ -45,17 +45,21 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
+use rstar::primitives::GeomWithData;
+use rstar::RTree;
 
 use crate::case::{resolve, FacetClassifier, FixtureReport, ForceReport, LoadCase};
 use crate::error::FemError;
-use crate::geom::{dot, norm, sub, SegmentIndex, TriangleIndex, Vec3};
+use crate::geom::{dot, norm, sub, Chains, SegmentIndex, TriangleIndex, Vec3};
 use crate::material::{
     check as check_material, level_fraction, sub_tet_centroids, Material, PrintModel, Zone,
     SHELL_SAMPLES,
 };
 use crate::mesh::{
-    mesh_geometry, BoundaryFacet, CurvatureSizing, Geometry, LocalSize, MeshOptions, TetMesh,
+    count_tetrahedra, mesh_geometry, BoundaryFacet, CurvatureSizing, Geometry, LocalSize,
+    MeshOptions, TetMesh,
 };
+use crate::settled::Estimate;
 use crate::tools::Toolchain;
 
 /// Default cap on tetrahedra per mesh (A4; the plan's estimated value).
@@ -72,6 +76,9 @@ const IP_B: f64 = 0.138_196_601_125_010_5;
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub element_cap: u64,
+    /// Whether a mesh that is made finer because the first one was too coarse may have as many
+    /// tetrahedra as [`Self::element_cap`], not only twice as many as before or as take seconds.
+    pub spend_cap: bool,
     pub timeout: Duration,
 }
 
@@ -79,6 +86,7 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             element_cap: DEFAULT_ELEMENT_CAP,
+            spend_cap: false,
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -118,6 +126,42 @@ pub struct EdgeZone {
     /// The hot-spot interlayer equivalent stress (its normal / shear scaled
     /// alike).
     pub hot_spot_interlayer: Option<LayerPeak>,
+    /// What the zone carries away from its edge: every node's utilization times the square root of
+    /// its distance over the zone's width. A singular stress falls no faster than that square root,
+    /// so of one that is nothing else this is no more than the stress at the zone's border.
+    pub held: Option<Estimate>,
+    /// The same of the nodes that have no node beyond the zone's border on their side of the edge:
+    /// nothing else tells the stress there.
+    pub hidden: Option<Estimate>,
+    /// The same between this edge and another one, or another stretch of it, that are less than two
+    /// zone widths apart: there a zone ends half-way between them.
+    pub between: Option<Between>,
+    /// Whether the hot spot has a value from the second band, too.
+    pub read_twice: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Between {
+    /// How far the two edges are apart, mm.
+    pub gap: f64,
+    pub held: Estimate,
+}
+
+impl Between {
+    /// The largest of `(utilization, place, gap)`, ties to the first.
+    fn of(found: &[(f64, Vec3, f64)], width: f64) -> Option<Between> {
+        let &(_, _, gap) = found.iter().reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+        let values: Vec<(f64, Vec3)> = found.iter().map(|&(u, p, _)| (u, p)).collect();
+        let held = Estimate::of(&values, width)?;
+        Some(Between { gap, held })
+    }
+}
+
+impl EdgeZone {
+    /// mm.
+    pub(crate) fn width(&self) -> f64 {
+        self.held.map_or(0.0, |h| h.mesh_size)
+    }
 }
 
 /// The hot-spot (structural) stress at an edge: extrapolated linearly to it from
@@ -272,6 +316,8 @@ pub struct Field {
     pub safety_factor: Vec<f64>,
     /// `true` for nodes inside an edge zone of any kind ([`SingularEdge`]).
     pub excluded: Vec<bool>,
+    /// The pieces of the clamped and the sharp edges, mm.
+    pub edges: Vec<[Vec3; 2]>,
 }
 
 impl Field {
@@ -377,6 +423,8 @@ pub struct Solution {
     /// [`EdgeZone::trace`] point): the zone's maxima, lowest safety factor and
     /// hot-spot stress (empty: no zone).
     pub edge_zones: Vec<EdgeZone>,
+    /// What the infill behind a wall carries at least, where the mesh does not resolve the wall.
+    pub infill_behind_wall: Option<Estimate>,
     /// Maximum displacement magnitude, mm (all nodes).
     pub max_deflection: Extremum,
     pub fixtures: Vec<FixtureReport>,
@@ -403,6 +451,7 @@ impl Solution {
             max_layer_shear: self.max_layer_shear,
             safety_factor: self.safety_factor,
             edge_zones: self.edge_zones.clone(),
+            infill_behind_wall: self.infill_behind_wall,
             max_deflection: self.max_deflection,
             fixtures: self.fixtures.clone(),
             forces: self.forces.clone(),
@@ -571,11 +620,22 @@ pub(crate) struct NodeEdge {
     /// then the kind that comes first in the list of edges, then the nearest edge; an edge
     /// of a later kind can be nearer and does not get the node.
     pub band: Option<(usize, u8, f64, Vec3)>,
+    /// Of a node in a zone: the square root of its distance to the nearest edge (or to the corner
+    /// of the infill behind one) over that edge's zone width.
+    pub fall: f64,
+    /// Of a node in a zone, between two edges that are less than two widths of it apart: how far
+    /// they are apart, mm, and `fall` with half of that for the width.
+    pub between: Option<(f64, f64)>,
+    /// Of a node in a zone: whether a node of the first band lies on the same side of the same place
+    /// of the edge.
+    pub read: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EdgeGroup {
     pub edge: SingularEdge,
+    /// The width of the group's zone (without a corner's depth), mm.
+    pub width: f64,
     pub trace: Vec<Vec3>,
 }
 
@@ -583,6 +643,8 @@ pub(crate) struct EdgeGroup {
 pub(crate) struct EdgeZoneMap {
     pub nodes: Vec<NodeEdge>,
     pub groups: Vec<EdgeGroup>,
+    /// The pieces of the edges, without those of joints.
+    pub edges: Vec<[Vec3; 2]>,
 }
 
 /// The edge groups of `segs`: a group index per segment, numbered in the order of
@@ -657,65 +719,133 @@ pub(crate) fn cmp_point(a: Option<&Vec3>, b: Option<&Vec3>) -> std::cmp::Orderin
 
 /// Per node: the edge group whose zone it lies in, or, outside every zone, the
 /// extrapolation band it lies in; and the edge groups of every kind (see the module
-/// docs). Zones are `distance` wide, a re-entrant corner's `corner_depth` more. No
-/// zones when `distance = 0`.
+/// docs). Zones are `distance` wide, or as wide as the `finer` size of the box an edge
+/// lies in, a re-entrant corner's `corner_depth` more. No zones when `distance = 0`.
 pub(crate) fn classify_edge_zone(
     points: &[Vec3],
     edges: &[(SingularEdge, Vec<[Vec3; 2]>)],
     distance: f64,
     corner_depth: f64,
+    finer: &[LocalSize],
 ) -> EdgeZoneMap {
     let none = || EdgeZoneMap {
         nodes: vec![NodeEdge::default(); points.len()],
         groups: Vec::new(),
+        edges: Vec::new(),
     };
     if distance.is_nan() || distance <= 0.0 {
         return none();
     }
     let mut groups: Vec<EdgeGroup> = Vec::new();
-    let mut indices: Vec<(SegmentIndex, Vec<usize>, f64)> = Vec::new();
-    for (kind, segs) in edges.iter().filter(|(_, segs)| !segs.is_empty()) {
+    let mut indices: Vec<(SegmentIndex, Vec<usize>, f64, f64)> = Vec::new();
+    let width_at = |[a, b]: &[Vec3; 2]| {
+        let middle = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
+        let boxes = finer.iter().filter(|l| l.holds(middle));
+        boxes.map(|l| l.size).fold(distance, f64::min)
+    };
+    let by_width = edges.iter().flat_map(|(kind, segs)| {
+        let mut widths: Vec<(f64, Vec<[Vec3; 2]>)> = Vec::new();
+        for s in segs {
+            let w = width_at(s);
+            match widths.iter_mut().find(|(have, _)| *have == w) {
+                Some((_, with)) => with.push(*s),
+                None => widths.push((w, vec![*s])),
+            }
+        }
+        widths.sort_by(|a, b| a.0.total_cmp(&b.0));
+        widths.into_iter().map(move |(w, segs)| (kind, w, segs))
+    });
+    for (kind, distance, segs) in by_width {
         let d = if *kind == SingularEdge::ReentrantCorner {
             distance + corner_depth.max(0.0)
         } else {
             distance
         };
         let index = SegmentIndex::new(segs.iter().copied());
-        let local = edge_groups(segs, &index, distance);
+        let local = edge_groups(&segs, &index, distance);
         let count = local.iter().max().map_or(0, |m| m + 1);
         let base = groups.len();
         for g in 0..count {
             let own = segs.iter().zip(&local).filter(|(_, &l)| l == g);
             groups.push(EdgeGroup {
                 edge: *kind,
+                width: distance,
                 trace: edge_trace(own.map(|(s, _)| s), 0.5 * distance),
             });
         }
-        indices.push((index, local.into_iter().map(|l| base + l).collect(), d));
+        let of_group = local.into_iter().map(|l| base + l).collect();
+        indices.push((index, of_group, d, distance));
     }
     if indices.is_empty() {
         return none();
     }
-    let nodes = points
-        .iter()
-        .map(|&p| {
-            let zone = indices.iter().find_map(|(idx, group, d)| {
-                idx.nearest_within_id(p, *d)
-                    .and_then(|(_, _, s)| group.get(s).copied())
-            });
-            if zone.is_some() {
-                return NodeEdge { zone, band: None };
-            }
-            let band = [(1u8, 2.0), (2u8, 3.0)].into_iter().find_map(|(band, k)| {
-                indices.iter().find_map(|(idx, group, d)| {
-                    idx.nearest_within_id(p, k * d)
-                        .and_then(|(r, foot, s)| Some((*group.get(s)?, band, r, foot)))
-                })
-            });
-            NodeEdge { zone: None, band }
+    let kept = edges.iter().filter(|(k, _)| *k != SingularEdge::JointRim);
+    let kept: Vec<[Vec3; 2]> = kept.flat_map(|(_, segs)| segs.iter().copied()).collect();
+    let all = Chains::new(&kept);
+    let in_a_zone = |p: Vec3| {
+        let mut zones = indices.iter();
+        zones.any(|(idx, _, d, _)| idx.nearest_within_id(p, *d).is_some())
+    };
+    let band_of = |p: Vec3| {
+        [(1u8, 2.0), (2u8, 3.0)].into_iter().find_map(|(band, k)| {
+            indices.iter().find_map(|(idx, group, d, _)| {
+                idx.nearest_within_id(p, k * d)
+                    .and_then(|(r, foot, s)| Some((*group.get(s)?, band, r, foot)))
+            })
+        })
+    };
+    // The places on the edges that the nodes of the first band belong to, with the way to them.
+    let first_band: Vec<GeomWithData<Vec3, Vec3>> = points
+        .par_iter()
+        .filter(|&&p| !in_a_zone(p))
+        .filter_map(|&p| match band_of(p)? {
+            (_, 1, _, foot) => Some(GeomWithData::new(foot, sub(p, foot))),
+            _ => None,
         })
         .collect();
-    EdgeZoneMap { nodes, groups }
+    let first_band = RTree::bulk_load(first_band);
+    let nodes = points
+        .par_iter()
+        .map(|&p| {
+            type Near = (usize, f64, f64, Vec3);
+            let zones = indices.iter().filter_map(|(idx, group, d, width)| {
+                let (r, foot, s) = idx.nearest_within_id(p, *d)?;
+                let from_corner = r.min((r - (d - width)).abs());
+                Some((*group.get(s)?, from_corner, *width, foot))
+            });
+            let nearer = |a: Near, b: Near| {
+                let (_, r, width, foot) = if b.1 / b.2 < a.1 / a.2 { b } else { a };
+                (a.0, r, width, foot)
+            };
+            if let Some((zone, r, width, foot)) = zones.reduce(nearer) {
+                let side = sub(p, foot);
+                let mut near = first_band.locate_within_distance(foot, (0.5 * width).powi(2));
+                let read = near.any(|q| dot(q.data, side) > 0.7 * norm(q.data) * norm(side));
+                // Half-way between them, or nearly.
+                let between = all.on_both_sides(p, 2.0 * width, 2.5).and_then(|[a, b]| {
+                    let gap = norm(sub(a, p)) + norm(sub(b, p));
+                    let fall = (2.0 * r / gap).min(1.0).sqrt();
+                    (gap < 2.0 * width).then_some((gap, fall))
+                });
+                return NodeEdge {
+                    zone: Some(zone),
+                    band: None,
+                    fall: (r / width).sqrt(),
+                    between,
+                    read,
+                };
+            }
+            NodeEdge {
+                band: band_of(p),
+                ..NodeEdge::default()
+            }
+        })
+        .collect();
+    EdgeZoneMap {
+        nodes,
+        groups,
+        edges: kept,
+    }
 }
 
 /// How far a re-entrant corner's edge zone reaches beyond the mesh size, mm: `√2 ×` the shell
@@ -743,6 +873,10 @@ struct ZoneAcc {
     sf: Option<SafetyFactor>,
     nodes: usize,
     bands: [BandPeaks; 2],
+    held: Vec<(f64, Vec3)>,
+    hidden: Vec<(f64, Vec3)>,
+    /// With how far the edges are apart there, mm.
+    between: Vec<(f64, Vec3, f64)>,
 }
 
 #[derive(Default)]
@@ -783,6 +917,8 @@ impl Peaks {
 
 pub(crate) struct Level {
     pub h: f64,
+    /// `h` over the base level's.
+    pub refinement: f64,
     pub local: Vec<LocalSize>,
     pub curvature: Option<CurvatureSizing>,
     pub work_dir: PathBuf,
@@ -793,17 +929,34 @@ pub(crate) type Meshed = Result<(TetMesh, Duration), FemError>;
 impl Level {
     pub(crate) fn mesh(self, tools: &Toolchain, geometry: &Geometry, limits: &Limits) -> Meshed {
         let start = Instant::now();
+        let opts = self.options(limits)?;
+        let mesh = mesh_geometry(tools, geometry, &opts, &self.work_dir)?;
+        Ok((mesh, start.elapsed()))
+    }
+
+    /// See [`count_tetrahedra`].
+    pub(crate) fn count(
+        &self,
+        tools: &Toolchain,
+        geometry: &Geometry,
+        limits: &Limits,
+    ) -> Result<u64, FemError> {
+        count_tetrahedra(tools, geometry, &self.options(limits)?, &self.work_dir)
+    }
+
+    /// With the work directory made.
+    fn options(&self, limits: &Limits) -> Result<MeshOptions, FemError> {
         std::fs::create_dir_all(&self.work_dir)
             .map_err(|e| FemError::io(format!("create {}", self.work_dir.display()), e))?;
-        let opts = MeshOptions {
+        Ok(MeshOptions {
             size: self.h,
-            local: self.local,
+            refinement: self.refinement,
+            finer_from: self.refinement,
+            local: self.local.clone(),
             curvature: self.curvature,
             element_cap: limits.element_cap,
             timeout: limits.timeout,
-        };
-        let mesh = mesh_geometry(tools, geometry, &opts, &self.work_dir)?;
-        Ok((mesh, start.elapsed()))
+        })
     }
 }
 
@@ -812,6 +965,7 @@ pub(crate) fn solve_level(
     h: f64,
     mesh: impl FnOnce() -> Meshed,
     exclusion_distance: f64,
+    finer: &[LocalSize],
     timeout: Duration,
     classifier: &mut dyn FacetClassifier,
 ) -> Result<Solution, FemError> {
@@ -867,6 +1021,7 @@ pub(crate) fn solve_level(
         ],
         exclusion_distance,
         corner_zone_depth(problem.print),
+        finer,
     );
 
     post_process(
@@ -927,6 +1082,7 @@ pub(crate) fn post_process(
     let EdgeZoneMap {
         nodes: edges,
         groups,
+        edges: singular,
     } = edges;
     let excluded: Vec<bool> = edges.iter().map(|e| e.zone.is_some()).collect();
 
@@ -1037,6 +1193,13 @@ pub(crate) fn post_process(
         let (peaks, best) = match at.zone.and_then(|g| zone_acc.get_mut(g)) {
             Some(slot) => {
                 slot.nodes += 1;
+                slot.held.push((at.fall / sf_field[node], loc));
+                if !at.read {
+                    slot.hidden.push((at.fall / sf_field[node], loc));
+                }
+                if let Some((gap, fall)) = at.between {
+                    slot.between.push((fall / sf_field[node], loc, gap));
+                }
                 (&mut slot.peaks, &mut slot.sf)
             }
             None => (&mut gated, &mut best_sf),
@@ -1066,12 +1229,13 @@ pub(crate) fn post_process(
             }
         }
     }
-    let d = exclusion_distance;
     let mut edge_zones: Vec<EdgeZone> = zone_acc
         .into_iter()
         .zip(groups)
         .filter_map(|(z, group)| {
             let [b1, b2] = z.bands;
+            let read_twice = b2.vm.is_some();
+            let d = group.width;
             // Located at the edge point nearest to the first band's peak.
             let hot_spot_von_mises = b1.vm.map(|(e, r1, foot)| Extremum {
                 value: hot_spot(e.value, r1, b2.vm.map(|(e2, r2, _)| (e2.value, r2)), d),
@@ -1098,6 +1262,10 @@ pub(crate) fn post_process(
                 safety_factor: z.sf?,
                 hot_spot_von_mises,
                 hot_spot_interlayer,
+                held: Estimate::of(&z.held, d),
+                hidden: Estimate::of(&z.hidden, d),
+                between: Between::of(&z.between, d),
+                read_twice,
             })
         })
         .collect();
@@ -1133,6 +1301,9 @@ pub(crate) fn post_process(
             };
         }
     }
+    let infill_behind_wall = crate::settled::infill_behind_wall(
+        &mesh, &levels, &ip_stress, &excluded, material, print, build_axis,
+    );
     let full = SHELL_SAMPLES as u8;
     let shell_elements = levels.iter().filter(|&&k| k == full).count();
     let infill_elements = levels.iter().filter(|&&k| k == 0).count();
@@ -1154,6 +1325,7 @@ pub(crate) fn post_process(
         max_layer_shear,
         safety_factor,
         edge_zones,
+        infill_behind_wall,
         max_deflection,
         fixtures,
         forces,
@@ -1175,6 +1347,7 @@ pub(crate) fn post_process(
             interlayer: il_field,
             safety_factor: sf_field,
             excluded,
+            edges: singular,
         },
     })
 }
@@ -1305,7 +1478,7 @@ pub(crate) mod tests {
             .into_iter()
             .flat_map(|p| [p; 10])
             .collect();
-        let edges = classify_edge_zone(&nodes, &rim, 2.0, 0.0);
+        let edges = classify_edge_zone(&nodes, &rim, 2.0, 0.0, &[]);
         let mut displacement = vec![[0.0, 0.0, 0.1]; 20];
         displacement[3] = [0.0, 0.0, 2.0];
         let element = |first: u32| (std::array::from_fn(|i| first + i as u32), 64, pull(1.0));
@@ -1335,7 +1508,7 @@ pub(crate) mod tests {
             .into_iter()
             .flat_map(|p| [p; 10])
             .collect();
-        let edges = classify_edge_zone(&nodes, &rim, 2.0, 0.0);
+        let edges = classify_edge_zone(&nodes, &rim, 2.0, 0.0, &[]);
         let element = |first: u32, s: f64| (std::array::from_fn(|i| first + i as u32), 64, pull(s));
         let s = post(
             (2.0, 2.0),
@@ -1424,7 +1597,7 @@ pub(crate) mod tests {
                     .map(|[a, b]| std::array::from_fn(|k| 0.5 * (a[k] + b[k])))
                     .collect();
                 let only = [(FixtureRim, segs.clone())];
-                let map = classify_edge_zone(&middle, &only, d, 0.0);
+                let map = classify_edge_zone(&middle, &only, d, 0.0, &[]);
                 map.nodes.iter().map(|n| n.zone.unwrap()).collect()
             })
             .collect();
@@ -1467,7 +1640,7 @@ pub(crate) mod tests {
             }
         }
         let points: Vec<Vec3> = (0..4000).map(|_| point(34.0)).collect();
-        let map = classify_edge_zone(&points, &edges, d, depth);
+        let map = classify_edge_zone(&points, &edges, d, depth, &[]);
         let (mut seen, mut corner_nearer) = ([0; 3], 0);
         for (p, node) in points.iter().zip(&map.nodes) {
             let nearest = |k: usize| {
@@ -1550,7 +1723,7 @@ pub(crate) mod tests {
             };
             let meshed = || Ok((mesh.clone(), Duration::ZERO));
             let limit = Duration::from_secs(600);
-            let s = solve_level(&problem, 1.0, meshed, 1.0, limit, &mut NoClassifier).unwrap();
+            let s = solve_level(&problem, 1.0, meshed, 1.0, &[], limit, &mut NoClassifier).unwrap();
             let mut near = [0; 2];
             for (p, &excluded) in s.field.mesh.nodes.iter().zip(&s.field.excluded) {
                 let r = (p[0] - 4.0).hypot(p[1] - 4.0);
@@ -1602,7 +1775,7 @@ pub(crate) mod tests {
             [10.0, 3.0, 5.0], // nothing within 6 mm
             [5.0, 51.0, 0.0], // the rim's zone
         ];
-        let map = classify_edge_zone(&pts, &edges, 2.0, 0.0);
+        let map = classify_edge_zone(&pts, &edges, 2.0, 0.0, &[]);
         let kinds: Vec<SingularEdge> = map.groups.iter().map(|g| g.edge).collect();
         assert_eq!(
             kinds,
@@ -1625,7 +1798,7 @@ pub(crate) mod tests {
         assert_eq!(map.groups[far].trace.len(), 11);
         assert_eq!(map.groups[near].trace.first(), Some(&[0.0, 0.0, 0.0]));
         assert_eq!(map.groups[near].trace.len(), 22);
-        let off = classify_edge_zone(&pts, &edges, 0.0, 0.0);
+        let off = classify_edge_zone(&pts, &edges, 0.0, 0.0, &[]);
         assert!(off.groups.is_empty() && off.nodes.iter().all(|n| *n == NodeEdge::default()));
     }
 
@@ -1724,6 +1897,65 @@ pub(crate) mod tests {
         let facets = [f(0, 1, 2), f(2, 1, 3)];
         let rim = fixture_rim_edges(&facets, &[0, 1]);
         assert_eq!(rim, vec![[0, 1], [0, 2], [1, 3], [2, 3]]);
+    }
+
+    #[test]
+    fn a_singular_stress_counts_no_more_than_at_the_border_of_its_zone() {
+        // A clamp's edge at x = 0 and a corner at x = 3, zones of 2 mm. The stress of a crack, the
+        // steepest there is, goes with one over the square root of the distance to its edge.
+        let along_z = |x: f64| vec![[[x, 0.0, 0.0], [x, 0.0, 10.0]]];
+        let edges = [
+            (SingularEdge::FixtureRim, along_z(0.0)),
+            (SingularEdge::ReentrantCorner, along_z(3.0)),
+        ];
+        let places = [(0.5, 0.5), (1.4, 1.4), (1.6, 1.4), (2.9, 0.1), (4.0, 1.0)];
+        let points: Vec<Vec3> = places.iter().map(|(x, _)| [*x, 0.0, 5.0]).collect();
+        let map = classify_edge_zone(&points, &edges, 2.0, 0.0, &[]);
+        for (node, (x, to_edge)) in map.nodes.iter().zip(places) {
+            let crack = 1.0 / f64::sqrt(to_edge);
+            let border = 1.0 / f64::sqrt(2.0);
+            assert!((crack * node.fall - border).abs() < 1e-12, "at x = {x}");
+        }
+    }
+
+    #[test]
+    fn a_zone_hides_a_stress_only_where_nothing_beyond_it_is_read() {
+        // An edge along z with a zone of 2 mm, and one 3 mm from it: no node between them is outside
+        // both zones.
+        let along_z = |x: f64| [[x, 0.0, 0.0], [x, 0.0, 10.0]];
+        let hidden = |edges: Vec<[Vec3; 2]>, beyond: Vec3| {
+            let points = [[1.0, 0.0, 5.0], beyond];
+            let edges = [(SingularEdge::ReentrantCorner, edges)];
+            let map = classify_edge_zone(&points, &edges, 2.0, 0.0, &[]);
+            !map.nodes[0].read
+        };
+        let one = || vec![along_z(0.0)];
+        assert!(!hidden(one(), [3.0, 0.0, 5.0]));
+        assert!(hidden(one(), [-3.0, 0.0, 5.0]), "on the other side");
+        assert!(hidden(one(), [3.0, 0.0, 8.0]), "3 mm along the edge");
+        assert!(hidden(vec![along_z(0.0), along_z(3.0)], [5.5, 0.0, 5.0]));
+    }
+
+    #[test]
+    fn an_edge_in_a_finer_box_has_a_zone_of_that_size() {
+        let edges = [(
+            SingularEdge::FixtureRim,
+            vec![
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]],
+                [[0.0, 0.0, 10.0], [0.0, 0.0, 20.0]],
+            ],
+        )];
+        let finer = LocalSize {
+            min: [-1.0, -1.0, -1.0],
+            max: [1.0, 1.0, 11.0],
+            size: 0.5,
+        };
+        let points = [[0.4, 0.0, 5.0], [0.6, 0.0, 5.0], [0.6, 0.0, 15.0]];
+        let map = classify_edge_zone(&points, &edges, 2.0, 0.0, &[finer]);
+        let zones: Vec<bool> = map.nodes.iter().map(|n| n.zone.is_some()).collect();
+        assert_eq!(zones, [true, false, true]);
+        let widths: Vec<f64> = map.groups.iter().map(|g| g.width).collect();
+        assert_eq!(widths, [0.5, 2.0]);
     }
 
     #[test]

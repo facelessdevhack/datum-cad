@@ -441,6 +441,80 @@ impl Line<'_> {
     }
 }
 
+/// Where a nut with a ring of these widths bears on the part `into`, for a bolt along `Z` at `at` with its head `up`
+/// over that: the face on the other side of it. `None`: there is none.
+pub(super) fn nut_face(
+    backend: &mut impl GeometryBackend,
+    into: Handle,
+    at: [f64; 2],
+    [inner, outer]: [f64; 2],
+    up: bool,
+) -> GeometryResult<Option<f64>> {
+    // (The nut comes from below, as far as the lowest that the part has over its face.)
+    let side = if up { -1.0 } else { 1.0 };
+    let turned = Transform {
+        rot: [[1.0, 0.0, 0.0], [0.0, side, 0.0], [0.0, 0.0, side]],
+        trans: [-at[0], -side * at[1], 0.0],
+    };
+    let turned = crate::mechanism::place(backend, into, &turned)?;
+    let ring = Footprint { inner, outer };
+    let face = highest(backend, turned, ring, f64::INFINITY)?;
+    Ok(face.map(|z| side * z))
+}
+
+/// The solid of the lower one of the two parts.
+pub(super) fn lower_of(
+    parts: [Option<Level>; 2],
+    backend: &mut impl GeometryBackend,
+) -> Option<Handle> {
+    let [Some(a), Some(b)] = parts else {
+        return None;
+    };
+    let parts = [a, b];
+    let order = upper_and_lower(backend, parts).ok()?;
+    Some(parts[order[1]].solid)
+}
+
+/// The [`Reach`] of the bolt of `conn` at these places alone, where it is not shown to hold at all of those it was asked
+/// about before (`known`). `None`: that stands.
+pub(super) fn of_places(
+    design: &Design,
+    conn: &Connector,
+    parts: [Option<Level>; 2],
+    (known, spots): (&Reach, &[Spot]),
+    backend: &mut impl GeometryBackend,
+) -> Option<Reach> {
+    let (Some(bolt), [Some(a), Some(b)]) = (Shank::of(design, conn), parts) else {
+        return None;
+    };
+    if known.kind() == Some(true) {
+        return None;
+    }
+    let parts = [a, b];
+    let order = upper_and_lower(backend, parts).ok()?;
+    let mark = backend.arena_mark();
+    let mut measured = || {
+        let mut found = InHoles::default();
+        for spot in spots {
+            let mut place = None;
+            for over in [order, [order[1], order[0]]] {
+                let line = (spot.at, over, 0);
+                place = place_at(design, conn, bolt, (parts, order), line, backend).ok()?;
+                if place.is_some() {
+                    break;
+                }
+            }
+            let place = place?;
+            let reach = at_a_place(bolt, &place, backend).ok()?;
+            found.all.push((place, reach));
+        }
+        found.reach(bolt)
+    };
+    let reach = measured();
+    let _ = backend.arena_truncate(mark);
+    reach
+}
+
 /// The [`Reach`] of a bolt by the nut or insert that its design states, whatever its hole is by itself: on the
 /// [`Line`] with this `thread` and head, in the part `into` as that line has it.
 fn by_its_holder(
@@ -455,24 +529,15 @@ fn by_its_holder(
     }
     let held = match holder {
         Holder::Nut { high, wide } => {
-            // It comes from below, as far as the lowest that the part has over its face.
-            let over = Transform {
-                rot: [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
-                trans: [0.0; 3],
-            };
-            let turned = crate::mechanism::place(backend, into, &over)?;
-            let ring = Footprint {
-                inner: bolt.nominal,
-                outer: wide,
-            };
-            let Some(face) = highest(backend, turned, ring, f64::INFINITY)? else {
+            let ring = [bolt.nominal, wide];
+            let Some(face) = nut_face(backend, into, [0.0; 2], ring, true)? else {
                 return Ok(Reach::Unknown(
                     "its nut finds no face under the part it is screwed into, the hole there is wider \
                      than the nut"
                         .into(),
                 ));
             };
-            Held::Nut { face: -face, high }
+            Held::Nut { face, high }
         }
         Holder::Insert { long } => {
             let within = Footprint {

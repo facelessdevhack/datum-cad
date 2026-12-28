@@ -169,6 +169,7 @@ fn it() -> Part {
 
 /// The order of `source` with a kernel that is [`Failing`] so, and how often that was asked.
 fn order_with(source: &str, at: usize, no_mesh: [f64; 2]) -> (OrderOutcome, String, usize) {
+    datum_occt::measure_stacks();
     let r = compile(source);
     assert!(r.accepted(), "{:?}", r.diagnostics);
     let d = r.design.expect("an IR");

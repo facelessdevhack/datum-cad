@@ -5,7 +5,8 @@ use super::{retraction_along, trusted_box, BBox, GeometryBackend, Handle};
 use crate::assembly_collision::box_separation;
 use crate::discharge::Status;
 use crate::geom::GeometryResult;
-use std::collections::{BTreeMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MARGIN: f64 = 0.000002;
 const ANGLE_STEP: f64 = std::f64::consts::PI / 36.0;
@@ -87,6 +88,17 @@ pub(super) struct Search<'a> {
     pub lead: f64,
     /// What it may still measure: with that spent, no path is found.
     pub budget: &'a Budget,
+    /// What was in the way, whether a path is found or not.
+    pub met: &'a RefCell<Met>,
+}
+
+/// What a search without a path ran into. As long as all of that is there, there is none.
+#[derive(Default)]
+pub(super) struct Met {
+    pub obstacles: BTreeSet<Handle>,
+    pub springs: bool,
+    /// The search was not finished: more room, more poses.
+    pub cut_short: bool,
 }
 
 impl Search<'_> {
@@ -185,7 +197,18 @@ impl Plane<'_> {
                 queue.push_back(next);
             }
         }
+        self.screw.met.borrow_mut().cut_short = true;
         None
+    }
+
+    fn runs_into(&self, obstacles: impl IntoIterator<Item = Handle>) -> bool {
+        self.screw.met.borrow_mut().obstacles.extend(obstacles);
+        false
+    }
+
+    fn runs_into_a_spring(&self) -> bool {
+        self.screw.met.borrow_mut().springs = true;
+        false
     }
 
     fn rotation(&self, angle: f64) -> impl Fn([f64; 3]) -> [f64; 3] {
@@ -293,7 +316,7 @@ impl Plane<'_> {
                 max: std::array::from_fn(|i| bounds.max[i].max(end.max[i])),
             };
             if self.screw.springs.iter().any(|s| !clear(s, &swept, MARGIN)) {
-                return false;
+                return self.runs_into_a_spring();
             }
             let mark = backend.arena_mark();
             let passed = self.place(backend, a).is_ok_and(|at| {
@@ -302,7 +325,7 @@ impl Plane<'_> {
                     .iter()
                     .filter(|(_, s)| !clear(s, &swept, MARGIN))
                     .all(|&(other, s)| {
-                        self.screw.budget.spend(SLIDE_WORK)
+                        let clear = self.screw.budget.spend(SLIDE_WORK)
                             && super::continuous_translation_status(
                                 backend,
                                 at,
@@ -310,7 +333,8 @@ impl Plane<'_> {
                                 (bounds, s),
                                 travel,
                                 1.0,
-                            ) == Status::Pass
+                            ) == Status::Pass;
+                        clear || self.runs_into([other])
                     })
             });
             return backend.arena_truncate(mark).is_ok() && passed;
@@ -348,7 +372,7 @@ impl Plane<'_> {
                 .iter()
                 .any(|s| !clear(s, &bounds, MARGIN))
         {
-            return false;
+            return self.runs_into_a_spring();
         }
         let mark = backend.arena_mark();
         let mut pending = Vec::new();
@@ -371,7 +395,7 @@ impl Plane<'_> {
                 Some(gap) if gap > MARGIN && depth < 10 => pending.push((other, s)),
                 _ => {
                     let _ = backend.arena_truncate(mark);
-                    return false;
+                    return self.runs_into([other]);
                 }
             }
         }
@@ -381,8 +405,11 @@ impl Plane<'_> {
         if pending.is_empty() && spring_gap {
             return true;
         }
-        depth < 10
-            && self.rotating_interval(backend, a, mid, depth + 1, &pending)
+        // (At the last halving only a spring is still too near.)
+        if depth >= 10 {
+            return self.runs_into_a_spring();
+        }
+        self.rotating_interval(backend, a, mid, depth + 1, &pending)
             && self.rotating_interval(backend, mid, b, depth + 1, &pending)
     }
 }
@@ -408,6 +435,7 @@ mod tests {
         let to_box = |(min, max)| BBox { min, max };
         let obstacle = to_box(post);
         let budget = Budget::full();
+        let met = Default::default();
         let screw = Search {
             body: handles[0],
             bounds: to_box(bar),
@@ -418,6 +446,7 @@ mod tests {
             pivot: [0.0; 3],
             lead: 1.0,
             budget: &budget,
+            met: &met,
         };
         let plane = Plane {
             screw: &screw,
@@ -438,6 +467,7 @@ mod tests {
             assert!(backend.separation(shape, handles[1]).unwrap() > 0.0);
         }
         assert!(!plane.certify(&mut backend, from, to));
+        assert!(met.borrow().obstacles.contains(&handles[1]) && !met.borrow().springs);
         let away = FastenerPose {
             angle: -to.angle,
             ..to

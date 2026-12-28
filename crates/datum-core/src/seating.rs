@@ -1268,8 +1268,9 @@ pub(crate) fn seated_in(design: &Design, group: ShapeId) -> BTreeMap<ShapeId, Tr
 }
 
 /// The seats of the groups inside parts and where the last group is written that has a part off its seat, `None` where
-/// every part of them stands in its seat: the rule of the module docs.
-pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<(Seats, Span)> {
+/// every part of them stands in its seat: the rule of the module docs. The heights of the stacks in these groups are
+/// measured on the way ([`crate::stack_height`]), of each once the groups inside its parts have their seats.
+pub(crate) fn seats(design: &mut Design, roots: &[ShapeId]) -> Option<(Seats, Span)> {
     if design.connectors.is_empty() {
         return None;
     }
@@ -1287,6 +1288,7 @@ pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<(Seats, Span)>
     let joined = Joined::new(design, roots);
     let mut seats = Seats::default();
     let mut open = None;
+    let mut unsettled: Vec<ShapeId> = Vec::new();
     for (&id, group) in joined.groups.iter().filter(|(id, _)| inside.contains(id)) {
         let elsewhere = joined.followed_elsewhere(design, id, group);
         let joined = group.joined(&elsewhere).into_iter();
@@ -1295,8 +1297,22 @@ pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<(Seats, Span)>
             let trains = || crate::assembly::gear_train_diagnostics(design, graph);
             members.first() == Some(&0) && trains().is_empty()
         });
+        let placed: Vec<AssemblyGraph> = placed.map(|(_, graph)| graph).collect();
+        let parts = placed.iter().flat_map(|graph| &graph.parts);
+        let parts: Vec<ShapeId> = parts.map(|part| part.shape).collect();
+        let made_of = construction_of(design, &parts);
+        let is_built = !unsettled.iter().any(|group| made_of[group.0]);
+        if is_built {
+            crate::stack_height::settle(design, placed.clone());
+            let unknown = |graph| crate::stack_height::diagnostics(design, graph);
+            let unknown: Vec<Diagnostic> = placed.iter().flat_map(unknown).collect();
+            if !unknown.is_empty() {
+                let stands_for = design.seated.get(&id).copied().unwrap_or(id);
+                crate::stack_height::leave_open(design, stands_for, unknown);
+            }
+        }
         let mut wanted = BTreeMap::new();
-        for (_, graph) in placed {
+        for graph in placed {
             let solved = crate::assembly::solve(design, &graph);
             for part in &graph.parts {
                 let at = solved.placement(part.index);
@@ -1312,6 +1328,7 @@ pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<(Seats, Span)>
         };
         if there.keys().chain(wanted.keys()).any(differs) {
             open = Some(design.shapes[id.0].span);
+            unsettled.push(id);
         }
         if !wanted.is_empty() {
             let stands_for = design.seated.get(&id).copied().unwrap_or(id);
@@ -1327,7 +1344,7 @@ pub(crate) fn seats(design: &Design, roots: &[ShapeId]) -> Option<(Seats, Span)>
 
 impl Design {
     /// The id that `shape` has where nothing is moved into a seat.
-    fn unseated_id(&self, shape: ShapeId) -> ShapeId {
+    pub(crate) fn unseated_id(&self, shape: ShapeId) -> ShapeId {
         ShapeId(shape.0 - self.seated.range(..shape).count())
     }
 
@@ -1446,7 +1463,7 @@ impl Design {
 }
 
 /// The shapes that the edges and faces in a `kind` are named on.
-fn sub_shapes(kind: &mut ShapeKind) -> Vec<&mut ShapeId> {
+pub(crate) fn sub_shapes(kind: &mut ShapeKind) -> Vec<&mut ShapeId> {
     match kind {
         ShapeKind::Shell { open, .. } => open.iter_mut().map(|r| &mut r.shape).collect(),
         ShapeKind::FilletEdges { edges: r, .. }

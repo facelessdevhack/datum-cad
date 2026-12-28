@@ -523,123 +523,6 @@ fn flatten_union_members(
     }
 }
 
-/// `E0368`: a connector that joins a part of an emitted ASSEMBLY to a shape that is in
-/// NO emitted deliverable (run by the `check` phase over the emitted roots and their
-/// graphs, [`crate::joint::deliverable_graphs`]).
-///
-/// [`graph_over`] cannot map such a connector onto two members, so every graph puts it in
-/// [`AssemblyGraph::dangling`] — the assembly silently loses that connection and the part
-/// it was to hold stays where it was built (issue #28: a second call of a thread builder,
-/// screwed but fused into nothing, left ten nuts at the origin). The rule, per connector:
-///
-/// - one interface lives on a member of an emitted deliverable with SEVERAL members (an
-///   assembly — a lone emitted part is placed by no connector, so it loses nothing), and
-/// - the other interface lives on a shape outside the construction tree of EVERY emitted
-///   deliverable (fused / cut into nothing that is emitted).
-///
-/// Silent otherwise: a connector whose two sides are both in emitted deliverables (also
-/// when they are emitted separately — it is dangling only in another emit's graph), a
-/// self loop, and a connector wholly on geometry that is not emitted (it touches no
-/// deliverable). The diagnostic points at the connector call, labels where the orphaned
-/// shape was built, and says whether that shape is in a part that is not emitted (some
-/// other shape is built from it) or is fused into / cut from nothing — then it names both
-/// causes that look alike in the IR, a second builder call (a separate copy) and a whole
-/// part left out of the `emit`, and both repairs.
-///
-/// Kernel-free and deterministic (connector order, `Vec` bitsets).
-pub(crate) fn orphan_connector_diagnostics(
-    design: &Design,
-    roots: &[ShapeId],
-    graphs: &[AssemblyGraph],
-) -> Vec<Diagnostic> {
-    let n = design.shapes.len();
-    // `emitted[s]`: shape `s` is in the construction tree of an emitted deliverable.
-    let emitted = crate::seating::construction_of(design, roots);
-    // `in_assembly[s]`: `s` is in a member of an emitted deliverable with several members.
-    let members: Vec<ShapeId> = graphs
-        .iter()
-        .filter(|g| g.parts.len() > 1)
-        .flat_map(|g| g.parts.iter().map(|p| p.shape))
-        .collect();
-    let in_assembly = crate::seating::construction_of(design, &members);
-    // `consumed[s]`: some other shape is built from `s` (fused, cut, moved, …).
-    let mut consumed = vec![false; n];
-    for s in &design.shapes {
-        for input in &s.inputs {
-            if let Some(slot) = consumed.get_mut(input.0) {
-                *slot = true;
-            }
-        }
-    }
-    let shape_of = |iface: usize| design.interfaces.get(iface).map(|i| i.face.shape);
-    let flag = |bits: &[bool], s: ShapeId| bits.get(s.0).copied().unwrap_or(false);
-    let mut diags = Vec::new();
-    for conn in &design.connectors {
-        let (Some(sa), Some(sb)) = (shape_of(conn.a), shape_of(conn.b)) else {
-            continue;
-        };
-        let (orphan, iface) = match (flag(&emitted, sa), flag(&emitted, sb)) {
-            (true, false) if flag(&in_assembly, sa) => (sb, conn.b),
-            (false, true) if flag(&in_assembly, sb) => (sa, conn.a),
-            _ => continue,
-        };
-        let what = match conn.kind {
-            ConnectorKind::Screw { .. } if iface == conn.b => {
-                "its placed `printed_thread`".to_owned()
-            }
-            ConnectorKind::Screw { .. } => "its placed `printed_thread_hole` cutter".to_owned(),
-            _ => match design.interfaces.get(iface) {
-                Some(i) => format!("its interface `{}`", i.face.name),
-                None => "one of its interfaces".to_owned(),
-            },
-        };
-        let (why, fix) = if flag(&consumed, orphan) {
-            (
-                "is on a part that is in no emitted assembly",
-                "emit that part with the assembly, or pass the shape you fused / cut into an \
-                 emitted part",
-            )
-        } else {
-            // Built into nothing: a second call of a builder function and a whole part left
-            // out of the `emit` look alike here (an unconsumed shape in no emitted tree), so
-            // both causes and both repairs are named.
-            (
-                "is fused into / cut from nothing — either a second call of a builder function \
-                 (each call makes a NEW shape: a separate copy, not the feature in the part) \
-                 or a whole part left out of the `emit`",
-                "if it is a feature of a part, pass the shape you fused / cut into the part \
-                 (bind it once with `let` and use that binding in both places); if it is a \
-                 whole part, emit it with the assembly",
-            )
-        };
-        let mut d = Diagnostic::error(
-            format!(
-                "this {} joins a shape that is material of no emitted part: {what} {why}, so \
-                 the connector would hold nothing in place — {fix}",
-                conn.kind.name()
-            ),
-            conn.span,
-        )
-        .with_code("E0368");
-        if let Some(shape) = design.shapes.get(orphan.0) {
-            d = d.with_label(crate::diag::Label::new(
-                shape.span,
-                "built here; in no emitted part",
-            ));
-        }
-        if let Some(i) = design.interfaces.get(iface) {
-            if i.span != conn.span {
-                d = d.with_label(crate::diag::Label::new(
-                    i.span,
-                    "its interface is provided here",
-                ));
-            }
-        }
-        diags.push(d);
-    }
-    diags
-}
-
 // ---------------------------------------------------------------------------
 // (1) The connector-derived positioning solver
 // ---------------------------------------------------------------------------
@@ -801,6 +684,7 @@ pub(crate) fn walk_with(
         }
     }
 
+    let stacked = crate::stack_height::Heights::of(design, graph);
     let mut redundant = Vec::new();
     // BFS from ground. A simple FIFO queue keeps propagation order deterministic.
     let mut queue = std::collections::VecDeque::new();
@@ -850,7 +734,7 @@ pub(crate) fn walk_with(
                     }
                 }
                 // The closed-form relative transform placing `other` w.r.t. `cur`.
-                None => relative_transform(design, graph, edge, cur, other, coords),
+                None => relative_transform(design, graph, edge, cur, other, coords, &stacked),
             };
             edge_used[ei] = true;
             placements[other] = Some(cur_tf.compose(&rel));
@@ -951,21 +835,13 @@ pub(crate) fn walk_subtree(
 ///    a false interference. (Modeling the true axial seating offset would need the
 ///    bore depth / shaft shoulder, which the current IR does not carry — hence the
 ///    representative identity placement plus the connected-pair exclusion.)
-///  - FACE-MATE: the two planar faces are made coincident — the mated part sits
-///    flush ON TOP of the from-part along the shared `+Z` axis. We translate it by
-///    the from-part's HEIGHT (read from the IR, like the bolted stack) so the FACES
-///    are flush and the SOLIDS do not coincide. Identity here would place two
-///    distinct solids fully overlapping (a false interference for every face mate),
-///    which the `+Z` flush offset avoids.
-///  - BOLTED: clearance holes coaxial + faces flush. Two stacked plates sit with
-///    the second on top of the first along `+Z` by the first plate's height, so the
-///    fastener passes through both — a pure `+Z` translation by the from-part's
-///    height (read from the IR), the standard plate-stack placement.
+///  - FACE-MATE and BOLTED: the two parts lie on each other along `+Z` with flat faces that touch
+///    ([`crate::stack_height`]): a pure `+Z` translation. A part whose place there is not known stays as it
+///    is drawn ([`crate::stack_height::unplaced`] tells which these are).
 ///
-/// All offsets are read from the IR (no absolute coordinates). A non-derivable
-/// dimension falls back to a coincident (identity) placement rather than an error,
-/// so the solver always produces a finite, deterministic frame; the collision /
-/// DOF checks then catch a genuinely bad assembly.
+/// Where a gear mesh has no center distance it falls back to a coincident (identity)
+/// placement rather than an error, so the solver always produces a finite,
+/// deterministic frame; the collision / DOF checks then catch a genuinely bad assembly.
 pub(crate) fn relative_transform(
     design: &Design,
     graph: &AssemblyGraph,
@@ -976,6 +852,7 @@ pub(crate) fn relative_transform(
     to: usize,
     // The mechanism joint coordinates (`SolveResult::coords`; empty = the pose values).
     coords: &[Vec<f64>],
+    stacked: &crate::stack_height::Heights,
 ) -> Transform {
     let Some(conn) = design.connectors.get(edge.connector) else {
         return Transform::IDENTITY;
@@ -1004,13 +881,7 @@ pub(crate) fn relative_transform(
             }
         }
         ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::FaceMate => {
-            // Stack `to` flush ON TOP of `from` along +Z by the from-part's height.
-            // For a BOLTED joint the fastener then passes through both flush faces;
-            // for a FACE-MATE the two planar faces sit coincident with the SOLIDS
-            // not overlapping (identity would place two distinct solids fully
-            // coincident — a false interference for every face mate).
-            let h = member_height(design, graph, from).unwrap_or(0.0);
-            Transform::translation(0.0, 0.0, h)
+            Transform::translation(0.0, 0.0, stacked.over(from, to))
         }
         // Coaxial: the two axes coincide; the shaft seats into the bore on the
         // shared +Z axis. The axial slide is an intended freedom, so identity (the
@@ -1615,6 +1486,7 @@ pub fn frame_diagnostics(
     solved: &SolveResult,
 ) -> Vec<Diagnostic> {
     let mut diags = connector_frame_diagnostics(design, graph, solved);
+    diags.extend(crate::stack_height::diagnostics(design, graph));
     if crate::ride::ride_in_graph(design, graph).is_some() {
         diags.extend(crate::ride::ride_diagnostics(design, graph));
     }
@@ -2015,15 +1887,6 @@ fn driver_conflict_diagnostic(
         ));
     }
     Some(d)
-}
-
-/// The intrinsic axial height (mm) of a member's solid, read from the IR — the stack
-/// offset a bolted joint uses. Read via the CONSERVATIVE [`crate::history::shape_height`]
-/// (a Z-rotated or identity-moved member reports its intrinsic height; a non-identity
-/// `move` / `union` / import returns `None`). `None` if no height is readable.
-fn member_height(design: &Design, graph: &AssemblyGraph, member: usize) -> Option<f64> {
-    let part = graph.parts.get(member)?;
-    crate::history::shape_height(design, part.shape)
 }
 
 // ---------------------------------------------------------------------------
@@ -3141,7 +3004,7 @@ fn fastener_designation(part: &StandardPart) -> String {
 /// A stable, human name for member `i` (e.g. `part #0 \`coil\` (shape 7)`): the
 /// member index (unambiguous, deterministic), plus its source binding name when the
 /// `assembly(...)` call recorded one ([`member_display_name`]).
-fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> String {
+pub(crate) fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> String {
     match graph.parts.get(i) {
         Some(p) => {
             // A named part (LANGUAGE.md §7.5) shows its name beside its member name.
@@ -4498,7 +4361,7 @@ mod tests {
         let d = errors[0];
         assert_eq!(d.code.as_deref(), Some("E0368"));
         assert_eq!(&src[d.span.start..d.span.end], "screw(hole, th())");
-        assert!(d.message.contains("printed screw"), "{}", d.message);
+        assert!(d.message.contains("this `screw`"), "{}", d.message);
         assert!(
             d.message.contains("fused into / cut from nothing"),
             "{}",

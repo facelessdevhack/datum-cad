@@ -12,8 +12,9 @@ pub(crate) struct Rod {
     /// How far (mm) from there its line may be, too: in a hole that is wider than its thread, or between two places that
     /// are known along a slot.
     pub play: f64,
-    /// Radius, and from where to where (mm): the shank, the washer (or nothing), the head.
-    pub pieces: [[f64; 3]; 3],
+    /// All the bodies of the bolt when tight. Radius, and from where to where (mm): the shank, the washer (or nothing),
+    /// the head, the nut (or nothing).
+    pub pieces: [[f64; 3]; 4],
 }
 
 /// What two circles whose middles are `apart` have in common.
@@ -70,7 +71,7 @@ impl Rod {
     }
 
     /// Whether they are so with all the play there is.
-    fn meets_for_sure(&self, other: &Rod) -> bool {
+    pub(crate) fn meets_for_sure(&self, other: &Rod) -> bool {
         self.meet_at(other, self.apart(other) + self.play + other.play)
     }
 
@@ -79,7 +80,7 @@ impl Rod {
         if self.is_far_from(other) {
             return false;
         }
-        let [shank, washer, head] = other.pieces;
+        let [shank, washer, head, _] = other.pieces;
         let up = [shank, [washer[0].max(head[0]), shank[2], f64::INFINITY]];
         common(&up, &self.pieces, self.apart(other)) > super::super::MOTION_CLEARANCE_ALLOWANCE
     }
@@ -106,57 +107,61 @@ pub(crate) enum Seats {
         places: Vec<At>,
         beside: bool,
     },
-    /// Nobody knows: they may fit beside each other or not, or there are too many ways to try.
-    Unknown,
+    /// Nobody knows of the bolts of these groups: they may fit beside each other or not, or there are too many ways to
+    /// try.
+    Unknown(Vec<usize>),
 }
 
-/// The [`Seats`] of all these bolts.
+/// The [`Seats`] of all these bolts. Bolts that share no place are asked about each by themselves, and that some cannot
+/// all go in counts before that nobody knows of others.
 pub(crate) fn seats(groups: &[Group]) -> Seats {
     let mut search = Search {
         groups,
         work: 0,
         for_sure: false,
     };
+    let everyone = || Seats::Unknown((0..groups.len()).collect());
+    let Some(mut together) = search.together() else {
+        return everyone();
+    };
+    // (The small ones first, so that a large one does not use up the work for them.)
+    let size = |near: &Vec<usize>| -> usize {
+        near.iter()
+            .map(|&g| groups[g].count * groups[g].rods.len())
+            .sum()
+    };
+    together.sort_by_key(size);
     let mut may_be: Vec<Vec<bool>> = groups.iter().map(|g| vec![true; g.rods.len()]).collect();
-    for near in search.together() {
+    let mut unknown = Vec::new();
+    for near in together {
         let alone = matches!(near[..], [g] if groups[g].count == 1);
         if alone && !groups[near[0]].rods.is_empty() {
             continue;
         }
-        // That there are too few is said only of bolts that do not fit with all their play.
-        search.for_sure = true;
-        if let Some((groups, places)) = search.too_few(&near) {
-            return Seats::TooFew {
-                groups,
-                places,
-                beside: false,
-            };
-        }
-        search.for_sure = false;
-        let mut found = Vec::new();
-        let fits = search.each(&near, None, &mut found);
-        search.for_sure = true;
-        if fits != Some(true) {
-            if search.each(&near, None, &mut Vec::new()) != Some(false) {
-                return Seats::Unknown;
-            }
-            let places = search.one_for_all(&near);
-            return Seats::TooFew {
-                groups: near,
-                places: places.into_iter().map(|all| all[0]).collect(),
-                beside: true,
-            };
-        }
-        for &g in &near {
-            for (place, may) in may_be[g].iter_mut().enumerate() {
-                let one = (g, place);
-                if !found.contains(&one) {
-                    *may = search.each(&near, Some(one), &mut Vec::new()) != Some(false);
-                }
-            }
+        match search.one_of_them(&near, &mut may_be) {
+            Some(Some(too_few)) => return too_few,
+            Some(None) => {}
+            None => unknown.extend(near),
         }
     }
-    Seats::Each(may_be)
+    if unknown.is_empty() {
+        return Seats::Each(may_be);
+    }
+    unknown.sort_unstable();
+    Seats::Unknown(unknown)
+}
+
+/// One way for every bolt of the `groups` to have a place of its own: the (group, place) of each. `None`: there is none,
+/// or none was found.
+pub(crate) fn one_way(groups: &[Group]) -> Option<Vec<At>> {
+    let mut search = Search {
+        groups,
+        work: 0,
+        for_sure: false,
+    };
+    let all: Vec<usize> = (0..groups.len()).collect();
+    let mut chosen = Vec::new();
+    (search.each(&all, None, &mut chosen) == Some(true)).then_some(chosen)
 }
 
 struct Search<'a> {
@@ -171,25 +176,74 @@ impl Search<'_> {
         &self.groups[group].rods[place]
     }
 
-    fn meet(&mut self, a: At, b: At) -> bool {
+    /// Whether the two are in each other's way. `None`: the work is used up, which every loop learns here.
+    fn meet(&mut self, a: At, b: At) -> Option<bool> {
         self.work += 1;
-        match self.for_sure {
+        if self.work > MAX_WORK {
+            return None;
+        }
+        Some(match self.for_sure {
             true => self.rod(a).meets_for_sure(self.rod(b)),
             false => self.rod(a).meets(self.rod(b)),
+        })
+    }
+
+    /// The bolts of the groups `near`: `Some(Some(_))` if they do not all fit, else where each may be is put into
+    /// `may_be`. `None`: nobody knows.
+    fn one_of_them(&mut self, near: &[usize], may_be: &mut [Vec<bool>]) -> Option<Option<Seats>> {
+        // That there are too few is said only of bolts that do not fit with all their play.
+        self.for_sure = true;
+        if let Some((groups, places)) = self.too_few(near)? {
+            return Some(Some(Seats::TooFew {
+                groups,
+                places,
+                beside: false,
+            }));
         }
+        self.for_sure = false;
+        let mut found = Vec::new();
+        let fits = self.each(near, None, &mut found);
+        self.for_sure = true;
+        if fits != Some(true) {
+            if self.each(near, None, &mut Vec::new()) != Some(false) {
+                return None;
+            }
+            let places = self.one_for_all(near)?;
+            return Some(Some(Seats::TooFew {
+                groups: near.to_vec(),
+                places: places.into_iter().map(|all| all[0]).collect(),
+                beside: true,
+            }));
+        }
+        for &g in near {
+            for (place, may) in may_be[g].iter_mut().enumerate() {
+                let one = (g, place);
+                if !found.contains(&one) {
+                    *may = self.each(near, Some(one), &mut Vec::new()) != Some(false);
+                }
+            }
+        }
+        Some(None)
     }
 
     /// The groups, those together of which any two bolts are in each other's way somewhere.
-    fn together(&mut self) -> Vec<Vec<usize>> {
+    fn together(&mut self) -> Option<Vec<Vec<usize>>> {
         let mut all: Vec<Vec<usize>> = Vec::new();
         for g in 0..self.groups.len() {
             let mut own = vec![g];
             let mut apart = Vec::new();
             for others in all {
-                let meets = others.iter().any(|&o| {
-                    (0..self.groups[g].rods.len())
-                        .any(|p| (0..self.groups[o].rods.len()).any(|q| self.meet((g, p), (o, q))))
-                });
+                let mut meets = false;
+                'near: for &o in &others {
+                    for p in 0..self.groups[g].rods.len() {
+                        for q in 0..self.groups[o].rods.len() {
+                            if self.meet((g, p), (o, q))? {
+                                meets = true;
+                                break 'near;
+                            }
+                        }
+                    }
+                }
                 match meets {
                     true => own.extend(others),
                     false => apart.push(others),
@@ -199,29 +253,42 @@ impl Search<'_> {
             apart.push(own);
             all = apart;
         }
-        all
+        Some(all)
     }
 
     /// The places of these groups, those together of which each is in the way of each other one.
-    fn one_for_all(&mut self, near: &[usize]) -> Vec<Vec<At>> {
+    fn one_for_all(&mut self, near: &[usize]) -> Option<Vec<Vec<At>>> {
         let mut all: Vec<Vec<At>> = Vec::new();
         for &g in near {
             for place in 0..self.groups[g].rods.len() {
                 let here = (g, place);
-                let of = (0..all.len()).find(|&k| all[k].iter().all(|&o| self.meet(here, o)));
+                let mut of = None;
+                for (k, others) in all.iter().enumerate() {
+                    let mut every = true;
+                    for &o in others {
+                        every = self.meet(here, o)?;
+                        if !every {
+                            break;
+                        }
+                    }
+                    if every {
+                        of = Some(k);
+                        break;
+                    }
+                }
                 match of {
                     Some(k) => all[k].push(here),
                     None => all.push(vec![here]),
                 }
             }
         }
-        all
+        Some(all)
     }
 
     /// Bolts that have fewer places than they are, if each of those ([`Self::one_for_all`]) takes one bolt: their groups, and
     /// one of each.
-    fn too_few(&mut self, near: &[usize]) -> Option<(Vec<usize>, Vec<At>)> {
-        let places = self.one_for_all(near);
+    fn too_few(&mut self, near: &[usize]) -> Option<Option<(Vec<usize>, Vec<At>)>> {
+        let places = self.one_for_all(near)?;
         let bolts = near
             .iter()
             .flat_map(|&g| std::iter::repeat_n(g, self.groups[g].count));
@@ -262,7 +329,7 @@ impl Search<'_> {
                     let own = |place: &&At| groups.contains(&place.0);
                     places[k].iter().find(own).copied()
                 });
-                return Some((groups.clone(), there.collect()));
+                return Some(Some((groups.clone(), there.collect())));
             };
             loop {
                 match from[k].flatten() {
@@ -277,7 +344,7 @@ impl Search<'_> {
                 }
             }
         }
-        None
+        Some(None)
     }
 
     /// Whether each bolt of these groups finds a place beside the others, one of them (if it is given) in `one`: then
@@ -305,12 +372,16 @@ impl Search<'_> {
         }
         let mut free = Vec::new();
         for place in from..self.groups[g].rods.len() {
-            if !chosen.iter().any(|&o| self.meet((g, place), o)) {
+            let mut is_free = true;
+            for &o in chosen.iter() {
+                is_free = !self.meet((g, place), o)?;
+                if !is_free {
+                    break;
+                }
+            }
+            if is_free {
                 free.push(place);
             }
-        }
-        if self.work > MAX_WORK {
-            return None;
         }
         let mut order = order.to_vec();
         order[0].1 -= 1;

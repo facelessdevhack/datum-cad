@@ -272,14 +272,25 @@ pub(crate) fn hardware(
     let mut out: Vec<Hardware> = Vec::new();
     for h in spring_hardware(design, graph, solved, handles, backend) {
         let own = loose.iter().find(|b| b.connector == h.connector);
-        let everywhere = own.filter(|b| !b.clear && !b.rods.is_empty());
+        let drawn = (h.handle.ok()).and_then(|solid| Some((solid, member_box(backend, solid)?)));
+        // (A bolt whose holes differ is drawn on the stack's axis, which may be no place of its at all: that body
+        // answers nothing. One that no part comes near is then judged in one of its places.)
+        let everywhere = own.filter(|b| {
+            let at_one = |bounds: BBox| {
+                let middle = [0, 1].map(|k| 0.5 * (bounds.min[k] + bounds.max[k]));
+                let mut spots = b.spots.iter();
+                spots.any(|s| (s.at[0] - middle[0]).hypot(s.at[1] - middle[1]) < 1e-3)
+            };
+            !b.rods.is_empty() && (!b.clear || drawn.is_some_and(|(_, bounds)| !at_one(bounds)))
+        });
         let known = out.iter_mut().find(|x| x.connector == h.connector);
         if known.is_some() && everywhere.is_some() {
             continue;
         }
         let solid = match everywhere {
+            Some(b) if b.clear => at_every_place(&b.rods[..1], backend),
             Some(b) => at_every_place(&b.rods, backend),
-            None => (h.handle.ok()).and_then(|solid| Some((solid, member_box(backend, solid)?))),
+            None => drawn,
         };
         let piece = Piece {
             name: h.name,

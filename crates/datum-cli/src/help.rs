@@ -1,7 +1,7 @@
 //! `datum help <name>`: what the manuals say about ONE thing. They are far too long to read for
 //! a signature, so they are part of the program and only the passages about the name are printed:
-//! a builtin or any other name of the language, an error code, a section (`9.6`), a command, or
-//! one of the two short guides.
+//! a builtin or any other name of the language, an error code, a section (`9.6`), a command, one of
+//! the two short guides, or the records of `datum assembly --json`.
 
 use std::process::ExitCode;
 
@@ -13,6 +13,13 @@ const GUIDES: [(&str, &str); 2] = [
     ("mechanisms", include_str!("../../../docs/MECHANISMS.md")),
 ];
 
+/// The section of CLI.md on what `datum assembly` hands out, as `datum help records`.
+const RECORDS: (&str, &str) = ("records", "What `datum assembly` hands out");
+
+const CLI: Manual = Manual {
+    name: "CLI.md",
+    text: include_str!("../../../docs/CLI.md"),
+};
 const LANGUAGE: Manual = Manual {
     name: "LANGUAGE.md",
     text: include_str!("../../../LANGUAGE.md"),
@@ -369,24 +376,30 @@ fn about(name: &str, all: bool) -> Option<String> {
     if found.is_empty() {
         return None;
     }
+    // Beside its own signature a definition has an example where it calls the name twice.
+    let call = format!("{name}(");
+    let has_example = |b: &Block| b.text.matches(&call).count() >= 2;
     let mut shown: Vec<Block> = Vec::new();
     let mut size = 0;
     for (b, defines) in &found {
-        // A mention adds something only while little is said, and a program that happens to use
-        // the name never does.
-        let tells =
-            *defines || (b.kind != Kind::Code && size < ENOUGH / 3 && b.mentions(name) >= 2);
+        // A mention adds something only while little is said, still less where there is an
+        // example, and a program that happens to use the name never does.
+        let enough = if shown.iter().any(has_example) {
+            ENOUGH / 9
+        } else {
+            ENOUGH / 3
+        };
+        let tells = *defines || (b.kind != Kind::Code && size < enough && b.mentions(name) >= 2);
         let fits = size + b.text.len() <= ENOUGH;
         if all || shown.is_empty() || (tells && fits) {
             size += b.text.len();
             shown.push(*b);
         }
     }
-    // One example, the shortest there is, unless the text has one beside the signature.
-    let call = format!("{name}(");
-    let has_example = shown.iter().any(|b| b.text.matches(&call).count() >= 2);
+    // One example, the shortest there is, unless the text has one.
+    let without = !shown.iter().any(has_example);
     let example = (found.iter().map(|(b, _)| *b))
-        .filter(|b| b.kind == Kind::Code && b.text.contains(&call) && !has_example)
+        .filter(|b| b.kind == Kind::Code && b.text.contains(&call) && without)
         .filter(|b| !shown.iter().any(|s| std::ptr::eq(s.text, b.text)))
         .min_by_key(|b| b.text.len());
     shown.extend(example);
@@ -423,6 +436,7 @@ fn close_to(word: &str) -> Vec<String> {
         .flat_map(Block::subjects)
         .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_') && n.len() > 1)
         .chain(GUIDES.map(|(name, _)| name))
+        .chain([RECORDS.0])
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -448,14 +462,18 @@ pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> Ex
         print!("{}", command.render_help());
         println!(
             "\n`datum help <name>` also knows every builtin (`cylinder`), every error code (`E0422`), the \
-             sections of the\nlanguage reference (`9.6`), and two short guides: `quickstart` and \
-             `mechanisms`."
+             sections of the\nlanguage reference (`9.6`), two short guides (`quickstart`, \
+             `mechanisms`) and the `records` of `datum assembly --json`."
         );
         return ExitCode::SUCCESS;
     };
     let mut said = false;
     if let Some((_, guide)) = GUIDES.iter().find(|(name, _)| name == first) {
         print!("{guide}");
+        return ExitCode::SUCCESS;
+    }
+    if first == RECORDS.0 {
+        print!("{}", unlinked(CLI.section(RECORDS.1).unwrap_or_default()));
         return ExitCode::SUCCESS;
     }
     // `datum help calibrate record`.
@@ -588,6 +606,66 @@ mod tests {
             text.contains("| `(Length, Length, Length)` | `Solid`"),
             "{text}"
         );
+    }
+
+    // Value: protects=whoever looks up a connector reads what holds a part with it, and what does not; fails_when=a connector of the table in section 9 has no such words in its answer, or is not in this list; why_new=`rail` and `slide` were answered with one row that named no stop; seam=none; no_claim=that the words are true (cli_retention_proofs.rs).
+    #[test]
+    fn a_connector_says_what_holds_the_part() {
+        let says = [
+            ("attach", "fixed to a part"),
+            ("bayonet", "LOCKED by a twist"),
+            ("bolt", "a part is held by two"),
+            ("connect", "by itself it leaves the part loose"),
+            ("glue", "removes all 6 DOF"),
+            ("joint", "unable to come apart"),
+            ("nest", "lift-out and spin must be PROVEN retained"),
+            ("panel_mount", "removes all 6 DOF"),
+            ("pivot", "must stop the hub on BOTH sides"),
+            ("place", "joins nothing"),
+            ("rack_drive", "it holds nothing"),
+            ("rail", "must stop the carriage at BOTH ends"),
+            ("rail_along", "a stop at BOTH open ends"),
+            ("rest", "**Held** by its weight"),
+            ("ride", "the track holds the links"),
+            ("screw", "removes all 6 DOF"),
+            ("slide", "must stop the carriage at BOTH ends"),
+            ("spring", "holds nothing"),
+        ];
+        let mut rows: Vec<&str> = (LANGUAGE.blocks().iter())
+            .filter(|b| b.kind == Kind::Row && b.section == "9. Contracts and connectors")
+            .flat_map(Block::subjects)
+            .filter(|name| !["Form", "ensure", "obligation", "provide", "require"].contains(name))
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(rows, says.map(|(name, _)| name));
+        for (name, words) in says {
+            let text = about(name, false).unwrap();
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains(words), "{name}: {text}");
+        }
+    }
+
+    // Value: protects=what the design of a machine needs most is an answer that is read whole; fails_when=an answer grows past 1 200 bytes, or has no example; why_new=answers of 5 KB were cut off by their readers; seam=none; no_claim=that the example compiles (cli_guides.rs).
+    #[test]
+    fn the_words_of_a_machine_are_answered_shortly_and_with_an_example() {
+        for name in [
+            "backtrack",
+            "clearance",
+            "drive_force",
+            "drive_torque",
+            "frame_angle",
+            "load",
+            "pivot",
+            "point_distance",
+            "rail",
+            "reference",
+            "slide",
+        ] {
+            let text = about(name, false).unwrap();
+            assert!(text.len() <= 1200, "{name}: {} bytes\n{text}", text.len());
+            assert!(text.matches(&format!("{name}(")).count() >= 2, "{text}");
+        }
     }
 
     #[test]
