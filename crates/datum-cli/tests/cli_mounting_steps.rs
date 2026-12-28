@@ -1080,11 +1080,9 @@ fn a_reference_in_a_stack_is_not_mounted() {
         source(&format!(
             "\
 struct Hole {{ d: Length }}
-fn ring(h: Length, hole: Length) -> Solid {{
-    let body = bore_hole(cylinder(60mm, h, datum_z()), hole, datum_z());
-    provide(body.a, Hole {{ d: 8mm }});
-    provide(body.b, Hole {{ d: 8mm }});
-    return body;
+fn hole(x: Length, d: Length) -> Solid {{ return move(cylinder(d, 40mm, datum_z()), x, 0mm, -5mm); }}
+fn plate(from: Length, to: Length, holes: Solid) -> Solid {{
+    return cut(move(box(60mm, 30mm, to - from), -30mm, -15mm, from), holes);
 }}
 fn main() {{
     process fdm;
@@ -1092,21 +1090,20 @@ fn main() {{
     let post = move(box(5mm, 5mm, 9mm), 5mm, 5mm, 5mm);
     let stone = reference(move(box(8mm, 8mm, 8mm), 40mm, 0mm, 0mm));
     let mast = move(box(5mm, 5mm, 9mm), 50mm, 0mm, 0mm);
-    let foot = ring(10mm, 8mm);
-    let field = reference(ring(6mm, 8.5mm));
-    let wall = reference(ring(10mm, 14mm));
+    let foot = plate(0mm, 10mm, union(hole(-20mm, 7mm), hole(0mm, 7mm)));
+    let field = reference(plate(10mm, 16mm, union(hole(-20mm, 8.5mm), hole(0mm, 8.5mm), hole(20mm, 8.5mm))));
+    let wall = reference(plate(16mm, 26mm, union(hole(-20mm, 14mm), hole(0mm, 14mm), hole(20mm, 11mm))));
     {main}
 }}
 "
         ))
     };
     let bolted = "\
-    bolt(foot.a, field.a, cap_screw(M8, 40));
-    bolt(foot.b, field.b, cap_screw(M8, 40));";
-    // (Larger ones: a head rests on its part, and does not fall through.)
+    bolt(provide(foot.a, Hole { d: 8mm }), provide(field.a, Hole { d: 8mm }), cap_screw(M8, 40));
+    bolt(provide(foot.b, Hole { d: 8mm }), provide(field.b, Hole { d: 8mm }), cap_screw(M8, 40));";
+    // (A larger one, in the hole that is left.)
     let walled = "\
-    bolt(field.a, wall.a, cap_screw(M10, 16));
-    bolt(field.b, wall.b, cap_screw(M10, 16));";
+    bolt(provide(field.c, Hole { d: 10mm }), provide(wall.c, Hole { d: 10mm }), cap_screw(M10, 16));";
     let on_field = format!("{bolted}\n    emit assembly(foot, field, mast);");
     let on_both = format!("{bolted}\n{walled}\n    emit assembly(foot, field, wall);");
     let bolts = &["ISO 4762 M8x40", "ISO 4762 M8x40-2"][..];
@@ -1177,7 +1174,7 @@ fn only_what_was_looked_at_is_called_checked() {
     assert!(checked.ends_with("room for the tools"), "{checked}");
     assert_eq!(not, "joints, loads, motion");
     // Nobody knows where the holes of these bolts are.
-    let (_, not) = said(&example("bolted_assembly"));
+    let (_, not) = said(&fixture("hardware/bolts_without_a_locator.datum"));
     assert!(
         not.ends_with("the holes of bolts without a position"),
         "{not}"
