@@ -27,6 +27,7 @@ fn build_bushing_to_stl_exits_zero_and_writes_solid() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("bushing.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -292,6 +293,7 @@ fn build_box_plate_to_stl_exits_zero_and_writes_solid() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("box_plate.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -470,6 +472,7 @@ fn build_passing_example_discharges_and_keeps_the_export() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("spaced_gears.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -492,6 +495,7 @@ fn build_failing_obligation_exits_nonzero_but_still_exports() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("interference_demo.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -550,6 +554,7 @@ fn build_indeterminate_obligation_exits_three_but_still_exports() {
     let _ = std::fs::remove_file(&out);
     let (code, stdout, _stderr) = run_code(&[
         "build",
+        "--ascii-stl",
         &example("indeterminate_obligation.datum"),
         "-o",
         out.to_str().unwrap(),
@@ -612,8 +617,13 @@ fn build_exports_the_emitted_shape_not_a_trailing_shape() {
     std::fs::write(&path, src).expect("write fixture");
     let out = unique_tmp("datum_cli_d2_trailing", "stl");
     let _ = std::fs::remove_file(&out);
-    let (code, stdout, stderr) =
-        run_code(&["build", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    let (code, stdout, stderr) = run_code(&[
+        "build",
+        "--ascii-stl",
+        path.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
     let _ = std::fs::remove_file(&path);
     assert_eq!(
         code,
@@ -765,6 +775,7 @@ fn build_bolted_plate_to_stl_exits_zero_and_writes_solid() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("bolted_plate.datum"),
             "-o",
             out.to_str().unwrap(),
@@ -1135,6 +1146,7 @@ fn build_gear_chain_to_stl_exits_zero_and_writes_solid() {
     let status = Command::new(env!("CARGO_BIN_EXE_datum"))
         .args([
             "build",
+            "--ascii-stl",
             &example("gear_chain.datum"),
             "-o",
             out.to_str().unwrap(),

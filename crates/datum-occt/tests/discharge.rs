@@ -608,11 +608,12 @@ fn a_part_with_moved_members_does_not_lend_its_volume_to_its_twin() {
 #[test]
 fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
     use Status::{Fail, Indeterminate, Pass};
-    let (one, two, open) = (
-        [Pass, Fail, Pass],
-        [Fail, Pass, Pass],
-        [Indeterminate, Indeterminate, Pass],
-    );
+    // One blank is pi * 17^2 * 6 = 5448 mm^3: in one place the two hold that, apart 10895 mm^3.
+    let (one, two) = ([Pass, Fail, Pass], [Fail, Pass, Pass]);
+    // `m` sets them apart (10895 mm^3 violates `<= 6000`). `s` has no g2, so no connector places its
+    // two, which stand as built, in one place (5448 mm^3 violates `>= 10000`). Both deliverables are
+    // emitted, so each violation is one; 5000 mm^3 holds in both.
+    let both = [Fail, Fail, Pass];
     let train = "let g1 = gear(17); let g2 = gear(31); let g3 = gear(17);
         connect(mesh(g1), mesh(g2), 60mm);
         connect(mesh(g2), mesh(g3), 60mm);
@@ -664,12 +665,12 @@ fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
         (
             train,
             format!("{machine} let s = assembly(g1, g3); emit m; emit s;"),
-            open,
+            both,
         ),
         (
             train,
             format!("{machine} let s = assembly(g1, g3); emit s; emit m;"),
-            open,
+            both,
         ),
     ] {
         let d = gears(&format!(
@@ -705,14 +706,12 @@ fn a_union_of_placed_parts_is_measured_where_they_are_placed() {
     assert!(r.detail.contains("mm³ at (60, 0, 3)"), "{}", r.detail);
 }
 
-// Value: protects=a part that is measured as it is lowered by itself is so measured only when the
-// deliverable that holds it is lowered alike; fails_when=the connectors of one deliverable set the
-// members of a union inside the part apart (its volume reads twice), which stand in one place in the
-// other one; why_new=above the union itself is asked about; seam=VolumeMemo::settled;
-// no_claim=measuring it as that deliverable holds it, a part with the two connected members themselves
-// (E0338, datum-core seating.rs)
+// Value: protects=a part is measured as it was built whatever another deliverable does with what is in
+// it; fails_when=the connectors of one deliverable set the members of a union inside the part apart (its
+// volume reads twice), which stand in one place; why_new=above the union itself is asked about;
+// seam=Layout; no_claim=a part with the two connected members themselves (datum-core seating.rs)
 #[test]
-fn a_part_that_a_deliverable_builds_differently_is_not_decided() {
+fn a_part_is_measured_as_it_was_built_beside_an_assembly_of_what_is_in_it() {
     // The part has g1 and a copy of g2 in one place: 17^2 pi * 6.5 = 5902 mm^3.
     let measured = |last: &str| {
         verdicts(&gears(&format!(
@@ -728,8 +727,8 @@ fn a_part_that_a_deliverable_builds_differently_is_not_decided() {
     };
     // `last` leaves g1 where it was built.
     assert_eq!(measured("g1, g2"), [Status::Fail]);
-    // `last` moves g1 by 60 mm, and so does the lowering of the part by itself: 10895 mm^3.
-    assert_eq!(measured("g2, g1"), [Status::Indeterminate]);
+    // `last` moves g1 by 60 mm, and not the one in the part.
+    assert_eq!(measured("g2, g1"), [Status::Fail]);
 }
 
 // Value: protects=how close the volume of many overlapping solids is told: a frame whose bars overlap

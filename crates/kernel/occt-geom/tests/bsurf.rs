@@ -9,6 +9,7 @@ use occt_gp::Pnt;
 
 fn read_bs(i: &mut In) -> BSplineSurface {
     let (ud, vd, up, vp) = (i.int(), i.int(), i.bool(), i.bool());
+    i.degree(ud.max(vd));
     let (nuk, nvk) = (i.int() as usize, i.int() as usize);
     let uk = i.fs(nuk);
     let vk = i.fs(nvk);
@@ -27,6 +28,7 @@ fn read_bs(i: &mut In) -> BSplineSurface {
 
 fn read_bz(i: &mut In) -> BezierSurface {
     let (nu, nv) = (i.int() as usize, i.int() as usize);
+    i.degree(nu.max(nv) as i32 - 1);
     let poles = i.pnts(nu * nv);
     let (ur, vr) = (i.bool(), i.bool());
     if ur || vr {
@@ -173,6 +175,7 @@ fn eval(op: &str, i: &mut In) -> R {
     match op {
         "bs_new" => {
             let (ud, vd, up, vp) = (i.int(), i.int(), i.bool(), i.bool());
+    i.degree(ud.max(vd));
             let (nuk, nvk) = (i.int() as usize, i.int() as usize);
             let uk = i.fs(nuk);
             let vk = i.fs(nvk);

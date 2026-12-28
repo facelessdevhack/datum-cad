@@ -12,9 +12,22 @@ use std::collections::BTreeMap;
 pub struct In<'a> {
     pub a: &'a [f64],
     pub i: usize,
+    /// The highest degree of a spline that was made of them.
+    highest: i32,
+}
+
+impl<'a> In<'a> {
+    pub fn new(a: &'a [f64]) -> In<'a> {
+        In { a, i: 0, highest: 0 }
+    }
 }
 
 impl In<'_> {
+    /// `n`, the degree of a spline that is made.
+    pub fn degree(&mut self, n: i32) -> i32 {
+        self.highest = self.highest.max(n);
+        n
+    }
     pub fn f(&mut self) -> f64 {
         let v = self.a[self.i];
         self.i += 1;
@@ -292,7 +305,7 @@ pub fn run(
     for (ci, c) in cases.iter().enumerate() {
         let op = c["op"].as_str().unwrap().to_string();
         let a: Vec<f64> = c["a"].as_array().unwrap().iter().map(f).collect();
-        let mut inp = In { a: &a, i: 0 };
+        let mut inp = In::new(&a);
         let res = eval(&op, &mut inp);
         if res == Err(UNKNOWN) {
             panic!("{name}: no evaluator for op {op}");
@@ -309,6 +322,8 @@ pub fn run(
             (Ok(_), true) => failures.push(format!(
                 "case {ci} {op}: OCCT raised, rust returned a value"
             )),
+            // (Those are not OCCT's any more, and held against formulas in high_degree.rs.)
+            (Ok(_), false) if inp.highest > occt_bspl::high_degree::MOST_FOR_POWERS => {}
             (Ok(r), false) => {
                 let o: Vec<f64> = c["r"].as_array().unwrap().iter().map(f).collect();
                 if r.len() != o.len() {

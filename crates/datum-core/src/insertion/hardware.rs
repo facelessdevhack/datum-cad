@@ -941,11 +941,16 @@ impl LocatedGeom<'_> {
         all.any(|h| self.item(h).is_some_and(Item::waits))
     }
 
-    /// The state `present` as `x` meets it: hardware into a reference finds that there.
+    /// The state `present` as `x` meets it: hardware into a reference finds that there, and into the
+    /// place the machine stands in all of that.
     pub(super) fn with_own_reference(&self, x: usize, present: &[bool]) -> Vec<bool> {
         let mut there = present.to_vec();
         if let Some(reference) = self.item(x).and_then(|i| i.reference) {
             there[reference] = true;
+            if self.aboard.stands(reference) {
+                let members = 0..self.graph.parts.len();
+                members.for_each(|m| there[m] |= self.aboard.stands(m));
+            }
         }
         there
     }

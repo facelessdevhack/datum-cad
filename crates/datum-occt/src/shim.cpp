@@ -14692,6 +14692,7 @@ struct MateCandidate {
   double cx, cy, cz;             // centroid, the canonical tie-break key
   double adx, ady, adz;          // mate AXIS unit direction (assembly-motion M1)
   double apx, apy, apz;          // a point ON the mate axis line
+  double start;                  // where the face begins along the axis, from that point
 };
 
 // Two centroids no further apart than this along an axis (mm) stand level on it: a measured one is
@@ -14759,7 +14760,8 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
         const bool want_outer = (mate_code == 0);
         if (is_outer == want_outer) {
           candidates.push_back({diameter, depth, area, c.X(), c.Y(), c.Z(),
-                                ad.X(), ad.Y(), ad.Z(), ap.X(), ap.Y(), ap.Z()});
+                                ad.X(), ad.Y(), ad.Z(), ap.X(), ap.Y(), ap.Z(),
+                                surf.FirstVParameter()});
         }
       } else if (mate_code == 2 && st == GeomAbs_Plane) {
         // A planar seating face: its characteristic "diameter" is the inscribed-circle
@@ -14775,7 +14777,7 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
         const gp_Dir ad = axis.Direction();
         const gp_Pnt ap = axis.Location();
         candidates.push_back({diameter, 0.0, area, c.X(), c.Y(), c.Z(),
-                              ad.X(), ad.Y(), ad.Z(), ap.X(), ap.Y(), ap.Z()});
+                              ad.X(), ad.Y(), ad.Z(), ap.X(), ap.Y(), ap.Z(), 0.0});
       }
     }
     if (candidates.empty()) {
@@ -14829,6 +14831,7 @@ MateResult measure_mate(OcctCtx& ctx, std::size_t h, std::uint8_t mate_code) {
     MateResult r;
     r.diameter = best.diameter;
     r.depth = best.depth;
+    r.start = best.start;
     r.axis_dir_x = best.adx;
     r.axis_dir_y = best.ady;
     r.axis_dir_z = best.adz;

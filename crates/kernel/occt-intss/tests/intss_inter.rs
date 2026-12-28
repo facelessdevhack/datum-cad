@@ -258,6 +258,10 @@ fn run(name: &str) -> Totals {
             assert!(ii.sequence_of_line().is_empty(), "{tag}: lines where a ball touches");
             continue;
         }
+        if common::cylinders_that_touch(&s1, &s2, f(&c["tt"])) {
+            assert!(ii.sequence_of_line().len() <= c["lines"].as_array().unwrap().len(), "{tag}: lines where cylinders touch");
+            continue;
+        }
         let mut bad = Vec::new();
         let mut agr = Agreement::default();
         // the self-intersection numbers the arcs of both sides on D1

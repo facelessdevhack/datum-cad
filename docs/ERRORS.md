@@ -834,7 +834,9 @@ nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no 
 
 #### E0364 — a mate frame cannot be carried into its assembly member (genuinely fires, `check`)
 The interface was provided on a shape inside a pattern or a `mirror` of the member, or on a
-shape reached through two operands with different transforms. **Fix:** provide the interface on the member's
+shape that the member has in two ways, equally close, with different transforms (two moved copies in one
+body; the shape itself always comes before a copy of it), or on a `union` whose parts connectors of
+their own move inside the member. **Fix:** provide the interface on the member's
 FINAL solid, with the locator transformed the same way (e.g. apply the part's final `rotate` to the
 locator too).
 
@@ -877,6 +879,16 @@ connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E079
 pass the same binding to the connector — or, if the other side is a whole part, emit it with
 the assembly.
 
+#### E0335 — too many groups inside one another (genuinely fires, `check`)
+Connectors place the parts of a group inside a part (`E0338`), and the groups in it come first. Each group
+that is inside another one costs one more evaluation of the design, and after 128 of them this is the error,
+at a group that still has a part off its seat. (100 take about a second.)
+```
+let g1 = fuse(a0, a1);
+let g2 = fuse(g1, a2);             // … and so on: [E0335] at `g129`, if each `a` is glued to the one before
+```
+**Fix:** connect the parts in fewer groups: `fuse(a0, a1, a2, …)`, not one `fuse` inside the other.
+
 #### E0336 — a connector could mean two parts of the assembly (genuinely fires, `check`)
 The shape that provides the interface is in two members in the same way, so which one the connector
 seats cannot be told. The closest member counts, whatever the order of the list: the part itself;
@@ -912,28 +924,39 @@ emit assembly(base, feet);        // [E0337] `feet` is two parts
 ```
 **Fix:** provide the interface on one of the parts and connect the others to that one, or make one
 body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
-seated as one, also when `foot_a` and `foot_b` are listed beside it. It is this error only if the
-assembly moves one of these two by a connector of its own: it does so in the copy as well, and then
-nothing tells where the interface of the group is on it.
+seated as one, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
 
 #### E0338 — a connector between parts that nothing places (genuinely fires, `check`)
-Connectors place the parts of an emitted `assembly(…)` or `union(…)`, from its first member outward.
-Two kinds of parts are left where they were built: those in a group that is moved, turned, mirrored,
-repeated, cut or fused as a whole, and those that no connector joins, over any number of parts, to
-the first member. This is the error where a connector would move or turn such a part; the message
-says which one, and how far it is from its seat. Where every part was built in its seat, nothing is
-wrong and nothing is said. Nor is it where the assembly follows the connector and a group inside a
-member has a part only as a copy that you placed there: `assembly(base, fuse(lid, move(base, 28mm, 0mm,
-0mm)))` seats the fused body by its lid, and the second base stays where it was fused.
+Connectors place the parts of an emitted `assembly(…)` or `union(…)` from its first member outward, and
+in the same way those of a group that is fused, cut, moved, turned, mirrored or repeated as a whole
+(`fuse(base, lid)`, a section view `cut(union(base, lid), half)`). A part that no connector joins, over
+any number of parts of the same assembly or group, to the first one stays where it was built. This is
+the error where a connector would move or turn such a part; the message says which one, and how far it is
+from its seat. Where every part was built in its seat, nothing is wrong and nothing is said. Nor is it
+where the assembly follows the connector and a group inside a member has a part only as a copy that you
+placed there: `assembly(base, fuse(lid, move(base, 28mm, 0mm, 0mm)))` seats the fused body by its lid,
+and the second base stays where it was fused.
 ```
 glue(base.top, lid.bottom);                       // the lid was built at z = 0
-emit move(union(base, lid), 50mm, 0mm, 0mm);      // [E0338] the lid would stay in the base
-emit cut(union(base, lid), half);                 // [E0338] the same in a section view
+emit cut(union(base, lid), half);                 // right: the lid is on the base in the view, too
 emit assembly(post, base, lid);                   // [E0338] nothing joins base or lid to post
+emit cut(union(post, base, lid), half);           // [E0338] the same
 ```
-**Fix:** write `emit assembly(…)` with the parts. For a section view, or a group that has to be moved,
-build the part in its seat (`move(lid, 0mm, 0mm, 10mm)`, its locator with it). For parts beside the
-first member, connect one of them to it, or list one of them first.
+**Fix:** connect one of the two to the first part, or list one of them first; or build the part in its
+seat (`move(lid, 0mm, 0mm, 10mm)`, its locator with it).
+
+#### E0339 — a connector joins a part to itself (genuinely fires, `check`)
+Both interfaces of the connector are on one part, in every emitted deliverable and in every group inside
+a part, so it holds nothing in place and the other part stays where it was built. Usually one of the
+two was meant to be on that one.
+```
+glue(base.top, base.bottom);       // [E0339] `lid.bottom` was meant
+emit assembly(base, lid);
+```
+No error: two parts that are one body in a deliverable (`fuse(base, lid)`), and a connector between two
+points of a body that was split into several members and that meet there. A joint or dovetail that joins
+nothing keeps its own `E0723` / `E0794`.
+**Fix:** provide the interface on the other part, or leave the connector out.
 
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
 `nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
@@ -1738,6 +1761,15 @@ or model a physical hold.
 #### E0782 — `attach` to something that is not a reference (eval)
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
 interface on a `reference(…)` solid. **Fix:** join made parts with a real connector.
+
+#### E0783 — `place` names nothing the machine can stand in (eval, check)
+`place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and the
+insertion order leaves `x` out. So `x` is a bought member of the assembly (`reference(…)`, an import) or a
+group of them. Refused are a part that the design makes (also where `x` is `reference(union(part, field))`
+and the assembly has `part` by itself, without a mark), a shape that is in no `assembly(…)` (also the
+original of a copy that `move` or `rotate` made), and the first part of the assembly: the others are put
+onto that one. **Fix:** name the member itself, and put a part of the machine first in `assembly(…)`. A
+bought part of the machine (a motor, a servo) needs no word: it counts.
 
 #### E0786 — a `rest` does not set its part down on its support (assembly)
 `datum assembly` measures the kernel separation of the solved support and the part set down on
@@ -3573,11 +3605,10 @@ transition, prove that the closure can hold preload, or finish within its cap.
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification. Environment geometry
-(`reference(…)`, imports) is not mounted. What is fixed to one part or nested with it goes along with that
-part and is in the way like it. The rest is neither ordered nor avoided: the place the machine stands in
-(`attach`ed to the ground part, or a panel that goes through), a workpiece, a plate that several parts
-stand on; but a spring that bears on it keeps it there, and a bolt or panel nut that goes into it has to
-pass it.
+(`reference(…)`, imports) that is fixed to one part or nested with it goes along with that part and is in
+the way like it; what is fixed to several parts or to none has a step of its own. Only the place the machine
+stands in (`place(…)`) is neither ordered nor avoided; but a spring that bears on it keeps it there, and a
+bolt or panel nut that goes into it has to pass it.
 
 For a turning screw, the search can back it out until its thread clears (plus 1 mm),
 then exit sideways. When translations fail, it also searches for a tilted exit and
@@ -3821,7 +3852,7 @@ disambiguation.
 | E0456 | — | `pocket_to_fit` derived pocket Ø **exceeds the base wall** (no material left around the pocket, or a non-positive pocket), the pocket **cuts the base in pieces**, or the base has no material in its middle |
 | E0457 | — | `could not compute a content hash for imported geometry …` (the asset's bytes are not reproducibly pinned — a determinism guard) |
 | E0458 | — | imported geometry **resolves outside the project root at build time** — re-canonicalized at the build-time read, the asset's real target escaped the sandbox (a symlink swapped in after the load-time E0389 check — a TOCTOU escape), or canonicalization failed; the read is refused |
-| E0459 | — | `insertion_channel` **kernel offset/sweep/cut failed**, or its clearance is **non-positive/degenerate**, or its swept cutter exceeds the copy cap (the offset/prism/cut could not be built, or the base is implausibly large for the entry normal) |
+| E0459 | — | `insertion_channel` **kernel offset/sweep/cut failed**, or its clearance is **non-positive/degenerate**, or its swept cutter exceeds the copy cap (the offset/prism/cut could not be built, or the base is implausibly large for the entry normal), or the insert of the `_fit` form **cannot be seated** by its mate face (no axis or end is told) |
 | E0460 | — | `insertion_channel` **entry face tag names no base face** (`base.face_top`/`face_xmax`/… expected; a typo'd or unknown tag) |
 | E0461 | — | `insertion_channel`'s **base is not a box** (or the entry face is not an axis-aligned box face) — the v1 insertion axis is derived from a box face's outward normal only |
 | E0462 | — | `insertion_channel` **breaches the far wall** of the base (the seat depth ≥ the body extent along the entry normal) without `insertion_channel_through` |
@@ -4541,8 +4572,9 @@ face's domain. A kernel failure to construct the bounded face also reports E0515
 One operation of the kernel (a boolean, a fillet, a sweep, a mesh, the reading of a file) had not
 finished after many times the work that a shape of its size takes. The limit counts steps, not time:
 the same source gives the same answer on every computer and with any number of threads. It grows
-with the faces and edges of the operands and with the bytes of a file. For a mesh (STL, collisions) it
-grows with the nodes too, so a fine deflection is not stopped for the triangles that it asks for.
+with the faces and edges of the operands and with the bytes of a file, up to five billion steps: some
+3 to 10 minutes of computing. For a mesh (STL, collisions) it grows with the nodes too, so a fine
+deflection is not stopped for the triangles that it asks for.
 OpenCASCADE (the feature `opencascade`) has no such limit and may run for ever at such a place.
 
 **Fix:** surfaces that nearly touch, nearly coincide or meet in a very flat angle can do this. Move or
@@ -4553,6 +4585,11 @@ A mesh is also stopped, and the message names the deflection, when the deflectio
 million triangles on the body or more than some 2 million on one face, or when the faces take far more work
 than their triangles should. Often that is seen before the triangles are made.
 **Fix:** choose a larger `--deflection`, or write large bodies one by one.
+
+What two bodies share (`interference`, collisions, the volume of a group) may take two billion steps for each pair of
+solids, whatever their size: one to four minutes of computing. A mesh in nearly the same place as another one, or in the
+body it was made from, can need more. Where no volume comes out, datum still knows a ball that lies in both and the volume
+of the smaller one. A check that these two decide passes or fails; any other is INDETERMINATE.
 
 ### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
 
@@ -4825,6 +4862,7 @@ a partial directory.
 | E0508 | `-o` exists and is NOT a directory (e.g. the source file itself, or a previous single-file export) — refused before compiling, the file is untouched; a new `-o` path ends in `.stl`, `.step`, `.stp`, `.svg` or `.dxf` (that is `datum build -o`) or `.3mf` (the export writes each deliverable's `.3mf` inside its directory); or the directory cannot be created | 2 |
 | E0509 | nothing to export: every emitted deliverable is a purchased standard part (each one is also named in a `note:`) — or, with `--target`, the part function returns no solid or part — nothing is written | 2 |
 | E0510 | writing a part's STEP, STL, SVG or DXF, or a deliverable's 3MF (its parts' print meshes could not be built, or the package would exceed 4 GiB), into the export's uniquely named staging directory failed (file-system or kernel writer error), a target is in the way (e.g. a directory named `<part>.stl` — refused before anything is moved; or a `<deliverable>.3mf` datum did not write, such as a slicer project saved into it — refused before anything is written), or moving the staged files into place failed (rolled back). Nothing from this export is kept, the directory's PREVIOUS files are left — or put back — unchanged, and a directory the export created is removed again if left empty | 1 |
+| W0517 | Binary STL would lose precision on this mesh. Datum wrote the named file in ASCII to preserve its vertices. Use `--ascii-stl` to request text explicitly. | 0 |
 | W0516 | a printed part's 3MF mesh is not ONE closed, consistently wound surface after its per-face kernel mesh is welded (vertices that round to the same 1e-6 mm grid point): the message counts the edges not shared by exactly two triangles, one each way (a hole, a non-manifold edge where two bodies of a union only touch, an inward face). The 3MF is still written, the mesh as it is; slicers usually repair it | 0 |
 | E0512 | A laser-cut part has no valid through-cut profile along its sheet normal, or its kerf loses a cut feature: an opening or slot narrower than the kerf (also a slot at the tip of a corner), or a corner sharper than 15° (a wider one is accepted and stays rounded by the beam, LANGUAGE.md “Laser-cut sheet parts”). The message names the place in the coordinates of the DXF file. A single-file cutter build also requires one emitted laser-cut plate. Use `datum export` for an assembly. Model a single constant-thickness plate, set `print_up` normal to its stock and check the measured kerf against its smallest openings. | 1 |
 
@@ -5117,7 +5155,7 @@ listed here (retire a code by moving it into this table). Only the FIRST column 
 |---|---|
 | `E0007` | not a real code — it appears only in a doc-comment example in `diag.rs` |
 | `E0115` | gap in the `E011x` typeck band |
-| `E0333`–`E0335`, `E0339` | gap in the contract-forms band |
+| `E0333`, `E0334` | gap in the contract-forms band |
 | `E0348`, `E0349` | gap in the standard-part band |
 | `E0355`, `E0359` | gaps around the connector codes (the `bayonet` codes and the located-interface codes sit between them) |
 | `E0361` | gap in the override band |

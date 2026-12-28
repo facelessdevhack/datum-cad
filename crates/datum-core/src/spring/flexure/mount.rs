@@ -62,6 +62,12 @@ fn plan(
     backend: &mut impl GeometryBackend,
 ) -> Result<Plan, Diagnostic> {
     let n = graph.parts.len();
+    // The place the machine stands in needs no way in, and is in no print's way. What is fixed to it is
+    // where the ground part is.
+    let is_place = |m: usize| {
+        let part = graph.parts.get(m);
+        part.is_some_and(|p| design.is_place(p.shape))
+    };
     let first = hinges
         .first()
         .and_then(|g| design.spring_sites.get(g.site.0));
@@ -76,15 +82,21 @@ fn plan(
     let measure = |e: GeometryError| diagnostic(e.message, "W0832");
     let bindings = SpringBindings::new(design, graph);
     if n > MAX_GROUPS
-        || !solved.disconnected.is_empty()
+        || solved.disconnected.iter().any(|&m| !is_place(m))
         || design.spring_sites.iter().any(|s| {
             !matches!(s.mount, SpringMount::Flexure { .. })
                 && !matches!(bindings.resolve(s), Ok(None))
         })
         || graph.edges.iter().any(|e| {
-            !design.connectors.get(e.connector).is_some_and(|c| {
-                matches!(c.kind, ConnectorKind::Flexure { .. } | ConnectorKind::Glued)
-            })
+            let attached = is_place(e.a) || is_place(e.b);
+            !design
+                .connectors
+                .get(e.connector)
+                .is_some_and(|c| match c.kind {
+                    ConnectorKind::Flexure { .. } | ConnectorKind::Glued => true,
+                    ConnectorKind::Attach => attached,
+                    _ => false,
+                })
         })
     {
         return Err(unsupported("pre-joined insertion can prove straight moves through bonded assemblies within its member budget"));
@@ -191,7 +203,7 @@ fn plan(
             });
         }
         for (i, (&solid, slot)) in handles.iter().zip(&mut group_at).enumerate() {
-            if slot.is_none() {
+            if slot.is_none() && !is_place(i) {
                 let bounds = backend.measure_bbox_tight(solid).map_err(measure)?;
                 *slot = Some(groups.len());
                 groups.push(Group {
@@ -206,6 +218,11 @@ fn plan(
             .copied()
             .flatten()
             .ok_or_else(|| unsupported("missing mounting ground"))?;
+        for (i, slot) in group_at.iter_mut().enumerate() {
+            if is_place(i) {
+                *slot = Some(ground);
+            }
+        }
         let mut present = vec![true; groups.len()];
         let mut removed = Vec::new();
         let mut withdrawals = vec![None; n];
