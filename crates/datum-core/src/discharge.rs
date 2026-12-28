@@ -31,7 +31,7 @@
 //! ## Determinism
 //!
 //! Obligations discharge in IR (source) order — [`Design::obligations`] is a
-//! `Vec`, never a `HashMap` — so a [`DischargeReport`] is reproducible. Measured
+//! `Vec` — so a [`DischargeReport`] is reproducible. Measured
 //! values are NOT bit-reproducible across kernels/platforms, so the engine
 //! compares against a tolerance band (the near-boundary epsilon) and reports the
 //! measured value for the human, but never asserts bit-exact equality.
@@ -62,7 +62,7 @@ use held::{
     copies, has_loose_members, is_union, moves, Answer, At, Beside, Frames, Held, NotHeld, Only,
     Piece, Sure, Together, Told,
 };
-pub use references::groups_as_made;
+pub use references::{fused_with_bought, groups_as_made, groups_as_printed};
 pub(crate) use references::{not_made, references_in};
 
 /// The near-boundary half-band, in canonical base units (mm for a distance, mm³

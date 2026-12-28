@@ -1830,6 +1830,10 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
+        self.buy_by_group();
+        if self.aborted {
+            return;
+        }
         if !self.captured_parts.is_empty() || self.emits_need_manufacturing_comparison() {
             if self.capture_emitted_parts(main.span).is_err() {
                 return;
@@ -6983,7 +6987,8 @@ impl<'a> Evaluator<'a> {
             // of the assembly is checked when that is known, `Checker::check_places`.)
             "place" => {
                 let id = self.arg_shape(name, argv, 0, span)?;
-                if !self.design.is_reference(id) {
+                let members = crate::assembly::leaf_members(&self.design, id);
+                if !members.iter().all(|&member| self.may_be_bought(member)) {
                     self.fatal(
                         "`place` names what the machine stands in, and that is bought: a \
                          `reference(…)`, an import, or a group of nothing else. This is a part that the \
@@ -6994,7 +6999,6 @@ impl<'a> Evaluator<'a> {
                     return Err(Abort);
                 }
                 if !self.design.places.iter().any(|p| p.shape == id) {
-                    let members = crate::assembly::leaf_members(&self.design, id);
                     self.design.places.push(crate::ir::Place {
                         shape: id,
                         members,
@@ -9909,9 +9913,15 @@ impl<'a> Evaluator<'a> {
             }
         }
         let idx = self.design.interfaces.len();
-        let texts = text::text_fields(sig_fields);
-        if matches!(signature, Signature::Generic { .. }) && !texts.is_empty() {
-            self.design.interface_texts.insert(idx, texts);
+        if matches!(signature, Signature::Generic { .. }) {
+            let values = other_fields(&sig_fields);
+            if !values.is_empty() {
+                self.design.interface_values.insert(idx, values);
+            }
+            let texts = text::text_fields(sig_fields);
+            if !texts.is_empty() {
+                self.design.interface_texts.insert(idx, texts);
+            }
         }
         self.design.interfaces.push(Interface {
             face,
@@ -13299,19 +13309,58 @@ impl<'a> Evaluator<'a> {
         // A `union` is no part of its own, an assembly has its members; one that is marked is.
         let is_part = !matches!(self.design.shapes[shape.0].kind, ShapeKind::Union)
             || self.design.references.contains(&shape);
-        if !is_part || !self.design.is_reference(shape) {
-            self.fatal(
-                "`attach` fixes REFERENCE geometry to a part: its second operand must be an \
-                 interface on a `reference(…)` solid (a plug's room, a placeholder). Join a made \
-                 part with a real connector (`screw`, `glue`, `nest`, …)",
-                exprs[1].span(),
-                "E0782",
-            );
+        if !is_part || !self.may_be_bought(shape) {
+            self.attached_to_a_made_part(exprs[1].span());
             return Err(Abort);
         }
         self.design
             .add_connector(Connector::new(ConnectorKind::Attach, a, b, span));
         Ok(Value::Unit)
+    }
+
+    /// Whether `shape` is bought, by itself or by a group that holds it. (Whether the design also has it
+    /// by itself, and so makes it, is known when the deliverables are.)
+    fn may_be_bought(&self, shape: ShapeId) -> bool {
+        self.design.is_reference(shape) || self.design.is_in_a_marked_group(shape)
+    }
+
+    fn attached_to_a_made_part(&mut self, span: Span) {
+        self.fatal(
+            "`attach` fixes REFERENCE geometry to a part: its second operand must be an \
+             interface on a `reference(…)` solid (a plug's room, a placeholder). Join a made \
+             part with a real connector (`screw`, `glue`, `nest`, …)",
+            span,
+            "E0782",
+        );
+    }
+
+    /// Put into the design what is bought because of a group round it, now that the deliverables are
+    /// known, and refuse the `attach` to a part that the design has by itself too.
+    fn buy_by_group(&mut self) {
+        let mut roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
+        if roots.is_empty() {
+            roots.extend(crate::history::assembly_root(&self.design));
+        }
+        self.design.bought_by_group = crate::part_plan::bought_by_group(&self.design, &roots);
+        let design = &self.design;
+        // (What is attached by its group's mark may be in another member there, as that group moved.)
+        let by_group = |c: &Connector| {
+            let on = design.interfaces.get(c.b).map(|i| i.face.shape);
+            c.kind == ConnectorKind::Attach && on.is_some_and(|on| !design.is_reference(on))
+        };
+        if !design.connectors.iter().any(by_group) {
+            return;
+        }
+        let made = |root: &ShapeId| {
+            let graph = crate::assembly::build_graph_for(design, *root);
+            let is_made = |b: usize| !design.is_reference(graph.parts[b].shape);
+            let mut edges = graph.edges.iter();
+            let on = edges.find(|e| by_group(&design.connectors[e.connector]) && is_made(e.b));
+            on.map(|e| design.connectors[e.connector].span)
+        };
+        if let Some(span) = roots.iter().find_map(made) {
+            self.attached_to_a_made_part(span);
+        }
     }
 
     fn check_located_pair(
@@ -15761,6 +15810,43 @@ fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s
         }
     }
     Some(v)
+}
+
+/// The fields among the `fields` of a struct value that are no number and no text, by name:
+/// what an interface keeps beside those for `connect` to compare.
+fn other_fields(fields: &BTreeMap<String, Value>) -> BTreeMap<String, crate::ir::InterfaceValue> {
+    use crate::ir::InterfaceValue;
+    fn kept(value: &Value) -> InterfaceValue {
+        match value {
+            Value::Number(q, _) => InterfaceValue::Number(*q),
+            Value::Text(t) => InterfaceValue::Text(t.content().to_string()),
+            Value::Bool(b, _) => InterfaceValue::Bool(*b),
+            Value::FitClass(f) => InterfaceValue::Fit(f.clone()),
+            Value::List(items) => InterfaceValue::List(items.iter().map(kept).collect()),
+            Value::Tuple(items) => InterfaceValue::Tuple(items.iter().map(kept).collect()),
+            Value::Material(material) => InterfaceValue::Material(material.ident),
+            Value::WireMaterial(wire) => InterfaceValue::Material(wire.material().ident),
+            Value::Target(process) => {
+                InterfaceValue::Struct(format!("process {process}"), BTreeMap::new())
+            }
+            Value::ProcessSettings { process, settings } => InterfaceValue::Struct(
+                format!("process {process}"),
+                (settings.iter())
+                    .map(|(name, q)| (name.clone(), InterfaceValue::Number(*q)))
+                    .collect(),
+            ),
+            Value::Signature(sig, fields) => InterfaceValue::Struct(
+                sig.struct_name().to_string(),
+                fields.iter().map(|(k, v)| (k.clone(), kept(v))).collect(),
+            ),
+            other => InterfaceValue::Other(other.kind_name()),
+        }
+    }
+    fields
+        .iter()
+        .filter(|(_, value)| !matches!(value, Value::Number(..) | Value::Text(_)))
+        .map(|(name, value)| (name.clone(), kept(value)))
+        .collect()
 }
 
 /// The sources of an interface signature's numbers, in the slot order

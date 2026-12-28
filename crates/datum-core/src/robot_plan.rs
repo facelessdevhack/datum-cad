@@ -35,7 +35,7 @@
 //!
 //! ## Determinism & finiteness
 //!
-//! Iteration is `Vec`/`VecDeque` only (never a `HashMap`); parts appear in the
+//! Iteration is `Vec`/`VecDeque` only; parts appear in the
 //! deterministic solved member order (ground first). EVERY float in the manifest is
 //! `is_finite()`-checked BEFORE serialization (`E0601`) — this is a real gate, NOT a
 //! reliance on `ir::format_value` (a formatter, which prints `NaN`).
@@ -406,7 +406,6 @@ where
 /// mated (non-ground) part expand each of its [`MotionStep`]s into an [`AssemblyStep`]. The
 /// ground part (`parts[0]`, member 0) just sits at its seat — it contributes no step. Steps are
 /// numbered 1-based in the order they are applied; the last is the fully-locked assembly.
-/// Deterministic (`Vec` iteration, solved order), never a `HashMap`.
 fn build_steps(parts: &[PartPlan]) -> Vec<AssemblyStep> {
     let mut steps: Vec<AssemblyStep> = Vec::new();
     // The ground (first) part is seated from the start and does not animate; every LATER part
@@ -594,7 +593,6 @@ fn motion_path(
 /// The BFS parent EDGE of each member, propagating from ground (member `0`) exactly
 /// as [`crate::assembly::solve`] does — the first connector edge to reach a member is
 /// its parent. `parent[0]` (ground) and any disconnected member are `None`.
-/// Deterministic (`Vec`/`VecDeque`, connector source order), never a `HashMap`.
 fn parent_edges(graph: &AssemblyGraph) -> Vec<Option<usize>> {
     let n = graph.parts.len();
     let mut parent = vec![None; n];

@@ -1,10 +1,4 @@
-//! Load cases: fixtures and forces on boundary facets picked by selectors,
-//! resolved against a mesh into fixed nodes and consistent nodal loads.
-//!
-//! Resolution enforces the no-false-PASS rules (A8): a region that selects
-//! zero facets, a case without a fixture, a case without a nonzero force, a
-//! force swallowed by a fixture, and a mesh piece without a fixture are all
-//! typed errors, never a solved near-zero stress field.
+//! Load cases: fixtures and forces on boundary facets picked by selectors.
 
 use std::fmt;
 use std::sync::Arc;
@@ -13,13 +7,9 @@ use crate::error::{FemError, RegionKind};
 use crate::geom::{norm, Vec3};
 use crate::mesh::{BoundaryFacet, TetMesh};
 
-/// Largest fraction of a force region's load that may sit on fixed nodes
-/// (5 %). Above it the region overlaps a fixture so much that the load
-/// would largely flow straight into the support:
-/// [`FemError::LoadAbsorbedByFixture`].
+/// Largest fraction of a force region's load that may sit on fixed nodes (5 %).
 pub const MAX_FIXTURE_SHARE: f64 = 0.05;
 
-/// What a facet predicate sees of one boundary facet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FacetGeometry {
     /// Corner positions, counter-clockwise seen from outside, mm.
@@ -32,29 +22,22 @@ pub struct FacetGeometry {
     pub area: f64,
 }
 
-/// A caller predicate over boundary facets (e.g. OCCT point-in-solid
-/// classification of the facet centroid against a region solid).
 pub type FacetPredicate = Arc<dyn Fn(&FacetGeometry) -> bool + Send + Sync>;
 
-/// Selects the facets of [`FacetSelector::External`] regions in one batch
-/// call per selector and mesh level.
+/// Selects the facets of [`FacetSelector::External`] regions.
 ///
-/// This is how an integrator plugs in a selection that cannot live in a
-/// `'static + Send + Sync` closure — e.g. the OCCT backend's point-in-solid
-/// classifier, which needs `&mut` access to the kernel context for the
-/// duration of an analysis. Pass it to [`crate::Engine::analyze_with`] /
-/// [`crate::Engine::solve_with`].
+/// Pass it to [`crate::Engine::analyze_with`] / [`crate::Engine::solve_with`].
 pub trait FacetClassifier {
     /// For every boundary facet in `facets` (in order), whether the region
-    /// named by `key` selects it. Must return exactly `facets.len()` flags and
-    /// be deterministic. An `Err` carries a one-line reason and becomes
-    /// [`FemError::SelectorFailed`] (the analysis could not be measured).
+    /// named by `key` selects it: exactly `facets.len()` flags. Called once per selector and
+    /// mesh level, not at all on a cache hit. Must be deterministic. An `Err` carries a one-line
+    /// reason and becomes [`FemError::SelectorFailed`] (the analysis could not be measured).
     fn classify(&mut self, key: &str, facets: &[FacetGeometry]) -> Result<Vec<bool>, String>;
 }
 
 /// The classifier used when none is supplied ([`crate::Engine::analyze`]):
 /// every [`FacetSelector::External`] selector fails with
-/// [`FemError::SelectorFailed`] — never an empty (false-PASS) selection.
+/// [`FemError::SelectorFailed`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoClassifier;
 
@@ -67,7 +50,6 @@ impl FacetClassifier for NoClassifier {
     }
 }
 
-/// Picks the boundary facets a fixture or force acts on.
 #[derive(Clone)]
 pub enum FacetSelector {
     /// Facets whose centroid lies in the axis-aligned box `[min, max]`
@@ -78,18 +60,15 @@ pub enum FacetSelector {
         /// Upper corner, mm.
         max: Vec3,
     },
-    /// Facets for which `test` returns `true`.
     Predicate {
         /// Stable identity of the predicate for the result cache (e.g. a hash
         /// of the region solid's STEP bytes). It must change whenever the
         /// predicate's answers could change, or a cached result goes stale.
         /// Also used in messages.
         key: String,
-        /// The predicate.
         test: FacetPredicate,
     },
-    /// Facets the analysis's [`FacetClassifier`] selects for `key` (one batch
-    /// call per selector and mesh level, all boundary facets at once).
+    /// Facets the analysis's [`FacetClassifier`] selects for `key`.
     External {
         /// Stable identity of the region AND of the classification rule, for
         /// the result cache (e.g. a hash of the region solid's STEP bytes plus
@@ -101,12 +80,10 @@ pub enum FacetSelector {
 }
 
 impl FacetSelector {
-    /// A [`FacetSelector::Box`].
     pub fn in_box(min: Vec3, max: Vec3) -> FacetSelector {
         FacetSelector::Box { min, max }
     }
 
-    /// A [`FacetSelector::Predicate`].
     pub fn predicate(
         key: impl Into<String>,
         test: impl Fn(&FacetGeometry) -> bool + Send + Sync + 'static,
@@ -117,13 +94,11 @@ impl FacetSelector {
         }
     }
 
-    /// An [`FacetSelector::External`] selector for `key`.
     pub fn external(key: impl Into<String>) -> FacetSelector {
         FacetSelector::External { key: key.into() }
     }
 
-    /// Indices of the facets this selector picks (ascending). `name` / `kind`
-    /// label a classifier failure.
+    /// Indices of the facets this selector picks (ascending).
     fn select(
         &self,
         geo: &[FacetGeometry],
@@ -195,7 +170,6 @@ impl fmt::Debug for FacetSelector {
     }
 }
 
-/// Cache-key form of a selector (exact float bits).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum SelectorKey {
     Box { min: [u64; 3], max: [u64; 3] },
@@ -206,38 +180,28 @@ pub(crate) enum SelectorKey {
 /// All degrees of freedom of the selected facets' nodes are fixed.
 #[derive(Debug, Clone)]
 pub struct Fixture {
-    /// Name used in errors and reports.
     pub name: String,
-    /// Which facets.
     pub selector: FacetSelector,
 }
 
-/// A total force, distributed over the selected facets as a uniform traction
-/// (area-weighted), applied as consistent nodal loads.
 #[derive(Debug, Clone)]
 pub struct ForceLoad {
-    /// Name used in errors and reports.
     pub name: String,
-    /// Which facets.
     pub selector: FacetSelector,
-    /// Total force vector, N (part frame).
+    /// Total force vector, N (part frame), spread over the selected facets by area.
     pub force: Vec3,
 }
 
-/// A static load case.
 #[derive(Debug, Clone, Default)]
 pub struct LoadCase {
-    /// Name used in reports.
     pub name: String,
-    /// At least one fixture is required.
+    /// At least one, else [`FemError::NoFixture`].
     pub fixtures: Vec<Fixture>,
-    /// At least one force with a nonzero vector is required.
+    /// At least one with a nonzero vector, else [`FemError::NoLoad`].
     pub forces: Vec<ForceLoad>,
 }
 
 impl LoadCase {
-    /// An empty case named `name`; add regions with [`LoadCase::fix`] and
-    /// [`LoadCase::force`].
     pub fn new(name: impl Into<String>) -> LoadCase {
         LoadCase {
             name: name.into(),
@@ -246,7 +210,6 @@ impl LoadCase {
         }
     }
 
-    /// Add a fixture.
     pub fn fix(mut self, name: impl Into<String>, selector: FacetSelector) -> LoadCase {
         self.fixtures.push(Fixture {
             name: name.into(),
@@ -271,12 +234,9 @@ impl LoadCase {
     }
 }
 
-/// How a fixture resolved on the mesh.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FixtureReport {
-    /// The fixture's name.
     pub name: String,
-    /// Selected boundary facets.
     pub facets: usize,
     /// Fixed nodes (corner + mid-edge).
     pub nodes: usize,
@@ -284,26 +244,21 @@ pub struct FixtureReport {
     pub area: f64,
 }
 
-/// How a force resolved on the mesh.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ForceReport {
-    /// The force's name.
     pub name: String,
-    /// Selected boundary facets.
     pub facets: usize,
     /// Selected area, mm².
     pub area: f64,
     /// The requested total force, N.
     pub requested: Vec3,
-    /// The force applied to the structure, N: always the full `requested`
-    /// force (up to rounding), spread over the free nodes.
+    /// The force applied to the structure, N.
     pub applied: Vec3,
     /// Fraction of the region's consistent load that sat on fixed nodes and
     /// was redistributed to the free ones (`≤ MAX_FIXTURE_SHARE`).
     pub fixture_share: f64,
 }
 
-/// A load case resolved against one mesh.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCase {
     /// Per node: fixed in all DOF.
@@ -314,8 +269,8 @@ pub(crate) struct ResolvedCase {
     pub nodal_forces: Vec<(u32, Vec3)>,
     pub fixtures: Vec<FixtureReport>,
     pub forces: Vec<ForceReport>,
-    /// Per region (the fixtures in case order, then the forces): its selected facets
-    /// (indices into the boundary-facet list) — an assembly's per-member coverage.
+    /// Per region (the fixtures in case order, then the forces): its selected facets (indices into
+    /// the boundary-facet list).
     pub selections: Vec<Vec<usize>>,
 }
 
@@ -339,7 +294,6 @@ fn check_vec(name: &str, v: Vec3) -> Result<(), FemError> {
     }
 }
 
-/// Validate the parts of a case that need no mesh.
 pub(crate) fn precheck(case: &LoadCase) -> Result<(), FemError> {
     if case.fixtures.is_empty() {
         return Err(FemError::NoFixture);
@@ -377,8 +331,6 @@ fn box_ok(min: &Vec3, max: &Vec3) -> bool {
     (0..3).all(|k| min[k].is_finite() && max[k].is_finite() && min[k] <= max[k])
 }
 
-/// Resolve `case` on `mesh` (with its boundary facets); `classifier`
-/// answers the [`FacetSelector::External`] selectors.
 pub(crate) fn resolve(
     case: &LoadCase,
     mesh: &TetMesh,
@@ -388,9 +340,7 @@ pub(crate) fn resolve(
     resolve_with(case, mesh, facets, classifier, true)
 }
 
-/// [`resolve`]; `piece_fixtures = false` skips the "every connected mesh piece needs a
-/// fixture" rule — an ASSEMBLY's bodies are separate mesh pieces joined by interfaces
-/// (contact, ties, fasteners), which its own check groups first ([`crate::assembly`]).
+/// `piece_fixtures`: every connected mesh piece needs a fixture.
 pub(crate) fn resolve_with(
     case: &LoadCase,
     mesh: &TetMesh,
@@ -433,8 +383,6 @@ pub(crate) fn resolve_with(
     fixture_facets.sort_unstable();
     fixture_facets.dedup();
 
-    // Every connected mesh piece needs a fixture (rigid-body modes). Nodes no
-    // element uses (label usize::MAX) are no piece.
     let (labels, n_comp) = if piece_fixtures {
         mesh.node_components()
     } else {
@@ -479,12 +427,6 @@ pub(crate) fn resolve_with(
                 fl.name
             )));
         }
-        // Uniform traction over the region. For a straight-sided quadratic
-        // triangle the consistent nodal loads of a uniform traction are 0 at
-        // the corners and t·a/3 at each mid-edge node (∫N_i dA). Shares that
-        // would land on fixed nodes never load the structure: if they exceed
-        // MAX_FIXTURE_SHARE of the region it is an error; otherwise the full
-        // requested force is spread over the free mid-edge nodes.
         let free_weight: f64 = sel
             .iter()
             .map(|&i| {
@@ -546,4 +488,81 @@ pub(crate) fn resolve_with(
         forces,
         selections,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{cross, scale, sub};
+
+    /// The nodal loads do the work of a uniform traction F / area on every quadratic
+    /// displacement; `dA` integrals over a triangle in closed form.
+    #[test]
+    fn a_force_on_a_region_loads_it_like_a_uniform_traction() {
+        let tet = |at: Vec3| {
+            let c: [Vec3; 4] = [[0.0; 3], [4.0, 0.0, 0.0], [1.0, 3.0, 0.0], [0.5, 1.0, 5.0]]
+                .map(|p| [p[0] + at[0], p[1] + at[1], p[2] + at[2]]);
+            let mid = |(i, j): (usize, usize)| [0, 1, 2].map(|d| (c[i][d] + c[j][d]) / 2.0);
+            let edges = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)].map(mid);
+            c.into_iter().chain(edges)
+        };
+        // The first piece is loaded on two of its faces, the second one is clamped.
+        let mesh = TetMesh {
+            nodes: tet([0.0; 3]).chain(tet([20.0, 0.0, 0.0])).collect(),
+            elements: vec![
+                std::array::from_fn(|i| i as u32),
+                std::array::from_fn(|i| i as u32 + 10),
+            ],
+        };
+        let force = [30.0, -7.0, 11.0];
+        let loaded = |f: &FacetGeometry| f.centroid[0] < 10.0 && f.normal[1] < 0.1;
+        let case = LoadCase::new("press")
+            .fix(
+                "clamp",
+                FacetSelector::predicate("second", |f| f.centroid[0] > 10.0),
+            )
+            .force("press", FacetSelector::predicate("faces", loaded), force);
+        let facets = mesh.boundary_facets();
+        let faces: Vec<[Vec3; 3]> = facets
+            .iter()
+            .map(|f| facet_geometry(&mesh, f))
+            .filter(loaded)
+            .map(|f| f.corners)
+            .collect();
+        let area = |[a, b, c]: [Vec3; 3]| norm(cross(sub(b, a), sub(c, a))) / 2.0;
+        let total: f64 = faces.iter().map(|&t| area(t)).sum();
+        assert_eq!(faces.len(), 2);
+        assert!((area(faces[0]) - area(faces[1])).abs() > 1.0);
+        let resolved = resolve_with(&case, &mesh, &facets, &mut NoClassifier, false).unwrap();
+        let traction = scale(force, 1.0 / total);
+        // Displacements 1, x_i and x_i x_j, along each axis `d`.
+        let along = |p: Vec3, i: usize| if i == 3 { 1.0 } else { p[i] };
+        for d in 0..3 {
+            for i in 0..4 {
+                for j in i..4 {
+                    let nodal: f64 = resolved
+                        .nodal_forces
+                        .iter()
+                        .map(|&(n, f)| {
+                            let p = mesh.nodes[n as usize];
+                            f[d] * along(p, i) * along(p, j)
+                        })
+                        .sum();
+                    let exact: f64 = faces
+                        .iter()
+                        .map(|&t| {
+                            let sum = |k| t.iter().map(|&p| along(p, k)).sum::<f64>();
+                            let both: f64 = t.iter().map(|&p| along(p, i) * along(p, j)).sum();
+                            area(t) / 12.0 * (sum(i) * sum(j) + both) * traction[d]
+                        })
+                        .sum();
+                    assert!(
+                        (nodal - exact).abs() < 1e-9 * exact.abs().max(1.0),
+                        "a force of {force:?} N acts with the wrong size or at the wrong place: \
+                     {nodal} instead of {exact} for displacement {i}{j} along axis {d}"
+                    );
+                }
+            }
+        }
+    }
 }

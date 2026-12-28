@@ -4,6 +4,60 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.19.0] - 2026-12-28
+
+### Fixed
+
+- **A round that ends where another edge stays sharp follows the ball, or is an error.** The inner edge of a corner and one of the two edges on top of it:
+  a third of 400 random corners were off by more than 0.01 mm, up to 2.2 mm, without a word. They are measured now, and nearly all are built right, whichever
+  round comes first (#367). OpenCASCADE has the same fault.
+- **An edge that ends at the pole or the seam of a ball can be rounded**; one took 116 s to be refused and is built in 0.2 s now (#368).
+
+**Whoever exported a body with such a corner should look at the file again.** Some that were right change by up to 0.02 mm.
+
+## [0.46.18.0] - 2026-12-28
+
+### Fixed
+
+- **`datum export` prints no bought part any more** when it is moved together with a printed one (#264). A part that is fused from a printed and a bought one
+  is one body and is printed whole; the new warning W0492 says so.
+- **The parts of `reference(union(a, b))` are bought parts**: an `attach` on the group fixes each of them, and they are no longer LOOSE (#378).
+- **The mounting steps say how a part is fastened to a bought one**, for example "Bond `horn` to `servo` with adhesive" instead of "Put `horn` in place" (#199).
+
+## [0.46.17.0] - 2026-12-28
+
+### Fixed
+
+- **A machine with closed loops gets the same motion check wherever in its range it is drawn** (a parallelogram, a slider-crank, a carrier on cranks). datum
+  follows the linkage from the drawn pose in steps that it checks, and no longer takes eight equal jumps. Some sweeps that did not end are checked in seconds.
+- **A linkage no longer passes on the wrong branch.** Where it can go two ways, or datum cannot show that it gets to a position, the sweep is `INDETERMINATE`
+  and says at which driver value. A position where no closed pose is found, or only one with a joint out of its range, is still a failure. A range on a passive
+  joint now decides which way a linkage goes out of a dead centre. Known exceptions that start exactly in a dead centre are left to a later change.
+- **A force balance says why a pose was not reached** (W0830 or E0842) before it says that there is none.
+
+## [0.46.16.0] - 2026-12-28
+
+### Fixed
+
+- **A keyed ball joint is checked as far as its neck can really tilt.** The stop was taken toward the two sides of the slot; toward the slot's corner the
+  neck tilts farther (46.6° and not 38.2° for `ball_joint(40mm, 0deg, 60deg, keyed)`), and nothing was checked there.
+
+### Internal
+
+- Comments in `joint.rs` and `datum-fem` say what a caller must know; claims that matter for safety became tests, or were corrected where they were false
+  (#402, #406, #407, #411 are the faults that this found; they are open). `AGENTS.md` has the rule.
+- Clippy refuses `HashMap` and `HashSet` in the datum crates, because their order changes from run to run.
+
+## [0.46.15.0] - 2026-12-28
+
+### Fixed
+
+- **`connect` compares every field of two interfaces** (E0410): lists element by element, `Bool` fields, fit classes, materials, the fields of a struct one by one, and a field
+  that only one side has. They were passed over, so `[1mm, 2mm]` was connected to `[3mm]` (#149).
+- **A small lug on a large wheel is seen when the wheel turns.** A millionth of the volume of the whole wheel counted as nothing, more than a lug of
+  0.4 mm on a wheel of 100 mm (#344).
+- **The viewer shows the area of the outside of a part.** Where solids overlap, the faces inside were counted, too; where the area cannot be told, it says why (#98).
+
 ## [0.46.14.0] - 2026-12-28
 
 ### Fixed

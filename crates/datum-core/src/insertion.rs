@@ -142,8 +142,8 @@
 //!
 //! The ground is placed first; at each step the not-yet-placed parts are scanned in
 //! ascending member order and the FIRST clear one is placed; samples run from the
-//! retracted start to the seat in a fixed count. Everything is a `Vec`, never a
-//! `HashMap`. Finiteness is validated before any coordinate reaches the kernel (a
+//! retracted start to the seat in a fixed count.
+//! Finiteness is validated before any coordinate reaches the kernel (a
 //! NaN/Inf can FAULT OCCT).
 //!
 //! ## The pruned search (perf) and its one documented difference
@@ -7471,7 +7471,7 @@ fn has_placed_neighbor_or_isolated(graph: &AssemblyGraph, member: usize, placed:
 
 /// Whether members `i` and `j` are directly joined by a [`ConnectorKind::Coaxial`]
 /// connector — an intended shaft-in-bore seat whose solids overlap by design.
-/// Deterministic scan over the edge list (never a `HashMap`). Mirrors the collision
+/// Mirrors the collision
 /// check's own coaxial-seat detector.
 fn coaxially_mated(design: &Design, graph: &AssemblyGraph, i: usize, j: usize) -> bool {
     graph.edges.iter().any(|e| {
@@ -13366,7 +13366,6 @@ mod tests {
 
     #[test]
     fn align_z_to_is_deterministic() {
-        // Same input twice is BIT-identical (pure arithmetic, no HashMap, no I/O).
         let t = normalize([0.3, -0.7, 0.5]);
         let a = align_z_to(t);
         let b = align_z_to(t);

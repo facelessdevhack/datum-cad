@@ -653,13 +653,18 @@ pub struct Measurement {
     /// Single targets, or the circle an edge / cylinder lies on.
     pub diameter: Option<f64>,
     pub length: Option<f64>,
+    /// Of a node: of the outside, without the faces inside solids of one body that overlap.
     pub area: Option<f64>,
+    /// Why a node has no area that can be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_unknown: Option<String>,
     /// What the solids of one body share counts once, as in a `volume` obligation; the parts of an
     /// assembly are added up.
     pub volume: Option<f64>,
     /// The two bounds of that volume, where it is known no closer.
     pub volume_between: Option<[f64; 2]>,
-    /// Solids of the node may share something, and how much was not measured: [`Query::Volume`] does.
+    /// Solids of the node may share something, and how much was not measured, so the volume and
+    /// the area may be absent: [`Query::Volume`] measures both.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub volume_open: bool,
     pub bbox: Option<BBox>,

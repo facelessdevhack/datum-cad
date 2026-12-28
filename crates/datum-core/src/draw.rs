@@ -11,7 +11,7 @@
 //! platform. Every coordinate is already QUANTIZED to 1e-4 mm and canonically ORDERED by
 //! the backend wrapper ([`crate::geom::canonicalize_segments`]), every float prints via
 //! [`crate::ir::format_value`], iteration runs over the fixed [`PHASE1_VIEWS`] array and
-//! `Vec`s (never a `HashMap`), and there are NO timestamps, absolute paths, or RNG ids.
+//! `Vec`s, and there are NO timestamps, absolute paths, or RNG ids.
 //! So [`Drawing::render`] is a pure function of the [`Drawing`] — byte-identical across
 //! runs (regression-tested below, mirroring `bom.rs`).
 //!
@@ -1509,7 +1509,7 @@ impl Drawing {
     /// projection lines). Each view's label sits directly under it; a BORDER frames the
     /// sheet; the title block stays at the bottom. Every coordinate is quantized via
     /// [`crate::geom::quantize`]; sections come back in fixed order ([`PHASE1_VIEWS`] then
-    /// the title block), iterating only `Vec`s and the fixed view array (no `HashMap`), so
+    /// the title block), iterating only `Vec`s and the fixed view array, so
     /// the placement is a deterministic function of the views and the three serializers can
     /// never disagree.
     pub fn layout(&self) -> SheetLayout {
@@ -3137,8 +3137,6 @@ mod tests {
 
     #[test]
     fn layout_is_deterministic_across_calls() {
-        // Two layout() calls on the same drawing are structurally equal (no HashMap, fixed
-        // consts, quantized coords).
         let drawing = distinct_drawing();
         let a = drawing.layout();
         let b = drawing.layout();
