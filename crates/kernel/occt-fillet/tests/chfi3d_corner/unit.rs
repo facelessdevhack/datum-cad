@@ -317,6 +317,10 @@ const PROJECTED: [(&str, &str, &[i64]); 7] = [
 const OTHER_CURVES: [(&str, &str, i64); 3] =
     [("chfi3d_corner_round_5", "round_59", 24), ("chfi3d_corner_random_5", "random_141", 1), ("chfi3d_corner_random_5", "random_51", 164)];
 
+/// Two bodies where a face gets the degree 21 when it is extended for the fillet. Points of such a face are not evaluated as in
+/// OCCT (`occt-bspl`, `high_degree.rs` in DEPARTURES.md): some numbers have other last digits.
+const ABOVE_14: [(&str, &str); 2] = [("chfi3d_corner_round", "round_89"), ("chfi3d_corner_round", "round_153")];
+
 /// What the runs of one body or of all of them give.
 #[derive(Default)]
 struct Counts {
@@ -377,7 +381,7 @@ fn run_body(name: &str, c: &Value) -> Counts {
                 println!("{what}: OCCT fails to project a curve");
             } else if OTHER_CURVES.iter().any(|&(g, b, n)| g == name && b == body && r[0] == n) {
                 println!("{what}: other curves than OCCT's");
-            } else if r[4] == 1 && difference(&port, &r[3], "").is_some() && nearly(&port, &r[3]) {
+            } else if (r[4] == 1 || ABOVE_14.contains(&(name, body))) && difference(&port, &r[3], "").is_some() && nearly(&port, &r[3]) {
                 // OCCT has raised the degree of the surface of a given face in place, which moves its points by
                 // roundings and gives curves on it another degree: `extend_surface` in DEPARTURES.md.
                 raised += 1;

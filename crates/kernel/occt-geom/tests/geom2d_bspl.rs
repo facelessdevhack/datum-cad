@@ -75,7 +75,7 @@ fn ops(op: &str, i: &mut In) -> R {
             let deg = d.degree();
             let mut res = 0.0;
             match code {
-                0 => d.increase_degree((deg + m.abs()).min(25) + if m < 0 { 30 } else { 0 })?,
+                0 => d.increase_degree(i.degree((deg + m.abs()).min(25) + if m < 0 { 30 } else { 0 }))?,
                 1 => d.increase_multiplicity(i1, m)?,
                 2 => d.increase_multiplicity_range(i1.min(i2), i1.max(i2), m)?,
                 3 => d.increment_multiplicity(i1.min(i2), i1.max(i2), m)?,
@@ -144,7 +144,7 @@ fn ops(op: &str, i: &mut In) -> R {
             let (x1, x2, wt, p, u) = (i.f(), i.f(), i.f(), i.pnt2d(), i.f());
             let mut d = c?;
             match code {
-                0 => d.increase(dg)?,
+                0 => d.increase(i.degree(dg))?,
                 1 => d.insert_pole_after(i1, p, wt)?,
                 2 => d.remove_pole(i1)?,
                 3 => d.segment(x1, x2)?,

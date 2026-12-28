@@ -6,6 +6,7 @@
 //! `NCollection_Array2<gp_Pnt>(1..NbU, 1..NbV)`. Weights use the same layout.
 
 use crate::bsplclib::{self as cl, LocalArray};
+use crate::high_degree::{self, MOST_FOR_POWERS};
 use crate::{epsilon, plib, Coords, Error, MAX_DEGREE};
 
 /// The arguments OCCT passes to every BSplSLib evaluator, gathered once.
@@ -647,7 +648,8 @@ pub fn is_rational(weights: &[f64], nb_v: usize, i1: i32, i2: i32, j1: i32, j2: 
 // =====================================================================================================
 
 /// BSplSLib::BuildCache (Array2 of doubles, used by BSplSLib_Cache): `(max_degree+1)` rows of `(min_degree+1)`
-/// blocks of x, y, z (+ w when `weights` is given). `uindex`/`vindex` are flat-knot span indices.
+/// blocks of x, y, z (+ w when `weights` is given). `uindex`/`vindex` are flat-knot span indices. Above
+/// [`MOST_FOR_POWERS`] in one direction the poles on the patch instead.
 #[allow(clippy::too_many_arguments)]
 pub fn build_cache_array2<P: Coords<3>>(
     u: f64,
@@ -684,6 +686,10 @@ pub fn build_cache_array2<P: Coords<3>>(
         uperiodic,
         vperiodic,
     };
+    if udegree.max(vdegree) > MOST_FOR_POWERS {
+        poles_of_patch(uindex, vindex, &s, cache);
+        return Ok(());
+    }
     with_dc!(udegree, vdegree, |dc| {
         let (flag, u1, u2, d1, d2, is_rat) = prepare_eval(u, v, uindex, vindex, &s, &mut dc.poles, &mut dc.knots1, &mut dc.knots2);
         let d2p1 = d2 as usize + 1;
@@ -722,6 +728,27 @@ pub fn build_cache_array2<P: Coords<3>>(
         }
     });
     Ok(())
+}
+
+/// The poles that the patch has alone, laid out as [`build_cache_array2`] does it.
+fn poles_of_patch<P: Coords<3>>(uindex: i32, vindex: i32, s: &Surface<P>, cache: &mut [f64]) {
+    with_dc!(s.udegree, s.vdegree, |dc| {
+        let (_, _, _, d1, d2, rational) =
+            prepare_eval(0.0, 0.0, uindex, vindex, s, &mut dc.poles, &mut dc.knots1, &mut dc.knots2);
+        let dim = if rational { 4 } else { 3 };
+        let (rows, cols) = (d2 as usize + 1, d1 as usize + 1);
+        high_degree::poles_of_span(d1, &dc.knots1, dim * rows, &mut dc.poles);
+        for along in dc.poles.chunks_exact_mut(dim * rows).take(cols) {
+            high_degree::poles_of_span(d2, &dc.knots2, dim, along);
+        }
+        // (A patch whose weights are all one has none here, but a column for them.)
+        let size = if s.weights.is_some() { 4 } else { 3 };
+        for (at, place) in cache.chunks_exact_mut(size).enumerate().take(rows * cols) {
+            let from = (at % cols * rows + at / cols) * dim;
+            place.fill(1.0);
+            place[..dim].copy_from_slice(&dc.poles[from..from + dim]);
+        }
+    });
 }
 
 /// BSplSLib::BuildCache (CachePoles/CacheWeights version): `cache_poles` is `(max_degree+1) x (min_degree+1)`

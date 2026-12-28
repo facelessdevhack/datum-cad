@@ -101,10 +101,21 @@ fn a_kept_shape_and_its_instances_share_nothing() {
     )
     .unwrap();
     assert_eq!(shared, [0, 0, 0, 1, 1]);
-    // An empty cut has no part that could be copied.
-    let nothing = c.pin_mut().cut(a, a).unwrap();
-    assert!(c.pin_mut().memo_keep(nothing).is_err());
-    assert!(c.pin_mut().copy_shape(nothing).is_err());
+    // An instance and a copy have the bytes of what was built, also those of an empty cut. (A cut marks its operands as
+    // parts of another shape, which the bytes tell: so nothing that is compared here is one.)
+    let whole = c.pin_mut().cylinder(5.0, 6.0).unwrap();
+    let nothing = c.pin_mut().cut(whole, whole).unwrap();
+    for built in [a, nothing] {
+        let slot = c.pin_mut().memo_keep(built).unwrap();
+        for again in [
+            c.pin_mut().memo_instance(slot).unwrap(),
+            c.pin_mut().copy_shape(built).unwrap(),
+        ] {
+            assert!(c.brep_bytes(again).unwrap() == c.brep_bytes(built).unwrap());
+            c.pairs_share(&[built], &[again], 1, &mut shared).unwrap();
+            assert_eq!(shared.pop(), Some(0));
+        }
+    }
 }
 
 #[test]

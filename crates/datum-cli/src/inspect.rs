@@ -428,6 +428,32 @@ pub(crate) fn run_inspect(a: &InspectArgs) -> ExitCode {
     inspect(a, &sections, &rays, axis)
 }
 
+/// The faces of `whole` that stand beside its `solids`, as one more body (as for a STEP file).
+/// None without a true solid: `whole` is then its own body.
+#[cfg(feature = "occt")]
+fn surfaces_beside(
+    backend: &mut datum_occt::OcctBackend,
+    whole: datum_core::geom::Handle,
+    solids: &[datum_core::geom::Handle],
+) -> datum_core::geom::GeometryResult<Option<datum_core::geom::Handle>> {
+    use datum_core::geom::GeometryBackend;
+    if backend.all_solid(whole) || !solids.iter().all(|&s| backend.all_solid(s)) {
+        return Ok(None);
+    }
+    let mut loose = Vec::new();
+    let mut todo = vec![whole];
+    while let Some(h) = todo.pop() {
+        if !backend.all_solid(h) {
+            // What is no compound and not all solid is a surface.
+            match backend.compound_children(h) {
+                Ok(members) => todo.extend(members.into_iter().rev()),
+                Err(_) => loose.push(h),
+            }
+        }
+    }
+    backend.compound(&loose).map(Some)
+}
+
 /// The bodies of an STL file ([`datum_core::inspect::mesh_bodies`]: its closed surfaces, each with
 /// the cavities in it, and what else hangs together by its corners; ordered by their lowest
 /// corners), each read by the kernel on its own — so every body gets its own volume, centroid and
@@ -639,7 +665,11 @@ fn inspect(
                 };
                 // Build warnings (W0491, a `cut_opt` that removed nothing) are the caller's to print.
                 crate::report::diagnostics(&lowered.warnings, &source);
-                match backend.solids_of(lowered.handle) {
+                let split = backend.solids_of(lowered.handle).and_then(|mut hs| {
+                    hs.extend(surfaces_beside(&mut backend, lowered.handle, &hs)?);
+                    Ok(hs)
+                });
+                match split {
                     Ok(hs) => {
                         let n = hs.len();
                         for (i, h) in hs.into_iter().enumerate() {

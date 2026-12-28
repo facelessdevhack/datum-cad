@@ -14,6 +14,10 @@ use crate::bopalgo::pave_filler::PaveFiller;
 use crate::bopds::{Pave, PaveBlockHandle, ShapeInfo};
 use crate::error::{Error, Result};
 
+/// Not in OCCT: two lines that come to the pole of a ball or the tip of a cone at angles this near (rad) come there on one
+/// way, as the lines do in which two walls that touch cross the ball. Their curves on the surface are not better known there.
+pub const SAME_WAY: f64 = 1e-5;
+
 impl PaveFiller {
     /// `BOPAlgo_PaveFiller::ProcessDE`.
     pub(crate) fn process_de(&mut self) -> Result<()> {
@@ -125,9 +129,11 @@ impl PaveFiller {
         let (p1, p2) = (c2d_de.value(td1)?, c2d_de.value(td2)?);
         let u_dir = (p1.y() - p2.y()).abs() < precision::p_confusion();
         let tol_cmp = precision::p_confusion().max(if u_dir { u_res } else { v_res });
+        let tol_cmp = if self.is_as_occt { tol_cmp } else { tol_cmp.max(SAME_WAY) };
 
         let gac1 = occt_geom::Geom2dAdaptorCurve::with_bounds(&c2d_de, td1, td2)?;
 
+        let mut ways = Vec::new();
         for pb in lpb_out {
             let ne = pb.borrow().edge();
             if ne < 0 {
@@ -146,7 +152,7 @@ impl PaveFiller {
             gi.perform(&gac1, &gac2, tol_int, tol_int)?;
             let nb_points = if gi.is_done() { gi.nb_points()? } else { 0 };
             for i in 1..=nb_points {
-                add_split_point(pbd, Pave::from(n_vd, gi.point(i)?.param_on_first()), tol_cmp);
+                ways.push(gi.point(i)?.param_on_first());
             }
             if nb_points == 0 {
                 // The end of the edge, brought onto the degenerated edge.
@@ -157,10 +163,11 @@ impl PaveFiller {
                 };
                 let nearest = ProjectPointOnCurve2d::init(&c2d.value(t)?, &c2d_de, td1, td2)?;
                 if nearest.nb_points() > 0 {
-                    add_split_point(pbd, Pave::from(n_vd, nearest.lower_distance_parameter()?), tol_cmp);
+                    ways.push(nearest.lower_distance_parameter()?);
                 }
             }
         }
+        add_split_points(pbd, n_vd, ways, tol_cmp, self.is_as_occt);
         Ok(())
     }
 }
@@ -176,15 +183,35 @@ fn make_split_edge_1(e_in: &Edge, f: &Face, v1: &Vertex, p1: f64, v2: &Vertex, p
     Ok(e)
 }
 
-fn add_split_point(pbd: &PaveBlockHandle, pave: Pave, tol: f64) -> bool {
+/// Of ways nearer to each other than `tol` the first one is kept. OCCT takes them as they come, and it depends on which edge was
+/// asked first how many are kept.
+fn add_split_points(pbd: &PaveBlockHandle, n_vd: i32, mut ways: Vec<f64>, tol: f64, is_as_occt: bool) {
     let (td1, td2) = pbd.borrow().range();
-    let t = pave.parameter();
-    if t - td1 < tol || td2 - t < tol {
-        return false;
+    if !is_as_occt {
+        ways.sort_by(f64::total_cmp);
     }
-    if pbd.borrow().contains_parameter(t, tol).is_some() {
-        return false;
+    for t in ways {
+        if t - td1 >= tol && td2 - t >= tol && pbd.borrow().contains_parameter(t, tol).is_none() {
+            pbd.borrow_mut().append_ext_pave1(Pave::from(n_vd, t));
+        }
     }
-    pbd.borrow_mut().append_ext_pave1(pave);
-    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one in the middle is on one way with either of its neighbours, which are two.
+    #[test]
+    fn ways_to_a_pole_are_kept_in_whatever_order_they_come() {
+        let [a, b, c] = [1.0, 1.0 + 7e-6, 1.0 + 1.4e-5];
+        for ways in [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]] {
+            let block = PaveBlockHandle::new();
+            block.borrow_mut().set_pave1(Pave::from(1, 0.0));
+            block.borrow_mut().set_pave2(Pave::from(1, std::f64::consts::TAU));
+            add_split_points(&block, 1, ways.to_vec(), SAME_WAY, false);
+            let kept: Vec<f64> = block.borrow().ext_paves().iter().map(Pave::parameter).collect();
+            assert_eq!(kept, [a, c], "{ways:?}");
+        }
+    }
 }
