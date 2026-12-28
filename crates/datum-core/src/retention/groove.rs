@@ -51,10 +51,6 @@ pub(super) const MAX_SAMPLES: usize = 4096;
 pub(super) struct Capture {
     pub carriage: Vec<[f64; 2]>,
     pub guide: Vec<[f64; 2]>,
-    /// The two spokes that meet each guide point in the chain (direction, length used from `P`):
-    /// while both are carriage material and the point is guide material, every translation of the
-    /// chain round that point collides.
-    pub uses: Vec<[([f64; 2], f64); 2]>,
 }
 
 fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -245,13 +241,9 @@ fn sampled(spokes: &[([f64; 2], f64)], walls: &[[f64; 2]], links: &[Link]) -> Op
     for &(x, y) in links {
         carriage.extend([at(x), at(y)]);
     }
-    let uses = (0..m)
-        .map(|q| [links[(q + m - 1) % m].1, links[q].0].map(|(i, s)| (spokes[i].0, s)))
-        .collect();
     Some(Capture {
         carriage,
         guide: walls.to_vec(),
-        uses,
     })
 }
 

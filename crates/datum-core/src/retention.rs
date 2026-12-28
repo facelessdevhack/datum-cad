@@ -71,8 +71,10 @@ mod bore;
 mod everywhere;
 mod follow;
 mod groove;
+mod kept;
 mod plan_view;
-mod sections;
+mod rail;
+mod round;
 mod slid;
 mod slide_off;
 mod travel;
@@ -785,6 +787,7 @@ fn measure<B: GeometryBackend>(
         }
         probes.push(probe);
     }
+    slide_off::held_both_ways(&scene, backend, &mut shared, &mut probes);
     if crate::ride_assembly::profiling() {
         use std::sync::atomic::Ordering::Relaxed;
         eprintln!(
@@ -1258,10 +1261,10 @@ pub(crate) fn finished_guide_engagement(
     let e = graph.edges.iter().find(|e| e.connector == connector)?;
     let guide = Body::of([e.a], handles, bounds)?;
     let carriage = Body::of([e.b], handles, bounds)?;
-    let (rod, near) = ((&guide, &carriage), (&guide, &carriage, false));
-    bore::Rod::of_joint(design, graph, solved, backend, bounds, connector, rod)
+    let both = (&guide, &carriage);
+    bore::Rod::of_joint(design, graph, solved, backend, bounds, connector, both)
         .and_then(|rod| rod.reach_in_bore())
-        .or_else(|| groove_engagement(design, graph, solved, backend, bounds, connector, near))
+        .or_else(|| groove_engagement(design, graph, solved, backend, bounds, connector, both))
 }
 
 /// Radial rays per section of [`groove_engagement`] (from a candidate centre, and from the
@@ -1279,10 +1282,6 @@ const GROOVE_CANDIDATES: usize = 48;
 /// Candidate centres measured per batch of kernel queries (the first that proves a
 /// capture ends the search).
 const GROOVE_BATCH: usize = 8;
-/// Section planes at most, and how far apart (mm) those between other parts of the two bodies lie
-/// at least.
-const GROOVE_PLANES: usize = 24;
-const GROOVE_APART_MM: f64 = 0.5;
 /// The section stations, as fractions of the axial overlap of the guide's and the
 /// carriage's boxes, in the order they are tried.
 const GROOVE_STATIONS: [f64; 7] = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875];
@@ -1333,7 +1332,7 @@ fn groove_engagement(
     backend: &mut impl GeometryBackend,
     bboxes: &[Option<BBox>],
     ci: usize,
-    bodies: (&Body, &Body, bool),
+    bodies: (&Body, &Body),
 ) -> Option<(f64, f64)> {
     let t0 = std::time::Instant::now();
     let mut tried = 0;
@@ -1363,17 +1362,13 @@ fn groove_engagement(
 /// direction only needs one chain holding along its own path (the two directions' bounds
 /// may come from different certificates; one direction's range is never joined from two).
 /// A kernel failure ends the search with what was proven before it.
-///
-/// `wide`: sections are also looked for where any other two parts of the `bodies` lie beside each
-/// other, and the best certificates are followed over many sections of the carriage
-/// ([`sections::reach`]).
 fn groove_search(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
     (bboxes, ci): (&[Option<BBox>], usize),
-    (guide, carriage, wide): (&Body, &Body, bool),
+    (guide, carriage): (&Body, &Body),
     tried: &mut usize,
 ) -> Option<(f64, f64)> {
     let conn = design.connectors.get(ci)?;
@@ -1404,38 +1399,13 @@ fn groove_search(
     // outside every solid.
     let u0 = lo - oz - 1.0;
     let len = hi - lo + 2.0;
-    // Where along the axis two parts lie beside each other, and the carriage part's extent.
-    let beside = |g: &BBox, c: &BBox| -> Option<((f64, f64), (f64, f64))> {
-        let ((g0, g1), (c0, c1)) = (project(g, z), project(c, z));
-        let (s0, s1) = (g0.max(c0) - oz, g1.min(c1) - oz);
-        (s1 > s0).then_some(((s0, s1), (c0 - oz, c1 - oz)))
-    };
-    let own = beside(&gb, &cb);
-    // The section planes, each with the extent of the carriage part it was placed for.
-    let mut planes: Vec<(f64, (f64, f64))> = own
-        .iter()
-        .flat_map(|&((s0, s1), c)| GROOVE_STATIONS.map(|f| (s0 + f * (s1 - s0), c)))
-        .collect();
-    if wide {
-        for c in carriage.boxes() {
-            for g in guide.boxes().filter(|g| boxes_overlap(g, c)) {
-                let Some(((s0, s1), ends)) = beside(g, c) else {
-                    continue;
-                };
-                for f in [0.5, 0.02, 0.98, 0.1, 0.9] {
-                    let u = s0 + f * (s1 - s0);
-                    if planes.len() < GROOVE_PLANES
-                        && planes.iter().all(|&(v, _)| (u - v).abs() > GROOVE_APART_MM)
-                    {
-                        planes.push((u, ends));
-                    }
-                }
-            }
-        }
-    }
-    if !(u0.is_finite() && len.is_finite() && len > 0.0) || planes.is_empty() {
+    // Where along the axis the two lie beside each other.
+    let ((g0, g1), (c0, c1)) = (project(&gb, z), project(&cb, z));
+    let (s0, s1) = (g0.max(c0) - oz, g1.min(c1) - oz);
+    if !(u0.is_finite() && len.is_finite() && len > 0.0 && s1 > s0) {
         return None;
     }
+    let planes = GROOVE_STATIONS.map(|f| s0 + f * (s1 - s0));
     // The world point at axial position `u`, `(a, b)` across the axis.
     let at = |u: f64, p: [f64; 2]| -> [f64; 3] {
         std::array::from_fn(|i| o[i] + z[i] * u + x[i] * p[0] + y[i] * p[1])
@@ -1456,10 +1426,10 @@ fn groove_search(
             .collect()
     };
     // Every station's candidates first, then the budget shared out among them.
-    type Station = (f64, (f64, f64), Vec<[f64; 2]>);
+    type Station = (f64, Vec<[f64; 2]>);
     let mut stations: Vec<Station> = Vec::with_capacity(planes.len());
     let mut spent = 0;
-    for (u, ends) in planes {
+    for u in planes {
         // Candidate centres: the axis point, then just inside the carriage where a ray from
         // the axis leaves it with the guide next (with clearance first, then in contact).
         let seeds = fan(u, [0.0, 0.0]);
@@ -1501,16 +1471,16 @@ fn groove_search(
                 cands.push(p);
             }
         }
-        stations.push((u, ends, cands));
+        stations.push((u, cands));
     }
     // The budget by candidate rank, round robin over the stations (each station's best
     // candidates first, then the next rank): one station with many candidates never uses
     // up the others' share.
     let mut share = vec![0usize; stations.len()];
-    let mut budget = GROOVE_CANDIDATES * if wide { 2 } else { 1 };
+    let mut budget = GROOVE_CANDIDATES;
     for rank in 0.. {
         let mut any = false;
-        for (n, (.., cands)) in stations.iter().enumerate() {
+        for (n, (_, cands)) in stations.iter().enumerate() {
             if budget > 0 && cands.len() > rank {
                 share[n] += 1;
                 budget -= 1;
@@ -1521,53 +1491,36 @@ fn groove_search(
             break;
         }
     }
-    let frame = sections::Frame {
+    let frame = GrooveFrame {
         at: &at,
         fan: &fan,
         dirs: &dirs,
         z,
         u0,
     };
-    let mut held: Vec<Held> = Vec::new();
-    'stations: for ((u, ends, cands), take) in stations.iter().zip(share) {
-        let u = *u;
+    let mut ranges: Vec<(f64, f64)> = Vec::new();
+    'stations: for ((u, cands), take) in stations.iter().zip(share) {
         for chunk in cands[..take].chunks(GROOVE_BATCH) {
             *tried += chunk.len();
-            let Some(found) = groove_try(backend, (guide, carriage), chunk, u, &frame) else {
+            let Some(found) = groove_try(backend, (guide, carriage), chunk, *u, &frame) else {
                 break 'stations;
             };
-            held.extend(found.into_iter().map(|(range, found)| Held {
-                range,
-                found,
-                ends: *ends,
-            }));
+            ranges.extend(found);
         }
-    }
-    // The certificate that holds farthest one way, the other way and in all.
-    let farthest = |far: fn(&Held) -> f64| {
-        let first = |best: &Held, h: &Held| far(h).total_cmp(&far(best)).is_gt();
-        (0..held.len()).reduce(|b, k| if first(&held[b], &held[k]) { k } else { b })
-    };
-    let ways: [fn(&Held) -> f64; 3] = [|h| h.range.0, |h| h.range.1, |h| h.range.0 + h.range.1];
-    let mut follow: Vec<usize> = ways.into_iter().filter_map(farthest).collect();
-    follow.sort_unstable();
-    follow.dedup();
-    let mut ranges: Vec<(f64, f64)> = held.iter().map(|h| h.range).collect();
-    for h in follow.into_iter().filter(|_| wide).map(|k| &held[k]) {
-        let bodies = (guide, carriage);
-        ranges.extend(sections::reach(backend, bodies, &h.found, h.ends, &frame));
     }
     ranges
         .into_iter()
         .reduce(|(a, b), (against, along)| (a.max(against), b.max(along)))
 }
 
-/// A capture found by [`groove_search`], its range in the section it was found in, and the extent
-/// along the axis of the carriage part that section is of.
-struct Held {
-    range: (f64, f64),
-    found: sections::Found,
-    ends: (f64, f64),
+/// The frame a groove is read in: the world point at axial position `u` and `(a, b)` across, the
+/// directions of a fan, a fan's rays from such a point, and where the axial rays start.
+struct GrooveFrame<'a> {
+    at: &'a dyn Fn(f64, [f64; 2]) -> [f64; 3],
+    fan: &'a dyn Fn(f64, [f64; 2]) -> Vec<[f64; 6]>,
+    dirs: &'a [[f64; 2]],
+    z: [f64; 3],
+    u0: f64,
 }
 
 /// Measures [`groove_engagement`]'s candidate centres `cands` at axial position `u` (one
@@ -1578,8 +1531,8 @@ fn groove_try(
     (guide, carriage): (&Body, &Body),
     cands: &[[f64; 2]],
     u: f64,
-    frame: &sections::Frame,
-) -> Option<Vec<((f64, f64), sections::Found)>> {
+    frame: &GrooveFrame,
+) -> Option<Vec<(f64, f64)>> {
     let dirs = frame.dirs;
     // The centres in the carriage and outside the guide.
     let pts: Vec<[f64; 3]> = cands.iter().map(|&p| (frame.at)(u, p)).collect();
@@ -1628,9 +1581,14 @@ fn groove_try(
         let Some(cert) = groove::capture(&spokes, &walls) else {
             continue;
         };
-        if let Some(r) = groove_length(backend, (guide, carriage), &cert, p, u, frame) {
-            found.push((r, sections::Found { p, cert }));
-        }
+        found.extend(groove_length(
+            backend,
+            (guide, carriage),
+            &cert,
+            p,
+            u,
+            frame,
+        ));
     }
     Some(found)
 }
@@ -1649,7 +1607,7 @@ fn groove_length(
     cert: &groove::Capture,
     p: [f64; 2],
     u: f64,
-    frame: &sections::Frame,
+    frame: &GrooveFrame,
 ) -> Option<(f64, f64)> {
     let (u0, z) = (frame.u0, frame.z);
     let axial = |pts: &[[f64; 2]]| -> Vec<[f64; 6]> {

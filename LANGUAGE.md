@@ -3878,10 +3878,9 @@ alone is loose: use a `rail`, or a second `slide` on a parallel rod.
 **`rail(guide, carriage, lo, hi [, at])`** — the same on a guide that lets nothing turn: a square
 bar, a groove with lips, a dovetail. **Held:** the guide's part, or one fixed to it, must stop the
 carriage at BOTH ends while it is still on the guide: an end wall, and a cap that goes on after the
-carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. Name first the side
-that goes ROUND the other, a groove with lips, a sleeve, a bore: else it is often `UNPROVEN` that the
-carriage cannot leave sideways. For a sled that grips the bar of its base that is
-`rail(sled, base, -65mm, 0mm)`, not `rail(base, sled, 0mm, 65mm)`; a square bar goes either way.
+carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. Either side may be
+named first: for a sled on the bar of its base `rail(base, sled, 0mm, 65mm)` and
+`rail(sled, base, -65mm, 0mm)` say the same.
 
 **`rest(support, part)`** — the part is set down on the support: its frame's `+Z` points up out of
 the support (within 45° of the ground's `+Z`, else `E0775`). **Held** by its weight, which is
@@ -3965,9 +3964,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
   (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
   LENGTH is measured on the finished geometry: a pin inside the hub's bore, a rod inside the
-  carriage's bore, or the carriage's tenon held in a groove (a rail: measured in sections across
-  the axis wherever the frame sits, not from the interfaces' `d` — the tenon must span the
-  groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). Pin, guide, bore and
+  carriage's bore, or whatever holds a `rail`'s carriage sideways: a tenon in a groove that is
+  wider than the groove's neck (e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck), a sled that
+  goes round a bar, a flat carriage between two walls under two keepers. For a `rail` neither the
+  side that is named first, nor the place of the locators, nor the interfaces' `d` changes that. Pin, guide, bore and
   carriage are each read over everything rigidly fixed to them (`glue`, `attach`, `screw`,
   `bolt`, …): a groove with glued-on lips, or a separate shaft that reaches into the bearing on
   the declared axis, counts whole. What hangs on a moving joint does not count. The locators only
@@ -3977,6 +3977,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   counterbore still does. The stop must be in the way at every angle the part can turn to (any for a
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
+  The play of a `rail`'s guide lets its carriage move sideways and turn a little about the way: a stop
+  that catches it by less than that is INDETERMINATE. A guide that leaves the turn free all the way round
+  up to the stop (one round rod, with the locators on its axis and nothing of the frame in the way at any
+  angle) is taken at the `rail`'s word that something else holds it. One that stops the turn anywhere is
+  not: how far it lets the carriage turn has to be shown, else a stop is INDETERMINATE.
   Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
   beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
