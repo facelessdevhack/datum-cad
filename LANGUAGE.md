@@ -2624,7 +2624,9 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   body that was only cut WITH the part (a jig, `cut(block, lid)`) only where nothing else is. The
   ORDER of the members never decides. Two members that are the part in the same way (`fillet(lid, …)`
   beside `chamfer(lid, …)`, two moved copies) are `E0336`: provide the interface on the one that is
-  meant. A connector on a `union` that is itself a member places nothing, because the assembly takes
+  meant. Not so where each of them holds both parts in a group of its own (two moved copies of
+  `union(base, lid)`): the connector holds inside each, and `datum bom` counts its screws once per
+  copy. A connector on a `union` that is itself a member places nothing, because the assembly takes
   the group apart: where it would move or turn the group from where it was built it is `E0337`.
   Provide the interface on one of its parts and connect the others to that one, or make one body of
   them with `fuse`. A group that was built where its connector puts it is accepted as it is.
