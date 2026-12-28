@@ -3077,11 +3077,14 @@ const LOOSE_MARGIN_MM: f64 = 0.1;
 /// The most (mm) of a pair's slack between samples its clip box covers ([`clip_box`]).
 const CLIP_SLACK_MM: f64 = 10.0;
 
+/// How far (mm) a clip reaches beyond the moving body's swept box and slack.
+const CLIP_MARGIN_MM: f64 = 1.0;
+
 /// The box pair `t`'s kernel probes clip its still body to — the moving body's swept box
-/// grown by 1 mm plus its slack between samples (at most [`CLIP_SLACK_MM`]) — and whether that clip is
-/// cut at all (the still body's box more than twice its volume).
-fn clip_box(t: &PairTask) -> (BBox, bool) {
-    let m = 1.0 + t.slack.min(CLIP_SLACK_MM);
+/// grown by `margin` plus its slack between samples (at most [`CLIP_SLACK_MM`]) — and whether that
+/// clip is cut at all (the still body's box more than twice its volume).
+fn clip_box(t: &PairTask, margin: f64) -> (BBox, bool) {
+    let m = margin + t.slack.min(CLIP_SLACK_MM);
     let col = BBox {
         min: std::array::from_fn(|k| t.swept.min[k] - m),
         max: std::array::from_fn(|k| t.swept.max[k] + m),
@@ -3109,7 +3112,7 @@ fn pair_meshes(backend: &mut impl GeometryBackend, t: &PairTask) -> Option<PairM
             within: None,
         });
     }
-    let (col, worth) = clip_box(t);
+    let (col, worth) = clip_box(t, CLIP_MARGIN_MM);
     if !worth {
         return None;
     }
@@ -3231,8 +3234,8 @@ impl Window {
 
 impl KernelSide {
     /// Of pair `t`, no clip cut yet; `solids_only`: its still mesh stands for the clip alone.
-    fn of(t: &PairTask, solids_only: bool) -> KernelSide {
-        let (col, worth) = clip_box(t);
+    fn of(t: &PairTask, solids_only: bool, margin: f64) -> KernelSide {
+        let (col, worth) = clip_box(t, margin);
         KernelSide {
             clip: None,
             pending: false,
@@ -3242,7 +3245,7 @@ impl KernelSide {
             windows: if worth || solids_only {
                 Vec::new()
             } else {
-                sweep_windows(t, 1.0 + t.slack.min(CLIP_SLACK_MM))
+                sweep_windows(t, margin + t.slack.min(CLIP_SLACK_MM))
             },
         }
     }
@@ -3485,7 +3488,7 @@ fn resolve_pair<B: GeometryBackend>(
     let solids_only = mesh.is_some_and(|m| m.within.is_some());
     let (mut mesh, mut judged) = (mesh, judged);
     let up_front = judged.is_none() || solids_only;
-    let mut kernel = KernelSide::of(t, solids_only);
+    let mut kernel = KernelSide::of(t, solids_only, CLIP_MARGIN_MM);
     kernel.pending = kernel.worth && !up_front;
     if kernel.worth && up_front {
         if !kernel.cut(backend, t) {
@@ -5627,7 +5630,7 @@ fn main() {
         let mut b = LooseStill::new(far);
         let at = |z: f64| Some(Transform::translation(0.0, 0.0, z));
         let t = b.task(vec![at(0.5), at(0.8), at(1.5), None]);
-        let (col, worth) = clip_box(&t);
+        let (col, worth) = clip_box(&t, CLIP_MARGIN_MM);
         assert!(worth);
         assert_eq!((col.min, col.max), ([-1.0; 3], [2.0; 3]));
         let m = pair_meshes(&mut b, &t).expect("the solids' mesh stands for the clip");

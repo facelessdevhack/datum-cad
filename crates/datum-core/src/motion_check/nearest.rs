@@ -13,7 +13,7 @@
 
 use super::{
     box_gap, clip_reach, corner_travel, moved_box, pair_meshes, relative, travel_bound, KernelSide,
-    PairMeshes, PairMotion, PairTask, Probe, Shown,
+    PairMeshes, PairMotion, PairTask, Probe, Shown, CLIP_MARGIN_MM,
 };
 use crate::assembly::Transform;
 use crate::collide::{judge_overlap, Verdict};
@@ -24,8 +24,10 @@ use crate::geom::{GeometryBackend, Handle, PairMeasure, PairQuery, Placement};
 pub const GAP_MM: f64 = super::MOTION_DISTANCE_CAP_MM;
 /// A pair nearer than this (mm) is reported whether or not a requirement names it.
 pub const NEAR_MM: f64 = 1.0;
-/// Gaps this near to each other (mm) are the same: the first pose of a level stretch is told.
+/// Gaps this near to each other (mm) are the same.
 const SAME_MM: f64 = 1e-6;
+/// The first sample this near (mm) to the smallest gap is the one that is told.
+const LEVEL_MM: f64 = 1e-4;
 /// Between the samples no smaller gain (mm) is looked for.
 const GAIN_MM: f64 = 1e-3;
 /// How far (mm) the meshes may tell a round part too near before more poses are measured.
@@ -35,11 +37,16 @@ const MARGIN_MM: f64 = 0.1;
 /// The most poses between the samples looked at for one pair, and in vain one after another.
 const BETWEEN: usize = 40;
 const IN_VAIN: usize = 10;
-/// The most kernel measurements for a pair that a requirement names and that has no meshes, for any
-/// other one, and those of all the pairs of a sweep that no requirement names.
+/// The most kernel measurements for a pair without meshes that a requirement names or that is
+/// measured on a cut-out, for any other one, and those of all the pairs of a sweep that no
+/// requirement names.
 const ALONE: usize = 96;
-const FEW: usize = 12;
-const UNASKED: usize = 200;
+const FEW: usize = 24;
+const UNASKED: usize = 400;
+/// For any pair where the meshes are switched off: the report is to say the same then.
+const SWITCHED_OFF: usize = 512;
+/// How often the way to the poses beside the nearest one is halved.
+const CLOSER: usize = 8;
 /// How many of the poses between the samples that the certificate of a pair measured are taken over,
 /// the nearest first, and how many of those that it knows a bound of.
 const FROM_PROOF: usize = 8;
@@ -185,6 +192,8 @@ struct Node {
     gap: Option<f64>,
     /// [`Pair::kernel`] has nothing to add here.
     spent: bool,
+    /// One of the sweep's samples.
+    sample: bool,
 }
 
 struct Pair {
@@ -238,7 +247,11 @@ pub(super) fn gaps(
             continue;
         };
         let nodes: Vec<Node> = (s.qs.iter().zip(&task.rel))
-            .filter_map(|(&q, r)| Some(node(q, (*r)?, &task)))
+            .filter_map(|(&q, r)| {
+                let sample = true;
+                let node = node(q, (*r)?, &task);
+                Some(Node { sample, ..node })
+            })
             .collect();
         if nodes.is_empty() || nodes.len() < s.qs.len() {
             continue;
@@ -298,15 +311,18 @@ pub(super) fn gaps(
     let mut unasked = UNASKED;
     for mut p in open {
         let asked = out[p.at].asked;
-        let mut left = match (asked, &p.meshes) {
-            (true, None) => ALONE,
-            (true, _) => FEW,
-            _ => FEW.min(unasked),
+        let small = p.kernel.as_ref().is_some_and(|k| k.worth);
+        let most = match p.meshes {
+            _ if !crate::collide::enabled() => SWITCHED_OFF,
+            None if asked || small => ALONE,
+            _ => FEW,
         };
-        let before = left;
+        let shared = !asked && crate::collide::enabled();
+        let most = if shared { most.min(unasked) } else { most };
+        let mut left = most;
         out[p.at].nearest = p.nearest(backend, s, asked, &mut left, pose_at);
-        if !asked {
-            unasked -= before - left;
+        if shared {
+            unasked -= most - left;
         }
     }
     out
@@ -319,6 +335,7 @@ fn node(q: f64, rel: Transform, task: &PairTask) -> Node {
         low: box_gap(&moved_box(&task.mbox, &rel), &task.sbox),
         gap: None,
         spent: false,
+        sample: false,
     }
 }
 
@@ -359,7 +376,7 @@ impl Pair {
             self.whole = true;
             return;
         }
-        let mut kernel = KernelSide::of(&self.task, self.meshes.is_some());
+        let mut kernel = KernelSide::of(&self.task, self.meshes.is_some(), CLIP_MARGIN_MM);
         if kernel.worth && !kernel.cut(backend, &self.task) {
             self.meshes = None;
         }
@@ -389,17 +406,21 @@ impl Pair {
         Some(n)
     }
 
-    /// The first of the nearest poses the kernel has measured.
-    fn measured(&self) -> Option<(f64, f64)> {
-        let mut best: Option<(f64, f64)> = None;
-        for n in &self.nodes {
+    /// The nearest pose the kernel has measured, the first of them.
+    fn best(&self) -> Option<usize> {
+        let mut best: Option<(f64, usize)> = None;
+        for (k, n) in self.nodes.iter().enumerate() {
             if let Some(gap) = n.gap {
                 if best.is_none_or(|(g, _)| gap < g - SAME_MM) {
-                    best = Some((gap, n.q));
+                    best = Some((gap, k));
                 }
             }
         }
-        best
+        best.map(|(_, k)| k)
+    }
+
+    fn measured(&self) -> Option<f64> {
+        self.nodes[self.best()?].gap
     }
 
     /// The kernel measured `gap` at node `k`: that bounds it at the others too.
@@ -411,6 +432,19 @@ impl Pair {
         }
         self.nodes[k].gap = Some(gap);
         self.nodes[k].low = gap;
+    }
+
+    /// The clip is `gap` away with the moving body at `here`: farther than it stands for the whole.
+    fn is_beyond(&mut self, gap: f64, here: &Transform) {
+        let task = &self.task;
+        let Some((_, col)) = self.kernel.as_ref().and_then(|k| k.clip) else {
+            return;
+        };
+        for n in &mut self.nodes {
+            let reach = clip_reach(&moved_box(&task.mbox, &n.rel), &col);
+            let way = corner_travel(&task.mbox, here, &n.rel);
+            n.low = n.low.max(reach.min(gap - way));
+        }
     }
 
     /// The kernel can tell more of `n`.
@@ -444,22 +478,22 @@ impl Pair {
             self.is_at(k, gap);
         } else {
             self.nodes[k].low = self.nodes[k].low.max(reach);
+            self.is_beyond(gap, &rel);
         }
         true
     }
 
-    /// Measure the poses that may be nearest until no other can be nearer by more than `slack`
-    /// (or, where all are [`GAP_MM`] apart and `asked`, until none can be nearer than that).
-    /// `false`: a pose could not be measured, or `left` is used up before any was.
+    /// Measure the poses that may be nearest until no other can be nearer by more than `slack`, or
+    /// than [`GAP_MM`]. `false`: a pose could not be measured, or `left` is used up before any was.
     fn measure(
         &mut self,
         backend: &mut impl GeometryBackend,
-        (slack, asked): (f64, bool),
+        slack: f64,
         left: &mut usize,
     ) -> bool {
         loop {
             let limit = match self.measured() {
-                Some((g, _)) if g < GAP_MM || !asked => g.min(GAP_MM) - slack,
+                Some(g) if g < GAP_MM - SAME_MM => g - slack,
                 _ => GAP_MM - SAME_MM,
             };
             let mut next: Option<usize> = None;
@@ -517,6 +551,125 @@ impl Pair {
         }
     }
 
+    /// Where the cut-out says no more than how far it reaches: takes one that reaches [`GAP_MM`].
+    fn reach_on(&mut self, backend: &mut impl GeometryBackend) {
+        let limit = self.measured().unwrap_or(GAP_MM).min(GAP_MM) - SAME_MM;
+        let short = |n: &Node| n.spent && n.gap.is_none() && n.low < limit;
+        if self.whole || !self.nodes.iter().any(short) {
+            return;
+        }
+        let mut kernel = KernelSide::of(&self.task, false, GAP_MM);
+        if !kernel.worth || kernel.cut(backend, &self.task) {
+            self.kernel = Some(kernel);
+            for n in self.nodes.iter_mut().filter(|n| n.gap.is_none()) {
+                n.spent = false;
+            }
+        }
+    }
+
+    /// The gap at driver value `q` as the kernel measures it, or a bound of it above `most`.
+    fn at(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        s: &Swept<'_>,
+        (q, most): (f64, f64),
+        left: &mut usize,
+        pose_at: &mut PoseAt<'_>,
+    ) -> Option<f64> {
+        let k = self.nodes.partition_point(|n| n.q < q);
+        if self.nodes.get(k).is_none_or(|n| n.q != q) {
+            let n = self.posed(s, q, pose_at)?;
+            self.nodes.insert(k, n);
+        }
+        while self.nodes[k].low <= most && self.is_open(&self.nodes[k]) {
+            if *left == 0 || !self.ask(backend, k, left) {
+                return None;
+            }
+        }
+        let n = &self.nodes[k];
+        n.gap.or(Some(n.low).filter(|low| *low > most))
+    }
+
+    /// The nearest pose round the nearest sample, by halving the ways to the samples beside it: the
+    /// same poses however that sample was found.
+    fn look_beside(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        s: &Swept<'_>,
+        left: &mut usize,
+        pose_at: &mut PoseAt<'_>,
+    ) -> Option<(f64, f64)> {
+        // (Measured or not: a node's bound is its gap then.)
+        let samples = self.nodes.iter().filter(|n| n.sample);
+        let (_, mut q) =
+            samples
+                .map(|n| (n.low, n.q))
+                .reduce(|a, b| if b.0 < a.0 - SAME_MM { b } else { a })?;
+        let mut gap = self.at(backend, s, (q, f64::INFINITY), left, pose_at)?;
+        let ends = loop {
+            let k = s.qs.partition_point(|v| *v < q);
+            let ends = [k.saturating_sub(1), (k + 1).min(s.qs.len() - 1)].map(|k| s.qs[k]);
+            let before = q;
+            for end in ends {
+                match self.at(backend, s, (end, gap), left, pose_at) {
+                    Some(g) if g < gap - SAME_MM => (gap, q) = (g, end),
+                    _ => {}
+                }
+            }
+            if q == before {
+                break ends;
+            }
+        };
+        let [mut from, mut to] = ends;
+        for _ in 0..CLOSER {
+            let (middle, before) = (q, gap);
+            let halves = [0.5 * (from + q), 0.5 * (q + to)];
+            let mut level = true;
+            for half in halves.into_iter().filter(|h| *h != middle) {
+                let most = before + LEVEL_MM;
+                let Some(g) = self.at(backend, s, (half, most), left, pose_at) else {
+                    return Some((gap, q));
+                };
+                level &= (g - before).abs() <= LEVEL_MM;
+                if g < gap - SAME_MM {
+                    (gap, q) = (g, half);
+                }
+            }
+            if level {
+                break;
+            }
+            [from, to] = match q {
+                _ if q < middle => [from, middle],
+                _ if q > middle => [middle, to],
+                _ => halves,
+            };
+        }
+        Some((gap, q))
+    }
+
+    /// The pose that is told: the first sample as near as the nearest pose, else that one.
+    fn told(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        s: &Swept<'_>,
+        left: &mut usize,
+        pose_at: &mut PoseAt<'_>,
+    ) -> Option<(f64, f64)> {
+        let beside = self.look_beside(backend, s, left, pose_at);
+        let most = self.measured()? + LEVEL_MM;
+        for &q in s.qs {
+            let gap = self.at(backend, s, (q, most), left, pose_at);
+            if let Some(gap) = gap.filter(|g| *g <= most) {
+                return Some((gap, q));
+            }
+        }
+        if let Some(told) = beside.filter(|b| b.0 <= most) {
+            return Some(told);
+        }
+        let n = &self.nodes[self.best()?];
+        Some((n.gap?, n.q))
+    }
+
     fn nearest(
         &mut self,
         backend: &mut impl GeometryBackend,
@@ -526,18 +679,27 @@ impl Pair {
         pose_at: &mut PoseAt<'_>,
     ) -> Nearest {
         let meshed = self.meshes.is_some();
-        let mut known = meshed || self.measure(backend, (GAIN_MM, asked), left);
+        let mut known = meshed || self.measure(backend, GAIN_MM, left);
         if known {
             let near = |p: &Self| p.lowest_between().is_some_and(|(_, low)| low < NEAR_MM);
             if asked || near(self) {
                 self.look_between(backend, s, left, pose_at);
             }
-            known = !meshed || self.measure(backend, (MESH_MM, asked), left);
+            known = !meshed || self.measure(backend, MESH_MM, left);
         }
+        if known {
+            self.reach_on(backend);
+            known = self.measure(backend, if meshed { MESH_MM } else { GAIN_MM }, left);
+        }
+        let told = if known && self.lowest() < GAP_MM - SAME_MM {
+            self.told(backend, s, left, pose_at)
+        } else {
+            None
+        };
         let least = self
             .lowest_between()
             .map_or(self.lowest(), |(_, low)| low.min(self.lowest()));
-        match self.measured().filter(|_| known) {
+        match told {
             _ if known && self.lowest() >= GAP_MM - SAME_MM => Nearest::Beyond,
             Some((gap, q)) => Nearest::Seen {
                 gap,

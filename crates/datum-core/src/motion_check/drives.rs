@@ -445,7 +445,7 @@ impl Probe<'_> {
         }
         for d in cannot {
             // (Its sweep says where it is not decided.)
-            if d.undecided && !none && !can.iter().any(|o| o.covers(design, d.joint)) {
+            if d.undecided && !can.iter().any(|o| o.covers(design, d.joint)) {
                 can.push(d);
                 continue;
             }

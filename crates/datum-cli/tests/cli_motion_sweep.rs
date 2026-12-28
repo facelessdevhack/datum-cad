@@ -672,3 +672,23 @@ fn a_linkage_swept_through_its_flat_pose_is_not_decided() {
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("PASS: motion of pivot #0"), "{out}");
 }
+
+// Value: protects=as above where a carriage with an `at` stands beside the linkage: what is not decided is said, and is not cut off as a stretch that the others cannot follow; fails_when=the sweep of a linkage ends where its way is not known; why_new=no design had both; seam=drives::Drive::undecided; no_claim=none
+#[test]
+fn an_undecided_linkage_beside_a_drive_is_swept_whole() {
+    let dir = scratch("flat_beside");
+    let cart = "let way = rotate(cylinder(2mm, 10mm, datum_z()), 0, 1, 0, 90deg);
+    let cart = move(box(4mm, 4mm, 4mm), 20mm, -2mm, -20mm);
+    rail(provide(base.way, Cap { d: 2.4mm }, way), provide(cart.way, Cap { d: 2mm }, way), -1mm, 1mm, 0mm);
+    let linkage = assembly(cart, ";
+    let machine = FLAT_LINKAGE.replace("RANGE", "-6deg, 1deg");
+    let machine = machine.replace("let linkage = assembly(", cart);
+    let (_, out) = run(&["assembly", &write(&dir, "beside.datum", &machine)]);
+    let text = "INDETERMINATE: motion of pivot #0 from -6.00° to 1.00°";
+    assert!(out.contains(text), "{out}");
+    assert!(
+        out.contains("close to -3.00° the linkage can go two ways"),
+        "{out}"
+    );
+    assert!(out.contains("PASS: motion of rail #4"), "{out}");
+}

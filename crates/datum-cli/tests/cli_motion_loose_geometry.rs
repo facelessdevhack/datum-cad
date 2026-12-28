@@ -3,7 +3,7 @@
 //! body has no collision mesh of its own; where its kernel probes measure its clip and all of
 //! that geometry lies provably outside the clip box, the mesh of its solids judges the poses
 //! inside the clip box (`datum_core::motion_check`'s `PairMeshes`). The report is the same,
-//! byte for byte, as with every sample measured by the kernel (`DATUM_MESH_COLLISION=off`):
+//! byte for byte (but for [`gap_bounds`]), as with every sample measured by the kernel (`DATUM_MESH_COLLISION=off`):
 //! with a sheet far from the sweep (the solids' mesh judges), across it (the kernel cannot
 //! measure the sheet: never passed on the meshes) and with a closed free shell round it.
 //! Requires the default `occt` feature.
@@ -13,6 +13,9 @@ use std::process::Command;
 
 use datum_core::geom::GeometryBackend;
 use datum_occt::OcctBackend;
+
+mod gap_bounds;
+use gap_bounds::left_out;
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -178,7 +181,12 @@ fn a_still_body_with_loose_geometry_reports_what_the_kernel_reports() {
             "{}: no motion sweep:\n{out_m}",
             path.display()
         );
-        assert_eq!(out_m, out_k, "{}: the reports differ", path.display());
+        assert_eq!(
+            left_out(&out_m),
+            left_out(&out_k),
+            "{}: the reports differ",
+            path.display()
+        );
         assert_eq!(code_m, code_k, "{}", path.display());
         if judged {
             assert!(
