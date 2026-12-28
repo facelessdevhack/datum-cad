@@ -1161,6 +1161,7 @@ fn solve_order_located(
                 (&mut untraced, &judged),
             )
         };
+        judged.whatever_is_bought.set(false);
         let mut order = solve(Count::Aboard, Wanted::Verdict);
         // The search with springs has no way back to a bought part that has to go on later than its
         // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
@@ -2798,6 +2799,7 @@ fn solve_spring_order(
         tilt_left_out: false,
         stuck: Default::default(),
         paths: Default::default(),
+        asked_paths: BTreeMap::new(),
         leads: None,
         unmeasured_paths: Vec::new(),
         bench_budget: rigid_path::Budget::full(),
@@ -3463,6 +3465,9 @@ struct SpringStall {
     diagnostic: crate::diag::Diagnostic,
 }
 
+/// [`SpringSearch::asked_paths`]: the lead first, where there is one.
+type AskedPaths = BTreeMap<([Vec<Handle>; 2], [bool; 2]), Option<(Candidate, RigidPath)>>;
+
 struct SpringSearch<'a> {
     geom: &'a LocatedGeom<'a>,
     /// Per candidate slot, every `(member, other)` pair verdict judged so far.
@@ -3537,6 +3542,9 @@ struct SpringSearch<'a> {
     stuck: stuck::Stuck,
     /// The last search for paths with turns.
     paths: stuck::Paths,
+    /// The paths with turns that were looked for, and what came of it unless the limit was reached: of
+    /// these bodies past those, after the way out of a thread or not, and only the quick poses or all.
+    asked_paths: AskedPaths,
     /// The faces of all the parts, for the paths with turns ([`leads`]).
     leads: Option<leads::Leads>,
     /// What could not be measured where a path with turns is neither found nor ruled out.
@@ -4446,6 +4454,12 @@ impl SpringSearch<'_> {
         quick: bool,
     ) -> Result<Option<(Candidate, RigidPath)>, crate::diag::Diagnostic> {
         let mark = backend.arena_mark();
+        let there = (0..present.len()).filter(|&o| o != m && present[o]);
+        let there: Vec<Handle> = there.map(|o| self.geom.handles[o]).collect();
+        let asked = ([vec![self.geom.handles[m]], there], [true, quick]);
+        if let Some(known) = self.asked_paths.get(&asked) {
+            return Ok(known.clone());
+        }
         let planned = self.fastener_lead(backend, present, m).and_then(|lead| {
             let search = rigid_path::Search {
                 moving: &[(lead.body, lead.bounds)],
@@ -4471,10 +4485,13 @@ impl SpringSearch<'_> {
             };
             Some((candidate, path))
         });
-        match backend.arena_truncate(mark) {
-            Ok(()) => Ok(planned),
-            Err(e) => Err(self.warning(&e.message)),
+        if let Err(e) = backend.arena_truncate(mark) {
+            return Err(self.warning(&e.message));
         }
+        if planned.is_some() || !self.rigid_budget.spent() {
+            self.asked_paths.insert(asked, planned.clone());
+        }
+        Ok(planned)
     }
 
     /// A path with turns of `group` with what goes along, out of the state `present`: of what is there
@@ -4502,6 +4519,11 @@ impl SpringSearch<'_> {
         let Some(pivot) = rigid_path::center(&moving) else {
             return Ok(None);
         };
+        let bodies = |all: &[rigid_path::Solid]| all.iter().map(|b| b.0).collect::<Vec<_>>();
+        let asked = ([bodies(&moving), bodies(&fixed)], [false, quick]);
+        if let Some(known) = self.asked_paths.get(&asked) {
+            return Ok(known.clone().map(|(_, path)| path));
+        }
         let mut axes = group_axes(self.geom, group);
         let leads = self.leads.get_or_insert_with(|| {
             let members = 0..self.geom.graph.parts.len();
@@ -4535,6 +4557,15 @@ impl SpringSearch<'_> {
                     self.unmeasured_paths.push(what);
                 }
             }
+        }
+        if path.is_some() || !self.rigid_budget.spent() {
+            let still = Candidate {
+                axis: [0.0; 3],
+                retraction: 0.0,
+                pre: None,
+            };
+            let found = path.clone().map(|path| (still, path));
+            self.asked_paths.insert(asked, found);
         }
         Ok(path)
     }
