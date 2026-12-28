@@ -297,6 +297,7 @@ mod ffi {
     struct MateResult {
         diameter: f64,
         depth: f64,
+        start: f64,
         axis_dir_x: f64,
         axis_dir_y: f64,
         axis_dir_z: f64,
@@ -4983,6 +4984,7 @@ impl GeometryBackend for OcctBackend {
         Ok(MateMeasurement {
             diameter: r.diameter,
             depth: r.depth,
+            start: r.start,
             axis_dir: [r.axis_dir_x, r.axis_dir_y, r.axis_dir_z],
             axis_loc: [r.axis_loc_x, r.axis_loc_y, r.axis_loc_z],
         })

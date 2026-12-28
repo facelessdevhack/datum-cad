@@ -424,3 +424,41 @@ fn a_value_for_a_turn_is_not_given_to_a_travel() {
     assert_eq!(report(&result).gone, [turns]);
     assert_eq!(design.mech_joints[0].at, None);
 }
+
+// Value: protects=a section view beside the machine has the parts where the given position puts them, as if the source had
+// it; fails_when=the seats of a group inside a part are found before the position is given, and that view is E0338.
+#[test]
+fn a_view_beside_the_machine_takes_a_given_position_too() {
+    let main = |at: &str| {
+        module(&format!(
+            "fn main() {{
+    process fdm;
+    let a = post(0mm);
+    let h = hub(0mm);
+    pivot(a.axis, h.axis, -90deg, 90deg{at});
+    emit assembly(a, h);
+    emit cut(union(a, h), move(box(60mm, 60mm, 60mm), 0mm, 0mm, 15mm));
+}}
+"
+        ))
+    };
+    let source = main(", 10deg");
+    let plain = compile(&source, &[]);
+    let [(name, _)] = &report(&plain).names[..] else {
+        panic!("one joint");
+    };
+    let shapes = |result: &CompileResult| -> Vec<_> {
+        assert!(result.accepted(), "{:#?}", result.diagnostics);
+        let shapes = result.design.iter().flat_map(|d| &d.shapes);
+        shapes.map(|s| (s.kind.clone(), s.inputs.clone())).collect()
+    };
+    for (value, written) in [
+        (JointValue::typed("40deg", "deg").unwrap(), ", 40deg"),
+        (JointValue::typed("-90deg", "deg").unwrap(), ", -90deg"),
+        (JointValue::Released, ""),
+    ] {
+        let given = compile(&source, &[(name.clone(), value)]);
+        let written = compile(&main(written), &[]);
+        assert_eq!(shapes(&given), shapes(&written));
+    }
+}

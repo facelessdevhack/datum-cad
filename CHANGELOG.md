@@ -12,6 +12,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   coordinates would lose detail, datum writes the affected file in ASCII and reports `W0517`.
   Use `--ascii-stl` to request text files explicitly.
 
+## [0.46.8.0] - 2026-12-28
+
+### Fixed
+
+- **Many right bodies that were refused with E0417 are built**: cylinders that touch along a line, balls that touch a wall or whose pole lies on an
+  edge, two bodies that hold the same sphere and cylinder, and a turned pocket with round ends and a slot (#329, #332). Of 1200 random bodies of
+  these kinds 1196 are built instead of 1040.
+- **A cylinder cut by one that nearly touches it has the right wall.** `cut(cylinder(12mm, 9mm, …), move(cylinder(7mm, 6mm, …), 2.50000025mm, 0mm, 0mm))`
+  came out with 622.82 instead of 697.43 mm² of surface, without an error.
+- **A cut or common that loses the whole overlap of two nearly flush bodies is an error** (E0417), no longer a wrong body (part of #295).
+
+## [0.46.7.0] - 2026-12-28
+
+### Added
+
+- **Section views of an assembly**: `emit cut(union(base, lid), half);` shows the parts in their seats, in any order of the `emit` lines, also without the
+  assembly (#323). A group inside a part (`union`, `fuse`) is placed by its own connectors: the first part stays, the others stand in their seats.
+
+### Fixed
+
+- **A fused body stays one body.** When the assembly moved one of the parts it was made from, the STEP had it torn in two, and datum said OK (#320).
+- **The fit of a bought part in its pocket is right wherever the part stands in its STEP file.** A press fit that does not go in passed with "64 mm of
+  clearance". A mate face that is flat gives no seat, so its fit is INDETERMINATE now; it passed before (#310).
+- **A connector with both sides on the same part is an error** (E0339, #311). It did nothing.
+- **A part that is made from itself and a moved copy can be seated**: `cut(lid, move(lid, …))` was refused with E0364 (#321).
+- **`pocket_to_fit` goes in the middle of what a `bore_hole` has left** (#313).
+- **Measures of a named group see its parts in their seats**: `volume(pair)` of a group that is moved or cut later. Groups can lie in each other up to 128
+  deep; more is E0335.
+
 ## [0.46.6.0] - 2026-12-28
 
 ### Fixed

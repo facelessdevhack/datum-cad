@@ -333,10 +333,11 @@ fn every_memoizable_kind_is_a_pure_subtree_function() {
     }
 }
 
-// A moved operand invalidates the fuse's geometry key and a wrapper's key, while the
-// same operands can be memoized at their identity poses. A placed union is never keyed.
+// A fuse is keyed by its operands where they stand: a connector between them moves one of them in the
+// design itself, so the key is another one, and equal keys are equal bodies. A union may be an assembly,
+// whose connectors place its members when it is built: it is never keyed.
 #[test]
-fn part_measurement_keys_require_identity_compound_inputs() {
+fn part_measurement_keys_tell_a_moved_compound_input() {
     let source = r#"
         struct Pad { d: Length }
         fn main() {
@@ -348,20 +349,25 @@ fn part_measurement_keys_require_identity_compound_inputs() {
             emit assembly(a, b, move(fuse(a, b), 1mm, 0mm, 0mm));
         }
     "#;
-    for (offset, cacheable) in [("0mm", true), ("8mm", false)] {
+    let keys = ["0mm", "8mm", "9mm"].map(|offset| {
         let design = design_of(&source.replace("OFFSET", offset));
         let keys = datum_core::geom::part_measurement_digests(&design);
+        let mut fused = Vec::new();
         for shape in &design.shapes {
             match shape.kind {
-                ShapeKind::Fuse => assert_eq!(keys[shape.id.0].is_some(), cacheable),
+                ShapeKind::Fuse => fused.push(keys[shape.id.0].expect("a key")),
                 ShapeKind::Union => assert!(keys[shape.id.0].is_none()),
                 ShapeKind::Translate { .. }
                     if matches!(design.shapes[shape.inputs[0].0].kind, ShapeKind::Fuse) =>
                 {
-                    assert_eq!(keys[shape.id.0].is_some(), cacheable);
+                    fused.push(keys[shape.id.0].expect("a key"));
                 }
                 _ => {}
             }
         }
-    }
+        assert_eq!(fused.len(), 2);
+        fused
+    });
+    let distinct: BTreeSet<_> = keys.iter().flatten().collect();
+    assert_eq!(distinct.len(), 6);
 }
