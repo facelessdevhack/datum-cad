@@ -1058,11 +1058,7 @@ impl Partition {
                 complete = false;
                 break;
             }
-            let phase = if i == steps {
-                end
-            } else {
-                s0 + (end - s0) * i as f64 / steps as f64
-            };
+            let phase = crate::range_sample::sample(s0, end, i, steps);
             let prev = samples.last().cloned().ok_or(RouteError::InvalidMotion {
                 reason: "empty partition".into(),
             })?;

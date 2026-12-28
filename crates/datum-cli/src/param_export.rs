@@ -457,17 +457,21 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     }
     export_profile("build export geometry", t0);
     let t0 = Instant::now();
-    if let Err(code) = crate::pre_write_gate(
+    let gate = crate::pre_write_gate(
         design,
         &roots,
         &source,
         args.check_obligations,
         args.fem,
         None,
-    ) {
-        crate::report::error("the design was refused before writing — nothing was written");
-        return code;
-    }
+    );
+    let ways = match gate {
+        Ok(ways) => ways,
+        Err(code) => {
+            crate::report::error("the design was refused before writing — nothing was written");
+            return code;
+        }
+    };
     export_profile("pre-write gate (joint proofs + insertion)", t0);
     let t0 = Instant::now();
     if args.check_obligations {
@@ -477,7 +481,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
                 &source,
                 crate::Within::Verify,
                 args.fem,
-                &roots,
+                (&roots, &ways),
                 Some(&mut backend),
             )
         });
