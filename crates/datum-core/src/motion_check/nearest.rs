@@ -19,13 +19,15 @@ use crate::assembly::Transform;
 use crate::collide::{judge_overlap, Verdict};
 use crate::discharge::Status;
 use crate::geom::{GeometryBackend, Handle, PairMeasure, PairQuery, Placement};
+use crate::ir::ShapeId;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Gaps from here on (mm) are not measured.
 pub const GAP_MM: f64 = super::MOTION_DISTANCE_CAP_MM;
-/// A pair nearer than this (mm) is reported whether or not a requirement names it.
+/// A pair nearer than this (mm) is worth a word whether or not a requirement names it.
 pub const NEAR_MM: f64 = 1.0;
 /// Gaps this near to each other (mm) are the same.
-const SAME_MM: f64 = 1e-6;
+pub const SAME_MM: f64 = 1e-6;
 /// The first sample this near (mm) to the smallest gap is the one that is told.
 const LEVEL_MM: f64 = 1e-4;
 /// Between the samples no smaller gain (mm) is looked for.
@@ -109,8 +111,6 @@ pub enum Nearest {
 pub struct PairGap {
     pub a: usize,
     pub b: usize,
-    /// A `clearance` requirement names the pair.
-    pub asked: bool,
     /// What was measured of `a` / `b` beside the part as drawn, to be said after its name.
     pub with: [&'static str; 2],
     pub nearest: Nearest,
@@ -168,7 +168,7 @@ impl Checked {
 }
 
 /// The moving pairs of a sweep, the smaller index first.
-pub(super) type Left = std::collections::BTreeMap<(usize, usize), Checked>;
+pub(super) type Left = BTreeMap<(usize, usize), Checked>;
 
 /// One sweep as [`gaps`] reads it.
 pub(super) struct Swept<'a> {
@@ -176,7 +176,7 @@ pub(super) struct Swept<'a> {
     pub qs: &'a [f64],
     pub shown: Shown,
     /// The pairs a requirement names, the smaller index first.
-    pub asked: &'a [(usize, usize)],
+    pub asked: &'a BTreeSet<(usize, usize)>,
     /// [`PairGap::with`] of every member.
     pub with: &'a [&'static str],
 }
@@ -210,6 +210,8 @@ struct Pair {
     kernel: Option<KernelSide>,
     /// The whole bodies may be measured, however large.
     whole: bool,
+    /// A `clearance` requirement names it.
+    asked: bool,
 }
 
 type PoseAt<'a> = dyn FnMut(f64) -> Option<Vec<Option<Transform>>> + 'a;
@@ -239,7 +241,6 @@ pub(super) fn gaps(
         out.push(PairGap {
             a,
             b,
-            asked,
             with: [a, b].map(|m| s.with.get(m).copied().unwrap_or_default()),
             nearest: Nearest::Unmeasured { least: 0.0 },
         });
@@ -266,6 +267,7 @@ pub(super) fn gaps(
             meshes: told.meshes,
             kernel: told.kernel,
             whole: asked,
+            asked,
         };
         if pair.judged {
             for (n, known) in pair.nodes.iter_mut().zip(&told.samples) {
@@ -304,13 +306,13 @@ pub(super) fn gaps(
     }
     // What a requirement names comes first, then the nearest.
     open.sort_by(|p, r| {
-        let by = |p: &Pair| (!out[p.at].asked, p.lowest());
+        let by = |p: &Pair| (!p.asked, p.lowest());
         let ((a, x), (b, y)) = (by(p), by(r));
         a.cmp(&b).then(x.total_cmp(&y)).then(p.at.cmp(&r.at))
     });
     let mut unasked = UNASKED;
     for mut p in open {
-        let asked = out[p.at].asked;
+        let asked = p.asked;
         let small = p.kernel.as_ref().is_some_and(|k| k.worth);
         let most = match p.meshes {
             _ if !crate::collide::enabled() => SWITCHED_OFF,
@@ -758,34 +760,40 @@ fn kernel_gap(
     (gap.is_finite() && gap >= -SAME_MM).then_some(gap.max(0.0))
 }
 
-/// The members of `graph` that a `clearance` requirement holds apart, pair by pair.
+/// The pairs of members of `graph` that the `clearance` requirements hold apart, the smaller index
+/// first, by the two shapes a requirement names.
+pub fn required_gaps(
+    design: &crate::ir::Design,
+    graph: &crate::assembly::AssemblyGraph,
+) -> BTreeMap<(ShapeId, ShapeId), BTreeSet<(usize, usize)>> {
+    use crate::assembly::leaf_members;
+    let of = |s| -> Vec<usize> {
+        let leaves = leaf_members(design, s);
+        let here = |m: &usize| leaves.contains(&graph.parts[*m].shape);
+        (0..graph.parts.len()).filter(here).collect()
+    };
+    let mut out = BTreeMap::new();
+    for p in (design.obligations.iter()).filter_map(|o| o.predicate.as_ref()) {
+        if p.metric == crate::ir::Metric::Clearance {
+            out.entry((p.a, p.b)).or_insert_with(|| {
+                let (a, b) = (of(p.a), of(p.b));
+                (a.iter()
+                    .flat_map(|&x| b.iter().map(move |&y| (x.min(y), x.max(y)))))
+                .filter(|(x, y)| x != y)
+                .collect()
+            });
+        }
+    }
+    out
+}
+
+/// All of [`required_gaps`] together.
 pub fn held_apart(
     design: &crate::ir::Design,
     graph: &crate::assembly::AssemblyGraph,
-) -> Vec<(usize, usize)> {
-    use crate::assembly::leaf_members;
-    let mut out = Vec::new();
-    for p in design
-        .obligations
-        .iter()
-        .filter_map(|o| o.predicate.as_ref())
-    {
-        if p.metric != crate::ir::Metric::Clearance {
-            continue;
-        }
-        let of = |s| -> Vec<usize> {
-            let leaves = leaf_members(design, s);
-            let here = |m: &usize| leaves.contains(&graph.parts[*m].shape);
-            (0..graph.parts.len()).filter(here).collect()
-        };
-        let (a, b) = (of(p.a), of(p.b));
-        out.extend(a.iter().flat_map(|&x| {
-            b.iter()
-                .filter(move |&&y| x != y)
-                .map(move |&y| (x.min(y), x.max(y)))
-        }));
-    }
-    out.sort_unstable();
-    out.dedup();
-    out
+) -> BTreeSet<(usize, usize)> {
+    required_gaps(design, graph)
+        .into_values()
+        .flatten()
+        .collect()
 }

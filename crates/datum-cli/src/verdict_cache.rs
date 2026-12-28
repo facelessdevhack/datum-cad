@@ -21,7 +21,8 @@
 //!   plate lowered and profiled) — kind `laser`, [`laser_verify`].
 //!
 //! A unit's value is its OUTPUT — the exact bytes it wrote to stdout and stderr — and its
-//! verdict (the exit code / the status). It is recorded while the unit runs: the process's
+//! verdict (the exit code / the status), with a sweep in it also what that has seen of the
+//! `clearance` requirements ([`Way`]), which are told later. It is recorded while the unit runs: the process's
 //! stdout / stderr file descriptors are redirected into pipes for the unit's duration and
 //! copied on to the real destinations as they arrive (the live output is unchanged),
 //! [`capture`]. How depends on where the two streams go ([`Streams`], probed once, part of
@@ -113,12 +114,13 @@ use datum_core::geom::asset::FileStamp;
 use datum_core::ir::Design;
 use sha2::{Digest as _, Sha256};
 
+use crate::gaps::Way;
 use crate::gate_cache::{hex, sha_hex, GateCache};
 use crate::imported_files::{changed_asset, fingerprints, Fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored form changes (the source hash covers every code change).
-pub(crate) const FORMAT: u32 = 2;
+pub(crate) const FORMAT: u32 = 3;
 
 /// The first bytes of every entry (eviction deletes no `.verdict` file without them).
 pub(crate) const MAGIC: &[u8] = b"datum-verdict\n";
@@ -380,6 +382,24 @@ impl Outcome for Status {
             [2] => Some(Status::Indeterminate),
             _ => None,
         }
+    }
+}
+
+/// A verdict, and what the sweeps behind it have seen of the requirements, which a later unit
+/// tells.
+impl<T: Outcome> Outcome for (T, Vec<Way>) {
+    fn encode(&self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        put_bytes(&mut out, &self.0.encode()?);
+        put_bytes(&mut out, &serde_json::to_vec(&self.1).ok()?);
+        Some(out)
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut r = Reader(bytes);
+        let verdict = T::decode(r.bytes()?)?;
+        let ways = serde_json::from_slice(r.bytes()?).ok()?;
+        r.0.is_empty().then_some((verdict, ways))
     }
 }
 

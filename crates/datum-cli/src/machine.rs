@@ -2,6 +2,7 @@
 //! can move, its joints and bodies, every motion with its pairs, and where everything stands at
 //! even steps of a drive (`--poses`). With `--json` one record each, else a line.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{AssemblyGraph, LooseReport, SolveResult};
@@ -14,7 +15,7 @@ use datum_core::Span;
 use serde_json::{json, Value};
 
 use crate::bodies::{Own, Written};
-use crate::report;
+use crate::{gaps, report};
 
 mod motion;
 mod retention;
@@ -66,8 +67,10 @@ pub(crate) struct Machine<'a> {
     asked: Asked<'a>,
     /// By member.
     names: Vec<String>,
-    /// The pairs that a `clearance` requirement names, the smaller index first.
-    held_apart: Vec<(usize, usize)>,
+    /// The pairs of every `clearance` requirement.
+    required: gaps::Required,
+    /// All of them together, the smaller index first.
+    held_apart: BTreeSet<(usize, usize)>,
     pub(crate) bodies: Vec<Body>,
 }
 
@@ -108,7 +111,7 @@ impl Scale {
     }
 
     /// Of a value that already counts as the source does.
-    fn counted(self, v: f64) -> f64 {
+    pub(crate) fn counted(self, v: f64) -> f64 {
         exact(if self.angular { v.to_degrees() } else { v })
     }
 
@@ -156,6 +159,7 @@ impl<'a> Machine<'a> {
             assembly,
             asked,
             names,
+            required: datum_core::motion_check::required_gaps(design, graph),
             held_apart: datum_core::motion_check::held_apart(design, graph),
             bodies,
         }
