@@ -81,6 +81,51 @@ fn a_chain_is_laid_in_past_all_but_the_place() {
     assert!(found.is_ordered(), "{}", found.detail);
 }
 
+// Value: protects=a chain is laid in outside of the place, so a bolt that holds its track in there goes in after it
+// (#375), and where a link covers that bolt nothing is decided, and the message says why; fails_when=the bolt goes
+// in before the chain, which nobody checks against the place (ORDERED); why_new=no track was bolted into a
+// place; seam=none
+#[test]
+fn a_bolt_into_the_place_goes_in_after_the_chain() {
+    let bolted = |x: &str, y: &str| {
+        let edits = [
+            (
+                "    let body = fuse(plate, post);",
+                format!("    let body = cut(fuse(plate, post), move(cylinder(3.4mm, 6mm, datum_z()), {x}, {y}, floor - 4mm));"),
+            ),
+            (
+                "    let chain = assembly(",
+                format!(
+                    "    let under = -(4mm + j.receiver_bottom) - 7.5mm;
+    let tap = move(cylinder(2.5mm, 11mm, datum_z()), {x}, {y}, under - 10.5mm);
+    let table = reference(cut(move(box(200mm, 200mm, 12mm), -100mm, -100mm, under - 12mm), tap));
+    let foot = move(cylinder(3mm, 1mm, datum_z()), {x}, {y}, under);
+    bolt(provide(table.foot, Seat {{ d: 3mm }}, foot), provide(track.foot, Seat {{ d: 3mm }}, foot), cap_screw(M3, 12));
+    let fix = move(cylinder(1mm, 1mm, datum_z()), {x}, {y} + 5mm, under);
+    attach(provide(track.fix, Seat {{ d: 1mm }}, fix), provide(table.fix, Seat {{ d: 1mm }}, fix));
+    place(table);
+    let chain = assembly("
+                ),
+            ),
+            ("b5, a6, b7);\n    chain.material", "b5, a6, b7, table);\n    chain.material".to_string()),
+        ];
+        let example = include_str!("../../../examples/stand_in_chain.datum").to_string();
+        edits.into_iter().fold(example, |src, (from, to)| {
+            assert_eq!(src.matches(from).count(), 1, "the example changed: {from}");
+            src.replace(from, &to)
+        })
+    };
+    let found = order(compile(&bolted("-58mm", "-42mm")));
+    assert!(found.is_ordered(), "{}", found.detail);
+    let at = found.in_place.expect("a bolt into the place");
+    assert_eq!((at.members, at.hardware), (found.order.len(), 0));
+    let covered = order(compile(&bolted("0mm", "25mm")));
+    assert!(covered.is_indeterminate(), "{}", covered.detail);
+    let why = "is in the way of its tool when the chain is in, and whether that goes in where the machine stands \
+               (`place`) is not searched";
+    assert!(covered.detail.contains(why), "{}", covered.detail);
+}
+
 // Value: protects=a part goes onto its link along the pocket it sits in, at whatever angle the link stands
 // in the track and the pocket in the link, and one that is shut in has no order; fails_when=only the mate's
 // axis and the world's are tried (NO-ORDER on a link that lies along neither); why_new=the pod of

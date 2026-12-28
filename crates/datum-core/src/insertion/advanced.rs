@@ -52,7 +52,8 @@ pub(super) fn free_to_remove(geom: &LocatedGeom<'_>, present: &[bool], group: &[
     let moving: Vec<usize> = group.iter().copied().chain(load).collect();
     group
         .iter()
-        .all(|&m| plain(geom, m) && !geom.aboard.stands(m) && !geom.aboard.turns(m, present))
+        .all(|&m| plain(geom, m) && !geom.aboard.turns(m, present))
+        && !geom.moves_the_place(moving.iter().copied())
         && geom
             .graph
             .edges
@@ -172,6 +173,8 @@ pub(super) struct RigidAssembly<'a, 'g> {
     pub present: &'a [bool],
     /// The members earlier maneuvers moved off their seated poses.
     pub moved: &'a [bool],
+    /// Only these parts, and the groups with one of them. `None`: all.
+    pub only: Option<&'a [usize]>,
 }
 
 impl RigidAssembly<'_, '_> {
@@ -192,6 +195,10 @@ impl RigidAssembly<'_, '_> {
                     .filter(|g| g.len() > 1 && !g.contains(&self.base)),
             )
             .filter(|g| g[..] != [self.base])
+            .filter(|g| {
+                let only = self.only;
+                only.is_none_or(|only| g.iter().any(|m| only.contains(m)))
+            })
             // A path's offsets are measured from the seated pose.
             .filter(|g| !g.iter().any(|&m| self.moved[m]))
             .filter_map(|g| {
@@ -390,7 +397,7 @@ impl RigidAssembly<'_, '_> {
                     || !plain(geom, i)
                     || has_missing_attachment(geom, self.present, i)
                     || geom.tied_down(&[i], self.present)
-                    || geom.aboard.stands(i)
+                    || geom.moves_the_place([i])
                     || geom.aboard.turns(i, self.present)
             }) {
                 continue;

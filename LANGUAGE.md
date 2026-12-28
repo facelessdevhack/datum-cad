@@ -2552,7 +2552,7 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 | `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (holding one `rack_along` / one `spur_gear`) | the pinion's free `pivot` is turned by the `rail_along` on the rack's path so it ROLLS on the rack (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
-| `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, so the insertion order leaves `x` out (§9.5); joins nothing |
+| `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, and what goes in after the first bolt into `x` has to pass it (§9.5); joins nothing |
 | `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite` (§9.6) |
 
 Key semantics:
@@ -2660,6 +2660,16 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
   do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only
   to a nested disc rides out with it).
+- **Loose parts in a group.** A connector holds the body that its interface is on, not all of the member that
+  this body is in. In a `union` that is moved as a whole, and in a pattern (each copy is a body), each part that
+  is made needs connectors that hold it, as if `assembly(…)` listed it by itself; else `datum assembly` names it
+  as LOOSE. `attach` holds only from a made body to a bought one, other connectors both ways; the assembly is held where
+  all bodies are reached from one of them, whichever is listed first. Where there is none, the ground is the body
+  listed first (a bought one that only an `attach` is on is passed over, and so is one of a group that no
+  connector is on), and what it does not reach is named. A `fuse` is one body, and
+  so is a group that is bought as a whole. What only sits in a `nest` or a dovetail in such a group is
+  `UNPROVEN` (exit 3), and whether a hub or a carriage slides off its pin or guide there is not measured: list
+  the parts one by one.
 - **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
   direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
   part swept out along the nest axis must hit a member anchored to ground without it (never the
@@ -4062,7 +4072,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   part. A `union(part, field)` that is moved as a whole is printed without the field, and without an import in
   it in any design (what is bought is in no print file); a `fuse` of both is one body, printed whole
   (`W0492`); a hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part
-  (`E0782` when the second operand is not a reference).
+  (`E0782` when the second operand is not a reference), and holds nothing that is made: not a part that is moved
+  as one group with the reference, nor two parts to each other that both have it.
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
   directly or through other reference geometry) is on that part from the start: it goes where the part
@@ -4085,15 +4096,22 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   it can go on later.
 - **The place the machine stands in.** Every bought part counts in the insertion order, also one that is
   `attach`ed to the ground part (the first one), that the ground part goes through like through a panel,
-  or that several parts stand on. Only what `place(x);` names does not: the field, the table, the plate on
-  the floor, and what is drawn there for one pose (a string).
+  or that several parts stand on. Only what `place(x);` names does not, before the machine stands there: the
+  field, the table, the plate on the floor, and what is drawn there for one pose (a string).
   ```
   attach(provide(base.field, Seat { d: 1mm }, at), provide(field.base, Seat { d: 1mm }, at));
   place(field);
   ```
-  The machine is put together outside of it and set into it at the end; how it gets in there is not
-  searched, and the report says so. What is fixed to it is still checked: a bolt into it goes in past all
-  of the place. Every check of the finished machine (collision, clearance, motion) counts it. `x` is a
+  The machine is put together outside of it and set into it as a whole; how it gets in there is not
+  searched, and the report says so. What is screwed into it (a bolt, a panel nut behind it, a printed
+  screw) goes in when the machine stands there, past all of the place (and until then nothing moves a
+  body of the place, on a rail or otherwise): last, if a tool reaches it with
+  everything on. A part that covers it goes in after it, so that part has to pass the place as well: a lid over
+  the bolt does not go through the roof of the case, and then there is no order. The mounting
+  instructions say when the machine is set into its place. A bolt that the chain of a `ride` covers is
+  INDETERMINATE (chains are laid in outside); a machine with a spring that bears on the place is put
+  together there from the start.
+  Every check of the finished machine (collision, clearance, motion) counts the place. `x` is a
   bought member of the assembly or a group of them; name each if there are several. A part that the design
   makes (also in a group, where the assembly has it by itself: `place(reference(union(part, field)))`), a
   shape that is no member, and the first part of the assembly, which the others are put onto, are `E0783`.
@@ -4811,8 +4829,8 @@ fn main() {
 - Of several emitted assemblies each one that has the places is judged, and the worst counts. The report says which `emit` it
   is, counted from 1 in the order they run, bought parts included.
 - They need no geometry, so `datum check` decides them, and exits `1` where one is broken. What it cannot decide it counts as
-  deferred; `datum verify` and `datum assembly` say it as INDETERMINATE. Where one is broken `build -o`, `export` and `assembly
-  -o` write nothing; `--no-check-obligations` on `build` and `export` turns that off.
+  deferred; `datum verify` and `datum assembly` say it as INDETERMINATE. Where one is broken `build -o`, `export`, `assembly
+  -o` and `assembly --bodies` write nothing; `--no-check-obligations` on `build` and `export` turns that off.
 
 FAIL says how far off, in which direction and at which position. It is also a FAIL that the machine does not get to the
 position, or through the range: a loop opens, a joint is past its range, a linkage is stretched out. **INDETERMINATE** says
@@ -5534,11 +5552,15 @@ Subcommands (each accepts a `.datum` file or a module directory):
   obligations' PASS / FAIL / INDETERMINATE, one `<part>-<case>.vtu` per case into `DIR` (ParaView),
   and LAST a `timings` block with wall-clock times, cache status, and solver work. Exit `1` on a
   defective case / failed FEM obligation, `3` when something could not be measured, else `0`.
-- `datum assembly FILE [-o out.step]` — solve the EMITTED assembly (with several `emit`s: each
+- `datum assembly FILE [-o out.step] [--poses N] [--bodies DIR] [--fem]` — solve the EMITTED assembly (with several `emit`s: each
   emitted assembly in turn, under an `== assembly <name> ==` header; never a shape that is
   built but not emitted; `-o` with several is a usage error, exit `2`): instructions, no-loose-parts (DOF +
   the `nest` retention proof), collision, insertion order with every bolt and panel nut in it (a tool
-  has to reach a bolt when it goes in). With `-o` it also writes
+  has to reach a bolt when it goes in), the motion of every joint with a range (§9.5) and the requirements
+  (`obligation(…)`, §9), measured as `datum verify` does. Exit `1` when any of them fails, `3` when one is not
+  decided or not measured (`safety_factor` / `max_deflection` without `--fem` too), else `0`.
+  `--json` hands out joints, bodies, motions and gaps as records, `--poses N` where every body is at N steps of
+  each drive, `--bodies DIR` one STL per body that moves as one (docs/CLI.md). With `-o` it also writes
   ONE **assembled STEP** (`.step`/`.stp`, else `E0501`, exit 2): every member at its solved pose as a
   separate named, coloured solid (product names from the `assembly(a, b, …)` bindings, nested as
   `br/a`; fallback `part-<i>`) plus every bolted fastener's norm envelope (`ISO 4762 M2x6`, `-2`, …)

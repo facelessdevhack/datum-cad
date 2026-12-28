@@ -109,7 +109,20 @@ fn the_stand_in_chain_passes_the_gate_end_to_end() {
     // 2. assembly (and its STEP: the joint proofs run BEFORE the write, D13)
     let r = run(&["assembly", f, "-o", step.to_str().unwrap()]);
     timings.push(("assembly -o", r.wall));
-    assert_eq!(r.code, Some(0), "{}", shown(&r));
+    // (3: the one requirement is a simulation, step 4 runs it. Nothing else is open.)
+    assert_eq!(r.code, Some(3), "{}", shown(&r));
+    let errors: Vec<&str> = (r.stderr.lines())
+        .filter(|l| l.starts_with("error: "))
+        .collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors[0].contains("1 FEM obligation not run (datum simulate or --fem)"),
+        "{errors:?}"
+    );
+    assert!(
+        errors[1].contains("1 obligation(s) could NOT be measured"),
+        "{errors:?}"
+    );
     let out = &r.stdout;
     assert!(
         out.contains("joint proofs: 8 joint(s) — 8 passed, 0 failed, 0 indeterminate"),

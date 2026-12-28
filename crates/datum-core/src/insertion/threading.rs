@@ -52,7 +52,7 @@
 //! is in the way ([`carried`]): the run of a carriage out of its track and of the track off it are
 //! one, and that carriage goes in with the servo on it. What is rigidly fixed to any other part that
 //! is in stands with that ([`super::aboard`]). One in the way leaves the run undecided.
-//! The place the machine stands in (`place(…)`) is left out as everywhere. On the bench,
+//! The place the machine stands in is in the way as long as it is there ([`super::place`]). On the bench,
 //! what is on the group is in the way of the group's parts and bolts that go on after it
 //! ([`Bought`]). What fastens it is on with it, on the run and on the bench, although its bolts go
 //! in only when all of it is in its place.
@@ -374,7 +374,7 @@ impl State<'_, '_> {
         self.present.get(k).copied().unwrap_or(false)
     }
 
-    /// (Not the place the machine stands in: that goes nowhere, and is in no way.)
+    /// (Not the place the machine stands in: that goes nowhere.)
     fn environment(&self, k: usize) -> bool {
         let bought = (self.geom.design).is_environment(self.geom.graph.parts[k].shape);
         bought && !self.on(k) && !self.geom.aboard.stands(k)
@@ -407,7 +407,8 @@ impl State<'_, '_> {
                 continue;
             };
             let (m, other) = if takes_track { (e.a, e.b) } else { (e.b, e.a) };
-            if m == self.fixed || !self.on(m) || !self.on(other) {
+            let stays = m == self.fixed || self.geom.moves_the_place([m]);
+            if stays || !self.on(m) || !self.on(other) {
                 continue;
             }
             let env = |k: usize| self.environment(k);
@@ -423,6 +424,12 @@ impl State<'_, '_> {
                 }
                 continue;
             };
+            if self
+                .geom
+                .moves_the_place((0..group.len()).filter(|&k| group[k]))
+            {
+                continue;
+            }
             match self.run_out(backend, off, (e, joint), m, &group) {
                 Thread::Unsure(why) => unsure = unsure.or(Some(why)),
                 Thread::No => {}

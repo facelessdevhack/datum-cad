@@ -119,6 +119,23 @@ pub struct Place {
     pub frame: Transform,
 }
 
+/// What a requirement about the place of a part comes to in the assembly where it is worst (mm and
+/// rad; joints count from the pose as drawn).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub op: crate::ir::CompareOp,
+    /// Which `emit` of the program it is. `None`: no emitted assembly holds the places.
+    pub emit: Option<usize>,
+    /// Of what was solved, the value that is worst for the limit.
+    pub value: Option<f64>,
+    /// No position that counts is worse than this. `None`: that is not shown.
+    pub bound: Option<f64>,
+    /// Where the drives stand: as stated, else where the value is.
+    pub at: Vec<(usize, f64)>,
+    /// The drive whose whole travel counts, from where to where.
+    pub over: Option<(usize, (f64, f64))>,
+}
+
 /// Why the proof ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {

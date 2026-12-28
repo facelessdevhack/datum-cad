@@ -184,12 +184,12 @@ impl<'a> Everywhere<'a> {
     }
 
     /// The part that holds the claimant wherever it can be, somewhere on its slide from `from` (mm)
-    /// on; else what keeps it from being shown.
+    /// on, and where (mm); else what keeps it from being shown.
     pub(super) fn wall(
         &mut self,
         source: &mut Source<impl GeometryBackend>,
         from: f64,
-    ) -> Result<Vec<usize>, Gap> {
+    ) -> Result<(Vec<usize>, f64), Gap> {
         let before = (from - BEFORE_MM).max(0.0);
         // (No angle at all is nothing shown.)
         if before >= self.to || self.turns.is_empty() {
@@ -225,7 +225,7 @@ impl<'a> Everywhere<'a> {
         pair: &Pair,
         (before, from): (f64, f64),
         (places, most): (usize, usize),
-    ) -> Result<Vec<usize>, Gap> {
+    ) -> Result<(Vec<usize>, f64), Gap> {
         let hub = self.slide.hub;
         let turns = self.own_turns();
         let mut gap = None;
@@ -247,7 +247,7 @@ impl<'a> Everywhere<'a> {
                             && gap.is_none()
                             && pair.alone(m, s, &turns, &mut self.work)
                     });
-                    return Ok(met.map_or(by, |m| vec![m]));
+                    return Ok((met.map_or(by, |m| vec![m]), s));
                 }
                 Place::Free(turn, [x, y]) => {
                     let aside = x != 0.0 || y != 0.0;
