@@ -3872,10 +3872,9 @@ alone is loose: use a `rail`, or a second `slide` on a parallel rod.
 **`rail(guide, carriage, lo, hi [, at])`** — the same on a guide that lets nothing turn: a square
 bar, a groove with lips, a dovetail. **Held:** the guide's part, or one fixed to it, must stop the
 carriage at BOTH ends while it is still on the guide: an end wall, and a cap that goes on after the
-carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. Name first the side
-that goes ROUND the other, a groove with lips, a sleeve, a bore: else it is often `UNPROVEN` that the
-carriage cannot leave sideways. For a sled that grips the bar of its base that is
-`rail(sled, base, -65mm, 0mm)`, not `rail(base, sled, 0mm, 65mm)`; a square bar goes either way.
+carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. Either side may be
+named first: for a sled on the bar of its base `rail(base, sled, 0mm, 65mm)` and
+`rail(sled, base, -65mm, 0mm)` say the same.
 
 **`rest(support, part)`** — the part is set down on the support: its frame's `+Z` points up out of
 the support (within 45° of the ground's `+Z`, else `E0775`). **Held** by its weight, which is

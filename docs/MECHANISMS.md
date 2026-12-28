@@ -59,13 +59,13 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 | `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two |
 | `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw. Pass the same variables you `cut` and `fuse`d, not new calls |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns, counted right-handed from `axle` to `hub` |
-| `rail(around, inside, lo, hi[, at])` | travels. Name first the side that goes ROUND the other (groove, sleeve, bore); a square bar goes either way |
+| `rail(guide, carriage, lo, hi[, at])` | travels and cannot turn: a square bar, a groove with lips, a sleeve; either side may be named first |
 | `slide(rod, part, lo, hi[, at])` | travels on a round rod and can spin: use two |
 | `nest(pocket, part)` · `rest(support, part)` | in a pocket that something closes · set down |
 | `attach(part, reference)` | a keep-out, a workpiece, a bought part |
 
 - **Held:** a hub or carriage must be stopped on BOTH sides by the part with the pin or guide, or by one fixed to it (`base` and
-  `cap` above), at every angle it can turn to. A linkage does not count as a stop.
+  `cap` above), at every angle it can turn to and wherever its play lets it be. A linkage is no stop.
 - **Drive:** `lo, hi` and `at` go on the joint that drives, `at` ONLY there: a second one is a second drive.
 - **Linkages** (four-bar, crank and rod) are proven like a rail: one sweep solves the loop and shows it clear on the whole way, the
   requirements below say where its last link stands and how level. All links move, though the line says `1 joint(s) moving`. Draw
@@ -131,5 +131,5 @@ With `--json` each line is a record with a `kind`: `pose` has `drive_value` and 
 
 - Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts (`#1`: the second in `assembly`),
   `NO-ORDER` not what is in their way.
-- Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. For a flat carriage in a groove put the rail's
-  mark mid-section, and look without the keep-outs beside it.
+- Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not shown: often a stop
+  that catches the part by less than its play.
