@@ -313,6 +313,42 @@ fn a_tip_meets_the_part_below() {
     assert!(order.detail.contains(shank), "{}", order.detail);
 }
 
+// Value: protects=a bolt without a locator into the place the machine stands in comes down past all of that, at every hole
+// it may be in and in both searches; fails_when=one hole is asked, or the place only as high as the tool is long;
+// why_new=found when the two rules met; seam=the parts are hand geometry; no_claim=a way in from the side
+#[test]
+fn it_comes_down_past_the_place_at_every_hole() {
+    let hood = |[from, to]: [f64; 2], along: bool| {
+        let Machine { base, lid, .. } = machine(&[A, B], 1);
+        let (tag, name) = match along {
+            true => (
+                "let tag = move(box(4mm, 4mm, 4mm), 20mm, 20mm, 5mm); let on = move(at, 22mm, 22mm, 5mm);
+                 glue(provide(foot.t, Hole { d: 1mm }, on), provide(tag.t, Hole { d: 1mm }, on));",
+                ", tag",
+            ),
+            false => ("", ""),
+        };
+        let wide = to - from;
+        ordered(&format!(
+            "let foot = {lid}; let table = reference({base});
+             let hood = reference(move(box({wide}mm, 60mm, 5mm), {from}mm, -30mm, 300mm)); {tag}
+             bolt(provide(table.h, Hole {{ d: 3mm }}), provide(foot.h, Hole {{ d: 3mm }}), cap_screw(M3, 12));
+             place(table); place(hood);
+             return assembly(foot, table, hood{name});"
+        ))
+    };
+    for along in [false, true] {
+        for (over, outcome) in [
+            ([-30.0, 30.0], Blocked),
+            ([2.0, 30.0], Indeterminate),
+            ([-5.0, 5.0], Ordered),
+        ] {
+            let order = hood(over, along);
+            assert_eq!(order.outcome, outcome, "{over:?} {along}: {}", order.detail);
+        }
+    }
+}
+
 // Value: protects=a part over a bolt in the finished machine is warned about, also where that is so at one of its holes;
 // fails_when=the finished machine is scanned on the stack's axis; why_new=#327; seam=the parts are hand geometry;
 // no_claim=how the part came to be there

@@ -9863,6 +9863,16 @@ impl LocatedGeom<'_> {
         sweeps.extend(self.tool_spec(m, o));
         if self.by_tool_alone(m) {
             sweeps.push(self.in_place((self.handles[m], self.sboxes[m]), o));
+            if self.is_of_the_place(o) {
+                // (Past the place it comes with its tool from outside of everything: [`stack`].)
+                let from_outside = |sweep: &SweepSpec| SweepSpec {
+                    axis,
+                    travel: r,
+                    samples: sample_count(r),
+                    ..*sweep
+                };
+                sweeps = sweeps.iter().map(from_outside).collect();
+            }
             return PairSpecs { twist, sweeps };
         }
         match pre {
