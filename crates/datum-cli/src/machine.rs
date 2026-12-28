@@ -28,8 +28,10 @@ pub(crate) struct Asked<'a> {
     pub(crate) step: Option<&'a Path>,
     /// The folder for one STL per body, and whose files may be written over there.
     pub(crate) bodies: Option<(&'a Path, &'a Own)>,
-    /// Which of the emitted assemblies it is, from 1.
+    /// Which `emit` of the program it is, from 1.
     pub(crate) number: usize,
+    /// A part is known not to be where it is required to be: no file is written.
+    pub(crate) misplaced: bool,
 }
 
 impl Asked<'_> {

@@ -752,3 +752,113 @@ fn a_tied_split_part_with_its_screw_is_as_stiff_as_one_piece() {
         assert!(stdout.contains(want), "missing `{want}`:\n{all}");
     }
 }
+
+/// A beam on a 2 mm x 2 mm foot that stands on a plate, both parts clamped at their far ends and
+/// meshed with elements of 5 mm; the foot is `below` mm above the plate.
+fn footed_beam(connector: &str, below: &str, checks: &str) -> String {
+    format!(
+        r#"
+struct Seat {{ w: Length }}
+
+fn main() {{
+    process fdm {{ infill: 1.0 }};
+    let plate = box(40mm, 12mm, 2mm);
+    let foot = move(box(2mm, 2mm, 2mm - {below}), 27mm, 5mm, 2mm + {below});
+    let beam = fuse(move(box(80mm, 10mm, 8mm), 20mm, 1mm, 4mm), foot);
+    {connector}(
+        provide(plate.seat, Seat {{ w: 8mm }}, box(1mm, 1mm, 1mm)),
+        provide(beam.seat, Seat {{ w: 8mm }}, box(1mm, 1mm, 1mm))
+    );
+    let pair = assembly(plate, beam);
+    pair.material = petg;
+    let plate_wall = move(box(1mm, 30mm, 30mm), -1mm, -5mm, -5mm);
+    let beam_wall = move(box(1mm, 30mm, 30mm), 100mm, -5mm, -5mm);
+    let tip = move(box(1mm, 30mm, 20mm), 19mm, -5mm, 3mm);
+    let down = (0N, 0N, -20N);
+    let press = load_case(pair, [fixture(plate_wall), fixture(beam_wall)], [force(tip, down)], 5mm);
+{checks}
+    emit pair;
+}}
+"#
+    )
+}
+
+#[test]
+fn a_glued_foot_smaller_than_the_mesh_is_as_stiff_as_one_piece() {
+    let checks = "    let whole = fuse(plate, beam);
+    whole.material = petg;
+    let one = load_case(whole, [fixture(plate_wall), fixture(beam_wall)], [force(tip, down)], 1.5mm);
+    obligation(max_deflection(pair, press) <= 1.05 * max_deflection(whole, one), fdm);
+    obligation(max_deflection(whole, one) <= 1.05 * max_deflection(pair, press), fdm);";
+    let (_, file) = source("foot_glued", &footed_beam("glue", "0mm", checks));
+    // The one piece has sharp corners at its foot: its stress is not measured, its deflection is.
+    let (_, stdout, stderr) = run(&["simulate", file.to_str().unwrap()], None, &[]);
+    let passed = stdout
+        .lines()
+        .filter(|l| l.starts_with("PASS: max_deflection("));
+    assert_eq!(passed.count(), 2, "{TOOLS}:\n{stdout}\n{stderr}");
+}
+
+#[test]
+fn a_foot_smaller_than_the_mesh_loads_the_plate_that_it_stands_on() {
+    let (stdout, all, _) = simulate_passes("foot_resting", &footed_beam("rest", "0mm", ""));
+    let joint = "note: pair / press: joint `plate`–`beam`: contact, 4 mm² of an exact 4 mm² (";
+    assert!(stdout.contains(joint), "{all}");
+    // The plate bends as a cantilever of 28 mm under what the foot gives it, 5 N or more.
+    let plate = "note: pair / press: member `plate`: safety factor ";
+    assert!(number_after(&stdout, plate) < 5.0, "{all}");
+}
+
+#[test]
+fn a_connector_whose_parts_do_not_meet_is_not_measured() {
+    let (_, file) = source("foot_apart", &footed_beam("rest", "1mm", ""));
+    let (code, stdout, stderr) = run(&["simulate", file.to_str().unwrap()], None, &[]);
+    let all = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{all}");
+    assert!(all.contains("[W0810]"), "{all}");
+    assert!(all.contains("joins `plate` and `beam` (rest)"), "{all}");
+}
+
+/// A pin with 0.2 mm of play all round in the hole of a base, and an arm that touches the base
+/// with 1 mm². On the coarse mesh the chords of the hole come nearer to the pin than 0.1 mm.
+const PIN_WITH_PLAY: &str = r#"
+struct Seat { w: Length }
+fn main() {
+    process fdm { infill: 1.0 };
+    let base = cut(box(40mm, 20mm, 10mm), move(cylinder(10.4mm, 12mm, datum_z()), 12mm, 10mm, -1mm));
+    let pin = move(cylinder(10mm, 38mm, datum_z()), 12mm, 10mm, 2mm);
+    let arm = cut(cut(cut(move(box(52mm, 10mm, 9mm), 28mm, 5mm, 10mm), move(box(52mm, 12mm, 3mm), 29mm, 4mm, 10mm)), move(box(3mm, 5mm, 3mm), 27mm, 4.5mm, 10mm)), move(box(3mm, 5mm, 3mm), 27mm, 10.5mm, 10mm));
+    provide(base.p, Seat { w: 1mm }, box(1mm, 1mm, 1mm));
+    provide(pin.p, Seat { w: 1mm }, box(1mm, 1mm, 1mm));
+    provide(base.q, Seat { w: 1mm }, box(1mm, 1mm, 1mm));
+    provide(arm.q, Seat { w: 1mm }, box(1mm, 1mm, 1mm));
+    rest(base.p, pin.p);
+    rest(base.q, arm.q);
+    let all = assembly(base, pin, arm);
+    all.material = pla;
+    let under = move(box(40mm, 20mm, 1mm), 0mm, 0mm, -1mm);
+    let top = move(box(20mm, 20mm, 1mm), 2mm, 0mm, 40mm);
+    let far = move(box(1mm, 20mm, 10mm), 80mm, 0mm, 12mm);
+    let pin_end = move(box(8mm, 8mm, 1mm), 8mm, 6mm, 1mm);
+    let arm_end = move(box(1mm, 20mm, 8mm), 27mm, 0mm, 12mm);
+    let side = move(box(1mm, 20mm, 10mm), 40mm, 0mm, 0mm);
+    let push = load_case(all, [fixture(under), fixture(top), fixture(far)],
+        [force(pin_end, (5N, 0N, 0N)), force(arm_end, (0N, 0N, 0.3N)), force(side, (-20N, 0N, 0N))], 4.5mm);
+    obligation(joint_gap(all, push) <= 0.1mm, fdm);
+    emit all;
+}
+"#;
+
+#[test]
+fn a_pin_that_touches_nothing_in_the_design_has_no_part_in_the_joint_gap() {
+    let (stdout, all, _) = simulate_passes("pin_with_play", PIN_WITH_PLAY);
+    let gap = number_after(&stdout, "note: all / push: joint gap ");
+    let arm = stdout
+        .lines()
+        .find(|l| l.starts_with("note: all / push: joint `base`–`arm`: contact, "))
+        .and_then(|l| l.split(", gap ").nth(1)?.split(' ').next()?.parse().ok());
+    assert_eq!(Some(gap), arm, "{all}");
+    let pin = "joint `base`–`pin`: contact, ";
+    let pin = stdout.lines().find(|l| l.contains(pin)).unwrap_or_default();
+    assert!(pin.contains("(nothing touches in the design)"), "{all}");
+}

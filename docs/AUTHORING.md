@@ -2039,8 +2039,9 @@ region, `E0808` force on a fixture, `E0809` unconstrained piece, `E0810` exclusi
 `W0802` not converged, `W0803` element cap / timeout, `W0804` pipeline failure, `W0805` FAIL on a
 mesh-limited upper bound, `W0806` a region the mesh cannot resolve (smaller mesh size / wider
 region), `W0807` an assembly's contact solve not converged, `W0808` a `joint_gap` that measured
-nothing, `W0809` a fastener the mesh could not preload; `W0816` singular edge peaks not counted in
-the safety factor (a warning, exit unchanged).
+nothing, `W0809` a fastener the mesh could not preload, `W0810` a joint that the mesh or the geometry
+lacks; `W0816` singular edge peaks not counted in the safety factor, `W0817` a member that the load does
+not reach (warnings, exit unchanged).
 
 ---
 

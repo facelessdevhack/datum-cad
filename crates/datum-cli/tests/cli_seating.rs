@@ -105,6 +105,29 @@ fn the_step_has_the_right_part_in_the_seat_in_every_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Value: protects=each placed copy of a fused pair is exported with the lid on its base; fails_when=the copies take the connector from the fused body, which then keeps the lid inside the base; why_new=two copies were an error; seam=none; no_claim=none
+#[test]
+fn the_step_has_the_lid_in_its_seat_in_every_placed_copy_of_a_pair() {
+    let dir = scratch("placed_pairs");
+    let got = build(
+        &dir,
+        "fused_twice",
+        "struct S { d: Length }
+fn main() { process fdm;
+    let base = box(30mm, 30mm, 10mm);
+    let lid = box(30mm, 30mm, 4mm);
+    glue(provide(base.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)), provide(lid.b, S { d: 1mm }, lid));
+    let pair = fuse(base, lid);
+    emit assembly(move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm));
+}
+",
+    );
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_box(got[0].1, [50.0, 0.0, 0.0, 80.0, 30.0, 14.0], "the first");
+    assert_box(got[1].1, [90.0, 0.0, 0.0, 120.0, 30.0, 14.0], "the second");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=the exported file has a body that is fused with a copy of the base on that base, and a moved group in the seat of its interface; fails_when=the group in the fused body is asked for the connector, or the parts listed beside the moved group are taken for it; why_new=the first was an error, the second stayed 50 mm off in silence; seam=none; no_claim=none
 #[test]
 fn the_step_has_a_fused_copy_and_a_moved_group_in_their_seats() {

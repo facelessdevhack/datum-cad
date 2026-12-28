@@ -79,37 +79,70 @@ impl MaterialField {
     }
 }
 
+/// The nodes of the slave facets that a tie holds, each with its place on a master facet: the
+/// facet's nodes and their weights.
+pub(super) fn tied(
+    model: &Model,
+    slave: &[usize],
+    master: &[usize],
+    tolerance: f64,
+) -> Result<BTreeMap<u32, Hold>, FemError> {
+    let surface = tie::Surface::new(model, master, tolerance);
+    let nodes = slave
+        .iter()
+        .flat_map(|&k| model.facets[k].nodes)
+        .collect::<BTreeSet<_>>();
+    let mut held = BTreeMap::new();
+    for (index, n) in nodes.into_iter().enumerate() {
+        if index % 128 == 0 {
+            fieldcraft_model::progress::check().map_err(solver_error)?;
+        }
+        if let Some(place) = surface.project(model.mesh.nodes[n as usize]) {
+            held.insert(n, place);
+        }
+    }
+    Ok(held)
+}
+
+/// Whether the point `on` already moves with node `n`: where three parts meet in one edge, two
+/// of the ties make the third.
+fn follows(bindings: &BTreeMap<u32, Hold>, on: &Hold, n: u32) -> bool {
+    let nodes = |(nodes, weights): &Hold| {
+        let held = nodes.iter().zip(weights).filter(|(_, w)| w.abs() > 1e-14);
+        held.map(|(&m, _)| m).collect::<Vec<_>>()
+    };
+    let mut next = nodes(on);
+    let mut seen = BTreeSet::new();
+    while let Some(m) = next.pop() {
+        if m == n {
+            return true;
+        }
+        if seen.insert(m) {
+            next.extend(bindings.get(&m).into_iter().flat_map(nodes));
+        }
+    }
+    false
+}
+
 fn tie_rows(
     model: &Model,
     problem: &AssemblyProblem<'_>,
     fixed: &[bool],
 ) -> Result<Vec<Row<'static>>, FemError> {
     let mut bindings = BTreeMap::new();
-    let mut bind = |slave: &[usize], master: &[usize], tolerance: f64| -> Result<(), FemError> {
-        let surface = tie::Surface::new(model, master, tolerance);
-        let nodes = slave
-            .iter()
-            .flat_map(|&k| model.facets[k].nodes)
-            .collect::<BTreeSet<_>>();
-        for (index, n) in nodes.into_iter().enumerate() {
-            if index % 128 == 0 {
-                fieldcraft_model::progress::check().map_err(solver_error)?;
-            }
-            if bindings.contains_key(&n) {
-                continue;
-            }
-            if let Some(binding) = surface.project(model.mesh.nodes[n as usize]) {
+    let mut bind = |held: BTreeMap<u32, Hold>| {
+        for (n, binding) in held {
+            if !bindings.contains_key(&n) && !follows(&bindings, &binding, n) {
                 bindings.insert(n, binding);
             }
         }
-        Ok(())
     };
     for i in model.interfaces.iter().filter(|i| i.tied) {
-        bind(&i.slave, &i.master, 2.0 * problem.contact_distance)?;
+        bind(i.held.clone());
     }
     for (f, p) in problem.fasteners.iter().zip(&model.fasteners) {
         if matches!(f.kind, FastenerKind::PrintedScrew { .. }) {
-            bind(&p.zone_a, &p.zone_b, f.tie_tolerance)?;
+            bind(tied(model, &p.zone_a, &p.zone_b, f.tie_tolerance)?);
         }
     }
     let mut rows = Vec::with_capacity(3 * bindings.len());

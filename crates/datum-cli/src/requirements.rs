@@ -5,7 +5,7 @@ use datum_core::discharge::{ObligationResult, Status};
 /// Which report they stand in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Within {
-    /// `datum verify`: nothing else was said yet.
+    /// `datum check` and `datum verify`: nothing else was said yet.
     Verify,
     /// After the files of a build or an export, which told its warnings; and what is judged with the
     /// springs.

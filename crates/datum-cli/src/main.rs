@@ -1482,6 +1482,38 @@ fn run_compile(file: &Path) -> ExitCode {
     report_compile(&result, &source, &filename)
 }
 
+/// The requirements about the place of a part: they need nothing built.
+fn placed(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+) -> datum_core::discharge::DischargeReport {
+    datum_core::discharge::DischargeReport {
+        results: datum_core::position::judge(design, roots)
+            .into_values()
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Says which requirements about the place of a part are broken: that is known before anything is
+/// built, so nothing is written then.
+fn misplaced(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+    source: &SourceMap,
+) -> ExitCode {
+    let mut placed = placed(design, roots);
+    placed.results.retain(|r| r.status.is_hard_fail());
+    if placed.results.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    print_obligation_results(&placed, source, Within::Export);
+    report::error(MISPLACED);
+    ExitCode::FAILURE
+}
+
+const MISPLACED: &str = "a part is not where it is required to be — nothing was written";
+
 fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) -> ExitCode {
     if result.accepted() {
         // The deferral note (if any) is informational; the success line below is
@@ -1492,7 +1524,16 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
         // Report EVERY emitted deliverable with its name and EFFECTIVE process (the
         // per-part `process` if set, else `main`'s default), so the M6 per-part
         // process is observable, not just the first emit.
-        let n = result.deferred_obligations;
+        let design = result.design.as_ref();
+        let mut placed = design
+            .map(|d| placed(d, &emit_roots(result)))
+            .unwrap_or_default();
+        // (What is open here `datum verify` counts as not measured.)
+        let open = datum_core::discharge::Status::Indeterminate;
+        placed.results.retain(|r| r.status != open);
+        let n = result
+            .deferred_obligations
+            .saturating_sub(placed.results.len());
         let plural = if n == 1 { "" } else { "s" };
         report::line(format_args!(
             "{}; {} obligation{} deferred to post-build{}",
@@ -1516,7 +1557,14 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
                 parts.join(", ")
             ));
         }
-        ExitCode::SUCCESS
+        if placed.results.is_empty() {
+            return ExitCode::SUCCESS;
+        }
+        print_obligation_results(&placed, source, Within::Verify);
+        match placed.has_hard_failure() {
+            true => ExitCode::FAILURE,
+            false => ExitCode::SUCCESS,
+        }
     } else {
         // Render all diagnostics (errors + any notes) in deterministic source
         // order with ariadne carets, to stderr.
@@ -1888,7 +1936,8 @@ pub(crate) fn names_gate(result: &CompileResult, source: &SourceMap) -> Result<(
 /// written.
 ///
 /// Retained joints and springs are proven in their own emitted roots. The optional
-/// force obligations also run here so a failed load requirement cannot ship a file.
+/// force obligations also run here so a failed load requirement cannot ship a file, and so do the
+/// requirements about the place of a part.
 /// Threaded rides also need a passing circulation before any export.
 fn pre_write_gate(
     design: &datum_core::ir::Design,
@@ -1914,6 +1963,9 @@ fn pre_write_gate(
         joints.err().unwrap_or(ExitCode::SUCCESS),
         motion.err().unwrap_or(ExitCode::SUCCESS),
     );
+    if check_obligations {
+        code = combine_exit(code, misplaced(design, roots, source));
+    }
     if !design.spring_sites.is_empty() || datum_core::spring_statics::requested(design) {
         let physics = spring_report::check_roots(design, roots, source, Some((&report, &orders)));
         let force = if check_obligations {
@@ -3182,13 +3234,16 @@ fn run_assembly(
         design: (file.file_name()).map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         reads: result.asset_paths.iter().map(|a| a.file.clone()).collect(),
     };
+    // Known before anything is built. (Said with the other requirements, below.)
+    let misplaced = writes && placed(design, &roots).has_hard_failure();
     let mut code = ExitCode::SUCCESS;
     for (i, t) in targets.iter().enumerate() {
         let asked = machine::Asked {
             poses,
             step: output,
             bodies: bodies.map(|dir| (dir, &own)),
-            number: i + 1,
+            number: emit_number(design, t.root),
+            misplaced,
         };
         if several {
             report::line(format_args!("== assembly `{}` ==", t.name));
@@ -3220,6 +3275,7 @@ fn run_assembly(
                 i,
                 support,
                 poses,
+                asked.number,
             );
             verdict_cache::Unit::new(
                 "assembly",
@@ -3260,6 +3316,9 @@ fn run_assembly(
         code = beside_a_write(measured, code);
     }
     datum_core::ride_assembly::note("assembly: total", t_front);
+    if misplaced {
+        report::error(MISPLACED);
+    }
     spring_report::written_exit(beside_a_write(status_exit(support), code))
 }
 
@@ -3285,6 +3344,12 @@ fn requirements(
         datum_core::ride_assembly::note("assembly: the requirements", t_phase);
         code
     }))
+}
+
+/// Which `emit` of the program made it, from 1, as the requirements about places name it.
+fn emit_number(design: &datum_core::ir::Design, root: Option<datum_core::ir::ShapeId>) -> usize {
+    let of = root.and_then(|r| design.emit_numbers.get(&r));
+    of.copied().unwrap_or(1)
 }
 
 /// One assembly `datum assembly` analyses: an emitted deliverable's name and shape
@@ -3938,8 +4003,11 @@ fn report_checks(
             springs.err().unwrap_or(ExitCode::SUCCESS),
         );
     }
-    let refused = unwritten != ExitCode::SUCCESS;
+    let refused = unwritten != ExitCode::SUCCESS || asked.misplaced;
     let written = asked.bodies.map(|into| {
+        if asked.misplaced {
+            return Err("a part is not where it is required to be".to_string());
+        }
         if refused {
             return Err("a check that files have to pass did not pass".to_string());
         }
@@ -6416,7 +6484,7 @@ fn discharge_obligations_with_backend(
         let turns: Vec<datum_core::Diagnostic> = report
             .warnings
             .iter()
-            .filter(|w| matches!(w.code.as_deref(), Some("W0771" | "W0816")))
+            .filter(|w| matches!(w.code.as_deref(), Some("W0771" | "W0816" | "W0817")))
             .cloned()
             .collect();
         report::diagnostics(&turns, source);
@@ -6568,15 +6636,30 @@ fn obligation_diagnostics(
 #[cfg(not(feature = "occt"))]
 fn discharge_obligations(
     design: &datum_core::ir::Design,
-    _source: &SourceMap,
-    _within: Within,
+    source: &SourceMap,
+    within: Within,
     _fem: bool,
-    _roots: &[datum_core::ir::ShapeId],
+    roots: &[datum_core::ir::ShapeId],
 ) -> ExitCode {
-    let n = design.obligations.len();
-    if n == 0 {
+    if design.obligations.is_empty() {
         report::line("OK: no obligations to discharge");
         return ExitCode::SUCCESS;
+    }
+    // Where a part is needs no kernel.
+    let placed = placed(design, roots);
+    if !placed.results.is_empty() {
+        print_obligation_results(&placed, source, within);
+    }
+    let n = design
+        .obligations
+        .len()
+        .saturating_sub(placed.results.len());
+    if placed.has_hard_failure() {
+        report::error("one or more obligations FAILED");
+        return ExitCode::FAILURE;
+    }
+    if n == 0 {
+        return status_exit(placed.status());
     }
     let (plural, verb) = if n == 1 { ("", "is") } else { ("s", "are") };
     report::error(format_args!(
