@@ -3612,7 +3612,8 @@ between them by the bodies' proven motion bounds — the bodies' boxes (axis-ali
 part's own frame, oriented: a separating-axis gap) when they are at least 1 mm apart, the
 kernel separation when they come closer (`0` also for a body wholly inside another) — a contact or overlap at some phase is `E0759`. A WHEEL turns with the chain in this check. Over
 a pattern period, datum checks each wheel part for symmetry under the period's turn
-(`m` tooth angles) by measuring its overlap with a rotated copy. It can certify an
+(`m` tooth angles) by measuring its overlap with a rotated copy (at most 0.01 mm³ may be missing,
+however large the wheel, so a small lug counts). It can certify an
 asymmetric part by a cylinder around its core plus its symmetric outer body, or by the
 envelope of all its turns. When those bounds cannot prove clearance, every pair involving
 that part is checked over the complete circulation with its actual geometry. A wheel whose teeth hit the links (a
