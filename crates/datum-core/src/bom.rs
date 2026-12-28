@@ -25,6 +25,7 @@
 //! This is PURE [`crate`] (no OCCT, no I/O): a standard part is a norm reference, not
 //! a fabrication model, so the BOM needs no geometry kernel.
 
+use crate::fitted::Piece;
 use crate::ir::{Design, Process, StandardPart};
 use crate::material::WireMaterialId;
 use crate::places::{Counted, Item};
@@ -141,11 +142,7 @@ impl Bom {
         // A loose purchased item, which no connector installs, counts once.
         let mut referenced = vec![false; design.standard_parts.len()];
         for connector in &design.connectors {
-            let panel_nut = connector.panel_nut.and_then(|n| match n.nut {
-                crate::ir::NutRef::Standard(index) => Some(index),
-                crate::ir::NutRef::Solid(_) => None,
-            });
-            for index in connector.bought().chain(panel_nut) {
+            for index in crate::fitted::of(connector).filter_map(Piece::bought) {
                 if let Some(seen) = referenced.get_mut(index) {
                     *seen = true;
                 }
