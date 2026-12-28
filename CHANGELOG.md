@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.46.10.1] - 2026-12-28
+## [0.46.13.0] - 2026-12-28
 
 ### Fixed
 
@@ -13,6 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   locators are no longer decides anything.
 - **A part is no longer called held** where only a thin end of the pin is left in a hub with a slot, or where the play lets it move past its stop. What
   cannot be shown is `INDETERMINATE` (exit 3, the part's line starts with `UNPROVEN`) and says why.
+
+## [0.46.11.0] - 2026-12-28
+
+### Fixed
+
+- **A test of the viewer's log no longer fails now and then** (#401). It turned pull requests red that had nothing to do with it.
 
 ## [0.46.10.0] - 2026-12-28
 
