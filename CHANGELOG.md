@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.39.0] - 2026-12-28
+
+### Changed
+
+- **A connector that joins nothing in the machine is told, not dropped.** Every call of a builder function makes a new shape. A design that calls
+  `hole()` once in the `cut` and again in the `bolt(…)` line has a bolt between two shapes that are in no part; `datum assembly` left it out and said
+  "all fasteners reachable". It is `E0368` now, with the part that has the equal shape and the repair: bind the shape once with `let` (#490).
+- A connector on a shape that no part has and that equals none is the warning `W0368`, and `datum bom` lists nothing for it.
+- `datum assembly` and `datum verify` say how many connectors join parts that the file does not emit; these are not checked.
+
 ## [0.46.38.0] - 2026-12-28
 
 ### Fixed
