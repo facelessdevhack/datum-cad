@@ -1107,7 +1107,7 @@ mod tests {
             ("attach(base.s, servo.s); place(servo);", false),
             // (A pump on a rail of the machine is a part of it; the machine may slide on a bought one.)
             ("rail(base.s, servo.s, 0mm, 1mm);", false),
-            ("pivot(arm.s, servo.s, 0deg, 10deg);", false),
+            ("rail(arm.s, servo.s, 0mm, 1mm);", false),
             ("rail(servo.s, base.s, 0mm, 1mm);", true),
         ] {
             let all: &[usize] = if wanted { &[3] } else { &[] };
