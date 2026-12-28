@@ -547,6 +547,10 @@ fn csv(file: &Path, include_retired: bool, output: Option<&Path>) -> ExitCode {
                     ));
                 }
             }
+            if let Err(why) = crate::writes::keep_sources(file, &[out.to_path_buf()], "file") {
+                crate::report::refused("E0510", format_args!("{why} — nothing was written"));
+                return ExitCode::FAILURE;
+            }
             let dir = out
                 .parent()
                 .filter(|d| !d.as_os_str().is_empty())

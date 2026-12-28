@@ -871,6 +871,7 @@ pub(crate) fn write_wrapper(
 /// plans with the tunable arguments on them. The files written.
 #[cfg(feature = "occt")]
 pub(crate) fn render(
+    design: &Path,
     target: &Target,
     sets: &BTreeMap<String, Quantity>,
     dir: &Path,
@@ -954,6 +955,12 @@ pub(crate) fn render(
     let io = |path: &Path, e: std::io::Error| {
         Fail::usage(format!("cannot write `{}`: {e}", path.display()))
     };
+    let targets: Vec<PathBuf> = pictures.iter().map(|(name, _)| dir.join(name)).collect();
+    crate::writes::keep_sources(design, &targets, "folder").map_err(|why| Fail {
+        found: None,
+        why: format!("[E0510] {why} — nothing was written to `{}`", dir.display()),
+        exit: 1,
+    })?;
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     (pictures.into_iter())
         .map(|(name, png)| {

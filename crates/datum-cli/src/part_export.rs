@@ -177,7 +177,7 @@ pub fn export_parts(
     roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
     plan: &PartPlan,
-    dir: &Path,
+    (dir, entry): (&Path, &Path),
     options: crate::StlOptions,
     checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
@@ -326,7 +326,7 @@ pub fn export_parts(
         roots,
         source,
         (&lowered, &plan.assemblies, &plan.print_sets, checks),
-        dir,
+        (dir, entry),
         options,
     )?;
     warnings.extend(written.warnings);
@@ -356,7 +356,7 @@ pub fn export_parts(
     _roots: &[ShapeId],
     _source: &datum_core::diag::SourceMap,
     _plan: &PartPlan,
-    _dir: &Path,
+    _dir: (&Path, &Path),
     _options: crate::StlOptions,
     _checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
@@ -415,7 +415,7 @@ fn write_part_files(
         &[PlannedPrintSet],
         ExportChecks,
     ),
-    dir: &Path,
+    (dir, entry): (&Path, &Path),
     options: crate::StlOptions,
 ) -> Result<Written, ExportError> {
     // D13 — nothing may be written before the gate admits the design.
@@ -452,7 +452,7 @@ fn write_part_files(
         backend,
         (design, step_design, step_handles),
         (lowered, assemblies, print_sets),
-        dir,
+        (dir, entry),
         options,
     )
     .map_err(stage_error);
@@ -523,7 +523,7 @@ fn stage_and_commit(
     backend: &mut impl datum_core::geom::GeometryBackend,
     (design, step_design, step_handles): StepSource<'_>,
     (lowered, assemblies, print_sets): (&[LoweredPart<'_>], &[PlannedAssembly], &[PlannedPrintSet]),
-    dir: &Path,
+    (dir, entry): (&Path, &Path),
     options: crate::StlOptions,
 ) -> Result<Written, StageError> {
     // A 3MF in the way that datum did not write — a slicer saves its project (supports,
@@ -531,7 +531,7 @@ fn stage_and_commit(
     // is meshed or staged, and checked again right before the commit (meshing takes a while,
     // the slicer may save meanwhile).
     foreign_3mf(dir, print_sets)?;
-    let staging = Staging::new(dir)?;
+    let staging = Staging::new(dir, entry)?;
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
     let mut warnings = Vec::new();
@@ -1087,6 +1087,8 @@ fn foreign_3mf(dir: &Path, print_sets: &[PlannedPrintSet]) -> Result<(), String>
 /// not put a user's file back — then it is kept and named.
 pub(crate) struct Staging {
     dir: PathBuf,
+    /// Whose sources no commit writes over or removes.
+    design: PathBuf,
     staging: tempfile::TempDir,
     /// Where the files are staged.
     pub(crate) new_dir: PathBuf,
@@ -1095,7 +1097,7 @@ pub(crate) struct Staging {
 
 impl Staging {
     /// A staging directory in `dir` (which must exist). `Err`: the E0510 reason.
-    pub(crate) fn new(dir: &Path) -> Result<Staging, String> {
+    pub(crate) fn new(dir: &Path, design: &Path) -> Result<Staging, String> {
         let staging = tempfile::Builder::new()
             .prefix(".datum-export-")
             .tempdir_in(dir)
@@ -1113,6 +1115,7 @@ impl Staging {
         }
         Ok(Staging {
             dir: dir.to_path_buf(),
+            design: design.to_path_buf(),
             staging,
             new_dir,
             old_dir,
@@ -1135,6 +1138,9 @@ impl Staging {
         removed: &[PathBuf],
     ) -> Result<(), String> {
         let untouched = || format!("nothing was written to `{}`", self.dir.display());
+        let touched: Vec<PathBuf> = targets.iter().chain(removed).cloned().collect();
+        crate::writes::keep_sources(&self.design, &touched, "folder")
+            .map_err(|why| format!("{why} — {}", untouched()))?;
         match commit_staged(&self.new_dir, &self.old_dir, targets, removed) {
             Ok(()) => Ok(()),
             Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
@@ -1165,7 +1171,7 @@ impl Staging {
 /// were and a `dir` this call created is removed again when left empty. Returns the written
 /// paths, in order, and the removed ones. The caller runs the pre-write gate first.
 pub(crate) fn write_files(
-    dir: &Path,
+    (dir, design): (&Path, &Path),
     files: &[(String, &[u8])],
     stale: &dyn Fn(&str) -> bool,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ExportError> {
@@ -1179,7 +1185,7 @@ pub(crate) fn write_files(
         code: std::process::ExitCode::from(2),
     })?;
     let staged = || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
-        let staging = Staging::new(dir)?;
+        let staging = Staging::new(dir, design)?;
         for (name, contents) in files {
             let p = staging.new_dir.join(name);
             std::fs::write(&p, contents).map_err(|e| {
@@ -1325,6 +1331,33 @@ mod tests {
     use std::collections::BTreeSet;
 
     // The stem rules' own tests live with them (`datum_core::part_plan`).
+
+    /// What an export would remove as its own, the design may import by now.
+    #[test]
+    fn a_stale_file_that_the_design_imports_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let design = dir.path().join("d.datum");
+        std::fs::write(
+            &design,
+            "import_geometry was \"was.stl\";\nfn main() { emit box(1mm, 1mm, 1mm); }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("was.stl"), "the user's").unwrap();
+        let new: [(String, &[u8]); 1] = [("new.txt".into(), b"new")];
+        let stale = |name: &str| name == "was.stl";
+        let refused = write_files((dir.path(), &design), &new, &stale).unwrap_err();
+        assert!(
+            refused.message.starts_with("[E0510]"),
+            "{}",
+            refused.message
+        );
+        assert!(refused.message.contains("was.stl` is read by the design"));
+        assert_eq!(
+            std::fs::read(dir.path().join("was.stl")).unwrap(),
+            b"the user's"
+        );
+        assert!(!dir.path().join("new.txt").exists());
+    }
 
     fn plan_of(src: &str) -> PartPlan {
         let r = datum_core::pipeline::compile(src);

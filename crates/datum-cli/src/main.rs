@@ -83,6 +83,7 @@ mod spring_report;
 mod threemf;
 mod verdict_cache;
 mod web_assets;
+mod writes;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the
 /// geometry build failed, or the kernel-free path cannot measure), so the design
@@ -1311,19 +1312,24 @@ pub(crate) fn compile_changed(
             ),
         }
     };
+    on_compile_stack(compile)
+}
+
+/// Run `f` on a thread with a [`COMPILE_STACK_BYTES`] stack.
+pub(crate) fn on_compile_stack<R: Send>(f: impl Fn() -> R + Sync) -> R {
     let spawned = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("datum-compile".into())
             .stack_size(COMPILE_STACK_BYTES)
-            .spawn_scoped(scope, compile)
+            .spawn_scoped(scope, &f)
             .map(|handle| handle.join())
     });
     match spawned {
         Ok(Ok(result)) => result,
         // A panic inside the pipeline is re-raised here unchanged.
         Ok(Err(panic)) => std::panic::resume_unwind(panic),
-        // The thread could not be spawned: compile on this thread instead.
-        Err(_) => compile(),
+        // The thread could not be spawned: run on this thread instead.
+        Err(_) => f(),
     }
 }
 
@@ -1532,7 +1538,7 @@ fn run_configure(
 
     // `--render <dir>`: write PNGs of the views and exit (no window, no wrapper).
     if let Some(dir) = render {
-        return run_configure_render(&target, &set_pins, dir);
+        return run_configure_render(file, &target, &set_pins, dir);
     }
 
     // Default: the viewer with a parameter panel. It starts from the pins of an existing
@@ -1590,11 +1596,12 @@ fn open_configure_viewer(
 /// Write PNGs of the part and its plans to `dir`.
 #[cfg(feature = "occt")]
 fn run_configure_render(
+    file: &Path,
     target: &configure::Target,
     sets: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
     dir: &Path,
 ) -> ExitCode {
-    match configure::render(target, sets, dir) {
+    match configure::render(file, target, sets, dir) {
         Ok(written) => {
             for p in &written {
                 println!("wrote {}", p.display());
@@ -1608,6 +1615,7 @@ fn run_configure_render(
 /// Without the OCCT backend there is no geometry to render.
 #[cfg(not(feature = "occt"))]
 fn run_configure_render(
+    _file: &Path,
     _target: &configure::Target,
     _sets: &std::collections::BTreeMap<String, datum_core::units::Quantity>,
     _dir: &Path,
@@ -1692,6 +1700,9 @@ fn run_build(
         Ok(e) => e,
         Err(code) => return code,
     };
+    if let Err(code) = keep_sources(file, &[output.to_path_buf()]) {
+        return code;
+    }
 
     // Surface every deliverable + its effective process (the M6 per-part process)
     // alongside the export.
@@ -1778,6 +1789,14 @@ fn run_build(
     } else {
         code
     }
+}
+
+/// [`writes::keep_sources`] for a command that writes single files.
+fn keep_sources(design: &Path, targets: &[PathBuf]) -> Result<(), ExitCode> {
+    writes::keep_sources(design, targets, "file").map_err(|why| {
+        report::refused("E0510", format_args!("{why} — nothing was written"));
+        ExitCode::FAILURE
+    })
 }
 
 /// Decide WHICH emitted deliverable a single `-o` should export (BUG D2: `emit`
@@ -2406,7 +2425,7 @@ fn run_export(
         &emit_roots(&result),
         &source,
         &plan,
-        output,
+        (output, file),
         options,
         part_export::ExportChecks {
             obligations: check_obligations,
@@ -2721,6 +2740,18 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
         report::error("internal: compile succeeded but produced no IR to simulate");
         return ExitCode::from(2);
     };
+    // The load cases name the files: any `.vtu` there may be written.
+    if let Some(dir) = output {
+        let mut there: Vec<PathBuf> = (std::fs::read_dir(dir).into_iter().flatten())
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|e| e == "vtu"))
+            .collect();
+        there.sort();
+        if let Err(why) = writes::keep_sources(file, &there, "folder") {
+            report::refused("E0510", format_args!("{why} — nothing was written"));
+            return ExitCode::FAILURE;
+        }
+    }
     #[cfg(feature = "occt")]
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
@@ -3061,7 +3092,10 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         return report::rejected(&result, &source, &filename);
     }
     report::diagnostics(&result.diagnostics, &source);
-    if output.is_some() {
+    if let Some(out) = output {
+        if let Err(code) = keep_sources(file, &[out.to_path_buf()]) {
+            return code;
+        }
         if let Err(code) = names_gate(&result, &source) {
             return code;
         }
@@ -4147,6 +4181,10 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
         Err(code) => return code,
     };
 
+    if let Err(code) = keep_sources(file, &[output.to_path_buf()]) {
+        return code;
+    }
+
     // The title block names the SINGLE selected deliverable (amendment F): its `emit`
     // name, not the `describe_deliverables` sentence. `select_export_target` guaranteed
     // exactly one emit, so the slice has exactly one element here. Its span localizes a
@@ -4382,7 +4420,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
         // the declared connectors. Its give-ups are INDETERMINATE (exit 3), distinct from a
         // hard failure (exit 1) — a genuinely un-inferrable assembly is not a tool error.
         if infer {
-            return match robot_plan_infer(design, &result, output, &source) {
+            return match robot_plan_infer(design, &result, (file, output), &source) {
                 Ok(message) => {
                     println!("{message}");
                     ExitCode::SUCCESS
@@ -4404,7 +4442,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
             report::note(format_args!("the plan is for `{}`", t.name));
         }
         let design = datum_core::joint::scoped_design(design, target.and_then(|t| t.root));
-        match robot_plan(&design, output, &source) {
+        match robot_plan(&design, (file, output), &source) {
             Ok(message) => {
                 println!("{message}");
                 ExitCode::SUCCESS
@@ -4416,6 +4454,26 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
             }
         }
     }
+}
+
+/// [`writes::keep_sources`] for every file of a robot plan, before the first is written.
+#[cfg(feature = "occt")]
+fn keep_plan_sources(
+    design: &Path,
+    output: &Path,
+    manifest: &datum_core::robot_plan::Manifest,
+) -> Result<(), Vec<datum_core::Diagnostic>> {
+    let parts = (manifest.parts.iter()).flat_map(|p| [&p.image, &p.grab_image]);
+    let steps = manifest.steps.iter().map(|s| &s.image);
+    let targets: Vec<PathBuf> = (parts.chain(steps))
+        .chain([&manifest.start_image])
+        .map(|name| output.join(name))
+        .chain([output.join("plan.json")])
+        .collect();
+    writes::keep_sources(design, &targets, "folder").map_err(|why| {
+        let why = format!("{why} — nothing was written to `{}`", output.display());
+        vec![datum_core::Diagnostic::error(why, datum_core::Span::new(0, 0)).with_code("E0510")]
+    })
 }
 
 /// Build the robot-plan manifest, render one own-frame shaded sheet per sub-part (with its
@@ -4431,7 +4489,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
 #[cfg(feature = "occt")]
 fn robot_plan(
     design: &datum_core::ir::Design,
-    output: &Path,
+    (file, output): (&Path, &Path),
     source: &SourceMap,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly::{build_graph, solve};
@@ -4453,6 +4511,8 @@ fn robot_plan(
     let manifest = build_manifest(design, &graph, &solved, &mut backend).map_err(|d| vec![d])?;
     let mut painter = datum_render::pictures::Painter::new()
         .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
+
+    keep_plan_sources(file, output, &manifest)?;
 
     // The output DIRECTORY (created if missing) receives plan.json + the per-part sheets.
     std::fs::create_dir_all(output).map_err(|e| {
@@ -4673,7 +4733,7 @@ struct InferError {
 fn robot_plan_infer(
     design: &datum_core::ir::Design,
     result: &CompileResult,
-    output: &Path,
+    (file, output): (&Path, &Path),
     source: &SourceMap,
 ) -> Result<String, InferError> {
     use datum_core::assembly::{AssemblyGraph, SolveResult, SubPart, Transform};
@@ -4900,6 +4960,11 @@ fn robot_plan_infer(
 
     // Render the sheets + build-sequence images + plan.json exactly as the declared path does,
     // driving the CANONICAL-FRAME member handles (which already carry their world poses).
+    keep_plan_sources(file, output, &manifest).map_err(|diags| InferError {
+        code: ExitCode::FAILURE,
+        diags,
+        message: "error: robot-plan --infer wrote nothing".to_string(),
+    })?;
     write_infer_plan(&mut backend, &manifest, &base_handles, output, span)
 }
 

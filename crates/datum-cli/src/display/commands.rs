@@ -337,6 +337,7 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     let format = SheetFormat::of(&a.output).map_err(usage)?;
     let mut out = own_stdout()?;
     exists(&a.file)?;
+    keep_sources(&a.file, std::slice::from_ref(&a.output))?;
     let args = BuildArgs::default();
     let compiled = compile(&a.file, &args);
     // One file is one deliverable, as for every other drawing. A design with errors has fewer.
@@ -412,6 +413,14 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Before anything is written over a file of the design.
+fn keep_sources(design: &Path, targets: &[std::path::PathBuf]) -> Result<(), Failed> {
+    crate::writes::keep_sources(design, targets, "file").map_err(|why| Failed {
+        code: 1,
+        why: format!("[E0510] {why} — nothing was written"),
+    })
+}
+
 fn run_lookup(a: &LookupArgs) -> Result<ExitCode, Failed> {
     let mut out = own_stdout()?;
     let mut exact = build_here(&a.file)?;
@@ -433,6 +442,11 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
     if !png.is_some_and(|e| e.eq_ignore_ascii_case("png")) {
         return Err(usage("a picture with `--color-by` is a .png"));
     }
+    let targets: Vec<_> = std::iter::once(&a.output)
+        .chain(&a.legend)
+        .cloned()
+        .collect();
+    keep_sources(&a.file, &targets)?;
     let section = match a.sections.as_slice() {
         [] => None,
         [one] => {
