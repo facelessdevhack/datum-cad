@@ -1018,20 +1018,20 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
 - ``it runs into part #… , but the finished geometry does not show …``: the guide cannot be measured
   (a groove the carriage can lift out of, a pin that is not on the locator's axis). Give the guide a shape
   that holds the part sideways, or put the locator on the axis of the pin.
-- ``… but its locators declare only …mm of guide``: the same, and the stop lies past the locator. Make
-  the locator as long as the guide.
-- ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the groove
-  is no longer shown to hold the carriage. Move the stop nearer or make the groove longer.
+- ``… but its locators declare only …mm of guide`` (a `pivot` or a `slide`): the same, and the stop lies
+  past the locator. Make the locator as long as the guide.
+- ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the guide
+  of a `rail` is no longer shown to hold the carriage. Move the stop nearer or make the guide longer.
+- ``… its guide leaves it free to turn, and turned it may pass what is in its way``: a `rail` on a round
+  guide only. Key it, give it a second guide, or make the stop round about the axis.
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.
 - ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
   the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
-  guides it; for a `rail` the play of its carriage in the groove or on the bar, and how far that lets it
-  turn about the way: far from the guide that is more). Make the stop reach farther over the part, or all
-  round it.
-- ``… it is not shown how far its guide lets it move and turn to the side there …``: the play of a `rail`'s
-  carriage is not measured up to that stop. Give the guide the same section all along.
+  guides it; for a `rail` the play of its carriage in the groove, on the bar or under the keepers, and how
+  far that lets it turn about the way: far from the guide that is more). Make the stop reach farther over
+  the part, or all round it.
 - ``… with its `pivot` turned by …deg from where it is drawn it may pass that stop``: at that angle nothing
   was seen in its way, but the way off is not certified free. Make the stop round about the axis or wide
   enough for every angle, or give the `pivot` the range it has.
@@ -1070,8 +1070,9 @@ direction the track's own). It is retained only where that carriage is: stopped 
 that is not proven held itself, it is `INDETERMINATE`. **Fix:** an end wall or a stop on the track,
 mounted after the two are threaded together.
 
-A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
-measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
+A rail's carriage is proven held only as far as no way out of the play of its guide is seen, moved
+sideways or turned about its way, at every place of the slide; that length is a lower bound. A stop
+within it that is in the way of all that play holds the carriage. A stop met
 beyond it, before the carriage is clear of the parts round it, is `INDETERMINATE` (unproven, never a
 pass), not this error. With nothing in the way at all, the carriage slides off (`E0366`).
 

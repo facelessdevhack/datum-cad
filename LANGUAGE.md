@@ -3898,9 +3898,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
   (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
   LENGTH is measured on the finished geometry: a pin inside the hub's bore, a rod inside the
-  carriage's bore, or the carriage's tenon held in a groove (a rail: measured in sections across
-  the axis wherever the frame sits, not from the interfaces' `d` — the tenon must span the
-  groove's neck, e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck). Pin, guide, bore and
+  carriage's bore, or whatever holds a `rail`'s carriage sideways: a tenon in a groove that is
+  wider than the groove's neck (e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck), a sled that
+  goes round a bar, a flat carriage between two walls under two keepers. For a `rail` neither the
+  side that is named first, nor the place of the locators, nor the interfaces' `d` changes that. Pin, guide, bore and
   carriage are each read over everything rigidly fixed to them (`glue`, `attach`, `screw`,
   `bolt`, …): a groove with glued-on lips, or a separate shaft that reaches into the bearing on
   the declared axis, counts whole. What hangs on a moving joint does not count. The locators only
@@ -3911,7 +3912,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
   The play of a `rail`'s guide lets its carriage move sideways and turn a little about the way: a stop
-  that catches it by less than that is INDETERMINATE.
+  that catches it by less than that is INDETERMINATE. A guide that leaves the turn free (one round rod,
+  with the locators on its axis) is taken at the `rail`'s word that something else holds it.
   Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
   beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only

@@ -62,8 +62,6 @@ const SLIT_STEPS: usize = 4;
 /// How far (mm) a pin must reach into a bore to be in it at all, and how much wider than an
 /// opening it must be not to pass (the accepted geometry tolerance).
 const OVERLAP_MM: f64 = 1e-3;
-/// Up to this much wider than its pin (mm, in radius) a bore is a fit ([`Rod::is_a_fit`]).
-const CLOSE_MM: f64 = 0.5;
 /// The ways out of a hub [`Rod::off`] looks at, how far (mm) past the last ray that meets the pin
 /// it looks for the pin's end, and the common volume (mm³) that is none.
 const WAYS_OUT: usize = 8;
@@ -276,7 +274,7 @@ impl Rod {
     /// `radii` of pin and bore; `all`: the boxes of the whole assembly. `None` without exact rays.
     ///
     /// A ray that cannot be read counts as no material, so both are under-read.
-    fn read(
+    pub(super) fn read(
         backend: &mut impl GeometryBackend,
         (pin, hub): (&Body, &Body),
         frame: Transform,
@@ -333,14 +331,6 @@ impl Rod {
                 .collect(),
             met: merge_spans(in_pin.iter().flatten().copied().collect()),
         })
-    }
-
-    /// The play the rays show of a round pin in a whole bore [`CLOSE_MM`] wider.
-    fn fit(&self) -> f64 {
-        let r = self.radii.0.min(self.radii.1);
-        let wall = r + CLOSE_MM + WALL_MM;
-        let half = half_opening(wall, 1, WALL_RAYS);
-        play(wall, half, disc(PIN_RINGS[0] * r)).unwrap_or(0.0)
     }
 
     /// The moves of the hub, relative to the pin, over which one disc of the pin is held in one ring
@@ -418,11 +408,6 @@ impl Rod {
             there.map(|h| h.2).reduce(f64::min)
         };
         at.windows(2).filter_map(least).fold(0.0, f64::max)
-    }
-
-    /// Whether the pin has no more play in the hub, where it stands, than a fit leaves it.
-    pub(super) fn is_a_fit(&self) -> bool {
-        self.room(0.0).is_some_and(|room| room <= self.fit())
     }
 
     /// The pin's frame in the world.

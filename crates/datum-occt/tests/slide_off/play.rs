@@ -30,10 +30,12 @@ fn deep(a: &Piece, b: &Piece) -> f64 {
 /// The carriage's place across the way: moved by `y` and `z` (mm), turned by the third (rad).
 type At = [f64; 3];
 
-/// The sections of a guide, of the carriage on it and of a stop further on, all the same along the way.
+/// The sections of a guide, of the carriage on it and of a stop further on, all the same along the way,
+/// but for a guide that is wider further on.
 struct Drawn {
     kind: &'static str,
     guide: Vec<Piece>,
+    wider: Option<Vec<Piece>>,
     carriage: Vec<Piece>,
     stop: Piece,
     /// The middle of what is held, and the play (mm) there.
@@ -132,6 +134,17 @@ fn tenon(r: &mut Random) -> Drawn {
     let head = low + high - up;
     let tall = top + r.mm(4.0, 15.0);
     let out = wide + 8.0;
+    let guide = |more: f64| {
+        let (wide, neck, under) = (wide + more, neck + more, 5.0 + high + more);
+        vec![
+            slab((-out, out), (0.0, 5.0)),
+            slab((wide, out), (4.0, top)),
+            slab((-out, -wide), (4.0, top)),
+            slab((neck, out), (under, top)),
+            slab((-out, -neck), (under, top)),
+        ]
+    };
+    let more = r.mm(0.05, 0.8);
     let mut carriage = vec![
         slab((side - wide, wide - side), (low, head)),
         slab(
@@ -145,13 +158,7 @@ fn tenon(r: &mut Random) -> Drawn {
     }
     Drawn {
         kind: "tenon",
-        guide: vec![
-            slab((-out, out), (0.0, 5.0)),
-            slab((wide, out), (4.0, top)),
-            slab((-out, -wide), (4.0, top)),
-            slab((neck, out), (5.0 + high, top)),
-            slab((-out, -neck), (5.0 + high, top)),
-        ],
+        guide: guide(0.0),
         carriage,
         stop: Vec::new(),
         middle: [0.0, 0.5 * (low + head)],
@@ -159,6 +166,7 @@ fn tenon(r: &mut Random) -> Drawn {
         round: None,
         thick: None,
         glued: 0,
+        wider: r.one_in(2).then(|| guide(more)),
     }
 }
 
@@ -194,6 +202,7 @@ fn dovetail(r: &mut Random) -> Drawn {
         round: None,
         thick: None,
         glued: 0,
+        wider: None,
     }
 }
 
@@ -227,6 +236,7 @@ fn grip(r: &mut Random) -> Drawn {
         round: None,
         thick: None,
         glued: 0,
+        wider: None,
     }
 }
 
@@ -263,6 +273,7 @@ fn bore(r: &mut Random) -> Drawn {
         round: None,
         thick: r.one_in(2).then(|| 2.0 * high.min(wide)),
         glued: 0,
+        wider: None,
     }
 }
 
@@ -306,6 +317,7 @@ fn flat(r: &mut Random) -> Drawn {
         round: None,
         thick: None,
         glued: if r.one_in(2) { 2 } else { 0 },
+        wider: None,
     }
 }
 
@@ -353,6 +365,7 @@ fn keyhole(r: &mut Random) -> Drawn {
         round: Some([wide, thin]),
         thick: None,
         glued: 0,
+        wider: None,
     }
 }
 
@@ -421,7 +434,13 @@ fn machines(d: &mut Drawn, r: &mut Random) -> [String; 2] {
     };
     let from = -len - back;
     let own = d.guide.len() - d.glued;
-    let mut base = all(&d.guide[..own], (from - 1.0, 90.0));
+    // The guide is wider from here on: where the carriage is out of the narrow part at the stop, that
+    // is what is left to hold it.
+    let narrow = d.wider.as_ref().map(|_| r.mm(0.0, 0.6 * len + gap));
+    let mut base = all(&d.guide[..own], (from - 1.0, narrow.unwrap_or(90.0)));
+    if let Some((wider, at)) = d.wider.as_ref().zip(narrow) {
+        base.extend(all(wider, (at, 90.0)));
+    }
     if let Some([channel, _]) = d.round {
         let lip = &d.guide[d.guide.len() - 2];
         let (slot, out, top) = (lip[0][0], lip[1][0], lip[2][1]);
@@ -489,6 +508,11 @@ fn machines(d: &mut Drawn, r: &mut Random) -> [String; 2] {
     if glue {
         fixed += &glued("base", "stop", 9, "0mm, 0mm, 5mm");
     }
+    if let Some((wider, at)) = d.wider.take().zip(narrow) {
+        if gap - len >= at {
+            d.guide = wider;
+        }
+    }
     // The locators lie anywhere, are as long as they like and turned as they like, not the same in both.
     [0, 1].map(|way| {
         let (mut y, mut z) = (r.mm(-10.0, 10.0), d.middle[1] + r.mm(-8.0, 8.0));
@@ -541,21 +565,26 @@ fn wrong(seed: u64) -> Option<String> {
     let right = |s: &(Status, String)| match s.0 {
         Pass => least > -near,
         Fail => least <= near,
-        Indeterminate => true,
+        Indeterminate => least <= SURE_MM,
     };
-    (!said.iter().all(right))
-        .then(|| format!("{} {seed}: {least:.3}: {said:?}\n{}", d.kind, sources[0]))
+    let same = said[0].0 == said[1].0 && said.iter().all(right);
+    (!same).then(|| format!("{} {seed}: {least:.3}: {said:?}\n{}", d.kind, sources[0]))
 }
 
-// Value: protects=a stop holds a carriage only where it is in the way at every place and turn across
-// the way that the play in its guide leaves it: tenons, dovetails, round tenons, grips round a T-bar,
-// closed bores round a flat bar and flat carriages under two keepers (glued on or not), stops of any
-// height and reach, against a search over those places; fails_when=a stop is counted that the carriage
-// passes moved or turned in its play (issue #470); why_new=the play in a groove was not looked at;
-// seam=none; no_claim=a carriage whose guide is not shown to hold it, and one that tilts along its way
-// (issue #409)
+/// A stop that catches a carriage by more than this (mm) wherever that can be holds it.
+const SURE_MM: f64 = 0.15;
+
+// Value: protects=a stop holds a carriage where, and only where, it is in the way at every place and
+// turn across the way that the play in its guide leaves it, and neither the side of the `rail` that is
+// named first nor the place of the locators changes that: tenons (also where the groove gets wider on
+// the way), dovetails, round tenons, grips round a T-bar, closed bores round a flat bar and flat
+// carriages under two keepers (glued on or not), stops of any height and reach, against a search over
+// those places; fails_when=a stop is counted that the carriage passes moved or turned in its play (issue
+// #470), or a machine is held with one side named first and not with the other (issue #489);
+// why_new=the play in a groove was not looked at; seam=none; no_claim=a stop that catches the carriage
+// by up to 0.15 mm more than its play, and one that tilts along its way (issue #409)
 #[test]
-fn a_stop_holds_a_carriage_only_beyond_its_play() {
+fn a_stop_holds_a_carriage_exactly_beyond_its_play() {
     let first = std::env::var("DATUM_SLIDE_OFF_SEED").ok();
     let first = first.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
     let wrong: Vec<String> = (first..first + cases()).filter_map(wrong).collect();
@@ -565,6 +594,16 @@ fn a_stop_holds_a_carriage_only_beyond_its_play() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// Whether the carriage `car` on the ground part `base` is held, `+x` and `-x`, with either of the two
+/// `ways` named first in its `rail`.
+fn either_way(body: &str, ways: [&str; 2], members: &str) -> [[(Status, String); 2]; 2] {
+    let of = |a: &str, b: &str| {
+        let rail = format!("    rail({a}, {b}, -0.1mm, 0.1mm);\n");
+        slides_off(&machine(&format!("{body}{rail}"), members), 0)
+    };
+    [of(ways[0], ways[1]), of(ways[1], ways[0])]
 }
 
 // Value: protects=the machine of issue #470: a stop that begins 0.1 mm beside the edge of a carriage
@@ -580,16 +619,98 @@ fn a_stop_within_the_play_of_a_groove_holds_nothing() {
     let car = fuse(slab(-15mm, 15mm, -10mm, 10mm, 5.2mm, 12mm), slab(-15mm, 15mm, -6mm, 6mm, 6mm, 30mm));
 "
         );
-        let rail = "    rail(provide(base.way, Fit { d: 6mm }, alongx(6mm, 30mm, -15mm, 0mm, 8mm)), provide(car.body, Fit { d: 6.2mm }, alongx(6.2mm, 30mm, -15mm, 0mm, 8mm)), -30mm, 30mm);\n";
-        let [on, back] = slides_off(&machine(&format!("{body}{rail}"), "base, car"), 0);
-        assert_eq!(back.0, Pass, "{}", back.1);
-        assert_eq!(
-            on.0,
-            if held { Pass } else { Indeterminate },
-            "{edge}: {}",
-            on.1
+        let ways = [
+            "provide(base.way, Fit { d: 6mm }, alongx(6mm, 30mm, -15mm, 0mm, 8mm))",
+            "provide(car.body, Fit { d: 6.2mm }, alongx(6.2mm, 30mm, -15mm, 0mm, 8mm))",
+        ];
+        for [on, back] in either_way(&body, ways, "base, car") {
+            assert_eq!(back.0, Pass, "{}", back.1);
+            assert_eq!(
+                on.0,
+                if held { Pass } else { Indeterminate },
+                "{edge}: {}",
+                on.1
+            );
+            let why = "moved to the side it may pass that stop";
+            assert_eq!(on.1.contains(why), !held, "{edge}: {}", on.1);
+        }
+    }
+}
+
+// Value: protects=the machines of issue #489: a sled that grips a T-bar, one with a closed bore round a
+// flat bar and a ring on a round rod are held whichever side the `rail` names first, and not by a stop
+// that they meet only after they have left the bar; fails_when=only a carriage that lies in its guide is
+// found to be held, not one that goes round it, or a stop counts past the end of the bar; why_new=the
+// capture was read one way round; seam=none; no_claim=none
+#[test]
+fn a_carriage_round_its_guide_is_held_whichever_side_is_named_first() {
+    let grip = |to: f64| {
+        format!("fuse(slab(0mm, 100mm, -20mm, 20mm, 0mm, 5mm), slab(0mm, {to}mm, -4mm, 4mm, 4mm, 10mm), slab(0mm, {to}mm, -8mm, 8mm, 10mm, 14mm), slab(0mm, 5mm, -20mm, 20mm, 4mm, 24mm), slab(100mm, 105mm, -20mm, 20mm, 0mm, 24mm))")
+    };
+    let flat = |to: f64| {
+        format!("move(union(fuse(slab(-5mm, 0mm, -30mm, 30mm, -18mm, 42mm), slab(-1mm, {to}mm, -20mm, 20mm, 6mm, 18mm)), slab(105mm, 110mm, -30mm, 30mm, -18mm, 42mm)), 0mm, 0mm, 0mm)")
+    };
+    let round = |to: f64| {
+        format!("move(union(fuse(slab(-5mm, 0mm, -30mm, 30mm, -18mm, 42mm), alongx(8mm, {to}mm, 0mm, 0mm, 12mm)), slab(105mm, 110mm, -30mm, 30mm, -18mm, 42mm)), 0mm, 0mm, 0mm)")
+    };
+    let sled = "cut(slab(10mm, 30mm, -14mm, 14mm, 6mm, 20mm), fuse(slab(5mm, 35mm, -4.6mm, 4.6mm, 5mm, 10mm), slab(5mm, 35mm, -8.6mm, 8.6mm, 9.4mm, 14.6mm)))";
+    let bored = "cut(slab(10mm, 30mm, -25mm, 25mm, 1mm, 23mm), slab(5mm, 35mm, -20.3mm, 20.3mm, 5.7mm, 18.3mm))";
+    let ring = "cut(alongx(20mm, 20mm, 10mm, 0mm, 12mm), alongx(8.4mm, 30mm, 5mm, 0mm, 12mm))";
+    let guides: [(&dyn Fn(f64) -> String, &str); 3] =
+        [(&grip, sled), (&flat, bored), (&round, ring)];
+    for (guide, car) in guides {
+        for (to, held) in [(98.0, true), (60.0, false)] {
+            let body = format!("    let base = {};\n    let car = {car};\n", guide(to));
+            let ways = [
+                "provide(base.way, Fit { d: 8mm }, alongx(8mm, 1mm, 10mm, 0mm, 12mm))",
+                "provide(car.body, Fit { d: 8.4mm }, alongx(8.4mm, 1mm, 10mm, 0mm, 12mm))",
+            ];
+            for [on, back] in either_way(&body, ways, "base, car") {
+                assert_eq!(back.0, Pass, "{car}: {}", back.1);
+                assert_eq!(on.0 == Pass, held, "{car} to {to}: {}", on.1);
+            }
+        }
+    }
+}
+
+// Value: protects=the flat carriages of issues #518 and #519 under the two lips of a room are held, with
+// a keep-out 10 mm beside the frame and without, and one that the lips do not cover is not;
+// fails_when=what is far from the guide, or how flat the carriage is, decides whether its guide is seen;
+// why_new=the capture was looked for from a few points of the carriage; seam=none; no_claim=none
+#[test]
+fn a_flat_carriage_under_two_lips_is_held_beside_a_keep_out_too() {
+    let keep_out = "    let room = reference(union(slab(-50mm, 150mm, 65mm, 70mm, 0mm, 60mm), slab(-50mm, 150mm, -70mm, -65mm, 0mm, 60mm)));
+    attach(provide(base.q, Fit { d: 1mm }, mark(50mm, 0mm, 1mm)), provide(room.q, Fit { d: 1mm }, mark(50mm, 0mm, 1mm)));
+";
+    let machines: [(f64, f64, f64, bool); 4] = [
+        (45.0, 4.0, 35.0, true),
+        (45.0, 4.0, 45.3, false),
+        (55.0, 3.0, 45.0, true),
+        (55.0, 3.0, 55.3, false),
+    ];
+    for (wide, high, slot, held) in machines {
+        let (out, room, neck) = (wide + 10.0, wide + 0.3, slot.min(wide - 10.0) - 0.5);
+        let top = 5.6 + high;
+        let end = "slab(95mm, 115mm, -150mm, 150mm, -1mm, 59mm)";
+        let body = format!(
+            "    let whole = cut(slab(0mm, 100mm, -{out}mm, {out}mm, 0mm, {}mm), union(slab(5mm, 95mm, -{room}mm, {room}mm, 5mm, {top}mm), slab(5mm, 95mm, -{slot}mm, {slot}mm, 5mm, 25mm)));
+    let base = cut(whole, {end});
+    let end = intersect(whole, {end});
+    let car = fuse(slab(6mm, 26mm, -{wide}mm, {wide}mm, 5.3mm, {}mm), slab(6mm, 26mm, -{neck}mm, {neck}mm, 5.3mm, 20.3mm));
+{}",
+            top + 4.0,
+            5.3 + high,
+            glued("base", "end", 0, "95mm, 0mm, 2mm"),
         );
-        let why = "moved to the side it may pass that stop";
-        assert_eq!(on.1.contains(why), !held, "{edge}: {}", on.1);
+        let ways = [
+            "provide(base.way, Fit { d: 90mm }, alongx(1mm, 1mm, 6mm, 30mm, 21mm))",
+            "provide(car.body, Fit { d: 91mm }, alongx(1mm, 1mm, 6mm, 30mm, 21mm))",
+        ];
+        for (more, members) in [("", "base, car, end"), (keep_out, "base, car, end, room")] {
+            let [first, second] = either_way(&format!("{body}{more}"), ways, members);
+            for (verdict, why) in first.into_iter().chain(second) {
+                assert_eq!(verdict == Pass, held, "{wide} x {high}, slot {slot}: {why}");
+            }
+        }
     }
 }
