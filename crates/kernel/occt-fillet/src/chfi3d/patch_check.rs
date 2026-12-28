@@ -11,14 +11,14 @@
 use std::f64::consts::PI;
 
 use occt_bndbase::uv_bounds::uv_bounds;
-use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorSurface};
+use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface};
 use occt_classify::fclass2d::FClass2d;
 use occt_extrema2::ext_ps::ProjectPointOnSurf;
 use occt_extrema2::gen_ext_ps::ExtAlgo;
 use occt_geom::{GeomAdaptorSurface, HSurface, Surface, SurfaceType};
-use occt_gp::{precision, Pnt, Pnt2d, XYZ};
+use occt_gp::{precision, Pnt, Pnt2d, Vec2d, XYZ};
 use occt_topo::brep::tool as brep_tool;
-use occt_topo::{topods, Edge, Explorer, Face, ShapeEnum, State};
+use occt_topo::{top_exp, topods, Edge, Explorer, Face, ShapeEnum, State, Vertex};
 
 use crate::error::Result;
 
@@ -110,13 +110,23 @@ impl Support {
 
     /// Where the ball touches the face, and its centre.
     pub(super) fn ball(&self, u: f64, v: f64) -> Option<(XYZ, XYZ)> {
+        self.normal(u, v).map(|(p, n, long)| (p, p + n * (self.side / long)))
+    }
+
+    /// The place on the face, and the direction from there to the ball, of length 1.
+    pub(super) fn toward(&self, u: f64, v: f64) -> Option<(XYZ, XYZ)> {
+        self.normal(u, v).map(|(p, n, long)| (p, n * (self.side.signum() / long)))
+    }
+
+    /// The place on the face, a normal there, and how long this is.
+    fn normal(&self, u: f64, v: f64) -> Option<(XYZ, XYZ, f64)> {
         let d = self.surface.d1(u, v).ok()?;
         let n = match self.sphere {
             Some((middle, sense)) => (d.p.xyz() - middle) * sense,
             None => d.d1u.crossed(&d.d1v).xyz(),
         };
         let long = n.modulus();
-        (long > 1.0e-12).then(|| (d.p.xyz(), d.p.xyz() + n * (self.side / long)))
+        (long > 1.0e-12).then(|| (d.p.xyz(), n, long))
     }
 }
 
@@ -341,10 +351,58 @@ fn between(a: f64, b: f64, knots: &[f64], degree: i32) -> Vec<f64> {
     ends.windows(2).flat_map(|e| (0..each).map(move |i| e[0] + (e[1] - e[0]) * part(i))).collect()
 }
 
+/// From a place where `ask` tells `top` the way goes on to the top beside it, in steps up to `step`.
+fn climb(ask: &mut dyn FnMut(f64, f64) -> Result<f64>, at: (f64, f64), step: (f64, f64), mut top: f64) -> Result<()> {
+    let ((mut u, mut v), (mut du, mut dv)) = (at, step);
+    for _ in 0..STEPS {
+        let mut next = None;
+        for (a, b) in [(u - du, v), (u + du, v), (u, v - dv), (u, v + dv)] {
+            let here = ask(a, b)?;
+            if here > top {
+                (top, next) = (here, Some((a, b)));
+            }
+        }
+        match next {
+            Some(to) => (u, v) = to,
+            None => (du, dv) = (du / 2.0, dv / 2.0),
+        }
+    }
+    Ok(())
+}
+
+/// Places in the tips of `face`: for each corner those between its two edges, near the corner the nearest to each other. Each
+/// comes with the way from the one edge to the other.
+fn in_tips(face: &Face) -> Result<Vec<Vec<(Pnt2d, Vec2d)>>> {
+    let mut ends: Vec<(Vertex, Vec<Pnt2d>)> = vec![];
+    let mut tips = vec![];
+    for edge in Explorer::find(face, ShapeEnum::Edge) {
+        let edge = topods::edge(&edge)?;
+        let Ok(curve) = BRepAdaptorCurve2d::new(&edge, face) else { continue };
+        let curve = curve.adaptor();
+        let (first, last) = brep_tool::range(&edge);
+        let from = |a: f64, b: f64| -> Result<Vec<Pnt2d>> {
+            (1..=PLACES).map(|i| Ok(curve.d0(a + (b - a) * (f64::from(i) / f64::from(PLACES)).powi(2))?)).collect()
+        };
+        let (start, end) = top_exp::vertices(&edge, false);
+        for (vertex, line) in [(start, from(first, last)?), (end, from(last, first)?)] {
+            for (_, other) in ends.iter().filter(|(v, _)| v.is_same(&vertex)) {
+                let across = line.iter().zip(other).flat_map(|(a, b)| {
+                    let way = Vec2d::from_points(a, b);
+                    [0.25, 0.5, 0.75].map(|part| (Pnt2d::new(a.x() + way.x() * part, a.y() + way.y() * part), way))
+                });
+                tips.push(across.collect());
+            }
+            ends.push((vertex, line));
+        }
+    }
+    Ok(tips)
+}
+
 /// The largest distance that `off` tells for a place on `face`, and where it is.
 ///
-/// The places are inside and on the border; with `all_pieces` there are enough of them for each piece of the surface. From
-/// each that is more than [`ENOUGH`] off, and not less than those around it, the way goes on to the top between them.
+/// The places are inside and on the border; with `all_pieces` there are enough of them for each piece of the surface, and also
+/// some in each tip of the face, which may lie between the others. From each that is more than [`ENOUGH`] off, and not less
+/// than those around it, the way goes on to the top between them.
 pub(super) fn farthest(face: &Face, all_pieces: bool, mut off: impl FnMut(&XYZ) -> Option<f64>) -> Result<(f64, Pnt)> {
     let surface = BRepAdaptorSurface::new(face, true)?;
     let (u0, u1, v0, v1) = uv_bounds(face)?;
@@ -374,25 +432,26 @@ pub(super) fn farthest(face: &Face, all_pieces: bool, mut off: impl FnMut(&XYZ) 
     }
     let around = |i: usize, n: usize| i.saturating_sub(1)..(i + 2).min(n);
     for (j, i) in (0..vs.len()).flat_map(|j| (0..us.len()).map(move |i| (j, i))) {
-        let mut top = told[j * us.len() + i];
+        let top = told[j * us.len() + i];
         let is_less = |k: usize, l: usize| told[k * us.len() + l] <= top;
         if top <= ENOUGH || !around(j, vs.len()).all(|k| around(i, us.len()).all(|l| is_less(k, l))) {
             continue;
         }
         let step = |all: &[f64], i: usize| all[around(i, all.len())].windows(2).map(|e| e[1] - e[0]).fold(0.0, f64::max) / 2.0;
-        let (mut u, mut v, mut du, mut dv) = (us[i], vs[j], step(&us, i), step(&vs, j));
-        for _ in 0..STEPS {
-            let mut next = None;
-            for (a, b) in [(u - du, v), (u + du, v), (u, v - dv), (u, v + dv)] {
-                let here = ask(a, b)?;
-                if here > top {
-                    (top, next) = (here, Some((a, b)));
-                }
+        climb(&mut ask, (us[i], vs[j]), (step(&us, i), step(&vs, j)), top)?;
+    }
+    for tip in if all_pieces { in_tips(face)? } else { vec![] } {
+        let mut top = (0.0, Pnt2d::default(), Vec2d::default());
+        for (q, way) in tip {
+            let here = ask(q.x(), q.y())?;
+            if here > top.0 {
+                top = (here, q, way);
             }
-            match next {
-                Some(to) => (u, v) = to,
-                None => (du, dv) = (du / 2.0, dv / 2.0),
-            }
+        }
+        let (top, q, way) = top;
+        if top > ENOUGH {
+            let step = way.magnitude() / 4.0;
+            climb(&mut ask, (q.x(), q.y()), (step, step), top)?;
         }
     }
     // A long round may leave the ball only in a corner of its end, between all the places inside.

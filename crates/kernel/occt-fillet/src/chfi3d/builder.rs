@@ -563,17 +563,15 @@ impl Builder {
         Ok(all)
     }
 
-    /// The corners where several rounds of one radius meet, each with the surfaces that were made for it.
+    /// The corners where several rounds of one radius meet, each with the surfaces that are to be measured there.
     fn corners(&self) -> Result<Vec<(Corner, Vec<i32>)>> {
-        let hds = self.hds();
-        let dstr = hds.ds();
         let mut all = vec![];
         for iv in 1..=self.my_v_data_map.extent() {
             let vtx = self.my_v_data_map.find_key(iv)?;
             let stripes = self.my_v_data_map.find_from_index(iv)?;
             let Some(surfaces) = self.my_evi_map.seek(&vtx).filter(|_| stripes.len() > 1) else { continue };
             let Some(r) = one_radius(stripes)? else { continue };
-            let mut ends = vec![];
+            let (mut ends, mut rounds) = (vec![], vec![]);
             for (k, stripe) in stripes.iter().enumerate() {
                 let mut sens = 0;
                 let mut index = index_of_surf_data(&vtx, stripe, &mut sens)?;
@@ -586,38 +584,49 @@ impl Builder {
                 if [1, 2].iter().any(|&s| sd.index_of_c(s) > 0 || sd.index(s) <= 0) {
                     break;
                 }
-                let places = |on: fn(&ChFiDSFaceInterference) -> Option<&HCurve2d>, side: i32| -> Result<Vec<Pnt2d>> {
-                    let line = sd.interference(side);
-                    let Some(curve) = on(line) else { return Ok(vec![]) };
-                    // The middle first, then all from the corner on.
-                    let (here, there) = (line.parameter(sens == 1), line.parameter(sens != 1));
-                    let all = std::iter::once(8).chain(0..=16);
-                    all.map(|i| Ok(curve.d0(here + (there - here) * f64::from(i) / 16.0)?)).collect()
-                };
-                let face = |side: i32| -> Result<_> {
-                    let surface = brep_tool::surface_transformed(&face_in_ds(dstr, sd.index(side))?)?;
-                    Ok((sd.index(side), there(surface, "BRep_Tool::Surface")?, places(ChFiDSFaceInterference::p_curve_on_face, side)?))
-                };
-                let across = [1, 2].map(|side| places(ChFiDSFaceInterference::p_curve_on_surf, side));
-                let [one, other] = across;
-                let mut on_round = vec![];
-                for (a, b) in one?.iter().zip(&other?) {
-                    let part = |i: i32| f64::from(i) / 4.0;
-                    let mix = |i: i32| Pnt2d::new(a.x() + (b.x() - a.x()) * part(i), a.y() + (b.y() - a.y()) * part(i));
-                    on_round.extend((0..=4).map(mix));
-                }
-                let round = there(dstr.surface(sd.surf()).surface().cloned(), "TopOpeBRepDS_Surface::Surface")?;
-                let odd = spine_of(stripe)?.get().status(sens == 1) == ChFiDSState::OnDiff;
-                ends.push(End { faces: [face(1)?, face(2)?], round: (round, on_round), odd });
+                let here = [1, 2].map(|side| sd.interference(side).parameter(sens == 1));
+                ends.push(self.end_at_corner(stripe, &sd, sens == 1, here)?);
+                rounds.push(sd.surf());
             }
             if ends.len() < stripes.len() {
                 continue;
             }
             if let Some(corner) = Corner::new(&ends, r, self.edges_without_round(&vtx, stripes)?)? {
-                all.push((corner, surfaces.clone()));
+                // A round that runs out may go on too far itself.
+                rounds.retain(|_| corner.runs_out().is_some());
+                all.push((corner, [&surfaces[..], &rounds].concat()));
             }
         }
         Ok(all)
+    }
+
+    /// The end of a round at a corner. `here`: the parameters there of its lines on both faces.
+    pub(super) fn end_at_corner(&self, stripe: &HStripe, sd: &ChFiDSSurfData, isfirst: bool, here: [f64; 2]) -> Result<End> {
+        let hds = self.hds();
+        let dstr = hds.ds();
+        let places = |on: fn(&ChFiDSFaceInterference) -> Option<&HCurve2d>, side: i32| -> Result<Vec<Pnt2d>> {
+            let line = sd.interference(side);
+            let Some(curve) = on(line) else { return Ok(vec![]) };
+            // The middle first, then all from the corner on.
+            let (here, there) = (here[side as usize - 1], line.parameter(!isfirst));
+            let all = std::iter::once(8).chain(0..=16);
+            all.map(|i| Ok(curve.d0(here + (there - here) * f64::from(i) / 16.0)?)).collect()
+        };
+        let face = |side: i32| -> Result<_> {
+            let surface = brep_tool::surface_transformed(&face_in_ds(dstr, sd.index(side))?)?;
+            Ok((sd.index(side), there(surface, "BRep_Tool::Surface")?, places(ChFiDSFaceInterference::p_curve_on_face, side)?))
+        };
+        let across = [1, 2].map(|side| places(ChFiDSFaceInterference::p_curve_on_surf, side));
+        let [one, other] = across;
+        let mut on_round = vec![];
+        for (a, b) in one?.iter().zip(&other?) {
+            let part = |i: i32| f64::from(i) / 4.0;
+            let mix = |i: i32| Pnt2d::new(a.x() + (b.x() - a.x()) * part(i), a.y() + (b.y() - a.y()) * part(i));
+            on_round.extend((0..=4).map(mix));
+        }
+        let round = there(dstr.surface(sd.surf()).surface().cloned(), "TopOpeBRepDS_Surface::Surface")?;
+        let odd = spine_of(stripe)?.get().status(isfirst) == ChFiDSState::OnDiff;
+        Ok(End { faces: [face(1)?, face(2)?], round: (round, on_round), odd })
     }
 
     /// The edges at a vertex that belong to none of the rounds there, or nothing where all the sharp ones do.

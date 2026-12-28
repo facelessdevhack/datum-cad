@@ -3917,9 +3917,6 @@ disambiguation.
   or the edge ends where several faces or several rounds meet, and the kernel has only a surface there that is more than
   0.01 mm off. The message names the place. **Fix:** round first and make the cut at the end of the edge from the rounded body, or take
   another radius.
-  At an inner corner whose hollow edge and only one of the two edges on top are rounded, it means that the end of
-  the round on top stands out of the round in the hollow, or cuts deeper than the ball. **Fix:** round the other edge
-  on top, too.
 - **`E0431` (geom): pattern count too large.** A `linear_pattern(...)` or `circular_pattern(...)` with a
   `count` above the 10000-copy maximum. The evaluator's fuel limiter bounds evaluation *steps*, not the
   (un-fuelled) geometry lowering, so a huge pattern count is capped here to keep the build bounded

@@ -8,10 +8,12 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use occt_brepbuilder::MakeFace;
-use occt_geom::{BSplineSurface, CylindricalSurface, Plane, SphericalSurface, Surface};
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::{BSplineSurface, CylindricalSurface, Plane, PropsSurface, SphericalSurface, Surface};
 use occt_gp::{Ax3, Dir};
 
 use super::*;
+use crate::chfi3d::run_out::run_out;
 
 const BIG: f64 = 30.0;
 const R: f64 = 10.0;
@@ -193,6 +195,42 @@ fn a_round_that_runs_out_lies_between_the_ring_and_the_body_before_it() {
         // Beside the sharp edge, on the wall and out of it.
         assert!(told(XYZ::new(15.0, 0.0, -0.5)).abs() < 1.0e-6);
         assert!((told(XYZ::new(15.0, 0.1, -0.5)) - 0.1).abs() < 1.0e-6);
+    }
+}
+
+/// The ball that gets smaller on its way round the hollow makes a surface that keeps both limits. At its borders it has the
+/// direction of the round before it, of the top and of the round in the hollow.
+#[test]
+fn a_ball_that_gets_smaller_keeps_both_limits() {
+    let [ridge, hollow, _] = inner_ends(0.0);
+    let corner = Corner::new(&[ridge, hollow], R, vec![]).unwrap().unwrap();
+    // Where the ball touches the top and the round in the hollow, and where this one ends: angles and heights.
+    let first = [Pnt2d::new(-R, R), Pnt2d::new(PI, -R)];
+    let made = run_out(corner.runs_out().unwrap(), R, first, Pnt2d::new(1.5 * PI, 0.0)).unwrap().unwrap();
+    let near = |a: XYZ, b: XYZ| assert!((a - b).modulus() < 1.0e-5, "{a:?} is not {b:?}");
+    let parts = || (0..=30).map(|i| f64::from(i) / 30.0);
+    for v in parts() {
+        let turn = PI + v * PI / 2.0;
+        let ball = R * (1.0 - v).powi(2) * (1.0 + 2.0 * v);
+        let middle = XYZ::new(R + (R + ball) * turn.cos(), R + (R + ball) * turn.sin(), -ball);
+        for u in parts() {
+            let at = made.surface.d1(u, v).unwrap();
+            assert!(((at.p.xyz() - middle).modulus() - ball).abs() < 1.0e-6);
+            assert!(off_at(&corner, &at.p.xyz()).is_some_and(|off| off.abs() < 1.0e-6));
+            // At the end of the round on the ridge the surface has the direction of the ball.
+            if v == 0.0 {
+                let aslant = at.d1v.xyz().dot(at.p.xyz() - middle) / (at.d1v.magnitude() * R);
+                assert!(aslant.abs() < 1.0e-6, "{aslant}");
+            }
+        }
+        let [top, round] = [0.0, 1.0].map(|u| made.surface.d1(u, v).unwrap());
+        let out = XYZ::new(turn.cos(), turn.sin(), 0.0);
+        near(top.p.xyz(), XYZ::new(middle.x(), middle.y(), 0.0));
+        near(round.p.xyz(), XYZ::new(R + R * out.x(), R + R * out.y(), -ball));
+        assert!(top.d1u.xyz().z().abs() < 1.0e-6 && round.d1u.xyz().dot(out).abs() < 1.0e-6);
+        let (on_top, on_round) = (made.on_top.value(v).unwrap(), made.on_round.value(v).unwrap());
+        near(XYZ::new(on_top.x(), on_top.y(), 0.0), top.p.xyz());
+        near(XYZ::new(on_round.x(), on_round.y(), 0.0), XYZ::new(turn, -ball, 0.0));
     }
 }
 
