@@ -34,6 +34,13 @@ const PICTURE: (u32, u32) = (1600, 1200);
 const LISTED: usize = 40;
 
 pub(crate) fn run(command: DisplayCommand) -> ExitCode {
+    // The children of the viewer and of `datum mcp`.
+    if !matches!(
+        command,
+        DisplayCommand::Lookup(_) | DisplayCommand::Draw(_) | DisplayCommand::Sheet(_)
+    ) {
+        report::serves();
+    }
     let done = match command {
         DisplayCommand::Build(a) => display_build(&a),
         DisplayCommand::Query { dir } => display_query(&dir),
@@ -401,8 +408,7 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
         sheet.bodies,
         sheet.rows
     );
-    out.write_all(done.as_bytes())
-        .map_err(|e| usage(format!("cannot write to stdout: {e}")))?;
+    report::answer(&mut out, done.as_bytes()).map_err(|(code, why)| Failed { code, why })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -418,8 +424,7 @@ fn run_lookup(a: &LookupArgs) -> Result<ExitCode, Failed> {
     } else {
         lookup::text(&report)
     };
-    out.write_all(text.as_bytes())
-        .map_err(|e| usage(format!("cannot write to stdout: {e}")))?;
+    report::answer(&mut out, text.as_bytes()).map_err(|(code, why)| Failed { code, why })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -499,7 +504,6 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
             }
         }
     }
-    out.write_all(text.as_bytes())
-        .map_err(|e| usage(format!("cannot write to stdout: {e}")))?;
+    report::answer(&mut out, text.as_bytes()).map_err(|(code, why)| Failed { code, why })?;
     Ok(ExitCode::SUCCESS)
 }

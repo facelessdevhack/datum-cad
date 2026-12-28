@@ -1153,7 +1153,8 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
             t.trans.iter().all(|v| *v == 0.0)
                 && (0..3).all(|r| (0..3).all(|c| (t.rot[r][c] - i.rot[r][c]).abs() <= 1e-12))
         };
-        if self.cx.member_transforms(self.root, id).all(identity) {
+        let members = self.cx.member_transforms(self.root, id);
+        if members.into_iter().all(identity) {
             Ok(())
         } else {
             Err(Fail::Part(format!(

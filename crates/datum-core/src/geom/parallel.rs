@@ -8,8 +8,8 @@
 //! always. When the walk reaches a job's root it ADOPTS the worker's result instead of
 //! building the sub-tree: the worker's shapes move into this backend's arena
 //! ([`arena_export`](super::GeometryBackend::arena_export) /
-//! [`arena_import`](super::GeometryBackend::arena_import)), and the handles, placements,
-//! warnings and transformed-compound marks the worker's walk recorded are taken over in
+//! [`arena_import`](super::GeometryBackend::arena_import)), and the handles, placements
+//! and warnings the worker's walk recorded are taken over in
 //! the place the walk would have recorded them itself. The shapes bring the record of where
 //! their faces come from ([`super::origin`]) in the bundle.
 //!
@@ -25,8 +25,8 @@
 //!   shape (`pocket_to_fit`, `insertion_bevel`, `insertion_channel`, an imported assembly,
 //!   `opaque`) are never inside a job.
 //! - **The worker walks exactly as the walk would.** Its walker is configured like this
-//!   one: the same design, the same deliverable root, the same solved union / fuse member
-//!   poses (handed over, not recomputed), the same persistent-cache keys. It lowers the
+//!   one: the same design, the same persistent-cache keys. (Where connectors put the members of
+//!   the assembly says nothing about what is in a job, which is a part.) It lowers the
 //!   sub-tree in the walk's order with the walk's constructions, on independent topology —
 //!   as the geometry memo's private copies and the persistent cache's read-backs already
 //!   are (their trust models are unchanged: a worker uses both like any lowering).
@@ -140,8 +140,6 @@ fn release(n: usize) {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct JobPlan {
     pub(crate) groups: Vec<Vec<ShapeId>>,
-    /// Whether some job holds a `fuse` (the workers then need the fuse member poses).
-    pub(crate) fuses: bool,
 }
 
 /// Kinds a job may contain: every kind whose lowering reads nothing but its own inputs
@@ -230,8 +228,8 @@ pub(crate) fn plan(
     // square of its size. Spent, nothing more is planned (the walk lowers the rest itself).
     let budget = std::cell::Cell::new(PLAN_WORK_PER_SHAPE.saturating_mul(n).max(PLAN_WORK_MIN));
     // Whether `root`'s sub-tree is a closed job of only-input kinds, and whether it is
-    // worth one and holds a fuse.
-    let job = |root: ShapeId| -> Option<(bool, bool)> {
+    // worth one.
+    let job = |root: ShapeId| -> Option<bool> {
         let mut inside = BTreeSet::new();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
@@ -245,7 +243,7 @@ pub(crate) fn plan(
             }
             stack.extend(shape.inputs.iter().copied());
         }
-        let (mut heavy, mut fuses) = (false, false);
+        let mut heavy = false;
         for &id in &inside {
             let shape = design.shapes.get(id.0)?;
             if !kind_reads_only_inputs(&shape.kind, &shape.inputs) {
@@ -255,12 +253,10 @@ pub(crate) fn plan(
                 return None;
             }
             heavy |= kind_is_heavy(&shape.kind);
-            fuses |= matches!(shape.kind, ShapeKind::Fuse);
         }
-        Some((heavy, fuses))
+        Some(heavy)
     };
     let mut roots: Vec<ShapeId> = Vec::new();
-    let mut fuses = false;
     let mut visited = BTreeSet::new();
     // Depth first in input order: the order the walk lowers the members in.
     let mut stack: Vec<ShapeId> = design
@@ -280,12 +276,11 @@ pub(crate) fn plan(
         };
         if !matches!(shape.kind, ShapeKind::Union) {
             match job(id) {
-                Some((true, f)) => {
+                Some(true) => {
                     roots.push(id);
-                    fuses |= f;
                     continue;
                 }
-                Some((false, _)) => continue,
+                Some(false) => continue,
                 None => {}
             }
         }
@@ -322,7 +317,7 @@ pub(crate) fn plan(
             None => groups.push(vec![root]),
         }
     }
-    JobPlan { groups, fuses }
+    JobPlan { groups }
 }
 
 /// `groups` for `workers` workers: a group with more jobs than a worker's share of all of
@@ -347,10 +342,6 @@ fn balanced(groups: Vec<Vec<ShapeId>>, workers: usize) -> Vec<Vec<ShapeId>> {
 /// Everything a worker's walker shares with the walk it works for.
 struct JobCtx {
     root: Option<ShapeId>,
-    union_poses: Option<MemberTransforms>,
-    union_uses_fuse_graph: bool,
-    fuse_poses: Option<MemberTransforms>,
-    fuse_members: Option<BTreeSet<ShapeId>>,
     digests: Option<Arc<Vec<Option<memo::GeomDigest>>>>,
     boolean_digests: Option<Arc<Vec<Option<memo::GeomDigest>>>>,
     assets: Arc<super::asset::AssetContents>,
@@ -362,7 +353,6 @@ struct JobOut {
     cache: Vec<(ShapeId, Handle)>,
     placements: Placements,
     warnings: Vec<Diagnostic>,
-    transformed: Vec<ShapeId>,
     unpinned: Vec<ShapeId>,
 }
 
@@ -424,11 +414,8 @@ fn lower_job<B: GeometryBackend>(
         assets: ctx.assets.clone(),
         unpinned: BTreeSet::new(),
         root: ctx.root,
-        union_poses: ctx.union_poses.clone(),
-        union_uses_fuse_graph: ctx.union_uses_fuse_graph,
-        fuse_poses: ctx.fuse_poses.clone(),
-        fuse_members: ctx.fuse_members.clone(),
-        transformed_compounds: BTreeSet::new(),
+        poses: MemberTransforms::default(),
+        assemblies: BTreeMap::new(),
         may_fork: false,
         jobs: None,
     };
@@ -444,7 +431,6 @@ fn lower_job<B: GeometryBackend>(
         cache,
         placements: walker.placements,
         warnings: walker.warnings,
-        transformed: walker.transformed_compounds.into_iter().collect(),
         unpinned: walker.unpinned.into_iter().collect(),
     })
 }
@@ -529,25 +515,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         if workers == 0 {
             return walk(self);
         }
-        if plan.fuses && !self.union_uses_fuse_graph {
-            // The poses a fuse places its members by, solved once here for every worker
-            // (the walk solves the same ones itself when it first needs them).
-            let design = self.design;
-            self.fuse_members.get_or_insert_with(|| {
-                crate::history::assembly_root(design)
-                    .into_iter()
-                    .flat_map(|root| crate::assembly::leaf_members(design, root))
-                    .collect()
-            });
-            self.fuse_poses
-                .get_or_insert_with(|| MemberTransforms::new(design, None, false));
-        }
         let ctx = JobCtx {
             root: self.root,
-            union_poses: self.union_poses.clone(),
-            union_uses_fuse_graph: self.union_uses_fuse_graph,
-            fuse_poses: self.fuse_poses.clone(),
-            fuse_members: self.fuse_members.clone(),
             digests: self.digests.clone(),
             boolean_digests: self.boolean_digests.clone(),
             assets: self.assets.clone(),
@@ -628,7 +597,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
         self.placements.extend(placements);
         self.warnings.extend(out.warnings);
-        self.transformed_compounds.extend(out.transformed);
         self.unpinned.extend(out.unpinned);
         JOBS_ADOPTED.with(|n| n.set(n.get() + 1));
         Some(handle)
@@ -677,7 +645,6 @@ mod tests {
             "{:?}",
             p.groups
         );
-        assert!(!p.fuses);
         // Nothing already lowered is planned.
         let none = plan(&d, root, &Default::default(), &|id| id == members[2]);
         assert!(!none.groups.iter().flatten().any(|&r| r == members[2]));

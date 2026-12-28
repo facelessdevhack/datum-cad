@@ -10,8 +10,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::io::IsTerminal as _;
+use std::io::{ErrorKind, IsTerminal as _, Write};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use datum_core::diag::{in_source_order, render_all_mapped, Diagnostic, Severity, SourceMap};
@@ -39,6 +40,62 @@ pub(crate) struct Flags {
 }
 
 static FLAGS: OnceLock<Flags> = OnceLock::new();
+
+/// The status of a program that `SIGPIPE` ended.
+const CLOSED_PIPE: u8 = 128 + 13;
+
+/// Set for `datum mcp`, the viewer and their children.
+static SERVES: AtomicBool = AtomicBool::new(false);
+
+/// This process serves: it does not end because a reader of its log or of its first lines goes
+/// away. A line that cannot be written is dropped ([`to_stdout`], [`to_stderr`]).
+pub(crate) fn serves() {
+    SERVES.store(true, Ordering::Relaxed);
+}
+
+/// A reader that closes the pipe (`datum help export | head`) ends a command that prints an answer
+/// without a word, with the status of [`CLOSED_PIPE`]. (Not the signal itself: a server must outlive
+/// a child that closes its input.) `println!` panics then; this is the one place that says otherwise.
+pub(crate) fn end_quietly_on_a_closed_pipe() {
+    let other = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let said = info.payload().downcast_ref::<String>();
+        let closed = |s: &String| s.starts_with("failed printing to ") && s.contains("Broken pipe");
+        if !SERVES.load(Ordering::Relaxed) && said.is_some_and(closed) {
+            std::process::exit(CLOSED_PIPE.into());
+        }
+        other(info);
+    }));
+}
+
+/// `text` on stdout, for what a server may print, too.
+pub(crate) fn to_stdout(text: impl Display) {
+    written("stdout", write!(std::io::stdout().lock(), "{text}"));
+}
+
+/// The same on stderr.
+pub(crate) fn to_stderr(text: impl Display) {
+    written("stderr", write!(std::io::stderr().lock(), "{text}"));
+}
+
+fn written(stream: &str, result: std::io::Result<()>) {
+    if let Err(e) = result {
+        // As `print!` says it, so the hook above ends a command quietly.
+        assert!(
+            SERVES.load(Ordering::Relaxed),
+            "failed printing to {stream}: {e}"
+        );
+    }
+}
+
+/// An answer written by hand, whole. `Err`: the status to end with and what to say, nothing for a
+/// reader that closed the pipe.
+pub(crate) fn answer(to: &mut impl Write, bytes: &[u8]) -> Result<(), (u8, String)> {
+    to.write_all(bytes).map_err(|e| match e.kind() {
+        ErrorKind::BrokenPipe => (CLOSED_PIPE, String::new()),
+        _ => (2, format!("cannot write to stdout: {e}")),
+    })
+}
 
 /// Once, at the start of the command.
 pub(crate) fn set(flags: Flags) {
@@ -111,7 +168,7 @@ pub(crate) fn failed(message: &str) {
     if flags().json {
         error(message.strip_prefix("error: ").unwrap_or(message));
     } else {
-        eprintln!("{message}");
+        to_stderr(format_args!("{message}\n"));
     }
 }
 
@@ -122,7 +179,7 @@ pub(crate) fn warning(text: impl Display) {
 
 /// `note: …` on stderr in every form: about the run (what a cache did), not about the design.
 pub(crate) fn note(text: impl Display) {
-    eprintln!("note: {text}");
+    to_stderr(format_args!("note: {text}\n"));
 }
 
 /// `[E0477] text` or `[E0477] Error: text` → its code and the text.
@@ -150,7 +207,7 @@ fn aside(level: &str, text: impl Display) {
         }
         object(out);
     } else {
-        eprintln!("{level}: {text}");
+        to_stderr(format_args!("{level}: {text}\n"));
     }
 }
 
@@ -171,8 +228,19 @@ pub(crate) fn diagnostics(all: &[Diagnostic], source: &SourceMap) {
             object(diagnostic_json(d, source));
         }
     } else if !shown.is_empty() {
-        eprint!("{}", render_all_mapped(&shown, source, style()));
+        to_stderr(render_all_mapped(&shown, source, style()));
     }
+}
+
+/// [`diagnostics`] without what an earlier call of this said: one call for each deliverable of a
+/// run, and a part that several of them hold is warned about once. (A deliverable replayed from
+/// the verdict cache says what it said when it was stored.)
+pub(crate) fn diagnostics_once(all: &[Diagnostic], source: &SourceMap) {
+    static SAID: Mutex<Vec<Diagnostic>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|p| p.into_inner());
+    let new: Vec<Diagnostic> = all.iter().filter(|d| !said.contains(d)).cloned().collect();
+    said.extend(new.iter().cloned());
+    diagnostics(&new, source);
 }
 
 fn diagnostic_json(d: &Diagnostic, source: &SourceMap) -> Value {
