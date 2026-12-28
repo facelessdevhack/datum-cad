@@ -4844,10 +4844,10 @@ fn main() {
                 sweep.out_of_range
             );
         }
-        // Past the stop it is still out of range: the driven link ranged 0°..270°, the glued
-        // one only 0°..200°.
+        // Past the stop it is still out of range: the driven link (its `at` says so) ranged
+        // 0°..270°, the glued one only 0°..200°.
         let src = TWO_LINKS
-            .replacen("0deg, HI);", "0deg, 270deg);", 1)
+            .replacen("0deg, HI);", "0deg, 270deg, 0deg);", 1)
             .replace("HI", "200deg");
         let design = crate::mechanism::check_view(&design_of(&src));
         let graph = build_graph(&design);

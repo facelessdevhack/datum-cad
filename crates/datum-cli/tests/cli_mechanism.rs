@@ -737,12 +737,21 @@ fn a_coupled_joint_pushed_past_its_range_fails_the_motion() {
         "{out}"
     );
     assert!(out.contains("2 joint(s) moving with it"), "{out}");
-    // Ranged −10°..10°, the first crank's −30° takes it out of its range.
-    let narrow = write(
-        &dir,
-        "narrow.datum",
-        &capped_fourbar(", -10deg, 10deg", "40mm"),
+    // Ranged −10°..10° and nothing says which crank drives: the second does, as the first can
+    // follow it, and the report says how far the first one gets.
+    let narrow = capped_fourbar(", -10deg, 10deg", "40mm");
+    let unsaid = write(&dir, "unsaid.datum", &narrow);
+    let (code, out) = run(&["assembly", &unsaid]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("PASS: motion of pivot #1 from -10.00° to 10.00°")
+            && out.contains("pivot #0 moves from -10.00° to 10.00° of its -30.00° to 60.00°"),
+        "{out}"
     );
+    // With the first one the drive its −30° takes the second out of its range.
+    let driven = narrow.replace("-30deg, 60deg)", "-30deg, 60deg, 0deg)");
+    assert_ne!(driven, narrow);
+    let narrow = write(&dir, "narrow.datum", &driven);
     let (code, out) = run(&["assembly", &narrow]);
     assert_eq!(code, Some(1), "{out}");
     assert!(
