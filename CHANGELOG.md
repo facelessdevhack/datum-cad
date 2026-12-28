@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.37.0] - 2026-12-28
+
+### Changed
+
+- **`datum simulate` calls a result settled only where the second mesh was really finer at the place that governs.** Three kinds of parts passed that
+  break: a plate with a very small hole (2.30, by hand 1.69, now 1.78, #402), a thin web beside a clamp (2.46, by hand 0.41, now 0.39, #406), and a pad
+  of infill under a wall (8.49, by hand 1.3, now 1.25 and undecided, #407). Small holes and inner roundings get a finer mesh, webs and infill behind a
+  wall are solved once more. What does not settle within the limits is `W0802`, with the place and the mesh size that is needed.
+- Such parts take longer, up to about 20 s more, and up to 1.6 GB of memory. Other parts take the same time.
+- Some parts that passed are undecided or fail now. An inner rounding of 0.5 mm on a long part, for example, needs a smaller mesh size.
+- `DATUM_FEM_ELEMENTS` raises the number of elements a case may have; the hint of `W0802` names it where it helps.
+
+### Fixed
+
+- A proven failure of `datum simulate` is no longer lost where another value still grows, and the order of the parts does not change the answer.
+- An answer that came about by the time limit is not stored any more.
+
 ## [0.46.36.0] - 2026-12-28
 
 ### Changed
