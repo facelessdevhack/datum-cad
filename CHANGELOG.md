@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.26.0] - 2026-12-28
+
+### Added
+
+- **`W0776`: a linkage that is drawn apart and can still move.** datum moves its parts to the nearest pose that closes the loop. It did so without a
+  word; now it says which loop, how far a part was moved, and gives the position to paste (`at`) (#302).
+- **`W0773` for a linkage that is built with `at` past a pose it can leave in two ways.** It can stand parallel or folded over there, and datum took
+  one of the two without a word. The warning names the value where the ways part (#428).
+
+No pose, verdict or exit code changes by these warnings.
+
 ## [0.46.25.0] - 2026-12-28
 
 ### Fixed
