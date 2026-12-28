@@ -59,7 +59,7 @@ diameter that a joint compares. The **locator** is a solid that marks where the 
 
 | Connector | Joins |
 | --- | --- |
-| `bolt(a, b, cap_screw(M3, 10)[, washer])` | `a` has the thread, `b` lies under the head, `+Z` to the head. One bolt leaves the spin free: use two. |
+| `bolt(a, b, cap_screw(M3, 10)[, washer])` | `a` has the thread, `b` lies under the head, `+Z` to the head. One bolt leaves the spin free: use two, each with a hole and a locator of its own. |
 | `glue(a, b)` · `nest(pocket, part)` | bonded · set into a pocket (something must close over it) |
 | `screw(hole, thread)` | a printed screw: the placed `printed_thread_hole` and `printed_thread` themselves |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns about the axle's `+Z` |

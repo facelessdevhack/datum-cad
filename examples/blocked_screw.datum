@@ -13,7 +13,7 @@
 // The two screws joining `a` and `b` have their heads on the TOP face of `b`
 // (z = 12). The top plate `c` belongs directly on that face (z = 12..18). With `c`
 // on, no hex key reaches those heads. With the screws in first, `c` does not go on:
-// its 8 mm bore does not pass their 13 mm heads. `datum assembly` puts the screws
+// its 8 mm holes do not pass their 13 mm heads. `datum assembly` puts the screws
 // into the mounting order like the parts and finds none: the a–b screws are
 // OBSTRUCTED by part `c` (#2). (The b–c screws' heads are on top of `c`, with
 // nothing above them, so those two ARE reachable.)
@@ -37,14 +37,16 @@ fn main() {
 struct Bore { d: Length, fit: FitClass }
 
 fn plate(plate_d: Length, plate_height: Length) -> Solid {
-    // A plate with a clearance hole and two distinct bolt interfaces (`.inner`,
-    // `.left`) so two separated bolts fully locate each mate.
-    let axis:  Axis = datum_z();
-    let blank = cylinder(plate_d, plate_height, axis);
-    let body  = bore_hole(blank, 8.0mm, axis);
-    provide(body.inner, Bore { d: 8.0mm, fit: H12 });
-    provide(body.left,  Bore { d: 8.0mm, fit: H12 });
-    return body;
+    // A plate with four holes 12 mm from its middle: two for the bolts to the plate
+    // below, and two for those to the plate above.
+    let blank = cylinder(plate_d, plate_height, datum_z());
+    let drill = move(cylinder(8.0mm, plate_height + 2.0mm, datum_z()), 0.0mm, 0.0mm, -1.0mm);
+    return cut(blank, circular_pattern(drill, 4, 12.0mm, datum_z()));
+}
+
+// Where a hole meets the other plate: the locator of a bolt's interface.
+fn spot(x: Length, y: Length, z: Length) -> Solid {
+    return move(cylinder(8.0mm, 1.0mm, datum_z()), x, y, z);
 }
 
 fn blocked_screw(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Part {
@@ -57,12 +59,14 @@ fn blocked_screw(plate_d: Length = 40.0mm, plate_height: Length = 6.0mm) -> Part
     let s3 = cap_screw(M8, 40);
     let s4 = cap_screw(M8, 40);
 
+    let hole = Bore { d: 8.0mm, fit: H12 };
+    let top  = plate_height;
     // a <-> b: two separated bolts. Their heads end up UNDER the top plate `c`.
-    bolt(a.inner, b.inner, s1);
-    bolt(a.left,  b.left,  s2);
+    bolt(provide(a.left,  hole, spot(-12.0mm, 0.0mm, top)), provide(b.under_left,  hole, spot(-12.0mm, 0.0mm, 0.0mm)), s1);
+    bolt(provide(a.right, hole, spot( 12.0mm, 0.0mm, top)), provide(b.under_right, hole, spot( 12.0mm, 0.0mm, 0.0mm)), s2);
     // b <-> c: two separated bolts. Their heads are on TOP — reachable.
-    bolt(b.inner, c.inner, s3);
-    bolt(b.left,  c.left,  s4);
+    bolt(provide(b.front, hole, spot(0.0mm, -12.0mm, top)), provide(c.under_front, hole, spot(0.0mm, -12.0mm, 0.0mm)), s3);
+    bolt(provide(b.back,  hole, spot(0.0mm,  12.0mm, top)), provide(c.under_back,  hole, spot(0.0mm,  12.0mm, 0.0mm)), s4);
 
     return assembly(a, b, c);   // three plates placed by the bolted connectors
 }

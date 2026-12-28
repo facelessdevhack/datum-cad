@@ -807,9 +807,9 @@ pushed alone (`fusion-push --only`) and checked:
 | `kopf` | 1 / 1 | 302749.099233 / 302749.121411 | 7e-8 |
 
 Areas agreed to ≤ 1e-7 relative, the boxes to the 1e-7 mm of OCCT's tight box. The same
-check passed on `examples/sub_assembly`, `glued_assembly` and `laser_plate_stack` (one script
+check passed on `nested_stack`, `glued_assembly` and `laser_plate_stack` (one script
 with joints: every part checked, every pose check passed in the turned frame) and on the
-DOCUMENTS assemblies of `glued_assembly` and `sub_assembly`; the Verschalung's own assembly
+DOCUMENTS assemblies of `glued_assembly` and `nested_stack`; the Verschalung's own assembly
 rows of those five parts (two at 45°) passed, and the same rows with one translation moved
 0.01 mm failed with `E0926` naming the occurrence.
 

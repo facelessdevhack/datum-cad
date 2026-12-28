@@ -17,7 +17,7 @@
 // `datum assembly` derives a position for EVERY leaf (no loose parts, and a valid
 // insertion order exists) — the cross-function placement is sound. It additionally
 // runs the accessibility check and correctly flags the bracket's two INNER bolts as
-// OBSTRUCTED: once the lid is stacked coaxially over the bracket it covers those bolt
+// OBSTRUCTED: once the lid is stacked over the bracket it covers those bolt
 // heads, so a tool cannot reach them in the fully-assembled state (you would torque the
 // bracket BEFORE fitting the lid). That real assemblability finding is a hard fail, so
 // `assembly` exits 1 — not a defect in the composition, but the checker doing its job.
@@ -27,31 +27,38 @@
 
 struct Bore { d: Length, fit: FitClass }
 
+// A plate with four holes 12 mm from its middle.
 fn plate() -> Solid {
     let axis:  Axis = datum_z();
-    let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
-    provide(body.inner, Bore { d: 8.0mm, fit: H12 });
-    provide(body.left,  Bore { d: 8.0mm, fit: H12 });
-    return body;
+    let drill = move(cylinder(8.0mm, 8.0mm, axis), 0.0mm, 0.0mm, -1.0mm);
+    return cut(cylinder(40.0mm, 6.0mm, axis), circular_pattern(drill, 4, 12.0mm, axis));
+}
+
+// Where a hole meets the other plate: the locator of a bolt's interface.
+fn spot(x: Length, y: Length, z: Length) -> Solid {
+    return move(cylinder(8.0mm, 1.0mm, datum_z()), x, y, z);
 }
 
 fn bracket() -> Part {
     let a = plate();                          // base plate (the ground of the assembly)
     let b = plate();                          // top plate (carries the exposed mounts)
-    bolt(a.inner, b.inner, cap_screw(M8, 40)); // internal joint #1 (b stacks onto a)
-    bolt(a.left,  b.left,  cap_screw(M8, 40)); // internal joint #2
+    provide(a.left,        Bore { d: 8.0mm, fit: H12 }, spot(-12.0mm, 0.0mm, 6.0mm));
+    provide(a.right,       Bore { d: 8.0mm, fit: H12 }, spot( 12.0mm, 0.0mm, 6.0mm));
+    provide(b.under_left,  Bore { d: 8.0mm, fit: H12 }, spot(-12.0mm, 0.0mm, 0.0mm));
+    provide(b.under_right, Bore { d: 8.0mm, fit: H12 }, spot( 12.0mm, 0.0mm, 0.0mm));
+    bolt(a.left,  b.under_left,  cap_screw(M8, 40)); // internal joint #1 (b stacks onto a)
+    bolt(a.right, b.under_right, cap_screw(M8, 40)); // internal joint #2
     // Two OPEN mounting faces on the TOP plate `b`, exposed for an outer assembly so
     // whatever mounts here stacks ABOVE the bracket (not alongside the base plate):
-    provide(b.deck,  Bore { d: 8.0mm, fit: H12 });
-    provide(b.mount, Bore { d: 8.0mm, fit: H12 });
+    provide(b.deck,  Bore { d: 8.0mm, fit: H12 }, spot(0.0mm, -12.0mm, 6.0mm));
+    provide(b.mount, Bore { d: 8.0mm, fit: H12 }, spot(0.0mm,  12.0mm, 6.0mm));
     return assembly(a, b);
 }
 
 fn lid() -> Solid {
-    let axis:  Axis = datum_z();
-    let body = bore_hole(cylinder(40.0mm, 6.0mm, axis), 8.0mm, axis);
-    provide(body.inner, Bore { d: 8.0mm, fit: H12 });
-    provide(body.left,  Bore { d: 8.0mm, fit: H12 });
+    let body = plate();
+    provide(body.front, Bore { d: 8.0mm, fit: H12 }, spot(0.0mm, -12.0mm, 0.0mm));
+    provide(body.back,  Bore { d: 8.0mm, fit: H12 }, spot(0.0mm,  12.0mm, 0.0mm));
     return body;
 }
 
@@ -59,8 +66,8 @@ fn product(plate_d: Length = 40.0mm) -> Part {
     let br    = bracket();                    // a reusable sub-assembly (a Part)
     let cover = lid();
     // Mate the lid onto the bracket's EXPOSED faces (cross-function composition).
-    bolt(br.deck,  cover.inner, cap_screw(M8, 40));
-    bolt(br.mount, cover.left,  cap_screw(M8, 40));
+    bolt(br.deck,  cover.front, cap_screw(M8, 40));
+    bolt(br.mount, cover.back,  cap_screw(M8, 40));
     return assembly(br, cover);
 }
 

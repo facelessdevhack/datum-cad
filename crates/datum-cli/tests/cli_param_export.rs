@@ -14,6 +14,12 @@ fn example(name: &str) -> String {
     repo().join("examples").join(name).display().to_string()
 }
 
+/// An assembly stacked along +Z by bolts without a locator.
+fn stack(name: &str) -> String {
+    let acceptance = repo().join("crates/datum-param/tests/acceptance");
+    acceptance.join(name).display().to_string()
+}
+
 fn tmp(stem: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("cli_param_export_{stem}_{}", std::process::id()));
@@ -126,7 +132,7 @@ fn a_nested_assembly_with_copies_and_purchased_fasteners() {
     let (code, stdout, stderr) = run(
         &[
             "export",
-            &example("sub_assembly.datum"),
+            &stack("nested_stack.datum"),
             "--target",
             "fusion",
             "-o",
@@ -157,7 +163,7 @@ fn a_nested_assembly_with_copies_and_purchased_fasteners() {
     assert_eq!(ts.matches("root.joints.add(").count(), 6, "{ts}");
     // The same export readable (comments, layout), for its text.
     let out = dir.join("readable");
-    let (code, stdout, stderr) = export(&example("sub_assembly.datum"), &out, &[]);
+    let (code, stdout, stderr) = export(&stack("nested_stack.datum"), &out, &[]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     let ts: String = files(&out)
         .iter()
@@ -181,7 +187,7 @@ fn a_nested_assembly_with_copies_and_purchased_fasteners() {
 fn copies_made_differently_are_two_components_and_their_poses_follow_the_joints() {
     let dir = tmp("bolted");
     let out = dir.join("out");
-    let (code, stdout, stderr) = export(&example("bolted_assembly"), &out, &[]);
+    let (code, stdout, stderr) = export(&stack("bolted_stack"), &out, &[]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     assert!(stdout.contains("component `a` (made)"), "{stdout}");
     assert!(stdout.contains("component `b` (made)"), "{stdout}");
@@ -313,7 +319,7 @@ fn strict_refuses_fallbacks_and_writes_nothing() {
     assert_eq!(files(&out), ["glued_assembly.fusion.ts"]);
     // Every pose of the bolted plates follows its joint: nothing falls back either.
     let out2 = dir.join("out2");
-    let (code, stdout, stderr) = export(&example("bolted_assembly"), &out2, &["--strict"]);
+    let (code, stdout, stderr) = export(&stack("bolted_stack"), &out2, &["--strict"]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
 }
 
@@ -324,7 +330,7 @@ fn strict_refuses_fallbacks_and_writes_nothing() {
 fn part_emits_one_component() {
     let dir = tmp("part");
     let out = dir.join("out");
-    let src = example("sub_assembly.datum");
+    let src = stack("nested_stack.datum");
     let (code, stdout, stderr) = export(&src, &out, &["--part", "a"]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     assert_eq!(
@@ -569,7 +575,7 @@ fn a_failing_obligation_writes_nothing() {
 fn the_export_is_byte_deterministic() {
     let dir = tmp("determinism");
     for src in [
-        example("sub_assembly.datum"),
+        stack("nested_stack.datum"),
         example("panel_mount_nut.datum"),
     ] {
         let (a, b) = (dir.join("a"), dir.join("b"));
@@ -603,7 +609,7 @@ fn the_export_is_byte_deterministic() {
 fn a_script_too_large_for_one_call_is_split() {
     let dir = tmp("split");
     let out = dir.join("out");
-    let src = example("sub_assembly.datum");
+    let src = stack("nested_stack.datum");
     let o = out.to_str().unwrap().to_string();
     let (code, stdout, stderr) = run(
         &["export", &src, "--target", "fusion", "--readable", "-o", &o],
@@ -735,7 +741,7 @@ fn joint_scripts_match_their_goldens() {
     let golden = repo().join("crates/datum-cli/tests/golden/fusion");
     let bless = std::env::var_os("DATUM_PARAM_BLESS").is_some();
     for (src, file) in [
-        (example("bolted_assembly"), "bolted_assembly.fusion.ts"),
+        (stack("bolted_stack"), "bolted_assembly.fusion.ts"),
         (
             repo()
                 .join("crates/datum-param/tests/acceptance/hinge.datum")
@@ -841,7 +847,7 @@ fn a_rejected_source_writes_nothing() {
 fn a_re_export_removes_the_stale_files_of_an_earlier_one() {
     let dir = tmp("stale");
     let out = dir.join("out");
-    let src = example("sub_assembly.datum");
+    let src = stack("nested_stack.datum");
     let o = out.to_str().unwrap().to_string();
     let args = [
         "export",
