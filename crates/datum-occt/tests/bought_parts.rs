@@ -876,12 +876,13 @@ fn a_board_is_lifted_with_the_bought_body_on_it() {
 fn a_bought_body_set_apart_on_a_lifted_board_is_lowered_with_it() {
     // The board has to rise for the key under it, whose bump is in a dent of the board; it leaves through
     // the front, which is too low for the body, and that through the roof.
-    let main = "    let walls = fuse(move(box(4mm, 60mm, 40mm), 0mm, 0mm, 0mm), move(box(4mm, 60mm, 40mm), 76mm, 0mm, 0mm), move(box(80mm, 4mm, 40mm), 0mm, 56mm, 0mm),
+    let main = |bump: &str| {
+        "    let walls = fuse(move(box(4mm, 60mm, 40mm), 0mm, 0mm, 0mm), move(box(4mm, 60mm, 40mm), 76mm, 0mm, 0mm), move(box(80mm, 4mm, 40mm), 0mm, 56mm, 0mm),
                      move(box(80mm, 60mm, 4mm), 0mm, 0mm, 36mm), move(box(80mm, 4mm, 14mm), 0mm, 0mm, 26mm));
     let slot = fuse(move(box(10mm, 9mm, 12mm), 72mm, 17.5mm, 8.5mm), move(box(42mm, 4mm, 6mm), 19mm, 20mm, 10mm));
     let holes = fuse(move(box(12mm, 12mm, 10mm), 34mm, 24mm, 33mm), move(cylinder(5mm, 5mm, z), 40mm, 30mm, 10.5mm), slot);
     let frame = cut(fuse(box(80mm, 60mm, 4mm), move(box(40mm, 30mm, 10mm), 20mm, 15mm, 4mm), walls), holes);
-    let key = fuse(move(box(36mm, 3.6mm, 3.6mm), 22mm, 20.2mm, 10.2mm), move(box(3mm, 3mm, 4.3mm), 30mm, 20.5mm, 12.8mm));
+    let key = fuse(move(box(36mm, 3.6mm, 3.6mm), 22mm, 20.2mm, 10.2mm), move(box(3mm, 3mm, BUMP), 30mm, 20.5mm, 12.8mm));
     let board = cut(fuse(move(box(30mm, 20mm, 5mm), 25mm, 19mm, 14mm), move(cylinder(4mm, 4mm, z), 40mm, 30mm, 11mm)), move(box(4mm, 4mm, 3.6mm), 29.5mm, 20mm, 13.9mm));
     let servo = BODY(move(box(8mm, 8mm, 10mm), 36mm, 26mm, 19mm));
     let a = move(m, 50mm, 22mm, 10.1mm);
@@ -891,8 +892,11 @@ fn a_bought_body_set_apart_on_a_lifted_board_is_lowered_with_it() {
     let c = move(m, 40mm, 30mm, 19mm);
     glue(provide(board.c, Seat { d: 1mm }, c), provide(servo.c, Seat { d: 1mm }, c));
     emit assembly(frame, key, board, servo);
-";
-    let (order, text) = mounted_by(&written(main, true), OrderSearch::Pruned);
+"
+    .replace("BUMP", bump)
+    };
+    let mounted = |bump: &str| mounted_by(&written(&main(bump), true), OrderSearch::Pruned);
+    let (order, text) = mounted("4.1mm");
     assert_eq!(order.order, [0, 2, 3, 1], "{}", order.detail);
     let moved: Vec<&[usize]> = order.maneuvers.iter().map(|mv| &mv.members[..]).collect();
     assert_eq!(moved, [[2, 3]], "{text}");
@@ -902,6 +906,13 @@ fn a_bought_body_set_apart_on_a_lifted_board_is_lowered_with_it() {
     };
     says("Bond `servo`", "It goes in 3 mm above its final place");
     says("Move ", "`board`, `servo` together 3 mm down");
+    // (0.1 mm higher than 3 mm let it through: 0.9 mm³ would be in the way. So the board rises farther.)
+    let (order, text) = mounted("4.3mm");
+    assert_eq!(order.order, [0, 2, 3, 1], "{}", order.detail);
+    assert!(
+        text.contains("`board`, `servo` together 4 mm down"),
+        "{text}"
+    );
 }
 
 // Value: protects=bought bodies that are bolted to each other come apart where a part between them needs

@@ -740,8 +740,7 @@ pub(crate) fn sweep(
                 samples,
                 *sh,
                 sb.as_ref(),
-                false,
-                crate::assembly_collision::PRESS_FIT_ALLOWANCE,
+                crate::insertion::Shares::Contact,
             );
             if profiling() && t0.elapsed().as_secs_f64() > 2.0 {
                 eprintln!(
@@ -1135,8 +1134,7 @@ fn closing_snap(
                     samples,
                     h,
                     b.as_ref(),
-                    false,
-                    crate::assembly_collision::PRESS_FIT_ALLOWANCE,
+                    crate::insertion::Shares::Contact,
                 );
                 st = crate::joint::worst(st, r);
             }
@@ -1952,8 +1950,7 @@ fn lock_step(
             samples,
             h,
             b.as_ref(),
-            false,
-            crate::assembly_collision::PRESS_FIT_ALLOWANCE,
+            crate::insertion::Shares::Contact,
         );
         st = crate::joint::worst(st, s);
         if st == Status::Fail {

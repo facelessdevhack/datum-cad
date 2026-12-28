@@ -54,7 +54,7 @@ use super::reach::{self, Reach};
 use super::rigid_path::Solid;
 use super::{
     better, retraction_along, shifted_box, trusted_box, worst, Candidate, InsertionOrder,
-    LocatedGeom, RigidPath, SweepFrom, SweepSpec, DIAGONALS, WORLD,
+    LocatedGeom, RigidPath, Shares, SweepFrom, SweepSpec, DIAGONALS, WORLD,
 };
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{member_box, spring_hardware, PRESS_FIT_ALLOWANCE};
@@ -1037,7 +1037,11 @@ impl LocatedGeom<'_> {
         let i = self.item(x).filter(|_| judged)?;
         let [wide, own] = i.tool?;
         let near = self.item(o).is_some() || i.members.contains(&o);
-        Some(self.in_place(if near { own } else { wide }, o))
+        let room = self.in_place(if near { own } else { wide }, o);
+        Some(SweepSpec {
+            shares: Shares::AtMost(PRESS_FIT_ALLOWANCE),
+            ..room
+        })
     }
 
     /// The verdict of bolt `h`, which does not get in together with its washer, for the one after the other: the
@@ -1162,7 +1166,7 @@ impl LocatedGeom<'_> {
         )
     }
 
-    /// `body` where it is against `o`, as a sweep of no length.
+    /// `body` of a piece of hardware where it is against `o`, as a sweep of no length.
     fn in_place(&self, (body, bounds): Boxed, o: usize) -> SweepSpec {
         SweepSpec {
             from: SweepFrom::Seat(body),
@@ -1172,8 +1176,7 @@ impl LocatedGeom<'_> {
             samples: 1,
             stat: self.handles[o],
             sbox: self.sboxes[o],
-            excused: false,
-            allowance: PRESS_FIT_ALLOWANCE,
+            shares: Shares::HARDWARE,
         }
     }
 

@@ -139,7 +139,7 @@ impl Shank {
     /// of its own may have with a part.
     pub(crate) fn digs(&self) -> f64 {
         let across = 0.25 * std::f64::consts::PI * self.core().powi(2);
-        crate::assembly_collision::PRESS_FIT_ALLOWANCE / across.max(1e-9)
+        crate::insertion::MOTION_CLEARANCE_ALLOWANCE / across.max(1e-9)
     }
 
     /// Less of it than this (mm) in its thread, nut or insert holds nothing, and a hole that is less deep is none: one
