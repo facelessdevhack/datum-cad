@@ -10,6 +10,7 @@ use super::super::moves::{Come, Item, Step};
 use super::threading::put_on_first;
 use super::Writer;
 use crate::insertion::threading::carrier;
+use crate::ir::ConnectorKind;
 
 impl Writer<'_> {
     /// Those of `members` that are not mounted.
@@ -38,6 +39,44 @@ impl Writer<'_> {
         };
         step.text.push_str(&put_on_first(ways, &on, &shown));
         step.references.extend(self.not_mounted(&on));
+    }
+
+    /// The part that brings `m` into the machine: `m` itself, or what it goes along with where it is not
+    /// mounted.
+    pub(super) fn brought_by(&self, m: usize) -> usize {
+        if !self.is_reference(m) {
+            return m;
+        }
+        let env = |k: usize| self.is_reference(k);
+        carrier(self.design, self.graph, &env, &|k| self.place(k), m).unwrap_or(m)
+    }
+
+    /// Whether a step says the joint of connector `c` to `other`, which is not mounted. An `attach` is no
+    /// step (it only says where a bought part is), and the place that the machine stands in is not there
+    /// when it is put together.
+    pub(super) fn says_joint_to(&self, c: usize, other: usize) -> bool {
+        let part = self.graph.parts.get(other);
+        let joins = self.kind(c).is_some_and(|k| k != ConnectorKind::Attach);
+        joins && part.is_some_and(|p| !self.design.is_place(p.shape))
+    }
+
+    /// The joints of what `m` brings with it to parts that were placed before place `at`, of the same
+    /// `group`: `(connector, part, what is brought)`. (A joint that holds the part to the bought one makes
+    /// that one come with the part or earlier; one like a `pivot` does not.)
+    pub(super) fn joins_brought(
+        &self,
+        at: usize,
+        m: usize,
+        group: Option<usize>,
+    ) -> Vec<(usize, usize, usize)> {
+        let brought = (0..self.graph.parts.len()).filter(|&r| r != m && self.brought_by(r) == m);
+        let joins = brought.flat_map(|r| self.joins(r).map(move |(c, x)| (c, x, r)));
+        let said = |&(c, x, r): &(usize, usize, usize)| {
+            let earlier = self.place(x).is_some_and(|p| p < at);
+            let here = group.is_none() || self.group(x) == group;
+            earlier && here && self.says_joint_to(c, r) && self.fastened(c).is_none()
+        };
+        joins.filter(said).collect()
     }
 
     pub(super) fn is_reference(&self, m: usize) -> bool {

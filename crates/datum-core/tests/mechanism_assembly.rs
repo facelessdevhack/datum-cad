@@ -965,7 +965,11 @@ fn main() {{
     };
     let bought = |d: &datum_core::ir::Design| -> Vec<bool> {
         let graph = build_graph(d);
-        graph.parts.iter().map(|p| d.is_reference(p.shape)).collect()
+        graph
+            .parts
+            .iter()
+            .map(|p| d.is_reference(p.shape))
+            .collect()
     };
     let grouped = accepted(&source("note", "plate, note"));
     assert_eq!(bought(&grouped), [false, true, true]);
@@ -976,5 +980,9 @@ fn main() {{
     let by_itself = accepted(&source("note", "plate, note, one"));
     assert_eq!(bought(&by_itself), [false, false, true]);
     let refused = source("one", "plate, note, one");
-    assert!(codes(&refused).contains(&"E0782".to_string()), "{:?}", codes(&refused));
+    assert!(
+        codes(&refused).contains(&"E0782".to_string()),
+        "{:?}",
+        codes(&refused)
+    );
 }

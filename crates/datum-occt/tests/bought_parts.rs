@@ -734,7 +734,8 @@ fn a_part_on_a_bought_one_goes_on_after_what_carries_both() {
 ";
     let (order, text) = agreed(main);
     assert_eq!(order.order, [0, 1, 2], "{}", order.detail);
-    let said = "moving down (−Z). The way in was checked with `servo` in place: put it there first";
+    let said = "moving down (−Z). `plate` is also joined to `servo` (adhesive bond). The way in was checked \
+                with `servo` in place: put it there first";
     let step = text.lines().find(|l| l.contains("Bond `plate`"));
     assert!(step.is_some_and(|l| l.contains(said)), "{text}");
 }
@@ -1134,4 +1135,38 @@ fn main() {
     let (order, text) = mounted_by(source, OrderSearch::Pruned);
     assert!(order.is_ordered(), "{}", order.detail);
     assert!(!text.contains("part #"), "{text}");
+}
+
+// Value: protects=a step that fastens a part to a bought one says it, with the joint and both names (#199);
+// fails_when=a joint to a member without a step of its own is left out; why_new=only the bought part's own
+// joint to a made one was said; seam=the words of the order
+#[test]
+fn a_step_says_that_its_part_is_fastened_to_a_bought_one() {
+    let source = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let base = box(80mm, 40mm, 5mm);
+    let plate = move(box(30mm, 30mm, 5mm), 5mm, 5mm, 5mm);
+    let servo = reference(move(box(10mm, 10mm, 20mm), 15mm, 15mm, 10mm));
+    let horn = move(box(30mm, 6mm, 3mm), 5mm, 17mm, 30mm);
+    let a = move(m, 20mm, 20mm, 5mm);
+    glue(provide(base.a, Seat { d: 1mm }, a), provide(plate.a, Seat { d: 1mm }, a));
+    let b = move(m, 20mm, 20mm, 10mm);
+    glue(provide(plate.b, Seat { d: 1mm }, b), provide(servo.b, Seat { d: 1mm }, b));
+    let c = move(m, 20mm, 20mm, 30mm);
+    glue(provide(servo.c, Seat { d: 1mm }, c), provide(horn.c, Seat { d: 1mm }, c));
+    emit assembly(base, plate, horn, servo);
+}
+"#;
+    let (order, text) = mounted_by(source, OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
+    for said in [
+        "Bond `horn` to `servo` with adhesive",
+        "`plate` is also joined to `servo`",
+    ] {
+        let has = text.to_lowercase().contains(&said.to_lowercase());
+        assert!(has, "{said}\n{text}");
+    }
 }

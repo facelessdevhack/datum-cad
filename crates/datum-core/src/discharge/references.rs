@@ -151,7 +151,10 @@ pub fn fused_with_bought(design: &Design, part: ShapeId) -> Option<Diagnostic> {
         }
         // (What it is made of, not what it is cut with.)
         let made = crate::seating::operands(design, shape);
-        open.extend(made.filter(|(step, _)| *step != Step::Tool).map(|(_, input)| input));
+        open.extend(
+            made.filter(|(step, _)| *step != Step::Tool)
+                .map(|(_, input)| input),
+        );
     }
     None
 }

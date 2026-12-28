@@ -407,7 +407,11 @@ fn attached_to_a_group(
     let members: BTreeSet<ShapeId> = members.into_iter().map(as_built).collect();
     let parts = graph.parts.iter().enumerate();
     let of_group = parts.filter(|(b, p)| *b != a && members.contains(&p.shape));
-    Some(of_group.map(|(b, _)| AssemblyEdge { a, b, connector }).collect())
+    Some(
+        of_group
+            .map(|(b, _)| AssemblyEdge { a, b, connector })
+            .collect(),
+    )
 }
 
 /// Which of several equally close members is taken for an interface shape, for those shapes where the

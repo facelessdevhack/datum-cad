@@ -545,7 +545,11 @@ fn a_reexport_replaces_its_own_3mf_but_never_a_slicer_project() {
 fn a_bought_part_that_is_moved_with_a_printed_one_is_not_printed() {
     let dir = scratch("moved_import");
     let plug = dir.join("plug.datum");
-    std::fs::write(&plug, "fn main() { process fdm; emit box(12mm, 10mm, 10mm); }").unwrap();
+    std::fs::write(
+        &plug,
+        "fn main() { process fdm; emit box(12mm, 10mm, 10mm); }",
+    )
+    .unwrap();
     let (code, stdout, stderr) = export(&plug, &dir.join("plug"));
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     let step = std::fs::read_dir(dir.join("plug"))
@@ -556,9 +560,17 @@ fn a_bought_part_that_is_moved_with_a_printed_one_is_not_printed() {
     std::fs::copy(step, dir.join("plug.step")).unwrap();
     let beside = "move(plug, 40mm, 0mm, 0mm)";
     let cases = [
-        (format!("move(union(a, {beside}), 0mm, 0mm, 5mm)"), 1000.0, false),
+        (
+            format!("move(union(a, {beside}), 0mm, 0mm, 5mm)"),
+            1000.0,
+            false,
+        ),
         (format!("assembly(a, {beside})"), 1000.0, false),
-        ("fuse(a, move(plug, 5mm, 0mm, 0mm))".to_string(), 1700.0, true),
+        (
+            "fuse(a, move(plug, 5mm, 0mm, 0mm))".to_string(),
+            1700.0,
+            true,
+        ),
     ];
     for (i, (emit, volume, warned)) in cases.into_iter().enumerate() {
         let src = dir.join(format!("bought{i}.datum"));
@@ -571,7 +583,9 @@ fn a_bought_part_that_is_moved_with_a_printed_one_is_not_printed() {
         let (code, stdout, stderr) = export(&src, &out);
         assert_eq!(code, Some(0), "{stdout}\n{stderr}");
         let found = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().path());
-        let three: Vec<PathBuf> = found.filter(|p| p.extension().is_some_and(|e| e == "3mf")).collect();
+        let three: Vec<PathBuf> = found
+            .filter(|p| p.extension().is_some_and(|e| e == "3mf"))
+            .collect();
         let bytes = std::fs::read(&three[0]).expect("3mf");
         let model = String::from_utf8(unzip(&bytes)["3D/3dmodel.model"].clone()).unwrap();
         let (objects, _) = read_model(&model);

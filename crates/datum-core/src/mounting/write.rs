@@ -405,11 +405,12 @@ impl<'a> Writer<'a> {
         let mut joins: Vec<(usize, usize, usize)> = Vec::new();
         for &x in &sub.members {
             for (c, other) in self.joins(x) {
-                let outside = self.group(other) != self.group(x);
-                if outside
-                    && self.fastened(c).is_none()
-                    && self.place(other).is_some_and(|p| p < at)
-                {
+                if self.is_reference(other) && !self.says_joint_to(c, other) {
+                    continue;
+                }
+                let by = self.brought_by(other);
+                let outside = self.group(by) != self.group(x);
+                if outside && self.fastened(c).is_none() && self.place(by).is_some_and(|p| p < at) {
                     joins.push((c, x, other));
                 }
             }
@@ -539,10 +540,17 @@ impl<'a> Writer<'a> {
                 }
                 continue;
             }
-            if group.is_some() && self.group(other) != group {
+            // What is not mounted comes with the part that it is on: the later of the two says it.
+            let not_mounted = self.is_reference(other);
+            if not_mounted && !self.says_joint_to(c, other) {
                 continue;
             }
-            match self.place(other) {
+            let by = self.brought_by(other);
+            if group.is_some() && self.group(by) != group {
+                continue;
+            }
+            match self.place(by) {
+                _ if not_mounted && by == m => now.push((c, other)),
                 Some(p) if p < at => now.push((c, other)),
                 Some(p) if group.is_some() => later.push((p, p)),
                 Some(p) => later.push(self.entry(p)),
@@ -613,6 +621,7 @@ impl<'a> Writer<'a> {
         now.sort_by_key(|&(c, o)| (rank(design, c), !led(c), c, o));
         let onto = now.iter().map(|&(_, o)| o);
         let onto = onto.chain(placed.iter().copied());
+        let onto = onto.map(|o| self.brought_by(o)).filter(|&o| o != m);
         // (On the bench it goes along with the base when nothing there holds it yet.)
         let onto = onto
             .filter(|&o| self.place(o).is_some())
@@ -677,6 +686,9 @@ impl<'a> Writer<'a> {
                 ),
                 None => format!("Put `{}` in place{moving}.", name(m)),
             });
+        }
+        for (c, x, brought) in self.joins_brought(at, m, group) {
+            parts.push(format!("{}.", also(design, graph, c, x, brought, &name)));
         }
         // Bolts that would be in the way of a part first go in after it.
         let loose = |&(c, _): &(usize, usize)| {
