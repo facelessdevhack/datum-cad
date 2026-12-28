@@ -139,22 +139,25 @@ fn hub_on_a_pin(r: &mut Random) -> Drawn {
     let slot = if r.one_in(2) { 0.0 } else { r.mm(0.2, 3.3) };
     let bored = [r.one_in(3), r.one_in(3)].map(|b| b.then(|| r.mm(8.6, 13.0)));
     let deep = bored.map(|_| r.mm(0.3, 0.45 * (hub.1 - hub.0)));
+    // How far a tab reaches over the hub's rim, if the stop is one.
+    let over = r.one_in(3).then(|| r.mm(0.1, 6.0));
     let holding = |least: f64| -> Vec<(f64, f64)> {
         let thick = |k: &usize| thick_as[*k] > least;
         (0..pin.len()).filter(thick).map(|k| pin[k]).collect()
     };
     let off = leaves(hub, &holding(slot), 0.0);
     let clear = leaves(hub, &pin, 0.0);
-    // Shown for a pin with some room to spare: rays 0.2 of a radius apart see no finer.
+    // Shown for a pin with some room to spare: rays 0.2 of a radius apart see no finer, and at the
+    // very end of a pin too little of it is left to keep a hub from moving aside.
     let rough = if slot > 0.0 { slot + 2.0 } else { 1.0 };
-    let proven = leaves(hub, &holding(rough / 0.65), 0.0);
+    let loosely = over.is_some() || bored[0].is_some() || bored[1].is_some();
+    let proven = leaves(hub, &holding(rough / 0.65), 0.0) - if loosely { 0.5 } else { 0.0 };
     let (thick, gap) = (r.mm(0.1, 2.0), r.mm(0.2, off + 3.0));
     let cap = hub.1 + gap;
     let to_hub = r.one_in(5);
     let missing = r.one_in(8);
-    // How far the tab reaches over the hub's rim, and what is left of that when the hub has moved
-    // aside as far as it can, at the place where it is held closest.
-    let over = r.one_in(3).then(|| r.mm(0.1, 6.0));
+    // What is left of the tab's reach when the hub has moved aside as far as it can, at the place
+    // where it is held closest.
     let aside = |s: f64| {
         let foot = (
             hub.0 + s,
@@ -376,9 +379,9 @@ fn tenon_in_a_groove(r: &mut Random) -> Drawn {
 // counterbores, a tab the hub may pass by its play, locators of any length, a stop that moves along
 // or is missing, either part on the ground; fails_when=a stop is counted past the guide's end (a false pass), a held part is called
 // loose or a loose one undecided; why_new=issue #363 and guides made of several parts; seam=none;
-// no_claim=a stop met within 0.1 mm of the guide's end, past the end of a groove, where only one of
-// its lips holds the carriage, where only a pin little thicker than the slot is left in the hub, or
-// at a tab it hardly fails to pass (undecided there)
+// no_claim=a stop met within 0.1 mm of the guide's end (0.5 mm in a counterbore or at a tab), past
+// the end of a groove, where only one of its lips holds the carriage, where only a pin little thicker
+// than the slot is left in the hub, or at a tab it hardly fails to pass (undecided there)
 #[test]
 fn a_part_is_loose_exactly_when_it_leaves_its_guide_before_its_stop() {
     type Draw = fn(&mut Random) -> Drawn;
