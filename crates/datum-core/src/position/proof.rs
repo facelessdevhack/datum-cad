@@ -324,8 +324,8 @@ fn allowed(row: usize) -> f64 {
 /// which is the length of the three turns.
 fn open(m: &Machine, size: &[f64]) -> (f64, Option<usize>) {
     let length = |r: &[f64]| r.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let part = |g: &[f64]| (length(&g[..3]) / allowed(0)).max(length(&g[3..]) / allowed(3));
-    let parts = size.chunks_exact(6).map(part).enumerate();
+    let part = |g: &[f64; 6]| (length(&g[..3]) / allowed(0)).max(length(&g[3..]) / allowed(3));
+    let parts = size.as_chunks().0.iter().map(part).enumerate();
     let (l, worst) = parts.fold((0, 0.0), |w, p| if p.1 > w.1 { p } else { w });
     (worst, m.connector(6 * l).filter(|_| worst > 1.0))
 }

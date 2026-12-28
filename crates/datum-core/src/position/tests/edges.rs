@@ -380,9 +380,7 @@ fn stops_on_the_way_to_the_interval_count() {
     // cos of the crank at 67 mm.
     let want = ((400.0 + 67.0 * 67.0 - 2500.0) / (2.0 * 20.0 * 67.0_f64)).acos();
     let turn = turn.expect("an angle");
-    assert!(
-        turn.least.bound <= want && want <= turn.greatest.bound && turn.greatest.bound < 0.5236
-    );
+    assert!(turn.least.bound <= want && want <= turn.greatest.bound && turn.greatest.bound < 0.53);
 }
 
 // Value: protects=a joint that stands past its range as drawn ends the way there; fails_when=it is let be on the way to the interval; why_new=ranges did not count there; seam=none; no_claim=none

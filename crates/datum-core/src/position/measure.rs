@@ -324,8 +324,7 @@ impl Way<'_> {
         enough: impl Fn(&Travel) -> bool,
     ) -> Result<Travel, Why> {
         let size = length(line);
-        // Also not a number.
-        if !((size - 1.0).abs() <= UNIT) {
+        if size.is_nan() || (size - 1.0).abs() > UNIT {
             return Err(Why::NoFrame);
         }
         let line = line.map(|x| x / size);
