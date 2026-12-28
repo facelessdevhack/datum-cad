@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use datum_core::module::{canonicalize_existing_prefix, AssetPath};
 use datum_core::pipeline::CompileResult;
@@ -25,6 +27,46 @@ struct Input {
     /// Canonical.
     path: PathBuf,
     disk: Option<(u64, u64)>,
+    kept: Kept,
+}
+
+/// What keeps [`Input::disk`] from being taken for a later file that the disk gives the freed number.
+#[derive(Clone, Debug)]
+enum Kept {
+    /// The file is open, so its number is not free.
+    Open { _file: Arc<File> },
+    /// When the file was made, where the disk says. Not when it was changed: a rename or a hard
+    /// link sets that.
+    Born(Option<SystemTime>),
+}
+
+/// So many sources are held open. A process may have 1024 files open, on macOS 256.
+const HELD: usize = 128;
+
+/// `path` held open, without waiting for the writer of a pipe and without the right to read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn hold(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut how = OpenOptions::new();
+    how.read(true).custom_flags(libc::O_PATH);
+    how.open(path).ok()
+}
+
+/// `path` held open. A pipe is not: its writer would take this for its reader.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn hold(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let mut how = OpenOptions::new();
+    how.read(true).custom_flags(libc::O_NONBLOCK);
+    how.open(path).ok()
+}
+
+#[cfg(not(unix))]
+fn hold(_: &Path) -> Option<File> {
+    None
 }
 
 /// The device and the number of a file on it.
@@ -111,10 +153,20 @@ impl Inputs {
                     inputs.links.insert(entry(on_the_way));
                 }
             }
-            let found = (std::fs::canonicalize(&file).ok()).zip(std::fs::metadata(&file).ok());
-            if let Some((path, meta)) = found {
+            let held = (inputs.files.len() < HELD).then(|| hold(&file)).flatten();
+            let meta = match &held {
+                Some(held) => held.metadata(),
+                None => std::fs::metadata(&file),
+            };
+            if let (Ok(path), Ok(meta)) = (std::fs::canonicalize(&file), meta) {
+                let kept = match held {
+                    Some(held) => Kept::Open {
+                        _file: Arc::new(held),
+                    },
+                    None => Kept::Born(meta.created().ok()),
+                };
                 let disk = disk(&meta);
-                inputs.files.push(Input { path, disk });
+                inputs.files.push(Input { path, disk, kept });
             }
         }
         inputs
@@ -126,7 +178,12 @@ impl Inputs {
             return false;
         };
         (self.files.iter()).any(|input| {
-            input.disk == Some(it)
+            let as_read = input.disk == Some(it)
+                && match input.kept {
+                    Kept::Open { .. } | Kept::Born(None) => true,
+                    Kept::Born(born) => born == meta.created().ok(),
+                };
+            as_read
                 || std::fs::metadata(&input.path).is_ok_and(|now| disk(&now) == Some(it))
         })
     }
@@ -296,6 +353,45 @@ mod tests {
         let why = write(&inputs, &[(other.clone(), b"picture")], "file").unwrap_err();
         assert!(matches!(why, NotWritten::Source(_)), "{why:?}");
         assert_eq!(std::fs::read(other).unwrap(), b"the user's");
+    }
+
+    #[test]
+    fn a_number_given_to_a_later_file_does_not_make_it_a_source() {
+        let (dir, design, mut inputs) = design();
+        let later = dir.path().join("bodies.json");
+        std::fs::write(&later, "of this run").unwrap();
+        std::fs::remove_file(design).unwrap();
+        // Not held, as past [`HELD`] or where it cannot be opened, and born before `later`.
+        inputs.files[0].disk = disk(&std::fs::metadata(&later).unwrap());
+        inputs.files[0].kept = Kept::Born(Some(SystemTime::UNIX_EPOCH));
+        assert!(!inputs.hit(&later));
+    }
+
+    #[test]
+    fn a_source_that_is_not_held_is_kept_under_its_number() {
+        let (dir, design, _) = design();
+        let at = |i: usize| dir.path().join(format!("{i}.datum"));
+        for i in 0..HELD {
+            std::fs::write(at(i), "a module").unwrap();
+        }
+        let inputs = Inputs::new(&design, (0..HELD).map(at), &[]);
+        let (last, other) = (at(HELD - 1), dir.path().join("other.stl"));
+        std::fs::hard_link(&last, &other).unwrap();
+        std::fs::write(dir.path().join("new"), "saved again").unwrap();
+        std::fs::rename(dir.path().join("new"), last).unwrap();
+        assert!(inputs.hit(&other));
+    }
+
+    /// Says nothing on a disk that never gives a freed number again.
+    #[test]
+    fn a_new_file_after_a_source_was_replaced_is_written() {
+        let (dir, design, inputs) = design();
+        std::fs::write(dir.path().join("new"), "saved again").unwrap();
+        std::fs::rename(dir.path().join("new"), design).unwrap();
+        let files: Vec<(PathBuf, &[u8])> = (0..16)
+            .map(|i| (dir.path().join(i.to_string()), &b"made"[..]))
+            .collect();
+        write(&inputs, &files, "file").unwrap();
     }
 
     // Value: protects=a file that is written after others were put in place does not get into one of
