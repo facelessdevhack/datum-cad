@@ -204,3 +204,78 @@ fn what_a_spring_holds_is_not_judged_on_the_joints() {
         assert!(v.detail.contains("springs, stops or loads"), "{v:?}");
     }
 }
+
+// Value: protects=what each connector holds without a proof that runs elsewhere;
+// fails_when=one that the built geometry has to show counts as held here.
+#[test]
+fn each_connector_holds_only_what_it_holds_by_itself() {
+    use crate::ir::ConnectorKind as K;
+    let table = [
+        // Bonded, clamped or locked.
+        (K::Glued, "Tx Ty Tz Rx Ry Rz"),
+        (K::Attach, "Tx Ty Tz Rx Ry Rz"),
+        (K::PanelMount, "Tx Ty Tz Rx Ry Rz"),
+        (K::Bayonet { lock_angle: 1.0 }, "Tx Ty Tz Rx Ry Rz"),
+        // The turn about its own line is nobody's.
+        (K::Bolted { fastener: 0 }, "Tx Ty Tz Rx Ry"),
+        (
+            K::BoltedWithWasher {
+                fastener: 0,
+                washer: 1,
+            },
+            "Tx Ty Tz Rx Ry",
+        ),
+        (K::Screw { screw: 0 }, "Tx Ty Tz Rx Ry"),
+        (K::Coaxial, "Tx Ty Rx Ry"),
+        (K::FaceMate, "Tz Rx Ry"),
+        // Lift and spin of a nest, the way out of a dovetail: `E0366`.
+        (K::Nested, "Tx Ty Rx Ry"),
+        (K::Dovetail { dovetail: 0 }, "Tx Ty Rx Ry Rz"),
+        // Held in only if their geometry is proven to.
+        (K::Ball { joint: 0 }, ""),
+        (K::Hinge { joint: 0 }, ""),
+        (K::Peg { joint: 0 }, ""),
+        (K::Lock { joint: 0 }, ""),
+        // A gear turns with the other one, a link stands where its chain is.
+        (K::GearMesh, ""),
+        (K::Ride { ride: 0, link: 0 }, ""),
+        // Joints are followed.
+        (K::Pivot { joint: 0 }, ""),
+        (K::Slide { joint: 0 }, ""),
+        (K::Rail { joint: 0 }, ""),
+        (K::PathRail { joint: 0 }, ""),
+        (K::Rest { joint: 0 }, ""),
+        (K::Flexure { joint: 0 }, ""),
+    ];
+    for (kind, want) in table {
+        let held = super::super::holds::held(kind);
+        let got: Vec<String> = (crate::ir::Dof::ALL.into_iter())
+            .filter(|d| held.contains(*d))
+            .map(|d| format!("{d:?}"))
+            .collect();
+        assert_eq!(got.join(" "), want, "{kind:?}");
+    }
+}
+
+// Value: protects=a disc in a nest may turn and come out, one that is glued in may not, and a nest
+// with a bolt beside it holds; fails_when=a nest counts as holding what is proven on its geometry.
+#[test]
+fn a_nest_holds_no_turn() {
+    let nest = |kind: &str| {
+        format!(
+            "    {kind}(provide(base.pocket, Seat {{ d: 20mm }}, at(0mm, 0mm, 0mm)), \
+             provide(disc.seat, Seat {{ d: 20mm }}, at(0mm, 0mm, 0mm)));\n"
+        )
+    };
+    let on = asked("disc", 5.0, 0.0, "", "0.05mm");
+    for (more, want) in [
+        (nest("nest"), Indeterminate),
+        (nest("glue"), Pass),
+        (nest("nest") + &bolt("base", "disc", "p", 5.0, 0.0), Pass),
+    ] {
+        let (got, says) = found(&plates("base, disc", &(more + &on)));
+        assert_eq!(got, [want; 2], "{says}");
+        let named = says.contains("the form-fit nest `pocket` / `seat` does not hold");
+        assert_eq!(named, want == Indeterminate, "{says}");
+    }
+}

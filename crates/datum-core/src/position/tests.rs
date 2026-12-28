@@ -7,7 +7,9 @@ use std::f64::consts::{PI, TAU};
 
 mod edges;
 mod holds;
+mod machines;
 mod spatial;
+mod stated;
 mod whole;
 mod words;
 

@@ -415,6 +415,16 @@ impl<'a> Machine<'a> {
         Ok([on_the_way, all])
     }
 
+    /// All joints that loops tie to joint `j`, itself included.
+    pub(super) fn tied(&self, j: usize) -> Result<BTreeSet<usize>, Why> {
+        Ok(self.linked(BTreeSet::from([j]))?.1)
+    }
+
+    /// Whether the connectors give the member a place.
+    pub(super) fn stands(&self, m: usize) -> bool {
+        self.placed.get(m).is_some_and(Option::is_some)
+    }
+
     /// Whether a value of joint `j` is within [`SIZE`].
     pub(super) fn fits(&self, j: usize, x: f64) -> bool {
         x.abs() <= if self.turns(j) { SIZE.1 } else { SIZE.0 }
@@ -720,15 +730,19 @@ impl<'a> Machine<'a> {
     }
 
     /// The unit vector from one place to another that stands to it as drawn, in the frame of the
-    /// first. `None`: they are not fixed to each other, or at one place.
-    pub(super) fn line(&self, from: &super::Place, to: &super::Place) -> Option<[f64; 3]> {
+    /// first. `Ok(None)`: they are not fixed to each other, or at one place.
+    pub(super) fn line(
+        &self,
+        from: &super::Place,
+        to: &super::Place,
+    ) -> Result<Option<[f64; 3]>, Why> {
         if self.holds.group.get(from.member) != self.holds.group.get(to.member) {
-            return None;
+            return Ok(None);
         }
-        let (end, _) = self.between(from, to).ok()?.end(|_| Num::ZERO);
+        let (end, _) = self.between(from, to)?.end(|_| Num::ZERO);
         let way = [0, 1, 2].map(|i| end.0[i][3].c);
         let size = way.iter().map(|x| x * x).sum::<f64>().sqrt();
-        (size > APART).then(|| way.map(|x| x / size))
+        Ok((size > APART).then(|| way.map(|x| x / size)))
     }
 
     /// The number of unknowns; the way's own coordinate `t` stands behind them.

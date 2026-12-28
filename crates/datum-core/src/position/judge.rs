@@ -5,7 +5,7 @@
 //! farther out.
 
 use super::chain::Machine;
-use super::{measure, Bound, Extent, Place, Stop, Travel, Way, Why, BAND};
+use super::{measure, measure::Solved, Bound, Extent, Place, Stop, Travel, Way, Why, BAND};
 use crate::assembly::{build_graph, AssemblyGraph};
 use crate::diag::Diagnostic;
 use crate::discharge::{indeterminate_obligation, ObligationResult, Status};
@@ -20,6 +20,15 @@ use std::collections::BTreeMap;
 
 /// The most positions solved for one requirement in one assembly over one drive.
 const WORK: usize = 4000;
+
+const RIGID: &str = "no joint is between the two places, so this says nothing about the motion";
+
+fn no_frame(name: &str, why: &str) -> String {
+    format!(
+        "`{name}` has no place of its own on the finished part: {why}. Make it with `provide` on \
+         the finished part"
+    )
+}
 
 /// What a requirement comes to in one assembly.
 struct Told {
@@ -40,26 +49,29 @@ impl Told {
 
 /// An emitted assembly, and what moves in it.
 struct Assembly<'d> {
+    /// Which `emit` of the source it is, from 1; the first one where there are several alike.
+    emit: usize,
     design: std::borrow::Cow<'d, Design>,
     graph: AssemblyGraph,
     motions: Vec<Motion>,
 }
 
 fn assemblies<'d>(design: &'d Design, roots: &[ShapeId]) -> Vec<Assembly<'d>> {
-    let mut all: Vec<Option<ShapeId>> = Vec::new();
-    for r in roots.iter().copied().map(Some) {
-        if !all.contains(&r) {
-            all.push(r);
+    let mut all: Vec<(usize, Option<ShapeId>)> = Vec::new();
+    for (i, r) in roots.iter().enumerate() {
+        if !all.iter().any(|a| a.1 == Some(*r)) {
+            all.push((i + 1, Some(*r)));
         }
     }
     if all.is_empty() {
-        all.push(None);
+        all.push((1, None));
     }
-    let of = |root| {
+    let of = |(emit, root)| {
         let design = crate::joint::scoped_design(design, root);
         let graph = build_graph(&design);
         let motions = motions(&design, &graph);
         Assembly {
+            emit,
             design,
             graph,
             motions,
@@ -70,6 +82,23 @@ fn assemblies<'d>(design: &'d Design, roots: &[ShapeId]) -> Vec<Assembly<'d>> {
 
 /// Why a drive position does not fit the joints: a code and what to say.
 type Wrong = (&'static str, String);
+
+/// Why a marker is no place in an assembly.
+enum NoPlace {
+    /// It is not in it.
+    Missing,
+    /// It belongs to no single part.
+    Shared,
+    /// What is done to the part after the marker was put on leaves it no frame.
+    Changed(String),
+}
+
+/// Why two places give no direction.
+enum NoLine {
+    /// The source is wrong.
+    Wrong(String),
+    Open(String),
+}
 
 /// The joints that stand still, and where.
 type Held = Vec<(usize, f64)>;
@@ -82,20 +111,17 @@ impl Assembly<'_> {
             .unwrap_or(Owner::Missing)
     }
 
-    /// `None`: it is not in this assembly.
-    fn place(&self, interface: usize, name: &str) -> Result<Option<Place>, String> {
+    fn place(&self, interface: usize) -> Result<Place, NoPlace> {
         let member = match self.owner(interface) {
-            Owner::Missing => return Ok(None),
+            Owner::Missing => return Err(NoPlace::Missing),
             Owner::Member(m) => m,
-            _ => return Err(format!("`{name}` belongs to no single part")),
+            _ => return Err(NoPlace::Shared),
         };
-        let shape = self.graph.parts.get(member).map(|p| p.shape);
-        let frame = shape.and_then(|s| {
-            crate::assembly::interface_member_frame(&self.design, interface, s).ok()?
-        });
-        match frame {
-            Some(frame) => Ok(Some(Place { member, frame })),
-            None => Err(format!("`{name}` has no frame on its finished part")),
+        let part = self.graph.parts.get(member).ok_or(NoPlace::Missing)?;
+        match crate::assembly::interface_member_frame(&self.design, interface, part.shape) {
+            Ok(Some(frame)) => Ok(Place { member, frame }),
+            Ok(None) => Err(NoPlace::Shared),
+            Err(why) => Err(NoPlace::Changed(why)),
         }
     }
 
@@ -111,7 +137,13 @@ impl Assembly<'_> {
             .mech_joints
             .get(j)
             .map_or("joint", |m| m.kind.form());
+        // (The side of a path has a name of its own only inside.)
+        let path = matches!(
+            self.design.mech_joints.get(j).map(|m| m.kind),
+            Some(MechKind::PathRail { .. })
+        );
         match of {
+            Some((_, b)) if path => format!("{form} #{j} (`{b}`)"),
             Some((a, b)) => format!("{form} #{j} (`{a}` / `{b}`)"),
             None => format!("{form} #{j}"),
         }
@@ -182,14 +214,9 @@ impl Assembly<'_> {
             };
             return Err(("E0788", format!("{name} {says}")));
         }
-        let (v, shown) = (at.value.value, Shown::of(&self.design, j));
-        // (Along a path the value is the arc length, as its range is.)
+        let (v, shown) = (self.coordinate(j, at), Shown::of(&self.design, j));
         if !(v >= lo - 1e-9 && v <= hi + 1e-9) {
-            let zero = Shown::default();
-            let text = |q: f64| match turns {
-                true => shown.text(q),
-                false => zero.text(q),
-            };
+            let text = |q: f64| shown.text(q);
             return Err((
                 "E0789",
                 format!(
@@ -201,6 +228,12 @@ impl Assembly<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// The value of a drive position in the coordinate of joint `j`, which is 0 as drawn. (Along a
+    /// path the source counts the arc length.)
+    fn coordinate(&self, j: usize, at: &DriveAt) -> f64 {
+        at.value.value - crate::mechanism::shown_value(&self.design, j, 0.0)
     }
 
     /// The joint whose drive takes `j` along: its position is the one to state.
@@ -233,32 +266,37 @@ impl Assembly<'_> {
                 );
                 return Err((("E0788", says), *at));
             }
-            held.push((j, at.value.value));
+            held.push((j, self.coordinate(j, at)));
         }
         Ok(Some(held))
     }
 
     /// The direction from one place to another that is fixed to it, in the frame of the first.
-    fn line(&self, from: Place, to: Place) -> Option<[f64; 3]> {
-        let machine = Machine::new(&self.design, &self.graph, Vec::new()).ok()?;
-        machine.line(&from, &to)
+    fn line(&self, spec: &PositionSpec, from: Place, to: Place) -> Result<[f64; 3], NoLine> {
+        let machine = Machine::new(&self.design, &self.graph, Vec::new())
+            .map_err(|why| NoLine::Open(self.why(why)))?;
+        let [a, b] = [0, 1].map(|i| spec.name(i));
+        match machine.line(&from, &to) {
+            Ok(Some(line)) => Ok(line),
+            Ok(None) => Err(NoLine::Wrong(format!(
+                "`{a}` and `{b}` give no direction: put both on one part, more than 0.001 mm apart"
+            ))),
+            Err(Why::Beyond) => Err(NoLine::Wrong(format!(
+                "`{a}` or `{b}` is more than 100 m from the origin, where nothing is measured: \
+                 draw the machine nearer to it"
+            ))),
+            Err(why) => Err(NoLine::Open(self.why(why))),
+        }
     }
 
-    fn no_line(&self, spec: &PositionSpec) -> String {
-        let name = |i: usize| spec.names.get(i).map_or("it", String::as_str);
-        format!(
-            "`{}` and `{}` give no direction: put both on one part, apart from each other",
-            name(0),
-            name(1)
-        )
-    }
-
-    /// Whether the first two places of a `backtrack` that are here give no direction.
-    fn aimless(&self, spec: &PositionSpec) -> bool {
-        let on = |k: usize| self.place(spec.places[k], "").ok().flatten();
-        match (spec.point, on(0), on(1)) {
-            (Some(_), Some(from), Some(to)) => self.line(from, to).is_none(),
-            _ => false,
+    /// Why the first two places of a `backtrack` that is judged here give no direction.
+    fn aimless(&self, spec: &PositionSpec) -> Option<String> {
+        let on = |i: usize| self.place(i).ok();
+        let (from, to) = (on(spec.places[0])?, on(spec.places[1])?);
+        on(spec.point?)?;
+        match self.line(spec, from, to) {
+            Err(NoLine::Wrong(says)) => Some(says),
+            _ => None,
         }
     }
 
@@ -277,6 +315,16 @@ impl Assembly<'_> {
                 "how far {name} is turned in the end is not known, and that moves one place against \
                  the other: put the place on a part that the screw holds, or hold the screwed part \
                  against turning"
+            );
+        }
+        if matches!(
+            of.kind,
+            ConnectorKind::Nested | ConnectorKind::Dovetail { .. }
+        ) {
+            return format!(
+                "{name} does not hold its part by itself: what keeps it from coming out or turning \
+                 is measured on the built parts, not here, and that moves one place against the \
+                 other. Put the place on a part that is held, or hold this one with `glue` or bolts"
             );
         }
         let help = match of.kind {
@@ -321,21 +369,24 @@ impl Assembly<'_> {
     fn judge(&self, spec: &PositionSpec, pred: &ObligationPredicate) -> Result<Told, String> {
         let mut on = Vec::new();
         for (i, name) in spec.places.iter().chain(&spec.point).zip(&spec.names) {
-            match self.place(*i, name) {
-                Ok(Some(p)) => on.push(p),
-                Ok(None) => return Err(format!("`{name}` is not in it")),
-                Err(why) => return Ok(Told::open(why)),
+            match self.place(*i) {
+                Ok(p) => on.push(p),
+                Err(NoPlace::Missing) => return Err(format!("`{name}` is not in it")),
+                Err(NoPlace::Changed(why)) => return Err(no_frame(name, &why)),
+                Err(NoPlace::Shared) => {
+                    return Ok(Told::open(format!("`{name}` belongs to no single part")))
+                }
             }
         }
         let (a, b, line) = match on[..] {
             [a, b] => (a, b, None),
-            [from, to, point] => match self.line(from, to) {
-                Some(line) => (from, point, Some(line)),
-                None => return Ok(Told::open(self.no_line(spec))),
+            [from, to, point] => match self.line(spec, from, to) {
+                Ok(line) => (from, point, Some(line)),
+                Err(NoLine::Wrong(says) | NoLine::Open(says)) => return Ok(Told::open(says)),
             },
             _ => return Ok(Told::open("it does not name its places")),
         };
-        let mut held = match self.stated(spec) {
+        let held = match self.stated(spec) {
             Ok(Some(held)) => held,
             Ok(None) => {
                 let says = "both places are in the assembly, but a joint of the drive position is \
@@ -353,23 +404,49 @@ impl Assembly<'_> {
                         parts";
             return Ok(Told::open(says));
         }
-        let ask = Ask { a, b, line, pred };
+        let names = [0, 1].map(|i| spec.name(i));
+        let ask = Ask {
+            a,
+            b,
+            names,
+            line,
+            pred,
+        };
         let machine = match Machine::new(&self.design, &self.graph, Vec::new()) {
             Ok(m) => m,
             Err(why) => return Ok(Told::open(self.why(why))),
         };
+        let mut told = self.decide(&ask, &machine, held);
+        if told.status == Status::Fail && ask.angle() && ask.at_most() {
+            let drawn = measure::drawn(&machine, &a, &b);
+            let off = |x: &f64| *x > pred.threshold.value + BAND.1;
+            if let Some(x) = drawn.filter(off) {
+                let says = "apart as drawn: check how the two markers are turned";
+                told.detail += &format!(". They are {} {says}", ask.text(x));
+            }
+        }
+        Ok(told)
+    }
+
+    fn decide(&self, ask: &Ask, machine: &Machine, mut held: Held) -> Told {
+        let (a, b) = (ask.a, ask.b);
+        if ![a, b].iter().all(|p| machine.stands(p.member)) {
+            return Told::open("a place is on a part that nothing connects to the others");
+        }
         let [on_the_way, reach] = match machine.reach(a.member, b.member) {
             Ok(r) => r,
-            Err(why) => return Ok(Told::open(self.why(why))),
+            Err(why) => return Told::open(self.why(why)),
         };
         if on_the_way.is_empty() && ask.line.is_some() {
-            return Ok(Told::open(ask.still()));
+            return Told::open(ask.still());
         }
-        if on_the_way.is_empty() {
-            return Ok(match measure::fixed(&machine, &a, &b, ask.angle()) {
-                Ok(span) => ask.rigid(span),
+        // (Where a position is stated, the machine has to get there all the same.)
+        if on_the_way.is_empty() && held.is_empty() {
+            let fixed = |ask: &Ask| measure::fixed(machine, &ask.a, &ask.b, ask.angle());
+            return match ask.either_way(fixed) {
+                Ok((ask, (span, at))) => ask.rigid(span, at, RIGID),
                 Err(why) => Told::open(self.why(why)),
-            });
+            };
         }
         // A joint that is held for good.
         for &j in &reach {
@@ -384,9 +461,18 @@ impl Assembly<'_> {
         let counts = |m: &&Motion| m.joints.iter().any(|j| reach.contains(j)) && !is_held(m);
         let open: Vec<&Motion> = self.motions.iter().filter(counts).collect();
         let range = |j: usize| self.design.mech_joints[j].range.unwrap_or((0.0, 0.0));
-        Ok(match (&open[..], held.split_first()) {
-            ([], Some((&(j, v), rest))) => self.along(&ask, (j, (v, v)), rest),
+        match (&open[..], held.split_first()) {
+            ([], Some((&(j, v), rest))) => self.along(ask, (j, (v, v)), rest),
             ([], None) => {
+                // (Decided all the same where what is free does not count.)
+                let fixed = |ask: &Ask| measure::fixed(machine, &ask.a, &ask.b, ask.angle());
+                if let (None, Ok((ask, (span, at)))) = (ask.line, ask.either_way(fixed)) {
+                    return ask.rigid(
+                        span,
+                        at,
+                        "the joints between the two places do not change it",
+                    );
+                }
                 let j = on_the_way.first().copied().unwrap_or_default();
                 Told::open(format!(
                     "{} between the two places has no range, so nothing says how far it moves",
@@ -394,11 +480,12 @@ impl Assembly<'_> {
                 ))
             }
             ([one], _) if one.drives.len() == 1 => {
-                self.along(&ask, (one.drives[0], range(one.drives[0])), &held)
+                self.along(ask, (one.drives[0], range(one.drives[0])), &held)
             }
             (several, _) => {
                 // One after the other, the rest where it is built: what is broken there is broken.
                 let mut names = Vec::new();
+                let mut ends = String::new();
                 for (i, m) in several.iter().enumerate() {
                     let others = several.iter().enumerate().filter(|(k, _)| *k != i);
                     let mut still = held.clone();
@@ -406,17 +493,27 @@ impl Assembly<'_> {
                         let j = o.drives.first()?;
                         Some((*j, self.design.mech_joints[*j].at.unwrap_or(0.0)))
                     }));
+                    // (Where a loop ties a drive to another open one, that one can make way for it.)
+                    let ties = |j: usize| {
+                        let tied = machine.tied(j).unwrap_or_else(|_| reach.clone());
+                        let mut others = several.iter().enumerate().filter(|(k, _)| *k != i);
+                        others.any(|(_, o)| o.joints.iter().any(|k| tied.contains(k)))
+                    };
                     for &j in &m.drives {
-                        // (How far a place goes back belongs to the whole motion.)
-                        if ask.line.is_some() {
-                            names.push(self.sides(j));
-                            continue;
-                        }
-                        let told = self.along(&ask, (j, range(j)), &still);
-                        if told.status == Status::Fail && told.value.is_some() {
-                            return Ok(told);
-                        }
                         names.push(self.sides(j));
+                        let told = self.along(ask, (j, range(j)), &still);
+                        let stuck = told.value.is_none();
+                        // (How far a place goes back belongs to the whole motion.)
+                        let shown = match stuck {
+                            true => m.drives.len() == 1 && !ties(j),
+                            false => ask.line.is_none(),
+                        };
+                        if told.status == Status::Fail && shown {
+                            return told;
+                        }
+                        if stuck && ends.is_empty() {
+                            ends = format!(". With the others as built {}", told.detail);
+                        }
                     }
                 }
                 let says = match several.len() {
@@ -426,9 +523,9 @@ impl Assembly<'_> {
                           be left open: state the position of all but one of"
                     }
                 };
-                Told::open(format!("{says} {}", names.join(", ")))
+                Told::open(format!("{says} {}{ends}", names.join(", ")))
             }
-        })
+        }
     }
 
     /// Over the range of one drive, the others held.
@@ -459,7 +556,8 @@ impl Assembly<'_> {
                 ..
             }) => return Told::open(self.why(why)),
             Err(s) => {
-                let status = match s.shown {
+                // (Several drives may get there one after the other.)
+                let status = match s.shown && held.is_empty() {
                     true => Status::Fail,
                     false => Status::Indeterminate,
                 };
@@ -505,12 +603,12 @@ impl Assembly<'_> {
             };
         }
         let enough = |e: &Extent| ask.status(e) != Status::Indeterminate;
-        let found = match ask.pred.metric {
-            Metric::FrameAngle(_) => way.angle(&ask.a, &ask.b, (lo, hi), enough),
-            _ => way.distance(&ask.a, &ask.b, (lo, hi), enough),
-        };
-        let found = match found {
-            Ok(e) => e,
+        let found = ask.either_way(|ask| match ask.angle() {
+            true => way.angle(&ask.a, &ask.b, (lo, hi), enough),
+            false => way.distance(&ask.a, &ask.b, (lo, hi), enough),
+        });
+        let (ask, found) = match found {
+            Ok(found) => found,
             Err(why) => return Told::open(self.why(why)),
         };
         let status = ask.status(&found);
@@ -542,34 +640,66 @@ impl Assembly<'_> {
             false => self.at(j, told.at),
         };
         let detail = match status {
-            Status::Pass if lo == hi => format!("{} with {where_}", ask.text(ask.value(&told))),
-            Status::Pass => format!("{} {} with {where_}", ask.side(), ask.text(told.bound)),
-            Status::Fail => format!("{} with {where_}", ask.text(ask.value(&told))),
+            Status::Pass if lo == hi => format!("{} with {where_}", ask.text(told.value)),
+            Status::Pass => format!(
+                "{} {} (seen {}) with {where_}",
+                ask.side(),
+                ask.text(told.bound),
+                ask.text(told.value)
+            ),
+            Status::Fail => format!("{} with {where_}", ask.stands(&told)),
             Status::Indeterminate => format!(
                 "{} with {where_}, but {} {} is all that is shown",
-                ask.text(ask.value(&told)),
+                ask.stands(&told),
                 ask.side(),
                 ask.text(told.bound)
             ),
         };
         Told {
             status,
-            value: Some(ask.value(&told)),
+            value: Some(told.value),
             detail,
         }
     }
 }
 
 /// One comparison of two places in one assembly.
+#[derive(Clone, Copy)]
 struct Ask<'a> {
     a: Place,
     b: Place,
+    names: [&'a str; 2],
     /// Of `backtrack`: the direction, in the frame of `a`, that `b` is to move in.
     line: Option<[f64; 3]>,
     pred: &'a ObligationPredicate,
 }
 
 impl Ask<'_> {
+    /// What `measure` finds. A distance is the same from both places, but only from one of them it
+    /// may be plain that a free turn does not change it: that of a part about an axis which the
+    /// other one is on.
+    fn either_way<T>(
+        &self,
+        mut measure: impl FnMut(&Self) -> Result<T, Why>,
+    ) -> Result<(Self, T), Why> {
+        let first = measure(self);
+        if let (Err(Why::Loose(_) | Why::Unheld(_)), false, None) =
+            (&first, self.angle(), self.line)
+        {
+            let ([a, b], [m, n]) = ([self.a, self.b], self.names);
+            let turned = Ask {
+                a: b,
+                b: a,
+                names: [n, m],
+                ..*self
+            };
+            if let Ok(found) = measure(&turned) {
+                return Ok((turned, found));
+            }
+        }
+        first.map(|found| (*self, found))
+    }
+
     fn angle(&self) -> bool {
         matches!(self.pred.metric, Metric::FrameAngle(_))
     }
@@ -595,20 +725,6 @@ impl Ask<'_> {
         }
     }
 
-    /// What was measured where the bound was seen, which is given out narrower by the band.
-    fn value(&self, b: &Bound) -> f64 {
-        let off = if self.at_most() {
-            self.band()
-        } else {
-            -self.band()
-        };
-        if b.seen == 0.0 {
-            0.0
-        } else {
-            (b.seen + off).max(0.0)
-        }
-    }
-
     fn status(&self, e: &Extent) -> Status {
         // The bounds are wider than what they hold by one band.
         let (b, limit, band) = (self.of(e), self.pred.threshold.value, 2.0 * self.band());
@@ -616,7 +732,8 @@ impl Ask<'_> {
             CompareOp::Le => (b.bound <= limit + band, b.seen > limit),
             CompareOp::Lt => (b.bound <= limit, b.seen > limit),
             CompareOp::Ge => (b.bound >= limit - band, b.seen < limit),
-            CompareOp::Gt => (b.bound >= limit, b.seen < limit),
+            // (A bound that is cut at 0 shows no more than that.)
+            CompareOp::Gt => (b.bound > limit, b.seen < limit),
             CompareOp::Eq => (false, false),
         };
         match (kept, broken) {
@@ -685,6 +802,20 @@ impl Ask<'_> {
         }
     }
 
+    /// What was seen, of a distance also where to: +X, +Y, +Z of the first place's frame.
+    fn stands(&self, b: &Bound) -> String {
+        let seen = self.text(b.value);
+        if self.angle() {
+            return seen;
+        }
+        let [a, on] = self.names;
+        // (No `-0.0000`.)
+        let [x, y, z] = b.apart.map(|x| (x * 1e4).round() / 1e4 + 0.0);
+        format!(
+            "{seen}, `{on}` stands ({x:.4}, {y:.4}, {z:.4})mm from `{a}` in the frame of `{a}`,"
+        )
+    }
+
     fn text(&self, v: f64) -> String {
         if self.angle() {
             format!("{:.4}°", v.to_degrees())
@@ -693,12 +824,13 @@ impl Ask<'_> {
         }
     }
 
-    /// Two places that no joint is between.
-    fn rigid(&self, (lo, hi): (f64, f64)) -> Told {
-        let mid = 0.5 * (lo + hi);
+    /// Two places that nothing moves against each other.
+    fn rigid(&self, (lo, hi): (f64, f64), at: Solved, why: &str) -> Told {
         let bound = |seen, bound| Bound {
             seen,
+            value: at.value,
             at: 0.0,
+            apart: at.apart,
             bound,
         };
         let e = Extent {
@@ -707,12 +839,8 @@ impl Ask<'_> {
         };
         Told {
             status: self.status(&e),
-            value: Some(mid),
-            detail: format!(
-                "{}, always: no joint is between the two places, so this says nothing about the \
-                 motion",
-                self.text(mid)
-            ),
+            value: Some(at.value),
+            detail: format!("{}, always: {why}", self.text(at.value)),
         }
     }
 }
@@ -741,14 +869,24 @@ pub fn judge(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, ObligationRe
             Status::Indeterminate => 1,
             Status::Fail => 2,
         };
-        for (n, asm) in all.iter().enumerate() {
+        let up = matches!(pred.op, CompareOp::Le | CompareOp::Lt);
+        let farther = |t: &Told, than: &Told| match (t.value, than.value) {
+            (Some(x), Some(y)) if up => x > y,
+            (Some(x), Some(y)) => x < y,
+            _ => false,
+        };
+        let worse = |t: &Told, than: &Told| {
+            rank(t) > rank(than) || (rank(t) == rank(than) && farther(t, than))
+        };
+        for asm in &all {
+            let n = asm.emit;
             match asm.judge(spec, &pred) {
                 Ok(told) => {
-                    if worst.as_ref().is_none_or(|(_, w)| rank(&told) > rank(w)) {
+                    if worst.as_ref().is_none_or(|(_, w)| worse(&told, w)) {
                         worst = Some((n, told));
                     }
                 }
-                Err(why) => skipped.push(format!("emit #{}: {why}", n + 1)),
+                Err(why) => skipped.push(format!("emit #{n}: {why}")),
             }
         }
         let mut result = indeterminate_obligation(o, "");
@@ -763,7 +901,7 @@ pub fn judge(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, ObligationRe
                 (result.status, result.measured) = (told.status, told.value);
                 result.detail = format!("{}. Without play in the joints", told.detail);
                 if all.len() > 1 {
-                    result.detail.push_str(&format!(" (emit #{}", n + 1));
+                    result.detail.push_str(&format!(" (emit #{n}"));
                     if !skipped.is_empty() {
                         result
                             .detail
@@ -781,14 +919,31 @@ pub fn judge(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, ObligationRe
 /// The drive positions that no joint has, and lines that are none: errors of the source.
 pub fn wrong_places(design: &Design, roots: &[ShapeId]) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = Vec::new();
-    let asks = |p: &PositionSpec| p.point.is_some() || !p.at.is_empty();
-    if !design.positions.iter().any(asks) {
+    if design.positions.is_empty() {
         return out;
     }
-    for asm in assemblies(design, roots) {
+    let all = assemblies(design, roots);
+    for spec in &design.positions {
+        for (&i, name) in spec.places.iter().chain(&spec.point).zip(&spec.names) {
+            let on: Vec<_> = all.iter().map(|asm| asm.place(i)).collect();
+            let changed = on.iter().find_map(|p| match p {
+                Err(NoPlace::Changed(why)) => Some(why),
+                _ => None,
+            });
+            let Some(why) = changed.filter(|_| !on.iter().any(|p| p.is_ok())) else {
+                continue;
+            };
+            let marker = design.interfaces.get(i).map_or(spec.span, |f| f.span);
+            let d = Diagnostic::error(no_frame(name, why), marker).with_code("E0787");
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    for asm in all {
         for spec in &design.positions {
-            if asm.aimless(spec) {
-                let d = Diagnostic::error(asm.no_line(spec), spec.span).with_code("E0787");
+            if let Some(says) = asm.aimless(spec) {
+                let d = Diagnostic::error(says, spec.span).with_code("E0787");
                 if !out.contains(&d) {
                     out.push(d);
                 }

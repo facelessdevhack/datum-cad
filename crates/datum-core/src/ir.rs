@@ -2472,6 +2472,13 @@ pub struct PositionSpec {
     pub span: Span,
 }
 
+impl PositionSpec {
+    /// Place `i` as the source writes it.
+    pub fn name(&self, i: usize) -> &str {
+        self.names.get(i).map_or("it", String::as_str)
+    }
+}
+
 /// `(side, side, value)`: the joint between two interfaces stands at `value`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DriveAt {

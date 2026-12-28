@@ -11,6 +11,19 @@ pub(super) fn is_word(name: &str) -> bool {
 const ONE_WORD: &str = "a position requirement compares one `point_distance`, `frame_angle` or \
      `backtrack` with a constant: a Length, for `frame_angle` an Angle";
 
+/// A place as the source writes it, one that is made on the spot by the face it stands for.
+fn place_name(e: &Expr) -> String {
+    match e {
+        Expr::Call { callee, args, .. } => match (callee.as_ref(), args.first()) {
+            (Expr::Ident { name, .. }, Some(face)) if name == "provide" => {
+                describe_expr(&face.value)
+            }
+            _ => describe_expr(e),
+        },
+        _ => describe_expr(e),
+    }
+}
+
 /// The word, its arguments and place, the comparison, and what it is compared with.
 type Compared<'e> = (&'e str, &'e [Arg], Span, CompareOp, &'e Expr);
 
@@ -59,7 +72,7 @@ impl Evaluator<'_> {
             let value = self.eval_expr(&a.value, scope)?;
             let span = a.value.span();
             if i < places {
-                names.push(describe_expr(&a.value));
+                names.push(place_name(&a.value));
                 on.push(self.position_place(name, (&value, span), names.last())?);
             } else {
                 at.push(self.drive_at((&value, span))?);
@@ -147,14 +160,32 @@ impl Evaluator<'_> {
         Err(Abort)
     }
 
+    /// The side that a `rail_along` between `track` and `carriage` has on the track.
+    fn path_side(&self, track: ShapeId, carriage: usize) -> Option<usize> {
+        self.design.connectors.iter().find_map(|c| {
+            let joint = self.design.mech_joints.get(c.kind.mech_joint()?)?;
+            let crate::ir::MechKind::PathRail { rail } = joint.kind else {
+                return None;
+            };
+            let rail = self.design.path_rails.get(rail)?;
+            (rail.track == track && c.b == carriage).then_some(c.a)
+        })
+    }
+
     fn drive_at(&mut self, (value, span): (&Value, Span)) -> EvalOut<DriveAt> {
         if let Value::Tuple(of) = value {
-            if let [Value::Interface(a), Value::Interface(b), Value::Number(value, _)] = of[..] {
-                return Ok(DriveAt {
-                    sides: [a, b],
-                    value,
-                    span,
-                });
+            if let [a, Value::Interface(b), Value::Number(value, _)] = of.as_slice() {
+                let first = match a {
+                    Value::Interface(a) => Some(*a),
+                    a => a.as_shape().and_then(|t| self.path_side(t, *b)),
+                };
+                if let Some(a) = first {
+                    return Ok(DriveAt {
+                        sides: [a, *b],
+                        value: *value,
+                        span,
+                    });
+                }
             }
         }
         self.fatal(

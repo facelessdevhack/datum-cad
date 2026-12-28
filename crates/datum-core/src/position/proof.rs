@@ -12,6 +12,8 @@ const SOLVED: f64 = 2e-6;
 /// The gaps a loop may show and be called closed, as `E0776` has it (mm, rad).
 const CLOSED: (f64, f64) = (1e-3, 1e-6);
 const NEWTON_STEPS: usize = 12;
+/// How often the box of the first position is made wider.
+const WIDER: usize = 3;
 
 /// A solved position.
 #[derive(Clone, Debug)]
@@ -374,16 +376,31 @@ pub(super) fn start(m: &Machine, z0: &[f64], by: Option<usize>) -> Result<Statio
     for wide in [false, true] {
         let let_in = |i| if wide { allowed(i) } else { SOLVED + m.hidden };
         let play = sizes(basis.solve(|i| Num::within(0.0, let_in(i))));
-        let room: Vec<f64> = (basis.cols.iter().enumerate())
-            .map(|(k, &j)| up(2.0 * far(j) + 4.0 * (base[k] + play[k])))
+        let mut room: Vec<f64> = (basis.cols.iter().enumerate())
+            .map(|(k, &j)| up(1.05 * far(j) + 4.0 * (base[k] + play[k])))
             .collect();
-        let mut around = point.clone();
-        for (&j, r) in basis.cols.iter().zip(&room) {
-            around[j].r = *r;
-        }
-        let area = Region::over(m, &basis, &around);
         let add: Vec<f64> = base.iter().zip(&play).map(|(b, p)| b + p).collect();
-        if !below(&add, &area.lost(&room), &room) || far(by) > 0.0 {
+        let mut around = point.clone();
+        let mut tries = 0;
+        let area = loop {
+            for (&j, r) in basis.cols.iter().zip(&room) {
+                around[j].r = *r;
+            }
+            let area = Region::over(m, &basis, &around);
+            let lost = area.lost(&room);
+            if below(&add, &lost, &room) {
+                break area;
+            }
+            tries += 1;
+            if tries > WIDER {
+                return Err(doubt);
+            }
+            // A coordinate that hardly moves itself needs room for what the others bend.
+            for (r, (a, l)) in room.iter_mut().zip(add.iter().zip(&lost)) {
+                *r = r.max(up(1.25 * (a + l)));
+            }
+        };
+        if far(by) > 0.0 {
             return Err(doubt);
         }
         let shown = |c| Fail::Shown(Why::Open(c), (0.0, 0.0));

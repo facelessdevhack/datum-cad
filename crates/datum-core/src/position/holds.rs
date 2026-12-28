@@ -1,8 +1,7 @@
 //! What the connectors that are no joints hold: which members stand to each other as drawn, and
 //! which connectors leave something open between them.
 //!
-//! A connector takes the directions of [`ConnectorKind::removed_dof`], a printed screw all but the
-//! turn: how far it is turned at last is not known. Two members stand as drawn where no small
+//! A connector takes the directions that it holds by itself ([`held`]). Two members stand as drawn where no small
 //! motion that all connectors allow moves one against the other. Joints count as holding nothing
 //! here, so a member held by a joint and one bolt is open.
 
@@ -45,15 +44,44 @@ struct Mate {
     held: DofSet,
 }
 
-fn held(kind: ConnectorKind) -> DofSet {
-    let all_but = |d: Dof| Dof::ALL.into_iter().filter(|&x| x != d).collect::<Vec<_>>();
+/// All but the turn about the connector's own line.
+fn all_but_turn() -> DofSet {
+    DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
+}
+
+/// The directions a connector holds by itself. What only the built geometry can show to be held is
+/// free.
+pub(super) fn held(kind: ConnectorKind) -> DofSet {
     match kind {
-        ConnectorKind::Screw { .. } => DofSet::from_slice(&all_but(Dof::Rz)),
-        // Out of its nest or socket a part does not go: that is proven elsewhere (`E0366`).
-        ConnectorKind::Nested | ConnectorKind::Dovetail { .. } => DofSet::ALL,
+        ConnectorKind::Glued
+        | ConnectorKind::Attach
+        | ConnectorKind::Bayonet { .. }
+        | ConnectorKind::PanelMount => DofSet::ALL,
+        // (How far a printed screw is turned in the end is not known.)
+        ConnectorKind::Bolted { .. }
+        | ConnectorKind::BoltedWithWasher { .. }
+        | ConnectorKind::Screw { .. } => all_but_turn(),
+        ConnectorKind::Coaxial | ConnectorKind::FaceMate => kind.removed_dof(),
+        // Lift and spin (`E0366`).
+        ConnectorKind::Nested => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry]),
+        // The way back out (`E0366`).
+        ConnectorKind::Dovetail { .. } => kind.removed_dof(),
+        // Whether they hold at all is proven on their geometry.
+        ConnectorKind::Ball { .. }
+        | ConnectorKind::Hinge { .. }
+        | ConnectorKind::Peg { .. }
+        | ConnectorKind::Lock { .. } => DofSet::EMPTY,
+        // It turns with the other wheel, and other connectors carry it.
+        ConnectorKind::GearMesh => DofSet::EMPTY,
         // Where the links stand is a matter of the chain's phase.
         ConnectorKind::Ride { .. } => DofSet::EMPTY,
-        k => k.removed_dof(),
+        // Joints, which are followed.
+        ConnectorKind::Flexure { .. }
+        | ConnectorKind::Pivot { .. }
+        | ConnectorKind::Slide { .. }
+        | ConnectorKind::Rail { .. }
+        | ConnectorKind::PathRail { .. }
+        | ConnectorKind::Rest { .. } => DofSet::EMPTY,
     }
 }
 
@@ -113,7 +141,7 @@ impl Holds {
             if group[m.members[0]] == group[m.members[1]] {
                 continue;
             }
-            let turn = m.held == held(ConnectorKind::Screw { screw: 0 });
+            let turn = m.held == all_but_turn();
             let what = m.frame.filter(|_| turn).map_or(Open::More, Open::Turn);
             open.insert(m.connector, what);
         }

@@ -69,7 +69,8 @@ impl Checker {
                 Type::Error => true,
                 Type::Tuple(of) => match of.as_slice() {
                     [a, b, v] => {
-                        a.assignable_to(&Type::Face)
+                        // (A `rail_along` is given its track as a solid.)
+                        (a.assignable_to(&Type::Face) || a.assignable_to(&Type::Solid))
                             && b.assignable_to(&Type::Face)
                             && (v.assignable_to(&Type::length()) || v.assignable_to(&Type::angle()))
                     }

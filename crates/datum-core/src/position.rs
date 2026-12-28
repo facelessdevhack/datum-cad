@@ -203,7 +203,8 @@ impl<'a> Way<'a> {
     /// in its range all the way, from the drawing on. At most `work`
     /// positions are solved, those the measuring adds included.
     ///
-    /// `Err`: the pose the way starts from is not reached. Its places are parts of the way there;
+    /// `Err`: the pose the way starts from is not reached, with several drives on the one way to it
+    /// that is looked at (all go there evenly). Its places are parts of the way there;
     /// where a joint is past its range as drawn, that is the drawing.
     pub fn prove(
         design: &'a Design,
@@ -212,12 +213,15 @@ impl<'a> Way<'a> {
         held: &[(usize, f64)],
         work: usize,
     ) -> Result<Way<'a>, Stop> {
-        let far = held.iter().fold(0.0_f64, |m, h| m.max(h.1.abs()));
+        // A drive that is to stand at one place goes there along with the others.
+        let along = lo == hi && !held.is_empty();
+        let own = if along { lo } else { 0.0 };
+        let far = held.iter().fold(own.abs(), |m, h| m.max(h.1.abs()));
         let mut drives = vec![Drive {
             joint: drive,
             from: 0.0,
-            // Still while the others go to their places; where there are none its way begins.
-            per: if far > 0.0 { 0.0 } else { 1.0 },
+            // Else it stands still while they do; where there are none its way begins.
+            per: if far > 0.0 { own / far } else { 1.0 },
         }];
         drives.extend(held.iter().map(|&(joint, to)| Drive {
             joint,
@@ -262,7 +266,7 @@ impl<'a> Way<'a> {
             }
             at = pieces.last().map_or(at, |p| p.b.clone());
             if let Some(t) = at.z.last_mut() {
-                *t = 0.0;
+                *t = own;
             }
         }
         for d in &mut way.machine.drives {

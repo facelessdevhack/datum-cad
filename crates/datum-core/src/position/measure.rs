@@ -17,9 +17,22 @@ const UNIT: f64 = 1e-9;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bound {
     pub seen: f64,
+    /// The same as the solver has it there, nothing taken off for what is not known.
+    pub value: f64,
     /// Where the drive stands there.
     pub at: f64,
+    /// Where the second place stands from the first there (mm), in the frame of the first.
+    pub apart: [f64; 3],
     pub bound: f64,
+}
+
+/// What the solver has at a position.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Solved {
+    /// The distance or the angle.
+    pub(super) value: f64,
+    /// Where the second place stands from the first (mm), in the frame of the first.
+    pub(super) apart: [f64; 3],
 }
 
 /// The least and the greatest value on the way.
@@ -213,19 +226,35 @@ fn travelled(ends: &[Span], rates: &[Step]) -> (Travel, (f64, Option<usize>)) {
     (travel, open)
 }
 
-/// The distance (mm) or the angle (rad) of two places with no joint between them.
-pub(super) fn fixed(m: &Machine, a: &Place, b: &Place, angle: bool) -> Result<Span, Why> {
+fn solved(end: &Rigid, what: What) -> Solved {
+    let apart = [0, 1, 2].map(|i| end.0[i][3].c);
+    let value = match what {
+        What::Angle => on_turn(end, [0.0; 3], 0.0).0,
+        _ => length(apart),
+    };
+    Solved { value, apart }
+}
+
+/// The angle (rad) of the frames of two places as drawn.
+pub(super) fn drawn(m: &Machine, a: &Place, b: &Place) -> Option<f64> {
+    let (end, _) = m.between(a, b).ok()?.end(|_| Num::ZERO);
+    Some(on_turn(&end, [0.0; 3], 0.0).0)
+}
+
+/// The distance (mm) or the angle (rad) of two places that nothing moves against each other.
+pub(super) fn fixed(m: &Machine, a: &Place, b: &Place, angle: bool) -> Result<(Span, Solved), Why> {
     let chain = m.between(a, b)?;
     let (end, _) = chain.end(|_| Num::ZERO);
     let (_, rates) = chain.end(|s| m.value(&[], s));
     let what = if angle { What::Angle } else { What::Distance };
     let free = Way::free(what, &rates)?;
+    let solved = solved(&end, what);
     if angle {
-        return Ok(on_turn(&end, [0.0; 3], around(&end) + free + BAND.1));
+        let off = around(&end) + free + BAND.1;
+        return Ok((on_turn(&end, [0.0; 3], off), solved));
     }
-    let mid = [0, 1, 2].map(|i| end.0[i][3].c);
     let off = up(length([0, 1, 2].map(|i| end.0[i][3].r)));
-    Ok(on_line(mid, [0.0; 3], off + free + BAND.0))
+    Ok((on_line(solved.apart, [0.0; 3], off + free + BAND.0), solved))
 }
 
 impl Way<'_> {
@@ -273,7 +302,8 @@ impl Way<'_> {
         }
         let mut seen = Vec::with_capacity(at.len());
         for s in &at {
-            seen.push((self.there(&chain, what, s)?, s.t()));
+            let (span, solved) = self.there(&chain, what, s)?;
+            seen.push((span, s.t(), solved));
         }
         loop {
             let (mut low, mut high) = (seen[0], seen[0]);
@@ -300,12 +330,16 @@ impl Way<'_> {
             let now = Extent {
                 least: Bound {
                     seen: low.0 .1 + band,
+                    value: low.2.value,
                     at: low.1,
+                    apart: low.2.apart,
                     bound: (lo.0 - band).max(0.0),
                 },
                 greatest: Bound {
                     seen: (high.0 .0 - band).max(0.0),
+                    value: high.2.value,
                     at: high.1,
+                    apart: high.2.apart,
                     bound: hi.0 + band,
                 },
             };
@@ -320,7 +354,8 @@ impl Way<'_> {
             let Ok([p, q]) = self.halves(&parts[k], None) else {
                 return Ok(now);
             };
-            seen.push((self.there(&chain, what, &p.b)?, p.b.t()));
+            let (span, solved) = self.there(&chain, what, &p.b)?;
+            seen.push((span, p.b.t(), solved));
             found[k] = self.over(&chain, what, &p)?;
             found.insert(k + 1, self.over(&chain, what, &q)?);
             parts[k] = p;
@@ -347,7 +382,7 @@ impl Way<'_> {
         let (at, mut parts) = self.window(window)?;
         let mut ends = Vec::with_capacity(at.len());
         for s in &at {
-            ends.push(self.there(&chain, What::Along(line), s)?);
+            ends.push(self.there(&chain, What::Along(line), s)?.0);
         }
         let mut rates = Vec::with_capacity(parts.len());
         for p in &parts {
@@ -369,7 +404,7 @@ impl Way<'_> {
             let Ok([p, q]) = self.halves(&parts[k], None) else {
                 return Ok(now);
             };
-            ends.insert(k + 1, self.there(&chain, What::Along(line), &p.b)?);
+            ends.insert(k + 1, self.there(&chain, What::Along(line), &p.b)?.0);
             let was = rates[k].share;
             rates[k] = self.along(&chain, line, &p)?;
             rates.insert(k + 1, self.along(&chain, line, &q)?);
@@ -554,8 +589,8 @@ impl Way<'_> {
         })
     }
 
-    /// `what` at a solved position, for every pose the station stands for.
-    fn there(&self, chain: &Chain, what: What, s: &Station) -> Result<Span, Why> {
+    /// `what` at a solved position, for every pose the station stands for and as it is solved.
+    fn there(&self, chain: &Chain, what: What, s: &Station) -> Result<(Span, Solved), Why> {
         let near = s.z.iter().zip(&s.play);
         let near: Vec<Num> = near.map(|(z, r)| Num::within(*z, *r)).collect();
         let point: Vec<Num> = s.z.iter().map(|z| Num::exact(*z)).collect();
@@ -571,17 +606,16 @@ impl Way<'_> {
         let (_, astray, _, turned) = self.rates(&rates, &none, wide);
         let off = [0, 1, 2].map(|i| up(at.0[i][3].r + astray[i]));
         let slip = self.machine.slip(chain);
-        Ok(match what {
-            What::Distance => {
-                let mid = [0, 1, 2].map(|i| at.0[i][3].c);
-                on_line(mid, [0.0; 3], up(length(off) + free + slip.0))
-            }
+        let solved = solved(&at, what);
+        let span = match what {
+            What::Distance => on_line(solved.apart, [0.0; 3], up(length(off) + free + slip.0)),
             What::Along(u) => {
                 let x = dot((0..3).map(|i| (Num::within(at.0[i][3].c, off[i]), Num::exact(u[i]))));
                 (x.low(), x.high())
             }
             What::Angle => on_turn(&at, [0.0; 3], up(turned + around(&at) + free + slip.1)),
-        })
+        };
+        Ok((span, solved))
     }
 
     /// The rate along the line `u` over a piece, and what may be beside it.
