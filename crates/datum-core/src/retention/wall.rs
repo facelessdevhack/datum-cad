@@ -42,6 +42,8 @@ const FIRST: usize = 8;
 const APART_MM: f64 = 1.0;
 /// How near (mm) to each other two bodies are close; the second where nothing is as near as the first.
 const CLOSE_MM: [f64; 2] = [1.0, 4.0];
+/// Where more faces than this pass each other on a way, it is cut in its middle ([`Pair::halfway`]).
+const CHANGES: usize = 30_000;
 /// In how many pieces the rim of a play is looked at first.
 const RIM: usize = 8;
 /// The most outlines kept at once.
@@ -462,10 +464,16 @@ impl Pair {
     /// Where between `from` and `to` (mm) of the slide to cut it in two: between two places where
     /// faces of the bodies pass each other, as near to the middle as can be.
     pub(super) fn halfway(&self, (from, to): (f64, f64)) -> f64 {
+        let middle = 0.5 * (from + to);
+        let faces = |of: &Solid| of.levels.len() + 2;
+        let pairs = self.near.iter();
+        let most = pairs.map(|&(j, i)| faces(&self.still[j]) * faces(&self.moving[i]));
+        if most.sum::<usize>() > CHANGES {
+            return middle;
+        }
         let mut at = self.changes((from, to));
         at.extend([from, to]);
         at.sort_by(f64::total_cmp);
-        let middle = 0.5 * (from + to);
         let between = at.windows(2).filter(|w| w[1] - w[0] > 2.0 * LEVEL_MM);
         let off = |s: &f64| (s - middle).abs();
         let best = between.map(|w| {

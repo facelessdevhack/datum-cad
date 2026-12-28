@@ -3,7 +3,7 @@
 
 use super::body::Body;
 use super::everywhere::{self, Everywhere, Gap, Slide, Source};
-use super::kept::Proofs;
+use super::kept::{Proofs, Sought};
 use super::plan_view::{self, Extent};
 use super::{merge_spans, project, spans_of};
 use crate::assembly::Transform;
@@ -33,17 +33,29 @@ pub(super) struct Carriage<'a> {
     pub to: f64,
 }
 
+/// A box of [`super::kept`]: where it is read, and how large it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Room {
+    /// As [`held`] reads it.
+    pub wide: bool,
+    pub about: Option<Transform>,
+    /// How far (mm) it moves to the side, and how far (rad) it turns.
+    pub size: (f64, f64),
+}
+
 /// What holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Held {
-    /// These parts, after so much (mm), wherever its play lets it be.
-    By(Vec<usize>, f64),
+    /// These parts, after so much (mm), wherever its play lets it be: it stays in that [`Room`].
+    By(Vec<usize>, f64, Room),
     /// It may pass them there: how.
     Passes(Gap),
     /// Its guide holds it over so much of its way (mm) only, and what it meets lies past that.
     Ends(f64),
     /// Its guide holds it to the side, but leaves it free to turn, and turned it may pass.
     Turns,
+    /// The same, but it is not seen to turn far ([`held`] never says that).
+    Round,
     /// How far its guide lets it move and turn is not shown.
     Unknown,
 }
@@ -54,8 +66,25 @@ pub(super) enum Held {
 pub(super) fn held(
     source: &mut Source<impl GeometryBackend>,
     carriage: &Carriage,
-    wide: bool,
-    about: Option<Transform>,
+    read: (bool, Option<Transform>),
+) -> Held {
+    let found = in_room(source, carriage, read, Sought::Any);
+    let (Held::Turns | Held::Round) = found else {
+        return found;
+    };
+    // (A box in which it may turn round is quick to show, and says nothing of how far it does.)
+    match in_room(source, carriage, read, Sought::Bounded) {
+        Held::Ends(_) | Held::Unknown if found == Held::Turns => found,
+        bounded => bounded,
+    }
+}
+
+/// [`held`], with the box that is `sought`.
+fn in_room(
+    source: &mut Source<impl GeometryBackend>,
+    carriage: &Carriage,
+    (wide, about): (bool, Option<Transform>),
+    sought: Sought,
 ) -> Held {
     let ((own, other), (part, partner)) = (carriage.bodies, carriage.parts);
     let only = |of: &[usize], m: usize| -> Vec<usize> {
@@ -77,9 +106,10 @@ pub(super) fn held(
         d: carriage.d,
     };
     let mut all = Everywhere::new(slide, Vec::new(), carriage.to);
-    let Some((turn, over)) = all.keep(source, guided, carriage.from) else {
+    let Some((size, over)) = all.keep(source, guided, (carriage.from, sought)) else {
         return Held::Unknown;
     };
+    let turn = size.1;
     match all.wall(source, carriage.from) {
         Ok((by, at)) => {
             let bodies = (own, [guided.1, carriage.stops].concat());
@@ -90,15 +120,43 @@ pub(super) fn held(
                 slide.up(),
                 &all.rests_on(at),
             ) {
-                Some(over) if over >= at => Held::By(by, at),
+                Some(over) if over >= at => Held::By(by, at, Room { wide, about, size }),
                 Some(over) if over < carriage.from => Held::Ends(over),
                 _ => Held::Unknown,
             }
         }
-        Err(_) if turn >= PI => Held::Turns,
+        Err(_) if all.turns_round(carriage.from) => Held::Turns,
+        Err(_) if turn >= PI => Held::Round,
         Err(Gap::Open) if over < carriage.from => Held::Ends(over),
         Err(gap) => Held::Passes(gap),
     }
+}
+
+/// Whether one box keeps the carriage from what holds it on its way `on` to what holds it on its way
+/// `back`, each with the [`Room`] it was found in. It may go back before it comes on: what its guide
+/// leaves it there has a say in where it can come on.
+pub(super) fn both_ways(
+    source: &mut Source<impl GeometryBackend>,
+    (on, own): (&Carriage, Room),
+    (back, other): (&Carriage, Room),
+) -> bool {
+    if own == other {
+        return true;
+    }
+    let mut stays = |carriage: &Carriage, room: Room| {
+        let sought = Sought::This(room.size.0, room.size.1);
+        let found = in_room(source, carriage, (room.wide, room.about), sought);
+        matches!(found, Held::By(..))
+    };
+    if stays(on, other) || stays(back, own) {
+        return true;
+    }
+    let larger = Room {
+        size: (own.size.0.max(other.size.0), own.size.1.max(other.size.1)),
+        ..own
+    };
+    let one_frame = own.wide == other.wide && own.about == other.about;
+    one_frame && larger != own && larger != other && stays(on, larger) && stays(back, larger)
 }
 
 /// Over how much of its way (mm) the material that `proofs` rest on is there: they are read from

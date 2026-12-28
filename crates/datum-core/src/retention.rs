@@ -786,6 +786,7 @@ fn measure<B: GeometryBackend>(
         }
         probes.push(probe);
     }
+    slide_off::held_both_ways(&scene, backend, &mut shared, &mut probes);
     if crate::ride_assembly::profiling() {
         use std::sync::atomic::Ordering::Relaxed;
         eprintln!(

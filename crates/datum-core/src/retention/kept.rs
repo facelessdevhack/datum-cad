@@ -91,10 +91,20 @@ pub(super) struct Kept {
     proofs: Proofs,
 }
 
+/// Which boxes are looked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Sought {
+    Any,
+    /// One that the body cannot turn round in.
+    Bounded,
+    /// The one of this play (mm) and turn (rad), over the whole way.
+    This(f64, f64),
+}
+
 impl Kept {
-    /// A box that lasts over `to` mm, else the one that lasts longest. `None`: not even where the
-    /// body stands.
-    pub(super) fn find(pair: Pair, to: f64, size: Size) -> Option<Kept> {
+    /// A box of `size` that lasts over `to` mm, else the one that lasts longest. `None`: not even
+    /// where the body stands.
+    pub(super) fn find(pair: Pair, to: f64, (size, sought): (Size, Sought)) -> Option<Kept> {
         let mut kept = Kept {
             pair,
             play: 0.0,
@@ -102,12 +112,18 @@ impl Kept {
             over: 0.0,
             ends: f64::INFINITY,
             work: 0,
-            patience: QUICK,
+            patience: PATIENT,
             proofs: Vec::new(),
         };
-        if kept.look(to, size).is_none() {
+        if let Sought::This(play, turn) = sought {
+            (kept.play, kept.turn) = (play, turn);
+            return kept.reaches(to).then_some(kept);
+        }
+        let any = sought == Sought::Any;
+        kept.patience = QUICK;
+        if kept.look(to, size, any).is_none() {
             kept.patience = PATIENT;
-            let (best, proofs) = kept.look(to, size)?;
+            let (best, proofs) = kept.look(to, size, any)?;
             [kept.play, kept.turn, kept.over, kept.ends] = best;
             kept.proofs = proofs;
         }
@@ -116,10 +132,11 @@ impl Kept {
     }
 
     /// Tries one box after the other. Those numbers of the one that lasts longest, and what it rests
-    /// on; with the first one that lasts over `to` it stops. Without patience: that one or none.
-    fn look(&mut self, to: f64, size: Size) -> Option<([f64; 4], Proofs)> {
+    /// on; with the first one that lasts over `to` it stops. Without patience: that one or none. `any`:
+    /// also one it can turn round in.
+    fn look(&mut self, to: f64, size: Size, any: bool) -> Option<([f64; 4], Proofs)> {
         let mut turns: Vec<f64> = TURNS[..size.turns].iter().map(|t| t.to_radians()).collect();
-        turns.extend(Some(size.most().1).filter(|turn| *turn >= PI));
+        turns.extend(Some(size.most().1).filter(|turn| any && *turn >= PI));
         let here = (0.0, 0.0);
         let mut best: Option<([f64; 4], Proofs)> = None;
         let mut least = 0;
@@ -196,6 +213,15 @@ impl Kept {
         true
     }
 
+    /// Whether nothing is seen in its way after `s` mm at some place of the box where it is turned
+    /// farther than any turn that is tried.
+    pub(super) fn turns_round(&mut self, s: f64) -> bool {
+        let far = TURNS[TURNS.len() - 1].to_radians();
+        let work = (&mut self.work, self.patience.side);
+        let turns = (&[(-far, -far), (far, far)][..], self.play, false);
+        matches!(self.pair.all_along((s, s), turns, work), Place::Free(..))
+    }
+
     /// Whether the edge of the box is shut all along `way`.
     fn shut(&mut self, way: (f64, f64)) -> bool {
         let turn = self.turn;
@@ -261,7 +287,7 @@ mod tests {
             let (most, any) = size.most();
             let both = pair(vec![sled], vec![bar], most, &[(-any, any)]);
             let what = format!("bar {wide} x {high} play {play:?} long {long}");
-            let mut kept = Kept::find(both, 0.5 * long, size).expect(&what);
+            let mut kept = Kept::find(both, 0.5 * long, (size, Sought::Any)).expect(&what);
             assert!(kept.reaches(long - 0.1), "{what}");
             assert!(!kept.reaches(long + 0.1), "{what}");
             // The bar's corners in the frame of the sled moved by `x`, `y` and turned by `a`.

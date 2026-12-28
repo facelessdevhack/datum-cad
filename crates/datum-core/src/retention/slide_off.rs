@@ -25,7 +25,7 @@ use super::body::Body;
 use super::bore::Rod;
 use super::everywhere::{Everywhere, Gap, Seen, Slide, Source};
 use super::plan_view::{steady, Arc};
-use super::rail::{self, Carriage, Held};
+use super::rail::{self, Carriage, Held, Room};
 use super::{
     boxes_overlap, decide_block, mesh_lift_sweep, project, rest_overlap, ClearWindow, Passes,
     Probe, Slid, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
@@ -94,6 +94,35 @@ pub(super) struct AxialShared {
     turns: BTreeMap<usize, Vec<Arc>>,
     /// The parts read round the last pin / guide.
     seen: Seen,
+    /// The claims of a `rail` that the room its guide leaves holds.
+    rails: Vec<OnRail>,
+}
+
+/// A claim of a `rail` that is held, and in which room.
+struct OnRail {
+    member: usize,
+    claim: RetentionClaim,
+    /// [`Carriage`]'s.
+    moving: Vec<usize>,
+    theirs: Vec<usize>,
+    stops: Vec<usize>,
+    d: [f64; 3],
+    from: f64,
+    to: f64,
+    room: Room,
+}
+
+impl OnRail {
+    fn carriage(&self) -> Carriage<'_> {
+        Carriage {
+            parts: (self.member, self.claim.partner),
+            bodies: (&self.moving, &self.theirs),
+            stops: &self.stops,
+            d: self.d,
+            from: self.from,
+            to: self.to,
+        }
+    }
 }
 
 /// The answer of [`Everywhere::wall`]: on which slide, from where on, on which pin, for which turns.
@@ -874,7 +903,7 @@ fn on_its_rail(
             backend,
             seen: &mut shared.seen,
         };
-        let new = rail::held(&mut source, &carriage, wide, about);
+        let new = rail::held(&mut source, &carriage, (wide, about));
         if crate::ride_assembly::profiling() {
             eprintln!(
                 "[assembly-profile]     on its rail, about its pin {about_pin}, wide {wide}: {new:?}: {:.3} s",
@@ -882,7 +911,22 @@ fn on_its_rail(
             );
         }
         match new {
-            Held::By(by, at) => return asked.named(&by).map(|stop| (stop, at)).ok_or(Off::Unknown),
+            Held::By(by, at, room) => {
+                let stop = asked.named(&by).ok_or(Off::Unknown)?;
+                let Carriage { from, to, .. } = carriage;
+                shared.rails.push(OnRail {
+                    member,
+                    claim: *claim,
+                    moving: asked.moving.to_vec(),
+                    theirs,
+                    stops,
+                    d,
+                    from,
+                    to,
+                    room,
+                });
+                return Ok((stop, at));
+            }
             Held::Unknown => {}
             new => found = new,
         }
@@ -899,6 +943,50 @@ fn on_its_rail(
         }
         _ => Off::Unknown,
     })
+}
+
+/// Takes back both claims of a `rail` where each way is held for itself, but no one room of its guide
+/// for both ([`rail::both_ways`]).
+pub(super) fn held_both_ways(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    probes: &mut [Probe],
+) {
+    let rails = std::mem::take(&mut shared.rails);
+    let pair = |a: &OnRail, b: &OnRail| {
+        a.member == b.member && a.claim.connector == b.claim.connector && a.claim != b.claim
+    };
+    for (k, on) in rails.iter().enumerate() {
+        for back in rails[k + 1..].iter().filter(|back| pair(on, back)) {
+            let mut source = Source {
+                scene,
+                backend,
+                seen: &mut shared.seen,
+            };
+            let ways = ((&on.carriage(), on.room), (&back.carriage(), back.room));
+            if rail::both_ways(&mut source, ways.0, ways.1) {
+                continue;
+            }
+            let own =
+                |p: &&mut Probe| p.member == on.member && [on.claim, back.claim].contains(&p.claim);
+            for probe in probes.iter_mut().filter(own) {
+                let met = probe
+                    .hits
+                    .first()
+                    .and_then(|&m| Some((m, probe.slid.meets(m)?)));
+                let runs = met.map_or(String::new(), |(stop, at)| {
+                    format!("it runs into part #{stop} after {at:.2}mm, but ")
+                });
+                probe.hits.clear();
+                probe.tainted = true;
+                probe.unproven = Some(format!(
+                    "{runs}its guide may leave it more room where it goes back, and from there it may \
+                     come on past that stop; not reported retained"
+                ));
+            }
+        }
+    }
 }
 
 /// How the claimant, turned by `turn` (rad), comes off its pin / guide and meets nothing, certified:

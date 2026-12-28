@@ -1050,6 +1050,9 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   past the locator. Make the locator as long as the guide.
 - ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the guide
   of a `rail` is no longer shown to hold the carriage. Move the stop nearer or make the guide longer.
+- ``… its guide may leave it more room where it goes back, and from there it may come on past that stop``:
+  both ends of a `rail` stop the carriage, but behind it the guide is so wide that it may come back beside
+  its own way. Close that room, or let the stop reach across all of it.
 - ``… its guide leaves it free to turn, and turned it may pass what is in its way``: a `rail` on a round
   guide only. Key it, give it a second guide, or make the stop round about the axis.
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no

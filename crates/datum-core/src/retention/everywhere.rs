@@ -3,7 +3,7 @@
 //! does, an angle at which it comes off.
 
 use super::bore::{placed, Rod};
-use super::kept::{Kept, Proofs, SIZES};
+use super::kept::{Kept, Proofs, Sought, SIZES};
 use super::plan_view::{Arc, Extent, Solid};
 use super::slide_off::Scene;
 use super::wall::{Pair, Place, Proof, Slid, MAX_WORK, PLACE_WORK};
@@ -104,16 +104,24 @@ impl<'a> Everywhere<'a> {
 
     /// Reads how far the play of a `rail` lets the claimant move and turn, on its parts `moving` and
     /// the partner's parts `still`, over the first `to` mm of its way: from now on it can take all of
-    /// that. How far it turns at most (rad), and over how much of its way (mm) that is shown; `None`
-    /// where it is not.
+    /// that. How far it moves (mm) and turns (rad) at most, and over how much of its way (mm) that is
+    /// shown; `None` where it is not.
     pub(super) fn keep(
         &mut self,
         source: &mut Source<impl GeometryBackend>,
         (moving, still): (&[usize], &[usize]),
-        to: f64,
-    ) -> Option<(f64, f64)> {
-        for size in SIZES {
-            let (play, turn) = size.most();
+        (to, sought): (f64, Sought),
+    ) -> Option<((f64, f64), f64)> {
+        let sizes = if let Sought::This(..) = sought {
+            &SIZES[..1]
+        } else {
+            &SIZES[..]
+        };
+        for &size in sizes {
+            let (play, turn) = match sought {
+                Sought::This(play, turn) => (play, turn),
+                _ => size.most(),
+            };
             let slid = Slid {
                 up: self.slide.up(),
                 far: self.to,
@@ -122,7 +130,7 @@ impl<'a> Everywhere<'a> {
             };
             let pair = read(source, self.slide.frame, (moving, still), slid);
             let farther = |new: &Kept| self.kept.as_ref().is_none_or(|k| new.over() > k.over());
-            if let Some(kept) = Kept::find(pair, to, size).filter(farther) {
+            if let Some(kept) = Kept::find(pair, to, (size, sought)).filter(farther) {
                 self.turns = vec![(-kept.turn, kept.turn)];
                 self.kept = Some(kept);
             }
@@ -131,7 +139,13 @@ impl<'a> Everywhere<'a> {
             }
         }
         let kept = self.kept.as_ref()?;
-        Some((kept.turn, kept.over()))
+        Some(((kept.play, kept.turn), kept.over()))
+    }
+
+    /// Whether the play that was looked for lets it turn round, where it stands or after `at` mm.
+    pub(super) fn turns_round(&mut self, at: f64) -> bool {
+        let kept = self.kept.as_mut();
+        kept.is_some_and(|kept| kept.turn >= PI && [0.0, at].iter().any(|s| kept.turns_round(*s)))
     }
 
     /// What the wall found after `at` mm rests on, piece by piece of the way: the box, then the wall.
