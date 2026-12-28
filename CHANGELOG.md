@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.10.0] - 2026-12-28
+
+### Changed
+
+- **`datum configure --headless` refuses to replace a number in the file that no `--set` names** (E0479, with the line and what is in it). It put the
+  default back without a word, also over a number that was changed by hand (#150).
+
+### Fixed
+
+- **`datum assembly` prints the warnings of the build**, for example W0491 for a cut that removes nothing (#182).
+- **`datum inspect` of a design lists the surfaces that stand beside its solids** as a body of their own (#183).
+- **`datum optimize` and the pictures of `datum configure` say that surfaces of an imported file are left out** (W0448, #207).
+- **`datum … | head` ends quietly** (exit code 141) instead of with a panic; servers go on when nobody reads their log any more (#381).
+
 ## [0.46.9.0] - 2026-12-28
 
 ### Changed
