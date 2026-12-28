@@ -112,8 +112,6 @@
 //! separately ([`Reported::edge_peaks`]); a zone whose peak settles counts like
 //! any stress. See [`solve`] and [`analysis`].
 
-#![warn(missing_docs)]
-
 pub mod analysis;
 pub mod assembly;
 pub mod cache;

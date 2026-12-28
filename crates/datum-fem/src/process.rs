@@ -12,7 +12,6 @@ use wait_timeout::ChildExt;
 
 use crate::error::{FemError, Stage};
 
-/// What a finished subprocess left behind.
 #[derive(Debug, Clone)]
 pub(crate) struct RunOutput {
     /// Exit code (`None` when killed by a signal).

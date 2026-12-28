@@ -1,4 +1,4 @@
-//! Content-addressed result cache (plan Section 4, P4).
+//! Content-addressed result cache.
 //!
 //! Key = SHA-256 over a canonical binary encoding (postcard) of: the cache
 //! format version, this crate's version, a build-time SHA-256 of this
@@ -55,7 +55,6 @@ pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// the code that produces results invalidates cached results.
 pub const SOURCE_HASH: &str = env!("DATUM_FEM_SOURCE_HASH");
 
-/// A directory of cached analyses, size-capped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultCache {
     dir: PathBuf,
@@ -235,7 +234,6 @@ fn compact(a: &Analysis, keep_refined_fields: bool) -> Analysis {
     }
 }
 
-/// Compute the cache key of an analysis request.
 pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) -> CacheKey {
     let geometry_sha256: [u8; 32] = Sha256::digest(problem.geometry.content_bytes()).into();
     let km = KeyMaterial {
@@ -332,7 +330,6 @@ impl ResultCache {
             .map(|h| PathBuf::from(h).join(".cache").join("datum").join("fem"))
     }
 
-    /// The cache directory.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -383,7 +380,6 @@ impl ResultCache {
         self.store_bytes(key, &bytes)
     }
 
-    /// Look an assembly analysis up (like [`ResultCache::load`]).
     pub fn load_assembly(&self, key: &CacheKey) -> Option<crate::assembly::AssemblyAnalysis> {
         let path = self.path(key);
         let bytes = std::fs::read(&path).ok()?;
@@ -550,7 +546,6 @@ mod tests {
             bytes.windows(needle.len()).any(|w| w == needle),
             "the encoded key material must contain the source hash"
         );
-        // A different source hash gives a different key material.
         let other = KeyMaterial {
             source_hash: "0000000000000000000000000000000000000000000000000000000000000000",
             ..km

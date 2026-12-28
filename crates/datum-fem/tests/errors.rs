@@ -284,10 +284,9 @@ fn load_on_the_fixture_is_rejected() {
     );
 }
 
-/// Reviewer probe (vanishing load): a force strip on the top face next to
-/// the clamped root used to apply only part of its force (662 of 1000 N)
-/// without an error. More than 5 % on fixed nodes is now an error; below
-/// that the full force is applied.
+/// A force strip on the top face next to the clamped root used to apply only part of its force (662
+/// of 1000 N) without an error. More than 5 % on fixed nodes is now an error; below that the full
+/// force is applied.
 #[test]
 fn force_next_to_a_fixture_is_full_or_an_error() {
     let strip = |w: f64| {

@@ -61,7 +61,6 @@ use crate::tools::Toolchain;
 /// the exact post-mesh count catches the rest.
 pub const TETS_PER_CUBIC_SIZE: f64 = 4.0;
 
-/// The geometry to mesh.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Geometry {
     /// A STEP file's bytes (production path: datum's byte-deterministic STEP
@@ -81,7 +80,6 @@ pub enum Geometry {
 }
 
 impl Geometry {
-    /// Read a STEP file from disk.
     pub fn step_file(path: impl AsRef<Path>) -> Result<Geometry, FemError> {
         let path = path.as_ref();
         std::fs::read(path)
@@ -230,7 +228,6 @@ impl CurvatureRefinement {
     }
 }
 
-/// Mesh size and resource bounds for one gmsh run.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshOptions {
     /// Target (maximum) element edge length h, mm. Must be finite and > 0.
@@ -265,7 +262,6 @@ pub struct TetMesh {
 /// One boundary triangle of the mesh (a Tet10 face seen by exactly one element).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoundaryFacet {
-    /// The element that owns this face.
     pub element: u32,
     /// Face nodes: corners `0..3` counter-clockwise seen from outside, then
     /// mid-edge nodes on (0,1), (1,2), (2,0).
@@ -533,7 +529,6 @@ const PINNED_MESH_OPTIONS: &[(&str, &str)] = &[
     ("Mesh.Binary", "0"),
 ];
 
-/// `Name = value;` lines of a pinned option list.
 fn option_lines(options: &[(&str, &str)]) -> String {
     options
         .iter()
@@ -541,8 +536,6 @@ fn option_lines(options: &[(&str, &str)]) -> String {
         .collect()
 }
 
-/// The gmsh driver script (pinned options, geometry load, cap pre-check,
-/// size options, mesh, save).
 fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
     let load = match geometry {
         Geometry::Step(_) => "Merge \"model.step\";".to_string(),
@@ -617,7 +610,6 @@ Printf("DATUM_SAVED");
     )
 }
 
-/// Validate mesh options.
 pub(crate) fn check_options(opts: &MeshOptions) -> Result<(), FemError> {
     if !(opts.size.is_finite() && opts.size > 0.0) {
         return Err(FemError::invalid(format!(
@@ -718,7 +710,6 @@ fn marker_value(log: &str, marker: &str) -> Option<f64> {
     })
 }
 
-/// Whitespace token cursor over one msh section.
 struct Tokens<'a> {
     it: std::str::SplitAsciiWhitespace<'a>,
     section: &'static str,
@@ -892,7 +883,6 @@ pub fn parse_msh(text: &str, element_cap: u64) -> Result<TetMesh, FemError> {
         }
     }
 
-    // Compact to used nodes, ordered by tag.
     let mut used: BTreeMap<u64, u32> = BTreeMap::new();
     for el in &raw_elements {
         for &t in el {
@@ -973,9 +963,9 @@ mod tests {
 
     #[test]
     fn node_components_never_split_a_connected_piece() {
-        // Regression (review W4b #1): element 2 first links its corner 5 under
-        // node 3's root, then — with a stale root — re-parented 5 under 2, cutting
-        // {3, 4} off as a phantom piece with no element of its own.
+        // Regression: element 2 first links its corner 5 under node 3's root, then — with a stale
+        // root — re-parented 5 under 2, cutting {3, 4} off as a phantom piece with no element of
+        // its own.
         let e1 = [3, 4, 4, 4, 4, 4, 4, 4, 4, 4];
         let e2 = [5, 4, 2, 2, 2, 2, 2, 2, 2, 2];
         let (labels, n) = topo(6, vec![e1, e2]).node_components();
@@ -986,7 +976,6 @@ mod tests {
         // Nodes no element references (0, 1) form no piece.
         assert_eq!(labels[0], usize::MAX);
         assert_eq!(labels[1], usize::MAX);
-        // Two genuinely separate pieces stay two, numbered by lowest node.
         let a = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1];
         let b = [3, 2, 2, 2, 2, 2, 2, 2, 2, 2];
         let (labels, n) = topo(4, vec![b, a]).node_components();
@@ -1009,10 +998,8 @@ mod tests {
         let area: f64 = f.iter().map(|f| f.area).sum();
         assert!((area - (1.5 + 3f64.sqrt() / 2.0)).abs() < 1e-12);
         for facet in &f {
-            // Outward: the normal points away from the element centroid.
             let c = m.centroid(0);
             assert!(dot(facet.normal, sub(facet.centroid, c)) > 0.0);
-            // Mid-edge nodes sit between their corners.
             let p = |i: u32| m.nodes[i as usize];
             for (k, (a, b)) in [(0, 1), (1, 2), (2, 0)].iter().enumerate() {
                 let mid = p(facet.nodes[3 + k]);
@@ -1123,7 +1110,6 @@ mod tests {
             assert!(line_of(line) < mesh, "{line}");
         }
         assert!(fields < mesh);
-        // Off: no curvature sizing and no floor.
         let off = driver_script(
             &Geometry::Step(Vec::new()),
             &MeshOptions {
@@ -1167,7 +1153,6 @@ mod tests {
             };
             assert!(c.check().is_err(), "{bad}");
         }
-        // A level's floor above h, or zero elements per turn, is malformed.
         let mut opts = MeshOptions {
             size: 1.0,
             local: Vec::new(),

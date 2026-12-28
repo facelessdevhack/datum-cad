@@ -236,11 +236,9 @@ fn thin_shell_only_part_equals_solid() {
     }
 }
 
-/// Reviewer probe (interlayer shear): a 10×10×60 bar printed upright and
-/// twisted by a 5 N·m couple. In-plane von Mises alone gives SF ≈ 1.12 (a
-/// false PASS); the shear on the layer plane, τ ≈ T / (0.208·a³) = 24.0 MPa,
-/// gives the interlayer SF 30 / (√3·24) ≈ 0.72: the part fails between its
-/// layers.
+/// A 10×10×60 bar printed upright and twisted by a 5 N·m couple. In-plane von Mises alone gives SF
+/// ≈ 1.12 (a false PASS); the shear on the layer plane, τ ≈ T / (0.208·a³) = 24.0 MPa, gives the
+/// interlayer SF 30 / (√3·24) ≈ 0.72: the part fails between its layers.
 #[test]
 fn upright_bar_in_torsion_fails_in_layer_shear() {
     let (a, l, f) = (10.0, 60.0, 500.0);
@@ -287,9 +285,7 @@ fn upright_bar_in_torsion_fails_in_layer_shear() {
         .map(|(i, _)| fld.layer_shear[i])
         .fold(0.0, f64::max);
     assert!((mid - tau).abs() / tau < 0.05, "mid τ {mid} vs {tau}");
-    // In-plane alone would pass…
     assert!(m.tensile_strength_xy / r.max_von_mises.value > 1.0);
-    // …the interlayer check fails it, in shear.
     assert!(r.safety_factor.value < 1.0, "{:?}", r.safety_factor);
     assert_eq!(r.safety_factor.direction, StressDirection::LayerShear);
     assert_eq!(r.safety_factor.strength, m.tensile_strength_z);

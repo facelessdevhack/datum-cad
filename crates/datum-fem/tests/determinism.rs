@@ -24,7 +24,6 @@ fn print() -> PrintModel {
     }
 }
 
-/// Everything but wall-clock timings.
 fn without_timings(mut a: Analysis) -> Analysis {
     let zero = Timings {
         mesh: Default::default(),
@@ -85,8 +84,7 @@ fn cached_rerun_returns_identical_numbers() {
     );
     assert!(second.from_cache);
     assert_eq!(first.cache_warning, None);
-    // Identical numbers, including the stored timings; a compact entry carries
-    // no per-node fields (review W4b #2).
+    // Identical numbers, including the stored timings; a compact entry carries no per-node fields.
     let mut second_cmp = second.clone();
     second_cmp.from_cache = false;
     assert!(!second.refined.has_field() && !second.coarse.has_field());
@@ -95,7 +93,6 @@ fn cached_rerun_returns_identical_numbers() {
     first_cmp.refined = first.refined.without_field();
     assert_eq!(first_cmp, second_cmp);
 
-    // Any change of the case is a miss.
     let other = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
         "tip",
         plane_x(100.0),
@@ -211,7 +208,6 @@ fn vtu_export_round_trips() {
         std::fs::read(&path).unwrap(),
         std::fs::read(&path2).unwrap()
     );
-    // Wrong extension is a typed error.
     assert!(matches!(
         write_vtu(&sol, &dir.join("x.vtk")),
         Err(FemError::Export { .. })

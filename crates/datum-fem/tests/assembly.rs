@@ -147,7 +147,6 @@ fn tied_split_cantilever_is_the_one_piece_beam() {
     let a = tied_split_cantilever(5.0, 10.0);
     report("tied split cantilever", &a);
     let r = a.result().expect("the tied split cantilever converges");
-    // One interface: the split plane, fully tied.
     assert_eq!(a.refined.interfaces.len(), 1);
     let i = &a.refined.interfaces[0];
     assert!(i.tied);
@@ -171,7 +170,6 @@ fn tied_split_cantilever_is_the_one_piece_beam() {
         "tied split {} vs beam theory {analytic} (bending {bending} + shear {shear})",
         r.max_deflection.value
     );
-    // …and the one-piece FEM.
     let one = box_geo(L, B, H);
     let single = engine()
         .analyze(
@@ -373,7 +371,6 @@ fn bolted_lap_joint_contact_vs_tied_vs_one_piece() {
         "tied {d_tied} vs one piece {d_one}"
     );
     assert!(d_contact >= d_tied, "contact {d_contact} < tied {d_tied}");
-    // The bolt is preloaded and stays in tension.
     let f = &contact.refined.fasteners[0];
     let (pre, force) = (f.preload.unwrap(), f.force.unwrap());
     // The length node makes the bolt's tension exactly its preload after step 1.

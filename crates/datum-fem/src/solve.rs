@@ -95,10 +95,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 const IP_A: f64 = 0.585_410_196_624_968_5;
 const IP_B: f64 = 0.138_196_601_125_010_5;
 
-/// Resource bounds applied to every mesh and equilibrium solve.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
-    /// Maximum tetrahedra per mesh ([`DEFAULT_ELEMENT_CAP`]).
     pub element_cap: u64,
     /// Wall-clock limit per subprocess ([`DEFAULT_TIMEOUT`]).
     pub timeout: Duration,
@@ -138,7 +136,6 @@ pub enum SingularEdge {
 /// its maxima, its lowest safety factor and its hot-spot stress.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgeZone {
-    /// The kind of edge.
     pub edge: SingularEdge,
     /// Where the group's edges lie: points along them, one per cubic cell of half
     /// the exclusion distance, in cell order (the first point — the lowest cell —
@@ -146,13 +143,10 @@ pub struct EdgeZone {
     /// are matched by these points ([`crate::analysis`]); a zone without them is
     /// never matched (its peak counts).
     pub trace: Vec<Vec3>,
-    /// Nodes in this zone.
     pub nodes: usize,
     /// Max von Mises stress in the zone, MPa.
     pub max_von_mises: Extremum,
-    /// Max interlayer equivalent stress in the zone.
     pub max_interlayer: LayerPeak,
-    /// The lowest safety factor in the zone, with its stress, mode and location.
     pub safety_factor: SafetyFactor,
     /// The HOT-SPOT von Mises stress at the edge: the field outside the zone
     /// extrapolated linearly back to the edge (see [`hot_spot`]) from the bands
@@ -208,20 +202,15 @@ impl FixtureExclusion {
     }
 }
 
-/// The physical problem: what is analysed.
 #[derive(Debug, Clone, Copy)]
 pub struct Problem<'a> {
     /// The part geometry (mm).
     pub geometry: &'a Geometry,
-    /// Fixtures and forces.
     pub case: &'a LoadCase,
-    /// Solid material.
     pub material: &'a Material,
-    /// Print settings driving the zone model.
     pub print: &'a PrintModel,
 }
 
-/// A stress or deflection extremum.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Extremum {
     /// The value (MPa for stress, mm for deflection).
@@ -232,7 +221,6 @@ pub struct Extremum {
     pub zone: Option<Zone>,
 }
 
-/// The peak interlayer equivalent stress and its traction components.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LayerPeak {
     /// `√(max(σn, 0)² + 3·τ²)`, MPa (checked against the Z strength).
@@ -243,7 +231,6 @@ pub struct LayerPeak {
     pub shear: f64,
     /// Where, mm.
     pub location: Vec3,
-    /// Zone label at that node.
     pub zone: Zone,
 }
 
@@ -260,7 +247,6 @@ impl LayerPeak {
     }
 }
 
-/// Which strength check governs a safety factor.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -275,7 +261,6 @@ pub enum StressDirection {
     LayerShear,
 }
 
-/// The governing (minimum) safety factor.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SafetyFactor {
     /// `strength / stress`, dimensionless.
@@ -309,13 +294,11 @@ pub struct Timings {
 }
 
 impl Timings {
-    /// Sum of all stages.
     pub fn total(&self) -> Duration {
         self.mesh + self.setup + self.solve + self.post
     }
 }
 
-/// Nodal / element fields of one solve (for VTU export and probing).
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Field {
     /// The mesh (Tet10, CalculiX / VTK node order).
@@ -323,7 +306,6 @@ pub struct Field {
     /// Shell volume fraction per element, in `1 / SHELL_SAMPLES` steps
     /// ([`crate::material::level_fraction`]).
     pub shell_level: Vec<u8>,
-    /// Zone label per element ([`Zone::of_level`]).
     pub zones: Vec<Zone>,
     /// Displacement per node, mm.
     pub displacement: Vec<Vec3>,
@@ -416,14 +398,11 @@ impl Field {
     }
 }
 
-/// Everything measured by one solve at one mesh size.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Solution {
     /// The mesh size h used, mm.
     pub mesh_size: f64,
-    /// Node count.
     pub nodes: usize,
-    /// Tetrahedron count.
     pub elements: usize,
     /// Elements entirely within the shell depth (shell fraction 1).
     pub shell_elements: usize,
@@ -453,13 +432,9 @@ pub struct Solution {
     pub edge_zones: Vec<EdgeZone>,
     /// Maximum displacement magnitude, mm (all nodes).
     pub max_deflection: Extremum,
-    /// How each fixture resolved.
     pub fixtures: Vec<FixtureReport>,
-    /// How each force resolved.
     pub forces: Vec<ForceReport>,
-    /// Stage timings.
     pub timings: Timings,
-    /// Nodal / element fields.
     pub field: Field,
 }
 
@@ -660,8 +635,6 @@ pub(crate) struct NodeEdge {
     pub band: Option<(usize, u8, f64, Vec3)>,
 }
 
-/// One edge group (see the module docs): its kind and where its edges lie
-/// ([`EdgeZone::trace`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EdgeGroup {
     pub edge: SingularEdge,
@@ -769,7 +742,6 @@ pub(crate) fn classify_edge_zone(
         return none();
     }
     let mut groups: Vec<EdgeGroup> = Vec::new();
-    // Per kind: its segments' index, each segment's group and the zone width.
     let mut indices: Vec<(SegmentIndex, Vec<usize>, f64)> = Vec::new();
     for (kind, segs) in edges.iter().filter(|(_, segs)| !segs.is_empty()) {
         // A re-entrant corner's zone reaches `corner_depth` further: the print-zone model's
@@ -839,8 +811,6 @@ struct BandPeaks {
     layer: Option<(LayerPeak, f64, Vec3)>,
 }
 
-/// One edge group's running edge-zone values: the zone's maxima, lowest safety
-/// factor and node count, and its two extrapolation bands' peaks.
 #[derive(Default)]
 struct ZoneAcc {
     peaks: Peaks,
@@ -849,7 +819,6 @@ struct ZoneAcc {
     bands: [BandPeaks; 2],
 }
 
-/// Running maxima over a node set.
 #[derive(Default)]
 struct Peaks {
     vm: Option<Extremum>,
@@ -915,8 +884,6 @@ impl Level {
     }
 }
 
-/// Solve `problem` once on the mesh of size `h` that `mesh` supplies; `classifier` answers
-/// the [`crate::FacetSelector::External`] selectors.
 pub(crate) fn solve_level(
     problem: &Problem<'_>,
     h: f64,
@@ -1015,9 +982,6 @@ pub(crate) struct PostInput {
     pub forces: Vec<ForceReport>,
 }
 
-/// Stress recovery and extrema of one body (see the module docs): the nodal material
-/// stress, the three strength checks, the gated / edge-zone maxima, the safety factor
-/// outside the edge zone, the edge peak inside it and the maximum displacement.
 pub(crate) fn post_process(
     input: PostInput,
     material: &Material,
@@ -1394,7 +1358,6 @@ mod tests {
         assert_eq!(map.groups[far].trace.len(), 11);
         assert_eq!(map.groups[near].trace.first(), Some(&[0.0, 0.0, 0.0]));
         assert_eq!(map.groups[near].trace.len(), 22);
-        // No zones without an exclusion distance.
         let off = classify_edge_zone(&pts, &edges, 0.0, 0.0);
         assert!(off.groups.is_empty() && off.nodes.iter().all(|n| *n == NodeEdge::default()));
     }
@@ -1440,7 +1403,6 @@ mod tests {
         let (sn, tau) = plane_stress(&s, [0.0, 0.0, 1.0]);
         assert_eq!((sn, tau), (0.0, 10.0));
         assert!((interlayer_stress(sn, tau) - 10.0 * 3f64.sqrt()).abs() < 1e-12);
-        // Pure tension across the layers reduces to σn; compression is ignored.
         assert_eq!(interlayer_stress(7.0, 0.0), 7.0);
         assert_eq!(interlayer_stress(-7.0, 0.0), 0.0);
         let peak = |normal, shear| LayerPeak {
@@ -1479,7 +1441,6 @@ mod tests {
         // A flat (or rising-outward) field: the first band's value, never below.
         assert_eq!(hot_spot(10.0, 2.1, Some((10.0, 4.1)), 2.0), 10.0);
         assert_eq!(hot_spot(10.0, 2.1, Some((11.0, 4.1)), 2.0), 10.0);
-        // No second band: the first band's value.
         assert_eq!(hot_spot(10.0, 2.1, None, 2.0), 10.0);
         // Two reference points closer than d / 2 use d / 2 as spacing (bounded).
         let close = hot_spot(10.0, 3.9, Some((9.9, 4.0)), 2.0);
@@ -1520,7 +1481,6 @@ mod tests {
         };
         // A 90° step (interior 270°): re-entrant.
         assert_eq!(case(90.0, 1.0), vec![[0, 1]]);
-        // The same edge seen from the other side is convex: no singularity.
         assert!(case(90.0, -1.0).is_empty());
         // A fillet-like 45° turn stays below the threshold.
         assert!(case(45.0, 1.0).is_empty());

@@ -1,10 +1,9 @@
 //! Typed errors for every failure path of the FEM pipeline.
 //!
-//! The crate never panics on a production path and never returns a number it
-//! did not measure: every way the pipeline can fail is one variant of
-//! [`FemError`]. The integrating layer (datum-core / datum-cli, wave W4b) maps
-//! each variant to a localized E-code; this crate deliberately carries no
-//! E-codes itself.
+//! The crate never panics on a production path and never returns a number it did not measure: every
+//! way the pipeline can fail is one variant of [`FemError`]. The integrating layer (datum-core /
+//! datum-cli) maps each variant to a localized E-code; this crate deliberately carries no E-codes
+//! itself.
 //!
 //! Mapping guidance for the integrator:
 //!
@@ -27,21 +26,18 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    /// The executable name searched on `PATH` (`gmsh`).
     pub fn program(self) -> &'static str {
         match self {
             ToolKind::Gmsh => "gmsh",
         }
     }
 
-    /// The environment variable that overrides the lookup (`DATUM_GMSH`).
     pub fn env_var(self) -> &'static str {
         match self {
             ToolKind::Gmsh => "DATUM_GMSH",
         }
     }
 
-    /// The Debian/Ubuntu package that provides the tool.
     pub fn apt_package(self) -> &'static str {
         match self {
             ToolKind::Gmsh => "libgmsh-dev",
@@ -55,21 +51,15 @@ impl fmt::Display for ToolKind {
     }
 }
 
-/// The install hint carried by every missing-tool error (and printed by the
-/// test suite when the tools are absent, decision D10).
 pub const INSTALL_HINT: &str = "install the Gmsh shared library: `apt install libgmsh-dev` \
 (or use the datum-tight-fem docker image), or set DATUM_GMSH_LIBRARY to its file path";
 
-/// The subprocess stage that hit a limit.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum Stage {
-    /// Probe the Gmsh library or legacy executable version.
     VersionProbe,
-    /// The gmsh meshing run.
     Mesh,
-    /// The structural solve.
     Solve,
 }
 
@@ -83,14 +73,11 @@ impl fmt::Display for Stage {
     }
 }
 
-/// Whether an empty selection was a fixture or a force region.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum RegionKind {
-    /// A [`crate::Fixture`] region.
     Fixture,
-    /// A [`crate::ForceLoad`] region.
     Force,
 }
 
@@ -113,35 +100,25 @@ pub enum FemError {
     /// A meshing dependency could not be found. `searched` identifies the
     /// shared-library search or explicit override. See [`INSTALL_HINT`].
     ToolNotFound {
-        /// Which tool.
         tool: ToolKind,
-        /// Where the tool lookup searched.
         searched: String,
-        /// How to install it ([`INSTALL_HINT`]).
         hint: &'static str,
     },
     /// The meshing dependency could not be loaded or version-probed.
     ToolUnusable {
-        /// Which tool.
         tool: ToolKind,
-        /// The selected library or executable.
         path: PathBuf,
-        /// What went wrong.
         detail: String,
     },
     /// A subprocess exceeded its wall-clock limit and was killed (A4).
     Timeout {
-        /// Which run.
         stage: Stage,
-        /// The configured limit.
         limit: Duration,
     },
     /// The mesh has (or, before meshing, is estimated to have) more
     /// tetrahedra than the configured cap (A4).
     ElementCapExceeded {
-        /// The counted (or estimated) number of tetrahedra.
         count: u64,
-        /// The configured cap ([`crate::Limits::element_cap`]).
         cap: u64,
         /// `true` when `count` is the pre-mesh estimate from the solid volume
         /// (gmsh never ran the 3D mesher), `false` when it was counted.
@@ -154,27 +131,19 @@ pub enum FemError {
     },
     /// structural solver failed (input error, singular system, non-positive Jacobian…).
     SolverFailed {
-        /// The numerical error.
         detail: String,
     },
-    /// A tool's output file could not be parsed.
     Parse {
-        /// Which file.
         file: String,
-        /// What was wrong.
         detail: String,
     },
-    /// A filesystem / process-spawn error.
     Io {
-        /// What we were doing.
         context: String,
-        /// The OS error text.
         detail: String,
     },
     /// An input value is out of range (non-finite force, mesh size ≤ 0,
     /// infill outside 0..=1, a non-unit build axis, …).
     InvalidInput {
-        /// Which input and why.
         what: String,
     },
     /// A [`crate::FacetSelector::External`] selector could not be answered:
@@ -182,22 +151,16 @@ pub enum FemError {
     /// returned the wrong number of flags). The selection is unknown, so the
     /// analysis could not be measured (never an empty selection).
     SelectorFailed {
-        /// Fixture or force.
         kind: RegionKind,
-        /// The region's name.
         name: String,
-        /// The classifier's reason.
         detail: String,
     },
     /// A fixture or force selector selected zero boundary facets (A8: never a
     /// ~0 MPa false PASS).
     EmptySelection {
-        /// Fixture or force.
         kind: RegionKind,
-        /// The region's name.
         name: String,
     },
-    /// The load case has no fixture at all.
     NoFixture,
     /// The load case has no force with a nonzero vector (the result would be a
     /// trivially zero stress field).
@@ -205,7 +168,6 @@ pub enum FemError {
     /// More than [`crate::case::MAX_FIXTURE_SHARE`] (5 %) of a force
     /// region's load sits on fixed nodes, where the structure never feels it.
     LoadAbsorbedByFixture {
-        /// The force region's name.
         name: String,
         /// Fraction of the requested force that reached free nodes (0..=1).
         applied_fraction: f64,
@@ -215,7 +177,6 @@ pub enum FemError {
     Unconstrained {
         /// Index of the unconstrained connected component (ordered by lowest node index).
         component: usize,
-        /// Number of tetrahedra in it.
         elements: usize,
         /// A point inside it (its first node), mm.
         location: [f64; 3],
@@ -226,9 +187,7 @@ pub enum FemError {
         /// The exclusion distance used, mm.
         distance: f64,
     },
-    /// The result cache could not be written.
     Cache {
-        /// What failed.
         detail: String,
     },
     /// An assembly's fastener cannot be modelled on the mesh: no thread surface in its
@@ -236,9 +195,7 @@ pub enum FemError {
     /// entry (it floats), no head-bearing or thread-engagement face for a bolt. A defect
     /// of the supplied case (the fastener's geometry), not a measurement failure.
     Fastener {
-        /// The fastener's name.
         name: String,
-        /// What is missing.
         detail: String,
     },
     /// An assembly's CONTACT solve did not converge (structural solver cut the increment back
@@ -256,16 +213,13 @@ pub enum FemError {
     /// joint would be analysed without the clamping it has, so the case is not measured
     /// (INDETERMINATE), never a number without the preload.
     PreloadNotApplied {
-        /// The fastener's name.
         name: String,
         /// Why, and the fix.
         detail: String,
         /// The mesh size of the level that could not apply it, mm.
         mesh_size: f64,
     },
-    /// VTU export failed.
     Export {
-        /// What failed.
         detail: String,
     },
 }

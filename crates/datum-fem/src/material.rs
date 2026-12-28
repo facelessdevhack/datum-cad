@@ -67,7 +67,6 @@ pub const SHELL_SAMPLES: usize = 64;
 /// Isotropic linear-elastic bulk material with directional strength (MPa).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Material {
-    /// Name used in reports.
     pub name: String,
     /// Young's modulus of solid printed material, MPa.
     pub youngs_modulus: f64,
@@ -80,7 +79,6 @@ pub struct Material {
     pub tensile_strength_z: f64,
 }
 
-/// Print settings that drive the zone model.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PrintModel {
     /// Number of perimeter (wall) lines, ≥ 1.
@@ -174,7 +172,6 @@ impl Zone {
     }
 }
 
-/// The shell fraction of level `k` (`k / SHELL_SAMPLES`).
 pub fn level_fraction(k: u8) -> f64 {
     k as f64 / SHELL_SAMPLES as f64
 }

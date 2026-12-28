@@ -19,7 +19,6 @@ use crate::mesh::{BoundaryFacet, TetMesh};
 /// [`FemError::LoadAbsorbedByFixture`].
 pub const MAX_FIXTURE_SHARE: f64 = 0.05;
 
-/// What a facet predicate sees of one boundary facet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FacetGeometry {
     /// Corner positions, counter-clockwise seen from outside, mm.
@@ -67,7 +66,6 @@ impl FacetClassifier for NoClassifier {
     }
 }
 
-/// Picks the boundary facets a fixture or force acts on.
 #[derive(Clone)]
 pub enum FacetSelector {
     /// Facets whose centroid lies in the axis-aligned box `[min, max]`
@@ -78,14 +76,12 @@ pub enum FacetSelector {
         /// Upper corner, mm.
         max: Vec3,
     },
-    /// Facets for which `test` returns `true`.
     Predicate {
         /// Stable identity of the predicate for the result cache (e.g. a hash
         /// of the region solid's STEP bytes). It must change whenever the
         /// predicate's answers could change, or a cached result goes stale.
         /// Also used in messages.
         key: String,
-        /// The predicate.
         test: FacetPredicate,
     },
     /// Facets the analysis's [`FacetClassifier`] selects for `key` (one batch
@@ -101,12 +97,10 @@ pub enum FacetSelector {
 }
 
 impl FacetSelector {
-    /// A [`FacetSelector::Box`].
     pub fn in_box(min: Vec3, max: Vec3) -> FacetSelector {
         FacetSelector::Box { min, max }
     }
 
-    /// A [`FacetSelector::Predicate`].
     pub fn predicate(
         key: impl Into<String>,
         test: impl Fn(&FacetGeometry) -> bool + Send + Sync + 'static,
@@ -117,7 +111,6 @@ impl FacetSelector {
         }
     }
 
-    /// An [`FacetSelector::External`] selector for `key`.
     pub fn external(key: impl Into<String>) -> FacetSelector {
         FacetSelector::External { key: key.into() }
     }
@@ -206,9 +199,7 @@ pub(crate) enum SelectorKey {
 /// All degrees of freedom of the selected facets' nodes are fixed.
 #[derive(Debug, Clone)]
 pub struct Fixture {
-    /// Name used in errors and reports.
     pub name: String,
-    /// Which facets.
     pub selector: FacetSelector,
 }
 
@@ -216,18 +207,14 @@ pub struct Fixture {
 /// (area-weighted), applied as consistent nodal loads.
 #[derive(Debug, Clone)]
 pub struct ForceLoad {
-    /// Name used in errors and reports.
     pub name: String,
-    /// Which facets.
     pub selector: FacetSelector,
     /// Total force vector, N (part frame).
     pub force: Vec3,
 }
 
-/// A static load case.
 #[derive(Debug, Clone, Default)]
 pub struct LoadCase {
-    /// Name used in reports.
     pub name: String,
     /// At least one fixture is required.
     pub fixtures: Vec<Fixture>,
@@ -236,8 +223,6 @@ pub struct LoadCase {
 }
 
 impl LoadCase {
-    /// An empty case named `name`; add regions with [`LoadCase::fix`] and
-    /// [`LoadCase::force`].
     pub fn new(name: impl Into<String>) -> LoadCase {
         LoadCase {
             name: name.into(),
@@ -246,7 +231,6 @@ impl LoadCase {
         }
     }
 
-    /// Add a fixture.
     pub fn fix(mut self, name: impl Into<String>, selector: FacetSelector) -> LoadCase {
         self.fixtures.push(Fixture {
             name: name.into(),
@@ -271,10 +255,8 @@ impl LoadCase {
     }
 }
 
-/// How a fixture resolved on the mesh.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FixtureReport {
-    /// The fixture's name.
     pub name: String,
     /// Selected boundary facets.
     pub facets: usize,
@@ -284,10 +266,8 @@ pub struct FixtureReport {
     pub area: f64,
 }
 
-/// How a force resolved on the mesh.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ForceReport {
-    /// The force's name.
     pub name: String,
     /// Selected boundary facets.
     pub facets: usize,
@@ -303,7 +283,6 @@ pub struct ForceReport {
     pub fixture_share: f64,
 }
 
-/// A load case resolved against one mesh.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCase {
     /// Per node: fixed in all DOF.
@@ -339,7 +318,6 @@ fn check_vec(name: &str, v: Vec3) -> Result<(), FemError> {
     }
 }
 
-/// Validate the parts of a case that need no mesh.
 pub(crate) fn precheck(case: &LoadCase) -> Result<(), FemError> {
     if case.fixtures.is_empty() {
         return Err(FemError::NoFixture);
@@ -377,8 +355,6 @@ fn box_ok(min: &Vec3, max: &Vec3) -> bool {
     (0..3).all(|k| min[k].is_finite() && max[k].is_finite() && min[k] <= max[k])
 }
 
-/// Resolve `case` on `mesh` (with its boundary facets); `classifier`
-/// answers the [`FacetSelector::External`] selectors.
 pub(crate) fn resolve(
     case: &LoadCase,
     mesh: &TetMesh,

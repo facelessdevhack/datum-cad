@@ -1,14 +1,14 @@
 //! Shared helpers for the datum-fem integration tests.
 //!
-//! Decision D10: FEM tests FAIL (never skip) when Gmsh is missing, and
-//! the failure message carries the install hint.
+//! FEM tests FAIL (never skip) when Gmsh is missing, and the failure message carries the install
+//! hint.
 #![allow(dead_code)]
 
 use std::path::PathBuf;
 
 use datum_fem::{Engine, FacetSelector, Geometry, Material, Toolchain};
 
-/// The real toolchain, or a panic with the install hint (D10).
+/// The real toolchain, or a panic with the install hint.
 pub fn tools() -> Toolchain {
     match Toolchain::discover() {
         Ok(t) => t,
@@ -63,7 +63,6 @@ pub fn plane_x(x0: f64) -> FacetSelector {
     FacetSelector::in_box([x0 - 1e-6, -1e9, -1e9], [x0 + 1e-6, 1e9, 1e9])
 }
 
-/// Facets on the plane `y = y0`.
 pub fn plane_y(y0: f64) -> FacetSelector {
     FacetSelector::in_box([-1e9, y0 - 1e-6, -1e9], [1e9, y0 + 1e-6, 1e9])
 }

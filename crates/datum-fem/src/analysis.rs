@@ -132,7 +132,6 @@ pub const DEFAULT_STRESS_TOLERANCE: f64 = 0.10;
 /// deflection (a global quantity that converges much faster than stress).
 pub const DEFAULT_DEFLECTION_TOLERANCE: f64 = 0.05;
 
-/// Mesh-convergence gate settings.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConvergencePolicy {
     /// Refined size factor, `0 < refinement < 1` ([`DEFAULT_REFINEMENT`]).
@@ -140,7 +139,6 @@ pub struct ConvergencePolicy {
     /// Stress tolerance `t` for von Mises and layer-normal stress
     /// ([`DEFAULT_STRESS_TOLERANCE`]).
     pub stress_tolerance: f64,
-    /// Deflection tolerance `t` ([`DEFAULT_DEFLECTION_TOLERANCE`]).
     pub deflection_tolerance: f64,
 }
 
@@ -154,7 +152,6 @@ impl Default for ConvergencePolicy {
     }
 }
 
-/// How the analysis is discretized and bounded.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     /// Base (coarse) mesh size h, mm.
@@ -169,7 +166,6 @@ pub struct Settings {
     pub curvature: CurvatureRefinement,
     /// Element cap and deadline per mesh or solve.
     pub limits: Limits,
-    /// The convergence gate.
     pub convergence: ConvergencePolicy,
     /// Fixture exclusion zone (resolved once from the base size, so both
     /// levels evaluate the same region).
@@ -190,16 +186,12 @@ impl Settings {
     }
 }
 
-/// The quantity a convergence check is about.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum Quantity {
-    /// Maximum von Mises (material) stress.
     MaxVonMises,
-    /// Maximum interlayer equivalent stress.
     MaxInterlayer,
-    /// Maximum deflection.
     MaxDeflection,
     /// An assembly's largest joint opening ([`crate::assembly`]).
     JointGap,
@@ -221,26 +213,20 @@ pub struct NonConvergence {
     pub refined: f64,
     /// The signed change `δ` (> `tolerance`), normalized as in the module docs.
     pub relative_change: f64,
-    /// The tolerance it exceeded.
     pub tolerance: f64,
     /// Where it occurs on the refined mesh, mm.
     pub location: Vec3,
 }
 
-/// How exact a reported value is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Bound {
-    /// Every quantity settled within its tolerance.
     Settled,
     /// At least one quantity shrank beyond its tolerance under refinement:
     /// the reported value is the base-mesh value, an upper bound (safe side)
     /// limited by the mesh. The flags say which.
     MeshLimitedUpperBound {
-        /// Max von Mises is a mesh-limited upper bound.
         von_mises: bool,
-        /// Max interlayer stress is a mesh-limited upper bound.
         interlayer: bool,
-        /// Max deflection is a mesh-limited upper bound.
         deflection: bool,
     },
 }
@@ -262,7 +248,6 @@ pub struct Changes {
 /// edge (edge group).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgePeak {
-    /// The kind of edge.
     pub edge: SingularEdge,
     /// The lower of the two levels' lowest safety factors in the edge's zone, with
     /// its stress, strength, mode, location and zone.
@@ -272,10 +257,8 @@ pub struct EdgePeak {
     pub growth: f64,
 }
 
-/// Where a governing value next to an edge came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GoverningEdge {
-    /// The kind of edge.
     pub edge: SingularEdge,
     /// `false`: the zone's own (settled) peak; `true`: the zone is singular and
     /// this is its hot-spot stress ([`crate::solve::hot_spot`]).
@@ -311,7 +294,6 @@ pub struct Reported {
     pub max_deflection: Extremum,
     /// Settled, or a mesh-limited upper bound (print it).
     pub bound: Bound,
-    /// The measured changes.
     pub changes: Changes,
     /// The singular edge zones (one per singular edge) whose peak implies a LOWER
     /// safety factor than [`Reported::safety_factor`], sorted by kind, then by
@@ -319,7 +301,6 @@ pub struct Reported {
     pub edge_peaks: Vec<EdgePeak>,
 }
 
-/// Outcome of the convergence gate.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Convergence {
     /// The gate passed (settled or a mesh-limited upper bound): the reported
@@ -329,22 +310,16 @@ pub enum Convergence {
     NonConverged(NonConvergence),
 }
 
-/// A convergence-gated analysis.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Analysis {
-    /// The load case name.
     pub case: String,
-    /// Gate outcome (and, when it passed, the reported values).
     pub convergence: Convergence,
     /// Solve at the base size h (fields for probing / VTU).
     pub coarse: Solution,
     /// Solve at `h × refinement` (fields for probing / VTU).
     pub refined: Solution,
-    /// gmsh version used.
     pub gmsh_version: String,
-    /// Native solver identity.
     pub solver_version: String,
-    /// Linear solves and factorization work actually performed, for timing reports.
     pub solver_work: String,
     /// Wall-clock time of the whole analysis (both levels) when it was computed.
     pub elapsed: Duration,
@@ -374,7 +349,6 @@ impl Analysis {
         matches!(self.convergence, Convergence::Converged(_))
     }
 
-    /// `true` when the gate passed with a mesh-limited upper bound.
     pub fn is_upper_bound(&self) -> bool {
         match &self.convergence {
             Convergence::Converged(r) => matches!(r.bound, Bound::MeshLimitedUpperBound { .. }),
@@ -404,8 +378,6 @@ fn envelope(a: Extremum, b: Extremum) -> Extremum {
     }
 }
 
-/// One edge's zone (one edge group, or the groups matched with it) judged over
-/// both levels (see the module docs).
 struct ZoneVerdict<'a> {
     edge: SingularEdge,
     levels: Vec<&'a EdgeZone>,
@@ -720,8 +692,6 @@ pub(crate) fn convergence_scaled(
             hot_spot: v.singular,
         });
         for z in &v.levels {
-            // A settled zone counts with its own peak; a singular one with its
-            // hot-spot stress (the outside field extrapolated to the edge).
             let (zvm, zil) = if v.singular {
                 (z.hot_spot_von_mises, z.hot_spot_interlayer)
             } else {
@@ -741,7 +711,6 @@ pub(crate) fn convergence_scaled(
         StressDirection::InPlane => vm_edge,
         _ => il_edge,
     };
-    // The singular zones whose peak would imply a lower safety factor: listed.
     let edge_peaks = verdicts
         .iter()
         .filter(|v| v.singular)
@@ -810,8 +779,6 @@ fn envelope_safety_factor(vm: &Extremum, il: &LayerPeak, s_xy: f64, s_z: f64) ->
     }
 }
 
-/// Validate analysis settings (the convergence policy, the curvature refinement, the
-/// mesh options at the base level, the exclusion distance).
 pub(crate) fn check_settings(settings: &Settings) -> Result<(), FemError> {
     check_policy(&settings.convergence)?;
     settings.curvature.check()?;
@@ -852,8 +819,6 @@ fn check_policy(p: &ConvergencePolicy) -> Result<(), FemError> {
     Ok(())
 }
 
-/// Runs analyses: owns the toolchain, the scratch-directory policy and the
-/// optional result cache.
 #[derive(Debug, Clone)]
 pub struct Engine {
     pub(crate) tools: Toolchain,
@@ -882,14 +847,11 @@ impl Engine {
         self
     }
 
-    /// Keep scratch directories (Gmsh inputs, outputs and logs) for
-    /// debugging instead of deleting them.
     pub fn keep_work_dirs(mut self, keep: bool) -> Engine {
         self.keep_work_dirs = keep;
         self
     }
 
-    /// Look results up in / store them to `cache`.
     pub fn with_cache(mut self, cache: ResultCache) -> Engine {
         self.cache = Some(cache);
         self
@@ -904,7 +866,6 @@ impl Engine {
         self
     }
 
-    /// The toolchain in use.
     pub fn tools(&self) -> &Toolchain {
         &self.tools
     }
@@ -937,8 +898,6 @@ impl Engine {
         self.solve_with(problem, h, exclusion, limits, &mut NoClassifier)
     }
 
-    /// [`Engine::solve`] with a [`FacetClassifier`] answering the case's
-    /// [`crate::FacetSelector::External`] selectors.
     pub fn solve_with(
         &self,
         problem: &Problem<'_>,
@@ -1334,7 +1293,6 @@ mod tests {
         assert_eq!(rep.safety_factor.value, S_Z / 12.0);
         assert_eq!(rep.safety_factor.strength, S_Z);
         assert_eq!(rep.safety_factor.location[0], 0.0);
-        // A shear-dominated interlayer peak reports the shear mode.
         let mut c = sol(12.0, 12.0, 1.0, 0.0);
         c.max_interlayer = LayerPeak {
             value: 12.0,
@@ -1524,10 +1482,9 @@ mod tests {
 
     #[test]
     fn two_corners_of_a_kind_are_judged_each_on_its_own() {
-        // Review finding (a): two sharp re-entrant corners 50 mm apart on one part.
-        // Corner A carries a real stress that SETTLES (40 → 40.4 MPa); corner B's peak
-        // GROWS (5 → 70 MPa: singular). A's peak counts — SF 50 / 40.4 = 1.24, not
-        // the hot spot's 2.4 — and B's is the one listed edge peak.
+        // Two sharp re-entrant corners 50 mm apart on one part. Corner A carries a real stress that
+        // SETTLES (40 → 40.4 MPa); corner B's peak GROWS (5 → 70 MPa: singular). A's peak counts —
+        // SF 50 / 40.4 = 1.24, not the hot spot's 2.4 — and B's is the one listed edge peak.
         let mut c = sol(10.0, 1.0, 1.0, 25.0);
         c.edge_zones = vec![
             zone_hot(SingularEdge::ReentrantCorner, 40.0, 0.0, 20.0),
@@ -1556,7 +1513,6 @@ mod tests {
         assert_eq!(peak.safety_factor.value, S_XY / 70.0);
         assert_eq!(peak.safety_factor.location[0], 50.0);
         assert!((peak.growth - 65.0 / 70.0).abs() < 1e-12, "{}", peak.growth);
-        // The order of the zones on a level changes nothing.
         c.edge_zones.reverse();
         let Convergence::Converged(again) = gate(&c, &r) else {
             panic!("expected converged");
@@ -1566,10 +1522,10 @@ mod tests {
 
     #[test]
     fn a_singular_clamp_edge_never_replaces_a_settled_stress_at_another_fixture() {
-        // Review finding (b): two fixtures 60 mm apart. Fixture A's clamp edge grows
-        // 18 → 24 MPa (singular; its hot spot 10 MPa); next to fixture B a real 20 MPa
-        // settles (20 → 20.1). B's 20.1 MPa counts — not a 12 MPa hot spot — and A's
-        // singular peak is listed (it implies 50 / 24 = 2.08 < 50 / 20.1).
+        // Two fixtures 60 mm apart. Fixture A's clamp edge grows 18 → 24 MPa (singular; its hot
+        // spot 10 MPa); next to fixture B a real 20 MPa settles (20 → 20.1). B's 20.1 MPa counts —
+        // not a 12 MPa hot spot — and A's singular peak is listed (it implies 50 / 24 = 2.08 < 50 /
+        // 20.1).
         let mut c = sol(8.0, 1.0, 1.0, 30.0);
         c.edge_zones = vec![
             zone_hot(SingularEdge::FixtureRim, 18.0, 0.0, 10.0),
@@ -1738,7 +1694,6 @@ mod tests {
         r.edge_zones = rims(40.4, 70.0, 3.2, 20.5, 8.2);
         let cz: Vec<&EdgeZone> = c.edge_zones.iter().collect();
         let rz: Vec<&EdgeZone> = r.edge_zones.iter().collect();
-        // Only A is a mutual match; B's two zones stay alone.
         assert_eq!(
             match_zones(&cz, &rz, match_reach(&c, &r)),
             vec![(vec![0], vec![0]), (vec![1], vec![]), (vec![], vec![1])]
@@ -1764,7 +1719,6 @@ mod tests {
             .find(|v| v.levels.len() == 2)
             .expect("A matched across the levels");
         assert!(!a.singular && a.levels[0].max_von_mises.value == 40.0);
-        // The order of the zones on a level changes nothing.
         c.edge_zones.reverse();
         r.edge_zones.reverse();
         let Convergence::Converged(again) = gate(&c, &r) else {
@@ -1851,12 +1805,11 @@ mod tests {
 
     #[test]
     fn a_settled_corner_counts_next_to_a_singular_one_through_the_solve() {
-        // Review finding (a) end to end: two corner edges along z, A at x = 0 and B at
-        // x = 50, zones 2 mm wide. A's zone settles at 40 → 40.4 MPa with 20 MPa in its
-        // bands (a steep but finite concentration); B's zone grows 5 → 70 MPa with 8 /
-        // 7 MPa in its bands. Judged as one zone per KIND the two read 40 → 70 MPa —
-        // "singular" — and the 40 MPa was replaced by a 20 MPa hot spot (SF 2.5
-        // instead of 1.24).
+        // End to end: two corner edges along z, A at x = 0 and B at x = 50, zones 2 mm wide. A's
+        // zone settles at 40 → 40.4 MPa with 20 MPa in its bands (a steep but finite
+        // concentration); B's zone grows 5 → 70 MPa with 8 / 7 MPa in its bands. Judged as one zone
+        // per KIND the two read 40 → 70 MPa — "singular" — and the 40 MPa was replaced by a 20 MPa
+        // hot spot (SF 2.5 instead of 1.24).
         let edge = |x: f64| [[x, 0.0, 0.0], [x, 0.0, 10.0]];
         let edges = [(SingularEdge::ReentrantCorner, vec![edge(0.0), edge(50.0)])];
         let body = |h: f64, far: f64, a: f64, b: f64| {
@@ -1920,11 +1873,10 @@ mod tests {
 
     #[test]
     fn a_settled_stress_at_one_fixture_counts_next_to_a_singular_clamp_through_the_solve() {
-        // Review finding (b) end to end: two fixture rims (closed squares round two
-        // clamp faces 60 mm apart in the plane z = 0). Fixture A's clamp edge grows
-        // 18 → 24 MPa (10 / 9 MPa in its bands); next to fixture B a real 20 MPa
-        // settles (12 / 11 MPa in its bands). B's 20 MPa counts; A's peak is listed
-        // and its hot spot comes from A's bands alone.
+        // End to end: two fixture rims (closed squares round two clamp faces 60 mm apart in the
+        // plane z = 0). Fixture A's clamp edge grows 18 → 24 MPa (10 / 9 MPa in its bands); next to
+        // fixture B a real 20 MPa settles (12 / 11 MPa in its bands). B's 20 MPa counts; A's peak
+        // is listed and its hot spot comes from A's bands alone.
         let square = |x0: f64| {
             let p = [[x0, 0.0], [x0 + 10.0, 0.0], [x0 + 10.0, 10.0], [x0, 10.0]];
             (0..4)

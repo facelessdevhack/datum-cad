@@ -1,7 +1,6 @@
-//! Result-cache robustness (review W4b #2): storing is best effort (a write
-//! failure never discards a finished result and leaves no temporary file),
-//! entries are compact unless fields are requested, and the directory is
-//! size-capped with deterministic LRU eviction.
+//! Result-cache robustness: storing is best effort (a write failure never discards a finished
+//! result and leaves no temporary file), entries are compact unless fields are requested, and the
+//! directory is size-capped with deterministic LRU eviction.
 
 mod common;
 
@@ -123,7 +122,6 @@ fn the_cache_is_size_capped_with_lru_eviction() {
     let dir = fresh_dir("cache-cap");
     let tools = tools();
     let a = analyze(&engine(), &case(-10.0));
-    // The size of one compact entry.
     let probe = ResultCache::new(&dir);
     probe.store(&key(-1.0, &tools), &a, false).unwrap();
     let one = probe.total_bytes();
@@ -179,8 +177,8 @@ fn concurrent_writers_never_share_a_temporary_file() {
 
 #[test]
 fn local_refinement_resolves_a_small_patch_the_base_mesh_misses() {
-    // Review W4b #3: a 3 × 3 mm load patch on a 40 mm cube. At h = 6.67 the
-    // patch holds no facet centroid; a local size box over it resolves it.
+    // A 3 × 3 mm load patch on a 40 mm cube. At h = 6.67 the patch holds no facet centroid; a local
+    // size box over it resolves it.
     let g = box_geo(40.0, 40.0, 40.0);
     let patch = FacetSelector::in_box([18.5, 18.5, 40.0 - 1e-6], [21.5, 21.5, 40.0 + 1e-6]);
     let c = LoadCase::new("patch")
@@ -230,7 +228,6 @@ fn local_refinement_resolves_a_small_patch_the_base_mesh_misses() {
     }
     // Local refinement only: far fewer elements than refining the whole cube.
     assert!(a.coarse.elements < 20_000, "{} tets", a.coarse.elements);
-    // The local boxes are part of the cache key.
     let tools = tools();
     assert_ne!(
         cache_key(&problem, &base, &tools).hex,

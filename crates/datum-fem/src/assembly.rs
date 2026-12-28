@@ -87,7 +87,6 @@ use crate::solve::{
 };
 use crate::tools::Toolchain;
 
-/// Default Coulomb friction coefficient of a contact interface.
 pub const DEFAULT_FRICTION: f64 = 0.3;
 
 /// Two facets face each other when their outward normals are opposed within this
@@ -97,7 +96,6 @@ pub const OPPOSED_COS: f64 = 0.7;
 /// Penalty stiffness factor: `K = PENALTY_FACTOR · E_min / h`.
 pub const PENALTY_FACTOR: f64 = 10.0;
 
-/// Stick slope as a fraction of the penalty stiffness.
 pub const STICK_SLOPE_FRACTION: f64 = 0.1;
 
 /// Most increments one contact step may take.
@@ -124,17 +122,13 @@ const PRELOAD_ALPHA: f64 = 1e-5;
 /// axis in the assembly frame).
 #[derive(Debug, Clone, Copy)]
 pub struct Body<'a> {
-    /// Name used in reports.
     pub name: &'a str,
     /// The placed geometry (one solid).
     pub geometry: &'a Geometry,
-    /// Solid material.
     pub material: &'a Material,
-    /// Print model.
     pub print: &'a PrintModel,
 }
 
-/// How touching faces of two bodies are modelled.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum InterfaceModel {
     /// Surface-to-surface contact: compression only, Coulomb friction `friction`
@@ -147,13 +141,9 @@ pub enum InterfaceModel {
     Tied,
 }
 
-/// What kind of fastener joins two bodies.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FastenerKind {
-    /// A printed screw: body `screw` (meshed) threaded into body `receiver` over the
-    /// engaged length.
     PrintedScrew {
-        /// The screw's body.
         screw: usize,
         /// The body with the threaded hole.
         receiver: usize,
@@ -176,12 +166,9 @@ pub enum FastenerKind {
     },
 }
 
-/// A fastener between two bodies.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fastener {
-    /// Name used in reports.
     pub name: String,
-    /// Printed screw or bolt.
     pub kind: FastenerKind,
     /// The point on the axis where the thread engagement starts (the hole's entry), mm.
     pub origin: Vec3,
@@ -198,31 +185,26 @@ pub struct Fastener {
     pub preload: f64,
 }
 
-/// An assembly analysis problem.
 #[derive(Debug, Clone)]
 pub struct AssemblyProblem<'a> {
     /// The bodies (at least two).
     pub bodies: Vec<Body<'a>>,
     /// Fixtures and forces, selected on the facets of ALL bodies (assembly frame).
     pub case: &'a LoadCase,
-    /// The interface model.
     pub interface: InterfaceModel,
     /// Body pairs whose touching faces are always tied (glued, panel-mounted).
     pub bonded: Vec<(usize, usize)>,
-    /// Screws and bolts.
     pub fasteners: Vec<Fastener>,
     /// Faces of two bodies closer than this (and facing each other) form an interface, mm.
     pub contact_distance: f64,
 }
 
-/// One interface (two bodies' facing faces) as measured on one mesh level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InterfaceReport {
     /// The first body (the master side).
     pub a: usize,
     /// The second body (the slave side).
     pub b: usize,
-    /// Tied (bonded) instead of contact.
     pub tied: bool,
     /// The slave side's interface area, mm².
     pub area: f64,
@@ -242,10 +224,8 @@ pub struct InterfaceReport {
     pub max_pressure: f64,
 }
 
-/// One fastener as measured on one mesh level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FastenerReport {
-    /// The fastener's name.
     pub name: String,
     /// The preload target, N.
     pub preload_target: f64,
@@ -257,18 +237,14 @@ pub struct FastenerReport {
     pub note: Option<String>,
 }
 
-/// One fixture / force region's selected area on each body of one mesh level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RegionAreas {
-    /// Fixture or force.
     pub kind: RegionKind,
-    /// The region's name.
     pub name: String,
     /// Per body (problem order): the area of its facets the region selected, mm².
     pub per_body: Vec<f64>,
 }
 
-/// Everything one assembly solve at one mesh size measured.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AssemblySolution {
     /// The mesh size h, mm.
@@ -356,22 +332,17 @@ impl AssemblySolution {
     }
 }
 
-/// Whether interface `i` measures a joint gap: a contact interface (a tied one never
-/// opens) with points that touch in the design.
 fn measures_gap(i: &InterfaceReport) -> bool {
     !i.tied && i.closed_points > 0
 }
 
-/// The gated values of an assembly analysis.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AssemblyReported {
     /// Per body, the single-part gate's reported values (envelope of both levels).
     pub bodies: Vec<Reported>,
-    /// The body whose safety factor governs.
     pub governing: usize,
     /// The largest load deflection (envelope) and its body.
     pub max_deflection: Extremum,
-    /// The body of [`AssemblyReported::max_deflection`].
     pub deflection_body: usize,
     /// The largest joint gap (envelope); `None` when it was not measured on both levels:
     /// no contact interface has faces that touch in the design (every face pair has more
@@ -382,45 +353,32 @@ pub struct AssemblyReported {
     pub bound: Bound,
 }
 
-/// Outcome of the assembly gate.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AssemblyConvergence {
-    /// Measured.
     Converged(Box<AssemblyReported>),
     /// A quantity of body `body` (or the joint gap: `body` = `None`) grew under
     /// refinement.
     NonConverged {
         /// The body, `None` for the joint gap.
         body: Option<usize>,
-        /// What grew.
         detail: NonConvergence,
     },
 }
 
-/// A convergence-gated assembly analysis.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AssemblyAnalysis {
-    /// The load case name.
     pub case: String,
     /// The body names, in problem order.
     pub bodies: Vec<String>,
-    /// The gate.
     pub convergence: AssemblyConvergence,
-    /// The base level.
     pub coarse: AssemblySolution,
-    /// The refined level.
     pub refined: AssemblySolution,
-    /// gmsh version.
     pub gmsh_version: String,
-    /// FieldCraft solver and numerical backend.
     pub solver_version: String,
-    /// Linear solves and factorization work actually performed, for timing reports.
     pub solver_work: String,
     /// Wall-clock time of the analysis when computed.
     pub elapsed: Duration,
-    /// Loaded from the cache.
     pub from_cache: bool,
-    /// Why it could not be cached.
     pub cache_warning: Option<String>,
 }
 
@@ -448,7 +406,6 @@ impl AssemblyAnalysis {
     }
 }
 
-/// The per-body / joint-gap convergence gate of two levels.
 pub fn assembly_convergence(
     coarse: &AssemblySolution,
     refined: &AssemblySolution,
@@ -575,11 +532,6 @@ pub fn assembly_convergence(
     }))
 }
 
-// ---------------------------------------------------------------------------
-// One level
-// ---------------------------------------------------------------------------
-
-/// A body's mesh inside the combined model.
 struct BodyMesh {
     mesh: TetMesh,
     node_off: usize,
@@ -599,7 +551,6 @@ struct NodePair {
     location: Vec3,
 }
 
-/// A found interface.
 struct Interface {
     a: usize,
     b: usize,
@@ -609,7 +560,6 @@ struct Interface {
     pairs: Vec<NodePair>,
 }
 
-/// A fastener resolved on the mesh.
 struct PlacedFastener {
     /// Tie (printed screw) or coupling surfaces (bolt): (slave/head facets, master/thread facets).
     zone_a: Vec<usize>,
@@ -664,7 +614,6 @@ fn bbox_of(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
     out
 }
 
-/// Union-find root.
 fn root(parent: &mut [usize], mut x: usize) -> usize {
     while parent[x] != x {
         parent[x] = parent[parent[x]];
@@ -673,7 +622,6 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Mesh, interfaces and fasteners shared by equilibrium and recovery.
 struct Model {
     bodies: Vec<BodyMesh>,
     mesh: TetMesh,
@@ -683,7 +631,6 @@ struct Model {
     fasteners: Vec<PlacedFastener>,
 }
 
-/// Solve the assembly once at mesh size `h`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_assembly_level(
     tools: &Toolchain,
@@ -889,8 +836,6 @@ pub(crate) fn solve_assembly_level(
                 .map(seg)
                 .collect()
         };
-        // The body's own sharp re-entrant edges (a dovetail root, a screw head's
-        // underside meeting its shank).
         let own = (0..model.facets.len()).filter(|&f| model.facet_body[f] == b);
         let corners: Vec<[Vec3; 2]> = reentrant_edges(&model.mesh.nodes, &model.facets, own)
             .into_iter()
@@ -1163,7 +1108,6 @@ fn place_fasteners(
     Ok(in_zone)
 }
 
-/// Find the interfaces between every pair of bodies (see the module docs).
 fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[bool]) {
     let d = problem.contact_distance;
     let nb = model.bodies.len();
@@ -1602,10 +1546,6 @@ fn fastener_force(
     }
 }
 
-// ---------------------------------------------------------------------------
-// The analysis: both levels, the gate, the cache
-// ---------------------------------------------------------------------------
-
 impl Engine {
     /// Analyse an assembly ([`AssemblyProblem`]) at `settings.mesh_size` and the refined
     /// size, apply the per-body convergence gate and the joint gap's, and cache the
@@ -1705,7 +1645,6 @@ mod tests {
             let w = tri6_weights(l);
             assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12);
         }
-        // At a corner only that corner node counts; at an edge midpoint only its mid node.
         assert_eq!(tri6_weights([0.0, 1.0, 0.0])[1], 1.0);
         let w = tri6_weights([0.5, 0.5, 0.0]);
         assert!((w[3] - 1.0).abs() < 1e-12 && w[0].abs() < 1e-12);

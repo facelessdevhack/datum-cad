@@ -102,7 +102,6 @@ impl RTreeObject for Tri {
     }
 }
 
-/// Answers "is `p` within distance `d` of any of these triangles".
 pub(crate) struct TriangleIndex {
     tree: RTree<Tri>,
 }
@@ -129,13 +128,11 @@ impl TriangleIndex {
     }
 }
 
-/// Squared distance from `p` to segment `(a, b)`.
 pub(crate) fn point_segment_dist2(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     let d = sub(p, closest_on_segment(p, a, b));
     dot(d, d)
 }
 
-/// The point of segment `(a, b)` closest to `p`.
 pub(crate) fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     let ab = sub(b, a);
     let len2 = dot(ab, ab);
@@ -171,7 +168,6 @@ impl RTreeObject for Seg {
     }
 }
 
-/// Answers "is `p` within distance `d` of any of these segments" (and which).
 pub(crate) struct SegmentIndex {
     tree: RTree<Seg>,
 }
@@ -281,19 +277,15 @@ impl RTreeObject for IdTri {
     }
 }
 
-/// The nearest of a set of numbered triangles to a point, within a search distance.
 pub(crate) struct NearestTriangles {
     tree: RTree<IdTri>,
 }
 
-/// One answer of [`NearestTriangles::nearest`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Nearest {
-    /// The triangle's number.
     pub id: usize,
     /// The distance, mm.
     pub distance: f64,
-    /// The closest point on it.
     pub point: Vec3,
     /// Its barycentric coordinates there.
     pub bary: [f64; 3],
