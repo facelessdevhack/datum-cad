@@ -1,6 +1,3 @@
-//! Locate and version-probe Gmsh, and identify the built-in structural solver.
-//! Gmsh library versions and solver identities participate in result-cache keys.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,43 +7,31 @@ use crate::error::{FemError, Stage, ToolKind, INSTALL_HINT};
 use crate::gmsh_worker::Worker;
 use crate::process::{run_bounded, RunOutput};
 
-/// Wall-clock limit for one version probe.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A resolved, version-probed mesher.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tool {
-    /// Which tool.
     pub kind: ToolKind,
-    /// The library or executable selected for the meshing run.
     pub path: PathBuf,
     /// Reported version and, for the library worker, its backend identifier.
     pub version: String,
-    /// Whether this path identifies a Gmsh shared library.
     pub shared_library: bool,
 }
 
-/// The mesher and the numerical backend used for cache identity.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Toolchain {
-    /// The mesher.
     pub gmsh: Tool,
     /// Native solver revision, execution policy, and accelerator identity.
     pub solver_version: String,
 }
 
 impl Toolchain {
-    /// Discover the Gmsh shared library and identify the numerical backend.
-    ///
     /// `DATUM_GMSH_LIBRARY` pins a library file. `DATUM_GMSH` selects a
     /// legacy executable in preference to the library when explicitly set.
     pub fn discover() -> Result<Toolchain, FemError> {
         Toolchain::discover_with(|name| std::env::var_os(name))
     }
 
-    /// Like [`Toolchain::discover`] but reading variables through `env`
-    /// instead of the process environment (lets tests point an override at a
-    /// nonexistent path without mutating global state).
     pub fn discover_with(env: impl Fn(&str) -> Option<OsString>) -> Result<Toolchain, FemError> {
         let kind = ToolKind::Gmsh;
         let gmsh = if env(kind.env_var()).is_some_and(|v| !v.is_empty()) {
@@ -57,7 +42,6 @@ impl Toolchain {
         Self::with_gmsh(gmsh)
     }
 
-    /// Probe an explicitly selected legacy Gmsh executable.
     pub fn from_gmsh(gmsh: impl AsRef<Path>) -> Result<Self, FemError> {
         let path = resolve_exact(ToolKind::Gmsh, gmsh.as_ref())?;
         Self::with_gmsh(probe(ToolKind::Gmsh, &path)?)
@@ -258,7 +242,6 @@ fn probe_detail(output: &RunOutput) -> String {
     )
 }
 
-/// Run the version probe of an explicitly selected legacy executable.
 pub fn probe(kind: ToolKind, path: &Path) -> Result<Tool, FemError> {
     let dir = tempfile::tempdir().map_err(|e| FemError::io("create Gmsh probe directory", e))?;
     let mut cmd = Command::new(path);
@@ -285,9 +268,6 @@ pub fn probe(kind: ToolKind, path: &Path) -> Result<Tool, FemError> {
     }
 }
 
-/// A version token: dotted digits (`4.12.1`, `2.21`), optionally followed by a
-/// packaging suffix after `-` / `+` / `~` — Debian/Ubuntu's gmsh prints `4.14.0-git`.
-/// The whole token (suffix included) is the reported version.
 fn looks_like_version(t: &str) -> bool {
     let core = t.split(['-', '+', '~']).next().unwrap_or_default();
     core.contains('.')

@@ -57,6 +57,7 @@ use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::Diagnostic;
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
+use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::Design;
 use crate::ride::{self, RideSetup};
 use crate::route::{
@@ -1285,6 +1286,14 @@ pub(crate) fn circulation_turns(
         .collect()
 }
 
+/// Whether a body of `own` mm³ that shares `shared` mm³ with its moved copy fills its own place:
+/// what is missing is kernel round-off, and less than a feature that sticks out can hold
+/// ([`MOTION_CLEARANCE_ALLOWANCE`], as the spin check of `retention.rs` asks). A share of the
+/// volume alone is a lug on a large wheel.
+fn same_volume(shared: f64, own: f64) -> bool {
+    own - shared <= (1e-6 * own + CONTACT_ALLOWANCE).min(MOTION_CLEARANCE_ALLOWANCE)
+}
+
 impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
     /// A wheel's axis (world): a point on it with the idler at `placed` and the direction.
     fn wheel_axis(
@@ -1323,9 +1332,9 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
     }
 
     /// Whether body `m` (turned by a wheel) is unchanged by its motion to sample `i`: the
-    /// common volume of the body and its moved copy equals the body's volume (within
-    /// `1e-6` of it + 0.001 mm³ — kernel round-off). A body or boolean the kernel cannot
-    /// measure is NOT symmetric (the caller then takes the complete circulation).
+    /// common volume of the body and its moved copy equals the body's volume ([`same_volume`]).
+    /// A body or boolean the kernel cannot measure is NOT symmetric (the caller then takes
+    /// the complete circulation).
     fn symmetric_under(&mut self, m: usize, part: &Partition, i: usize) -> bool {
         let Some((h, _)) = self.bodies[m] else {
             return false;
@@ -1338,8 +1347,7 @@ impl<B: GeometryBackend> ClearCtx<'_, '_, B> {
         let mark = self.backend.arena_mark();
         let same = (|| {
             let moved = crate::joint::apply_transform(self.backend, h, d).ok()?;
-            let same = |shared: f64, own: f64| own - shared <= 1e-6 * own + 1e-3;
-            crate::discharge::fills_own_place(self.backend, h, &[moved], same).ok()?
+            crate::discharge::fills_own_place(self.backend, h, &[moved], same_volume).ok()?
         })();
         let _ = self.backend.arena_truncate(mark);
         same.unwrap_or(false)

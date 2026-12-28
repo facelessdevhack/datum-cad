@@ -4,7 +4,7 @@
 //! The mesher of the kernel splits triangles that are off by too much only so often, leaves one with a side on a finely
 //! divided edge as it is, and does not mind a face without triangles. Here what comes out is measured.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use occt_geom::{GeomSurface, HSurface};
 use occt_gp::{Pnt, Pnt2d, XYZ};
@@ -19,6 +19,7 @@ use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Location, Orientation, 
 
 use crate::error::{fail, Answer, Failure};
 use crate::integral::area_integral;
+use crate::lookup::Lookup;
 
 /// Of a face with more triangles than so many, a quarter of so many are split at once at most. So a split makes at most 6
 /// million triangles of 1.5 million, and 2.25 million more where there are more already: the six splits of `split_to` can
@@ -110,12 +111,12 @@ impl MeshedFace {
 
     /// The faces of `s`, each once where several places of `s` have the same one.
     pub(crate) fn all(s: &Shape) -> Answer<Vec<MeshedFace>> {
-        let mut seen = HashSet::new();
+        let mut seen = Lookup::<_, ()>::default();
         let mut out = Vec::new();
         for face in Explorer::find(s, ShapeEnum::Face) {
             work::tick();
             if let Some(face) = MeshedFace::of(&face)? {
-                if seen.insert(face.mesh.addr()) {
+                if seen.add(face.mesh.addr()) {
                     out.push(face);
                 }
             }

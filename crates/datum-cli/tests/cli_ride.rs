@@ -265,6 +265,64 @@ fn a_sprocket_of_overlapping_solids_is_symmetric_like_one_solid() {
     }
 }
 
+// Value: protects=a lug on a large wheel is seen, however small beside the wheel's volume (#344);
+// fails_when=what may be missing after the turn grows with the volume (a millionth of 314159 mm³
+// is more than the lug), or with the surface (1e-5 mm of 28000 mm² is, too), so that the wheel is
+// checked over the pattern period only; why_new=every other wheel is small; seam=turned_is_same;
+// no_claim=what the lug meets
+#[test]
+fn a_small_lug_on_a_large_wheel_is_not_nothing() {
+    // A drum Ø100 × 40 above the chain, on a shaft up from the sprocket's hub.
+    let sprocket = sprocket(6, 60, "r");
+    let of = |name: &str, more: &str| {
+        let src = sprocket
+            .replace(
+                "i in 0..6]);",
+                "i in 0..6]);\n    provide(body.drum_seat, Seat { d: 14mm }, move(box(1mm, 1mm, 1mm), \
+                 0mm, 0mm, j.receiver_bottom + 6.5mm));",
+            )
+            .replacen(
+                "fn main() {",
+                &format!(
+                    "fn drum(j: Joint) -> Solid {{
+    let h = j.mover_top + 12mm;
+    let body = fuse(cylinder(6mm, h, datum_z()), move(cylinder(100mm, 40mm, datum_z()), 0mm, 0mm, h){more});
+    provide(body.seat, Seat {{ d: 14mm }}, box(1mm, 1mm, 1mm));
+    return body;
+}}
+
+fn main() {{"
+                ),
+                1,
+            )
+            .replace(
+                "    let post = idler(j);",
+                "    let post = idler(j);\n    let top = drum(j);\n    glue(post.drum_seat, top.seat);",
+            )
+            .replace("assembly(track, post, a0,", "assembly(track, post, top, a0,");
+        assert!(
+            src.contains("glue(post.drum_seat, top.seat)"),
+            "the stand-in moved"
+        );
+        let f = write(&format!("drum_{name}"), &src);
+        let (code, stdout, stderr) = run(&["simulate", "--motion", &f]);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        stdout
+    };
+    let symmetric = "symmetric under that turn: checked over the pattern period";
+    let round = of("round", "");
+    assert!(round.contains(symmetric), "{round}");
+    // 0.08 mm³ of a lug of 0.4 mm on the rim, of 314159 mm³.
+    let lug = of(
+        "lug",
+        ", move(box(0.41mm, 0.5mm, 0.4mm), 49.99mm, -0.25mm, h + 20mm)",
+    );
+    assert!(
+        !lug.contains(symmetric) && lug.contains("NOT symmetric"),
+        "{lug}"
+    );
+}
+
 #[test]
 fn a_sprocket_with_the_wrong_tooth_count_hits_the_links() {
     let f = write("sprocket5", &sprocket(5, 72, "r"));
