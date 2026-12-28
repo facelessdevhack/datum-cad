@@ -24,6 +24,8 @@ mod retention;
 pub(crate) struct Asked<'a> {
     /// How many even steps of every drive; 0: none.
     pub(crate) poses: usize,
+    /// The file for the assembled STEP.
+    pub(crate) step: Option<&'a Path>,
     /// The folder for one STL per body.
     pub(crate) bodies: Option<&'a Path>,
 }

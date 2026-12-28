@@ -2004,7 +2004,7 @@ fn probe_lift(
     probe.hits = swept.members();
     probe.tainted |= swept.tainted;
     probe.hits.sort_unstable();
-    probe.slid.tested = Some(travel).filter(|_| !probe.tainted);
+    probe.slid.tested = (!probe.tainted).then_some(travel);
     probe.slid.met = swept.hits;
     probe
 }

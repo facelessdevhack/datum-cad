@@ -44,7 +44,10 @@ pub(super) fn travels(running: &[Vec<Option<f64>>]) -> Vec<(usize, f64, f64)> {
 const MOVES: f64 = 1e-6;
 
 /// One value for each joint at every sample of a sweep.
-type Values = Vec<Option<Vec<Option<Vec<f64>>>>>;
+type Values = Vec<Joints>;
+
+/// By joint; `None` where there is no pose.
+type Joints = Option<Vec<Option<Vec<f64>>>>;
 
 /// The coordinate of every joint of the machine as `solved`, a turn as its range counts it (not
 /// wrapped into ±180°).
@@ -85,7 +88,7 @@ pub(super) fn even(
     let poses: Vec<SweepSample> = qs.par_iter().map(|&q| at(q)).collect();
 
     // The samples of the sweep and the steps in one ascending row; `Some(i)`: step `i`.
-    let mut row: Vec<(f64, Option<usize>, Option<Vec<Option<Vec<f64>>>>)> = (samples.0.iter())
+    let mut row: Vec<(f64, Option<usize>, Joints)> = (samples.0.iter())
         .zip(samples.1)
         .filter(|(q, _)| !qs.contains(q))
         .map(|(q, v)| (*q, None, v.clone()))

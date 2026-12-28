@@ -1130,9 +1130,9 @@ fn run(command: Command) -> ExitCode {
             ..
         } => run_assembly(
             &file,
-            output.as_deref(),
             fem,
             machine::Asked {
+                step: output.as_deref(),
                 poses: poses.map_or(0, usize::from),
                 bodies: bodies.as_deref(),
             },
@@ -3065,12 +3065,8 @@ fn require_threading_circulation(status: datum_core::discharge::Status) -> Resul
 ///     result is not a pass, so it surfaces non-zero, mirroring `verify`/`build`
 ///     obligation discharge (which also exits `3` on indeterminate);
 ///   - `0` otherwise (genuinely all-clear: every result measured, none failing).
-fn run_assembly(
-    file: &Path,
-    output: Option<&Path>,
-    fem: bool,
-    asked: machine::Asked<'_>,
-) -> ExitCode {
+fn run_assembly(file: &Path, fem: bool, asked: machine::Asked<'_>) -> ExitCode {
+    let output = asked.step;
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
         return code;
@@ -3220,7 +3216,6 @@ fn run_assembly(
             let code = assemble_deliverable(
                 &scoped,
                 &source,
-                output,
                 &top,
                 joints,
                 (&orders, orders.index(t.root).unwrap_or(usize::MAX)),
@@ -3233,14 +3228,12 @@ fn run_assembly(
         });
         code = combine_exit(code, c);
     }
-    let checks = code;
-    code = combine_exit(
-        code,
-        requirements(design, &source, fem, &roots, digest.as_ref()),
-    );
-    if checks != ExitCode::SUCCESS {
-        // The last word is not that of the requirements alone.
-        report::error("the assembly itself did not pass its checks (above)");
+    if let Some(measured) = requirements(design, &source, fem, &roots, digest.as_ref()) {
+        if code != ExitCode::SUCCESS {
+            // The last word is not that of the requirements alone.
+            report::error("the assembly itself did not pass its checks (above)");
+        }
+        code = combine_exit(code, measured);
     }
     datum_core::ride_assembly::note("assembly: total", t_front);
     spring_report::written_exit(combine_exit(code, status_exit(support)))
@@ -3248,26 +3241,26 @@ fn run_assembly(
 
 /// The design's own requirements, measured as `datum verify` measures them. (Those on forces are
 /// judged with the springs: [`spring_report::force_obligations`].) Kept by the verdict cache
-/// unless a FEM run is part of it.
+/// unless a FEM run is part of it. `None`: there are none.
 fn requirements(
     design: &datum_core::ir::Design,
     source: &SourceMap,
     fem: bool,
     roots: &[datum_core::ir::ShapeId],
     digest: Option<&verdict_cache::Digest>,
-) -> ExitCode {
+) -> Option<ExitCode> {
     let measured_here = |o| !datum_core::discharge::is_spring_metric(o);
     if !design.obligations.iter().any(measured_here) {
-        return ExitCode::SUCCESS;
+        return None;
     }
     let what = "the requirements".to_string();
     let unit = (!fem).then(|| verdict_cache::Unit::new("requirements", what, digest, &roots));
-    verdict_cache::run(unit.flatten().as_ref(), || {
+    Some(verdict_cache::run(unit.flatten().as_ref(), || {
         let t_phase = datum_core::profile::Stamp::now();
         let code = discharge_remaining_obligations(design, source, Within::Assembly, fem, roots);
         datum_core::ride_assembly::note("assembly: the requirements", t_phase);
         code
-    })
+    }))
 }
 
 /// One assembly `datum assembly` analyses: an emitted deliverable's name and shape
@@ -3347,7 +3340,6 @@ fn ambiguous_output(
 fn assemble_deliverable(
     design: &datum_core::ir::Design,
     source: &SourceMap,
-    output: Option<&Path>,
     top: &str,
     joints: datum_core::joint::JointReport,
     (orders, index): (&mounting_pose::Orders<'_>, usize),
@@ -3355,6 +3347,7 @@ fn assemble_deliverable(
     asked: machine::Asked<'_>,
 ) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, solve};
+    let output = asked.step;
 
     // Derive the part graph and SOLVE positions from the connector graph.
     let t_phase = datum_core::profile::Stamp::now();
