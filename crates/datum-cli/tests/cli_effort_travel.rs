@@ -1,0 +1,204 @@
+//! A limit on a drive's force or torque is judged over the travel of the machine, against levers
+//! whose torque is known from the drawing.
+#![cfg(feature = "occt")]
+
+use std::process::Command;
+
+const PLUNGER: &str = include_str!("../../../examples/spring_plunger.datum");
+
+/// The lines of `datum verify` on the obligations, in the source's order.
+fn obligations(source: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("machine.datum");
+    std::fs::write(&file, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["verify", file.to_str().unwrap()])
+        .env("DATUM_GATE_CACHE", "off")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|l| l.contains(" [fdm] — "))
+        .map(str::to_string)
+        .collect();
+    let failed = lines.iter().any(|l| l.starts_with("FAIL"));
+    if failed {
+        assert_eq!(output.status.code(), Some(1), "{text}");
+    }
+    assert!(!lines.is_empty(), "{text}\n{:?}", output.stderr);
+    lines
+}
+
+/// A lever of 50 mm on a pin, turned from -60 to 60 degrees and built at `at`, with a dead load
+/// across it: it takes `hold * 50 mm * cos(turn)` to hold it.
+fn lever(hold: f64, at: f64, limits: &[(&str, f64)]) -> String {
+    let asked: String = limits
+        .iter()
+        .map(|(op, l)| format!("obligation(drive_torque(a, b) {op} {l:.3} * 1N * 1mm, fdm);\n"))
+        .collect();
+    format!(
+        "struct Pin {{ d: Length }}
+         fn lever(at: Angle) -> Part {{
+             let post = fuse(move(box(20mm, 20mm, 4mm), -10mm, -10mm, 0mm), cylinder(8mm, 14mm, datum_z()));
+             let bar = move(box(60mm, 10mm, 6mm), -8mm, -5mm, 6mm);
+             let hole = move(cylinder(8.4mm, 8mm, datum_z()), 0mm, 0mm, 5mm);
+             let arm = cut(bar, hole);
+             let tip = move(cylinder(1mm, 1mm, datum_z()), 50mm, 0mm, 11mm);
+             let a = provide(post.pin, Pin {{ d: 8mm }}, move(cylinder(8mm, 6mm, datum_z()), 0mm, 0mm, 6mm));
+             let b = provide(arm.hub, Pin {{ d: 8.4mm }}, move(cylinder(8.4mm, 6mm, datum_z()), 0mm, 0mm, 6mm));
+             pivot(a, b, -60deg, 60deg, at);
+             load(provide(arm.tip, Pin {{ d: 1mm }}, tip), (0N, {:.3} * 1N, 0N));
+             {asked}
+             return assembly(post, arm);
+         }}
+         fn main() {{ process fdm; emit lever({at:.3} * 1deg); }}",
+        -hold
+    )
+}
+
+// Value: protects=a limit that is met where the machine is built and broken in the middle of the stroke fails, for a push and for a pull, and names the place; fails_when=only the built pose is judged, or the sign of the effort is dropped; why_new=no test judged an effort limit away from the built pose; seam=discharge/effort.rs over_travel on the settled samples; no_claim=does not say what lies between two samples
+#[test]
+fn a_limit_broken_in_the_middle_of_the_stroke_fails() {
+    for (hold, broken, met) in [(10.0, "<=", ">="), (-10.0, ">=", "<=")] {
+        let limit = 40.0 * hold;
+        let far = 60.0 * hold;
+        let lines = obligations(&lever(
+            hold,
+            -60.0,
+            &[(broken, limit), (met, -limit), (broken, far), (met, limit)],
+        ));
+        // 250 N mm as built, 500 at 0 degrees.
+        assert!(lines[0].starts_with("FAIL"), "{}", lines[0]);
+        assert!(
+            lines[0].ends_with("; with pivot #0 at 0.00°"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains("500N·mm"), "{}", lines[0]);
+        for passing in &lines[1..3] {
+            assert!(passing.starts_with("PASS"), "{passing}");
+            assert!(
+                passing.ends_with("; in the built position only"),
+                "{passing}"
+            );
+        }
+        // Broken where it is built, and nowhere by more than at the ends.
+        assert!(lines[3].starts_with("FAIL"), "{}", lines[3]);
+        assert!(lines[3].contains("250N·mm"), "{}", lines[3]);
+    }
+}
+
+// Value: protects=over many loads, built turns and limits the verdict on a lever's torque is the one its formula gives over the whole range; fails_when=a sample is missed, a sign or a comparison is turned round, or a met limit fails; why_new=single designs do not try every combination of sign, side and place; seam=discharge/effort.rs judged against hold * 50 mm * cos(turn); no_claim=limits within 2 N mm of the extreme are not asked
+#[test]
+fn random_levers_agree_with_their_formula() {
+    let mut seed: u64 = 0x5eed;
+    let mut next = |lo: f64, hi: f64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        lo + (hi - lo) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+    };
+    for _ in 0..8 {
+        let hold = next(2.0, 20.0) * if next(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 };
+        let at = next(-59.0, 59.0);
+        // Over -60..60 degrees the cosine goes from 0.5 to 1.
+        let mut ends = [25.0 * hold, 50.0 * hold];
+        ends.sort_by(f64::total_cmp);
+        let limits: Vec<(&str, f64)> = (0..8)
+            .map(|k| {
+                let near = ends[k / 2 % 2];
+                let off = next(2.0, 200.0) * if next(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 };
+                (if k % 2 == 0 { "<=" } else { ">=" }, near + off)
+            })
+            .collect();
+        for ((op, limit), line) in limits.iter().zip(obligations(&lever(hold, at, &limits))) {
+            let holds = match *op {
+                "<=" => ends[1] <= *limit,
+                _ => ends[0] >= *limit,
+            };
+            let verdict = if holds { "PASS" } else { "FAIL" };
+            assert!(line.starts_with(verdict), "{hold} N at {at}: {line}");
+        }
+    }
+}
+
+// Value: protects=where the effort is bounded over the whole travel the range decides, both of its ends with their sign, and the line names the motion; fails_when=the built value alone decides, or a bounded range is said to hold in the built position only; why_new=the certified range was printed and never judged; seam=EffortSweep::ends for a rail with one compression spring; no_claim=does not pin the wording of the numbers
+#[test]
+fn a_certified_range_decides_the_limit() {
+    // 19.79 N as built; from -39.69 N at 1 mm to 0.10 N at 7 mm.
+    let asked = [
+        ("drive_force(g, c) >= -41N", "PASS"),
+        ("drive_force(g, c) >= -39N", "FAIL"),
+        ("drive_force(g, c) <= 1N", "PASS"),
+        ("drive_force(g, c) <= 0N", "FAIL"),
+        ("drive_force(g, c) <= -19N", "FAIL"),
+        ("stop_reaction(stop) <= 1N", "PASS"),
+        ("stop_reaction(stop) >= 1N", "FAIL"),
+    ];
+    let text: String = asked
+        .iter()
+        .map(|(o, _)| format!("obligation({o}, fdm);\n"))
+        .collect();
+    let source = PLUNGER
+        .replace("rail(g, c, 0mm, 8mm)", "rail(g, c, 1mm, 7mm, 4mm)")
+        .replace("plunger(10N)", "plunger(20N)")
+        .replace("obligation(stop_reaction(stop) >= 3N, fdm);", &text);
+    let lines = obligations(&source);
+    assert_eq!(lines.len(), asked.len(), "{lines:?}");
+    for ((_, verdict), line) in asked.iter().zip(&lines) {
+        assert!(line.starts_with(verdict), "{line}");
+        if *verdict == "PASS" {
+            let over = "; over rail #0 from 1.000mm to 7.000mm";
+            assert!(line.ends_with(over), "{line}");
+        }
+    }
+    assert!(
+        lines[1].ends_with("; with rail #0 at 1.000mm"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[3].ends_with("; with rail #0 at 7.000mm"),
+        "{}",
+        lines[3]
+    );
+}
+
+// Value: protects=the travel of every drive counts, also for the effort of another one: an arm that folds out loads the pivot that carries it; fails_when=only the drive the limit names is moved; why_new=no design had two drives of which one loads the other; seam=Machine::sweeps over all drives; no_claim=the combinations of two drives are not judged
+#[test]
+fn another_drive_can_break_the_limit() {
+    let second = "let arm = move(box(60mm, 10mm, 6mm), -8mm, -5mm, 6mm);";
+    let source = |limit: f64| {
+        format!(
+            "struct Pin {{ d: Length }}
+             fn arms() -> Part {{
+                 let pin = cylinder(8mm, 14mm, datum_z());
+                 let post = fuse(move(box(20mm, 20mm, 4mm), -10mm, -10mm, 0mm), pin);
+                 let hole = move(cylinder(8.4mm, 8mm, datum_z()), 0mm, 0mm, 5mm);
+                 {second}
+                 let first = fuse(cut(arm, hole), move(pin, 50mm, 0mm, 8mm));
+                 let bar = rotate(cut(move(box(40mm, 10mm, 6mm), -8mm, -5mm, 6mm), hole), 0, 0, 1, 90deg);
+                 let last = move(bar, 50mm, 0mm, 8mm);
+                 let a = provide(post.pin, Pin {{ d: 8mm }}, move(cylinder(8mm, 6mm, datum_z()), 0mm, 0mm, 6mm));
+                 let b = provide(first.hub, Pin {{ d: 8.4mm }}, move(cylinder(8.4mm, 6mm, datum_z()), 0mm, 0mm, 6mm));
+                 pivot(a, b, -10deg, 10deg, 0deg);
+                 let c = provide(first.pin, Pin {{ d: 8mm }}, move(cylinder(8mm, 6mm, datum_z()), 50mm, 0mm, 14mm));
+                 let d = provide(last.hub, Pin {{ d: 8.4mm }}, move(cylinder(8.4mm, 6mm, datum_z()), 50mm, 0mm, 14mm));
+                 pivot(c, d, -90deg, 0deg, 0deg);
+                 let tip = move(cylinder(1mm, 1mm, datum_z()), 50mm, 30mm, 17mm);
+                 load(provide(last.tip, Pin {{ d: 1mm }}, tip), (0N, 0N - 10N, 0N));
+                 obligation(drive_torque(a, b) <= {limit:.1} * 1N * 1mm, fdm);
+                 return assembly(post, first, last);
+             }}
+             fn main() {{ process fdm; emit arms(); }}"
+        )
+    };
+    // 500 N mm as built, up to 544.5 over the first pivot and 800 over the second.
+    let line = &obligations(&source(700.0))[0];
+    assert!(line.starts_with("FAIL"), "{line}");
+    assert!(line.contains("800N·mm"), "{line}");
+    assert!(line.ends_with("; with pivot #1 at -90.00°"), "{line}");
+    let line = &obligations(&source(900.0))[0];
+    assert!(line.starts_with("PASS"), "{line}");
+}

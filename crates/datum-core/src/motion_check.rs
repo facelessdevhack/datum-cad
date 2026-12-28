@@ -107,6 +107,7 @@ pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
 mod along;
 pub mod drives;
+pub(crate) mod effort;
 pub mod position;
 mod shown;
 mod springs;
@@ -1450,23 +1451,27 @@ struct SweepPlan {
 }
 
 impl SweepPlan {
-    /// Which joints this sweep prescribes at ONE value at every pose it solves, the samples
-    /// and every pose between them: every joint but the driver that is no `rest` and has an
-    /// `at` (both pose solvers fix such a joint: `mechanism::solve_geometric_pose` and the
-    /// settled statics' walk, `mechanism::StaticsWalk`, take its `at` as a driver), and
-    /// every joint the sweep overrides at its pose ([`Self::fixed`]). Indexed by joint.
     fn held(&self, design: &Design) -> Vec<bool> {
-        design
-            .mech_joints
-            .iter()
-            .enumerate()
-            .map(|(k, joint)| {
-                k != self.joint
-                    && joint.kind != MechKind::Rest
-                    && (joint.at.is_some() || self.fixed.iter().any(|&(f, _, _)| f == k))
-            })
-            .collect()
+        held_joints(design, self.joint, &self.fixed)
     }
+}
+
+/// Which joints a sweep of `driver` prescribes at ONE value at every pose it solves, the samples
+/// and every pose between them: every joint but the driver that is no `rest` and has an
+/// `at` (both pose solvers fix such a joint: `mechanism::solve_geometric_pose` and the
+/// settled statics' walk, `mechanism::StaticsWalk`, take its `at` as a driver), and
+/// every joint the sweep overrides at its pose (`fixed`). Indexed by joint.
+fn held_joints(
+    design: &Design,
+    driver: usize,
+    fixed: &[crate::mechanism::CoordOverride],
+) -> Vec<bool> {
+    let held = |(k, joint): (usize, &crate::ir::MechJoint)| {
+        k != driver
+            && joint.kind != MechKind::Rest
+            && (joint.at.is_some() || fixed.iter().any(|&(f, _, _)| f == k))
+    };
+    design.mech_joints.iter().enumerate().map(held).collect()
 }
 
 /// A sweep's spring half, as [`SpringSweep::merge_into`] folds it into the sweep.

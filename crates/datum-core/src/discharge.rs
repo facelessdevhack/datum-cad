@@ -56,6 +56,7 @@ use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
 
+mod effort;
 mod held;
 mod references;
 use held::{
@@ -498,40 +499,51 @@ impl SpringMetrics {
                 continue;
             }
 
+            let limits: Vec<_> = applicable
+                .iter()
+                .map(|&(_, obligation, pred, drive)| effort::Limit {
+                    obligation,
+                    pred,
+                    drive,
+                })
+                .collect();
             let mark = backend.arena_mark();
-            let proof = lower_with_placements(&scoped, backend)
-                .ok()
-                .map(|(_, placements)| {
-                    let base = crate::assembly::solve(&scoped, &graph);
-                    let members: Vec<_> = graph
-                        .parts
-                        .iter()
-                        .map(|p| placement_of(&placements, p.shape))
-                        .collect();
-                    FinishedStatics::measure(&scoped, &graph, &base, &members, backend).1
-                });
-            let arena_ok = backend.arena_truncate(mark).is_ok();
-            for (i, o, p, driver) in applicable {
+            // Each limit as built, and over the travel.
+            let mut told: Option<Vec<[Option<ObligationResult>; 2]>> =
+                lower_with_placements(&scoped, backend)
+                    .ok()
+                    .and_then(|(_, placements)| {
+                        let base = crate::assembly::solve(&scoped, &graph);
+                        let members: Vec<_> = graph
+                            .parts
+                            .iter()
+                            .map(|p| placement_of(&placements, p.shape))
+                            .collect();
+                        let (model, proof) =
+                            FinishedStatics::measure(&scoped, &graph, &base, &members, backend);
+                        let built = proof.equilibrium?;
+                        let machine = crate::motion_check::effort::Machine {
+                            design: &scoped,
+                            graph: &graph,
+                            model: &model?,
+                            base: &base,
+                            members: &members,
+                        };
+                        let (sweeps, more) = machine.sweeps(backend);
+                        let mut told = Vec::with_capacity(limits.len());
+                        for l in &limits {
+                            let travel = l.over_travel(&built, &machine, (&sweeps, more), backend);
+                            told.push([l.as_built(&built), travel]);
+                        }
+                        Some(told)
+                    });
+            if backend.arena_truncate(mark).is_err() {
+                told = None;
+            }
+            for (k, (i, o, p, _)) in applicable.into_iter().enumerate() {
                 let mut result = None;
-                if let Some(eq) = proof
-                    .as_ref()
-                    .and_then(|p| p.equilibrium.as_ref())
-                    .filter(|_| arena_ok)
-                {
-                    result = match p.metric {
-                        Metric::StopReaction(id) => eq
-                            .stops
-                            .iter()
-                            .find(|s| s.site == id)
-                            .map(|s| bounded_reaction(o, p, s.bounds, s.reaction.value())),
-                        _ => eq
-                            .drivers
-                            .iter()
-                            .find(|d| Some(d.joint) == driver && d.component == 0)
-                            .and_then(|d| d.effort.value())
-                            .map(|value| measured_obligation(o, p, value)),
-                    };
-                    if result
+                if let Some([built, travel]) = told.as_mut().and_then(|t| t.get_mut(k)) {
+                    if built
                         .as_ref()
                         .is_none_or(|r| r.status == Status::Indeterminate && r.measured.is_none())
                     {
@@ -540,6 +552,7 @@ impl SpringMetrics {
                             p.span,
                         ).with_code("W0833"));
                     }
+                    result = travel.take();
                 }
                 let result = result.unwrap_or_else(|| {
                     indeterminate_obligation(
