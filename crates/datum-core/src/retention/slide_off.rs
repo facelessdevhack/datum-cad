@@ -13,7 +13,8 @@
 //!   way is certified between them ([`crate::motion_check::slide_pairs`]).
 //!
 //! A stop counts only while the guide is proven to hold, and only if it is in the way at every angle
-//! the part can turn to and wherever the play in the guide lets it be ([`super::everywhere`]). The
+//! the part can turn to and wherever the play in the guide lets it be ([`super::everywhere`], for a
+//! `rail` [`super::rail`]). The
 //! proven length is a LOWER bound: past it nothing is known of the guide. So loose is said only where
 //! the part is off by the shape of both ([`Rod::off`]), or clear of everything beside it, and the way
 //! there is certified clear, as it is drawn or turned to an angle that the message names.
@@ -23,6 +24,7 @@ use super::body::Body;
 use super::bore::Rod;
 use super::everywhere::{Everywhere, Gap, Seen, Slide, Source};
 use super::plan_view::Arc;
+use super::rail::{self, Carriage};
 use super::{
     boxes_overlap, decide_block, groove_engagement, mesh_lift_sweep, project, rest_overlap,
     ClearWindow, Passes, Probe, Slid, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
@@ -347,6 +349,7 @@ pub(super) fn probe_axial(
                 claim: (member, claim),
                 moving: &traced,
                 own: &own,
+                theirs: &theirs,
                 stops: &met.stops,
                 met: Some((stop, at)),
             };
@@ -397,6 +400,7 @@ pub(super) fn probe_axial(
                 claim: (member, claim),
                 moving: &traced,
                 own: &own,
+                theirs: &theirs,
                 stops: &sampled.stops,
                 met,
             };
@@ -481,6 +485,7 @@ pub(super) fn probe_axial(
             claim: (member, claim),
             moving: &traced,
             own: &own,
+            theirs: &theirs,
             stops: &sampled.stops,
             met: Some((stop, at)),
         };
@@ -535,7 +540,8 @@ struct Asked<'a> {
     /// The claimant's body: what of it proves a stop, and all of it.
     moving: &'a [usize],
     own: &'a [usize],
-    /// The parts that may stop it.
+    /// The partner's body, and the parts of it that may stop it.
+    theirs: &'a [usize],
     stops: &'a [usize],
     /// What it runs into as it is drawn, and the first of it: which part, after how far (mm).
     met: Option<(usize, f64)>,
@@ -566,42 +572,68 @@ impl Probe {
 }
 
 /// The part that holds the claimant at every angle and wherever the play of its pin / guide lets it
-/// be ([`super::everywhere`]), and after how much (mm) at most. Where none is shown: why, and with `or_loose` an angle is looked for
-/// at which the claimant comes off.
+/// be ([`super::everywhere`]), and after how much (mm) at most. Where none is shown: why, and with
+/// `wide` (the guide was read over all that is fixed to both parts) an angle is looked for at which the
+/// claimant comes off.
 fn held(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
     limit: &AxialLimit,
     asked: &Asked,
-    or_loose: bool,
+    wide: bool,
 ) -> Result<(usize, f64), Past> {
     let nothing = || Past::Open(String::new(), None);
     let AxialLimit::Held { length, on, .. } = limit else {
         return Err(nothing());
     };
     let (member, claim) = asked.claim;
-    let rod = match &on.hold {
-        Hold::Rod(rod) => rod,
-        // (A tenon in its groove neither turns nor is its play known.)
-        Hold::Groove(_) => return asked.met.ok_or_else(nothing),
+    let joint = scene.design.connectors.get(claim.connector).map(|c| c.kind);
+    let runs = match asked.met {
+        Some((stop, at)) => format!("it runs into part #{stop} after {at:.2}mm"),
+        None => "it only grazes what is beside it".to_string(),
     };
-    let mut edges = scene.graph.edges.iter();
-    let hub = edges.any(|e| e.connector == claim.connector && member == e.b);
     // (The one it runs into first comes first: it is the one to name.)
     let mut stops: Vec<usize> = (asked.stops.iter().copied())
         .filter(|&m| !scene.is_untraced(m))
         .collect();
     stops.sort_by_key(|&m| asked.met.is_none_or(|met| met.0 != m));
+    let from = asked.met.map_or(0.0, |m| m.1);
+    let open = |why: &str, passes| Err(Past::Open(format!("{runs}, but {why}"), passes));
+    let rod = match &on.hold {
+        Hold::Rod(rod) => Some(rod),
+        Hold::Groove(_) => None,
+    };
+    if let Some(kind @ ConnectorKind::Rail { .. }) = joint {
+        match on_its_rail(scene, backend, shared, (asked, &stops), *length, wide) {
+            rail::Held::By(by, at) => return named(asked, &by, at).ok_or_else(nothing),
+            // (Where a round guide leaves the turn free, it is the `rail` that says it is held.)
+            rail::Held::Turns if rod.is_some() => {}
+            rail::Held::Passes(gap) => {
+                let (why, passes) = past(&gap, kind.name());
+                return open(&why, passes);
+            }
+            _ => return open(
+                "it is not shown how far its guide lets it move and turn to the side there, so \
+                     it may pass that stop",
+                None,
+            ),
+        }
+    }
+    let Some(rod) = rod else {
+        return Err(nothing());
+    };
+    let mut edges = scene.graph.edges.iter();
+    let hub = edges.any(|e| e.connector == claim.connector && member == e.b);
     let slide = Slide {
-        rod,
+        rod: Some(rod),
+        frame: rod.frame(),
         hub,
         moving: asked.moving,
         stops: &stops,
         d: claim.axis,
     };
     let t0 = std::time::Instant::now();
-    let from = asked.met.map_or(0.0, |m| m.1);
     let turns = shared.turns.entry(claim.connector);
     let turns = turns.or_insert_with(|| super::turns::of(scene, claim.connector));
     let turns = turns.clone();
@@ -636,21 +668,12 @@ fn held(
         }
     };
     let gap = match found {
-        Ok((by, at)) => {
-            let first = asked.met.map(|m| m.0).filter(|m| by.contains(m));
-            let stop = first.or(by.first().copied());
-            return stop.map(|stop| (stop, at)).ok_or_else(nothing);
-        }
+        Ok((by, at)) => return named(asked, &by, at).ok_or_else(nothing),
         Err(gap) => gap,
     };
-    let runs = match asked.met {
-        Some((stop, at)) => format!("it runs into part #{stop} after {at:.2}mm"),
-        None => "it only grazes what is beside it".to_string(),
-    };
-    let joint = scene.design.connectors.get(claim.connector);
-    let joint = joint.map_or("joint", |c| c.kind.name());
+    let joint = joint.map_or("joint", |kind| kind.name());
     let mut kept = None;
-    if or_loose {
+    if wide {
         let mut source = Source {
             scene,
             backend,
@@ -693,27 +716,75 @@ fn held(
     if let Some((why, passes)) = kept {
         return Err(Past::Open(why, Some(passes)));
     }
-    let passes = match gap {
-        Gap::Aside => Some(Passes::Aside),
-        Gap::Turned(turn) => Some(Passes::Turned(turn)),
-        Gap::Open => None,
+    let (why, passes) = past(&gap, joint);
+    open(&why, passes)
+}
+
+/// The part to name of those (`by`) that hold a claimant after `at` mm.
+fn named(asked: &Asked, by: &[usize], at: f64) -> Option<(usize, f64)> {
+    let first = asked.met.map(|m| m.0).filter(|m| by.contains(m));
+    Some((first.or(by.first().copied())?, at))
+}
+
+/// How a claimant on a `joint` may pass its stop, in words.
+fn past(gap: &Gap, joint: &str) -> (String, Option<Passes>) {
+    match gap {
+        Gap::Aside => (
+            "there its pin / guide leaves it room to move sideways, and moved to the side it may pass \
+             that stop"
+                .to_string(),
+            Some(Passes::Aside),
+        ),
+        Gap::Turned(turn) => (
+            format!(
+                "with its `{joint}` turned by {:.1}deg from where it is drawn it may pass that stop",
+                turn.to_degrees()
+            ),
+            Some(Passes::Turned(*turn)),
+        ),
+        Gap::Open => (
+            "it is not shown that this stop is in its way at every angle it can turn to and wherever \
+             its play lets it be"
+                .to_string(),
+            None,
+        ),
+    }
+}
+
+/// [`rail::held`] of what is `asked`, over `to` mm; the `stops` in the order to name them.
+fn on_its_rail(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    (asked, stops): (&Asked, &[usize]),
+    to: f64,
+    wide: bool,
+) -> rail::Held {
+    let t0 = std::time::Instant::now();
+    let (member, claim) = asked.claim;
+    let traced = |m: &usize| !scene.is_untraced(*m);
+    let theirs: Vec<usize> = asked.theirs.iter().copied().filter(traced).collect();
+    let carriage = Carriage {
+        parts: (member, claim.partner),
+        bodies: (asked.moving, &theirs),
+        stops,
+        d: rail::steady(claim.axis),
+        from: asked.met.map_or(0.0, |m| m.1),
+        to,
     };
-    let why = match gap {
-        Gap::Aside => format!(
-            "{runs}, but there its pin / guide leaves it room to move sideways, and moved to the side \
-             it may pass that stop"
-        ),
-        Gap::Turned(turn) => format!(
-            "{runs}, but with its `{joint}` turned by {:.1}deg from where it is drawn it may pass that \
-             stop",
-            turn.to_degrees()
-        ),
-        Gap::Open => format!(
-            "{runs}, but it is not shown that this stop is in its way at every angle it can turn to \
-             and wherever its play lets it be"
-        ),
+    let mut source = Source {
+        scene,
+        backend,
+        seen: &mut shared.seen,
     };
-    Err(Past::Open(why, passes))
+    let found = rail::held(&mut source, &carriage, wide);
+    if crate::ride_assembly::profiling() {
+        eprintln!(
+            "[assembly-profile]     on its rail, wide {wide}: {found:?}: {:.3} s",
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    found
 }
 
 /// How the claimant, turned by `turn` (rad), comes off its pin / guide and meets nothing, certified:

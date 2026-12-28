@@ -1027,7 +1027,11 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   than the slot in the hub.
 - ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
   the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
-  guides it). Make the stop reach farther over the part, or all round it.
+  guides it; for a `rail` the play of its carriage in the groove or on the bar, and how far that lets it
+  turn about the way: far from the guide that is more). Make the stop reach farther over the part, or all
+  round it.
+- ``… it is not shown how far its guide lets it move and turn to the side there …``: the play of a `rail`'s
+  carriage is not measured up to that stop. Give the guide the same section all along.
 - ``… with its `pivot` turned by …deg from where it is drawn it may pass that stop``: at that angle nothing
   was seen in its way, but the way off is not certified free. Make the stop round about the axis or wide
   enough for every angle, or give the `pivot` the range it has.

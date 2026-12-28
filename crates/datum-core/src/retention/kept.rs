@@ -1,0 +1,222 @@
+//! How far the play of its guide lets a `rail`'s carriage move and turn across its way.
+//!
+//! A box of places round the one it is drawn at: up to `play` mm to the side, turned by up to `turn`
+//! either way. Where no place on the edge of that box is free, all along the way, what starts in the
+//! box stays in it: it cannot get out but through the edge. So the guide holds the carriage over that
+//! way, and a stop holds it where it is in the way at every place of the box ([`super::everywhere`]).
+//! The guide stands beside the stop there, so a box that is larger than the play itself takes nothing
+//! from a stop.
+//!
+//! The edge is shut where one section of either body meets all that passes it of the other
+//! ([`Pair::all_along`]): that holds at every place of the way, not only at some.
+//!
+//! A carriage that tilts along its way is not judged.
+
+use super::plan_view::Arc;
+use super::wall::{Pair, Place, MAX_WORK};
+use std::f64::consts::PI;
+
+/// The smallest play (mm) tried, and how much larger the next one is.
+const PLAY_MM: f64 = 0.1;
+const LARGER: f64 = 1.5;
+/// The turns tried (degrees).
+const TURNS: [f64; 7] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+/// In how many pieces the way is looked at, at most, and how short (mm) one may be.
+const PIECES: usize = 64;
+const PIECE_MM: f64 = 0.02;
+/// How much is looked at for one box, and for one side of it.
+const BOX_WORK: usize = MAX_WORK / 2;
+const SIDE_WORK: usize = MAX_WORK / 16;
+
+/// How many plays and turns are tried. (What lies beside a large machine's guide by a hand's breadth
+/// is read only where a small box is not shown.)
+#[derive(Clone, Copy)]
+pub(super) struct Size {
+    plays: i32,
+    turns: usize,
+}
+
+/// The sizes to try, one after the other.
+pub(super) const SIZES: [Size; 2] = [
+    Size { plays: 7, turns: 4 },
+    Size {
+        plays: 12,
+        turns: TURNS.len(),
+    },
+];
+
+impl Size {
+    /// The largest play (mm) and turn (rad) of such a box.
+    pub(super) fn most(self) -> (f64, f64) {
+        let turn = if self.turns == TURNS.len() {
+            PI
+        } else {
+            TURNS[self.turns - 1].to_radians()
+        };
+        (PLAY_MM * LARGER.powi(self.plays - 1), turn)
+    }
+}
+
+/// A box that the moving body of `pair` does not leave over the first [`Self::over`] mm of its way.
+pub(super) struct Kept {
+    pair: Pair,
+    /// Up to so far to the side (mm), turned by so much either way (rad; `PI`: by any angle).
+    pub play: f64,
+    pub turn: f64,
+    over: f64,
+    /// From here on (mm) it is not shown to.
+    ends: f64,
+    work: usize,
+}
+
+impl Kept {
+    /// The first box that lasts over `to` mm, else the one that lasts longest. `None`: not even where
+    /// the body stands.
+    pub(super) fn find(pair: Pair, to: f64, size: Size) -> Option<Kept> {
+        let mut kept = Kept {
+            pair,
+            play: 0.0,
+            turn: 0.0,
+            over: 0.0,
+            ends: f64::INFINITY,
+            work: 0,
+        };
+        let (_, any) = size.most();
+        let here = (0.0, 0.0);
+        let mut best: Option<[f64; 4]> = None;
+        let mut turns = TURNS[..size.turns].iter().map(|t| t.to_radians());
+        let mut turn = turns.next();
+        for n in 0..size.plays {
+            kept.play = PLAY_MM * LARGER.powi(n);
+            if !kept.side(here, &[(0.0, 0.0)], true) {
+                continue;
+            }
+            // (A turn that is free in a small box is free in a larger one.)
+            while let Some(by) = turn.filter(|&by| !kept.side(here, &[(-by, -by), (by, by)], false))
+            {
+                turn = turns.next().filter(|&next| next > by);
+            }
+            let Some(by) = turn.or((any >= PI).then_some(PI)) else {
+                break;
+            };
+            (kept.turn, kept.over, kept.ends) = (by, 0.0, f64::INFINITY);
+            if kept.shut(here) {
+                if kept.reaches(to) {
+                    return Some(kept);
+                }
+                if best.is_none_or(|b| kept.over > b[2]) {
+                    best = Some([kept.play, kept.turn, kept.over, kept.ends]);
+                }
+            }
+            if kept.work > BOX_WORK {
+                break;
+            }
+        }
+        [kept.play, kept.turn, kept.over, kept.ends] = best?;
+        Some(kept)
+    }
+
+    /// Over how much of its way (mm) it is shown to stay in the box, so far.
+    pub(super) fn over(&self) -> f64 {
+        self.over
+    }
+
+    /// Whether it stays in the box over the first `s` mm of its way.
+    pub(super) fn reaches(&mut self, s: f64) -> bool {
+        if s >= self.ends {
+            return false;
+        }
+        let mut left = vec![(self.over, s)];
+        let mut pieces = 0;
+        while let Some((from, to)) = left.pop() {
+            pieces += 1;
+            if from >= to || self.shut((from, to)) {
+                self.over = self.over.max(to);
+                continue;
+            }
+            let half = self.pair.halfway((from, to));
+            let short = half - from < PIECE_MM || to - half < PIECE_MM;
+            if short || pieces >= PIECES || self.work > BOX_WORK {
+                self.ends = to;
+                return false;
+            }
+            left.extend([(half, to), (from, half)]);
+        }
+        true
+    }
+
+    /// Whether the edge of the box is shut all along `way`.
+    fn shut(&mut self, way: (f64, f64)) -> bool {
+        let turn = self.turn;
+        let ends: &[Arc] = &[(-turn, -turn), (turn, turn)];
+        (turn >= PI || self.side(way, ends, false)) && self.side(way, &[(-turn, turn)], true)
+    }
+
+    /// Whether every place of the box at `turns` is shut all along `way`; `rim`: every one as far to
+    /// the side as can be.
+    fn side(&mut self, way: (f64, f64), turns: &[Arc], rim: bool) -> bool {
+        let work = (&mut self.work, SIDE_WORK);
+        let place = (self.pair).all_along(way, (turns, self.play, rim), work);
+        matches!(place, Place::Shut(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::wall::tests::{pair, random, tube};
+    use super::*;
+
+    /// The corners of a box `wide` by `high` from its middle on.
+    fn corners(wide: f64, high: f64) -> [[f64; 2]; 4] {
+        [[-wide, -high], [wide, -high], [wide, high], [-wide, high]]
+    }
+
+    // Value: protects=a carriage never gets out of the box that is said to keep it: a sled on a flat bar,
+    // at every place and turn it can be brought to from where it is drawn (corner by corner in the
+    // bore), as far as it is on the bar and no farther; fails_when=a side of the box is not looked at (a
+    // stop is asked for too little of the play: a false pass), a larger turn than the bar allows is
+    // missed, or the box is said to last past the end of the bar; why_new=the play of a rail was not
+    // read; seam=none; no_claim=how much larger than the play the box is
+    #[test]
+    fn a_sled_stays_in_its_box_as_long_as_it_is_on_the_bar() {
+        let mut seed = 5u64;
+        for _ in 0..60 {
+            let wide = random(&mut seed, 3.0, 20.0);
+            let high = random(&mut seed, 2.0, 6.0);
+            let play = [0, 1].map(|_| random(&mut seed, 0.03, 0.7));
+            let long = random(&mut seed, 9.0, 30.0);
+            let hole = corners(wide + play[0], high + play[1]);
+            let sled = tube(&corners(wide + 5.0, high + 5.0), &hole, (0.0, 5.0));
+            let hair = corners(1e-3, 1e-3);
+            let bar = tube(&corners(wide, high), &hair, (-1.0, long));
+            let size = SIZES[1];
+            let (most, any) = size.most();
+            let both = pair(vec![sled], vec![bar], most, &[(-any, any)]);
+            let what = format!("bar {wide} x {high} play {play:?} long {long}");
+            let mut kept = Kept::find(both, 0.5 * long, size).expect(&what);
+            assert!(kept.reaches(long - 0.1), "{what}");
+            assert!(!kept.reaches(long + 0.1), "{what}");
+            // The bar's corners in the frame of the sled moved by `x`, `y` and turned by `a`.
+            let fits = |[x, y, a]: [f64; 3]| {
+                corners(wide, high).iter().all(|c| {
+                    let (s, c0) = a.sin_cos();
+                    let p = [c[0] - x, c[1] - y];
+                    let q = [p[0] * c0 + p[1] * s, p[1] * c0 - p[0] * s];
+                    q[0].abs() <= wide + play[0] && q[1].abs() <= high + play[1]
+                })
+            };
+            for _ in 0..3000 {
+                let at = [0.8, 0.8, 0.6].map(|m| random(&mut seed, -m, m));
+                // (It gets there straight from where it is drawn.)
+                let way = (1..=40).all(|k| fits(at.map(|v| v * f64::from(k) / 40.0)));
+                let inside = at[0].hypot(at[1]) <= kept.play && at[2].abs() <= kept.turn;
+                assert!(
+                    !way || inside,
+                    "{what}: {at:?} is out of {} {}",
+                    kept.play,
+                    kept.turn
+                );
+            }
+        }
+    }
+}

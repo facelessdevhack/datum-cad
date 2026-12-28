@@ -3,6 +3,10 @@
 //!
 //! Material here is material of the real part: a point of the collision mesh that lies farther from
 //! every triangle than the real surface may. A hair beside the surface is not seen.
+//!
+//! An outline can also be the material that is there at every level of a stretch at once
+//! ([`Solid::over`]): the outline of one of them without all that a piece of surface between the
+//! first and the last level lies over.
 
 use crate::assembly::Transform;
 use crate::collide::MeshInstance;
@@ -31,6 +35,8 @@ const CORES: usize = 10;
 const BENDS: usize = 256;
 /// A wall leaning by less than this (rad) stands upright.
 const UPRIGHT: f64 = 1e-7;
+/// A piece of surface that is no wider than this (mm) seen along the axis is a line.
+const LINE_MM: f64 = 1e-6;
 
 /// One triangle of a mesh in the frame of the axis (`z` along it), how far (mm) the real surface
 /// may lie from it across the axis (`off`) and along it (`tall`).
@@ -138,9 +144,9 @@ impl Solid {
         }
     }
 
-    /// Its triangles that stand for some surface at the level `u`.
-    fn facets(&self, u: f64) -> impl Iterator<Item = Facet> + '_ {
-        let there = (u - self.beyond, u + self.beyond);
+    /// Its triangles that stand for some surface at a level of `from..=to`.
+    fn facets(&self, (from, to): (f64, f64)) -> impl Iterator<Item = Facet> + '_ {
+        let there = (from - self.beyond, to + self.beyond);
         let facet = move |(t, at): (u32, [[f64; 3]; 3])| {
             let mesh = &self.mesh.mesh;
             let (lo, hi) = heights(&at);
@@ -151,7 +157,7 @@ impl Solid {
             } else {
                 off
             };
-            (lo - tall <= u && u <= hi + tall).then_some(Facet { at, off, tall })
+            (lo - tall <= to && from <= hi + tall).then_some(Facet { at, off, tall })
         };
         let all = self.mesh.between(&self.to, there);
         all.into_iter().filter_map(facet)
@@ -174,15 +180,37 @@ impl Solid {
         }
     }
 
-    /// Its outline at the level `u`, read up to `keep` mm from the axis; `None` where it has none.
-    pub(super) fn at(&self, u: f64, keep: f64) -> Option<Outline> {
-        if u < self.extent.span.0 || u > self.extent.span.1 {
+    /// Levels with the same material as `from..=to` all along: one level where all walls between
+    /// them stand upright.
+    pub(super) fn same_over(&self, (from, to): (f64, f64)) -> (f64, f64) {
+        let (a, b) = (self.same_as(from), self.same_as(to));
+        if a == b {
+            (a, b)
+        } else {
+            (from, to)
+        }
+    }
+
+    /// The material it has at every level of `from..=to`, read up to `keep` mm from the axis; `None`
+    /// where there is none. One level: its outline there.
+    pub(super) fn over(&self, (from, to): (f64, f64), keep: f64) -> Option<Outline> {
+        if from < self.extent.span.0 || to > self.extent.span.1 {
             return None;
+        }
+        let u = 0.5 * (from + to);
+        let mut roofs: Vec<Vec<Point>> = Vec::new();
+        let mut all: Vec<Wall> = Vec::new();
+        for f in self.facets((from, to)) {
+            if from == to {
+                all.extend(wall(&f, u));
+            } else {
+                roofs.extend(walls_over(&f, (from, u, to), &mut all));
+            }
         }
         let mut walls = Vec::new();
         let mut beyond: Vec<Cut> = Vec::new();
         let mut reach = 0.0_f64;
-        for w in self.facets(u).filter_map(|f| wall(&f, u)) {
+        for w in all {
             if from_stretch([0.0; 2], w.a, w.b) - w.off <= keep {
                 let far = w.a[0].hypot(w.a[1]).max(w.b[0].hypot(w.b[1]));
                 reach = reach.max(far.min(keep));
@@ -209,9 +237,21 @@ impl Solid {
             cores: OnceCell::new(),
             plan,
             walls,
+            roofs,
             reach,
             keep,
         };
+        for (k, roof) in out.roofs.iter().enumerate() {
+            let ys = roof.iter().map(|p| p[1]);
+            let (lo, hi) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |e, y| {
+                (e.0.min(y), e.1.max(y))
+            });
+            if hi >= -keep && lo <= keep {
+                for r in out.row(lo)..=out.row(hi) {
+                    out.rows[r].roofs.push(k as u32);
+                }
+            }
+        }
         for (k, w) in out.walls.iter().enumerate() {
             let (lo, hi) = (w.a[1].min(w.b[1]) - w.off, w.a[1].max(w.b[1]) + w.off);
             for r in out.row(lo)..=out.row(hi) {
@@ -261,6 +301,11 @@ impl Bounds {
     pub(super) fn common(&self, other: &Bounds) -> f64 {
         let wide = |i: usize| self.1[i].min(other.1[i]) - self.0[i].max(other.0[i]);
         0.5 * wide(0).min(wide(1))
+    }
+
+    /// The middle of what both have in common, or of the way between them.
+    pub(super) fn middle(&self, other: &Bounds) -> Point {
+        [0, 1].map(|i| 0.5 * (self.0[i].max(other.0[i]) + self.1[i].min(other.1[i])))
     }
 
     fn holds(&self, p: Point) -> bool {
@@ -404,6 +449,72 @@ fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// What the surface `f` stands for lies over between the levels `from` and `to`, seen along the axis:
+/// its rim goes to `out`, with where it crosses the level `u`; and the piece itself, unless it is a line.
+fn walls_over(
+    f: &Facet,
+    (from, u, to): (f64, f64, f64),
+    out: &mut Vec<Wall>,
+) -> Option<Vec<Point>> {
+    // The triangle between the two levels, corner by corner.
+    let mut rim = f.at.to_vec();
+    for (level, side) in [(from - f.tall, 1.0), (to + f.tall, -1.0)] {
+        let above = |p: &[f64; 3]| (p[2] - level) * side;
+        let mut left = Vec::with_capacity(rim.len() + 1);
+        for (k, p) in rim.iter().enumerate() {
+            let q = &rim[(k + 1) % rim.len()];
+            let (a, b) = (above(p), above(q));
+            if a >= 0.0 {
+                left.push(*p);
+            }
+            if (a > 0.0 && b < 0.0) || (a < 0.0 && b > 0.0) {
+                let t = a / (a - b);
+                left.push(std::array::from_fn(|i| p[i] + t * (q[i] - p[i])));
+            }
+        }
+        rim = left;
+    }
+    let rim: Vec<Point> = rim.iter().map(|p| [p[0], p[1]]).collect();
+    let cut = wall(f, u).and_then(|w| w.cut);
+    out.extend(cut.map(|(a, b)| Wall {
+        a,
+        b,
+        off: f.off,
+        cut,
+    }));
+    let next = |k: usize| rim[(k + 1) % rim.len()];
+    let line = |a: Point, b: Point, off: f64| Wall {
+        a,
+        b,
+        off,
+        cut: None,
+    };
+    // Its longest side, and how far the rest lies from it.
+    let long = |k: &usize| (rim[*k][0] - next(*k)[0]).hypot(rim[*k][1] - next(*k)[1]);
+    let longest = (0..rim.len()).max_by(|a, b| long(a).total_cmp(&long(b)))?;
+    let (a, b) = (rim[longest], next(longest));
+    let wide = rim.iter().map(|p| from_stretch(*p, a, b));
+    let wide = wide.fold(0.0, f64::max);
+    if wide <= LINE_MM {
+        out.push(line(a, b, f.off + wide));
+        return None;
+    }
+    out.extend((0..rim.len()).map(|k| line(rim[k], next(k), f.off)));
+    Some(rim)
+}
+
+/// Whether `p` lies in the convex `piece`, or on its rim.
+fn under(piece: &[Point], p: Point) -> bool {
+    let (mut left, mut right) = (false, false);
+    for (k, a) in piece.iter().enumerate() {
+        let b = piece[(k + 1) % piece.len()];
+        let side = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+        left |= side > 0.0;
+        right |= side < 0.0;
+    }
+    !(left && right)
+}
+
 /// The distance of `p` from the stretch `a..b`.
 fn from_stretch(p: Point, a: Point, b: Point) -> f64 {
     square_from_stretch(p, a, b).sqrt()
@@ -426,11 +537,14 @@ fn square_from_stretch(p: Point, a: Point, b: Point) -> f64 {
 struct Row {
     walls: Vec<u32>,
     cuts: Vec<Cut>,
+    roofs: Vec<u32>,
 }
 
-/// The material of a part at one level.
+/// The material of a part at one level, or at each of several at once.
 pub(super) struct Outline {
     walls: Vec<Wall>,
+    /// What pieces of surface between those levels lie over: no material all along.
+    roofs: Vec<Vec<Point>>,
     rows: Vec<Row>,
     /// Points on its surface, all round it.
     pub marks: Vec<Point>,
@@ -552,8 +666,9 @@ impl Outline {
         if !self.plan.holds(p) {
             return false;
         }
-        let cuts = self.rows[self.row(p[1])].cuts.iter();
-        cuts.map(|c| times_round(*c, p)).sum::<i64>() > 0
+        let row = &self.rows[self.row(p[1])];
+        let cuts = row.cuts.iter().map(|c| times_round(*c, p));
+        cuts.sum::<i64>() > 0 && !row.roofs.iter().any(|&k| under(&self.roofs[k as usize], p))
     }
 
     /// The arcs of the circle of radius `r` round `centre` on which there is material for `margin`
