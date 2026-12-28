@@ -23,6 +23,9 @@ use crate::spring_statics::VerifiedStop;
 /// The most bodies of one assembly that are told apart.
 pub(crate) const MAX_BODIES: usize = 2_000;
 
+/// The most sides that an assembly with something loose in it is looked at from.
+const MAX_ROOTS: usize = 16;
+
 /// The ball (mm) that stands for a point, and by how much nearer a point is to the body that it is on.
 const POINT_MM: f64 = 0.05;
 const NEARER_MM: f64 = 0.01;
@@ -402,7 +405,76 @@ impl<'d> Bodies<'d> {
         joint.sides[0].len() > 1 || joint.sides[1].len() > 1 && !self.is_attach(joint)
     }
 
-    /// The body that the others hang on: the first one, as in a list of the parts. An `attach` holds nothing
+    /// The bodies to take for the one that the others hang on, the preferred one first. It is one from which all
+    /// that are asked for are reached (`on`, else `may`: what hangs on each node, without and with the unclear
+    /// joints), whatever the order of the list: [`Bodies::ground`] if that is such a one, and after it those
+    /// that an `attach` holds from, which hold more than they are held by. Where there is none, the ground.
+    fn roots(&self, on: &[Vec<usize>], may: &[Vec<usize>]) -> Vec<usize> {
+        let ground = self.ground();
+        let bodies = self.below(0);
+        // Asked for are the made ones, and one of each member that is all bought. (A bought part that is moved
+        // with a made one is not named where it hangs on nothing.)
+        let made: Vec<usize> = bodies
+            .iter()
+            .copied()
+            .filter(|&b| !self.nodes[b].bought)
+            .collect();
+        let with_made: BTreeSet<usize> = made.iter().map(|&b| self.nodes[b].member).collect();
+        let mut bought = BTreeMap::<usize, Vec<usize>>::new();
+        for &b in &bodies {
+            if !with_made.contains(&self.nodes[b].member) {
+                bought.entry(self.nodes[b].member).or_default().push(b);
+            }
+        }
+        let carriers = |ones: &[bool]| {
+            let from = self
+                .joints
+                .iter()
+                .filter(|j| self.is_attach(j) && !self.is_open(j));
+            let from: BTreeSet<usize> = from.filter_map(|j| j.sides[0].first().copied()).collect();
+            let from = bodies.iter().filter(|&&b| ones[b] && from.contains(&b));
+            from.copied().take(MAX_ROOTS).collect::<Vec<_>>()
+        };
+        let from_one = |on: &[Vec<usize>]| {
+            // The last start of a walk over the made ones is the only one that can reach all of them. (What
+            // reaches them all from a bought one does so over a made one.)
+            let mut seen = vec![false; on.len()];
+            let mut last = None;
+            for &b in &made {
+                if !seen[b] {
+                    reach(on, b, &mut seen);
+                    last = Some(b);
+                }
+            }
+            let last = last?;
+            let from = reached(on, last);
+            let all = made.iter().all(|&b| from[b])
+                && bought.values().all(|of| of.iter().any(|&b| from[b]));
+            if !all {
+                return None;
+            }
+            // All that reach it reach all.
+            let mut back = vec![Vec::new(); on.len()];
+            for (a, hanging) in on.iter().enumerate() {
+                for &b in hanging {
+                    back[b].push(a);
+                }
+            }
+            let ones = reached(&back, last);
+            let mut roots = carriers(&ones);
+            if ones[ground] {
+                roots.retain(|&b| b != ground);
+                roots.insert(0, ground);
+            } else if roots.is_empty() {
+                roots.push(last);
+            }
+            Some(roots)
+        };
+        let found = from_one(on).or_else(|| from_one(may));
+        found.unwrap_or_else(|| vec![ground])
+    }
+
+    /// The first body, as in a list of the parts. An `attach` holds nothing
     /// to what it fixes, so a bought part that only attaches are on is passed over: a part with a bought one on
     /// it is the same whichever of the two is listed first. So is a bought one that no connector is on, but not one
     /// that is listed first by itself: that one is what the list is built on.
@@ -426,7 +498,6 @@ impl<'d> Bodies<'d> {
     /// The bodies that hang on nothing, and those that their connectors leave free: [`LoosePart::member`] is
     /// the node here. With each one, whether a joint that is not clear may hold it.
     fn judge(&self, solved: &SolveResult, stops: &[VerifiedStop]) -> Vec<(LoosePart, bool)> {
-        let is_made = |b: usize| self.nodes[b].parts.is_none() && !self.nodes[b].bought;
         let (mut fastened, mut attached) = (Vec::new(), Vec::new());
         let mut on = vec![Vec::new(); self.nodes.len()];
         for joint in self.joints.iter().filter(|j| !self.is_open(j)) {
@@ -444,8 +515,6 @@ impl<'d> Bodies<'d> {
                 on[a].push(b);
             }
         }
-        let root = self.ground();
-        let held = reached(&on, root);
         // What would hang on the root if each unclear joint were on any of its bodies: one node for each
         // direction stands for all the pairs.
         let mut may = on.clone();
@@ -459,7 +528,32 @@ impl<'d> Bodies<'d> {
                 }
             }
         }
-        let may_be_held = reached(&may, root);
+        // Which of two parts holds the other can depend on the side that it is looked at from: the answer of
+        // one that finds nothing is the answer.
+        let mut first = None;
+        for root in self.roots(&on, &may) {
+            let told = self.judge_from(root, solved, stops, [&on, &may], &fastened, &attached);
+            if told.is_empty() {
+                return told;
+            }
+            first.get_or_insert(told);
+        }
+        first.unwrap_or_default()
+    }
+
+    /// [`Bodies::judge`], with what hangs on each node, and the pairs that the clear joints join.
+    fn judge_from(
+        &self,
+        root: usize,
+        solved: &SolveResult,
+        stops: &[VerifiedStop],
+        [on, may]: [&[Vec<usize>]; 2],
+        fastened: &[(usize, usize, usize)],
+        attached: &[(usize, usize)],
+    ) -> Vec<(LoosePart, bool)> {
+        let is_made = |b: usize| self.nodes[b].parts.is_none() && !self.nodes[b].bought;
+        let held = reached(on, root);
+        let may_be_held = reached(may, root);
         // The bodies that an unclear joint may be on, with something held on its other side.
         let mut beside = BTreeSet::new();
         for joint in self.joints.iter().filter(|j| self.is_open(j)) {
@@ -478,7 +572,7 @@ impl<'d> Bodies<'d> {
         // The connectors once more, each on the bodies that it joins.
         let mut design = Design::default();
         let mut edges = Vec::new();
-        for &(a, b, connector) in &fastened {
+        for &(a, b, connector) in fastened {
             let mut joint = self.design.connectors[connector].clone();
             for (body, interface) in [(a, &mut joint.a), (b, &mut joint.b)] {
                 let mut own = self.design.interfaces[*interface].clone();
@@ -539,7 +633,14 @@ impl<'d> Bodies<'d> {
         }
         // What is bought is named where something leaves it free although it hangs on the root (an `attach`
         // fixes it), or where nothing of its member hangs on the root.
-        let fixed: BTreeSet<usize> = attached.iter().map(|&(_, b)| b).collect();
+        let fixed = |b: usize| {
+            let mut without = vec![false; on.len()];
+            without[b] = true;
+            reach(on, root, &mut without);
+            attached
+                .iter()
+                .any(|&(a, to)| to == b && a != b && without[a])
+        };
         let (mut first, mut held_members) = (BTreeMap::new(), BTreeSet::new());
         for (b, node) in self.nodes.iter().enumerate().skip(1) {
             if node.parts.is_none() && held[b] {
@@ -558,7 +659,7 @@ impl<'d> Bodies<'d> {
                     LooseReason::NoGroundPath => {
                         first.get(&b).is_some_and(|m| !held_members.contains(m))
                     }
-                    _ => !fixed.contains(&b),
+                    _ => b == root || !fixed(b),
                 }
         });
         let unclear = |b: usize| match held[b] {
@@ -576,13 +677,18 @@ impl<'d> Bodies<'d> {
 /// What hangs on the node `root`, over any number of others: `on` has for each one what hangs on it.
 fn reached(on: &[Vec<usize>], root: usize) -> Vec<bool> {
     let mut found = vec![false; on.len()];
+    reach(on, root, &mut found);
+    found
+}
+
+/// Mark what hangs on `root` and is not in `found` yet, and `root`.
+fn reach(on: &[Vec<usize>], root: usize, found: &mut [bool]) {
     let mut open = vec![root];
     while let Some(at) = open.pop() {
         if !std::mem::replace(&mut found[at], true) {
             open.extend(&on[at]);
         }
     }
-    found
 }
 
 /// The bodies of the assembly `graph`, placed as in `solved`, that no connector holds although their member

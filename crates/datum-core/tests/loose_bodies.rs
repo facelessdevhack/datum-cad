@@ -275,7 +275,8 @@ fn an_attach_does_not_join_the_two_parts_that_a_reference_is_attached_to() {
 }
 
 // Value: protects=a made body in a moved group with a connector of its own to something that is held, directly or over
-// others, is held; fails_when=a group with a made body is refused; why_new=#424, #433; seam=-; no_claim=-
+// others, is held, in every order of the members; fails_when=a group with a made body is refused, or the ground has to be
+// listed first; why_new=#424, #433; seam=-; no_claim=-
 #[test]
 fn a_body_that_is_joined_to_something_held_is_held() {
     let servo = "let horn = move(box(1mm, 4mm, 4mm), 7mm, 3mm, 5mm);
@@ -293,66 +294,57 @@ fn a_body_that_is_joined_to_something_held_is_held() {
         let unit = move(union(plug, pair), 0mm, 0mm, 0mm);";
     let glue_pair = joint("glue", "plug", "pair", "side(7mm, 5mm)");
     let both = "let pair = move(union(plug, other), 0mm, 0mm, 0mm);";
-    for (joints, group, members, plate_first_only) in [
+    for (joints, group, members) in [
         (
             attach_plug() + &glue_plug_bracket(),
             UNIT,
             &["plate", "unit"][..],
-            &["unit"][..],
         ),
         (
             attach_plug() + &glue_plate_bracket(),
             UNIT,
             &["plate", "unit"],
-            &[],
         ),
         // Over a third part.
         (
             attach_plug() + &glue_bracket_tail() + &joint("glue", "plate", "tail", "up(13mm, 5mm)"),
             UNIT,
             &["plate", "unit", "tail"],
-            &[],
         ),
         // A part that is set down is held by its weight, and so is what is glued to it.
         (
             attach_plug() + &glue_bracket_tail() + &joint("rest", "plate", "tail", "up(13mm, 5mm)"),
             UNIT,
             &["plate", "unit", "tail"],
-            &[],
         ),
         // One body of a made and a bought one.
         (
             attach_plug() + &glue_plate_bracket(),
             "let unit = fuse(bracket, plug);",
             &["plate", "unit"],
-            &[],
         ),
         // An interface on the group as a whole.
         (
             attach_plug() + &glue_bracket_tail() + &glue_pair,
             nested,
             &["plate", "unit"],
-            &["unit"],
         ),
         (
             attach_plug() + &glue_bracket_tail() + &glue_pair,
             flat,
             &["plate", "unit"],
-            &["unit"],
         ),
         // A group that is bought as a whole is one thing.
         (
             attach_plug() + &joint("glue", "horn", "block", "side(8mm, 5mm)"),
             servo,
             &["plate", "unit"],
-            &["unit"],
         ),
         (
             joint("attach", "plate", "servo", "up(5mm, 5mm)")
                 + &joint("glue", "servo", "block", "side(8mm, 5mm)"),
             servo,
             &["plate", "unit"],
-            &["unit"],
         ),
         // An `attach` on a group of bought ones fixes all of them, and bought ones are not asked for.
         (
@@ -360,31 +352,21 @@ fn a_body_that_is_joined_to_something_held_is_held() {
                 + &joint("glue", "other", "arm", "side(7mm, 9mm)"),
             both,
             &["plate", "pair", "arm"],
-            &["pair", "arm"],
         ),
-        (attach_plug(), both, &["plate", "pair"], &[]),
+        (attach_plug(), both, &["plate", "pair"]),
         // The glue moves the block to the plug inside of the group.
-        (attach_plug() + seat, far, &["plate", "unit"], &["unit"]),
+        (attach_plug() + seat, far, &["plate", "unit"]),
         // A moved copy of a group has the glue that is in it.
         (
             attach_plug() + &glue_plug_bracket() + &joint("glue", "plate", "two", "up(5mm, 14mm)"),
             "let unit = union(bracket, plug);
              let two = move(unit, 0mm, 9mm, 0mm);",
             &["plate", "unit", "two"],
-            &["unit"],
         ),
     ] {
         for emits in orders(members) {
             let source = on_the_plate(&joints, group, &emits);
-            let mut found = loose(&source);
-            found.sort();
-            // Where a made part is listed before the plate, the plate has to hang on it, and an `attach` does
-            // not do that.
-            let first = emits.split(',').next().unwrap_or_default();
-            match plate_first_only.contains(&first) {
-                false => assert_eq!(found, [""; 0], "{source}"),
-                true => assert!(found.contains(&"plate".to_string()), "{source}"),
-            }
+            assert_eq!(loose(&source), [""; 0], "{source}");
         }
     }
 }
@@ -536,31 +518,63 @@ fn a_nest_inside_of_a_moved_group_is_not_taken_for_a_hold() {
     assert_eq!(twice("glue"), Ok(vec![]));
 }
 
-// Value: protects=the ground is the first part of the list, so a made part that only an `attach` joins to a bought
-// part on the ground is loose; fails_when=the part that reaches the most is taken for the ground; why_new=#424;
-// seam=-; no_claim=-
+// Value: protects=an `attach` holds only from a made part to a bought one, and the answer is the same whichever
+// member is listed first; fails_when=the first part of the list is the only one that the others may hang on;
+// why_new=#424, #434; seam=-; no_claim=which of two parts that hang on nothing is named
 #[test]
-fn an_attach_does_not_put_another_part_in_the_place_of_the_ground() {
-    let joints = joint("glue", "plate", "plug", "up(4mm, 5mm)")
-        + &joint("attach", "bracket", "plug", "side(7mm, 5mm)");
-    for (group, emits) in [
-        ("", "plate, plug, bracket"),
-        ("", "plate, bracket, plug"),
+fn the_order_of_the_members_says_nothing_about_what_an_attach_holds() {
+    let glue_plug = joint("glue", "plate", "plug", "up(4mm, 5mm)");
+    let bracket_has_plug = joint("attach", "bracket", "plug", "side(7mm, 5mm)");
+    // A bracket with a bought part on it that a plate is glued to.
+    let chain = glue_plug + &bracket_has_plug;
+    // Two made parts with the same bought one on them, and nothing else.
+    let both = attach_plug() + &bracket_has_plug;
+    // Each with a bought one on it, and those two are attached to each other.
+    let over_two = attach_plug()
+        + &joint("attach", "plug", "other", "up(5mm, 7mm)")
+        + &joint("attach", "bracket", "other", "side(7mm, 9mm)");
+    let grouped = "let unit = move(union(plug, bracket), 0mm, 0mm, 0mm);";
+    for (joints, group, members, held) in [
+        (&chain, "", &["plate", "plug", "bracket"][..], true),
+        (&chain, grouped, &["plate", "unit"], true),
+        (&both, "", &["plate", "plug", "bracket"], false),
+        (&both, grouped, &["plate", "unit"], false),
+        (&over_two, "", &["plate", "plug", "other", "bracket"], false),
         (
-            "let unit = move(union(plug, bracket), 0mm, 0mm, 0mm);",
-            "plate, unit",
+            &over_two,
+            "let unit = move(union(plug, other), 0mm, 0mm, 0mm);",
+            &["plate", "unit", "bracket"],
+            false,
         ),
-        // A bought part that is glued is a ground as any other.
-        ("", "plug, plate, bracket"),
     ] {
-        let source = on_the_plate(&joints, group, emits);
-        assert_eq!(loose(&source), ["bracket"], "{source}");
+        for emits in orders(members) {
+            let source = on_the_plate(joints, group, &emits);
+            assert_eq!(loose(&source).is_empty(), held, "{source}");
+        }
     }
-    // One that is only attached is not: the part that it is on is the same whichever is listed first.
-    let joints = attach_plug() + &glue_plate_bracket();
-    for emits in orders(&["plate", "plug", "bracket"]) {
-        let source = on_the_plate(&joints, "", &emits);
-        assert_eq!(loose(&source), [""; 0], "{source}");
+    // One bolt to a part that is glued to the bought one on the plate: held as seen from the plate, which the
+    // `attach` holds from. And one bolt between a part and all the rest, which is free from either side.
+    let looped =
+        attach_plug() + &joint("bolt", "plate", "bracket", "up(9mm, 5mm)") + &glue_plug_bracket();
+    let one_bolt = attach_plug()
+        + &joint("bolt", "bracket", "plug", "side(7mm, 5mm)")
+        + &joint("glue", "plug", "tail", "side(11mm, 5mm)")
+        + &joint("bolt", "plate", "tail", "up(13mm, 4mm)")
+        + &joint("bolt", "plate", "tail", "up(13mm, 6mm)");
+    // Bought parts alone, whose copy that nothing is on is moved along.
+    let copies = joint("glue", "plug", "other", "side(5mm, 7mm)")
+        + &joint("glue", "plate", "pats", "up(5mm, 5mm)");
+    let rows = "let unit = move(union(plug, other), 0mm, 0mm, 0mm);
+        let pats = linear_pattern(unit, 2, 20mm, datum_z());";
+    for (joints, group, members, held) in [
+        (&looped, "", &["plate", "plug", "bracket"][..], true),
+        (&one_bolt, "", &["plate", "plug", "bracket", "tail"], false),
+        (&copies, rows, &["plate", "pats"], true),
+    ] {
+        for emits in orders(members) {
+            let source = on_the_plate(joints, group, &emits);
+            assert_eq!(loose(&source).is_empty(), held, "{source}");
+        }
     }
     // A bought part that is listed first by itself and has no connector stays the ground: the others are
     // told, and it is not.
