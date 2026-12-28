@@ -425,11 +425,14 @@ fn edges_of(s: &Shape) -> IndexedMapOfShape {
     edges
 }
 
+/// Which faces a face became.
+type Became = Box<dyn Fn(&Shape) -> Vec<Shape>>;
+
 /// A round of the same body with other faces.
 struct OnOther {
-    /// A copy of the body, and which faces each of its own became.
+    /// A copy of the body, and what became of its faces.
     before: Shape,
-    became: Box<dyn Fn(&Shape) -> Vec<Shape>>,
+    became: Became,
     result: Shape,
     blend: Blend,
 }

@@ -52,7 +52,7 @@ pub(crate) fn with_turned_balls(solid: &Shape, edges: &[Edge]) -> Answer<Option<
         let face = Face::from_shape_unchecked(face.clone());
         let is_there = Explorer::find(&face, ShapeEnum::Vertex)
             .any(|v| ends.iter().any(|end| end.is_same(&v)));
-        let Some((surface, border)) = (if is_there { turned(&face)? } else { None }) else {
+        let Some(Plain { surface, border }) = (if is_there { turned(&face)? } else { None }) else {
             continue;
         };
         let new = Builder.make_face(Some(surface), bt::tolerance_face(&face));
@@ -93,9 +93,14 @@ pub(crate) fn with_turned_balls(solid: &Shape, edges: &[Edge]) -> Answer<Option<
     Ok(is_valid(&shape)?.then_some(Turned { shape, faces }))
 }
 
-/// The ball of `face`, turned so that its poles and its seam lie far from it, and the outlines of the face without those edges
-/// that only the old ones needed. Nothing where the face lies on no ball, needs none of them, or is too large.
-fn turned(face: &Face) -> Answer<Option<(HSurface, Vec<Vec<Edge>>)>> {
+/// A ball whose poles and seam lie far from a face on it, and the outlines of the face without edges for them.
+struct Plain {
+    surface: HSurface,
+    border: Vec<Vec<Edge>>,
+}
+
+/// The ball of `face`, turned. Nothing where the face lies on no ball, has neither pole nor seam, or is too large.
+fn turned(face: &Face) -> Answer<Option<Plain>> {
     let Some(surface) = bt::surface_transformed(face)? else {
         return Ok(None);
     };
@@ -167,5 +172,6 @@ fn turned(face: &Face) -> Answer<Option<(HSurface, Vec<Vec<Edge>>)>> {
         axes.y_reverse();
     }
     let ball = SphericalSurface::new(axes, ball.radius())?;
-    Ok(Some((Arc::new(Surface::Sphere(ball)), border)))
+    let surface = Arc::new(Surface::Sphere(ball));
+    Ok(Some(Plain { surface, border }))
 }
