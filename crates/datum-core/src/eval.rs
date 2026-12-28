@@ -3895,6 +3895,10 @@ impl<'a> Evaluator<'a> {
                 standard_part,
                 span,
             });
+            if let Some(shape) = shape {
+                let number = self.emits.len();
+                self.design.emit_numbers.entry(shape).or_insert(number);
+            }
         }
         Ok(())
     }

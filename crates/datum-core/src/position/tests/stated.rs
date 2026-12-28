@@ -251,6 +251,11 @@ fn the_worst_assembly_is_named() {
         near(1, 2.0) && found[1].detail.contains("(emit #1"),
         "{found:#?}"
     );
+    // A bought part that is emitted counts, too.
+    let first = "    let one = assembly(low, thin, top);\n";
+    let found = verdicts(&src.replace(first, &format!("{first}    emit ball_bearing(608);\n")));
+    assert!(found[0].detail.contains("(emit #4"), "{found:#?}");
+    assert!(found[1].detail.contains("(emit #2"), "{found:#?}");
 }
 
 // Value: protects=the other joints of the machine go on being checked where a position is stated;
@@ -297,6 +302,126 @@ fn a_drive_that_is_held_fast_fails_whatever_else_is_open() {
     assert_eq!(got, [Fail], "{says}");
     assert!(
         says.contains("pivot #0") && says.contains("does not close"),
+        "{says}"
+    );
+}
+
+// Value: protects=a stated position that a loop bars breaks the requirement, whatever drive outside
+// of that loop is stated or open too, and only then; fails_when=such a drive is thought to make way,
+// or one in the same loop is not.
+#[test]
+fn a_loop_that_bars_a_stated_position_fails_beside_another_drive() {
+    let shoe = "    let g = provide(arm.guide, Seat { d: 1mm }, o);\n    \
+                let h = provide(shoe.bush, Seat { d: 1.2mm }, o);\n    \
+                slide(g, h, 0mm, 10mm, 0mm);\n"
+        .to_string()
+        + &place("s", "shoe", "o");
+    let more = shoe
+        + &ask("point_distance(a, s, (a, b, 90deg)) <= 30mm")
+        + &ask("point_distance(a, s, (a, b, 90deg), (g, h, 0mm)) <= 30mm")
+        + &ask("point_distance(a, s, (g, h, 5mm), (a, b, 90deg)) <= 30mm");
+    let (got, says) = status(&held_fast(&more, "base, arm, shoe"));
+    assert_eq!(got, [Fail; 3], "{says}");
+    assert!(
+        says.contains("a loop of the linkage does not close"),
+        "{says}"
+    );
+
+    // Two cranks of 50 mm stand 80 mm apart, and two bars of 50 mm join their ends. With the second
+    // crank as drawn the first one cannot go out by 90 degrees; if that one follows, it can.
+    let marks = [
+        ("o", [-40.0, 0.0], None),
+        ("q", [40.0, 0.0], None),
+        ("a", [-40.0, 50.0], None),
+        ("b", [40.0, 50.0], None),
+        ("c", [0.0, 80.0], None),
+    ];
+    let joints = "    let one = provide(base.axle, Seat { d: 1mm }, o);\n    \
+                  let two = provide(left.hub, Seat { d: 1.2mm }, o);\n    \
+                  pivot(one, two, 0deg, 90deg);\n"
+        .to_string()
+        + &joint("pivot", "base", "right", "q", ", 0deg, 90deg")
+        + &joint("pivot", "left", "up", "a", "")
+        + &joint("pivot", "right", "down", "b", "")
+        + &joint("pivot", "up", "down", "c", "")
+        + &place("from", "base", "c")
+        + &place("tip", "up", "c")
+        + &ask("point_distance(from, tip, (one, two, 90deg)) <= 500mm");
+    let (got, says) = status(&machine(&marks, &joints, "base, left, right, up, down"));
+    assert_eq!(got, [Indeterminate], "{says}");
+    assert!(says.contains("is not shown to get"), "{says}");
+}
+
+// Value: protects=a drive that is shown not to get through its range breaks the requirement, also
+// where a free spin leaves the place open or the other end of the range is only not decided;
+// fails_when=what is not known is said before what is broken, or a spin alone breaks something.
+#[test]
+fn a_shown_stop_comes_before_what_is_not_known() {
+    let more = joint("slide", "arm", "shoe", "o", ", 0mm, 10mm, 0mm")
+        + &place("s", "shoe", "o")
+        + &place("off", "shoe", "c")
+        + &place("f", "base", "o")
+        + &place("g", "base", "c")
+        + &ask("frame_angle(a, s) <= 180deg")
+        + &ask("backtrack(f, g, off) <= 100mm");
+    let src = held_fast(&more, "base, arm, shoe");
+    let (got, says) = status(&src);
+    assert_eq!(got, [Fail; 2], "{says}");
+    let free = src.replace(&joint("pivot", "base", "arm", "c", ""), "");
+    assert_ne!(free, src);
+    let (got, says) = status(&free);
+    assert_eq!(got, [Indeterminate; 2], "{says}");
+    let (angle, back) = says.split_once('\n').expect("two verdicts");
+    assert!(
+        angle.contains("state the position of all but one of pivot #0"),
+        "{angle}"
+    );
+    // (A fourth argument of `backtrack` is E0100.)
+    let glue = "a second `emit` that has a `glue` in place of all but one of pivot #0";
+    assert!(back.contains(glue), "{back}");
+
+    // Down the parallelogram lies flat after 60 degrees, up its rocker ends after 20.
+    let src = with_sides(80.0, &ask("frame_angle(start, c_on) <= 1deg"))
+        .replace("0deg, 60deg", "0deg - 90deg, 60deg")
+        .replace(
+            "provide(rocker.q_b, Seat { d: 1.2mm }, q)",
+            "provide(rocker.q_b, Seat { d: 1.2mm }, q), 0deg - 100deg, 20deg",
+        );
+    let (got, says) = status(&src);
+    assert_eq!(got, [Fail], "{says}");
+    assert!(says.contains("is past its range"), "{says}");
+}
+
+// Value: protects=an emitted assembly without one of the places says nothing about them, whichever is
+// named first; fails_when=two copies of the other one's part in it leave the requirement open.
+#[test]
+fn an_assembly_without_a_place_is_skipped_in_both_orders() {
+    let mark = |x: f64| format!("move(cylinder(1mm, 1mm, datum_z()), {x}mm, 0mm, 0mm)");
+    let glued = |a: &str, b: &str, name: &str| {
+        format!(
+            "    glue(provide({a}.{name}, Seat {{ d: 1mm }}, {0}), \
+             provide({b}.{name}, Seat {{ d: 1mm }}, {0}));\n",
+            mark(0.0)
+        )
+    };
+    let src = format!(
+        "struct Seat {{ d: Length }}\nfn main() {{\n    process fdm;\n    \
+         let plate = box(20mm, 20mm, 1mm);\n    let support = move(plate, 0mm, 0mm, 0mm - 1mm);\n    \
+         let one = move(plate, 0mm, 0mm, 5mm);\n    let two = move(plate, 0mm, 0mm, 6mm);\n    \
+         let a = provide(plate.a, Seat {{ d: 1mm }}, {});\n    \
+         let b = provide(support.b, Seat {{ d: 1mm }}, {});\n{}{}{}    \
+         emit assembly(plate, support);\n    emit assembly(one, two);\n}}\n",
+        mark(0.0),
+        mark(10.0),
+        glued("plate", "support", "down"),
+        glued("one", "two", "up"),
+        ask("point_distance(a, b) <= 11mm") + &ask("point_distance(b, a) <= 11mm")
+    );
+    let (got, says) = status(&src);
+    assert_eq!(got, [Pass; 2], "{says}");
+    assert_eq!(
+        says.matches("not in emit #2: `b` is not in it").count(),
+        2,
         "{says}"
     );
 }

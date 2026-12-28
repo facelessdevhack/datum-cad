@@ -49,7 +49,7 @@ impl Told {
 
 /// An emitted assembly, and what moves in it.
 struct Assembly<'d> {
-    /// Which `emit` of the source it is, from 1; the first one where there are several alike.
+    /// Which `emit` of the program it is ([`Design::emit_numbers`]).
     emit: usize,
     design: std::borrow::Cow<'d, Design>,
     graph: AssemblyGraph,
@@ -60,7 +60,8 @@ fn assemblies<'d>(design: &'d Design, roots: &[ShapeId]) -> Vec<Assembly<'d>> {
     let mut all: Vec<(usize, Option<ShapeId>)> = Vec::new();
     for (i, r) in roots.iter().enumerate() {
         if !all.iter().any(|a| a.1 == Some(*r)) {
-            all.push((i + 1, Some(*r)));
+            let emit = design.emit_numbers.get(r).copied();
+            all.push((emit.unwrap_or(i + 1), Some(*r)));
         }
     }
     if all.is_empty() {
@@ -91,6 +92,18 @@ enum NoPlace {
     Shared,
     /// What is done to the part after the marker was put on leaves it no frame.
     Changed(String),
+}
+
+impl NoPlace {
+    /// Which one decides where several places are none: an assembly without one of them says nothing
+    /// about the others.
+    fn rank(&self) -> u8 {
+        match self {
+            NoPlace::Missing => 0,
+            NoPlace::Shared => 1,
+            NoPlace::Changed(_) => 2,
+        }
+    }
 }
 
 /// Why two places give no direction.
@@ -368,15 +381,20 @@ impl Assembly<'_> {
 
     fn judge(&self, spec: &PositionSpec, pred: &ObligationPredicate) -> Result<Told, String> {
         let mut on = Vec::new();
+        let mut none = Vec::new();
         for (i, name) in spec.places.iter().chain(&spec.point).zip(&spec.names) {
             match self.place(*i) {
                 Ok(p) => on.push(p),
-                Err(NoPlace::Missing) => return Err(format!("`{name}` is not in it")),
-                Err(NoPlace::Changed(why)) => return Err(no_frame(name, &why)),
-                Err(NoPlace::Shared) => {
-                    return Ok(Told::open(format!("`{name}` belongs to no single part")))
-                }
+                Err(why) => none.push((name, why)),
             }
+        }
+        match none.iter().min_by_key(|(_, why)| why.rank()) {
+            Some((name, NoPlace::Missing)) => return Err(format!("`{name}` is not in it")),
+            Some((name, NoPlace::Shared)) => {
+                return Ok(Told::open(format!("`{name}` belongs to no single part")))
+            }
+            Some((name, NoPlace::Changed(why))) => return Err(no_frame(name, why)),
+            None => {}
         }
         let (a, b, line) = match on[..] {
             [a, b] => (a, b, None),
@@ -518,6 +536,10 @@ impl Assembly<'_> {
                 }
                 let says = match several.len() {
                     1 => "it is not clear which joint drives the machine: put `at` on one of",
+                    _ if ask.line.is_some() => {
+                        "several joints move the point, and `backtrack` takes no drive position: ask it \
+                          of a second `emit` that has a `glue` in place of all but one of"
+                    }
                     _ => {
                         "several joints move the two places against each other, and only one can \
                           be left open: state the position of all but one of"
@@ -526,6 +548,18 @@ impl Assembly<'_> {
                 Told::open(format!("{says} {}{ends}", names.join(", ")))
             }
         }
+    }
+
+    /// Whether no loop ties one of these joints to another one of them. Then none can make way for
+    /// another, and in which order they move makes no difference.
+    fn untied(&self, joints: &[usize]) -> bool {
+        let Ok(machine) = Machine::new(&self.design, &self.graph, Vec::new()) else {
+            return false;
+        };
+        joints.iter().enumerate().all(|(i, &j)| {
+            let tied = machine.tied(j);
+            tied.is_ok_and(|t| !joints[i + 1..].iter().any(|k| t.contains(k)))
+        })
     }
 
     /// Over the range of one drive, the others held.
@@ -556,8 +590,10 @@ impl Assembly<'_> {
                 ..
             }) => return Told::open(self.why(why)),
             Err(s) => {
-                // (Several drives may get there one after the other.)
-                let (status, gets) = match s.shown && held.is_empty() {
+                // (Several drives in one loop may get there one after the other.)
+                let all: Vec<usize> = held.iter().map(|h| h.0).chain([j]).collect();
+                let shown = s.shown && (held.is_empty() || self.untied(&all));
+                let (status, gets) = match shown {
                     true => (Status::Fail, "does not get"),
                     false => (Status::Indeterminate, "is not shown to get"),
                 };
@@ -575,19 +611,25 @@ impl Assembly<'_> {
                 };
             }
         };
+        // Where it ends short: what is shown breaks the requirement wherever the places are.
+        let ends = [(way.low, lo), (way.high, hi)];
+        let short = |shown: bool| {
+            let mut of = ends.iter().filter_map(|(s, end)| Some((s.as_ref()?, *end)));
+            let one = of.find(|(s, _)| s.shown == shown);
+            one.map(|(s, end)| stop(s, end))
+        };
+        let unknown = |why| short(true).unwrap_or_else(|| Told::open(self.why(why)));
         if let Some(line) = ask.line {
             let enough = |t: &Travel| ask.went(t).0 != Status::Indeterminate;
             let went = match way.travel(&ask.a, &ask.b, line, (lo, hi), enough) {
                 Ok(t) => t,
-                Err(why) => return Told::open(self.why(why)),
+                Err(why) => return unknown(why),
             };
             let (status, value, says) = ask.went(&went);
-            let short = [(&way.low, lo), (&way.high, hi)];
-            let short = short
-                .iter()
-                .find_map(|(s, end)| s.as_ref().map(|s| stop(s, *end)));
-            if let Some(told) = short.filter(|_| status != Status::Fail) {
-                return told;
+            if status != Status::Fail {
+                if let Some(told) = short(true).or_else(|| short(false)) {
+                    return told;
+                }
             }
             let shown = Shown::of(&self.design, j);
             let from_to = [lo, hi].map(|q| shown.text(q));
@@ -609,14 +651,12 @@ impl Assembly<'_> {
         });
         let (ask, found) = match found {
             Ok(found) => found,
-            Err(why) => return Told::open(self.why(why)),
+            Err(why) => return unknown(why),
         };
         let status = ask.status(&found);
         if status != Status::Fail {
-            for (s, end) in [(&way.low, lo), (&way.high, hi)] {
-                if let Some(s) = s {
-                    return stop(s, end);
-                }
+            if let Some(told) = short(true).or_else(|| short(false)) {
+                return told;
             }
         }
         let told = ask.of(&found);

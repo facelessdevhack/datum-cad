@@ -2926,6 +2926,10 @@ pub struct Design {
     pub spring_stops: Vec<crate::spring_statics::SpringStop>,
     /// What the requirements about the place of a part name ([`Metric::position`]).
     pub positions: Vec<PositionSpec>,
+    /// Which `emit` of the run each emitted shape is, from 1, bought parts counted, the first one
+    /// where it is emitted several times. Rendered only with [`Self::positions`], whose reports name
+    /// it.
+    pub emit_numbers: BTreeMap<ShapeId, usize>,
     /// Dead wrenches in each applicable deliverable's ground axes.
     pub applied_loads: Vec<crate::spring_statics::AppliedLoad>,
     /// The deliverable this design's single-root analyses are SCOPED to
@@ -3227,6 +3231,7 @@ impl std::fmt::Debug for Design {
             fem_springs,
             spring_stops,
             positions,
+            emit_numbers,
             applied_loads,
             scope_root,
             // Presentation metadata (STEP product names), never read by the lowering:
@@ -3314,7 +3319,8 @@ impl std::fmt::Debug for Design {
             d.field("spring_stops", spring_stops);
         }
         if !positions.is_empty() {
-            d.field("positions", positions);
+            d.field("positions", positions)
+                .field("emit_numbers", emit_numbers);
         }
         if !applied_loads.is_empty() {
             d.field("applied_loads", applied_loads);
