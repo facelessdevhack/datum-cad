@@ -16,8 +16,7 @@ use super::{clip_polygon, cross, dot, moved_tri, scale, sub, Aabb, MeshInstance,
 ///
 /// So this is what stays unseen: between two poses the volume is higher than at them by at most half a
 /// step times the area the bodies have in common along the way. That hides a wall thinner than about
-/// 0.01 mm, and a peak just above what is allowed: with 1 mm³ allowed one of up to 1.04 mm³ in a wall of
-/// 0.25 mm, of up to 1.25 mm³ in one of 0.05 mm.
+/// 0.01 mm, and a peak just above what is allowed.
 const STEP_MM: f64 = 0.02;
 
 /// The most poses of one stretch. One that needs more (over 20 mm, so only where a way of more than 80 m

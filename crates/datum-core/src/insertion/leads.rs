@@ -170,15 +170,6 @@ impl Ways {
 }
 
 impl LocatedGeom<'_> {
-    /// What two bodies may share (mm³) on the way `(m, k)`: more where a mate says it goes there. A
-    /// way the faces show is one only if it is free: a small part shares little with a wall.
-    pub(super) fn allowance(&self, (m, k): (usize, usize)) -> f64 {
-        match k < self.by_faces[m] {
-            true => super::PRESS_FIT_ALLOWANCE,
-            false => super::MOTION_CLEARANCE_ALLOWANCE,
-        }
-    }
-
     /// Give the parts in `present` the ways the faces round them lead, after all they have. Whether
     /// some are along no axis of the world, so that a path with turns has new ways to go too.
     pub(super) fn follow_the_faces(
@@ -198,7 +189,6 @@ impl LocatedGeom<'_> {
             if self.both_ways[m] && !self.slid[m] && self.minor[m].is_empty() {
                 let ways = leads.ways(m, &self.boxes[m]);
                 let had = self.cands[m].len();
-                self.by_faces[m] = had;
                 self.left_out[m] = ways.left_out;
                 self.minor[m] = ways.add_to(&mut self.cands[m], &self.boxes, &reach[m]);
                 let new = &self.cands[m][had..self.minor[m].start];

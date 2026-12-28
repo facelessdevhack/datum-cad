@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.20.0] - 2026-12-28
+
+### Changed
+
+- **`datum assembly` no longer lets a thin part through a thin wall.** Up to 1 mm³ of common volume on the way counted as nothing. Now two parts may
+  keep what they share at their place (a contact, a tight seat), and more than 0.01 mm³ beyond that is a collision, for parts, chain links, bolts
+  and washers (#322). Designs that were ORDERED only because of it are NO-ORDER now.
+- **A bolt that is too long for its hole is refused from about 0.05 mm on**, not only from 0.2 mm (#218).
+
+### Fixed
+
+- A part that shares a film with its seat and leaves on a path with turns finds its way out.
+- **A bolt on a chain link that stands in the track is refused.** It had the excuse of the plate it holds (#322).
+
+## [0.46.19.0] - 2026-12-28
+
+### Fixed
+
+- **A round that ends where another edge stays sharp follows the ball, or is an error.** The inner edge of a corner and one of the two edges on top of it:
+  a third of 400 random corners were off by more than 0.01 mm, up to 2.2 mm, without a word. They are measured now, and nearly all are built right, whichever
+  round comes first (#367). OpenCASCADE has the same fault.
+- **An edge that ends at the pole or the seam of a ball can be rounded**; one took 116 s to be refused and is built in 0.2 s now (#368).
+
+**Whoever exported a body with such a corner should look at the file again.** Some that were right change by up to 0.02 mm.
+
+## [0.46.18.0] - 2026-12-28
+
+### Fixed
+
+- **`datum export` prints no bought part any more** when it is moved together with a printed one (#264). A part that is fused from a printed and a bought one
+  is one body and is printed whole; the new warning W0492 says so.
+- **The parts of `reference(union(a, b))` are bought parts**: an `attach` on the group fixes each of them, and they are no longer LOOSE (#378).
+- **The mounting steps say how a part is fastened to a bought one**, for example "Bond `horn` to `servo` with adhesive" instead of "Put `horn` in place" (#199).
+
 ## [0.46.17.0] - 2026-12-28
 
 ### Fixed

@@ -1805,7 +1805,8 @@ or model a physical hold.
 
 #### E0782 — `attach` to something that is not a reference (eval)
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
-interface on a `reference(…)` solid. **Fix:** join made parts with a real connector.
+interface on a `reference(…)` solid, or on a group or a part of a group marked so (what is joined to the part there
+has to be bought: a part that the design also has by itself is made, and so is a copy moved out of the group). **Fix:** join made parts with a real connector.
 
 #### E0783 — `place` names nothing the machine can stand in (eval, check)
 `place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and the
@@ -3926,6 +3927,7 @@ disambiguation.
 | E0497 | — | (eval) `a list comprehension may produce at most 100000 elements …` — see §4 *Collections at eval* |
 | E0498 | — | `imported geometry … has no product named …` — an `import_geometry` `"file.stp#name"` selector names no product or sub-assembly of the STEP file (build time) |
 | E0499 | — | (eval) `` `printed_thread` builds a 3D-printed (FDM) thread, but the part it ends up in is made by … `` / `` … but this design's process is … `` / `… is too small to print …` / `no tested printed thread below M5 …` / `… needs a positive diameter, pitch and length …` / `… a pitch of … mm is too coarse …` / `… screw in its printed hole does not engage …` / `… screw in this printed hole does not engage …` / `` `screw`: the printed … screw … in the printed … hole … does not engage … `` / `… is shallower than … its 45 deg entry chamfer …` / `… a length of … mm is too short …` / `… more than 2000 turns` / `… a clearance of … mm is more than a quarter of the … mm pitch …` / `… (clearance … mm) … does not engage … with the tested clearances it engages by … mm: give the … a clearance of at most … mm` — a `printed_thread` / `printed_thread_hole` outside its FDM use, its tested sizes or with impossible dimensions, a clearance (4th argument) past a quarter pitch, or a printed pair that does not engage |
+| W0492 | — | (**warning**) `a `fuse` makes one body of a printed part and a bought one` — `datum export`: a printed part is welded to `reference(…)` geometry or an import (shown; also one in a `union` that is fused), so the print files hold the bought one too. Join them with a connector in place of `fuse`. |
 | W0491 | — | (**warning**) `cut_opt removed no material`: the tool does not reach the base, so the base is used **unchanged** — the build still succeeds (exit code unaffected). Printed by `build -o`, `draw`, `verify` and `assembly` |
 | W0448 | — | (**warning**) `the imported assembly … holds surfaces that are no part of a solid, in …` — the STEP file of an `import_assembly` has surfaces beside its solids: they are left out, and no check sees them as an obstacle (exit code unaffected) |
 | E0469 | the same | **degenerate `cone`** — its `height` is non-positive, a diameter is negative, both diameters are zero (no volume), or the two diameters are **equal** (an equal-Ø cone is a cylinder — use `cylinder`) |

@@ -15,12 +15,13 @@ use occt_blend::chfids::{
 };
 use occt_blend::chfikpart;
 use occt_brepadaptor::{BRepAdaptorCurve, BRepAdaptorCurve2d, BRepAdaptorSurface, SurfaceAdaptor};
+use occt_brepbuilder::MakeFace;
 use occt_bspl::bsplclib;
 use occt_convert::{geom2d_convert, ParameterisationType};
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, TrimmedCurve2d};
 use occt_geom::CLProps;
-use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, SurfaceType};
-use occt_gp::{Dir, Pnt2d, Vec2d};
+use occt_geom::{GeomAdaptorCurve, GeomAdaptorSurface, GeomCurve, HCurve, HSurface, SurfaceType};
+use occt_gp::{precision, Dir, Pnt2d, Vec2d};
 use occt_topo::brep::tool as brep_tool;
 use occt_topo::{Edge, Face, Orientation, Vertex};
 use occt_topopebrep::ds::{Curve as DSCurve, DataStructure};
@@ -34,6 +35,9 @@ use super::builder_0::{
 use super::builder_2::edge_in_face;
 use super::builder_c1::{add_to_shape, curve_in_ds, face_in_ds, remove_surf_data};
 use super::ch_fi3d::{concave_side, next_side};
+use super::corner_check::Corner;
+use super::fil_builder_c3::one_radius;
+use super::run_out::{run_out, RunOut};
 use super::Builder;
 use crate::error::{Error, Result};
 use crate::geom_fill::{Boundary, ConstrainedFilling};
@@ -294,11 +298,17 @@ impl Builder {
         // This edge is the pivot of the bevel or the knee.
         let (cp1, cp2) = (s1.cp(s1.i_fa_arc()), s2.cp(s2.i_fa_arc()));
         if !cp1.is_on_arc() {
-            return self.more_three_corner_of_two(index);
+            // (Where the one with the other concavity ends at an arc of the face beside the first one, that is enough:
+            // `close_inverted_corner` asks for no more. OCCT asks the one that comes first, and which one does is chance.)
+            let inverted = self.repaired && (stat1, stat2) == (ChFiDSState::OnSame, ChFiDSState::OnDiff) && cp2.is_on_arc();
+            let beside = face_in_ds(dstr, s1.sd.get().index(s1.i_fa_arc()))?;
+            if !inverted || beside.is_null() || edge_in_face(cp2.arc()?, &beside)?.is_none() {
+                return self.more_three_corner_of_two(index);
+            }
         }
-        let edge = cp1.arc()?.clone();
         let mut pivot = None;
-        if cp2.is_on_arc() && edge.is_same(cp2.arc()?) {
+        if cp1.is_on_arc() && cp2.is_on_arc() && cp1.arc()?.is_same(cp2.arc()?) {
+            let edge = cp1.arc()?.clone();
             let curve = BRepAdaptorCurve::new(&edge)?;
             let par = [cp1.parameter_on_arc()?, cp2.parameter_on_arc()?];
             let sameparam = curve.d0(par[0])?.distance(&curve.d0(par[1])?) <= self.tolapp3d;
@@ -588,9 +598,16 @@ impl Builder {
         let bfac = mkbound_curve(&hbr_fopsam, there(pc_fopsam.as_ref(), "ChFi3d_BuildPCurve")?, tol, tolang, false)?;
         let mut fil = ConstrainedFilling::new(8, 20);
         fil.init3(&bsam, &bdif, &bfac, true)?;
+        let mut surface = fil.surface()?;
+        if self.repaired {
+            if let Some(out) = self.run_out_beside(&surface, sam, dif, [ppfacsam, ppcodif], ppopdif)? {
+                surface = out.surface;
+                (pc_fopsam, pcsurfdif) = (Some(out.on_top), Some(out.on_round));
+            }
+        }
         let osurfsam = sam.sd.get().orientation();
         self.done = self.complete_data_of_surface(
-            &mut coin.clone(), &fil.surface()?, &hsurfsam, pcsurfsam.as_ref(), &hbr_fopsam, None, osurfsam, true, false,
+            &mut coin.clone(), &surface, &hsurfsam, pcsurfsam.as_ref(), &hbr_fopsam, None, osurfsam, true, false,
             false, false, false,
         )?;
         if !self.done {
@@ -673,7 +690,36 @@ impl Builder {
         dif.sd.change(|sd| sd.change_interference(ifacodif).set_parameter(uintpcdif, isfirst));
         Ok(())
     }
+
+    /// The surface that takes the place of the filling `filled` between the fillet `sam`, which runs out, and `dif`, where that
+    /// one does not lie where it has to. Nothing where it does, or where that is not known. (Not in OCCT.) `first`, `last`: as in
+    /// [`run_out`].
+    fn run_out_beside(
+        &self,
+        filled: &HSurface,
+        sam: &Side,
+        dif: &Side,
+        first: [Pnt2d; 2],
+        last: Pnt2d,
+    ) -> Result<Option<RunOut>> {
+        let Some(r) = one_radius(&[sam.st.clone(), dif.st.clone()])? else { return Ok(None) };
+        let end = |s: &Side, on_arc: f64| {
+            let here = [1, 2].map(|side| if side == s.i_fa_co { s.u_int_pc } else { on_arc });
+            self.end_at_corner(&s.st, &s.sd.get(), s.isfirst(), here)
+        };
+        let ends = [end(sam, sam.u_int_pc)?, end(dif, dif.u_arc())?];
+        let Some(corner) = Corner::new(&ends, r, vec![])? else { return Ok(None) };
+        let Some(both) = corner.runs_out() else { return Ok(None) };
+        let face = MakeFace::surface(filled, precision::confusion())?;
+        if corner.worst(face.face_result()?, None)?.0 <= BESIDE {
+            return Ok(None);
+        }
+        run_out(both, r, first, last)
+    }
 }
+
+/// So far (mm) the surface at a corner where a fillet runs out may lie beside the places that are right for it.
+const BESIDE: f64 = 1.0e-2;
 
 /// The direction in which the edge of a spine leaves the vertex.
 pub(crate) fn direction_at(vtx: &Vertex, st: &HStripe, sens: i32) -> Result<Dir> {
