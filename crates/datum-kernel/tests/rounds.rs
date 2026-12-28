@@ -450,6 +450,449 @@ fn the_rounds_of_two_boxes_on_one_ground_meet_in_a_ring() {
     }
 }
 
+/// A prism with an inner corner at the fourth point of its outline, below a slanting plane or a dome.
+struct InnerCorner {
+    /// Against the clock hands' way from above.
+    outline: [[f64; 2]; 6],
+    /// The normal of the top: turned from Z about Y, and then about Z, in degrees. The plane goes through z = 30.
+    top: [f64; 2],
+    /// The radius of a ball in the place of the plane, which it touches at z = 30 from below.
+    dome: Option<f64>,
+    r: f64,
+}
+
+impl InnerCorner {
+    fn normal(&self) -> [f64; 3] {
+        let [tilt, turn] = self.top.map(f64::to_radians);
+        [tilt.sin() * turn.cos(), tilt.sin() * turn.sin(), tilt.cos()]
+    }
+
+    /// The middle of a dome of the radius `size`.
+    fn middle(&self, size: f64) -> [f64; 3] {
+        let n = self.normal();
+        [-size * n[0], -size * n[1], 30.0 - size * n[2]]
+    }
+
+    /// How far `p` lies above the top.
+    fn above(&self, p: [f64; 3]) -> f64 {
+        let n = self.normal();
+        match self.dome {
+            Some(size) => {
+                let m = self.middle(size);
+                (0..3).map(|i| (p[i] - m[i]).powi(2)).sum::<f64>().sqrt() - size
+            }
+            None => p[0] * n[0] + p[1] * n[1] + (p[2] - 30.0) * n[2],
+        }
+    }
+
+    /// The height at which a ball of radius `r` with its middle above (x, y) touches the top from below.
+    fn high(&self, [x, y]: [f64; 2]) -> f64 {
+        let n = self.normal();
+        match self.dome {
+            Some(size) => {
+                let m = self.middle(size);
+                let long = (size - self.r).powi(2) - (x - m[0]).powi(2) - (y - m[1]).powi(2);
+                m[2] + long.sqrt()
+            }
+            None => 30.0 - (self.r + x * n[0] + y * n[1]) / n[2],
+        }
+    }
+
+    /// The body with a round of radius `r` in the hollow edge and one on the edge on top towards the third point. The
+    /// other edge on top stays sharp. As a `pocket` the prism is taken out of a block.
+    fn rounded(
+        &self,
+        mut c: Pin<&mut OcctCtx>,
+        pocket: bool,
+    ) -> Result<usize, datum_kernel::Exception> {
+        let outline = self.outline.as_flattened();
+        let body = c.as_mut().gear_prism(outline, 60.0, 0.0).unwrap();
+        let mut body = if let Some(size) = self.dome {
+            let ball = c.as_mut().sphere(2.0 * size).unwrap();
+            let [x, y, z] = self.middle(size);
+            let ball = c.as_mut().translate(ball, x, y, z).unwrap();
+            c.as_mut().intersect(body, ball).unwrap()
+        } else {
+            let above = c.as_mut().box3(200.0, 200.0, 100.0).unwrap();
+            let above = c.as_mut().translate(above, -100.0, -100.0, 0.0).unwrap();
+            let [tilt, turn] = self.top.map(f64::to_radians);
+            let above = c.as_mut().rotate(above, 0.0, 1.0, 0.0, tilt).unwrap();
+            let above = c.as_mut().rotate(above, 0.0, 0.0, 1.0, turn).unwrap();
+            let above = c.as_mut().translate(above, 0.0, 0.0, 30.0).unwrap();
+            c.as_mut().cut(body, above).unwrap()
+        };
+        if pocket {
+            let block = c.as_mut().box3(200.0, 200.0, 100.0).unwrap();
+            let block = c.as_mut().translate(block, -100.0, -100.0, 0.0).unwrap();
+            body = c.as_mut().cut(block, body).unwrap();
+        }
+        let ([x, y], end) = (self.outline[3], self.outline[2]);
+        let (long, turn) = (
+            (end[0] - x).hypot(end[1] - y),
+            (end[1] - y).atan2(end[0] - x),
+        );
+        let upright = c.as_mut().box3(2.0, 2.0, 62.0).unwrap();
+        let upright = c
+            .as_mut()
+            .translate(upright, x - 1.0, y - 1.0, -1.0)
+            .unwrap();
+        let along = c.as_mut().box3(long + 2.0, 2.0, 60.0).unwrap();
+        let along = c.as_mut().translate(along, -1.0, -1.0, 5.0).unwrap();
+        let along = c.as_mut().rotate(along, 0.0, 0.0, 1.0, turn).unwrap();
+        let along = c.as_mut().translate(along, x, y, 0.0).unwrap();
+        let region = c.as_mut().fuse(upright, along).unwrap();
+        c.round_in(body, region, self.r, false)
+    }
+
+    /// How far a point near the corner lies out of the prism whose hollow edge alone is rounded, and how deep in a ball
+    /// of radius `r` that stands in this prism.
+    fn beyond(&self, p: [f64; 3]) -> [f64; 2] {
+        let (r, v) = (self.r, self.outline);
+        let way = |to: [f64; 2]| {
+            let d = [to[0] - v[3][0], to[1] - v[3][1]];
+            d.map(|x| x / d[0].hypot(d[1]))
+        };
+        // Along both walls, and out of them.
+        let (a, b) = (way(v[2]), way(v[4]));
+        let (out_a, out_b) = ([-a[1], a[0]], [b[1], -b[0]]);
+        let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+        // The axis of the round in the hollow, and where it touches the walls.
+        let touch = r / ((1.0 + dot(a, b)) / (1.0 - dot(a, b))).sqrt().recip();
+        let axis = [0, 1].map(|i| v[3][i] + touch * a[i] + r * out_a[i]);
+        let q = [p[0] - v[3][0], p[1] - v[3][1]];
+        let from_axis = [p[0] - axis[0], p[1] - axis[1]];
+        let (far, on_a, on_b) = (from_axis[0].hypot(from_axis[1]), dot(q, a), dot(q, b));
+        let past = |on: f64, out: f64| on > touch && out > -2.0 * r;
+        let out = if past(on_a, dot(q, out_a)) && dot(q, out_a) < r {
+            dot(q, out_a)
+        } else if past(on_b, dot(q, out_b)) && dot(q, out_b) < r {
+            dot(q, out_b)
+        } else {
+            r - far
+        };
+        // The middle of such a ball goes along a wall, round the axis, and along the other wall, up to where the ball
+        // touches the top.
+        let along = |t: f64, way: [f64; 2], out: [f64; 2]| {
+            [0, 1].map(|i| axis[i] + t * way[i] - 2.0 * r * out[i])
+        };
+        let from = f64::atan2(-out_a[1], -out_a[0]);
+        let turn = (f64::atan2(-out_b[1], -out_b[0]) - from).rem_euclid(2.0 * PI) - 2.0 * PI;
+        let round = |t: f64| {
+            let at = from + turn * t;
+            [axis[0] + 2.0 * r * at.cos(), axis[1] + 2.0 * r * at.sin()]
+        };
+        let steps = (0..=1000).map(|k| f64::from(k) / 1000.0);
+        let middles = steps.flat_map(|t| {
+            [
+                along(15.0 * t, a, out_a),
+                round(t),
+                along(15.0 * t, b, out_b),
+            ]
+        });
+        let near = middles.map(|[x, y]| {
+            let up = p[2].min(self.high([x, y])) - p[2];
+            ((x - p[0]).powi(2) + (y - p[1]).powi(2) + up * up).sqrt()
+        });
+        [out.max(self.above(p)), r - near.fold(f64::MAX, f64::min)]
+    }
+
+    /// How far the surface of `round` lies beyond both at the most, near the corner.
+    fn worst(&self, mut c: Pin<&mut OcctCtx>, round: usize) -> [f64; 2] {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        (c.as_mut())
+            .triangulate(round, 0.01, &mut points, &mut triangles)
+            .unwrap();
+        let [x, y] = self.outline[3];
+        let near = |p: &&[f64; 3]| (p[0] - x).hypot(p[1] - y) < 2.5 * self.r && p[2] > 15.0;
+        let mut worst = [0.0; 2];
+        let mut seen = 0;
+        for p in points.as_chunks::<3>().0.iter().filter(near) {
+            let here = self.beyond(*p);
+            worst = [0, 1].map(|i| f64::max(worst[i], here[i]));
+            seen += 1;
+        }
+        assert!(seen > 200, "{seen} points");
+        worst
+    }
+}
+
+/// At these corners the round on top of one wall runs out, for the edge on top of the other wall stays sharp. Its surface
+/// stood up to 0.34 mm out of the round in the hollow edge below the plane, and cut up to 1.1 mm deeper than the ball below
+/// the dome, and nothing said so (#367).
+#[test]
+fn a_round_that_runs_out_at_an_inner_corner_lies_between_the_hollow_and_the_ball() {
+    let plane = InnerCorner {
+        outline: [
+            [-19.0, -28.0],
+            [34.0, -27.0],
+            [26.0, 11.0],
+            [6.0, -4.0],
+            [7.0, 36.0],
+            [-28.0, 30.0],
+        ],
+        top: [25.0, 95.0],
+        dome: None,
+        r: 5.0,
+    };
+    let dome = InnerCorner {
+        outline: [
+            [-20.0, -22.0],
+            [27.0, -30.0],
+            [30.0, 10.0],
+            [-0.5, -1.5],
+            [2.0, 36.0],
+            [-22.0, 32.0],
+        ],
+        top: [7.5, 60.0],
+        dome: Some(120.0),
+        r: 4.0,
+    };
+    for (corner, pocket) in [
+        (&plane, false),
+        (&plane, true),
+        (&dome, false),
+        (&dome, true),
+    ] {
+        let mut c = new_ctx(DIGESTS);
+        let round = corner.rounded(c.pin_mut(), pocket).unwrap();
+        let [out, deep] = corner.worst(c.pin_mut(), round);
+        assert!(out < 1.0e-4 && deep < 1.0e-4, "{out}, {deep}");
+    }
+}
+
+/// With upright walls at right angles and a level top the surface at such a corner was right within 0.01 mm, and stays.
+#[test]
+fn a_round_that_runs_out_at_a_square_corner_is_made() {
+    let corner = InnerCorner {
+        outline: [
+            [-28.0, -28.0],
+            [32.0, -28.0],
+            [32.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 32.0],
+            [-28.0, 32.0],
+        ],
+        top: [0.0, 0.0],
+        dome: None,
+        r: 4.0,
+    };
+    for pocket in [false, true] {
+        let mut c = new_ctx(DIGESTS);
+        let round = corner.rounded(c.pin_mut(), pocket).unwrap();
+        let [out, deep] = corner.worst(c.pin_mut(), round);
+        assert!(out < 1.0e-2 && deep < 1.0e-2, "{out}, {deep}");
+    }
+}
+
+/// A round boss on a plate, 80 mm wide, with a corner cut out of both from the top to the bottom. One wall of the cut goes
+/// from the edge of the plate along the line through the middle of the boss, and ends `behind` mm away from this middle at
+/// the other one.
+struct CutBoss {
+    radius: f64,
+    behind: f64,
+    r: f64,
+}
+
+impl CutBoss {
+    /// From where round the boss its foot is left, as an angle from the first wall.
+    fn from(&self) -> f64 {
+        (self.behind / self.radius).acos()
+    }
+
+    /// Where along the first wall the ball in the plate comes to the round at the foot: straight below the axis of that one.
+    fn meet(&self) -> f64 {
+        ((self.radius + self.r).powi(2) - self.r.powi(2)).sqrt()
+    }
+
+    /// The boss with a round at its foot and one on the edge of the plate on top of the first wall, and by how much this
+    /// makes it larger. The cut is turned by so many quarters; the seam of the boss stays at +X.
+    fn rounded(&self, mut c: Pin<&mut OcctCtx>, quarters: u8, wall_first: bool) -> (usize, f64) {
+        let turn = f64::from(quarters) * PI / 2.0;
+        let plate = c.as_mut().box3(80.0, 80.0, 10.0).unwrap();
+        let plate = c.as_mut().translate(plate, -40.0, -40.0, -10.0).unwrap();
+        let boss = c.as_mut().cylinder(2.0 * self.radius, 30.0).unwrap();
+        let whole = c.as_mut().fuse(plate, boss).unwrap();
+        let corner = c.as_mut().box3(100.0, 100.0, 100.0).unwrap();
+        let corner = (c.as_mut().translate(corner, self.behind, 0.0, -50.0)).unwrap();
+        let corner = c.as_mut().rotate(corner, 0.0, 0.0, 1.0, turn).unwrap();
+        let body = c.as_mut().cut(whole, corner).unwrap();
+        let before = c.volume(body).unwrap();
+
+        // Each edge by the middle of its mass and its length. The seam parts the foot, but where the cut begins at it.
+        let (from, to) = (turn + self.from(), turn + 2.0 * PI);
+        let arcs = match quarters {
+            0 => vec![[from, to]],
+            _ => vec![[from, 2.0 * PI], [2.0 * PI, to]],
+        };
+        let foot = arcs
+            .iter()
+            .filter(|[a, b]| b - a > 1.0e-9)
+            .flat_map(|[a, b]| {
+                let (mid, half) = ((a + b) / 2.0, (b - a) / 2.0);
+                let far = self.radius * half.sin() / half;
+                [
+                    far * mid.cos(),
+                    far * mid.sin(),
+                    0.0,
+                    2.0 * half * self.radius,
+                ]
+            });
+        let mid = (self.radius + 40.0) / 2.0;
+        let wall = [mid * turn.cos(), mid * turn.sin(), 0.0, 40.0 - self.radius];
+        let edges: Vec<f64> = match wall_first {
+            true => wall.into_iter().chain(foot).collect(),
+            false => foot.chain(wall).collect(),
+        };
+        let round = c.as_mut().fillet_edges(body, &edges, self.r).unwrap();
+        let more = c.volume(round).unwrap() - before;
+        (round, more)
+    }
+
+    /// How much the round at the foot fills, between the wall that the boss ends at behind the corner and the first one.
+    fn foot(&self) -> f64 {
+        const N: usize = 2000;
+        let at = |i: usize| (i as f64 + 0.5) / N as f64 * PI / 2.0;
+        let ring = (0..N).map(|i| {
+            let (sin, cos) = at(i).sin_cos();
+            let far = self.radius + self.r * (1.0 - cos);
+            let high = self.r * (1.0 - sin);
+            high * far * (2.0 * PI - (self.behind / far).acos()) * self.r * sin
+        });
+        ring.sum::<f64>() * PI / 2.0 / N as f64
+    }
+
+    /// How far the surface of `round` near the corner lies out of the body whose foot alone is rounded, and how deep in a
+    /// ball that rolls in this body along the first wall, below the plate, the round at the foot and the boss.
+    fn worst(&self, mut c: Pin<&mut OcctCtx>, round: usize, quarters: u8) -> [f64; 2] {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        (c.as_mut())
+            .triangulate(round, 0.01, &mut points, &mut triangles)
+            .unwrap();
+        let (sin, cos) = (f64::from(quarters) * PI / 2.0).sin_cos();
+        let (radius, r) = (self.radius, self.r);
+        // The middle of the ball, by the angle round the axis of the foot's round, and then up along the boss.
+        let middles: Vec<[f64; 3]> = (0..=2000)
+            .map(|k| {
+                let turn = f64::from(k) / 1000.0;
+                let (sin, cos) = (turn.min(1.0) * PI / 2.0).sin_cos();
+                let far = radius + r - 2.0 * r * sin;
+                let up = r - 2.0 * r * cos + (turn - 1.0).max(0.0) * 3.0 * r;
+                [(far * far - r * r).max(0.0).sqrt(), -r, up]
+            })
+            .collect();
+        let mut worst = [0.0; 2];
+        let mut seen = 0;
+        for &[x, y, z] in points.as_chunks::<3>().0 {
+            let [x, y] = [x * cos + y * sin, y * cos - x * sin];
+            let near = (x - radius).hypot(y).hypot(z) < 2.5 * r;
+            if !near || (y > 1.0e-6 && x < self.behind + 1.0e-6) {
+                continue;
+            }
+            seen += 1;
+            let far = x.hypot(y);
+            let hollow = (far - radius - r)
+                .max(z - r)
+                .max(r - (far - radius - r).hypot(z - r));
+            let out = y.max(z.min(far - radius).min(hollow));
+            let to = |m: &[f64; 3]| (x - m[0]).hypot(y - m[1]).hypot(z - m[2]);
+            let deep = r - middles.iter().map(to).fold(f64::MAX, f64::min);
+            worst = [f64::max(worst[0], out), f64::max(worst[1], deep)];
+        }
+        assert!(seen > 100, "{seen} points");
+        worst
+    }
+
+    /// With the cut in each quarter, and with each of the two edges first.
+    fn assert_right(&self) {
+        for (quarters, wall_first) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+            let mut c = new_ctx(DIGESTS);
+            let (round, more) = self.rounded(c.pin_mut(), quarters, wall_first);
+            // The ball takes this away along the wall, and at the corner less than one that keeps its size for a quarter of a
+            // turn: (1 - π/4) r² on a way of 1.22 r π/2.
+            let along = (1.0 - PI / 4.0) * self.r.powi(2) * (40.0 - self.meet());
+            let corner = self.foot() - along - more;
+            assert!(corner > 0.0 && corner < 0.42 * self.r.powi(3), "{corner}");
+            let [out, deep] = self.worst(c.pin_mut(), round, quarters);
+            assert!(out < 1.0e-2 && deep < 1.0e-2, "{out}, {deep}");
+        }
+    }
+}
+
+/// The round at the foot begins at the corner where the round along the first wall runs out, and comes back on the other side of
+/// this wall. It was measured against the wall there, too, and refused.
+#[test]
+fn a_round_that_goes_on_round_a_boss_is_made() {
+    for radius in [20.0, 4.0] {
+        CutBoss {
+            radius,
+            behind: 0.0,
+            r: 2.0,
+        }
+        .assert_right();
+    }
+}
+
+/// The same where the first wall ends 0.2 mm or 1 mm behind the corner, so that the other end of the foot is near to it.
+#[test]
+fn a_round_at_a_wall_that_ends_behind_the_corner_is_made() {
+    for (radius, behind) in [(20.0, 19.8), (4.0, 3.0)] {
+        CutBoss {
+            radius,
+            behind,
+            r: 2.0,
+        }
+        .assert_right();
+    }
+}
+
+/// The hollow edge between two walls under a dome, with the middle of the dome above the corner or straight above a wall. The
+/// round could not end at the pole of the ball, nor in the wall through it: both were refused, the first one after two
+/// minutes (#368).
+#[test]
+fn a_hollow_edge_below_the_pole_of_a_dome_is_rounded() {
+    const DOME: f64 = 70.0;
+    for (corner, r) in [
+        ([30.0, 30.0], 4.0),
+        ([30.0, 30.0], 2.0),
+        ([40.0, 30.0], 4.0),
+    ] {
+        let mut c = new_ctx(DIGESTS);
+        let block = c.pin_mut().box3(60.0, 60.0, 50.0).unwrap();
+        let notch = c.pin_mut().box3(60.0, 60.0, 60.0).unwrap();
+        let notch = (c.pin_mut().translate(notch, corner[0], corner[1], -5.0)).unwrap();
+        let body = c.pin_mut().cut(block, notch).unwrap();
+        let ball = c.pin_mut().sphere(2.0 * DOME).unwrap();
+        let ball = c.pin_mut().translate(ball, 30.0, 30.0, -40.0).unwrap();
+        let body = c.pin_mut().intersect(body, ball).unwrap();
+        let before = c.volume(body).unwrap();
+        let region = c.pin_mut().box3(2.0, 2.0, 60.0).unwrap();
+        let region = (c.pin_mut())
+            .translate(region, corner[0] - 1.0, corner[1] - 1.0, -5.0)
+            .unwrap();
+        let round = c.pin_mut().round_in(body, region, r, false).unwrap();
+        let more = c.volume(round).unwrap() - before;
+        // What lies between the walls and the round, up to the dome: the heights over a grid that is fine at the round.
+        const N: usize = 1000;
+        let mut exact = 0.0;
+        for i in 0..N {
+            let turn = (i as f64 + 0.5) / N as f64 * PI / 2.0;
+            let (x, wide) = (r * (1.0 - turn.cos()), r * turn.sin() * PI / 2.0 / N as f64);
+            let long = r * (1.0 - turn.sin());
+            for j in 0..N {
+                let y = (j as f64 + 0.5) / N as f64 * long;
+                let far = (corner[0] + x - 30.0).powi(2) + (corner[1] + y - 30.0).powi(2);
+                exact += ((DOME * DOME - far).sqrt() - 40.0) * wide * long / N as f64;
+            }
+        }
+        assert!((more - exact).abs() < 1.0e-3, "{more} is not {exact}");
+        // The faces of the body keep their names, that on the ball too.
+        let (mut operands, mut faces) = (vec![], vec![]);
+        c.face_history(round, &mut operands, &mut faces).unwrap();
+        let old = (faces.as_chunks::<2>().0.iter()).filter(|from| from[1] != u32::MAX);
+        assert_eq!(old.count(), c.face_total(body).unwrap());
+    }
+}
+
 /// What two crossing cylinders share, with a flat side (#283).
 #[test]
 fn the_round_of_crossed_cylinders_is_that_of_the_ball() {

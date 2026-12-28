@@ -180,44 +180,38 @@ impl<'a> Machine<'a> {
     pub(crate) fn report(&self, motion: Option<&MotionReport>, loose: &LooseReport) {
         let none = Vec::new();
         let sweeps = motion.map_or(&none, |m| &m.sweeps);
-        let drives: Vec<usize> = sweeps.iter().map(|s| s.joint).collect();
+        let unswept = motion.map_or(&[][..], |m| &m.unswept);
+        let drives: Vec<usize> = (sweeps.iter().map(|s| s.joint))
+            .chain(unswept.iter().copied())
+            .collect();
         self.freedom(&drives, motion, loose);
         if self.asked.parts_list() {
             for joint in machine::joints(self.design, self.graph, self.solved) {
                 self.joint(&joint, &drives);
             }
         }
-        let error = motion.and_then(|m| m.error.as_deref());
-        if let Some(why) = error {
-            let value = json!({
-                "drive": Value::Null,
-                "unit": Value::Null,
-                "from": Value::Null,
-                "to": Value::Null,
-                "samples": 0,
-                "status": status(Status::Indeterminate),
-                "reason": why,
-                "joints": [],
-                "pairs_left_out": 0,
-                "pairs": [],
-                "out_of_range": [],
-                "not_closed_at_drive": [],
-            });
-            self.record("motion", self.span(0), value);
-        }
         for sweep in sweeps {
             self.motion(sweep);
+        }
+        let why = motion.and_then(motion::why_not_swept);
+        if let (true, Some(why), Some(m)) = (sweeps.is_empty(), &why, motion) {
+            if unswept.is_empty() {
+                self.no_motion(None, m.status(), why);
+            }
+            for &drive in unswept {
+                self.no_motion(Some(drive), m.status(), why);
+            }
         }
         if self.asked.poses > 0 {
             for sweep in sweeps {
                 self.poses(sweep);
             }
-            if sweeps.is_empty() {
-                self.no_poses(match (error, motion) {
-                    (Some(why), _) => why,
-                    (None, Some(m)) if m.status() != Status::Pass => "the motion was not swept",
-                    _ => "no joint drives it",
-                });
+            let why = why.as_deref().unwrap_or("no joint drives it");
+            if sweeps.is_empty() && unswept.is_empty() {
+                self.no_poses(None, why);
+            }
+            for &drive in unswept {
+                self.no_poses(Some(drive), why);
             }
         }
     }

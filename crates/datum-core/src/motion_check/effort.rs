@@ -3,11 +3,11 @@
 //! between them is its rule too ([`SweepContext::branch_bounded`]).
 
 use super::statics::SweepContext;
-use super::{drives, held_joints, settled_pose, springs, Shown};
+use super::{drives, held_joints, springs, Shown};
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::geom::{GeometryBackend, Handle};
-use crate::ir::{Design, MechKind};
+use crate::ir::Design;
 use crate::spring_statics::{Equilibrium, FinishedStatics};
 
 /// One emitted machine with its finished statics model.
@@ -85,21 +85,20 @@ impl Machine<'_> {
     /// Every drive's sweep, and whether there are more drives than were swept.
     pub(crate) fn sweeps(&self, backend: &mut impl GeometryBackend) -> (Vec<EffortSweep>, bool) {
         let (design, graph) = (self.design, self.graph);
-        // (A passive range limits an equilibrium coordinate: nothing drives it.)
         let mut ranged = drives::ranged_joints(design, graph);
-        ranged.retain(|&j| {
-            let joint = &design.mech_joints[j];
-            joint.at.is_some() || matches!(joint.kind, MechKind::Flexure { .. })
-        });
+        drives::retain_driven(design, &mut ranged);
         if ranged.is_empty() {
             return (Vec::new(), false);
         }
         let base_values = crate::mechanism::joint_values(design, graph, self.base);
-        let pose = |o: &[crate::mechanism::CoordOverride]| {
-            settled_pose(design, design, graph, self.base, Some(self.model), o)
+        let posing = drives::Posing {
+            design,
+            actual: design,
+            graph,
+            base: self.base,
+            finished: Some(self.model),
         };
-        let (motions, left_out) =
-            drives::choose(design, graph, &ranged, &base_values, &pose, MAX_DRIVES);
+        let (motions, left_out) = drives::choose(&posing, &ranged, &base_values, MAX_DRIVES);
         let mut scene = None;
         let mut out = Vec::new();
         for drive in motions.into_iter().flat_map(|(_, drives)| drives) {

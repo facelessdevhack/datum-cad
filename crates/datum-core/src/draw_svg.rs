@@ -3,7 +3,7 @@
 //!
 //! Every section is one `<g>` that says what it is: `data-view`, `data-section`,
 //! `data-balloon`, `data-part-list` or `data-title-block`. Every number prints via
-//! [`format_value`] and everything iterates in fixed order (no `HashMap`), so the output is
+//! [`format_value`] and everything iterates in fixed order, so the output is
 //! BYTE-IDENTICAL across runs.
 
 use crate::draw::{CircleP, LineP, SectionKind, SheetLayout, HIDDEN_DASH_MM};

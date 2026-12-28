@@ -1,9 +1,10 @@
 //! The pose of a machine at even steps of a drive, both ends of its range included, as the sweep
 //! poses it: the same solver, the other drives where they are built.
 
-use super::{drives, SweepSample};
+use super::{drives, undecided, Shown, Sweep, SweepSample};
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::ir::Design;
+use crate::mechanism::Stop;
 
 /// A machine with one drive at one value.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,7 +33,7 @@ impl SteppedPose {
 /// Why a machine has no pose at a value of its drive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoPose {
-    /// The loops are shown not to close there (else it is not decided).
+    /// The machine is shown not to get there (else it is not decided).
     pub shown: bool,
     pub why: String,
 }
@@ -61,6 +62,28 @@ type Values = Vec<Joints>;
 /// By joint; `None` where there is no pose.
 type Joints = Option<Vec<Option<Vec<f64>>>>;
 
+/// Which of the `ranged` joints would be swept, by the joints alone: for a machine whose motion is
+/// not.
+pub(super) fn unswept(
+    (design, actual, graph): (&Design, &Design, &AssemblyGraph),
+    base: &SolveResult,
+    mut ranged: Vec<usize>,
+) -> Vec<usize> {
+    if crate::spring_statics::requested(actual) {
+        drives::retain_driven(design, &mut ranged);
+    }
+    let posing = drives::Posing {
+        design,
+        actual: design,
+        graph,
+        base,
+        finished: None,
+    };
+    let values = crate::mechanism::joint_values(design, graph, base);
+    let (motions, _) = drives::choose(&posing, &ranged, &values, usize::MAX);
+    motions.into_iter().flat_map(|(m, _)| m.drives).collect()
+}
+
 /// The coordinate of every joint of the machine as `solved`, a turn as its range counts it (not
 /// wrapped into ±180°).
 pub(crate) fn standing(
@@ -75,20 +98,30 @@ pub(crate) fn standing(
     rows.into_iter().next().unwrap_or_default()
 }
 
-/// The poses with drive `joint` at `steps` even values over `lo..hi`. `samples`: the values of the
-/// sweep in ascending order with the joints there. A turn is followed over both, for a few steps
-/// alone may be more than half a turn apart.
+/// How the poses of a sweep are found: one at a value of the drive, and why there is none.
+pub(super) struct Finder<'a> {
+    pub at: &'a (dyn Fn(f64) -> SweepSample + Sync),
+    pub stop: &'a (dyn Fn(f64) -> Option<Stop> + Sync),
+}
+
+/// Fills `sweep.poses`: its drive at `steps` even values over its range. `samples`: the values of
+/// the sweep in ascending order with the joints there. A turn is followed over both, for a few
+/// steps alone may be more than half a turn apart. What such a pose shows of the machine counts
+/// for the sweep like a sample: a joint out of its range, loops that do not close, a pose that is
+/// not decided.
 pub(super) fn even(
     (design, graph): (&Design, &AssemblyGraph),
-    (joint, lo, hi, steps): (usize, f64, f64, usize),
-    at: &(dyn Fn(f64) -> SweepSample + Sync),
+    sweep: &mut Sweep,
+    steps: usize,
+    find: &Finder<'_>,
     samples: (&[f64], &Values),
     base_values: &[Option<Vec<f64>>],
-) -> Vec<SteppedPose> {
+) {
     use rayon::prelude::*;
     if steps == 0 {
-        return Vec::new();
+        return;
     }
+    let (joint, lo, hi) = (sweep.joint, sweep.lo, sweep.hi);
     let last = steps.saturating_sub(1).max(1);
     let qs: Vec<f64> = (0..steps)
         .map(|i| match i {
@@ -97,7 +130,7 @@ pub(super) fn even(
             i => lo + (hi - lo) * i as f64 / last as f64,
         })
         .collect();
-    let poses: Vec<SweepSample> = qs.par_iter().map(|&q| at(q)).collect();
+    let poses: Vec<SweepSample> = qs.par_iter().map(|&q| (find.at)(q)).collect();
 
     // The samples of the sweep and the steps in one ascending row; `Some(i)`: step `i`.
     let mut row: Vec<(f64, Option<usize>, Joints)> = (samples.0.iter())
@@ -118,11 +151,7 @@ pub(super) fn even(
     let mut out: Vec<SteppedPose> = (qs.into_iter().zip(poses))
         .map(|(q, (placements, _))| SteppedPose {
             q,
-            // (The solver looks for a pose; that there is none it does not show.)
-            placements: placements.ok_or_else(|| NoPose {
-                shown: false,
-                why: "no pose was found in which the loops close here".into(),
-            }),
+            placements: placements.ok_or_else(|| not_found(design, sweep, q, find.stop)),
             values: Vec::new(),
         })
         .collect();
@@ -131,5 +160,56 @@ pub(super) fn even(
             pose.values = values;
         }
     }
-    out
+    for pose in &out {
+        for (k, v) in pose.out_of_range(design) {
+            if sweep.out_of_range.iter().all(|&(known, ..)| known != k) {
+                sweep.out_of_range.push((k, pose.q, v));
+            }
+        }
+    }
+    sweep.poses = out;
+}
+
+/// Why there is no pose at `q`, told in `sweep` too.
+fn not_found(
+    design: &Design,
+    sweep: &mut Sweep,
+    q: f64,
+    stop: &(dyn Fn(f64) -> Option<Stop> + Sync),
+) -> NoPose {
+    let mut beyond = Vec::new();
+    let (failed, open) = undecided::sorted_out(sweep.joint, (&[q], &[q]), &mut beyond, stop);
+    if let Some(open) = open.into_iter().next() {
+        let shown = Shown::of(design, sweep.joint);
+        let why = open.text(|v| shown.text(v));
+        let told = |u: &undecided::Undecided| u.why == open.why && u.from <= q && q <= u.to;
+        if !sweep.undecided.iter().any(told) {
+            sweep.undecided.push(open);
+        }
+        return NoPose { shown: false, why };
+    }
+    if failed.is_empty() {
+        let out: Vec<String> = (beyond.iter())
+            .map(|&(k, _, v)| {
+                let (kind, value) = (design.mech_joints[k].kind, Shown::of(design, k).text(v));
+                format!("{} #{k} would be out of its range, at {value}", kind.form())
+            })
+            .collect();
+        for left in beyond {
+            if sweep.out_of_range.iter().all(|known| known.0 != left.0) {
+                sweep.out_of_range.push(left);
+            }
+        }
+        return NoPose {
+            shown: true,
+            why: out.join(", "),
+        };
+    }
+    if !sweep.unsolved.contains(&q) {
+        sweep.unsolved.push(q);
+    }
+    NoPose {
+        shown: true,
+        why: "the loops do not close here".into(),
+    }
 }

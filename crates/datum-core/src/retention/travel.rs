@@ -54,6 +54,7 @@ use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim, SolveResult, Tra
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{Design, MechKind};
+use crate::mechanism::Route;
 use crate::motion_check::{seen_from, RunView};
 
 /// The largest spacing (mm of travel) of the capture stations.
@@ -134,20 +135,19 @@ struct Posed<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
     solved: &'a SolveResult,
-    /// The `rail_along`'s mechanism joint.
-    j: usize,
     track: usize,
+    route: Route,
 }
 
 impl Posed<'_> {
-    fn view(&self) -> RunView<'static> {
-        RunView::Mechanism(self.track)
+    fn view(&self) -> RunView<'_> {
+        RunView::Mechanism(self.track, &self.route)
     }
 
     /// The placements with the carriage at coordinate `u` (`None`: not solved, not placed).
     fn at(&self, u: f64) -> Option<SolveResult> {
-        let sol = crate::mechanism::solve_pose(self.design, self.graph, &[(self.j, 0, u)]);
-        if !sol.converged {
+        let sol = crate::mechanism::solve_pose_on(self.design, self.graph, &self.route, u);
+        if !sol.reached() {
             return None;
         }
         let (mut placed, _) = crate::assembly::walk_with(self.design, self.graph, &sol.coords);
@@ -211,8 +211,8 @@ pub(super) fn probe_travel(
         design,
         graph,
         solved,
-        j,
         track: edge.a,
+        route: Route::new(j, Vec::new(), mj.range.unwrap_or((0.0, 0.0))),
     };
     let (lo, hi) = mj.range.unwrap_or((0.0, 0.0));
     let grid = |a: f64, b: f64| -> Vec<f64> {

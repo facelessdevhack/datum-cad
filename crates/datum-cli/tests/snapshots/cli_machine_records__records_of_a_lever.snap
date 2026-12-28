@@ -180,6 +180,7 @@ expression: told
   "samples": 129,
   "status": "pass",
   "to": 60.0,
+  "undecided": [],
   "unit": "deg"
 }
 {

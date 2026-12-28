@@ -27,6 +27,12 @@
 //! (`E0777`). A long motion can reach the cap with steps still above [`MOTION_STEP_MM`]: such
 //! an interval is COARSE for a pair one of whose members moves more than the step across it.
 //!
+//! A sample counts only when the linkage can be FOLLOWED to it from the built pose
+//! ([`crate::mechanism::Stop`]). Where no closed pose is found, or none with every joint in its
+//! range, it is a failure; a pose past a place where the linkage can go two ways (a parallelogram
+//! in its flat pose), one that closes but is not shown to be the one it gets to, or one that took
+//! more work than one pose may, is [`Undecided`]: INDETERMINATE.
+//!
 //! ## Pairs
 //!
 //! Only pairs whose relative pose CHANGES are checked (two parts screwed together never
@@ -97,6 +103,7 @@ use crate::geom::{
 };
 use crate::insertion::hardware::Fitting;
 use crate::ir::{Design, MechKind};
+use crate::mechanism::Route;
 
 /// The largest displacement (mm) of any part between two neighbouring samples.
 pub const MOTION_STEP_MM: f64 = 0.25;
@@ -115,6 +122,7 @@ mod shown;
 mod slide;
 mod springs;
 mod statics;
+mod undecided;
 #[cfg(test)]
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
@@ -126,6 +134,7 @@ pub use shown::Shown;
 pub(crate) use slide::slide_pairs;
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
+pub use undecided::Undecided;
 
 /// One pair's verdict over one sweep.
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +171,8 @@ pub struct Sweep {
     pub partly: Vec<(usize, f64, f64)>,
     /// The samples at which the loops did not close (driver values).
     pub unsolved: Vec<f64>,
+    /// The samples whose pose is not decided.
+    pub undecided: Vec<Undecided>,
     /// As many even steps as were asked for ([`check_motion_with_poses`]).
     pub poses: Vec<SteppedPose>,
     /// `(joint, lowest, highest value)` at the samples, for every joint that moves.
@@ -180,6 +191,9 @@ impl Sweep {
         let mut st = Status::Pass;
         if !self.out_of_range.is_empty() || !self.unsolved.is_empty() {
             return Status::Fail;
+        }
+        if !self.undecided.is_empty() {
+            st = Status::Indeterminate;
         }
         for p in &self.pairs {
             match p.status {
@@ -202,6 +216,9 @@ pub struct MotionReport {
     /// sample of every sweep (a pivot a loop drives with the swept joint, a link pivot
     /// of a swept yoke, is not one): their turn is not checked. Joint indices, ascending.
     pub unswept_free: Vec<usize>,
+    /// The drives of a machine whose motion could not be swept: `error`, `statics` or
+    /// `spring_diagnostics` say why.
+    pub unswept: Vec<usize>,
     /// A failure that prevented the check (geometry could not be built).
     pub error: Option<String>,
     /// Spring checks that could not be assigned to a ranged driver.
@@ -234,16 +251,17 @@ fn outside(v: f64, (lo, hi): (f64, f64)) -> bool {
     v < lo - 1e-6 || v > hi + 1e-6
 }
 
-/// The placements of every member at the driver overrides (`None` when a loop does not
-/// close there).
+/// The placements of every member with the driver of `route` at `v` (`None` when the linkage is
+/// not known to get there: [`crate::mechanism::PoseSolution::reached`]).
 fn placements_at(
     design: &Design,
     graph: &AssemblyGraph,
-    overrides: &[crate::mechanism::CoordOverride],
+    route: &Route,
+    v: f64,
 ) -> (Option<Vec<Option<Transform>>>, crate::assembly::SolveResult) {
-    let sol = crate::mechanism::solve_pose(design, graph, overrides);
+    let sol = crate::mechanism::solve_pose_on(design, graph, route, v);
     let (solved, _) = crate::assembly::walk_with(design, graph, &sol.coords);
-    let ok = sol.converged;
+    let ok = sol.reached();
     (ok.then(|| solved.placements.clone()), solved)
 }
 
@@ -444,8 +462,8 @@ pub(crate) enum RunView<'a> {
     /// The whole mechanism moves, posed by the solver — which moves whichever side of the joint
     /// hangs on the other (the ground and the walk decide). The run is about the two sides'
     /// RELATIVE motion, so it is seen from one of them: this member stands where it does in the
-    /// solved pose and everything moves past it.
-    Mechanism(usize),
+    /// solved pose and everything moves past it. With the joint's way over its range.
+    Mechanism(usize, &'a Route),
     /// Some parts are out already: no connector of theirs moves anything, and one part leaves
     /// the others, which stand still.
     Leaving(&'a Leaving<'a>),
@@ -475,7 +493,7 @@ impl RunView<'_> {
     /// The placements of the solved pose, where the parts' geometry is built.
     pub(crate) fn base(&self, design: &Design, graph: &AssemblyGraph) -> BasePose {
         match self {
-            RunView::Mechanism(_) => {
+            RunView::Mechanism(..) => {
                 let sol = crate::mechanism::solve_pose(design, graph, &[]);
                 let (base, _) = crate::assembly::walk_with(design, graph, &sol.coords);
                 BasePose {
@@ -490,18 +508,18 @@ impl RunView<'_> {
         }
     }
 
-    /// The placements with joint `j` at coordinate `u`, `base` the solved pose's; `None` where the
+    /// The placements with the joint at coordinate `u`, `base` the solved pose's; `None` where the
     /// mechanism does not close or a member the run is seen from is not placed.
     pub(crate) fn pose(
         &self,
         design: &Design,
         graph: &AssemblyGraph,
         base: &[Option<Transform>],
-        (j, u): (usize, f64),
+        u: f64,
     ) -> Option<Vec<Option<Transform>>> {
         match self {
-            RunView::Mechanism(still) => {
-                seen_from(*still, base, placements_at(design, graph, &[(j, 0, u)]).0?)
+            RunView::Mechanism(still, route) => {
+                seen_from(*still, base, placements_at(design, graph, route, u).0?)
             }
             RunView::Leaving(run) => (run.pose)(u),
         }
@@ -510,7 +528,7 @@ impl RunView<'_> {
     /// The hardware that rides along ([`Leaving::hardware`]).
     pub(crate) fn hardware(&self) -> &[Fitting] {
         match self {
-            RunView::Mechanism(_) => &[],
+            RunView::Mechanism(..) => &[],
             RunView::Leaving(run) => run.hardware,
         }
     }
@@ -518,7 +536,7 @@ impl RunView<'_> {
     /// The point of its own frame member `k` turns about on the run ([`Leaving::turning`]).
     pub(crate) fn turns_about(&self, k: usize) -> Option<[f64; 3]> {
         match self {
-            RunView::Mechanism(_) => None,
+            RunView::Mechanism(..) => None,
             RunView::Leaving(run) => {
                 let about = run.turning.get(k).copied().flatten()?;
                 Some(run.now.get(k).copied().flatten()?.inverse().apply(about))
@@ -637,10 +655,7 @@ pub(crate) fn travel_clearance(
         })
         .collect();
     // A pose the mechanism does not close in is `None`.
-    let at = |v: f64| {
-        view.pose(design, graph, &base_pl, (j, v))
-            .map(with_hardware)
-    };
+    let at = |v: f64| view.pose(design, graph, &base_pl, v).map(with_hardware);
     // What the path says of the motion between the samples.
     let path = match view {
         RunView::Leaving(run) => match along::path_rail(design, j) {
@@ -661,7 +676,7 @@ pub(crate) fn travel_clearance(
             }
             None => return indeterminate("the joint is no `rail_along`".into()),
         },
-        RunView::Mechanism(_) => {
+        RunView::Mechanism(..) => {
             let held = |k: usize| {
                 let m = &design.mech_joints[k];
                 m.at.is_some() && m.kind != MechKind::Rest
@@ -881,6 +896,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     .map(|d| format!("geometry could not be built: {}", d.message))
                     .unwrap_or_else(|| "geometry could not be built".into()),
             );
+            report.unswept = poses::unswept((design, actual, graph), &base_solved, ranged);
             return report;
         }
     };
@@ -963,6 +979,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             );
             report.statics = proof;
             if report.statics.status() != Status::Pass {
+                report.unswept = poses::unswept((design, actual, graph), base_solved, ranged);
                 return report;
             }
             finished
@@ -971,14 +988,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         };
         let finished: Option<&FinishedStatics> = finished_cell.get_or_init(|| finished).as_ref();
         if finished.is_some() {
-            // A passive range limits an equilibrium coordinate. It is not a driver
-            // and must never be imposed during a sweep.
-            ranged.retain(|&j| {
-                design
-                    .mech_joints
-                    .get(j)
-                    .is_some_and(|j| j.at.is_some() || matches!(j.kind, MechKind::Flexure { .. }))
-            });
+            // A passive range must never be imposed during a sweep.
+            drives::retain_driven(design, &mut ranged);
             if ranged.is_empty()
                 && report
                     .statics
@@ -1020,6 +1031,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 }
                 Err(d) => {
                     report.spring_diagnostics.push(d);
+                    report.unswept = poses::unswept((design, actual, graph), base_solved, ranged);
                     return report;
                 }
             }
@@ -1094,8 +1106,12 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         // Every sweep's rigid half in sweep order, with its spring half (`None`: on the side
         // lane, merged at the end).
         let mut sweeps: Vec<(Sweep, Option<SpringSweep>)> = Vec::new();
-        let poses_at = |overrides: &[crate::mechanism::CoordOverride]| {
-            settled_pose(design, actual, graph, base_solved, finished, overrides)
+        let posing = drives::Posing {
+            design,
+            actual,
+            graph,
+            base: base_solved,
+            finished,
         };
         let t_sub = crate::profile::Stamp::now();
         // A parallel guide the loop solver sweeps through the same coordinate is covered.
@@ -1105,8 +1121,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         } else {
             usize::MAX
         };
-        let (motions, left_out) =
-            drives::choose(design, graph, &ranged, &base_values, &poses_at, most);
+        let (motions, left_out) = drives::choose(&posing, &ranged, &base_values, most);
         if let Some(j) = left_out {
             report.spring_diagnostics.push(
                 crate::diag::Diagnostic::warning(
@@ -1123,27 +1138,26 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             let (lo, hi) = design.mech_joints[j].range.unwrap_or((0.0, 0.0));
             let t_sub = crate::profile::Stamp::now();
             let (mut qs, undersampled) = (drive.qs, drive.undersampled);
-            let (initial_poses, moved_with) = (drive.poses, drive.moved_with);
+            let (initial_poses, moved_with, alone) = (drive.poses, drive.moved_with, drive.route);
             // The other ranged joints stay at their pose.
             let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
             for &k in &ranged {
                 if finished.is_some() || moved_with.contains(&k) {
                     continue;
                 }
-                if let Some(v) = base_values
+                // (Its `at` says which turn it is on, what is read off the parts does not.)
+                let read = base_values
                     .get(k)
-                    .cloned()
-                    .flatten()
-                    .and_then(|v| v.first().copied())
-                {
+                    .and_then(|v| v.as_ref()?.first().copied());
+                if let Some(v) = design.mech_joints[k].at.or(read) {
                     fixed.push((k, 0, v));
                 }
             }
-            let at = |v: f64| {
-                let mut o = fixed.clone();
-                o.push((j, 0, v));
-                poses_at(&o)
+            let route = match fixed.is_empty() {
+                true => alone.clone(),
+                false => std::sync::Arc::new(Route::new(j, fixed.clone(), (lo, hi))),
             };
+            let at = |v: f64| posing.at(&route, v);
             // Samples: 17 even, refined until no part moves more than the step (widest first).
             let mut poses = if fixed.is_empty() {
                 initial_poses
@@ -1208,6 +1222,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 out_of_range: Vec::new(),
                 partly: Vec::new(),
                 unsolved: Vec::new(),
+                undecided: Vec::new(),
                 poses: Vec::new(),
                 travels: Vec::new(),
                 others_apart: false,
@@ -1228,14 +1243,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 sweep.partly = drives::partly(design, j, &moved_with, &running);
             }
             sweep.travels = poses::travels(&running);
-            sweep.poses = poses::even(
-                (design, graph),
-                (j, lo, hi, steps),
-                &at,
-                (&qs, &values),
-                &base_values,
-            );
-            for (s, (q, v)) in qs.iter().zip(values).enumerate() {
+            for (s, (q, v)) in qs.iter().zip(&values).enumerate() {
                 let Some(v) = v else {
                     sweep.unsolved.push(*q);
                     continue;
@@ -1260,13 +1268,31 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     }
                 }
             }
+            if !sweep.unsolved.is_empty() {
+                let stop = |q: f64| posing.stop(&route, q);
+                (sweep.unsolved, sweep.undecided) =
+                    undecided::sorted_out(j, (&qs, &sweep.unsolved), &mut sweep.out_of_range, stop);
+            }
+            let first_unsolved = sweep.unsolved.first().copied();
+            poses::even(
+                (design, graph),
+                &mut sweep,
+                steps,
+                &poses::Finder {
+                    at: &at,
+                    stop: &|q| posing.stop(&route, q),
+                },
+                (&qs, &values),
+                &base_values,
+            );
             let mut plan = SweepPlan {
                 joint: j,
                 lo,
                 hi,
                 fixed: fixed.clone(),
+                route: route.clone(),
                 drivers: ranged.clone(),
-                first_unsolved: sweep.unsolved.first().copied(),
+                first_unsolved,
                 qs: qs.clone(),
                 poses: Vec::new(),
                 known: std::collections::BTreeMap::new(),
@@ -1364,8 +1390,11 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 let open = |a: usize, b: usize| sprung || !path.bounds(a, b);
                 undersampled_sweep(design, graph, &mut sweep, why, &open);
             }
+            // (A sample past the range of a joint has no pose either.)
             sweep.others_apart = pls.len() >= 2
+                && pls.len() == qs.len()
                 && sweep.unsolved.is_empty()
+                && sweep.undecided.is_empty()
                 && undersampled.is_none()
                 && hidden.is_none();
             note_motion(&format!("joint {j}: pairs"), t_sub);
@@ -1482,16 +1511,16 @@ fn settled_pose(
     graph: &AssemblyGraph,
     base: &crate::assembly::SolveResult,
     finished: Option<&FinishedStatics>,
-    overrides: &[crate::mechanism::CoordOverride],
+    (route, v): (&Route, f64),
 ) -> SweepSample {
     if let Some(model) = finished {
-        let result = model.settle(actual, graph, overrides);
+        let result = model.settle(actual, graph, &route.overrides(v));
         if let Ok(Some(settled)) = result {
             return (Some(settled.solved.placements.clone()), settled.solved);
         }
         return (None, base.clone());
     }
-    placements_at(design, graph, overrides)
+    placements_at(design, graph, route, v)
 }
 
 /// What a sweep's spring half reads of its rigid half: the driver and its range, the other
@@ -1504,6 +1533,8 @@ struct SweepPlan {
     hi: f64,
     /// The other ranged joints at their pose (the sweep's poses are solved with them).
     fixed: Vec<crate::mechanism::CoordOverride>,
+    /// The driver's way over its range, the same one for both halves.
+    route: std::sync::Arc<Route>,
     /// The ranged joints (the statics bounds' drivers).
     drivers: Vec<usize>,
     first_unsolved: Option<f64>,
@@ -1845,15 +1876,13 @@ impl SideLane<'_> {
                 known
                     .entry(q.to_bits())
                     .or_insert_with(|| {
-                        let mut o = plan.fixed.clone();
-                        o.push((plan.joint, 0, q));
                         settled_pose(
                             self.design,
                             self.actual,
                             self.graph,
                             self.base,
                             finished,
-                            &o,
+                            (&plan.route, q),
                         )
                         .0
                     })

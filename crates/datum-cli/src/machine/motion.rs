@@ -4,13 +4,58 @@ use datum_core::diag::Severity;
 use datum_core::discharge::Status;
 use datum_core::ir::MechKind;
 use datum_core::machine::Displacement;
-use datum_core::motion_check::{Nearest, SteppedPose, Sweep, GAP_MM, NEAR_MM};
+use datum_core::motion_check::{MotionReport, Nearest, SteppedPose, Sweep, GAP_MM, NEAR_MM};
 use serde_json::{json, Value};
 
 use super::{exact, exact_all, status, Body, Machine, Scale};
 use crate::report;
 
+/// Why the motion of a machine was not swept; `None` where it was, or where nothing drives it.
+pub(super) fn why_not_swept(m: &MotionReport) -> Option<String> {
+    if let Some(why) = &m.error {
+        return Some(why.clone());
+    }
+    if !m.sweeps.is_empty() || m.status() == Status::Pass {
+        return None;
+    }
+    let fails = m.status() == Status::Fail;
+    let all = m.statics.diagnostics.iter().chain(&m.spring_diagnostics);
+    let mut worst = all.filter(|d| !fails || d.severity == Severity::Error);
+    worst.next().map(coded)
+}
+
+fn coded(d: &datum_core::Diagnostic) -> String {
+    match &d.code {
+        Some(code) => format!("[{code}] {}", d.message),
+        None => d.message.clone(),
+    }
+}
+
 impl Machine<'_> {
+    /// The record of a motion that was not swept.
+    pub(super) fn no_motion(&self, drive: Option<usize>, verdict: Status, why: &str) {
+        let scale = drive.map(|j| Scale::of(self.design, j));
+        let range = drive.and_then(|j| self.design.mech_joints[j].range);
+        let end = |of: fn((f64, f64)) -> f64| Some(scale?.value(of(range?)));
+        let value = json!({
+            "drive": drive.map(|j| self.joint_name(j)),
+            "unit": scale.map(Scale::unit),
+            "from": end(|r| r.0),
+            "to": end(|r| r.1),
+            "samples": 0,
+            "status": status(verdict),
+            "reason": why,
+            "joints": [],
+            "pairs_left_out": 0,
+            "pairs": [],
+            "out_of_range": [],
+            "not_closed_at_drive": [],
+            "undecided": [],
+        });
+        let span = drive.map_or(self.span(0), |j| self.design.mech_joints[j].span);
+        self.record("motion", span, value);
+    }
+
     /// (In text the sweep has its lines already: `print_motion`.)
     pub(super) fn motion(&self, s: &Sweep) {
         if !report::json() {
@@ -49,6 +94,16 @@ impl Machine<'_> {
                 })
             })
             .collect();
+        let undecided: Vec<Value> = (s.undecided.iter())
+            .map(|u| {
+                json!({
+                    "from_drive": scale.value(u.from),
+                    "to_drive": scale.value(u.to),
+                    "samples": u.samples,
+                    "reason": u.text(|q| scale.shown.text(q)),
+                })
+            })
+            .collect();
         let value = json!({
             "drive": self.joint_name(s.joint),
             "unit": scale.unit(),
@@ -56,28 +111,35 @@ impl Machine<'_> {
             "to": scale.value(s.hi),
             "samples": s.samples,
             "status": status(s.status()),
-            "reason": self.why(s),
+            "reason": self.why(s, scale),
             "joints": joints,
             "pairs_left_out": all - listed.len(),
             "pairs": listed,
             "out_of_range": out_of_range,
             "not_closed_at_drive": s.unsolved.iter().map(|&q| scale.value(q)).collect::<Vec<_>>(),
+            "undecided": undecided,
         });
         self.record("motion", self.design.mech_joints[s.joint].span, value);
     }
 
     /// What keeps the sweep from passing: the first of the worst.
-    fn why(&self, s: &Sweep) -> Option<String> {
+    fn why(&self, s: &Sweep, scale: Scale) -> Option<String> {
         let worst = s.status();
         if worst == Status::Pass {
             return None;
         }
-        if !s.unsolved.is_empty() {
-            let (n, of) = (s.unsolved.len(), s.samples);
-            return Some(format!("the loops do not close at {n} of {of} samples"));
+        if let Some(&q) = s.unsolved.first() {
+            let at = scale.shown.text(q);
+            return Some(match s.unsolved.len() - 1 {
+                0 => format!("the loops do not close at driver {at}"),
+                n => format!("the loops do not close at driver {at}, and at {n} more"),
+            });
         }
         if let Some(&(k, ..)) = s.out_of_range.first() {
             return Some(format!("{} leaves its range", self.joint_name(k)));
+        }
+        if let (Status::Indeterminate, Some(u)) = (worst, s.undecided.first()) {
+            return Some(u.text(|q| scale.shown.text(q)));
         }
         if let Some(p) = s.pairs.iter().find(|p| p.status == worst) {
             let [a, b] = [p.a, p.b].map(|m| self.name(m));
@@ -86,11 +148,7 @@ impl Machine<'_> {
         let spring = |d: &&datum_core::Diagnostic| {
             (d.severity == Severity::Error) == (worst == Status::Fail)
         };
-        let d = s.spring_diagnostics.iter().find(spring)?;
-        Some(match &d.code {
-            Some(code) => format!("[{code}] {}", d.message),
-            None => d.message.clone(),
-        })
+        s.spring_diagnostics.iter().find(spring).map(coded)
     }
 
     /// `None`: with `--brief` it is counted, not listed.
@@ -138,26 +196,28 @@ impl Machine<'_> {
             self.pose(s, (i + 1, s.poses.len()), pose);
         }
         if s.poses.is_empty() {
-            self.no_poses("the motion was not swept");
+            self.no_poses(Some(s.joint), "the motion was not swept");
         }
     }
 
-    pub(super) fn no_poses(&self, why: &str) {
+    pub(super) fn no_poses(&self, drive: Option<usize>, why: &str) {
         if report::json() {
             let value = json!({
-                "drive": Value::Null,
+                "drive": drive.map(|j| self.joint_name(j)),
                 "step": Value::Null,
                 "steps": Value::Null,
                 "drive_value": Value::Null,
-                "unit": Value::Null,
+                "unit": drive.map(|j| Scale::of(self.design, j).unit()),
                 "status": status(Status::Indeterminate),
                 "reason": why,
                 "joints": [],
                 "bodies": [],
             });
-            self.record("pose", self.span(0), value);
+            let span = drive.map_or(self.span(0), |j| self.design.mech_joints[j].span);
+            self.record("pose", span, value);
         } else {
-            report::line(format_args!("no poses: {why}"));
+            let of = drive.map_or(String::new(), |j| format!(" of {}", self.joint_name(j)));
+            report::line(format_args!("no poses{of}: {why}"));
         }
     }
 

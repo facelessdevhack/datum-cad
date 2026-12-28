@@ -246,10 +246,7 @@ fn main() {{ process fdm; emit m(); }}",
     let all = assembly(&source, &["--poses", "5"]);
     let poses = of_kind(&all, "pose");
     let found: Vec<&Value> = poses.iter().map(|p| &p["status"]).collect();
-    assert_eq!(
-        found,
-        ["pass", "pass", "pass", "indeterminate", "indeterminate"]
-    );
+    assert_eq!(found, ["pass", "pass", "pass", "fail", "fail"]);
     for p in &poses[3..] {
         assert!(
             p["reason"].as_str().is_some_and(|r| r.contains("close")),
@@ -335,13 +332,6 @@ fn main() {{ process fdm; emit m(); }}"
     assert_eq!(left["joint"], "rail #3", "{motion}");
     assert!((number(&left["at_drive"]) + 30.0).abs() < 1e-9, "{motion}");
     assert!((number(&left["value"]) - top).abs() < NEAR, "{motion}");
-    let last = of_kind(&all, "result");
-    let said = |r: &&Value| {
-        r["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("motion fails"))
-    };
-    assert!(all.iter().any(|r| said(&r)), "{last:?}");
 
     // The driver goes up, and its slots at 3 : 4 push the jaws out.
     let slot = |jaw: &str, x: i32, u: &str| {
