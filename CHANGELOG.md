@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.16.0] - 2026-12-28
+
+### Fixed
+
+- **A round that ends where another edge stays sharp follows the ball, or is an error.** The inner edge of a corner and one of the two edges on top of it:
+  a third of 400 random corners were off by more than 0.01 mm, up to 2.2 mm, without a word. They are measured now, and nearly all are built right, whichever
+  round comes first (#367). OpenCASCADE has the same fault.
+- **An edge that ends at the pole or the seam of a ball can be rounded**; one took 116 s to be refused and is built in 0.2 s now (#368).
+
+**Whoever exported a body with such a corner should look at the file again.** Some that were right change by up to 0.02 mm.
+
 ## [0.46.15.0] - 2026-12-28
 
 ### Fixed
