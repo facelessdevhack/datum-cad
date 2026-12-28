@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.22.0] - 2026-12-28
+
+### Changed
+
+- **`datum simulate` finds every joint of an assembly, also one that is smaller than an element.** Such a joint was missed without a word: the part
+  under it had 0 MPa, and the assembly passed. Now every overlap counts, a narrow joint gets a finer mesh, and a joint that is still not found is
+  undecided (`W0810`). Joints have their whole area, so safety factors and contact pressures of joined parts can change (#411).
+- A part of an assembly that the load does not reach is named (`W0817`).
+
+### Fixed
+
+- **`joint_gap` compares each place of a joint with itself.** It compared the largest gap of each mesh, whichever joint it came from. A place that
+  touches and was not measured on both meshes can no longer pass (`W0808`) (#416).
+- The result of an assembly no longer depends on which part is named first. Pins of 12 mm bent 10 to 15 % differently.
+
+## [0.46.21.0] - 2026-12-28
+
+### Changed
+
+- **A limit on `drive_force`, `drive_torque` or `stop_reaction <= x` is judged over the travel of every drive**, not only where the machine is built. So a
+  design that passed before may now fail or be undecided. A pose that breaks the limit is named.
+- **A machine in which one joint gets farther only if another makes way for it** (two carriages with a shorter rail between them) is `INDETERMINATE` until
+  each joint that drives it has an `at`; the line says so. Before, the order of the source lines decided.
+- A turning joint is told in degrees, with the unit, in collisions and gaps (#304).
+
+### Added
+
+- **`datum assembly` tells the smallest gap it has seen for moving pairs, and where.** What it has not measured says `gap not measured`.
+- **A `clearance` result on a machine with joints says in which position it was measured**, and `datum verify` names the motions it did not check and the
+  command that checks them.
+
+### Fixed
+
+- A sweep lists only the joints of the assembly it reports.
+- A rigid machine beside one with forces is named as not checked.
+
 ## [0.46.20.0] - 2026-12-28
 
 ### Changed

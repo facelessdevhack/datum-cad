@@ -164,6 +164,8 @@ mod tests {
             samples: 7,
             pairs: Vec::new(),
             out_of_range: Vec::new(),
+            gaps: Vec::new(),
+            partly: Vec::new(),
             unsolved: Vec::new(),
             undecided,
             springs: Vec::new(),
