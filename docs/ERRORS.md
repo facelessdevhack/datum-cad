@@ -1793,7 +1793,8 @@ or model a physical hold.
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
 interface on a `reference(…)` solid, or on a group or a part of a group marked so (what is joined to the part there
 has to be bought: a part that the design also has by itself is made, and so is a copy moved out of the group). **Fix:** join made parts with a real connector. (An
-`attach` holds nothing that is made: a part that only it would hold is `LOOSE` in `datum assembly`.)
+`attach` holds nothing that is made: a part that only it would hold is `LOOSE` in `datum assembly`. In an
+assembly of more than 2000 bodies, an `attach` to a part that only its group marks is refused: it is not looked at.)
 
 #### E0783 — `place` names nothing the machine can stand in (eval, check)
 `place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and the

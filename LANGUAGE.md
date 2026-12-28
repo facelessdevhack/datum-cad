@@ -2650,8 +2650,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only
   to a nested disc rides out with it).
 - **Loose parts in a group.** A connector holds the body that its interface is on, not all of the member that
-  this body is in. In a `union` that is moved as a whole, each part that is made needs connectors that hold it,
-  as if `assembly(…)` listed it by itself; else `datum assembly` names it as LOOSE. A `fuse` is one body, and
+  this body is in. In a `union` that is moved as a whole, and in a pattern (each copy is a body), each part that
+  is made needs connectors that hold it, as if `assembly(…)` listed it by itself; else `datum assembly` names it
+  as LOOSE. The ground is the body listed first (a bought one that only an `attach` is on is passed over, and so
+  is one of a group that no connector is on). A `fuse` is one body, and
   so is a group that is bought as a whole. What only sits in a `nest` or a dovetail in such a group is
   `UNPROVEN` (exit 3), and whether a hub or a carriage slides off its pin or guide there is not measured: list
   the parts one by one.
