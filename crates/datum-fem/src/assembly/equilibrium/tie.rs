@@ -1,6 +1,9 @@
 //! Project a slave node onto a quadratic master face.
 use super::*;
 
+/// The nodes of a master facet and their weights at a point of it.
+pub(in crate::assembly) type Hold = ([u32; 6], [f64; 6]);
+
 struct Face {
     nodes: [u32; 6],
     xyz: [Vec3; 6],
@@ -97,7 +100,7 @@ impl Surface {
         }
     }
 
-    pub fn project(&self, x: Vec3) -> Option<([u32; 6], [f64; 6])> {
+    pub fn project(&self, x: Vec3) -> Option<Hold> {
         let mut current = self.centres.nearest_neighbor(x)?.data;
         let mut visited = Vec::new();
         loop {

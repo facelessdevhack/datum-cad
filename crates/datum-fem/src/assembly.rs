@@ -47,8 +47,9 @@
 //! * Penalty stiffness `K = 10 · E_min / h` (MPa/mm), stick slope `K / 10`: a 10 MPa
 //!   contact pressure penetrates `h · p / (10 E)` ≈ 1 µm on PETG at h = 2 mm.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 mod equilibrium;
+mod joints;
 use equilibrium::StepResults;
 use std::time::{Duration, Instant};
 
@@ -90,6 +91,9 @@ pub const CLOSED_GAP: f64 = 0.1;
 /// opening of a few µm (penalty-contact noise at a joint's edge) is no signal.
 pub const JOINT_GAP_FLOOR: f64 = 0.5 * CLOSED_GAP;
 
+/// How many times both levels are meshed again with finer elements at joints that a mesh lacks.
+pub const JOINT_REFINEMENTS: u32 = 2;
+
 /// The thermal expansion coefficient given to a printed screw's shank for its preload.
 const PRELOAD_ALPHA: f64 = 1e-5;
 
@@ -103,6 +107,14 @@ pub struct Body<'a> {
     pub geometry: &'a Geometry,
     pub material: &'a Material,
     pub print: &'a PrintModel,
+    /// The surface of the geometry as triangles, counter-clockwise from outside, at most a
+    /// tenth of the closed gap ([`closed_gap`]) off it.
+    pub surface: &'a [[Vec3; 3]],
+}
+
+/// The play up to which two faces count as touching in the design, mm.
+pub fn closed_gap(contact_distance: f64) -> f64 {
+    CLOSED_GAP.min(contact_distance / 3.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -139,6 +151,16 @@ pub enum FastenerKind {
     },
 }
 
+impl FastenerKind {
+    /// The two bodies it joins.
+    pub fn bodies(&self) -> (usize, usize) {
+        match *self {
+            FastenerKind::PrintedScrew { screw, receiver } => (screw, receiver),
+            FastenerKind::Bolt { head, base, .. } => (head, base),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fastener {
     pub name: String,
@@ -168,6 +190,8 @@ pub struct AssemblyProblem<'a> {
     pub interface: InterfaceModel,
     /// Body pairs whose touching faces are always tied (glued, panel-mounted).
     pub bonded: Vec<(usize, usize)>,
+    /// Body pairs that a connector of the design joins, and the connector's name.
+    pub joined: Vec<(usize, usize, String)>,
     pub fasteners: Vec<Fastener>,
     /// Faces of two bodies closer than this (and facing each other) form an interface, mm.
     pub contact_distance: f64,
@@ -180,9 +204,11 @@ pub struct InterfaceReport {
     /// The second body (the slave side).
     pub b: usize,
     pub tied: bool,
-    /// The slave side's interface area, mm².
+    /// The area on this mesh, mm².
     pub area: f64,
-    /// The part of it that touches in the design (modelled gap ≤ the closed gap), mm².
+    /// The area in the geometry, mm².
+    pub exact_area: f64,
+    /// The part of the geometry's area that touches in the design ([`closed_gap`]), mm².
     pub closed_area: f64,
     /// The paired slave points that touch in the design (modelled gap ≤ the closed gap): where
     /// [`InterfaceReport::max_gap`] is measured. `0`: this interface measures no gap at all.
@@ -507,6 +533,7 @@ struct Interface {
     master: Vec<usize>,
     slave: Vec<usize>,
     pairs: Vec<NodePair>,
+    joint: joints::OnMesh,
 }
 
 struct PlacedFastener {
@@ -584,6 +611,7 @@ struct Model {
 pub(crate) fn solve_assembly_level(
     tools: &Toolchain,
     problem: &AssemblyProblem<'_>,
+    places: &[joints::Place],
     h: f64,
     local: &[LocalSize],
     curvature: Option<CurvatureSizing>,
@@ -676,6 +704,7 @@ pub(crate) fn solve_assembly_level(
     };
     let in_zone = place_fasteners(problem, &mut model, h)?;
     find_interfaces(problem, &mut model, &in_zone);
+    joints::measure(problem, &mut model, places, h, local)?;
     measure_shanks(problem, &mut model, h)?;
     check_held(problem, &model, &resolved.fixed)?;
     let region_areas: Vec<RegionAreas> = problem
@@ -897,10 +926,7 @@ fn check_problem(p: &AssemblyProblem<'_>) -> Result<(), FemError> {
         }
     }
     for f in &p.fasteners {
-        let (x, y) = match f.kind {
-            FastenerKind::PrintedScrew { screw, receiver } => (screw, receiver),
-            FastenerKind::Bolt { head, base, .. } => (head, base),
-        };
+        let (x, y) = f.kind.bodies();
         if x >= n || y >= n || x == y {
             return Err(FemError::invalid(format!(
                 "fastener `{}` does not join two bodies",
@@ -977,15 +1003,21 @@ fn place_fasteners(
                         in_zone[k] = true;
                     }
                 }
-                if zone_a.is_empty() || zone_b.is_empty() {
-                    return Err(FemError::Fastener {
-                        name: f.name.clone(),
-                        detail: format!(
-                            "its thread zone holds no {} surface (the screw does not sit in \
-                             its hole where the connector says)",
-                            if zone_a.is_empty() { "screw" } else { "hole" }
-                        ),
-                    });
+                for (zone, body, face) in [(&zone_a, screw, "screw"), (&zone_b, receiver, "hole")] {
+                    if zone.is_empty() {
+                        let lacking = joints::Lacking {
+                            fastener: f,
+                            body,
+                            along: [-tol, f.engaged + tol],
+                            radius: [0.0, f.radius + tol],
+                            face: &format!("the {face} surface in the thread zone"),
+                        };
+                        let detail = format!(
+                            "its thread zone holds no {face} surface (the screw does not sit in \
+                             its hole where the connector says)"
+                        );
+                        return Err(lacking.error(problem, h, |_, _| true, detail));
+                    }
                 }
             }
             FastenerKind::Bolt {
@@ -1019,18 +1051,31 @@ fn place_fasteners(
                         in_zone[k] = true;
                     }
                 }
-                if zone_a.is_empty() || zone_b.is_empty() {
-                    return Err(FemError::Fastener {
-                        name: f.name.clone(),
-                        detail: format!(
-                            "no {} surface found",
-                            if zone_a.is_empty() {
-                                "head-bearing (the clamped part's face under the head)"
-                            } else {
-                                "thread engagement (the base part's hole wall)"
-                            }
-                        ),
-                    });
+                let unit = |r: Vec3| scale(r, 1.0 / norm(r).max(1e-9));
+                if zone_a.is_empty() {
+                    let lacking = joints::Lacking {
+                        fastener: f,
+                        body: head,
+                        along: [-head_offset - 0.3, -head_offset + 0.3],
+                        radius: [hole_radius, head_radius],
+                        face: "the face under the head",
+                    };
+                    let detail = "no head-bearing (the clamped part's face under the head) \
+                                  surface found";
+                    let faces = |n: Vec3, _: Vec3| dot(n, f.axis) <= -0.9;
+                    return Err(lacking.error(problem, h, faces, detail.into()));
+                }
+                if zone_b.is_empty() {
+                    let lacking = joints::Lacking {
+                        fastener: f,
+                        body: base,
+                        along: [-0.1, f.engaged + 0.1],
+                        radius: [0.0, f.radius],
+                        face: "the thread engagement",
+                    };
+                    let detail = "no thread engagement (the base part's hole wall) surface found";
+                    let faces = |n: Vec3, r: Vec3| dot(n, unit(r)) <= -0.5;
+                    return Err(lacking.error(problem, h, faces, detail.into()));
                 }
             }
         }
@@ -1057,20 +1102,13 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
                 .collect()
         })
         .collect();
-    let index: Vec<NearestTriangles> = per_body
-        .iter()
-        .map(|ks| {
-            NearestTriangles::new(ks.iter().map(|&k| (k, facet_tri(nodes, &model.facets[k]))))
-        })
-        .collect();
     let boxes: Vec<Option<(Vec3, Vec3)>> = per_body
         .iter()
         .map(|ks| bbox_of(ks.iter().flat_map(|&k| facet_tri(nodes, &model.facets[k]))))
         .collect();
-    let facing = |k: usize, idx: &NearestTriangles| -> bool {
-        let f = &model.facets[k];
-        idx.nearest(f.centroid, d)
-            .is_some_and(|n| dot(f.normal, model.facets[n.id].normal) <= -OPPOSED_COS)
+    let of = |body: usize| {
+        let triangle = |&k: &usize| (k, facet_tri(nodes, &model.facets[k]));
+        per_body[body].iter().map(triangle)
     };
     for a in 0..nb {
         for b in a + 1..nb {
@@ -1080,19 +1118,18 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
             if (0..3).any(|k| ba.0[k] - d > bb.1[k] || bb.0[k] - d > ba.1[k]) {
                 continue;
             }
-            let slave: Vec<usize> = per_body[b]
-                .iter()
-                .copied()
-                .filter(|&k| facing(k, &index[a]))
-                .collect();
-            let master: Vec<usize> = per_body[a]
-                .iter()
-                .copied()
-                .filter(|&k| facing(k, &index[b]))
-                .collect();
-            if slave.is_empty() || master.is_empty() {
+            let (ka, ta) = joints::near(of(a), bb, d);
+            let (kb, tb) = joints::near(of(b), ba, d);
+            let overlaps = joints::overlaps(&ta, &tb, d);
+            if overlaps.is_empty() {
                 continue;
             }
+            let facets = |of: &dyn Fn(&joints::Overlap) -> usize| {
+                let used: BTreeSet<usize> = overlaps.iter().map(of).collect();
+                used.into_iter().collect::<Vec<_>>()
+            };
+            let master = facets(&|o| ka[o.a]);
+            let slave = facets(&|o| kb[o.b]);
             let master_idx = NearestTriangles::new(
                 master
                     .iter()
@@ -1135,6 +1172,7 @@ fn find_interfaces(problem: &AssemblyProblem<'_>, model: &mut Model, in_zone: &[
                 master,
                 slave,
                 pairs,
+                joint: joints::OnMesh::new(overlaps),
             });
         }
     }
@@ -1277,10 +1315,7 @@ fn check_held(
         join(i.a, i.b, &mut parent);
     }
     for f in &problem.fasteners {
-        let (x, y) = match f.kind {
-            FastenerKind::PrintedScrew { screw, receiver } => (screw, receiver),
-            FastenerKind::Bolt { head, base, .. } => (head, base),
-        };
+        let (x, y) = f.kind.bodies();
         join(x, y, &mut parent);
     }
     let mut held = vec![false; nb];
@@ -1313,7 +1348,7 @@ fn interface_report(
 ) -> InterfaceReport {
     let last = &results[steps - 1].displacement;
     let first = (steps == 2).then(|| &results[0].displacement);
-    let closed = CLOSED_GAP.min(problem.contact_distance / 3.0);
+    let closed = closed_gap(problem.contact_distance) + joints::ROUNDING;
     let rel = |u: &[Vec3], p: &NodePair| -> Vec3 {
         let mut um = [0.0; 3];
         for (n, w) in p.master.iter().zip(p.weights) {
@@ -1365,31 +1400,14 @@ fn interface_report(
             .map(|&(_, _, p)| p)
             .fold(0.0, f64::max)
     };
-    let area: f64 = i.slave.iter().map(|&k| model.facets[k].area).sum();
-    let mut closed_nodes: Vec<u32> = i
-        .pairs
-        .iter()
-        .filter(|p| p.g0 <= closed)
-        .map(|p| p.slave)
-        .collect();
-    let closed_points = closed_nodes.len();
-    closed_nodes.sort_unstable();
-    let closed_area: f64 = i
-        .slave
-        .iter()
-        .filter(|&&k| {
-            model.facets[k].nodes[..3]
-                .iter()
-                .all(|n| closed_nodes.binary_search(n).is_ok())
-        })
-        .map(|&k| model.facets[k].area)
-        .sum();
+    let closed_points = i.pairs.iter().filter(|p| p.g0 <= closed).count();
     InterfaceReport {
         a: i.a,
         b: i.b,
         tied: i.tied,
-        area,
-        closed_area,
+        area: i.joint.area,
+        exact_area: i.joint.exact_area,
+        closed_area: i.joint.closed_area,
         closed_points,
         max_gap,
         max_slip,
@@ -1486,38 +1504,55 @@ impl Engine {
         }
         let before = datum_cudss::usage();
         let start = Instant::now();
-        let scratch = self.scratch()?;
         let h = settings.mesh_size;
+        let places = joints::places(problem);
+        joints::check_joined(problem, &places)?;
+        let mut local_sizes = settings.local_sizes.clone();
+        local_sizes.extend(joints::local_sizes(problem, &places, h));
+        let scratch = self.scratch()?;
         let excl = settings.exclusion.distance(h);
         let r = settings.convergence.refinement;
-        let mut levels = Vec::with_capacity(2);
-        for (name, hh, factor) in [("h0", h, 1.0), ("h1", h * r, r)] {
+        let mut level = |name: &str, factor: f64, sizes: &[LocalSize]| {
             let dir = scratch.path().join(name);
             std::fs::create_dir_all(&dir)
                 .map_err(|e| FemError::io(format!("create {}", dir.display()), e))?;
-            let local: Vec<LocalSize> = settings
-                .local_sizes
-                .iter()
-                .map(|l| LocalSize {
-                    size: l.size * factor,
-                    ..*l
-                })
-                .collect();
-            levels.push(solve_assembly_level(
+            let scaled = |l: &LocalSize| LocalSize {
+                size: l.size * factor,
+                ..*l
+            };
+            let local: Vec<LocalSize> = sizes.iter().map(scaled).collect();
+            let level = solve_assembly_level(
                 &self.tools,
                 problem,
-                hh,
+                &places,
+                h * factor,
                 &local,
-                settings.curvature.at(hh, factor),
+                settings.curvature.at(h * factor, factor),
                 excl,
                 &settings.limits,
                 &dir,
                 classifier,
-            )?);
-        }
-        let mut levels = levels.into_iter();
-        let (Some(coarse), Some(refined)) = (levels.next(), levels.next()) else {
-            return Err(FemError::invalid("internal: an assembly level is missing"));
+            );
+            level.map_err(|mut e| {
+                if let FemError::JointUnderResolved { refine, .. } = &mut e {
+                    refine.iter_mut().for_each(|l| l.size /= factor);
+                }
+                e
+            })
+        };
+        let mut finer = 0;
+        let (coarse, refined) = loop {
+            let both = level("h0", 1.0, &local_sizes)
+                .and_then(|c| level("h1", r, &local_sizes).map(|r| (c, r)));
+            match both {
+                Err(FemError::JointUnderResolved { refine, .. })
+                    if finer < JOINT_REFINEMENTS && !refine.is_empty() =>
+                {
+                    finer += 1;
+                    local_sizes.extend(refine);
+                }
+                other => break other?,
+            }
         };
         let materials: Vec<&Material> = problem.bodies.iter().map(|b| b.material).collect();
         let convergence =
@@ -1562,6 +1597,7 @@ pub(crate) mod tests {
             case: &case,
             interface: InterfaceModel::Contact { friction: 0.3 },
             bonded: Vec::new(),
+            joined: Vec::new(),
             fasteners: Vec::new(),
             contact_distance,
         };
@@ -1587,6 +1623,7 @@ pub(crate) mod tests {
                 g0: play,
                 location: [0.0; 3],
             }],
+            joint: joints::OnMesh::default(),
         };
         let opened = StepResults {
             displacement: vec![[0.0; 3], [0.0, 0.0, 0.02]],
@@ -1804,12 +1841,14 @@ pub(crate) mod tests {
                 geometry: &self.geometry,
                 material: &self.material,
                 print: &self.print,
+                surface: &[],
             };
             AssemblyProblem {
                 bodies: vec![body; n],
                 case: &self.case,
                 interface,
                 bonded: Vec::new(),
+                joined: Vec::new(),
                 fasteners: Vec::new(),
                 contact_distance: 0.3,
             }
@@ -2019,8 +2058,9 @@ pub(crate) mod tests {
         for (degrees, joint) in [(0.0, true), (45.0, true), (46.0, false)] {
             let (sin, cos) = f64::to_radians(degrees).sin_cos();
             let mut post = block([-0.5, -0.5, 0.0], [1.0, 1.0, 4.0], [1, 1, 1]);
+            // Upright sides: a turned block's side would face the plate at 90° less the angle.
             for p in &mut post.nodes {
-                *p = [p[0], cos * p[1] - sin * p[2], sin * p[1] + cos * p[2] + 0.3];
+                p[2] += 0.3 + p[1] * sin / cos;
             }
             let plate = block([-4.0, -4.0, -1.0], [8.0, 8.0, 1.0], [16, 16, 1]);
             let parts = Parts::new(LoadCase::new("tilt"));

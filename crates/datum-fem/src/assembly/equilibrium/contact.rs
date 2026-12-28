@@ -358,6 +358,7 @@ mod tests {
             case: &crate::case::LoadCase::new("transverse"),
             interface: InterfaceModel::Tied,
             bonded: vec![],
+            joined: vec![],
             fasteners: vec![],
             contact_distance: 0.3,
         };
@@ -593,6 +594,30 @@ mod tests {
                             "a sliding joint does not settle: slope {slope}, the solver uses {used}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_post_on_a_plate_is_in_contact_with_its_whole_area_in_either_order() {
+        use crate::assembly::tests::{block, bodies, Parts};
+        let parts = Parts::new(crate::case::LoadCase::new("press"));
+        let problem = parts.problem(2, InterfaceModel::Contact { friction: 0.3 });
+        for (width, cells) in [(10.0, 3), (4.0, 2), (2.0, 1), (0.5, 1)] {
+            for plate_cells in [2, 5, 13] {
+                let plate = block([0.0; 3], [40.0, 40.0, 5.0], [plate_cells, plate_cells, 1]);
+                let post = block([13.0, 17.0, 5.0], [width, width, 10.0], [cells, cells, 2]);
+                for meshes in [vec![plate.clone(), post.clone()], vec![post, plate]] {
+                    let mut model = bodies(meshes);
+                    let no_thread = vec![false; model.facets.len()];
+                    find_interfaces(&problem, &mut model, &no_thread);
+                    let points = points(&model, &problem, 1.0).unwrap();
+                    let area: f64 = points.iter().map(|p| p.area).sum();
+                    assert!(
+                        (area - width * width).abs() < 1e-6,
+                        "a post of {width} mm on a plate of {plate_cells} elements: {area} mm²"
+                    );
                 }
             }
         }

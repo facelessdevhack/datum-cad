@@ -71,8 +71,8 @@ use datum_core::geom::{
     GeometryResult, Handle, PointClass,
 };
 use datum_fem::assembly::{
-    AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, AssemblyReported, AssemblySolution,
-    Body, Fastener, FastenerKind, InterfaceModel,
+    closed_gap, AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, AssemblyReported,
+    AssemblySolution, Body, Fastener, FastenerKind, InterfaceModel,
 };
 use datum_fem::{
     Analysis, Bound, Convergence, ConvergencePolicy, CurvatureRefinement, Engine, Extremum,
@@ -1049,6 +1049,18 @@ pub(crate) fn structural_assembly(
             f.force,
         );
     }
+    let deflection = 0.1 * closed_gap(case.contact_distance);
+    let mut surfaces: Vec<Vec<[[f64; 3]; 3]>> = Vec::with_capacity(case.members.len());
+    for m in &case.members {
+        let mesh = backend.triangulate(m.part, deflection).map_err(|e| {
+            GeometryError::new(format!(
+                "structural: the surface of member `{}`: {}",
+                m.name, e.message
+            ))
+        })?;
+        let corner = |i: u32| mesh.positions[i as usize];
+        surfaces.push(mesh.tris.iter().map(|t| t.map(corner)).collect());
+    }
     let materials: Vec<Material> = case
         .members
         .iter()
@@ -1123,6 +1135,7 @@ pub(crate) fn structural_assembly(
             geometry: &geometries[i],
             material: &materials[i],
             print: &prints[i],
+            surface: &surfaces[i],
         })
         .collect();
     let fasteners: Vec<Fastener> = case
@@ -1166,6 +1179,7 @@ pub(crate) fn structural_assembly(
             FemInterfaceModel::Tied => InterfaceModel::Tied,
         },
         bonded: case.bonded.clone(),
+        joined: case.joined.clone(),
         fasteners,
         contact_distance: case.contact_distance,
     };
@@ -1527,6 +1541,7 @@ fn assembly_report(a: &AssemblyAnalysis, rep: &AssemblyReported, run: FemRun) ->
                 b: i.b,
                 tied: i.tied,
                 area: i.area,
+                exact_area: i.exact_area,
                 closed_area: i.closed_area,
                 max_gap: gap.as_ref().map(extremum),
                 max_slip: other.map_or(i.max_slip, |c| c.max_slip.max(i.max_slip)),
@@ -1856,6 +1871,16 @@ pub(crate) fn map_error(e: FemError) -> FemOutcome {
             fastener: name,
             detail,
             mesh_size,
+        }),
+        FemError::JointUnderResolved { needed, .. } => {
+            indeterminate(FemIndeterminate::JointMissed {
+                detail: message,
+                needed: Some(needed),
+            })
+        }
+        FemError::JointOutOfReach { .. } => indeterminate(FemIndeterminate::JointMissed {
+            detail: message,
+            needed: None,
         }),
     }
 }

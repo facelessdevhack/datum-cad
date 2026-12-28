@@ -752,3 +752,69 @@ fn a_tied_split_part_with_its_screw_is_as_stiff_as_one_piece() {
         assert!(stdout.contains(want), "missing `{want}`:\n{all}");
     }
 }
+
+/// A beam on a 2 mm x 2 mm foot that stands on a plate, both parts clamped at their far ends and
+/// meshed with elements of 5 mm; the foot is `below` mm above the plate.
+fn footed_beam(connector: &str, below: &str, checks: &str) -> String {
+    format!(
+        r#"
+struct Seat {{ w: Length }}
+
+fn main() {{
+    process fdm {{ infill: 1.0 }};
+    let plate = box(40mm, 12mm, 2mm);
+    let foot = move(box(2mm, 2mm, 2mm - {below}), 27mm, 5mm, 2mm + {below});
+    let beam = fuse(move(box(80mm, 10mm, 8mm), 20mm, 1mm, 4mm), foot);
+    {connector}(
+        provide(plate.seat, Seat {{ w: 8mm }}, box(1mm, 1mm, 1mm)),
+        provide(beam.seat, Seat {{ w: 8mm }}, box(1mm, 1mm, 1mm))
+    );
+    let pair = assembly(plate, beam);
+    pair.material = petg;
+    let plate_wall = move(box(1mm, 30mm, 30mm), -1mm, -5mm, -5mm);
+    let beam_wall = move(box(1mm, 30mm, 30mm), 100mm, -5mm, -5mm);
+    let tip = move(box(1mm, 30mm, 20mm), 19mm, -5mm, 3mm);
+    let down = (0N, 0N, -20N);
+    let press = load_case(pair, [fixture(plate_wall), fixture(beam_wall)], [force(tip, down)], 5mm);
+{checks}
+    emit pair;
+}}
+"#
+    )
+}
+
+#[test]
+fn a_glued_foot_smaller_than_the_mesh_is_as_stiff_as_one_piece() {
+    let checks = "    let whole = fuse(plate, beam);
+    whole.material = petg;
+    let one = load_case(whole, [fixture(plate_wall), fixture(beam_wall)], [force(tip, down)], 1.5mm);
+    obligation(max_deflection(pair, press) <= 1.05 * max_deflection(whole, one), fdm);
+    obligation(max_deflection(whole, one) <= 1.05 * max_deflection(pair, press), fdm);";
+    let (_, file) = source("foot_glued", &footed_beam("glue", "0mm", checks));
+    // The one piece has sharp corners at its foot: its stress is not measured, its deflection is.
+    let (_, stdout, stderr) = run(&["simulate", file.to_str().unwrap()], None, &[]);
+    let passed = stdout
+        .lines()
+        .filter(|l| l.starts_with("PASS: max_deflection("));
+    assert_eq!(passed.count(), 2, "{TOOLS}:\n{stdout}\n{stderr}");
+}
+
+#[test]
+fn a_foot_smaller_than_the_mesh_loads_the_plate_that_it_stands_on() {
+    let (stdout, all, _) = simulate_passes("foot_resting", &footed_beam("rest", "0mm", ""));
+    let joint = "note: pair / press: joint `plate`–`beam`: contact, 4 mm² of an exact 4 mm² (";
+    assert!(stdout.contains(joint), "{all}");
+    // The plate bends as a cantilever of 28 mm under what the foot gives it, 5 N or more.
+    let plate = "note: pair / press: member `plate`: safety factor ";
+    assert!(number_after(&stdout, plate) < 5.0, "{all}");
+}
+
+#[test]
+fn a_connector_whose_parts_do_not_meet_is_not_measured() {
+    let (_, file) = source("foot_apart", &footed_beam("rest", "1mm", ""));
+    let (code, stdout, stderr) = run(&["simulate", file.to_str().unwrap()], None, &[]);
+    let all = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{all}");
+    assert!(all.contains("[W0810]"), "{all}");
+    assert!(all.contains("joins `plate` and `beam` (rest)"), "{all}");
+}

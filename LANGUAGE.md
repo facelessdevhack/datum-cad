@@ -2982,6 +2982,13 @@ fn main() {
   gap is the MODELLED gap (builders model the process's fit play in the geometry: a printed
   thread, a dovetail).
 
+  Both meshes must have every joint of the geometry: its area on each is compared with the exact
+  one. A joint narrower than an element, or one that a mesh lacks, is meshed finer by itself (three
+  elements across it; not a joint more than ten times as long as wide). A joint that a mesh still
+  lacks is `W0810` (INDETERMINATE) with the mesh size it needs, and so is
+  a connector whose members face each other nowhere within the contact distance. A member that the
+  load does not reach is named (`W0817`).
+
   *The joint model* (the last argument):
   - `contact()` (the default) / `contact(friction)`: surface contact —
     compression only, faces may open and slide; Coulomb friction 0.3 by default (printed PLA /
@@ -3022,8 +3029,8 @@ fn main() {
     analysed tied, its force unmeasured (a note).
 
   *Results* (the `datum simulate` notes, the obligations): per member the safety factor,
-  max von Mises and deflection; per joint its area (and the part touching in the design), the
-  largest GAP opening, slip and contact pressure; per fastener the preload reached and the force
+  max von Mises and deflection; per joint its area on the refined mesh, the exact one and the part
+  of it that touches in the design, the largest GAP opening, slip and contact pressure; per fastener the preload reached and the force
   under load. The headline row is the assembly's: the GOVERNING member's safety factor, the
   whole's max deflection — the deflection the LOAD causes (after the preload step: preloading
   squeezes the parts but is no deflection). `safety_factor(assembly, case)` is the minimum over
@@ -5249,8 +5256,9 @@ tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W
 failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region (or an assembly member's
 share of it) the mesh cannot resolve, `W0807` an assembly's contact solve not converged,
 `W0808` a `joint_gap` that measured nothing (no faces touching in the design), `W0809` a
-fastener the mesh could not preload; a warning that changes no verdict and no exit code: `W0816`
-singular edge peaks not counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
+fastener the mesh could not preload, `W0810` a joint that the mesh or the geometry lacks; warnings
+that change no verdict and no exit code: `W0816` singular edge peaks not counted in the safety
+factor, `W0817` a member that the load does not reach. Full entries: `docs/ERRORS.md` §4c.
 
 **Springs (E0830–E0851, W0830–W0834, §9.6)** — `E0830` stock or dimensions,
 `E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working

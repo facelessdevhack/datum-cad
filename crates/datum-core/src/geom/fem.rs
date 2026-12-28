@@ -819,6 +819,8 @@ pub struct FemAssemblyCase {
     pub interface: FemInterfaceModel,
     /// Member pairs that are always tied (glued, panel-mounted).
     pub bonded: Vec<(usize, usize)>,
+    /// Member pairs that a connector joins, and the connector's name.
+    pub joined: Vec<(usize, usize, String)>,
     /// Screws and bolts.
     pub fasteners: Vec<FemFastener>,
     /// Faces of two members closer than this (facing each other) are an interface, mm.
@@ -910,9 +912,11 @@ pub struct FemJointReport {
     pub b: usize,
     /// Tied instead of contact.
     pub tied: bool,
-    /// The interface's area, mm².
+    /// The interface's area on the refined mesh, mm².
     pub area: f64,
-    /// The part that touches in the design, mm².
+    /// Its area in the geometry, mm².
+    pub exact_area: f64,
+    /// The part of the geometry's area that touches in the design, mm².
     pub closed_area: f64,
     /// The largest opening of a touching point (envelope of both levels), mm; `None`
     /// when the joint measures no gap: it is tied (a tied face never opens) or no faces
@@ -958,6 +962,20 @@ pub struct FemAssemblyReport {
     /// The fasteners.
     pub fasteners: Vec<FemFastenerReport>,
 }
+
+impl FemAssemblyReport {
+    /// The names of the members that the load does not reach: they carry no stress at all.
+    pub fn unloaded(&self) -> Vec<&str> {
+        let stress = |m: &FemMemberReport| m.max_von_mises.value;
+        let largest = self.members.iter().map(stress).fold(0.0, f64::max);
+        let idle = |m: &&FemMemberReport| stress(m) <= FEM_NO_STRESS * largest;
+        let names = self.members.iter().filter(idle).map(|m| m.name.as_str());
+        names.collect()
+    }
+}
+
+/// A member with at most this share of the assembly's largest stress carries nothing.
+pub const FEM_NO_STRESS: f64 = 1e-9;
 
 /// One of the two external FEM tools.
 #[derive(
@@ -1049,6 +1067,13 @@ pub enum FemIndeterminate {
         detail: String,
         /// The mesh size of the level that could not apply it, mm.
         mesh_size: f64,
+    },
+    /// A joint of an assembly is missing from a mesh level, or from the geometry (`W0810`).
+    JointMissed {
+        /// Which joint, and what is there of it.
+        detail: String,
+        /// The mesh size that resolves it, mm; `None` when its faces are out of reach.
+        needed: Option<f64>,
     },
     /// The backend has no geometry kernel (the dependency-free stub): FEM needs the
     /// OCCT backend.
@@ -1259,6 +1284,12 @@ impl FemIndeterminate {
                  screw's free shank between its head and the hole must span at least half an \
                  element"
             ),
+            FemIndeterminate::JointMissed { needed, .. } => match needed {
+                Some(size) => format!("give the load case a mesh size of at most {size:.3} mm"),
+                None => "model the faces of the joint on each other (LANGUAGE.md §9.2, which \
+                         faces are joints), or take the connector out"
+                    .to_string(),
+            },
             FemIndeterminate::Timeout { .. } => {
                 "use a larger mesh size or raise the FEM timeout".to_string()
             }
@@ -1391,6 +1422,9 @@ impl fmt::Display for FemIndeterminate {
                 "fastener `{fastener}` got no preload at h = {mesh_size:.3} mm: {detail} — the \
                  joint would be analysed without its clamping"
             ),
+            FemIndeterminate::JointMissed { detail, .. } => {
+                write!(f, "{detail}: the force would not go through this joint")
+            }
             FemIndeterminate::ToolMissing {
                 tool,
                 searched,

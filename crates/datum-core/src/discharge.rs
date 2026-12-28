@@ -371,7 +371,13 @@ pub fn discharge_with(
     warnings.extend(
         fem_runs
             .values()
-            .filter_map(|r| fem_edge_peak_warning(design, r)),
+            .flat_map(|r| {
+                [
+                    fem_edge_peak_warning(design, r),
+                    fem_unloaded_warning(design, r),
+                ]
+            })
+            .flatten(),
     );
     DischargeReport {
         results,
@@ -2176,6 +2182,31 @@ pub fn fem_edge_peak_warning(design: &Design, run: &FemCaseRun) -> Option<crate:
     )
 }
 
+/// `W0817`: the members of a measured assembly case that the load does not reach. Their
+/// safety factor says nothing about them.
+pub fn fem_unloaded_warning(design: &Design, run: &FemCaseRun) -> Option<crate::diag::Diagnostic> {
+    let FemRunOutcome::Outcome(FemOutcome::Measured(r)) = &run.outcome else {
+        return None;
+    };
+    let members = r.assembly.as_ref()?.unloaded();
+    if members.is_empty() {
+        return None;
+    }
+    let span = design.fem_cases.get(run.id.0)?.span;
+    let one = members.len() == 1;
+    let message = format!(
+        "load case `{}` (part `{}`): the load does not reach member{} `{}`: {} no stress, and \
+         the safety factor says nothing about {}",
+        run.case,
+        run.part,
+        if one { "" } else { "s" },
+        members.join("`, `"),
+        if one { "it has" } else { "they have" },
+        if one { "it" } else { "them" },
+    );
+    Some(crate::diag::Diagnostic::warning(message, span).with_code("W0817"))
+}
+
 /// Discharge ONLY the FEM obligations of `design` against already-run load cases
 /// (`datum simulate`, which runs every case once for its table), in IR order. An
 /// obligation whose case has no run is INDETERMINATE (`W0804`), never a pass.
@@ -2244,7 +2275,7 @@ fn fem_indeterminate(
 }
 
 /// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`, `W0807`,
-/// `W0809`).
+/// `W0809`, `W0810`).
 pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
     match i {
         FemIndeterminate::NoKernel { .. }
@@ -2263,6 +2294,7 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         // A fastener the mesh could not preload: the mesh size, not the case, is at
         // fault — and a joint without its clamping is no measurement.
         FemIndeterminate::PreloadNotApplied { .. } => "W0809",
+        FemIndeterminate::JointMissed { .. } => "W0810",
     }
 }
 
