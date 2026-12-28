@@ -50,6 +50,7 @@ pub mod types;
 pub mod units;
 
 // IR.
+pub(crate) mod bought;
 pub mod build_chain;
 pub mod ir;
 pub mod seating;

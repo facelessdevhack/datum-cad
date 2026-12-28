@@ -4017,10 +4017,15 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   a plug's room, a bought servo); in a design with printed screws or mechanism joints, imports are
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
   References are assembled and checked like every part, shown in the global STEP, never printed,
-  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. A
-  `union(part, field)` that is moved as a whole is printed without the field; a hole that is cut with a
-  reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
-  not a reference).
+  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. The
+  mark counts where the marked solid stands, not for the shapes that it is put together from: the parts of a
+  marked `union` are references in that group, wherever the group is moved, and `attach` on the group, or on
+  one of them, fixes them; a part that the design also emits or assembles by itself is made, and so is a
+  moved copy of it outside of the group. An import is a reference wherever it is moved, its mirror image is a
+  part. A `union(part, field)` that is moved as a whole is printed without the field, and without an import in
+  it in any design (what is bought is in no print file); a `fuse` of both is one body, printed whole
+  (`W0492`); a hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part
+  (`E0782` when the second operand is not a reference).
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
   directly or through other reference geometry) is on that part from the start: it goes where the part
@@ -4034,7 +4039,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   body by itself: a part between two bought ones goes in between, and the bolts that hold the two
   together are put in after it, so they have to reach their thread.) Else the instructions name it in
   the step of its part, as the way in was checked with it in place (not what is only `attach`ed, which
-  may be the room a plug needs). What nothing fixes (it only rests somewhere, turns or slides: a
+  may be the room a plug needs). The step
+  that brings the later one of two joined parts says their joint, also where one of them is bought, or both
+  (but not of the place the machine stands in, and no bolts between two bought ones, which nobody puts in): a
+  bought one is brought by the part that it is on, by the base in the first step. What nothing fixes (it only rests somewhere, turns or slides: a
   battery in its tray, a workpiece) is a part like the others, with a step of its own. Reference geometry
   fixed to a part that is screwed in by turning is not followed round: the order is INDETERMINATE, unless
   it can go on later.

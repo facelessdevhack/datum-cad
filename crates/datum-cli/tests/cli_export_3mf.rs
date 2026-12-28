@@ -536,3 +536,131 @@ fn a_reexport_replaces_its_own_3mf_but_never_a_slicer_project() {
             .is_symlink());
     }
 }
+
+// Value: protects=a bought part is in no print file, also where it is moved together with a printed one (#264), and
+// a body fused from both is printed whole with a warning; fails_when=the question for a moved group leaves imports
+// out, or the fused body is printed without a word; why_new=only `reference(…)` was moved with a part; seam=
+// groups_as_printed; no_claim=the STEP, which shows it
+#[test]
+fn a_bought_part_that_is_moved_with_a_printed_one_is_not_printed() {
+    let dir = scratch("moved_import");
+    let plug = dir.join("plug.datum");
+    std::fs::write(
+        &plug,
+        "fn main() { process fdm; emit box(12mm, 10mm, 10mm); }",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = export(&plug, &dir.join("plug"));
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let step = std::fs::read_dir(dir.join("plug"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "step"))
+        .expect("the STEP");
+    std::fs::copy(step, dir.join("plug.step")).unwrap();
+    let beside = "move(plug, 40mm, 0mm, 0mm)";
+    let cases = [
+        (
+            format!("move(union(a, {beside}), 0mm, 0mm, 5mm)"),
+            1000.0,
+            false,
+        ),
+        (format!("assembly(a, {beside})"), 1000.0, false),
+        (
+            "fuse(a, move(plug, 5mm, 0mm, 0mm))".to_string(),
+            1700.0,
+            true,
+        ),
+    ];
+    for (i, (emit, volume, warned)) in cases.into_iter().enumerate() {
+        let src = dir.join(format!("bought{i}.datum"));
+        let source = format!(
+            "import_geometry plug \"plug.step\";
+            fn main() {{ process fdm; let a = box(10mm, 10mm, 10mm); emit {emit}; }}"
+        );
+        std::fs::write(&src, source).expect("write source");
+        let out = dir.join(format!("out{i}"));
+        let (code, stdout, stderr) = export(&src, &out);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        assert_eq!(printed(&out), [volume], "{emit}");
+        assert_eq!(stderr.contains("W0492"), warned, "{emit}\n{stderr}");
+    }
+}
+
+/// The volumes of all objects in the 3MF files that were exported to `out`.
+fn printed(out: &Path) -> Vec<f64> {
+    let found = std::fs::read_dir(out).unwrap().map(|f| f.unwrap().path());
+    let is_3mf = |p: &PathBuf| p.extension().is_some_and(|e| e == "3mf");
+    let volumes = |file: PathBuf| -> Vec<f64> {
+        let bytes = std::fs::read(file).expect("3mf");
+        let model = String::from_utf8(unzip(&bytes)["3D/3dmodel.model"].clone()).unwrap();
+        let (objects, _) = read_model(&model);
+        objects.iter().map(|o| o.volume().round()).collect()
+    };
+    found.filter(is_3mf).flat_map(volumes).collect()
+}
+
+// Value: protects=whether a body is bought is asked of the way to it, not of its shape: the same one is made in a
+// moved copy, an import under a mirror is made and beside it is not, and a bought block in a `union` inside a `fuse`
+// is told; fails_when=the group is looked through shape by shape, so a made part is in no print and a volume that
+// is proven to be too large is open; why_new=each shape stood in one place only; seam=bought::Way; no_claim=-
+#[test]
+fn the_same_body_is_bought_in_one_place_and_made_in_another() {
+    let dir = scratch("bought_here_made_there");
+    let block = "box(10mm, 10mm, 10mm)";
+    std::fs::write(
+        dir.join("plug.datum"),
+        "fn main() { process fdm; emit box(12mm, 10mm, 10mm); }",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = export(&dir.join("plug.datum"), &dir.join("plug"));
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    std::fs::rename(dir.join("plug/box.step"), dir.join("plug.step")).unwrap();
+    let copy = format!(
+        "let a = {block};
+        let c = move({block}, 40mm, 0mm, 0mm);
+        let copy = move(union(a, c), 0mm, 0mm, 30mm);
+        obligation(volume(copy) <= LIMIT * 1mm * 1mm * 1mm, fdm);
+        emit assembly(reference(union(a, move({block}, 20mm, 0mm, 0mm))), copy);"
+    );
+    let half =
+        format!("let half = move(union(plug, move({block}, 40mm, 0mm, 0mm)), 10mm, 0mm, 0mm);");
+    let fused = format!(
+        "let right = move({block}, 20mm, 0mm, 0mm);
+        let bridge = move(box(20mm, 10mm, 4mm), 5mm, 0mm, 3mm);
+        emit fuse(bridge, union({block}, reference(right)));"
+    );
+    let cases: [(String, i32, &[f64], &str); 5] = [
+        (copy.replace("LIMIT", "2500"), 0, &[2000.0], ""),
+        (copy.replace("LIMIT", "1500"), 1, &[], "violates required"),
+        (
+            format!("{half} emit mirror(half, 1, 0, 0);"),
+            0,
+            &[2200.0],
+            "",
+        ),
+        // (One part with both: the plug is bought in the half that is only moved.)
+        (
+            format!("{half} emit move(union(half, mirror(half, 1, 0, 0)), 0mm, 0mm, 5mm);"),
+            0,
+            &[3200.0],
+            "",
+        ),
+        (fused, 0, &[2400.0], "this one is bought"),
+    ];
+    for (i, (body, exit, volumes, said)) in cases.into_iter().enumerate() {
+        let src = dir.join(format!("case{i}.datum"));
+        let source =
+            format!("import_geometry plug \"plug.step\";\nfn main() {{ process fdm; {body} }}");
+        std::fs::write(&src, source).expect("write source");
+        let out = dir.join(format!("out{i}"));
+        let (code, stdout, stderr) = export(&src, &out);
+        let told = format!("{body}\n{stdout}\n{stderr}");
+        assert_eq!(code, Some(exit), "{told}");
+        assert!(told.contains(said), "{told}");
+        if exit == 0 {
+            assert_eq!(printed(&out), volumes, "{told}");
+            assert_eq!(told.contains("W0492"), !said.is_empty(), "{told}");
+        }
+    }
+}

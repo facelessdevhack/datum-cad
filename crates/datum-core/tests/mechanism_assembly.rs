@@ -939,3 +939,119 @@ fn main() {
 "#;
     accepted(own);
 }
+
+// Value: protects=the mark of a group makes its parts bought, and `attach` and `place` take one of them; a part that
+// the design also has by itself, and a copy of one, stay made (#378); fails_when=the mark is asked on the shape
+// alone, or it is put on the shape for all that is made from it; why_new=a mark on a group counted for the group
+// only; seam=Design::is_reference; no_claim=the order (bought_parts.rs)
+#[test]
+fn a_part_of_a_group_marked_as_a_whole_is_bought() {
+    let source = |note: &str, members: &str| {
+        format!(
+            r#"
+struct S {{ d: Length }}
+fn main() {{
+    process fdm;
+    let plate = box(20mm, 20mm, 5mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 5mm);
+    let one = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 7mm);
+    let two = move(box(4mm, 4mm, 4mm), 8mm, 0mm, 7mm);
+    let note = reference(union(one, two));
+    attach(provide(plate.top, S {{ d: 1mm }}, at), provide({note}.under, S {{ d: 1mm }}, at));
+    emit assembly({members});
+}}
+"#
+        )
+    };
+    let bought = |d: &datum_core::ir::Design| -> Vec<bool> {
+        let graph = build_graph(d);
+        graph
+            .parts
+            .iter()
+            .map(|p| d.is_reference(p.shape))
+            .collect()
+    };
+    let grouped = accepted(&source("note", "plate, note"));
+    assert_eq!(bought(&grouped), [false, true, true]);
+    let one = accepted(&source("one", "plate, note"));
+    assert_eq!(bought(&one), [false, true, true]);
+    let copy = accepted(&source("note", "plate, note, move(one, 0mm, 30mm, 0mm)"));
+    assert_eq!(bought(&copy), [false, true, true, false]);
+    let by_itself = accepted(&source("note", "plate, note, one"));
+    assert_eq!(bought(&by_itself), [false, false, true]);
+    let refused = source("one", "plate, note, one");
+    assert!(
+        codes(&refused).contains(&"E0782".to_string()),
+        "{:?}",
+        codes(&refused)
+    );
+}
+
+// Value: protects=`attach` and `place` ask of the part that is there: one that only a marked group has is bought, also
+// where that group is moved, or in no deliverable at all; one that is made there is refused; fails_when=the group's
+// mark is looked for on the member's own shape; why_new=the group stood unmoved; seam=bought::Way; no_claim=-
+#[test]
+fn a_part_of_a_marked_group_is_attached_and_placed_also_where_the_group_is_moved() {
+    let source = |what: &str, emits: &str| {
+        format!(
+            r#"
+struct S {{ d: Length }}
+fn main() {{
+    process fdm;
+    let plate = box(20mm, 20mm, 5mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 5mm);
+    let one = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 7mm);
+    let two = move(box(4mm, 4mm, 4mm), 8mm, 0mm, 7mm);
+    let note = reference(union(one, two));
+    {what}
+    {emits}
+}}
+"#
+        )
+    };
+    let attach =
+        "attach(provide(plate.top, S { d: 1mm }, at), provide(one.under, S { d: 1mm }, at));";
+    let moved = accepted(&source(
+        attach,
+        "emit assembly(plate, move(note, 0mm, 30mm, 0mm));",
+    ));
+    let graph = build_graph(&moved);
+    assert_eq!(graph.edges.len(), 1, "{graph:?}");
+    assert!(moved.is_reference(graph.parts[1].shape));
+    accepted(&source(attach, "emit plate;"));
+    accepted(&source("place(one);", "emit assembly(plate, note);"));
+    // (A copy of the part that the plate is not joined to is its own.)
+    accepted(&source(
+        attach,
+        "emit assembly(plate, move(note, 0mm, 30mm, 0mm)); emit move(one, 0mm, 0mm, 9mm);",
+    ));
+    // (The mark holds what is bought; a part that the design also has by itself needs a joint of its own.)
+    let own = accepted(&source(
+        "attach(provide(plate.top, S { d: 1mm }, at), provide(note.under, S { d: 1mm }, at));",
+        "emit assembly(plate, note, one);",
+    ));
+    let edges = build_graph(&own).edges;
+    let edges: Vec<(usize, usize)> = edges.iter().map(|e| (e.a, e.b)).collect();
+    assert_eq!(edges, [(0, 2)]);
+    for (what, emits, code) in [
+        (
+            attach,
+            "emit assembly(plate, move(one, 0mm, 30mm, 0mm));",
+            "E0782",
+        ),
+        (
+            attach,
+            "emit assembly(plate, move(union(one, box(1mm, 1mm, 1mm)), 0mm, 30mm, 0mm));",
+            "E0782",
+        ),
+        ("place(one);", "emit assembly(plate, note, one);", "E0783"),
+        (
+            "place(move(one, 1mm, 0mm, 0mm));",
+            "emit assembly(plate, note);",
+            "E0783",
+        ),
+    ] {
+        let found = codes(&source(what, emits));
+        assert!(found.contains(&code.to_string()), "{emits} {found:?}");
+    }
+}
