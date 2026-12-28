@@ -1,13 +1,18 @@
 //! Numbers with a radius, and rigid motions made of them: every result holds the exact result for
 //! every value the operands stand for, rounding included.
 //!
-//! `c ± r` stands for all reals within `r` of `c`. A sum or product rounds its middle by at most
-//! `EPS·|c|`, which goes into the radius; [`up`] covers the rounding of the radius itself. Only
-//! `+ − × ÷` of IEEE numbers are used, sine and cosine too, so the result is the same everywhere.
+//! `c + s·x ± r` stands for all reals within `r` of `c + s·x`, for each `x` with `|x| ≤ HALF`: a
+//! number that changes along a way, `x` the place on it. What changes alike in two of them cancels,
+//! which it does not in intervals. A sum or product rounds `c` and `s` by at most `EPS` of what is
+//! added up, which goes into the radius, as does `x²`; [`up`] covers the rounding of the radius
+//! itself. Only `+ − × ÷` of IEEE numbers are used, sine and cosine too, so the result is the same
+//! everywhere.
 
 use crate::assembly::Transform;
 use std::ops::{Add, Mul, Neg, Sub};
 
+/// How far `x` goes to both sides: half a piece of a way, and a little more at its ends.
+pub(super) const HALF: f64 = 0.55;
 /// Twice the largest relative error of one rounding.
 const EPS: f64 = f64::EPSILON;
 
@@ -16,30 +21,40 @@ pub(super) fn up(x: f64) -> f64 {
     x * (1.0 + 4096.0 * EPS) + f64::MIN_POSITIVE
 }
 
-/// All reals within `r` of `c`.
+/// All reals within `r` of `c + s·x`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Num {
     pub(super) c: f64,
+    pub(super) s: f64,
     pub(super) r: f64,
 }
 
 impl Num {
-    pub(super) const ZERO: Num = Num { c: 0.0, r: 0.0 };
-    pub(super) const ONE: Num = Num { c: 1.0, r: 0.0 };
+    pub(super) const ZERO: Num = Num::line(0.0, 0.0, 0.0);
+    pub(super) const ONE: Num = Num::line(1.0, 0.0, 0.0);
     /// A sine or cosine nothing is known about.
-    const ANY: Num = Num { c: 0.0, r: 1.0 };
+    const ANY: Num = Num::line(0.0, 0.0, 1.0);
+
+    pub(super) const fn line(c: f64, s: f64, r: f64) -> Num {
+        Num { c, s, r }
+    }
 
     pub(super) fn within(c: f64, r: f64) -> Num {
-        Num { c, r }
+        Num::line(c, 0.0, r)
     }
 
     pub(super) fn exact(c: f64) -> Num {
-        Num { c, r: 0.0 }
+        Num::line(c, 0.0, 0.0)
     }
 
     /// The largest absolute value.
     pub(super) fn size(self) -> f64 {
-        up(self.c.abs() + self.r)
+        up(self.c.abs() + self.spread())
+    }
+
+    /// How far from `c`.
+    pub(super) fn spread(self) -> f64 {
+        up(self.s.abs() * HALF + self.r)
     }
 
     pub(super) fn low(self) -> f64 {
@@ -47,19 +62,17 @@ impl Num {
     }
 
     pub(super) fn high(self) -> f64 {
-        let h = self.c + self.r;
+        let h = self.c + self.spread();
         h + (h.abs() * EPS + f64::MIN_POSITIVE)
     }
 
     /// Sine and cosine. The middle is brought to within 45° of a quarter turn `k` and the series
     /// are summed there to the powers 19 and 18; what they leave is below `0.8²⁰/20! < 1e-20`.
-    /// Away from the middle neither changes by more than its slope `|cos|·r` and `|sin|·r²/2`.
+    /// From there `sin(c + d) = sin c + cos c·d ± d²/2` and `cos(c + d) = cos c − sin c·d ± d²/2`.
     pub(super) fn sin_cos(self) -> (Num, Num) {
-        const QUARTER: Num = Num {
-            c: std::f64::consts::FRAC_PI_2,
-            r: 6.2e-17,
-        };
-        if !(self.r < 1.0 && self.c.abs() < 1e6) {
+        const QUARTER: Num = Num::line(std::f64::consts::FRAC_PI_2, 0.0, 6.2e-17);
+        let far = self.spread();
+        if !(far < 1.0 && self.c.abs() < 1e6) {
             return (Num::ANY, Num::ANY);
         }
         let k = (self.c / QUARTER.c).round();
@@ -81,25 +94,25 @@ impl Num {
             _ => (-c, s),
         };
         let wide = |of: Num, slope: Num| {
-            let r = of.r + slope.size() * self.r + of.size() * self.r * self.r;
-            Num::within(of.c, up(r))
+            let r = of.r + slope.size() * self.r + (slope.r + EPS) * self.s.abs() + far * far / 2.0;
+            Num::line(of.c, slope.c * self.s, up(r))
         };
-        (wide(s, c), wide(c, s))
+        (wide(s, c), wide(c, -s))
     }
 }
 
 impl Neg for Num {
     type Output = Num;
     fn neg(self) -> Num {
-        Num::within(-self.c, self.r)
+        Num::line(-self.c, -self.s, self.r)
     }
 }
 
 impl Add for Num {
     type Output = Num;
     fn add(self, o: Num) -> Num {
-        let c = self.c + o.c;
-        Num::within(c, up(self.r + o.r + EPS * c.abs()))
+        let (c, s) = (self.c + o.c, self.s + o.s);
+        Num::line(c, s, up(self.r + o.r + EPS * (c.abs() + s.abs())))
     }
 }
 
@@ -119,15 +132,20 @@ impl Mul for Num {
 
 /// The sum of the products of `pairs` (at most a few hundred).
 pub(super) fn dot(pairs: impl IntoIterator<Item = (Num, Num)>) -> Num {
-    let (mut c, mut r, mut all, mut n) = (0.0, 0.0, 0.0, 0.0);
+    let (mut c, mut s, mut r, mut all, mut n) = (0.0, 0.0, 0.0, 0.0, 1.0);
     for (a, b) in pairs {
-        let p = a.c * b.c;
+        let (p, q, t) = (a.c * b.c, a.c * b.s, a.s * b.c);
         c += p;
-        all += p.abs();
-        r += a.c.abs() * b.r + a.r * (b.c.abs() + b.r);
+        s += q + t;
+        all += p.abs() + q.abs() + t.abs();
+        let (x, y) = (
+            a.c.abs() + a.s.abs() * HALF,
+            b.c.abs() + b.s.abs() * HALF + b.r,
+        );
+        r += x * b.r + a.r * y + (a.s * b.s).abs() * (HALF * HALF);
         n += 1.0;
     }
-    Num::within(c, up(r + n * EPS * all))
+    Num::line(c, s, up(r + n * EPS * all))
 }
 
 /// A rigid motion: the three rows of its turn, each with its shift behind it.
@@ -200,9 +218,13 @@ mod tests {
             let at = f64::from(i) * 0.01237;
             for r in [0.0, 1e-9, 1e-3, 0.4, 2.0] {
                 let (s, c) = Num::within(at, r).sin_cos();
+                let way = Num::line(at, r, 0.0).sin_cos();
                 for k in -4..=4 {
                     let x = at + r * f64::from(k) / 4.0;
-                    for (n, v) in [(s, x.sin()), (c, x.cos())] {
+                    let on = |n: Num| Num::within(n.c + n.s * f64::from(k) / 8.0, n.r);
+                    let y = at + r * f64::from(k) / 8.0;
+                    let ways = [(on(way.0), y.sin()), (on(way.1), y.cos())];
+                    for (n, v) in [(s, x.sin()), (c, x.cos())].into_iter().chain(ways) {
                         assert!(
                             n.low() - 1e-15 <= v && v <= n.high() + 1e-15,
                             "{at} ± {r}: {n:?} without {v}"

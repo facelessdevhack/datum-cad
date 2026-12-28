@@ -21,11 +21,11 @@
 //!
 //! *One piece* (`proof::piece`). `p(x) = a + x·v` is the straight line from one solved position to
 //! the next. `B` is the box of all `z` within `room` of it, and `J` below is the matrix anywhere in
-//! `B`: its radius is what a turn by the size of `B` does to sines and cosines times the arms behind
-//! them.
+//! `B`: how far it is from its middle is what a turn by the size of `B` does to sines and cosines,
+//! times the arms behind them.
 //! 1. A pose `z` in `B` on the slice `x` with gaps `|F_S(z)| ≤ g` has `z−p = (1−CJ)(z−p) − C·F_S(p) +
-//!    C·F_S(z)` (mean value), and `F_S(p(x)) = F_S(p(½)) + J·v·(x−½)`. So `|z−p| ≤ along +
-//!    |1−CJ|·|z−p|` with `along = |C·F_S(p(½))| + ½|C·J·v| + |C|·g`.
+//!    C·F_S(z)` (mean value). So `|z−p| ≤ along + |1−CJ|·|z−p|` with `along = |C·F_S(p(x))| +
+//!    |C|·g`, the first over all `x`: it is about an eighth of what the square of the length bends.
 //! 2. It is checked that `along + |1−CJ|·room < room`. Then (Krawczyk) every slice has exactly one
 //!    pose with `F_S = 0` in `B`, they form a smooth line, and every pose with gaps up to `g` is
 //!    strictly inside of `B`: a motion with such gaps that is in `B` at `a` cannot leave it before `b`.
@@ -285,6 +285,20 @@ impl<'a> Way<'a> {
         while at.t() != to {
             let left = (to - at.t()).abs();
             h = h.min(left);
+            // Before the drive is followed in ever smaller steps: it may be about to turn back.
+            if h < left && h <= whole * COARSE && around_from != out.len() {
+                match self.around(&at, (dir, to), ranged, came) {
+                    Around::On(p, d) => {
+                        h = (p.b.t() - at.t()).abs();
+                        came = Some((p.by, d));
+                        at = p.b.clone();
+                        out.push(*p);
+                        continue;
+                    }
+                    Around::Ends(stop) => return (out, Some(stop)),
+                    Around::Unknown => around_from = out.len(),
+                }
+            }
             let end = if h >= left { to } else { at.t() + dir * h };
             if self.solved >= self.work {
                 let why = Fail::Unsure(Why::OutOfWork);
@@ -293,8 +307,8 @@ impl<'a> Way<'a> {
             let fail = match self.step(&at, t, end, ranged) {
                 Ok(p) => {
                     at = p.b.clone();
+                    h *= (0.8 / p.load.max(1e-9)).clamp(0.5, 4.0);
                     out.push(p);
-                    h *= 2.0;
                     (shown, doubt, came) = (None, None, None);
                     continue;
                 }
@@ -303,37 +317,25 @@ impl<'a> Way<'a> {
             match fail {
                 Fail::Shown(_) => shown = Some(self.stop(fail, None, (at.t(), end), &at.z)),
                 Fail::Unsure(why) => doubt = Some(why),
-                Fail::TooLong if h <= whole * COARSE && around_from != out.len() => {
-                    match self.around(&at, dir, ranged, came) {
-                        Around::On(p, d) => {
-                            h = (p.b.t() - at.t()).abs();
-                            came = Some((p.by, d));
-                            at = p.b.clone();
-                            out.push(*p);
-                            continue;
-                        }
-                        Around::Ends(stop) => return (out, Some(stop)),
-                        Around::Unknown => around_from = out.len(),
-                    }
-                }
                 Fail::TooLong => {}
             }
             if h <= FINE {
                 let last = || self.stop(fail, doubt, (at.t(), end), &at.z);
                 return (out, Some(shown.unwrap_or_else(last)));
             }
-            h /= 2.0;
+            h = (h / 2.0).max(FINE.min(h));
         }
         (out, None)
     }
 
     /// The way on from `at` where the drive does not number the poses. `came`: the coordinate that
     /// did so far, and its step with its sense. Without it both sides of `at` are looked at: the
-    /// drive goes on to at most one of them, or `at` is where it turns.
+    /// drive goes on to at most one of them, or `at` is where it turns. `way`: the sense of the drive
+    /// and where it is to go.
     fn around(
         &mut self,
         at: &Station,
-        dir: f64,
+        way: (f64, f64),
         ranged: bool,
         came: Option<(usize, f64)>,
     ) -> Around {
@@ -347,7 +349,7 @@ impl<'a> Way<'a> {
         };
         let (mut on, mut ahead, mut barred) = (Vec::new(), 0.0_f64, None);
         for d in sides {
-            match self.side(at, (by, d), dir, ranged) {
+            match self.side(at, (by, d), way, ranged) {
                 Side::Ahead(p, d) => on.push((p, d)),
                 Side::Behind(most) => ahead = ahead.max(most),
                 Side::Barred(why) => barred = Some(why),
@@ -359,7 +361,7 @@ impl<'a> Way<'a> {
                 why,
                 shown: true,
                 after: at.t(),
-                before: at.t() + dir * ahead,
+                before: at.t() + way.0 * ahead,
             })
         };
         match (on.pop(), on.is_empty()) {
@@ -369,7 +371,13 @@ impl<'a> Way<'a> {
         }
     }
 
-    fn side(&mut self, at: &Station, (by, mut d): (usize, f64), dir: f64, ranged: bool) -> Side {
+    fn side(
+        &mut self,
+        at: &Station,
+        (by, mut d): (usize, f64),
+        (dir, to): (f64, f64),
+        ranged: bool,
+    ) -> Side {
         let t = self.machine.size();
         while d.abs() > 1e-9 && self.solved < self.work {
             match self.step(at, by, at.z[by] + d, ranged) {
@@ -381,7 +389,8 @@ impl<'a> Way<'a> {
                     } else {
                         (rate.high(), -rate.low())
                     };
-                    if gain.low() > 0.0 && back <= HITCH.min(gain.low()) {
+                    let short = (to - p.b.t()) * dir > 0.0;
+                    if short && gain.low() > 0.0 && back <= HITCH.min(gain.low()) {
                         return Side::Ahead(Box::new(p), d);
                     }
                     if gain.high() < 0.0 && on <= 10.0 * FINE {

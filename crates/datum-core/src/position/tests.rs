@@ -240,6 +240,7 @@ struct Tally {
     tight: usize,
     solved: Vec<usize>,
     seconds: f64,
+    others: [f64; 3],
     outside: Vec<String>,
 }
 
@@ -258,7 +259,7 @@ impl Tally {
         });
         eprintln!(
             "{what}: {} ways, whole {}, turned back {}, undecided {} (close, loose, other: \
-             {least:?}), tight {} of {n}, solved median {} most {}, outside {}, proving took {:.3} s",
+             {least:?}), tight {} of {n}, solved median {} most {}, outside {}, proving took {:.3} s {:?}",
             self.ways,
             self.whole,
             self.turned_back,
@@ -267,7 +268,8 @@ impl Tally {
             s.get(n / 2).copied().unwrap_or(0),
             s.last().copied().unwrap_or(0),
             self.outside.len(),
-            self.seconds
+            self.seconds,
+            self.others
         );
         assert!(
             self.outside.is_empty(),
@@ -283,8 +285,10 @@ const NEAR: f64 = 1e-9;
 
 /// Prove the way of `l` over `range` and hold everything that is proven against the formula.
 fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random) {
+    let clock = std::time::Instant::now();
     let design = design_of(&l.source());
     let graph = build_graph(&design);
+    tally.others[0] += clock.elapsed().as_secs_f64();
     tally.ways += 1;
     let clock = std::time::Instant::now();
     let way = Way::prove(&design, &graph, (l.drive(), range), &[], &[(0, 2)], 20_000);
@@ -341,6 +345,9 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
             }
         }
     }
+    if way.solved() > 1500 && std::env::var("DATUM_LINKAGES").is_ok() {
+        eprintln!("{} solved: {l:?} {range:?}", way.solved());
+    }
     let (lo, hi) = way.covers().expect("a way");
     for (stop, end, to) in [(way.low, lo, range.0), (way.high, hi, range.1)] {
         let Some(stop) = stop else {
@@ -388,12 +395,14 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
     };
     let distance = way.distance(&a, &b, window, good).expect("a distance");
     let angle = way.angle(&a, &b, window, near).expect("an angle");
+    tally.others[1] += clock.elapsed().as_secs_f64();
     tally.tight += usize::from(good(&distance) && near(&angle));
     tally.solved.push(way.solved());
     let line = [random.between(-1.0, 1.0), random.between(-1.0, 1.0), 0.0];
     let known = |t: &Travel| t.back.1 - t.back.0 <= 0.05 && t.on.1 - t.on.0 <= 0.05;
     let travel = way.travel(&a, &b, line, window, known);
     let travel = travel.expect("a travel");
+    tally.others[2] += clock.elapsed().as_secs_f64();
     let size = line[0].hypot(line[1]);
     let (mut most, mut least, mut back, mut on) = (f64::MIN, f64::MAX, 0.0_f64, 0.0_f64);
     for k in 0..=400 {
@@ -484,9 +493,34 @@ fn a_slider_crank_is_where_the_formula_says() {
 }
 
 #[test]
-fn debug_one() {
-    let l = FourBar { ground: 74.2985320549051, crank: 44.19802380357428, rod: 64.76927468380933, rocker: 117.23387967057839, drawn: -1.2709985815893572, side: 1.0 };
-    let mut tally = Tally::default();
-    hold(&l, (-0.1, 2.64221019679602), &mut tally, &mut Random(12345));
-    tally.checked("one");
+fn debug_machines() {
+    let read = |f: &str| std::fs::read_to_string(format!("{}/tmp/agent-usable/ev/{f}", std::env::var("HOME").unwrap())).unwrap();
+    let carrier = design_of(&read("open/carry-datum/transfer.datum"));
+    let gripper = design_of(&read("quality/grip-datum/gripper.datum"));
+    let deg = 1f64.to_radians();
+    let place = |member, x, y, z| Place { member, frame: Transform::translation(x, y, z) };
+    for (d, range, pairs) in [
+        (&carrier, (-2.5 * deg, 133.26 * deg), vec![(place(0, -45.0, 0.0, 32.0), place(3, -45.0, 0.0, 32.0))]),
+        (&gripper, (0.0, 25.0), vec![(place(0, 10.0, 0.0, 24.0), place(3, 10.0, 0.0, 24.0)), (place(0, -10.0, 0.0, 24.0), place(2, -10.0, 0.0, 24.0))]),
+    ] {
+        let graph = build_graph(d);
+        for (a, b) in pairs {
+            let clock = std::time::Instant::now();
+            let mut way = Way::prove(d, &graph, (0, range), &[], &[(a.member, b.member)], 20_000).unwrap_or_else(|s| panic!("{s:?}"));
+            let t0 = clock.elapsed();
+            eprintln!("way {:?} {:?} {:?} gap {:e} solved {} pieces {} unknowns {} equations {} in {t0:?}", way.covers(), way.low, way.high, way.gap(), way.solved(), way.pieces.len(), way.machine.size(), way.machine.equations());
+            let loads: Vec<String> = way.pieces.iter().step_by(12).map(|p| format!("{:.2}/{:.4}", p.load, p.b.t() - p.a.t())).collect();
+            eprintln!("{loads:?}");
+            let f = 0.05 * deg;
+            let angle = way.angle(&a, &b, range, |e| e.greatest.bound - e.greatest.seen <= f);
+            eprintln!("angle {angle:?} solved {} in {:?}", way.solved(), clock.elapsed());
+            let distance = way.distance(&a, &b, range, |e| e.greatest.bound - e.greatest.seen <= 0.05 && e.least.seen - e.least.bound <= 0.05);
+            eprintln!("distance {distance:?} solved {} in {:?}", way.solved(), clock.elapsed());
+            let end = way.distance(&a, &b, (range.1, range.1), |_| false);
+            eprintln!("at the end {end:?} solved {}", way.solved());
+            let line = if a.frame.trans[0] < 0.0 && b.member == 2 { [-1.0, 0.0, 0.0] } else { [1.0, 0.0, 0.0] };
+            let travel = way.travel(&a, &b, line, range, |t| t.back.1 <= 0.0);
+            eprintln!("travel {travel:?} solved {} in {:?}", way.solved(), clock.elapsed());
+        }
+    }
 }

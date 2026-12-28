@@ -2,7 +2,7 @@
 //! straight line between its ends the coordinates stay. The argument is in [`super`].
 
 use super::chain::{Machine, ARM_MM};
-use super::number::{dot, up, Num};
+use super::number::{dot, up, Num, HALF};
 use super::Why;
 use nalgebra::DMatrix;
 
@@ -44,6 +44,8 @@ pub(super) struct Piece {
     pub(super) bend: Vec<f64>,
     /// The largest gap the equations not solved for can show.
     pub(super) gap: f64,
+    /// How much of what the proof can bear this length takes: it grows with the length.
+    pub(super) load: f64,
 }
 
 impl Piece {
@@ -65,11 +67,11 @@ impl Piece {
         pairs.map(half).collect()
     }
 
-    /// All coordinates on the piece.
+    /// All coordinates on the piece, the place on it counted from its middle.
     pub(super) fn all(&self) -> Vec<Num> {
         let around = self.middle().into_iter().zip(self.chord()).zip(&self.off);
         around
-            .map(|((m, d), off)| Num::within(m.c, up(m.r + d.size() / 2.0 + off)))
+            .map(|((m, d), off)| Num::line(m.c, d.c, up(m.r + d.r + off)))
             .collect()
     }
 
@@ -375,15 +377,17 @@ pub(super) fn piece(
         off: vec![0.0; n],
         bend: vec![0.0; n],
         gap: 0.0,
+        load: 0.0,
     };
     let k = n - 1;
     let chord = p.chord();
     let point = |z: &[f64]| m.gaps(&z.iter().map(|x| Num::exact(*x)).collect::<Vec<_>>()).0;
-    let (f, jac) = m.gaps(&p.middle());
+    let (f, jac) = m.gaps(&p.all());
     let (f0, f1) = (point(&p.a.z), point(&p.b.z));
     let basis = Basis::of(&jac, m.equations(), n, Some(by)).ok_or(Fail::TooLong)?;
     let seen = |f: &[Num]| sizes(basis.solve(|i| f[i]));
-    let (base, base0, base1) = (seen(&f), seen(&f0), seen(&f1));
+    // Off the loops' closing along the straight line, and at its two ends.
+    let (line, base0, base1) = (seen(&f), seen(&f0), seen(&f1));
     // `a` may have been numbered by another coordinate: then it stands this much of the piece's
     // length before or behind the start, and the piece is proven that much longer.
     let more = if a.play[by] > 0.0 {
@@ -394,39 +398,36 @@ pub(super) fn piece(
     let known: Vec<f64> = (basis.cols.iter())
         .map(|&j| up(a.play[j] + more * chord[j].size()))
         .collect();
+    if !(0.5 + more <= HALF) {
+        return Err(Fail::TooLong);
+    }
     let mut room: Vec<f64> = vec![0.0; k];
     // The gaps the poses may show: what the solver leaves, or what the equations left over show.
     let mut open = (SOLVED, SOLVED);
-    let long = 0.5 + more;
-    let mut area = Region::over(m, &basis, &p.all());
-    for round in 0..4 {
+    for round in 0..6 {
         let play = sizes(basis.solve(|i| {
             let most = if i % 6 < 3 { open.0 } else { open.1 };
             Num::within(0.0, most)
         }));
-        let turn = sizes(basis.solve(|i| area.row(i, &chord)));
         for (k, r) in room.iter_mut().enumerate() {
-            let want = 2.0 * (base[k] + turn[k] * long) + 4.0 * play[k] + 2.0 * known[k];
+            let want = 2.0 * line[k] + 4.0 * play[k] + 2.0 * known[k];
             *r = r.max(up(want));
         }
         p.off[by] = up(more * chord[by].size());
         for (&j, r) in basis.cols.iter().zip(&room) {
             p.off[j] = up(r + more * chord[j].size());
         }
-        area = Region::over(m, &basis, &p.all());
+        let area = Region::over(m, &basis, &p.all());
         let turn = sizes(basis.solve(|i| area.row(i, &chord)));
-        let along: Vec<f64> = (0..k)
-            .map(|k| up(base[k] + turn[k] * long + play[k]))
-            .collect();
+        let along: Vec<f64> = (0..k).map(|k| up(line[k] + play[k])).collect();
         let lost = area.lost(&room);
         let part = up((lost.iter().zip(&room)).fold(0.0_f64, |m, (l, r)| m.max(l / r)));
-        if !(part < 0.9) {
-            return Err(Fail::TooLong);
-        }
-        if !(below(&along, &lost, &room) && below(&known, &vec![0.0; k], &room)) {
-            if round > 1 {
+        let fits = below(&along, &lost, &room) && below(&known, &vec![0.0; k], &room);
+        if !(fits && part < 0.9) {
+            if round > 2 || !(part < 8.0) {
                 return Err(Fail::TooLong);
             }
+            // The coordinates lean on each other: more room where the others need it.
             for (r, (a, l)) in room.iter_mut().zip(along.iter().zip(&lost)) {
                 *r = r.max(2.0 * (a + l));
             }
@@ -452,6 +453,7 @@ pub(super) fn piece(
         (p.a.err[by], p.a.play[by]) = (0.0, 0.0);
         let (gap, row) = left_over(m, &p, &basis, &area, [&f0, &f1])?;
         p.gap = gap.0.max(gap.1);
+        p.load = 2.0 * part;
         if gap.0 <= open.0 && gap.1 <= open.1 {
             if ranged {
                 in_range(m, &p)?;
