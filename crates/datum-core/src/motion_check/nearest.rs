@@ -788,7 +788,7 @@ pub fn required_gaps(
 }
 
 /// All of [`required_gaps`] together.
-pub fn held_apart(
+pub(super) fn held_apart(
     design: &crate::ir::Design,
     graph: &crate::assembly::AssemblyGraph,
 ) -> BTreeSet<(usize, usize)> {

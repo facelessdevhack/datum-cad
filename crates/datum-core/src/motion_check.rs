@@ -129,7 +129,7 @@ mod undecided;
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
-pub use nearest::{held_apart, required_gaps, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
+pub use nearest::{required_gaps, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
 pub(crate) use poses::standing;
 pub use poses::{NoPose, SteppedPose, NO_REST};
 pub use shown::Shown;

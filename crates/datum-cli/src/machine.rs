@@ -141,6 +141,7 @@ impl<'a> Machine<'a> {
         asked: Asked<'a>,
     ) -> Machine<'a> {
         let names = datum_core::assembly::member_display_names(design, graph);
+        let required = datum_core::motion_check::required_gaps(design, graph);
         let members = machine::bodies(design, graph);
         let first: Vec<String> = members.iter().map(|m| names[m[0]].clone()).collect();
         let stems = datum_core::part_plan::file_stems(&first);
@@ -159,8 +160,8 @@ impl<'a> Machine<'a> {
             assembly,
             asked,
             names,
-            required: datum_core::motion_check::required_gaps(design, graph),
-            held_apart: datum_core::motion_check::held_apart(design, graph),
+            held_apart: required.values().flatten().copied().collect(),
+            required,
             bodies,
         }
     }

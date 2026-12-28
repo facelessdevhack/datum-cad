@@ -22,10 +22,10 @@
 //!
 //! A unit's value is its OUTPUT — the exact bytes it wrote to stdout and stderr — and its
 //! verdict (the exit code / the status), with a sweep in it also what that has seen of the
-//! `clearance` requirements ([`Way`]), which are told later. It is recorded while the unit runs: the process's
-//! stdout / stderr file descriptors are redirected into pipes for the unit's duration and
-//! copied on to the real destinations as they arrive (the live output is unchanged),
-//! [`capture`]. How depends on where the two streams go ([`Streams`], probed once, part of
+//! `clearance` requirements ([`Way`]), which are told later. The output is recorded while the
+//! unit runs: the process's stdout / stderr file descriptors are redirected into pipes for the
+//! unit's duration and copied on to the real destinations as they arrive (the live output is
+//! unchanged), [`capture`]. How depends on where the two streams go ([`Streams`], probed once, part of
 //! the key):
 //!
 //! - ONE destination (a terminal, `2>&1`, one pipe): descriptors 1 and 2 point at ONE pipe,
