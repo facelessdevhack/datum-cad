@@ -595,7 +595,7 @@ enum Command {
     /// it can be put together, and its requirements hold.
     ///
     /// Places every part by its connectors (the first one is the ground), takes every joint with
-    /// a range through it with the linkages solved, proves that no part comes loose or collides,
+    /// a range through it, one drive at a time, with the linkages solved, proves that no part comes loose or collides,
     /// between the positions too, finds an order in which everything goes in, with room for the
     /// tool at every bolt, and measures the requirements (`obligation(…)`) as `datum verify`
     /// does. Prints that and the mounting instructions. How to write a machine and what the

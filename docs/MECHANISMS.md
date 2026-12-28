@@ -1,6 +1,6 @@
 # datum mechanisms in short
 
-Parts, connectors that join them, and requirements: one command checks them over the whole motion and hands out poses and STL files.
+Parts, connectors that join them, and requirements: one command checks them and hands out poses and STL files.
 This is `machine.datum`:
 
 ```datum
@@ -85,12 +85,12 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 - **Keep-out:** a `reference(…)`, `attach`ed to the ground or to the part it travels with. For a gap all the way draw it that much
   larger, not a second one round it: two may not overlap. If it closes the machine in, add `place(room);`, else no part gets in.
 - **Force:** `drive_force(guide, hub)`, `drive_torque(axle, hub)` against `load(tip, (0N, 0N, -5N));`, signed: ask `<= 6N` and
-  `>= -6N`. Beside a `load` or a spring places are undecided: `emit` the loaded machine by itself. If the drive turns or moves a
+  `>= -6N` (a torque: `6N * 50mm`). Beside a `load` or a spring places are undecided: `emit` the loaded machine by itself. If the drive turns or moves a
   linkage, a right design ends in exit `3` with `W0830`: measured at hundreds of poses, not between.
 
 ## One command
 
-`datum assembly machine.datum --brief` measures every requirement and proves what you then need not check: poses and loops, no
+`datum assembly machine.datum --brief` measures every requirement and proves: poses and loops, no
 collision, nothing in a keep-out (`certified clear`: nor between the samples), what can move, nothing slides off, a mounting order
 with room for the tool.
 
@@ -101,10 +101,11 @@ PASS: clearance(table, lamp) >= 1mm — measured clearance 34.5mm
   gap: `table` / `lamp` — smallest gap seen 1.500mm, with rail #0 at 33.000mm
 ```
 
-`PASS` is about the 34.5 mm as built: compare the 1.5 mm with your limit yourself. Pairs without a requirement stand under
+`PASS` is about the 34.5 mm as built: compare the 1.5 mm (or a lower `may be down to`) with your limit. Pairs without a requirement stand under
 `PASS: motion`, if nearer than 1 mm; 0 is contact, a stop or a face that slides.
 
-NOT checked: what play does to a place, friction, weight without a `load`, strength (`datum help 9.2`).
+NOT checked: two drives moved TOGETHER, a pivot without a range turning, play, friction, weight
+without a `load`, strength (`--fem`, `datum help 9.2`).
 
 ## Poses and STL files for another program
 
@@ -130,5 +131,5 @@ With `--json` each line is a record with a `kind`: `pose` has `drive_value` and 
 
 - Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts (`#1`: the second in `assembly`),
   `NO-ORDER` not what is in their way.
-- Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not known. For a flat carriage in a groove put the rail's
-  mark in the middle of its section, and look at it without the keep-outs beside it.
+- Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. For a flat carriage in a groove put the rail's
+  mark mid-section, and look without the keep-outs beside it.

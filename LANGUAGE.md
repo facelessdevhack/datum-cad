@@ -4467,7 +4467,7 @@ holds wherever any drive goes. A pose that breaks it, with the stops proven to b
 and is named; one that is not proven, or a pose the balance does not decide, is INDETERMINATE.
 `; over rail #0 from … to …` means the effort is bounded over that whole motion; `; at N poses over
 …, not proven between them` means it was looked at there only (`N of M` where a pose has no
-determined effort). It is bounded where every part moves straight. With a drive that turns or moves
+determined effort). It is bounded only where every part moves straight. With a drive that turns or moves
 a linkage the motion under load ends INDETERMINATE (`W0830`, exit 3): that is a limit of the proof,
 not a fault of the design. `stop_reaction` with `>=`, `>` or `==` is judged in the built position only,
 since a stop that the drive leaves pushes with nothing. Where the machine has a drive the line says
