@@ -129,7 +129,7 @@ mod undecided;
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
-pub use nearest::{held_apart, Nearest, PairGap, GAP_MM, NEAR_MM};
+pub use nearest::{required_gaps, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
 pub(crate) use poses::standing;
 pub use poses::{NoPose, SteppedPose, NO_REST};
 pub use shown::Shown;
@@ -154,6 +154,23 @@ pub struct PairMotion {
     /// measured first.
     pub(crate) looked: Vec<nearest::Looked>,
     pub detail: String,
+}
+
+impl PairMotion {
+    /// A pair that collides first at the driver value `at`, for the tests of what a report says.
+    #[doc(hidden)]
+    pub fn colliding(a: usize, b: usize, at: f64) -> PairMotion {
+        PairMotion {
+            a,
+            b,
+            status: Status::Fail,
+            certified: false,
+            min_separation: None,
+            at: Some(at),
+            looked: Vec::new(),
+            detail: String::new(),
+        }
+    }
 }
 
 /// One swept motion.
@@ -1608,7 +1625,6 @@ impl SpringSweep {
             let unmeasured = |p: &PairMotion| PairGap {
                 a: p.a,
                 b: p.b,
-                asked: false,
                 with: [""; 2],
                 nearest: Nearest::Unmeasured { least: 0.0 },
             };
