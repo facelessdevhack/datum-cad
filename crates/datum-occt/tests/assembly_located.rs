@@ -1100,8 +1100,8 @@ fn roofed(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
         &[(
             "    let (b5, b5r, b5f) = ball_link(j, pitch);",
             "    let (raw5, b5r, b5f) = ball_link(j, pitch);
-    let wall = move(box(9mm, 1.5mm, 8mm), 2mm, -11.5mm, j.mover_top);
-    let b5 = fuse(fuse(raw5, move(box(3mm, 8mm, 4mm), 8mm, -11.5mm, j.mover_top)), wall);",
+    let wall = move(box(9mm, 1.5mm, 8mm), 2mm, -11.2mm, j.mover_top);
+    let b5 = fuse(fuse(raw5, move(box(3mm, 8mm, 4mm), 8mm, -11.2mm, j.mover_top)), wall);",
         )],
     );
     let solved = |src: &str| {
