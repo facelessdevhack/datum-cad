@@ -4777,11 +4777,14 @@ fn main() {
   more than 0.001 mm apart (`E0787`). A point that stands still for a while does not go back; one that never moves
   along the line is INDETERMINATE.
 - **Without play**: the joints are taken as exact, and what holds a part on its pin or guide as holding (`datum
-  assembly` proves that). A limit counts as kept up to 0.00001 mm or 0.00006° beyond it.
-- Of several emitted assemblies each one that has the places is judged, and the worst counts; the report numbers the `emit`s.
+  assembly` proves that).
+- **At the limit**: `<=` and `>=` count as kept up to 0.00001 mm or 0.00006° beyond it. With `<` and `>` the value has to be
+  that much inside of the limit; closer to it is INDETERMINATE.
+- Of several emitted assemblies each one that has the places is judged, and the worst counts. The report says which `emit` it
+  is, counted from 1 in the order they run, bought parts included.
 - They need no geometry, so `datum check` decides them, and exits `1` where one is broken. What it cannot decide it counts as
   deferred; `datum verify` and `datum assembly` say it as INDETERMINATE. Where one is broken `build -o`, `export` and `assembly
-  -o` write nothing.
+  -o` write nothing; `--no-check-obligations` on `build` and `export` turns that off.
 
 FAIL says how far off, in which direction and at which position. It is also a FAIL that the machine does not get to the
 position, or through the range: a loop opens, a joint is past its range, a linkage is stretched out. **INDETERMINATE** says
@@ -4790,8 +4793,9 @@ what is not known. What to do:
 | It says | Do |
 |---|---|
 | several joints move the two places against each other | state the position of all but one |
+| several joints move the point, and `backtrack` takes no drive position | fix the others in an assembly of its own, see below |
 | it is not clear which joint drives the machine | put `at` on the one that does |
-| nothing decides where a joint stands | give the joint that drives a range, or hold the free part. A free pivot whose axis goes through the place does no harm |
+| nothing decides where a joint stands | give the joint that drives a range, or hold the free part. A free pivot whose axis goes through the place does no harm to `point_distance`; it does turn the frame of `frame_angle` |
 | a joint has no range | `pivot(a, b, 0deg, 360deg)` for a full turn |
 | a single bolt leaves its parts free to turn | put in a second one |
 | how far a printed screw is turned is not known | put the place on a part that it holds, not on the screw |
@@ -4799,6 +4803,11 @@ what is not known. What to do:
 | springs, stops or loads decide where the parts stand | not decided yet: measure in the settled pose, `clearance(a, b)` |
 | what a `rail_along` or a living hinge does is not bounded | not decided yet: `clearance` with `at` on the drive, one `emit` for each position |
 | two ways of the linkage come together | the linkage passes a pose in which it lies flat and can go on in two ways: end the range before it |
+
+**`backtrack` with two drives.** Build the machine in a function that takes a number, and ask in the assembly in which only one
+joint is left: `if fixed == 1 { glue(m, n); obligation(backtrack(left, right, tip) <= 0mm, fdm); } else { rail(m, n, 0mm, 10mm); }`
+in `fn table(fixed: Count) -> Part`, and in `main` `emit table(0); emit table(1);`. (`point_distance` with a position for each
+joint says where the point is there, not what it does in between.)
 
 A crank that is screwed onto a pin which itself turns (a printed screw as a shaft) counts from the drawing: 0 is where it is
 drawn, however far the thread is really turned in the end. That is a convention, not something datum has measured.

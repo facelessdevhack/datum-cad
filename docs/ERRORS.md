@@ -5104,7 +5104,8 @@ measured failure — not a false alarm.
   - Rejected program → **1**. No-IR internal guard → **2**. Multiple `emit`s + one `-o` → **2**
     (ambiguous: "one output path cannot name which deliverable to write").
   - A broken requirement on where a part is (`point_distance`, `frame_angle`, `backtrack`) → **1**, nothing written
-    (`export`, `assembly -o` too); every other obligation is measured after the file is written.
+    (`export`, `assembly -o` too), unless `--no-check-obligations` is given (`build`, `export`); every other obligation is
+    measured after the file is written.
   - Export failure — including an **unsupported `-o` extension** (`.xyz`) — prints "geometry build
     failed" → exit **1** (verified; *not* 2).
   - After a successful export it discharges obligations (unless `--no-check-obligations`): **0** all
