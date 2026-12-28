@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use datum_core::draw::SheetFormat;
@@ -24,6 +24,7 @@ use super::{
     lookup, picture, ColorDrawArgs, DisplayBuildArgs, DisplayCommand, DisplayRenderArgs,
     LookupArgs, SheetArgs,
 };
+use crate::writes::{Inputs, NotWritten};
 use crate::{report, EXIT_INDETERMINATE};
 
 /// The size of a picture `datum draw --color-by` writes: four views of 800 x 600, large
@@ -106,9 +107,24 @@ fn own_stdout() -> Result<File, Failed> {
     }
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<(), Failed> {
-    std::fs::write(path, bytes)
-        .map_err(|e| usage(format!("cannot write `{}`: {e}", path.display())))
+/// [`crate::writes::write`] for these commands.
+fn write(inputs: &Inputs, files: &[(PathBuf, &[u8])]) -> Result<(), Failed> {
+    crate::writes::write(inputs, files, "file").map_err(|e| match e {
+        NotWritten::Source(why) => kept(why),
+        NotWritten::Failed(path, e) => usage(format!("cannot write `{}`: {e}", path.display())),
+    })
+}
+
+/// [`crate::writes::keep`] for these commands.
+fn keep(inputs: &Inputs, targets: &[PathBuf]) -> Result<(), Failed> {
+    crate::writes::keep(inputs, targets, "file").map_err(kept)
+}
+
+fn kept(why: String) -> Failed {
+    Failed {
+        code: 1,
+        why: format!("[E0510] {why} — nothing was written"),
+    }
 }
 
 fn json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, Failed> {
@@ -130,16 +146,30 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
     let compiled = compile_for_viewer(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
     let mut sources = compiled.sources(&a.design, a.wrapper.as_deref());
+    let inputs = compiled.inputs(&a.design);
+    let others = [
+        DIAGNOSTICS_FILE,
+        BODIES_FILE,
+        MISSING_FILE,
+        DESIGN_FILE,
+        MEMBERS_FILE,
+        SCENE_FILE,
+        SUMMARY_FILE,
+    ];
     let list = a.out.join(SOURCES_FILE);
-    write(&list, &json(&sources)?)?;
+    let mut targets = others.map(|name| a.out.join(name)).to_vec();
+    targets.push(list.clone());
+    keep(&inputs, &targets)?;
+    write(&inputs, &[(list.clone(), &json(&sources)?)])?;
     let packing = Packing::new(a.early.then(|| (a.out.clone(), out)));
     let outcome = construct(&a.design, &args, &compiled, Some(&packing));
     if sources.written_meanwhile() {
-        write(&list, &json(&sources)?)?;
+        write(&inputs, &[(list, &json(&sources)?)])?;
     }
     match outcome {
         Outcome::Rejected(diagnostics) => {
-            write(&a.out.join(DIAGNOSTICS_FILE), &json(&diagnostics)?)?;
+            let file = a.out.join(DIAGNOSTICS_FILE);
+            write(&inputs, &[(file, &json(&diagnostics)?)])?;
             Ok(ExitCode::FAILURE)
         }
         Outcome::Built(built) => {
@@ -147,7 +177,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
                 design: a.design.clone(),
                 args,
             };
-            save(*built, packing, &made, &a.out).map(|()| ExitCode::SUCCESS)
+            save(*built, packing, &made, (&a.out, &inputs)).map(|()| ExitCode::SUCCESS)
         }
     }
 }
@@ -158,13 +188,21 @@ fn joints(file: &Path) -> Result<JointValues, Failed> {
     serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))
 }
 
-fn save(mut built: Built, packing: Packing, made: &Made, dir: &Path) -> Result<(), Failed> {
+fn save(
+    mut built: Built,
+    packing: Packing,
+    made: &Made,
+    (dir, inputs): (&Path, &Inputs),
+) -> Result<(), Failed> {
     use datum_core::geom::GeometryBackend;
     let started = datum_core::profile::Stamp::now();
     let file = |i: usize| format!("body-{i}.shape");
     let to = (built.bodies.iter().enumerate())
         .map(|(i, b)| (b.handle, dir.join(file(i))))
         .collect::<Vec<_>>();
+    // The kernel writes these itself.
+    let shapes: Vec<PathBuf> = to.iter().map(|(_, path)| path.clone()).collect();
+    keep(inputs, &shapes)?;
     let written = built.backend.save_shapes(&to);
     let mut saved = Vec::with_capacity(built.bodies.len());
     for ((i, b), written) in built.bodies.iter().enumerate().zip(written) {
@@ -180,13 +218,19 @@ fn save(mut built: Built, packing: Packing, made: &Made, dir: &Path) -> Result<(
     }
     let scene = datum_view_proto::scene_file(&built.scene, &packing.into_chunks())
         .map_err(|e| usage(format!("internal: {e}")))?;
-    write(&dir.join(BODIES_FILE), &json(&saved)?)?;
-    write(&dir.join(MISSING_FILE), &json(&built.missing)?)?;
     let members = Members::of(&built.scene, built.assembled);
-    write(&dir.join(DESIGN_FILE), &json(made)?)?;
-    write(&dir.join(MEMBERS_FILE), &json(&members)?)?;
-    write(&dir.join(SCENE_FILE), &scene)?;
-    write(&dir.join(SUMMARY_FILE), &json(&built.summary)?)?;
+    let files = [
+        (BODIES_FILE, json(&saved)?),
+        (MISSING_FILE, json(&built.missing)?),
+        (DESIGN_FILE, json(made)?),
+        (MEMBERS_FILE, json(&members)?),
+        (SCENE_FILE, scene),
+        (SUMMARY_FILE, json(&built.summary)?),
+    ];
+    let files: Vec<_> = (files.iter())
+        .map(|(name, bytes)| (dir.join(name), bytes.as_slice()))
+        .collect();
+    write(inputs, &files)?;
     datum_core::ride_assembly::note("display: write the shapes and the scene", started);
     Ok(())
 }
@@ -257,8 +301,13 @@ fn display_render(a: &DisplayRenderArgs) -> Result<ExitCode, Failed> {
         .map_err(|e| usage(format!("stdin is not a picture spec: {e}")))?;
     let mut exact = Exact::load(&a.dir).map_err(usage)?;
     let (png, legend) = draw(&mut exact, &spec)?;
-    write(&a.out, &png)?;
-    write(&a.legend, &json(&legend)?)?;
+    // Drawn from a saved build: there is no design here to keep.
+    let legend = json(&legend)?;
+    let files = [
+        (a.out.clone(), png.as_ref()),
+        (a.legend.clone(), &legend[..]),
+    ];
+    write(&Inputs::default(), &files)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -337,9 +386,10 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     let format = SheetFormat::of(&a.output).map_err(usage)?;
     let mut out = own_stdout()?;
     exists(&a.file)?;
-    keep_sources(&a.file, std::slice::from_ref(&a.output))?;
     let args = BuildArgs::default();
     let compiled = compile(&a.file, &args);
+    let inputs = compiled.inputs(&a.file);
+    keep(&inputs, std::slice::from_ref(&a.output))?;
     // One file is one deliverable, as for every other drawing. A design with errors has fewer.
     let emit = compiled.emitted().map(|(design, _)| {
         let emit = compiled.only_emit(&a.output).map_err(usage)?;
@@ -401,8 +451,7 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
         eprintln!("warning: part {part} is hidden on the sheet, the list says so");
     }
     let bytes = format.render(&sheet.layout);
-    keep_sources(&a.file, std::slice::from_ref(&a.output))?;
-    write(&a.output, &bytes)?;
+    write(&inputs, &[(a.output.clone(), bytes.as_ref())])?;
     let done = format!(
         "OK: wrote {} ({}, {}, exploded: {} bodies, {} different parts)\n",
         a.output.display(),
@@ -413,14 +462,6 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     );
     report::answer(&mut out, done.as_bytes()).map_err(|(code, why)| Failed { code, why })?;
     Ok(ExitCode::SUCCESS)
-}
-
-/// Before anything is written over a file of the design.
-fn keep_sources(design: &Path, targets: &[std::path::PathBuf]) -> Result<(), Failed> {
-    crate::writes::keep_sources(design, targets, "file").map_err(|why| Failed {
-        code: 1,
-        why: format!("[E0510] {why} — nothing was written"),
-    })
 }
 
 fn run_lookup(a: &LookupArgs) -> Result<ExitCode, Failed> {
@@ -444,11 +485,6 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
     if !png.is_some_and(|e| e.eq_ignore_ascii_case("png")) {
         return Err(usage("a picture with `--color-by` is a .png"));
     }
-    let targets: Vec<_> = std::iter::once(&a.output)
-        .chain(&a.legend)
-        .cloned()
-        .collect();
-    keep_sources(&a.file, &targets)?;
     let section = match a.sections.as_slice() {
         [] => None,
         [one] => {
@@ -465,7 +501,17 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
         _ => return Err(usage("`--color-by` takes one `--section` at most")),
     };
     let mut out = own_stdout()?;
-    let mut exact = build_here(&a.file)?;
+    exists(&a.file)?;
+    let args = BuildArgs::default();
+    let compiled = compile(&a.file, &args);
+    let inputs = compiled.inputs(&a.file);
+    let targets: Vec<_> = std::iter::once(&a.output)
+        .chain(&a.legend)
+        .cloned()
+        .collect();
+    keep(&inputs, &targets)?;
+    let built = construct(&a.file, &args, &compiled, None);
+    let mut exact = Exact::from(good(&a.file, built)?);
     if section.is_some_and(|s| !exact.is_cut_by(s)) {
         return Err(Failed {
             code: 1,
@@ -481,8 +527,16 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
         hidden: Vec::new(),
     };
     let (png, legend) = draw(&mut exact, &spec)?;
-    keep_sources(&a.file, &targets)?;
-    write(&a.output, &png)?;
+    // Both or neither: the picture and its legend go into one write.
+    let legend_json = match &a.legend {
+        Some(_) => {
+            Some(serde_json::to_vec_pretty(&legend).map_err(|e| usage(format!("internal: {e}")))?)
+        }
+        None => None,
+    };
+    let mut files = vec![(a.output.clone(), png.as_ref())];
+    files.extend((a.legend.clone()).zip(legend_json.as_deref()));
+    write(&inputs, &files)?;
     let mut text = format!(
         "OK: wrote {} (PNG, {}x{}, {} colours{})\n",
         a.output.display(),
@@ -497,9 +551,6 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
     );
     match &a.legend {
         Some(path) => {
-            let bytes =
-                serde_json::to_vec_pretty(&legend).map_err(|e| usage(format!("internal: {e}")))?;
-            write(path, &bytes)?;
             text.push_str(&format!("OK: wrote {} (legend)\n", path.display()));
         }
         // Without its legend the picture says nothing.

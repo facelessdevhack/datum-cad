@@ -804,15 +804,16 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         }
         mine
     };
-    let (written, removed) =
-        match crate::part_export::write_files((output, args.file), &bytes, &ours) {
-            Ok(w) => w,
-            Err(err) => {
-                crate::report::diagnostics(&err.diags, &source);
-                crate::report::failed(&err.message);
-                return err.code;
-            }
-        };
+    let inputs = crate::writes::Inputs::of(file, &result);
+    let (written, removed) = match crate::part_export::write_files((output, &inputs), &bytes, &ours)
+    {
+        Ok(w) => w,
+        Err(err) => {
+            crate::report::diagnostics(&err.diags, &source);
+            crate::report::failed(&err.message);
+            return err.code;
+        }
+    };
     summary(model, &lowered, &scope);
     for (p, (_, contents)) in written.iter().zip(&out) {
         crate::report::line(format_args!(

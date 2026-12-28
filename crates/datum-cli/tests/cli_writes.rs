@@ -253,3 +253,156 @@ fn a_folder_that_is_still_to_be_made_hides_nothing() {
         &["new/../tray.stl"],
     );
 }
+
+/// The import goes through `out/tray.stl`, a link to a folder: a part file in its place would
+/// cut the way to the source.
+#[cfg(unix)]
+#[test]
+fn a_link_on_the_way_to_a_source_stays() {
+    let dir = design("inputs/blank.stl", TRAY);
+    let at = dir.path();
+    std::fs::create_dir(at.join("out")).expect("mkdir");
+    std::os::unix::fs::symlink("../inputs", at.join("out/tray.stl")).expect("symlink");
+    let through = std::fs::read_to_string(at.join("d.datum")).expect("read");
+    let through = through.replace("inputs/blank.stl", "out/tray.stl/blank.stl");
+    write(at, "d.datum", &through);
+    refused(at, &["export", "d.datum", "-o", "out"], &["out/tray.stl"]);
+    let link = std::fs::symlink_metadata(at.join("out/tray.stl")).expect("still there");
+    assert!(link.is_symlink());
+}
+
+/// `front.png` leads to the design only once `--render` has made its folder.
+#[cfg(unix)]
+#[test]
+fn a_link_that_the_render_folder_completes_is_seen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = dir.path();
+    let part = "fn main() {\n    process fdm;\n    emit block();\n}\n\n\
+                fn block(w: Length = 10mm) -> Solid {\n    return box(w, 10mm, 10mm);\n}\n";
+    write(at, "d.datum", part);
+    std::os::unix::fs::symlink("new/../d.datum", at.join("front.png")).expect("symlink");
+    let (code, said) = datum(
+        at,
+        &[
+            "configure",
+            "d.datum",
+            "-o",
+            "d.gen.datum",
+            "--render",
+            "new/..",
+        ],
+    );
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("[E0510]"), "{said}");
+    assert_eq!(std::fs::read_to_string(at.join("d.datum")).unwrap(), part);
+    assert!(!at.join("view3d.png").exists(), "{said}");
+}
+
+/// The loader shows this name with `U+FFFD`; it is the file that counts.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_module_file_whose_name_is_no_utf8_stays() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = dir.path();
+    write(
+        at,
+        "main.datum",
+        "fn main() {\n    process fdm;\n    emit cube();\n}\n",
+    );
+    let helper = at.join(std::ffi::OsStr::from_bytes(b"\xff.datum"));
+    let text = "fn cube() -> Solid {\n    return box(10mm, 10mm, 10mm);\n}\n";
+    std::fs::write(&helper, text).expect("write");
+    std::fs::hard_link(&helper, at.join("sheet.svg")).expect("link");
+    let (code, said) = datum(at, &["draw", "main.datum", "-o", "sheet.svg"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("[E0510]"), "{said}");
+    assert_eq!(std::fs::read_to_string(helper).unwrap(), text);
+}
+
+/// `names csv` reads the project and the registry, so a design that is a pipe is none of its
+/// business, and it must not wait for one.
+#[cfg(unix)]
+#[test]
+fn the_part_list_does_not_wait_for_a_design_that_is_a_pipe() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = dir.path();
+    write(at, "datum.toml", "");
+    write(at, "list.csv", "an earlier list");
+    let made = Command::new("mkfifo").arg(at.join("d.datum")).status();
+    assert!(made.expect("mkfifo").success());
+    let mut run = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .args(["names", "csv", "d.datum", "-o", "list.csv"])
+        .current_dir(at)
+        .spawn()
+        .expect("run datum");
+    let started = std::time::Instant::now();
+    let ended = loop {
+        if let Some(status) = run.try_wait().expect("wait") {
+            break Some(status);
+        }
+        if started.elapsed().as_secs() > 60 {
+            run.kill().expect("kill");
+            run.wait().expect("wait");
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(ended.expect("datum waits for the pipe").success());
+}
+
+#[test]
+fn the_viewers_build_keeps_the_design() {
+    let dir = design("tray.stl", TRAY);
+    let at = dir.path();
+    let args = ["__display-build", "d.datum", "--out", "."];
+    let text = std::fs::read(at.join("d.datum")).expect("read");
+    // Its files are beside the design; one of them is another name of it.
+    for name in ["sources.json", "summary.json", "body-0.shape"] {
+        std::fs::hard_link(at.join("d.datum"), at.join(name)).expect("link");
+        let (code, said) = datum(at, &args);
+        assert_eq!(code, 1, "{name}:\n{said}");
+        assert!(said.contains("[E0510]"), "{name}:\n{said}");
+        assert_eq!(text, std::fs::read(at.join("d.datum")).expect("read"));
+        std::fs::remove_file(at.join(name)).expect("unlink");
+    }
+}
+
+/// What takes bytes without keeping them is written to as ever.
+#[cfg(unix)]
+#[test]
+fn a_pipe_and_a_device_take_the_output() {
+    let dir = design("tray.stl", TRAY);
+    let at = dir.path();
+    let picture = ["draw", "d.datum", "--color-by", "part", "-o", "p.png"];
+    for (legend, shown) in [("/dev/stdout", "\"color\""), ("/dev/null", "wrote")] {
+        let mut args = picture.to_vec();
+        args.extend(["--legend", legend]);
+        let (code, said) = datum(at, &args);
+        assert_eq!(code, 0, "{legend}:\n{said}");
+        assert!(said.contains(shown), "{legend}:\n{said}");
+    }
+    // A sheet into the pipe that stdout is.
+    std::os::unix::fs::symlink("/dev/stdout", at.join("sheet.svg")).expect("symlink");
+    let (code, said) = datum(at, &["draw", "d.datum", "-o", "sheet.svg"]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("<svg"), "{said}");
+}
+
+#[test]
+fn outputs_beside_the_sources_are_written() {
+    let dir = design("tray.stl", "emit tray;");
+    let at = dir.path();
+    // A name that another design of the folder gives to its own output.
+    write(
+        at,
+        "other.datum",
+        "fn main() {\n    process fdm;\n    let beside = box(5mm, 5mm, 5mm);\n    emit beside;\n}\n",
+    );
+    let other = std::fs::read(at.join("other.datum")).expect("read");
+    for _ in 0..2 {
+        accepted(at, &["build", "d.datum", "-o", "beside.stl"]);
+        accepted(at, &["draw", "d.datum", "-o", "d.svg"]);
+    }
+    assert_eq!(other, std::fs::read(at.join("other.datum")).expect("read"));
+}

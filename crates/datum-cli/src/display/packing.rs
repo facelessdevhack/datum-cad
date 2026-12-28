@@ -115,6 +115,8 @@ impl Telling {
     /// Under the name of the chunk there is nothing or all of it.
     fn write(&self, chunk: ChunkId, bytes: &[u8]) -> io::Result<()> {
         let half = self.dir.join(format!("{chunk}.part"));
+        // Never through a link of that name: what it leads to is not ours to write.
+        let _ = std::fs::remove_file(&half);
         std::fs::write(&half, bytes)?;
         std::fs::rename(half, self.dir.join(chunk_file(chunk)))
     }

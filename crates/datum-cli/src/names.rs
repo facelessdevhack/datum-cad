@@ -499,6 +499,18 @@ fn rebind(file: &Path, name: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// What `names csv` must not write over: the project's files, and the design's with what it
+/// imports.
+fn inputs(file: &Path, project: &LoadedProject) -> crate::writes::Inputs {
+    // Only a file or a folder is loaded: a pipe would be waited for.
+    let there = std::fs::metadata(file).is_ok_and(|m| m.is_file() || m.is_dir());
+    let loaded = there.then(|| crate::on_compile_stack(|| datum_core::module::load(file)));
+    let loaded = loaded.unwrap_or_default();
+    let project = [project.path.clone(), project.registry_path.clone()];
+    let files = loaded.module_paths.into_iter().chain(project);
+    crate::writes::Inputs::new(file, files, &loaded.asset_paths)
+}
+
 fn csv(file: &Path, include_retired: bool, output: Option<&Path>) -> ExitCode {
     let (project, map) = match project_with_source(file) {
         Ok(p) => p,
@@ -547,7 +559,9 @@ fn csv(file: &Path, include_retired: bool, output: Option<&Path>) -> ExitCode {
                     ));
                 }
             }
-            if let Err(why) = crate::writes::keep_sources(file, &[out.to_path_buf()], "file") {
+            if let Err(why) =
+                crate::writes::keep(&inputs(file, &project), &[out.to_path_buf()], "file")
+            {
                 crate::report::refused("E0510", format_args!("{why} — nothing was written"));
                 return ExitCode::FAILURE;
             }

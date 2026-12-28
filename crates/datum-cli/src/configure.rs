@@ -77,6 +77,8 @@ pub(crate) struct Target {
     imports: Vec<EntryImport>,
     /// The printer calibration its printed threads are built with (LANGUAGE.md §11.4).
     pub calibration: datum_core::calibration::Calibration,
+    /// The `.datum` files and the imported ones that `program` is from.
+    read: (Vec<PathBuf>, Vec<datum_core::module::AssetPath>),
 }
 
 /// The module loader: every `import` resolved, imported names mangled, cross-module paths
@@ -111,6 +113,7 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
         ));
     }
     let program = loaded.program;
+    let read = (loaded.module_paths, loaded.asset_paths);
 
     // The printer calibration its printed threads are built with (LANGUAGE.md §11.4).
     // (The viewer calls this again and again: a printer that is gone must not end it.)
@@ -150,6 +153,7 @@ pub(crate) fn load(file: &Path, fn_name: Option<&str>, output: &Path) -> Result<
         model,
         imports: loaded.entry_imports,
         calibration: printers.calibration,
+        read,
     })
 }
 
@@ -955,20 +959,25 @@ pub(crate) fn render(
     let io = |path: &Path, e: std::io::Error| {
         Fail::usage(format!("cannot write `{}`: {e}", path.display()))
     };
-    let targets: Vec<PathBuf> = pictures.iter().map(|(name, _)| dir.join(name)).collect();
-    crate::writes::keep_sources(design, &targets, "folder").map_err(|why| Fail {
+    let (files, assets) = &target.read;
+    let inputs = crate::writes::Inputs::new(design, files.iter().cloned(), assets);
+    let kept = |why: String| Fail {
         found: None,
         why: format!("[E0510] {why} — nothing was written to `{}`", dir.display()),
         exit: 1,
-    })?;
+    };
+    let files: Vec<(PathBuf, &[u8])> = (pictures.iter())
+        .map(|(name, png)| (dir.join(name), png.as_slice()))
+        .collect();
+    let targets: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
+    // Before the folder is made, so that none is left of a refusal; [`writes::write`] asks again.
+    crate::writes::keep(&inputs, &targets, "folder").map_err(kept)?;
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-    (pictures.into_iter())
-        .map(|(name, png)| {
-            let path = dir.join(name);
-            std::fs::write(&path, png).map_err(|e| io(&path, e))?;
-            Ok(path)
-        })
-        .collect()
+    crate::writes::write(&inputs, &files, "folder").map_err(|e| match e {
+        crate::writes::NotWritten::Source(why) => kept(why),
+        crate::writes::NotWritten::Failed(path, e) => io(&path, e),
+    })?;
+    Ok(targets)
 }
 
 /// The folder of a design: itself, or the one its file lies in.

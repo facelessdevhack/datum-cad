@@ -1700,7 +1700,8 @@ fn run_build(
         Ok(e) => e,
         Err(code) => return code,
     };
-    if let Err(code) = keep_sources(file, &[output.to_path_buf()]) {
+    let inputs = writes::Inputs::of(file, &result);
+    if let Err(code) = keep_sources(&inputs, &[output.to_path_buf()]) {
         return code;
     }
 
@@ -1747,7 +1748,7 @@ fn run_build(
             return code;
         }
     }
-    let code = match export(design, emitted, (file, output), options) {
+    let code = match export(design, emitted, (&inputs, output), options) {
         Ok((message, warnings)) => {
             report::diagnostics(&warnings, &source);
             report::line(&message);
@@ -1791,21 +1792,29 @@ fn run_build(
     }
 }
 
-/// [`writes::keep_sources`] for a command that writes single files.
-fn keep_sources(design: &Path, targets: &[PathBuf]) -> Result<(), ExitCode> {
-    writes::keep_sources(design, targets, "file").map_err(|why| {
+/// [`writes::keep`] for a command that writes single files.
+fn keep_sources(inputs: &writes::Inputs, targets: &[PathBuf]) -> Result<(), ExitCode> {
+    writes::keep(inputs, targets, "file").map_err(|why| {
         report::refused("E0510", format_args!("{why} — nothing was written"));
         ExitCode::FAILURE
     })
 }
 
-/// [`writes::keep_sources`] again, right before a file that took long to make is written.
+/// The E0510 `why` of [`writes`] as a command's diagnostic, `outcome` saying what was not done.
 #[cfg(feature = "occt")]
-fn keep_at_write(design: &Path, output: &Path) -> Result<(), Vec<datum_core::Diagnostic>> {
-    writes::keep_sources(design, &[output.to_path_buf()], "file").map_err(|why| {
-        let why = format!("{why} — nothing was written");
-        vec![datum_core::Diagnostic::error(why, datum_core::Span::new(0, 0)).with_code("E0510")]
-    })
+fn kept_diagnostic(why: String, outcome: impl std::fmt::Display) -> datum_core::Diagnostic {
+    let why = format!("{why} — {outcome}");
+    datum_core::Diagnostic::error(why, datum_core::Span::new(0, 0)).with_code("E0510")
+}
+
+/// [`writes::keep`] again, right before a file that took long to make is written.
+#[cfg(feature = "occt")]
+fn keep_at_write(
+    inputs: &writes::Inputs,
+    output: &Path,
+) -> Result<(), Vec<datum_core::Diagnostic>> {
+    writes::keep(inputs, &[output.to_path_buf()], "file")
+        .map_err(|why| vec![kept_diagnostic(why, "nothing was written")])
 }
 
 /// Decide WHICH emitted deliverable a single `-o` should export (BUG D2: `emit`
@@ -2434,7 +2443,7 @@ fn run_export(
         &emit_roots(&result),
         &source,
         &plan,
-        (output, file),
+        (output, &writes::Inputs::of(file, &result)),
         options,
         part_export::ExportChecks {
             obligations: check_obligations,
@@ -2749,33 +2758,45 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
         report::error("internal: compile succeeded but produced no IR to simulate");
         return ExitCode::from(2);
     };
-    // The load cases name the files: any `.vtu` there may be written.
-    if let Some(dir) = output {
-        let at = datum_core::module::canonicalize_existing_prefix(dir);
-        let mut there: Vec<PathBuf> = (std::fs::read_dir(at).into_iter().flatten())
-            .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| path.extension().is_some_and(|e| e == "vtu"))
-            .collect();
-        there.sort();
-        if let Err(why) = writes::keep_sources(file, &there, "folder") {
-            report::refused("E0510", format_args!("{why} — nothing was written"));
-            return ExitCode::FAILURE;
-        }
-    }
     #[cfg(feature = "occt")]
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
+    // The fields are written only when the load cases run.
+    let fields = match output.filter(|_| !motion || fem) {
+        None => None,
+        Some(dir) => {
+            let inputs = writes::Inputs::of(file, &result);
+            let targets = field_files(design, &result, dir);
+            if let Err(why) = writes::keep(&inputs, &targets, "folder") {
+                report::refused("E0510", format_args!("{why} — nothing was written"));
+                return ExitCode::FAILURE;
+            }
+            match simulate::Fields::new(dir, inputs) {
+                Ok(fields) => Some(fields),
+                Err(e) => {
+                    report::error(format_args!("cannot create a temporary folder: {e}"));
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
     let spring_fem = spring_report::fem_status(
         design,
         &emit_roots(&result),
         &source,
         !motion || fem,
-        output,
+        fields.as_ref(),
         motion,
     );
     if !motion {
-        let code = simulate::simulate(design, &result.emits, &source, output, &mut backend);
+        let code = simulate::simulate(
+            design,
+            &result.emits,
+            &source,
+            fields.as_ref(),
+            &mut backend,
+        );
         if !design.rides.is_empty() {
             println!(
                 "note: {} ride(s) not checked for motion here (`datum simulate --motion`)",
@@ -2789,7 +2810,7 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
             design,
             &result.emits,
             &source,
-            output,
+            fields.as_ref(),
             &mut backend,
         ))
     } else {
@@ -2807,6 +2828,25 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
         &circulations(design, &roots, false, false),
         &source,
     )
+}
+
+/// Every `.vtu` that `datum simulate -o dir` can write: one for each load case, and one for each
+/// pose of a printed spring's (at most a pose for each root).
+fn field_files(
+    design: &datum_core::ir::Design,
+    result: &CompileResult,
+    dir: &Path,
+) -> Vec<PathBuf> {
+    let cases = datum_core::fem_run::fem_run_names(design, &result.emits);
+    let poses = 1..=emit_roots(result).len().max(1);
+    let springs = (design.fem_springs.iter()).flat_map(|id| {
+        let site = id.0 + 1;
+        (poses.clone()).map(move |pose| format!("spring-{site}-pose-{pose}"))
+    });
+    (cases.into_iter().map(|(.., stem)| stem))
+        .chain(springs)
+        .map(|stem| dir.join(format!("{stem}.vtu")))
+        .collect()
 }
 
 /// The exit code of a motion verdict (`0` / `1` / `3`).
@@ -3102,8 +3142,9 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
         return report::rejected(&result, &source, &filename);
     }
     report::diagnostics(&result.diagnostics, &source);
+    let inputs = writes::Inputs::of(file, &result);
     if let Some(out) = output {
-        if let Err(code) = keep_sources(file, &[out.to_path_buf()]) {
+        if let Err(code) = keep_sources(&inputs, &[out.to_path_buf()]) {
             return code;
         }
         if let Err(code) = names_gate(&result, &source) {
@@ -3215,7 +3256,7 @@ fn run_assembly(file: &Path, output: Option<&Path>, fem: bool) -> ExitCode {
             let code = assemble_deliverable(
                 &scoped,
                 &source,
-                (file, output),
+                (&inputs, output),
                 &top,
                 joints,
                 (&orders, orders.index(t.root).unwrap_or(usize::MAX)),
@@ -3303,7 +3344,7 @@ fn ambiguous_output(targets: &[AssemblyTarget], out: &Path, what: &str) -> Optio
 fn assemble_deliverable(
     design: &datum_core::ir::Design,
     source: &SourceMap,
-    (file, output): (&Path, Option<&Path>),
+    (inputs, output): (&writes::Inputs, Option<&Path>),
     top: &str,
     joints: datum_core::joint::JointReport,
     (orders, index): (&mounting_pose::Orders<'_>, usize),
@@ -3437,7 +3478,7 @@ fn assemble_deliverable(
             Deliverable {
                 design,
                 source,
-                file,
+                inputs,
                 output,
                 top,
                 graph,
@@ -3482,8 +3523,8 @@ struct CheckJobs<'scope> {
 struct Deliverable<'a> {
     design: &'a datum_core::ir::Design,
     source: &'a SourceMap,
-    /// Where `design` is from: nothing of it is written over.
-    file: &'a Path,
+    /// What `design` is made from.
+    inputs: &'a writes::Inputs,
     output: Option<&'a Path>,
     top: &'a str,
     graph: &'a datum_core::assembly::AssemblyGraph,
@@ -3505,7 +3546,7 @@ fn report_checks(
     let Deliverable {
         design,
         source,
-        file,
+        inputs,
         output,
         top,
         graph,
@@ -3901,7 +3942,7 @@ fn report_checks(
         if code != ExitCode::SUCCESS {
             return code;
         }
-        match assembly_step(design, graph, solved, top, (file, out)) {
+        match assembly_step(design, graph, solved, top, (inputs, out)) {
             Ok(summary) => report::line(&summary),
             Err(diags) => {
                 report::diagnostics(&diags, source);
@@ -4195,7 +4236,8 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
         Err(code) => return code,
     };
 
-    if let Err(code) = keep_sources(file, &[output.to_path_buf()]) {
+    let inputs = writes::Inputs::of(file, &result);
+    if let Err(code) = keep_sources(&inputs, &[output.to_path_buf()]) {
         return code;
     }
 
@@ -4220,7 +4262,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
     match draw(
         design,
         emitted,
-        (file, output.0, output.1),
+        (&inputs, output.0, output.1),
         &title,
         color,
         &sections,
@@ -4252,7 +4294,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
 fn draw(
     design: &datum_core::ir::Design,
     emitted: &datum_core::eval::EmittedDeliverable,
-    (file, output, format): (&Path, &Path, datum_core::draw::SheetFormat),
+    (inputs, output, format): (&writes::Inputs, &Path, datum_core::draw::SheetFormat),
     title: &str,
     color: bool,
     sections: &[datum_core::draw::SectionSpec],
@@ -4331,12 +4373,15 @@ fn draw(
     // A `std::fs::write` failure is a plain error Diagnostic (no code), matching the
     // surrounding pattern.
     let sheet = format.render(&drawing.layout());
-    keep_at_write(file, output)?;
-    std::fs::write(output, sheet).map_err(|e| {
-        vec![Diagnostic::error(
-            format!("could not write {}: {e}", output.display()),
-            Span::new(0, 0),
-        )]
+    let files = [(output.to_path_buf(), sheet.as_slice())];
+    writes::write(inputs, &files, "file").map_err(|e| {
+        vec![match e {
+            writes::NotWritten::Source(why) => kept_diagnostic(why, "nothing was written"),
+            writes::NotWritten::Failed(_, e) => Diagnostic::error(
+                format!("could not write {}: {e}", output.display()),
+                Span::new(0, 0),
+            ),
+        }]
     })?;
     let message = format!(
         "OK: wrote {} ({}, {}){}{}",
@@ -4371,7 +4416,7 @@ fn shaded_drawing(
 fn draw(
     _design: &datum_core::ir::Design,
     _emitted: &datum_core::eval::EmittedDeliverable,
-    _output: (&Path, &Path, datum_core::draw::SheetFormat),
+    _output: (&writes::Inputs, &Path, datum_core::draw::SheetFormat),
     _title: &str,
     _color: bool,
     _sections: &[datum_core::draw::SectionSpec],
@@ -4408,6 +4453,8 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
     // Surface any non-error notes (e.g. the obligation-deferred note) with carets.
     report::diagnostics(&result.diagnostics, &source);
 
+    #[cfg(feature = "occt")]
+    let inputs = writes::Inputs::of(file, &result);
     // Surface every deliverable + its effective process (the M6 per-part process).
     println!(
         "{}{}",
@@ -4444,7 +4491,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
         // the declared connectors. Its give-ups are INDETERMINATE (exit 3), distinct from a
         // hard failure (exit 1) — a genuinely un-inferrable assembly is not a tool error.
         if infer {
-            return match robot_plan_infer(design, &result, (file, output), &source) {
+            return match robot_plan_infer(design, &result, (&inputs, output), &source) {
                 Ok(message) => {
                     println!("{message}");
                     ExitCode::SUCCESS
@@ -4466,7 +4513,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
             report::note(format_args!("the plan is for `{}`", t.name));
         }
         let design = datum_core::joint::scoped_design(design, target.and_then(|t| t.root));
-        match robot_plan(&design, (file, output), &source) {
+        match robot_plan(&design, (&inputs, output), &source) {
             Ok(message) => {
                 println!("{message}");
                 ExitCode::SUCCESS
@@ -4480,10 +4527,11 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
     }
 }
 
-/// [`writes::keep_sources`] for every file of a robot plan, before the first is written.
+/// [`writes::keep`] for every file of a robot plan, before the first is written and again once
+/// its folder is there.
 #[cfg(feature = "occt")]
 fn keep_plan_sources(
-    design: &Path,
+    inputs: &writes::Inputs,
     output: &Path,
     manifest: &datum_core::robot_plan::Manifest,
 ) -> Result<(), Vec<datum_core::Diagnostic>> {
@@ -4494,9 +4542,27 @@ fn keep_plan_sources(
         .map(|name| output.join(name))
         .chain([output.join("plan.json")])
         .collect();
-    writes::keep_sources(design, &targets, "folder").map_err(|why| {
-        let why = format!("{why} — nothing was written to `{}`", output.display());
-        vec![datum_core::Diagnostic::error(why, datum_core::Span::new(0, 0)).with_code("E0510")]
+    writes::keep(inputs, &targets, "folder").map_err(|why| {
+        let outcome = format!("nothing was written to `{}`", output.display());
+        vec![kept_diagnostic(why, outcome)]
+    })
+}
+
+/// One picture or the plan of a robot plan.
+#[cfg(feature = "occt")]
+fn write_plan_file(
+    inputs: &writes::Inputs,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), datum_core::Diagnostic> {
+    writes::write(inputs, &[(path.to_path_buf(), bytes)], "folder").map_err(|e| match e {
+        writes::NotWritten::Source(why) => {
+            kept_diagnostic(why, format_args!("`{}` was not written", path.display()))
+        }
+        writes::NotWritten::Failed(_, e) => datum_core::Diagnostic::error(
+            format!("could not write {}: {e}", path.display()),
+            datum_core::Span::new(0, 0),
+        ),
     })
 }
 
@@ -4513,7 +4579,7 @@ fn keep_plan_sources(
 #[cfg(feature = "occt")]
 fn robot_plan(
     design: &datum_core::ir::Design,
-    (file, output): (&Path, &Path),
+    (inputs, output): (&writes::Inputs, &Path),
     source: &SourceMap,
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly::{build_graph, solve};
@@ -4536,7 +4602,7 @@ fn robot_plan(
     let mut painter = datum_render::pictures::Painter::new()
         .map_err(|e| vec![e.into_diagnostic(Span::new(0, 0))])?;
 
-    keep_plan_sources(file, output, &manifest)?;
+    keep_plan_sources(inputs, output, &manifest)?;
 
     // The output DIRECTORY (created if missing) receives plan.json + the per-part sheets.
     std::fs::create_dir_all(output).map_err(|e| {
@@ -4545,6 +4611,8 @@ fn robot_plan(
             output.display()
         ))
     })?;
+
+    keep_plan_sources(inputs, output, &manifest)?;
 
     // The project's canonical version (the workspace VERSION file), embedded at compile time.
     let version = gate_cache::DATUM_VERSION.to_string();
@@ -4583,8 +4651,7 @@ fn robot_plan(
             .collect();
         let png = drawing.render_png();
         let path = output.join(&plan.image);
-        std::fs::write(&path, &png)
-            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))?;
+        write_plan_file(inputs, &path, &png).map_err(|e| vec![e])?;
 
         // The "how to grab" sheet: the SAME own-frame shaded part, but with a two-jaw parallel
         // gripper drawn straddling the measured grasp (fingers offset along the close axis,
@@ -4602,8 +4669,7 @@ fn robot_plan(
             .collect();
         let grab_png = drawing.render_png();
         let grab_path = output.join(&plan.grab_image);
-        std::fs::write(&grab_path, &grab_png)
-            .map_err(|e| io_err(format!("could not write {}: {e}", grab_path.display())))?;
+        write_plan_file(inputs, &grab_path, &grab_png).map_err(|e| vec![e])?;
     }
 
     // --- Whole-assembly BUILD-SEQUENCE images: start + one after each motion step ---
@@ -4676,8 +4742,7 @@ fn robot_plan(
         drawing.reference_markers = vec![ref_marker];
         let png = drawing.render_png();
         let path = output.join(filename);
-        std::fs::write(&path, &png)
-            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))
+        write_plan_file(inputs, &path, &png).map_err(|e| vec![e])
     };
 
     // start.png — the retracted, aligned start configuration.
@@ -4708,8 +4773,7 @@ fn robot_plan(
     let json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| io_err(format!("could not serialize the robot plan: {e}")))?;
     let plan_path = output.join("plan.json");
-    std::fs::write(&plan_path, json)
-        .map_err(|e| io_err(format!("could not write {}: {e}", plan_path.display())))?;
+    write_plan_file(inputs, &plan_path, json.as_bytes()).map_err(|e| vec![e])?;
 
     let n = manifest.parts.len();
     let s = manifest.steps.len();
@@ -4757,7 +4821,7 @@ struct InferError {
 fn robot_plan_infer(
     design: &datum_core::ir::Design,
     result: &CompileResult,
-    (file, output): (&Path, &Path),
+    (inputs, output): (&writes::Inputs, &Path),
     source: &SourceMap,
 ) -> Result<String, InferError> {
     use datum_core::assembly::{AssemblyGraph, SolveResult, SubPart, Transform};
@@ -4984,12 +5048,18 @@ fn robot_plan_infer(
 
     // Render the sheets + build-sequence images + plan.json exactly as the declared path does,
     // driving the CANONICAL-FRAME member handles (which already carry their world poses).
-    keep_plan_sources(file, output, &manifest).map_err(|diags| InferError {
+    keep_plan_sources(inputs, output, &manifest).map_err(|diags| InferError {
         code: ExitCode::FAILURE,
         diags,
         message: "error: robot-plan --infer wrote nothing".to_string(),
     })?;
-    write_infer_plan(&mut backend, &manifest, &base_handles, output, span)
+    write_infer_plan(
+        &mut backend,
+        &manifest,
+        &base_handles,
+        (inputs, output),
+        span,
+    )
 }
 
 /// A canonical `+Z` seating insert (−Z travel by the standoff) — the SAME `MotionStep::Insert`
@@ -5023,7 +5093,7 @@ fn write_infer_plan(
     backend: &mut datum_occt::OcctBackend,
     manifest: &datum_core::robot_plan::Manifest,
     base_handles: &[datum_core::geom::Handle],
-    output: &Path,
+    (inputs, output): (&writes::Inputs, &Path),
     span: datum_core::Span,
 ) -> Result<String, InferError> {
     use datum_core::draw::{GripOverlay, GripperOverlay, ReferenceMarker};
@@ -5046,6 +5116,8 @@ fn write_infer_plan(
             output.display()
         ))
     })?;
+
+    keep_plan_sources(inputs, output, manifest).map_err(render_fail)?;
 
     let version = gate_cache::DATUM_VERSION.to_string();
 
@@ -5073,8 +5145,7 @@ fn write_infer_plan(
             .collect();
         let png = drawing.render_png();
         let path = output.join(&plan.image);
-        std::fs::write(&path, &png)
-            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))?;
+        write_plan_file(inputs, &path, &png).map_err(|e| render_fail(vec![e]))?;
 
         drawing.grippers = plan
             .grip
@@ -5088,8 +5159,7 @@ fn write_infer_plan(
             .collect();
         let grab_png = drawing.render_png();
         let grab_path = output.join(&plan.grab_image);
-        std::fs::write(&grab_path, &grab_png)
-            .map_err(|e| io_err(format!("could not write {}: {e}", grab_path.display())))?;
+        write_plan_file(inputs, &grab_path, &grab_png).map_err(|e| render_fail(vec![e]))?;
     }
 
     // Build-sequence images: start + one after each motion step. The base handles already carry
@@ -5156,8 +5226,7 @@ fn write_infer_plan(
         drawing.reference_markers = vec![ref_marker];
         let png = drawing.render_png();
         let path = output.join(filename);
-        std::fs::write(&path, &png)
-            .map_err(|e| io_err(format!("could not write {}: {e}", path.display())))
+        write_plan_file(inputs, &path, &png).map_err(|e| render_fail(vec![e]))
     };
 
     render_state(backend, &trans, &twist, &manifest.start_image)?;
@@ -5184,8 +5253,7 @@ fn write_infer_plan(
     let json = serde_json::to_string_pretty(manifest)
         .map_err(|e| io_err(format!("could not serialize the robot plan: {e}")))?;
     let plan_path = output.join("plan.json");
-    std::fs::write(&plan_path, json)
-        .map_err(|e| io_err(format!("could not write {}: {e}", plan_path.display())))?;
+    write_plan_file(inputs, &plan_path, json.as_bytes()).map_err(|e| render_fail(vec![e]))?;
 
     let n = manifest.parts.len();
     let s = manifest.steps.len();
@@ -5929,7 +5997,7 @@ fn assembly_step(
     graph: &datum_core::assembly::AssemblyGraph,
     solved: &datum_core::assembly::SolveResult,
     top: &str,
-    (file, out): (&Path, &Path),
+    (inputs, out): (&writes::Inputs, &Path),
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     use datum_occt::OcctBackend;
     let mut backend = OcctBackend::new();
@@ -5945,7 +6013,7 @@ fn assembly_step(
     let design = iso.as_ref().map_or(design, |v| &v.design);
     use datum_core::assembly_export::{plan_assembly_export, write_assembly_plan};
     let plan = plan_assembly_export(design, graph, solved, &mut backend)?;
-    keep_at_write(file, out)?;
+    keep_at_write(inputs, out)?;
     write_assembly_plan(&plan, top, out, &mut backend)?;
     let nuts = if plan.nuts > 0 {
         format!(" + {} panel nut(s)", plan.nuts)
@@ -5968,7 +6036,7 @@ fn assembly_step(
     _graph: &datum_core::assembly::AssemblyGraph,
     _solved: &datum_core::assembly::SolveResult,
     _top: &str,
-    _out: (&Path, &Path),
+    _out: (&writes::Inputs, &Path),
 ) -> Result<String, Vec<datum_core::Diagnostic>> {
     report::error(
         "this `datum` was built without a geometry kernel (--no-default-features); \
@@ -6117,7 +6185,7 @@ fn channel_report(design: &datum_core::ir::Design) -> datum_core::channel::Chann
 fn export(
     design: &datum_core::ir::Design,
     emitted: &datum_core::eval::EmittedDeliverable,
-    (file, output): (&Path, &Path),
+    (inputs, output): (&writes::Inputs, &Path),
     options: StlOptions,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly_export::{plan_spring_assembly, write_named_plan};
@@ -6162,7 +6230,7 @@ fn export(
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("part");
-                    keep_at_write(file, output)?;
+                    keep_at_write(inputs, output)?;
                     write_named_plan(&plan, stem, output, &mut backend)?;
                     return Ok((
                         format!(
@@ -6193,7 +6261,7 @@ fn export(
         }
     };
 
-    keep_at_write(file, output)?;
+    keep_at_write(inputs, output)?;
     match ext.as_str() {
         "svg" | "dxf" => {
             laser::write_single(design, emitted.shape, &mut backend, handle, output, &ext)
@@ -6275,7 +6343,7 @@ fn export(
 fn export(
     _design: &datum_core::ir::Design,
     _emitted: &datum_core::eval::EmittedDeliverable,
-    _output: (&Path, &Path),
+    _output: (&writes::Inputs, &Path),
     _options: StlOptions,
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     report::error(

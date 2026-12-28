@@ -77,6 +77,8 @@ pub struct CompileResult {
     pub contexts: Vec<crate::context::ContextInfo>,
     /// The files a module compile imports ([`crate::module::LoadedModule::asset_paths`]).
     pub asset_paths: Vec<crate::module::AssetPath>,
+    /// The `.datum` files of a module compile ([`crate::module::LoadedModule::module_paths`]).
+    pub module_paths: Vec<std::path::PathBuf>,
     /// The PROJECT governing a module compile (`datum.toml`, found walking up from the
     /// entry, LANGUAGE.md §7.5): its naming convention and name registry, both appended to
     /// [`CompileResult::source`] / [`CompileResult::files`] so their diagnostics render
@@ -526,6 +528,7 @@ fn compile_module(
         files: loaded.files,
         contexts: loaded.contexts,
         asset_paths: loaded.asset_paths,
+        module_paths: loaded.module_paths,
         calibration: calibration.clone(),
         ..CompileResult::default()
     };
@@ -576,6 +579,7 @@ pub fn compile_path_with_sibling_calibrated(
         files: loaded.files,
         contexts: loaded.contexts,
         asset_paths: loaded.asset_paths,
+        module_paths: loaded.module_paths,
         calibration: calibration.clone(),
         ..CompileResult::default()
     };

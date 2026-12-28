@@ -177,7 +177,7 @@ pub fn export_parts(
     roots: &[ShapeId],
     source: &datum_core::diag::SourceMap,
     plan: &PartPlan,
-    (dir, entry): (&Path, &Path),
+    (dir, inputs): (&Path, &crate::writes::Inputs),
     options: crate::StlOptions,
     checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
@@ -326,7 +326,7 @@ pub fn export_parts(
         roots,
         source,
         (&lowered, &plan.assemblies, &plan.print_sets, checks),
-        (dir, entry),
+        (dir, inputs),
         options,
     )?;
     warnings.extend(written.warnings);
@@ -356,7 +356,7 @@ pub fn export_parts(
     _roots: &[ShapeId],
     _source: &datum_core::diag::SourceMap,
     _plan: &PartPlan,
-    _dir: (&Path, &Path),
+    _to: (&Path, &crate::writes::Inputs),
     _options: crate::StlOptions,
     _checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
@@ -415,7 +415,7 @@ fn write_part_files(
         &[PlannedPrintSet],
         ExportChecks,
     ),
-    (dir, entry): (&Path, &Path),
+    (dir, inputs): (&Path, &crate::writes::Inputs),
     options: crate::StlOptions,
 ) -> Result<Written, ExportError> {
     // Told before the work; the commit asks again.
@@ -428,7 +428,7 @@ fn write_part_files(
     let steps = (assemblies.iter()).map(|a| dir.join(format!("{}.step", a.stem)));
     let prints = (print_sets.iter()).map(|p| dir.join(format!("{}.3mf", p.stem)));
     let targets: Vec<PathBuf> = parts.chain(steps).chain(prints).collect();
-    crate::writes::keep_sources(entry, &targets, "folder").map_err(|why| ExportError {
+    crate::writes::keep(inputs, &targets, "folder").map_err(|why| ExportError {
         diags: Vec::new(),
         message: format!(
             "[E0510] Error: {why} — nothing was written to `{}`",
@@ -470,7 +470,7 @@ fn write_part_files(
         backend,
         (design, step_design, step_handles),
         (lowered, assemblies, print_sets),
-        (dir, entry),
+        (dir, inputs),
         options,
     )
     .map_err(stage_error);
@@ -541,7 +541,7 @@ fn stage_and_commit(
     backend: &mut impl datum_core::geom::GeometryBackend,
     (design, step_design, step_handles): StepSource<'_>,
     (lowered, assemblies, print_sets): (&[LoweredPart<'_>], &[PlannedAssembly], &[PlannedPrintSet]),
-    (dir, entry): (&Path, &Path),
+    (dir, inputs): (&Path, &crate::writes::Inputs),
     options: crate::StlOptions,
 ) -> Result<Written, StageError> {
     // A 3MF in the way that datum did not write — a slicer saves its project (supports,
@@ -549,7 +549,7 @@ fn stage_and_commit(
     // is meshed or staged, and checked again right before the commit (meshing takes a while,
     // the slicer may save meanwhile).
     foreign_3mf(dir, print_sets)?;
-    let staging = Staging::new(dir, entry)?;
+    let staging = Staging::new(dir, inputs)?;
     let new_dir = staging.new_dir.clone();
     let untouched = || format!("nothing was written to `{}`", dir.display());
     let mut warnings = Vec::new();
@@ -626,7 +626,7 @@ fn stage_parts(
     backend: &mut impl datum_core::geom::GeometryBackend,
     (design, step_design, step_handles): StepSource<'_>,
     lowered: &[LoweredPart<'_>],
-    staging: &Staging,
+    staging: &Staging<'_>,
     dir: &Path,
     options: crate::StlOptions,
     warnings: &mut Vec<datum_core::Diagnostic>,
@@ -1103,19 +1103,19 @@ fn foreign_3mf(dir: &Path, print_sets: &[PlannedPrintSet]) -> Result<(), String>
 /// files are written under their FINAL names into `new_dir`, then [`Staging::commit`] moves
 /// them all into place at once ([`commit_staged`]). Removed on drop, unless a rollback could
 /// not put a user's file back — then it is kept and named.
-pub(crate) struct Staging {
+pub(crate) struct Staging<'a> {
     dir: PathBuf,
-    /// Whose sources no commit writes over or removes.
-    design: PathBuf,
+    /// What no commit writes over or removes.
+    inputs: &'a crate::writes::Inputs,
     staging: tempfile::TempDir,
     /// Where the files are staged.
     pub(crate) new_dir: PathBuf,
     old_dir: PathBuf,
 }
 
-impl Staging {
+impl<'a> Staging<'a> {
     /// A staging directory in `dir` (which must exist). `Err`: the E0510 reason.
-    pub(crate) fn new(dir: &Path, design: &Path) -> Result<Staging, String> {
+    pub(crate) fn new(dir: &Path, inputs: &'a crate::writes::Inputs) -> Result<Self, String> {
         let staging = tempfile::Builder::new()
             .prefix(".datum-export-")
             .tempdir_in(dir)
@@ -1133,7 +1133,7 @@ impl Staging {
         }
         Ok(Staging {
             dir: dir.to_path_buf(),
-            design: design.to_path_buf(),
+            inputs,
             staging,
             new_dir,
             old_dir,
@@ -1157,9 +1157,15 @@ impl Staging {
     ) -> Result<(), String> {
         let untouched = || format!("nothing was written to `{}`", self.dir.display());
         let touched: Vec<PathBuf> = targets.iter().chain(removed).cloned().collect();
-        crate::writes::keep_sources(&self.design, &touched, "folder")
+        crate::writes::keep(self.inputs, &touched, "folder")
             .map_err(|why| format!("{why} — {}", untouched()))?;
-        match commit_staged(&self.new_dir, &self.old_dir, targets, removed) {
+        let source = |target: &Path, aside: &Path| self.inputs.moved(target, aside);
+        match commit_staged(&self.new_dir, &self.old_dir, (targets, removed), &source) {
+            Err(CommitError::Source(path)) => Err(format!(
+                "{} — {}",
+                crate::writes::refusal(&[&path], "folder"),
+                untouched()
+            )),
             Ok(()) => Ok(()),
             Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
             Err(CommitError::RolledBack(why)) => Err(format!(
@@ -1189,7 +1195,7 @@ impl Staging {
 /// were and a `dir` this call created is removed again when left empty. Returns the written
 /// paths, in order, and the removed ones. The caller runs the pre-write gate first.
 pub(crate) fn write_files(
-    (dir, design): (&Path, &Path),
+    (dir, inputs): (&Path, &crate::writes::Inputs),
     files: &[(String, &[u8])],
     stale: &dyn Fn(&str) -> bool,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ExportError> {
@@ -1203,7 +1209,7 @@ pub(crate) fn write_files(
         code: std::process::ExitCode::from(2),
     })?;
     let staged = || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
-        let staging = Staging::new(dir, design)?;
+        let staging = Staging::new(dir, inputs)?;
         for (name, contents) in files {
             let p = staging.new_dir.join(name);
             std::fs::write(&p, contents).map_err(|e| {
@@ -1249,6 +1255,8 @@ enum CommitError {
     Refused(String),
     /// A move failed and everything was rolled back.
     RolledBack(String),
+    /// What was moved aside is a file of the design: everything was moved back.
+    Source(PathBuf),
     /// A move failed AND a replaced file could not be put back (it stays in `old_dir`).
     RestoreFailed(String),
 }
@@ -1259,15 +1267,16 @@ enum CommitError {
 /// Preflight first: every target must be absent or a plain file / symlink, every removed
 /// path a plain file / symlink — anything else (a directory in the way) refuses BEFORE
 /// anything is touched. Then every existing target and every removed file is moved aside
-/// into `old_dir`, and the staged files are renamed into place. If any move fails, the
+/// into `old_dir`, and the staged files are renamed into place. If `source` knows what was
+/// moved, or any move fails, the
 /// files already placed are removed and every moved-aside file is renamed back, so the
 /// user's previous files are never lost.
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
 fn commit_staged(
     new_dir: &Path,
     old_dir: &Path,
-    targets: &[PathBuf],
-    removed: &[PathBuf],
+    (targets, removed): (&[PathBuf], &[PathBuf]),
+    source: &dyn Fn(&Path, &Path) -> bool,
 ) -> Result<(), CommitError> {
     for gone in removed {
         match std::fs::symlink_metadata(gone) {
@@ -1302,6 +1311,7 @@ fn commit_staged(
     let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut placed: Vec<PathBuf> = Vec::new();
     let mut failure: Option<String> = None;
+    let mut taken: Option<PathBuf> = None;
     for target in targets.iter().chain(removed) {
         if std::fs::symlink_metadata(target).is_ok() {
             let backup = old_dir.join(name_of(target));
@@ -1309,10 +1319,14 @@ fn commit_staged(
                 failure = Some(format!("could not move `{}` aside: {e}", target.display()));
                 break;
             }
-            aside.push((target.clone(), backup));
+            aside.push((target.clone(), backup.clone()));
+            if source(target, &backup) {
+                taken = Some(target.clone());
+                break;
+            }
         }
     }
-    if failure.is_none() {
+    if failure.is_none() && taken.is_none() {
         for target in targets {
             if let Err(e) = std::fs::rename(new_dir.join(name_of(target)), target) {
                 failure = Some(format!(
@@ -1324,9 +1338,9 @@ fn commit_staged(
             placed.push(target.clone());
         }
     }
-    let Some(why) = failure else {
+    if failure.is_none() && taken.is_none() {
         return Ok(());
-    };
+    }
     for path in &placed {
         let _ = std::fs::remove_file(path);
     }
@@ -1336,10 +1350,11 @@ fn commit_staged(
             restored = false;
         }
     }
-    Err(if restored {
-        CommitError::RolledBack(why)
-    } else {
-        CommitError::RestoreFailed(why)
+    let why = failure.unwrap_or_else(|| "a file of the design was moved".to_string());
+    Err(match taken {
+        _ if !restored => CommitError::RestoreFailed(why),
+        Some(path) => CommitError::Source(path),
+        None => CommitError::RolledBack(why),
     })
 }
 
@@ -1363,7 +1378,9 @@ mod tests {
         std::fs::write(dir.path().join("was.stl"), "the user's").unwrap();
         let new: [(String, &[u8]); 1] = [("new.txt".into(), b"new")];
         let stale = |name: &str| name == "was.stl";
-        let refused = write_files((dir.path(), &design), &new, &stale).unwrap_err();
+        let compiled = datum_core::pipeline::compile_path(&design);
+        let inputs = crate::writes::Inputs::of(&design, &compiled);
+        let refused = write_files((dir.path(), &inputs), &new, &stale).unwrap_err();
         assert!(
             refused.message.starts_with("[E0510]"),
             "{}",
@@ -1375,6 +1392,26 @@ mod tests {
             b"the user's"
         );
         assert!(!dir.path().join("new.txt").exists());
+    }
+
+    #[test]
+    fn a_source_that_was_moved_aside_is_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (new, old) = (dir.path().join("new"), dir.path().join("old"));
+        for folder in [&new, &old] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let targets = [dir.path().join("a.stl"), dir.path().join("b.stl")];
+        for (target, staged) in targets.iter().zip(["a.stl", "b.stl"]) {
+            std::fs::write(target, "there before").unwrap();
+            std::fs::write(new.join(staged), "new").unwrap();
+        }
+        let second = |target: &Path, _: &Path| target == targets[1];
+        let r = commit_staged(&new, &old, (&targets, &[]), &second);
+        assert_eq!(r, Err(CommitError::Source(targets[1].clone())));
+        for target in &targets {
+            assert_eq!(std::fs::read(target).unwrap(), b"there before");
+        }
     }
 
     fn plan_of(src: &str) -> PartPlan {
@@ -2052,7 +2089,12 @@ mod tests {
         let stage = scratch(&[("a.step", "NEW-A"), ("b.stl", "NEW-B")], &["old"]);
         let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
         assert_eq!(
-            commit_staged(stage.path(), &stage.path().join("old"), &targets, &[]),
+            commit_staged(
+                stage.path(),
+                &stage.path().join("old"),
+                (&targets, &[]),
+                &|_, _| false
+            ),
             Ok(())
         );
         assert_eq!(read(&targets[0]), "NEW-A");
@@ -2066,7 +2108,12 @@ mod tests {
         let targets = [dir.path().join("a.ts")];
         let removed = [dir.path().join("a.data-02.ts")];
         assert_eq!(
-            commit_staged(stage.path(), &stage.path().join("old"), &targets, &removed),
+            commit_staged(
+                stage.path(),
+                &stage.path().join("old"),
+                (&targets, &removed),
+                &|_, _| false
+            ),
             Ok(())
         );
         assert_eq!(read(&targets[0]), "NEW-A");
@@ -2076,7 +2123,12 @@ mod tests {
         let stage = scratch(&[("a.ts", "NEW-A")], &["old"]);
         let targets = [dir.path().join("a.ts"), dir.path().join("b.ts")];
         let removed = [dir.path().join("a.data-02.ts")];
-        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets, &removed);
+        let r = commit_staged(
+            stage.path(),
+            &stage.path().join("old"),
+            (&targets, &removed),
+            &|_, _| false,
+        );
         assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
         assert_eq!(read(&targets[0]), "OLD-A");
         assert_eq!(read(&removed[0]), "STALE");
@@ -2098,7 +2150,12 @@ mod tests {
             dir.path().join("disc.stl"),
             dir.path().join("pad.stl"),
         ];
-        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets, &[]);
+        let r = commit_staged(
+            stage.path(),
+            &stage.path().join("old"),
+            (&targets, &[]),
+            &|_, _| false,
+        );
         assert!(matches!(r, Err(CommitError::Refused(_))), "{r:?}");
         assert_eq!(read(&targets[0]), "OLD-STEP");
         assert_eq!(read(&targets[1]), "OLD-STL");
@@ -2112,7 +2169,12 @@ mod tests {
         let dir = scratch(&[("a.step", "OLD-A"), ("b.stl", "OLD-B")], &[]);
         let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
         let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
-        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets, &[]);
+        let r = commit_staged(
+            stage.path(),
+            &stage.path().join("old"),
+            (&targets, &[]),
+            &|_, _| false,
+        );
         assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
         assert_eq!(read(&targets[0]), "OLD-A");
         assert_eq!(read(&targets[1]), "OLD-B");
@@ -2120,7 +2182,12 @@ mod tests {
         let fresh = scratch(&[], &[]);
         let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
         let targets = [fresh.path().join("a.step"), fresh.path().join("b.stl")];
-        let r = commit_staged(stage.path(), &stage.path().join("old"), &targets, &[]);
+        let r = commit_staged(
+            stage.path(),
+            &stage.path().join("old"),
+            (&targets, &[]),
+            &|_, _| false,
+        );
         assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
         assert!(!targets[0].exists() && !targets[1].exists());
     }
