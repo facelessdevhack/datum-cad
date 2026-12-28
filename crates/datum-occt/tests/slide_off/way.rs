@@ -75,7 +75,7 @@ impl Hollow {
         let wide = r.mm(3.0, 7.0);
         let high = if r.one_in(2) { wide } else { r.mm(3.0, 7.0) };
         let deep = r.mm(0.2, 0.5 * wide.min(high));
-        let mut hollow = Hollow {
+        Hollow {
             bar: [wide, high],
             deep: if r.one_in(4) { 0.0 } else { deep },
             radius: r.mm(12.0, 60.0),
@@ -85,16 +85,7 @@ impl Hollow {
             over: r.mm(0.2, 1.95),
             stop: r.mm(1.0, 3.0),
             nose: r.mm(0.5, 1.5),
-        };
-        // (Nowhere may it turn by 20 degrees: farther than that is not always seen to end.)
-        while hollow
-            .room(hollow.at, 20.0_f64.to_radians())
-            .iter()
-            .all(|r| *r > 0.0)
-        {
-            hollow.deep *= 0.9;
         }
-        hollow
     }
 
     /// The bar, half as wide and half as high, where it is thickest under the sleeve with its middle at
@@ -197,8 +188,7 @@ impl Hollow {
 // that it cannot pass, and which side of the `rail` is named first changes nothing; fails_when=each way is
 // asked by itself from where the carriage is drawn, or a guide that stops the turn is taken for one that
 // leaves it free (false passes); why_new=the random carriages had a guide that is one all along; seam=none;
-// no_claim=that a carriage is decided which can go back to a wider place, or whose bar has a hollow; a bar
-// that lets its sleeve turn by more than 20 degrees
+// no_claim=that a carriage is decided which can go back to a wider place, or whose bar has a hollow
 #[test]
 fn a_carriage_that_goes_back_or_turns_in_a_thin_place_is_held_only_where_it_cannot_pass() {
     let first = std::env::var("DATUM_SLIDE_OFF_SEED").ok();
@@ -279,6 +269,247 @@ fn a_guide_that_stops_the_turn_is_not_taken_for_one_that_leaves_it_free() {
         for [on, back] in either_way(&body, WAYS, "base, car") {
             assert_eq!(back.0, Pass, "{}", back.1);
             assert_eq!(on.0 == Pass, held, "{}", on.1);
+        }
+    }
+}
+
+/// A shaft with two keys in a housing with two pairs of keyways: one round the keys as they are drawn,
+/// maybe one beside it, with a rib between the two or none. A tab in the first one stops the shaft.
+struct Keyed {
+    /// The shaft's radius, how much larger the bore's is, how far out the keys reach, and half as thick.
+    shaft: f64,
+    play: f64,
+    reach: f64,
+    key: f64,
+    /// How far (degrees) the keyways let it turn either way from where it is drawn, near it and from
+    /// [`Self::WIDER`] on; `None`: they are one round room.
+    near: Option<f64>,
+    far: f64,
+    /// The angle of the other pair, how far it can turn there, and whether a rib is before it all along.
+    other: Option<(f64, f64, bool)>,
+    /// How far from the axis the tab begins, and half as thick.
+    tab: [f64; 2],
+}
+
+impl Keyed {
+    const WIDER: f64 = 10.0;
+
+    fn random(r: &mut Random) -> Keyed {
+        let shaft = r.mm(7.0, 12.0);
+        let reach = shaft + r.mm(5.0, 11.0);
+        let near = r.mm(1.0, 8.0);
+        let far = if r.one_in(3) { near } else { r.mm(near, 24.0) };
+        let mut keyed = Keyed {
+            shaft,
+            play: r.mm(0.1, 0.3),
+            reach,
+            key: r.mm(0.4, 1.5),
+            near: (!r.one_in(5)).then_some(near),
+            far,
+            other: None,
+            tab: [r.mm(shaft + 2.0, reach - 1.0), r.mm(0.5, 5.0)],
+        };
+        let turn = r.mm(1.0, 9.0);
+        let first = far + turn + 2.0 * keyed.beside() + 3.0;
+        let angle = if r.one_in(2) { 32.0 } else { r.mm(first, 88.0) };
+        if angle >= first && !r.one_in(4) {
+            keyed.other = Some((angle, turn, !r.one_in(4)));
+        }
+        keyed
+    }
+
+    /// How much wider (degrees) to either side a keyway is than the turn it leaves: the corner of the
+    /// key where the bore ends meets its wall first.
+    fn beside(&self) -> f64 {
+        (self.key / (self.shaft + self.play)).asin().to_degrees()
+    }
+
+    /// Whether the keys turned by `turn` degrees are beside the tab, with `spare` mm between them.
+    fn clear(&self, turn: f64, spare: f64) -> bool {
+        let (s, c) = turn.to_radians().sin_cos();
+        self.tab[0] * s - self.tab[1] * c > self.key + spare
+    }
+
+    /// Whether it comes past the tab, turned to where its keyways let it come.
+    fn leaves(&self) -> bool {
+        let other = self.other.is_some_and(|(angle, turn, rib)| {
+            (self.near.is_none() || !rib) && self.clear(angle + turn, 0.05)
+        });
+        other || self.clear(self.far, 0.05)
+    }
+
+    fn body(&self) -> String {
+        let bore = self.shaft + self.play;
+        let (room, out) = (self.reach + 0.5, self.reach + 10.0);
+        // The two keyways of a pair that go from the angle `a` to `b` (degrees), from `x` mm on.
+        let pair = |a: f64, b: f64, x: f64, to: f64| {
+            let n = ((b - a) / 60.0).ceil();
+            let half = 0.5 * (b - a) / n;
+            let side = (room + 1.0) * half.to_radians().tan();
+            let all = (0..n as usize).flat_map(|k| {
+                let middle = a + half * (2 * k + 1) as f64;
+                [middle, middle + 180.0].map(|at| {
+                    format!("wedge({x:.3}mm, {to:.3}mm, {room:.3}mm, {side:.5}mm, {at:.4}deg)")
+                })
+            });
+            all.collect::<Vec<_>>()
+        };
+        let beside = self.beside();
+        let (near, far) = (self.near.map(|turn| turn + beside), self.far + beside);
+        let mut open = vec![format!(
+            "alongx({:.3}mm, 111mm, -50mm, 0mm, 0mm)",
+            2.0 * bore
+        )];
+        match near {
+            Some(near) => open.extend(pair(-near, near, -50.0, Self::WIDER + 0.5)),
+            None => open.push(format!(
+                "alongx({:.3}mm, 60mm, -50mm, 0mm, 0mm)",
+                2.0 * room
+            )),
+        }
+        open.extend(pair(-far, far, Self::WIDER, 61.0));
+        if let Some((angle, turn, rib)) = self.other {
+            let (from, to) = (angle - turn - beside, angle + turn + beside);
+            open.extend(pair(from, to, -50.0, 61.0));
+            if !rib {
+                open.extend(pair(far - 1.0, from + 1.0, Self::WIDER, 61.0));
+            }
+        }
+        let [tab, thick] = self.tab;
+        format!(
+            "    let base = fuse(cut(alongx({:.3}mm, 115mm, -55mm, 0mm, 0mm), union({})), slab(40mm, 43mm, {tab:.3}mm, {:.3}mm, -{thick:.3}mm, {thick:.3}mm));
+    let car = fuse(alongx({:.3}mm, 20mm, -20mm, 0mm, 0mm), slab(-20mm, 0mm, -{reach:.3}mm, {reach:.3}mm, -{key:.3}mm, {key:.3}mm));
+",
+            2.0 * out,
+            open.join(", "),
+            room + 4.0,
+            2.0 * self.shaft,
+            reach = self.reach,
+            key = self.key,
+        )
+    }
+
+    /// The verdicts for `+x` and `-x`, with the housing and with the shaft named first.
+    fn verdicts(&self) -> [[(Status, String); 2]; 2] {
+        let way = |of: &str, r: f64| {
+            let d = 2.0 * r;
+            format!("provide({of}, Fit {{ d: {d:.3}mm }}, alongx({d:.3}mm, 20mm, -20mm, 0mm, 0mm))")
+        };
+        let ways = [
+            way("base.way", self.shaft),
+            way("car.body", self.shaft + self.play),
+        ];
+        either_way(&self.body(), [&ways[0], &ways[1]], "base, car")
+    }
+}
+
+// Value: protects=a shaft whose keys come past a tab, turned in keyways that get wider on its way, in a
+// round room before them or into the keyways beside them, is not held by that tab, for random keyways at
+// one or two angles with and without a rib between them; in keyways that are the same all along one that
+// cannot pass is held, whatever lies behind the rib; which side is named first changes nothing;
+// fails_when=keyways that the shaft cannot come to are taken for a turn that is free, and the tab is asked
+// only as it is drawn (a false pass); why_new=the guides before stopped the turn in one place; seam=none;
+// no_claim=that a shaft is decided whose keyways get wider, or whose play may carry it past the tab
+#[test]
+fn a_keyed_shaft_is_not_held_by_a_tab_that_it_can_turn_past() {
+    let first = std::env::var("DATUM_SLIDE_OFF_SEED").ok();
+    let first = first.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+    for seed in first..first + cases() {
+        let keyed = Keyed::random(&mut Random(seed * 6007 + 11));
+        let leaves = keyed.leaves();
+        let [one, two] = keyed.verdicts();
+        println!(
+            "keyed {seed}: room {} wider {} other {:?}, leaves {leaves}: {:?} {:?} / {:?} {:?}",
+            keyed.near.is_none(),
+            keyed.near.is_some_and(|near| near < keyed.far),
+            keyed.other.map(|o| o.2),
+            one[0].0,
+            one[1].0,
+            two[0].0,
+            two[1].0,
+        );
+        for on in [&one[0], &two[0]] {
+            assert!(
+                !(leaves && on.0 == Pass),
+                "{seed}: {}\n{}",
+                on.1,
+                keyed.body()
+            );
+        }
+        let of = |v: &[(Status, String); 2]| [v[0].0, v[1].0];
+        assert_eq!(
+            of(&one),
+            of(&two),
+            "{seed}: {one:?} / {two:?}\n{}",
+            keyed.body()
+        );
+        let alone = keyed.other.is_none_or(|(_, _, rib)| rib);
+        let same = alone && keyed.near == Some(keyed.far);
+        let sure = same && !keyed.clear(keyed.far + 1.0, -0.7);
+        assert!(
+            !sure || of(&one) == [Pass; 2],
+            "{seed}: {one:?}\n{}",
+            keyed.body()
+        );
+    }
+}
+
+// Value: protects=a shaft whose keys have 3 degrees of play where it is drawn and 17 farther on, where a
+// tab catches them only up to 9, is not held, also where the housing has a second pair of keyways at 32
+// degrees behind solid ribs; in keyways that are the same all along the tab holds it; fails_when=a place at
+// which the shaft would be free, but to which it cannot turn, is taken for a guide that leaves the turn
+// free, and so the `rail`'s word that nothing turns (a false pass); why_new=the free place was asked for
+// without the way to it; seam=none; no_claim=none
+#[test]
+fn a_free_turn_behind_a_rib_is_none() {
+    let there = Some((32.0, 3.2, true));
+    for (far, other, held) in [
+        (17.2, None, false),
+        (17.2, there, false),
+        (3.2, there, true),
+    ] {
+        let keyed = Keyed {
+            shaft: 10.0,
+            play: 0.2,
+            reach: 20.0,
+            key: 0.5,
+            near: Some(3.2),
+            far,
+            other,
+            tab: [16.0, 1.8],
+        };
+        assert_eq!(keyed.leaves(), !held);
+        for [on, back] in keyed.verdicts() {
+            assert_eq!(on.0 == Pass, held, "{far} {other:?}: {}", on.1);
+            assert_eq!(back.0, Pass, "{far} {other:?}: {}", back.1);
+        }
+    }
+}
+
+// Value: protects=a ring on one round rod is told that nothing of its guide stops its turn only where that
+// is so: up to the block it comes to nothing is beside it, or a bar is, 100 degrees from its finger, and
+// then the block does not hold it; fails_when=what stands beside the ring is overlooked (a false pass), or
+// the stop itself counts as in the way of the turn; why_new=a round guide was one that is free at two
+// angles; seam=none; no_claim=what is said of the ring that nothing keeps from turning
+#[test]
+fn a_bar_beside_a_round_rod_ends_the_turn_and_the_stop_itself_does_not() {
+    let ways = [8.0, 8.4].map(|d| {
+        let of = if d == 8.0 { "base.way" } else { "car.bore" };
+        format!("provide({of}, Fit {{ d: {d}mm }}, alongx({d}mm, 15mm, 0mm, 0mm, 0mm))")
+    });
+    for (bar, barred) in [
+        ("", false),
+        (", slab(-20mm, 40mm, 10mm, 14mm, -4mm, -1mm)", true),
+    ] {
+        let body = format!(
+            "    let base = fuse(alongx(8mm, 110mm, -20mm, 0mm, 0mm), slab(-22mm, -18mm, -20mm, 20mm, -20mm, 30mm), slab(-20mm, 55mm, -5mm, 5mm, 25mm, 30mm), slab(50mm, 55mm, -5mm, 5mm, 12mm, 27mm){bar});
+    let car = cut(fuse(alongx(16mm, 15mm, 0mm, 0mm, 0mm), slab(0mm, 15mm, -2mm, 2mm, 0mm, 16mm)), alongx(8.4mm, 40mm, -10mm, 0mm, 0mm));
+"
+        );
+        for [on, _] in either_way(&body, [&ways[0], &ways[1]], "base, car") {
+            let beside = on.1.contains("nor to leave it free all the way round");
+            assert_eq!(beside, barred, "{}", on.1);
+            assert!(!barred || on.0 == Indeterminate, "{}", on.1);
         }
     }
 }
