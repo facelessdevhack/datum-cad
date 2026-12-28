@@ -734,7 +734,7 @@ fn a_tied_split_part_with_its_screw_is_as_stiff_as_one_piece() {
     let (stdout, all, _) = simulate_passes(
         "screw_tied",
         &screwed_lap(
-            "    let upper = load_case(joint, [fixture(root)], [force(tip, down)], 10mm, tied());",
+            "    let upper = load_case(joint, [fixture(root)], [force(tip, down)], 6mm, tied());",
         ),
     );
     let tied = deflection_note(&stdout, "joint / upper");
