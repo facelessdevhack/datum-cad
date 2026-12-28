@@ -183,8 +183,7 @@ impl Inputs {
                     Kept::Open { .. } | Kept::Born(None) => true,
                     Kept::Born(born) => born == meta.created().ok(),
                 };
-            as_read
-                || std::fs::metadata(&input.path).is_ok_and(|now| disk(&now) == Some(it))
+            as_read || std::fs::metadata(&input.path).is_ok_and(|now| disk(&now) == Some(it))
         })
     }
 
