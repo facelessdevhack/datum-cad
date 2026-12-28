@@ -97,6 +97,9 @@ pub struct LoadedModule {
     pub contexts: Vec<crate::context::ContextInfo>,
     /// The files its `import_geometry`, `import_assembly` and `import_font` items name.
     pub asset_paths: Vec<AssetPath>,
+    /// The paths of [`LoadedModule::files`] as the file system gave them, also where one is no
+    /// UTF-8.
+    pub module_paths: Vec<PathBuf>,
 }
 
 /// The way from an import to its file: a link on it can lead to another file later.
@@ -730,9 +733,11 @@ impl Loader {
         // (module index, file index) -> base offset in `source`.
         let mut bases: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         let mut files: Vec<SourceFile> = Vec::new();
+        let mut module_paths = Vec::new();
         for (mi, m) in self.modules.iter().enumerate() {
             for (fi, (path, text)) in m.files.iter().enumerate() {
                 bases.insert((mi, fi), source.len());
+                module_paths.push(path.clone());
                 files.push(SourceFile {
                     path: path.display().to_string(),
                     start: source.len(),
@@ -765,6 +770,7 @@ impl Loader {
                 entry_imports: Vec::new(),
                 contexts: Vec::new(),
                 asset_paths: Vec::new(),
+                module_paths,
             };
         }
         let aliases = self.collect_aliases(&bases);
@@ -780,6 +786,7 @@ impl Loader {
                 entry_imports: Vec::new(),
                 contexts: Vec::new(),
                 asset_paths: Vec::new(),
+                module_paths,
             };
         }
 
@@ -843,6 +850,7 @@ impl Loader {
             entry_imports: self.entry_imports,
             contexts: Vec::new(),
             asset_paths,
+            module_paths,
         };
         // Only a cleanly loaded program is lowered.
         if !loaded.has_errors() {

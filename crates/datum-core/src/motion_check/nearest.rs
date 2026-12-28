@@ -759,7 +759,7 @@ fn kernel_gap(
 }
 
 /// The members of `graph` that a `clearance` requirement holds apart, pair by pair.
-pub(super) fn asked(
+pub fn held_apart(
     design: &crate::ir::Design,
     graph: &crate::assembly::AssemblyGraph,
 ) -> Vec<(usize, usize)> {

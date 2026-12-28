@@ -1255,3 +1255,474 @@ fn main() {{
         }
     }
 }
+
+/// A base in a closed case (its room is 70 x 50 x 28 mm), held in there by a bolt, and a lid of 60 x 40 x 15 mm on
+/// it, which covers the bolt; over the bolt the roof has a hole for the key. Where the head is not `sunk`
+/// into the base it stands 3 mm into a pocket of the lid, which has to be lifted over it. `open`: what else is
+/// cut out of the case; `more`: more lines, and `members` for them.
+fn in_a_case(sunk: bool, open: &str, more: &str, members: &str) -> String {
+    let open = match open {
+        "" => String::new(),
+        open => format!(", {open}"),
+    };
+    let (depth, long) = if sunk { ("1.8mm", 8) } else { ("5.5mm", 10) };
+    written(
+        &format!(
+            "    let sunk = fuse(move(cylinder(3.4mm, 7mm, z), 30mm, 20mm, -1mm), move(cylinder(6.6mm, 5mm, z), 30mm, 20mm, {depth}));
+    let base = cut(box(60mm, 40mm, 5mm), sunk);
+    let lid = cut(move(box(60mm, 40mm, 15mm), 0mm, 0mm, 5mm), move(cylinder(12mm, 14mm, z), 30mm, 20mm, 4mm));
+    let on = move(m, 55mm, 5mm, 5mm);
+    glue(provide(base.lid, Seat {{ d: 1mm }}, on), provide(lid.base, Seat {{ d: 1mm }}, on));
+    let tap = move(cylinder(2.5mm, 9mm, z), 30mm, 20mm, -8.5mm);
+    let key = move(cylinder(20mm, 90mm, z), 30mm, 20mm, 20mm);
+    let room = fuse(move(box(70mm, 50mm, 28mm), -5mm, -5mm, 0mm), tap, key{open});
+    let case = BODY(cut(move(box(90mm, 70mm, 43mm), -15mm, -15mm, -10mm), room));
+    let at = move(cylinder(3mm, 1mm, z), 30mm, 20mm, 0mm);
+    bolt(provide(case.foot, Seat {{ d: 3mm }}, at), provide(base.foot, Seat {{ d: 3mm }}, at), cap_screw(M3, {long}));
+    let fix = move(m, 50mm, 5mm, 0mm);
+    attach(provide(base.fix, Seat {{ d: 1mm }}, fix), provide(case.fix, Seat {{ d: 1mm }}, fix));
+{more}    place(case);
+    emit assembly(base, lid{members}, case);
+"
+        ),
+        true,
+    )
+}
+
+/// An opening of the case toward +X, `wide` along Y from `y` on, up to `high` over its floor.
+fn window(wide: &str, y: &str, high: &str) -> String {
+    format!("move(box(60mm, {wide}, {high}), 50mm, {y}, 0mm)")
+}
+
+/// The order of `src` with the number of parts and of pieces of hardware that are in when the machine is set
+/// into its place, and its steps.
+fn set_in(src: &str) -> (InsertionOrder, [usize; 2], Vec<String>) {
+    let (order, text) = mounted_by(src, OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}\n{src}", order.detail);
+    let at = order.in_place.expect("something goes into the place");
+    let steps: Vec<String> = text.lines().map(str::to_string).collect();
+    let set = steps
+        .iter()
+        .filter(|s| s.contains("Set the machine"))
+        .count();
+    assert_eq!(set, 1, "{text}");
+    (order, [at.members, at.hardware], steps)
+}
+
+/// Which of the `steps` says `what`.
+fn step(steps: &[String], what: &str) -> usize {
+    let found = steps.iter().position(|s| s.contains(what));
+    found.unwrap_or_else(|| panic!("no step says {what:?}: {steps:#?}"))
+}
+
+// Value: protects=the machine of #375: a lid over the bolt that holds the base in its case has to go through the
+// case after it: not through a roof, nor through an opening in the side that is 1 mm too narrow; through one that is
+// large enough, or open above, it goes in after the bolt; fails_when=the place is out of the way of what goes in after a bolt into it (ORDERED,
+// all four); why_new=only the bolt itself met the place; seam=none
+#[test]
+fn what_covers_a_bolt_into_the_place_goes_in_past_that() {
+    for open in [String::new(), window("39mm", "0.5mm", "28mm")] {
+        let src = in_a_case(false, &open, "", "");
+        let (order, _) = mounted_by(&src, OrderSearch::Pruned);
+        assert!(order.has_no_order(), "{open}: {}", order.detail);
+        let why = "`lid` (part #1), in the way of `ISO 4762 M3x10`, would have to go in after that, when the machine \
+                   stands in its place (`place`): `case` (part #2) is in its way then";
+        assert!(order.detail.contains(why), "{open}: {}", order.detail);
+        assert_eq!(order.in_place, None);
+    }
+    for open in [
+        "move(box(62mm, 42mm, 90mm), -1mm, -1mm, 0mm)",
+        &window("44mm", "-2mm", "28mm"),
+    ] {
+        let (order, at, steps) = set_in(&in_a_case(false, open, "", ""));
+        assert_eq!((&order.order[..], at), (&[0, 1][..], [1, 0]), "{open}");
+        let told = "it stands there when `lid` (part #1) goes in, past all of that";
+        assert!(order.detail.ends_with(told), "{}", order.detail);
+        let all = [
+            "Set the machine",
+            "Put in 1 x ISO 4762 M3x10",
+            "Bond `lid` to `base`",
+        ];
+        let all = all.map(|what| step(&steps, what));
+        assert!(all.is_sorted(), "{steps:#?}");
+    }
+}
+
+// Value: protects=where a key reaches the bolt through the lid the machine is put together outside, and the bolt goes
+// in last, through whatever the place is closed by; fails_when=the bolt goes in as soon as its two parts are
+// there, so that the lid would go in after it; why_new=it did; seam=none
+#[test]
+fn a_bolt_into_the_place_goes_in_last_where_it_can() {
+    let src = in_a_case(false, "", "", "");
+    let through = src.replace(
+        "move(cylinder(12mm, 14mm, z), 30mm, 20mm, 4mm)",
+        "move(cylinder(12mm, 24mm, z), 30mm, 20mm, 4mm)",
+    );
+    assert_ne!(src, through);
+    let (order, _) = agreed_with_itself(&through);
+    assert!(
+        order
+            .detail
+            .ends_with("how it gets in there is not searched"),
+        "{}",
+        order.detail
+    );
+    let (order, at, steps) = set_in(&through);
+    assert_eq!((&order.order[..], at), (&[0, 1][..], [2, 0]));
+    let all = [
+        "Bond `lid` to `base`",
+        "Set the machine",
+        "Put in 1 x ISO 4762 M3x10",
+    ];
+    let all = all.map(|what| step(&steps, what));
+    assert!(all.is_sorted(), "{steps:#?}");
+}
+
+// Value: protects=only what is in the way of a bolt into the place goes in after it, with what is mounted on that,
+// also where that has a way with a corner alone; fails_when=every part that can leaves the place before the bolt;
+// why_new=nothing had to choose; seam=none
+#[test]
+fn as_little_as_needed_goes_in_after_a_bolt_into_the_place() {
+    let knob = "    let knob = move(cylinder(10mm, 5mm, z), 30mm, 20mm, 20mm);
+    let top = move(m, 30mm, 20mm, 20mm);
+    glue(provide(lid.knob, Seat { d: 1mm }, top), provide(knob.lid, Seat { d: 1mm }, top));
+";
+    let ear = "    let ear = move(box(3mm, 10mm, 4mm), 60mm, 15mm, 0mm);
+    let side = move(rotate(m, 0, 1, 0, 90deg), 60mm, 20mm, 2mm);
+    glue(provide(base.ear, Seat { d: 1mm }, side), provide(ear.base, Seat { d: 1mm }, side));
+";
+    let wide = "move(box(70mm, 50mm, 90mm), -5mm, -5mm, 0mm)";
+    let (order, at, _) = set_in(&in_a_case(
+        false,
+        wide,
+        &format!("{knob}{ear}"),
+        ", knob, ear",
+    ));
+    assert_eq!((&order.order[..], at), (&[0, 3, 1, 2][..], [2, 0]));
+    // The lid is lifted over the head and goes through the side then; the ear could go out there straight.
+    let side = window("44mm", "-2mm", "28mm");
+    let (order, at, _) = set_in(&in_a_case(false, &side, ear, ", ear"));
+    assert_eq!((&order.order[..], at), (&[0, 2, 1][..], [2, 0]));
+}
+
+// Value: protects=a place of several bodies is there as a whole from the first bolt into one of them on, with the
+// bolts that hold it together: a beam over the lid, and the head of such a bolt in the way of the lid, keep it out;
+// fails_when=only the body with the thread is in the way (ORDERED), or nobody counts the place's own bolts;
+// why_new=no place had two bodies and a bolt; seam=none
+#[test]
+fn all_of_the_place_is_in_the_way_of_what_goes_in_there() {
+    let wide = "move(box(70mm, 50mm, 90mm), -5mm, -5mm, 0mm)";
+    // (As wide as the room but for 1 mm on every side, with a hole for the key.)
+    let beam = |x: &str| {
+        let more = format!(
+            "    let beam = reference(move(cut(move(box(68mm, 48mm, 5mm), -4mm, -4mm, 28mm), key), {x}, 0mm, 0mm));\n    place(beam);\n"
+        );
+        in_a_case(false, wide, &more, ", beam")
+    };
+    let (order, _) = mounted_by(&beam("0mm"), OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    assert!(
+        order.detail.contains("`beam` (part #2) is in its way then"),
+        "{}",
+        order.detail
+    );
+    set_in(&beam("100mm"));
+    // A rail bolted down in front of the opening, 1 mm lower than the lid; the head of its bolt is 4 mm higher.
+    let rail = |low: &str| {
+        let more = format!(
+            "    let far = move(cylinder(5mm, 1mm, z), 82mm, 20mm, {low});
+    let rail = reference(cut(move(box(14mm, 120mm, 4mm), 76mm, -40mm, {low}), move(cylinder(5.5mm, 6mm, z), 82mm, 20mm, {low} - 1mm)));
+    let slab = reference(cut(move(box(14mm, 120mm, 10mm), 76mm, -40mm, {low} - 10mm), move(cylinder(4.2mm, 9mm, z), 82mm, 20mm, {low} - 9mm)));
+    bolt(provide(slab.rail, Seat {{ d: 5mm }}, far), provide(rail.slab, Seat {{ d: 5mm }}, far), cap_screw(M5, 10));
+    attach(provide(base.slab, Seat {{ d: 5mm }}, far), provide(slab.base, Seat {{ d: 5mm }}, far));
+    place(union(rail, slab));
+"
+        );
+        in_a_case(
+            true,
+            &window("41mm", "-0.5mm", "21mm"),
+            &more,
+            ", rail, slab",
+        )
+    };
+    let (order, _) = mounted_by(&rail("0mm"), OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    set_in(&rail("-5mm"));
+}
+
+// Value: protects=a lid of two parts, whose bolt there is no room for under the roof, goes in through the side as one
+// unit, put together on the bench, after the bolt into the place; fails_when=the bench stands in the place too
+// (no order), or the unit goes in before the bolt; why_new=no unit went into a place; seam=none; no_claim=a unit
+// that has no way in
+#[test]
+fn a_unit_from_the_bench_goes_in_past_the_place() {
+    let src = {
+        let src = in_a_case(
+            true,
+            &window("41mm", "-0.5mm", "22mm"),
+            "    let top = cut(move(box(60mm, 40mm, 8mm), 0mm, 0mm, 12mm), fuse(move(cylinder(3.4mm, 12mm, z), 10mm, 10mm, 11mm), move(cylinder(6.6mm, 5mm, z), 10mm, 10mm, 16mm)));
+    let both = move(cylinder(3mm, 1mm, z), 10mm, 10mm, 12mm);
+    bolt(provide(lid.top, Seat { d: 3mm }, both), provide(top.lid, Seat { d: 3mm }, both), cap_screw(M3, 10));
+    let flat = move(m, 50mm, 30mm, 12mm);
+    rest(provide(lid.flat, Seat { d: 1mm }, flat), provide(top.flat, Seat { d: 1mm }, flat));
+",
+            ", top",
+        );
+        let lid = "cut(move(box(60mm, 40mm, 15mm), 0mm, 0mm, 5mm), move(cylinder(12mm, 14mm, z), 30mm, 20mm, 4mm))";
+        assert!(src.contains(lid));
+        src.replace(lid, "cut(move(box(60mm, 40mm, 7mm), 0mm, 0mm, 5mm), fuse(move(cylinder(12mm, 5mm, z), 30mm, 20mm, 4mm), move(cylinder(2.5mm, 9mm, z), 10mm, 10mm, 4mm)))")
+    };
+    let (order, at, steps) = set_in(&src);
+    assert_eq!((order.subassemblies.len(), at), (1, [1, 0]));
+    let all = [
+        "Set the machine",
+        "Put in 1 x ISO 4762 M3x8",
+        "Pre-assemble",
+        "as one unit",
+    ];
+    let all = all.map(|what| step(&steps, what));
+    assert!(all.is_sorted(), "{steps:#?}");
+}
+
+// Value: protects=a printed screw into the place is a bolt into it: what covers it goes in after it, past the place;
+// one that the machine keeps in there, a stud with a collar under the base, is there before the machine, which is
+// put over it, and nothing changes; fails_when=only bought bolts count (ORDERED through the roof), or the stud is
+// refused; why_new=no screw went into a place; seam=none
+#[test]
+fn a_printed_screw_into_the_place_is_a_bolt_into_it() {
+    let machine = |room: &str, below: &str, screw: &str, lid: &str| {
+        let cover = "    let on = move(m, 5mm, 5mm, 5mm);
+    let lid = cut(move(box(60mm, 40mm, 25mm), 0mm, 0mm, 5mm), move(cylinder(14mm, 14mm, z), 30mm, 20mm, 4mm));
+    glue(provide(base.lid, Seat { d: 1mm }, on), provide(lid.base, Seat { d: 1mm }, on));
+";
+        let cover = if lid.is_empty() { "" } else { cover };
+        written(
+            &format!(
+                "    let base = cut(box(60mm, 40mm, 5mm), {below});
+{cover}    let tap = move(rotate(printed_thread_hole(6mm, 1mm, 5mm), 1, 0, 0, 180deg), 30mm, 20mm, 0mm);
+    let room = move(box(70mm, 50mm, {room}), -5mm, -5mm, 0mm);
+    let case = BODY(cut(cut(move(box(90mm, 70mm, 60mm), -15mm, -15mm, -20mm), room), tap));
+    let thread = printed_thread(6mm, 1mm, 4mm);
+    let s = fuse(thread, {screw});
+    screw(tap, thread);
+    let fix = move(m, 50mm, 5mm, 0mm);
+    attach(provide(base.fix, Seat {{ d: 1mm }}, fix), provide(case.fix, Seat {{ d: 1mm }}, fix));
+    place(case);
+    emit assembly(base{lid}, s, case);
+"
+            ),
+            true,
+        )
+    };
+    let hole = "move(cylinder(6.8mm, 7mm, z), 30mm, 20mm, -1mm)";
+    let head = "move(cylinder(5.2mm, 5.2mm, z), 0mm, 0mm, -5.1mm), move(cylinder(11mm, 6mm, z), 0mm, 0mm, -11mm)";
+    let (order, at, steps) = set_in(&machine("65mm", hole, head, ", lid"));
+    assert_eq!((&order.order[..], at), (&[0, 2, 1][..], [1, 0]));
+    let all = ["Set the machine", "Screw `s` into `case`", "Bond `lid`"];
+    let all = all.map(|what| step(&steps, what));
+    assert!(all.is_sorted(), "{steps:#?}");
+    // Under a roof.
+    let (order, _) = mounted_by(&machine("35mm", hole, head, ""), OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    let why = "`s` (part #1) goes in when the machine stands in its place (`place`): `case` (part #2) is in its \
+               way then";
+    assert!(order.detail.contains(why), "{}", order.detail);
+    // A collar of 11 mm in a room of 12 mm under the base, and the rest of the stud through that.
+    let sunk = format!("fuse({hole}, move(cylinder(12mm, 4mm, z), 30mm, 20mm, -1mm))");
+    let stud = "move(cylinder(5.2mm, 20.2mm, z), 0mm, 0mm, -20.1mm), move(cylinder(11mm, 2mm, z), 0mm, 0mm, -2.1mm)";
+    let (order, _) = mounted_by(&machine("35mm", &sunk, stud, ""), OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert_eq!(order.in_place, None);
+}
+
+// Value: protects=the nut behind a panel of the place goes on when the machine stands there, and a guard that covers it
+// after that, past the table; under a table that is a closed box it does not; fails_when=only bolts keep the
+// machine in its place; why_new=no guard was under a table; seam=none
+#[test]
+fn a_nut_behind_the_place_is_put_on_there() {
+    let machine = |walls: &str| {
+        format!(
+            "struct Seat {{ d: Length }}
+struct Panel {{ d: Length, t: Length }}
+fn main() {{
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let stud = fuse(box(40mm, 40mm, 5mm), move(cylinder(8mm, 14mm, z), 20mm, 20mm, -13mm));
+    let foot = fuse(stud, move(box(6mm, 40mm, 40mm), 34mm, 0mm, -40mm));
+    let guard = move(box(30mm, 30mm, 4mm), 4mm, 5mm, -30mm);
+    let side = move(rotate(m, 0, 1, 0, 90deg), 34mm, 20mm, -28mm);
+    glue(provide(foot.guard, Seat {{ d: 1mm }}, side), provide(guard.foot, Seat {{ d: 1mm }}, side));
+    let slots = fuse(move(cylinder(8.4mm, 12mm, z), 20mm, 20mm, -10mm), move(box(8mm, 42mm, 12mm), 33mm, -1mm, -10mm));
+    let table = reference({walls});
+    let at = move(cylinder(8mm, 1mm, z), 20mm, 20mm, 0mm);
+    panel_mount(provide(table.h, Panel {{ d: 8mm, t: 4mm }}, at), provide(foot.h, Panel {{ d: 8mm, t: 4mm }}, at), hex_nut(M8));
+    place(table);
+    emit assembly(foot, guard, table);
+}}
+"
+        )
+    };
+    let top = "move(box(100mm, 100mm, 4mm), -30mm, -30mm, -4mm)";
+    let (order, at, _) = set_in(&machine(&format!("cut({top}, slots)")));
+    assert_eq!((&order.order[..], at), (&[0, 1][..], [1, 0]));
+    let shell = "cut(move(box(100mm, 100mm, 60mm), -30mm, -30mm, -60mm), fuse(slots, move(box(90mm, 90mm, 50mm), -25mm, -25mm, -54mm)))";
+    let (order, _) = mounted_by(&machine(shell), OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    let why = "cannot be put in: `table` (part #2) is in its way";
+    assert!(order.detail.contains(why), "{}", order.detail);
+}
+
+// Value: protects=while a bolt into the place is in, a rail moves no body of the place: not one that rides on it, not
+// one it runs over, not one glued to what rides on it; fails_when=the roof is threaded off before the lid and so
+// goes on after it (ORDERED); why_new=only straight ways left the place standing; seam=none
+#[test]
+fn a_rail_moves_nothing_of_the_place() {
+    let top = "move(box(62mm, 42mm, 90mm), -1mm, -1mm, 0mm)";
+    let roofed = |rail: &str, members: &str, through: bool| {
+        let more = format!(
+            "    let roof = reference(cut(move(box(74mm, 54mm, 3mm), -7mm, -7mm, 34mm), move(cylinder(20mm, 9mm, z), 30mm, 20mm, 31mm)));
+{rail}    place(roof);
+"
+        );
+        let src = in_a_case(false, top, &more, members);
+        if !through {
+            return src;
+        }
+        // A hole through the lid for the key.
+        let pocket = "move(cylinder(12mm, 14mm, z), 30mm, 20mm, 4mm)";
+        assert!(src.contains(pocket));
+        src.replace(pocket, "move(cylinder(12mm, 24mm, z), 30mm, 20mm, 4mm)")
+    };
+    let along = "    let path = point_path([(0mm, 20mm, 40mm), (100mm, 20mm, 40mm), (200mm, 20mm, 40mm)], (0, 0, 1));\n";
+    let rides = format!("{along}    rail_along(base, provide(roof.rail, Seat {{ d: 4mm }}, on_path(m, path, 30mm)), path, 20mm, 40mm);\n");
+    let runs_over = format!("{along}    rail_along(roof, provide(base.rail, Seat {{ d: 4mm }}, on_path(m, path, 30mm)), path, 20mm, 40mm);\n");
+    // A sled between the lid and the roof, glued under that, on a path straight up.
+    let sled = "    let sled = move(box(60mm, 40mm, 4mm), 0mm, 0mm, 30mm);
+    let path = point_path([(30mm, 20mm, 0mm), (30mm, 20mm, 100mm), (30mm, 20mm, 200mm)], (0, 1, 0));
+    rail_along(base, provide(sled.rail, Seat { d: 4mm }, on_path(m, path, 30mm)), path, 20mm, 40mm);
+    let onroof = move(m, 5mm, 5mm, 34mm);
+    glue(provide(sled.roof, Seat { d: 1mm }, onroof), provide(roof.sled, Seat { d: 1mm }, onroof));
+";
+    let cases = [
+        (
+            roofed(&rides, ", roof", false),
+            "`lid` (part #1), in the way",
+        ),
+        (
+            roofed(&runs_over, ", roof", false),
+            "`lid` (part #1), in the way",
+        ),
+        (
+            roofed(sled, ", sled, roof", true),
+            "`sled` (part #2), in the way",
+        ),
+    ];
+    for (src, who) in cases {
+        let (order, _) = mounted_by(&src, OrderSearch::Pruned);
+        assert!(order.has_no_order(), "{}\n{src}", order.detail);
+        assert!(order.detail.contains(who), "{}", order.detail);
+        assert!(order.detail.contains("`roof` (part #"), "{}", order.detail);
+    }
+}
+
+// Value: protects=a bolt that goes in after the one into the place comes down past the place, too, though it is not
+// screwed into it: a pin of the place high over its head keeps it out; fails_when=only bolts into the place are
+// swept past it (ORDERED); why_new=no second bolt went in there; seam=none
+#[test]
+fn every_later_lowered_bolt_comes_down_past_the_place() {
+    let machine = |pin: &str| {
+        format!(
+            "struct Bore {{ d: Length, fit: FitClass }}
+fn plate(d: Length, hole: Length, x: Length, z: Length) -> Solid {{
+    let body = move(bore_hole(cylinder(d, 6mm, datum_z()), hole, datum_z()), x, 0mm, z);
+    provide(body.inner, Bore {{ d: hole, fit: H12 }});
+    return body;
+}}
+fn main() {{
+    process fdm;
+    let base = plate(40mm, 9mm, 0mm, 0mm);
+    let table = reference(plate(80mm, 9mm, 0mm, -6mm));
+    bolt(base.inner, table.inner, cap_screw(M8, 25));
+    let low = plate(30mm, 3.4mm, 14mm, 17mm);
+    let high = plate(30mm, 3.4mm, 14mm, 23mm);
+    bolt(low.inner, high.inner, cap_screw(M3, 10));
+    let ring = reference(cut(cylinder(60mm, 17mm, datum_z()), move(cylinder(44mm, 19mm, datum_z()), 0mm, 0mm, -1mm)));
+    let pin = reference(move(cylinder(2mm, 5mm, datum_z()), {pin}, 0mm, 200mm));
+    place(table);
+    place(pin);
+    emit assembly(base, ring, low, high, table, pin);
+}}
+"
+        )
+    };
+    // (Over the small bolt, clear of the tool of the one into the table.)
+    let (order, _) = mounted_by(&machine("14mm"), OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    let why = "`ISO 4762 M3x10` cannot be put in: `pin` (part #5) is in the way of its head";
+    assert!(order.detail.contains(why), "{}", order.detail);
+    let (order, _) = mounted_by(&machine("100mm"), OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
+}
+
+// Value: protects=the same where nothing has a position and the parts are lowered one by one: the bolt into the table,
+// with its tool, comes down past all of the place, however high a hood of that hangs over it; a cap over the bolt
+// comes down after it past a hood beside the bolt, and where a key reaches through the cap the bolt goes in last;
+// fails_when=that search leaves the place out, checks the bolt only as far as its tool is long (ORDERED under a
+// hood at 400 mm), or lowers the cap from under the hood; why_new=it is a search of its own; seam=none
+#[test]
+fn a_lowered_part_over_a_bolt_into_the_place_comes_down_past_that() {
+    let machine = |deep: &str, hood: &str| {
+        format!(
+            "struct Bore {{ d: Length, fit: FitClass }}
+fn plate(z: Length, d: Length) -> Solid {{
+    let body = move(bore_hole(cylinder(d, 6mm, datum_z()), 9mm, datum_z()), 0mm, 0mm, z);
+    provide(body.inner, Bore {{ d: 9mm, fit: H12 }});
+    return body;
+}}
+fn main() {{
+    process fdm;
+    let base = plate(0mm, 40mm);
+    let table = reference(plate(-6mm, 80mm));
+    bolt(base.inner, table.inner, cap_screw(M8, 25));
+    let ring = reference(cut(move(cylinder(60mm, 5mm, datum_z()), 0mm, 0mm, 0mm), move(cylinder(44mm, 9mm, datum_z()), 0mm, 0mm, -1mm)));
+    let cap = cut(move(cylinder(40mm, 20mm, datum_z()), 0mm, 0mm, 6mm), move(cylinder(20mm, {deep}, datum_z()), 0mm, 0mm, 5mm));
+    let hood = reference(move(box(60mm, 60mm, 5mm), {hood}));
+    place(table);
+    place(hood);
+    emit assembly(base, ring, cap, table, hood);
+}}
+"
+        )
+    };
+    for (deep, over) in [
+        ("14mm", "-30mm, -30mm, 80mm"),
+        ("24mm", "-30mm, -30mm, 80mm"),
+        ("24mm", "-30mm, -30mm, 400mm"),
+    ] {
+        let (order, _) = mounted_by(&machine(deep, over), OrderSearch::Pruned);
+        assert!(order.has_no_order(), "{deep} {over}: {}", order.detail);
+        let why = "`ISO 4762 M8x25` cannot be put in: `hood` (part #4) is in the way of its tool";
+        assert!(order.detail.contains(why), "{}", order.detail);
+    }
+    // (Over the rim of the cap, clear of the bolt and its tool.)
+    let (order, _) = mounted_by(&machine("14mm", "12mm, -30mm, 80mm"), OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    let why = "`cap` (part #2), in the way of `ISO 4762 M8x25`, would have to go in after that, when the machine \
+               stands in its place (`place`): `hood` (part #4) is in its way then";
+    assert!(order.detail.contains(why), "{}", order.detail);
+    let beside = "100mm, -30mm, 80mm";
+    for (deep, members) in [("14mm", 1), ("24mm", 2)] {
+        let src = machine(deep, beside);
+        let compiled = datum_core::pipeline::compile(&src);
+        let d = datum_core::mechanism::check_view(&compiled.design.expect("design"));
+        let graph = build_graph(&d);
+        let (order, _) = agreed_with_itself(&src);
+        assert!(order.is_ordered(), "{}", order.detail);
+        // (What is bought has a step in this search, and none in the instructions.)
+        let order = order.without_environment(&d, &graph);
+        assert_eq!(order.order, [0, 2]);
+        let at = order.in_place.expect("a bolt into the place");
+        assert_eq!((at.members, at.hardware), (members, 0), "{deep}");
+    }
+}

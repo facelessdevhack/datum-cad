@@ -1,0 +1,355 @@
+---
+source: crates/datum-cli/tests/cli_machine_records.rs
+expression: told
+---
+{
+  "assembly": "m",
+  "assembly_number": 1,
+  "column": 5,
+  "connector": "pivot",
+  "direction": [
+    0.0,
+    0.0,
+    1.0
+  ],
+  "end_column": 140,
+  "end_line": 7,
+  "file": "d.datum",
+  "held_by": "head",
+  "in_the_way": [
+    {
+      "met_within_mm": 0.55,
+      "part": "head"
+    }
+  ],
+  "joint": "pivot #0",
+  "kind": "retention",
+  "line": 7,
+  "off_after_mm": null,
+  "on_guide_for_mm": 5.5,
+  "pairs": null,
+  "part": "lever",
+  "partner": "base",
+  "passes_aside": false,
+  "passes_turned_deg": null,
+  "reason": "stopped by part #2",
+  "status": "pass",
+  "tested_deg": null,
+  "tested_mm": 0.55,
+  "way_out": "slide-off"
+}
+{
+  "assembly": "m",
+  "assembly_number": 1,
+  "column": 5,
+  "connector": "pivot",
+  "direction": [
+    0.0,
+    0.0,
+    -1.0
+  ],
+  "end_column": 140,
+  "end_line": 7,
+  "file": "d.datum",
+  "held_by": "base",
+  "in_the_way": [
+    {
+      "met_within_mm": 0.55,
+      "part": "base"
+    }
+  ],
+  "joint": "pivot #0",
+  "kind": "retention",
+  "line": 7,
+  "off_after_mm": null,
+  "on_guide_for_mm": 10.5,
+  "pairs": null,
+  "part": "lever",
+  "partner": "base",
+  "passes_aside": false,
+  "passes_turned_deg": null,
+  "reason": "stopped by part #0",
+  "status": "pass",
+  "tested_deg": null,
+  "tested_mm": 0.55,
+  "way_out": "slide-off"
+}
+{
+  "assembly": "m",
+  "assembly_number": 1,
+  "column": 16,
+  "degrees_of_freedom": 1,
+  "drives": [
+    "pivot #0"
+  ],
+  "end_column": 133,
+  "end_line": 4,
+  "file": "d.datum",
+  "free_joints": [],
+  "free_joints_settled_by_springs": [],
+  "kind": "freedom",
+  "line": 4,
+  "not_held": [],
+  "pairs": null
+}
+{
+  "a": {
+    "body": "base",
+    "interface": "axle",
+    "part": "base"
+  },
+  "assembly": "m",
+  "assembly_number": 1,
+  "axis": [
+    0.0,
+    0.0,
+    1.0
+  ],
+  "b": {
+    "body": "lever",
+    "interface": "bore",
+    "part": "lever"
+  },
+  "column": 5,
+  "end_column": 140,
+  "end_line": 7,
+  "file": "d.datum",
+  "form": "pivot",
+  "is_drive": true,
+  "joint": "pivot #0",
+  "kind": "joint",
+  "line": 7,
+  "pairs": null,
+  "point_mm": [
+    0.0,
+    0.0,
+    5.0
+  ],
+  "range": [
+    0.0,
+    60.0
+  ],
+  "unit": "deg",
+  "value": 0.0
+}
+{
+  "assembly": "m",
+  "assembly_number": 1,
+  "column": 5,
+  "drive": "pivot #0",
+  "end_column": 140,
+  "end_line": 7,
+  "file": "d.datum",
+  "from": 0.0,
+  "joints": [
+    {
+      "highest": 60.0,
+      "joint": "pivot #0",
+      "lowest": 0.0,
+      "unit": "deg"
+    }
+  ],
+  "kind": "motion",
+  "line": 7,
+  "not_closed_at_drive": [],
+  "not_settled_at_drive": [],
+  "out_of_range": [],
+  "pairs": [
+    {
+      "a": "base",
+      "b": "lever",
+      "clear_between_samples": true,
+      "clearance_required": true,
+      "collides_at_drive": null,
+      "gap_at_least_mm": "a number",
+      "measured_as": [],
+      "reason": null,
+      "smallest_gap_at_drive": 0.0,
+      "smallest_gap_mm": 0.3,
+      "status": "pass"
+    },
+    {
+      "a": "lever",
+      "b": "head",
+      "clear_between_samples": true,
+      "clearance_required": false,
+      "collides_at_drive": null,
+      "gap_at_least_mm": "a number",
+      "measured_as": [],
+      "reason": null,
+      "smallest_gap_at_drive": 0.0,
+      "smallest_gap_mm": 0.5,
+      "status": "pass"
+    }
+  ],
+  "pairs_left_out": 0,
+  "reason": null,
+  "samples": 129,
+  "status": "pass",
+  "to": 60.0,
+  "undecided": [],
+  "unit": "deg"
+}
+{
+  "assembly": "m",
+  "assembly_number": 1,
+  "bodies": [
+    {
+      "body": "base",
+      "shift_mm": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "turn_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "turn_deg": 0.0
+    },
+    {
+      "body": "lever",
+      "shift_mm": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "turn_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "turn_deg": 0.0
+    }
+  ],
+  "column": 5,
+  "drive": "pivot #0",
+  "drive_value": 0.0,
+  "end_column": 140,
+  "end_line": 7,
+  "file": "d.datum",
+  "joints": [
+    {
+      "joint": "pivot #0",
+      "unit": "deg",
+      "value": 0.0
+    }
+  ],
+  "kind": "pose",
+  "line": 7,
+  "pairs": null,
+  "reason": null,
+  "status": "pass",
+  "step": 1,
+  "steps": 2,
+  "unit": "deg"
+}
+{
+  "assembly": "m",
+  "assembly_number": 1,
+  "bodies": [
+    {
+      "body": "base",
+      "shift_mm": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "turn_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "turn_deg": 0.0
+    },
+    {
+      "body": "lever",
+      "shift_mm": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "turn_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "turn_deg": 60.0
+    }
+  ],
+  "column": 5,
+  "drive": "pivot #0",
+  "drive_value": 60.0,
+  "end_column": 140,
+  "end_line": 7,
+  "file": "d.datum",
+  "joints": [
+    {
+      "joint": "pivot #0",
+      "unit": "deg",
+      "value": 60.0
+    }
+  ],
+  "kind": "pose",
+  "line": 7,
+  "pairs": null,
+  "reason": null,
+  "status": "pass",
+  "step": 2,
+  "steps": 2,
+  "unit": "deg"
+}
+{
+  "assembly": "m",
+  "assembly_number": 1,
+  "body": "base",
+  "column": 16,
+  "end_column": 133,
+  "end_line": 4,
+  "file": "d.datum",
+  "ground": true,
+  "kind": "body",
+  "line": 4,
+  "pairs": null,
+  "part_numbers": [
+    0,
+    2
+  ],
+  "parts": [
+    "base",
+    "head"
+  ],
+  "reason": null,
+  "stl": "out/base.stl",
+  "triangles": "a number",
+  "volume_mm3": "a number"
+}
+{
+  "assembly": "m",
+  "assembly_number": 1,
+  "body": "lever",
+  "column": 17,
+  "end_column": 89,
+  "end_line": 5,
+  "file": "d.datum",
+  "ground": false,
+  "kind": "body",
+  "line": 5,
+  "pairs": null,
+  "part_numbers": [
+    1
+  ],
+  "parts": [
+    "lever"
+  ],
+  "reason": null,
+  "stl": "out/lever.stl",
+  "triangles": "a number",
+  "volume_mm3": "a number"
+}
+{
+  "exit": 0,
+  "kind": "result",
+  "pairs": null
+}

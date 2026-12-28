@@ -55,6 +55,7 @@ pub(crate) mod call_texts;
 mod font;
 mod outline;
 mod params;
+mod position;
 mod segments;
 mod text;
 
@@ -3894,6 +3895,10 @@ impl<'a> Evaluator<'a> {
                 standard_part,
                 span,
             });
+            if let Some(shape) = shape {
+                let number = self.emits.len();
+                self.design.emit_numbers.entry(shape).or_insert(number);
+            }
         }
         Ok(())
     }
@@ -5298,7 +5303,8 @@ impl<'a> Evaluator<'a> {
         let untracked = Sym::Untracked;
         let (out, derived) = match name.as_str() {
             _ if user_shadows => (None, untracked),
-            "spring_force" | "spring_torque" | "stop_reaction" | "drive_force" | "drive_torque" => {
+            "spring_force" | "spring_torque" | "stop_reaction" | "drive_force" | "drive_torque"
+            | "point_distance" | "frame_angle" | "backtrack" => {
                 self.fatal(
                     format!("`{name}` may only appear inside `obligation(...)`"),
                     span,
@@ -9068,6 +9074,8 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
             normalized
+        } else if mentions_call(exprs[0], |name| self.is_position_word(name), true) {
+            Some(self.normalize_position(exprs[0], scope)?)
         } else {
             self.normalize_obligation_predicate(exprs[0], scope)?
         };
@@ -13353,13 +13361,26 @@ impl<'a> Evaluator<'a> {
         }
         let made = |root: &ShapeId| {
             let graph = crate::assembly::build_graph_for(design, *root);
-            let is_made = |b: usize| !design.is_reference(graph.parts[b].shape);
-            let mut edges = graph.edges.iter();
-            let on = edges.find(|e| by_group(&design.connectors[e.connector]) && is_made(e.b));
-            on.map(|e| design.connectors[e.connector].span)
+            let bodies = crate::bodies::Bodies::new(design, &[*root], &graph);
+            let mut connectors = design.connectors.iter().enumerate();
+            let on = connectors.find(|(i, c)| {
+                by_group(c) && bodies.as_ref().is_none_or(|b| b.is_on_a_made_body(*i))
+            });
+            on.map(|(_, c)| (c.span, bodies.is_none()))
         };
-        if let Some(span) = roots.iter().find_map(made) {
-            self.attached_to_a_made_part(span);
+        match roots.iter().find_map(made) {
+            Some((span, false)) => self.attached_to_a_made_part(span),
+            Some((span, true)) => self.fatal(
+                format!(
+                    "`attach` fixes REFERENCE geometry to a part, and whether this one is on a made \
+                     part cannot be told: the assembly has more than {} bodies, too many to look at. \
+                     Mark the attached part itself with `reference(…)`",
+                    crate::bodies::MAX_BODIES
+                ),
+                span,
+                "E0782",
+            ),
+            None => {}
         }
     }
 

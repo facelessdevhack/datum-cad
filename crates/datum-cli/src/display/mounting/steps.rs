@@ -106,8 +106,8 @@ fn on_their_own_lines(settled: &Settled<'_>, bodies: &Bodies) -> Vec<Told> {
         let mut own = m.clone();
         own.items = vec![*item];
         own.pivot = std::array::from_fn(|k| m.pivot[k] + at[k]);
-        for key in &mut own.way {
-            key.pose = there.compose(&key.pose).compose(&back);
+        for moment in &mut own.way {
+            moment.pose = there.compose(&moment.pose).compose(&back);
         }
         own
     };

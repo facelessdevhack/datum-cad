@@ -30,7 +30,8 @@
 //!   to the hardware.)
 //!   A BOLT into one goes in where its other member stands in the end: never on the bench, never
 //!   while that is moved aside ([`Item::waits`]). (A panel nut may: it needs no tool, and holds a
-//!   bought part to its panel wherever that is.);
+//!   bought part to its panel wherever that is; but not one of the place the machine stands in,
+//!   which is not there before the machine is: [`super::place`]);
 //! - the part a panel nut is threaded onto may be turned out of a nut that stays: a nut that
 //!   only gets in sideways through a window goes in BEFORE that part;
 //! - a LEGACY bolt (its connector has no locator) has a list of places it may be in ([`super::spots`]), and is judged
@@ -426,6 +427,8 @@ pub(super) struct Item {
     pub(super) mounted: Vec<usize>,
     /// The bought one of its members, when that stands, or goes along with the other one.
     pub(super) reference: Option<usize>,
+    /// Whether that is the place the machine stands in ([`super::place`]).
+    pub(super) into_the_place: bool,
     /// The members that cannot leave while it is in.
     holds: Vec<usize>,
     /// Its place among the hardware ([`ranks`]).
@@ -475,9 +478,11 @@ struct Apart {
 }
 
 impl Item {
-    /// Whether it goes in only when the part it holds is where it stays: a bolt into a reference.
+    /// Whether it goes in only when the part it holds is where it stays: a bolt into a reference, and
+    /// whatever goes into the place the machine stands in.
     pub(super) fn waits(&self) -> bool {
-        self.reference.is_some() && matches!(self.kind, HardwareKind::Bolt { .. })
+        self.into_the_place
+            || self.reference.is_some() && matches!(self.kind, HardwareKind::Bolt { .. })
     }
 
     /// Read off what is `aboard` which parts it joins.
@@ -487,6 +492,7 @@ impl Item {
         let stands = members.into_iter().find(|&m| aboard.stands(m));
         let bought = stands.or_else(|| members.into_iter().find(|&m| aboard.goes_along(m)));
         self.reference = bought.filter(|_| self.mounted.len() == 1);
+        self.into_the_place = stands.is_some() && self.mounted.len() == 1;
         self.holds = match self.kind {
             HardwareKind::Bolt { .. } => self.mounted.clone(),
             HardwareKind::PanelNut => vec![aboard.part(members[0]).unwrap_or(members[0])],
@@ -556,6 +562,7 @@ pub(super) fn items(
                 kind: h.kind,
                 members: h.members,
                 reference: None,
+                into_the_place: false,
                 mounted: Vec::new(),
                 holds: Vec::new(),
                 rank,
@@ -909,9 +916,10 @@ impl LocatedGeom<'_> {
     }
 
     /// The hardware that somebody puts in: all but what goes along with a part, a piece of what was
-    /// bought ([`super::aboard`]).
+    /// bought ([`super::aboard`]), and what holds the place the machine stands in together.
     pub(super) fn hardware(&self) -> impl Iterator<Item = usize> + '_ {
-        self.pieces().filter(|&h| !self.aboard.goes_along(h))
+        self.pieces()
+            .filter(|&h| !self.aboard.goes_along(h) && !self.is_of_the_place(h))
     }
 
     /// Whether hardware `h` is there in the finished machine: measured, and on a part of it.
@@ -1003,12 +1011,14 @@ impl LocatedGeom<'_> {
     /// place the machine stands in all of that.
     pub(super) fn with_own_reference(&self, x: usize, present: &[bool]) -> Vec<bool> {
         let mut there = present.to_vec();
-        if let Some(reference) = self.item(x).and_then(|i| i.reference) {
+        let Some(item) = self.item(x) else {
+            return there;
+        };
+        if let Some(reference) = item.reference {
             there[reference] = true;
-            if self.aboard.stands(reference) {
-                let members = 0..self.graph.parts.len();
-                members.for_each(|m| there[m] |= self.aboard.stands(m));
-            }
+        }
+        if item.into_the_place {
+            self.the_place().for_each(|p| there[p] = true);
         }
         there
     }

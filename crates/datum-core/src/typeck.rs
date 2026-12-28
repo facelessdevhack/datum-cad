@@ -39,6 +39,7 @@ use crate::span::{Span, Spanned};
 use crate::types::Type;
 use crate::units::{dimension_of_suffix, Dimension};
 
+mod position;
 mod text;
 
 /// The result of type checking: any diagnostics produced. An empty (error-free)
@@ -1927,6 +1928,11 @@ impl Checker {
             return self.check_text_call(&name, args, span, scope);
         }
 
+        // `point_distance` / `frame_angle`: as many drive positions as wanted come behind.
+        if let Some(ty) = position::word(&name) {
+            return self.check_position_word(&name, ty, args, span, scope);
+        }
+
         // `turning(part [, part]) -> Turning`: which operand(s) of a `screw` turn.
         if name == "turning" {
             return self.check_turning(args, span, scope);
@@ -1994,7 +2000,11 @@ impl Checker {
         for a in args {
             let _ = self.infer_expr(&a.value, scope);
         }
-        self.error(format!("unknown function `{}`", name), callee.span());
+        let mut message = format!("unknown function `{name}`");
+        if let Some(meant) = position::meant(&name) {
+            message.push_str(meant);
+        }
+        self.error(message, callee.span());
         Type::Error
     }
 
@@ -3773,6 +3783,9 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "stop_reaction"
             | "drive_force"
             | "drive_torque"
+            | "point_distance"
+            | "frame_angle"
+            | "backtrack"
             | "dovetail_joint"
             | "lap_dovetail"
             | "contact"
@@ -4082,6 +4095,9 @@ fn builtin(name: &str) -> Option<Builtin> {
             vec![Type::Face, Type::Face],
             Type::Scalar(Dimension::Torque),
         ),
+        "point_distance" => b(vec![Type::Face, Type::Face], Type::length()),
+        "frame_angle" => b(vec![Type::Face, Type::Face], Type::angle()),
+        "backtrack" => b(vec![Type::Face, Type::Face, Type::Face], Type::length()),
         // Datum / axis construction.
         "datum_z" => b(vec![], Type::Axis),
         // Geometry builders return symbolic stub solids.

@@ -136,7 +136,7 @@
 //! Environment geometry (`reference(…)`, an import in a mechanism design) is never mounted. What is
 //! rigidly fixed to a part is on it from the start: it goes along on every way of that part and is in
 //! the way of whatever comes later ([`aboard`]). What nothing fixes has a step of its own. The place the
-//! machine stands in (`place(…)`) is left out.
+//! machine stands in (`place(…)`) is there from the first bolt into it on ([`place`]).
 //!
 //! ## Determinism
 //!
@@ -226,6 +226,7 @@ pub(crate) mod hardware;
 mod leads;
 mod links;
 mod pieces;
+mod place;
 mod reach;
 mod rigid_path;
 mod shares;
@@ -495,6 +496,18 @@ pub struct InsertionOrder {
     pub chain_ways: Vec<crate::ride_assembly::ChainWay>,
     /// What its retained joint adds to a member's way out ([`Self::withdrawals`]), by member.
     pub joint_ways: BTreeMap<usize, JointWay>,
+    /// From where on the machine stands in its place (`place(…)`): what goes in after that goes in
+    /// there. `None`: it is put together outside of it as a whole, or has none.
+    pub in_place: Option<InPlace>,
+}
+
+/// A place in the mounting order ([`InsertionOrder::in_place`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InPlace {
+    /// How many members of [`InsertionOrder::order`] are in by then.
+    pub members: usize,
+    /// How many steps of [`InsertionOrder::hardware`] are done.
+    pub hardware: usize,
 }
 
 /// See [`InsertionOrder::joint_ways`].
@@ -594,10 +607,19 @@ impl InsertionOrder {
             let part = graph.parts.get(m);
             m == 0 || part.is_some_and(|p| !design.is_environment(p.shape))
         };
-        self.hardware.retain(|h| h.members.into_iter().any(mounted));
+        let before = |after: usize| {
+            let before = self.order.iter().take(after);
+            before.filter(|&&m| mounted(m)).count()
+        };
+        let put_in = |h: &HardwareStep| h.members.into_iter().any(mounted);
+        if let Some(at) = &mut self.in_place {
+            at.members = before(at.members);
+            let done = self.hardware.iter().take(at.hardware);
+            at.hardware = done.filter(|h| put_in(h)).count();
+        }
+        self.hardware.retain(put_in);
         for h in &mut self.hardware {
-            let before = self.order.iter().take(h.after);
-            h.after = before.filter(|&&m| mounted(m)).count();
+            h.after = before(h.after);
         }
         self.order.retain(|&m| mounted(m));
         self
@@ -867,6 +889,26 @@ fn solve_order_legacy(
         }
     };
 
+    // (Where parts go in when the machine stands in its place, from past all of that, wherever it was
+    // drawn.)
+    let retraction = match stack::goes_into_the_place(design, graph) {
+        true => match past_everything(&placements, graph, backend) {
+            Some(r) => retraction.max(r),
+            None => {
+                return InsertionOrder {
+                    outcome: OrderOutcome::Indeterminate,
+                    blocked: (0..n).collect(),
+                    detail: "insertion order is indeterminate: a member's bounding box could not be \
+                             measured, so it is not known from where the parts come past the place the \
+                             machine stands in"
+                        .to_string(),
+                    ..Default::default()
+                };
+            }
+        },
+        false => retraction,
+    };
+
     // The sample count for this sweep: at least INSERTION_SAMPLES, raised so the
     // inter-sample step is bounded (closing the non-prismatic between-samples blind
     // spot). Fixed for the whole search, so the order stays deterministic.
@@ -932,12 +974,13 @@ fn solve_order_legacy(
                 Some(t) => t.status(backend, c, placed, sweep),
             });
             return match fitted {
-                stack::Fitted::Order(order, hardware) => InsertionOrder {
+                stack::Fitted::Order(order, hardware, in_place) => InsertionOrder {
                     outcome: OrderOutcome::Ordered,
                     detail: order_detail(&order_excluding_ground(&order)),
                     order,
                     withdrawals: (0..n).map(|m| (m > 0).then_some(WORLD[0])).collect(),
                     hardware,
+                    in_place,
                     ..Default::default()
                 },
                 stack::Fitted::Short(order) => *order,
@@ -1640,11 +1683,16 @@ fn solve_order_located_on(
     );
     let names = crate::assembly::member_display_names(design, graph);
     let mut judge = Judge::new(&geom, search);
-    // What is in: every member, and the hardware that joins a mounted one.
+    // What is in: every member, and the hardware that joins a mounted one. The place the machine
+    // stands in is there as long as something goes into that ([`place`]).
     let everything: Vec<bool> = (0..geom.handles.len())
-        .map(|x| x < n || geom.is_in(x))
+        .map(|x| x < n || geom.is_in(x) || geom.is_of_the_place(x))
         .collect();
-    let mut state = Dismantling::new(everything);
+    let mut stands_there = !geom.for_the_place(&everything).is_empty();
+    let mut state = Dismantling::new(match stands_there {
+        true => everything,
+        false => geom.outside(&everything),
+    });
     // The certified withdrawal direction of every member taken out (for the mounting
     // instructions: it goes in along the opposite direction).
     let mut chosen: Vec<Option<[f64; 3]>> = vec![None; n];
@@ -1654,17 +1702,13 @@ fn solve_order_located_on(
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
     let mut subassemblies = Vec::new();
     let mut faces_followed = false;
+    // Whether something that is in the way of nothing may leave a machine in its place.
+    let mut all_may_leave = false;
     // Whether something could not be measured with every bought part on its part ([`aboard`]).
     let mut unsure_aboard = false;
     // The parts that lost their hold when another one was threaded out, each with that one.
     let mut left_behind: Vec<(usize, usize)> = Vec::new();
     let held_together = crate::retention::rigid_clusters(design, graph);
-    // The place the machine stands in is absent from the search and the order. The rest of the
-    // ENVIRONMENT geometry (`reference(…)`, imports) counts: what is fixed to a part is there with that
-    // part and has no step of its own ([`aboard`]).
-    for m in (1..n).filter(|&m| geom.aboard.stands(m)) {
-        state.present[m] = false;
-    }
     // W6b: a ride's chain is assembled OPEN (snapped together one joint at a time, laid
     // into the track, closed by one snap — `ride_assembly`), never part by part in its
     // closed pose: its links and the parts they carry go in LAST, in chain order, and this
@@ -1672,6 +1716,18 @@ fn solve_order_located_on(
     // bolts on the bench: when the chain is snapped together, where its way is clear of the other
     // links in their straight line, too, else before its own link is snapped on ([`links::Loads`]).
     let mut chain_stuck: Vec<(Status, StuckHardware)> = Vec::new();
+    let mut shut_in: Vec<(Status, String)> = Vec::new();
+    // (The proof of a chain knows nothing of the place the machine stands in, so it is in by then.)
+    while stands_there && !chain.is_empty() {
+        let out = (&mut chosen[..], &mut chosen_pre[..]);
+        let step = (0, &chain[..]);
+        let left = out_of_the_place(&geom, &mut judge, backend, &mut state, &parents, out, step);
+        stands_there = left.unwrap_or(false);
+        if left.is_none() {
+            (chain_stuck, shut_in) =
+                place::kept_in_by_the_chain(&geom, &mut judge, backend, &mut state);
+        }
+    }
     // A bolt into a reference goes in when the chain is where it stays.
     let on_chain: Vec<usize> = (chain.iter().rev().copied())
         .filter(|&m| state.present[m])
@@ -1689,7 +1745,6 @@ fn solve_order_located_on(
             }
         }
     }
-    let mut shut_in: Vec<(Status, String)> = Vec::new();
     let rides = crate::ride::setups(design, graph);
     let mut loads: BTreeMap<usize, links::Loads> = BTreeMap::new();
     let mut hanging = false;
@@ -1777,11 +1832,34 @@ fn solve_order_located_on(
             state.take_hardware(&geom, h, way, maneuvers.len());
             continue;
         }
+        // What goes into the place the machine stands in first, and what is in the way of that: along
+        // its ways, else on a path with turns. Where that does not help, whatever gets out.
+        let mut removal: Option<advanced::Removal> = None;
+        if stands_there {
+            let out = (&mut chosen[..], &mut chosen_pre[..]);
+            let step = (maneuvers.len(), &[][..]);
+            let still =
+                out_of_the_place(&geom, &mut judge, backend, &mut state, &parents, out, step);
+            if let Some(still) = still {
+                stands_there = still;
+                continue;
+            }
+            if chain.is_empty() && !all_may_leave {
+                let near = place::over(&geom, &mut judge, backend, &state.present);
+                let steps = geom.steps(&state.present);
+                if !steps.iter().all(|m| near.contains(m)) {
+                    let there = (&state.present[..], &maneuvers[..], Some(&near[..]));
+                    let found = along_a_path(&geom, solved, &mut judge, backend, there);
+                    removal = found.ok().and_then(Result::ok);
+                }
+                all_may_leave = removal.is_none();
+            }
+        }
         let remaining: Vec<usize> = geom.steps(&state.present);
         let fitted = geom.hardware().any(|h| state.present[h]);
         if remaining.is_empty() && !fitted {
             state.settle(&geom, &mut judge, backend);
-            let (order, mut hardware_steps) = state.mounted();
+            let (order, mut hardware_steps, in_place) = state.mounted();
             // Found taking the machine apart, listed in mounting order.
             subassemblies.reverse();
             let mut detail = order_detail(&order_excluding_ground(&order));
@@ -1835,11 +1913,19 @@ fn solve_order_located_on(
                         continue;
                     };
                     if let Some(at) = hardware_steps.iter().position(|s| s.connector == connector) {
+                        // (And before the machine is set into its place, where it is not there yet.)
+                        let (members, done) = match in_place {
+                            Some(p) => (p.members, p.hardware),
+                            None => (order.len(), hardware_steps.len()),
+                        };
+                        if at >= done {
+                            continue;
+                        }
                         let mut step = hardware_steps.remove(at);
                         let c = geom.cands[h][way];
-                        step.after = order.len();
+                        step.after = members;
                         step.legs = c.pre.into_iter().chain([(c.axis, c.retraction)]).collect();
-                        hardware_steps.push(step);
+                        hardware_steps.insert(done - 1, step);
                     }
                 }
                 for ca in checked {
@@ -1914,6 +2000,7 @@ fn solve_order_located_on(
                     .collect(),
                 chain_ways: if ordered { chain_ways } else { Vec::new() },
                 joint_ways: geom.joint_ways(&maneuvers),
+                in_place: in_place.filter(|_| ordered),
                 ..Default::default()
             };
         }
@@ -1924,6 +2011,9 @@ fn solve_order_located_on(
         let mut tried = 0usize;
         let mut in_order = remaining.clone();
         in_order.sort_by_key(|&m| !geom.bought(m));
+        if removal.is_some() {
+            in_order.clear();
+        }
         let (pick, mut any_indeterminate) = pick_candidate(
             &in_order,
             |m| !geom.has_dependents(&parents, &remaining, m),
@@ -1957,7 +2047,11 @@ fn solve_order_located_on(
             continue;
         }
         // Hardware is all that keeps something in: it comes out before (goes in after).
-        if let Some(h) = judge.in_the_way(&geom, backend, &state.present) {
+        let in_the_way = match removal {
+            Some(_) => None,
+            None => judge.in_the_way(&geom, backend, &state.present),
+        };
+        if let Some(h) = in_the_way {
             if let Some(way) = judge.first_clear(&geom, backend, h, &state.present) {
                 state.take_hardware(&geom, h, way, maneuvers.len());
                 continue;
@@ -1970,8 +2064,7 @@ fn solve_order_located_on(
         // then, so whatever is still undecided at the end is found there, and nothing older
         // (a carriage out by now, a part gone from its way) explains the parts left.
         let mut thread_unsure: Option<String> = None;
-        let mut removal: Option<advanced::Removal> = None;
-        if chain.is_empty() && !design.path_rails.is_empty() {
+        if removal.is_none() && chain.is_empty() && !design.path_rails.is_empty() {
             let t_th = std::time::Instant::now();
             let found = threading::thread_out(
                 &geom,
@@ -2118,23 +2211,11 @@ fn solve_order_located_on(
         }
         let mut no_path = advanced::NoPath::NotSearched;
         if removal.is_none() && chain.is_empty() && unapplied.is_none() {
-            let mark = backend.arena_mark();
-            let moved: Vec<bool> = (0..n)
-                .map(|m| maneuvers.iter().any(|mv| mv.members.contains(&m)))
-                .collect();
-            let found = advanced::RigidAssembly {
-                geom: &geom,
-                solved,
-                base: 0,
-                present: &state.present,
-                moved: &moved,
-            }
-            .withdraw(&mut judge, backend)
-            .map_err(|why| no_path = why);
-            if let Err(e) = backend.arena_truncate(mark) {
-                unapplied = Some(e.message);
-            } else {
-                removal = found.ok();
+            let there = (&state.present[..], &maneuvers[..], None);
+            match along_a_path(&geom, solved, &mut judge, backend, there) {
+                Ok(Ok(found)) => removal = Some(found),
+                Ok(Err(why)) => no_path = why,
+                Err(e) => unapplied = Some(e.message),
             }
         }
         if let Some(out) = removal {
@@ -2325,9 +2406,11 @@ fn solve_order_located_on(
             };
             (OrderOutcome::Blocked, trapped)
         };
-        let mut detail = stuck
-            .iter()
-            .fold(detail, |detail, s| format!("{detail}; {}", s.why));
+        let over = stands_there
+            .then(|| place::why_stuck(&geom, &mut judge, backend, &state.present))
+            .flatten();
+        let whys = stuck.iter().map(|s| &s.why).chain(&over);
+        let mut detail = whys.fold(detail, |detail, why| format!("{detail}; {why}"));
         let names = crate::assembly::member_display_names(design, graph);
         for &m in remaining.iter().filter(|&&m| geom.left_out[m] > 0) {
             detail.push_str(&format!(
@@ -2364,6 +2447,74 @@ fn take_out(
     let way = judge.first_clear(geom, backend, m, &state.present);
     state.take(geom, m, way);
     way.map(|k| geom.cands[m][k])
+}
+
+/// A part or a group out of the state `present` on a path with turns, `maneuvers` after the solved
+/// pose, one of the parts `only` where that says some. `Err`: the backend failed.
+fn along_a_path(
+    geom: &LocatedGeom<'_>,
+    solved: &SolveResult,
+    judge: &mut Judge,
+    backend: &mut impl GeometryBackend,
+    (present, maneuvers, only): (&[bool], &[Maneuver], Option<&[usize]>),
+) -> GeometryResult<Result<advanced::Removal, advanced::NoPath>> {
+    let mark = backend.arena_mark();
+    let is_moved = |m: usize| maneuvers.iter().any(|mv| mv.members.contains(&m));
+    let moved: Vec<bool> = (0..geom.graph.parts.len()).map(is_moved).collect();
+    let found = advanced::RigidAssembly {
+        geom,
+        solved,
+        base: 0,
+        present,
+        moved: &moved,
+        only,
+    }
+    .withdraw(judge, backend);
+    backend.arena_truncate(mark)?;
+    Ok(found)
+}
+
+/// The certified way out of every member: its axis, and the first leg of a bent one.
+type WaysOut<'a> = (
+    &'a mut [Option<[f64; 3]>],
+    &'a mut [Option<([f64; 3], f64)>],
+);
+
+/// One step out of a machine that stands in its place ([`place::next`]), `displaced` maneuvers after
+/// the solved pose: whether it still stands there. `None`: there is none, or only one that takes out
+/// something of `stay`.
+fn out_of_the_place(
+    geom: &LocatedGeom<'_>,
+    judge: &mut Judge,
+    backend: &mut impl GeometryBackend,
+    state: &mut Dismantling,
+    parents: &[Option<usize>],
+    (chosen, chosen_pre): WaysOut<'_>,
+    (displaced, stay): (usize, &[usize]),
+) -> Option<bool> {
+    match place::next(geom, judge, backend, parents, &state.present) {
+        place::Next::Leave => {
+            state.settle(geom, judge, backend);
+            state.leave_the_place(geom);
+            return Some(false);
+        }
+        place::Next::Hardware(h, way) => {
+            if geom.is_on(h).iter().any(|m| stay.contains(m)) {
+                return None;
+            }
+            state.take_hardware(geom, h, way, displaced);
+        }
+        place::Next::Member(m) => {
+            if stay.contains(&m) {
+                return None;
+            }
+            let way = take_out(geom, judge, backend, state, m, displaced);
+            chosen[m] = way.map(|c| c.axis);
+            chosen_pre[m] = way.and_then(|c| c.pre);
+        }
+        place::Next::Stuck => return None,
+    }
+    Some(true)
 }
 
 /// Take the pieces of a group on the bench off it, in this order, each along its way.
@@ -2416,16 +2567,19 @@ fn chain_assemblies(
             Some(judge) => geom
                 .hardware()
                 .filter(|&h| {
-                    geom.item(h)
-                        .is_some_and(|i| !i.mounted.iter().any(|m| chain.contains(m)))
+                    geom.item(h).is_some_and(|i| {
+                        !i.into_the_place && !i.mounted.iter().any(|m| chain.contains(m))
+                    })
                 })
                 .filter_map(|h| Some((h, judge.first_clear(geom, backend, h, &everything)?)))
                 .collect(),
         };
-        // (What goes in when the chain is where it stays is not in its way either.)
+        // (What goes in when the chain is where it stays is not in its way either, nor what does when
+        // the machine is.)
         let waits = |h: &usize| {
-            geom.item(*h)
-                .is_some_and(|i| i.waits() && i.mounted.iter().any(|m| chain.contains(m)))
+            geom.item(*h).is_some_and(|i| {
+                i.into_the_place || i.waits() && i.mounted.iter().any(|m| chain.contains(m))
+            })
         };
         let mut early = everything.clone();
         let late = last.iter().map(|x| x.0);
@@ -2551,7 +2705,7 @@ fn solve_spring_order(
         .parts
         .iter()
         .enumerate()
-        .map(|(m, _)| m == 0 || geom.aboard.stands(m) || geom.aboard.goes_along(m))
+        .map(|(m, _)| m == 0 || geom.moves_the_place([m]) || geom.aboard.goes_along(m))
         .collect();
     if let Some(d) = scene.fixed_seats(&fixed) {
         return failure(d);
@@ -2640,6 +2794,9 @@ fn solve_spring_order(
         deepest_stall: None,
         steps: Vec::new(),
         last_hardware: Vec::new(),
+        first_hardware: (Vec::new(), false),
+        judge: None,
+        stays_there: false,
         hardware_past_springs: BTreeMap::new(),
         sub_base: None,
         group_pairs: BTreeMap::new(),
@@ -2657,13 +2814,14 @@ fn solve_spring_order(
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
-    // The place the machine stands in is absent from this search as from the rigid one
-    // ([`solve_order_located_on`]), unless a spring bears on it, whose seat must stay where the spring is
+    // The place the machine stands in is there as long as something goes into it, as in the rigid search
+    // ([`place`]), and all the time where a spring bears on it, whose seat must stay where the spring is
     // installed. What is aboard a part is there with it ([`aboard`]).
-    let present: Vec<bool> = (0..n)
-        .map(|m| !search.geom.aboard.stands(m) || search.scene.is_spring_seat(m))
-        .chain(geom.pieces().map(|h| geom.is_in(h)))
+    let mut present: Vec<bool> = (0..bodies)
+        .map(|x| x < n || geom.is_in(x) || geom.is_of_the_place(x))
         .collect();
+    search.stays_there = search.scene.bears_on_the_place();
+    let covered = search.leave_the_place(backend, &mut present);
     crate::ride_assembly::note("  mounting search: the spring scene", t_scene);
     let t_holds = std::time::Instant::now();
     search.scene.enable_holds(backend, &present);
@@ -2771,6 +2929,12 @@ fn solve_spring_order(
                 let what = " (the search for ways to tilt screws out reached its work limit)";
                 result.detail.push_str(what);
             }
+            if covered {
+                let judge = search.judge.get_or_insert_with(|| spring_judge(geom));
+                if let Some(why) = place::why_stuck(geom, judge, backend, &present) {
+                    result.detail.push_str(&format!("; {why}"));
+                }
+            }
             result.blocked = stall.remaining;
             // (What this search does not find proves nothing, but for a bolt no order helps.)
             let stuck = hopeless_bolts(search.geom, backend, &present);
@@ -2794,7 +2958,15 @@ fn solve_spring_order(
                 steps: search.steps,
                 last_hardware: search.last_hardware,
             };
+            let (first_hardware, outside) = search.first_hardware;
+            if search.stays_there {
+                mounted.set_into_the_place();
+            }
             mounted.extend(geom, withdrawn, false);
+            if outside && !first_hardware.is_empty() {
+                mounted.set_into_the_place();
+            }
+            mounted.fit(geom, first_hardware, false);
             let Mounted {
                 withdrawals,
                 withdrawal_pre,
@@ -2806,6 +2978,7 @@ fn solve_spring_order(
                 carries,
                 releases,
                 hardware,
+                in_place,
             } = mounted;
             crate::spring_mount::mark_holds(&mut spring_steps, &releases, &order);
             let mut detail = order_detail(&order_excluding_ground(&order));
@@ -2852,6 +3025,7 @@ fn solve_spring_order(
                 subassemblies,
                 carries,
                 joint_ways: geom.joint_ways(&[]),
+                in_place,
                 ..Default::default()
             }
         }
@@ -2872,9 +3046,19 @@ struct Mounted {
     /// Spring site → the member whose insertion releases its held closing member.
     releases: BTreeMap<usize, usize>,
     hardware: Vec<HardwareStep>,
+    /// [`InsertionOrder::in_place`].
+    in_place: Option<InPlace>,
 }
 
 impl Mounted {
+    /// The machine, as far as it is put together by now, stands in its place from here on.
+    fn set_into_the_place(&mut self) {
+        self.in_place = Some(InPlace {
+            members: self.order.len(),
+            hardware: self.hardware.len(),
+        });
+    }
+
     /// Append what was `withdrawn` in mounting order: a group's base, then its own
     /// pre-assembly, recorded as one [`Subassembly`]; a carry's guides after its closer (group).
     /// `bench`: they are a group's own.
@@ -2882,6 +3066,9 @@ impl Mounted {
         self.fit(geom, withdrawn.last_hardware, bench);
         for rec in withdrawn.steps.into_iter().rev() {
             let m = rec.member;
+            if rec.out_of_the_place {
+                self.set_into_the_place();
+            }
             self.fit(geom, rec.loose, bench);
             if rec.candidate.axis != [0.0; 3] {
                 self.withdrawals[m] = Some(rec.candidate.axis);
@@ -3186,8 +3373,11 @@ struct StepRec {
     rigid_path: Option<RigidPath>,
     /// The hardware that left before it, in that order: `(item, its candidate way)`.
     hardware: Vec<(usize, usize)>,
-    /// The panel nuts that lay loose once it was out, and followed it.
+    /// The panel nuts that lay loose once it was out, and followed it, and what goes into the place
+    /// the machine stands in and had its way free then.
     loose: Vec<(usize, usize)>,
+    /// Whether nothing held to that place any more then ([`place`]).
+    out_of_the_place: bool,
     /// The spring actions it caused.
     springs: Vec<crate::spring_mount::SpringStep>,
     /// The spring sites whose held closing member this withdrawal begins to hold (in the
@@ -3231,6 +3421,11 @@ enum Trial {
     Carry,
 }
 
+/// The verdicts of the search with springs on what is in the way of what goes into the place.
+fn spring_judge(geom: &LocatedGeom<'_>) -> Judge {
+    Judge::new(geom, OrderSearch::Pruned)
+}
+
 struct SpringStall {
     depth: usize,
     remaining: Vec<usize>,
@@ -3263,6 +3458,13 @@ struct SpringSearch<'a> {
     steps: Vec<StepRec>,
     /// [`Withdrawn::last_hardware`] of the search that has just come to its end.
     last_hardware: Vec<(usize, usize)>,
+    /// What goes into the place the machine stands in and came out with everything on, in that order,
+    /// and whether nothing held to the place any more then ([`place`]).
+    first_hardware: (Vec<(usize, usize)>, bool),
+    /// The verdicts on what is in the way of the rest of that.
+    judge: Option<Judge>,
+    /// Whether the machine stands in its place all the time: a spring bears on that.
+    stays_there: bool,
     /// Whether an item passes the springs that stand on its way in
     /// ([`crate::spring_mount::Scene::hardware_way_in`]), by the item and those springs.
     hardware_past_springs: BTreeMap<(usize, Vec<usize>), Result<(), crate::diag::Diagnostic>>,
@@ -3311,8 +3513,11 @@ impl SpringSearch<'_> {
     fn withdraw(
         &mut self,
         backend: &mut impl GeometryBackend,
-        present: Vec<bool>,
+        mut present: Vec<bool>,
     ) -> Result<(), crate::diag::Diagnostic> {
+        if !self.steps.is_empty() {
+            self.leave_the_place(backend, &mut present);
+        }
         if let Some(d) = self.failed.get(&(present.clone(), self.sub_base)) {
             return Err(d.clone());
         }
@@ -3350,6 +3555,11 @@ impl SpringSearch<'_> {
             let last = (!self.geom.bought(m), has_dependents[m]);
             (!held.contains(&m), last)
         });
+        // Where the machine stands in its place, what is in the way of the bolts into that first.
+        let near = self.over_the_bolts(backend, &present);
+        let mut rank = vec![usize::MAX; present.len()];
+        near.iter().enumerate().for_each(|(at, &m)| rank[m] = at);
+        members.sort_by_key(|&m| rank[m]);
         // A withdrawal that BEGINS a hold (in the mounting order: the part that releases a
         // held closing member) is tried after every other one, for the same reason.
         let begins: Vec<bool> = (0..present.len())
@@ -3388,6 +3598,7 @@ impl SpringSearch<'_> {
             trials.push(Trial::Carry);
         }
         for &m in &members {
+            priority[m] |= rank[m] != usize::MAX;
             priority[m] &= !carrier_member[m] && !begins[m];
             if priority[m] {
                 trials.extend([Trial::Single(m, false), Trial::Single(m, true)]);
@@ -3479,6 +3690,7 @@ impl SpringSearch<'_> {
                         rigid_path: None,
                         hardware: Vec::new(),
                         loose: Vec::new(),
+                        out_of_the_place: false,
                         springs: Vec::new(),
                         releases,
                         group: None,
@@ -3903,6 +4115,7 @@ impl SpringSearch<'_> {
                             rigid_path: None,
                             hardware,
                             loose,
+                            out_of_the_place: false,
                             springs: step,
                             releases,
                             group: None,
@@ -4155,6 +4368,7 @@ impl SpringSearch<'_> {
                     rigid_path: Some(path),
                     hardware: first.clone(),
                     loose: Vec::new(),
+                    out_of_the_place: false,
                     springs: Vec::new(),
                     releases,
                     group: inner,
@@ -4223,6 +4437,7 @@ impl SpringSearch<'_> {
                     rigid_path: Some(path),
                     hardware: Vec::new(),
                     loose: Vec::new(),
+                    out_of_the_place: false,
                     springs: Vec::new(),
                     releases,
                     group: None,
@@ -4811,6 +5026,7 @@ impl SpringSearch<'_> {
                     rigid_path: None,
                     hardware: first,
                     loose: Vec::new(),
+                    out_of_the_place: false,
                     springs: Vec::new(),
                     releases,
                     group: Some(inner),
@@ -5273,6 +5489,7 @@ impl SpringSearch<'_> {
                 rigid_path: None,
                 hardware: first,
                 loose: Vec::new(),
+                out_of_the_place: false,
                 springs,
                 releases,
                 group: inner,
@@ -5909,6 +6126,61 @@ impl SpringSearch<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// Take what goes into the place the machine stands in out of the state `present`, as far as its way
+    /// is free, and with the last of it the place. Whether some of it is still in. (What comes out does
+    /// after the last one of [`Self::steps`].)
+    fn leave_the_place(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &mut [bool],
+    ) -> bool {
+        let geom = self.geom;
+        let there = geom.the_place().any(|p| present[p]);
+        if !there || self.stays_there || self.sub_base.is_some() {
+            return false;
+        }
+        let mut out = Vec::new();
+        let left = loop {
+            let judge = self.judge.get_or_insert_with(|| spring_judge(geom));
+            let waiting = place::waiting(geom, judge, backend, present);
+            let free = waiting.iter().find_map(|&h| {
+                geom.item(h)?;
+                Some((h, self.hardware_way(backend, present, h).ok()??))
+            });
+            let Some((h, way)) = free else { break waiting };
+            present[h] = false;
+            out.push((h, way));
+        };
+        let gone = left.is_empty();
+        if gone {
+            geom.the_place().for_each(|p| present[p] = false);
+        }
+        match self.steps.last_mut() {
+            Some(step) => {
+                step.loose.extend(out);
+                step.out_of_the_place = gone;
+            }
+            None => self.first_hardware = (out, gone),
+        }
+        !gone
+    }
+
+    /// The members in the way of what goes into the place the machine stands in, the nearest first, as
+    /// long as it stands there in the state `present`.
+    fn over_the_bolts(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> Vec<usize> {
+        let geom = self.geom;
+        let there = geom.the_place().any(|p| present[p]);
+        if !there || self.stays_there || self.sub_base.is_some() {
+            return Vec::new();
+        }
+        let judge = self.judge.get_or_insert_with(|| spring_judge(geom));
+        place::over(geom, judge, backend, present)
     }
 
     /// Every part that comes out is out: so must the hardware be that is left
@@ -7471,6 +7743,20 @@ fn retraction_offset(
     })
 }
 
+/// How far (mm) the lowest member has to be lifted to be past all of them. `None`: not measured.
+fn past_everything(
+    placements: &Placements,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+) -> Option<f64> {
+    let mut boxes = Vec::with_capacity(graph.parts.len());
+    for part in &graph.parts {
+        boxes.push(member_box(backend, placement_of(placements, part.shape)?)?);
+    }
+    let lifts = boxes.iter().map(|b| retraction_along(&boxes, b, WORLD[0]));
+    Some(lifts.fold(RETRACTION_MARGIN_MM, f64::max))
+}
+
 /// Whether `member` is eligible for the connector-consistent greedy frontier: it
 /// either has at least one graph NEIGHBOUR already in the `placed` set (so it mates
 /// onto something already built — the BFS-from-ground discipline), or it is FULLY
@@ -8633,7 +8919,8 @@ fn maneuver_tests(
     };
     let mut out: Vec<usize> = members.to_vec();
     for m in 1..n {
-        if !present[m] || members.contains(&m) || idle.contains(&m) || stall.aboard.goes_along(m) {
+        let stays = stall.is_of_the_place(m) || stall.aboard.goes_along(m);
+        if !present[m] || members.contains(&m) || idle.contains(&m) || stays {
             continue;
         }
         let e = &stall.extra[m];
@@ -8706,7 +8993,10 @@ fn find_maneuver(
     for (members, ..) in &mut moves {
         members.retain(|&m| !geom.aboard.goes_along(m));
     }
-    moves.retain(|(members, ..)| !geom.tied_down(members, present));
+    // (The place the machine stands in goes nowhere.)
+    moves.retain(|(members, ..)| {
+        !geom.tied_down(members, present) && !geom.moves_the_place(members.iter().copied())
+    });
     if moves.is_empty() {
         return Ok(None);
     }

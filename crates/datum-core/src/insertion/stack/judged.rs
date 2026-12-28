@@ -55,7 +55,7 @@ pub(super) fn in_the_way(
 }
 
 /// Whether a bolt goes in past a part it has these verdicts with.
-fn goes_in(verdicts: Verdicts) -> Status {
+pub(super) fn goes_in(verdicts: Verdicts) -> Status {
     let each = IN_THE_WAY_OF.into_iter().map(|(of, _)| verdicts[of]);
     each.fold(Status::Pass, worst)
 }
@@ -242,17 +242,17 @@ impl View<'_> {
     }
 
     /// Takes these bolts out one after the other, the first one that leaves first: whether all do, and those that did.
-    /// `members`: those that are in for one of them.
+    /// `members`: those that are in.
     pub fn take_out(
         &self,
         bolts: &[usize],
-        members: impl Fn(usize) -> Vec<usize>,
+        members: &[usize],
         fitted: &[bool],
     ) -> (Status, Vec<usize>) {
         let (mut left, mut out) = (fitted.to_vec(), Vec::new());
         let still =
             |left: &[bool]| -> Vec<usize> { bolts.iter().copied().filter(|&i| left[i]).collect() };
-        let leaves = |i: usize, left: &[bool]| self.leaves(i, members(i).iter().copied(), left);
+        let leaves = |i: usize, left: &[bool]| self.leaves(i, members.iter().copied(), left);
         while let Some(i) = (still(&left).into_iter()).find(|&i| leaves(i, &left) == Status::Pass) {
             left[i] = false;
             out.push(i);

@@ -61,6 +61,21 @@ impl Posing<'_> {
         pose.stop
     }
 
+    /// Why the springs, stops and loads find no rest there. `None`: nothing settles the poses, or the
+    /// loops do not close.
+    pub(super) fn unsettled(&self, route: &Route, v: f64) -> Option<String> {
+        let (model, fixed) = (self.finished?, route.overrides(v));
+        let pose = crate::mechanism::solve_geometric_pose(self.actual, self.graph, &fixed);
+        if pose.stop.is_some() || !pose.converged {
+            return None;
+        }
+        let settled = model.settle(self.actual, self.graph, &fixed);
+        Some(match settled {
+            Err(d) => d.message,
+            Ok(_) => "the equilibrium is not known".into(),
+        })
+    }
+
     /// A pose with the coordinates `fixed`, whether or not the linkage is known to get there.
     fn closed(&self, fixed: &[CoordOverride]) -> Option<SolveResult> {
         if let Some(model) = self.finished {
@@ -293,10 +308,10 @@ impl Drive {
 }
 
 /// What [`choose`] finds.
-pub(super) type Chosen = (Vec<(Motion, Vec<Drive>)>, Option<usize>);
+pub(super) type Chosen = (Vec<(Motion, Vec<Drive>)>, Vec<usize>);
 
 /// The motions of the `ranged` joints with their drives at the starting samples, in the order of
-/// the drives. At most `most` drives: the first joint left out for that is the second result.
+/// the drives. At most `most` drives: the joints left out for that are the second result.
 pub(super) fn choose(
     posing: &Posing<'_>,
     ranged: &[usize],
@@ -315,14 +330,14 @@ pub(super) fn choose(
     order.extend(ranged.iter().copied().filter(|&j| !stated(j)));
     let mut out: Vec<(Motion, Vec<Drive>)> = Vec::new();
     let mut covered: Vec<usize> = Vec::new();
-    let mut left_out = None;
+    let mut left_out = Vec::new();
     for j in order {
         if covered.contains(&j) {
             continue;
         }
         if out.iter().map(|(_, d)| d.len()).sum::<usize>() >= most {
-            left_out = Some(j);
-            break;
+            left_out.push(j);
+            continue;
         }
         let first = probe.whole(j);
         let (bound, loose): (Vec<usize>, Vec<usize>) = first

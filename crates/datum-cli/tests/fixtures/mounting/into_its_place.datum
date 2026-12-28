@@ -1,0 +1,24 @@
+// A base that is bolted into the case it stands in, and a lid over the bolt: it goes in after that, lifted
+// over the head and through the open side of the case.
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let base = cut(box(60mm, 40mm, 5mm), move(cylinder(3.4mm, 7mm, z), 30mm, 20mm, -1mm));
+    let pocket = move(cylinder(12mm, 14mm, z), 30mm, 20mm, 4mm);
+    let lid = cut(move(box(60mm, 40mm, 15mm), 0mm, 0mm, 5mm), pocket);
+    let on = move(m, 55mm, 5mm, 5mm);
+    glue(provide(base.lid, Seat { d: 1mm }, on), provide(lid.base, Seat { d: 1mm }, on));
+    let tap = move(cylinder(2.5mm, 9mm, z), 30mm, 20mm, -8.5mm);
+    let key = move(cylinder(20mm, 90mm, z), 30mm, 20mm, 20mm);
+    let side = move(box(60mm, 44mm, 28mm), 50mm, -2mm, 0mm);
+    let room = fuse(move(box(70mm, 50mm, 28mm), -5mm, -5mm, 0mm), tap, key, side);
+    let case = reference(cut(move(box(90mm, 70mm, 43mm), -15mm, -15mm, -10mm), room));
+    let at = move(cylinder(3mm, 1mm, z), 30mm, 20mm, 0mm);
+    bolt(provide(case.foot, Seat { d: 3mm }, at), provide(base.foot, Seat { d: 3mm }, at), cap_screw(M3, 10));
+    let fix = move(m, 50mm, 5mm, 0mm);
+    attach(provide(base.fix, Seat { d: 1mm }, fix), provide(case.fix, Seat { d: 1mm }, fix));
+    place(case);
+    emit assembly(base, lid, case);
+}

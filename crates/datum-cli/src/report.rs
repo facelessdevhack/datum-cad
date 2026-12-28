@@ -149,6 +149,39 @@ fn object(value: Value) {
     println!("{value}");
 }
 
+/// Whether this run prints records for a program (`--json`).
+pub(crate) fn json() -> bool {
+    flags().json
+}
+
+/// A record of numbers, for `--json` alone: `at` is its place in the source.
+pub(crate) fn record(kind: &str, at: Option<(&SourceMap, Span)>, mut value: Value) {
+    if !json() {
+        return;
+    }
+    value["kind"] = kind.into();
+    if let (Some((source, span)), Some(fields)) = (at, value.as_object_mut()) {
+        if let Value::Object(place) = place(source, span) {
+            for (field, of) in place {
+                debug_assert!(!fields.contains_key(&field), "`{field}` is the place's");
+                fields.insert(field, of);
+            }
+        }
+    }
+    object(value);
+}
+
+fn place(source: &SourceMap, span: Span) -> Value {
+    let p = source.place(span);
+    json!({
+        "file": p.file,
+        "line": p.line,
+        "column": p.column,
+        "end_line": p.end_line,
+        "end_column": p.end_column,
+    })
+}
+
 /// A headline, a sum or a result, on stdout.
 pub(crate) fn line(text: impl Display) {
     if flags().json {
@@ -249,16 +282,7 @@ pub(crate) fn diagnostics_once(all: &[Diagnostic], source: &SourceMap) {
 }
 
 fn diagnostic_json(d: &Diagnostic, source: &SourceMap) -> Value {
-    let place = |span: Span| {
-        let p = source.place(span);
-        json!({
-            "file": p.file,
-            "line": p.line,
-            "column": p.column,
-            "end_line": p.end_line,
-            "end_column": p.end_column,
-        })
-    };
+    let place = |span: Span| place(source, span);
     let mut out = if d.is_unplaced() {
         json!({ "file": source.place(d.span).file })
     } else {

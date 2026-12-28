@@ -74,7 +74,7 @@ use crate::imported_files::{changed_asset, fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 10;
+pub const CACHE_FORMAT_VERSION: u32 = 11;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -289,6 +289,10 @@ struct OrderRec {
     /// What the retained joints add to the withdrawals ([`datum_core::insertion::JointWay`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     joint_ways: Vec<(usize, JointWayRec)>,
+    /// From where on the machine stands in its place ([`datum_core::insertion::InPlace`]): the members
+    /// in by then, and the steps of the hardware.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_place: Option<[usize; 2]>,
 }
 
 /// Straight legs: axis and length, `f64::to_bits`.
@@ -917,6 +921,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     .iter()
                     .map(|(&m, way)| (m, joint_way_rec(way)))
                     .collect(),
+                in_place: o.in_place.map(|p| [p.members, p.hardware]),
             })
             .collect(),
         motion: None,
@@ -1158,6 +1163,10 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                     .into_iter()
                     .map(|(m, way)| (m, joint_way_of(way)))
                     .collect(),
+                in_place: (o.in_place).map(|[members, hardware]| datum_core::insertion::InPlace {
+                    members,
+                    hardware,
+                }),
             },
         ));
     }
@@ -1520,6 +1529,33 @@ mod tests {
         assert_ne!(key, cache_key(&changed, &[], "7.9.2"));
     }
 
+    // Value: protects=a requirement about a place, its places and its drive position are part of what
+    // a kept verdict is found by; fails_when=the IR's rendering leaves the list out and an old
+    // verdict answers for a new requirement.
+    #[test]
+    fn requirements_about_places_are_part_of_the_key() {
+        let with = |more: &str| {
+            let src = include_str!("../../../examples/spring_plunger.datum");
+            let end = "    return assembly(";
+            design(&src.replace(end, &format!("    {more}\n{end}")))
+        };
+        let key = |d: &Design| cache_key(d, &[], "7.9.2");
+        let asked = |a: &str| with(&format!("obligation(point_distance(g, c{a}) <= 1mm, fdm);"));
+        let all = [
+            with(""),
+            asked(""),
+            asked(", (g, c, 1mm)"),
+            asked(", (g, c, 2mm)"),
+        ];
+        for (i, d) in all.iter().enumerate() {
+            assert_eq!(d.positions.len(), usize::from(i > 0));
+            assert!(all[..i].iter().all(|e| key(e) != key(d)), "{i}");
+        }
+        let mut changed = all[1].clone();
+        changed.positions[0].names.reverse();
+        assert_ne!(key(&all[1]), key(&changed));
+    }
+
     #[test]
     fn a_verdict_round_trips_bit_exactly() {
         use datum_core::insertion::{InsertionOrder, Maneuver, OrderOutcome};
@@ -1688,6 +1724,10 @@ mod tests {
                         ),
                         (3, datum_core::insertion::JointWay::Parked { travel: tight }),
                     ]),
+                    in_place: Some(datum_core::insertion::InPlace {
+                        members: 2,
+                        hardware: 1,
+                    }),
                     chain_ways: vec![
                         datum_core::ride_assembly::ChainWay {
                             ride: 0,

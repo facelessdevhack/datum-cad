@@ -24,6 +24,24 @@ pub(crate) mod general;
 pub(crate) mod printed;
 pub use general::GeneralPose;
 
+/// Bend every printed leaf among `placements` to how it stands in the pose `solved`: it is lowered as
+/// it is printed. `Err` leaves them all as they were.
+pub fn bend_printed_leaves(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    placements: &mut crate::geom::Placements,
+    backend: &mut impl GeometryBackend,
+) -> Result<(), crate::diag::Diagnostic> {
+    printed::apply_working_members(design, graph, solved, placements, true, backend)
+}
+
+/// Whether a printed leaf is part of the solid `shape`.
+pub fn has_printed_leaf(design: &Design, shape: ShapeId) -> bool {
+    let within = |&leaf: &ShapeId| crate::spring::printed::has_material(design, shape, leaf);
+    design.printed_leaves.keys().any(within)
+}
+
 const END_SEAM: f64 = 1e-4;
 const MEASURE_EPS: f64 = 1e-6;
 

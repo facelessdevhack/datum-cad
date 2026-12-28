@@ -483,6 +483,7 @@ ways! {
     a_board_that_is_lowered: fixture("mounting/hung_board.datum");
     a_block_under_a_lifted_board: fixture("mounting/under_the_board.datum");
     a_lid_carried_home_by_its_rods: fixture("mounting/carried_group.datum");
+    a_lid_that_goes_into_the_place: fixture("mounting/into_its_place.datum");
     a_lid_that_waits_for_its_springs: fixture("spring_two_poses.datum");
     a_nut_from_the_side: example("panel_mount_nut.datum");
     a_nut_through_a_slot: fixture("hardware/nut_through_a_slot.datum");
@@ -798,7 +799,7 @@ fn seen(shown: &Shown, m: &Mounting, reference: &str) -> Vec<[Option<Pose>; 2]> 
         .collect()
 }
 
-/// Bolts go into a field and a horn is bonded to a servo, and one sees both from then on although no
+/// A machine is set into a field and a horn is bonded to a servo, and one sees both from then on although no
 /// step brings them: the field where the machine stands, the servo on its carriage, on the bench too
 /// and on the way to the machine.
 #[test]
@@ -816,10 +817,16 @@ fn what_is_not_mounted_is_there_once_something_is_fixed_to_it() {
     });
     assert_eq!(flaws(&key), Vec::<String>::new());
     let m = key.mounted().next().unwrap();
-    let bolts = m.steps.iter().position(|s| s.text.contains("to `field`"));
+    let set = "into its place in `field`";
+    let set = m.steps.iter().position(|s| s.text.contains(set)).unwrap();
+    assert!(
+        m.steps[set + 1].text.contains("to `field`"),
+        "{:#?}",
+        m.steps
+    );
     let field = seen(&key, m, "field");
     for (i, at) in field.iter().enumerate() {
-        let wanted = (i >= bolts.unwrap()).then_some(Pose::STILL);
+        let wanted = (i >= set).then_some(Pose::STILL);
         assert_eq!(*at, [wanted; 2], "step {}", i + 1);
     }
     assert!(field[0][0].is_none(), "{:#?}", m.steps);

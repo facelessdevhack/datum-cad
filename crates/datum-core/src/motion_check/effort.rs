@@ -167,7 +167,7 @@ impl Machine<'_> {
         let choose = |most| drives::choose(&posing, &ranged, &base_values, most);
         let (mut motions, left_out) = choose(MAX_SETTLED_SWEEPS);
         let swept: Vec<usize> = motions.iter().flat_map(|(m, _)| m.drives.clone()).collect();
-        if left_out.is_some() {
+        if !left_out.is_empty() {
             motions = choose(usize::MAX).0;
         }
         let drives: Vec<drives::Drive> = motions.into_iter().flat_map(|(_, d)| d).collect();
