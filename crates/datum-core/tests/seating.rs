@@ -1769,14 +1769,25 @@ fn copies_whose_parts_stand_differently_do_not_hold_inside_each() {
             );
         }
     }
-    // Two groups that are written apart and stand alike.
-    for second in [
-        "union(base, lid)",
-        "union(move(base, 0mm, 70mm, 0mm), move(lid, 0mm, 70mm, 0mm))",
-        "union(rotate(base, 0, 0, 1, 90deg), rotate(lid, 0, 0, 1, 90deg))",
+    // Two groups that are written apart and stand alike: the same parts, or copies of parts that
+    // were built in their seat.
+    let seated = "    let base = box(30mm, 30mm, 10mm);
+    let lid = move(box(30mm, 30mm, 4mm), 0mm, 0mm, 10mm);
+    glue(provide(base.t, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)),
+         provide(lid.b, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm)));\n";
+    for (start, second) in [
+        (BASE_AND_LID, "union(base, lid)"),
+        (
+            seated,
+            "union(move(base, 0mm, 70mm, 0mm), move(lid, 0mm, 70mm, 0mm))",
+        ),
+        (
+            seated,
+            "union(rotate(base, 0, 0, 1, 90deg), rotate(lid, 0, 0, 1, 90deg))",
+        ),
     ] {
         let r = design(&format!(
-            "{BASE_AND_LID}    let first = union(base, lid);
+            "{start}    let first = union(base, lid);
     let second = {second};
     emit assembly(move(first, 50mm, 0mm, 0mm), move(second, 150mm, 0mm, 0mm));\n"
         ));
