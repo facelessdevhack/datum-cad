@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.23.0] - 2026-12-28
+
+### Fixed
+
+- **Two placed copies of a glued or bolted pair are accepted** (`assembly(move(pair, …), move(pair, …))`). They were refused with E0336, although
+  the connector joins the two parts inside each copy. E0336 stays where one of several parts has to be chosen (#372).
+- `datum bom` lists the screws, nuts and adhesive of such a pair once for each copy.
+
 ## [0.46.22.0] - 2026-12-28
 
 ### Changed
