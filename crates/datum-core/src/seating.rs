@@ -369,6 +369,10 @@ pub(crate) fn connect(design: &Design, mut graph: AssemblyGraph) -> AssemblyGrap
         sides = connector_sides(design, &graph, &shapes);
     }
     for (connector, held) in sides.iter().enumerate() {
+        if let Some(edges) = attached_to_a_group(design, &graph, connector, &shapes, held) {
+            graph.edges.extend(edges);
+            continue;
+        }
         match joins(held.map(|h| h.by), connector) {
             Some(edge) => graph.edges.push(edge),
             // A self-loop or an interface with no single owner positions nothing ([`diagnostics`]).
@@ -381,6 +385,29 @@ pub(crate) fn connect(design: &Design, mut graph: AssemblyGraph) -> AssemblyGrap
 fn joins(sides: [Owner; 2], connector: usize) -> Option<AssemblyEdge> {
     let [a, b] = [sides[0].member()?, sides[1].member()?];
     (a != b).then_some(AssemblyEdge { a, b, connector })
+}
+
+/// The edges of an `attach` to a marked group that the member list takes apart: it fixes every part of it
+/// to the part.
+fn attached_to_a_group(
+    design: &Design,
+    graph: &AssemblyGraph,
+    connector: usize,
+    shapes: &[[ShapeId; 2]],
+    held: &[Held; 2],
+) -> Option<Vec<AssemblyEdge>> {
+    let kind = design.connectors.get(connector).map(|c| c.kind);
+    let group = shapes.get(connector)?[1];
+    if kind != Some(crate::ir::ConnectorKind::Attach) || !graph.groups.contains(&group) {
+        return None;
+    }
+    let a = held[0].by.member()?;
+    let as_built = |m: ShapeId| design.seated.get(&m).copied().unwrap_or(m);
+    let members = crate::assembly::leaf_members(design, group);
+    let members: BTreeSet<ShapeId> = members.into_iter().map(as_built).collect();
+    let parts = graph.parts.iter().enumerate();
+    let of_group = parts.filter(|(b, p)| *b != a && members.contains(&p.shape));
+    Some(of_group.map(|(b, _)| AssemblyEdge { a, b, connector }).collect())
 }
 
 /// Which of several equally close members is taken for an interface shape, for those shapes where the

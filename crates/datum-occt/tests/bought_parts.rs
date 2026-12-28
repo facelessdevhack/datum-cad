@@ -1097,3 +1097,41 @@ fn main() {";
         });
     });
 }
+
+// Value: protects=the parts of a group that is marked `reference(…)` as a whole are bought, and `attach` on the group
+// fixes each of them (#378); fails_when=the mark stays on the `union`, so its parts are loose, or are mounted like
+// parts that are made; why_new=only a mark on the member itself was; seam=the order and its words
+#[test]
+fn the_parts_of_a_group_marked_as_a_whole_are_bought_and_attached_with_it() {
+    let source = r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let m = cylinder(1mm, 1mm, datum_z());
+    let base = box(80mm, 40mm, 5mm);
+    let lid = move(box(20mm, 20mm, 5mm), 0mm, 0mm, 5mm);
+    let low = move(box(100mm, 100mm, 5mm), 0mm, 0mm, -5mm);
+    let field = reference(union(low, move(box(100mm, 100mm, 5mm), 0mm, 0mm, 10mm)));
+    let a = move(m, 10mm, 10mm, 5mm);
+    glue(provide(base.a, Seat { d: 1mm }, a), provide(lid.a, Seat { d: 1mm }, a));
+    let b = move(m, 10mm, 10mm, 0mm);
+    attach(provide(base.b, Seat { d: 1mm }, b), provide(field.b, Seat { d: 1mm }, b));
+    emit assembly(base, lid, field);
+}
+"#;
+    let compiled = datum_core::pipeline::compile(source);
+    assert!(compiled.accepted(), "{:?}", compiled.diagnostics);
+    let design = compiled.design.expect("design");
+    let graph = build_graph(&design);
+    let bought: Vec<bool> = (graph.parts.iter())
+        .map(|p| design.is_reference(p.shape))
+        .collect();
+    assert_eq!(bought, [false, false, true, true]);
+    let joined: Vec<(usize, usize)> = graph.edges.iter().map(|e| (e.a, e.b)).collect();
+    assert_eq!(joined, [(0, 1), (0, 2), (0, 3)]);
+    let loose = datum_core::assembly::loose_parts(&design, &graph, &solve(&design, &graph));
+    assert!(!loose.has_loose(), "{loose:?}");
+    let (order, text) = mounted_by(source, OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
+    assert!(!text.contains("part #"), "{text}");
+}

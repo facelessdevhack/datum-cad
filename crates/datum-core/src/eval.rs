@@ -1830,6 +1830,10 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
+        self.buy_by_group();
+        if self.aborted {
+            return;
+        }
         if !self.captured_parts.is_empty() || self.emits_need_manufacturing_comparison() {
             if self.capture_emitted_parts(main.span).is_err() {
                 return;
@@ -13299,19 +13303,41 @@ impl<'a> Evaluator<'a> {
         // A `union` is no part of its own, an assembly has its members; one that is marked is.
         let is_part = !matches!(self.design.shapes[shape.0].kind, ShapeKind::Union)
             || self.design.references.contains(&shape);
-        if !is_part || !self.design.is_reference(shape) {
-            self.fatal(
-                "`attach` fixes REFERENCE geometry to a part: its second operand must be an \
-                 interface on a `reference(…)` solid (a plug's room, a placeholder). Join a made \
-                 part with a real connector (`screw`, `glue`, `nest`, …)",
-                exprs[1].span(),
-                "E0782",
-            );
+        let bought = self.design.is_reference(shape) || self.design.is_in_a_marked_group(shape);
+        if !is_part || !bought {
+            self.attached_to_a_made_part(exprs[1].span());
             return Err(Abort);
         }
         self.design
             .add_connector(Connector::new(ConnectorKind::Attach, a, b, span));
         Ok(Value::Unit)
+    }
+
+    fn attached_to_a_made_part(&mut self, span: Span) {
+        self.fatal(
+            "`attach` fixes REFERENCE geometry to a part: its second operand must be an \
+             interface on a `reference(…)` solid (a plug's room, a placeholder). Join a made \
+             part with a real connector (`screw`, `glue`, `nest`, …)",
+            span,
+            "E0782",
+        );
+    }
+
+    /// Put into the design what is bought because of a group round it, now that the deliverables are
+    /// known, and refuse the `attach` to a part that the design has by itself too.
+    fn buy_by_group(&mut self) {
+        let mut roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
+        if roots.is_empty() {
+            roots.extend(crate::history::assembly_root(&self.design));
+        }
+        self.design.bought_by_group = crate::part_plan::bought_by_group(&self.design, &roots);
+        let made = |c: &&Connector| {
+            let on = self.design.interfaces.get(c.b).map(|i| i.face.shape);
+            c.kind == ConnectorKind::Attach && on.is_some_and(|s| !self.design.is_reference(s))
+        };
+        if let Some(span) = self.design.connectors.iter().find(made).map(|c| c.span) {
+            self.attached_to_a_made_part(span);
+        }
     }
 
     fn check_located_pair(

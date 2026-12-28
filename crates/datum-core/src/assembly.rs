@@ -1390,7 +1390,15 @@ pub fn interface_member_frame(
     let Some(frame) = i.frame else {
         return Ok(None);
     };
-    let path = path_transform(design, member_shape, i.face.shape)?;
+    // A group that is marked as a whole and taken apart has each of its parts where that is.
+    let on = i.face.shape;
+    let taken_apart = design.references.contains(&on)
+        && unions_of(design, on).contains(&on)
+        && leaf_members(design, on).contains(&member_shape);
+    let path = match taken_apart {
+        true => Transform::IDENTITY,
+        false => path_transform(design, member_shape, on)?,
+    };
     Ok(Some(path.compose(&Transform::from_frame(&frame))))
 }
 

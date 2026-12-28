@@ -3985,7 +3985,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   a plug's room, a bought servo); in a design with printed screws or mechanism joints, imports are
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
   References are assembled and checked like every part, shown in the global STEP, never printed,
-  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. A
+  never mounted. So is a reference that is moved, mirrored or copied, and a `union` of nothing else. The
+  parts of a `union` that is marked are references, too, where the design has them only in such a group (a
+  part that it also emits or assembles by itself is made), and `attach` on the group fixes each of them. A
   `union(part, field)` that is moved as a whole is printed without the field; a hole that is cut with a
   reference is there. `attach(part, reference)` fixes one to a part (`E0782` when the second operand is
   not a reference).

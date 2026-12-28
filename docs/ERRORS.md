@@ -1760,7 +1760,8 @@ or model a physical hold.
 
 #### E0782 — `attach` to something that is not a reference (eval)
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
-interface on a `reference(…)` solid. **Fix:** join made parts with a real connector.
+interface on a `reference(…)` solid, or on a group or a part of a group marked so (a part that the design also
+has by itself is made). **Fix:** join made parts with a real connector.
 
 #### E0783 — `place` names nothing the machine can stand in (eval, check)
 `place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and the

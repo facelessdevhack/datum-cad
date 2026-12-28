@@ -939,3 +939,42 @@ fn main() {
 "#;
     accepted(own);
 }
+
+// Value: protects=the mark of a group makes its parts bought, and `attach` and `place` take one of them; a part that
+// the design also has by itself, and a copy of one, stay made (#378); fails_when=the mark is asked on the shape
+// alone, or it is put on the shape for all that is made from it; why_new=a mark on a group counted for the group
+// only; seam=Design::is_reference; no_claim=the order (bought_parts.rs)
+#[test]
+fn a_part_of_a_group_marked_as_a_whole_is_bought() {
+    let source = |note: &str, members: &str| {
+        format!(
+            r#"
+struct S {{ d: Length }}
+fn main() {{
+    process fdm;
+    let plate = box(20mm, 20mm, 5mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 5mm);
+    let one = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 7mm);
+    let two = move(box(4mm, 4mm, 4mm), 8mm, 0mm, 7mm);
+    let note = reference(union(one, two));
+    attach(provide(plate.top, S {{ d: 1mm }}, at), provide({note}.under, S {{ d: 1mm }}, at));
+    emit assembly({members});
+}}
+"#
+        )
+    };
+    let bought = |d: &datum_core::ir::Design| -> Vec<bool> {
+        let graph = build_graph(d);
+        graph.parts.iter().map(|p| d.is_reference(p.shape)).collect()
+    };
+    let grouped = accepted(&source("note", "plate, note"));
+    assert_eq!(bought(&grouped), [false, true, true]);
+    let one = accepted(&source("one", "plate, note"));
+    assert_eq!(bought(&one), [false, true, true]);
+    let copy = accepted(&source("note", "plate, note, move(one, 0mm, 30mm, 0mm)"));
+    assert_eq!(bought(&copy), [false, true, true, false]);
+    let by_itself = accepted(&source("note", "plate, note, one"));
+    assert_eq!(bought(&by_itself), [false, false, true]);
+    let refused = source("one", "plate, note, one");
+    assert!(codes(&refused).contains(&"E0782".to_string()), "{:?}", codes(&refused));
+}

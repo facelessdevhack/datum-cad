@@ -889,6 +889,20 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     plan
 }
 
+/// The parts that are bought because a group round them is marked `reference(…)`, and only for that: the
+/// leaves of the `roots` that have no mark of their own and are [`reference_only`], also as they were built
+/// where they are in their seats now ([`Design::seated`]).
+pub(crate) fn bought_by_group(design: &Design, roots: &[ShapeId]) -> BTreeSet<ShapeId> {
+    if design.references.is_empty() {
+        return BTreeSet::new();
+    }
+    let marked = |shape| design.is_reference(shape);
+    let found = reference_only(design, roots.iter().copied(), marked);
+    let found = found.into_iter().filter(|&shape| !design.is_reference(shape));
+    let as_built = |shape| [Some(shape), design.seated.get(&shape).copied()];
+    found.flat_map(as_built).flatten().collect()
+}
+
 /// The leaves that the emitted `roots` hold ONLY inside what `is_reference` says of: environment
 /// geometry although the leaf itself may carry no mark (`reference(union(a, b))` marks the union,
 /// the export flattens it). A leaf any of them also holds outside a reference — emitted on its own,

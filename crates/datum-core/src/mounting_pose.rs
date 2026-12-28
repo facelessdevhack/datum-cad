@@ -351,10 +351,7 @@ fn same_machine(here: &Deliverable<'_>, there: &Deliverable<'_>) -> Option<Vec<u
         known: BTreeMap::new(),
     };
     let marked = |id: ShapeId| {
-        design.references.contains(&id)
-            || design
-                .references
-                .contains(&crate::history::strip_rigid_transforms(design, id))
+        design.is_marked(id) || design.is_marked(crate::history::strip_rigid_transforms(design, id))
     };
     let mut redrawn = Vec::new();
     for (m, (x, y)) in h.parts.iter().zip(&t.parts).enumerate() {
