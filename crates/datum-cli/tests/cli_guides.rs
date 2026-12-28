@@ -67,6 +67,15 @@ fn the_machine_of_the_guide_passes_and_prints_what_the_guide_says() {
     for word in ["point_distance", "frame_angle", "drive_force", "clearance"] {
         assert!(said.contains(&format!("PASS: {word}(")), "{word}: {said}");
     }
+    // "the `gap:` line under it"
+    let mut below = said
+        .lines()
+        .skip_while(|l| !l.starts_with("PASS: clearance("));
+    let line = below.nth(1).unwrap_or("");
+    assert!(
+        line.starts_with("  gap: `table` / `wall`"),
+        "{line}\n{said}"
+    );
 }
 
 // Value: protects=the example in the answer of `datum help <name>` is accepted as it stands, given the parts it names; fails_when=one has a wrong argument, order or unit; why_new=the examples are new; seam=none; no_claim=that such a part is held

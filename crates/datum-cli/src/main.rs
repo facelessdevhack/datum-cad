@@ -591,8 +591,8 @@ enum Command {
         printed_threads: bool,
     },
 
-    /// Check a machine: every part held, nothing collides as built or on the way, it can be put
-    /// together, and its requirements hold.
+    /// Solve the assembly and check it: every part held, nothing collides as built or on the way,
+    /// it can be put together, and its requirements hold.
     ///
     /// Places every part by its connectors (the first one is the ground), takes every joint with
     /// a range through it with the linkages solved, proves that no part comes loose or collides,

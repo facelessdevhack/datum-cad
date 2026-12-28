@@ -1,6 +1,6 @@
 # datum mechanisms in short
 
-A machine is parts, connectors that join them, and requirements. One command checks it all over the whole motion.
+A machine is parts, connectors that join them, and requirements. One command checks them over the whole motion.
 
 ```datum
 struct Fit { d: Length }                      // `d` is the diameter a joint compares
@@ -71,7 +71,7 @@ each other, origin and axes. A joint turns about, or travels along, the mark's `
 - **Held:** a hub or carriage must be stopped on BOTH sides by the part with the pin or guide, or by one fixed to it (`base` and
   `cap` above), at every angle it can turn to. A linkage does not count as a stop.
 - **Drive:** `lo, hi` and `at` go on the joint that drives. A joint that follows needs no `at`, its range is only a limit. Loops
-  are solved from the pose you draw: draw it closed, and not stretched out flat.
+  are solved from the pose you draw: draw it closed, not stretched out flat.
 - **Play:** draw it: in FDM a bore 0.6 mm wider than its pin (`W0770`), the pin in its middle.
 - **Springs:** `datum help 9.6`.
 
@@ -84,22 +84,22 @@ each other, origin and axes. A joint turns about, or travels along, the mark's `
 | `point_distance(goal, tip, (guide, hub, 33mm))` | where the drive stands at 33 mm; without that: always |
 | `frame_angle(goal, tip)` · `backtrack(from, to, tip)` | always: how far it turns · goes back (`datum help 9.8`) |
 | `drive_force(guide, hub)` · `drive_torque(axle, hub)` | always: what holds the drive against the `load`s. Signed: write both limits |
-| `clearance(a, b)` | where the machine is built; the `gap:` line under it has the smallest on the way |
+| `clearance(a, b)` | where the machine is built; the `gap:` line under it has the nearest pair on the way |
 
 For a gap to a keep-out all the way, draw the keep-out that much larger. With a `load` or a spring places are undecided: `emit`
 the machine without and with it, as above.
 
 ## One command
 
-`datum assembly machine.datum --brief` checks all of this. Do not write it yourself:
+`datum assembly machine.datum --brief` measures every requirement and checks all of this. Do not write it yourself:
 
 | It prints | So this is checked |
 | --- | --- |
 | `PASS: motion of rail #0 from 0.000mm to 33.000mm` | poses, loops, collisions, keep-outs. `certified clear`: proven for the whole way, also between the samples |
 | `gap:` … `smallest gap seen 0.000mm, with rail #0 at 33.000mm` | how near two parts come, measured at the samples (that they never collide is proven). 0 at an end: the stop is there |
 | `can move: 1 degree of freedom, driven by rail #0` | freedom |
-| `no loose parts` | stops and caps: nothing slides off |
-| `ORDERED`, `accessibility` | mounting order, room for the screwdriver |
+| `no loose parts` | nothing slides off |
+| `ORDERED`, `accessibility` | mounting order, room for the tool |
 
 `--json --poses 21` adds every joint and body at 21 steps as numbers (`datum help records`), `--bodies DIR` one closed STL for
 all that moves as one, in place; `datum export machine.datum -o DIR` the print files of every part.
@@ -110,6 +110,6 @@ NOT checked: what play does to a place, friction, weight without a `load`, stren
 
 - Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts and the position.
 - Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not known.
-- `W0830` under a `load`, where the drive turns or moves a linkage: a right design ends in exit `3`, too. The force was measured at
-  hundreds of poses, not between them; your own sweep adds nothing.
-- Else: `datum help rail`, `datum help E0366`.
+- `W0830` under a `load`, where the drive turns or moves a linkage: a right design ends in exit `3` too. The force was measured at
+  hundreds of poses, not between; your own sweep adds nothing.
+- Else `datum help rail`, `datum help E0366`.
