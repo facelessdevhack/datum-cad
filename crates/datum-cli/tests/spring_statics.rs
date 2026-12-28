@@ -239,3 +239,63 @@ fn two_independent_driver_slices_do_not_certify_the_cell_between_them() {
         "{out}"
     );
 }
+
+/// A lever on a pivot with a load at its tip.
+const LEVER: &str = r#"struct Post { d: Length }
+fn main() {
+    process fdm;
+    let post = move(cylinder(20mm, 9mm, datum_z()), 0mm, 0mm, 5mm);
+    let base = fuse(move(box(60mm, 40mm, 5mm), -30mm, -20mm, 0mm), post);
+    let bore = move(cylinder(20.6mm, 6mm, datum_z()), 0mm, 0mm, 6mm);
+    let lever = cut(move(box(70mm, 28mm, 6mm), -14mm, -14mm, 6mm), bore);
+    let cap = move(cylinder(26mm, 4mm, datum_z()), 0mm, 0mm, 14mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 6mm);
+    pivot(provide(base.post, Post { d: 20mm }, at), provide(lever.bore, Post { d: 20.6mm }, at), -30deg, 60deg, 0deg);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 14mm);
+    glue(provide(base.top, Post { d: 20mm }, top), provide(cap.under, Post { d: 20mm }, top));
+    load(provide(lever.tip, Post { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 50mm, 0mm, 12mm)), (0N, 5N, 0N));
+    emit assembly(base, lever, cap);
+}
+"#;
+
+fn lever(from: &str, to: &str, code: i32) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lever.datum");
+    assert!(LEVER.contains(from), "{from}");
+    std::fs::write(&file, LEVER.replace(from, to)).unwrap();
+    run(&file, "assembly", &[], code)
+}
+
+// Value: protects=a sprung or loaded machine is swept to both ends of the range as written; fails_when=a sample lands a rounding step outside the range and the settle refuses it (E0842)
+#[test]
+fn a_loaded_pivot_is_swept_to_the_ends_of_its_range() {
+    for range in ["-30deg, 60deg, 0deg", "-60deg, 30deg, 0deg"] {
+        let (out, err) = lever("-30deg, 60deg, 0deg", range, 0);
+        assert!(!err.contains("E0842"), "{range}\n{out}\n{err}");
+    }
+}
+
+// Value: protects=an `at` computed to the end of its range is at that end; fails_when=the rounding step that E0773 accepts is refused by the settle (E0842)
+#[test]
+fn a_computed_pose_at_the_end_of_the_range_settles() {
+    let (out, err) = lever("-30deg, 60deg, 0deg", "-30deg, 0.3deg, 0.1deg * 3", 0);
+    assert!(!err.contains("E0842"), "{out}\n{err}");
+}
+
+// Value: protects=a load machine that really leaves a range by 0.001 degrees fails; fails_when=the ends of a range get a tolerance an author could write
+#[test]
+fn a_loaded_pivot_past_its_range_by_a_little_fails() {
+    // The pose itself.
+    let (_, err) = lever("60deg, 0deg", "60deg, 60.001deg", 1);
+    assert!(err.contains("E0773"), "{err}");
+    // A second hinge on the same axis, which the drive turns as far as its own.
+    let second = |end: &str, code: i32| {
+        let hinge = format!(
+            "pivot(provide(base.hinge, Post {{ d: 20mm }}, at), provide(lever.hinge, Post {{ d: 20.6mm }}, at), -30deg, {end});\n    let top ="
+        );
+        lever("let top =", &hinge, code)
+    };
+    second("60deg", 0);
+    let (_, err) = second("59.999deg", 1);
+    assert!(err.contains("outside its range"), "{err}");
+}

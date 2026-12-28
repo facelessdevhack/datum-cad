@@ -129,7 +129,7 @@ mod undecided;
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
-pub use nearest::{held_apart, Nearest, PairGap, GAP_MM, NEAR_MM};
+pub use nearest::{required_gaps, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
 pub(crate) use poses::standing;
 pub use poses::{NoPose, SteppedPose, NO_REST};
 pub use shown::Shown;
@@ -154,6 +154,23 @@ pub struct PairMotion {
     /// measured first.
     pub(crate) looked: Vec<nearest::Looked>,
     pub detail: String,
+}
+
+impl PairMotion {
+    /// A pair that collides first at the driver value `at`, for the tests of what a report says.
+    #[doc(hidden)]
+    pub fn colliding(a: usize, b: usize, at: f64) -> PairMotion {
+        PairMotion {
+            a,
+            b,
+            status: Status::Fail,
+            certified: false,
+            min_separation: None,
+            at: Some(at),
+            looked: Vec::new(),
+            detail: String::new(),
+        }
+    }
 }
 
 /// One swept motion.
@@ -297,7 +314,7 @@ const SAMPLE_TURN: f64 = std::f64::consts::FRAC_PI_4;
 fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>, Option<String>) {
     let even = |intervals: usize| -> Vec<f64> {
         (0..=intervals)
-            .map(|i| lo + (hi - lo) * i as f64 / intervals as f64)
+            .map(|i| crate::range_sample::sample(lo, hi, i, intervals))
             .collect()
     };
     let start = even(16);
@@ -1608,7 +1625,6 @@ impl SpringSweep {
             let unmeasured = |p: &PairMotion| PairGap {
                 a: p.a,
                 b: p.b,
-                asked: false,
                 with: [""; 2],
                 nearest: Nearest::Unmeasured { least: 0.0 },
             };

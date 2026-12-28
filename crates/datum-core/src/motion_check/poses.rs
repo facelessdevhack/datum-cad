@@ -129,11 +129,7 @@ pub(super) fn even(
     let (joint, lo, hi) = (sweep.joint, sweep.lo, sweep.hi);
     let last = steps.saturating_sub(1).max(1);
     let qs: Vec<f64> = (0..steps)
-        .map(|i| match i {
-            0 => lo,
-            i if i == last => hi,
-            i => lo + (hi - lo) * i as f64 / last as f64,
-        })
+        .map(|i| crate::range_sample::sample(lo, hi, i, last))
         .collect();
     let poses: Vec<SweepSample> = qs.par_iter().map(|&q| (find.at)(q)).collect();
 

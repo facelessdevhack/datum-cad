@@ -293,11 +293,7 @@ impl Way<'_> {
         let mut steps = (2.0 * turn * (reach + (u1 - u0)) / eps).ceil().max(1.0);
         while steps <= MAX_STEPS as f64 {
             let n = steps as usize;
-            let at = |m: usize| match m {
-                0 => u0,
-                m if m == n => u1,
-                m => u0 + (u1 - u0) * m as f64 / n as f64,
-            };
+            let at = |m: usize| crate::range_sample::sample(u0, u1, m, n);
             let first = |f: &Transform| -> Option<Vec<(f64, f64, f64)>> {
                 places
                     .iter()
