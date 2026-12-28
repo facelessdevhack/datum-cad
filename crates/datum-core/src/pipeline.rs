@@ -276,31 +276,61 @@ fn run_semantic_phases(
     // do not coincide in the solved pose (E0365) is rejected by `check` itself.
     {
         let graph = crate::assembly::build_graph(&eval.design);
-        let solved = crate::assembly::solve(&eval.design, &graph);
-        result
-            .diagnostics
-            .extend(crate::assembly::connector_frame_diagnostics(
-                &eval.design,
-                &graph,
-                &solved,
-            ));
+        let (solved, pose) = crate::assembly::solve_with_pose(&eval.design, &graph);
+        let refused = crate::assembly::connector_frame_diagnostics(&eval.design, &graph, &solved);
+        // The poses of the machines with a loop that nothing here refuses.
+        let is_open = |solved: &crate::assembly::SolveResult, refused: &[Diagnostic]| {
+            !solved.redundant_connectors.is_empty()
+                && refused
+                    .iter()
+                    .all(|d| d.severity != crate::diag::Severity::Error)
+        };
+        let mut stand = Vec::new();
+        if is_open(&solved, &refused) {
+            stand.push((&graph, pose));
+        }
+        result.diagnostics.extend(refused);
         // B4: with several `emit`s, an EARLIER deliverable's located connectors are
         // checked in its own graph too (the root graph above is the last one's); a
         // diagnostic two deliverables share is reported once.
         let roots: Vec<crate::ir::ShapeId> = result.emits.iter().filter_map(|e| e.shape).collect();
         let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
+        let wrong = crate::position::wrong_places(&eval.design, &roots);
+        result.diagnostics.extend(wrong);
         let mut checked = vec![(&graph, solved)];
         for g in &graphs {
             if checked.iter().any(|(c, _)| *c == g) {
                 continue;
             }
-            let solved = crate::assembly::solve(&eval.design, g);
-            for d in crate::assembly::connector_frame_diagnostics(&eval.design, g, &solved) {
+            let (solved, pose) = crate::assembly::solve_with_pose(&eval.design, g);
+            let refused = crate::assembly::connector_frame_diagnostics(&eval.design, g, &solved);
+            if is_open(&solved, &refused) {
+                stand.push((g, pose));
+            }
+            for d in refused {
                 if !result.diagnostics.contains(&d) {
                     result.diagnostics.push(d);
                 }
             }
             checked.push((g, solved));
+        }
+        // A pose the source leaves open (W0773, W0776): once for a joint, whichever of the emitted
+        // machines hold it.
+        let mut told: Vec<(usize, Option<String>)> = Vec::new();
+        stand.retain(|(g, _)| roots.is_empty() || graphs.contains(g));
+        let machines = match roots.is_empty() {
+            true => std::slice::from_ref(&graph),
+            false => &graphs[..],
+        };
+        let stands = joint_stands(&eval.design, machines, &stand);
+        for (g, pose) in &stand {
+            for (joint, d) in crate::mechanism::unsaid(&eval.design, g, pose, &stands) {
+                let of = (joint, d.code.clone());
+                if !told.contains(&of) {
+                    told.push(of);
+                    result.diagnostics.push(d);
+                }
+            }
         }
         // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
         let [not_followed, on_one_part] =
@@ -635,4 +665,28 @@ pub fn compile_with_overrides(
     overrides: &BTreeMap<String, Quantity>,
 ) -> CompileResult {
     compile_up_to_with_overrides(source, Phase::Check, overrides)
+}
+
+/// By joint the coordinate it has in `machines`, the emitted ones: as `stand` has it for one that
+/// was solved with a loop, else at its position or as it is drawn.
+fn joint_stands(
+    design: &crate::ir::Design,
+    machines: &[crate::assembly::AssemblyGraph],
+    stand: &[(
+        &crate::assembly::AssemblyGraph,
+        crate::mechanism::PoseSolution,
+    )],
+) -> Vec<Option<f64>> {
+    let mut stands = vec![None; design.mech_joints.len()];
+    for g in machines {
+        let solved = stand.iter().find(|(of, _)| *of == g);
+        let joints =
+            (g.edges.iter()).filter_map(|e| design.connectors.get(e.connector)?.kind.mech_joint());
+        for j in joints {
+            let drawn = || design.mech_joints[j].at.unwrap_or(0.0);
+            let coords = solved.and_then(|(_, pose)| pose.coords.get(j)?.first().copied());
+            stands[j] = stands[j].or_else(|| Some(coords.unwrap_or_else(drawn)));
+        }
+    }
+    stands
 }
