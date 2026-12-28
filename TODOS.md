@@ -822,10 +822,12 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #148, #151,
 #153 to #155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #218, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260,
 #266, #271, #295, #304, #318, #319, #322, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364,
-#365, #367, #368, #371, #372, #374 to #377, #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402, #406 to #409, #411, #412, #414 to #418,
-#420, #421, #424. Worst first: wrong geometry or results that pass ().
+#365, #371, #372, #374 to #377, #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402, #406 to #409, #411, #412, #414 to #418, #420, #421,
+#424. Worst first: wrong geometry or results that pass ().
 
 ## Completed
+
+- **[P1] Rounds that end at a sharp edge (#367, #368)** — **Completed:** v0.46.19.0 (2026-12-28). `corner_check.rs` holds such corners to two limits, `run_out.rs` lets the ball run out where the sharp edge begins, and `turned.rs` turns a ball's face so that no pole lies at the edge.
 
 - **[P2] Bought parts in groups (#199, #264, #378)** — **Completed:** v0.46.18.0 (2026-12-28). Whether a body is bought is asked in one place, also inside of marked and moved groups; print files, `attach` and the mounting steps follow it.
 
