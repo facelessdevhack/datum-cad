@@ -9909,9 +9909,15 @@ impl<'a> Evaluator<'a> {
             }
         }
         let idx = self.design.interfaces.len();
-        let texts = text::text_fields(sig_fields);
-        if matches!(signature, Signature::Generic { .. }) && !texts.is_empty() {
-            self.design.interface_texts.insert(idx, texts);
+        if matches!(signature, Signature::Generic { .. }) {
+            let values = other_fields(&sig_fields);
+            if !values.is_empty() {
+                self.design.interface_values.insert(idx, values);
+            }
+            let texts = text::text_fields(sig_fields);
+            if !texts.is_empty() {
+                self.design.interface_texts.insert(idx, texts);
+            }
         }
         self.design.interfaces.push(Interface {
             face,
@@ -15761,6 +15767,43 @@ fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s
         }
     }
     Some(v)
+}
+
+/// The fields among the `fields` of a struct value that are no number and no text, by name:
+/// what an interface keeps beside those for `connect` to compare.
+fn other_fields(fields: &BTreeMap<String, Value>) -> BTreeMap<String, crate::ir::InterfaceValue> {
+    use crate::ir::InterfaceValue;
+    fn kept(value: &Value) -> InterfaceValue {
+        match value {
+            Value::Number(q, _) => InterfaceValue::Number(*q),
+            Value::Text(t) => InterfaceValue::Text(t.content().to_string()),
+            Value::Bool(b, _) => InterfaceValue::Bool(*b),
+            Value::FitClass(f) => InterfaceValue::Fit(f.clone()),
+            Value::List(items) => InterfaceValue::List(items.iter().map(kept).collect()),
+            Value::Tuple(items) => InterfaceValue::Tuple(items.iter().map(kept).collect()),
+            Value::Material(material) => InterfaceValue::Material(material.ident),
+            Value::WireMaterial(wire) => InterfaceValue::Material(wire.material().ident),
+            Value::Target(process) => {
+                InterfaceValue::Struct(format!("process {process}"), BTreeMap::new())
+            }
+            Value::ProcessSettings { process, settings } => InterfaceValue::Struct(
+                format!("process {process}"),
+                (settings.iter())
+                    .map(|(name, q)| (name.clone(), InterfaceValue::Number(*q)))
+                    .collect(),
+            ),
+            Value::Signature(sig, fields) => InterfaceValue::Struct(
+                sig.struct_name().to_string(),
+                fields.iter().map(|(k, v)| (k.clone(), kept(v))).collect(),
+            ),
+            other => InterfaceValue::Other(other.kind_name()),
+        }
+    }
+    fields
+        .iter()
+        .filter(|(_, value)| !matches!(value, Value::Number(..) | Value::Text(_)))
+        .map(|(name, value)| (name.clone(), kept(value)))
+        .collect()
 }
 
 /// The sources of an interface signature's numbers, in the slot order

@@ -137,13 +137,23 @@ impl Things {
         let mut out = self.best().map(rows).unwrap_or_default();
         let first = self.headline();
         out.retain(|row| Some(row) != first.as_ref());
-        if self.best().is_some_and(|m| m.volume_open) {
-            let known = match &self.no_volume {
-                Some(why) => format!("not known: {}", why.trim_end_matches('.')),
+        if let Some(m) = self.best() {
+            let not = |why: &str| format!("not known: {}", why.trim_end_matches('.'));
+            let open = || match &self.no_volume {
+                Some(why) => not(why),
                 None => "is being measured".to_string(),
             };
-            let after = out.iter().position(|row| row.0 == "Area");
-            out.insert(after.map_or(0, |i| i + 1), ("Volume", known));
+            let area = match &m.area_unknown {
+                Some(why) => Some(not(why)),
+                None => (m.volume_open && m.area.is_none()).then(open),
+            };
+            if let Some(area) = area {
+                out.insert(0, ("Area", area));
+            }
+            if m.volume_open {
+                let after = out.iter().position(|row| row.0 == "Area");
+                out.insert(after.map_or(0, |i| i + 1), ("Volume", open()));
+            }
         }
         for row in &mut out {
             if row.0 == "Axis distance" {

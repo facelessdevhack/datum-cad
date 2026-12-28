@@ -2,7 +2,7 @@
 //!
 //! Every number comes from the kernel's shapes, never from the triangles on screen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use datum_core::discharge::{body_volume, shown_as_one};
@@ -40,6 +40,8 @@ pub(crate) struct Exact {
     solids: Vec<Option<Vec<Solid>>>,
     /// What the solids of one body hold together, once it was measured.
     volumes: BTreeMap<Vec<Handle>, Volume>,
+    /// Their outside area, likewise.
+    areas: BTreeMap<Vec<Handle>, Area>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +63,16 @@ enum Volume {
     None,
     /// Its solids may share something, and measuring how much would take long.
     Open,
+}
+
+/// What is known of the area of the outside of something (mm²).
+#[derive(Clone, Debug)]
+enum Area {
+    Of(f64),
+    /// Its solids may share something, and finding the faces inside would take long.
+    Open,
+    /// Why it cannot be told.
+    Unknown(String),
 }
 
 /// Something to measure from: a kernel shape and the box it lies in.
@@ -103,6 +115,7 @@ impl Exact {
             missing,
             backend,
             volumes: BTreeMap::new(),
+            areas: BTreeMap::new(),
         }
     }
 
@@ -335,15 +348,15 @@ impl Exact {
         }
         let below = |f: &&Face| self.scene.is_below(f.node, node);
         // The faces are measured already, one by one and exactly.
-        let area: f64 = self.scene.faces.iter().filter(below).map(|f| f.area).sum();
+        let faces: f64 = self.scene.faces.iter().filter(below).map(|f| f.area).sum();
         let bbox = self.scene.nodes[node as usize].bbox;
         let mut size = Measurement {
-            area: bbox.is_some().then_some(area),
             bbox,
             ..Measurement::default()
         };
-        let volume = match self.solids_below(node)? {
-            Some(solids) => self.volume(&solids, long)?,
+        let solids = self.solids_below(node)?;
+        let volume = match &solids {
+            Some(solids) => self.volume(solids, long)?,
             None => Volume::None,
         };
         match volume {
@@ -354,7 +367,152 @@ impl Exact {
             Volume::Open => size.volume_open = true,
             Volume::None => {}
         }
+        if size.bbox.is_some() {
+            let area = match &solids {
+                Some(solids) => self.area(solids, long)?,
+                None => self.area_of_a_step(node, faces)?,
+            };
+            match area {
+                Area::Of(area) => size.area = Some(area),
+                // It is asked for with the volume.
+                Area::Open => size.volume_open = true,
+                Area::Unknown(why) => size.area_unknown = Some(why),
+            }
+        }
         Ok(size)
+    }
+
+    /// The outside area of `solids`: that of each body, added up.
+    fn area(&mut self, solids: &[Solid], long: bool) -> GeometryResult<Area> {
+        let mut bodies: BTreeMap<u32, Vec<&Solid>> = BTreeMap::new();
+        for s in solids {
+            bodies.entry(s.piece_of).or_default().push(s);
+        }
+        let (mut total, mut open) = (0.0, false);
+        for solids in bodies.values() {
+            match self.body_area(solids, long)? {
+                Area::Of(area) => total += area,
+                Area::Open => open = true,
+                unknown => return Ok(unknown),
+            }
+        }
+        Ok(if open { Area::Open } else { Area::Of(total) })
+    }
+
+    /// Of the `solids` of one body. Where they can share nothing, its faces are its outside.
+    fn body_area(&mut self, solids: &[&Solid], long: bool) -> GeometryResult<Area> {
+        let faces: f64 = (solids.iter())
+            .flat_map(|s| &self.scene.faces[s.faces.start as usize..s.faces.end as usize])
+            .map(|f| f.area)
+            .sum();
+        if !self.may_share(solids) {
+            return Ok(Area::Of(faces));
+        }
+        let handles: Vec<Handle> = solids.iter().map(|s| s.handle).collect();
+        if let Some(known) = self.areas.get(&handles) {
+            return Ok(known.clone());
+        }
+        for s in solids {
+            if s.one {
+                continue;
+            }
+            let survey = self.backend.survey(s.handle)?;
+            let open = survey.open;
+            if open.through_itself {
+                return Ok(Area::Unknown("its surface runs through itself".to_string()));
+            }
+            // Some of its faces may bound a volume and others lie inside it.
+            if !open.is_empty() {
+                let alone = solids.len() == 1 && survey.solids == 0;
+                return Ok(match alone && self.is_sheet(s.faces.clone()) {
+                    true => Area::Of(faces),
+                    false => Area::Unknown("it has an open surface".to_string()),
+                });
+            }
+        }
+        if !long {
+            return Ok(Area::Open);
+        }
+        let mark = self.backend.arena_mark();
+        let area = self.outside(solids, faces);
+        let _ = self.backend.arena_truncate(mark);
+        self.areas.insert(handles, area.clone());
+        Ok(area)
+    }
+
+    /// Whether the `faces` are a sheet with no face inside: no edge lies on more than two of
+    /// them, and each piece of them that hangs together has a free edge, so none is closed.
+    fn is_sheet(&self, faces: std::ops::Range<u32>) -> bool {
+        let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut free = Vec::new();
+        for e in &self.scene.edges {
+            if e.count == 0 || !e.faces.iter().any(|f| faces.contains(f)) {
+                continue;
+            }
+            match e.faces[..] {
+                [one] => free.push(one),
+                [a, b] => {
+                    next.entry(a).or_default().push(b);
+                    next.entry(b).or_default().push(a);
+                }
+                _ => return false,
+            }
+        }
+        let mut reached = BTreeSet::new();
+        while let Some(face) = free.pop() {
+            if reached.insert(face) {
+                free.extend(next.get(&face).into_iter().flatten());
+            }
+        }
+        reached.len() == faces.len()
+    }
+
+    /// The outside area of `solids` that may share something: that of what they are fused to.
+    /// What is no single solid (a mesh) cannot be fused: its `faces` count where its solids
+    /// cannot touch, and it is shown that nothing in it overlaps, as `datum inspect` asks.
+    fn outside(&mut self, solids: &[&Solid], faces: f64) -> Area {
+        let handles: Vec<Handle> = solids.iter().map(|s| s.handle).collect();
+        let boxes_meet = self.boxes_meet(solids);
+        let found = if solids.iter().all(|s| s.one) {
+            self.backend
+                .fuse_many(&handles)
+                .and_then(|one| self.backend.surface_area(one))
+                .map(Area::Of)
+        } else {
+            let all = match handles[..] {
+                [one] => Ok(one),
+                _ => self.backend.compound(&handles),
+            };
+            all.and_then(|all| {
+                Ok(match self.backend.volume_overlaps(all)?.is_empty() {
+                    // Where two touch, faces of both lie inside.
+                    true if boxes_meet => {
+                        Area::Unknown("it has a mesh among solids that may touch".to_string())
+                    }
+                    true => Area::Of(faces),
+                    false => Area::Unknown("bodies in it overlap".to_string()),
+                })
+            })
+        };
+        found.unwrap_or_else(|e| Area::Unknown(e.message))
+    }
+
+    /// Of a node that is no solid by itself: its `faces` are its outside only where the solids
+    /// they belong to can share nothing.
+    fn area_of_a_step(&mut self, node: u32, faces: f64) -> GeometryResult<Area> {
+        for i in 0..self.bodies.len() {
+            let body = self.bodies[i].clone();
+            if !body.faces.clone().any(|f| self.is_face_below(f, node)) {
+                continue;
+            }
+            let solids = self.solids_of(i)?;
+            let solids: Vec<&Solid> = solids.iter().collect();
+            if solids.len() > 1 && self.may_share(&solids) {
+                let why = "it is a part of solids that may overlap";
+                return Ok(Area::Unknown(why.to_string()));
+            }
+        }
+        Ok(Area::Of(faces))
     }
 
     /// The volume of `solids` together. What the solids of one body share counts once; it is
@@ -427,6 +585,11 @@ impl Exact {
 
     /// Whether some of the `solids` may share something, by the boxes they lie in.
     fn may_share(&self, solids: &[&Solid]) -> bool {
+        solids.iter().any(|s| !s.one) || self.boxes_meet(solids)
+    }
+
+    /// Whether the boxes two of the `solids` lie in meet.
+    fn boxes_meet(&self, solids: &[&Solid]) -> bool {
         let boxes: Vec<Option<BBox>> = (solids.iter())
             .map(|s| self.faces_box(s.faces.clone()))
             .collect();
@@ -434,8 +597,7 @@ impl Exact {
             (Some(a), Some(b)) => gap(a, b) <= 2.0 * BOX_SLACK,
             _ => true,
         };
-        solids.iter().any(|s| !s.one)
-            || (boxes.iter().enumerate()).any(|(i, a)| boxes[..i].iter().any(|b| meet(a, b)))
+        (boxes.iter().enumerate()).any(|(i, a)| boxes[..i].iter().any(|b| meet(a, b)))
     }
 
     /// How far a cylinder face runs along its axis. Only where every border is a circle about
@@ -718,8 +880,11 @@ impl Exact {
     /// taken for one too.)
     fn may_be_mesh(&self, i: usize) -> bool {
         let Body { faces, edges, .. } = &self.bodies[i];
-        // Every edge lies on two faces, and no face has less than three.
-        2 * edges.len() <= 3 * faces.len()
+        // Every edge lies on two faces, and no face has less than three. A mesh that is not
+        // closed has an edge that does not.
+        let open = (self.scene.edges[edges.start as usize..edges.end as usize].iter())
+            .any(|e| e.count > 0 && e.faces.len() != 2);
+        (open || 2 * edges.len() <= 3 * faces.len())
             && (self.scene.faces[faces.start as usize..faces.end as usize].iter())
                 .all(|f| matches!(f.surface, Surface::Plane { .. }))
     }

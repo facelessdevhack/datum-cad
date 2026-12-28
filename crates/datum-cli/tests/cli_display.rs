@@ -411,8 +411,9 @@ fn what_the_solids_of_a_part_share_is_measured_once() {
     );
 }
 
-// Value: protects=a click on a part is answered at once: where its solids may overlap the volume is left
-// open, is measured when it is asked for, and then known; a mesh whose faces point inwards has no
+// Value: protects=a click on a part is answered at once: where its solids may overlap the volume and the
+// area are left open (#98: the area is that of the outside), each
+// is measured when it is asked for, and then known; a mesh whose faces point inwards has no
 // volume, and not 0; fails_when=the area waits for what the solids share (11 s to minutes with
 // printed threads), the same volume is measured for every question, or solids that are apart cost a
 // second question; why_new=the test above asks for the volumes; seam=the real build and query
@@ -438,14 +439,22 @@ fn a_volume_that_takes_longer_is_left_open() {
         panic!("three answers");
     };
     assert!(open.volume_open && open.volume.is_none() && open.volume_between.is_none());
-    assert_eq!((open.area, open.bbox), (whole.area, whole.bbox));
-    assert!(open.area.is_some() && open.bbox.is_some());
+    assert!(open.area.is_none() && open.bbox.is_some());
+    assert_eq!(open.bbox, whole.bbox);
+    // The outside of the 15 x 10 x 10 mm body; the two boxes have 1200 mm² between them.
+    assert!(near(whole.area.expect("an area"), 800.0), "{whole:?}");
     assert!(near(whole.volume.expect("a volume"), 1500.0), "{whole:?}");
     assert_eq!(known, whole);
 
     let apart = two("move(box(10mm, 10mm, 10mm), 12mm, 0mm, 0mm)");
     let at_once = &ask(&apart, std::slice::from_ref(&size))[0];
     assert!(near(at_once.volume.expect("a volume"), 2000.0));
+    assert!(near(at_once.area.expect("an area"), 1200.0), "{at_once:?}");
+
+    // Two that only touch: the faces where they do are inside, too.
+    let touching = two("move(box(10mm, 10mm, 10mm), 10mm, 0mm, 0mm)");
+    let whole = &ask(&touching, std::slice::from_ref(&volume))[0];
+    assert!(near(whole.area.expect("an area"), 1000.0), "{whole:?}");
 
     // A cube of 10 mm as a mesh, once with its faces outwards and once inwards.
     let dir = Dir::new("inwards");
@@ -458,9 +467,16 @@ fn a_volume_that_takes_longer_is_left_open() {
         assert!(said[0].volume_open, "{said:?}");
         let m = &said[1];
         assert!(!m.volume_open && m.volume_between.is_none(), "{m:?}");
+        // Of faces that point inwards `datum inspect` tells no area either.
         match outwards {
-            true => assert!(near(m.volume.expect("a volume"), 1000.0), "{m:?}"),
-            false => assert_eq!(m.volume, None),
+            true => {
+                assert!(near(m.volume.expect("a volume"), 1000.0), "{m:?}");
+                assert!(near(m.area.expect("an area"), 600.0), "{m:?}");
+            }
+            false => {
+                assert_eq!((m.volume, m.area), (None, None), "{m:?}");
+                assert!(m.area_unknown.is_some(), "{m:?}");
+            }
         }
     }
     // The mesh beside a solid it reaches into, and the one that faces inwards beside one that is larger.
@@ -481,7 +497,88 @@ fn a_volume_that_takes_longer_is_left_open() {
         assert_eq!(said[1].volume.is_some(), held.is_some(), "{said:?}");
         assert!(said[1].volume.zip(held).is_none_or(|(v, w)| near(v, w)));
         assert_eq!(said[1].volume_between, None);
+        // Which faces of a mesh lie inside a solid is not told, and neither is a number.
+        if held.is_some() {
+            let m = &said[1];
+            assert_eq!(m.area, None, "{m:?}");
+            assert_eq!(
+                m.area_unknown.as_deref(),
+                Some("bodies in it overlap"),
+                "{m:?}"
+            );
+        }
     }
+}
+
+// Value: protects=no area is shown for a mesh, or a mesh beside a solid, where some of its faces may
+// lie inside (#98); fails_when=the faces are added up although two bodies touch in one, or a wall
+// stands inside a mesh that is not closed; why_new=only overlaps and whole open sheets were
+// covered; seam=the real build and query children; no_claim=that the area could not be told
+#[test]
+fn faces_that_may_lie_inside_give_no_area() {
+    let dir = Dir::new("inside");
+    let cube = cube_mesh(true);
+    let facet = |corners: [[f64; 3]; 3]| {
+        let at = corners.map(|[x, y, z]| format!("vertex {x} {y} {z}\n"));
+        let [a, b, c] = at;
+        format!("facet normal 0 0 0\nouter loop\n{a}{b}{c}endloop\nendfacet\n")
+    };
+    let with = |more: &[[[f64; 3]; 3]]| {
+        let more: String = more.iter().map(|t| facet(*t)).collect();
+        cube.replace("endsolid cube\n", &format!("{more}endsolid cube\n"))
+    };
+    // A wall across the cube on its diagonal, and a triangle that floats in it.
+    let wall = [
+        [[0.0, 0.0, 0.0], [10.0, 10.0, 0.0], [10.0, 10.0, 10.0]],
+        [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0], [0.0, 0.0, 10.0]],
+    ];
+    let floating = [[[2.0, 2.0, 5.0], [8.0, 2.0, 5.0], [2.0, 8.0, 5.0]]];
+    dir.write("cube.stl", &cube);
+    dir.write("wall.stl", &with(&wall));
+    dir.write("floating.stl", &with(&floating));
+    let area = |name: &str, body: &str| {
+        let source = format!("import_geometry c \"{name}.stl\";\nfn main() {{ {body} }}");
+        let path = dir.write("asked.datum", &source);
+        let s = show(&path.to_string_lossy(), &[]);
+        let a = Target::Node { node: 0 };
+        let queries = [Query::Measure { a, b: None }, Query::Volume { node: 0 }];
+        match s.ask(&queries).pop() {
+            Some(Ok(Answer::Measure(m))) => (m.area, m.area_unknown),
+            other => panic!("{other:?}"),
+        }
+    };
+    for name in ["wall", "floating"] {
+        let said = area(name, "emit c;");
+        assert!(said.0.is_none() && said.1.is_some(), "{name}: {said:?}");
+    }
+    let touching = "let u = union(c, move(box(10mm, 10mm, 10mm), 10mm, 0mm, 0mm)); emit u;";
+    let said = area("cube", touching);
+    assert!(said.0.is_none() && said.1.is_some(), "{said:?}");
+    // Apart, every face is outside.
+    let apart = "let u = union(c, move(box(10mm, 10mm, 10mm), 12mm, 0mm, 0mm)); emit u;";
+    let said = area("cube", apart);
+    assert!(said.0.is_some_and(|a| near(a, 1200.0)), "{said:?}");
+}
+
+// Value: protects=an open sheet by itself has the area `datum inspect` states for it (#98);
+// fails_when=every open surface is refused; why_new=the test above has only meshes with faces
+// inside; seam=the real build and query children
+#[test]
+fn an_open_sheet_by_itself_has_an_area() {
+    let dir = Dir::new("sheet");
+    // The cube without the two triangles of its first side.
+    let cube = cube_mesh(true);
+    let rest = cube.splitn(3, "endfacet\n").nth(2).expect("more facets");
+    dir.write("sheet.stl", &format!("solid sheet\n{rest}"));
+    let source = "import_geometry c \"sheet.stl\";\nfn main() { emit c; }";
+    let path = dir.write("asked.datum", source);
+    let s = show(&path.to_string_lossy(), &[]);
+    let a = Target::Node { node: 0 };
+    let queries = [Query::Measure { a, b: None }, Query::Volume { node: 0 }];
+    let Some(Ok(Answer::Measure(m))) = s.ask(&queries).pop() else {
+        panic!("no measurement");
+    };
+    assert!(m.area.is_some_and(|a| near(a, 500.0)), "{m:?}");
 }
 
 /// A cube of 10 mm as the text of an STL file.
