@@ -638,8 +638,8 @@ a `Part` (many bodies), it **never casts back to a single `Solid`**.
 - **A surface is no member.** Files of other programs often hold surfaces left over from the
   construction. Such a surface beside the solids is left out, and no check sees it as an obstacle: the
   warning `W0448` names its product. `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`,
-  `robot-plan`, `verify` when it has something to measure, and the viewer show it. `optimize` and the
-  pictures of `configure` leave the surface out without saying so, and `check` reads no file.
+  `robot-plan`, `optimize`, `configure --render`, `verify` when it has something to measure, and the
+  viewer show it. `check` reads no file.
 - **STEP-only in practice.** An STL mesh (no separable analytic solids) or a STEP with no solid is
   `E0448`; a missing/unreadable asset is `E0445`, a malformed read `E0446`, an un-hashable asset
   `E0457`, a build-time path escape `E0458`.

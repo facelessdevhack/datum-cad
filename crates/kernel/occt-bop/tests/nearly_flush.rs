@@ -10,7 +10,7 @@ use occt_bopds::bopalgo::PaveFiller;
 use occt_brepbuilder::{MakeEdge, MakeFace, MakeWire};
 use occt_classify::brep_class3d::SolidClassifier;
 use occt_geom::{BezierCurve, Curve, HCurve, HSurface, Plane, Surface};
-use occt_gp::{Ax3, Dir, Pnt, Vec3};
+use occt_gp::{Ax2, Ax3, Dir, Pnt, Vec3};
 use occt_prim::api::MakeBox;
 use occt_prim::prism::MakePrism;
 use occt_topo::top_abs::State;
@@ -254,6 +254,71 @@ fn flat_films(keeps: bool) {
             // (Leaning by 0.0005 over the arch, the film is hardly thicker than the largest tolerance.)
             assert!(tol > 9e-4 || made.iter().all(Result::is_ok), "leaning {lean}, tolerance {tol}: {:?}", made[2]);
         }
+    }
+}
+
+/// A bar 12 long, `w` wide and 3 high in the top of a block. Its upper face is bowed across by `bow`, leans along by `slope` and
+/// begins at `lift`; its edges and corners are as exact as `tol`, and nowhere farther from the block's face than twice that. The
+/// upper face was taken for the block's, but the bar kept the film that its end sticks out by: the piece of the bar and that of
+/// the block were not one. The common was empty and the cut took nothing away, without a word (issue #295). They may be refused.
+#[test]
+fn a_bar_in_the_top_of_a_block_is_not_lost() {
+    let block = MakeBox::from_corners(&Pnt::new(-9.0, -9.0, -9.0), &Pnt::new(19.0, 19.0, 0.0)).solid().unwrap().into_shape();
+    let all = 28.0 * 28.0 * 9.0;
+    let mut made = 0;
+    for [w, slope, bow, lift, tol] in [
+        [6.9583, -5.5759e-05, -9.8532e-05, 5.1727e-04, 3.562e-04],
+        [4.7025, 6.3141e-05, -1.2593e-04, -1.3450e-04, 3.206e-04],
+        [4.5121, 0.0, -8.7097e-04, 4.2134e-04, 3.647e-04],
+        [8.4077, -1.1398e-05, 1.3405e-05, -1.7336e-07, 2.506e-07],
+        [5.0, 1e-3, 0.0, -5e-3, 1e-4],
+    ] {
+        let p = |y: f64, z: f64| Pnt::new(0.0, y, z);
+        let top: HCurve = Arc::new(Curve::Bezier(BezierCurve::new(vec![p(0.0, lift), p(w / 2.0, lift + 2.0 * bow), p(w, lift)]).unwrap()));
+        let mut wire = MakeWire::new();
+        wire.add_edge(MakeEdge::curve(&top).unwrap().edge().unwrap()).unwrap();
+        for (a, b) in [(p(w, lift), p(w, -3.0)), (p(w, -3.0), p(0.0, -3.0)), (p(0.0, -3.0), p(0.0, lift))] {
+            wire.add_edge(MakeEdge::from_points(&a, &b).unwrap().edge().unwrap()).unwrap();
+        }
+        let plane: HSurface = Arc::new(Surface::Plane(Plane::new(Ax3::new(p(0.0, 0.0), Dir::DX, Dir::DY).unwrap())));
+        let face = MakeFace::surface_wire(&plane, wire.wire().unwrap(), true).unwrap().face_result().unwrap().as_shape().clone();
+        let bar = MakePrism::new(&face, &Vec3::new(12.0, 0.0, 12.0 * slope), false, true).unwrap().shape;
+        exact_to(&bar, tol);
+        // (What sticks out is thinner than 0.01.)
+        for (op, wanted) in [(Operation::Common, 36.0 * w), (Operation::Cut, all - 36.0 * w)] {
+            if let Ok(s) = boolean(&block, &bar, op) {
+                assert!((volume(&s) - wanted).abs() < 0.12 * w, "{op:?} of a bar {w} wide: {} for {wanted}", volume(&s));
+                made += 1;
+            }
+        }
+    }
+    assert!(made >= 4, "{made} are made");
+}
+
+fn exact_to(s: &Shape, tol: f64) {
+    for e in Explorer::find(s, ShapeEnum::Edge) {
+        Builder.update_edge_tol(&Edge::from_shape_unchecked(e), tol).unwrap();
+    }
+    for v in Explorer::find(s, ShapeEnum::Vertex) {
+        Builder.update_vertex_tol(&Vertex::from_shape_unchecked(v), tol).unwrap();
+    }
+}
+
+/// A box of 6 x 60 x 10 as exact as 0.0001 that is rolled by up to 0.001 rad, and the tail: what they share, and each of the
+/// others with it, make up the whole. (Rolled by 0.0003 to 0.0007 rad the fuse and the cut were 0.8 too large, issue #295.)
+#[test]
+fn a_box_with_wide_tolerances_beside_the_tail() {
+    let tail = read(include_str!("nearly_flush/tail.brep"));
+    for roll in [3e-4, 4e-4, 5e-4, 6e-4, 7e-4, 1e-3].into_iter().flat_map(|r| [r, -r]) {
+        let axes = Ax2::new(Pnt::new(-6.0 * f64::cos(roll), -30.0, 6.0 * f64::sin(roll)), Dir::new(roll.sin(), 0.0, roll.cos()).unwrap(), Dir::new(roll.cos(), 0.0, -roll.sin()).unwrap());
+        let rolled = MakeBox::from_axes(axes.unwrap(), 6.0, 60.0, 10.0).solid().unwrap().into_shape();
+        exact_to(&rolled, 1e-4);
+        for f in Explorer::find(&rolled, ShapeEnum::Face) {
+            Builder.update_face_tol(&Face::from_shape_unchecked(f), 1e-4).unwrap();
+        }
+        let [common, fuse, cut] = [Operation::Common, Operation::Fuse, Operation::Cut].map(|op| volume(&boolean(&rolled, &tail, op).unwrap()));
+        assert!((common + fuse - 3600.0 - volume(&tail)).abs() < 2e-3, "rolled by {roll}: common {common}, fuse {fuse}");
+        assert!((common + cut - 3600.0).abs() < 2e-3, "rolled by {roll}: common {common}, cut {cut}");
     }
 }
 

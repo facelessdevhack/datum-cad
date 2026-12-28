@@ -826,12 +826,17 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103, #110, #138, #139, #142, #143, #148 to
-#151, #153 to #155, #157, #169, #172, #178, #179, #182 to #186, #195 to #199, #203, #207, #208, #217, #218, #220, #231, #232, #234, #239, #243, #244,
-#246, #258, #260, #264, #266, #271, #295, #304, #318, #319, #322, #324, #327 to #333, #337, #338, #340, #341, #343 to #347, #352 to #354, #356, #358,
-#359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #379, #381 to #385. Worst first: wrong geometry or results that pass ().
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103, #110, #138, #139, #142, #143, #148,
+#149, #151, #153 to #155, #157, #172, #178, #179, #184 to #186, #195 to #199, #203, #208, #217, #218, #220, #231, #232, #234, #239, #243, #244, #246,
+#258, #260, #264, #266, #271, #295, #304, #318, #319, #322, #324, #327, #328, #330, #331, #333, #337, #338, #340, #341, #343 to #347, #352 to #354,
+#356, #358, #359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #379, #382 to #385, #389 to #391, #393 to #397. Worst first: wrong geometry or
+results that pass ().
 
 ## Completed
+
+- **[P2] Things that were left out or replaced without a word (#150, #182, #183, #207, #381)** — **Completed:** v0.46.10.0 (2026-12-28). `assembly` prints the warnings of the build, `inspect` and `optimize` name surfaces beside solids, `configure --headless` keeps numbers that nobody named, and a closed pipe ends a command quietly.
+
+- **[P2] Booleans of bodies that touch or share a surface (#169, #329, #332, part of #295)** — **Completed:** v0.46.8.0 (2026-12-28). A line that ends in the pole of a ball gets the angle it arrives with, two cylinders that touch share one line in either order, and a lost overlap is an error.
 
 - **[P1] Groups inside parts, bought parts in pockets (#310, #311, #313, #320, #321, #323)** — **Completed:** v0.46.7.0 (2026-12-28). The evaluator places the parts of a group by the group's own connectors (`Design::seated`), a bought part is seated by the face the kernel measured, and a connector within one part is E0339.
 
