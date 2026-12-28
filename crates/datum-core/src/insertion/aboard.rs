@@ -45,7 +45,7 @@ use crate::ir::{ConnectorKind, Design};
 use std::collections::BTreeSet;
 
 /// Which environment geometry is aboard which part.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Aboard {
     /// What goes along with a member, by member.
     on: Vec<Vec<usize>>,
@@ -61,7 +61,7 @@ pub(super) struct Aboard {
     depth: Vec<usize>,
     /// The bought bodies the machine may stand in though the design does not say so: what the ground
     /// part is attached to, goes through, is screwed to or sits in, what several parts stand on, and
-    /// what nothing fixes.
+    /// what nothing fixes and no joint moves.
     maybe_the_place: Vec<usize>,
 }
 
@@ -154,7 +154,15 @@ impl Aboard {
             }
             let several = |all: &BTreeSet<usize>| all.iter().filter(|&&h| held[h]).count() > 1;
             let between = several(&holders);
-            maybe_the_place |= holders.is_empty() || several(&fixed_to);
+            // (What slides or turns on the machine belongs to it; the machine may slide on what it stands in.)
+            let moves = graph.edges.iter().any(|e| {
+                let kind = design.connectors.get(e.connector).map(|c| c.kind);
+                let joint = kind.filter(|k| !matches!(k, ConnectorKind::Rest { .. }));
+                joint.is_some_and(|k| k.mech_joint().is_some())
+                    && body[e.a] != body[e.b]
+                    && !(place(e.a) || place(e.b) || e.b == 0)
+            });
+            maybe_the_place |= (holders.is_empty() && !moves) || several(&fixed_to);
             let body: Vec<usize> = (start..n).filter(|&m| body[m]).collect();
             if maybe_the_place {
                 read.maybe_the_place.extend(&body);
@@ -533,8 +541,14 @@ pub(super) fn in_a_place(
         [_] => ("counts as a part", "it"),
         _ => ("count as parts", "one of them"),
     };
+    // (They keep nothing else out: that they do not go in themselves may be for want of trying.)
+    let alone = order.blocked.iter().all(|m| named.contains(m));
+    let alone = match alone && !order.blocked.is_empty() {
+        true => "for which no way in was found and ",
+        false => "",
+    };
     order.detail.push_str(&format!(
-        "; {there_is} without {all}, which {counts} of the machine: if the machine stands in {one}, write {calls}"
+        "; {there_is} without {all}, {alone}which {counts} of the machine: if the machine stands in {one}, write {calls}"
     ));
     order
 }
@@ -822,7 +836,7 @@ impl LocatedGeom<'_> {
         let now = self.aboard.reach(&self.boxes);
         let other: Vec<bool> = (0..now.len()).map(|m| now[m] != reach[m]).collect();
         for m in (0..now.len()).filter(|&m| other[m]) {
-            self.lead_past_everything(m, &now[m], true);
+            self.lead_past_everything(m, &now[m], Some(&reach[m]));
         }
         let stale = |&x: &usize| {
             let lead = self.aboard.part(x).unwrap_or(x);
@@ -832,15 +846,18 @@ impl LocatedGeom<'_> {
     }
 
     /// How far each way of `m`, which reaches as far as `reach` with what goes along, has to lead to
-    /// be past everything, as it all stands now; and, with `legs`, how far its first leg. (A lock
-    /// collar's slide is what it is.)
-    pub(super) fn lead_past_everything(&mut self, m: usize, reach: &BBox, legs: bool) {
+    /// be past everything, as it all stands now; and how far its first leg, where that went by how far
+    /// it `reached` before. (A lock collar's slide is what it is, and so is where a part was found to
+    /// turn aside, [`super::aside`].)
+    pub(super) fn lead_past_everything(&mut self, m: usize, reach: &BBox, reached: Option<&BBox>) {
         if self.slid.get(m).copied().unwrap_or(false) {
             return;
         }
         for c in &mut self.cands[m] {
-            if let Some((axis, length)) = c.pre.as_mut().filter(|_| legs) {
-                *length = super::first_leg_length(reach, *axis);
+            if let (Some((axis, length)), Some(reached)) = (c.pre.as_mut(), reached) {
+                if *length == super::first_leg_length(reached, *axis) {
+                    *length = super::first_leg_length(reach, *axis);
+                }
             }
             let from = match c.pre {
                 Some((axis, length)) => shifted_box(reach, axis, length),
@@ -1088,6 +1105,10 @@ mod tests {
             ("glue(base.s, servo.s);", false),
             ("attach(arm.s, servo.s);", false),
             ("attach(base.s, servo.s); place(servo);", false),
+            // (A pump on a rail of the machine is a part of it; the machine may slide on a bought one.)
+            ("rail(base.s, servo.s, 0mm, 1mm);", false),
+            ("rail(arm.s, servo.s, 0mm, 1mm);", false),
+            ("rail(servo.s, base.s, 0mm, 1mm);", true),
         ] {
             let all: &[usize] = if wanted { &[3] } else { &[] };
             assert_eq!(maybe("", joins), all, "{joins}");

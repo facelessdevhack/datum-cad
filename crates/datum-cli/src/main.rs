@@ -4032,6 +4032,7 @@ fn report_checks(
         // the VERIFIED order (each step was swept along its recorded direction).
         if datum_core::mounting::applies(design)
             || !order.rigid_paths.is_empty()
+            || order.withdrawal_pre.iter().any(Option::is_some)
             || !order.spring_steps.is_empty()
             || !order.hardware.is_empty()
             || !design.dovetails.is_empty()

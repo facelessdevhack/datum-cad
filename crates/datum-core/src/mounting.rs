@@ -51,8 +51,16 @@ pub fn applies(design: &Design) -> bool {
     !design.screws.is_empty() || !design.mech_joints.is_empty()
 }
 
+/// How far a direction (a unit vector) may be from the axis or diagonal that is named for it: followed for
+/// 1 m, the name stays within 0.01 mm of the way.
+const NAMED_WITHIN: f64 = 1e-5;
+
+/// The same of a direction that is told in numbers, for 250 mm of way.
+const TOLD_WITHIN: f64 = 4e-5;
+
 /// The direction a part MOVES while it goes in (`d`, a unit world vector), in words.
 pub fn direction_words(d: [f64; 3]) -> String {
+    let off = |v: [f64; 3]| (0..3).map(|k| (d[k] - v[k]).powi(2)).sum::<f64>().sqrt();
     let names = [
         ([0.0, 0.0, -1.0], "down (−Z)"),
         ([0.0, 0.0, 1.0], "up (+Z)"),
@@ -61,28 +69,36 @@ pub fn direction_words(d: [f64; 3]) -> String {
         ([0.0, 1.0, 0.0], "toward +Y"),
         ([0.0, -1.0, 0.0], "toward −Y"),
     ];
-    for (v, w) in names {
-        let dot = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
-        if dot >= 1.0 - 1e-6 {
-            return w.to_string();
-        }
+    if let Some((_, w)) = names.iter().find(|(v, _)| off(*v) <= NAMED_WITHIN) {
+        return w.to_string();
     }
     // A face diagonal (two components ±1/√2, one zero): named by its two axes.
     let h = std::f64::consts::FRAC_1_SQRT_2;
-    let comps: Vec<String> = (0..3)
-        .filter(|&k| (d[k].abs() - h).abs() < 1e-6)
-        .map(|k| {
-            format!(
-                "{}{}",
-                if d[k] > 0.0 { "+" } else { "−" },
-                ["X", "Y", "Z"][k]
-            )
-        })
-        .collect();
-    if comps.len() == 2 && (0..3).filter(|&k| d[k].abs() < 1e-6).count() == 1 {
-        return format!("diagonally toward {} {}", comps[0], comps[1]);
+    let diagonal = d.map(|x| match x.abs() > 0.5 * h {
+        true => h.copysign(x),
+        false => 0.0,
+    });
+    if diagonal.iter().filter(|x| **x != 0.0).count() == 2 && off(diagonal) <= NAMED_WITHIN {
+        let comps: Vec<String> = (0..3)
+            .filter(|&k| diagonal[k] != 0.0)
+            .map(|k| {
+                format!(
+                    "{}{}",
+                    if d[k] > 0.0 { "+" } else { "−" },
+                    ["X", "Y", "Z"][k]
+                )
+            })
+            .collect();
+        return format!("diagonally toward {}", comps.join(" "));
     }
-    format!("along ({:.3}, {:.3}, {:.3})", d[0], d[1], d[2])
+    // With as many places as that takes, three at least.
+    let at = |places: usize| d.map(|x| format!("{x:.places$}"));
+    let tells = |said: &[String; 3]| {
+        let read = [0, 1, 2].map(|k| said[k].parse().unwrap_or(f64::NAN));
+        off(read) <= TOLD_WITHIN
+    };
+    let [x, y, z] = (3..6).map(at).find(tells).unwrap_or_else(|| at(6));
+    format!("along ({x}, {y}, {z})")
 }
 
 fn rigid_path_line(

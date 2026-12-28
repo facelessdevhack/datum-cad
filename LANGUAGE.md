@@ -4125,7 +4125,9 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   hold it there are swept with it, and go in when the unit is in its place (a bolt into a reference
   always does, §9.1).
 - **Mounting.** The insertion search also uses L-shaped paths (out along a mate or world axis by
-  the part's own extent + 2 mm, then along a world axis) and MANEUVERS: a free rigid cluster (a
+  the part's own extent + 2 mm, then along a world axis; for a part that gets out on none of these it
+  measures how far it can go before something stands in its way, and where on that stretch it is free to
+  turn: at the end of its groove, short of a post, beside a roof) and MANEUVERS: a free rigid cluster (a
   board with its hanging screw on its rest, a carriage on its slides, a part joined to nothing
   any more) moved along its free direction so a part can come out. The mounting instructions are
   written from the VERIFIED order: per step the motion, the action (screw in N turns until it
