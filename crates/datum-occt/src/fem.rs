@@ -400,8 +400,8 @@ fn inner_rounds(backend: &mut OcctBackend, part: Handle, mesh_size: f64) -> Vec<
     rounds
 }
 
-/// Points at most `step` mm apart on `edge`, with its ends; of a curve that is no line and no
-/// circle the ends only.
+/// Points at most `step` mm apart on `edge`, with its ends; of a spline its poles, of a parabola or
+/// hyperbola the ends only.
 fn points_on(edge: &BrepEdge, brep: &BrepDesc, step: f64) -> Vec<[f64; 3]> {
     let [from, to] = edge.range;
     let (length, at): (f64, Box<dyn Fn(f64) -> [f64; 3]>) = match &edge.curve {
@@ -416,6 +416,19 @@ fn points_on(edge: &BrepEdge, brep: &BrepDesc, step: f64) -> Vec<[f64; 3]> {
                 [0, 1, 2].map(|k| frame.origin[k] + radius * (cos * frame.x[k] + sin * frame.y[k]))
             }),
         ),
+        Some(BrepCurve::Ellipse {
+            frame,
+            major_radius,
+            minor_radius,
+        }) => (
+            (to - from) * major_radius,
+            Box::new(move |t: f64| {
+                let (x, y) = (major_radius * t.cos(), minor_radius * t.sin());
+                [0, 1, 2].map(|k| frame.origin[k] + x * frame.x[k] + y * frame.y[k])
+            }),
+        ),
+        // The poles of a spline are as near to it as they are to each other.
+        Some(BrepCurve::BSpline(c)) => return c.poles.clone(),
         _ => {
             return [edge.start, edge.end]
                 .iter()
@@ -958,9 +971,9 @@ fn structural_with(
     })
 }
 
-/// A hole of any shape whose few elements make sharp inner edges that the part itself does not
-/// have, where one of these governs or is left out as a singular peak. ([`inner_rounds`] knows the
-/// radius of some faces only.)
+/// A free-form hole whose few elements make sharp inner edges that the part itself does not have,
+/// where one of these governs or is left out as a singular peak. ([`inner_rounds`] knows the radius
+/// of the other faces.)
 fn round_told_as_a_corner(
     backend: &mut OcctBackend,
     part: Handle,
@@ -985,7 +998,8 @@ fn round_told_as_a_corner(
         };
         let around = std::f64::consts::TAU * radius;
         let size = around / f64::from(curvature.elements_per_turn) / curvature.min_size_fraction;
-        (around < GMSH_EDGES_PER_TURN * floor).then(|| TooCoarse {
+        let small = around < GMSH_EDGES_PER_TURN * floor;
+        (small && beside_free_form(backend, part, location, floor)).then(|| TooCoarse {
             cause: CoarseCause::InnerRound { radius },
             safety_factor: told.safety_factor.value,
             location,
@@ -995,6 +1009,26 @@ fn round_told_as_a_corner(
                 size,
             }],
         })
+    })
+}
+
+/// Whether an edge of a free-form face of `part` is within `reach` of `p`.
+fn beside_free_form(backend: &mut OcctBackend, part: Handle, p: [f64; 3], reach: f64) -> bool {
+    let Ok(brep) = backend.describe_brep(part) else {
+        return false;
+    };
+    let free_form = |f: &&BrepFace| matches!(f.surface, BrepSurface::BSpline(_));
+    let faces = brep.faces.iter().filter(free_form);
+    let mut edges = faces.flat_map(|f| &f.loops).flat_map(|l| &l.coedges);
+    edges.any(|c| {
+        let Some(edge) = brep.edges.get(c.edge) else {
+            return false;
+        };
+        let near = |q: &[f64; 3]| {
+            let d2: f64 = (0..3).map(|k| (q[k] - p[k]).powi(2)).sum();
+            d2 <= reach * reach
+        };
+        points_on(edge, &brep, 0.5 * reach).iter().any(near)
     })
 }
 
