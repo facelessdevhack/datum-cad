@@ -53,7 +53,7 @@ fn a_step_file_in_inches_is_analysed_in_millimetres() {
         let x = mesh.nodes.iter().map(|p| p[0]).fold(0.0, f64::max);
         assert!(
             (x - length).abs() < 1e-6,
-            "a 10 {what} box is analysed as {x} mm long: its stress is wrong"
+            "a box 10 {what} long is meshed {x} mm long, not {length}"
         );
     }
 }
@@ -70,11 +70,17 @@ fn gmsh_config_files_in_the_work_directory_are_not_read() {
     )
     .unwrap();
     let mesh = mesh_in(dir.path(), &part, 2.5).unwrap();
-    let log = std::fs::read_to_string(dir.path().join("gmsh.stdout")).unwrap();
-    assert!(
-        !log.contains("CONFIG READ") && mesh == clean,
-        "a configuration file changes the mesh and so the reported stress:\n{log}"
-    );
+    let config_read = || {
+        ["gmsh.stdout", "gmsh.stderr"].iter().any(|log| {
+            let text = std::fs::read_to_string(dir.path().join(log)).unwrap();
+            text.contains("CONFIG READ")
+        })
+    };
+    assert!(!config_read(), "gmsh reads a configuration file it finds");
+    assert!(mesh == clean, "a configuration file changes the mesh");
+    let printing = geo("Printf(\"CONFIG READ\");\nBox(1) = {0, 0, 0, 10, 5, 5};\n");
+    mesh_in(dir.path(), &printing, 2.5).unwrap();
+    assert!(config_read(), "the log does not show what a script prints");
 }
 
 #[test]
@@ -133,14 +139,18 @@ fn two_solids_that_touch_are_not_glued() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_changed_packaging_suffix_is_another_gmsh_version() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     for version in ["4.14.0-git1", "4.14.0-git2", "4.14.0+ds1"] {
         let gmsh = dir.path().join(version);
-        std::fs::write(&gmsh, format!("#!/bin/sh\necho {version}\n")).unwrap();
-        std::fs::set_permissions(&gmsh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by another process: a program that a test running beside this one starts could
+        // inherit the open file, and Linux then refuses to run it ("text file busy").
+        let write = "printf '#!/bin/sh\\necho %s\\n' \"$1\" > \"$0\" && chmod +x \"$0\"";
+        let mut shell = std::process::Command::new("sh");
+        shell.args(["-c", write]).arg(&gmsh).arg(version);
+        assert!(shell.status().unwrap().success());
         assert_eq!(
             Toolchain::from_gmsh(&gmsh).unwrap().gmsh.version,
             version,
@@ -190,11 +200,10 @@ fn every_members_share_of_a_region_is_reported() {
         .unwrap();
     for level in [&a.coarse, &a.refined] {
         let areas = &level.region_areas;
-        assert_eq!(
-            (areas[0].kind, areas[1].kind),
-            (RegionKind::Fixture, RegionKind::Force)
-        );
+        let kinds: Vec<_> = areas.iter().map(|region| region.kind).collect();
+        assert_eq!(kinds, [RegionKind::Fixture, RegionKind::Force]);
         for (region, expected) in areas.iter().zip([[100.0, 50.0], [0.0, 50.0]]) {
+            assert_eq!(region.per_body.len(), 2, "a member without an area");
             for (got, want) in region.per_body.iter().zip(expected) {
                 assert!(
                     (got - want).abs() < 1e-6,
@@ -305,26 +314,41 @@ fn a_joint_whose_preload_is_not_measured_gives_no_result() {
 }
 
 #[test]
-fn the_estimate_never_refuses_a_mesh_under_the_element_cap() {
+fn a_part_is_refused_by_the_elements_it_has_not_by_their_estimate() {
     let dir = tempfile::tempdir().unwrap();
-    let shapes = [
-        ("cube", box_geo(20.0, 20.0, 20.0), 8000.0, 2.5),
-        ("plate", box_geo(40.0, 40.0, 3.0), 4800.0, 3.0),
-        (
-            "ball",
-            geo("Sphere(1) = {0, 0, 0, 10};\n"),
-            4.0 / 3.0 * std::f64::consts::PI * 1000.0,
-            2.0,
-        ),
-    ];
-    for (name, geometry, volume, h) in shapes {
-        let meshed = mesh_in(dir.path(), &geometry, h).unwrap().elements.len() as f64;
-        let estimate = TETS_PER_CUBIC_SIZE * volume / (h * h * h);
-        assert!(
-            estimate <= meshed && meshed < 3.0 * estimate,
-            "{name}: {meshed} elements, estimated {estimate}: a part that could be analysed is \
-             refused, or a mesh far over the cap is made"
+    for (name, geometry, size) in [
+        ("cube", box_geo(20.0, 20.0, 20.0), 2.5),
+        ("plate", box_geo(40.0, 40.0, 3.0), 3.0),
+        ("ball", geo("Sphere(1) = {0, 0, 0, 10};\n"), 2.0),
+    ] {
+        let mesh = |element_cap| {
+            let options = MeshOptions {
+                size,
+                local: Vec::new(),
+                curvature: None,
+                element_cap,
+                timeout: Duration::from_secs(60),
+            };
+            mesh_geometry(&tools(), &geometry, &options, dir.path())
+        };
+        let count = mesh(100_000).unwrap().elements.len() as u64;
+        let at_the_cap = mesh(count).map(|m| m.elements.len() as u64);
+        assert_eq!(
+            at_the_cap,
+            Ok(count),
+            "a {name} of {count} elements is refused at a cap of {count}"
         );
+        match mesh(count - 1) {
+            Err(FemError::ElementCapExceeded {
+                count: counted,
+                estimated: false,
+                ..
+            }) => assert_eq!(counted, count),
+            other => panic!(
+                "a {name} of {count} elements at a cap of one less: {:?}",
+                other.map(|m| m.elements.len())
+            ),
+        }
     }
 }
 
@@ -405,12 +429,20 @@ fn a_tied_joint_is_not_preloaded_and_says_so() {
         (&loose.coarse, &preloaded.coarse),
         (&loose.refined, &preloaded.refined),
     ] {
+        assert_eq!((without.bodies.len(), with.bodies.len()), (3, 3));
         for (a, b) in without.bodies.iter().zip(&with.bodies) {
+            let (a, b) = (&a.field, &b.field);
+            assert!(!a.stress.is_empty(), "a member without a stress field");
+            assert!(a.mesh == b.mesh, "the preload changes the mesh");
+            let answers = |v: &f64| *v > 0.0;
+            assert!(a.von_mises.iter().any(answers), "no answer to the load");
             assert!(
-                a.field == b.field,
+                a.stress == b.stress && a.displacement == b.displacement,
                 "a preload changes the stress of a tied joint"
             );
         }
+        let names: Vec<&str> = with.fasteners.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["screw", "bolt"]);
         for f in &with.fasteners {
             let note = f.note.as_deref().unwrap_or_default();
             assert!(

@@ -553,36 +553,46 @@ mod tests {
     #[test]
     fn a_sliding_contact_resists_with_friction_times_pressure_in_every_direction() {
         let (area, friction, penalty) = (2.0, 0.3, 1000.0);
-        let p = ContactPoint {
-            map: Map::new([(0, 1.0), (1, -1.0)]),
-            normal: [0., 0., 1.],
-            initial_gap: 0.,
-            penalty,
-            area,
-            friction,
-            face: (1, 1),
-        };
-        let force = |v: Vec3| p.response(v, [0.0; 3]).0.internal;
-        for (depth, degrees) in [(0.01, 0.0_f64), (0.01, 70.0), (0.03, 200.0)] {
-            let (sin, cos) = degrees.to_radians().sin_cos();
-            let v = [0.5 * cos, 0.5 * sin, -depth];
-            let f = force(v);
-            // Coulomb: friction x normal force, along the slip.
-            let limit = friction * penalty * depth * area;
-            for (d, expected) in [(0, limit * cos), (1, limit * sin)] {
-                assert!((f[d] - expected).abs() < 1e-9, "{f:?} at {degrees} degrees");
-            }
-            // The solver's tangent against differences of the force at constant pressure.
-            let tangent = p.response(v, [0.0; 3]).0.tangent;
-            for (j, step) in [[1e-6, 0.0, 0.0], [0.0, 1e-6, 0.0]].into_iter().enumerate() {
-                let (more, less) = (force(add(v, step)), force(sub(v, step)));
-                for i in 0..3 {
-                    let slope = (more[i] - less[i]) / 2e-6;
-                    assert!(
-                        (tangent[i][j] - slope).abs() < 1e-3,
-                        "a sliding joint does not settle: slope {slope}, the solver uses {}",
-                        tangent[i][j]
-                    );
+        // A flat joint and one whose normal lies along no axis, each with two directions in it.
+        let r = [2.0_f64, 3.0, 6.0].map(|k| k.sqrt().recip());
+        let tilted = [[r[1]; 3], [r[0], -r[0], 0.0], [r[2], r[2], -2.0 * r[2]]];
+        for [normal, s, t] in [[[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]], tilted] {
+            let p = ContactPoint {
+                map: Map::new([(0, 1.0), (1, -1.0)]),
+                normal,
+                initial_gap: 0.,
+                penalty,
+                area,
+                friction,
+                face: (1, 1),
+            };
+            let force = |v: Vec3| p.response(v, [0.0; 3]).0.internal;
+            for (depth, degrees) in [(0.01, 0.0_f64), (0.01, 70.0), (0.03, 200.0)] {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let along = add(scale(s, cos), scale(t, sin));
+                let v = add(scale(along, 0.5), scale(normal, -depth));
+                let f = force(v);
+                // Coulomb: the normal force, and friction x normal force along the slip.
+                let press = penalty * depth * area;
+                let expected = add(scale(normal, -press), scale(along, friction * press));
+                assert!(
+                    norm(sub(f, expected)) < 1e-9,
+                    "slipping at {degrees} degrees on a face with normal {normal:?}: {f:?} N \
+                     instead of {expected:?} N"
+                );
+                // The solver's tangent against differences of the force at constant pressure.
+                let tangent = p.response(v, [0.0; 3]).0.tangent;
+                for direction in [s, t] {
+                    let step = scale(direction, 1e-6);
+                    let (more, less) = (force(add(v, step)), force(sub(v, step)));
+                    for i in 0..3 {
+                        let slope = (more[i] - less[i]) / 2e-6;
+                        let used = dot(tangent[i], direction);
+                        assert!(
+                            (used - slope).abs() < 1e-3,
+                            "a sliding joint does not settle: slope {slope}, the solver uses {used}"
+                        );
+                    }
                 }
             }
         }

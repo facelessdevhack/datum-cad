@@ -29,7 +29,8 @@ pub type FacetPredicate = Arc<dyn Fn(&FacetGeometry) -> bool + Send + Sync>;
 /// Pass it to [`crate::Engine::analyze_with`] / [`crate::Engine::solve_with`].
 pub trait FacetClassifier {
     /// For every boundary facet in `facets` (in order), whether the region
-    /// named by `key` selects it. Must be deterministic. An `Err` carries a one-line
+    /// named by `key` selects it: exactly `facets.len()` flags. Called once per selector and
+    /// mesh level, not at all on a cache hit. Must be deterministic. An `Err` carries a one-line
     /// reason and becomes [`FemError::SelectorFailed`] (the analysis could not be measured).
     fn classify(&mut self, key: &str, facets: &[FacetGeometry]) -> Result<Vec<bool>, String>;
 }
@@ -187,14 +188,16 @@ pub struct Fixture {
 pub struct ForceLoad {
     pub name: String,
     pub selector: FacetSelector,
-    /// Total force vector, N (part frame).
+    /// Total force vector, N (part frame), spread over the selected facets by area.
     pub force: Vec3,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct LoadCase {
     pub name: String,
+    /// At least one, else [`FemError::NoFixture`].
     pub fixtures: Vec<Fixture>,
+    /// At least one with a nonzero vector, else [`FemError::NoLoad`].
     pub forces: Vec<ForceLoad>,
 }
 
@@ -490,12 +493,12 @@ pub(crate) fn resolve_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::{cross, dot, scale, sub};
+    use crate::geom::{cross, scale, sub};
 
     /// The nodal loads do the work of a uniform traction F / area on every quadratic
     /// displacement; `dA` integrals over a triangle in closed form.
     #[test]
-    fn a_force_on_a_region_loads_it_like_a_uniform_pressure() {
+    fn a_force_on_a_region_loads_it_like_a_uniform_traction() {
         let tet = |at: Vec3| {
             let c: [Vec3; 4] = [[0.0; 3], [4.0, 0.0, 0.0], [1.0, 3.0, 0.0], [0.5, 1.0, 5.0]]
                 .map(|p| [p[0] + at[0], p[1] + at[1], p[2] + at[2]]);
@@ -531,32 +534,34 @@ mod tests {
         assert_eq!(faces.len(), 2);
         assert!((area(faces[0]) - area(faces[1])).abs() > 1.0);
         let resolved = resolve_with(&case, &mesh, &facets, &mut NoClassifier, false).unwrap();
-        let pressure = scale(force, 1.0 / total);
-        // Displacements 1, x_i and x_i x_j, along the force.
+        let traction = scale(force, 1.0 / total);
+        // Displacements 1, x_i and x_i x_j, along each axis `d`.
         let along = |p: Vec3, i: usize| if i == 3 { 1.0 } else { p[i] };
-        for i in 0..4 {
-            for j in i..4 {
-                let nodal: f64 = resolved
-                    .nodal_forces
-                    .iter()
-                    .map(|&(n, f)| {
-                        let p = mesh.nodes[n as usize];
-                        dot(f, force) * along(p, i) * along(p, j)
-                    })
-                    .sum();
-                let exact: f64 = faces
-                    .iter()
-                    .map(|&t| {
-                        let sum = |k| t.iter().map(|&p| along(p, k)).sum::<f64>();
-                        let both: f64 = t.iter().map(|&p| along(p, i) * along(p, j)).sum();
-                        area(t) / 12.0 * (sum(i) * sum(j) + both) * dot(pressure, force)
-                    })
-                    .sum();
-                assert!(
-                    (nodal - exact).abs() < 1e-9 * exact.abs().max(1.0),
-                    "a force of {force:?} N acts with the wrong size or at the wrong place: \
-                     {nodal} instead of {exact} for displacement {i}{j}"
-                );
+        for d in 0..3 {
+            for i in 0..4 {
+                for j in i..4 {
+                    let nodal: f64 = resolved
+                        .nodal_forces
+                        .iter()
+                        .map(|&(n, f)| {
+                            let p = mesh.nodes[n as usize];
+                            f[d] * along(p, i) * along(p, j)
+                        })
+                        .sum();
+                    let exact: f64 = faces
+                        .iter()
+                        .map(|&t| {
+                            let sum = |k| t.iter().map(|&p| along(p, k)).sum::<f64>();
+                            let both: f64 = t.iter().map(|&p| along(p, i) * along(p, j)).sum();
+                            area(t) / 12.0 * (sum(i) * sum(j) + both) * traction[d]
+                        })
+                        .sum();
+                    assert!(
+                        (nodal - exact).abs() < 1e-9 * exact.abs().max(1.0),
+                        "a force of {force:?} N acts with the wrong size or at the wrong place: \
+                     {nodal} instead of {exact} for displacement {i}{j} along axis {d}"
+                    );
+                }
             }
         }
     }

@@ -15,9 +15,10 @@
 //!
 //! ## Curvature refinement (small fillets)
 //!
-//! Every run sizes curved surfaces and curves from their curvature (gmsh
-//! `Mesh.MeshSizeFromCurvature`, [`CurvatureSizing`]): about `2πR / n` with `n` elements per full
-//! turn, never above h and never below a floor (`Mesh.MeshSizeMin`, a fixed fraction of h). Plain
+//! Unless it is switched off ([`CurvatureRefinement::OFF`]), curved surfaces and curves are sized
+//! from their curvature (gmsh `Mesh.MeshSizeFromCurvature`, [`CurvatureSizing`]): about `2πR / n`
+//! with `n` elements per full turn, never above h and never below a floor (`Mesh.MeshSizeMin`, a
+//! fixed fraction of h, or the smallest local size when that is less). Plain
 //! gmsh curvature sizing does not scale with h, so the refined level (`h × r`) uses `n / r`
 //! elements per turn and a floor of `r` × the base floor ([`CurvatureRefinement::at`]). The minimum
 //! node counts on curves (`PINNED_MESH_OPTIONS`) are the same on both levels.

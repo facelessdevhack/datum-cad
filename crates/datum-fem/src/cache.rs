@@ -516,7 +516,8 @@ mod tests {
         }
     }
 
-    /// The build script's digest over the files found from the manifests.
+    /// The build script's digest over the files found from the manifests: of each crate its
+    /// manifest, its build script and all in its folders.
     #[test]
     fn source_hash_covers_every_workspace_crate_the_solver_uses() {
         let own = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -542,7 +543,11 @@ mod tests {
                 for entry in std::fs::read_dir(folder).unwrap() {
                     let path = entry.unwrap().path();
                     if !path.is_dir() {
-                        files.push(path);
+                        // Not an editor's copy beside the manifest.
+                        let input = ["Cargo.toml", "build.rs"].map(|f| dir.join(f));
+                        if path.parent() != Some(&dir) || input.contains(&path) {
+                            files.push(path);
+                        }
                     } else if !["tests", "benches", "examples"]
                         .map(|d| dir.join(d))
                         .contains(&path)
@@ -606,10 +611,16 @@ mod tests {
             cache_key(&problem, &self.settings, &self.tools)
         }
 
-        /// The request's part is the second member.
-        fn assembly(&self) -> CacheKey {
-            let base = request();
-            let bodies = [&base, self].map(|r| crate::assembly::Body {
+        fn assembly_first(&self) -> CacheKey {
+            self.assembly([self, &request()])
+        }
+
+        fn assembly_second(&self) -> CacheKey {
+            self.assembly([&request(), self])
+        }
+
+        fn assembly(&self, members: [&Request; 2]) -> CacheKey {
+            let bodies = members.map(|r| crate::assembly::Body {
                 name: r.name,
                 geometry: &r.geometry,
                 material: &r.material,
@@ -801,7 +812,7 @@ mod tests {
 
     #[test]
     fn a_change_of_any_input_is_a_new_request() {
-        // A new field does not compile here before it is in the lists above.
+        // A new field of these does not compile here: put it into the lists above, too.
         let Settings {
             mesh_size: _,
             local_sizes: _,
@@ -844,18 +855,21 @@ mod tests {
             none,
             "after such a change a part still gets the strength computed before it"
         );
-        assert_eq!(
-            stale(
-                Request::assembly,
-                &[PART_CHANGES, ASSEMBLY_CHANGES].concat()
-            ),
-            none,
-            "after such a change an assembly still gets the strength computed before it"
-        );
+        for (member, key) in [
+            ("first", Request::assembly_first as fn(&Request) -> CacheKey),
+            ("second", Request::assembly_second),
+        ] {
+            assert_eq!(
+                stale(key, &[PART_CHANGES, ASSEMBLY_CHANGES].concat()),
+                none,
+                "after such a change of the {member} member an assembly still gets the strength \
+                 computed before it"
+            );
+        }
         // More time gives no other result.
         let more_time: Change = ("", |r| r.settings.limits.timeout *= 2);
         assert_eq!(stale(Request::part, &[more_time]), [""]);
-        assert_eq!(stale(Request::assembly, &[more_time]), [""]);
+        assert_eq!(stale(Request::assembly_second, &[more_time]), [""]);
     }
 
     fn result(von_mises: f64) -> Analysis {
@@ -911,7 +925,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_entry_is_replaced_as_a_whole_never_written_in_place() {
+    fn a_reader_that_has_an_entry_open_keeps_the_whole_old_one() {
         let dir = tempfile::tempdir().unwrap();
         let cache = ResultCache::new(dir.path());
         let key = request().part();

@@ -140,6 +140,7 @@ mod tests {
         match run.map_err(FemError::from) {
             Ok(out) => {
                 assert_eq!((out.code, out.stderr.len()), (Some(0), 2_000_000));
+                assert_eq!(out.stdout.len(), 2_000_005);
                 assert!(out.stdout.ends_with("done\n"));
             }
             Err(e) => panic!("gmsh with a long log would never finish: {e}"),

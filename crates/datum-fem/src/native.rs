@@ -582,11 +582,11 @@ mod tests {
 
     #[test]
     fn a_solve_that_ends_in_time_does_not_wait_for_its_deadline() {
-        let limit = Duration::from_secs(3);
-        assert_eq!(
-            bounded(limit, || Ok(7)),
-            Ok(7),
-            "every solve would last until its deadline and be reported as too slow"
+        let (limit, start) = (Duration::from_secs(60), Instant::now());
+        assert_eq!(bounded(limit, || Ok(7)), Ok(7));
+        assert!(
+            start.elapsed() < limit / 2,
+            "every solve lasts until its deadline"
         );
     }
 }

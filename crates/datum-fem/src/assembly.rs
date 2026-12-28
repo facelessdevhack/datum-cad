@@ -29,8 +29,9 @@
 //! ## What is never reported as measured
 //!
 //! * The JOINT GAP is measured only where a CONTACT interface has faces that touch in the
-//!   design (modelled gap ≤ [`CLOSED_GAP`], or a third of the contact distance when less)
-//!   on BOTH mesh levels; otherwise [`AssemblyReported::joint_gap`] is `None`.
+//!   design (modelled gap ≤ [`CLOSED_GAP`], or a third of the contact distance when less).
+//!   [`AssemblyReported::joint_gap`] is `None` unless each mesh level has such an interface;
+//!   the two levels' interfaces are NOT matched and can be two different joints.
 //!
 //! ## Why geometric interfaces
 //!
@@ -153,12 +154,14 @@ pub struct Fastener {
     /// How far apart the thread surfaces may be and still be tied, mm (the printed
     /// thread's flank gap plus the facets' chord).
     pub tie_tolerance: f64,
-    /// Preload target, N (`0`: none).
+    /// Preload target, N (`0`: none). Not applied under [`InterfaceModel::Tied`]
+    /// ([`FastenerReport::note`] then says so).
     pub preload: f64,
 }
 
 #[derive(Debug, Clone)]
 pub struct AssemblyProblem<'a> {
+    /// At least two.
     pub bodies: Vec<Body<'a>>,
     /// Fixtures and forces, selected on the facets of ALL bodies (assembly frame).
     pub case: &'a LoadCase,
@@ -304,7 +307,7 @@ pub struct AssemblyReported {
     /// The largest load deflection (envelope) and its body.
     pub max_deflection: Extremum,
     pub deflection_body: usize,
-    /// The largest joint gap (envelope); `None` when it was not measured on both levels.
+    /// The largest joint gap over all interfaces and both levels; `None` when a level measured none.
     pub joint_gap: Option<Extremum>,
     /// Settled, or a mesh-limited upper bound (any body's flags).
     pub bound: Bound,
@@ -1545,7 +1548,7 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::analysis::tests::{material, sol};
     use crate::analysis::ConvergencePolicy;
@@ -1616,7 +1619,7 @@ mod tests {
     }
 
     #[test]
-    fn a_joint_gap_is_reported_only_where_touching_faces_were_measured_on_both_levels() {
+    fn a_joint_gap_is_reported_only_when_each_level_has_touching_faces() {
         let gap = |coarse: Vec<InterfaceReport>, refined: Vec<InterfaceReport>| {
             let bodies = || vec![sol(10.0, 1.0, 1.0, 0.0); 2];
             match judge(&level(bodies(), coarse), &level(bodies(), refined)) {
@@ -1694,7 +1697,7 @@ mod tests {
     }
 
     /// A box of straight Tet10 elements, six to a cell.
-    pub(super) fn block(lo: Vec3, size: Vec3, cells: [usize; 3]) -> TetMesh {
+    pub(crate) fn block(lo: Vec3, size: Vec3, cells: [usize; 3]) -> TetMesh {
         let [nx, ny, nz] = cells.map(|n| 2 * n + 1);
         let mut mesh = TetMesh::default();
         for n in 0..nx * ny * nz {
@@ -1875,6 +1878,10 @@ mod tests {
             let second = section_force(&model, 1, area, result);
             close(&format!("{what}, the pushed bar"), first, force - passed);
             close(&format!("{what}, the bar behind it"), second, -passed);
+            assert!(
+                !result.contact.is_empty(),
+                "{what}: no pressure is measured"
+            );
             for &(_, _, pressure) in &result.contact {
                 close(&format!("{what}, pressure"), pressure, passed / area);
             }
@@ -2006,9 +2013,10 @@ mod tests {
     }
 
     #[test]
-    fn faces_tilted_less_than_45_degrees_are_a_joint_whatever_placed_them() {
+    fn faces_tilted_up_to_about_45_degrees_are_found_as_a_joint_in_either_order() {
         // A 1 mm wide post stands tilted 0.3 mm above a plate; the contact distance is 0.5 mm.
-        for (degrees, joint) in [(0.0, true), (40.0, true), (50.0, false)] {
+        // The documented cosine 0.7 is 45.57 degrees.
+        for (degrees, joint) in [(0.0, true), (45.0, true), (46.0, false)] {
             let (sin, cos) = f64::to_radians(degrees).sin_cos();
             let mut post = block([-0.5, -0.5, 0.0], [1.0, 1.0, 4.0], [1, 1, 1]);
             for p in &mut post.nodes {
@@ -2030,20 +2038,21 @@ mod tests {
                 assert_eq!(
                     model.interfaces.len(),
                     usize::from(joint),
-                    "faces at {degrees} degrees, {order}: a joint that is not there carries load, \
-                     or one that is there carries none"
+                    "faces at {degrees} degrees, {order}: a joint is found where there is none, or \
+                     missed"
                 );
             }
         }
     }
 
     #[test]
-    fn only_points_over_the_other_face_are_joined_to_it() {
-        // An 8 x 4 mm face lies 0.1 mm above a 3 x 4 mm one; its element edges are at x = 2, 4 ...
+    fn only_points_over_the_other_face_measure_the_joint_gap() {
+        // An 8 x 4 mm face lies 0.1 mm above a 3.7 x 4 mm one; its element edges are at x = 2, 4,
+        // the row at 4 mm in reach of the other face (0.6 mm), but not over it.
         let parts = Parts::new(LoadCase::new("overhang"));
         let problem = parts.problem(2, InterfaceModel::Tied);
         let mut model = bodies(vec![
-            block([0.0, 0.0, -1.0], [3.0, 4.0, 1.0], [2, 2, 1]),
+            block([0.0, 0.0, -1.0], [3.7, 4.0, 1.0], [2, 2, 1]),
             block([0.0, 0.0, 0.1], [8.0, 4.0, 1.0], [4, 2, 1]),
         ]);
         let no_thread = vec![false; model.facets.len()];
@@ -2051,21 +2060,21 @@ mod tests {
         let joint = &model.interfaces[0];
         let x = |n: u32| model.mesh.nodes[n as usize][0];
         let on_joined_facets = joint.slave.iter().flat_map(|&k| model.facets[k].nodes);
-        assert!(on_joined_facets.map(x).any(|x| x > 3.5));
-        let over = joint.pairs.iter().filter(|p| x(p.slave) < 2.1).count();
-        assert_eq!(over, 3 * 5, "a point over the face is not joined");
+        assert!(on_joined_facets.map(x).any(|x| x > 3.7));
+        let over = joint.pairs.iter().filter(|p| x(p.slave) < 3.7).count();
+        assert_eq!(over, 4 * 5, "a point over the face measures no gap");
         for pair in &joint.pairs {
             assert!(
-                x(pair.slave) < 3.1,
-                "a point {} mm beyond the edge of the face is joined to it: too stiff",
-                x(pair.slave) - 3.0
+                x(pair.slave) < 3.7,
+                "a point {} mm beyond the edge of the face counts in the joint gap",
+                x(pair.slave) - 3.7
             );
             assert!((pair.g0 - 0.1).abs() < 1e-12, "play {}", pair.g0);
         }
     }
 
     #[test]
-    fn a_member_that_nothing_holds_is_refused_by_name() {
+    fn a_member_that_nothing_holds_is_refused_with_its_number_and_place() {
         let parts = Parts::new(LoadCase::new("held"));
         let cube = |z: f64| block([0.0, 0.0, z], [1.0; 3], [1, 1, 1]);
         // The first is clamped, the second touches it, the third stands `z` mm up.
@@ -2095,11 +2104,15 @@ mod tests {
 
     #[test]
     fn a_member_that_slides_or_lifts_off_gets_no_result() {
-        // A block pressed on the ground with 10 N at friction 0.3 holds a push of up to 3 N.
-        for (force, holds) in [
-            ([2.0, 0.0, -10.0], true),
-            ([4.0, 0.0, -10.0], false),
-            ([0.0, 0.0, 1.0], false),
+        // A block pressed on the ground with 10 N at friction 0.3 holds a push of up to 3 N, at
+        // 0.5 up to 5 N; glued to it, it holds a pull, too.
+        let contact = |friction| InterfaceModel::Contact { friction };
+        for (force, interface, holds) in [
+            ([2.0, 0.0, -10.0], contact(0.3), true),
+            ([4.0, 0.0, -10.0], contact(0.3), false),
+            ([4.0, 0.0, -10.0], contact(0.5), true),
+            ([0.0, 0.0, 1.0], contact(0.3), false),
+            ([0.0, 0.0, 1.0], InterfaceModel::Tied, true),
         ] {
             let flat = |z: f64| {
                 crate::FacetSelector::in_box([-1.0, -1.0, z - 1e-6], [21.0, 21.0, z + 1e-6])
@@ -2109,7 +2122,7 @@ mod tests {
                     .fix("ground", flat(0.0))
                     .force("push", flat(10.0), force);
             let parts = Parts::new(case);
-            let problem = parts.problem(2, CONTACT);
+            let problem = parts.problem(2, interface);
             let mut model = bodies(vec![
                 block([0.0; 3], [20.0, 20.0, 5.0], [4, 4, 1]),
                 block([5.0; 3], [10.0, 10.0, 5.0], [2, 2, 1]),
@@ -2123,7 +2136,11 @@ mod tests {
                     holds,
                     "{force:?} N moves the block away, yet it gets a stress"
                 ),
-                Err(e) => assert!(!holds && e.is_indeterminate(), "{force:?} N: {e}"),
+                // Nothing resists the motion: a singular stiffness, or no equilibrium found.
+                Err(FemError::ContactNotConverged { .. }) if !holds => {}
+                Err(FemError::SolverFailed { detail })
+                    if !holds && detail.contains("NotPositiveDefinite") => {}
+                Err(e) => panic!("{force:?} N, {interface:?}: {e}"),
             }
         }
     }

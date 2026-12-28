@@ -224,4 +224,51 @@ mod tests {
         }
         assert!(surface.project([1.5, 2.0, 0.7]).is_none(), "too far apart");
     }
+
+    #[test]
+    fn a_tied_face_is_glued_where_it_lies_on_the_other_one_and_free_where_it_overhangs() {
+        use crate::assembly::tests::{block, bodies, Parts};
+        // An 8 x 4 mm face lies 0.1 mm above a 3.7 x 4 mm one; its element edges are at x = 2, 4,
+        // the row at 4 mm in reach of the other face (0.6 mm), but not over it.
+        let parts = Parts::new(crate::case::LoadCase::new("overhang"));
+        let problem = parts.problem(2, InterfaceModel::Tied);
+        let mut model = bodies(vec![
+            block([0.0, 0.0, -1.0], [3.7, 4.0, 1.0], [2, 2, 1]),
+            block([0.0, 0.0, 0.1], [8.0, 4.0, 1.0], [4, 2, 1]),
+        ]);
+        let no_thread = vec![false; model.facets.len()];
+        find_interfaces(&problem, &mut model, &no_thread);
+        let nodes = &model.mesh.nodes;
+        let rows = tie_rows(&model, &problem, &vec![false; nodes.len()]).unwrap();
+        let facing: BTreeSet<u32> = model.interfaces[0]
+            .slave
+            .iter()
+            .flat_map(|&k| model.facets[k].nodes)
+            .collect();
+        let over = |n: &&u32| nodes[**n as usize][0] < 3.7;
+        assert!(facing.iter().any(|n| !over(&n)), "no node overhangs");
+        let expected: BTreeSet<usize> = facing
+            .iter()
+            .filter(over)
+            .flat_map(|&n| (0..3).map(move |d| 3 * n as usize + d))
+            .collect();
+        let glued: BTreeSet<usize> = rows.iter().map(|row| row.pivot).collect();
+        assert_eq!(
+            glued, expected,
+            "a node over the other part is loose, or one beside it is glued to it: the joint \
+             gets the wrong stiffness"
+        );
+        // Two faces that shift, stretch and shear together satisfy every row.
+        for row in &rows {
+            for field in [|_: Vec3| 1.0, |p: Vec3| p[0], |p: Vec3| p[1]] {
+                let slip: f64 = row
+                    .terms
+                    .iter()
+                    .map(|&(dof, factor)| factor * field(nodes[dof / 3]))
+                    .sum();
+                assert!(slip.abs() < 1e-9, "glued to a point {slip} mm away");
+                assert!(row.terms.iter().all(|t| t.0 % 3 == row.pivot % 3));
+            }
+        }
+    }
 }

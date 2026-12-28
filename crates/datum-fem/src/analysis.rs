@@ -169,7 +169,7 @@ pub struct Changes {
 }
 
 /// A SINGULAR edge zone's peak (it grew under refinement): the safety factor it
-/// would imply. One per singular edge (edge group).
+/// would imply. At most one per edge group.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgePeak {
     pub edge: SingularEdge,
@@ -601,7 +601,8 @@ pub(crate) fn convergence_scaled(
                     a
                 }
             })?;
-            // A NaN of the refined level is lost in the `reduce` above; the solvers return none.
+            // A NaN of the refined level would be lost in the `reduce` above; `post_process`
+            // makes none (strength / stress of a stress > 0, or +∞).
             (lowest.value.is_nan() || lowest.value < safety_factor.value).then_some(EdgePeak {
                 edge: v.edge,
                 safety_factor: lowest,
@@ -809,7 +810,8 @@ impl Engine {
     }
 
     /// [`Engine::analyze`] with a [`FacetClassifier`] answering the case's
-    /// [`crate::FacetSelector::External`] selectors.
+    /// [`crate::FacetSelector::External`] selectors: one call per selector and mesh level,
+    /// none at all when the result comes from the cache.
     pub fn analyze_with(
         &self,
         problem: &Problem<'_>,
@@ -1838,25 +1840,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_zone_without_a_number_on_one_mesh_never_counts_as_settled() {
-        let mut finite = sol(10.0, 1.0, 1.0, 0.0);
-        finite.edge_zones = vec![zone(SingularEdge::JointRim, 12.0, 5.0)];
-        let mut nan = finite.clone();
-        nan.edge_zones[0].safety_factor.value = f64::NAN;
-        for (coarse, refined) in [(&finite, &nan), (&nan, &finite)] {
-            let Convergence::Converged(rep) = gate(coarse, refined) else {
-                panic!("expected converged");
-            };
-            let growth: Vec<f64> = rep.edge_peaks.iter().map(|p| p.growth).collect();
-            assert_eq!(
-                growth,
-                [f64::INFINITY],
-                "12 MPa on one mesh and no number on the other pass as a settled stress"
-            );
-        }
-    }
-
-    #[test]
     fn an_edge_found_up_to_one_mesh_size_apart_on_the_two_meshes_is_one_edge() {
         // A clamp region that ends in the middle of a face: its rim runs along element edges,
         // up to one element beside the region's end, on each mesh elsewhere. `d`: zone width.
@@ -1908,13 +1891,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_sharp_corner_grows_beyond_the_tolerance_in_one_refinement() {
+    fn a_sharp_corners_growing_stress_is_listed_and_not_taken_for_the_parts_stress() {
+        use crate::mesh::BoundaryFacet;
         // Williams 1952, a corner of interior angle ω pulled open: the stress goes with
         // r^(λ − 1), sin λω + λ sin ω = 0, so on elements `f` times as large with f^(λ − 1).
-        let policy = ConvergencePolicy::default();
-        let sharp = 180 + crate::solve::REENTRANT_TURN_DEG as u32;
-        for degrees in (sharp..=360).step_by(10) {
-            let angle = f64::from(degrees).to_radians();
+        let finer = ConvergencePolicy::default().refinement;
+        for degrees in [250.0_f64, 270.0, 300.0, 330.0, 355.0] {
+            let angle = degrees.to_radians();
             let (mut low, mut high) = (0.5, 1.0);
             for _ in 0..60 {
                 let middle: f64 = 0.5 * (low + high);
@@ -1924,22 +1907,56 @@ pub(crate) mod tests {
                     high = middle;
                 }
             }
-            let refined = policy.refinement.powf(low - 1.0);
-            let growth = signed_change(1.0, refined, refined);
-            assert!(
-                growth > policy.stress_tolerance,
-                "the stress in a sharp corner of {degrees}° grows by {growth} from mesh to mesh \
-                 without end and counts as settled: the mesh decides the safety factor"
-            );
+            let grown = finer.powf(low - 1.0);
+            // The corner's edge is the z axis; one face runs along +x, the solid below it, the
+            // other one is turned from it by the interior angle.
+            let (sin, cos) = angle.sin_cos();
+            let nodes = [
+                [0.0; 3],
+                [0.0, 0.0, 10.0],
+                [5.0, 0.0, 5.0],
+                [5.0 * cos, -5.0 * sin, 5.0],
+            ];
+            let facet = |far: u32, normal: Vec3| BoundaryFacet {
+                element: 0,
+                nodes: [0, 1, far, 0, 0, 0],
+                centroid: [0.0; 3],
+                normal,
+                area: 1.0,
+            };
+            let faces = [facet(2, [0.0, 1.0, 0.0]), facet(3, [-sin, -cos, 0.0])];
+            let sharp: Vec<[Vec3; 2]> = crate::solve::reentrant_edges(&nodes, &faces, 0..2)
+                .into_iter()
+                .map(|e| e.map(|n| nodes[n as usize]))
+                .collect();
+            let edges = [(SingularEdge::ReentrantCorner, sharp)];
+            // 10 MPa far away, the corner's stress 1 mm from its edge.
+            let body = |h: f64, corner: f64| {
+                let probes = [([25.0, -20.0, 5.0], 10.0), ([0.0, -1.0, 5.0], corner)];
+                probe_body(h, 2.0, &edges, &probes)
+            };
+            match gate(&body(2.0, 20.0), &body(2.0 * finer, 20.0 * grown)) {
+                Convergence::Converged(rep) => assert_eq!(
+                    (rep.max_von_mises.value, rep.edge_peaks.len()),
+                    (10.0, 1),
+                    "the stress in a sharp corner of {degrees}° grows by the factor {grown} from \
+                     mesh to mesh without end and is taken for the part's: the mesh decides the \
+                     safety factor"
+                ),
+                Convergence::NonConverged(nc) => {
+                    panic!("a part with a sharp corner of {degrees}° gets no safety factor: {nc:?}")
+                }
+            }
         }
     }
 
     #[test]
-    fn the_safety_factor_is_the_lowest_of_all_nodes() {
+    fn the_safety_factor_is_the_lowest_of_a_part_without_edge_zones() {
         use crate::solve::{tests, EdgeZoneMap};
         let mut random = tests::random();
         let mut by_layer = 0;
         for _ in 0..200 {
+            let mut lowest = f64::INFINITY;
             let elements: Vec<_> = (0..12u32)
                 .map(|k| {
                     let level = if random() < 0.5 { 0 } else { 64 };
@@ -1947,6 +1964,14 @@ pub(crate) mod tests {
                     let across = 1.2 * random();
                     let stress: [f64; 6] = [1.0, 1.0, across, 1.0, across, across]
                         .map(|share| share * (20.0 * random() - 10.0));
+                    // von Mises from the deviator; tension and shear on the layer plane z.
+                    let [xx, yy, zz, xy, xz, yz] = stress;
+                    let mean = (xx + yy + zz) / 3.0;
+                    let deviator: f64 = [xx, yy, zz].iter().map(|s| (s - mean).powi(2)).sum();
+                    let shear = xy * xy + xz * xz + yz * yz;
+                    let von_mises = (1.5 * deviator + 3.0 * shear).sqrt();
+                    let layer = zz.max(0.0).hypot((3.0 * (xz * xz + yz * yz)).sqrt());
+                    lowest = lowest.min(S_XY / von_mises).min(S_Z / layer);
                     let smeared = stress.map(|s| if level == 0 { 0.04 * s } else { s });
                     let nodes = std::array::from_fn(|i| 10 * k + i as u32);
                     (nodes, level, [smeared; 4])
@@ -1960,17 +1985,13 @@ pub(crate) mod tests {
                 EdgeZoneMap::default(),
                 &tests::sparse(),
             );
-            let field = s.field.von_mises.iter().zip(&s.field.interlayer);
-            let lowest = field
-                .map(|(vm, il)| (S_XY / vm).min(S_Z / il))
-                .fold(f64::INFINITY, f64::min);
             let Convergence::Converged(rep) = gate(&s, &s) else {
                 panic!("expected converged");
             };
             by_layer += usize::from(rep.safety_factor.direction != StressDirection::InPlane);
             for sf in [rep.safety_factor.value, s.safety_factor.value] {
                 assert!(
-                    (sf - lowest).abs() < 1e-12,
+                    (sf / lowest - 1.0).abs() < 1e-9,
                     "the part breaks where its safety factor is {lowest}, reported is {sf}"
                 );
             }

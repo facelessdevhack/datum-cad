@@ -74,6 +74,8 @@ fn reentrant_corner_peak_is_an_edge_peak_not_the_safety_factor() {
         ([0.0, 40.0, 10.0], [0.0, 40.0, 0.0]),
     ];
     for s in [&a.coarse, &a.refined] {
+        assert_eq!(s.field.excluded.len(), s.field.mesh.nodes.len());
+        assert_eq!(s.nodes, s.field.mesh.nodes.len());
         for (p, excluded) in s.field.mesh.nodes.iter().zip(&s.field.excluded) {
             // Axis-parallel edges: the distance to the box they span.
             let distance = |(a, b): &(Vec3, Vec3)| {
@@ -190,7 +192,12 @@ fn the_refined_level_is_finer_inside_a_local_size_box_too() {
     let (whole, left, right) = (box_geo(10.0, 10.0, 10.0), half(0.0), half(5.0));
     let (material, print) = (pla(), PrintModel::solid());
     // The box covers the whole part, so its size sets every element.
+    let convergence = ConvergencePolicy {
+        refinement: 0.45,
+        ..ConvergencePolicy::default()
+    };
     let settings = Settings {
+        convergence,
         local_sizes: vec![LocalSize {
             min: [-1.0; 3],
             max: [11.0; 3],
@@ -224,27 +231,34 @@ fn the_refined_level_is_finer_inside_a_local_size_box_too() {
     let b = engine
         .analyze_assembly_with(&halves, &settings, &mut NoClassifier)
         .unwrap();
-    // The longest element edge (its mid-edge node halves it) along the part's edge x = z = 0.
-    let longest = |s: &Solution| {
-        let on_edge = |p: &&Vec3| p[0].abs() < 1e-9 && p[2].abs() < 1e-9;
+    // The longest element edge (its mid-edge node halves it) along the edge z = 0 at `x`.
+    let longest = |s: &Solution, x: f64| {
+        let on_edge = |p: &&Vec3| (p[0] - x).abs() < 1e-9 && p[2].abs() < 1e-9;
         let nodes = &s.field.mesh.nodes;
         let mut y: Vec<f64> = nodes.iter().filter(on_edge).map(|p| p[1]).collect();
         y.sort_by(f64::total_cmp);
+        assert_eq!((y.first(), y.last()), (Some(&0.0), Some(&10.0)));
         2.0 * y.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max)
     };
-    for (what, base, refined) in [
-        ("part", &a.coarse, &a.refined),
-        ("assembly", &b.coarse.bodies[0], &b.refined.bodies[0]),
+    for (what, base, refined, x) in [
+        ("part", &a.coarse, &a.refined, 0.0),
+        ("left half", &b.coarse.bodies[0], &b.refined.bodies[0], 0.0),
+        (
+            "right half",
+            &b.coarse.bodies[1],
+            &b.refined.bodies[1],
+            10.0,
+        ),
     ] {
-        let (base, refined) = (longest(base), longest(refined));
+        let (base, refined) = (longest(base, x), longest(refined, x));
         assert!(
             base > 1.4 && base <= 2.0 + 1e-9,
             "{what}: {base} mm elements in a 2 mm local size box"
         );
         assert!(
-            refined <= 2.0 * DEFAULT_REFINEMENT + 1e-9,
-            "{what}: {base} mm elements in a local size box stay {refined} mm on the refined \
-             mesh, so a peak there is compared with itself and passes as converged"
+            refined <= 2.0 * 0.45 + 1e-9,
+            "{what}: {base} mm elements in a local size box are {refined} mm on the refined \
+             mesh instead of 0.45 times that"
         );
     }
 }

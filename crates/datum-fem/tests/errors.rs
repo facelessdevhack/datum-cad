@@ -70,6 +70,7 @@ fn native_solver_does_not_require_a_ccx_executable() {
     assert!(t.solver_version.starts_with("FieldCraft"));
 }
 
+#[cfg(unix)]
 #[test]
 fn tool_that_is_not_gmsh_is_unusable() {
     // An executable that runs but prints no version.
@@ -394,16 +395,14 @@ fn a_script_handed_in_as_step_never_runs() {
         let mesh = mesh_geometry(&tools(), &geometry, &options, dir.path());
         (dir.path().join("ran").exists(), mesh.is_ok())
     };
-    assert_eq!(
-        ran(Geometry::GeoScript(script.into())),
-        (true, true),
-        "the script does run a command where scripts are allowed"
-    );
-    assert_eq!(
-        ran(Geometry::Step(script.into())),
-        (false, false),
+    let (command, _) = ran(Geometry::GeoScript(script.into()));
+    assert!(command, "no command runs where scripts are allowed");
+    let (command, meshed) = ran(Geometry::Step(script.into()));
+    assert!(
+        !command,
         "a downloaded .step file can run shell commands on the user's machine"
     );
+    assert!(!meshed, "a script is meshed as a STEP file");
 }
 
 #[test]

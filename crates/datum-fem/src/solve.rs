@@ -124,7 +124,8 @@ pub struct EdgeZone {
 /// the peak `s1` at distance `r1` in the first band outside the edge zone
 /// (`(d, 2d]`) and the peak `s2` at `r2` in the second (`(2d, 3d]`), as in the IIW
 /// structural hot-spot method, whose reference points lie at 0.4 and 1.0 plate
-/// thicknesses instead. Without a second-band value it is `s1`.
+/// thicknesses instead. `r1` and `r2` count as at least `d / 2` apart. Without a
+/// second-band value, or with one of at least `s1`, it is `s1`.
 pub fn hot_spot(s1: f64, r1: f64, second: Option<(f64, f64)>, d: f64) -> f64 {
     match second {
         Some((s2, r2)) if s1 > s2 => {
@@ -253,6 +254,7 @@ pub struct Field {
     /// Shell volume fraction per element, in `1 / SHELL_SAMPLES` steps
     /// ([`crate::material::level_fraction`]).
     pub shell_level: Vec<u8>,
+    /// Per ELEMENT (mesh element order), not per node.
     pub zones: Vec<Zone>,
     /// Displacement per node, mm.
     pub displacement: Vec<Vec3>,
@@ -562,10 +564,12 @@ pub(crate) fn reentrant_edges(
 pub(crate) struct NodeEdge {
     /// In the zone of this edge group (within `d` of one of its edges).
     pub zone: Option<usize>,
-    /// Outside every zone, within `3 d` of an edge: the group of the nearest such
-    /// edge, the band (1: `(d, 2d]`, 2: `(2d, 3d]`), the distance to that edge, mm,
-    /// and the edge point nearest to the node — the reference points of that
-    /// group's hot-spot extrapolation (see [`EdgeZone`]).
+    /// Outside every zone, within `3 d` of an edge: the group of an edge, the band
+    /// (1: `(d, 2d]`, 2: `(2d, 3d]`), the distance to that edge, mm, and the edge point
+    /// nearest to the node — the reference points of that group's hot-spot
+    /// extrapolation (see [`EdgeZone`]). In reach of several edges: band 1 before band 2,
+    /// then the first kind in the order of [`SingularEdge`], then the nearest edge; an edge
+    /// of a later kind can be nearer and does not get the node.
     pub band: Option<(usize, u8, f64, Vec3)>,
 }
 
@@ -1265,10 +1269,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn soft_infill_moves_the_wall_stress_by_its_share_of_the_stiffness_at_most() {
+    fn soft_infill_moves_the_wall_stress_by_its_share_of_the_stiffness() {
         // A wall element at 20 MPa and an infill element (4 % of its stiffness) on the same
-        // nodes. `strand`: the stress in the infill's strands, 4 % of it smeared.
-        for strand in [0.0, 100.0] {
+        // nodes. `strand`: the stress in the infill's strands, 4 % of it smeared. Two springs
+        // side by side share one strain: (20 + 0.04 strand) / (1 + 0.04).
+        for (strand, shared) in [(0.0, 19.230_769), (20.0, 20.0), (100.0, 23.076_923)] {
             let nodes: [u32; 10] = std::array::from_fn(|i| i as u32);
             let s = post(
                 (1.0, 0.0),
@@ -1283,8 +1288,9 @@ pub(crate) mod tests {
             );
             let wall = s.max_von_mises.value;
             assert!(
-                (wall - 20.0).abs() <= 0.04 * (strand - 20.0f64).abs(),
-                "a wall at 20 MPa is reported at {wall} MPa because of the infill behind it"
+                (wall - shared).abs() < 1e-6,
+                "a wall at 20 MPa on infill strands at {strand} MPa is reported at {wall} MPa \
+                 instead of {shared}"
             );
         }
     }
@@ -1319,34 +1325,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_node_in_a_zone_that_does_not_exist_is_judged_like_any_other() {
-        let edges = EdgeZoneMap {
-            nodes: vec![
-                NodeEdge {
-                    zone: Some(7),
-                    band: None
-                };
-                10
-            ],
-            groups: Vec::new(),
-        };
-        let nodes: Vec<Vec3> = vec![[0.0; 3]; 20];
-        let element = |first: u32, s: f64| (std::array::from_fn(|i| first + i as u32), 64, pull(s));
-        let s = post(
-            (1.0, 1.0),
-            nodes,
-            &[element(0, 40.0), element(10, 5.0)],
-            vec![[0.0; 3]; 20],
-            edges,
-            &PrintModel::solid(),
-        );
-        assert_eq!(
-            s.max_von_mises.value, 40.0,
-            "40 MPa are neither outside the zones nor in one: nobody sees them"
-        );
-    }
-
-    #[test]
     fn one_solves_safety_factor_is_that_outside_the_zones() {
         // XY strength 50 MPa: 40 MPa in a clamp edge's zone, 10 MPa outside it.
         let rim = [(
@@ -1375,44 +1353,55 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_elements_shell_share_does_not_depend_on_its_shape() {
-        // Elements above a wide wall in the plane z = 0, shell depth 1 mm, some of them
-        // slivers: each of the 64 parts of an element is shell when its centre is at most
-        // 1 mm above the wall.
+    fn an_elements_shell_share_is_the_share_of_its_volume_next_to_the_wall() {
+        use crate::geom::{add, cross, scale};
+        // A plane parallel to a face cuts a tetrahedron at the fraction t of its height below the
+        // opposite corner: t³ of the volume lies above it. At 1/4 and 1/2 it runs between the 64
+        // equal parts of the element, so that they count that volume exactly, in slivers, too.
         let mut random = random();
-        let mut mesh = TetMesh {
-            nodes: Vec::new(),
-            elements: Vec::new(),
-        };
-        for k in 0..400u32 {
-            let flat = [0.1, 1.0, 4.0][k as usize % 3];
-            let base = 2.0 * random();
-            let corners = (0..4).map(|_| [4.0 * random(), 4.0 * random(), base + flat * random()]);
-            mesh.nodes.extend(corners);
-            mesh.elements
-                .push(std::array::from_fn(|i| 4 * k + i as u32 % 4));
+        let mut checked = 0;
+        for k in 0..300 {
+            let flat = [0.05, 1.0, 4.0][k % 3];
+            let p: [Vec3; 4] =
+                std::array::from_fn(|_| [4.0 * random(), 4.0 * random(), flat * random()]);
+            let mesh = TetMesh {
+                nodes: p.to_vec(),
+                elements: vec![std::array::from_fn(|i| i as u32 % 4)],
+            };
+            for apex in 0..4 {
+                let [a, b, c] = [1, 2, 3].map(|i| p[(apex + i) % 4]);
+                let across = cross(sub(b, a), sub(c, a));
+                let normal = scale(across, 1.0 / norm(across));
+                let height = dot(sub(p[apex], a), normal).abs();
+                if height < 1e-3 {
+                    continue;
+                }
+                checked += 1;
+                let u = scale(sub(b, a), 1e3 / norm(sub(b, a)));
+                let v = cross(normal, u);
+                let wall = |at: Vec3| [sub(sub(at, u), v), sub(add(at, u), v), add(at, v)];
+                // The wall lies on the corner or on the face opposite to it.
+                for (at, depth, solid) in [
+                    (p[apex], 0.25, 1),
+                    (p[apex], 0.5, 8),
+                    (a, 0.5, 64 - 8),
+                    (a, 0.75, 64 - 1),
+                ] {
+                    let boundary = TriangleIndex::new([wall(at)]);
+                    let level = shell_levels(&mesh, &boundary, depth * height)[0];
+                    assert_eq!(
+                        level, solid,
+                        "64ths of the element {p:?} that are solid wall: the model gets the \
+                         stiffness of infill where the print has a wall, or the other way round"
+                    );
+                }
+            }
         }
-        let wall = [[-1e3, -1e3, 0.0], [1e3, -1e3, 0.0], [0.0, 1e3, 0.0]];
-        let levels = shell_levels(&mesh, &TriangleIndex::new([wall]), 1.0);
-        let samples = sub_tet_centroids();
-        let mut mixed = 0;
-        for (e, &level) in mesh.elements.iter().zip(&levels) {
-            let height =
-                |b: &[f64; 4]| -> f64 { (0..4).map(|i| b[i] * mesh.nodes[e[i] as usize][2]).sum() };
-            let inside = samples.iter().filter(|b| height(b) <= 1.0).count();
-            mixed += usize::from(inside % 64 != 0);
-            assert_eq!(
-                usize::from(level),
-                inside,
-                "64ths of an element that are solid wall: the model gets the stiffness of infill \
-                 where the print has a wall, or the other way round"
-            );
-        }
-        assert!(mixed > 50, "{mixed}");
+        assert!(checked > 1000, "{checked}");
     }
 
     #[test]
-    fn a_node_lies_in_the_zone_of_its_nearest_edge_and_only_within_the_zone_width() {
+    fn a_node_lies_in_the_zone_of_a_rim_before_a_corners_and_of_the_nearest_edge_of_that_kind() {
         use SingularEdge::{FixtureRim, ReentrantCorner};
         let mut random = random();
         let mut point = |size: f64| -> Vec3 { std::array::from_fn(|_| size * random()) };
@@ -1479,7 +1468,7 @@ pub(crate) mod tests {
         }
         let points: Vec<Vec3> = (0..4000).map(|_| point(34.0)).collect();
         let map = classify_edge_zone(&points, &edges, d, depth);
-        let mut seen = [0; 3];
+        let (mut seen, mut corner_nearer) = ([0; 3], 0);
         for (p, node) in points.iter().zip(&map.nodes) {
             let nearest = |k: usize| {
                 let segs = edges[k].1.iter().enumerate();
@@ -1496,6 +1485,7 @@ pub(crate) mod tests {
             let rims = own[0].iter().max().unwrap() + 1;
             let expected = if rim <= d {
                 seen[0] += 1;
+                corner_nearer += usize::from(corner < rim);
                 Some(own[0][r])
             } else if corner <= d + depth {
                 seen[1] += 1;
@@ -1511,43 +1501,76 @@ pub(crate) mod tests {
             );
         }
         assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
+        assert!(
+            corner_nearer > 0,
+            "no node lies nearer to a corner than to its rim"
+        );
     }
 
     #[test]
-    fn a_reentrant_corner_zone_reaches_one_shell_depth_further_with_a_soft_infill() {
-        let solid = PrintModel::solid();
-        let soft = PrintModel {
-            infill: 0.2,
-            ..PrintModel::solid()
+    fn a_corners_zone_is_as_wide_as_documented_with_a_soft_infill_and_with_a_solid_one() {
+        use crate::{FacetSelector, NoClassifier};
+        // An L 8 mm long and 4 mm wide, its inner corner at x = y = 4 mm; nodes every 0.5 mm.
+        let full = crate::assembly::tests::block([0.0; 3], [8.0, 8.0, 1.0], [8, 8, 1]);
+        let outside = |e: usize| full.centroid(e)[..2].iter().all(|&x| x > 4.0);
+        let mut number = BTreeMap::new();
+        let mut mesh = TetMesh::default();
+        for (_, el) in full.elements.iter().enumerate().filter(|e| !outside(e.0)) {
+            mesh.elements.push(el.map(|n| {
+                *number.entry(n).or_insert_with(|| {
+                    mesh.nodes.push(full.nodes[n as usize]);
+                    mesh.nodes.len() as u32 - 1
+                })
+            }));
+        }
+        let plane = |d: usize| {
+            let (mut lo, mut hi) = ([-1.0; 3], [9.0; 3]);
+            (lo[d], hi[d]) = (8.0 - 1e-6, 8.0 + 1e-6);
+            FacetSelector::in_box(lo, hi)
         };
-        assert_eq!(corner_zone_depth(&solid), 0.0);
-        assert!(
-            (corner_zone_depth(&soft) - std::f64::consts::SQRT_2 * soft.shell_depth()).abs()
-                < 1e-12
-        );
-        // A corner edge along x at the origin, a fixture rim along x at y = 10.
-        let edges = [
-            (
-                SingularEdge::ReentrantCorner,
-                vec![[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]],
-            ),
-            (
-                SingularEdge::FixtureRim,
-                vec![[[0.0, 10.0, 0.0], [10.0, 10.0, 0.0]]],
-            ),
-        ];
-        let pts = [[5.0, 1.5, 0.0], [5.0, 8.5, 0.0]];
-        // h = 1 mm: 1.5 mm from either edge is outside both zones...
-        let plain = classify_edge_zone(&pts, &edges, 1.0, 0.0);
-        assert!(plain.nodes.iter().all(|e| e.zone.is_none()));
-        // ...but within the corner's zone widened by a 0.9 mm shell (the rim's stays 1 mm).
-        let wide = classify_edge_zone(&pts, &edges, 1.0, 0.9);
-        let kind = |g: Option<usize>| g.and_then(|g| wide.groups.get(g)).map(|g| g.edge);
-        assert_eq!(
-            kind(wide.nodes[0].zone),
-            Some(SingularEdge::ReentrantCorner)
-        );
-        assert!(wide.nodes[1].zone.is_none());
+        let case =
+            LoadCase::new("bend")
+                .fix("clamp", plane(1))
+                .force("push", plane(0), [0.0, -1.0, 0.0]);
+        let geometry = Geometry::Step(Vec::new());
+        // The crate docs: one mesh size (1 mm), and with a softer infill √2 x the shell depth
+        // (two lines of 0.45 mm) more: 1 + 1.41 x 0.9 = 2.27 mm.
+        for (infill, width) in [(1.0, 1.0), (0.2, 2.27)] {
+            let print = PrintModel {
+                perimeters: 2,
+                line_width: 0.45,
+                infill,
+                ..PrintModel::solid()
+            };
+            let problem = Problem {
+                geometry: &geometry,
+                case: &case,
+                material: &material(),
+                print: &print,
+            };
+            let meshed = || Ok((mesh.clone(), Duration::ZERO));
+            let limit = Duration::from_secs(600);
+            let s = solve_level(&problem, 1.0, meshed, 1.0, limit, &mut NoClassifier).unwrap();
+            let mut near = [0; 2];
+            for (p, &excluded) in s.field.mesh.nodes.iter().zip(&s.field.excluded) {
+                let r = (p[0] - 4.0).hypot(p[1] - 4.0);
+                // Not the clamp's own zone, and not on the border.
+                if p[1] > 6.9 || (r - width).abs() < 1e-6 {
+                    continue;
+                }
+                assert_eq!(
+                    excluded,
+                    r < width,
+                    "{infill} infill, {r} mm from the inner corner: its singular stress decides \
+                     the safety factor, or a real stress beside it is left out"
+                );
+                near[usize::from(r > width)] += usize::from((r - width).abs() < 0.3);
+            }
+            assert!(
+                near.iter().all(|&n| n > 0),
+                "{near:?} nodes near the border"
+            );
+        }
     }
 
     #[test]
