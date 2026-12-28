@@ -2732,6 +2732,7 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
         return ExitCode::from(2);
     };
     let roots = emit_roots(&result);
+    say_not_checked(design, &roots);
     let code = verify_design(design, &roots, &source, fem, motion);
     // The checks of springs and settled forces sweep the motions of their assembly themselves.
     let unswept = |scoped: &_, graph: &_| !spring_report::measured_at_all(scoped, graph);
@@ -2743,6 +2744,35 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
         ));
     }
     code
+}
+
+/// Says how many connectors no `emit` holds, which no check looks at. Returns it with how many join
+/// nothing at all (W0368): no verdict says of either that they are fine.
+fn say_not_checked(
+    design: &datum_core::ir::Design,
+    roots: &[datum_core::ir::ShapeId],
+) -> machine::LeftOut {
+    let unjoined = datum_core::unjoined::unjoined(design, roots);
+    let n = unjoined.not_checked.len();
+    if n > 0 {
+        let (connectors, join) = if n == 1 {
+            ("connector", "joins")
+        } else {
+            ("connectors", "join")
+        };
+        let together = if unjoined.apart.is_empty() {
+            ""
+        } else {
+            " together"
+        };
+        report::line(format_args!(
+            "note: {n} {connectors} {join} parts that are not emitted{together} here: not checked"
+        ));
+    }
+    machine::LeftOut {
+        not_checked: n,
+        joins_nothing: unjoined.joins_nothing.len(),
+    }
 }
 
 /// All that `datum verify` proves of a compiled design and its emitted deliverables `roots`, reported as
@@ -3296,6 +3326,7 @@ fn run_assembly(
     // they are checked here).
     let digest = verdict_cache::Digest::of(design, &source);
     let roots = emit_roots(&result);
+    let left_out = say_not_checked(design, &roots);
     if let Err(code) = verdict_cache::laser_verify(design, &roots, &source, digest.as_ref()) {
         return code;
     }
@@ -3341,6 +3372,7 @@ fn run_assembly(
             bodies: bodies.map(|dir| (dir, own)),
             number: emit_number(design, t.root),
             misplaced,
+            left_out,
         };
         if several {
             report::line(format_args!("== assembly `{}` ==", t.name));
@@ -3373,6 +3405,7 @@ fn run_assembly(
                 support,
                 poses,
                 asked.number,
+                left_out,
             );
             verdict_cache::Unit::new(
                 "assembly",
@@ -4322,11 +4355,24 @@ fn report_checks(
             ExitCode::from(EXIT_INDETERMINATE)
         } else {
             if unwritten == ExitCode::SUCCESS {
-                report::line(
-                    "OK: assembly is fully constrained, with no collisions, all fasteners \
-                     reachable, a collision-free insertion order, and every insertion channel \
-                     clears its insert",
-                );
+                let of_these = if asked.left_out.not_checked > 0 {
+                    " of the parts that are emitted here"
+                } else {
+                    ""
+                };
+                match asked.left_out.joins_nothing {
+                    0 => report::line(format_args!(
+                        "OK: assembly is fully constrained, with no collisions, all fasteners \
+                         reachable{of_these}, a collision-free insertion order, and every \
+                         insertion channel clears its insert"
+                    )),
+                    n => report::line(format_args!(
+                        "OK, but for {n} connector(s) that join nothing (W0368, above): they are \
+                         not checked. The assembly without them is fully constrained, with no \
+                         collisions, a collision-free insertion order, and every insertion \
+                         channel clears its insert"
+                    )),
+                }
             }
             ExitCode::SUCCESS
         }

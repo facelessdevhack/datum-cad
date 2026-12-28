@@ -809,10 +809,12 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 #155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266, #271,
 #295, #318, #319, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377,
 #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437,
-#441, #447 to #450, #452, #454 to #458, #460 to #462, #464, #467, #469, #470, #473 to #479, #482, #485, #488 to #495, #497, #498, #501 to #503, #505,
-#506, #508 to #523, #525 to #532, #534 to #536. Worst first (label `P1`): #447, #452, #460, #490, #512, #529.
+#441, #447 to #450, #452, #454 to #458, #460 to #462, #464, #467, #469, #470, #473 to #479, #482, #485, #488, #489, #491 to #495, #497, #498, #501 to
+#503, #505, #506, #508 to #523, #525 to #532, #534 to #536, #538 to #540. Worst first (label `P1`): #447, #452, #460, #512, #529.
 
 ## Completed
+
+- **[P1] Connectors that were dropped without a word (#490)** — **Completed:** v0.46.39.0 (2026-12-28). `unjoined.rs`: a connector on a second copy of an emitted shape is `E0368` with the part that has the equal one, one that joins nothing emitted is `W0368`, and connectors of parts that are not emitted are counted in a note.
 
 - **[P2] The height of a plate that the construction does not tell (#148, #496)** — **Completed:** v0.46.38.0 (2026-12-28). `stack_height.rs`: where the lower plate has a cut, a boss or a rounding, the upper one is lowered until it rests on a flat face, measured by the kernel; what cannot be told is `E0369` and no longer 0 mm.
 

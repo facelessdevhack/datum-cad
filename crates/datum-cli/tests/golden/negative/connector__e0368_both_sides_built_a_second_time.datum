@@ -1,0 +1,14 @@
+// Issue #490: every call of `hole` makes a new shape. The bolt stands on two holes that are in no
+// part, so it was left out without a word (E0368).
+struct Hole { d: Length }
+fn hole(d: Length, z: Length, h: Length) -> Solid { return move(cylinder(d, h, datum_z()), -10mm, 0mm, z); }
+fn mark(x: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), x, 0mm, 5mm); }
+fn main() {
+    process fdm;
+    let base = cut(move(box(40mm, 20mm, 5mm), -20mm, -10mm, 0mm), hole(2.5mm, 2mm, 3mm));
+    let lid = cut(move(box(40mm, 20mm, 5mm), -20mm, -10mm, 5mm), hole(3.4mm, 5mm, 5mm));
+    glue(provide(base.top, Hole { d: 2mm }, mark(10mm)), provide(lid.under, Hole { d: 2mm }, mark(10mm)));
+    bolt(provide(hole(2.5mm, 2mm, 3mm).wall, Hole { d: 2.5mm }, mark(-10mm)),
+         provide(hole(3.4mm, 5mm, 5mm).wall, Hole { d: 3.4mm }, mark(-10mm)), cap_screw(M3, 30));
+    emit assembly(base, lid);
+}

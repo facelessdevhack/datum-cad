@@ -2208,6 +2208,21 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Records the shapes that `value` gives a name to ([`Design::named_shapes`]).
+    fn note_named(&mut self, value: &Value) {
+        let mut open = vec![value];
+        while let Some(value) = open.pop() {
+            match value {
+                Value::Shape(shape) | Value::Part { shape, .. } => {
+                    self.design.named_shapes.insert(*shape);
+                }
+                Value::List(values) | Value::Tuple(values) => open.extend(values),
+                Value::Signature(_, fields) => open.extend(fields.values()),
+                _ => {}
+            }
+        }
+    }
+
     // -- statements ---------------------------------------------------------
 
     /// Evaluate a block. Returns [`BlockOutcome::Returned`] with the value of a
@@ -2223,10 +2238,12 @@ impl<'a> Evaluator<'a> {
                         let prov = self.classify_prov(value, scope);
                         let v = self.eval_expr(value, scope)?;
                         self.name_load_case(&name.node, &v);
+                        self.note_named(&v);
                         scope.bind_prov(name.node.clone(), v, prov);
                     } else {
                         let v = self.eval_expr(value, scope)?;
                         self.name_load_case(&name.node, &v);
+                        self.note_named(&v);
                         scope.bind(name.node.clone(), v);
                     }
                 }
@@ -2237,6 +2254,7 @@ impl<'a> Evaluator<'a> {
                     match v {
                         Value::Tuple(vals) if vals.len() == names.len() => {
                             for (n, val) in names.iter().zip(vals) {
+                                self.note_named(&val);
                                 scope.bind(n.node.clone(), val);
                             }
                         }
@@ -2522,6 +2540,7 @@ impl<'a> Evaluator<'a> {
         let chain = self.design.build_chains.running().with(step);
         let outer = self.design.build_chains.run_in(chain);
         let mark = scope.bindings.len();
+        self.note_named(&item);
         scope.bind(var.node.clone(), item);
         self.block_nesting += 1; // override gate: nested => ineligible
         let out = body(self, scope);
@@ -7696,6 +7715,7 @@ impl<'a> Evaluator<'a> {
             } else if let Some(key) = &watched {
                 self.note_texts(key, &param_name, &v);
             }
+            self.note_named(&v);
             if self.prov_active {
                 callee_scope.bind_prov(param_name, v, prov);
             } else {

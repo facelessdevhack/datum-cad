@@ -2896,6 +2896,10 @@ pub struct Design {
     /// order (a later assembly that re-names a shape
     /// overwrites in place). Read by instructions + the assembled STEP export.
     pub member_names: Vec<(ShapeId, String)>,
+    /// The shapes that the source binds a name to (`let`, `for`, a parameter): a connector on
+    /// another one that nothing is built from stands on a shape in no part
+    /// ([`crate::unjoined`]). Not rendered by `Debug`.
+    pub named_shapes: std::collections::BTreeSet<ShapeId>,
     /// MANUFACTURING (W2): the build's default process + its declared settings block
     /// (`process fdm { … };`) and every part's `part.process = …` / `part.material = …`
     /// assignment, keyed by the part's geometry. Resolve a part with
@@ -3263,6 +3267,7 @@ impl std::fmt::Debug for Design {
             build_chains: _,
             seated,
             seats: _,
+            named_shapes: _,
             stacks,
         } = self;
         let mut d = f.debug_struct("Design");

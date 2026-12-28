@@ -395,19 +395,15 @@ fn run_semantic_phases(
                 .diagnostics
                 .extend(crate::dovetail::analytic_diagnostics(&eval.design, &graphs));
         }
-        // A connector from an emitted assembly's part to a shape in no emitted deliverable
-        // (a second builder call, fused into nothing) is dropped by every graph — reject
-        // it instead of solving the assembly without it (E0368). A connector whose own
-        // proof already rejected it at the same call (a joint's E0723, a dovetail's
-        // E0794) keeps that more specific error alone. The same for a connector with both sides on
-        // one part (E0339).
-        let orphans =
-            crate::assembly::orphan_connector_diagnostics(&eval.design, &roots, emitted_graphs);
+        // A connector with a side in no deliverable is dropped by every graph
+        // (`crate::unjoined`, E0368 / W0368). A connector whose own proof already rejected it
+        // at the same call (a joint's E0723, a dovetail's E0794) keeps that more specific
+        // error alone. The same for a connector with both sides on one part (E0339).
+        let orphans = crate::unjoined::unjoined(&eval.design, &roots).diagnostics;
         for d in orphans.into_iter().chain(on_one_part) {
-            let reported = result
-                .diagnostics
-                .iter()
-                .any(|e| e.severity == crate::diag::Severity::Error && e.span == d.span);
+            let reported = result.diagnostics.iter().any(|e| {
+                (e.severity == crate::diag::Severity::Error || e.code == d.code) && e.span == d.span
+            });
             if !reported {
                 result.diagnostics.push(d);
             }
