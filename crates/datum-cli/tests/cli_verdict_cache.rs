@@ -609,3 +609,19 @@ fn a_capture_that_cannot_start_never_changes_or_poisons_the_output() {
     }
     assert!(skipped >= 1, "some limit made the silent capture fail");
 }
+
+// Value: protects=after a run with `--poses`, whose poses count for the motion, `datum verify` checks the
+// springs itself: it asks for no poses; fails_when=the spring check of such a run is stored for it;
+// seam=none.
+#[test]
+fn a_run_with_poses_stores_no_spring_check() {
+    let dir = tmp("poses");
+    let case = "examples/spring_plunger.datum";
+    for (poses, reused) in [(&["--poses", "3"][..], false), (&[], true)] {
+        let cache = dir.join(format!("cache{}", poses.len()));
+        datum(&[&["assembly", case], poses].concat(), Some(&cache), &[]);
+        let verify = datum(&["verify", case], Some(&cache), &[]);
+        let said = "spring checks of emitted root #1 reused";
+        assert_eq!(verify.profile.contains(said), reused, "{}", verify.profile);
+    }
+}

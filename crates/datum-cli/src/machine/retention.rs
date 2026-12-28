@@ -2,7 +2,7 @@
 
 use datum_core::assembly::{claim_is_dovetail, ClaimKind};
 use datum_core::discharge::Status;
-use datum_core::retention::{ClaimResult, RetentionReport};
+use datum_core::retention::{ClaimResult, Passes, RetentionReport};
 use datum_core::Span;
 use serde_json::{json, Value};
 
@@ -49,6 +49,11 @@ impl Machine<'_> {
         let in_the_way: Vec<Value> = (in_the_way.into_iter())
             .map(|m| json!({ "part": self.name(m), "met_within_mm": mm(r.slid.meets(m)) }))
             .collect();
+        let (turned, aside) = match r.slid.passes {
+            Some(Passes::Turned(by)) => (Some(by.to_degrees()), false),
+            Some(Passes::Aside) => (None, true),
+            None => (None, false),
+        };
         let value = json!({
             "part": self.name(r.member),
             "partner": self.name(r.claim.partner),
@@ -60,6 +65,8 @@ impl Machine<'_> {
             "reason": r.detail,
             "held_by": r.holder.map(|m| self.name(m)),
             "in_the_way": in_the_way,
+            "passes_turned_deg": mm(turned),
+            "passes_aside": aside,
             "on_guide_for_mm": mm(r.slid.held),
             "off_after_mm": mm(r.slid.off.filter(|_| r.status == Status::Fail)),
             "tested_mm": mm(r.slid.tested),

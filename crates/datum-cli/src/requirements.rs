@@ -1,6 +1,12 @@
 //! How the measured requirements of a design are told.
 
+use datum_core::diag::SourceMap;
 use datum_core::discharge::{ObligationResult, Status};
+use datum_core::ir::{Design, Metric};
+use serde_json::{json, Value};
+
+use crate::machine::{exact, joint_name, status, Scale};
+use crate::report;
 
 /// Which report they stand in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +69,44 @@ pub(crate) fn in_short(results: &[ObligationResult]) -> (Vec<String>, Option<&st
     (lines.collect(), place)
 }
 
+/// The numbers of a requirement about the place of a part, for `--json`.
+pub(crate) fn place_record(design: &Design, source: &SourceMap, r: &ObligationResult) {
+    let Some(found) = r.placed.as_ref().filter(|_| report::json()) else {
+        return;
+    };
+    let turns = matches!(r.metric, Some(Metric::FrameAngle(_)));
+    let own = |v: Option<f64>| v.map(|v| exact(if turns { v.to_degrees() } else { v }));
+    let drives: Vec<Value> = (found.at.iter())
+        .map(|&(j, q)| {
+            let scale = Scale::of(design, j);
+            json!({ "drive": joint_name(design, j), "value": scale.value(q), "unit": scale.unit() })
+        })
+        .collect();
+    let travel = found.over.map(|(j, (lo, hi))| {
+        let scale = Scale::of(design, j);
+        json!({
+            "drive": joint_name(design, j),
+            "from": scale.value(lo),
+            "to": scale.value(hi),
+            "unit": scale.unit(),
+        })
+    });
+    let value = json!({
+        "requirement": r.description,
+        "assembly_number": found.emit,
+        "status": status(r.status),
+        "reason": (r.status != Status::Pass).then_some(&r.detail),
+        "value": own(found.value),
+        "bound": own(found.bound),
+        "comparison": found.op.symbol(),
+        "limit": own(r.threshold),
+        "unit": if turns { "deg" } else { "mm" },
+        "at": drives,
+        "whole_travel": travel,
+    });
+    report::record("place_requirement", Some((source, r.span)), value);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +123,7 @@ mod tests {
             detail: detail.into(),
             span: Span::new(0, 0),
             code: None,
+            placed: None,
         }
     }
 

@@ -982,7 +982,7 @@ pub(crate) fn force_obligations(
         return Status::Pass;
     }
     crate::report::diagnostics(&report.warnings, source);
-    crate::print_obligation_results(&report, source, within);
+    crate::print_obligation_results(design, &report, source, within);
     if report.has_hard_failure() {
         Status::Fail
     } else if report.indeterminate() > 0 {

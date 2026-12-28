@@ -1507,7 +1507,7 @@ fn misplaced(
     if placed.results.is_empty() {
         return ExitCode::SUCCESS;
     }
-    print_obligation_results(&placed, source, Within::Export);
+    print_obligation_results(design, &placed, source, Within::Export);
     report::error(MISPLACED);
     ExitCode::FAILURE
 }
@@ -1557,10 +1557,10 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
                 parts.join(", ")
             ));
         }
-        if placed.results.is_empty() {
+        let Some(design) = design.filter(|_| !placed.results.is_empty()) else {
             return ExitCode::SUCCESS;
-        }
-        print_obligation_results(&placed, source, Within::Verify);
+        };
+        print_obligation_results(design, &placed, source, Within::Verify);
         match placed.has_hard_failure() {
             true => ExitCode::FAILURE,
             false => ExitCode::SUCCESS,
@@ -3230,10 +3230,10 @@ fn run_assembly(
         spring_report::fem_status(design, &roots, &source, fem, None, true),
     );
     datum_core::ride_assembly::note("assembly: force obligations + FEM status", t_phase);
-    let own = bodies::Own {
-        design: (file.file_name()).map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-        reads: result.asset_paths.iter().map(|a| a.file.clone()).collect(),
-    };
+    let own = bodies.map(|dir| {
+        let reads = result.asset_paths.iter().map(|a| a.file.clone());
+        bodies::Own::new(file, dir, reads.collect())
+    });
     // Known before anything is built. (Said with the other requirements, below.)
     let misplaced = writes && placed(design, &roots).has_hard_failure();
     let mut code = ExitCode::SUCCESS;
@@ -3241,7 +3241,7 @@ fn run_assembly(
         let asked = machine::Asked {
             poses,
             step: output,
-            bodies: bodies.map(|dir| (dir, &own)),
+            bodies: bodies.zip(own.as_ref()),
             number: emit_number(design, t.root),
             misplaced,
         };
@@ -6490,7 +6490,7 @@ fn discharge_obligations_with_backend(
         report::diagnostics(&turns, source);
     }
 
-    print_obligation_results(&report, source, within);
+    print_obligation_results(design, &report, source, within);
     report::diagnostics(&report.unbuilt, source);
 
     let not_run = report
@@ -6534,6 +6534,7 @@ fn discharge_obligations_with_backend(
 }
 
 fn print_obligation_results(
+    design: &datum_core::ir::Design,
     report: &datum_core::discharge::DischargeReport,
     source: &SourceMap,
     within: Within,
@@ -6554,13 +6555,22 @@ fn print_obligation_results(
     };
     for (r, text) in report.results.iter().zip(lines) {
         report::finding("obligation", r.status, r.status.tag(), text);
+        requirements::place_record(design, source, r);
     }
     report::line(format_args!(
         "obligations: {} passed, {} failed, {} indeterminate{}",
         report.passed(),
         report.failed(),
         report.indeterminate(),
-        place.map_or(String::new(), |at| format!("; as built, with {at}"))
+        place.map_or(String::new(), |at| {
+            let others = report.results.iter().any(|r| r.placed.is_some());
+            let but = if others {
+                " where no position is said"
+            } else {
+                ""
+            };
+            format!("; as built{but}, with {at}")
+        })
     ));
 }
 
@@ -6648,7 +6658,7 @@ fn discharge_obligations(
     // Where a part is needs no kernel.
     let placed = placed(design, roots);
     if !placed.results.is_empty() {
-        print_obligation_results(&placed, source, within);
+        print_obligation_results(design, &placed, source, within);
     }
     let n = design
         .obligations

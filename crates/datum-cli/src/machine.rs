@@ -66,7 +66,7 @@ pub(crate) struct Machine<'a> {
 }
 
 /// Every digit that means something: a nanometre, a billionth of a degree. (No `-0`.)
-fn exact(v: f64) -> f64 {
+pub(crate) fn exact(v: f64) -> f64 {
     (v * 1e9).round() / 1e9 + 0.0
 }
 
@@ -74,26 +74,26 @@ fn exact_all(v: [f64; 3]) -> [f64; 3] {
     v.map(exact)
 }
 
-fn status(s: Status) -> String {
+pub(crate) fn status(s: Status) -> String {
     s.tag().to_lowercase()
 }
 
 /// How a driver or joint value is told: in the unit of the source.
 #[derive(Clone, Copy)]
-struct Scale {
+pub(crate) struct Scale {
     shown: Shown,
     angular: bool,
 }
 
 impl Scale {
-    fn of(design: &Design, joint: usize) -> Scale {
+    pub(crate) fn of(design: &Design, joint: usize) -> Scale {
         Scale {
             shown: Shown::of(design, joint),
             angular: design.mech_joints[joint].kind.is_angular(),
         }
     }
 
-    fn unit(self) -> &'static str {
+    pub(crate) fn unit(self) -> &'static str {
         if self.angular {
             "deg"
         } else {
@@ -106,7 +106,7 @@ impl Scale {
         exact(if self.angular { v.to_degrees() } else { v })
     }
 
-    fn value(self, q: f64) -> f64 {
+    pub(crate) fn value(self, q: f64) -> f64 {
         self.counted(self.shown.value(q))
     }
 
@@ -117,6 +117,11 @@ impl Scale {
             "mm"
         }
     }
+}
+
+/// A joint as the texts name it: `rail #0`.
+pub(crate) fn joint_name(design: &Design, joint: usize) -> String {
+    format!("{} #{joint}", design.mech_joints[joint].kind.form())
 }
 
 impl<'a> Machine<'a> {
@@ -174,7 +179,7 @@ impl<'a> Machine<'a> {
     }
 
     fn joint_name(&self, joint: usize) -> String {
-        format!("{} #{joint}", self.design.mech_joints[joint].kind.form())
+        joint_name(self.design, joint)
     }
 
     /// How it can move, its joints, its motions and its poses, once the motion check is through

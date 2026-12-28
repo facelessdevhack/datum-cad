@@ -412,6 +412,13 @@ fn a_file_that_is_not_this_exports_is_left_alone() {
     let (code, said) = datum(at, &["assembly", "e.datum", "--bodies", "out"]);
     assert_eq!(code, 1, "{said}");
     assert!(block_of(&at.join("out")) == first, "{said}");
+    // One of the same name in another folder is another design.
+    std::fs::create_dir(at.join("other")).expect("a folder");
+    std::fs::write(at.join("other/d.datum"), turning("6mm", boxed, "")).expect("write");
+    let (code, said) = datum(at, &["assembly", "other/d.datum", "--bodies", "out"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("E0510"), "{said}");
+    assert!(block_of(&at.join("out")) == first, "{said}");
     // (Its own files a design writes over.)
     std::fs::write(at.join("d.datum"), turning("7mm", boxed, "")).expect("write");
     let (_, said) = run(at, "out");

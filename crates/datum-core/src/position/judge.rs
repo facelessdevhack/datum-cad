@@ -5,7 +5,7 @@
 //! farther out.
 
 use super::chain::Machine;
-use super::{measure, measure::Solved, Bound, Extent, Place, Stop, Travel, Way, Why, BAND};
+use super::{measure, measure::Solved, Bound, Extent, Found, Place, Stop, Travel, Way, Why, BAND};
 use crate::assembly::{build_graph, AssemblyGraph};
 use crate::diag::Diagnostic;
 use crate::discharge::{indeterminate_obligation, ObligationResult, Status};
@@ -34,6 +34,10 @@ fn no_frame(name: &str, why: &str) -> String {
 struct Told {
     status: Status,
     value: Option<f64>,
+    /// As in [`Found`].
+    bound: Option<f64>,
+    at: Held,
+    over: Option<(usize, (f64, f64))>,
     detail: String,
 }
 
@@ -42,6 +46,9 @@ impl Told {
         Told {
             status: Status::Indeterminate,
             value: None,
+            bound: None,
+            at: Held::new(),
+            over: None,
             detail: detail.into(),
         }
     }
@@ -434,7 +441,11 @@ impl Assembly<'_> {
             Ok(m) => m,
             Err(why) => return Ok(Told::open(self.why(why))),
         };
+        let stated = held.clone();
         let mut told = self.decide(&ask, &machine, held);
+        if told.at.is_empty() {
+            told.at = stated;
+        }
         if told.status == Status::Fail && ask.angle() && ask.at_most() {
             let drawn = measure::drawn(&machine, &a, &b);
             let off = |x: &f64| *x > pred.threshold.value + BAND.1;
@@ -565,6 +576,7 @@ impl Assembly<'_> {
     /// Over the range of one drive, the others held.
     fn along(&self, ask: &Ask, drive: (usize, (f64, f64)), held: &[(usize, f64)]) -> Told {
         let (j, (lo, hi)) = drive;
+        let over = (lo != hi).then_some(drive);
         let stop = |s: &Stop, end: f64| {
             let (status, gets) = match s.shown {
                 true => (Status::Fail, "does not get to"),
@@ -573,14 +585,14 @@ impl Assembly<'_> {
             let to = Shown::of(&self.design, j);
             Told {
                 status,
-                value: None,
-                detail: format!(
+                over,
+                ..Told::open(format!(
                     "{} {gets} {}, only to {}: {}",
                     self.sides(j),
                     to.text(end),
                     to.text(s.after),
                     self.why(s.why)
-                ),
+                ))
             }
         };
         let mut way = match Way::prove(&self.design, &self.graph, drive, held, WORK) {
@@ -606,8 +618,8 @@ impl Assembly<'_> {
                 );
                 return Told {
                     status,
-                    value: None,
-                    detail,
+                    over,
+                    ..Told::open(detail)
                 };
             }
         };
@@ -618,14 +630,20 @@ impl Assembly<'_> {
             let one = of.find(|(s, _)| s.shown == shown);
             one.map(|(s, end)| stop(s, end))
         };
-        let unknown = |why| short(true).unwrap_or_else(|| Told::open(self.why(why)));
+        let unknown = |why| {
+            short(true).unwrap_or_else(|| Told {
+                over,
+                ..Told::open(self.why(why))
+            })
+        };
+        let whole = way.low.is_none() && way.high.is_none();
         if let Some(line) = ask.line {
             let enough = |t: &Travel| ask.went(t).0 != Status::Indeterminate;
             let went = match way.travel(&ask.a, &ask.b, line, (lo, hi), enough) {
                 Ok(t) => t,
                 Err(why) => return unknown(why),
             };
-            let (status, value, says) = ask.went(&went);
+            let (status, value, bound, says) = ask.went(&went);
             if status != Status::Fail {
                 if let Some(told) = short(true).or_else(|| short(false)) {
                     return told;
@@ -636,6 +654,9 @@ impl Assembly<'_> {
             return Told {
                 status,
                 value,
+                bound: bound.filter(|_| whole),
+                at: held.to_vec(),
+                over,
                 detail: format!(
                     "{says} as {} goes from {} to {}",
                     self.sides(j),
@@ -698,6 +719,11 @@ impl Assembly<'_> {
         Told {
             status,
             value: Some(told.value),
+            bound: Some(told.bound).filter(|_| whole),
+            at: std::iter::once((j, if lo == hi { lo } else { told.at }))
+                .chain(held.iter().copied())
+                .collect(),
+            over,
             detail,
         }
     }
@@ -788,11 +814,12 @@ impl Ask<'_> {
          one way: it is not connected to a drive, or the line is not the one it moves on"
     }
 
-    /// How far it goes back: with the drive going up or going down, the smaller counts.
-    fn went(&self, t: &Travel) -> (Status, Option<f64>, String) {
+    /// How far it goes back, seen and at most: with the drive going up or going down, the smaller
+    /// counts.
+    fn went(&self, t: &Travel) -> (Status, Option<f64>, Option<f64>, String) {
         let (limit, band) = (self.pred.threshold.value, 2.0 * self.band());
         if t.back.0 <= 0.0 && t.on.0 <= 0.0 {
-            return (Status::Indeterminate, None, self.still().into());
+            return (Status::Indeterminate, None, None, self.still().into());
         }
         let up = t.back.1 <= t.on.1;
         let (least, most) = if up { t.back } else { t.on };
@@ -812,7 +839,8 @@ impl Ask<'_> {
                 self.text(seen(t.back.0)),
                 self.text(seen(t.on.0))
             );
-            return (Status::Fail, Some(seen(t.back.0.min(t.on.0))), says);
+            let least = seen(t.back.0.min(t.on.0));
+            return (Status::Fail, Some(least), Some(most), says);
         }
         let on = self.text(seen(if up { t.on.0 } else { t.back.0 }));
         if kept {
@@ -823,6 +851,7 @@ impl Ask<'_> {
             return (
                 Status::Pass,
                 Some(seen(least)),
+                Some(most),
                 format!("{back} and {on} on{sense}"),
             );
         }
@@ -831,7 +860,7 @@ impl Ask<'_> {
             self.text(seen(least)),
             self.text(most)
         );
-        (Status::Indeterminate, Some(seen(least)), says)
+        (Status::Indeterminate, Some(seen(least)), Some(most), says)
     }
 
     fn side(&self) -> &'static str {
@@ -885,7 +914,8 @@ impl Ask<'_> {
         Told {
             status,
             value: Some(at.value),
-            detail: format!("{}, always{near}: {why}", self.text(at.value)),
+            bound: Some(self.of(&e).bound),
+            ..Told::open(format!("{}, always{near}: {why}", self.text(at.value)))
         }
     }
 }
@@ -935,6 +965,14 @@ pub fn judge(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, ObligationRe
             }
         }
         let mut result = indeterminate_obligation(o, "");
+        let mut found = Found {
+            op: pred.op,
+            emit: None,
+            value: None,
+            bound: None,
+            at: Held::new(),
+            over: None,
+        };
         match worst {
             None => {
                 result.detail = format!(
@@ -944,6 +982,14 @@ pub fn judge(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, ObligationRe
             }
             Some((n, told)) => {
                 (result.status, result.measured) = (told.status, told.value);
+                found = Found {
+                    op: pred.op,
+                    emit: Some(n),
+                    value: told.value,
+                    bound: told.bound,
+                    at: told.at,
+                    over: told.over,
+                };
                 result.detail = format!("{}. Without play in the joints", told.detail);
                 if all.len() > 1 {
                     result.detail.push_str(&format!(" (emit #{n}"));
@@ -956,6 +1002,7 @@ pub fn judge(design: &Design, roots: &[ShapeId]) -> BTreeMap<usize, ObligationRe
                 }
             }
         }
+        result.placed = Some(found);
         out.insert(i, result);
     }
     out

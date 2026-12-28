@@ -540,6 +540,47 @@ fn what_fails_is_told_with_its_reason() {
     assert_eq!(freedom["not_held"][0]["part"], "lever", "{freedom}");
 }
 
+// Value: protects=where a part gets past its stop is told as a number: the angle at which a lever comes
+// out from under a tab, and that a disc is moved aside past a tab that reaches over it by less than its
+// play; fails_when=a program has to read it out of the sentence, or the angle is one at which the tab
+// is still in the way; seam=none.
+#[test]
+fn where_a_part_gets_past_its_stop_is_told() {
+    let loose =
+        |post: &str| lever(post, "0.1", "").replace("pin(9mm, 11mm, 2mm)", "pin(4mm, 11mm, 2mm)");
+    let up = |source: &str| {
+        let all = assembly(source, &[]);
+        let claims = of_kind(&all, "retention");
+        let up = (claims.iter()).find(|r| r["direction"] == serde_json::json!([0.0, 0.0, 1.0]));
+        (*up.unwrap_or_else(|| panic!("{claims:?}"))).clone()
+    };
+    // The tab covers the arm (4 mm to either side of its middle line) up to 2 mm from that line,
+    // from 15 mm off the pin on.
+    let tab = "move(box(10mm, 6mm, 13mm), 15mm, -14mm, 0mm), move(box(10mm, 12mm, 2mm), 15mm, -14mm, 11mm)";
+    let turned = up(&loose(tab));
+    assert_eq!(turned["status"], "fail", "{turned}");
+    let by = number(&turned["passes_turned_deg"]);
+    let free = (4.0 / 15_f64.hypot(2.0)).asin().to_degrees() - 2_f64.atan2(15.0).to_degrees();
+    assert!(
+        (free - 2.0..=60.0).contains(&by),
+        "{by}, free from {free} on"
+    );
+    assert_eq!(turned["passes_aside"], false, "{turned}");
+    assert!(number(&turned["off_after_mm"]) >= 7.5 - 1e-6, "{turned}");
+    assert_eq!(turned["in_the_way"][0]["part"], "base", "{turned}");
+    let says = turned["reason"].as_str().expect("a reason");
+    assert!(says.contains(&format!("turned by {by:.1}deg")), "{says}");
+
+    let post =
+        "move(box(5mm, 6mm, 13mm), 11mm, -3mm, 0mm), move(box(6.2mm, 6mm, 2mm), 9.8mm, -3mm, 11mm)";
+    let bar = "move(box(30mm, 8mm, 5mm), -4mm, -4mm, 5.5mm)";
+    let aside = up(&loose(post).replace(bar, "pin(20mm, 5.5mm, 5mm)"));
+    assert_eq!(aside["status"], "indeterminate", "{aside}");
+    assert_eq!(aside["passes_aside"], true, "{aside}");
+    assert!(aside["passes_turned_deg"].is_null(), "{aside}");
+    assert!(aside["off_after_mm"].is_null(), "{aside}");
+}
+
 // Value: protects=one call of `datum assembly` answers for the requirements too: 1 when one fails, 3
 // when one is not measured, 0 when all pass, the same from the store, and with `--brief` every one of
 // them; fails_when=a design whose requirement fails or was never measured ends with 0; why_new=the

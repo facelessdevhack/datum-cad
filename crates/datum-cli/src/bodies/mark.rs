@@ -1,5 +1,5 @@
 //! What tells an STL of `--bodies` from every other file: a mark in its header, or in the first line
-//! where it is text, with the design's file name and what the rest of the file is. Without an unchanged
+//! where it is text, with which design it is and what the rest of the file is. Without an unchanged
 //! mark a file is somebody else's: it is neither replaced nor removed.
 
 use std::path::Path;
@@ -11,8 +11,9 @@ use crate::param_export::fnv;
 const HEADER: usize = 80;
 const TEXT: &str = "solid datum";
 
-fn mark(design: &str, rest: &[u8]) -> String {
-    format!("body {:016x} {:016x}", fnv(design.as_bytes()), fnv(rest))
+fn mark(design: &Path, rest: &[u8]) -> String {
+    let design = design.as_os_str().as_encoded_bytes();
+    format!("body {:016x} {:016x}", fnv(design), fnv(rest))
 }
 
 /// Where the mark of an STL as datum writes it goes, and where what it counts begins.

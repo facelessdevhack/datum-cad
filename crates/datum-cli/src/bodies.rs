@@ -14,10 +14,36 @@ mod mark;
 /// Whose files may be written over.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Own {
-    /// The name of the design's file.
-    pub(crate) design: String,
+    /// The way from the folder to the design's file: two designs of one name are two, and a project
+    /// that is moved as a whole stays the same.
+    design: PathBuf,
     /// The files the design reads.
-    pub(crate) reads: Vec<PathBuf>,
+    reads: Vec<PathBuf>,
+}
+
+impl Own {
+    pub(crate) fn new(design: &Path, dir: &Path, reads: Vec<PathBuf>) -> Own {
+        let (design, dir) = (real(design), real(dir));
+        let shared = (design.components().zip(dir.components()))
+            .take_while(|(a, b)| a == b)
+            .count();
+        let up = dir.components().skip(shared).map(|_| "..".as_ref());
+        let down = design.components().skip(shared).map(|c| c.as_os_str());
+        Own {
+            design: up.chain(down).collect(),
+            reads,
+        }
+    }
+}
+
+/// `path` without links, also where the end of it does not exist yet.
+fn real(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let known = path.ancestors().find_map(|up| {
+        let end = path.strip_prefix(up).ok()?;
+        Some(up.canonicalize().ok()?.join(end))
+    });
+    known.unwrap_or(path)
 }
 
 /// What became of one body.
@@ -200,6 +226,32 @@ pub(crate) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Value: protects=the way to the design is the same before and after its folder is made, through a
+    // link too, and another one for a design of the same name elsewhere; fails_when=a second run is
+    // refused its own files, or two designs share a mark.
+    #[test]
+    fn a_design_is_known_by_its_way_from_the_folder() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let at = |p: &str| dir.path().join(p);
+        for p in ["one", "two"] {
+            std::fs::create_dir(at(p)).expect("a folder");
+            std::fs::write(at(p).join("d.datum"), "").expect("write");
+        }
+        let way = |design: &str, out: &str| Own::new(&at(design), &at(out), Vec::new()).design;
+        let before = way("one/d.datum", "out/stl");
+        assert_eq!(before, Path::new("../../one/d.datum"));
+        std::fs::create_dir_all(at("out/stl")).expect("a folder");
+        assert_eq!(way("one/d.datum", "out/stl"), before);
+        assert_eq!(way("one/../one/./d.datum", "out/stl"), before);
+        assert_ne!(way("two/d.datum", "out/stl"), before);
+        assert_eq!(way("one/d.datum", "one"), Path::new("d.datum"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(at("out"), at("link")).expect("a link");
+            assert_eq!(way("one/d.datum", "link/stl"), before);
+        }
+    }
 
     #[test]
     fn the_triangles_of_a_tetrahedron_enclose_a_sixth() {

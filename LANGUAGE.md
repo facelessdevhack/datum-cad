@@ -4799,8 +4799,8 @@ fn main() {
 - Of several emitted assemblies each one that has the places is judged, and the worst counts. The report says which `emit` it
   is, counted from 1 in the order they run, bought parts included.
 - They need no geometry, so `datum check` decides them, and exits `1` where one is broken. What it cannot decide it counts as
-  deferred; `datum verify` and `datum assembly` say it as INDETERMINATE. Where one is broken `build -o`, `export` and `assembly
-  -o` write nothing; `--no-check-obligations` on `build` and `export` turns that off.
+  deferred; `datum verify` and `datum assembly` say it as INDETERMINATE. Where one is broken `build -o`, `export`, `assembly
+  -o` and `assembly --bodies` write nothing; `--no-check-obligations` on `build` and `export` turns that off.
 
 FAIL says how far off, in which direction and at which position. It is also a FAIL that the machine does not get to the
 position, or through the range: a loop opens, a joint is past its range, a linkage is stretched out. **INDETERMINATE** says
