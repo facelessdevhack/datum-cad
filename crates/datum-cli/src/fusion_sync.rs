@@ -34,6 +34,9 @@ pub struct Wanted {
     pub identity: String,
     pub fp: String,
     pub structure: String,
+    /// The same with the values that conditions hold parameters at left in, where that is another
+    /// one (`sync::structure_held`).
+    pub structure_held: Option<String>,
     pub build: Option<BuildHints>,
     /// The assembly's insert / joints / check script counts.
     pub counts: Option<[usize; 3]>,
@@ -67,6 +70,7 @@ impl Wanted {
             identity: s("identity").unwrap_or_default(),
             fp: s("fp")?,
             structure: s("structure")?,
+            structure_held: s("structure_held"),
             build: None,
             counts,
             folder: s("folder"),
@@ -237,8 +241,7 @@ impl Found {
                 }
             }
         }
-        (self.same_structure(&wanted.structure) == Some(false))
-            .then_some("different build structure")
+        (self.same_structure(wanted) == Some(false)).then_some("different build structure")
     }
 
     /// Whether datum made it (any of its stamps).
@@ -273,16 +276,17 @@ impl Found {
             if recipe(a).is_some() && recipe(a) == recipe(b) && a != b)
     }
 
-    /// Whether the STRUCTURE it was saved with is `wanted`'s: `Some(true)` / `Some(false)` when
+    /// Whether the STRUCTURE it was saved with is `wanted`'s (either of its two): `Some(true)` / `Some(false)` when
     /// both are by the same recipe (`s2:<hash>`, `sync::STRUCTURE_RECIPE`), `None` when they
     /// cannot be compared — stamped by another recipe (an older datum's, untagged) or not at
     /// all: such a document is unchanged when its scripts are, else REBUILT (edited in place
     /// first) and then stamped with this recipe — an update's checks cannot see every change (a
     /// hole moved inside a plate keeps solids, volume, area and box), so a document whose
     /// structure cannot be compared is never only updated.
-    pub fn same_structure(&self, wanted: &str) -> Option<bool> {
+    pub fn same_structure(&self, wanted: &Wanted) -> Option<bool> {
         let s = self.structure.as_deref()?;
-        (recipe(s).is_some() && recipe(s) == recipe(wanted)).then(|| s == wanted)
+        (recipe(s).is_some() && recipe(s) == recipe(&wanted.structure))
+            .then(|| s == wanted.structure || Some(s) == wanted.structure_held.as_deref())
     }
 }
 
@@ -694,7 +698,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             {
                 (Action::Unchanged, "same scripts, same parts".to_string())
             } else {
-                match f.same_structure(&w.structure) {
+                match f.same_structure(w) {
                     Some(true) => (
                         Action::Update,
                         "same structure: references updated, poses checked".to_string(),
@@ -708,8 +712,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             }
         } else if w.kind != "parameters"
             && !f.is_compared()
-            && (f.fp.as_deref() == Some(w.fp.as_str())
-                || f.same_structure(&w.structure) == Some(true))
+            && (f.fp.as_deref() == Some(w.fp.as_str()) || f.same_structure(w) == Some(true))
         {
             (Action::Rebuild, NOT_COMPARED.to_string())
         } else if f.fp.as_deref() == Some(w.fp.as_str()) {
@@ -717,7 +720,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
         } else if w.kind == "parameters" {
             (Action::Update, "parameter values changed".to_string())
         } else {
-            match f.same_structure(&w.structure) {
+            match f.same_structure(w) {
                 Some(true) => (
                     Action::Update,
                     "only values changed (parameters it reads)".to_string(),
@@ -1060,6 +1063,7 @@ mod tests {
             identity: format!("rig.{name}.fusion (component #0 {name}) 0123"),
             fp: fp.into(),
             structure: tagged(st),
+            structure_held: None,
             build: None,
             counts: None,
             folder: None,
@@ -1075,6 +1079,7 @@ mod tests {
             identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
             structure: tagged("s"),
+            structure_held: None,
             build: None,
             counts: None,
             folder: None,
@@ -1090,6 +1095,7 @@ mod tests {
             identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
             structure: tagged(st),
+            structure_held: None,
             build: None,
             counts: Some([1, 1, 1]),
             folder: None,
@@ -1278,9 +1284,9 @@ mod tests {
             actions(&plan(&w, &f, false)),
             ["unchanged", "rebuild", "unchanged", "rebuild"]
         );
-        assert_eq!(old[1].same_structure(&w[1].structure), None);
-        assert_eq!(saved(&w)[1].same_structure(&w[1].structure), Some(true));
-        assert_eq!(saved(&w0)[1].same_structure(&w[1].structure), Some(false));
+        assert_eq!(old[1].same_structure(&w[1]), None);
+        assert_eq!(saved(&w)[1].same_structure(&w[1]), Some(true));
+        assert_eq!(saved(&w0)[1].same_structure(&w[1]), Some(false));
     }
 
     // Value: protects=a part that lost its link to the parameters document is rebuilt whole by

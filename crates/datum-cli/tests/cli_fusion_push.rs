@@ -874,6 +874,73 @@ fn documents_that_cannot_be_told_apart_are_not_told_to_be_deleted() {
     }
 }
 
+/// A spring between two parts: the export keeps every parameter at its value by a condition
+/// (`===`), also `depth`, which the floor's sketch follows.
+const SPRUNG: &str = "\
+struct Seat { d: Length }
+fn rig(depth: Length = 30mm) -> Part {
+    let floor = move(box(42mm, depth, 3mm), -15mm, -15mm, -3mm);
+    let post = move(box(8mm, 30mm, 1.5mm), 19mm, -15mm, 0mm);
+    let base = fuse(floor, post);
+    let lid = move(box(42mm, 30mm, 3mm), -15mm, -15mm, 0mm);
+    let origin = cylinder(1mm, 1mm, datum_z());
+    let support = move(origin, 23mm, 0mm, 1.5mm);
+    let underside = move(origin, 23mm, 0mm, 0mm);
+    glue(provide(base.post, Seat { d: 1mm }, support), provide(lid.mount, Seat { d: 1mm }, underside));
+    let a = provide(base.rim, Seat { d: 25mm }, origin);
+    let b = provide(lid.rim, Seat { d: 12.5mm }, origin);
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let washer = disc_spring(25mm, 12.5mm, 1.25mm, 0.5mm, stock);
+    let bias = spring(a, b, washer);
+    obligation(spring_force(bias) >= 1000N, fdm);
+    return assembly(base, lid);
+}
+fn main() { process fdm; emit rig(); }
+";
+
+// Value: protects=a new value of a parameter that a condition holds at it updates the part that reads
+// it, and a part that an older datum stamped with the value in its structure is updated as before;
+// fails_when=the value of the condition is structure again (issue #330: a rebuild), or leaving it out
+// makes a document that has nothing but another description a rebuild; why_new=no export here holds a
+// parameter; seam=documents export + plan_scoped; no_claim=that the update follows in Fusion
+#[test]
+fn a_held_value_updates_a_part_instead_of_rebuilding_it() {
+    let bench = Bench::new("held");
+    let deeper = SPRUNG.replace("= 30mm)", "= 31mm)");
+    let planned = |said: &str| -> String {
+        let line = said.lines().find(|l| l.contains("part       `base`"));
+        line.expect("the part in the plan").trim().to_string()
+    };
+    bench.export(SPRUNG);
+    bench.push(&[]);
+    bench.export(&deeper);
+    let (_, said) = bench.push(&["--dry-run"]);
+    assert!(planned(&said).starts_with("update "), "{said}");
+
+    // As an older datum stamped it: the value inside the structure.
+    let manifest = |source: &str| {
+        bench.export(source);
+        let script = std::fs::read_to_string(bench.dir.join("out/rig.base.fusion.ts")).unwrap();
+        let line = script.lines().find(|l| l.starts_with("// DATUM-DOC "));
+        let line = line
+            .expect("a manifest")
+            .strip_prefix("// DATUM-DOC ")
+            .unwrap();
+        serde_json::from_str::<Value>(line).unwrap()
+    };
+    let older = manifest(SPRUNG)["structure_held"].clone();
+    let older = older.as_str().expect("another one").to_string();
+    bench
+        .fusion()
+        .named("base")
+        .attributes
+        .insert("structure".into(), older);
+    let described = SPRUNG.replace("fn rig(", "fn rig(\n    /// The floor's depth.\n    ");
+    bench.export(&described);
+    let (_, said) = bench.push(&["--dry-run"]);
+    assert!(planned(&said).starts_with("update "), "{said}");
+}
+
 // Value: protects=a part that is saved although its check failed (`--keep-going`) does not count as
 // compared, so that the next push holds it against a new build and mends it; fails_when=it is stamped
 // like one that was built well: every later push calls the wrong part `unchanged`; why_new=no build of the
