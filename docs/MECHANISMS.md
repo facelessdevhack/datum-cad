@@ -68,7 +68,7 @@ diameter that a joint compares. The **locator** is a solid that marks where the 
 
 - With `lo, hi` the whole range is swept. `at` sets the pose that is built: make it a parameter (`turn` above) and emit every
   pose you want.
-- A hub or carriage must be STOPPED at both ends of its pin or guide by another part (the cap above), else it is loose (`E0366`).
+- A hub or carriage must be STOPPED at both ends of its pin or guide by another part (the cap above), else it is loose (`E0366`). The guide may be glued or screwed together from several parts; the shape decides, not the locator's length.
 - Bore larger than pin: a radial play below 0.3 mm is a warning in FDM (`W0770`), none is `E0774`.
 - The first part in `assembly(…)` is the ground. A part without a connector to it is loose.
 

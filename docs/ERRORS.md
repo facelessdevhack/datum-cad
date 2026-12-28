@@ -979,8 +979,33 @@ held to it — must be stopped in BOTH directions along the axis before it leave
 the pin's / guide's own part (a screw head, a shoulder) or by a member held independently of it.
 This diagnostic names the connector, its partner and the direction, e.g. ``part #2 can slide off
 its pin / guide: its `pivot` with part #1 leaves it free to slide along (0.000, 0.000, 1.000) —
-nothing stops it from sliding off its pin / guide this way`` (the `LOOSE:` line reads `free to slide
-off its pin / guide`).
+nothing stops it from sliding off its pin / guide this way: part #2 (`arm`) is off part #1 (`post`)
+after 16.00mm, and nothing is in its way over those 16.00mm`` (the `LOOSE:` line reads `free to slide
+off its pin / guide`). The pin, the guide and the bore are measured over everything rigidly fixed to
+them, and the way is certified between the samples, so this error means the part does come off.
+A pin holds its hub sideways where it is thicker than any opening in the hub's wall: a thin end of a
+stepped pin does not hold a hub with a slot, a counterbore does hold it. A stop must be in the way
+wherever the play lets the part be. The check is about sliding straight along the axis: a part that
+tilts on its pin / guide and gets past its stop that way is not judged.
+
+What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts with `UNPROVEN:`, not
+`LOOSE:`), and its line says which case it is:
+- ``it runs into part #… , but the finished geometry does not show …``: the guide cannot be measured
+  (a groove the carriage can lift out of, a pin that is not on the locator's axis). Give the guide a shape
+  that holds the part sideways, or put the locator on the axis of the pin.
+- ``… but its locators declare only …mm of guide``: the same, and the stop lies past the locator. Make
+  the locator as long as the guide.
+- ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the groove
+  is no longer shown to hold the carriage. Move the stop nearer or make the groove longer.
+- ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
+  longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
+  than the slot in the hub.
+- ``… its pin / guide leaves it room to move sideways …``: only a thin end of the pin or a counterbore
+  guides the part where it meets the stop, and moved to the side it may pass it. Make the stop reach
+  farther over the part, or all round it.
+- ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
+  on the way. Give them play, or make the stop a real face.
+- ``part #… is in the way, but its own retention is not proven``: hold that part first.
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
 its range it — with what is rigidly fixed to it — is driven on along the path (and past its end,
@@ -1008,7 +1033,7 @@ mounted after the two are threaded together.
 
 A rail carriage's tenon in a groove is proven held only as far as its capture is certified in
 measured sections; that length is a lower bound. A stop within it holds the carriage. A stop met
-beyond it, before the carriage is clear of its guide, is `INDETERMINATE` (unproven, never a
+beyond it, before the carriage is clear of the parts round it, is `INDETERMINATE` (unproven, never a
 pass), not this error. With nothing in the way at all, the carriage slides off (`E0366`).
 
 Exit `1`. (Without a kernel the proof is `INDETERMINATE` — exit `3`, never a pass.)
@@ -3064,9 +3089,10 @@ moved, each occurrence is where datum's solve at that parameter value puts it. A
 stops the run, exit 1, and nothing more of that part or assembly is saved — with `--keep-going`
 a part that differs is saved anyway (left as it is where the folder holds that very build already), the
 run goes on, and it ends with this code naming every such part (`… part(s) do not match datum's
-geometry (saved anyway, --keep-going): <parts>`). The PARAMETER CHECKS (`--param-check`) that were left out
-then, or did not pass (`… parameter-check step(s) did not follow datum`), are owed (`parameter checks are
-owed (w=45mm)`): every later push of an export with one of them runs its checks and fails until they pass.
+geometry (saved anyway, --keep-going): <parts>`). A PARAMETER CHECK (`--param-check`) that has not passed for
+the documents as they are — left out, never run, or `… parameter-check step(s) did not follow datum` — is
+owed (`parameter checks are owed (w=45mm)`): every later push of an export with it runs that export's checks
+and fails until they pass.
 Message: ``fusion-push: `<script>` failed in Fusion: … datum check: part joch does not match
 datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume … mm3, datum … mm3 (within …)
 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion) built other

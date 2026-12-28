@@ -111,6 +111,7 @@ pub(crate) mod effort;
 mod nearest;
 pub mod position;
 mod shown;
+mod slide;
 mod springs;
 mod statics;
 #[cfg(test)]
@@ -119,6 +120,7 @@ use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use nearest::{Nearest, PairGap, GAP_MM, NEAR_MM};
 pub use shown::Shown;
+pub(crate) use slide::slide_pairs;
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
 

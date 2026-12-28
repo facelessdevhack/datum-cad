@@ -176,18 +176,24 @@ async fn measuring_goes_on_while_a_volume_is_measured() {
 
 #[tokio::test]
 async fn a_question_over_the_limit_is_given_up() {
-    // The limit is the builds' own, so the build before must be in time.
-    let bench = Bench::with(|cfg| cfg.build_timeout = Duration::from_secs(2)).await;
+    let bench = Bench::new().await;
     bench.show().await;
-    let _gate = bench.pause_point("gate");
-    bench.query("meet gate");
-    match ask(&bench, Some(1)).await {
-        Err(QueryError::Kernel { why }) => assert!(why.contains("no answer within 2 s"), "{why}"),
+    let gate = bench.pause_point("gate");
+    bench.query("read -r _; meet gate");
+    // The limit is the builds' own.
+    let limit = DEFAULT_BUILD_TIMEOUT;
+    let seconds = limit.as_secs_f64();
+    let asked = bench.session.query(Some(1), measure());
+    match over_the_limit(asked, &gate, limit).await.0 {
+        Err(QueryError::Kernel { why }) => assert!(
+            why.contains(&format!("no answer within {seconds} s")),
+            "{why}"
+        ),
         other => panic!("{other:?}"),
     }
-    let volume = Query::Volume { node: 0 };
-    let volume = soon(bench.session.query(Some(1), volume)).await;
-    assert_eq!(volume.unwrap_err(), QueryError::TimeLimit { seconds: 2.0 });
+    let volume = bench.session.query(Some(1), Query::Volume { node: 0 });
+    let (volume, _held) = over_the_limit(volume, &gate, limit).await;
+    assert_eq!(volume.unwrap_err(), QueryError::TimeLimit { seconds });
 }
 
 /// The scene is replaced while one question is being worked on and another waits.
