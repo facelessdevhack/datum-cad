@@ -1,6 +1,6 @@
 # datum mechanisms in short
 
-A machine is parts, connectors that join them, and requirements. `datum assembly` checks all of it over the whole motion.
+A machine is parts, connectors that join them, and requirements. One command checks it all over the whole motion.
 
 ```datum
 struct Fit { d: Length }                      // `d` is the diameter a joint compares
@@ -15,14 +15,14 @@ fn bar(w: Length, h: Length, z: Length) -> Solid {
     return move(extrude(rect_profile(w, w), h, datum_z()), 0mm, 0mm, z);
 }
 
-// A table that climbs a post, with a cap on top.
+// A table that climbs a post.
 fn lift(weight: Force = 0N, at: Length = 0mm) -> Part {
     let base = fuse(bar(60mm, 5mm, 0mm), bar(12mm, 45mm, 5mm));
     let table = cut(bar(40mm, 12mm, 5mm), bar(12.6mm, 14mm, 4mm));
     let cap = bar(20mm, 4mm, 50mm);
     let wall = reference(move(box(5mm, 40mm, 60mm), 24mm, -20mm, 5mm));       // a keep-out
 
-    // All parts are drawn where they stand, so both sides of a joint get the same mark.
+    // Drawn where they stand, so both sides of a joint get the same mark.
     let guide = provide(base.guide, Fit { d: 12mm }, mark(0mm, 0mm, 5mm));
     let hub = provide(table.hub, Fit { d: 12.6mm }, mark(0mm, 0mm, 5mm));
     rail(guide, hub, 0mm, 33mm, at);          // from, to, where it is built; 0 is as drawn
@@ -54,16 +54,17 @@ fn main() {
 
 ## Join the parts
 
-`provide(part.name, Fit { d: … }, mark)` makes a place on a part's FINAL solid; you choose `name`. A connector makes two places
-coincide, origin and axes. A joint turns about, or travels along, the mark's `+Z`: `rotate(mark, 0, 1, 0, 90deg)` points it to
-`+X`. The frame of a `box` is its corner, that of a `cylinder` or an `extrude` its axis.
+`provide(part.name, Fit { d: … }, mark)` makes a place on a part's FINAL solid; you choose `name`. A connector lays two places on
+each other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: `rotate(mark, 0, 1, 0, 90deg)` points it to
+`+X`. The frame of a `box` is its corner, that of a `cylinder` its axis.
 
 | Connector | Joins |
 | --- | --- |
 | `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One leaves the spin free: use two |
-| `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw |
+| `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw: the very solids you cut out and fused in |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns |
-| `rail(guide, part, lo, hi[, at])` | travels and cannot turn. `slide(…)` can, on a round rod: use two |
+| `rail(guide, part, lo, hi[, at])` | travels: `part` has a closed bore on a bar, or a foot in a groove. If it grips a bar from outside, name the two the other way round |
+| `slide(rod, part, lo, hi[, at])` | travels on a round rod and can spin: use two |
 | `nest(pocket, part)` · `rest(support, part)` | lies in a pocket that something closes · set down |
 | `attach(part, reference)` | a keep-out, a workpiece, a bought part: on a moving part it is swept with it |
 
@@ -71,7 +72,7 @@ coincide, origin and axes. A joint turns about, or travels along, the mark's `+Z
   `cap` above), at every angle it can turn to. A linkage does not count as a stop.
 - **Drive:** `lo, hi` and `at` go on the joint that drives. A joint that follows needs no `at`, its range is only a limit. Loops
   are solved from the pose you draw: draw it closed, and not stretched out flat.
-- **Play:** in FDM a bore is 0.6 mm wider than its pin (`W0770`).
+- **Play:** draw it: in FDM a bore 0.6 mm wider than its pin (`W0770`), the pin in its middle.
 - **Springs:** `datum help 9.6`.
 
 ## Say what it must do
@@ -85,7 +86,8 @@ coincide, origin and axes. A joint turns about, or travels along, the mark's `+Z
 | `drive_force(guide, hub)` · `drive_torque(axle, hub)` | always: what holds the drive against the `load`s. Signed: write both limits |
 | `clearance(a, b)` | only where the machine is built |
 
-With a `load` or a spring places are undecided: `emit` the machine without and with it, as above.
+For a gap to a keep-out all the way, draw the keep-out that much larger. With a `load` or a spring places are undecided: `emit`
+the machine without and with it, as above.
 
 ## One command
 
@@ -94,21 +96,20 @@ With a `load` or a spring places are undecided: `emit` the machine without and w
 | It prints | So this is checked |
 | --- | --- |
 | `PASS: motion of rail #0 from 0.000mm to 33.000mm` | poses, loops, collisions, keep-outs. `certified clear`: proven for the whole way, also between the samples |
-| `gap:` … `smallest gap seen 0.000mm, with rail #0 at 33.000mm` | how near they come. That nothing collides is proven; the size of the gap is measured at the samples |
+| `gap:` … `smallest gap seen 0.000mm, with rail #0 at 33.000mm` | how near two parts come, measured at the samples (that they never collide is proven). 0 at an end: the stop is there |
 | `can move: 1 degree of freedom, driven by rail #0` | freedom |
 | `no loose parts` | stops and caps: nothing slides off |
 | `ORDERED`, `accessibility` | mounting order, room for the screwdriver |
 
-`--json --poses 21` adds every joint and body at 21 steps as numbers (`datum help records`), `--bodies DIR` writes one closed STL
-for each body (the parts that move as one), in place. Write files into a folder of their own.
+`--json --poses 21` adds every joint and body at 21 steps as numbers (`datum help records`), `--bodies DIR` one closed STL for
+all that moves as one, in place; `datum export machine.datum -o DIR` the print files of every part.
 
-NOT checked: play in the joints, friction, weight without a `load`, strength (`datum help 9.2`), a `clearance` as a proven limit
-over the motion.
+NOT checked: what play does to a place, friction, weight without a `load`, strength (`datum help 9.2`), a `clearance` on the way.
 
 ## What to do then
 
 - Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts and the position.
 - Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not known.
-- `W0830` under a `load`, where the drive turns or moves a linkage: the force was measured `at N poses` over the way, not between
-  them. The design cannot repair that, and a sweep of your own adds nothing.
-- A word or a code you do not know: `datum help rail`, `datum help E0366`.
+- `W0830` under a `load`, where the drive turns or moves a linkage: a right design ends in exit `3`, too. The force was measured at
+  hundreds of poses, not between them; a sweep of your own adds nothing.
+- Else: `datum help rail`, `datum help E0366`.

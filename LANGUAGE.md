@@ -3832,9 +3832,11 @@ alone is loose: use a `rail`, or a second `slide` on a parallel rod.
 
 **`rail(guide, carriage, lo, hi [, at])`** — the same on a guide that lets nothing turn: a square
 bar, a groove with lips, a dovetail. **Held:** the guide's part, or one fixed to it, must stop the
-carriage at BOTH ends while it is still on the guide: an end wall and a cap that goes on after the
-carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. An open groove
-needs lips over the carriage's foot.
+carriage at BOTH ends while it is still on the guide: an end wall, and a cap that goes on after the
+carriage. Else it is loose (`E0366`), also where a linkage would keep it in place. That it cannot leave
+sideways is proven for a bar in a closed bore of the carriage and for a foot of the carriage in a groove
+with lips. One that grips a bar from outside stays `UNPROVEN`: name the sides the other way round,
+`rail(sled, base, -65mm, 0mm)` for `rail(base, sled, 0mm, 65mm)`.
 
 **`rest(support, part)`** — the part is set down on the support: its frame's `+Z` points up out of
 the support (within 45° of the ground's `+Z`, else `E0775`). **Held** by its weight, which is
@@ -4087,7 +4089,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **`reference(solid)`** is geometry that is there and not made: a room that has to stay free, a workpiece,
   a bought servo. Fix it to a part and list it in `assembly(…)`, and every motion is checked against it:
   on a moving part it is swept along with it, on the ground everything that moves must keep out of it.
-  Without a connector it is loose. `attach(provide(sled.load, Fit { d: 1mm }, m), provide(load.foot, Fit { d: 1mm }, m));`
+  A distance to a keep-out that has to hold all the way: draw it that much larger. Two references must
+  not overlap either. Without a connector it is loose. `attach(provide(sled.load, Fit { d: 1mm }, m), provide(load.foot, Fit { d: 1mm }, m));`
 - **Reference geometry** is assembled and checked like every part, shown in the global STEP, never printed,
   never mounted. In a design with printed screws or mechanism joints, imports are
   references by default (elsewhere an import is mounted and is an obstacle in the insertion order).
@@ -4470,7 +4473,7 @@ not a fault of the design. `stop_reaction` with `>=`, `>` or `==` is judged in t
 since a stop that the drive leaves pushes with nothing. Where the machine has a drive the line says
 `; in the built position only`, as a `spring_force` or `spring_torque` line does.
 
-`assembly` reports each spring, stop and drive in declaration order within its kind.
+The report lists each spring, stop and drive in declaration order within its kind.
 A prescribed ranged driver is swept with the passive coordinates settled at each sample.
 Continuous clearance and effort ranges require a conservative bound between samples.
 Unresolved interactions or branches report W0830. Unmeasured bearing reports W0831,

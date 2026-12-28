@@ -52,6 +52,7 @@ datum check part.datum                      # syntax, types, composition; fix ev
 datum verify part.datum --brief             # measures what obligation(…) asks for
 datum assembly machine.datum --brief        # a machine: all of it, see below
 datum build part.datum -o part.stl          # or .step
+datum export machine.datum -o out           # one STL and STEP for each part, and a 3MF to print
 datum inspect part.stl                      # volume, box, faces; --section z=5, --ray x,y,z:dx,dy,dz
 datum draw part.datum -o part.png           # four views to look at
 datum help cylinder                         # a builtin, an error code (E0422) or a command
