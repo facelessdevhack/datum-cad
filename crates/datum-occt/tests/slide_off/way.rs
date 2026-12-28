@@ -280,7 +280,7 @@ struct Keyed {
     shaft: f64,
     play: f64,
     reach: f64,
-    key: f64,
+    fin: f64,
     /// How far (degrees) the keyways let it turn either way from where it is drawn, near it and from
     /// [`Self::WIDER`] on; `None`: they are one round room.
     near: Option<f64>,
@@ -303,7 +303,7 @@ impl Keyed {
             shaft,
             play: r.mm(0.1, 0.3),
             reach,
-            key: r.mm(0.4, 1.5),
+            fin: r.mm(0.4, 1.5),
             near: (!r.one_in(5)).then_some(near),
             far,
             other: None,
@@ -321,13 +321,13 @@ impl Keyed {
     /// How much wider (degrees) to either side a keyway is than the turn it leaves: the corner of the
     /// key where the bore ends meets its wall first.
     fn beside(&self) -> f64 {
-        (self.key / (self.shaft + self.play)).asin().to_degrees()
+        (self.fin / (self.shaft + self.play)).asin().to_degrees()
     }
 
     /// Whether the keys turned by `turn` degrees are beside the tab, with `spare` mm between them.
     fn clear(&self, turn: f64, spare: f64) -> bool {
         let (s, c) = turn.to_radians().sin_cos();
-        self.tab[0] * s - self.tab[1] * c > self.key + spare
+        self.tab[0] * s - self.tab[1] * c > self.fin + spare
     }
 
     /// Whether it comes past the tab, turned to where its keyways let it come.
@@ -378,14 +378,14 @@ impl Keyed {
         let [tab, thick] = self.tab;
         format!(
             "    let base = fuse(cut(alongx({:.3}mm, 115mm, -55mm, 0mm, 0mm), union({})), slab(40mm, 43mm, {tab:.3}mm, {:.3}mm, -{thick:.3}mm, {thick:.3}mm));
-    let car = fuse(alongx({:.3}mm, 20mm, -20mm, 0mm, 0mm), slab(-20mm, 0mm, -{reach:.3}mm, {reach:.3}mm, -{key:.3}mm, {key:.3}mm));
+    let car = fuse(alongx({:.3}mm, 20mm, -20mm, 0mm, 0mm), slab(-20mm, 0mm, -{reach:.3}mm, {reach:.3}mm, -{fin:.3}mm, {fin:.3}mm));
 ",
             2.0 * out,
             open.join(", "),
             room + 4.0,
             2.0 * self.shaft,
             reach = self.reach,
-            key = self.key,
+            fin = self.fin,
         )
     }
 
@@ -472,7 +472,7 @@ fn a_free_turn_behind_a_rib_is_none() {
             shaft: 10.0,
             play: 0.2,
             reach: 20.0,
-            key: 0.5,
+            fin: 0.5,
             near: Some(3.2),
             far,
             other,
