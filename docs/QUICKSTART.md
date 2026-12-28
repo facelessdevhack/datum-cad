@@ -18,7 +18,8 @@ fn main() {
 
 ## Solids
 
-- Lengths carry units, also `0mm`. Angles use `deg` or `rad`. Counts and ratios are bare numbers.
+- Lengths carry units, also `0mm`. Angles use `deg` or `rad`. Counts and ratios are bare numbers
+  (types `Count`, `Dimensionless`).
 - `box(x, y, z)` spans (0, 0, 0) to (x, y, z). `cylinder(diameter, height, datum_z())` stands on the origin and
   goes up. `sphere(diameter)` is centred on the origin.
 - `move(solid, dx, dy, dz)` translates. `rotate(solid, 1, 0, 0, 90deg)` turns about X through the origin; the

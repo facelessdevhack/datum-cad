@@ -1,7 +1,7 @@
 # datum mechanisms in short
 
-A machine is parts, connectors that join them, and requirements. One command checks them over the whole motion and hands out poses
-and STL files.
+Parts, connectors that join them, and requirements: one command checks them over the whole motion and hands out poses and STL files.
+This is `machine.datum`:
 
 ```datum
 struct Fit { d: Length }  // `d` is the diameter a joint compares
@@ -13,11 +13,11 @@ fn mark(x: Length, y: Length, z: Length) -> Solid {
 
 // A square bar standing on z.
 fn bar(w: Length, h: Length, z: Length) -> Solid {
-    return move(extrude(rect_profile(w, w), h, datum_z()), 0mm, 0mm, z);
+    return move(box(w, w, h), -w / 2, -w / 2, z);
 }
 
-// A table that climbs a post.
-fn lift() -> Part {
+// A table that climbs a post; `rooms` 0: without its keep-out.
+pub fn lift(rooms: Count = 1) -> Part {
     let base = fuse(bar(60mm, 5mm, 0mm), bar(12mm, 45mm, 5mm));
     let table = cut(bar(40mm, 12mm, 5mm), bar(12.6mm, 14mm, 4mm));
     let cap = bar(20mm, 4mm, 50mm);
@@ -36,10 +36,11 @@ fn lift() -> Part {
     obligation(point_distance(goal, tip, (guide, hub, 33mm)) <= 0.05mm, fdm);
     obligation(frame_angle(goal, tip) <= 0.05deg, fdm);
 
+    if rooms == 0 { return assembly(base, table, cap); }  // the first one is the ground
     let lamp = reference(move(box(8mm, 30mm, 10mm), 12mm, -15mm, 51.5mm));  // a keep-out
     attach(provide(base.lamp, any, foot), provide(lamp.at, any, foot));
     obligation(clearance(table, lamp) >= 1mm, fdm);
-    return assembly(base, table, cap, lamp);  // the first one is the ground
+    return assembly(base, table, cap, lamp);
 }
 
 fn main() {
@@ -50,26 +51,25 @@ fn main() {
 
 ## Join the parts
 
-`provide(part.name, Fit { d: … }, mark)` makes a place on a part's FINAL solid; you choose `name`. A connector lays two places on
-each other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: `rotate(mark, 0, 1, 0, 90deg)` points it to
-`+X`.
+`provide(part.name, Fit { d: … }, mark)` makes a place on a part's FINAL solid, by any `name`. A connector lays two places on each
+other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: `rotate(mark, 0, 1, 0, 90deg)` points it to `+X`.
 
 | Connector | Joins |
 | --- | --- |
 | `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two |
 | `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw. Pass the same variables you `cut` and `fuse`d, not new calls |
-| `pivot(axle, hub[, lo, hi[, at]])` | turns |
+| `pivot(axle, hub[, lo, hi[, at]])` | turns, counted right-handed from `axle` to `hub` |
 | `rail(around, inside, lo, hi[, at])` | travels. Name first the side that goes ROUND the other (groove, sleeve, bore); a square bar goes either way |
 | `slide(rod, part, lo, hi[, at])` | travels on a round rod and can spin: use two |
 | `nest(pocket, part)` · `rest(support, part)` | in a pocket that something closes · set down |
-| `attach(part, reference)` | a keep-out, a workpiece, a bought part: moves with its part |
+| `attach(part, reference)` | a keep-out, a workpiece, a bought part |
 
 - **Held:** a hub or carriage must be stopped on BOTH sides by the part with the pin or guide, or by one fixed to it (`base` and
   `cap` above), at every angle it can turn to. A linkage does not count as a stop.
-- **Drive:** `lo, hi` and `at` go on the joint that drives. The range of one that follows is only a limit.
-- **Linkages** (four-bar, crank and rod) are proven like a rail: one sweep solves the loop, shows it clear on the whole way and,
-  with the requirements below, where its last link stands and how far it turns. All links move, though the line says
-  `1 joint(s) moving`. Draw the loop closed, not stretched out flat.
+- **Drive:** `lo, hi` and `at` go on the joint that drives, `at` ONLY there: a second one is a second drive.
+- **Linkages** (four-bar, crank and rod) are proven like a rail: one sweep solves the loop and shows it clear on the whole way, the
+  requirements below say where its last link stands and how level. All links move, though the line says `1 joint(s) moving`. Draw
+  the loop closed, not stretched out flat.
 - **Play:** draw it: in FDM a bore 0.6 mm wider than its pin (`W0770`), the pin in its middle. **Springs:** `datum help 9.6`.
 
 ## Say what it must do
@@ -80,21 +80,21 @@ each other, origin and axes. A joint turns about, or travels along, the mark's `
 | --- | --- |
 | `point_distance(goal, tip, (guide, hub, 33mm))` | where the drive stands at 33 mm; without that: always |
 | `frame_angle(goal, tip)` · `backtrack(from, to, tip)` | always: how far it turns · goes back (`datum help 9.8`) |
-| `drive_force(guide, hub)` · `drive_torque(axle, hub)` | always: what holds the drive against the `load`s, signed |
 | `clearance(a, b)` | ONLY as built; the `gap:` line under it tells the way |
 
 - **Keep-out:** a `reference(…)`, `attach`ed to the ground or to the part it travels with. For a gap all the way draw it that much
-  larger. If it closes the machine in, add `place(room);`, else no part gets in.
-- **Force:** `load(tip, (0N, 0N, -5N));`, then `drive_force(guide, hub) <= 6N` and `>= -6N`. Beside a `load` or a spring places are
-  undecided: `emit` the loaded machine by itself.
+  larger, not a second one round it: two may not overlap. If it closes the machine in, add `place(room);`, else no part gets in.
+- **Force:** `drive_force(guide, hub)`, `drive_torque(axle, hub)` against `load(tip, (0N, 0N, -5N));`, signed: ask `<= 6N` and
+  `>= -6N`. Beside a `load` or a spring places are undecided: `emit` the loaded machine by itself. If the drive turns or moves a
+  linkage, a right design ends in exit `3` with `W0830`: measured at hundreds of poses, not between.
 
 ## One command
 
-`datum assembly machine.datum --brief` measures every requirement and proves what you need not write yourself: poses and loops, no
-collision and nothing in a keep-out (`certified clear`: nor between the samples), what can move, that nothing slides off, a
-mounting order with room for the tool.
+`datum assembly machine.datum --brief` measures every requirement and proves what you then need not check: poses and loops, no
+collision, nothing in a keep-out (`certified clear`: nor between the samples), what can move, nothing slides off, a mounting order
+with room for the tool.
 
-Do not filter out the `gap:` lines. Only they say how near two parts come on the whole way, and where:
+Do not filter out the `gap:` lines. Only they say how near parts come on the whole way:
 
 ```
 PASS: clearance(table, lamp) >= 1mm — measured clearance 34.5mm
@@ -102,33 +102,33 @@ PASS: clearance(table, lamp) >= 1mm — measured clearance 34.5mm
 ```
 
 `PASS` is about the 34.5 mm as built: compare the 1.5 mm with your limit yourself. Pairs without a requirement stand under
-`PASS: motion`, if nearer than 1 mm; 0 at an end of the travel is the stop.
+`PASS: motion`, if nearer than 1 mm; 0 is contact, a stop or a face that slides.
 
 NOT checked: what play does to a place, friction, weight without a `load`, strength (`datum help 9.2`).
 
 ## Poses and STL files for another program
 
-Write no exporter. `datum assembly machine.datum --poses 9 --bodies out` also prints where everything stands at 9 places of the
-drive, and writes one closed STL for all that moves as one:
+Write no exporter. `datum assembly files.datum --poses 9 --bodies out` also prints where everything stands at 9 places of the drive,
+and writes one closed STL for all that moves as one. A keep-out would be in it: `files.datum` has `import "machine.datum";` and its
+one `emit` is `emit machine::lift(0);`.
 
 ```
 pose 9 of 9, rail #0 at 33mm: no other joint
   `base`: shift (0, 0, 0) mm, turn 0° about (0, 0, 1)
   `table`: shift (0, 0, 33) mm, turn 0° about (0, 0, 1)
-body `base` (ground): `base`, `cap`, `lamp`, in out/base.stl
+body `base` (ground): `base`, `cap`, in out/base.stl
 body `table`: `table`, in out/table.stl
 ```
 
-To place a body, turn its STL about the axis through the ORIGIN, then shift it. A body of several parts holds a shell of each, a
-keep-out too: `emit` the machine without it for the files, one `emit` a file.
+To place a body, turn its STL about the axis through the ORIGIN, then shift it. Glued parts stay a shell each: flush
+ones share edges, which a strict mesh reader refuses, so set them in 0.5 mm.
 
 With `--json` each line is a record with a `kind`: `pose` has `drive_value` and `bodies` (`body`, `shift_mm`, `turn_deg`,
 `turn_axis`), `body` has `stl`, `parts`, `ground`, `joint` has `point_mm`, `axis`. The rest: `datum help records`.
 
 ## What to do then
 
-- Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts and the position.
-- Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not known. A carriage in a groove that is `UNPROVEN` only
-  beside a keep-out: `emit` the machine without it, too.
-- `W0830` under a `load`, where the drive turns or moves a linkage: exit `3` on a right design, too. The force was measured at
-  hundreds of poses, not between.
+- Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts (`#1`: the second in `assembly`),
+  `NO-ORDER` not what is in their way.
+- Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not known. For a flat carriage in a groove put the rail's
+  mark in the middle of its section, and look at it without the keep-outs beside it.

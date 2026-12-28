@@ -52,7 +52,7 @@ fn the_quick_start_compiles() {
     assert_eq!(exit, 0, "{said}");
 }
 
-/// The arguments of the command `datum assembly machine.datum …` that follows `heading`, and the
+/// The arguments of the command `datum assembly …` that follows `heading`, and the
 /// lines the guide shows as its output.
 fn shown(guide: &'static str, heading: &str) -> (Vec<&'static str>, Vec<&'static str>) {
     let (_, section) = guide.split_once(heading).expect("the section");
@@ -67,10 +67,18 @@ fn shown(guide: &'static str, heading: &str) -> (Vec<&'static str>, Vec<&'static
     )
 }
 
-/// The guide's machine in a folder of its own.
+/// The guide's machine in a folder of its own, and beside it `files.datum` as the guide words it.
 fn machine() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
+    let word = |start: &str| {
+        spans(MECHANISMS)
+            .find(|s| s.starts_with(start))
+            .unwrap_or_else(|| panic!("no `{start}`"))
+    };
+    let (import, emit) = (word("import "), word("emit machine::"));
+    let files = format!("{import}\nfn main() {{\n    process fdm;\n    {emit}\n}}\n");
     std::fs::write(dir.path().join("machine.datum"), program(MECHANISMS)).expect("write it");
+    std::fs::write(dir.path().join("files.datum"), files).expect("write it");
     dir
 }
 
@@ -145,7 +153,7 @@ fn the_poses_and_files_of_the_guide_are_handed_out() {
         has(joint, &["point_mm", "axis"]);
     }
     // The table is 33 mm up at the end of its rail.
-    let last = of("pose").last().expect("the ninth");
+    let last = of("pose").next_back().expect("the ninth");
     assert_eq!(
         last["bodies"][1]["shift_mm"],
         serde_json::json!([0.0, 0.0, 33.0])
@@ -162,7 +170,9 @@ fn the_load_of_the_guide_is_measured() {
     let limits: Vec<String> = ["<= 6N", ">= -6N"]
         .map(|limit| format!("obligation(drive_force(guide, hub) {limit}, fdm);"))
         .to_vec();
-    assert!(MECHANISMS.contains("`drive_force(guide, hub) <= 6N` and `>= -6N`"));
+    for words in ["`drive_force(guide, hub)`", "`<= 6N`", "`>= -6N`"] {
+        assert!(MECHANISMS.contains(words), "{words}");
+    }
     let loaded: Vec<String> = (program(MECHANISMS).lines())
         .map(|line| match line.trim_start() {
             l if l.starts_with("obligation(point_distance(") => load.to_string(),
