@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.31.0] - 2026-12-28
+
+### Changed
+
+- **Every part of a group that is moved as a whole has to be held.** `datum assembly` knew only the whole group, so one connector on any part of it
+  held all of them, and a printed part that nothing fastens passed as "no loose parts". Now moved, turned, mirrored and patterned groups are taken
+  apart, and each part gets the answer that it gets when it is listed by itself (#433). `attach` holds only what is bought, never a printed part that
+  is moved together with it (#424).
+- **A part that only lies in a `nest` inside of a moved group is told as not proven** (exit 3). It passed without a check (#439). List the parts one by
+  one in `assembly(…)` to have it proven.
+- Whether an assembly is held no longer depends on the order in which its parts are listed.
+
+## [0.46.30.0] - 2026-12-28
+
+### Fixed
+
+- **A command no longer refuses its own new file when a source was replaced while it ran.** An editor that saves by a rename frees the number of the
+  old file; on ext4 and xfs the next new file gets it, and datum said `E0510` ("is read by the design"). No file was lost (#471).
+
 ## [0.46.29.0] - 2026-12-28
 
 ### Changed

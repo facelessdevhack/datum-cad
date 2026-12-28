@@ -1017,3 +1017,37 @@ fn a_drive_over_the_budget_is_still_a_drive() {
         }
     }
 }
+
+// Value: protects=a part of a moved group that no connector holds is in the records, by name, and decides the exit code;
+// fails_when=only the printed report has the bodies of a group; why_new=#463 hands the loose parts out as records;
+// seam=none; no_claim=a group that is not proven
+#[test]
+fn a_loose_body_of_a_group_is_in_the_records() {
+    let source = "struct S { d: Length }
+fn main() {
+    process fdm;
+    let plate = box(30mm, 30mm, 5mm);
+    let bracket = move(box(4mm, 4mm, 4mm), 7mm, 3mm, 5mm);
+    let tail = move(box(4mm, 4mm, 4mm), 15mm, 3mm, 5mm);
+    let unit = move(union(bracket, tail), 0mm, 0mm, 0mm);
+    glue(provide(plate.a, S { d: 1mm }, move(cylinder(0.5mm, 0.2mm, datum_z()), 9mm, 5mm, 5mm)),
+        provide(bracket.a, S { d: 1mm }, move(cylinder(0.5mm, 0.2mm, datum_z()), 9mm, 5mm, 5mm)));
+    emit assembly(plate, unit);
+}";
+    let dir = design(source);
+    let run = datum(dir.path(), &["assembly", "d.datum", "--json"], None);
+    assert_eq!(run.exit, 1, "{} {}", run.stdout, run.stderr);
+    let all = records(&run);
+    let not_held = &of_kind(&all, "freedom")[0]["not_held"];
+    assert_eq!(not_held.as_array().map(Vec::len), Some(1), "{not_held}");
+    assert_eq!(not_held[0]["part"], "unit", "{not_held}");
+    assert_eq!(not_held[0]["status"], "fail", "{not_held}");
+    let detail = not_held[0]["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("`tail` in the group `unit`"), "{not_held}");
+    let checks = of_kind(&all, "check");
+    let told = checks.iter().any(|c| {
+        let text = c["text"].as_str().unwrap_or_default();
+        c["check"] == "loose parts" && text.contains("`tail`")
+    });
+    assert!(told, "{checks:?}");
+}
