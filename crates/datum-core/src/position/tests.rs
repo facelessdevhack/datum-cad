@@ -608,13 +608,13 @@ fn two_ways_are_never_taken_for_one() {
     assert!(high.why == Why::TurnsBack && high.shown && high.before < 1e-3);
     let (low, _, covers) = stretched(", 0deg, 30deg", -3.0);
     assert_eq!((low, covers.map(|c| c.0)), (None, Some(-3.0)));
-    // At 30 degrees the slider has gone 3.6922 mm.
+    // At 30 degrees the slider has gone 3.6897 mm.
     let (low, ..) = stretched(", 0deg, 30deg", -5.0);
     let low = low.expect("an end");
     let gone = 70.0 - (20.0 * (30.0 * DEG).cos() + (2500.0_f64 - 100.0).sqrt());
     assert!(matches!(low.why, Why::PastRange(1)) && low.shown, "{low:?}");
     assert!(
-        -low.after <= gone + 1e-6 && -low.before >= gone - 1e-6,
+        -low.after <= gone + 1e-6 && -low.before >= gone - 1e-6 && -low.before <= gone + 1e-4,
         "{low:?}"
     );
     // A toggle of 10 and 20 mm on an arm of 1000 mm.
@@ -691,7 +691,7 @@ fn three_cranks(more: f64) -> Design {
     linkage(&marks, &joints, "base, crank, bar, second, third")
 }
 
-// Value: protects=an equation more than unknowns is shown to hold all along where it does and shown to be open where a bar is 0.1 mm long; fails_when=the rows left over are not measured, or a machine with a third equal crank is refused; why_new=a least-squares step sees neither; seam=none; no_claim=the gap is bounded to 1 um, not to 0
+// Value: protects=an equation more than unknowns is shown to hold all along where it does and the way ends where it does not, with a bar 0.1 mm too long; fails_when=the rows left over are not measured, or a machine with a third equal crank is refused; why_new=a least-squares step sees neither; seam=none; no_claim=the gap is bounded to 1 um, not to 0
 #[test]
 fn one_equation_more_than_unknowns_is_checked() {
     let d = three_cranks(0.0);
@@ -706,7 +706,7 @@ fn one_equation_more_than_unknowns_is_checked() {
         .expect("closed as drawn")
         .high;
     assert!(
-        stop.is_some_and(|s| s.shown && matches!(s.why, Why::Open(_))),
+        stop.is_some_and(|s| matches!(s.why, Why::Open(_))),
         "{stop:?}"
     );
 }

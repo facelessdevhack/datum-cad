@@ -135,7 +135,8 @@ enum Side {
     Ahead(Box<Piece>, f64),
     /// The drive goes back there, after at most this much forward.
     Behind(f64),
-    Barred(Why),
+    /// Not possible, where the drive would be at most this much farther.
+    Barred(Why, f64),
     Unknown,
 }
 
@@ -289,7 +290,7 @@ impl<'a> Way<'a> {
             let left = (to - at.t()).abs();
             h = h.min(left);
             // Before the drive is followed in ever smaller steps: it may be about to turn back.
-            if h < left && h <= whole * COARSE && around_from != out.len() {
+            if h < left && h <= (whole * COARSE).max(2.0 * FINE) && around_from != out.len() {
                 match self.around(&at, (dir, to), ranged, came) {
                     Around::On(p, d) => {
                         h = (p.b.t() - at.t()).abs();
@@ -357,7 +358,10 @@ impl<'a> Way<'a> {
             match self.side(at, (by, d), way, ranged) {
                 Side::Ahead(p, d) => on.push((p, d)),
                 Side::Behind(most) => ahead = ahead.max(most),
-                Side::Barred(why) => barred = Some(why),
+                Side::Barred(why, most) => {
+                    ahead = ahead.max(most);
+                    barred = Some(why);
+                }
                 Side::Unknown => return Around::Unknown,
             }
         }
@@ -402,7 +406,12 @@ impl<'a> Way<'a> {
                         return Side::Behind(up(on.max(0.0) + p.a.play[t] + p.b.play[t]));
                     }
                 }
-                Err(Fail::Shown(why)) if d.abs() <= FINE => return Side::Barred(why),
+                Err(Fail::Shown(why)) if d.abs() <= FINE => {
+                    // Over so short a piece the drive keeps its rate; twice that is on the safe side.
+                    let rate = proof::direction(&self.machine, &at.z, Some(by));
+                    let most = rate.map_or(0.0, |(v, _)| 2.0 * (v[t] * d).abs());
+                    return Side::Barred(why, up(most + FINE));
+                }
                 Err(_) => {}
             }
             d /= 2.0;

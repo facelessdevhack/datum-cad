@@ -12,7 +12,7 @@ pub(super) const ARM_MM: f64 = 10.0;
 
 /// The one way a coordinate moves the frame behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way1 {
+enum Motion {
     /// Along axis 0, 1 or 2.
     Along(usize),
     /// About axis 2.
@@ -33,7 +33,7 @@ pub(super) enum Source {
 #[derive(Clone, Debug)]
 struct Link {
     before: Rigid,
-    way: Way1,
+    way: Motion,
     sign: f64,
     source: Source,
 }
@@ -65,7 +65,7 @@ impl Chain {
         self.last = self.last.then(r);
     }
 
-    fn moving(&mut self, way: Way1, sign: f64, source: Source) {
+    fn moving(&mut self, way: Motion, sign: f64, source: Source) {
         let before = std::mem::replace(&mut self.last, Rigid::STILL);
         self.links.push(Link {
             before,
@@ -83,12 +83,12 @@ impl Chain {
             a = a.then(&l.before);
             let q = at(l.source) * Num::exact(l.sign);
             match l.way {
-                Way1::Along(k) => {
+                Motion::Along(k) => {
                     for row in &mut a.0 {
                         row[3] = row[3] + row[k] * q;
                     }
                 }
-                Way1::About => {
+                Motion::About => {
                     let (s, c) = q.sin_cos();
                     for row in &mut a.0 {
                         let [x, y, ..] = *row;
@@ -107,13 +107,13 @@ impl Chain {
             let mut d = Rigid([[Num::ZERO; 4]; 3]);
             let mut turn = [Num::ZERO; 3];
             match l.way {
-                Way1::Along(k) => {
+                Motion::Along(k) => {
                     for (to, row) in d.0.iter_mut().zip(&a.0) {
                         to[3] = row[k] * sign;
                     }
                     b.0[k][3] = b.0[k][3] + *q;
                 }
-                Way1::About => {
+                Motion::About => {
                     // d(turn about z) = turn · [z]×, and [z]×·b = (−b₁, b₀, 0) by rows.
                     for (to, row) in d.0.iter_mut().zip(&a.0) {
                         for (j, to) in to.iter_mut().enumerate() {
@@ -187,12 +187,12 @@ pub(super) struct Machine<'a> {
 
 /// The coordinates of a joint kind in the order they move, `None` for one with no straight or round
 /// way of its own. A `slide` is round: it can turn.
-fn ways(kind: MechKind) -> Option<&'static [Way1]> {
+fn ways(kind: MechKind) -> Option<&'static [Motion]> {
     match kind {
-        MechKind::Pivot => Some(&[Way1::About]),
-        MechKind::Slide => Some(&[Way1::Along(2), Way1::About]),
-        MechKind::Rail => Some(&[Way1::Along(2)]),
-        MechKind::Rest => Some(&[Way1::Along(0), Way1::Along(1), Way1::About]),
+        MechKind::Pivot => Some(&[Motion::About]),
+        MechKind::Slide => Some(&[Motion::Along(2), Motion::About]),
+        MechKind::Rail => Some(&[Motion::Along(2)]),
+        MechKind::Rest => Some(&[Motion::Along(0), Motion::Along(1), Motion::About]),
         MechKind::Flexure { .. } | MechKind::PathRail { .. } => None,
     }
 }
@@ -252,7 +252,7 @@ impl<'a> Machine<'a> {
                 m.first.insert(j, m.unknowns.len());
                 let spec = &design.mech_joints[j];
                 for (k, way) in ways(spec.kind).ok_or(Why::Untreated(j))?.iter().enumerate() {
-                    if (k == 0 && m.driven(j)) || (*way == Way1::About && m.spun.contains(&j)) {
+                    if (k == 0 && m.driven(j)) || (*way == Motion::About && m.spun.contains(&j)) {
                         continue;
                     }
                     let range = spec.range.filter(|_| k == 0);
@@ -457,7 +457,7 @@ impl<'a> Machine<'a> {
         for (k, &way) in list.iter().enumerate() {
             let source = match (drive.filter(|_| k == 0), &mut next) {
                 (Some(d), _) => Source::Drive(d),
-                (None, Some(_)) if way == Way1::About && self.spun.contains(&j) => continue,
+                (None, Some(_)) if way == Motion::About && self.spun.contains(&j) => continue,
                 (None, Some(i)) => {
                     *i += 1;
                     Source::Unknown(*i - 1)
@@ -465,8 +465,8 @@ impl<'a> Machine<'a> {
                 (None, None) => {
                     let range = self.design.mech_joints[j].range.filter(|_| k == 0);
                     let full = match way {
-                        Way1::About => std::f64::consts::PI,
-                        Way1::Along(_) => f64::INFINITY,
+                        Motion::About => std::f64::consts::PI,
+                        Motion::Along(_) => f64::INFINITY,
                     };
                     let up_to = range.map_or(full, |(lo, hi)| lo.abs().max(hi.abs()));
                     Source::Free { joint: j, up_to }
@@ -476,7 +476,7 @@ impl<'a> Machine<'a> {
         }
         if loose {
             let up_to = std::f64::consts::PI;
-            moves.push((Way1::About, Source::Free { joint: j, up_to }));
+            moves.push((Motion::About, Source::Free { joint: j, up_to }));
         }
         if !forward {
             moves.reverse();
