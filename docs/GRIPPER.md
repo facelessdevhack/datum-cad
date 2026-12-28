@@ -21,8 +21,8 @@ OBSTRUCTED: fastener at connector #8 — `ISO 4762 M3x12-8` cannot be put in: `c
 And in the middle of the stroke both links touched the lid:
 
 ```
-  FAIL: `left/link` / `cover` — `left/link` and `cover` collide at driver 0.0554 (0.0216mm³ overlap)
-  FAIL: `right/link` / `cover` — `right/link` and `cover` collide at driver 0.0554 (0.0216mm³ overlap)
+  FAIL: `left/link` / `cover` — `left/link` and `cover` collide at driver 0.055mm (0.0216mm³ overlap)
+  FAIL: `right/link` / `cover` — `right/link` and `cover` collide at driver 0.055mm (0.0216mm³ overlap)
 ```
 
 The LLM moved the screws and made the lid's sleeves 1 mm thinner. Then everything passed.
@@ -40,8 +40,8 @@ But datum also moves the machine:
 
 ```
 FAIL: motion of slide #0 from 0.000mm to 9.300mm (257 samples, 1 joint(s) moving with it): 45 moving pair(s) certified clear, 0 clear at every sample
-  FAIL: `left/push_link` / `cover` — `left/push_link` and `cover` collide at driver 5.2315 (0.0330mm³ overlap)
-  FAIL: `right/push_link` / `cover` — `right/push_link` and `cover` collide at driver 5.2315 (0.0330mm³ overlap)
+  FAIL: `left/push_link` / `cover` — `left/push_link` and `cover` collide at driver 5.232mm (0.0330mm³ overlap)
+  FAIL: `right/push_link` / `cover` — `right/push_link` and `cover` collide at driver 5.232mm (0.0330mm³ overlap)
 ```
 
 | Jaws at 30 mm: clear | Fully open: the link cuts into the lid | After the fix |
