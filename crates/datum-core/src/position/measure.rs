@@ -1,16 +1,17 @@
 //! What a proven way says about two places: their distance, the angle between their frames, and how
 //! one moves along a line. Bounds are over every pose of the way; where they are not good enough yet
-//! the piece that leaves most open is cut in two, with a solved position between.
+//! the piece that leaves most open is cut in two, with a solved position between. Every bound is
+//! given out wider by [`BAND`], which holds the roundings of what is computed here in plain numbers.
 
 use super::chain::{Chain, Rate, Source};
 use super::number::{dot, up, Num, Rigid};
 use super::proof::{self, Piece, Station};
-use super::{Place, Way, Why};
+use super::{Place, Way, Why, BAND};
 
 /// What a free joint may move a place and still not count (mm, rad).
 const STILL: f64 = 1e-9;
-/// More than the rounding of the few steps that take an angle from a turn matrix (rad).
-const ANGLE_ROUNDING: f64 = 1e-12;
+/// How far from 1 the length of a direction may be.
+const UNIT: f64 = 1e-9;
 
 /// A value that was measured at a solved position and the bound no pose on the way passes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +38,18 @@ pub struct Travel {
     pub on: (f64, f64),
     /// From the first pose to the last.
     pub whole: (f64, f64),
+}
+
+impl Travel {
+    /// What is given out where each may be off by this much.
+    fn wider(self, off: f64) -> Travel {
+        let far = |(lo, hi): Span| ((lo - off).max(0.0), hi + off);
+        Travel {
+            back: far(self.back),
+            on: far(self.on),
+            whole: (self.whole.0 - off, self.whole.1 + off),
+        }
+    }
 }
 
 /// What is measured of the frame of one place seen from the other.
@@ -66,9 +79,17 @@ fn on_line(mid: [f64; 3], slope: [f64; 3], off: f64) -> Span {
     } else {
         at(0.0)
     };
-    // A handful of roundings of numbers up to this size.
-    let off = up(off + 32.0 * f64::EPSILON * (length(mid) + length(slope)));
-    ((nearest - off).max(0.0), up(at(-0.5).max(at(0.5)) + off))
+    (nearest - off, at(-0.5).max(at(0.5)) + off)
+}
+
+/// What a place does along a line on a piece.
+struct Step {
+    /// Its rate per piece of length 1, on the one way with the picked equations closed.
+    rate: Span,
+    /// How far beside it stands where the gaps are shared among all equations.
+    share: f64,
+    /// How far the free joints move it.
+    free: f64,
 }
 
 /// The unit quaternion of a turn, its real part first.
@@ -103,10 +124,9 @@ fn on_turn(mid: &Rigid, slope: [f64; 3], off: f64) -> Span {
     let v = [x, y, z];
     let speed = length(slope);
     let angle = |v: f64, w: f64| 2.0 * v.atan2(w.abs());
-    let off = up(off + ANGLE_ROUNDING);
     if speed == 0.0 {
         let a = angle(length(v), w);
-        return ((a - off).max(0.0), a + off);
+        return (a - off, a + off);
     }
     let u = slope.map(|s| s / speed);
     let vu = v[0] * u[0] + v[1] * u[1] + v[2] * u[2];
@@ -140,8 +160,7 @@ fn on_turn(mid: &Rigid, slope: [f64; 3], off: f64) -> Span {
     } else {
         a0.max(a1)
     };
-    let most = (greatest + off).min(std::f64::consts::PI);
-    ((least - off).max(0.0), most)
+    (least - off, (greatest + off).min(std::f64::consts::PI))
 }
 
 /// How far a place goes back and on, from where it stands at the ends of the pieces and its rates
@@ -152,12 +171,13 @@ fn on_turn(mid: &Rigid, slope: [f64; 3], off: f64) -> Span {
 /// and not below 0. Else it falls in there, from any place to any later one, by at most `fall`: for
 /// the part `s` of the piece it falls at up to `−r0`, for the rest it rises at up to `r1`, so `fall ≤
 /// min(−r0·s, r1·(1−s) − rise)`, which is greatest where the two are equal.
-fn travelled(ends: &[Span], rates: &[Span]) -> (Travel, Option<usize>) {
+fn travelled(ends: &[Span], rates: &[Step]) -> (Travel, Option<usize>) {
     let more = |x: f64| if x > 0.0 { up(x) } else { 0.0 };
     let less = |x: f64| x - x.abs() * 4.0 * f64::EPSILON;
     let (mut deep, mut worst) = ([(0.0_f64, 0.0_f64); 2], [(0.0_f64, 0.0_f64); 2]);
     let mut open = (0.0, None);
-    for (k, &(r0, r1)) in rates.iter().enumerate() {
+    for (k, step) in rates.iter().enumerate() {
+        let (r0, r1) = step.rate;
         let (a, b) = (ends[k], ends[k + 1]);
         let rise = (less(b.0 - a.1), -less(a.0 - b.1));
         let ways = [((r0, r1), rise), ((-r1, -r0), (-rise.1, -rise.0))];
@@ -226,6 +246,11 @@ impl Way<'_> {
         enough: impl Fn(&Extent) -> bool,
     ) -> Result<Extent, Why> {
         let chain = self.machine.between(a, b)?;
+        let band = if matches!(what, What::Angle) {
+            BAND.1
+        } else {
+            BAND.0
+        };
         let (at, mut parts) = self.window(window)?;
         let mut found = Vec::with_capacity(parts.len());
         for p in &parts {
@@ -259,14 +284,14 @@ impl Way<'_> {
             }
             let now = Extent {
                 least: Bound {
-                    seen: low.0 .1,
+                    seen: low.0 .1 + band,
                     at: low.1,
-                    bound: lo.0,
+                    bound: (lo.0 - band).max(0.0),
                 },
                 greatest: Bound {
-                    seen: high.0 .0,
+                    seen: (high.0 .0 - band).max(0.0),
                     at: high.1,
-                    bound: hi.0,
+                    bound: hi.0 + band,
                 },
             };
             if enough(&now) || self.solved >= self.work {
@@ -277,7 +302,7 @@ impl Way<'_> {
             let Some(k) = (if below { lo.1 } else { hi.1 }) else {
                 return Ok(now);
             };
-            let Some([p, q]) = self.halves(&parts[k], None) else {
+            let Ok([p, q]) = self.halves(&parts[k], None) else {
                 return Ok(now);
             };
             seen.push((self.there(&chain, what, &p.b)?, p.b.t()));
@@ -288,7 +313,8 @@ impl Way<'_> {
         }
     }
 
-    /// How `b` moves along `line` (in the frame of `a`), cut finer until it is `enough`.
+    /// How `b` moves along `line` (a unit vector in the frame of `a`), cut finer until it is
+    /// `enough`.
     pub fn travel(
         &mut self,
         a: &Place,
@@ -298,85 +324,127 @@ impl Way<'_> {
         enough: impl Fn(&Travel) -> bool,
     ) -> Result<Travel, Why> {
         let size = length(line);
-        if !(size > 0.0 && size.is_finite()) {
+        // Also not a number.
+        if !((size - 1.0).abs() <= UNIT) {
             return Err(Why::NoFrame);
         }
-        let what = What::Along(line.map(|x| x / size));
+        let line = line.map(|x| x / size);
         let chain = self.machine.between(a, b)?;
         let (at, mut parts) = self.window(window)?;
         let mut ends = Vec::with_capacity(at.len());
         for s in &at {
-            ends.push(self.there(&chain, what, s)?);
+            ends.push(self.there(&chain, What::Along(line), s)?);
         }
         let mut rates = Vec::with_capacity(parts.len());
         for p in &parts {
-            rates.push(self.along(&chain, what, p)?);
+            rates.push(self.along(&chain, line, p)?);
         }
         loop {
             let (now, open) = travelled(&ends, &rates);
+            let (off, worst) = self.beside(&chain, &parts, &rates);
+            let now = now.wider(off);
             if enough(&now) || self.solved >= self.work {
                 return Ok(now);
             }
-            let Some(k) = open else { return Ok(now) };
-            let Some([p, q]) = self.halves(&parts[k], None) else {
+            let Some(k) = open.or(worst) else {
                 return Ok(now);
             };
-            ends.insert(k + 1, self.there(&chain, what, &p.b)?);
-            rates[k] = self.along(&chain, what, &p)?;
-            rates.insert(k + 1, self.along(&chain, what, &q)?);
+            let Ok([p, q]) = self.halves(&parts[k], None) else {
+                return Ok(now);
+            };
+            ends.insert(k + 1, self.there(&chain, What::Along(line), &p.b)?);
+            rates[k] = self.along(&chain, line, &p)?;
+            rates.insert(k + 1, self.along(&chain, line, &q)?);
             parts[k] = p;
             parts.insert(k + 1, q);
         }
     }
 
+    /// How far a travel between any two poses may be off the one of the poses with the picked
+    /// equations closed, and the piece that has most of it. That is [`BAND`] unless
+    /// more than half of it is needed. A pose
+    /// that shares the gaps is at most [`Step::share`] beside those, at both ends of the travel; so
+    /// are those of two pieces that meet beside each other, but for pieces with the same equations,
+    /// whose poses are the same. Free joints and spins that were given away add their part at both
+    /// ends.
+    fn beside(&self, chain: &Chain, parts: &[Piece], rates: &[Step]) -> (f64, Option<usize>) {
+        let (mut most, mut free, mut worst) = (0.0_f64, 0.0_f64, None);
+        for (k, r) in rates.iter().enumerate() {
+            free = free.max(r.free);
+            if r.share > most {
+                (most, worst) = (r.share, Some(k));
+            }
+        }
+        let meet = (parts.windows(2).zip(rates.windows(2)))
+            .filter(|(p, _)| p[0].rows != p[1].rows)
+            .map(|(_, r)| r[0].share + r[1].share)
+            .sum::<f64>();
+        let shared = 2.0 * most + meet;
+        let off = up(shared + 2.0 * (free + self.machine.slip(chain).0));
+        // Half of the band is enough for the roundings.
+        let off = (off + BAND.0 / 2.0).max(BAND.0);
+        (off, worst.filter(|_| off > BAND.0))
+    }
+
     /// The solved positions and the pieces between them over `window`, which is cut to what is
-    /// proven. A piece that reaches over an end is cut there.
+    /// proven. A piece that reaches over an end is cut there, nothing beside it is taken.
     fn window(&mut self, (lo, hi): Span) -> Result<(Vec<Station>, Vec<Piece>), Why> {
         let (first, last) = self.covers().ok_or(Why::OutOfWork)?;
         let (lo, hi) = (lo.max(first), hi.min(last));
-        if lo > hi {
-            return Err(Why::OutOfWork);
-        }
         let mut parts = Vec::new();
-        for p in self.pieces.clone() {
-            let mut left = Some(p);
-            for (cut, upper) in [(lo, false), (hi, true)] {
-                let Some(p) = left.take() else { break };
-                left = if p.a.t() < cut && cut < p.b.t() {
-                    let [below, above] = self.halves(&p, Some(cut)).ok_or(Why::Close)?;
-                    Some(if upper { below } else { above })
-                } else {
-                    Some(p)
-                };
+        for mut p in self.pieces.clone() {
+            for cut in [lo, hi] {
+                if p.a.t() < cut && cut < p.b.t() {
+                    let [below, above] = self.halves(&p, Some(cut))?;
+                    parts.push(below);
+                    p = above;
+                }
             }
-            parts.extend(left.filter(|p| p.b.t() >= lo && p.a.t() <= hi));
+            parts.push(p);
         }
         let ends = parts.first().map(|p| &p.a).into_iter();
-        let mut at: Vec<Station> = ends.chain(parts.iter().map(|p| &p.b)).cloned().collect();
-        if lo == hi && at.iter().any(|s| s.t() == lo) {
-            at.retain(|s| s.t() == lo);
-            parts.clear();
+        let all = ends.chain(parts.iter().map(|p| &p.b));
+        let mut at: Vec<Station> = all
+            .filter(|s| lo <= s.t() && s.t() <= hi)
+            .cloned()
+            .collect();
+        parts.retain(|p| lo <= p.a.t() && p.b.t() <= hi && lo < hi);
+        if lo == hi {
+            at.truncate(1);
+        }
+        if at.is_empty() {
+            return Err(Why::OutOfWork);
         }
         Ok((at, parts))
     }
 
     /// A piece in two halves, or cut where the drive stands at `t`.
-    fn halves(&mut self, p: &Piece, t: Option<f64>) -> Option<[Piece; 2]> {
+    fn halves(&mut self, p: &Piece, t: Option<f64>) -> Result<[Piece; 2], Why> {
         let mut mid: Vec<f64> = p.middle().iter().map(|m| m.c).collect();
         let mut fixed = p.by;
         if let Some(t) = t {
             fixed = self.machine.size();
+            let rate = p.rate(fixed);
+            // The drive turns in there: it stands there twice, or nearly so.
+            if rate.low() <= 0.0 && rate.high() >= 0.0 {
+                return Err(Why::Close);
+            }
             let x = (t - p.a.t()) / (p.b.t() - p.a.t());
             let line = p.a.z.iter().zip(&p.b.z);
             mid = line.map(|(a, b)| a + x * (b - a)).collect();
             mid[fixed] = t;
         }
-        self.solved += 1;
+        if !self.pay() {
+            return Err(Why::OutOfWork);
+        }
         let m = &self.machine;
-        let (z, _) = proof::newton(m, mid, Some(fixed))?;
-        let first = proof::piece(m, &p.a, z, p.by, false).ok()?;
-        let second = proof::piece(m, &first.b, p.b.z.clone(), p.by, false).ok()?;
-        Some([first, second])
+        let cut = || {
+            let (z, _) = proof::newton(m, mid, Some(fixed))?;
+            let first = proof::piece(m, &p.a, z, p.by).ok()?;
+            let second = proof::piece(m, &first.b, p.b.z.clone(), p.by).ok()?;
+            Some([first, second])
+        };
+        cut().ok_or(Why::Close)
     }
 
     /// What the free joints of a chain add: how far they move its end.
@@ -433,18 +501,19 @@ impl Way<'_> {
         let all = p.all();
         let (end, rates) = chain.end(|s| self.machine.value(&all, s));
         let free = Self::free(what, &rates)?;
+        let slip = self.machine.slip(chain);
         Ok(match what {
             What::Distance | What::Along(_) => {
                 let [x, y, z] = [0, 1, 2].map(|i| end.0[i][3]);
                 let off = length([x.r, y.r, z.r]);
-                on_line([x.c, y.c, z.c], [x.s, y.s, z.s], up(off + free))
+                on_line([x.c, y.c, z.c], [x.s, y.s, z.s], up(off + free + slip.0))
             }
             What::Angle => {
                 let middle = p.middle();
                 let (at, _) = chain.end(|s| self.machine.value(&middle, s));
                 let (.., turn, turned) = self.rates(&rates, &p.chord(), &p.off);
                 let bent = length(turn.map(Num::spread)) / 2.0;
-                let off = up(bent + turned + around(&at) + free);
+                let off = up(bent + turned + around(&at) + free + slip.1);
                 on_turn(&at, turn.map(|w| w.c), off)
             }
         })
@@ -466,31 +535,33 @@ impl Way<'_> {
         };
         let (_, astray, _, turned) = self.rates(&rates, &none, wide);
         let off = [0, 1, 2].map(|i| up(at.0[i][3].r + astray[i]));
+        let slip = self.machine.slip(chain);
         Ok(match what {
             What::Distance => {
                 let mid = [0, 1, 2].map(|i| at.0[i][3].c);
-                on_line(mid, [0.0; 3], up(length(off) + free))
+                on_line(mid, [0.0; 3], up(length(off) + free + slip.0))
             }
             What::Along(u) => {
                 let x = dot((0..3).map(|i| (Num::within(at.0[i][3].c, off[i]), Num::exact(u[i]))));
-                (x.low() - free, x.high() + free)
+                (x.low(), x.high())
             }
-            What::Angle => on_turn(&at, [0.0; 3], up(turned + around(&at) + free)),
+            What::Angle => on_turn(&at, [0.0; 3], up(turned + around(&at) + free + slip.1)),
         })
     }
 
-    /// The rate along a line over a piece, per piece of length 1, of the one way with closed loops.
-    fn along(&self, chain: &Chain, what: What, p: &Piece) -> Result<Span, Why> {
-        let What::Along(u) = what else {
-            return Err(Why::NoFrame);
-        };
+    /// The rate along the line `u` over a piece, and what may be beside it.
+    fn along(&self, chain: &Chain, u: [f64; 3], p: &Piece) -> Result<Step, Why> {
         let all = p.all();
         let (_, rates) = chain.end(|s| self.machine.value(&all, s));
-        Self::free(what, &rates)?;
+        let free = Self::free(What::Along(u), &rates)?;
         let speed: Vec<Num> = (0..p.a.z.len()).map(|i| p.rate(i)).collect();
-        let (shift, ..) = self.rates(&rates, &speed, &p.off);
+        let (shift, share, ..) = self.rates(&rates, &speed, &p.share);
         let x = dot((0..3).map(|i| (shift[i], Num::exact(u[i]))));
-        Ok((x.low(), x.high()))
+        Ok(Step {
+            rate: (x.low(), x.high()),
+            share: up(length(share)),
+            free,
+        })
     }
 }
 

@@ -5,6 +5,8 @@ use super::*;
 use crate::assembly::build_graph;
 use std::f64::consts::{PI, TAU};
 
+mod edges;
+
 type P = [f64; 2];
 
 fn design_of(src: &str) -> Design {
@@ -291,7 +293,7 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
     tally.others[0] += clock.elapsed().as_secs_f64();
     tally.ways += 1;
     let clock = std::time::Instant::now();
-    let way = Way::prove(&design, &graph, (l.drive(), range), &[], &[(0, 2)], 20_000);
+    let way = Way::prove(&design, &graph, (l.drive(), range), &[], 20_000);
     tally.seconds += clock.elapsed().as_secs_f64();
     let mut way = match way {
         Ok(way) => way,
@@ -356,10 +358,12 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
     }
     // Drawn at the very end of its way, between two ends.
     let Some((lo, hi)) = way.covers() else {
-        tally.turned_back += 2;
-        assert!([way.low, way.high]
-            .iter()
-            .all(|s| s.is_some_and(|s| s.shown)));
+        for stop in [way.low, way.high].map(|s| s.expect("an end")) {
+            tally.turned_back += usize::from(stop.shown);
+            if !stop.shown {
+                tally.undecided.push((stop.why, 0.0));
+            }
+        }
         return;
     };
     for (stop, end, to) in [(way.low, lo, range.0), (way.high, hi, range.1)] {
@@ -421,12 +425,12 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
     tally.others[1] += clock.elapsed().as_secs_f64();
     tally.tight += usize::from(good(&distance) && near(&angle));
     tally.solved.push(way.solved());
-    let line = [random.between(-1.0, 1.0), random.between(-1.0, 1.0), 0.0];
+    let (s, c) = random.between(-PI, PI).sin_cos();
+    let line = [c, s, 0.0];
     let known = |t: &Travel| t.back.1 - t.back.0 <= 0.05 && t.on.1 - t.on.0 <= 0.05;
     let travel = way.travel(&a, &b, line, window, known);
     let travel = travel.expect("a travel");
     tally.others[2] += clock.elapsed().as_secs_f64();
-    let size = line[0].hypot(line[1]);
     let (mut most, mut least, mut back, mut on) = (f64::MIN, f64::MAX, 0.0_f64, 0.0_f64);
     for k in 0..=400 {
         let t = window.0 + (window.1 - window.0) * f64::from(k) / 400.0;
@@ -448,7 +452,7 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
         if turned < angle.least.bound - NEAR || turned > angle.greatest.bound + NEAR {
             tally.wrong(l, format!("angle {turned} at {t}: {angle:?}"));
         }
-        let x = (to[0] * line[0] + to[1] * line[1]) / size;
+        let x = to[0] * line[0] + to[1] * line[1];
         (most, least) = (most.max(x), least.min(x));
         (back, on) = (back.max(most - x), on.max(x - least));
     }
@@ -529,9 +533,8 @@ fn prove<'a>(
     d: &'a Design,
     drive: (usize, (f64, f64)),
     held: &[(usize, f64)],
-    b: usize,
 ) -> Result<Way<'a>, Stop> {
-    Way::prove(d, &build_graph(d), drive, held, &[(0, b)], 4000)
+    Way::prove(d, &build_graph(d), drive, held, 4000)
 }
 
 fn at(member: usize, x: f64, y: f64) -> Place {
@@ -560,7 +563,7 @@ fn a_loop_that_is_open_between_two_closed_poses_is_not_passed() {
                 ("pivot", sides.0, sides.1, "a", ""),
             ];
             let d = linkage(&marks, &joints, "base, crank, block");
-            let way = prove(&d, (0, (0.0, by)), &[], 2).expect("closed as drawn");
+            let way = prove(&d, (0, (0.0, by)), &[]).expect("closed as drawn");
             let stop = way.high.expect("an end");
             assert!(matches!(stop.why, Why::Open(_)) && stop.shown, "{stop:?}");
             assert!(stop.before < 2e-3, "{stop:?}");
@@ -568,7 +571,7 @@ fn a_loop_that_is_open_between_two_closed_poses_is_not_passed() {
     }
 }
 
-// Value: protects=where two ways meet or part the proof ends undecided or with both shown, for equal bars, for bars of 0.1 and 1000 mm and at a stretched pose, and a range that bars one of them decides; fails_when=a way across the flat pose is called the only one, or the ranged slider-crank is given up; why_new=a small singular value was dropped here before; seam=none; no_claim=does not follow both ways
+// Value: protects=where two ways meet or part the proof ends undecided, for equal bars, for bars of 0.1 and 1000 mm and at a stretched pose, and a range that bars one of them decides; fails_when=a way across the flat pose is called the only one, or the ranged slider-crank is given up; why_new=a small singular value was dropped here before; seam=none; no_claim=does not follow both ways
 #[test]
 fn two_ways_are_never_taken_for_one() {
     for (long, short, from) in [(40.0, 30.0, -20.0), (1000.0, 0.1, -3.5), (40.0, 30.0, 0.0)] {
@@ -581,7 +584,7 @@ fn two_ways_are_never_taken_for_one() {
             side: -1.0,
         };
         let d = design_of(&l.source());
-        match prove(&d, (0, (0.0, 30.0 * DEG)), &[], 2) {
+        match prove(&d, (0, (0.0, 30.0 * DEG)), &[]) {
             Ok(way) => {
                 let stop = way.high.expect("an end");
                 let undecided = matches!(stop.why, Why::Close | Why::OutOfWork);
@@ -606,12 +609,12 @@ fn two_ways_are_never_taken_for_one() {
             ("pivot", "block", "rod", "b", ""),
         ];
         let d = linkage(&marks, &joints, "base, crank, rod, block");
-        let way = prove(&d, (0, (slide, 1.0)), &[], 1).expect("closed as drawn");
+        let way = prove(&d, (0, (slide, 1.0)), &[]).expect("closed as drawn");
         (way.low, way.high, way.covers())
     };
     let (low, high, _) = stretched("", -160.0);
     let (low, high) = (low.expect("an end"), high.expect("an end"));
-    assert!(low.why == Why::TwoWays && low.shown, "{low:?}");
+    assert!(low.why == Why::TwoWays && !low.shown, "{low:?}");
     assert!(high.why == Why::TurnsBack && high.shown && high.before < 1e-3);
     let (low, _, covers) = stretched(", 0deg, 30deg", -3.0);
     assert_eq!((low, covers.map(|c| c.0)), (None, Some(-3.0)));
@@ -638,10 +641,12 @@ fn two_ways_are_never_taken_for_one() {
         ("pivot", "base", "rocker", "q", ""),
     ];
     let d = linkage(&marks, &joints, "base, crank, rod, rocker");
-    let way = prove(&d, (0, (-1e-4, 1e-4)), &[], 2).expect("closed as drawn");
-    let ends = [way.low, way.high].map(|s| s.map(|s| (s.why, s.shown)));
-    let want = [Some((Why::TurnsBack, true)), Some((Why::TwoWays, true))];
-    assert_eq!(ends, want);
+    let way = prove(&d, (0, (-1e-4, 1e-4)), &[]).expect("closed as drawn");
+    let (low, high) = (way.low.expect("an end"), way.high.expect("an end"));
+    assert!(
+        low.why == Why::TurnsBack && low.shown && !high.shown,
+        "{low:?} {high:?}"
+    );
 }
 
 // Value: protects=bars of very different length, several full turns, and a range whose far end is the pose as drawn a turn on are followed the way the drive goes; fails_when=a small arm is dropped, or an angle is wrapped; why_new=each of the three failed in a solver that follows by samples; seam=none; no_claim=none
@@ -702,14 +707,13 @@ fn three_cranks(more: f64) -> Design {
 #[test]
 fn one_equation_more_than_unknowns_is_checked() {
     let d = three_cranks(0.0);
-    let mut way = prove(&d, (0, (0.0, 1.0)), &[], 2).expect("closed as drawn");
+    let mut way = prove(&d, (0, (0.0, 1.0)), &[]).expect("closed as drawn");
     assert_eq!((way.low, way.high), (None, None));
-    assert!(way.gap() > 0.0 && way.gap() <= 1e-3, "{}", way.gap());
     let good = |e: &Extent| e.greatest.bound <= 0.05 * DEG;
     let turned = way.angle(&at(0, 0.0, 0.0), &at(2, 0.0, 0.0), (0.0, 1.0), good);
     assert!(good(&turned.expect("an angle")));
     let d = three_cranks(0.1);
-    let stop = prove(&d, (0, (0.0, 1.0)), &[], 2)
+    let stop = prove(&d, (0, (0.0, 1.0)), &[])
         .expect("closed as drawn")
         .high;
     assert!(
@@ -736,7 +740,7 @@ fn what_is_free_is_named() {
         ("pivot", "base", "rocker", "q", ""),
     ];
     let d = linkage(&marks, &joints, "base, crank, rod, bar, rocker");
-    let stop = prove(&d, (0, (0.0, 0.1)), &[], 2).map(|_| ());
+    let stop = prove(&d, (0, (0.0, 0.1)), &[]).map(|_| ());
     assert!(
         matches!(stop, Err(s) if matches!(s.why, Why::Loose(_)) && !s.shown),
         "{stop:?}"
@@ -768,8 +772,7 @@ fn what_is_free_is_named() {
     };
     let d = design_of(&source);
     let graph = build_graph(&d);
-    let pairs = [(0, 2), (0, 3), (0, 5)];
-    let way = Way::prove(&d, &graph, (0, (0.0, 0.5)), &[], &pairs, 4000);
+    let way = Way::prove(&d, &graph, (0, (0.0, 0.5)), &[], 4000);
     let mut way = way.expect("a way");
     assert_eq!((way.low, way.high), (None, None));
     let (whole, any) = ((0.0, 0.5), |_: &Extent| true);
@@ -797,7 +800,7 @@ fn other_drives_are_held() {
         ("pivot", "stage", "arm", "o", ", 0deg, 90deg"),
     ];
     let d = linkage(&marks, &joints, "base, stage, arm");
-    let mut way = prove(&d, (1, (0.0, PI / 2.0)), &[(0, 5.0)], 2).expect("a way");
+    let mut way = prove(&d, (1, (0.0, PI / 2.0)), &[(0, 5.0)]).expect("a way");
     let end = way.distance(
         &at(0, 0.0, 0.0),
         &at(2, 30.0, 0.0),
@@ -805,7 +808,7 @@ fn other_drives_are_held() {
         |_| true,
     );
     let (end, want) = (end.expect("a distance"), 15.0_f64.hypot(20.0));
-    assert!((end.greatest.seen - want).abs() < 1e-6 && (end.least.bound - want).abs() < 1e-6);
+    assert!((end.greatest.seen - want).abs() < 2e-5 && (end.least.bound - want).abs() < 2e-5);
 }
 
 // Value: protects=a carriage on a curved path is never given a place, whatever is driven; fails_when=a path is taken for a straight rail; why_new=a follower that leaves and comes back between samples passed before; seam=none; no_claim=no bound for paths exists
@@ -820,14 +823,18 @@ fn a_path_is_not_treated() {
         .find(|e| d.connectors[e.connector].kind.mech_joint() == Some(j))
         .expect("its edge");
     for drive in 0..d.mech_joints.len() {
-        let way = Way::prove(
-            &d,
-            &graph,
-            (drive, (0.0, 1.0)),
-            &[],
-            &[(edge.a, edge.b)],
-            99,
-        );
-        assert!(matches!(way, Err(s) if s.why == Why::Untreated(j) && !s.shown));
+        // A path in no loop does not hold up the others, but nothing is said of what it carries.
+        match Way::prove(&d, &graph, (drive, (0.0, 1.0)), &[], 99) {
+            Err(s) => assert!(s.why == Why::Untreated(j) && !s.shown, "{s:?}"),
+            Ok(mut way) => {
+                let told = way.distance(
+                    &at(edge.a, 0.0, 0.0),
+                    &at(edge.b, 0.0, 0.0),
+                    (0.0, 1.0),
+                    |_| true,
+                );
+                assert!(drive != j && told == Err(Why::Untreated(j)), "{told:?}");
+            }
+        }
     }
 }

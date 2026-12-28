@@ -59,10 +59,15 @@ mod tests;
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::ir::Design;
 use chain::{Drive, Machine};
-use number::up;
+use number::Num;
 use proof::{Fail, Piece, Station};
 
 pub use measure::{Bound, Extent, Travel};
+
+/// The largest length, offset, range and travel (mm) and turn (rad, 100 full ones) spoken of.
+pub const SIZE: (f64, f64) = (1e5, 200.0 * std::f64::consts::PI);
+/// What is smaller (mm, rad) is not spoken of: every bound that is given out is wider by this.
+pub const BAND: (f64, f64) = (1e-5, 1e-6);
 
 /// A frame on a member of the assembly.
 #[derive(Clone, Copy, Debug)]
@@ -74,13 +79,13 @@ pub struct Place {
 /// Why the proof ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {
-    /// The loop this connector closes is open there. Shown.
+    /// The loop this connector closes is open there, or may be.
     Open(usize),
     /// The linkage is stretched out or folded up: the drive cannot go on. Shown.
     TurnsBack,
-    /// This joint is past its range there. Shown.
+    /// This joint is past its range there, or may be.
     PastRange(usize),
-    /// From here the machine can go two ways. Shown.
+    /// The machine stands where the drive turns back, or nearly so: it may go on two ways.
     TwoWays,
     /// Two ways may meet here, or come too close to be told apart.
     Close,
@@ -91,8 +96,10 @@ pub enum Why {
     Untreated(usize),
     /// The two members are not connected.
     Apart,
-    /// A frame that is no place and direction.
+    /// A frame that is no place and direction, or a line that is no unit vector.
     NoFrame,
+    /// A length or a turn above [`SIZE`].
+    Beyond,
     /// The allowed number of solved positions is used up.
     OutOfWork,
 }
@@ -123,8 +130,6 @@ pub struct Way<'a> {
 const FINE: f64 = 1e-6;
 /// Below this part of the way the drive may be turning back: another coordinate is tried.
 const COARSE: f64 = 1e-3;
-/// The drive may fall back this much (mm, rad) in the piece that leaves a pose where it turns back.
-const HITCH: f64 = 1e-4;
 
 /// The way on, numbered by another coordinate than the drive.
 enum Around {
@@ -145,17 +150,17 @@ enum Side {
 
 impl<'a> Way<'a> {
     /// Follow joint `drive` from the pose as drawn (its coordinate 0) to both ends of `range`, with
-    /// each of `held` standing at its value, as far as it takes to know where the members of each of
-    /// `pairs` are to each other. Loops that do not matter for that are not looked at. At most `work`
+    /// each of `held` standing at its value. Every loop of the machine has to close and every joint
+    /// that is not driven to be in its range all the way, from the drawing on. At most `work`
     /// positions are solved, those the measuring adds included.
     ///
-    /// `Err`: the pose the way starts from is not reached. Its places are parts of the way there.
+    /// `Err`: the pose the way starts from is not reached. Its places are parts of the way there;
+    /// where a joint is past its range as drawn, that is the drawing.
     pub fn prove(
         design: &'a Design,
         graph: &AssemblyGraph,
         (drive, (lo, hi)): (usize, (f64, f64)),
         held: &[(usize, f64)],
-        pairs: &[(usize, usize)],
         work: usize,
     ) -> Result<Way<'a>, Stop> {
         let far = held.iter().fold(0.0_f64, |m, h| m.max(h.1.abs()));
@@ -172,23 +177,32 @@ impl<'a> Way<'a> {
         }));
         let no = |why| Stop {
             why,
-            shown: !matches!(why, Why::Untreated(_) | Why::NoFrame),
+            shown: false,
             after: 0.0,
             before: 0.0,
         };
-        let machine = Machine::new(design, graph, drives, pairs).map_err(no)?;
+        let machine = Machine::new(design, graph, drives).map_err(no)?;
+        let mut stands = held.iter().copied().chain([(drive, lo), (drive, hi)]);
+        if !stands.all(|(j, x)| machine.fits(j, x)) {
+            return Err(no(Why::Beyond));
+        }
         let mut way = Way {
             machine,
             pieces: Vec::new(),
             low: None,
             high: None,
-            solved: 1,
+            solved: 0,
             work,
         };
-        let mut at = proof::start(&way.machine, &vec![0.0; way.machine.size() + 1])
-            .map_err(|f| way.stop(f, None, (0.0, 0.0), &[]))?;
+        let mut at = way.start()?;
+        if let Some(joint) = proof::past(&way.machine, &at) {
+            return Err(Stop {
+                shown: true,
+                ..no(Why::PastRange(joint))
+            });
+        }
         if far > 0.0 {
-            let (pieces, stop) = way.follow(at.clone(), far, false);
+            let (pieces, stop) = way.follow(at.clone(), far);
             if let Some(s) = stop {
                 return Err(Stop {
                     after: s.after / far,
@@ -197,37 +211,22 @@ impl<'a> Way<'a> {
                 });
             }
             at = pieces.last().map_or(at, |p| p.b.clone());
+            if let Some(t) = at.z.last_mut() {
+                *t = 0.0;
+            }
         }
         for d in &mut way.machine.drives {
-            *d = if d.joint == drive {
-                Drive { per: 1.0, ..*d }
-            } else {
-                let to = held.iter().find(|h| h.0 == d.joint).map_or(0.0, |h| h.1);
-                Drive {
-                    from: to,
-                    per: 0.0,
-                    ..*d
-                }
-            };
-        }
-        if let Some(t) = at.z.last_mut() {
-            *t = 0.0;
+            let to = held.iter().find(|h| h.0 == d.joint);
+            (d.from, d.per) = to.map_or((0.0, 1.0), |h| (h.1, 0.0));
         }
         let from = 0.0_f64.clamp(lo, hi.max(lo));
-        let (pieces, stop) = way.follow(at.clone(), from, false);
+        let (pieces, stop) = way.follow(at.clone(), from);
         if let Some(s) = stop {
             return Err(s);
         }
         at = pieces.last().map_or(at, |p| p.b.clone());
-        if let Some(joint) = proof::past(&way.machine, &at) {
-            return Err(Stop {
-                after: from,
-                before: from,
-                ..no(Why::PastRange(joint))
-            });
-        }
-        let (down, low) = way.follow(at.clone(), lo, true);
-        let (up, high) = way.follow(at, hi, true);
+        let (down, low) = way.follow(at.clone(), lo);
+        let (up, high) = way.follow(at, hi);
         way.pieces = down.into_iter().rev().map(Piece::reversed).collect();
         way.pieces.extend(up);
         (way.low, way.high) = (low, high);
@@ -244,47 +243,87 @@ impl<'a> Way<'a> {
         Some((self.pieces.first()?.a.t(), self.pieces.last()?.b.t()))
     }
 
-    /// The largest gap (mm, turns on 10 mm) a loop with more equations than unknowns may show.
-    pub fn gap(&self) -> f64 {
-        self.pieces.iter().fold(0.0, |m, p| m.max(p.gap))
+    /// Whether one more position may be solved.
+    fn pay(&mut self) -> bool {
+        let more = self.solved < self.work;
+        self.solved += usize::from(more);
+        more
     }
 
-    fn step(&mut self, at: &Station, by: usize, to: f64, ranged: bool) -> Result<Piece, Fail> {
-        self.solved += 1;
+    /// The pose as drawn, numbered by the drive or, where that does not decide it, by another
+    /// coordinate.
+    fn start(&mut self) -> Result<Station, Stop> {
+        let drawn = vec![0.0; self.machine.size() + 1];
+        let mut last = Fail::Unsure(Why::OutOfWork);
+        for by in [Some(self.machine.size()), None] {
+            if !self.pay() {
+                break;
+            }
+            match proof::start(&self.machine, &drawn, by) {
+                Ok(at) => return Ok(at),
+                Err(fail) => last = fail,
+            }
+            if matches!(last, Fail::Shown(..)) {
+                break;
+            }
+        }
+        Err(self.stop(last, None, (0.0, 0.0), &drawn))
+    }
+
+    fn step(&self, at: &Station, by: usize, to: f64) -> Result<Piece, Fail> {
         let m = &self.machine;
         let (slope, _) = proof::direction(m, &at.z, Some(by)).ok_or(Fail::TooLong)?;
         let far = to - at.z[by];
         let mut z: Vec<f64> = at.z.iter().zip(&slope).map(|(z, s)| z + s * far).collect();
         z[by] = to;
         let (z, _) = proof::newton(m, z, Some(by)).ok_or(Fail::TooLong)?;
-        proof::piece(m, at, z, by, ranged)
+        if !m.within(&z) {
+            return Err(Fail::Unsure(Why::Beyond));
+        }
+        let p = proof::piece(m, at, z, by)?;
+        proof::in_range(m, &p).map(|()| p)
     }
 
     /// The end of the proof at a pose `z` with the last failure and what was in doubt before.
-    fn stop(&self, f: Fail, doubt: Option<Why>, (after, before): (f64, f64), z: &[f64]) -> Stop {
+    fn stop(&self, f: Fail, doubt: Option<Why>, (after, end): (f64, f64), z: &[f64]) -> Stop {
         let (why, shown) = match (f, doubt) {
-            (Fail::Shown(why), _) => (why, true),
+            (Fail::Shown(why, _), _) => (why, true),
             (Fail::Unsure(why), _) | (Fail::TooLong, Some(why)) => (why, false),
             (Fail::TooLong, None) => match proof::loose(&self.machine, z) {
                 Some(joint) => (Why::Loose(joint), false),
                 None => (Why::Close, false),
             },
         };
+        let on = if end == after {
+            0.0
+        } else {
+            (end - after).signum()
+        };
         Stop {
             why,
             shown,
             after,
-            before,
+            before: end + on * self.band(),
+        }
+    }
+
+    /// [`BAND`] for the drive.
+    fn band(&self) -> f64 {
+        let moved = self.machine.drives.iter().find(|d| d.per != 0.0);
+        match moved.is_some_and(|d| self.machine.turns(d.joint)) {
+            true => BAND.1,
+            false => BAND.0,
         }
     }
 
     /// The pieces from `at` to where the drive stands at `to`, or as far as the proof goes.
-    fn follow(&mut self, mut at: Station, to: f64, ranged: bool) -> (Vec<Piece>, Option<Stop>) {
+    fn follow(&mut self, mut at: Station, to: f64) -> (Vec<Piece>, Option<Stop>) {
         let t = self.machine.size();
         let whole = (to - at.t()).abs();
         let dir = (to - at.t()).signum();
         let mut out: Vec<Piece> = Vec::new();
-        let mut h = if t == 0 { whole } else { whole / 8.0 };
+        // Never below `FINE` but for the last step: every step moves the drive.
+        let mut h = if t == 0 { whole } else { whole / 8.0 }.max(FINE);
         // What is shown of a pose farther on stays so when the way there is cut finer.
         let mut shown: Option<Stop> = None;
         let (mut doubt, mut came) = (None, None);
@@ -293,10 +332,11 @@ impl<'a> Way<'a> {
             let left = (to - at.t()).abs();
             h = h.min(left);
             // Before the drive is followed in ever smaller steps: it may be about to turn back.
-            if h < left && h <= (whole * COARSE).max(2.0 * FINE) && around_from != out.len() {
-                match self.around(&at, (dir, to), ranged, came) {
+            let small = h < left && h <= (whole * COARSE).max(2.0 * FINE);
+            if small && shown.is_none() && around_from != out.len() {
+                match self.around(&at, (dir, to), came, out.is_empty()) {
                     Around::On(p, d) => {
-                        h = (p.b.t() - at.t()).abs();
+                        h = (p.b.t() - at.t()).abs().max(FINE);
                         came = Some((p.by, d));
                         at = p.b.clone();
                         out.push(*p);
@@ -307,14 +347,16 @@ impl<'a> Way<'a> {
                 }
             }
             let end = if h >= left { to } else { at.t() + dir * h };
-            if self.solved >= self.work {
-                let why = Fail::Unsure(Why::OutOfWork);
-                return (out, Some(self.stop(why, None, (at.t(), end), &at.z)));
-            }
-            let fail = match self.step(&at, t, end, ranged) {
+            let found = if self.pay() {
+                self.step(&at, t, end)
+            } else {
+                Err(Fail::Unsure(Why::OutOfWork))
+            };
+            let fail = match found {
                 Ok(p) => {
                     at = p.b.clone();
-                    h *= (0.8 / p.load.max(1e-9)).clamp(0.5, 4.0);
+                    let longer = (0.8 / p.load.max(1e-9)).clamp(0.5, 4.0);
+                    h = (h * if shown.is_some() { 0.5 } else { longer }).max(FINE);
                     out.push(p);
                     (doubt, came) = (None, None);
                     continue;
@@ -322,17 +364,17 @@ impl<'a> Way<'a> {
                 Err(f) => f,
             };
             match fail {
-                Fail::Shown(_) => shown = Some(self.stop(fail, None, (at.t(), end), &at.z)),
+                Fail::Shown(..) => shown = Some(self.stop(fail, None, (at.t(), end), &at.z)),
                 Fail::Unsure(why) => doubt = Some(why),
                 Fail::TooLong => {}
             }
-            if h <= FINE {
-                let last = || self.stop(fail, doubt, (at.t(), end), &at.z);
+            if h <= FINE || fail == Fail::Unsure(Why::OutOfWork) {
                 let after = at.t();
                 let shown = shown.map(|s| Stop { after, ..s });
+                let last = || self.stop(fail, doubt, (after, end), &at.z);
                 return (out, Some(shown.unwrap_or_else(last)));
             }
-            h = (h / 2.0).max(FINE.min(h));
+            h = (h / 2.0).max(FINE);
         }
         (out, None)
     }
@@ -340,13 +382,13 @@ impl<'a> Way<'a> {
     /// The way on from `at` where the drive does not number the poses. `came`: the coordinate that
     /// did so far, and its step with its sense. Without it both sides of `at` are looked at: the
     /// drive goes on to at most one of them, or `at` is where it turns. `way`: the sense of the drive
-    /// and where it is to go.
+    /// and where it is to go. `first`: `at` is where the drive starts from.
     fn around(
         &mut self,
         at: &Station,
         way: (f64, f64),
-        ranged: bool,
         came: Option<(usize, f64)>,
+        first: bool,
     ) -> Around {
         let (by, sides) = match came {
             // Long enough to get over a turning point that is near.
@@ -358,7 +400,7 @@ impl<'a> Way<'a> {
         };
         let (mut on, mut ahead, mut barred) = (Vec::new(), 0.0_f64, None);
         for d in sides {
-            match self.side(at, (by, d), way, ranged) {
+            match self.side(at, (by, d), way, first) {
                 Side::Ahead(p, d) => on.push((p, d)),
                 Side::Behind(most) => ahead = ahead.max(most),
                 Side::Barred(why, most) => {
@@ -368,18 +410,19 @@ impl<'a> Way<'a> {
                 Side::Unknown => return Around::Unknown,
             }
         }
-        let ends = |why, ahead: f64| {
+        let ends = |why, shown| {
             Around::Ends(Stop {
                 why,
-                shown: true,
+                shown,
                 after: at.t(),
-                before: at.t() + way.0 * ahead,
+                before: at.t() + way.0 * (ahead + self.band()),
             })
         };
         match (on.pop(), on.is_empty()) {
             (Some((p, d)), true) => Around::On(p, d),
-            (Some(_), false) => ends(Why::TwoWays, 0.0),
-            (None, _) => ends(barred.unwrap_or(Why::TurnsBack), ahead),
+            // One of them may have to go back a little first, which would make it none.
+            (Some(_), false) => ends(Why::TwoWays, false),
+            (None, _) => ends(barred.unwrap_or(Why::TurnsBack), true),
         }
     }
 
@@ -388,32 +431,29 @@ impl<'a> Way<'a> {
         at: &Station,
         (by, mut d): (usize, f64),
         (dir, to): (f64, f64),
-        ranged: bool,
+        first: bool,
     ) -> Side {
-        let t = self.machine.size();
-        while d.abs() > 1e-9 && self.solved < self.work {
-            match self.step(at, by, at.z[by] + d, ranged) {
+        // Counted in the sense of the drive.
+        let sense = |(lo, hi): (f64, f64)| if dir > 0.0 { (lo, hi) } else { (-hi, -lo) };
+        let of = |n: Num| sense((n.low(), n.high()));
+        // From where it starts the drive may fall back by what is not spoken of: it may be drawn
+        // that far before the place where it turns.
+        let slack = if first { self.band() } else { 0.0 };
+        while d.abs() > 1e-9 && self.pay() {
+            match self.step(at, by, at.z[by] + d) {
                 Ok(p) => {
-                    let gain = p.gain(dir);
-                    let rate = p.rate(t);
-                    let (back, on) = if dir > 0.0 {
-                        (-rate.low(), rate.high())
-                    } else {
-                        (rate.high(), -rate.low())
-                    };
+                    let gain = of(p.gain());
+                    let (least, on) = of(p.rate(self.machine.size()));
                     let short = (to - p.b.t()) * dir > 0.0;
-                    if short && gain.low() > 0.0 && back <= HITCH.min(gain.low()) {
+                    if short && gain.0 > 0.0 && -least <= slack.min(gain.0) {
                         return Side::Ahead(Box::new(p), d);
                     }
-                    if gain.high() < 0.0 && on <= 10.0 * FINE {
-                        return Side::Behind(up(on.max(0.0) + p.a.play[t] + p.b.play[t]));
+                    if gain.1 < 0.0 && on <= 10.0 * FINE {
+                        return Side::Behind(sense(p.gained()).1);
                     }
                 }
-                Err(Fail::Shown(why)) if d.abs() <= FINE => {
-                    // Over so short a piece the drive keeps its rate; twice that is on the safe side.
-                    let rate = proof::direction(&self.machine, &at.z, Some(by));
-                    let most = rate.map_or(0.0, |(v, _)| 2.0 * (v[t] * d).abs());
-                    return Side::Barred(why, up(most + FINE));
+                Err(Fail::Shown(why, gain)) if d.abs() <= FINE => {
+                    return Side::Barred(why, sense(gain).1);
                 }
                 Err(_) => {}
             }

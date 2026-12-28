@@ -1,14 +1,20 @@
 //! The joints of a machine as chains of rigid motions with a radius, and what each coordinate moves.
 
-use super::number::{dot, Num, Rigid};
-use super::Why;
+use super::number::{dot, up, Num, Rigid};
+use super::{Why, SIZE};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::ir::{Design, MechKind};
-use crate::mechanism::{EdgeMotion, FastWalk};
+use crate::mechanism::{near_range, EdgeMotion, FastWalk};
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::{PI, TAU};
 
 /// Rotation rows count as on this arm (mm), as in datum's solver.
 pub(super) const ARM_MM: f64 = 10.0;
+/// Axes this near to each other (mm, rad) count as one line that a body can spin about.
+const ONE_LINE: (f64, f64) = (1e-10, 1e-13);
+
+/// How far past its range a joint counts as inside (mm, rad), as for `E0777`.
+pub(super) const ON_RANGE: f64 = 1e-7;
 
 /// The one way a coordinate moves the frame behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,6 +79,16 @@ impl Chain {
             sign,
             source,
         });
+    }
+
+    /// All its lengths one behind the other.
+    fn reach(&self) -> f64 {
+        let arm = |r: &Rigid| r.0.iter().map(|row| row[3].size()).sum::<f64>();
+        let link = |l: &Link| match l.way {
+            Motion::Along(_) => arm(&l.before) + SIZE.0,
+            Motion::About => arm(&l.before),
+        };
+        self.links.iter().map(link).sum::<f64>() + arm(&self.last)
     }
 
     /// The end of the chain with each coordinate at `at(source)`, and its rates.
@@ -154,6 +170,14 @@ fn gap(m: &Rigid) -> [Num; 6] {
     ]
 }
 
+/// `t` as a rigid motion, its shift within [`SIZE`].
+fn frame(t: &Transform) -> Result<Rigid, Why> {
+    if t.trans.iter().any(|x| x.abs() > SIZE.0) {
+        return Err(Why::Beyond);
+    }
+    Rigid::of(t).ok_or(Why::NoFrame)
+}
+
 /// A driven joint's coordinate as the way's own coordinate `t` goes on: `from + per·t`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Drive {
@@ -166,10 +190,12 @@ pub(super) struct Drive {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Unknown {
     pub(super) joint: usize,
-    pub(super) range: Option<(f64, f64)>,
+    way: Motion,
+    /// `None` also for a pivot with room for a full turn: it is never past that.
+    range: Option<(f64, f64)>,
 }
 
-/// The loops that matter for some members, and the coordinates in them.
+/// All loops of a machine, and the coordinates in them.
 pub(super) struct Machine<'a> {
     design: &'a Design,
     walk: FastWalk,
@@ -183,6 +209,8 @@ pub(super) struct Machine<'a> {
     body: Vec<usize>,
     pub(super) drives: Vec<Drive>,
     loops: Vec<(usize, Chain)>,
+    /// What the gaps leave out: how far the spins that were given away move them.
+    pub(super) hidden: f64,
 }
 
 /// The coordinates of a joint kind in the order they move, `None` for one with no straight or round
@@ -206,14 +234,17 @@ fn root(of: &mut [usize], mut m: usize) -> usize {
 }
 
 impl<'a> Machine<'a> {
-    /// The loops that decide where the members of each of `pairs` are to each other. `drives` are
-    /// held or moved; every other joint goes where the loops put it.
+    /// `drives` are held or moved; every other joint in a loop goes where the loops put it.
     pub(super) fn new(
         design: &'a Design,
         graph: &AssemblyGraph,
         drives: Vec<Drive>,
-        pairs: &[(usize, usize)],
     ) -> Result<Machine<'a>, Why> {
+        let kind = |j: usize| design.mech_joints.get(j).map(|s| s.kind);
+        let moves = |k: MechKind| ways(k).is_some() && k != MechKind::Rest;
+        if let Some(d) = drives.iter().find(|d| !kind(d.joint).is_some_and(moves)) {
+            return Err(Why::Untreated(d.joint));
+        }
         let modeled = crate::mechanism::full_coords(design, &[]);
         let zero: Vec<Vec<f64>> = modeled.iter().map(|q| vec![0.0; q.len()]).collect();
         let walk = FastWalk::build(design, graph, &zero);
@@ -231,6 +262,7 @@ impl<'a> Machine<'a> {
             body: (0..graph.len()).collect(),
             drives,
             loops: Vec::new(),
+            hidden: 0.0,
             walk,
         };
         for e in &m.walk.tree {
@@ -242,7 +274,15 @@ impl<'a> Machine<'a> {
         for k in 0..graph.len() {
             m.body[k] = root(&mut m.body, k);
         }
-        let cuts = m.needed(pairs)?;
+        let mut cuts = Vec::new();
+        for (c, cut) in m.walk.cuts.iter().enumerate() {
+            let mut joints = m.joints_between(cut.member_a, cut.member_b)?;
+            joints.extend(cut.joint);
+            // One without joints cannot move.
+            if !joints.is_empty() {
+                cuts.push((c, joints));
+            }
+        }
         m.give_away_spins(&cuts, &zero);
         for &(c, ref joints) in &cuts {
             for &j in joints {
@@ -251,17 +291,25 @@ impl<'a> Machine<'a> {
                 }
                 m.first.insert(j, m.unknowns.len());
                 let spec = &design.mech_joints[j];
-                for (k, way) in ways(spec.kind).ok_or(Why::Untreated(j))?.iter().enumerate() {
-                    if (k == 0 && m.driven(j)) || (*way == Motion::About && m.spun.contains(&j)) {
+                for (k, &way) in ways(spec.kind).ok_or(Why::Untreated(j))?.iter().enumerate() {
+                    if (k == 0 && m.driven(j)) || (way == Motion::About && m.spun.contains(&j)) {
                         continue;
                     }
                     let range = spec.range.filter(|_| k == 0);
-                    m.unknowns.push(Unknown { joint: j, range });
+                    if range.is_some_and(|(lo, hi)| !(m.fits(j, lo) && m.fits(j, hi))) {
+                        return Err(Why::Beyond);
+                    }
+                    let full = |r: &(f64, f64)| way == Motion::About && r.1 - r.0 >= TAU - ON_RANGE;
+                    let range = range.filter(|r| !full(r));
+                    m.unknowns.push(Unknown {
+                        joint: j,
+                        way,
+                        range,
+                    });
                 }
             }
             let cut = &m.walk.cuts[c];
             let mut chain = Chain::new();
-            let frame = |t: &Transform| Rigid::of(t).ok_or(Why::NoFrame);
             match cut.joint {
                 Some(j) => m.joint(&mut chain, j, false, false)?,
                 None => {
@@ -273,9 +321,39 @@ impl<'a> Machine<'a> {
             chain.fixed(&frame(&cut.f_a)?.inverse());
             m.route(&mut chain, cut.member_a, cut.member_b, &BTreeSet::new())?;
             chain.fixed(&frame(&cut.f_b)?);
+            m.hidden = m.hidden.max(m.slip(&chain).0 + m.slip(&chain).1 * ARM_MM);
             m.loops.push((cut.connector, chain));
         }
         Ok(m)
+    }
+
+    /// Whether a value of joint `j` is within [`SIZE`].
+    pub(super) fn fits(&self, j: usize, x: f64) -> bool {
+        x.abs() <= if self.turns(j) { SIZE.1 } else { SIZE.0 }
+    }
+
+    pub(super) fn turns(&self, j: usize) -> bool {
+        self.kind(j).is_some_and(MechKind::is_angular)
+    }
+
+    /// Whether all coordinates are.
+    pub(super) fn within(&self, z: &[f64]) -> bool {
+        let most = |u: &Unknown| {
+            if u.way == Motion::About {
+                SIZE.1
+            } else {
+                SIZE.0
+            }
+        };
+        self.unknowns.iter().zip(z).all(|(u, x)| x.abs() <= most(u))
+    }
+
+    /// How far (mm, rad) the end of a chain is off by the spins that were given away: a body turned
+    /// back about one of its axes instead of another is off by twice what lies between the two.
+    pub(super) fn slip(&self, chain: &Chain) -> (f64, f64) {
+        let n = self.spinners.len() as f64;
+        let turn = 3.0 * ONE_LINE.1;
+        (up(n * (3.0 * ONE_LINE.0 + turn * chain.reach())), n * turn)
     }
 
     fn kind(&self, j: usize) -> Option<MechKind> {
@@ -319,51 +397,6 @@ impl<'a> Machine<'a> {
             EdgeMotion::Fixed(_) => None,
         };
         Ok(self.edges(a, b)?.into_iter().filter_map(joint).collect())
-    }
-
-    /// The cuts whose loops decide the joints between the members of `pairs`, with the joints in
-    /// each loop: loops that share a joint that is not driven decide each other. A loop with driven
-    /// joints alone counts with those, it says whether they can move.
-    fn needed(&self, pairs: &[(usize, usize)]) -> Result<Vec<(usize, BTreeSet<usize>)>, Why> {
-        let mut needed = BTreeSet::new();
-        for &(a, b) in pairs {
-            needed.append(&mut self.joints_between(a, b)?);
-        }
-        let mut open = Vec::new();
-        for (c, cut) in self.walk.cuts.iter().enumerate() {
-            let mut joints = self.joints_between(cut.member_a, cut.member_b)?;
-            joints.extend(cut.joint);
-            open.push((c, joints));
-        }
-        let mut taken = Vec::new();
-        loop {
-            let (now, later): (Vec<_>, Vec<_>) = open.into_iter().partition(|(_, joints)| {
-                let alone = joints.iter().all(|&j| self.settled(j));
-                let mut open = joints.iter().filter(|&&j| alone || !self.settled(j));
-                open.any(|j| needed.contains(j))
-            });
-            open = later;
-            if now.is_empty() {
-                break;
-            }
-            for (c, joints) in now {
-                needed.extend(joints.iter().filter(|&&j| !self.settled(j)));
-                taken.push((c, joints));
-            }
-        }
-        taken.sort();
-        let coupled = |j: usize| {
-            let c = self.walk.couplings.iter().find(|c| c.pivot == j)?;
-            Some(c.rail)
-        };
-        let treated = |j: &usize| self.kind(*j).is_some_and(|k| ways(k).is_some());
-        match needed
-            .iter()
-            .find(|j| !treated(j) || coupled(**j).is_some())
-        {
-            Some(&j) => Err(Why::Untreated(coupled(j).unwrap_or(j))),
-            None => Ok(taken),
-        }
     }
 
     /// A body whose joints in the loops all turn about one line, undriven and without a range, can
@@ -411,12 +444,12 @@ impl<'a> Machine<'a> {
             turns && !ranged && !self.driven(j)
         };
         let one_line = |side: &[(usize, Transform)]| {
-            let first = side[0].1.inverse();
-            side.iter().all(|(_, f)| {
-                let r = first.compose(f);
+            let near = |e: &Transform, f: &Transform| {
+                let r = e.inverse().compose(f);
                 let off = r.trans[0].abs().max(r.trans[1].abs());
-                off <= 1e-10 && r.rot[0][2].abs().max(r.rot[1][2].abs()) <= 1e-12
-            })
+                off <= ONE_LINE.0 && r.rot[0][2].abs().max(r.rot[1][2].abs()) <= ONE_LINE.1
+            };
+            (side.iter()).all(|(_, e)| side.iter().all(|(_, f)| near(e, f)))
         };
         let mut group: Vec<usize> = (0..self.body.len()).collect();
         let mut still = vec![true; self.body.len()];
@@ -448,10 +481,10 @@ impl<'a> Machine<'a> {
     fn joint(&self, chain: &mut Chain, j: usize, forward: bool, loose: bool) -> Result<(), Why> {
         let kind = self.kind(j).ok_or(Why::Untreated(j))?;
         let list = ways(kind).ok_or(Why::Untreated(j))?;
-        let drive = self.drives.iter().position(|d| d.joint == j);
-        if drive.is_some() && kind == MechKind::Rest {
-            return Err(Why::Untreated(j));
+        if let Some(c) = self.walk.couplings.iter().find(|c| c.pivot == j) {
+            return Err(Why::Untreated(c.rail));
         }
+        let drive = self.drives.iter().position(|d| d.joint == j);
         let mut next = self.first.get(&j).copied();
         let mut moves = Vec::new();
         for (k, &way) in list.iter().enumerate() {
@@ -465,7 +498,7 @@ impl<'a> Machine<'a> {
                 (None, None) => {
                     let range = self.design.mech_joints[j].range.filter(|_| k == 0);
                     let full = match way {
-                        Motion::About => std::f64::consts::PI,
+                        Motion::About => PI,
                         Motion::Along(_) => f64::INFINITY,
                     };
                     let up_to = range.map_or(full, |(lo, hi)| lo.abs().max(hi.abs()));
@@ -475,8 +508,13 @@ impl<'a> Machine<'a> {
             moves.push((way, source));
         }
         if loose {
-            let up_to = std::f64::consts::PI;
-            moves.push((Motion::About, Source::Free { joint: j, up_to }));
+            moves.push((
+                Motion::About,
+                Source::Free {
+                    joint: j,
+                    up_to: PI,
+                },
+            ));
         }
         if !forward {
             moves.reverse();
@@ -495,7 +533,6 @@ impl<'a> Machine<'a> {
         b: usize,
         loose: &BTreeSet<usize>,
     ) -> Result<(), Why> {
-        let frame = |t: &Transform| Rigid::of(t).ok_or(Why::NoFrame);
         for (e, down) in self.edges(a, b)? {
             match &self.walk.tree[e].motion {
                 EdgeMotion::Fixed(t) => {
@@ -531,7 +568,6 @@ impl<'a> Machine<'a> {
             }
         }
         let mut chain = Chain::new();
-        let frame = |t: &Transform| Rigid::of(t).ok_or(Why::NoFrame);
         chain.fixed(&frame(&a.frame)?.inverse());
         self.route(&mut chain, a.member, b.member, &loose)?;
         chain.fixed(&frame(&b.frame)?);
@@ -547,6 +583,14 @@ impl<'a> Machine<'a> {
         self.unknowns.get(i).copied()
     }
 
+    /// The range of unknown `i` in the turn that `x` is in, where datum reads it, with its joint.
+    pub(super) fn range(&self, i: usize, x: f64) -> Option<(usize, (f64, f64))> {
+        let u = self.unknowns.get(i)?;
+        let (lo, hi) = u.range?;
+        let turns = x - near_range(&self.design.mech_joints[u.joint], x);
+        Some((u.joint, (lo + turns, hi + turns)))
+    }
+
     pub(super) fn equations(&self) -> usize {
         6 * self.loops.len()
     }
@@ -554,6 +598,17 @@ impl<'a> Machine<'a> {
     /// The connector whose loop equation `row` belongs to.
     pub(super) fn connector(&self, row: usize) -> Option<usize> {
         self.loops.get(row / 6).map(|(c, _)| *c)
+    }
+
+    /// The loop that is turned by more than a quarter turn with the coordinates at `z`, or may be:
+    /// its crosswise gaps say nothing then. `true`: it is, everywhere.
+    pub(super) fn turned(&self, z: &[Num]) -> Option<(usize, bool)> {
+        self.loops.iter().find_map(|(c, chain)| {
+            let (end, _) = chain.end(|s| self.value(z, s));
+            // 1 + 2·cos of the turn.
+            let trace = end.0[0][0] + end.0[1][1] + end.0[2][2];
+            (trace.low() <= 1.0).then_some((*c, trace.high() < 1.0))
+        })
     }
 
     pub(super) fn value(&self, z: &[Num], s: Source) -> Num {

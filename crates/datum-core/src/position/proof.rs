@@ -1,18 +1,16 @@
 //! One piece of a way: that the loops close all along it, in one way only, and how near to a
 //! straight line between its ends the coordinates stay. The argument is in [`super`].
 
-use super::chain::{Machine, ARM_MM};
+use super::chain::{Machine, ARM_MM, ON_RANGE};
 use super::number::{dot, up, Num, HALF};
 use super::Why;
 use nalgebra::DMatrix;
 
-/// A loop counts as closed with every gap below this (mm, turns on [`ARM_MM`]): twice what datum's
+/// Poses with every gap below this (mm, turns on [`ARM_MM`]) are held, too: twice what datum's
 /// solver leaves, as it measures the gaps in directions turned a little.
 const SOLVED: f64 = 2e-6;
 /// The gaps a loop may show and be called closed, as `E0776` has it (mm, rad).
 const CLOSED: (f64, f64) = (1e-3, 1e-6);
-/// How far past its range a joint counts as inside, as for `E0777`.
-const ON_RANGE: f64 = 1e-7;
 const NEWTON_STEPS: usize = 12;
 
 /// A solved position.
@@ -22,7 +20,7 @@ pub(super) struct Station {
     pub(super) z: Vec<f64>,
     /// How far each is at most from the pose in which the loops close.
     pub(super) err: Vec<f64>,
-    /// How far from any pose of this branch with the loops closed to [`SOLVED`].
+    /// How far from any pose of this branch with the gaps that are let in.
     pub(super) play: Vec<f64>,
 }
 
@@ -42,8 +40,11 @@ pub(super) struct Piece {
     pub(super) by: usize,
     pub(super) off: Vec<f64>,
     pub(super) bend: Vec<f64>,
-    /// The largest gap the equations not solved for can show.
-    pub(super) gap: f64,
+    /// The equations solved for, in order.
+    pub(super) rows: Vec<usize>,
+    /// How far from the coordinates with `rows` closed those can be that share the gaps among all
+    /// equations.
+    pub(super) share: Vec<f64>,
     /// How much of what the proof can bear this length takes: it grows with the length.
     pub(super) load: f64,
 }
@@ -84,16 +85,25 @@ impl Piece {
         }
     }
 
-    /// How far the drive gets from end to end, counted in the sense `dir`.
-    pub(super) fn gain(&self, dir: f64) -> Num {
-        let t = |s: &Station| Num::within(s.t(), s.err.last().copied().unwrap_or(0.0));
-        (t(&self.b) - t(&self.a)) * Num::exact(dir)
-    }
-
     /// How much coordinate `i` gains over the piece per `x`.
     pub(super) fn rate(&self, i: usize) -> Num {
         let d = Num::exact(self.b.z[i]) - Num::exact(self.a.z[i]);
         Num::within(d.c, up(d.r + self.bend[i]))
+    }
+
+    /// How much the drive gains from `a` to `b`.
+    pub(super) fn gain(&self) -> Num {
+        let t = |s: &Station| Num::within(s.t(), s.err.last().copied().unwrap_or(0.0));
+        t(&self.b) - t(&self.a)
+    }
+
+    /// The least and the most it has gained since `a` anywhere on the piece, for every pose that is
+    /// held.
+    pub(super) fn gained(&self) -> (f64, f64) {
+        let play = |s: &Station| s.play.last().copied().unwrap_or(0.0);
+        let play = up(play(&self.a) + play(&self.b));
+        let rate = self.rate(self.a.z.len() - 1);
+        (rate.low().min(0.0) - play, rate.high().max(0.0) + play)
     }
 }
 
@@ -104,8 +114,9 @@ pub(super) enum Fail {
     TooLong,
     /// Nothing is known about this alone, a shorter one may do.
     Unsure(Why),
-    /// The way there is proven, and that the machine does not get there.
-    Shown(Why),
+    /// The way there is proven, and that the machine does not get there. How far the drive gets
+    /// before, at the least and at the most.
+    Shown(Why, (f64, f64)),
 }
 
 /// Equations and unknowns taken one after the other where the matrix is largest, each column on its
@@ -308,50 +319,24 @@ fn allowed(row: usize) -> f64 {
     }
 }
 
-/// The start of a way: the pose with all loops closed nearest to `z0`, the only one between the two.
-pub(super) fn start(m: &Machine, z0: &[f64]) -> Result<Station, Fail> {
-    let first = start_by(m, z0, Some(z0.len() - 1));
-    match first {
-        Err(Fail::TooLong) => start_by(m, z0, None),
-        found => found,
-    }
+/// The connector of a loop with gaps of `size`, by rows, that datum does not call closed: it
+/// measures the length of the shift and the turn, which is the length of the three turns.
+fn open(m: &Machine, size: &[f64]) -> Option<usize> {
+    let length = |r: &[f64]| r.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let open = |g: &[f64]| length(&g[..3]) > allowed(0) || length(&g[3..]) > allowed(3);
+    let l = size.chunks_exact(6).position(open)?;
+    m.connector(6 * l)
 }
 
-fn start_by(m: &Machine, z0: &[f64], by: Option<usize>) -> Result<Station, Fail> {
-    let n = z0.len();
-    let (z, by) = newton(m, z0.to_vec(), by).ok_or(Fail::TooLong)?;
-    let point: Vec<Num> = z.iter().map(|x| Num::exact(*x)).collect();
-    let (f, jac) = m.gaps(&point);
-    let basis = Basis::of(&jac, m.equations(), n, Some(by)).ok_or(Fail::TooLong)?;
-    let base = sizes(basis.solve(|i| f[i]));
-    let play = sizes(basis.solve(|_| Num::within(0.0, SOLVED)));
-    let far = |j: usize| (z[j] - z0[j]).abs();
-    let room: Vec<f64> = (basis.cols.iter().enumerate())
-        .map(|(k, &j)| up(2.0 * far(j) + 4.0 * (base[k] + play[k])))
-        .collect();
-    let mut around = point.clone();
-    for (&j, r) in basis.cols.iter().zip(&room) {
-        around[j].r = *r;
-    }
-    let area = Region::over(m, &basis, &around);
-    let add: Vec<f64> = base.iter().zip(&play).map(|(b, p)| b + p).collect();
-    if !below(&add, &area.lost(&room), &room) || far(by) > 0.0 {
-        return Err(Fail::TooLong);
-    }
-    let (mut err, mut wide) = (vec![0.0; n], vec![0.0; n]);
-    let tight = area.solve(&base, &room);
-    let loose = area.solve(&add, &room);
-    for (k, &j) in basis.cols.iter().enumerate() {
-        (err[j], wide[j]) = (tight[k], loose[k]);
-    }
-    for (i, f) in f.iter().enumerate() {
-        let e: f64 = (0..n).map(|j| area.jac[i * n + j].size() * err[j]).sum();
-        if Num::within(f.c, up(f.r + e)).size() > allowed(i) {
-            let why = Why::Open(m.connector(i).unwrap_or(0));
-            return Err(Fail::Shown(why));
-        }
-    }
-    Ok(Station { z, err, play: wide })
+/// The gaps with `f` at a pose of the area, `wide` around it: the most and the least they show.
+fn gaps_near(area: &Region, f: &[Num], wide: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let near = |(i, f): (usize, &Num)| {
+        let row = area.jac[i * area.n..].iter().zip(wide);
+        let e: f64 = row.map(|(j, w)| j.size() * w).sum();
+        let v = Num::within(f.c, up(f.r + e));
+        (v.size(), v.low().max(-v.high()).max(0.0))
+    };
+    f.iter().enumerate().map(near).unzip()
 }
 
 /// `add + lost < room`, everywhere.
@@ -360,27 +345,77 @@ fn below(add: &[f64], lost: &[f64], room: &[f64]) -> bool {
     all.all(|((a, l), r)| up(a + l) < *r)
 }
 
+/// The start of a way: the pose with all loops closed nearest to `z0`, the only one between the two.
+/// Coordinate `by` stays, or one that is picked.
+pub(super) fn start(m: &Machine, z0: &[f64], by: Option<usize>) -> Result<Station, Fail> {
+    let n = z0.len();
+    let (z, by) = newton(m, z0.to_vec(), by).ok_or(Fail::TooLong)?;
+    let point: Vec<Num> = z.iter().map(|x| Num::exact(*x)).collect();
+    let (f, jac) = m.gaps(&point);
+    let basis = Basis::of(&jac, m.equations(), n, Some(by)).ok_or(Fail::TooLong)?;
+    let base = sizes(basis.solve(|i| f[i]));
+    let far = |j: usize| (z[j] - z0[j]).abs();
+    let whole = |v: Vec<f64>| {
+        let mut all = vec![0.0; n];
+        basis.cols.iter().zip(v).for_each(|(&j, v)| all[j] = v);
+        all
+    };
+    // First with the gaps the solver leaves, then, where a loop is open, with all that count as
+    // closed: is it open for each of those?
+    let mut doubt = Fail::TooLong;
+    for wide in [false, true] {
+        let let_in = |i| if wide { allowed(i) } else { SOLVED + m.hidden };
+        let play = sizes(basis.solve(|i| Num::within(0.0, let_in(i))));
+        let room: Vec<f64> = (basis.cols.iter().enumerate())
+            .map(|(k, &j)| up(2.0 * far(j) + 4.0 * (base[k] + play[k])))
+            .collect();
+        let mut around = point.clone();
+        for (&j, r) in basis.cols.iter().zip(&room) {
+            around[j].r = *r;
+        }
+        let area = Region::over(m, &basis, &around);
+        let add: Vec<f64> = base.iter().zip(&play).map(|(b, p)| b + p).collect();
+        if !below(&add, &area.lost(&room), &room) || far(by) > 0.0 {
+            return Err(doubt);
+        }
+        let shown = |c| Fail::Shown(Why::Open(c), (0.0, 0.0));
+        match m.turned(&around) {
+            Some((c, true)) => return Err(shown(c)),
+            Some((c, false)) => return Err(Fail::Unsure(Why::Open(c))),
+            None => {}
+        }
+        let (err, play) = (
+            whole(area.solve(&base, &room)),
+            whole(area.solve(&add, &room)),
+        );
+        if wide {
+            let c = open(m, &gaps_near(&area, &f, &play).1);
+            return Err(c.map_or(doubt, shown));
+        }
+        match open(m, &gaps_near(&area, &f, &err).0) {
+            Some(c) => doubt = Fail::Unsure(Why::Open(c)),
+            None => return Ok(Station { z, err, play }),
+        }
+    }
+    Err(doubt)
+}
+
 /// Prove the piece from `a` to the pose `z` (loops closed as well as can be), numbered by `by`.
-/// `ranged`: the undriven joints have to stay in their ranges.
-pub(super) fn piece(
-    m: &Machine,
-    a: &Station,
-    z: Vec<f64>,
-    by: usize,
-    ranged: bool,
-) -> Result<Piece, Fail> {
+pub(super) fn piece(m: &Machine, a: &Station, z: Vec<f64>, by: usize) -> Result<Piece, Fail> {
     let n = z.len();
+    let still = vec![0.0; n];
     let mut p = Piece {
         a: a.clone(),
         b: Station {
             z,
-            err: vec![0.0; n],
-            play: vec![0.0; n],
+            err: still.clone(),
+            play: still.clone(),
         },
         by,
-        off: vec![0.0; n],
-        bend: vec![0.0; n],
-        gap: 0.0,
+        off: still.clone(),
+        bend: still.clone(),
+        rows: Vec::new(),
+        share: still,
         load: 0.0,
     };
     let k = n - 1;
@@ -409,13 +444,14 @@ pub(super) fn piece(
         return Err(Fail::TooLong);
     }
     let mut room: Vec<f64> = vec![0.0; k];
-    // The gaps the poses may show: what the solver leaves, or what the equations left over show.
-    let mut open = (SOLVED, SOLVED);
-    for round in 0..6 {
-        let play = sizes(basis.solve(|i| {
-            let most = if i % 6 < 3 { open.0 } else { open.1 };
-            Num::within(0.0, most)
-        }));
+    // The gaps the poses may show: what the solver leaves, what the equations left over show, or,
+    // where a loop is open, all that counts as closed: is it open at the end for each of those?
+    let mut let_in = SOLVED + m.hidden;
+    let mut wide: Option<usize> = None;
+    let fail = |wide: Option<usize>| wide.map_or(Fail::TooLong, |c| Fail::Unsure(Why::Open(c)));
+    for round in 0..8 {
+        let most = |i| if wide.is_some() { allowed(i) } else { let_in };
+        let play = sizes(basis.solve(|i| Num::within(0.0, most(i))));
         for (k, r) in room.iter_mut().enumerate() {
             let want = 2.0 * line[k] + 4.0 * play[k] + 2.0 * known[k];
             *r = r.max(up(want));
@@ -431,8 +467,8 @@ pub(super) fn piece(
         let part = up((lost.iter().zip(&room)).fold(0.0_f64, |m, (l, r)| m.max(l / r)));
         let fits = below(&along, &lost, &room) && below(&known, &vec![0.0; k], &room);
         if !(fits && part < 0.9) {
-            if round > 2 || part.is_nan() || part >= 8.0 {
-                return Err(Fail::TooLong);
+            if round > 4 || part.is_nan() || part >= 8.0 {
+                return Err(fail(wide));
             }
             // The coordinates lean on each other: more room where the others need it.
             for (r, (a, l)) in room.iter_mut().zip(along.iter().zip(&lost)) {
@@ -458,77 +494,61 @@ pub(super) fn piece(
             (p.a.play[j], p.b.play[j]) = (plays[0][k], plays[1][k]);
         }
         (p.a.err[by], p.a.play[by]) = (0.0, 0.0);
-        let (gap, row) = left_over(m, &p, &basis, &area, [&f0, &f1])?;
-        p.gap = gap.0.max(gap.1);
         p.load = 2.0 * part;
-        if gap.0 > CLOSED.0 || gap.1 > CLOSED.1 * ARM_MM {
-            return Err(Fail::Unsure(Why::Open(m.connector(row).unwrap_or(0))));
+        if let Some(c) = wide {
+            let there = open(m, &gaps_near(&area, &f1, &p.b.play).1);
+            let shown = there.map(|c| Fail::Shown(Why::Open(c), p.gained()));
+            return Err(shown.unwrap_or(fail(Some(c))));
         }
-        if gap.0 <= open.0 && gap.1 <= open.1 {
-            if ranged {
-                in_range(m, &p)?;
+        let gaps = left_over(&p, &basis, &area, [&f0, &f1]);
+        let all = up(gaps.iter().map(|g| g * g).sum::<f64>().sqrt());
+        wide = open(m, &gaps);
+        if wide.is_none() && all <= let_in {
+            let shared = sizes(basis.solve(|_| Num::within(0.0, up(all + m.hidden))));
+            for (&j, s) in basis.cols.iter().zip(area.solve(&shared, &room)) {
+                p.share[j] = s;
             }
+            p.rows = basis.rows.clone();
+            p.rows.sort_unstable();
             return Ok(p);
         }
-        open = (open.0.max(2.0 * gap.0), open.1.max(2.0 * gap.1));
+        let_in = let_in.max(2.0 * all);
     }
-    Err(Fail::TooLong)
+    Err(fail(wide))
 }
 
-/// The largest gaps (shifts, turns) of the equations that were not solved for, along the piece, and
-/// the row of the worst. `Shown` where one is open at the end.
-fn left_over(
-    m: &Machine,
-    p: &Piece,
-    basis: &Basis,
-    area: &Region,
-    [f0, f1]: [&[Num]; 2],
-) -> Result<((f64, f64), usize), Fail> {
-    let n = p.b.z.len();
-    let rates: Vec<Num> = (0..n).map(|j| p.rate(j)).collect();
-    let (mut gap, mut worst) = ((0.0_f64, 0.0_f64), (0.0, 0));
-    for i in (0..m.equations()).filter(|i| !basis.rows.contains(i)) {
-        let at = |f: &Num, err: &[f64]| {
-            let e: f64 = (0..n).map(|j| area.jac[i * n + j].size() * err[j]).sum();
-            Num::within(f.c, up(f.r + e))
-        };
-        let any = at(&f1[i], &p.b.play);
-        if any.low() > allowed(i) || any.high() < -allowed(i) {
-            return Err(Fail::Shown(Why::Open(m.connector(i).unwrap_or(0))));
-        }
-        let (start, end) = (at(&f0[i], &p.a.err), at(&f1[i], &p.b.err));
+/// The most the equations that were not solved for show along the piece, by rows, 0 for the others.
+fn left_over(p: &Piece, basis: &Basis, area: &Region, [f0, f1]: [&[Num]; 2]) -> Vec<f64> {
+    let rates: Vec<Num> = (0..area.n).map(|j| p.rate(j)).collect();
+    let (start, _) = gaps_near(area, f0, &p.a.err);
+    let (end, _) = gaps_near(area, f1, &p.b.err);
+    let row = |i: usize| {
         let way = area.row(i, &rates).size() / 2.0;
-        let most = up(start.size().max(end.size()) + way);
-        let to = if i % 6 < 3 { &mut gap.0 } else { &mut gap.1 };
-        *to = to.max(most);
-        if most / allowed(i) > worst.0 {
-            worst = (most / allowed(i), i);
-        }
-    }
-    Ok((gap, worst.1))
+        up(start[i].max(end[i]) + way)
+    };
+    let left = |i: usize| if basis.rows.contains(&i) { 0.0 } else { row(i) };
+    (0..f0.len()).map(left).collect()
 }
 
 /// Whether the undriven joints stay in their ranges. A joint that only goes one way is farthest out
 /// at an end, any other at most half its rate farther than there.
-fn in_range(m: &Machine, p: &Piece) -> Result<(), Fail> {
+pub(super) fn in_range(m: &Machine, p: &Piece) -> Result<(), Fail> {
+    if let Some(joint) = past(m, &p.b) {
+        return Err(Fail::Shown(Why::PastRange(joint), p.gained()));
+    }
     for i in 0..m.size() {
-        let Some((joint, (lo, hi))) = m.unknown(i).and_then(|u| Some((u.joint, u.range?))) else {
+        let Some((joint, (lo, hi))) = m.range(i, p.a.z[i]) else {
             continue;
         };
         let (a, b) = (
             Num::within(p.a.z[i], p.a.err[i]),
             Num::within(p.b.z[i], p.b.err[i]),
         );
-        let any = Num::within(p.b.z[i], p.b.play[i]);
-        if any.low() > hi + ON_RANGE || any.high() < lo - ON_RANGE {
-            return Err(Fail::Shown(Why::PastRange(joint)));
-        }
         let rate = p.rate(i);
         let one_way = rate.low() >= 0.0 || rate.high() <= 0.0;
         let more = if one_way { 0.0 } else { rate.size() / 2.0 };
-        if up(a.high().max(b.high()) + more) > hi + ON_RANGE
-            || a.low().min(b.low()) - up(more) < lo - ON_RANGE
-        {
+        let (least, most) = (a.low().min(b.low()) - more, a.high().max(b.high()) + more);
+        if most > hi + ON_RANGE || least < lo - ON_RANGE {
             return Err(Fail::Unsure(Why::PastRange(joint)));
         }
     }
@@ -538,10 +558,9 @@ fn in_range(m: &Machine, p: &Piece) -> Result<(), Fail> {
 /// The first undriven joint that is past its range at `s`.
 pub(super) fn past(m: &Machine, s: &Station) -> Option<usize> {
     (0..m.size()).find_map(|i| {
-        let u = m.unknown(i)?;
-        let (lo, hi) = u.range?;
+        let (joint, (lo, hi)) = m.range(i, s.z[i])?;
         let at = Num::within(s.z[i], s.play[i]);
-        (at.low() > hi + ON_RANGE || at.high() < lo - ON_RANGE).then_some(u.joint)
+        (at.low() > hi + ON_RANGE || at.high() < lo - ON_RANGE).then_some(joint)
     })
 }
 
