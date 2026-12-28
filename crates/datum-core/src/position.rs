@@ -36,7 +36,8 @@
 //!    `g`, so the poses that share the gaps among all rows, as the solver's do, are held too.
 //! 5. At `b` the same with `p(1)` alone gives how near the solved position is to the true one. That
 //!    small box has to be inside `B` of the next piece. So the way is one from the drawing on, also
-//!    where the next piece uses other rows or another `by`.
+//!    where the next piece uses other rows or another `by`: with another `by` the box is not on one
+//!    slice, and the next piece is proven that much longer at its ends.
 //!
 //! *The first position* is the only one in a box that holds the pose as drawn (`proof::start`).
 //!
@@ -44,6 +45,8 @@
 //! range there; the drive turns back: numbered by another coordinate the way goes on, and `t` is
 //! behind again at the end of a piece it left forward, so pushing the drive on ends in between. If
 //! the way starts at such a place both sides count, and one that a range bars at once does not.
+//! Not proven there: that the drive does not fall back in the first piece away from it, by at most
+//! `HITCH`; every pose of the piece is held all the same.
 //! Where no `by` works two ways may meet, and the proof ends undecided.
 
 mod chain;

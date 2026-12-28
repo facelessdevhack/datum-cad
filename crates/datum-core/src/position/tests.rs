@@ -303,7 +303,7 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
     let t = way.machine.size();
     // Every joint on every piece, unwound from the drawn pose on.
     for up in [false, true] {
-        let mut last = vec![0.0; 4];
+        let mut last = [0.0; 4];
         let list: Vec<&Piece> = if up {
             way.pieces.iter().filter(|p| p.b.t() > 0.0).collect()
         } else {
@@ -323,12 +323,12 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
                     tally.wrong(l, format!("no pose at {}", on(t)));
                     return;
                 };
-                for i in 0..t {
+                for (i, &wide) in p.off.iter().enumerate().take(t) {
                     let j = way.machine.unknown(i).expect("an unknown").joint;
                     // A slide's turn comes behind its travel, or alone where that is driven.
                     let before = i.checked_sub(1).and_then(|i| way.machine.unknown(i));
                     if j == l.drive() || before.map(|u| u.joint) == Some(j) {
-                        if on(i).abs() > p.off[i] {
+                        if on(i).abs() > wide {
                             tally.wrong(l, format!("joint {j} turns by {}", on(i)));
                         }
                         continue;
@@ -342,8 +342,8 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
                     last[j] = want;
                     let off = (want - on(i)).abs();
                     // What the formula itself rounds, and the drawing in 12 digits.
-                    if off > p.off[i] + NEAR {
-                        let why = format!("joint {j} at {}: {off:e} > {:e}", on(t), p.off[i]);
+                    if off > wide + NEAR {
+                        let why = format!("joint {j} at {}: {off:e} > {wide:e}", on(t));
                         tally.wrong(l, why);
                         return;
                     }
@@ -409,7 +409,14 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
         let far = 0.05_f64.to_radians();
         e.least.seen - e.least.bound <= far && e.greatest.bound - e.greatest.seen <= far
     };
-    let distance = way.distance(&a, &b, window, good).expect("a distance");
+    let distance = match way.distance(&a, &b, window, good) {
+        Ok(distance) => distance,
+        // The window ends where the drive turns back.
+        Err(why) => {
+            tally.undecided.push((why, window.0));
+            return;
+        }
+    };
     let angle = way.angle(&a, &b, window, near).expect("an angle");
     tally.others[1] += clock.elapsed().as_secs_f64();
     tally.tight += usize::from(good(&distance) && near(&angle));

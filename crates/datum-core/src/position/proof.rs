@@ -405,7 +405,7 @@ pub(super) fn piece(
     let known: Vec<f64> = (basis.cols.iter())
         .map(|&j| up(a.play[j] + more * chord[j].size()))
         .collect();
-    if !(0.5 + more <= HALF) {
+    if more.is_nan() || 0.5 + more > HALF {
         return Err(Fail::TooLong);
     }
     let mut room: Vec<f64> = vec![0.0; k];
@@ -431,7 +431,7 @@ pub(super) fn piece(
         let part = up((lost.iter().zip(&room)).fold(0.0_f64, |m, (l, r)| m.max(l / r)));
         let fits = below(&along, &lost, &room) && below(&known, &vec![0.0; k], &room);
         if !(fits && part < 0.9) {
-            if round > 2 || !(part < 8.0) {
+            if round > 2 || part.is_nan() || part >= 8.0 {
                 return Err(Fail::TooLong);
             }
             // The coordinates lean on each other: more room where the others need it.
