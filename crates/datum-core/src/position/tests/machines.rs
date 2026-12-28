@@ -15,7 +15,7 @@ fn home() -> f64 {
 
 /// A platform on two cranks whose pins on the ground are 80 mm apart, the second one `low` below
 /// the first. Its length is what the first station asks for; the platform's pins are `gap` apart.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Carrier {
     low: f64,
     gap: f64,
@@ -140,6 +140,50 @@ fn a_carrier_is_judged_alike_however_it_is_drawn() {
             );
         }
     }
+}
+
+// Value: protects=machines whose loop closes badly as drawn (a link up to 1 mm too long or too short, a
+// bearing up to 1 mm off), drawn anywhere on their way, by the plane formula; fails_when=the first
+// pose is not found, or is another one than that beside the drawing.
+#[test]
+fn a_loop_that_is_drawn_open_is_closed_first() {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let (mut asked, mut open) = (0, Vec::new());
+    for _ in 0..rounds(25) {
+        let l = Carrier {
+            low: random.between(-1.0, 1.0),
+            gap: random.between(79.0, 81.0),
+            drawn: random.between(PI - home(), home()),
+        };
+        let mut more = String::new();
+        let mut want = Vec::new();
+        for (place, to, angle) in [("start", "HOME", home()), ("end", "END", PI - home())] {
+            let (off, turn) = l.off(angle);
+            for (word, value, unit) in [
+                ("point_distance", off[0].hypot(off[1]), "mm"),
+                ("frame_angle", turn.abs().to_degrees(), "deg"),
+            ] {
+                for (by, kept) in [(0.001, true), (-0.001, false)] {
+                    let limit = value + by;
+                    if limit > 0.0 {
+                        more += &ask(&format!(
+                            "{word}({place}, c_on, (one, two, {to})) <= {limit:.9}{unit}"
+                        ));
+                        want.push(kept);
+                    }
+                }
+            }
+        }
+        for (v, kept) in verdicts(&l.source(&more)).iter().zip(want) {
+            asked += 1;
+            assert_ne!(v.status, if kept { Fail } else { Pass }, "{l:?}: {v:?}");
+            if v.status == Indeterminate {
+                open.push(format!("{l:?}: {}", v.detail));
+            }
+        }
+    }
+    println!("{asked} asked, {} open", open.len());
+    assert!(open.is_empty(), "{} of {asked}: {open:#?}", open.len());
 }
 
 // Value: protects=a platform that is right at both stations and turned between them;

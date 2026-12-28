@@ -532,16 +532,16 @@ impl Assembly<'_> {
     fn along(&self, ask: &Ask, drive: (usize, (f64, f64)), held: &[(usize, f64)]) -> Told {
         let (j, (lo, hi)) = drive;
         let stop = |s: &Stop, end: f64| {
-            let status = match s.shown {
-                true => Status::Fail,
-                false => Status::Indeterminate,
+            let (status, gets) = match s.shown {
+                true => (Status::Fail, "does not get to"),
+                false => (Status::Indeterminate, "is not shown to get to"),
             };
             let to = Shown::of(&self.design, j);
             Told {
                 status,
                 value: None,
                 detail: format!(
-                    "{} is not shown to get to {}, only to {}: {}",
+                    "{} {gets} {}, only to {}: {}",
                     self.sides(j),
                     to.text(end),
                     to.text(s.after),
@@ -557,14 +557,14 @@ impl Assembly<'_> {
             }) => return Told::open(self.why(why)),
             Err(s) => {
                 // (Several drives may get there one after the other.)
-                let status = match s.shown && held.is_empty() {
-                    true => Status::Fail,
-                    false => Status::Indeterminate,
+                let (status, gets) = match s.shown && held.is_empty() {
+                    true => (Status::Fail, "does not get"),
+                    false => (Status::Indeterminate, "is not shown to get"),
                 };
                 let mut stands: Vec<String> = held.iter().map(|&(k, v)| self.at(k, v)).collect();
                 stands.push(self.at(j, 0.0_f64.clamp(lo, hi.max(lo))));
                 let detail = format!(
-                    "the machine is not shown to get from the drawing to where {}: {}",
+                    "the machine {gets} from the drawing to where {}: {}",
                     stands.join(" and "),
                     self.why(s.why)
                 );
