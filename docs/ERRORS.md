@@ -1912,6 +1912,28 @@ turning(hole))` when the hole's part turns, `turning(hole, thread)` when either 
 block), so the part that really turns is never swept. **Fix:** drop `turning(hole)`, or write
 `turning(hole, thread)` (which silences it).
 
+#### W0773 — nothing says which way a linkage is built (warning)
+On the way from the pose the parts are drawn in to the `at` values the linkage comes to a pose with
+two ways on: a parallelogram with all its bars in one line goes on parallel or folds over. Or it
+could not be followed further than some pose: its loops open before the `at`, bars of one length come
+to lie on each other, or the way is too long. The machine that is checked, built and exported is the
+one datum took; the source does not say that it is the one meant. The warning stands at the joint with
+the `at` and names its value where that is.
+**Fix:** draw the parts past that pose already, the way they are to stand (turn the locators, not only
+the `at`). Of several linkages with such an `at` in one machine only the first is named.
+
+#### W0776 — a loop that can move is not closed as it is drawn (warning)
+With every joint at its modeled pose the loop is apart, and datum moved a part of it by more than
+0.001 mm to close it. As the loop can still move, other poses would close it as well, and nothing
+says that this one is meant: no joint of the loop has an `at`, and no spring, stop or load settles
+it. The warning names the parts of the loop, the one that was moved most and by how much.
+**Fix:** draw the loop closed (a pin spacing that differs between two parts is the usual cause), or
+end the call as the warning gives it: with the position datum took the pose stays the same. A pivot
+without a range needs one for that; give the one it is to move in. A loop with several motions needs
+as many positions, each given at its joint. Where one call makes several joints (in a function or a
+loop) that need different positions, the warning gives no end to paste, as it would move the others
+too: pass the position in as a parameter.
+
 #### W0786 — a `rest`'s contact is not proven (warning; exit 3)
 The separation of a `rest`'s support and part could not be measured (no kernel, an unbuilt part),
 or a gap was measured only on geometry the views thin and not confirmed on the real-or-larger
