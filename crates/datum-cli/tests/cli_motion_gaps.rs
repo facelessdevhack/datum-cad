@@ -232,7 +232,7 @@ fn a_sample_just_under_two_millimetres_is_not_denied() {
     }
 }
 
-// Value: protects=the record of a requirement never says more of the gap than is known between the samples: a shoe passes a rib at 1.999 mm between two samples that are 2.01 mm over the bed; fails_when="no sample nearer than 2mm" is written as a gap of 2 mm at least; why_new=as above; seam=Nearest::Beyond to Way::record; no_claim=none
+// Value: protects=the records of a requirement and of a moving pair never say more of the gap than is known between the samples: a shoe passes a rib at 1.999 mm between two samples that are 2.01 mm over the bed; fails_when="no sample nearer than 2mm" is written as a gap of 2 mm at least; why_new=as above; seam=Nearest::Beyond to Way::record and Machine::pair; no_claim=none
 #[test]
 fn the_record_does_not_take_the_samples_for_the_way() {
     let source = slide(
@@ -250,6 +250,19 @@ fn the_record_does_not_take_the_samples_for_the_way() {
         let record: serde_json::Value = serde_json::from_str(record).unwrap();
         let bound = &record["on_the_way"][0]["gap_at_least_mm"];
         assert!(bound.as_f64().is_none_or(|b| b <= 1.999 + 1e-6), "{record}");
+
+        // The record of the motion says the same of the pair.
+        let motion = (text.lines())
+            .find(|l| l.contains("\"kind\":\"motion\""))
+            .unwrap_or_else(|| panic!("{text}"));
+        let motion: serde_json::Value = serde_json::from_str(motion).unwrap();
+        let pairs = motion["pairs"].as_array().unwrap();
+        let pair = (pairs.iter())
+            .find(|p| p["a"] == "car" && p["b"] == "bed")
+            .unwrap_or_else(|| panic!("{motion}"));
+        let of_pair = pair["gap_at_least_mm"].as_f64();
+        assert!(of_pair.is_none_or(|b| b <= 1.999 + 1e-6), "{pair}");
+        assert_eq!(of_pair, bound.as_f64(), "{pair}");
     }
 }
 

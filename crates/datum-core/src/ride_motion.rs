@@ -638,6 +638,7 @@ fn group_relatives(
     let n = graph.parts.len();
     let root = setup.links[k];
     let chain_joints: Vec<usize> = setup.joints.iter().map(|j| j.connector).collect();
+    let stacked = crate::stack_height::Heights::of(design, graph);
     let mut rel: Vec<Option<Transform>> = vec![None; n];
     rel[root] = Some(Transform::IDENTITY);
     let mut queue = std::collections::VecDeque::from([root]);
@@ -669,6 +670,7 @@ fn group_relatives(
                 cur,
                 other,
                 &[],
+                &stacked,
             )));
             queue.push_back(other);
         }

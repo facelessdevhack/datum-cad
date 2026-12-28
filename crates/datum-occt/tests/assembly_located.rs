@@ -34,6 +34,7 @@ fn example_source() -> String {
 }
 
 fn design_of(src: &str) -> Design {
+    datum_occt::measure_stacks();
     let r = compile(src);
     assert!(r.accepted(), "front end rejected: {:?}", r.diagnostics);
     r.design.expect("an IR")

@@ -6,7 +6,7 @@ use datum_core::diag::Severity;
 use datum_core::discharge::Status;
 use datum_core::ir::MechKind;
 use datum_core::machine::Displacement;
-use datum_core::motion_check::{MotionReport, Nearest, SteppedPose, Sweep, GAP_MM, NO_REST};
+use datum_core::motion_check::{MotionReport, Nearest, SteppedPose, Sweep, NO_REST};
 use serde_json::{json, Value};
 
 use super::{exact, exact_all, status, Body, Machine, Scale};
@@ -194,8 +194,9 @@ impl Machine<'_> {
         // Smallest seen and where, and what it is nowhere below.
         let (seen, at, least) = match gap.map(|g| g.nearest) {
             Some(Nearest::Seen { gap, at, least }) => (Some(gap), Some(at), Some(least)),
-            Some(Nearest::Beyond { .. }) => (None, None, Some(GAP_MM)),
-            Some(Nearest::Unmeasured { least }) => (None, None, Some(least).filter(|l| *l > 0.0)),
+            Some(Nearest::Beyond { least } | Nearest::Unmeasured { least }) => {
+                (None, None, Some(least).filter(|l| *l > 0.0))
+            }
             None => (None, None, None),
         };
         if verdict == Status::Pass && in_text.is_some_and(|told| !told.contains(&(a, b))) {

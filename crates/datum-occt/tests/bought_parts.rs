@@ -11,6 +11,7 @@ use datum_occt::OcctBackend;
 
 /// The insertion order of `src` and its mounting instructions, on the view the commands search.
 fn mounted_by(src: &str, search: OrderSearch) -> (InsertionOrder, String) {
+    datum_occt::measure_stacks();
     let compiled = datum_core::pipeline::compile(src);
     assert!(compiled.accepted(), "{:?}\n{src}", compiled.diagnostics);
     let d = datum_core::mechanism::check_view(&compiled.design.expect("design"));

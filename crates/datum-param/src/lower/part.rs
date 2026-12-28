@@ -1220,41 +1220,21 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 "its blank has no on-axis extent the IR knows".to_string(),
             ));
         };
+        let slots = datum_core::history::shape_z_slots(design, blank);
+        let (moves, height) =
+            slots.ok_or_else(|| internal("bore_hole blank interval mismatch", span))?;
         let mut shift = self.mm(0.0)?;
-        let mut cur = blank;
-        for _ in 0..=design.shapes.len() {
-            let s = design
-                .shapes
-                .get(cur.0)
-                .ok_or_else(|| Fail::from(internal("dangling bore_hole blank", span)))?;
-            let height = match &s.kind {
-                ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => {
-                    Some(self.s(cur, ShapeField::Height)?)
-                }
-                ShapeKind::Gear { .. } => Some(self.s(cur, ShapeField::Width)?),
-                ShapeKind::Box { .. } => Some(self.s(cur, ShapeField::Dz)?),
-                ShapeKind::Translate { .. } => {
-                    let dz = self.s(cur, ShapeField::Dz)?;
-                    shift = self.add(shift, dz)?;
-                    None
-                }
-                ShapeKind::BoreHole { .. } | ShapeKind::Rotate { .. } => None,
-                _ => return Err(internal("bore_hole blank interval mismatch", span).into()),
-            };
-            if let Some(h) = height {
-                let top = self.add(shift, h)?;
-                let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
-                if !(close(self.val(shift), n0) && close(self.val(top), n1)) {
-                    return Err(internal("bore_hole blank interval mismatch", span).into());
-                }
-                return Ok((shift, top));
-            }
-            cur = *s
-                .inputs
-                .first()
-                .ok_or_else(|| Fail::from(internal("bore_hole blank without input", span)))?;
+        for slot in &moves {
+            let dz = self.cx.slot_expr(slot)?;
+            shift = self.add(shift, dz)?;
         }
-        Err(internal("bore_hole blank chain too long", span).into())
+        let height = self.cx.slot_expr(&height)?;
+        let top = self.add(shift, height)?;
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+        if !(close(self.val(shift), n0) && close(self.val(top), n1)) {
+            return Err(internal("bore_hole blank interval mismatch", span).into());
+        }
+        Ok((shift, top))
     }
 
     // ---- segment paths -----------------------------------------------------------------
