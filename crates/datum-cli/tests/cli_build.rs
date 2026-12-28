@@ -4156,3 +4156,28 @@ fn assembly_reports_a_missing_cut_opt_as_w0491() {
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert_eq!(stderr.matches("[W0491]").count(), 1, "{stderr}");
 }
+
+// Value: protects=a number somebody changed in a wrapper is not replaced without a word; fails_when=`--headless` writes the default over it; why_new=only a changed text was refused (#150); seam=none; no_claim=a value `--set` names, which the run replaces as asked.
+#[test]
+fn configure_refuses_to_replace_a_number_that_no_set_names() {
+    let part = "fn main() { process fdm; emit tiny(); }\n\
+                fn tiny(w: Length = 5mm, h: Length = 2mm) -> Solid { return box(w, w, h); }\n";
+    let case = Configured::new("datum_cli_cfg_number", &[("part.datum", part)]);
+    let (code, stderr) = case.run("part.datum", &["--set", "w=6mm"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let edited = case.out().replace("w: 6mm", "w: 7mm");
+    case.put("out.gen.datum", &edited);
+    let line = 1 + edited.lines().position(|l| l.contains("w: 7mm")).unwrap();
+    let (code, stderr) = case.run("part.datum", &["--set", "h=3mm"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    let said = format!("line {line} holds `w: 7mm`");
+    assert!(
+        stderr.contains("[E0479]") && stderr.contains(&said),
+        "{stderr}"
+    );
+    assert_eq!(case.out(), edited);
+    // Named, it is kept or replaced as asked.
+    let (code, stderr) = case.run("part.datum", &["--set", "w=7mm", "--set", "h=3mm"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(case.out().contains("w: 7mm"), "{}", case.out());
+}

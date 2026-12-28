@@ -1523,6 +1523,10 @@ fn run_configure(
         return open_configure_viewer(file, panel, bind);
     }
 
+    if let Err(theirs) = configure::numbers_kept(output, &target, &set_pins) {
+        return theirs.fail().print();
+    }
+
     match configure::write_wrapper(file, output, &target, &set_pins) {
         Ok(written) => {
             println!("{}", written.line);

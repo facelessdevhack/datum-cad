@@ -409,6 +409,8 @@ pub(crate) enum NotOurs<'a> {
     /// Nobody can set a text from outside, so it was written into the file, or the source has
     /// another one since.
     OtherText(&'a Path, String),
+    /// A number, `w: 7mm` in this line, that this run would replace and no `--set` names.
+    OtherNumber(&'a Path, usize, String, String),
 }
 
 impl NotOurs<'_> {
@@ -432,6 +434,12 @@ impl NotOurs<'_> {
                  choose a different `-o`",
                 file.display()
             ),
+            NotOurs::OtherNumber(file, line, name, value) => format!(
+                "[E0479] `{}` line {line} holds `{name}: {value}`, which this run would replace — \
+                 name it with `--set {name}=<value>`, take it out of this file, or choose a \
+                 different `-o`",
+                file.display()
+            ),
         })
     }
 }
@@ -453,6 +461,10 @@ impl std::fmt::Display for NotOurs<'_> {
                 format!(
                     "that file holds a text that `datum configure` would not write there, `{text}`"
                 ),
+            ),
+            NotOurs::OtherNumber(file, line, name, value) => (
+                file,
+                format!("its line {line} holds `{name}: {value}`, which would be replaced"),
             ),
         };
         let file = file.display();
@@ -488,6 +500,32 @@ pub(crate) fn replaceable<'a>(
             )))
         }
     }
+}
+
+/// `--headless` writes the defaults and `sets`. A number in the file that this would change, and
+/// that no `--set` names, may be somebody's edit (the file keeps no record of what datum wrote), so
+/// it stays.
+pub(crate) fn numbers_kept<'a>(
+    output: &'a Path,
+    target: &Target,
+    sets: &BTreeMap<String, Quantity>,
+) -> Result<(), NotOurs<'a>> {
+    let model = &target.model;
+    let held = earlier(output, model)?.pins;
+    let mut pinned = default_pins(model);
+    pinned.extend(sets.iter().map(|(name, q)| (name.clone(), *q)));
+    let new = parse_generated_wrapper(&render_wrapper(model, &pinned), model).unwrap_or_default();
+    let mut lost = held
+        .iter()
+        .filter(|(name, q)| !sets.contains_key(*name) && new.get(*name) != Some(*q));
+    let Some((name, _)) = lost.next() else {
+        return Ok(());
+    };
+    let text = std::fs::read_to_string(output).unwrap_or_default();
+    let values = generated_call(&text).map(|(_, values)| values);
+    let given = (values.into_iter().flatten()).find(|g| g.name == *name);
+    let (line, value) = given.map(|g| (g.line, g.value)).unwrap_or_default();
+    Err(NotOurs::OtherNumber(output, line, name.clone(), value))
 }
 
 /// Read the wrapper at `output`, the only record of an earlier session. The source may have
@@ -544,6 +582,8 @@ struct Given {
     value: String,
     /// What it says, if it is a text.
     text: Option<String>,
+    /// The line it stands in.
+    line: usize,
     source: String,
 }
 
@@ -592,6 +632,7 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
         return None;
     }
     let written = |e: &Expr| text.get(e.span().start..e.span().end).map(str::to_string);
+    let line_of = |e: &Expr| 1 + text[..e.span().start].matches('\n').count();
     // The two lines at its top are the only comments.
     let comments = datum_core::lexer::lex(text).comments;
     let comments = comments
@@ -618,6 +659,7 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
                     }
                     let (of, value) = (&field.name.as_ref()?.node, written(&field.value)?);
                     values.push(Given {
+                        line: line_of(&field.value),
                         name: format!("{name}.{of}"),
                         text,
                         source: format!("{name}: {constructor}({of}: {value})"),
@@ -630,8 +672,10 @@ fn generated_call(text: &str) -> Option<(Called, Vec<Given>)> {
                 if text.is_none() && !constant(value) {
                     return None;
                 }
+                let line = line_of(value);
                 let value = written(value)?;
                 values.push(Given {
+                    line,
                     name: name.clone(),
                     source: format!("{name}: {value}"),
                     text,
