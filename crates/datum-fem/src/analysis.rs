@@ -44,12 +44,6 @@
 //! * `δ > t` (grows under refinement): a SINGULARITY of the model — an idealized clamp or tie edge,
 //!   an unfilleted re-entrant corner. In its place the zone contributes its HOT-SPOT stress
 //!   ([`crate::solve::hot_spot`]).
-//!
-//! The hot spot fails on a stretch shorter than about two zone widths between two edges (a stub
-//! between a clamp and a block, a short neck): the field outside the zones is then the
-//! neighbouring body's, or there is none (`None`), and the stress of the stretch itself is only in
-//! [`Reported::edge_peaks`]. A stub 1.2 mm thick got safety factor 2.46 at a length of 3.4 mm, 0.58
-//! at 3.2 mm and 0.62 at 3.5 mm.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

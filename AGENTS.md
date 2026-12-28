@@ -64,6 +64,8 @@ Run only the tests of what you changed on your machine. Invariants
 - **Determinism**: same source, same result.
 - **Total evaluator**: no I/O, no unbounded loop, everything paid for in fuel (`E0300`).
 - **No silent failures**: every error is an E-code with a source span, never a panic or `unwrap`.
+- **Comments**: only units, frames and what a caller must know. A claim about behaviour, a limit or an
+  input becomes a test whose expected value does not come from the code, or is left out.
 - **Every code is documented** in `docs/ERRORS.md`, in the same change.
 - **Same IR**: new surface syntax lowers to the existing IR.
 
