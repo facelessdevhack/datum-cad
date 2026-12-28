@@ -831,6 +831,41 @@ fn a_part_that_is_left_out_is_still_part_of_the_export() {
     assert_eq!(gone(&[]), ["lid"]);
 }
 
+// Value: protects=no document is named as gone, to be deleted, while datum cannot tell which of two
+// documents is a part that is still exported; fails_when=the two of an older export (or the two that
+// carry one identity) are both "no longer part of the export" (issue #370), also with `--only`, which
+// shows no refusal for the part it leaves out; why_new=no folder here held two documents for one part;
+// seam=plan_scoped, incremental; no_claim=which of them Fusion's other designs use
+#[test]
+fn documents_that_cannot_be_told_apart_are_not_told_to_be_deleted() {
+    for keyed in [false, true] {
+        let bench = Bench::new(if keyed { "twins_keyed" } else { "twins" });
+        bench.export(RIG);
+        bench.push(&[]);
+        {
+            let mut fusion = bench.fusion();
+            let doc = fusion.named("block");
+            if !keyed {
+                // as an export before part names left it: its export stamp alone
+                let stamp = "rig.block.fusion (component #1 block) 77".to_string();
+                doc.attributes = [("export".to_string(), stamp)].into();
+            }
+            let mut copy = doc.clone();
+            copy.name = "block copy".into();
+            fusion.docs.insert("urn:block-copy".into(), copy);
+        }
+        for more in [&["--dry-run"][..], &["--only", "plate", "--dry-run"]] {
+            let (_, said, wrong) = bench.try_push(more);
+            let all = format!("{said}{wrong}");
+            assert!(!all.contains("delete it"), "{all}");
+            assert!(!all.contains("no longer part"), "{all}");
+            assert!(!all.contains("another part"), "{all}");
+            assert!(all.contains("`block`, `block copy`"), "{all}");
+            assert!(all.contains("cannot tell them apart"), "{all}");
+        }
+    }
+}
+
 // Value: protects=a part that is saved although its check failed (`--keep-going`) does not count as
 // compared, so that the next push holds it against a new build and mends it; fails_when=it is stamped
 // like one that was built well: every later push calls the wrong part `unchanged`; why_new=no build of the

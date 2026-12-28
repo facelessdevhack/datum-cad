@@ -4247,7 +4247,11 @@ fn incremental(
     if !args.only.is_empty() {
         // (What `--only` leaves out is part of the export all the same.)
         let export = export_wanted(&files, args, docs, doc)?;
-        p.removed = plan_scoped(&export, &found, args.force, scope.as_deref()).removed;
+        let whole = plan_scoped(&export, &found, args.force, scope.as_deref());
+        p.removed = whole.removed;
+        for why in whole.ambiguous.iter().filter(|a| !p.refusals.contains(a)) {
+            println!("note: {why}");
+        }
     }
     c.own = Own::of(&wanted, &found, &p, scope.as_deref());
     let tp = tree

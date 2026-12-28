@@ -381,8 +381,12 @@ pub fn owner(f: &Found, scope: Option<&str>, root: Option<(&str, &str)>) -> Owne
 pub struct Plan {
     /// One step per wanted document, in the wanted order.
     pub steps: Vec<Step>,
-    /// datum documents of the folder the export no longer has: never deleted, reported.
+    /// datum documents of the folder the export no longer has: never deleted, reported. One of
+    /// those that could be a part of the export (`ambiguous`) is none: it may be in use.
     pub removed: Vec<usize>,
+    /// Where two or more documents could be one document of the export: the refusal that names
+    /// them (also in `refusals`), which a push of some parts alone tells of the ones it leaves out.
+    pub ambiguous: Vec<String>,
     /// Refusals (`E0929` unless `--force` covers them; `E0928` for a foreign name).
     pub refusals: Vec<String>,
     /// Whether a foreign document holds a wanted name (`E0928`).
@@ -467,15 +471,24 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             }
         }
     }
+    // Documents of which datum cannot tell which one a wanted document is: none of them gone.
+    let mut unsure: Vec<bool> = vec![false; found.len()];
     for (k, is) in &by_key {
         if is.len() > 1 {
             let names: Vec<String> = is.iter().map(|&i| format!("`{}`", found[i].name)).collect();
-            out.refusals.push(format!(
-                "{} documents carry the datum identity `{k}`: {} — keep one (rename or move the \
-                 others out of the folder)",
+            let why = format!(
+                "{} documents carry the datum identity `{k}`: {} — datum cannot tell them apart: \
+                 keep one (rename or move the others out of the folder)",
                 is.len(),
                 names.join(", ")
-            ));
+            );
+            if wanted.iter().any(|w| w.key == *k) {
+                for &i in is {
+                    unsure[i] = true;
+                }
+                out.ambiguous.push(why.clone());
+            }
+            out.refusals.push(why);
         }
     }
     let mut matched: Vec<Option<usize>> = vec![None; wanted.len()];
@@ -541,12 +554,19 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                     .iter()
                     .map(|&i| format!("`{}`", found[i].name))
                     .collect();
-                out.refusals.push(format!(
-                    "{} documents of an older datum export could be `{}`: {} — keep one",
+                let why = format!(
+                    "{} documents of an older datum export could be `{}`: {} — datum cannot tell \
+                     them apart: move all but the one in use as `{}` out of the folder",
                     many.len(),
                     w.name,
-                    names.join(", ")
-                ));
+                    names.join(", "),
+                    w.name
+                );
+                for &i in many {
+                    unsure[i] = true;
+                }
+                out.ambiguous.push(why.clone());
+                out.refusals.push(why);
             }
         }
     }
@@ -559,6 +579,8 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                 .iter()
                 .enumerate()
                 .find(|(i, f)| !used[*i] && f.name == w.name)
+                // (one of those that could be this very document is refused above already)
+                .filter(|(i, _)| !unsure[*i])
             {
                 let place = if f.folder.is_empty() {
                     "/"
@@ -704,7 +726,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
     }
     // Only this export's documents are reported (another export's are not this one's to miss).
     for i in 0..found.len() {
-        if !used[i] && out.owner[i] == Owner::Ours {
+        if !used[i] && !unsure[i] && out.owner[i] == Owner::Ours {
             out.removed.push(i);
         }
     }
