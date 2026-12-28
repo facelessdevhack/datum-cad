@@ -3089,9 +3089,10 @@ moved, each occurrence is where datum's solve at that parameter value puts it. A
 stops the run, exit 1, and nothing more of that part or assembly is saved — with `--keep-going`
 a part that differs is saved anyway (left as it is where the folder holds that very build already), the
 run goes on, and it ends with this code naming every such part (`… part(s) do not match datum's
-geometry (saved anyway, --keep-going): <parts>`). The PARAMETER CHECKS (`--param-check`) that were left out
-then, or did not pass (`… parameter-check step(s) did not follow datum`), are owed (`parameter checks are
-owed (w=45mm)`): every later push of an export with one of them runs its checks and fails until they pass.
+geometry (saved anyway, --keep-going): <parts>`). A PARAMETER CHECK (`--param-check`) that has not passed for
+the documents as they are — left out, never run, or `… parameter-check step(s) did not follow datum` — is
+owed (`parameter checks are owed (w=45mm)`): every later push of an export with it runs that export's checks
+and fails until they pass.
 Message: ``fusion-push: `<script>` failed in Fusion: … datum check: part joch does not match
 datum's geometry: 42 solid(s) in 42 bodies, datum built 1; volume … mm3, datum … mm3 (within …)
 — its bodies: joch (…), box_877 (1) (…), …``. **Fix:** the export (or Fusion) built other
