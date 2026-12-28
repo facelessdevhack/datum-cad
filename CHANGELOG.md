@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.30.0] - 2026-12-28
+
+### Fixed
+
+- **`datum assembly` no longer calls a hub held on a pin that ends in thin prongs when the hub has slots the prongs fit through.** Such a hub can move
+  sideways off the prongs and pass its stop; it was `RETAINED` and is now `INDETERMINATE`. Prongs, slotted spring pins, tubes, ribs and splined shafts
+  in a hub that is closed all round are held as before.
+- A cross-shaped pin in a hub with a slot and two thin prongs in a closed hub are `INDETERMINATE`, also where they are held.
+- Still counted as held, on built-up machines only: many prongs that stand exactly where the pin is measured, and a collar that slips over the prongs
+  from outside.
+
 ## [0.46.29.0] - 2026-12-28
 
 ### Changed
