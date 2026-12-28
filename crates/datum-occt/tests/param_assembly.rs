@@ -56,6 +56,7 @@ fn mapping(l: &Lowered) -> DatumMapping {
 }
 
 fn lowered(path: &Path) -> Result<Lowered, String> {
+    datum_occt::measure_stacks();
     let prepared = prepare(CompileInput::Path(path), None, &BTreeMap::new())
         .map_err(|d| format!("prepare: {:?}", d.first().map(|d| &d.message)))?;
     let mut b = backend();

@@ -426,6 +426,61 @@ impl Scene<'_> {
             .map(|s| s.pose.site.0)
     }
 
+    /// Whether the springs ask for member `m` as more than an obstacle, so that one may be installed with
+    /// `m` there and not without it: it bears on `m`, or is guided or hooked on with it, or `m` is joined to
+    /// a closing member that is let go onto a stop ([`Self::released`], [`Self::rail_release`]). (Where that
+    /// opens to is on the way it goes in: what stands there is in its way before and after.)
+    pub(crate) fn asks_for(&self, m: usize) -> bool {
+        let coils = self.springs.iter();
+        let coils = coils.map(|s| (s.pose.members.b, s.pose.guide.map(|g| g.member)));
+        let general = self.general.iter();
+        let general = general.map(|s| (s.pose.members.b, s.coil_guide()));
+        let slides = |b: usize| {
+            self.mates(b).any(|(_, kind)| {
+                matches!(
+                    kind,
+                    ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
+                )
+            })
+        };
+        self.installs(m)
+            || coils.chain(general).any(|(b, guide)| {
+                guide == Some(m) || slides(b) && self.mates(b).any(|(o, _)| o == m)
+            })
+    }
+
+    /// Whether a spring is put in or let go when member `m` goes in: it bears on it or is hooked on with it.
+    pub(crate) fn installs(&self, m: usize) -> bool {
+        self.is_spring_seat(m) || self.general.iter().any(|s| s.hooks_on_with(m))
+    }
+
+    /// Whether `m` comes out only after the closing member of a spring that is in, in the state `present`: it
+    /// is its first seat, onto which that closes, or guides its coil ([`Self::installed_coil_guided_by`]).
+    pub(crate) fn comes_after(&self, present: &[bool], m: usize) -> bool {
+        self.installed_coil_guided_by(present, m).is_some()
+            || self
+                .general
+                .iter()
+                .any(|s| s.closes_axially() && s.pose.members.a == m && s.installed(present))
+    }
+
+    /// Whether a printed leaf stands relaxed on its host in the state `present`: its closing member is not in.
+    pub(crate) fn a_leaf_stands_relaxed(&self, present: &[bool]) -> bool {
+        self.general.iter().any(|s| s.relaxed_leaf(present))
+    }
+
+    /// What member `m` is joined to, and how.
+    fn mates(&self, m: usize) -> impl Iterator<Item = (usize, ConnectorKind)> + '_ {
+        self.graph.edges.iter().filter_map(move |e| {
+            let other = match (e.a == m, e.b == m) {
+                (true, _) => e.b,
+                (_, true) => e.a,
+                _ => return None,
+            };
+            Some((other, self.design.connectors.get(e.connector)?.kind))
+        })
+    }
+
     /// The first seats of the springs that closing member `b` closes along a straight axial
     /// path (`general.rs` `axial_path`: coils, disc / wave stacks, rings), ascending. None of
     /// them can leave while `b` is present: `axial_path` refuses every member but the

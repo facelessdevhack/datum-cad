@@ -62,12 +62,13 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use datum_core::geom::{
-    BBox, FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind,
-    FemEdgePeak, FemExtremum, FemFastenerKind, FemFastenerReport, FemFixtureReport, FemForceReport,
+    BBox, BrepCurve, BrepDesc, BrepEdge, BrepFace, BrepFrame, BrepSurface, FemAssemblyCase,
+    FemAssemblyReport, FemBound, FemCase, FemChanges, FemCoarseCause, FemEdgeKind, FemEdgePeak,
+    FemExtremum, FemFastenerKind, FemFastenerReport, FemFixtureReport, FemForceReport,
     FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid, FemJointReport,
     FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLeafRun, FemLevel, FemMemberReport, FemOutcome,
-    FemPeakSurface, FemQuantity, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage,
-    FemStressMode, FemTimings, FemTool, FemVtu, FemZone, GeometryBackend, GeometryError,
+    FemPeakSurface, FemQuantity, FemRegionKind, FemRemedy, FemReport, FemRun, FemSafetyFactor,
+    FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone, GeometryBackend, GeometryError,
     GeometryResult, Handle, PointClass,
 };
 use datum_fem::assembly::{
@@ -75,11 +76,12 @@ use datum_fem::assembly::{
     AssemblyReported, AssemblySolution, Body, Fastener, FastenerKind, InterfaceModel,
 };
 use datum_fem::{
-    Analysis, Bound, Convergence, ConvergencePolicy, CurvatureRefinement, Engine, Extremum,
-    FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry, LayerPeak,
-    Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind, Reported,
-    ResultCache, SafetyFactor, Settings, Solution, Stage, StressDirection, ToolKind, Toolchain,
-    Zone, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE, INSTALL_HINT,
+    Analysis, Bound, CoarseCause, Convergence, ConvergencePolicy, CurvatureRefinement, Engine,
+    Extremum, FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry,
+    InnerRound, LayerPeak, Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity,
+    RegionKind, Remedy, Reported, ResultCache, SafetyFactor, Settings, SingularEdge, Solution,
+    Stage, StressDirection, TooCoarse, ToolKind, Toolchain, Zone, DEFAULT_DEFLECTION_TOLERANCE,
+    DEFAULT_STRESS_TOLERANCE, GMSH_EDGES_PER_TURN, INSTALL_HINT,
 };
 use sha2::{Digest, Sha256};
 
@@ -342,6 +344,145 @@ fn round_sig(x: f64, digits: i32) -> f64 {
     }
     let scale = 10f64.powi(digits - 1 - x.log10().floor() as i32);
     (x * scale).round() / scale
+}
+
+/// The holes and inner roundings of `part` that a curvature floor of a fraction of `mesh_size`
+/// leaves to gmsh's least number of edges, with points at most that floor apart on their edges. The
+/// B-rep names a radius for cylinders, cones, spheres and tori only.
+fn inner_rounds(
+    backend: &mut OcctBackend,
+    part: Handle,
+    body: usize,
+    mesh_size: f64,
+) -> Vec<InnerRound> {
+    let floor = CurvatureRefinement::default().min_size_fraction * mesh_size;
+    let Ok(brep) = backend.describe_brep(part) else {
+        return Vec::new();
+    };
+    let mut rounds = Vec::new();
+    for face in &brep.faces {
+        let coedges = || face.loops.iter().flat_map(|l| &l.coedges);
+        let edges: Vec<(usize, Vec<[f64; 3]>)> = coedges()
+            .filter_map(|c| Some((c.edge, points_on(brep.edges.get(c.edge)?, &brep, floor))))
+            .collect();
+        let long = |points: &[[f64; 3]]| -> f64 {
+            points.windows(2).map(|w| point_distance(w[0], w[1])).sum()
+        };
+        let length = edges.iter().map(|(_, p)| long(p)).fold(0.0, f64::max);
+        let whole = |radius| InnerRound {
+            body,
+            radius,
+            length,
+            points: edges.iter().flat_map(|(_, p)| p.iter().copied()).collect(),
+        };
+        let (frame, found) = match &face.surface {
+            BrepSurface::Cylinder { frame, radius } | BrepSurface::Sphere { frame, radius } => {
+                (frame, vec![whole(*radius)])
+            }
+            BrepSurface::Torus {
+                frame,
+                minor_radius,
+                ..
+            } => (frame, vec![whole(*minor_radius)]),
+            BrepSurface::Cone {
+                frame, semi_angle, ..
+            } => {
+                // The seam runs through all radii.
+                let seam = |edge: usize| coedges().filter(|c| c.edge == edge).count() > 1;
+                let ends = edges.iter().filter(|(e, _)| !seam(*e));
+                let points = ends.flat_map(|(_, p)| p.iter().copied());
+                let rounds = by_radius(points, frame).into_iter();
+                let rounds = rounds.map(|(radius, points)| InnerRound {
+                    body,
+                    radius,
+                    length: length.min(radius / semi_angle.abs().sin()),
+                    points,
+                });
+                (frame, rounds.collect())
+            }
+            BrepSurface::Plane { .. } | BrepSurface::BSpline(_) => continue,
+        };
+        // The natural normal of a right-handed frame points away from the axis.
+        let towards_axis = face.reversed == frame.right_handed();
+        let small = |radius: f64| std::f64::consts::TAU * radius < GMSH_EDGES_PER_TURN * floor;
+        if towards_axis {
+            let found = found.into_iter();
+            rounds.extend(found.filter(|r| r.radius > 0.0 && small(r.radius)));
+        }
+    }
+    rounds
+}
+
+/// `points` by their distance from the axis of `frame`, mm: each group up to a quarter further away
+/// than the one it is listed under. Without the tip of a cone.
+fn by_radius(
+    points: impl Iterator<Item = [f64; 3]>,
+    frame: &BrepFrame,
+) -> Vec<(f64, Vec<[f64; 3]>)> {
+    let from_axis = |p: [f64; 3]| {
+        let v = [0, 1, 2].map(|k| p[k] - frame.origin[k]);
+        let along = (0..3).map(|k| v[k] * frame.z[k]).sum::<f64>();
+        let foot = [0, 1, 2].map(|k| along * frame.z[k]);
+        (point_distance(v, foot), p)
+    };
+    let mut points: Vec<(f64, [f64; 3])> = points.map(from_axis).collect();
+    points.retain(|(r, _)| *r > 1e-6);
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut groups: Vec<(f64, Vec<[f64; 3]>)> = Vec::new();
+    for (r, p) in points {
+        match groups.last_mut() {
+            Some((least, with)) if r <= 1.25 * *least => with.push(p),
+            _ => groups.push((r, vec![p])),
+        }
+    }
+    groups
+}
+
+fn point_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// Points at most `step` mm apart on `edge`, with its ends; of a spline its poles, of a parabola or
+/// hyperbola the ends only.
+fn points_on(edge: &BrepEdge, brep: &BrepDesc, step: f64) -> Vec<[f64; 3]> {
+    let [from, to] = edge.range;
+    let (length, at): (f64, Box<dyn Fn(f64) -> [f64; 3]>) = match &edge.curve {
+        Some(BrepCurve::Line { origin, dir }) => (
+            to - from,
+            Box::new(move |t| [0, 1, 2].map(|k| origin[k] + t * dir[k])),
+        ),
+        Some(BrepCurve::Circle { frame, radius }) => (
+            (to - from) * radius,
+            Box::new(move |t: f64| {
+                let (sin, cos) = t.sin_cos();
+                [0, 1, 2].map(|k| frame.origin[k] + radius * (cos * frame.x[k] + sin * frame.y[k]))
+            }),
+        ),
+        Some(BrepCurve::Ellipse {
+            frame,
+            major_radius,
+            minor_radius,
+        }) => (
+            (to - from) * major_radius,
+            Box::new(move |t: f64| {
+                let (x, y) = (major_radius * t.cos(), minor_radius * t.sin());
+                [0, 1, 2].map(|k| frame.origin[k] + x * frame.x[k] + y * frame.y[k])
+            }),
+        ),
+        // The poles of a spline are as near to it as they are to each other.
+        Some(BrepCurve::BSpline(c)) => return c.poles.clone(),
+        _ => {
+            return [edge.start, edge.end]
+                .iter()
+                .filter_map(|&v| brep.vertices.get(v))
+                .map(|v| v.point)
+                .collect();
+        }
+    };
+    let n = (length / step).ceil().clamp(1.0, 1000.0) as usize;
+    (0..=n)
+        .map(|i| at(from + (to - from) * i as f64 / n as f64))
+        .collect()
 }
 
 /// The region selectors' classifier: one `classify_points` batch per selector and
@@ -669,8 +810,10 @@ fn structural_with(
         mesh_size,
         local_sizes,
         curvature: CurvatureRefinement::default(),
+        inner_rounds: inner_rounds(backend, case.part, 0, mesh_size),
         limits: Limits {
             element_cap: case.limits.element_cap,
+            spend_cap: case.limits.spend_cap,
             timeout: case.limits.timeout,
         },
         convergence: ConvergencePolicy {
@@ -798,6 +941,14 @@ fn structural_with(
         );
     }
     let run = run_of(&analysis, auto, vtu, &named);
+    if let Convergence::Converged(told) = &analysis.convergence {
+        if let Some(t) =
+            round_told_as_a_corner(backend, case.part, told, mesh_size, case.mesh.refinement)
+        {
+            let refused = too_coarse(&t, None, Box::new(run));
+            return Ok(FemOutcome::Indeterminate(Box::new(refused)));
+        }
+    }
     Ok(match &analysis.convergence {
         Convergence::Converged(r) => FemOutcome::Measured(Box::new(FemReport {
             case: analysis.case.clone(),
@@ -859,7 +1010,92 @@ fn structural_with(
                 run: Box::new(run),
             }))
         }
+        Convergence::TooCoarse(t) => {
+            FemOutcome::Indeterminate(Box::new(too_coarse(t, None, Box::new(run))))
+        }
     })
+}
+
+/// A free-form hole whose few elements make sharp inner edges that the part itself does not have,
+/// where one of these governs or is left out as a singular peak. ([`inner_rounds`] knows the radius
+/// of the other faces.)
+fn round_told_as_a_corner(
+    backend: &mut OcctBackend,
+    part: Handle,
+    told: &Reported,
+    mesh_size: f64,
+    refinement: f64,
+) -> Option<TooCoarse> {
+    let governs = told
+        .governing_edge
+        .filter(|g| g.edge == SingularEdge::ReentrantCorner)
+        .map(|_| told.safety_factor.location);
+    let peaks = told
+        .edge_peaks
+        .iter()
+        .filter(|p| p.edge == SingularEdge::ReentrantCorner)
+        .map(|p| p.safety_factor.location);
+    let curvature = CurvatureRefinement::default();
+    let floor = curvature.min_size_fraction * mesh_size;
+    let volume = backend.volume(part).ok()?;
+    governs.into_iter().chain(peaks).find_map(|location| {
+        let near = backend.surface_curvature_near(part, location, 0.5 * floor);
+        let Ok((Some(radius), false)) = near else {
+            return None;
+        };
+        let around = std::f64::consts::TAU * radius;
+        let size = around / f64::from(curvature.elements_per_turn) / curvature.min_size_fraction;
+        let small = around < GMSH_EDGES_PER_TURN * floor;
+        (small && beside_free_form(backend, part, location, floor)).then(|| TooCoarse {
+            cause: CoarseCause::InnerRound { radius },
+            safety_factor: told.safety_factor.value,
+            settled: told.settled(),
+            utilization: 1.0 / told.safety_factor.value,
+            location,
+            needed: Vec::new(),
+            remedy: Remedy::mesh_size(size, refinement * size, volume),
+        })
+    })
+}
+
+/// Whether an edge of a free-form face of `part` is within `reach` of `p`.
+fn beside_free_form(backend: &mut OcctBackend, part: Handle, p: [f64; 3], reach: f64) -> bool {
+    let Ok(brep) = backend.describe_brep(part) else {
+        return false;
+    };
+    let free_form = |f: &&BrepFace| matches!(f.surface, BrepSurface::BSpline(_));
+    let faces = brep.faces.iter().filter(free_form);
+    let mut edges = faces.flat_map(|f| &f.loops).flat_map(|l| &l.coedges);
+    edges.any(|c| {
+        let Some(edge) = brep.edges.get(c.edge) else {
+            return false;
+        };
+        let near = |q: &[f64; 3]| {
+            let d2: f64 = (0..3).map(|k| (q[k] - p[k]).powi(2)).sum();
+            d2 <= reach * reach
+        };
+        points_on(edge, &brep, 0.5 * reach).iter().any(near)
+    })
+}
+
+fn too_coarse(t: &TooCoarse, member: Option<String>, run: Box<FemRun>) -> FemIndeterminate {
+    FemIndeterminate::TooCoarse {
+        cause: match t.cause {
+            CoarseCause::InfillBehindWall => FemCoarseCause::InfillBehindWall,
+            CoarseCause::InnerRound { radius } => FemCoarseCause::InnerRound { radius },
+            CoarseCause::BetweenEdges { gap } => FemCoarseCause::BetweenEdges { gap },
+        },
+        member,
+        safety_factor: t.safety_factor,
+        settled: t.settled,
+        location: t.location,
+        remedy: match t.remedy {
+            Remedy::MeshSize { size, tetrahedra } => FemRemedy::MeshSize { size, tetrahedra },
+            Remedy::Tetrahedra(n) => FemRemedy::Tetrahedra(n),
+            Remedy::Time => FemRemedy::Time,
+        },
+        run,
+    }
 }
 
 /// Measure the outer-fibre bending strain over a pair of finite gauge
@@ -1111,12 +1347,18 @@ pub(crate) fn structural_assembly(
             })
         })
         .collect();
+    let mut rounds = Vec::new();
+    for (body, m) in case.members.iter().enumerate() {
+        rounds.extend(inner_rounds(backend, m.part, body, mesh_size));
+    }
     let settings = Settings {
         mesh_size,
         local_sizes,
         curvature: CurvatureRefinement::default(),
+        inner_rounds: rounds,
         limits: Limits {
             element_cap: case.limits.element_cap,
+            spend_cap: case.limits.spend_cap,
             timeout: case.limits.timeout,
         },
         convergence: ConvergencePolicy {
@@ -1323,6 +1565,8 @@ pub(crate) fn structural_assembly(
         coarse: level_of(&analysis.coarse),
         refined: level_of(&analysis.refined),
         auto_mesh_size: auto,
+        finer_mesh_size: analysis.finer,
+        deflects_more: analysis.deflects_more,
         exclusion_distance: analysis
             .refined
             .bodies
@@ -1362,6 +1606,16 @@ pub(crate) fn structural_assembly(
         vtu,
         cache_warning: analysis.cache_warning.clone(),
     };
+    if let AssemblyConvergence::Converged(rep) = &analysis.convergence {
+        for (m, told) in case.members.iter().zip(&rep.bodies) {
+            if let Some(t) =
+                round_told_as_a_corner(backend, m.part, told, mesh_size, case.mesh.refinement)
+            {
+                let refused = too_coarse(&t, Some(m.name.clone()), Box::new(run));
+                return Ok(FemOutcome::Indeterminate(Box::new(refused)));
+            }
+        }
+    }
     match &analysis.convergence {
         AssemblyConvergence::Converged(rep) => Ok(FemOutcome::Measured(Box::new(assembly_report(
             &analysis, rep, run,
@@ -1401,6 +1655,14 @@ pub(crate) fn structural_assembly(
                     run: Box::new(run),
                 },
             )))
+        }
+        AssemblyConvergence::TooCoarse { body, detail } => {
+            let member = case.members.get(*body).map(|m| m.name.clone());
+            Ok(FemOutcome::Indeterminate(Box::new(too_coarse(
+                detail,
+                member,
+                Box::new(run),
+            ))))
         }
     }
 }
@@ -1735,6 +1997,8 @@ fn run_of(
         coarse: level(&a.coarse),
         refined: level(&a.refined),
         auto_mesh_size,
+        finer_mesh_size: a.finer,
+        deflects_more: a.deflects_more,
         exclusion_distance: a.refined.exclusion_distance,
         fixtures: a
             .refined
@@ -1915,6 +2179,44 @@ mod tests {
             FEM_DEFAULT_INFILL_EXPONENT,
             datum_fem::DEFAULT_INFILL_STIFFNESS_EXPONENT
         );
+    }
+
+    #[test]
+    fn a_tapered_hole_is_as_small_as_its_narrow_end() {
+        // The radii, with the height of their points, of a hole in a plate of 20 × 20 × 4 mm that is
+        // cut by a cone from z = 0 to `height`, for a mesh of 2 mm.
+        let holes = |base: f64, top: f64, height: f64| {
+            let mut b = OcctBackend::new();
+            let plate = b.box3(20.0, 20.0, 4.0).unwrap();
+            let cone = b.cone(base, top, height).unwrap();
+            let cone = b.translate(cone, 10.0, 10.0, 0.0).unwrap();
+            let part = b.cut(plate, cone).unwrap();
+            let rounds = inner_rounds(&mut b, part, 3, 2.0);
+            assert!(rounds.iter().all(|r| r.body == 3));
+            let mut ends = Vec::new();
+            for r in &rounds {
+                let z = r.points[0][2];
+                assert!(r.points.iter().all(|p| (p[2] - z).abs() < 1e-9), "{r:?}");
+                ends.push((r.radius, z));
+            }
+            ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+            ends
+        };
+        let near = |found: Vec<(f64, f64)>, wanted: &[(f64, f64)]| {
+            assert_eq!(found.len(), wanted.len(), "{found:?}");
+            for (f, w) in found.iter().zip(wanted) {
+                assert!(
+                    (f.0 - w.0).abs() < 1e-6 && (f.1 - w.1).abs() < 1e-6,
+                    "{found:?}"
+                );
+            }
+        };
+        // gmsh's eight edges are 0.5 mm long, the least at that mesh size, at 0.64 mm.
+        near(holes(1.6, 0.2, 4.0), &[(0.1, 4.0)]);
+        near(holes(1.0, 0.2, 4.0), &[(0.1, 4.0), (0.5, 0.0)]);
+        // The tip of a drill has no radius.
+        near(holes(1.0, 0.0, 2.0), &[(0.5, 0.0)]);
+        near(holes(1.6, 0.0, 2.0), &[]);
     }
 
     #[test]

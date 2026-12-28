@@ -45,6 +45,7 @@
 //!   an unfilleted re-entrant corner. In its place the zone contributes its HOT-SPOT stress
 //!   ([`crate::solve::hot_spot`]).
 
+use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -55,7 +56,14 @@ use crate::case::{FacetClassifier, NoClassifier};
 use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
-use crate::mesh::{CurvatureRefinement, LocalSize};
+use crate::mesh::{
+    curvature_floor, CurvatureRefinement, Geometry, InnerRound, LocalSize, TetMesh,
+    GMSH_EDGES_PER_TURN,
+};
+use crate::settled::{
+    about, affordable, passes, work_and_more, Agreed, CoarseCause, Found, Levels, Rounds,
+    TooCoarse, ROUND_TETS_PER_ROW, TETS_PER_TRIANGLE,
+};
 use crate::solve::{
     cmp_point, solve_level, EdgeZone, Extremum, FixtureExclusion, LayerPeak, Level, Limits,
     Problem, SafetyFactor, SingularEdge, Solution, StressDirection,
@@ -100,6 +108,9 @@ pub struct Settings {
     pub local_sizes: Vec<LocalSize>,
     /// Curvature-based local refinement of small fillets / holes / rounds.
     pub curvature: CurvatureRefinement,
+    /// The holes and inner roundings of the geometry. Those too small for `curvature` get elements
+    /// of their own size where that at most doubles the mesh; the others are not measured.
+    pub inner_rounds: Vec<InnerRound>,
     /// Element cap and deadline per mesh or solve.
     pub limits: Limits,
     pub convergence: ConvergencePolicy,
@@ -114,9 +125,59 @@ impl Settings {
             mesh_size,
             local_sizes: Vec::new(),
             curvature: CurvatureRefinement::default(),
+            inner_rounds: Vec::new(),
             limits: Limits::default(),
             convergence: ConvergencePolicy::default(),
             exclusion: FixtureExclusion::MeshSize,
+        }
+    }
+
+    /// The size, mm, below which a mesh of `refinement` times the base sizes gets no element for a
+    /// curvature.
+    pub(crate) fn floor(&self, refinement: f64, finer: &[LocalSize]) -> f64 {
+        let level = self.level(refinement, finer, PathBuf::new());
+        curvature_floor(level.curvature, &level.local).unwrap_or(level.h)
+    }
+
+    /// The rounds at which gmsh's least number of edges, not a size, makes the base mesh.
+    pub(crate) fn pinned_rounds(&self, finer: &[LocalSize]) -> impl Iterator<Item = &InnerRound> {
+        let floor = self.floor(1.0, finer);
+        self.inner_rounds
+            .iter()
+            .filter(move |r| TAU * r.radius < GMSH_EDGES_PER_TURN * floor)
+    }
+
+    /// The elements that a round of `radius` gets where no floor stops them, mm.
+    pub(crate) fn size_of_round(&self, radius: f64) -> f64 {
+        TAU * radius / f64::from(self.curvature.elements_per_turn.max(1))
+    }
+
+    /// These settings with a curvature floor that gives the smallest pinned round its elements.
+    pub(crate) fn with_small_rounds(&self) -> Option<Settings> {
+        let pinned = self.pinned_rounds(&[]).map(|r| r.radius);
+        let radius = pinned.reduce(f64::min)?;
+        let mut fine = self.clone();
+        fine.curvature.min_size_fraction = self.size_of_round(radius) / self.mesh_size;
+        (self.curvature.elements_per_turn > 0).then_some(fine)
+    }
+
+    /// `finer` in boxes, at the base level's size, beside [`Settings::local_sizes`].
+    pub(crate) fn level(&self, refinement: f64, finer: &[LocalSize], work_dir: PathBuf) -> Level {
+        let h = self.mesh_size * refinement;
+        Level {
+            h,
+            refinement,
+            local: self
+                .local_sizes
+                .iter()
+                .chain(finer)
+                .map(|l| LocalSize {
+                    size: l.size * refinement,
+                    ..*l
+                })
+                .collect(),
+            curvature: self.curvature.at(h, refinement),
+            work_dir,
         }
     }
 }
@@ -216,12 +277,27 @@ pub struct Reported {
     pub edge_peaks: Vec<EdgePeak>,
 }
 
+impl Reported {
+    /// Whether the stress behind the safety factor did not shrink with the finer mesh.
+    pub fn settled(&self) -> bool {
+        match (self.bound, self.safety_factor.direction) {
+            (Bound::Settled, _) => true,
+            (Bound::MeshLimitedUpperBound { von_mises, .. }, StressDirection::InPlane) => {
+                !von_mises
+            }
+            (Bound::MeshLimitedUpperBound { interlayer, .. }, _) => !interlayer,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Convergence {
     /// The gate passed (settled or a mesh-limited upper bound).
     Converged(Box<Reported>),
     /// A quantity grew beyond its tolerance (INDETERMINATE).
     NonConverged(NonConvergence),
+    /// The meshes agree on a stress that is too low (INDETERMINATE).
+    TooCoarse(TooCoarse),
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -230,6 +306,10 @@ pub struct Analysis {
     pub convergence: Convergence,
     pub coarse: Solution,
     pub refined: Solution,
+    /// The base mesh size in the box the meshes had to be finer in, mm.
+    pub finer: Option<f64>,
+    /// Whether the infill behind a wall is softer than the meshes show, and the part deflects more.
+    pub deflects_more: bool,
     pub gmsh_version: String,
     pub solver_version: String,
     pub solver_work: String,
@@ -244,10 +324,10 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    pub fn result(&self) -> Result<&Reported, &NonConvergence> {
+    pub fn result(&self) -> Result<&Reported, &Convergence> {
         match &self.convergence {
             Convergence::Converged(r) => Ok(r.as_ref()),
-            Convergence::NonConverged(nc) => Err(nc),
+            other => Err(other),
         }
     }
 
@@ -258,7 +338,7 @@ impl Analysis {
     pub fn is_upper_bound(&self) -> bool {
         match &self.convergence {
             Convergence::Converged(r) => matches!(r.bound, Bound::MeshLimitedUpperBound { .. }),
-            Convergence::NonConverged(_) => false,
+            Convergence::NonConverged(_) | Convergence::TooCoarse(_) => false,
         }
     }
 }
@@ -283,11 +363,11 @@ fn envelope(a: Extremum, b: Extremum) -> Extremum {
     }
 }
 
-struct ZoneVerdict<'a> {
-    edge: SingularEdge,
-    levels: Vec<&'a EdgeZone>,
+pub(crate) struct ZoneVerdict<'a> {
+    pub edge: SingularEdge,
+    pub levels: Vec<&'a EdgeZone>,
     growth: f64,
-    singular: bool,
+    pub singular: bool,
 }
 
 /// How far apart the two levels' traces of one edge may lie and still vote for each other: twice
@@ -391,7 +471,7 @@ fn best_partners(from: &[&EdgeZone], to: &[&EdgeZone], reach: f64) -> Vec<Option
 /// utilization's signed change from the base to the refined mesh (relative to the
 /// larger), and singular when that exceeds `tolerance`. Sorted by kind, then by
 /// location.
-fn zone_verdicts<'a>(
+pub(crate) fn zone_verdicts<'a>(
     coarse: &'a Solution,
     refined: &'a Solution,
     tolerance: f64,
@@ -662,6 +742,8 @@ pub(crate) fn check_settings(settings: &Settings) -> Result<(), FemError> {
     settings.curvature.check()?;
     crate::mesh::check_options(&crate::mesh::MeshOptions {
         size: settings.mesh_size,
+        refinement: 1.0,
+        finer_from: 1.0,
         local: settings.local_sizes.clone(),
         curvature: settings.curvature.at(settings.mesh_size, 1.0),
         element_cap: settings.limits.element_cap,
@@ -781,6 +863,7 @@ impl Engine {
         let scratch = self.scratch()?;
         let level = Level {
             h,
+            refinement: 1.0,
             local: Vec::new(),
             curvature: CurvatureRefinement::default().at(h, 1.0),
             work_dir: scratch.path().join("solve"),
@@ -790,6 +873,7 @@ impl Engine {
             h,
             || level.mesh(&self.tools, problem.geometry, limits),
             exclusion.distance(h),
+            &[],
             limits.timeout,
             classifier,
         )
@@ -833,55 +917,28 @@ impl Engine {
         let before = datum_cudss::usage();
         let start = Instant::now();
         let scratch = self.scratch()?;
-        let h = settings.mesh_size;
-        let excl = settings.exclusion.distance(h);
-        let limits = &settings.limits;
-        let level = |name: &str, factor: f64| {
-            let h = h * factor;
-            Level {
-                h,
-                local: settings
-                    .local_sizes
-                    .iter()
-                    .map(|l| LocalSize {
-                        size: l.size * factor,
-                        ..*l
-                    })
-                    .collect(),
-                curvature: settings.curvature.at(h, factor),
-                work_dir: scratch.path().join(name),
-            }
-        };
-        let r = settings.convergence.refinement;
-        let (base, fine) = (level("h0", 1.0), level("h1", r));
-        let (coarse, fine_mesh) = meanwhile(
-            || fine.mesh(&self.tools, problem.geometry, limits),
-            || {
-                solve_level(
-                    problem,
-                    h,
-                    || base.mesh(&self.tools, problem.geometry, limits),
-                    excl,
-                    limits.timeout,
-                    classifier,
-                )
+        let mut rounds = self.resolve_rounds(&[problem.geometry], settings, scratch.path())?;
+        let mut plain = rounds.plain.take();
+        let settings = rounds.resolved.as_ref().unwrap_or(settings);
+        let passed = passes(
+            |finer| {
+                let base = plain.take().filter(|_| finer.is_empty());
+                let dir = scratch.path();
+                self.two_levels(problem, settings, finer, base, dir, classifier)
             },
+            |levels| levels.found(settings).finer(),
         )?;
-        let refined = solve_level(
-            problem,
-            h * r,
-            || fine_mesh,
-            excl,
-            limits.timeout,
-            classifier,
-        )?;
-        let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
+        let worst = passed.answer.found(settings).worst(&rounds, &passed);
+        let out_of_time = passed.out_of_time(&rounds);
+        let levels = passed.answer;
         let work = datum_cudss::usage().since(before);
         let mut analysis = Analysis {
             case: problem.case.name.clone(),
-            convergence,
-            coarse,
-            refined,
+            convergence: worst.map_or(levels.convergence, |(_, t)| Convergence::TooCoarse(t)),
+            deflects_more: levels.deflects_more,
+            coarse: levels.coarse,
+            refined: levels.refined,
+            finer: passed.finer,
             gmsh_version: self.tools.gmsh.version.clone(),
             solver_version: self.tools.solver_version.clone(),
             solver_work: crate::tools::describe_work(work),
@@ -893,12 +950,192 @@ impl Engine {
             analysis.solver_version.push_str(" (CPU fallback)");
             return Ok(analysis);
         }
+        if out_of_time {
+            return Ok(analysis);
+        }
         if let (Some(cache), Some(key)) = (&self.cache, &key) {
             if let Err(e) = cache.store(key, &analysis, self.cache_fields) {
                 analysis.cache_warning = Some(e.to_string());
             }
         }
         Ok(analysis)
+    }
+
+    /// [`Settings::with_small_rounds`] where the refined mesh with them can be paid for.
+    pub(crate) fn resolve_rounds(
+        &self,
+        geometries: &[&Geometry],
+        settings: &Settings,
+        dir: &Path,
+    ) -> Result<Rounds, FemError> {
+        let Some(fine) = settings.with_small_rounds() else {
+            return Ok(Rounds::default());
+        };
+        let too_many = |refined: f64| Rounds {
+            tetrahedra: Some(about(refined)),
+            ..Rounds::default()
+        };
+        let of_base = settings.convergence.refinement.powi(3);
+        let limits = &settings.limits;
+        // The tetrahedra of the refined mesh, told from those of the base mesh.
+        let count = |settings: &Settings, name: &str, most: f64| {
+            let limits = Limits {
+                element_cap: (most * of_base).max(1.0) as u64,
+                ..*limits
+            };
+            let mut base = 0;
+            for g in geometries {
+                let level = settings.level(1.0, &[], dir.join(name));
+                base += level.count(&self.tools, g, &limits)?;
+            }
+            Ok(base as f64 / of_base)
+        };
+        let rows = |r: &InnerRound| r.length / fine.size_of_round(r.radius);
+        let rows = settings.pinned_rounds(&[]).map(rows).sum::<f64>() / of_base;
+        let with_rounds = |most: f64| {
+            if ROUND_TETS_PER_ROW[0] * rows > most {
+                return too_many(ROUND_TETS_PER_ROW[1] * rows);
+            }
+            match count(&fine, "rounds", most) {
+                Ok(n) if n > most => too_many(n),
+                Ok(_) => Rounds {
+                    resolved: Some(fine.clone()),
+                    ..Rounds::default()
+                },
+                Err(FemError::ElementCapExceeded { count, .. }) => {
+                    too_many(TETS_PER_TRIANGLE * count as f64 / of_base)
+                }
+                Err(FemError::Timeout { .. }) => Rounds {
+                    timed_out: true,
+                    ..Rounds::default()
+                },
+                Err(_) => Rounds::default(),
+            }
+        };
+        if settings.pinned_rounds(&[]).count() == 1 {
+            let rounds = with_rounds(affordable(geometries.len(), 0.0, limits));
+            if rounds.resolved.is_some() {
+                return Ok(rounds);
+            }
+        }
+        // First the mesh that is made anyway: between two small holes gmsh fills a whole face with
+        // elements of their size, and the finer mesh has at most four times as many there.
+        let cap = limits.element_cap as f64;
+        let mut plain = None;
+        let without = match geometries {
+            [g] => {
+                let level = settings.level(1.0, &[], dir.join("plain"));
+                level.mesh(&self.tools, g, limits).map(|meshed| {
+                    let base = plain.insert(meshed).0.elements.len();
+                    base as f64 / of_base
+                })
+            }
+            _ => count(settings, "plain", cap / of_base),
+        };
+        let without = match without {
+            Ok(n) => n,
+            Err(FemError::MeshFailed { .. }) => 0.5 * cap,
+            Err(e) => return Err(e),
+        };
+        let most = affordable(geometries.len(), without, limits);
+        let rounds = if without > most {
+            too_many(4.0 * without)
+        } else {
+            with_rounds(most)
+        };
+        Ok(Rounds {
+            plain: plain.filter(|_| rounds.resolved.is_none()),
+            ..rounds
+        })
+    }
+
+    /// Both levels and their verdict, with the mesh as fine as `finer` in its boxes. `meshed`: the
+    /// base mesh, where there is one already.
+    fn two_levels(
+        &self,
+        problem: &Problem<'_>,
+        settings: &Settings,
+        finer: &[LocalSize],
+        meshed: Option<(TetMesh, Duration)>,
+        dir: &Path,
+        classifier: &mut dyn FacetClassifier,
+    ) -> Result<Levels<Solution, Convergence>, FemError> {
+        let h = settings.mesh_size;
+        let excl = settings.exclusion.distance(h);
+        let limits = &settings.limits;
+        let r = settings.convergence.refinement;
+        let base = settings.level(1.0, finer, dir.join("h0"));
+        let fine = settings.level(r, finer, dir.join("h1"));
+        let (coarse, fine_mesh) = meanwhile(
+            || fine.mesh(&self.tools, problem.geometry, limits),
+            || {
+                solve_level(
+                    problem,
+                    h,
+                    || match meshed {
+                        Some(m) => Ok(m),
+                        None => base.mesh(&self.tools, problem.geometry, limits),
+                    },
+                    excl,
+                    finer,
+                    limits.timeout,
+                    classifier,
+                )
+            },
+        )?;
+        let refined = solve_level(
+            problem,
+            h * r,
+            || fine_mesh,
+            excl,
+            finer,
+            limits.timeout,
+            classifier,
+        )?;
+        let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
+        let places = match &convergence {
+            Convergence::Converged(told) => {
+                let agreed = Agreed {
+                    body: 0,
+                    coarse: &coarse,
+                    refined: &refined,
+                    told,
+                    reported: 1.0 / told.safety_factor.value,
+                    settled: told.settled(),
+                    settings,
+                    finer,
+                };
+                agreed.too_coarse()
+            }
+            _ => Vec::new(),
+        };
+        let stiff_infill = match &convergence {
+            Convergence::Converged(_) => {
+                let infill = |t: &TooCoarse| t.cause == CoarseCause::InfillBehindWall;
+                places.iter().any(infill)
+            }
+            _ => {
+                let [work, more] = work_and_more(&refined, problem.material, problem.print);
+                more > settings.convergence.deflection_tolerance * work
+            }
+        };
+        Ok(Levels {
+            deflects_more: stiff_infill,
+            places: places.into_iter().map(|t| (0, t)).collect(),
+            coarse,
+            refined,
+            convergence,
+        })
+    }
+}
+
+impl Levels<Solution, Convergence> {
+    fn found<'a>(&'a self, settings: &'a Settings) -> Found<'a> {
+        Found {
+            places: &self.places,
+            refined: vec![&self.refined.field.mesh],
+            settings,
+        }
     }
 }
 
@@ -948,7 +1185,6 @@ impl Drop for Scratch {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::mesh::TetMesh;
     use crate::solve::{Field, Timings};
 
     const S_XY: f64 = 50.0;
@@ -1000,6 +1236,7 @@ pub(crate) mod tests {
             max_layer_shear: ext(0.0, x),
             safety_factor: envelope_safety_factor(&ext(vm, x), &layer(il, x), S_XY, S_Z),
             edge_zones: Vec::new(),
+            infill_behind_wall: None,
             max_deflection: Extremum {
                 value: defl,
                 location: [x, 1.0, 0.0],
@@ -1028,6 +1265,7 @@ pub(crate) mod tests {
                 interlayer: Vec::new(),
                 safety_factor: Vec::new(),
                 excluded: Vec::new(),
+                edges: Vec::new(),
             },
         }
     }
@@ -1194,6 +1432,10 @@ pub(crate) mod tests {
             },
             hot_spot_von_mises: None,
             hot_spot_interlayer: None,
+            held: None,
+            hidden: None,
+            between: None,
+            read_twice: true,
         }
     }
 
@@ -1643,7 +1885,7 @@ pub(crate) mod tests {
                 [[s, 0.0, 0.0, 0.0, 0.0, 0.0]; 4],
             ));
         }
-        let zones = classify_edge_zone(&nodes, edges, d, 0.0);
+        let zones = classify_edge_zone(&nodes, edges, d, 0.0, &[]);
         let still = vec![[0.0; 3]; nodes.len()];
         post((h, d), nodes, &elements, still, zones, &PrintModel::solid())
     }
@@ -1807,11 +2049,122 @@ pub(crate) mod tests {
                  measured, safety factor {}",
                 rep.safety_factor.value
             ),
+            Convergence::TooCoarse(t) => panic!("{t:?}"),
         }
         assert!(
             matches!(gate_at(1.9), Convergence::Converged(_)),
             "the singular edge's own zone refuses the whole part"
         );
+    }
+
+    /// What is found too coarse in a base (2 mm) and a refined solution by hand.
+    fn too_coarse(c: &Solution, r: &Solution) -> Vec<crate::settled::TooCoarse> {
+        let Convergence::Converged(told) = gate(c, r) else {
+            panic!("expected converged");
+        };
+        let agreed = Agreed {
+            body: 0,
+            coarse: c,
+            refined: r,
+            told: &told,
+            reported: 1.0 / told.safety_factor.value,
+            settled: told.settled(),
+            settings: &Settings::with_mesh_size(2.0),
+            finer: &[],
+        };
+        agreed.too_coarse()
+    }
+
+    #[test]
+    fn a_stress_half_way_between_two_near_edges_counts() {
+        // A clamp 1 mm wide, edges along y at x = 0 and x = 1, joined by the zones of 2 mm. In its
+        // middle the stress grows from 60 to 72 MPa, on both sides of it there are 40 MPa; the
+        // strength is 50 MPa.
+        let edge = |x: f64| [[x, 0.0, 0.0], [x, 10.0, 0.0]];
+        let edges = [(SingularEdge::FixtureRim, vec![edge(0.0), edge(1.0)])];
+        let body = |h: f64, middle: f64| {
+            let probes = [
+                ([25.0, 5.0, 5.0], 40.0),
+                ([0.5, 5.0, 0.0], middle),
+                ([-3.0, 5.0, 0.0], 40.0),
+                ([-5.0, 5.0, 0.0], 40.0),
+                ([4.0, 5.0, 0.0], 40.0),
+                ([6.0, 5.0, 0.0], 40.0),
+            ];
+            probe_body(h, 2.0, &edges, &probes)
+        };
+        let found = too_coarse(&body(2.0, 60.0), &body(1.2, 72.0));
+        let [t] = found.as_slice() else {
+            panic!("a clamp with 60 MPa in its middle has a safety factor of 1.25: {found:?}");
+        };
+        assert_eq!(t.cause, CoarseCause::BetweenEdges { gap: 1.0 });
+        assert_eq!(t.location, [0.5, 5.0, 0.0]);
+        // The middle is outside the zones then.
+        assert!(t.needed.iter().all(|b| b.size < 0.5), "{t:?}");
+        assert!(too_coarse(&body(2.0, 36.0), &body(1.2, 43.0)).is_empty());
+    }
+
+    #[test]
+    fn a_hole_that_a_local_size_reaches_needs_no_mesh_of_its_own() {
+        // 2π · 0.2 / 12 = 0.105 mm.
+        let with = |size: f64| Settings {
+            local_sizes: vec![LocalSize {
+                min: [0.0; 3],
+                max: [1.0; 3],
+                size,
+            }],
+            inner_rounds: vec![InnerRound {
+                body: 0,
+                radius: 0.2,
+                length: 4.0,
+                points: vec![[0.0; 3]],
+            }],
+            ..Settings::with_mesh_size(2.0)
+        };
+        assert!(with(0.1).with_small_rounds().is_none());
+        assert!(with(0.4).with_small_rounds().is_some());
+    }
+
+    #[test]
+    fn a_hole_too_small_for_the_mesh_is_refused_before_its_elements_are_made() {
+        // A hole of 0.1 mm radius through 20 mm: with 12 elements round it, 380 rows of them.
+        let tools = Toolchain::discover().expect("this test needs Gmsh");
+        let work = tempfile::tempdir().unwrap();
+        let block = Geometry::GeoScript(
+            "SetFactory(\"OpenCASCADE\");\nBox(1) = {0, 0, 0, 60, 20, 20};\n\
+             Cylinder(2) = {30, 10, -1, 0, 0, 22, 0.1};\n\
+             BooleanDifference{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n"
+                .to_string(),
+        );
+        let mut settings = Settings {
+            inner_rounds: vec![InnerRound {
+                body: 0,
+                radius: 0.1,
+                length: 20.0,
+                points: vec![[30.0, 10.1, 0.0], [30.0, 10.1, 20.0]],
+            }],
+            ..Settings::with_mesh_size(4.0)
+        };
+        // What gmsh did of the finer mesh, and the tetrahedra it is refused for.
+        let mut refused_at = |cap: u64| {
+            settings.limits.element_cap = cap;
+            let engine = Engine::new(tools.clone());
+            let rounds = engine.resolve_rounds(&[&block], &settings, work.path());
+            let rounds = rounds.unwrap();
+            assert!(rounds.resolved.is_none() && !rounds.timed_out);
+            let log = work.path().join("rounds").join("gmsh.stdout");
+            let log = std::fs::read_to_string(log).unwrap_or_default();
+            let made = ["Meshing 2D", "Meshing 3D"].map(|stage| log.contains(stage));
+            (made, rounds.tetrahedra.unwrap())
+        };
+        let [none, surface, all] = [15_000, 50_000, 150_000].map(&mut refused_at);
+        assert_eq!(none.0, [false, false]);
+        assert_eq!(surface.0, [true, false]);
+        assert_eq!(all.0, [true, true]);
+        // The estimates name enough for the mesh that was counted, and no absurd number.
+        for (_, told) in [none, surface] {
+            assert!(all.1 <= told && told < 5 * all.1, "{told} of {}", all.1);
+        }
     }
 
     #[test]
@@ -1943,8 +2296,10 @@ pub(crate) mod tests {
                      mesh to mesh without end and is taken for the part's: the mesh decides the \
                      safety factor"
                 ),
-                Convergence::NonConverged(nc) => {
-                    panic!("a part with a sharp corner of {degrees}° gets no safety factor: {nc:?}")
+                other => {
+                    panic!(
+                        "a part with a sharp corner of {degrees}° gets no safety factor: {other:?}"
+                    )
                 }
             }
         }

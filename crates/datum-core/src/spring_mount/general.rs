@@ -177,6 +177,12 @@ impl GeneralInstalled {
         }
     }
 
+    /// Whether `m` keeps a hook of it on its pin.
+    pub(super) fn hooks_on_with(&self, m: usize) -> bool {
+        matches!(self.mount, Mount::Hooks { keepers, .. }
+            if keepers.iter().flatten().any(|k| *k == Some(m)))
+    }
+
     pub(super) fn is_torsion_hub(&self, present: &[bool], moving: usize) -> bool {
         matches!(self.mount, Mount::Torsion)
             && self.pose.members.b == moving

@@ -17,20 +17,6 @@
   `E0465`. Audit the pocket fixtures first._  
   _Source: deferred from the transform-aware-readers change (`E0465` follow-up)._
 
-- **[P3] The stack height of a member with no IR-readable height is read as 0 mm**  
-  **Priority:** P3  
-  **Issue:** [#148](https://github.com/hlvs-apps/datum-cad/issues/148) (bolted plates with a `cut`, a label for one)  
-  The insertion search measures such a member (an imported part, a `union`) or ends INDETERMINATE
-  (`member_axial_height` in `insertion.rs`). Three other readers still take
-  `shape_height(..).unwrap_or(0.0)`: the solver's stack offset of a bolted joint or face mate
-  (`assembly.rs`, `solve`), the head height for tool access (`accessibility.rs`, `member_top_z`) and
-  the place of an un-located fastener in the assembled STEP (`assembly_export.rs`). That is a latent
-  **false-safe**: the part above sits too low, or the tool check starts inside the stack.
-  `shape_height` also drops a non-identity move, so a `+Z`-offset member is under-counted.  
-  _Fix: measure as `member_axial_height` does, use `shape_z_interval`'s exact `z_max` where the
-  position matters, and route an unknowable height to **INDETERMINATE** (exit 3)._  
-  _Source: deferred from the transform-aware-readers change (`E0465`)._
-
 ## Architecture
 
 - **[P3] STEP: read and write tolerances, kinematics and FEM data**  
@@ -819,14 +805,22 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #148, #151,
-#153 to #155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266,
-#271, #295, #318, #319, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376,
-#377, #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402, #406 to #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430,
-#431, #436, #437, #441, #447 to #450, #452, #454 to #458, #460 to #462, #464, #467, #469, #470, #473 to #479, #482, #485, #487 to #498. Worst first
-(label `P1`): #402, #406, #447, #452, #460, #490.
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #151, #153 to
+#155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266, #271,
+#295, #318, #319, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377,
+#379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437,
+#441, #447 to #450, #454 to #458, #460 to #462, #464, #467, #469, #470, #473 to #479, #482, #485, #488, #489, #491 to #495, #497, #498, #501 to #503,
+#505, #506, #508 to #523, #525 to #532, #534 to #536, #538 to #540. Worst first (label `P1`): #447, #460, #512, #529.
 
 ## Completed
+
+- **[P1] The search for the order that grew without end (#452)** — **Completed:** v0.46.40.0 (2026-12-28). `insertion/stuck.rs`: going back is only for steps where the part that left did more than stand in the way; what gets out in no order is found in one go and named.
+
+- **[P1] Connectors that were dropped without a word (#490)** — **Completed:** v0.46.39.0 (2026-12-28). `unjoined.rs`: a connector on a second copy of an emitted shape is `E0368` with the part that has the equal one, one that joins nothing emitted is `W0368`, and connectors of parts that are not emitted are counted in a note.
+
+- **[P2] The height of a plate that the construction does not tell (#148, #496)** — **Completed:** v0.46.38.0 (2026-12-28). `stack_height.rs`: where the lower plate has a cut, a boss or a rounding, the upper one is lowered until it rests on a flat face, measured by the kernel; what cannot be told is `E0369` and no longer 0 mm.
+
+- **[P1] Results of `datum simulate` that were not settled (#402, #406, #407)** — **Completed:** v0.46.37.0 (2026-12-28). `datum-fem/src/settled.rs`: the refined mesh is finer than the one gmsh made; small holes, inner roundings, webs and infill behind a wall are meshed finer or solved once more, within a bound; else `W0802`.
 
 - **[P2] The count of `datum bom` finished (#451, #483, #484)** — **Completed:** v0.46.33.0 (2026-12-28). `places.rs`: a place is one kind of hardware between two bodies at one frame. Springs are counted like screws, what is written again on a copy counts once, and poses of one machine are bought once.
 

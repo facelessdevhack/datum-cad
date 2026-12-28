@@ -384,3 +384,77 @@ fn upright_bar_in_torsion_fails_in_layer_shear() {
     );
     assert!(r.max_layer_shear.value >= 0.97 * tau);
 }
+
+#[test]
+fn infill_thinner_than_its_walls_is_not_left_out() {
+    // Two walls of 1.8 mm and 0.4 mm of infill between them: an element that holds any of it has its
+    // middle in a wall. See the test below for the stress.
+    let sigma = 1800.0 / (30.0 * 30.0) / (0.2 * 0.2);
+    let held = sigma * (1.0 - 2.0 * pla().poisson_ratio) / (1.0 - pla().poisson_ratio);
+    let plane_z = |z: f64| FacetSelector::in_box([-1e9, -1e9, z - 1e-6], [1e9, 1e9, z + 1e-6]);
+    let case = LoadCase::new("press").fix("below", plane_z(0.0)).force(
+        "above",
+        plane_z(4.0),
+        [0.0, 0.0, -1800.0],
+    );
+    let walls = PrintModel {
+        perimeters: 4,
+        ..print(0.2, [0.0, 0.0, 1.0])
+    };
+    for h in [3.0, 8.0] {
+        let a = run(&box_geo(30.0, 30.0, 4.0), &case, &walls, h);
+        let told = a.result().ok().map(|r| r.max_von_mises.value);
+        assert!(
+            told.is_none_or(|stress| stress > 0.9 * held),
+            "{told:?} MPa at h = {h} mm where the infill has {held}"
+        );
+    }
+}
+
+#[test]
+fn a_pressed_pad_deflects_more_than_its_mesh_shows_and_a_bent_beam_does_not() {
+    // 2 MPa through 1.8 mm of walls and 2.2 mm of infill, held sideways: 0.02 mm at E = 3500 MPa.
+    let plane_z = |z: f64| FacetSelector::in_box([-1e9, -1e9, z - 1e-6], [1e9, 1e9, z + 1e-6]);
+    let press = LoadCase::new("press").fix("below", plane_z(0.0)).force(
+        "above",
+        plane_z(4.0),
+        [0.0, 0.0, -1800.0],
+    );
+    let nu = pla().poisson_ratio;
+    let held = pla().youngs_modulus * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
+    let real = 2.0 * (1.8 + 2.2 / 0.04) / held;
+    let soft = print(0.2, [0.0, 0.0, 1.0]);
+    let pad = run(&box_geo(30.0, 30.0, 4.0), &press, &soft, 3.0);
+    let shown = pad.refined.max_deflection.value;
+    assert!(shown < 0.5 * real, "{shown} mm of {real}");
+    assert!(!pad.is_converged() && pad.deflects_more);
+    let bend = LoadCase::new("bend").fix("root", plane_x(0.0)).force(
+        "tip",
+        plane_x(60.0),
+        [0.0, 0.0, -10.0],
+    );
+    let beam = run(&box_geo(60.0, 10.0, 10.0), &bend, &soft, 3.0);
+    assert!(!beam.deflects_more, "{:?}", beam.convergence);
+}
+
+#[test]
+fn the_infill_of_a_pad_carries_the_load_that_is_pressed_through_it() {
+    // Wall, infill and wall one after the other carry the same 2 MPa. The infill has 0.2² of the
+    // stiffness; held sideways by the walls, its von Mises stress is σ (1 − 2ν) / (1 − ν) with
+    // σ = 2 / 0.04 MPa, and σ itself where it is free to move sideways.
+    let sigma = 1800.0 / (30.0 * 30.0) / (0.2 * 0.2);
+    let held = sigma * (1.0 - 2.0 * pla().poisson_ratio) / (1.0 - pla().poisson_ratio);
+    let plane_z = |z: f64| FacetSelector::in_box([-1e9, -1e9, z - 1e-6], [1e9, 1e9, z + 1e-6]);
+    let case = LoadCase::new("press").fix("below", plane_z(0.0)).force(
+        "above",
+        plane_z(4.0),
+        [0.0, 0.0, -1800.0],
+    );
+    let pad = box_geo(30.0, 30.0, 4.0);
+    let a = run(&pad, &case, &print(0.2, [0.0, 0.0, 1.0]), 8.0);
+    let stress = a.result().expect("the pad is refined").max_von_mises.value;
+    assert!(
+        held < stress && stress < sigma,
+        "{stress} MPa in the infill, not {held} to {sigma}"
+    );
+}

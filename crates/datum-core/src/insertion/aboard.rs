@@ -463,11 +463,12 @@ fn depths(graph: &AssemblyGraph) -> Vec<usize> {
 
 /// The verdict `order` of a machine that does not go together, with a word on the bought parts that
 /// keep it from that and that it may stand in though the design does not say so: `solve` says whether
-/// there is an order for a design that names them.
+/// there is an order for a design that names them. `in_the_way`: the members that go in in no order, and
+/// those that keep them out.
 pub(super) fn in_a_place(
     design: &Design,
     graph: &AssemblyGraph,
-    mut order: InsertionOrder,
+    (mut order, in_the_way): (InsertionOrder, &BTreeSet<usize>),
     mut solve: impl FnMut(&Design) -> InsertionOrder,
 ) -> InsertionOrder {
     if order.is_ordered() {
@@ -511,27 +512,41 @@ pub(super) fn in_a_place(
         Some(OrderOutcome::Ordered) if !super::along_the_mates(design) => "there is an order",
         Some(OrderOutcome::Ordered) => "there is an order only",
         Some(OrderOutcome::Indeterminate) if order.has_no_order() => "that is not proven",
-        // (It does not go together for another reason.)
-        _ => return order,
+        // It does not go together for another reason. What gets in in no order for the sake of a bought
+        // part is said all the same.
+        _ => {
+            let maybe = Aboard::read(design, graph).maybe_the_place;
+            let bought = in_the_way.iter().copied().filter(|m| maybe.contains(m));
+            let bought: Vec<usize> = bought.collect();
+            if !bought.is_empty() {
+                let (all, calls) = named_places(design, graph, &bought);
+                order
+                    .detail
+                    .push_str(&format!("; if the machine stands in {all}, write {calls}"));
+            }
+            return order;
+        }
     };
     named.sort_unstable();
-    let names = crate::assembly::member_display_names(design, graph);
-    let all = named.iter();
-    let all: Vec<String> = all
-        .map(|&m| crate::assembly::member_in_words(&names, m))
-        .collect();
+    let (all, calls) = named_places(design, graph, &named);
     let (counts, one) = match named[..] {
         [_] => ("counts as a part", "it"),
         _ => ("count as parts", "one of them"),
     };
-    let mut calls: Vec<String> = named.iter().map(|&m| place_call(&names[m])).collect();
-    calls.dedup();
     order.detail.push_str(&format!(
-        "; {there_is} without {}, which {counts} of the machine: if the machine stands in {one}, write {}",
-        crate::mounting::and_list(&all),
-        calls.join(" ")
+        "; {there_is} without {all}, which {counts} of the machine: if the machine stands in {one}, write {calls}"
     ));
     order
+}
+
+/// The members `named` in words, and how a design names them as the place.
+fn named_places(design: &Design, graph: &AssemblyGraph, named: &[usize]) -> (String, String) {
+    let names = crate::assembly::member_display_names(design, graph);
+    let words = |&m: &usize| crate::assembly::member_in_words(&names, m);
+    let all: Vec<String> = named.iter().map(words).collect();
+    let mut calls: Vec<String> = named.iter().map(|&m| place_call(&names[m])).collect();
+    calls.dedup();
+    (crate::mounting::and_list(&all), calls.join(" "))
 }
 
 impl InsertionOrder {
