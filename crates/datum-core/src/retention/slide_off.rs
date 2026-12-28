@@ -4,28 +4,34 @@
 //! into the other body while it is still on its pin / guide, and loose when nothing is in its way
 //! until it is off. Two questions, both answered by the finished geometry:
 //!
-//! - **How far is it on its guide?** ([`axial_limit`]) A pin in a bore, a tenon in a groove, read
-//!   over the whole rigid bodies ([`super::body`]): a guide may be glued from several parts. The
-//!   locators only say where the joint is; they decide nothing where the geometry can be
-//!   measured. The part that carries the locator is read first, which is quick and enough for
-//!   most; only what is not held by that is read over both bodies.
+//! - **How far is it held on its guide?** ([`axial_limit`]) A pin in a bore ([`super::bore`]), a
+//!   tenon in a groove, read over the whole rigid bodies ([`super::body`]): a guide may be glued
+//!   from several parts. The locators only say where the joint is; they decide nothing where the
+//!   geometry can be measured. The part that carries the locator is read first, which is quick and
+//!   enough for most; only what is not held by that is read over both bodies.
 //! - **What is in its way?** Samples find most stops ([`axial_sweep`]). Where they find none, the
 //!   way is certified between them ([`crate::motion_check::slide_pairs`]).
 //!
-//! A stop counts only while the guide is proven to hold. Loose is said only where the way is
-//! certified clear until the part is off. Everything else is INDETERMINATE, with the reason.
+//! A stop counts only while the guide is proven to hold, and only if it is in the way wherever the
+//! play in the guide lets the part be ([`stays`]). The proven length is a LOWER bound: past it
+//! nothing is known of the guide. So loose is said only where the part is off by the shape of both
+//! ([`Rod::off`]), or clear of everything beside it, and the way there is certified clear.
+//! Everything else is INDETERMINATE, with the reason.
 
 use super::body::Body;
+use super::bore::Rod;
 use super::{
     boxes_overlap, decide_block, groove_engagement, mesh_lift_sweep, project, rest_overlap,
-    rod_engagement, ClearWindow, Probe, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
+    ClearWindow, Probe, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
 };
 use crate::assembly::{AssemblyGraph, RetentionClaim, SolveResult};
+use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::{ConnectorKind, Design};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// What is said first of a part that nothing stops.
 pub(super) const FREE: &str = "nothing stops it from sliding off its pin / guide this way";
@@ -71,7 +77,7 @@ pub(super) struct AxialShared {
     rest: BTreeMap<(Handle, Handle), Result<f64, ()>>,
     /// Mechanism connector, and whether read over the whole bodies → its engagement, measured
     /// once for both of its claims.
-    engagement: BTreeMap<(usize, bool), Option<Engagement>>,
+    engagement: BTreeMap<(usize, bool), Option<Rc<Guided>>>,
     /// Every sampled and every certified slide so far: a carriage on several parallel guides (a
     /// yoke on three legs) makes one claim per guide, and each slides the same body the same way.
     sweeps: BTreeMap<SlideKey, Sampled>,
@@ -81,24 +87,48 @@ pub(super) struct AxialShared {
 /// The moving members, the partner's, the direction and the length (bit patterns).
 type SlideKey = (Vec<usize>, Vec<usize>, [u64; 3], u64);
 
-/// How far `(against, along)` the axis the hub / carriage stays on its pin / guide, and whether
-/// that is a groove capture's lower bound.
-type Engagement = ((f64, f64), bool);
+/// What holds a hub / carriage on its pin / guide.
+#[derive(Clone, Debug, PartialEq)]
+enum Hold {
+    /// The pin / guide in its bore.
+    Rod(Rod),
+    /// Its tenon in a groove of the guide, so far `(against, along)` the axis.
+    Groove((f64, f64)),
+}
 
-/// How far an axial claimant may slide before it leaves its pin / guide ([`axial_limit`]).
+/// A hold and the two bodies it was read on.
+#[derive(Clone, Debug, PartialEq)]
+struct Guided {
+    hold: Hold,
+    guide: Body,
+    carriage: Body,
+}
+
+/// How far an axial claimant slides and is held on its pin / guide ([`axial_limit`]).
 #[derive(Clone, Debug, PartialEq)]
 enum AxialLimit {
-    /// Measured (mm): a pin in its bore, off it beyond that.
-    Off(f64),
-    /// A LOWER bound from a groove capture ([`groove_engagement`], mm): the part may stay held
-    /// farther (the capture is certified in measured sections only).
-    Held(f64),
+    /// Over `length` (mm) at least, a LOWER bound. `up`: the hub / carriage moves along the pin
+    /// frame's `+Z`.
+    Held {
+        length: f64,
+        up: bool,
+        on: Rc<Guided>,
+    },
     /// Not measurable (`why`). `declared`: the length (mm) the locators name, if they do.
     Unmeasured { declared: Option<f64>, why: String },
 }
 
-/// How far (mm) the axial claimant `member` may slide along the claim axis before it leaves
-/// its pin / guide, read on the FINISHED pin / guide and bore ([`rod_engagement`]: a pivot's pin
+impl AxialLimit {
+    fn length(&self) -> Option<f64> {
+        match self {
+            AxialLimit::Held { length, .. } => Some(*length),
+            AxialLimit::Unmeasured { .. } => None,
+        }
+    }
+}
+
+/// How far (mm) the axial claimant `member` may slide along the claim axis and is held on its pin /
+/// guide, read on the FINISHED pin / guide and bore ([`Rod`]: a pivot's pin
 /// in its hub, a slide's or a rail's guide inside the carriage's bore; for a rail also
 /// [`groove_engagement`]: its carriage's tenon in a groove of the guide). `wide`: over
 /// everything fixed to the connector's two parts, else on those two alone.
@@ -135,20 +165,23 @@ fn axial_limit(
         along
     };
     let measured = match shared.engagement.get(&(ci, wide)) {
-        Some(&known) => known,
+        Some(known) => known.clone(),
         None => {
-            let known = engagement(scene, backend, ci, (e.a, e.b), wide);
-            shared.engagement.insert((ci, wide), known);
+            let known = engagement(scene, backend, ci, (e.a, e.b), wide).map(Rc::new);
+            shared.engagement.insert((ci, wide), known.clone());
             known
         }
     };
-    if let Some(((against, along_pin), groove)) = measured {
-        let real = if dir > 0.0 { along_pin } else { against };
-        return Some(if groove {
-            AxialLimit::Held(real)
-        } else {
-            AxialLimit::Off(real)
-        });
+    if let Some(on) = measured {
+        let reach = match &on.hold {
+            Hold::Rod(rod) => rod.reach(),
+            Hold::Groove(reach) => Some(*reach),
+        };
+        let up = dir > 0.0;
+        if let Some((against, along)) = reach {
+            let length = if up { along } else { against };
+            return Some(AxialLimit::Held { length, up, on });
+        }
     }
     let q = crate::mechanism::joint_values(design, graph, solved)
         .get(j)
@@ -164,13 +197,13 @@ fn axial_limit(
         }
         ConnectorKind::Pivot { .. } => {
             "the finished geometry does not show the `pivot`'s pin inside its hub (rays along the \
-             axis find no pin material within the pin's diameter, or no hub material all around \
-             just outside its own)"
+             axis find no pin within the pin's diameter that is wider than every opening in the \
+             hub's wall round its own)"
         }
         _ => {
             "the finished geometry does not show the `slide`'s guide inside its carriage's \
-             bore (rays along the axis find no guide material within the guide's diameter, \
-             or no carriage material all around just outside its own)"
+             bore (rays along the axis find no guide within the guide's diameter that is wider \
+             than every opening in the carriage's wall round its own)"
         }
     };
     Some(AxialLimit::Unmeasured {
@@ -187,7 +220,7 @@ fn engagement(
     ci: usize,
     (a, b): (usize, usize),
     wide: bool,
-) -> Option<Engagement> {
+) -> Option<Guided> {
     let kind = scene.design.connectors.get(ci)?.kind;
     let (graph, cluster) = (scene.graph, scene.cluster);
     let members = |of: usize| -> Vec<usize> {
@@ -217,20 +250,24 @@ fn engagement(
     let carriage = Body::of(members(b), scene.handles, scene.bboxes)?;
     let (design, solved, boxes) = (scene.design, scene.solved, scene.bboxes);
     let bodies = (&guide, &carriage);
-    let rod = rod_engagement(design, graph, solved, backend, boxes, ci, bodies);
-    if rod.is_some() || !matches!(kind, ConnectorKind::Rail { .. }) {
-        return rod.map(|r| (r, false));
-    }
-    groove_engagement(
-        design,
-        graph,
-        solved,
-        backend,
-        boxes,
-        ci,
-        (&guide, &carriage, wide),
-    )
-    .map(|r| (r, true))
+    let rod = Rod::of_joint(design, graph, solved, backend, boxes, ci, bodies)
+        .filter(|rod| rod.reach().is_some());
+    // (A rail's guide that only lies loosely in a wide opening: its groove may hold it closer.)
+    let close = |rod: &Rod| rod.play(0.0) == Some(0.0);
+    let hold = match rod {
+        Some(rod) if !matches!(kind, ConnectorKind::Rail { .. }) || close(&rod) => Hold::Rod(rod),
+        rod => {
+            let bodies = (&guide, &carriage, wide);
+            groove_engagement(design, graph, solved, backend, boxes, ci, bodies)
+                .map(Hold::Groove)
+                .or(rod.map(Hold::Rod))?
+        }
+    };
+    Some(Guided {
+        hold,
+        guide,
+        carriage,
+    })
 }
 
 /// What a body meets on its way.
@@ -283,19 +320,23 @@ pub(super) fn probe_axial(
 
     // The connector's own two parts first: most stops are met within what those show.
     let near = axial_limit(scene, backend, shared, member, claim, false);
-    if let Some(AxialLimit::Off(l) | AxialLimit::Held(l)) = near {
-        let met = axial_sweep(scene, backend, shared, (&traced, &theirs), d, l);
-        if let Some(&(stop, _)) = met.hits.first() {
-            probe.hits = vec![stop];
-            probe.tainted = met.tainted;
-            return probe;
+    if let Some(limit @ AxialLimit::Held { length, .. }) = &near {
+        let met = axial_sweep(scene, backend, shared, (&traced, &theirs), d, *length);
+        if let Some(&(stop, at)) = met.hits.first() {
+            if stays(scene, backend, limit, (&traced, &met.stops), d, at) {
+                probe.hits = vec![stop];
+                probe.tainted = met.tainted;
+                return probe;
+            }
         }
     }
     let limit = axial_limit(scene, backend, shared, member, claim, true);
     if crate::ride_assembly::profiling() {
         eprintln!(
-            "[assembly-profile]   retention axial #{member} on #{}: {near:?}, both bodies {limit:?}, own {} theirs {}: {:.3} s",
+            "[assembly-profile]   retention axial #{member} on #{}: {:?}, both bodies {:?}, own {} theirs {}: {:.3} s",
             claim.partner,
+            near.as_ref().and_then(AxialLimit::length),
+            limit.as_ref().and_then(AxialLimit::length),
             own.len(),
             theirs.len(),
             t0.elapsed().as_secs_f64()
@@ -310,13 +351,18 @@ pub(super) fn probe_axial(
     let Some(limit) = limit else {
         return undecided(probe, None);
     };
-    let held_for = match limit {
-        AxialLimit::Off(l) | AxialLimit::Held(l) => Some(l),
-        AxialLimit::Unmeasured { .. } => None,
-    };
+    let held_for = limit.length();
     if let Some(l) = held_for {
         match way(scene, backend, shared, (&traced, &theirs), d, l) {
-            Way::Stop(stop, _) => {
+            Way::Stop(stop, at) => {
+                let stops = axial_sweep(scene, backend, shared, (&traced, &theirs), d, l).stops;
+                if !stays(scene, backend, &limit, (&traced, &stops), d, at) {
+                    let why = format!(
+                        "it runs into part #{stop} after {at:.2}mm, but there its pin / guide leaves \
+                         it room to move sideways, and moved to the side it may pass that stop"
+                    );
+                    return undecided(probe, Some(why));
+                }
                 probe.hits = vec![stop];
                 return probe;
             }
@@ -337,12 +383,20 @@ pub(super) fn probe_axial(
             probe.tainted |= met.tainted;
         }
     }
-    if let AxialLimit::Off(l) = limit {
-        probe.unproven = Some(format!(
-            "{FREE}: {me} is off {other} after {l:.2}mm, and nothing is in its way over those \
-             {l:.2}mm"
-        ));
-        return probe;
+    // Past that length nothing is proven: is it off its pin by the shape of both?
+    if let AxialLimit::Held { length, up, on } = &limit {
+        let off = match &on.hold {
+            Hold::Rod(rod) => rod.off(backend, (&on.guide, &on.carriage), *up, *length),
+            Hold::Groove(_) => None,
+        };
+        let clear = |off: &f64| way(scene, backend, shared, (&own, &theirs), d, *off) == Way::Clear;
+        if let Some(l) = off.filter(clear) {
+            probe.unproven = Some(format!(
+                "{FREE}: {me} is off {other} after {l:.2}mm, and nothing is in its way over those \
+                 {l:.2}mm"
+            ));
+            return probe;
+        }
     }
     // Not known where it leaves its guide: it is loose only if nothing is in the way until it is
     // clear of the parts round it. A stop on that way proves nothing either.
@@ -388,14 +442,165 @@ pub(super) fn probe_axial(
                 declared.map_or("none".to_string(), |l| format!("{l:.2}mm"))
             ),
         },
-        AxialLimit::Off(l) | AxialLimit::Held(l) => format!(
-            "it runs into part #{stop} beyond the length its tenon is proven held in a groove of \
-             its guide (the capture is certified in measured sections only), so that stop is \
-             not proven to be met before it leaves its guide (met after at most {at:.2}mm, held over \
-             {l:.2}mm)"
-        ),
+        AxialLimit::Held { length, on, .. } => {
+            let hold = match on.hold {
+                Hold::Rod(_) => "it is proven held on its pin / guide",
+                Hold::Groove(_) => {
+                    "its tenon is proven held in a groove of its guide (the capture is certified \
+                     in measured sections only)"
+                }
+            };
+            format!(
+                "it runs into part #{stop} beyond the length {hold}, so that stop is not proven to \
+                 be met before it leaves its guide (met after at most {at:.2}mm, held over \
+                 {length:.2}mm)"
+            )
+        }
     };
     undecided(probe, Some(why))
+}
+
+/// How much farther (mm) than where a stop is first met it is looked for at every place.
+const ON_MM: [f64; 6] = [0.0, 0.1, 0.25, 0.5, 1.0, 2.0];
+/// The way past a stop is looked for at these parts of the play on 8 sides, and from the best of
+/// those places on in ever smaller steps, so often.
+const PLAY_PARTS: [f64; 3] = [1.0 / 3.0, 2.0 / 3.0, 1.0];
+const CLOSER: usize = 48;
+/// Moved aside, a part must share so much (mm³) with a stop to be held by it: more than in the middle,
+/// so that a way too narrow to be found is none.
+const ASIDE_MM3: f64 = 3.0 * PRESS_FIT_ALLOWANCE;
+
+/// Whether the stop met after `at` mm holds the claimant wherever the play of its pin / guide lets it
+/// be: at one place of the slide it runs into `stops` in the middle, and moved to any side as far as
+/// the pin can move in its bore there ([`way_past`]). (It cannot get past that place. The pin
+/// itself is one of the `stops`: a move it does not allow is none.)
+fn stays(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    limit: &AxialLimit,
+    (moving, stops): (&[usize], &[usize]),
+    d: [f64; 3],
+    at: f64,
+) -> bool {
+    let AxialLimit::Held { length, up, on } = limit else {
+        return false;
+    };
+    let rod = match &on.hold {
+        Hold::Rod(rod) => rod,
+        Hold::Groove(_) => return true,
+    };
+    ON_MM.iter().map(|more| at + more).any(|s| {
+        let play = rod.play(if *up { s } else { -s });
+        let Some(play) = play.filter(|_| s <= *length) else {
+            return false;
+        };
+        if play == 0.0 && s == at {
+            return true;
+        }
+        !way_past(play, &mut |x, y| {
+            let aside = rod.aside(x, y);
+            let v = std::array::from_fn(|i| d[i] * s + aside[i]);
+            common(scene, backend, (moving, stops), v)
+        })
+    })
+}
+
+/// What a part shares with the stops at a place (mm³): the most with one of them, and in all.
+type Shared = (f64, f64);
+
+/// Whether a part that can move sideways by up to `play` mm finds a place where nothing holds it,
+/// from what it shares with the stops at a place `(x, y)`. In all that shrinks towards the way past
+/// them and grows again where the pin is in the way, so it is followed downhill from the best of a
+/// few places: out, in and round the axis.
+fn way_past(play: f64, shared: &mut dyn FnMut(f64, f64) -> Shared) -> bool {
+    let turned = |[x, y]: [f64; 2], by: f64| {
+        let (s, c) = by.sin_cos();
+        [x * c - y * s, x * s + y * c]
+    };
+    let eighth = std::f64::consts::FRAC_PI_4;
+    let middle = [0.0, 0.0];
+    let mut best = (middle, shared(0.0, 0.0));
+    if best.1 .0 <= ASIDE_MM3 {
+        return true;
+    }
+    if play <= 0.0 {
+        return false;
+    }
+    let first = PLAY_PARTS
+        .iter()
+        .flat_map(|part| (0..8).map(move |k| turned([part * play, 0.0], eighth * f64::from(k))));
+    for p in first {
+        let v = shared(p[0], p[1]);
+        if v.0 <= ASIDE_MM3 {
+            return true;
+        }
+        if v.1 < best.1 .1 {
+            best = (p, v);
+        }
+    }
+    let (mut step, mut tries) = (0.125 * play, 0);
+    while tries < CLOSER {
+        let [x, y] = best.0;
+        let far = x.hypot(y);
+        let next: Vec<[f64; 2]> = if far > step {
+            let out = |by: f64| [x * (1.0 + by / far), y * (1.0 + by / far)];
+            let round = |by: f64| turned([x, y], by / far);
+            vec![out(step), out(-step), round(step), round(-step)]
+        } else {
+            let side = |k| turned([step, 0.0], eighth * f64::from(k));
+            (0..8).map(side).map(|[a, b]| [x + a, y + b]).collect()
+        };
+        let mut moved = false;
+        for p in next {
+            let back = (play / p[0].hypot(p[1])).min(1.0);
+            let p = p.map(|v| v * back);
+            tries += 1;
+            let v = shared(p[0], p[1]);
+            if v.0 <= ASIDE_MM3 {
+                return true;
+            }
+            if v.1 < best.1 .1 {
+                best = (p, v);
+                moved = true;
+            }
+        }
+        if !moved {
+            step *= 0.5;
+        }
+    }
+    false
+}
+
+/// What `moving`, moved by `v`, shares with `stops`; what cannot be measured is none.
+fn common(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    (moving, stops): (&[usize], &[usize]),
+    v: [f64; 3],
+) -> Shared {
+    let solid = |m: &usize| {
+        let h = scene.handles.get(*m).copied().flatten();
+        h.zip(scene.bboxes.get(*m).copied().flatten())
+    };
+    let mark = backend.arena_mark();
+    let (mut most, mut all) = (0.0_f64, 0.0);
+    for (h, b) in moving.iter().filter_map(solid) {
+        let b = BBox {
+            min: std::array::from_fn(|i| b.min[i] + v[i]),
+            max: std::array::from_fn(|i| b.max[i] + v[i]),
+        };
+        for (stop, c) in stops.iter().filter_map(solid) {
+            if boxes_overlap(&b, &c) {
+                let moved = backend.locate(h, [0.0; 3], 0.0, v);
+                let shared = moved.and_then(|moved| backend.common_volume(moved, stop));
+                let shared = shared.ok().filter(|v| v.is_finite()).unwrap_or(0.0);
+                most = most.max(shared);
+                all += shared;
+            }
+        }
+    }
+    let _ = backend.arena_truncate(mark);
+    (most, all)
 }
 
 /// How far (mm) `own` slides along `d` until no box of it is beside or before a box of `theirs`
@@ -473,9 +678,8 @@ fn certified(
     d: [f64; 3],
     travel: f64,
 ) -> Way {
-    let from = LIFT_EPSILON_MM.min(0.5 * travel);
     let (handles, bboxes) = (scene.handles, scene.bboxes);
-    let span = (from, travel);
+    let span = (0.0, travel);
     let pairs = crate::motion_check::slide_pairs(
         backend,
         handles,
@@ -496,19 +700,18 @@ fn certified(
         let (own, other) = (scene.name(a), scene.name(b));
         match (p.status, p.at) {
             (Status::Pass, _) if p.certified => {}
-            (Status::Fail, Some(at))
-                if at > from && runs_into(scene, backend, (a, b), d, (at, travel)) =>
-            {
-                if first.is_none_or(|(_, s)| at < s) {
-                    first = Some((b, at));
-                }
-            }
             (Status::Fail, at) => {
-                open.get_or_insert(format!(
-                    "{own} touches {other} after {:.2}mm of {travel:.2}mm, but they never share \
-                     more than {MOTION_CLEARANCE_ALLOWANCE}mm³ there, which shows no stop",
-                    at.unwrap_or(from)
-                ));
+                let at = at.unwrap_or(0.0);
+                match runs_into(scene, backend, (a, b), d, (at, travel)) {
+                    Some(s) if first.is_none_or(|(_, t)| s < t) => first = Some((b, s)),
+                    Some(_) => {}
+                    None => {
+                        open.get_or_insert(format!(
+                            "{own} touches {other} after {at:.2}mm of {travel:.2}mm, but too \
+                             little for a stop"
+                        ));
+                    }
+                }
             }
             _ => {
                 open.get_or_insert(format!(
@@ -525,30 +728,26 @@ fn certified(
     }
 }
 
-/// Whether part `a`, met by `b` after `at` mm, really runs into it before `to`: further on they
-/// share more than the allowance of a fit. (Looked for ever farther on: what two bodies share
-/// grows from nothing over the thinner of them.)
+/// Where (mm, at most `to`) part `a`, found to touch `b` after `at` mm, really runs into it: they
+/// share more than the allowance of a fit there. Looked for ever farther from `at`, on and back:
+/// what two bodies share grows and shrinks over the thinner of them, and `at` lies anywhere in it.
 fn runs_into(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     (a, b): (usize, usize),
     d: [f64; 3],
     (at, to): (f64, f64),
-) -> bool {
-    let part = |m: usize| scene.handles.get(m).copied().flatten();
-    let (Some(ha), Some(hb)) = (part(a), part(b)) else {
-        return false;
-    };
-    let steps = (0..12).map(|k| at + 1e-3 * f64::from(1 << k));
-    let mut offsets: Vec<f64> = std::iter::once(at).chain(steps).collect();
-    offsets.retain(|&s| s < to);
-    offsets.push(to);
-    offsets.into_iter().any(|s| {
-        backend
-            .locate(ha, [0.0; 3], 0.0, d.map(|x| x * s))
-            .and_then(|moved| backend.common_volume(moved, hb))
-            .is_ok_and(|v| decide_block(v) == Status::Fail)
-    })
+) -> Option<f64> {
+    let steps = (0..12).map(|k| 1e-3 * f64::from(1 << k));
+    let round = steps.flat_map(|step| [at + step, at - step]);
+    std::iter::once(at)
+        .chain(round)
+        .filter(|s| (0.0..to).contains(s))
+        .chain([to])
+        .find(|&s| {
+            let v = common(scene, backend, (&[a], &[b]), d.map(|x| x * s));
+            decide_block(v.0) == Status::Fail
+        })
 }
 
 /// A sampled slide: what it met first and whether a sample or a body could not be measured, and
@@ -682,4 +881,44 @@ fn axial_sweep_once(
     out.hits = swept.hits;
     out.tainted |= swept.tainted;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=the way past a stop is found wherever it lies and however narrow: a tab at any
+    // angle that reaches over a part by `over` holds it only where the pin does not let it move away
+    // that far, and holds it where it does not by far; fails_when=only a few places round the axis
+    // are tried (a tab passed between two of them counts as a stop: a false pass), or a way is claimed
+    // where there is none; why_new=one of 1200 random machines passed that way; seam=none;
+    // no_claim=a tab that shares between 1 and 3 mm³ with the part moved aside
+    #[test]
+    fn the_way_past_a_tab_is_found_at_any_angle() {
+        let mut seed = 1u64;
+        let mut random = |lo: f64, hi: f64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            lo + (hi - lo) * ((seed >> 33) as f64 / f64::from(1u32 << 31))
+        };
+        // What two rims share when one is `deep` in the other, and how deep they share so much.
+        let shared = |thick: f64, deep: f64| thick * 6.0 * deep.max(0.0).powf(1.5);
+        let let_in = |thick: f64, most: f64| (most / (6.0 * thick)).powf(2.0 / 3.0);
+        for _ in 0..20000 {
+            let (over, real) = (random(0.1, 8.0), random(0.1, 6.0));
+            let (sin, cos) = random(0.0, std::f64::consts::TAU).sin_cos();
+            let (tab, pin) = (random(0.5, 5.0), random(0.5, 5.0));
+            let play = real + random(0.5, 3.0);
+            let way = |most: f64| play.min(real + let_in(pin, most)) + let_in(tab, most) - over;
+            let found = way_past(play, &mut |x, y| {
+                let left = shared(tab, over + x * cos + y * sin);
+                let past = shared(pin, x.hypot(y) - real);
+                (left.max(past), left + past)
+            });
+            let what = format!("over {over} real {real} play {play} tab {tab} pin {pin}");
+            assert!(found || way(PRESS_FIT_ALLOWANCE) <= 0.0, "missed: {what}");
+            assert!(!found || way(ASIDE_MM3) >= 0.0, "made up: {what}");
+        }
+    }
 }

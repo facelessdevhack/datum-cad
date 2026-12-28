@@ -41,6 +41,10 @@ impl Body {
         self.parts.iter().map(|(_, b)| b)
     }
 
+    pub(super) fn parts(&self) -> &[(Handle, BBox)] {
+        &self.parts
+    }
+
     /// Where each of `rays` enters and leaves the body's material ([`material_hits`]: an odd
     /// number, it starts inside); `None` for a ray that cannot be read in any part, all of it
     /// when the kernel cannot answer. `spent` counts the kernel's rays.

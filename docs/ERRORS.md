@@ -960,18 +960,28 @@ nothing stops it from sliding off its pin / guide this way: part #2 (`arm`) is o
 after 16.00mm, and nothing is in its way over those 16.00mm`` (the `LOOSE:` line reads `free to slide
 off its pin / guide`). The pin, the guide and the bore are measured over everything rigidly fixed to
 them, and the way is certified between the samples, so this error means the part does come off.
+A pin holds its hub sideways where it is thicker than any opening in the hub's wall: a thin end of a
+stepped pin does not hold a hub with a slot, a counterbore does hold it. A stop must be in the way
+wherever the play lets the part be. The check is about sliding straight along the axis: a part that
+tilts on its pin / guide and gets past its stop that way is not judged.
 
 What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts with `UNPROVEN:`, not
 `LOOSE:`), and its line says which case it is:
 - ``it runs into part #… , but the finished geometry does not show …``: the guide cannot be measured
-  (a groove the carriage can lift out of, a pin that is no solid on the axis). Give the guide a shape
+  (a groove the carriage can lift out of, a pin that is not on the locator's axis). Give the guide a shape
   that holds the part sideways, or put the locator on the axis of the pin.
 - ``… but its locators declare only …mm of guide``: the same, and the stop lies past the locator. Make
   the locator as long as the guide.
 - ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the groove
   is no longer shown to hold the carriage. Move the stop nearer or make the groove longer.
-- ``… is not decided between the samples`` / ``… never share more than 1mm³ there``: the two graze each
-  other on the way. Give them play, or make the stop a real face.
+- ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
+  longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
+  than the slot in the hub.
+- ``… its pin / guide leaves it room to move sideways …``: only a thin end of the pin or a counterbore
+  guides the part where it meets the stop, and moved to the side it may pass it. Make the stop reach
+  farther over the part, or all round it.
+- ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
+  on the way. Give them play, or make the stop a real face.
 - ``part #… is in the way, but its own retention is not proven``: hold that part first.
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of

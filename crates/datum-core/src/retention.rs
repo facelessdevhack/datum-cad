@@ -67,6 +67,7 @@ use crate::ir::{Design, ShapeId, ShapeKind};
 use crate::span::Span;
 
 mod body;
+mod bore;
 mod follow;
 mod groove;
 mod sections;
@@ -1223,16 +1224,8 @@ fn connector_clusters_where(
     (0..n).map(|m| find(&mut parent, m)).collect()
 }
 
-/// How far outside a hub's / carriage's bore radius (mm) [`rod_engagement`] samples its
-/// material.
-const BORE_RING_MM: f64 = 0.3;
-/// How far (mm) a pin must reach into a bore to be in it at all (the accepted geometry tolerance).
-const BORE_OVERLAP_MM: f64 = 1e-3;
-/// Rays per ring of [`rod_engagement`].
-const RING_RAYS: usize = 8;
-
 /// Finished slide or rail engagement in both directions, for axial mounting: the guide in
-/// the carriage's bore ([`rod_engagement`]), else — a `rail` only, whose carriage cannot
+/// the carriage's bore ([`bore::Rod`]), else — a `rail` only, whose carriage cannot
 /// turn — its tenon captured in a groove ([`groove_engagement`]).
 ///
 /// Read from the connector's own two parts only: while the machine is put together the other
@@ -1249,124 +1242,9 @@ pub(crate) fn finished_guide_engagement(
     let guide = Body::of([e.a], handles, bounds)?;
     let carriage = Body::of([e.b], handles, bounds)?;
     let (rod, near) = ((&guide, &carriage), (&guide, &carriage, false));
-    rod_engagement(design, graph, solved, backend, bounds, connector, rod)
+    bore::Rod::of_joint(design, graph, solved, backend, bounds, connector, rod)
+        .and_then(|rod| rod.reach_in_bore())
         .or_else(|| groove_engagement(design, graph, solved, backend, bounds, connector, near))
-}
-
-/// The ENGAGEMENT of mechanism connector `ci`'s hub / carriage (its second operand) on its
-/// pin / guide (its first) in the FINISHED (solved) geometry — a pivot's pin in its hub, a
-/// slide's round guide in its carriage's bore, a rail's guide inside its carriage's keyed
-/// bore: how far (mm) the hub may move `(against, along)` the pin frame's `+Z`, relative to
-/// the pin, before it is off the pin. Read with exact rays parallel to the axis over the whole
-/// assembly:
-///
-/// - the PIN: every stretch of the pin body's material within the pin's radius of the axis
-///   (a ray on the axis and two rings of rays inside the pin) — material there sits inside
-///   the hub's bore, so it keeps the hub from leaving sideways;
-/// - the BORE: every stretch where the hub body has material ALL AROUND the axis just
-///   outside its bore (a ring of rays at the bore radius + [`BORE_RING_MM`], intersected);
-/// - the hub is engaged while some stretch of its bore overlaps some stretch of the pin;
-///   the engagement is the one connected range of relative positions around the solved pose
-///   (a gap in the pin — a pin that ends below a roof, a guide a later cut shortened — is
-///   where the hub escapes).
-///
-/// The radii are the interfaces' diameters (their signatures' `d`, else their locator
-/// cylinders). `bodies`: the pin's and the hub's, one part each or all that is fixed to it.
-/// `None` when it cannot be measured (no kernel rays, a diameter or a box unknown, no pin or bore found on the axis — a groove around a rail's carriage has no
-/// material on the axis —, or the hub not on the pin at the solved pose). Every ray misses
-/// material between the samples, and each member is read solid by solid ([`material_hits`]: the
-/// faces of solids that touch do not pair up, and void would count as pin), so the engagement
-/// is under-read — a stop beyond it is not counted (the safe direction). (Only a ray that exactly
-/// touches two edges of ONE solid would still take the void between them for material.)
-fn rod_engagement(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
-    backend: &mut impl GeometryBackend,
-    bboxes: &[Option<BBox>],
-    ci: usize,
-    (pin, hub): (&Body, &Body),
-) -> Option<(f64, f64)> {
-    let conn = design.connectors.get(ci)?;
-    let e = graph.edges.iter().find(|e| e.connector == ci)?;
-    let wa = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
-    let r_pin = crate::mechanism::interface_diameter(design, conn.a)? / 2.0;
-    let r_bore = crate::mechanism::interface_diameter(design, conn.b)? / 2.0;
-    let (z, x, y, o) = (
-        wa.z_axis(),
-        wa.apply_dir([1.0, 0.0, 0.0]),
-        wa.apply_dir([0.0, 1.0, 0.0]),
-        wa.trans,
-    );
-    let oz = o[0] * z[0] + o[1] * z[1] + o[2] * z[2];
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for b in bboxes.iter().flatten() {
-        let (a, c) = project(b, z);
-        lo = lo.min(a);
-        hi = hi.max(c);
-    }
-    // Axial positions are measured from the pin frame's origin.
-    let u0 = lo - oz - 1.0;
-    let len = hi - lo + 2.0;
-    if !(u0.is_finite() && len.is_finite() && len > 0.0 && r_pin > 0.0 && r_bore > 0.0) {
-        return None;
-    }
-    let ray_at = |rad: f64, k: usize| -> [f64; 6] {
-        let (s, c) = (std::f64::consts::TAU * k as f64 / RING_RAYS as f64).sin_cos();
-        let p: [f64; 3] =
-            std::array::from_fn(|i| o[i] + x[i] * rad * c + y[i] * rad * s + z[i] * u0);
-        [p[0], p[1], p[2], z[0], z[1], z[2]]
-    };
-    let rp = r_pin.min(r_bore);
-    let mut pin_rays = vec![ray_at(0.0, 0)];
-    for f in [0.45, 0.9] {
-        pin_rays.extend((0..RING_RAYS).map(|k| ray_at(f * rp, k)));
-    }
-    let hub_rays: Vec<[f64; 6]> = (0..RING_RAYS)
-        .map(|k| ray_at(r_bore + BORE_RING_MM, k))
-        .collect();
-    // Each ray's stretches in the material of a member (axial positions); `None` when its crossings
-    // do not pair up (every ray starts outside: it grazed an edge) — that ray is not used.
-    type Stretches = Vec<Option<Vec<(f64, f64)>>>;
-    let mut spent = 0;
-    let mut stretches = |body: &Body, rays: &[[f64; 6]]| -> Option<Stretches> {
-        let paired = |t: Vec<f64>| {
-            let ends = t.as_chunks::<2>();
-            let spans = ends.0.iter().map(|p| (u0 + p[0], u0 + p[1])).collect();
-            ends.1.is_empty().then_some(spans)
-        };
-        let hits = body.hits(backend, rays, &mut spent)?;
-        Some(hits.into_iter().map(|t| paired(t?)).collect())
-    };
-    let pin_set = merge_spans(
-        stretches(pin, &pin_rays)?
-            .into_iter()
-            .flatten()
-            .flatten()
-            .collect(),
-    );
-    let mut ring: Option<Vec<(f64, f64)>> = None;
-    for s in stretches(hub, &hub_rays)?.into_iter().flatten() {
-        let s = merge_spans(s);
-        ring = Some(match ring {
-            None => s,
-            Some(r) => intersect_spans(&r, &s),
-        });
-    }
-    let ring = ring?;
-    // Relative positions `t` of the hub (along +Z) at which a bore stretch overlaps a pin one. The
-    // hub goes on from one pair of stretches to the next only where both overlap for real: a pin
-    // that leaves its bore at the very place where it meets the lid is held by neither.
-    let mut engaged = Vec::new();
-    for &(a, b) in &pin_set {
-        for &(p, q) in &ring {
-            engaged.push((a - q + BORE_OVERLAP_MM, b - p - BORE_OVERLAP_MM));
-        }
-    }
-    let &(t0, t1) = merge_spans(engaged)
-        .iter()
-        .find(|&&(t0, t1)| t0 < 0.0 && t1 > 0.0)?;
-    Some((BORE_OVERLAP_MM - t0, t1 + BORE_OVERLAP_MM))
 }
 
 /// Radial rays per section of [`groove_engagement`] (from a candidate centre, and from the

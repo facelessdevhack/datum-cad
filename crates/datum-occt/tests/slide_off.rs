@@ -101,46 +101,106 @@ fn leaves((from, to): (f64, f64), stretches: &[(f64, f64)], spare: f64) -> f64 {
     off
 }
 
-/// A machine with its answers: how far (mm) the part slides until it is off its guide, how far of
-/// that must be shown, and where it meets its stop, if it has one.
+/// A machine with its answers: how far (mm) the part slides until it can leave its guide, how far of
+/// that must be shown, how far until nothing of the guide is in it any more, where it meets its
+/// stop, if it has one, and whether that stop is in the way wherever the part can be.
 struct Drawn {
     src: String,
     off: f64,
     proven: f64,
+    clear: f64,
+    caught: bool,
+    /// The pin's part is the one that moves, the other way.
+    turned: bool,
     stop: Option<f64>,
 }
 
-/// A hub (ring) on an upright pin of the base; the pin's upper part in up to three pieces, in one
-/// part with the base or glued to it, maybe with gaps; a thin cap round the pin above the hub,
-/// fixed to the base, to the hub, or missing.
+/// A hub (ring) on an upright pin of the base, maybe with a counterbore at either end and a slot
+/// from its bore to the outside; the pin's upper part in up to three pieces, as thick as its foot or
+/// thinner, in one part with the base or glued to it, maybe with gaps; a thin cap round the pin
+/// above the hub, or a tab beside it, fixed to the base, to the hub, or missing. The hub is on the
+/// ground in some, and the base moves.
+///
+/// A piece of the pin holds the hub while it is beside any of it, if it is thicker than the slot is
+/// wide. The hub gets past a tab where a thin pin or a counterbore lets it move aside far enough.
 fn hub_on_a_pin(r: &mut Random) -> Drawn {
     let hub = (r.mm(2.0, 6.0), r.mm(3.0, 9.0));
     let hub = (hub.0, hub.0 + hub.1);
     let glue = r.one_in(2);
     let mut top = hub.1 + r.mm(0.5, 4.0);
     let mut pin = vec![(0.0, top)];
+    let mut thick_as = vec![8.0];
     for _ in 0..r.next() % 3 {
         let from = top + if r.one_in(3) { r.mm(1.0, 12.0) } else { 0.0 };
         top = from + r.mm(2.0, 8.0);
         pin.push((from, top));
+        thick_as.push(if r.one_in(2) { 8.0 } else { r.mm(1.0, 7.9) });
     }
-    let off = leaves(hub, &pin, 0.0);
+    let slot = if r.one_in(2) { 0.0 } else { r.mm(0.2, 3.3) };
+    let bored = [r.one_in(3), r.one_in(3)].map(|b| b.then(|| r.mm(8.6, 13.0)));
+    let deep = bored.map(|_| r.mm(0.3, 0.45 * (hub.1 - hub.0)));
+    let holding = |least: f64| -> Vec<(f64, f64)> {
+        let thick = |k: &usize| thick_as[*k] > least;
+        (0..pin.len()).filter(thick).map(|k| pin[k]).collect()
+    };
+    let off = leaves(hub, &holding(slot), 0.0);
+    let clear = leaves(hub, &pin, 0.0);
+    // Shown for a pin with some room to spare: rays 0.2 of a radius apart see no finer.
+    let rough = if slot > 0.0 { slot + 2.0 } else { 1.0 };
+    let proven = leaves(hub, &holding(rough / 0.65), 0.0);
     let (thick, gap) = (r.mm(0.1, 2.0), r.mm(0.2, off + 3.0));
     let cap = hub.1 + gap;
     let to_hub = r.one_in(5);
     let missing = r.one_in(8);
+    // How far the tab reaches over the hub's rim, and what is left of that when the hub has moved
+    // aside as far as it can, at the place where it is held closest.
+    let over = r.one_in(3).then(|| r.mm(0.1, 6.0));
+    let aside = |s: f64| {
+        let foot = (
+            hub.0 + s,
+            hub.0 + s + if bored[0].is_some() { deep[0] } else { 0.0 },
+        );
+        let head = (
+            hub.1 + s - if bored[1].is_some() { deep[1] } else { 0.0 },
+            hub.1 + s,
+        );
+        let holes = [
+            (foot, bored[0].unwrap_or(0.0)),
+            ((foot.1, head.0), 8.4),
+            (head, bored[1].unwrap_or(0.0)),
+        ];
+        let mut least = f64::INFINITY;
+        for (k, by) in pin.iter().enumerate().filter(|(k, _)| thick_as[*k] > slot) {
+            for (at, d) in holes {
+                if at.0 < at.1 && at.0 < by.1 && by.0 < at.1 {
+                    least = least.min((d - thick_as[k]) / 2.0);
+                }
+            }
+        }
+        least
+    };
+    let closest = (0..)
+        .map(|k| gap + 0.01 * f64::from(k))
+        .take_while(|s| *s < off);
+    let left = over.map(|over| over - closest.map(aside).fold(f64::INFINITY, f64::min));
+    // (The 0.2 mm its bore leaves it are a fit: they are not judged.)
+    let caught = left.is_none_or(|left| left > -0.2);
+    // (Moved aside it must share more than 3 mm³: a rim that deep in the tab, and some room.)
+    let sure = left.is_none_or(|left| left > 1.5 + (3.0 / (5.96 * thick)).powf(2.0 / 3.0));
     let mut body = String::new();
     let mut base = vec![
         "slab(-20mm, 40mm, -20mm, 20mm, -5mm, 0mm)".to_string(),
         "slab(30mm, 40mm, -20mm, 20mm, -1mm, 80mm)".to_string(),
         format!("cylinder(8mm, {}mm, datum_z())", pin[0].1),
     ];
-    let mut members = "base, hub".to_string();
+    let turned = r.one_in(3);
+    let mut members = ["base, hub", "hub, base"][usize::from(turned)].to_string();
     let mut fixed = String::new();
     for (k, &(a, b)) in pin.iter().enumerate().skip(1) {
         // (Its own post beside the hub's way, so that a piece past a gap stands on something.)
         let piece = format!(
-            "move(cylinder(8mm, {}mm, datum_z()), 0mm, 0mm, {a}mm)",
+            "move(cylinder({}mm, {}mm, datum_z()), 0mm, 0mm, {a}mm)",
+            thick_as[k],
             b - a
         );
         if glue {
@@ -152,8 +212,25 @@ fn hub_on_a_pin(r: &mut Random) -> Drawn {
         }
     }
     body += &format!("    let base = {};\n", one_part(&base, r));
+    let mut hole = "move(cylinder(8.4mm, 30mm, datum_z()), 0mm, 0mm, -1mm)".to_string();
+    for (k, d) in bored.iter().enumerate() {
+        if let Some(d) = d {
+            let from = [-1.0, hub.1 - hub.0 - deep[1]][k];
+            hole = format!(
+                "fuse({hole}, move(cylinder({d}mm, {}mm, datum_z()), 0mm, 0mm, {from}mm))",
+                deep[k] + 1.0
+            );
+        }
+    }
+    if slot > 0.0 {
+        let turn = r.mm(0.0, 360.0);
+        hole = format!(
+            "fuse({hole}, rotate(slab(0mm, 20mm, -{0}mm, {0}mm, -1mm, 30mm), 0, 0, 1, {turn}deg))",
+            slot / 2.0
+        );
+    }
     body += &format!(
-        "    let hub = move(cut(cylinder(20mm, {}mm, datum_z()), move(cylinder(8.4mm, 30mm, datum_z()), 0mm, 0mm, -1mm)), 0mm, 0mm, {}mm);\n",
+        "    let hub = move(cut(cylinder(20mm, {}mm, datum_z()), {hole}), 0mm, 0mm, {}mm);\n",
         hub.1 - hub.0,
         hub.0
     );
@@ -167,12 +244,20 @@ fn hub_on_a_pin(r: &mut Random) -> Drawn {
     );
     body += &fixed;
     if !missing {
-        body += &format!(
-            "    let cap = cut(slab(-12mm, 30mm, -12mm, 12mm, {cap}mm, {}mm), cylinder(12mm, 90mm, datum_z()));\n",
-            cap + thick
-        );
+        body += &match over {
+            Some(over) => format!(
+                "    let cap = rotate(slab({}mm, 26mm, -12mm, 12mm, {cap}mm, {}mm), 0, 0, 1, {}deg);\n",
+                10.0 - over,
+                cap + thick,
+                r.mm(0.0, 360.0)
+            ),
+            None => format!(
+                "    let cap = cut(slab(-12mm, 30mm, -12mm, 12mm, {cap}mm, {}mm), cylinder(12mm, 90mm, datum_z()));\n",
+                cap + thick
+            ),
+        };
         let (a, at) = if to_hub {
-            ("hub", format!("8mm, 0mm, {}mm", hub.1))
+            ("hub", format!("9.5mm, 0mm, {}mm", hub.1))
         } else {
             ("base", format!("30mm, 0mm, {cap}mm"))
         };
@@ -182,7 +267,10 @@ fn hub_on_a_pin(r: &mut Random) -> Drawn {
     Drawn {
         src: machine(&body, &members),
         off,
-        proven: off,
+        proven: if sure { proven } else { 0.0 },
+        clear,
+        caught,
+        turned,
         stop: (!missing && !to_hub).then_some(gap),
     }
 }
@@ -275,17 +363,22 @@ fn tenon_in_a_groove(r: &mut Random) -> Drawn {
         src: machine(&body, &members),
         off,
         proven,
+        clear: f64::INFINITY,
+        caught: true,
+        turned: false,
         stop: (!missing && !to_carriage).then_some(gap),
     }
 }
 
 // Value: protects=the verdict on a slide-off follows from where the part meets its stop and where it
 // leaves its pin / guide, on random machines: a thin stop at any place, a pin or groove in one or
-// several glued parts with or without gaps, locators of any length, a stop that moves along or is
-// missing; fails_when=a stop is counted past the guide's end (a false pass), a held part is called
+// several glued parts with or without gaps, a pin with thinner pieces, a hub with a slot and
+// counterbores, a tab the hub may pass by its play, locators of any length, a stop that moves along
+// or is missing, either part on the ground; fails_when=a stop is counted past the guide's end (a false pass), a held part is called
 // loose or a loose one undecided; why_new=issue #363 and guides made of several parts; seam=none;
-// no_claim=a stop met within 0.1 mm of the guide's end, past the end of a groove, or where only
-// one of its lips holds the carriage (undecided there)
+// no_claim=a stop met within 0.1 mm of the guide's end, past the end of a groove, where only one of
+// its lips holds the carriage, where only a pin little thicker than the slot is left in the hub, or
+// at a tab it hardly fails to pass (undecided there)
 #[test]
 fn a_part_is_loose_exactly_when_it_leaves_its_guide_before_its_stop() {
     type Draw = fn(&mut Random) -> Drawn;
@@ -298,22 +391,24 @@ fn a_part_is_loose_exactly_when_it_leaves_its_guide_before_its_stop() {
                 src,
                 off,
                 proven,
+                clear,
+                caught,
+                turned,
                 stop,
             } = draw(&mut Random(seed * 7919 + axis as u64));
-            let [(ahead, why), _] = slides_off(&src, axis);
+            let [on, back] = slides_off(&src, axis);
+            let (ahead, why) = if turned { back } else { on };
             let right = match (ahead, stop) {
-                (Pass, Some(s)) => s < off,
+                (Pass, Some(s)) => s < off && caught,
                 (Pass, None) => false,
                 (Fail, Some(s)) => s > off - NEAR_MM,
                 (Fail, None) => true,
-                (Indeterminate, Some(s)) => {
-                    s > proven - NEAR_MM && (kind == "tenon" || s < off + NEAR_MM)
-                }
+                (Indeterminate, Some(s)) => s > proven - NEAR_MM && s < clear + NEAR_MM,
                 (Indeterminate, None) => false,
             };
             if !right {
                 wrong.push(format!(
-                    "{kind} {seed}: off after {off:.2}, stop {stop:?}: {ahead:?}, {why}\n{src}"
+                    "{kind} {seed}: off after {off:.2} (shown {proven:.2}, clear {clear:.2}), stop {stop:?} caught {caught}: {ahead:?}, {why}\n{src}"
                 ));
             }
         }
@@ -427,4 +522,183 @@ fn a_pin_glued_on_holds_its_hub_until_it_ends() {
         why.contains("part #1 (`hub`) is off part #0 (`base`) after 14.00mm"),
         "{why}"
     );
+}
+
+/// A hub on the upright Ø8 pin of a base with a post at x = 30..40: `pin` what stands on the floor,
+/// `hub` the hub (z = 2..8 for most), `more` lines and the `members` they add.
+fn hub_on(pin: &str, hub: &str, more: &str, members: &str) -> String {
+    let body = format!(
+        "    let base = fuse(slab(-20mm, 40mm, -20mm, 20mm, -5mm, 0mm), slab(30mm, 40mm, -20mm, 20mm, -1mm, 40mm), {pin});
+    let hub = {hub};
+    pivot(provide(base.pin, Fit {{ d: 8mm }}, up(8mm, 2mm, 8mm)), provide(hub.bore, Fit {{ d: 8.4mm }}, up(8.4mm, 2mm, 8mm)));\n{more}"
+    );
+    let up = "fn up(d: Length, z0: Length, z1: Length) -> Solid { return move(cylinder(d, z1 - z0, datum_z()), 0mm, 0mm, z0); }\n";
+    up.to_string() + &machine(&body, &format!("base, hub{members}"))
+}
+
+/// The hub Ø20 of 6 mm with a Ø8.4 bore, and what else is cut from it.
+fn bored(cut: &str) -> String {
+    let bore = "up(8.4mm, 1mm, 9mm)";
+    match cut {
+        "" => format!("cut(up(20mm, 2mm, 8mm), {bore})"),
+        _ => format!("cut(up(20mm, 2mm, 8mm), fuse({bore}, {cut}))"),
+    }
+}
+
+/// A slot of the hub from the bore to the outside, 2.4 mm wide, halfway between 0 and 45 degrees.
+const SLOT: &str = "rotate(slab(0mm, 20mm, -1.2mm, 1.2mm, 1mm, 9mm), 0, 0, 1, 22.5deg)";
+/// A cap round the pin 15 mm above the hub, on the post.
+const CAP: &str =
+    "cut(slab(-12mm, 31mm, -12mm, 12mm, 23mm, 26mm), cylinder(12mm, 90mm, datum_z()))";
+
+// Value: protects=a pin holds a hub only while it is thicker than every opening the hub's wall may
+// have between the rays that measure it, made of one part or glued: with a slot no ray of a coarse
+// ring meets, the hub leaves its Ø2 end sideways after 8 mm, under the cap it would meet after 15;
+// fails_when=any pin material counts as a whole pin, or eight rays round the bore as a closed
+// wall (RETAINED: a false pass), or the rule lets go a thick pin, or a thin one in a whole hub
+#[test]
+fn a_thin_pin_end_does_not_hold_a_slotted_hub() {
+    let end = |d: f64| format!("up({d}mm, 9mm, 18mm)");
+    let glued_on =
+        format!("    let end = {};\n", end(2.0)) + &glued("base", "end", 1, "0mm, 0mm, 9.5mm");
+    let one = |d: f64, cut: &str| {
+        let pin = format!("up(8mm, -1mm, 10mm), {}, {CAP}", end(d));
+        hub_on(&pin, &bored(cut), "", "")
+    };
+    let glued = |cut: &str| {
+        let pin = format!("up(8mm, -1mm, 9mm), {CAP}");
+        hub_on(&pin, &bored(cut), &glued_on, ", end")
+    };
+    for (what, src, right) in [
+        ("one part", one(2.0, SLOT), Indeterminate),
+        ("glued", glued(SLOT), Indeterminate),
+        ("no slot", one(2.0, ""), Pass),
+        ("glued, no slot", glued(""), Pass),
+        ("a thick end", one(8.0, SLOT), Pass),
+    ] {
+        let [(up, why), (down, _)] = slides_off(&src, 2);
+        assert_eq!((up, down), (right, Pass), "{what}: {why}\n{src}");
+    }
+}
+
+// Value: protects=the measured length of a hub on its pin is a lower bound: a hub with a
+// counterbore (or a bush in a wider housing) is on its pin until its foot leaves it, so a cap met
+// before that stops it, and it is loose only where the cap comes later or is gone; fails_when=it is
+// called loose where the wall next to the bore ends (after 13 mm)
+#[test]
+fn a_counterbored_hub_is_on_its_pin_until_its_foot_leaves_it() {
+    let hub = bored("up(10.4mm, 1mm, 5mm)");
+    let on = |pin: &str| slides_off(&hub_on(pin, &hub, "", ""), 2);
+    let [(up, why), (down, _)] = on(&format!("up(8mm, -1mm, 18mm), {CAP}"));
+    assert_eq!((up, down), (Pass, Pass), "{why}");
+    for (pin, after) in [
+        (format!("up(8mm, -1mm, 16.5mm), {CAP}"), "after 14.50mm"),
+        ("up(8mm, -1mm, 18mm)".to_string(), "after 16.00mm"),
+    ] {
+        let [(up, why), (down, _)] = on(&pin);
+        assert_eq!((up, down), (Fail, Pass), "{why}");
+        assert!(why.contains(after), "{why}");
+    }
+    let bush = "    let bush = cut(up(16mm, 5mm, 8mm), up(8.4mm, 4mm, 9mm));\n".to_string()
+        + &glued("hub", "bush", 1, "6mm, 0mm, 5mm");
+    let housing = "cut(up(20mm, 2mm, 8mm), fuse(up(9.2mm, 1mm, 9mm), up(16mm, 5mm, 9mm)))";
+    let pin = format!("up(8mm, -1mm, 18mm), {CAP}");
+    let [(up, why), (down, _)] = slides_off(&hub_on(&pin, housing, &bush, ", bush"), 2);
+    assert_eq!((up, down), (Pass, Pass), "{why}");
+}
+
+// Value: protects=a stop holds only if it is in the way wherever the play of the pin lets the hub be:
+// a tab 1 mm over its rim does not hold a hub that only a wide counterbore or a thin pin end is left
+// to guide, one 5 mm over it does, and so does the 1 mm one while the hub is in its fit;
+// fails_when=only the hub in the middle of its pin is tried (RETAINED: a false pass), or any
+// loose fit is refused
+#[test]
+fn a_stop_counts_only_if_the_play_does_not_lead_past_it() {
+    let tab = |x: f64| format!("slab({x}mm, 31mm, -3mm, 3mm, 23mm, 26mm)");
+    let (thin, thick) = (
+        "up(8mm, -1mm, 10mm), up(3mm, 9mm, 19mm)",
+        "up(8mm, -1mm, 19mm)",
+    );
+    let wide = "up(13mm, 1mm, 5mm)";
+    for (what, pin, cut, x, right) in [
+        ("counterbore", thick, wide, 9.0, Indeterminate),
+        ("counterbore, long tab", thick, wide, 5.0, Pass),
+        ("thin end", thin, "", 9.0, Indeterminate),
+        ("in its fit", thick, "", 9.0, Pass),
+    ] {
+        let src = hub_on(&format!("{pin}, {}", tab(x)), &bored(cut), "", "");
+        let [(up, why), (down, _)] = slides_off(&src, 2);
+        assert_eq!((up, down), (right, Pass), "{what}: {why}\n{src}");
+    }
+}
+
+// Value: protects=pins that are no full cylinder still hold their hub: slit for a snap fit, slit and
+// hollow, a tube, flat on one side, half, of two crossed ribs; and a slit pin without its lips does
+// not; fails_when=a pin counts only where a full ring of rays is in it
+#[test]
+fn a_slit_a_hollow_and_a_flat_pin_hold_their_hub() {
+    let head = "up(9.6mm, 12mm, 14mm)";
+    let shank = "up(8mm, -1mm, 12mm)";
+    let slit = "slab(-10mm, 10mm, -1mm, 1mm, 1mm, 20mm)";
+    let ribs = "slab(-3.9mm, 3.9mm, -0.8mm, 0.8mm, -1mm, 12mm), slab(-0.8mm, 0.8mm, -3.9mm, 3.9mm, -1mm, 12mm)";
+    for (what, pin, right) in [
+        ("slit", format!("cut(fuse({shank}, {head}), {slit})"), Pass),
+        (
+            "slit twice and hollow",
+            format!("cut(fuse({shank}, {head}), fuse({slit}, up(5mm, 0.5mm, 20mm), slab(-1mm, 1mm, -10mm, 10mm, 1mm, 20mm)))"),
+            Pass,
+        ),
+        ("tube", format!("cut(fuse({shank}, {head}), up(6.4mm, 0mm, 20mm))"), Pass),
+        (
+            "flat",
+            format!("cut({shank}, slab(3mm, 10mm, -10mm, 10mm, 0mm, 20mm)), {head}"),
+            Pass,
+        ),
+        (
+            "half",
+            format!("cut({shank}, slab(0.2mm, 10mm, -10mm, 10mm, 0mm, 20mm)), {head}"),
+            Pass,
+        ),
+        ("ribs", format!("{ribs}, {head}"), Pass),
+        ("no lips", format!("cut({shank}, {slit})"), Fail),
+    ] {
+        let src = hub_on(&pin, &bored(""), "", "");
+        let [(up, why), (down, _)] = slides_off(&src, 2);
+        assert_eq!((up, down), (right, Pass), "{what}: {why}\n{src}");
+    }
+}
+
+/// A Ø7 pin of 16 mm in a bore of the base, its Ø20 flange `flange` mm thick on the base's face, under
+/// a cap `cap` mm thick with a hole of Ø`hole`, `gap` mm above the flange.
+fn flange_under_a_cap(flange: f64, cap: f64, hole: f64, gap: f64) -> String {
+    let under = 16.0 + flange + gap;
+    let body = format!(
+        "    let post = slab(24mm, 30mm, -15mm, 15mm, 0mm, {under}mm);
+    let bore = cylinder(7.8mm, 16mm, datum_z());
+    let base = cut(fuse(slab(-10mm, 30mm, -15mm, 15mm, 0mm, 16mm), post), bore);
+    let pin = cylinder(7mm, 16mm, datum_z());
+    let rotor = fuse(pin, move(cylinder(20mm, {flange}mm, datum_z()), 0mm, 0mm, 16mm));
+    let cap = cut(slab(-10mm, 30mm, -15mm, 15mm, {under}mm, {}mm), cylinder({hole}mm, 90mm, datum_z()));
+    pivot(provide(rotor.pin, Fit {{ d: 7mm }}, pin), provide(base.bore, Fit {{ d: 7.8mm }}, bore));\n",
+        under + cap
+    ) + &glued("base", "cap", 1, &format!("27mm, 0mm, {under}mm"));
+    machine(&body, "base, rotor, cap")
+}
+
+// Value: protects=a thin cap is found wherever the flange meets it: within the first 0.05 mm, and
+// where the motion check first sees them touch only after they shared most (at 12.51 of
+// 12.32..12.52 mm); a cap the flange fits through stops nothing; fails_when=the way is certified
+// from 0.05 mm on (loose), or the overlap is looked for only farther on (undecided)
+#[test]
+fn a_thin_cap_is_found_at_the_start_and_before_the_first_touch() {
+    for (flange, cap, hole, gap) in [
+        (0.02, 0.02, 12.0, 0.005),
+        (0.015, 0.015, 12.0, 0.01),
+        (0.1, 0.1, 18.0, 12.32),
+    ] {
+        let [(up, why), _] = slides_off(&flange_under_a_cap(flange, cap, hole, gap), 2);
+        assert_eq!(up, Pass, "{flange} {cap} {gap}: {why}");
+        let [(up, why), _] = slides_off(&flange_under_a_cap(flange, cap, 21.0, gap), 2);
+        assert_eq!(up, Fail, "{flange} {cap} {gap}: {why}");
+    }
 }

@@ -3841,10 +3841,12 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   `bolt`, …): a groove with glued-on lips, or a separate shaft that reaches into the bearing on
   the declared axis, counts whole. What hangs on a moving joint does not count. The locators only
   say where the joint is; how long they are decides nothing where the guide can be measured.
-  Where it cannot, a stop is INDETERMINATE. A groove capture is certified in measured sections
-  only, so its length is a LOWER bound: a stop within it holds the carriage; a stop met beyond
-  it, before the carriage is clear of the parts round it, is INDETERMINATE. The way to the stop
-  is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
+  Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
+  opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
+  counterbore still does. Where only that guides the hub, the stop must be in the way wherever the
+  play lets it be. The measured length is a LOWER bound: a stop within it holds the part; a stop met
+  beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
+  stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
   when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
   its path: driven on from the end of its range along the path (and past its end, straight on,
   until its box is clear of the track's rigid body), it — with what is rigidly fixed to it — must
