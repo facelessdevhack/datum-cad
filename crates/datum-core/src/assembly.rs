@@ -1009,7 +1009,12 @@ pub(crate) fn relative_transform(
             // for a FACE-MATE the two planar faces sit coincident with the SOLIDS
             // not overlapping (identity would place two distinct solids fully
             // coincident — a false interference for every face mate).
-            let h = member_height(design, graph, from).unwrap_or(0.0);
+            // (An offset that is not told is 0 and no verdict: `stack_height::diagnostics`.)
+            let [lower, upper] = [from, to].map(|m| graph.parts.get(m).map(|p| p.shape));
+            let h = lower
+                .zip(upper)
+                .and_then(|(l, u)| crate::stack_height::offset(design, l, u))
+                .unwrap_or(0.0);
             Transform::translation(0.0, 0.0, h)
         }
         // Coaxial: the two axes coincide; the shaft seats into the bore on the
@@ -1615,6 +1620,7 @@ pub fn frame_diagnostics(
     solved: &SolveResult,
 ) -> Vec<Diagnostic> {
     let mut diags = connector_frame_diagnostics(design, graph, solved);
+    diags.extend(crate::stack_height::diagnostics(design, graph));
     if crate::ride::ride_in_graph(design, graph).is_some() {
         diags.extend(crate::ride::ride_diagnostics(design, graph));
     }
@@ -2015,15 +2021,6 @@ fn driver_conflict_diagnostic(
         ));
     }
     Some(d)
-}
-
-/// The intrinsic axial height (mm) of a member's solid, read from the IR — the stack
-/// offset a bolted joint uses. Read via the CONSERVATIVE [`crate::history::shape_height`]
-/// (a Z-rotated or identity-moved member reports its intrinsic height; a non-identity
-/// `move` / `union` / import returns `None`). `None` if no height is readable.
-fn member_height(design: &Design, graph: &AssemblyGraph, member: usize) -> Option<f64> {
-    let part = graph.parts.get(member)?;
-    crate::history::shape_height(design, part.shape)
 }
 
 // ---------------------------------------------------------------------------
@@ -3141,7 +3138,7 @@ fn fastener_designation(part: &StandardPart) -> String {
 /// A stable, human name for member `i` (e.g. `part #0 \`coil\` (shape 7)`): the
 /// member index (unambiguous, deterministic), plus its source binding name when the
 /// `assembly(...)` call recorded one ([`member_display_name`]).
-fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> String {
+pub(crate) fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> String {
     match graph.parts.get(i) {
         Some(p) => {
             // A named part (LANGUAGE.md §7.5) shows its name beside its member name.

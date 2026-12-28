@@ -396,6 +396,9 @@ impl Assembly<'_> {
             Some((name, NoPlace::Changed(why))) => return Err(no_frame(name, why)),
             None => {}
         }
+        if let Some(why) = crate::stack_height::diagnostics(&self.design, &self.graph).first() {
+            return Ok(Told::open(why.message.clone()));
+        }
         let (a, b, line) = match on[..] {
             [a, b] => (a, b, None),
             [from, to, point] => match self.line(spec, from, to) {

@@ -55,6 +55,7 @@ use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPred
 use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
+use std::borrow::Cow;
 
 mod effort;
 mod held;
@@ -270,6 +271,19 @@ pub struct DischargeOptions {
 /// The detail of a FEM obligation that plain `build`/`verify` did not run (D5).
 pub const FEM_NOT_RUN: &str = "FEM obligations not run (datum simulate or --fem)";
 
+/// `design` with the stack offsets that only the kernel can tell.
+pub(crate) fn stacked<'d>(
+    design: &'d Design,
+    backend: &mut impl GeometryBackend,
+) -> Cow<'d, Design> {
+    if !crate::stack_height::needed(design) {
+        return Cow::Borrowed(design);
+    }
+    let mut design = design.clone();
+    crate::stack_height::measure(&mut design, backend);
+    Cow::Owned(design)
+}
+
 /// [`discharge`] with options: whether the FEM obligations run (see
 /// [`DischargeOptions`]). The geometric obligations discharge exactly as in
 /// [`discharge`]; a FEM obligation's case runs at most once however many obligations
@@ -280,6 +294,7 @@ pub fn discharge_with(
     opts: &DischargeOptions,
 ) -> DischargeReport {
     let design = &*scoped_to_emitted(design, &opts.roots);
+    let design = &*stacked(design, backend);
     let mut spring_forces = SpringMetrics::collect(design, &opts.roots, backend);
     // (No spring obligation asks for a deliverable to be built.)
     let springs_only = design.obligations.iter().all(is_spring_metric);

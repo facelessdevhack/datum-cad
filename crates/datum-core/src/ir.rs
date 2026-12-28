@@ -3019,6 +3019,9 @@ pub struct Design {
     pub seated: BTreeMap<ShapeId, ShapeId>,
     /// The seats that this evaluation builds those groups with; empty once it is over. Not rendered.
     pub(crate) seats: crate::seating::Seats,
+    /// The stack offsets that no construction says, as measured ([`crate::stack_height::measure`]).
+    /// Not rendered.
+    pub stack_offsets: crate::stack_height::StackOffsets,
 }
 
 /// One `place(x);`: the machine stands in `x`. It is put together outside and set into it at the end,
@@ -3260,6 +3263,7 @@ impl std::fmt::Debug for Design {
             build_chains: _,
             seated,
             seats: _,
+            stack_offsets: _,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)

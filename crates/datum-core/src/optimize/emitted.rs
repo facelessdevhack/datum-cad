@@ -58,8 +58,9 @@ impl<'a> Emitted<'a> {
 
     /// Build every deliverable, as an export does. `Err` says what cannot be built, and why.
     pub fn build(&self, backend: &mut impl GeometryBackend) -> Result<Vec<Handle>, String> {
+        let design = &*crate::discharge::stacked(self.design, backend);
         let one = |emit: &EmittedDeliverable| {
-            let built = match (emit.shape, emit.purchased(self.design)) {
+            let built = match (emit.shape, emit.purchased(design)) {
                 (Some(root), _) => {
                     crate::geom::lower(&self.design.scoped_to(root), backend).map_err(first_message)
                 }

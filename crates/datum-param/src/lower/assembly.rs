@@ -307,9 +307,10 @@ fn plan_deliverable_impl<B: GeometryBackend>(
     }
     // The checks the lowering of a union makes before it places anything.
     let mut refused = datum_core::assembly::gear_train_diagnostics(design, &graph);
-    let solved = datum_core::assembly::solve(design, &graph);
+    let told = datum_core::stack_height::measured_for(design, root, backend);
+    let solved = datum_core::assembly::solve(&told, &graph);
     refused.extend(datum_core::assembly::frame_diagnostics(
-        design, &graph, &solved,
+        &told, &graph, &solved,
     ));
     if !refused.is_empty() {
         return Err(refused);

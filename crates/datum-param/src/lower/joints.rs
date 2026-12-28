@@ -676,6 +676,28 @@ fn stack<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, m: ShapeId) -> Result<SymFr
     sx.translation([zero, zero, h])
 }
 
+/// [`stack`] of the lower part of a legacy mate, under `upper`. A height that only a measurement tells has
+/// no expression to follow the parameters with: refused, unless it is 0.
+fn stacked<B: GeometryBackend>(
+    sx: &mut Sx<'_, '_, B>,
+    lower: ShapeId,
+    upper: ShapeId,
+) -> Result<SymFrame, Diagnostic> {
+    let design = sx.cx.design();
+    let said = datum_core::history::shape_height_slot(design, lower).is_some();
+    let mut offset =
+        || datum_core::stack_height::offset_or_measure(design, lower, upper, sx.cx.backend);
+    if !said && offset() != Some(0.0) {
+        return Err(Diagnostic::error(
+            "the parametric export cannot express how high a part stands on one whose height the \
+             construction does not say (a cut, a union): give both sides of the mate a locator",
+            Span::new(0, 0),
+        )
+        .with_code("E0369"));
+    }
+    stack(sx, lower)
+}
+
 /// The default-point poses, solve and names a deliverable's joints are made from.
 struct Solved {
     graph: AssemblyGraph,
@@ -991,7 +1013,7 @@ fn member_joint<B: GeometryBackend>(
         match conn.kind {
             ConnectorKind::Bolted { .. }
             | ConnectorKind::BoltedWithWasher { .. }
-            | ConnectorKind::FaceMate => (stack(sx, shape(from))?, sx.identity()?),
+            | ConnectorKind::FaceMate => (stacked(sx, shape(from), shape(m))?, sx.identity()?),
             ConnectorKind::GearMesh => match gear_cd(sx, e.connector)? {
                 Some(cd) => {
                     let zero = sx.c(0.0, Dimension::Length)?;

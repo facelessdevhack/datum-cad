@@ -175,6 +175,7 @@ pub mod fem_run;
 // positions, so it too builds and tests with no OCCT (the stub yields Indeterminate).
 pub mod assembly;
 pub mod assembly_collision;
+pub mod stack_height;
 // The ASSEMBLED STEP export: every member at its solved pose + every bolted
 // fastener envelope as named, coloured solids in one STEP (E0502–E0504).
 pub mod assembly_export;

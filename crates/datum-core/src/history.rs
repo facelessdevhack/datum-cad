@@ -169,6 +169,16 @@ pub fn shape_height_slot(design: &Design, id: ShapeId) -> Option<crate::param::S
 /// Iterative, BOUNDED by `design.shapes.len() + 1` — never loops on a malformed
 /// cycle.
 pub fn shape_z_interval(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
+    z_interval(design, id, false)
+}
+
+/// An interval of `+Z` that holds all of the blank of a bore: [`shape_z_interval`], through what only
+/// takes material away, too (`cut`, `intersect`, `fillet`, `chamfer`). A cutter over it goes right through.
+pub(crate) fn bore_span(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
+    z_interval(design, id, true)
+}
+
+fn z_interval(design: &Design, id: ShapeId, holds: bool) -> Option<(f64, f64)> {
     let mut cur = id;
     let mut z_shift = 0.0;
     let mut guard = design.shapes.len() + 1;
@@ -206,6 +216,19 @@ pub fn shape_z_interval(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
             ShapeKind::Rotate {
                 ax, ay, az, angle, ..
             } if rotation_preserves_z(ax.value, ay.value, az.value, angle.value) => {
+                cur = *s.inputs.first()?;
+            }
+            ShapeKind::Cut
+            | ShapeKind::CutOpt
+            | ShapeKind::Intersect
+            | ShapeKind::Fillet { .. }
+            | ShapeKind::Chamfer { .. }
+            | ShapeKind::FilletEdges { .. }
+            | ShapeKind::ChamferEdges { .. }
+            | ShapeKind::FilletIn { .. }
+            | ShapeKind::ChamferIn { .. }
+                if holds =>
+            {
                 cur = *s.inputs.first()?;
             }
             // Union / ImportedSolid / … : no IR-knowable axial extent.

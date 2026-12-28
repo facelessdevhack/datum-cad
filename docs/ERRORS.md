@@ -879,6 +879,16 @@ connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E079
 pass the same binding to the connector — or, if the other side is a whole part, emit it with
 the assembly.
 
+#### E0369 — how high one part stands on another cannot be told (genuinely fires, `datum assembly`)
+A `bolt` / face mate without locators stacks the second part on the first along `+Z`. Where the
+construction of the lower part does not say its height (a `cut`, a `fuse`, a `fillet`, a moved or
+imported part), the upper one is lowered onto it from above with the geometry kernel: it stands
+where the two first come to rest on flat faces that look along `Z` (0 where, as drawn, they share
+no more than 1 mm³). Where it comes to rest on no such face (a slope, an edge, a crest), or the
+kernel cannot tell, the part has no place: INDETERMINATE (exit 3), and no file is written. The
+parametric export says `E0369` for a measured height other than 0: it has no expression that
+follows the parameters. **Fix:** give both sides of the mate a locator.
+
 #### E0335 — too many groups inside one another (genuinely fires, `check`)
 Connectors place the parts of a group inside a part (`E0338`), and the groups in it come first. Each group
 that is inside another one costs one more evaluation of the design, and after 128 of them this is the error,
@@ -4333,7 +4343,8 @@ disambiguation.
 - **`E0465` (geom): bore_hole blank has no IR-knowable `+Z` extent on the bore axis.** `bore_hole` drills a
   fixed `+Z` hole at the origin and sizes AND places its cutter from the blank's symbolic `+Z` interval. The
   interval is exact for a cylinder/box/gear-derived solid sitting on the `+Z` axis at the origin; a `+Z`
-  `move` is fine (the cutter follows it) and a rotation **about `+Z`** is fine (it commutes with the bore).
+  `move` is fine (the cutter follows it) and a rotation **about `+Z`** is fine (it commutes with the bore),
+  and so are `cut`, `intersect`, `fillet` and `chamfer`, which keep the blank within that interval.
   But an **XY move** (off the bore axis), a **rotation off `+Z`**, a **`union`**, or an **imported B-rep**
   has no IR-knowable through-extent → E0465. Note: every rotation in a chain must individually be about `+Z`
   — composed off-`+Z` rotations that net to a `+Z` rotation are still rejected (by design, the reader is

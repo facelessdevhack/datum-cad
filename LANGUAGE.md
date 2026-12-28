@@ -1671,7 +1671,8 @@ holds).
 > `+Z`** (which commutes with the `+Z` origin bore). What a `+Z` bore CANNOT see through is an **XY**
 > move (off the bore axis) or a **tilt** (rotation off `+Z`) — those, plus boring a `union`/imported
 > B-rep whose through-extent the IR cannot know, are a localized **`E0465`** (never a silent
-> shallow/mispositioned pocket); drill *before* the transform for those. The base of a
+> shallow/mispositioned pocket); drill *before* the transform for those. A blank that was `cut`,
+> intersected, filleted or chamfered is bored right through: it lies within its first operand's extent. The base of a
 > `pocket_to_fit` may be moved, turned, cut or fused: the pocket goes by its measured extent.
 
 - `move(solid, dx, dy, dz)` **translates** `solid` by the three `Length` deltas (`+X`/`+Y`/`+Z`). Any
@@ -2608,6 +2609,11 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
 - **Pairing rule (`E0358`).** Both interfaces of a connector are located, or neither. `glue`, `nest`
   and `panel_mount` require both. A gear mesh is never located. A part may not mix located and
   un-located connectors.
+- **Without locators** a `bolt` or face mate stacks the second part on the first along `+Z`, by the
+  first one's height as its construction says it (a cylinder, box, cone or gear, also bored). Of any
+  other first part (a `cut` for a label or a notch, a `fuse`, a `fillet`) the second one is lowered
+  onto it until it rests on a flat face, so a recess takes only a part that fits into it and a boss
+  carries the part that lies on it; where it rests on none, the part has no place (`E0369`).
 - **Consistency (`E0364`, `E0365`, checked by `datum check`).** A frame must be carried into its
   assembly member (provide on the member's final solid). Where the member has the shape in several ways
   it is the closest one that counts, as for the owner below: `cut(lid, move(lid, …))` is seated by the

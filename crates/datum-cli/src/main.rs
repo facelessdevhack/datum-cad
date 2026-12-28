@@ -1312,8 +1312,23 @@ pub(crate) fn compile_changed(
             ),
         }
     };
-    on_compile_stack(compile)
+    let mut result = on_compile_stack(compile);
+    if let Some(design) = result.design.as_mut() {
+        measure_stacks(design);
+    }
+    result
 }
+
+/// The stack offsets that no construction says: measured once, before anything is solved.
+#[cfg(feature = "occt")]
+pub(crate) fn measure_stacks(design: &mut datum_core::ir::Design) {
+    if datum_core::stack_height::needed(design) {
+        datum_core::stack_height::measure(design, &mut datum_occt::OcctBackend::new());
+    }
+}
+
+#[cfg(not(feature = "occt"))]
+fn measure_stacks(_: &mut datum_core::ir::Design) {}
 
 /// Run `f` on a thread with a [`COMPILE_STACK_BYTES`] stack.
 pub(crate) fn on_compile_stack<R: Send>(f: impl Fn() -> R + Sync) -> R {
@@ -3429,6 +3444,16 @@ fn assemble_deliverable(
              mesh bearing angle, not yet modeled)",
         );
         return ExitCode::FAILURE;
+    }
+
+    let untold = datum_core::stack_height::diagnostics(design, &graph);
+    if !untold.is_empty() {
+        report::diagnostics(&untold, source);
+        report::error(
+            "not every part of the assembly has its place (indeterminate); treat as NOT \
+             verified — exit 3",
+        );
+        return ExitCode::from(EXIT_INDETERMINATE);
     }
 
     let solved = solve(design, &graph);

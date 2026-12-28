@@ -298,7 +298,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     let input = datum_core::pipeline::CompileInput::Path(file);
     let only: Option<std::collections::BTreeSet<String>> =
         (!args.params.is_empty()).then(|| args.params.iter().cloned().collect());
-    let prepared = match prepare_calibrated(
+    let mut prepared = match prepare_calibrated(
         input,
         args.fn_name,
         &pinned,
@@ -318,6 +318,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             return exit_of(&diags);
         }
     };
+    if let Some(design) = prepared.compile.design.as_mut() {
+        crate::measure_stacks(design);
+    }
     export_profile("prepare parametric export", t0);
     let compile_warnings: Vec<datum_core::Diagnostic> = prepared
         .compile
